@@ -1,0 +1,42 @@
+2026-07-23 — Task #1 (CODE_REVIEW.md): Partial current-window data frozen forever
+================================================================================
+
+Highest-priority open item in CODE_REVIEW.md (Bug #1, claude-opus-4-8 / high).
+
+Problem:
+  _collect fetched the latest window un-timestamped (timestamp=None), so at a
+  5-minute boundary the API could return the still-open bucket. Those partial
+  rows were written and the window marked collected. Because insert_window used
+  INSERT OR IGNORE, a later re-collect could never replace them — truncated
+  prices/volumes were permanent, biasing every downstream level/fill/volume.
+
+Fix (both remediations from the finding, applied together):
+  - flip/cli.py: request the latest window by its explicit fully-closed
+    timestamp (latest_completed_window) instead of un-timestamped "now", so we
+    only ever persist a finalized bucket. Insert under `latest` directly.
+  - flip/store.py: insert_window now uses INSERT OR REPLACE (not IGNORE) so a
+    re-collect heals any stale/partial (ts, item_id) rows left by older data.
+
+Tests / docs updated:
+  - tests/test_cli_collect.py: FakeApiClient no longer special-cases None;
+    latest is fetched by timestamp. Asserts collector never requests the
+    un-timestamped window. latest-fetch-failure test now fails the pinned ts.
+  - tests/test_store.py: replaced idempotency-by-IGNORE assertion; added
+    test_recollect_heals_partial_row covering the REPLACE heal.
+  - README.md: documents INSERT OR REPLACE + explicit-timestamp latest fetch.
+
+Result: full suite green — 77 passed.
+
+Note: CODE_REVIEW.md suggests fixing Bug #2 (empty windows mask gaps) in the
+same collector-semantics cluster. Left for a follow-up task per the
+one-task-per-run constraint.
+
+BLOCKED ON COMMIT: this working directory is not yet a git repo, and every git
+command (git init / add / commit) is being rejected by the environment's
+approval gate, so I could not create the commit myself. The code changes above
+are complete and verified (77 tests pass). To land them, approve and run:
+
+  git init
+  git add -A
+  git commit -m "Fix partial current-window data frozen forever (CODE_REVIEW #1)"
+

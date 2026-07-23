@@ -1,0 +1,225 @@
+# OSRS Grand Exchange — Flip Research Tool
+
+## Purpose
+
+A CLI script that outputs a **short, ranked shortlist** of items to trade on the Grand Exchange this cycle, with a concrete **buy price, sell price, and quantity** for each. It does research only — no game automation, no input simulation. The operator manually sanity-checks every suggestion and places the offers.
+
+## Operator model (drives every design decision)
+
+- The operator visits the GE roughly every **4 hours**, places offers, then leaves the client running while grinding.
+- Offers are **passive limit orders** left unattended for ~2–4 hours. The tool must therefore predict *whether an offer fills*, not just whether a spread exists.
+- **Buy limits reset 4 hours** after the first purchase of an item, so one cycle ≈ one full buy limit per item.
+- **GE slots (8 members / 3 F2P) are the binding constraint**, not gold. Rank by expected profit *per slot*, not by ROI %.
+
+---
+
+## 1. Data source
+
+OSRS Wiki Real-Time Prices API — `https://prices.runescape.wiki/api/v1/osrs/`
+
+No key required. Send a descriptive `User-Agent` (e.g. `flip-research/1.0 - contact: <discord or email>`). Cache responses to disk; do not hammer the API.
+
+| Endpoint | Use |
+|---|---|
+| `/mapping` | Item id, name, `limit` (buy limit), `members`, `value`. Fetch once, cache for days. |
+| `/latest` | Current instabuy (`high`) / instasell (`low`) + timestamps. Used for staleness checks and final sanity. |
+| `/1h` | Cheap full-market snapshot for the coarse prefilter. |
+| `/timeseries?id={id}&timestep=5m` | ~30h of 5-minute buckets. Primary series for price-level estimation. |
+| `/timeseries?id={id}&timestep=1h` | ~15 days of hourly buckets. Used for regime/trend context. |
+
+**Field semantics — get this right, everything depends on it:**
+- `avgHighPrice` = average price of **instant-buys** → the **ask** side. This is what you *sell into*.
+- `avgLowPrice` = average price of **instant-sells** → the **bid** side. This is what you *buy into*.
+- `highPriceVolume` / `lowPriceVolume` = units traded on each side in that bucket.
+- Either price may be `null` when no trades occurred. Nulls are informative (illiquidity), not missing-at-random — do not forward-fill them into the level estimates.
+
+---
+
+## 2. Pipeline
+
+```
+/mapping + /1h  →  coarse prefilter (~4500 items → ~150)
+                →  per-item /timeseries 5m + 1h  (concurrent, rate-limited)
+                →  clean → estimate levels → estimate fill prob → score
+                →  risk filters
+                →  slot/capital allocation
+                →  shortlist (default 8–12 rows)
+```
+
+### 2.1 Coarse prefilter (cheap, on the full market)
+
+Keep an item only if all hold:
+- Tradeable, and `members` matches the operator's account type.
+- `limit` (buy limit) is not null and > 0.
+- Combined 1h volume ≥ `min_hourly_volume` (default **50 units**, both sides summed).
+- Gross spread `(high - low) / low` ≥ `tax_rate + min_edge` (default `2% + 2% = 4%`).
+- `buy_limit × low` ≤ `available_gold` × `max_position_frac` (default 0.35) — i.e. the item can absorb a meaningful, but not reckless, share of capital.
+- Not on the manipulation blacklist (§5).
+
+This is a *loose* filter; it only exists to cut the timeseries fetches down to a manageable number.
+
+### 2.2 Cleaning the timeseries
+
+For each item, on the 5m series (last `lookback_hours`, default **24h**):
+
+1. **Drop empty buckets.** A bucket contributes to the bid-side estimate only if `avgLowPrice` is non-null and `lowPriceVolume ≥ 1`; likewise for the ask side.
+2. **Hampel filter** (median absolute deviation) on each side independently: rolling window of 12 buckets (1 hour); reject any point more than `k=3` MADs from the rolling median. Removes single-trade panic prints and manipulation spikes without touching genuine level shifts. MAD is scaled by 1.4826 for normal-consistency.
+3. Record `data_coverage` = fraction of buckets surviving on each side. This is a quality signal used later.
+
+Rationale: the mean of a 5-minute bucket with three trades is nearly meaningless. Median/MAD is the standard robust estimator for exactly this kind of spiky, low-count financial series.
+
+### 2.3 Estimating the floor and ceiling (the core model)
+
+This replaces the operator's eyeballing. Two components:
+
+**(a) Robust levels via volume-weighted empirical quantiles.**
+
+Over the cleaned 24h window, compute the **volume-weighted empirical quantile** of each side (each bucket's price is weighted by its trade count, so a 200-unit bucket counts more than a 2-unit bucket):
+
+- `buy_price(q)  = VWQuantile(avgLowPrice,  q)`      for q ∈ {0.10, 0.20, 0.30, 0.40, 0.50}
+- `sell_price(q) = VWQuantile(avgHighPrice, 1-q)`    for the same q grid
+
+Interpretation is direct and matches the operator's mental model: `buy_price(0.20)` is a price the instasell side reached or beat in 20% of recent trading volume — a defensible "floor." Symmetrically for the ceiling. **q is the aggressiveness dial:** low q = better margin, worse fill odds. Do not hardcode it — see (c).
+
+**(b) Mean-reversion check (Ornstein–Uhlenbeck / AR(1) half-life).**
+
+Flipping only works if price is mean-reverting over the holding horizon. Fit the discrete OU model to the cleaned **mid** series (`mid = (avgHigh + avgLow)/2`):
+
+```
+Δp_t = β · p_{t-1} + c + ε_t          (OLS)
+half_life = -ln(2) / ln(1 + β)        (in bucket units → convert to hours)
+```
+
+- `β ≥ 0` → no mean reversion (trending or random walk). **Reject the item.**
+- `half_life > horizon_hours` (default 4) → too slow to revert within a cycle. **Reject.**
+- Otherwise, `half_life` becomes a scoring input: faster reversion = more reliable round-trip.
+
+This is the standard pairs-trading mean-reversion estimator, and it directly answers the operator's real question ("will this come back within a couple of hours?") in *time units* rather than a vague volatility number.
+
+**(c) Choosing q by expected value, not by taste.**
+
+For each item, grid-search q over {0.10, 0.20, 0.30, 0.40, 0.50} and pick the q maximizing expected profit (§2.4). This is why the tool beats eyeballing: it prices the trade-off between margin and fill probability explicitly instead of guessing.
+
+### 2.4 Fill probability and expected profit
+
+**Empirical touch frequency (non-parametric, no distributional assumptions).**
+
+Over the last `lookback_hours`, count what fraction of buckets had `avgLowPrice ≤ buy_price` (a buy offer at that price would have been hit) and `avgHighPrice ≥ sell_price`:
+
+```
+p_buy_bucket  = touched_buy_buckets  / total_buckets
+p_sell_bucket = touched_sell_buckets / total_buckets
+
+P_fill_buy  = 1 - (1 - p_buy_bucket)  ^ (buckets_in_horizon × ρ)
+P_fill_sell = 1 - (1 - p_sell_bucket) ^ (buckets_in_horizon × ρ)
+```
+
+`ρ` (default **0.6**) is a haircut for serial correlation — touches cluster, so consecutive buckets are not independent draws. Do not omit it; without it, fill probabilities are wildly optimistic.
+
+**Quantity.** `qty = min(buy_limit, participation × lowPriceVolume_over_horizon)`, with `participation` default **0.10** — never assume you can absorb more than ~10% of one side's flow without moving the price.
+
+**Profit.**
+
+```
+net_unit  = sell_price × (1 - tax_rate) - buy_price      # see §3 for tax rules
+E[profit] = net_unit × qty × P_fill_buy × P_fill_sell
+```
+
+Reject if `net_unit ≤ 0` or `E[profit] < min_profit_per_slot` (default 50k, tunable).
+
+### 2.5 Risk filters (applied after scoring, before output)
+
+- **Adverse drift guard.** Fit a **Theil–Sen** robust slope to the cleaned 1h mid series over 7 days (robust regression — resistant to the outliers that wreck OLS here). Reject if the projected drift over `horizon_hours` exceeds `0.5 × net_unit` *against* the position. Buying into a steady decline is the main way "great margin" flips lose money.
+- **Coverage.** Reject if `data_coverage < 0.5` on either side — too thin to trust.
+- **Staleness.** Reject if the `/latest` timestamp for either side is older than `max_staleness` (default 30 min).
+- **Divergence.** Reject if `/latest` prices sit outside the 24h [Q05, Q95] band — the market has moved and the model's levels are stale.
+- **Volume concentration.** Reject if a single 5m bucket accounts for >30% of the window's volume (a whale or a manipulation attempt, not a market).
+
+### 2.6 Allocation (slots + capital)
+
+Selection problem, not a ranking problem:
+
+> Choose at most `n_slots` items maximizing total `E[profit]`, subject to `Σ(buy_price × qty) ≤ available_gold`.
+
+Greedy is fine: sort by `E[profit]` descending, take items while gold and slots remain; if an item doesn't fit, scale its `qty` down to fit remaining gold and re-check `min_profit_per_slot`.
+
+Reserve `cash_reserve_frac` (default 0.15) of gold uncommitted.
+
+**Diversify:** cap the number of selected items sharing a category (from `/mapping`) at `max_per_category` (default 3) — bulk herbs all crash together.
+
+---
+
+## 3. GE tax rules (configurable — verify against the wiki at build time)
+
+```yaml
+tax_rate: 0.02              # applied to the SELL side only
+tax_cap_per_item: 5_000_000 # max tax charged per item sold
+tax_min_price: 50           # items selling below this are untaxed
+tax_exempt_item_ids: []     # bonds and a small fixed list — pull from the wiki
+```
+
+Tax is a hard input to profitability; make it a config block with a single source of truth, and unit-test the exemption and cap edge cases.
+
+---
+
+## 4. Inputs
+
+CLI flags or a YAML config:
+
+```yaml
+available_gold: 50_000_000
+n_slots: 8
+members: true
+horizon_hours: 4            # how long offers sit before the next GE visit
+lookback_hours: 24
+min_hourly_volume: 50
+min_edge: 0.02              # required margin above tax
+participation: 0.10
+max_position_frac: 0.35
+cash_reserve_frac: 0.15
+min_profit_per_slot: 50_000
+shortlist_size: 10
+holdings:                   # optional: items already owned, for sell-side pricing
+  - {id: 561, qty: 5000, avg_cost: 132}
+```
+
+If `holdings` is supplied, emit a separate **SELL** table: for each held item, the recommended ask (from the same quantile/fill model) plus a flag if the position is now underwater.
+
+---
+
+## 5. Output
+
+A table to stdout (and optionally CSV), sorted by expected profit:
+
+| Item | Buy | Sell | Qty | Capital | Net/unit | E[profit] | P(buy) | P(sell) | Half-life | Drift | Flags |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+
+Plus, for each row, a **wiki price-graph URL** (`https://prices.runescape.wiki/osrs/item/{id}`) so the operator can eyeball the chart in one click — the tool narrows the research, the human confirms it.
+
+Include a `--explain <item>` mode that dumps the cleaned series, the fitted levels, the chosen q, and each filter's pass/fail, so the model's reasoning is auditable and the parameters can be tuned against reality.
+
+---
+
+## 6. Backtest harness (build this second, but do build it)
+
+Without it, the parameters above are guesses.
+
+- Replay historical `/timeseries` data (pull 6h/24h timesteps for 90+ days of history).
+- At each simulated 4-hour cycle, run the pipeline on data available *at that time only* (no lookahead — this is the easiest bug to introduce and the most expensive one).
+- Simulate fills: a buy offer at price P fills in a bucket if `avgLowPrice ≤ P`, pro-rated by `participation × lowPriceVolume`; symmetric for sells. Unfilled offers carry to the next cycle or are cancelled per policy.
+- Report: GP/cycle, GP/hour, fill rate, % of cycles profitable, max drawdown, and **realized vs. predicted fill probability** (the single best check that the model is calibrated rather than merely plausible).
+- Use it to tune `ρ`, `participation`, the q grid, and `min_edge`.
+
+---
+
+## 7. Non-goals / constraints
+
+- **No game automation.** No clicking, no input injection, no reading client memory. Research output only; the operator places every offer by hand. Automating GE input is bannable.
+- No price manipulation strategies.
+- Respect the wiki API: cache aggressively, set a real User-Agent, keep concurrency modest (≤5 in flight).
+
+---
+
+## 8. Suggested stack
+
+Python 3.11+ · `httpx` (async fetch) · `polars` or `pandas` · `numpy` · `scipy` (Theil–Sen via `scipy.stats.theilslopes`) · `rich` (table output) · `typer` (CLI). Single module is fine; keep the level-estimation and fill-probability functions pure and unit-testable — they're the parts worth testing.

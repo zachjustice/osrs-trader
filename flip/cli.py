@@ -1,0 +1,332 @@
+"""CLI: `flip run`, `flip explain <item>`, `flip backtest`."""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import httpx
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from .api import ApiClient
+from .config import Config, load_config
+from .pipeline import (
+    Candidate,
+    advise_sell,
+    allocate,
+    clean_series,
+    evaluate_item,
+    prefilter,
+)
+from .store import BUCKET_SECONDS, MarketStore
+
+app = typer.Typer(add_completion=False, no_args_is_help=True)
+console = Console()
+
+
+def _config(config_path: str | None, gold: int | None, slots: int | None,
+            members: bool | None) -> Config:
+    return load_config(config_path, available_gold=gold, n_slots=slots, members=members)
+
+
+async def _gather_market(cfg: Config):
+    api = ApiClient(cfg.cache_dir, cfg.user_agent, cfg.concurrency)
+    async with httpx.AsyncClient() as client:
+        mapping, latest, one_hour = await asyncio.gather(
+            api.mapping(client), api.latest(client), api.one_hour(client))
+        return api, client, mapping, latest, one_hour
+
+
+async def _run_pipeline(cfg: Config):
+    api = ApiClient(cfg.cache_dir, cfg.user_agent, cfg.concurrency)
+    async with httpx.AsyncClient() as client:
+        mapping, latest, one_hour = await asyncio.gather(
+            api.mapping(client), api.latest(client), api.one_hour(client))
+        candidates_meta = prefilter(mapping, one_hour, cfg)
+        console.print(f"[dim]Prefilter: {len(mapping)} items → {len(candidates_meta)}; "
+                      f"fetching timeseries…[/dim]")
+        holding_ids = [h.id for h in cfg.holdings]
+        fetch_ids = list({c["id"] for c in candidates_meta} | set(holding_ids))
+        series = await api.fetch_all_timeseries(client, fetch_ids)
+
+    evaluated: list[Candidate] = []
+    for item in candidates_meta:
+        s = series.get(item["id"])
+        if not s:
+            continue
+        cleaned = clean_series(s["5m"], cfg)
+        cand = evaluate_item(item, cleaned, s["1h"], latest.get(str(item["id"])), cfg)
+        evaluated.append(cand)
+
+    passed = [c for c in evaluated if c.rejected is None]
+    shortlist = allocate(passed, cfg)[: cfg.shortlist_size]
+
+    sells = []
+    by_id = {m["id"]: m for m in mapping}
+    for h in cfg.holdings:
+        s = series.get(h.id)
+        if s:
+            sells.append(advise_sell(h, by_id.get(h.id, {}), clean_series(s["5m"], cfg), cfg))
+    return evaluated, shortlist, sells
+
+
+def _fmt_gp(v: float) -> str:
+    if abs(v) >= 1_000_000:
+        return f"{v / 1_000_000:.2f}M"
+    if abs(v) >= 10_000:
+        return f"{v / 1_000:.1f}k"
+    return f"{v:,.0f}"
+
+
+def _print_shortlist(shortlist: list[Candidate], sells, cfg: Config):
+    if not shortlist:
+        console.print("[yellow]No items passed all filters this cycle. "
+                      "Consider loosening min_profit_per_slot or min_edge.[/yellow]")
+    else:
+        table = Table(title=f"Flip shortlist — horizon {cfg.horizon_hours:g}h, "
+                            f"gold {_fmt_gp(cfg.available_gold)}")
+        for col in ("Item", "Buy", "Sell", "Qty", "Capital", "Net/u", "E[profit]",
+                    "P(buy)", "P(sell)", "HL(h)", "Drift", "q"):
+            table.add_column(col, justify="right" if col != "Item" else "left")
+        for c in shortlist:
+            table.add_row(
+                c.name, f"{c.buy_price:,}", f"{c.sell_price:,}", f"{c.qty:,}",
+                _fmt_gp(c.capital), _fmt_gp(c.net_unit), _fmt_gp(c.e_profit),
+                f"{c.p_fill_buy:.0%}", f"{c.p_fill_sell:.0%}",
+                f"{c.half_life_h:.1f}" if c.half_life_h else "-",
+                _fmt_gp(c.drift_per_horizon), f"{c.q:.1f}")
+        console.print(table)
+        console.print(f"[dim]Total capital: {_fmt_gp(sum(c.capital for c in shortlist))} "
+                      f"across {len(shortlist)} slots.[/dim]")
+        for c in shortlist:
+            console.print(f"  [link={c.wiki_url}]{c.name}[/link] — {c.wiki_url}")
+
+    if sells:
+        st = Table(title="SELL — held positions")
+        for col in ("Item", "Qty", "Avg cost", "Ask", "Net/u", "P(sell)", "Flag"):
+            st.add_column(col, justify="right" if col != "Item" else "left")
+        for s in sells:
+            flag = "NO DATA" if s.no_data else ("UNDERWATER" if s.underwater else "")
+            st.add_row(s.name, f"{s.qty:,}", f"{s.avg_cost:,.0f}",
+                       f"{s.ask:,}" if not s.no_data else "-",
+                       _fmt_gp(s.net_unit) if not s.no_data else "-",
+                       f"{s.p_fill_sell:.0%}" if not s.no_data else "-",
+                       f"[red]{flag}[/red]" if flag else "")
+        console.print(st)
+
+
+@app.command()
+def run(
+    config: str = typer.Option(None, "--config", "-c", help="YAML config file"),
+    gold: int = typer.Option(None, help="Available gold (overrides config)"),
+    slots: int = typer.Option(None, help="GE slots (overrides config)"),
+    members: bool = typer.Option(None, help="Members account (overrides config)"),
+    csv_out: str = typer.Option(None, "--csv", help="Also write shortlist to CSV"),
+):
+    """Produce the ranked flip shortlist for this cycle."""
+    cfg = _config(config, gold, slots, members)
+    evaluated, shortlist, sells = asyncio.run(_run_pipeline(cfg))
+    console.print(f"[dim]Evaluated {len(evaluated)} items; "
+                  f"{sum(1 for c in evaluated if c.rejected is None)} passed filters.[/dim]")
+    _print_shortlist(shortlist, sells, cfg)
+    if csv_out:
+        with Path(csv_out).open("w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["item", "id", "buy", "sell", "qty", "capital", "net_unit",
+                        "e_profit", "p_buy", "p_sell", "half_life_h", "drift", "q", "wiki"])
+            for c in shortlist:
+                w.writerow([c.name, c.id, c.buy_price, c.sell_price, c.qty, c.capital,
+                            round(c.net_unit, 1), round(c.e_profit), round(c.p_fill_buy, 3),
+                            round(c.p_fill_sell, 3),
+                            round(c.half_life_h, 2) if c.half_life_h else "",
+                            round(c.drift_per_horizon, 1), c.q, c.wiki_url])
+        console.print(f"[dim]Wrote {csv_out}[/dim]")
+
+
+@app.command()
+def explain(
+    item: str = typer.Argument(help="Item name (exact, case-insensitive) or id"),
+    config: str = typer.Option(None, "--config", "-c"),
+    gold: int = typer.Option(None),
+    slots: int = typer.Option(None),
+    members: bool = typer.Option(None),
+):
+    """Show every filter's pass/fail and the fitted levels for one item."""
+    cfg = _config(config, gold, slots, members)
+
+    async def _explain():
+        api = ApiClient(cfg.cache_dir, cfg.user_agent, cfg.concurrency)
+        async with httpx.AsyncClient() as client:
+            mapping, latest = await asyncio.gather(api.mapping(client), api.latest(client))
+            match = next((m for m in mapping
+                          if str(m["id"]) == item or m["name"].lower() == item.lower()), None)
+            if match is None:
+                console.print(f"[red]Item not found in /mapping: {item!r}[/red]")
+                raise typer.Exit(1)
+            if not match.get("limit"):
+                console.print(f"[red]{match['name']} has no buy limit — not flippable.[/red]")
+                raise typer.Exit(1)
+            series = await api.fetch_all_timeseries(client, [match["id"]])
+        s = series.get(match["id"])
+        if not s:
+            console.print("[red]Timeseries fetch failed.[/red]")
+            raise typer.Exit(1)
+        cleaned = clean_series(s["5m"], cfg)
+        cand = evaluate_item(match, cleaned, s["1h"], latest.get(str(match["id"])), cfg)
+
+        console.print(f"[bold]{cand.name}[/bold] (id {cand.id}, limit {cand.limit:,}) "
+                      f"— {cand.wiki_url}")
+        console.print(f"Cleaned buckets: bid {len(cleaned.bid_prices)}, "
+                      f"ask {len(cleaned.ask_prices)} of {cleaned.total_buckets} "
+                      f"({cfg.lookback_hours:g}h window)")
+        t = Table(title="Filter checks")
+        t.add_column("check"); t.add_column("result"); t.add_column("detail")
+        for name, ok, detail in cand.checks:
+            t.add_row(name, "[green]PASS[/green]" if ok else "[red]FAIL[/red]", detail)
+        console.print(t)
+        if cand.buy_price:
+            console.print(f"Chosen q={cand.q:.2f}: buy {cand.buy_price:,} → "
+                          f"sell {cand.sell_price:,}, net/unit {cand.net_unit:,.0f}, "
+                          f"qty {cand.qty:,}, P(buy) {cand.p_fill_buy:.0%}, "
+                          f"P(sell) {cand.p_fill_sell:.0%}, "
+                          f"expected profit {_fmt_gp(cand.e_profit)}")
+        if cand.rejected:
+            console.print(f"[red]REJECTED at: {cand.rejected}[/red]")
+        else:
+            console.print("[green]PASSES all filters.[/green]")
+
+    asyncio.run(_explain())
+
+
+def latest_completed_window(now: float) -> int:
+    """The most recent fully-closed 5-minute bucket start, as unix seconds.
+
+    The `/5m` endpoint's un-timestamped response reflects the window that just
+    closed, but right at a boundary the wiki API may not have finalized it
+    yet, so we always target `now`'s bucket minus one bucket rather than
+    `now`'s own (possibly still-open) bucket.
+    """
+    aligned = int(now) // BUCKET_SECONDS * BUCKET_SECONDS
+    return aligned - BUCKET_SECONDS
+
+
+async def _collect(cfg: Config, backfill_hours: float):
+    latest = latest_completed_window(time.time())
+    with MarketStore(cfg.db_path) as store:
+        start = int(latest - backfill_hours * 3600)
+        gaps = [ts for ts in store.missing_windows(start, latest) if ts != latest]
+
+        api = ApiClient(cfg.cache_dir, cfg.user_agent, cfg.concurrency)
+        fetched = 0
+        rows_inserted = 0
+
+        async with httpx.AsyncClient() as client:
+            # Backfill gaps oldest-first, bounded concurrency via api.sem.
+            async def fetch_gap(ts: int):
+                try:
+                    payload = await api.five_minute(client, timestamp=ts)
+                    return ts, payload, None
+                except httpx.HTTPError as exc:
+                    return ts, None, exc
+
+            gap_results = await asyncio.gather(*(fetch_gap(ts) for ts in sorted(gaps)))
+            for ts, payload, err in gap_results:
+                if err is not None:
+                    console.print(f"[yellow]gap fetch failed for window {ts}: {err}[/yellow]")
+                    continue
+                rows_inserted += store.insert_window(ts, payload.get("data", {}))
+                fetched += 1
+
+            # Latest window: request it explicitly by its fully-closed
+            # timestamp (latest_completed_window) rather than un-timestamped.
+            # The un-timestamped `/5m` response can hand back the *still-open*
+            # current bucket at a boundary; inserting that partial window under
+            # its own ts would freeze truncated prices/volumes there forever.
+            # By pinning the request to the last fully-closed bucket we only
+            # ever persist finalized data.
+            try:
+                payload = await api.five_minute(client, timestamp=latest)
+            except httpx.HTTPError as exc:
+                console.print(f"[red]latest window fetch failed: {exc}[/red]")
+                raise typer.Exit(1)
+
+        rows_inserted += store.insert_window(latest, payload.get("data", {}))
+        fetched += 1
+
+        gaps_remaining = len(store.missing_windows(start, latest))
+        console.print(
+            f"[dim]collect: {fetched} windows fetched, {rows_inserted} rows inserted, "
+            f"{gaps_remaining} gaps remaining[/dim]"
+        )
+
+
+def _print_status(cfg: Config):
+    with MarketStore(cfg.db_path) as store:
+        summary = store.coverage_summary()
+        latest = latest_completed_window(time.time())
+        start = int(latest - cfg.backfill_hours * 3600)
+        gap_count = len(store.missing_windows(start, latest)) if summary["first_ts"] else (
+            len(range(start, latest + 1, BUCKET_SECONDS))
+        )
+
+    if summary["first_ts"] is None:
+        console.print("[yellow]No windows collected yet.[/yellow]")
+        return
+
+    first_dt = datetime.fromtimestamp(summary["first_ts"], tz=timezone.utc)
+    last_dt = datetime.fromtimestamp(summary["last_ts"], tz=timezone.utc)
+    console.print(
+        f"First window: {first_dt.isoformat()}  Last window: {last_dt.isoformat()}\n"
+        f"Windows: {summary['window_count']:,} / {summary['expected_window_count']:,} "
+        f"({summary['coverage']:.1%} coverage)  Rows: {summary['row_count']:,}\n"
+        f"Gaps in last {cfg.backfill_hours:g}h: {gap_count:,}"
+    )
+
+
+@app.command()
+def collect(
+    config: str = typer.Option(None, "--config", "-c", help="YAML config file"),
+    backfill_hours: float = typer.Option(None, help="Backfill horizon override (hours)"),
+    status: bool = typer.Option(False, "--status", help="Print coverage and exit; no network"),
+):
+    """Snapshot the full-market /5m endpoint into the local DB, backfilling gaps."""
+    cfg = _config(config, None, None, None)
+    if backfill_hours is not None:
+        cfg.backfill_hours = backfill_hours
+
+    if status:
+        _print_status(cfg)
+        return
+
+    asyncio.run(_collect(cfg, cfg.backfill_hours))
+
+
+@app.command()
+def backtest(
+    config: str = typer.Option(None, "--config", "-c"),
+    gold: int = typer.Option(None),
+    top_n: int = typer.Option(75, help="Most-liquid prefilter items to replay"),
+    source: str = typer.Option("api", "--source", help="Data source: 'api' (1h) or 'db' (5m)"),
+):
+    """Replay historical data in 4h cycles (coarse calibration check).
+
+    --source api: the Wiki's ~2 weeks of 1h buckets (default).
+    --source db:  collected 5m buckets from the local MarketStore.
+    """
+    from .backtest import run_backtest
+
+    if source not in ("api", "db"):
+        console.print("[red]--source must be 'api' or 'db'.[/red]")
+        raise typer.Exit(1)
+    cfg = _config(config, gold, None, None)
+    asyncio.run(run_backtest(cfg, console, top_n, source=source))
+
+
+if __name__ == "__main__":
+    app()
