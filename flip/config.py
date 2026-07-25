@@ -68,6 +68,15 @@ class Config:
     # storage
     db_path: str = "data/market.db"
     backfill_hours: float = 24.0
+    min_window_rows: int = 1              # a /5m window with fewer rows than
+                                         # this is treated as an empty/degraded
+                                         # fetch: not marked collected, and
+                                         # re-offered for backfill. Default 1
+                                         # catches only fully empty windows
+                                         # (zero false positives); raise it
+                                         # (a healthy full-market window has
+                                         # thousands of rows) to also re-collect
+                                         # partially degraded windows.
 
 
 def load_config(path: str | None = None, **overrides) -> Config:

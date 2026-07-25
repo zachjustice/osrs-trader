@@ -46,6 +46,13 @@ horizon
 retention (5+ years), so `--backfill-hours 720` seeds ~30 days in one pass at
 ≤5 concurrent requests.
 
+A window that comes back empty or degraded (a transient 200-with-no-data
+hiccup) is *not* marked collected, so it keeps being re-offered for backfill
+instead of masking a permanent hole that `--status` would report as covered.
+The threshold is `min_window_rows` (default 1, i.e. only fully empty windows);
+raise it to also re-collect partially degraded windows — a healthy full-market
+window has thousands of rows.
+
 Schedule it yourself, e.g. every 5 minutes via cron:
 
 ```cron

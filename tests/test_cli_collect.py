@@ -142,6 +142,25 @@ class TestCollectFlow:
             assert latest in timestamps
             assert gap1 not in timestamps
 
+    def test_empty_latest_window_left_for_recollection(self, tmp_path, monkeypatch):
+        import flip.cli as cli_module
+
+        db_path = str(tmp_path / "market.db")
+        cfg = Config(db_path=db_path, backfill_hours=0.0)
+        latest = BASE_TS
+
+        # API returns 200 with no data (transient hiccup). The window must not
+        # be recorded as collected, so it stays a gap for the next run.
+        fake = FakeApiClient({latest: {"timestamp": latest, "data": {}}})
+        monkeypatch.setattr(cli_module, "ApiClient", fake)
+        monkeypatch.setattr(cli_module, "latest_completed_window", lambda now: latest)
+
+        asyncio.run(_collect(cfg, backfill_hours=0.0))
+
+        with MarketStore(db_path) as store:
+            assert store.missing_windows(latest, latest, cfg.min_window_rows) == [latest]
+            assert store.coverage_summary()["window_count"] == 0
+
     def test_latest_fetch_failure_raises_exit(self, tmp_path, monkeypatch):
         import typer
 

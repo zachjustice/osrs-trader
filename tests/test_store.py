@@ -140,6 +140,43 @@ class TestMissingWindows:
             missing = store.missing_windows(BASE_TS, BASE_TS + 2 * BUCKET_SECONDS)
             assert missing == [BASE_TS, BASE_TS + BUCKET_SECONDS, BASE_TS + 2 * BUCKET_SECONDS]
 
+    def test_empty_window_not_marked_collected(self, tmp_path):
+        # A transient API hiccup returning `data: {}` must NOT mark the window
+        # covered — otherwise the gap is masked forever.
+        db_path = str(tmp_path / "market.db")
+        with MarketStore(db_path) as store:
+            inserted = store.insert_window(BASE_TS, {})
+            assert inserted == 0
+            missing = store.missing_windows(BASE_TS, BASE_TS)
+            assert missing == [BASE_TS]
+            # Coverage summary must not count the empty window either.
+            assert store.coverage_summary()["window_count"] == 0
+
+    def test_recollect_heals_empty_window(self, tmp_path):
+        # After a good re-fetch, the previously-empty window becomes covered.
+        db_path = str(tmp_path / "market.db")
+        with MarketStore(db_path) as store:
+            store.insert_window(BASE_TS, {})
+            assert store.missing_windows(BASE_TS, BASE_TS) == [BASE_TS]
+            store.insert_window(BASE_TS, {"1": {
+                "avgHighPrice": 100, "avgLowPrice": 90,
+                "highPriceVolume": 1, "lowPriceVolume": 1,
+            }})
+            assert store.missing_windows(BASE_TS, BASE_TS) == []
+
+    def test_min_rows_threshold_treats_degraded_as_missing(self, tmp_path):
+        # A degraded window (fewer rows than min_rows) is re-offered even
+        # though it was recorded, healing older partial collections.
+        db_path = str(tmp_path / "market.db")
+        with MarketStore(db_path) as store:
+            store.insert_window(BASE_TS, {"1": {
+                "avgHighPrice": 100, "avgLowPrice": 90,
+                "highPriceVolume": 1, "lowPriceVolume": 1,
+            }})
+            # 1 row recorded; with a threshold of 2 it counts as degraded.
+            assert store.missing_windows(BASE_TS, BASE_TS, min_rows=1) == []
+            assert store.missing_windows(BASE_TS, BASE_TS, min_rows=2) == [BASE_TS]
+
 
 class TestTopItemsByVolume:
     def test_ordering(self, tmp_path):

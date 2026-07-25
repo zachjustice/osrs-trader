@@ -220,7 +220,11 @@ async def _collect(cfg: Config, backfill_hours: float):
     latest = latest_completed_window(time.time())
     with MarketStore(cfg.db_path) as store:
         start = int(latest - backfill_hours * 3600)
-        gaps = [ts for ts in store.missing_windows(start, latest) if ts != latest]
+        gaps = [
+            ts
+            for ts in store.missing_windows(start, latest, cfg.min_window_rows)
+            if ts != latest
+        ]
 
         api = ApiClient(cfg.cache_dir, cfg.user_agent, cfg.concurrency)
         fetched = 0
@@ -240,7 +244,13 @@ async def _collect(cfg: Config, backfill_hours: float):
                 if err is not None:
                     console.print(f"[yellow]gap fetch failed for window {ts}: {err}[/yellow]")
                     continue
-                rows_inserted += store.insert_window(ts, payload.get("data", {}))
+                data = payload.get("data", {})
+                if len(data) < cfg.min_window_rows:
+                    console.print(
+                        f"[yellow]gap window {ts} came back empty/degraded "
+                        f"({len(data)} rows); leaving it for re-collection[/yellow]"
+                    )
+                rows_inserted += store.insert_window(ts, data, cfg.min_window_rows)
                 fetched += 1
 
             # Latest window: request it explicitly by its fully-closed
@@ -256,10 +266,16 @@ async def _collect(cfg: Config, backfill_hours: float):
                 console.print(f"[red]latest window fetch failed: {exc}[/red]")
                 raise typer.Exit(1)
 
-        rows_inserted += store.insert_window(latest, payload.get("data", {}))
+        latest_data = payload.get("data", {})
+        if len(latest_data) < cfg.min_window_rows:
+            console.print(
+                f"[yellow]latest window {latest} came back empty/degraded "
+                f"({len(latest_data)} rows); leaving it for re-collection[/yellow]"
+            )
+        rows_inserted += store.insert_window(latest, latest_data, cfg.min_window_rows)
         fetched += 1
 
-        gaps_remaining = len(store.missing_windows(start, latest))
+        gaps_remaining = len(store.missing_windows(start, latest, cfg.min_window_rows))
         console.print(
             f"[dim]collect: {fetched} windows fetched, {rows_inserted} rows inserted, "
             f"{gaps_remaining} gaps remaining[/dim]"
@@ -271,7 +287,7 @@ def _print_status(cfg: Config):
         summary = store.coverage_summary()
         latest = latest_completed_window(time.time())
         start = int(latest - cfg.backfill_hours * 3600)
-        gap_count = len(store.missing_windows(start, latest)) if summary["first_ts"] else (
+        gap_count = len(store.missing_windows(start, latest, cfg.min_window_rows)) if summary["first_ts"] else (
             len(range(start, latest + 1, BUCKET_SECONDS))
         )
 

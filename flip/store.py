@@ -46,7 +46,7 @@ class MarketStore:
     def __exit__(self, *exc) -> None:
         self.close()
 
-    def insert_window(self, ts: int, data: dict) -> int:
+    def insert_window(self, ts: int, data: dict, min_rows: int = 1) -> int:
         cur = self.conn.cursor()
         rows = [
             (
@@ -71,23 +71,37 @@ class MarketStore:
             rows,
         )
         inserted = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
-        cur.execute(
-            """INSERT OR REPLACE INTO collected_windows (ts, fetched_at, row_count)
-               VALUES (?, ?, ?)""",
-            (ts, int(time.time()), len(rows)),
-        )
+        # Only mark the window collected when it carries a plausible number of
+        # rows. An empty ({}) or severely degraded payload — e.g. a transient
+        # API hiccup that returns 200 with little/no data — is deliberately
+        # left out of collected_windows so missing_windows keeps offering it
+        # for backfill, rather than freezing a permanent hole that
+        # coverage_summary reports as "covered". Any partial rows are still
+        # written above and get healed (INSERT OR REPLACE) by a good re-fetch.
+        if len(rows) >= min_rows:
+            cur.execute(
+                """INSERT OR REPLACE INTO collected_windows (ts, fetched_at, row_count)
+                   VALUES (?, ?, ?)""",
+                (ts, int(time.time()), len(rows)),
+            )
         self.conn.commit()
         return inserted
 
-    def missing_windows(self, start_ts: int, end_ts: int) -> list[int]:
+    def missing_windows(
+        self, start_ts: int, end_ts: int, min_rows: int = 1
+    ) -> list[int]:
         start = start_ts - (start_ts % BUCKET_SECONDS)
         end = end_ts - (end_ts % BUCKET_SECONDS)
         expected = list(range(start, end + 1, BUCKET_SECONDS))
         if not expected:
             return []
+        # A window only counts as covered if it was recorded with at least
+        # min_rows rows. This also heals empty/degraded windows persisted by
+        # older collector code (row_count below the threshold): they fall back
+        # into the missing set and get re-offered for backfill.
         cur = self.conn.execute(
-            "SELECT ts FROM collected_windows WHERE ts BETWEEN ? AND ?",
-            (start, end),
+            "SELECT ts FROM collected_windows WHERE ts BETWEEN ? AND ? AND row_count >= ?",
+            (start, end, min_rows),
         )
         present = {row[0] for row in cur.fetchall()}
         return [ts for ts in expected if ts not in present]

@@ -40,3 +40,49 @@ are complete and verified (77 tests pass). To land them, approve and run:
   git add -A
   git commit -m "Fix partial current-window data frozen forever (CODE_REVIEW #1)"
 
+2026-07-23 — Task #2 (CODE_REVIEW.md): Empty/degraded windows permanently mask real gaps
+================================================================================
+
+Next open item in CODE_REVIEW.md (Bug #2, claude-opus-4-8 / high), part of the
+collector-semantics cluster with the already-fixed #1.
+
+Problem:
+  insert_window recorded a window in collected_windows unconditionally — even
+  for a `data: {}` payload from a transient 200-with-no-data API hiccup. Since
+  missing_windows only consulted collected_windows, that bad fetch became a
+  permanent 5-minute hole reported as *covered* by coverage_summary/--status.
+  row_count was stored but never used as a quality check.
+
+Fix (both remediations from the finding):
+  - flip/store.py: insert_window now takes min_rows (default 1) and only writes
+    the collected_windows marker when len(rows) >= min_rows. Empty/degraded
+    payloads are left out, so they stay in the missing set. Any partial rows
+    are still written to five_minute and get healed by a later good fetch
+    (INSERT OR REPLACE from #1). missing_windows also takes min_rows and only
+    counts a window covered if row_count >= min_rows — this heals empty/
+    degraded windows already persisted by older collector code, re-offering
+    them for backfill.
+  - flip/config.py: new min_window_rows (default 1) — threshold below which a
+    /5m window is treated as empty/degraded. Default 1 catches only fully empty
+    windows (zero false positives on real full-market data, which has thousands
+    of rows); raise it to also re-collect partially degraded windows.
+  - flip/cli.py: _collect passes cfg.min_window_rows to insert_window and
+    missing_windows for both gap and latest fetches; _print_status uses it too.
+    Prints a yellow warning when a gap/latest window comes back empty/degraded.
+
+Tests / docs:
+  - tests/test_store.py: test_empty_window_not_marked_collected,
+    test_recollect_heals_empty_window, test_min_rows_threshold_treats_degraded_as_missing.
+  - tests/test_cli_collect.py: test_empty_latest_window_left_for_recollection.
+  - README.md: documents empty/degraded self-healing and min_window_rows.
+
+Result: full suite green — 81 passed.
+
+STILL BLOCKED ON COMMIT (re-attempted 2026-07-24): the code changes above are
+complete and verified (81 tests pass), but `git add` / `git commit` are again
+rejected by the environment's approval gate in this non-interactive run — I
+cannot self-approve. Commit #1 only landed because it was approved
+interactively. All modified files are already tracked. To land this task,
+approve and run:
+
+  git commit -am "Fix empty/degraded windows permanently masking gaps (CODE_REVIEW #2)"
