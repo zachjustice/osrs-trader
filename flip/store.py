@@ -24,6 +24,22 @@ CREATE TABLE IF NOT EXISTS collected_windows (
     fetched_at  INTEGER NOT NULL,
     row_count   INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS suggestions (
+    run_ts        INTEGER NOT NULL,
+    item_id       INTEGER NOT NULL,
+    name          TEXT NOT NULL,
+    buy_price     INTEGER NOT NULL,
+    sell_price    INTEGER NOT NULL,
+    qty           INTEGER NOT NULL,
+    net_unit      REAL NOT NULL,
+    e_profit      REAL NOT NULL,
+    p_buy         REAL NOT NULL,
+    p_sell        REAL NOT NULL,
+    q             REAL NOT NULL,
+    horizon_hours REAL NOT NULL,
+    PRIMARY KEY (run_ts, item_id)
+) WITHOUT ROWID;
 """
 
 
@@ -165,6 +181,34 @@ class MarketStore:
                 "lowPriceVolume": low_vol,
             })
         return out
+
+    def insert_suggestions(self, run_ts: int, rows: list[dict]) -> None:
+        """Journal one run's shortlist so `flip grade` can score it later."""
+        self.conn.executemany(
+            """INSERT OR REPLACE INTO suggestions
+               (run_ts, item_id, name, buy_price, sell_price, qty, net_unit,
+                e_profit, p_buy, p_sell, q, horizon_hours)
+               VALUES (:run_ts, :item_id, :name, :buy_price, :sell_price, :qty,
+                       :net_unit, :e_profit, :p_buy, :p_sell, :q, :horizon_hours)""",
+            [{**r, "run_ts": run_ts} for r in rows],
+        )
+        self.conn.commit()
+
+    def load_suggestions(
+        self, start_ts: int | None = None, end_ts: int | None = None
+    ) -> list[dict]:
+        query = "SELECT * FROM suggestions WHERE 1=1"
+        params: list = []
+        if start_ts is not None:
+            query += " AND run_ts >= ?"
+            params.append(start_ts)
+        if end_ts is not None:
+            query += " AND run_ts <= ?"
+            params.append(end_ts)
+        query += " ORDER BY run_ts ASC, e_profit DESC"
+        cur = self.conn.execute(query, params)
+        cols = [c[0] for c in cur.description]
+        return [dict(zip(cols, row)) for row in cur.fetchall()]
 
     def coverage_summary(self) -> dict:
         cur = self.conn.execute(

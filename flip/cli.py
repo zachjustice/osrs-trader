@@ -1,4 +1,4 @@
-"""CLI: `flip run`, `flip explain <item>`, `flip backtest`."""
+"""CLI: `flip run`, `flip explain <item>`, `flip collect`, `flip grade`, `flip backtest`."""
 
 from __future__ import annotations
 
@@ -128,6 +128,7 @@ def run(
     slots: int = typer.Option(None, help="GE slots (overrides config)"),
     members: bool = typer.Option(None, help="Members account (overrides config)"),
     csv_out: str = typer.Option(None, "--csv", help="Also write shortlist to CSV"),
+    journal: bool = typer.Option(True, help="Journal the shortlist to the DB for `flip grade`"),
 ):
     """Produce the ranked flip shortlist for this cycle."""
     cfg = _config(config, gold, slots, members)
@@ -135,6 +136,18 @@ def run(
     console.print(f"[dim]Evaluated {len(evaluated)} items; "
                   f"{sum(1 for c in evaluated if c.rejected is None)} passed filters.[/dim]")
     _print_shortlist(shortlist, sells, cfg)
+    if journal and shortlist:
+        run_ts = int(time.time())
+        with MarketStore(cfg.db_path) as store:
+            store.insert_suggestions(run_ts, [
+                {"item_id": c.id, "name": c.name, "buy_price": c.buy_price,
+                 "sell_price": c.sell_price, "qty": c.qty, "net_unit": c.net_unit,
+                 "e_profit": c.e_profit, "p_buy": c.p_fill_buy, "p_sell": c.p_fill_sell,
+                 "q": c.q, "horizon_hours": cfg.horizon_hours}
+                for c in shortlist
+            ])
+        console.print(f"[dim]Journaled {len(shortlist)} suggestions (run_ts={run_ts}); "
+                      f"grade after {cfg.horizon_hours:g}h with `flip grade`.[/dim]")
     if csv_out:
         with Path(csv_out).open("w", newline="") as f:
             w = csv.writer(f)
@@ -321,6 +334,71 @@ def collect(
         return
 
     asyncio.run(_collect(cfg, cfg.backfill_hours))
+
+
+@app.command()
+def grade(
+    config: str = typer.Option(None, "--config", "-c"),
+    since_hours: float = typer.Option(None, help="Only grade runs from the last N hours"),
+    csv_out: str = typer.Option(None, "--csv", help="Also write per-suggestion grades to CSV"),
+):
+    """Score past journaled suggestions against collected 5m data.
+
+    Requires `flip collect` to have coverage over each suggestion's horizon.
+    Shows per-suggestion outcomes plus predicted-vs-realized calibration.
+    """
+    from .grade import calibration_summary, grade_all
+
+    cfg = _config(config, None, None, None)
+    graded, pending = grade_all(cfg, since_hours=since_hours)
+    if not graded and not pending:
+        console.print("[yellow]No journaled suggestions found. Run `flip run` first.[/yellow]")
+        return
+
+    status_style = {"filled": "green", "buy_only": "yellow",
+                    "no_fill": "dim", "no_data": "red"}
+    table = Table(title="Suggestion grades (oldest first)")
+    for col in ("Run (UTC)", "Item", "Buy", "Sell", "Qty", "Status",
+                "P(buy)", "P(sell)", "E[profit]", "Realized", "Cov"):
+        table.add_column(col, justify="right" if col not in ("Item", "Status") else "left")
+    for g in graded:
+        s = g.sug
+        dt = datetime.fromtimestamp(s["run_ts"], tz=timezone.utc).strftime("%m-%d %H:%M")
+        table.add_row(
+            dt, s["name"], f"{s['buy_price']:,}", f"{s['sell_price']:,}", f"{s['qty']:,}",
+            f"[{status_style[g.status]}]{g.status}[/{status_style[g.status]}]",
+            f"{s['p_buy']:.0%}", f"{s['p_sell']:.0%}", _fmt_gp(s["e_profit"]),
+            _fmt_gp(g.realized_profit) if g.status != "no_data" else "-",
+            f"{g.coverage:.0%}")
+    console.print(table)
+
+    summ = calibration_summary(graded)
+    if summ["n"]:
+        console.print(
+            f"Calibration over {summ['n']} scored suggestions "
+            f"({summ['no_data']} lacked data):\n"
+            f"  P(buy):  predicted {summ['pred_p_buy']:.0%}  realized {summ['real_p_buy']:.0%}\n"
+            f"  P(sell|buy): predicted {summ['pred_p_sell']:.0%}  "
+            f"realized {summ['real_p_sell']:.0%}\n"
+            f"  Profit: expected {_fmt_gp(summ['expected_profit'])}  "
+            f"realized {_fmt_gp(summ['realized_profit'])} "
+            f"(buy_only rows use an end-of-horizon exit mark)")
+    if pending:
+        console.print(f"[dim]{len(pending)} suggestions still inside their horizon; "
+                      f"re-run later to grade them.[/dim]")
+
+    if csv_out:
+        with Path(csv_out).open("w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["run_ts", "item", "id", "buy", "sell", "qty", "status",
+                        "p_buy", "p_sell", "e_profit", "realized_profit", "coverage"])
+            for g in graded:
+                s = g.sug
+                w.writerow([s["run_ts"], s["name"], s["item_id"], s["buy_price"],
+                            s["sell_price"], s["qty"], g.status, s["p_buy"], s["p_sell"],
+                            round(s["e_profit"]), round(g.realized_profit),
+                            round(g.coverage, 3)])
+        console.print(f"[dim]Wrote {csv_out}[/dim]")
 
 
 @app.command()

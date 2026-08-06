@@ -63,6 +63,34 @@ Once the DB spans at least `lookback_hours + 2×horizon_hours`, run
 `flip backtest --source db` for a 5m-granularity replay — fully offline except
 the cached `/mapping` call.
 
+## Improvement loop
+
+Every `flip run` journals its shortlist into the DB (disable with
+`--no-journal`). Once a suggestion's horizon has elapsed — and `flip collect`
+has 5m coverage over it — grade it against what the market actually did:
+
+```sh
+uv run flip grade                        # per-suggestion outcomes + calibration
+uv run flip grade --since-hours 168      # last week only
+```
+
+`grade` replays each suggestion: did the bid side touch the suggested buy, and
+did the ask side then touch the suggested sell within the horizon? The summary
+compares predicted vs realized fill rates and expected vs realized profit —
+the objective signal for tuning.
+
+To close the loop, use the `/tune` skill in Claude Code:
+
+```
+/tune the Nature rune suggestion won't work — the buy is above anything it traded at today
+/tune                                    # no feedback: calibration-driven review
+```
+
+`/tune` logs your feedback in `tuning/feedback.md`, gathers evidence
+(`flip grade`, `flip explain`, backtests), makes one targeted change (a
+`config.yaml` knob or a strategy change in `flip/`), validates it with tests
+and a backtest, and records it in `tuning/CHANGELOG.md`.
+
 ## Tests
 
 ```sh
