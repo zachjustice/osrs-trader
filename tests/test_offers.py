@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from flip.offers import (
+    OfferImportError,
+    OfferStore,
+    import_offers,
+    load_plugin_file,
+    parse_plugin_json,
+)
+
+
+from conftest import plugin_json as _plugin_json
+
+
+# Per-file wrapper: this file's offers default to fully-populated timestamps
+# (`t`/`tradeStartedAt`) and slot 1, which the parse-mapping tests rely on --
+# genuinely different defaults than the shared `plugin_offer`, so kept local.
+def _offer(uuid, b=True, p=100, cqit=1, tqit=1, s=1, st="BOUGHT",
+           t=1_700_000_000_000, started=1_699_999_000_000, item_id=None):
+    o = {
+        "uuid": uuid, "b": b, "p": p, "cQIT": cqit, "tQIT": tqit,
+        "s": s, "st": st, "t": t, "tradeStartedAt": started,
+    }
+    if item_id is not None:
+        o["id"] = item_id
+    return o
+
+
+class TestParsePluginJson:
+    def test_field_mapping(self):
+        raw = _plugin_json({42: [_offer("u1", b=True, p=500, cqit=3, tqit=5, s=2,
+                                         st="CANCELLED_BUY", t=123, started=100, item_id=42)]})
+        offers = parse_plugin_json(raw)
+        assert len(offers) == 1
+        o = offers[0]
+        assert o == {
+            "uuid": "u1", "item_id": 42, "item_name": "Item 42", "is_buy": True,
+            "price": 500, "qty_filled": 3, "qty_total": 5, "slot": 2,
+            "state": "CANCELLED_BUY", "completed_at_ms": 123, "posted_at_ms": 100,
+        }
+
+    def test_missing_posted_at_is_none(self):
+        offer = _offer("u1")
+        del offer["tradeStartedAt"]
+        raw = _plugin_json({1: [offer]})
+        offers = parse_plugin_json(raw)
+        assert offers[0]["posted_at_ms"] is None
+
+    def test_sell_flag(self):
+        raw = _plugin_json({1: [_offer("u1", b=False, st="SOLD")]})
+        assert parse_plugin_json(raw)[0]["is_buy"] is False
+
+    def test_multiple_items_and_offers(self):
+        raw = _plugin_json({
+            1: [_offer("a"), _offer("b")],
+            2: [_offer("c")],
+        })
+        offers = parse_plugin_json(raw)
+        assert {o["uuid"] for o in offers} == {"a", "b", "c"}
+
+    def test_offer_missing_uuid_is_skipped(self):
+        # Finding 3: a malformed entry with no uuid must be skipped, not crash
+        # (it can't be upserted since uuid is the primary key).
+        good = _offer("good")
+        bad = _offer("bad")
+        del bad["uuid"]
+        raw = _plugin_json({1: [good, bad]})
+        offers = parse_plugin_json(raw)
+        assert [o["uuid"] for o in offers] == ["good"]
+
+    def test_import_tolerates_missing_uuid(self, tmp_path):
+        # End-to-end: a bad entry doesn't break startup import / POST /api/import.
+        bad = _offer("bad")
+        del bad["uuid"]
+        raw = _plugin_json({1: [_offer("good"), bad]})
+        live = tmp_path / "live.json"
+        live.write_text(json.dumps(raw))
+        with OfferStore(str(tmp_path / "m.db")) as store:
+            result = import_offers(store, live_path=str(live), backup_path="")
+            assert result["offers_processed"] == 1
+            assert {o["uuid"] for o in store.all_offers()} == {"good"}
+
+
+class TestOfferStoreUpsert:
+    def test_idempotent_reimport_no_duplicates(self, tmp_path):
+        db_path = str(tmp_path / "market.db")
+        raw = _plugin_json({1: [_offer("u1", st="BOUGHT")]})
+        offers = parse_plugin_json(raw)
+        with OfferStore(db_path) as store:
+            store.upsert_offers(offers, imported_at=1000)
+            store.upsert_offers(offers, imported_at=2000)
+            all_offers = store.all_offers()
+        assert len(all_offers) == 1
+        assert all_offers[0]["imported_at"] == 2000
+
+    def test_upsert_updates_state(self, tmp_path):
+        db_path = str(tmp_path / "market.db")
+        with OfferStore(db_path) as store:
+            buying = parse_plugin_json(_plugin_json({1: [_offer("u1", st="BUYING", cqit=0)]}))
+            store.upsert_offers(buying, imported_at=1000)
+
+            bought = parse_plugin_json(_plugin_json({1: [_offer("u1", st="BOUGHT", cqit=1)]}))
+            store.upsert_offers(bought, imported_at=2000)
+
+            rows = store.all_offers()
+        assert len(rows) == 1
+        assert rows[0]["state"] == "BOUGHT"
+        assert rows[0]["qty_filled"] == 1
+
+    def test_pruned_offer_persists(self, tmp_path):
+        """An offer present in one import but absent from a later one stays in the DB."""
+        db_path = str(tmp_path / "market.db")
+        with OfferStore(db_path) as store:
+            first = parse_plugin_json(_plugin_json({1: [_offer("u1"), _offer("u2")]}))
+            store.upsert_offers(first, imported_at=1000)
+
+            # Simulate the plugin pruning u1 from the live file: only u2 comes
+            # back on the next import.
+            second = parse_plugin_json(_plugin_json({1: [_offer("u2")]}))
+            store.upsert_offers(second, imported_at=2000)
+
+            uuids = {o["uuid"] for o in store.all_offers()}
+        assert uuids == {"u1", "u2"}
+
+    def test_in_flight_states_imported(self, tmp_path):
+        db_path = str(tmp_path / "market.db")
+        with OfferStore(db_path) as store:
+            offers = parse_plugin_json(_plugin_json({
+                1: [_offer("u1", st="BUYING"), _offer("u2", b=False, st="SELLING")],
+            }))
+            store.upsert_offers(offers, imported_at=1000)
+            states = {o["uuid"]: o["state"] for o in store.all_offers()}
+        assert states == {"u1": "BUYING", "u2": "SELLING"}
+
+
+class TestLoadPluginFile:
+    def test_missing_file_raises_clear_error(self, tmp_path):
+        with pytest.raises(OfferImportError, match="not found"):
+            load_plugin_file(str(tmp_path / "does_not_exist.json"))
+
+    def test_invalid_json_raises_clear_error(self, tmp_path):
+        bad = tmp_path / "bad.json"
+        bad.write_text("{not valid json")
+        with pytest.raises(OfferImportError, match="not valid JSON"):
+            load_plugin_file(str(bad))
+
+
+class TestImportOffers:
+    def test_import_live_and_backup_live_wins_on_conflict(self, tmp_path):
+        db_path = str(tmp_path / "market.db")
+        backup_path = tmp_path / "backup.json"
+        live_path = tmp_path / "live.json"
+
+        backup_path.write_text(json.dumps(_plugin_json({
+            1: [_offer("shared", st="BUYING", cqit=0), _offer("backup_only")],
+        })))
+        live_path.write_text(json.dumps(_plugin_json({
+            1: [_offer("shared", st="BOUGHT", cqit=1)],
+        })))
+
+        with OfferStore(db_path) as store:
+            result = import_offers(store, live_path=str(live_path), backup_path=str(backup_path))
+            offers = {o["uuid"]: o for o in store.all_offers()}
+
+        assert result["live_offer_count"] == 1
+        assert set(offers) == {"shared", "backup_only"}
+        # Live is imported after backup, so it wins the conflict.
+        assert offers["shared"]["state"] == "BOUGHT"
+
+    def test_missing_backup_is_skipped_not_fatal(self, tmp_path):
+        db_path = str(tmp_path / "market.db")
+        live_path = tmp_path / "live.json"
+        live_path.write_text(json.dumps(_plugin_json({1: [_offer("u1")]})))
+
+        with OfferStore(db_path) as store:
+            result = import_offers(
+                store, live_path=str(live_path),
+                backup_path=str(tmp_path / "no_such_backup.json"),
+            )
+            offers = store.all_offers()
+        assert result["offers_processed"] == 1
+        assert len(offers) == 1
+
+    def test_missing_live_file_raises(self, tmp_path):
+        db_path = str(tmp_path / "market.db")
+        with OfferStore(db_path) as store:
+            with pytest.raises(OfferImportError):
+                import_offers(store, live_path=str(tmp_path / "missing.json"), backup_path=None)
+
+    def test_reimport_is_idempotent(self, tmp_path):
+        db_path = str(tmp_path / "market.db")
+        live_path = tmp_path / "live.json"
+        live_path.write_text(json.dumps(_plugin_json({
+            1: [_offer("u1"), _offer("u2")],
+        })))
+
+        with OfferStore(db_path) as store:
+            import_offers(store, live_path=str(live_path), backup_path=None)
+            import_offers(store, live_path=str(live_path), backup_path=None)
+            offers = store.all_offers()
+        assert len(offers) == 2

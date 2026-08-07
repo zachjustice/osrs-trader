@@ -91,6 +91,24 @@ To close the loop, use the `/tune` skill in Claude Code:
 `config.yaml` knob or a strategy change in `flip/`), validates it with tests
 and a backtest, and records it in `tuning/CHANGELOG.md`.
 
+## Web UI
+
+`flip web` serves a small React trade-log SPA (built into `web/dist`, which is
+gitignored) alongside its API. Build the frontend once, then start the server:
+
+```sh
+cd web && npm install && npm run build && cd ..
+uv run flip web                          # http://127.0.0.1:8000
+uv run flip web -c config.yaml           # tax rules from your config
+uv run flip web --db-path data/other.db  # explicit DB overrides config
+```
+
+On startup it imports the Flipping Utilities plugin JSON
+(`~/.runelite/flipping/manysmolbear.json` plus its `.backup.json`) into
+`ge_offers` and derives the FIFO flip log at read time. The Refresh button
+re-imports and re-fetches. If `web/dist` is missing, `flip web` still starts
+but serving `/` returns a 500 telling you to run `npm run build`.
+
 ## Tests
 
 ```sh

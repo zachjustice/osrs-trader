@@ -7,6 +7,8 @@ from pathlib import Path
 
 import yaml
 
+from .tax import DEFAULT_EXEMPT_IDS
+
 
 @dataclass
 class Holding:
@@ -57,11 +59,15 @@ class Config:
     drift_window_hours: float = 48.0      # trend window for the drift guard
     max_per_category: int = 3
 
-    # GE tax (verify against the wiki)
+    # GE tax (verify against the wiki). Exemptions are id-keyed so the
+    # suggestion engine and the web P/L agree; see flip.tax.DEFAULT_EXEMPT_IDS
+    # for the wiki-researched id<->name mapping this default is drawn from.
     tax_rate: float = 0.02
     tax_cap_per_item: int = 5_000_000
     tax_min_price: int = 50
-    tax_exempt_item_ids: list[int] = field(default_factory=lambda: [13190])  # Old school bond
+    tax_exempt_item_ids: list[int] = field(
+        default_factory=lambda: list(DEFAULT_EXEMPT_IDS)
+    )
 
     blacklist_ids: list[int] = field(default_factory=list)
 

@@ -1,0 +1,270 @@
+"""SQLite storage + import for Flipping Utilities' raw GE offer ledger.
+
+Source: the RuneLite Flipping Utilities plugin's per-account JSON dump
+(default `~/.runelite/flipping/manysmolbear.json`, plus a `.backup.json`
+sibling). Offers are upserted by their plugin-assigned `uuid` so pruning on
+the plugin side (it trims old history from the live file) never loses data
+already imported — the backup file is the plugin's own older snapshot and is
+imported first so the live file's fresher state wins on conflicting uuids.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+DEFAULT_LIVE_PATH = "~/.runelite/flipping/manysmolbear.json"
+DEFAULT_BACKUP_PATH = "~/.runelite/flipping/manysmolbear.backup.json"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS ge_offers (
+    uuid              TEXT PRIMARY KEY,
+    item_id           INTEGER NOT NULL,
+    item_name         TEXT NOT NULL,
+    is_buy            INTEGER NOT NULL,
+    price             INTEGER NOT NULL,
+    qty_filled        INTEGER NOT NULL,
+    qty_total         INTEGER NOT NULL,
+    slot              INTEGER,
+    state             TEXT NOT NULL,
+    completed_at_ms   INTEGER,
+    posted_at_ms      INTEGER,
+    imported_at       INTEGER NOT NULL
+) WITHOUT ROWID;
+"""
+
+# Phase 6: manual reclassification, keyed by offer uuid. Lives in the same
+# market.db file but a distinct table so `import_offers` (which only touches
+# ge_offers) never clears it -- overrides survive re-imports and restarts.
+# `override` is CHECK-constrained to the two valid classifications; clearing an
+# override deletes the row (absence == default heuristic classification).
+OVERRIDE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS flip_overrides (
+    uuid        TEXT PRIMARY KEY,
+    override    TEXT NOT NULL CHECK (override IN ('not_flip', 'force_flip')),
+    updated_at  INTEGER NOT NULL
+) WITHOUT ROWID;
+"""
+
+VALID_OVERRIDES = ("not_flip", "force_flip")
+
+
+class OfferImportError(RuntimeError):
+    """Raised when the plugin JSON can't be read or parsed."""
+
+
+class _SqliteStore:
+    """Shared SQLite connect/WAL/mkdir/context-manager boilerplate.
+
+    Subclasses set `_schema` (a `CREATE TABLE IF NOT EXISTS ...` script run on
+    open). Deliberately scoped to this module's stores (OfferStore /
+    OverrideStore) -- `flip/store.py`'s MarketStore predates this and other code
+    depends on it, so it is left untouched.
+    """
+
+    _schema: str = ""
+
+    def __init__(self, db_path: str = "data/market.db"):
+        self.db_path = db_path
+        path = Path(db_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(db_path)
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        if self._schema:
+            self.conn.executescript(self._schema)
+            self.conn.commit()
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+class OfferStore(_SqliteStore):
+    """Owns the `ge_offers` table in the shared market.db SQLite file."""
+
+    _schema = SCHEMA
+
+    def upsert_offers(self, offers: list[dict], imported_at: int) -> int:
+        """Upsert by uuid. Returns the number of offers processed."""
+        if not offers:
+            return 0
+        rows = [
+            (
+                o["uuid"],
+                o["item_id"],
+                o["item_name"],
+                1 if o["is_buy"] else 0,
+                o["price"],
+                o["qty_filled"],
+                o["qty_total"],
+                o.get("slot"),
+                o["state"],
+                o.get("completed_at_ms"),
+                o.get("posted_at_ms"),
+                imported_at,
+            )
+            for o in offers
+        ]
+        self.conn.executemany(
+            """INSERT INTO ge_offers
+               (uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,
+                slot, state, completed_at_ms, posted_at_ms, imported_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(uuid) DO UPDATE SET
+                 item_id = excluded.item_id,
+                 item_name = excluded.item_name,
+                 is_buy = excluded.is_buy,
+                 price = excluded.price,
+                 qty_filled = excluded.qty_filled,
+                 qty_total = excluded.qty_total,
+                 slot = excluded.slot,
+                 state = excluded.state,
+                 completed_at_ms = excluded.completed_at_ms,
+                 posted_at_ms = excluded.posted_at_ms,
+                 imported_at = excluded.imported_at""",
+            rows,
+        )
+        self.conn.commit()
+        return len(rows)
+
+    def all_offers(self) -> list[dict]:
+        cur = self.conn.execute(
+            """SELECT uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,
+                      slot, state, completed_at_ms, posted_at_ms, imported_at
+               FROM ge_offers
+               ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC"""
+        )
+        cols = [c[0] for c in cur.description]
+        return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+    def offer_exists(self, uuid: str) -> bool:
+        cur = self.conn.execute(
+            "SELECT 1 FROM ge_offers WHERE uuid = ? LIMIT 1", (uuid,)
+        )
+        return cur.fetchone() is not None
+
+
+class OverrideStore(_SqliteStore):
+    """Owns the `flip_overrides` table in the shared market.db SQLite file.
+
+    Separate from OfferStore so that `import_offers` (OfferStore-only) can never
+    touch overrides -- they persist across re-imports and server restarts.
+    """
+
+    _schema = OVERRIDE_SCHEMA
+
+    def set_override(self, uuid: str, override: str | None, updated_at: int) -> None:
+        """Set or clear an override. `override=None` deletes the row (restores
+        the default heuristic classification). Invalid values raise ValueError.
+        """
+        if override is None:
+            self.conn.execute("DELETE FROM flip_overrides WHERE uuid = ?", (uuid,))
+            self.conn.commit()
+            return
+        if override not in VALID_OVERRIDES:
+            raise ValueError(f"Invalid override {override!r}; expected one of {VALID_OVERRIDES} or null")
+        self.conn.execute(
+            """INSERT INTO flip_overrides (uuid, override, updated_at)
+               VALUES (?, ?, ?)
+               ON CONFLICT(uuid) DO UPDATE SET
+                 override = excluded.override,
+                 updated_at = excluded.updated_at""",
+            (uuid, override, updated_at),
+        )
+        self.conn.commit()
+
+    def all_overrides(self) -> dict[str, str]:
+        """Return `{uuid: override}` for every stored override."""
+        cur = self.conn.execute("SELECT uuid, override FROM flip_overrides")
+        return {row[0]: row[1] for row in cur.fetchall()}
+
+    def not_flip_uuids(self) -> set[str]:
+        """The uuids marked `not_flip` -- the exclusion set for match_offers."""
+        cur = self.conn.execute(
+            "SELECT uuid FROM flip_overrides WHERE override = 'not_flip'"
+        )
+        return {row[0] for row in cur.fetchall()}
+
+
+def parse_plugin_json(raw: dict) -> list[dict]:
+    """Flatten a Flipping Utilities dump's `trades` into offer records.
+
+    `trades` is a list of per-item entries; each carries `id` (item id),
+    `name`, and `h.sO` (a list of individual offer records). Offer record
+    keys: `uuid` (stable id), `b` (bool, true=buy), `p` (price), `t`
+    (completion/last-update ms), `cQIT` (qty filled in this transaction),
+    `tQIT` (total qty for the trade), `s` (slot), `st` (state),
+    `tradeStartedAt` (posted ms; sometimes absent).
+    """
+    out: list[dict] = []
+    for trade in raw.get("trades", []):
+        item_id = trade.get("id")
+        item_name = trade.get("name", "")
+        for offer in trade.get("h", {}).get("sO", []):
+            uuid = offer.get("uuid")
+            if not uuid:
+                # A malformed/incomplete offer with no stable id can't be
+                # upserted (uuid is the primary key); skip it rather than
+                # crash the whole import.
+                continue
+            out.append({
+                "uuid": uuid,
+                "item_id": offer.get("id", item_id),
+                "item_name": item_name,
+                "is_buy": bool(offer.get("b")),
+                "price": offer.get("p", 0),
+                "qty_filled": offer.get("cQIT", 0),
+                "qty_total": offer.get("tQIT", 0),
+                "slot": offer.get("s"),
+                "state": offer.get("st", ""),
+                "completed_at_ms": offer.get("t"),
+                "posted_at_ms": offer.get("tradeStartedAt"),
+            })
+    return out
+
+
+def load_plugin_file(path: str) -> dict:
+    expanded = Path(path).expanduser()
+    if not expanded.exists():
+        raise OfferImportError(f"Plugin file not found: {expanded}")
+    try:
+        return json.loads(expanded.read_text())
+    except json.JSONDecodeError as exc:
+        raise OfferImportError(f"Plugin file is not valid JSON: {expanded} ({exc})") from exc
+
+
+def import_offers(
+    store: OfferStore,
+    live_path: str = DEFAULT_LIVE_PATH,
+    backup_path: str | None = DEFAULT_BACKUP_PATH,
+    imported_at: int | None = None,
+) -> dict:
+    """Import backup then live plugin JSON (live wins on conflicting uuids).
+
+    The backup file is optional and silently skipped if missing (it may not
+    exist on a fresh plugin install). The live file is required; a missing or
+    unreadable live file raises OfferImportError.
+    """
+    import time
+
+    if imported_at is None:
+        imported_at = int(time.time())
+
+    total = 0
+    if backup_path:
+        backup_file = Path(backup_path).expanduser()
+        if backup_file.exists():
+            backup_raw = load_plugin_file(backup_path)
+            total += store.upsert_offers(parse_plugin_json(backup_raw), imported_at)
+
+    live_raw = load_plugin_file(live_path)
+    live_offers = parse_plugin_json(live_raw)
+    total += store.upsert_offers(live_offers, imported_at)
+
+    return {"imported_at": imported_at, "offers_processed": total, "live_offer_count": len(live_offers)}

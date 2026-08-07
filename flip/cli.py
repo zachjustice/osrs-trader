@@ -422,5 +422,37 @@ def backtest(
     asyncio.run(run_backtest(cfg, console, top_n, source=source))
 
 
+@app.command()
+def web(
+    config: str = typer.Option(None, "--config", "-c", help="YAML config file"),
+    host: str = typer.Option("127.0.0.1", help="Bind host"),
+    port: int = typer.Option(8000, help="Bind port"),
+    db_path: str = typer.Option(
+        None, "--db-path",
+        help="SQLite DB path (overrides config.db_path; default data/market.db)"),
+    plugin_file: str = typer.Option(
+        None, help="Path to the Flipping Utilities live JSON "
+                    "(default ~/.runelite/flipping/manysmolbear.json)"),
+    backup_file: str = typer.Option(
+        None, help="Path to the Flipping Utilities backup JSON "
+                    "(default ~/.runelite/flipping/manysmolbear.backup.json); "
+                    "pass '' to skip"),
+):
+    """Start the flip trade-log web app (FastAPI + built React SPA)."""
+    import uvicorn
+
+    from .offers import DEFAULT_BACKUP_PATH, DEFAULT_LIVE_PATH
+    from .web import create_app
+
+    cfg = _config(config, None, None, None)
+    db = db_path or cfg.db_path  # explicit --db-path wins over config
+    live = plugin_file or DEFAULT_LIVE_PATH
+    backup = DEFAULT_BACKUP_PATH if backup_file is None else (backup_file or None)
+
+    web_app = create_app(db_path=db, live_path=live, backup_path=backup, config=cfg)
+    console.print(f"[dim]Serving on http://{host}:{port} — plugin file: {live}[/dim]")
+    uvicorn.run(web_app, host=host, port=port)
+
+
 if __name__ == "__main__":
     app()
