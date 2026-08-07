@@ -1,7 +1,14 @@
 import pytest
 
 from flip.config import Config
-from flip.pipeline import Candidate, allocate, categorize, clean_series, prefilter
+from flip.pipeline import (
+    Candidate,
+    allocate,
+    categorize,
+    clean_series,
+    evaluate_item,
+    prefilter,
+)
 
 
 def make_5m_series(now, hours=24, low=100, high=110, low_vol=50, high_vol=50):
@@ -112,6 +119,131 @@ class TestCleanSeries:
         series[100]["lowPriceVolume"] = 100_000
         cleaned = clean_series(series, Config(), now=now)
         assert cleaned.max_bucket_vol_frac > 0.9
+
+
+class TestImpactFreeSizing:
+    """qty floor for small orders (impact_free_units) vs participation sizing."""
+
+    NOW = 1_752_000_000
+
+    def _evaluate(self, cfg, low_vol, high_vol, limit=8):
+        # Wide 4k spread so the item survives edge/tax checks regardless of vol.
+        series = make_5m_series(self.NOW, low=40_000, high=44_000,
+                                low_vol=low_vol, high_vol=high_vol)
+        cleaned = clean_series(series, cfg, now=self.NOW)
+        item = {"id": 1, "name": "Test shield", "limit": limit}
+        latest = {"high": 44_000, "highTime": self.NOW,
+                  "low": 40_000, "lowTime": self.NOW}
+        return evaluate_item(item, cleaned, [], latest, cfg, now=self.NOW)
+
+    def test_low_flow_gear_gets_full_flow_not_zero(self):
+        # 1 unit/bucket = 12 units of flow per 1h horizon; participation 0.01
+        # → 0.12 → int 0 pre-floor. With the floor, size to min(flow=12, 8)=8,
+        # capped at limit 8.
+        cfg = Config(participation=0.01, impact_free_units=8, horizon_hours=1.0)
+        cand = self._evaluate(cfg, low_vol=1, high_vol=1)
+        assert cand.qty == 8
+        assert ("min_qty", True, "qty=8") in cand.checks
+
+    def test_floor_disabled_restores_participation_only(self):
+        cfg = Config(participation=0.01, impact_free_units=0, horizon_hours=1.0)
+        cand = self._evaluate(cfg, low_vol=1, high_vol=1)
+        assert cand.qty == 0
+        assert ("min_qty", False, "qty=0") in cand.checks
+
+    def test_commodity_sizing_unchanged(self):
+        # 50/bucket = 600 units over the 1h horizon; participation 0.1 → 60
+        # dominates the 8-unit floor.
+        cfg = Config(participation=0.10, impact_free_units=8, horizon_hours=1.0,
+                     recency_half_life_hours=0)
+        cand = self._evaluate(cfg, low_vol=50, high_vol=50, limit=1000)
+        assert cand.qty == 60
+
+    def test_no_flow_still_sizes_zero(self):
+        # Volume-0 buckets are dropped in cleaning: no capturable flow at all,
+        # so the floor must not conjure size out of nothing.
+        cfg = Config(participation=0.10, impact_free_units=8, min_coverage=0.0)
+        series = make_5m_series(self.NOW, low=40_000, high=44_000,
+                                low_vol=0, high_vol=0)
+        cleaned = clean_series(series, Config(), now=self.NOW)
+        item = {"id": 1, "name": "Test shield", "limit": 8}
+        cand = evaluate_item(item, cleaned, [], None, cfg, now=self.NOW)
+        assert cand.qty == 0
+
+
+class TestSparseOUFallback:
+    """Mean-reversion fit falls back to 1h mids when 5m mids are sparse."""
+
+    NOW = 1_752_000_000
+
+    def _sparse_cleaned(self, cfg):
+        # Bid and ask never share a bucket → zero 5m mids, always sparse.
+        series = []
+        n = int(24 * 12)
+        for i in range(n):
+            b = {"timestamp": int(self.NOW - (n - i) * 300),
+                 "avgLowPrice": None, "lowPriceVolume": 0,
+                 "avgHighPrice": None, "highPriceVolume": 0}
+            if i % 2 == 0:
+                b["avgLowPrice"], b["lowPriceVolume"] = 40_000, 2
+            else:
+                b["avgHighPrice"], b["highPriceVolume"] = 44_000, 2
+            series.append(b)
+        return clean_series(series, cfg, now=self.NOW)
+
+    def _series_1h(self, mids):
+        return [{"timestamp": int(self.NOW - (len(mids) - i) * 3600),
+                 "avgHighPrice": m + 1000, "avgLowPrice": m - 1000,
+                 "highPriceVolume": 10, "lowPriceVolume": 10}
+                for i, m in enumerate(mids)]
+
+    def _evaluate(self, cfg, series_1h):
+        cleaned = self._sparse_cleaned(cfg)
+        assert len(cleaned.mid) == 0
+        item = {"id": 1, "name": "Test shield", "limit": 70}
+        latest = {"high": 44_000, "highTime": self.NOW,
+                  "low": 40_000, "lowTime": self.NOW}
+        return evaluate_item(item, cleaned, series_1h, latest, cfg, now=self.NOW)
+
+    def test_sparse_rangebound_passes_on_1h_fit(self):
+        # Mean-reverting hourly mids: 6h-period oscillation around 42k
+        # (AR(1) fit sees β = cos ω − 1 ≈ −0.5; pure ping-pong would give
+        # β = −2, which ou_half_life rightly rejects as degenerate).
+        import math
+        mids = [42_000 + 1500 * math.sin(2 * math.pi * i / 6) for i in range(48)]
+        cand = self._evaluate(Config(), self._series_1h(mids))
+        checks = dict((n, (ok, d)) for n, ok, d in cand.checks)
+        ok, detail = checks["mean_reversion"]
+        assert ok and "1h fit" in detail
+        assert cand.half_life_h is not None
+
+    def test_sparse_trending_still_rejected(self):
+        # Steady 0.5%/h decline: no reversion on the 1h fit either.
+        mids = [50_000 - 250 * i for i in range(48)]
+        cand = self._evaluate(Config(), self._series_1h(mids))
+        checks = dict((n, (ok, d)) for n, ok, d in cand.checks)
+        ok, detail = checks["mean_reversion"]
+        assert not ok and "1h fit" in detail
+
+    def test_dense_5m_still_uses_5m_fit(self):
+        cfg = Config()
+        series = make_5m_series(self.NOW, low=40_000, high=44_000,
+                                low_vol=5, high_vol=5)
+        # Oscillate the levels (6-bucket period) so the 5m mid mean-reverts.
+        import math
+        for i, b in enumerate(series):
+            bump = int(500 * math.sin(2 * math.pi * i / 6))
+            b["avgLowPrice"] += bump
+            b["avgHighPrice"] += bump
+        cleaned = clean_series(series, cfg, now=self.NOW)
+        assert len(cleaned.mid) >= cfg.ou_sparse_min_mids
+        item = {"id": 1, "name": "Test shield", "limit": 70}
+        latest = {"high": 44_000, "highTime": self.NOW,
+                  "low": 40_000, "lowTime": self.NOW}
+        cand = evaluate_item(item, cleaned, [], latest, cfg, now=self.NOW)
+        checks = dict((n, (ok, d)) for n, ok, d in cand.checks)
+        ok, detail = checks["mean_reversion"]
+        assert ok and "5m fit" in detail
 
 
 class TestAllocate:

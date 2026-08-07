@@ -216,11 +216,26 @@ def evaluate_item(
                f"max bucket = {cleaned.max_bucket_vol_frac:.0%} of window volume")
 
     # -- mean reversion ------------------------------------------------------
-    hl = ou_half_life(cleaned.mid, BUCKET_5M_HOURS)
+    # The 5m mid only exists where both sides traded in the same bucket; on
+    # illiquid items that leaves a few points with multi-hour gaps that
+    # np.diff would treat as adjacent 5-minute steps — a structurally invalid
+    # AR(1). Below ou_sparse_min_mids, fit on the 1h mid series instead:
+    # hourly buckets aggregate ~12x more trades, so both sides are almost
+    # always present and steps are genuinely adjacent.
+    if len(cleaned.mid) >= cfg.ou_sparse_min_mids:
+        hl, ou_src = ou_half_life(cleaned.mid, BUCKET_5M_HOURS), "5m"
+    else:
+        mid_1h = np.array([(b["avgHighPrice"] + b["avgLowPrice"]) / 2
+                           for b in series_1h
+                           if b.get("avgHighPrice") and b.get("avgLowPrice")],
+                          dtype=float)
+        if len(mid_1h):
+            mid_1h = mid_1h[hampel_mask(mid_1h, cfg.hampel_window, cfg.hampel_k)]
+        hl, ou_src = ou_half_life(mid_1h, 1.0), "1h"
     cand.half_life_h = hl
     cand.check("mean_reversion", hl is not None,
-               "β >= 0 or too little data (trending / random walk)" if hl is None
-               else f"half-life {hl:.2f}h")
+               f"β >= 0 or too little data (trending / random walk; {ou_src} fit)"
+               if hl is None else f"half-life {hl:.2f}h ({ou_src} fit)")
     if hl is not None:
         cand.check("half_life", hl <= cfg.horizon_hours,
                    f"{hl:.2f}h vs horizon {cfg.horizon_hours}h")
@@ -260,7 +275,14 @@ def evaluate_item(
         # volume / decayed grid weight = recency-weighted volume per bucket.
         cap_buy = capturable_volume(cleaned.bid_prices, cleaned.bid_vols * w_bid, buy, "buy")
         cap_sell = capturable_volume(cleaned.ask_prices, cleaned.ask_vols * w_ask, sell, "sell")
-        flow_qty = cfg.participation * min(cap_buy, cap_sell) / w_grid * buckets_in_horizon
+        full_flow = min(cap_buy, cap_sell) / w_grid * buckets_in_horizon
+        # Participation guards against moving the market, which is an issue of
+        # absolute size, not share: a handful of gear units is invisible to the
+        # book even if it's 100% of that hour's flow. Below impact_free_units,
+        # size up to the thinner side's full capturable flow; the participation
+        # fraction only binds beyond that. No flow at the level still means 0.
+        flow_qty = max(cfg.participation * full_flow,
+                       min(full_flow, cfg.impact_free_units))
         qty = int(min(cand.limit, flow_qty))
         ev = net * qty * p_buy * p_sell
         if best is None or ev > best[0]:

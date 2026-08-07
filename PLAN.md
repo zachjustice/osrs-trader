@@ -96,6 +96,8 @@ half_life = -ln(2) / ln(1 + β)        (in bucket units → convert to hours)
 
 This is the standard pairs-trading mean-reversion estimator, and it directly answers the operator's real question ("will this come back within a couple of hours?") in *time units* rather than a vague volatility number.
 
+**Sparse-series fallback.** The 5m mid only exists where both sides traded in the same bucket. On illiquid items that leaves a few points separated by multi-hour gaps, and differencing them as if adjacent makes the AR(1) structurally invalid — it reads a rangebound-but-thin item as trending. Below `ou_sparse_min_mids` (default 24) same-bucket 5m mids, fit the same model on the **1h mid series** instead (hourly buckets aggregate ~12× more trades, so both sides are almost always present and steps are genuinely adjacent). The half-life gate itself is unchanged; only the estimator's data source adapts to liquidity.
+
 **(c) Choosing q by expected value, not by taste.**
 
 For each item, grid-search q over {0.10, 0.20, 0.30, 0.40, 0.50} and pick the q maximizing expected profit (§2.4). This is why the tool beats eyeballing: it prices the trade-off between margin and fill probability explicitly instead of guessing.
@@ -116,7 +118,7 @@ P_fill_sell = 1 - (1 - p_sell_bucket) ^ (buckets_in_horizon × ρ)
 
 `ρ` (default **0.6**) is a haircut for serial correlation — touches cluster, so consecutive buckets are not independent draws. Do not omit it; without it, fill probabilities are wildly optimistic.
 
-**Quantity.** `qty = min(buy_limit, participation × lowPriceVolume_over_horizon)`, with `participation` default **0.10** — never assume you can absorb more than ~10% of one side's flow without moving the price.
+**Quantity.** `qty = min(buy_limit, max(participation × flow, min(flow, impact_free_units)))`, where `flow` is the thinner side's capturable volume over the horizon. `participation` (default **0.10**) guards against moving the price — but market impact is a function of absolute size, not flow share, so orders up to `impact_free_units` (default **8**, roughly one gear buy limit) may size to the full capturable flow. This keeps 10%-of-flow sizing for commodities while not zeroing out low-volume high-value gear whose few units per hour are invisible to the book. No flow at the level still sizes to 0.
 
 **Profit.**
 

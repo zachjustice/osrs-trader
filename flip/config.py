@@ -27,6 +27,10 @@ class Config:
                                       # lets wide-spread low-volume items through
     min_edge: float = 0.02
     participation: float = 0.10
+    impact_free_units: int = 8            # orders this small don't move the book:
+                                          # size up to full capturable flow (not
+                                          # participation×flow) below this many
+                                          # units; 0 disables the floor
     max_position_frac: float = 0.35
     cash_reserve_frac: float = 0.15
     min_profit_per_slot: int = 50_000
@@ -34,6 +38,10 @@ class Config:
 
     # fill model
     rho: float = 0.6                      # serial-correlation haircut on touch prob
+    ou_sparse_min_mids: int = 24          # fewer same-bucket 5m mids than this →
+                                          # fit the OU half-life on 1h mids
+                                          # instead (sparse 5m fits are invalid:
+                                          # gaps get treated as adjacent steps)
     q_grid: list[float] = field(default_factory=lambda: [0.10, 0.20, 0.30, 0.40, 0.50])
     recency_half_life_hours: float = 8.0  # decay for levels/fill estimates; 0 = flat window
 
