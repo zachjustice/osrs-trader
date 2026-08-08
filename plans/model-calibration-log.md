@@ -147,4 +147,16 @@ censor-safe masks internally), so the caller passes one
 - Current baseline gap count logged here: **13 gaps as of 2026-08-08 23:00 UTC** (cron-era tail end; launchd takes over from now).
 - The `--strict` flag can be added to CI/monitoring to alert if collection degrades again.
 
+**Addendum (2026-08-08, same day, ~13:10 UTC)**: correction — the "23:00 UTC"
+time above was wrong; the 13-gap reading was taken ~11:55 UTC. After loading
+the launchd agent (StartInterval jobs fire once at load) and one manual
+`flip collect` (24h backfill self-heal), `flip collect --status` now shows
+**0 gaps in last 24h** and `--strict` exits 0. This does not yet satisfy the
+acceptance gate — that requires 0 gaps a day *later* (2026-08-09) to prove
+launchd survives sleep/wake cycles; the recheck is still owed. Note also that
+this phase's file changes were committed in e137d3b together with Phase 1's
+(concurrent agents, shared staging); the Phase 5 diff there is `flip/cli.py`
+(collect command only), `tests/test_cli_collect.py` (TestCollectStrict),
+README's "Collecting 5m data" section, and the log entries.
+
 ---
