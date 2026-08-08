@@ -4,6 +4,15 @@ OSRS Grand Exchange flip research CLI. Outputs a short, ranked shortlist of
 items to flip this cycle with concrete buy/sell prices and quantities.
 Research only — you place every offer by hand. See `PLAN.md` for the model.
 
+The model splits the trade into two windows: a **buy window** (`horizon_hours`,
+default 4 — how long a buy offer sits before you revisit) and a longer **sell
+window** (`sell_window_hours`, default 36 — how long the sell may take after the
+buy fills). It measures the sequential round-trip fill directly (P(buy), then
+P(sell|buy) within the sell window), haircuts both to a lower confidence bound,
+and ranks by expected **gp per slot-hour** — GE slots are the binding
+constraint, so a fast modest flip can beat a slow fat one. The shortlist shows
+`gp/slot-hr` and the expected `Hold` (buy→sell) alongside E[profit].
+
 ## Setup
 
 ```sh
@@ -101,18 +110,22 @@ the cached `/mapping` call.
 ## Improvement loop
 
 Every `flip run` journals its shortlist into the DB (disable with
-`--no-journal`). Once a suggestion's horizon has elapsed — and `flip collect`
-has 5m coverage over it — grade it against what the market actually did:
+`--no-journal`), including the `sell_window_hours` it was scored under and the
+predicted `expected_hold_h`. Once a suggestion's `horizon + sell_window` has
+elapsed — and `flip collect` has 5m coverage over it — grade it against what the
+market actually did:
 
 ```sh
 uv run flip grade                        # per-suggestion outcomes + calibration
 uv run flip grade --since-hours 168      # last week only
 ```
 
-`grade` replays each suggestion: did the bid side touch the suggested buy, and
-did the ask side then touch the suggested sell within the horizon? The summary
-compares predicted vs realized fill rates and expected vs realized profit —
-the objective signal for tuning.
+`grade` replays each suggestion: did the bid side touch the suggested buy within
+the buy window, and did the ask side then touch the suggested sell within the
+sell window after that? (Old rows journaled before the two-window split have no
+stored sell window and fall back to `horizon_hours`.) The summary compares
+predicted vs realized fill rates, expected vs realized profit, and predicted vs
+realized hold — the objective signal for tuning.
 
 To close the loop, use the `/tune` skill in Claude Code:
 

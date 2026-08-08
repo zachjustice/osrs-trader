@@ -142,6 +142,74 @@ def test_grade_all_pending_until_two_horizons(tmp_path):
     assert not pending and graded[0].status == "filled"
 
 
+def test_grade_honors_stored_sell_window():
+    # Buy touches at bucket 2; sell touches at bucket 30 (=2.5h). With
+    # horizon 1h the sell would be out of a 1h sell window, but a stored
+    # sell_window_hours of 4h (48 buckets) covers it → filled.
+    series = []
+    for i in range(48):
+        kw = {"low": 105, "high": 108, "low_vol": 1, "high_vol": 1}
+        if i == 2:
+            kw = {"low": 99, "low_vol": 5}
+        elif i == 30:
+            kw = {"high": 112, "high_vol": 5}
+        series.append(_bucket(i, **kw))
+    # With the stored 4h sell window → filled.
+    g = grade_suggestion(_sug(sell_window_hours=4.0), series, Config())
+    assert g.status == "filled"
+    assert g.sell_touch_ts == RUN_TS + 30 * BUCKET_SECONDS
+    # With only a 1h sell window (NULL fallback = horizon) → buy_only (sell out
+    # of the 1h window after the bucket-2 buy).
+    g2 = grade_suggestion(_sug(), series, Config())
+    assert g2.status == "buy_only"
+
+
+def test_grade_null_sell_window_falls_back_to_horizon():
+    # No stored sell_window_hours (NULL) → sell window is horizon_hours (1h).
+    series = _full_window(
+        lambda i: {"low": 99, "low_vol": 5} if i == 2
+        else {"high": 112, "high_vol": 5} if i == 6
+        else {"low": 105, "high": 108, "low_vol": 1, "high_vol": 1})
+    sug = _sug()
+    assert "sell_window_hours" not in sug
+    g = grade_suggestion(sug, series, Config())
+    assert g.status == "filled"
+
+
+def test_grade_all_pending_until_horizon_plus_sell_window(tmp_path):
+    cfg = Config(db_path=str(tmp_path / "m.db"))
+    # horizon 1h, sell window 4h → gradeable at run_ts + 5h.
+    sug = _sug(sell_window_hours=4.0)
+    with MarketStore(cfg.db_path) as store:
+        store.insert_suggestions(RUN_TS, [sug])
+        for i in range(60):
+            store.insert_window(RUN_TS + i * BUCKET_SECONDS, {
+                "561": {"avgLowPrice": 99 if i == 2 else 105,
+                        "avgHighPrice": 112 if i == 6 else 108,
+                        "lowPriceVolume": 5, "highPriceVolume": 5}})
+    # At run_ts + 4h (past horizon, before horizon+sell_window=5h) → pending.
+    graded, pending = grade_all(cfg, now=RUN_TS + 4 * 3600)
+    assert len(pending) == 1 and not graded
+    # At run_ts + 5h → gradeable.
+    graded, pending = grade_all(cfg, now=RUN_TS + 5 * 3600)
+    assert not pending and graded[0].status == "filled"
+
+
+def test_calibration_summary_reports_hold():
+    # A filled row with a journaled expected_hold_h; realized hold is the
+    # buy→sell gap. Grade summary exposes both medians.
+    series = _full_window(
+        lambda i: {"low": 99, "low_vol": 5} if i == 2
+        else {"high": 112, "high_vol": 5} if i == 6
+        else {"low": 105, "high": 108, "low_vol": 1, "high_vol": 1})
+    from flip.grade import calibration_summary
+    g = grade_suggestion(_sug(expected_hold_h=0.5), series, Config())
+    summ = calibration_summary([g])
+    # Realized hold = (bucket 6 - bucket 2) = 4 buckets = 20 min = 0.333h.
+    assert summ["pred_hold_h"] == pytest.approx(0.5)
+    assert summ["real_hold_h"] == pytest.approx(4 * BUCKET_SECONDS / 3600.0)
+
+
 def test_suggestions_round_trip(tmp_path):
     cfg = Config(db_path=str(tmp_path / "m.db"))
     with MarketStore(cfg.db_path) as store:

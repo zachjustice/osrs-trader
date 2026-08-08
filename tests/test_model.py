@@ -308,6 +308,69 @@ class TestRoundTripFraction:
         assert ncond == 0
 
 
+BUCKET_1H = 3600
+
+
+class TestRoundTripFraction1h:
+    """Phase 3: the round-trip estimator runs on the 1h series for long sell
+    windows. The math is bucket_seconds-agnostic, so a rangebound 1h series with
+    a wide sell window should give a positive conditional and a plausible hold."""
+
+    def test_1h_granularity_round_trip(self):
+        # 48 hourly buckets, rangebound: bid dips to buy every other hour, ask
+        # clears sell every other hour. sell window 6h = 6 hourly buckets.
+        n = 48
+        ts = _regular(n, bucket=BUCKET_1H)
+        bid = np.array([95.0 if i % 2 == 0 else 105.0 for i in range(n)])
+        ask = np.array([115.0 if i % 2 == 1 else 108.0 for i in range(n)])
+        p, ncond = round_trip_fraction(bid, ts, ask, ts, 100, 110, 6, BUCKET_1H)
+        assert ncond > 0
+        assert p > 0.5
+
+    def test_1h_censoring_uses_hour_windows(self):
+        # A buy touch in the last hour has no censor-safe 6h window after it.
+        n = 12
+        ts = _regular(n, bucket=BUCKET_1H)
+        bid = np.full(n, 200.0)
+        bid[-1] = 90.0  # only touch, at the very end
+        ask = np.full(n, 120.0)
+        _, ncond = round_trip_fraction(bid, ts, ask, ts, 100, 110, 6, BUCKET_1H)
+        assert ncond == 0
+
+
+class TestExpectedHoldHours:
+    def test_median_hold_over_successes(self):
+        from flip.model import expected_hold_hours
+        # Every buy touch is followed by a sell touch exactly 2 hours later.
+        n = 24
+        ts = _regular(n, bucket=BUCKET_1H)
+        bid = np.array([95.0 for _ in range(n)])   # always touches buy
+        ask = np.full(n, 90.0)
+        # ask clears sell (=110) 2 buckets after each start; make asks high on
+        # even+2 pattern: simplest is ask high everywhere so first hit is +1h.
+        ask = np.full(n, 115.0)
+        hold = expected_hold_hours(bid, ts, ask, ts, 100, 110, 6, BUCKET_1H)
+        # First sell touch is the next bucket (1h) after each buy touch.
+        assert hold == pytest.approx(1.0)
+
+    def test_none_when_no_success(self):
+        from flip.model import expected_hold_hours
+        n = 24
+        ts = _regular(n, bucket=BUCKET_1H)
+        bid = np.full(n, 95.0)     # touches buy
+        ask = np.full(n, 90.0)     # never clears sell=110
+        hold = expected_hold_hours(bid, ts, ask, ts, 100, 110, 6, BUCKET_1H)
+        assert hold is None
+
+    def test_none_when_empty_conditioning(self):
+        from flip.model import expected_hold_hours
+        n = 20
+        ts = _regular(n, bucket=BUCKET_1H)
+        bid = np.full(n, 200.0)    # never touches buy
+        ask = np.full(n, 115.0)
+        assert expected_hold_hours(bid, ts, ask, ts, 100, 110, 6, BUCKET_1H) is None
+
+
 class TestEffectiveSampleSize:
     def test_uniform_weights_recover_n(self):
         # Kish ESS of n equal weights is exactly n.

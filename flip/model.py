@@ -321,6 +321,65 @@ def round_trip_conditioning(
     return cond_ts, cond_w
 
 
+def expected_hold_hours(
+    bid_prices: np.ndarray,
+    bid_ts: np.ndarray,
+    ask_prices: np.ndarray,
+    ask_ts: np.ndarray,
+    buy: float,
+    sell: float,
+    window_buckets: int,
+    bucket_seconds: float,
+    weights: np.ndarray | None = None,
+) -> float | None:
+    """Recency-weighted median hold: buy-touch → first sell-touch, over successes.
+
+    Same conditioning set as `round_trip_fraction` (censor-safe bid buckets with
+    `bid_price <= buy`). For each conditioning bucket at time `t` whose window
+    `(t, t + window]` contains a sell touch, the hold is `first_sell_touch − t`
+    in hours. Returns the recency-weighted median of those holds among the
+    *successful* conditioning outcomes, or None when no conditioning bucket
+    succeeds. `weights` aligns to the full `bid_ts` (touched + censor-safe masks
+    are applied internally), same convention as `round_trip_fraction`."""
+    if len(bid_ts) == 0 or len(ask_ts) == 0:
+        return None
+    horizon_s = window_buckets * bucket_seconds
+    ask_span_end = float(ask_ts.max())
+    touched = bid_prices <= buy
+    cond_ts = bid_ts[touched]
+    safe = cond_ts + horizon_s <= ask_span_end + 1e-6
+    cond_ts = cond_ts[safe]
+    if len(cond_ts) == 0:
+        return None
+    if weights is None:
+        cond_w = np.ones(len(cond_ts), dtype=float)
+    else:
+        cond_w = np.asarray(weights, dtype=float)[touched][safe]
+    sell_hit_ts = ask_ts[ask_prices >= sell]
+    holds: list[float] = []
+    w_out: list[float] = []
+    for t, w in zip(cond_ts, cond_w):
+        after = sell_hit_ts[(sell_hit_ts > t) & (sell_hit_ts <= t + horizon_s)]
+        if len(after):
+            holds.append((float(after.min()) - float(t)) / 3600.0)
+            w_out.append(float(w))
+    if not holds:
+        return None
+    return _weighted_median(np.array(holds), np.array(w_out))
+
+
+def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
+    """Weighted median: smallest value whose cumulative weight reaches half."""
+    order = np.argsort(values, kind="stable")
+    v, w = values[order], weights[order].astype(float)
+    total = float(w.sum())
+    if total <= 0:
+        return float(np.median(values))
+    cum = np.cumsum(w) / total
+    idx = int(np.searchsorted(cum, 0.5, side="left"))
+    return float(v[min(idx, len(v) - 1)])
+
+
 def ge_tax(
     sell_price: int,
     item_id: int,

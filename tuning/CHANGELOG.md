@@ -114,6 +114,60 @@ hundreds of raw 5m starts); Seers ring p_buy 0.795→0.573, p_sell 0.697→0.461
 
 ---
 
+## 2026-08-08 — Phase 3: Sell window + gp/slot-hour ranking
+
+Trigger: `plans/model-calibration.md` Phase 3. A single `horizon_hours`
+conflated two different things — how long a buy offer sits before the operator
+revisits (~4h) and how long the sell may take after the buy fills (operator
+fill-to-fill p75 ≈ 33h). Ranking by raw E[profit] over one window also ignored
+that GE slots, not gold, are the binding constraint, so slow fat flips crowded
+out fast modest ones.
+
+Change (algorithm + config + grader + journal):
+
+1. `config.yaml`/`flip/config.py`: `horizon_hours` 12 → **4** (buy/revisit
+   window) and new `sell_window_hours: 36` (sell window after the buy fills;
+   an operator-history starting point validated by `flip grade`, not a fitted
+   constant — the only new knob Rule 2 permits).
+2. `flip/pipeline.py`: half-life gate retargeted `hl <= horizon_hours` →
+   `hl <= sell_window_hours` (else shrinking the horizon would harden the gate
+   against exactly the Mind-shield profile). The round-trip sell estimator now
+   runs over the sell window — on the cleaned 1h series when
+   `sell_window_hours > 12` (5m is too short to be censor-safe over a long
+   window; a 1h-average touch is a stricter event than the grader's 5m average,
+   so long-window sell predictions run deliberately conservative), otherwise 5m
+   with the Phase-1 starved-set fallback. New `expected_hold_h` (recency-median
+   buy→sell hold over successful round trips) and
+   `expected_slot_hours = horizon/2 + p_sell_lcb·hold + (1−p_sell_lcb)·sell_window`;
+   ranking/allocation now use `score = e_profit_lcb / expected_slot_hours`
+   (gp/slot-hour). The failure branch uses the same `p_sell_lcb` as the
+   numerator, so a shaky seller is penalised, not inflated.
+3. `flip/store.py`: additive idempotent migration adds `sell_window_hours`,
+   `expected_hold_h`; `flip run` journals both.
+4. `flip/grade.py`: sell touch searched in `(buy_touch, buy_touch + sell_window]`
+   using the row's stored `sell_window_hours` (NULL → horizon, Phase-1
+   semantics); gradeable once `run_ts + horizon + sell_window` elapsed; grade
+   summary adds realized-vs-predicted hold. Grader stays at 5m granularity.
+5. `flip/cli.py`: shortlist gains `gp/slot-hr` and `Hold` columns; explain and
+   grade summaries show hold/slot-hours; PLAN.md §2.2b/§2.4/§2.6 and README
+   updated for the two-window, per-slot-hour model.
+
+Validation: `uv run pytest` 248 → **260 passed** (+12: 5 model, 3 pipeline,
+4 grade, 2 store). `flip backtest --source db` **unchanged** (GP/cycle -51,810;
+buy 97/54; sell 99/53) — the backtest uses its own `fill_probability` path and
+`Config()` defaults (horizon already 4, no `sell_window_hours`), so it can't see
+the Phase 3 changes until Phase 4 aligns it; not a regression. Acceptance met:
+`flip run -c config.yaml` renders the "buy 4h / sell 36h" shortlist with
+gp/slot-hr and Hold, 65 items pass filters, 8 journaled with sell_window 36h +
+per-row hold; old journal rows still grade via the NULL→horizon fallback
+(`flip grade` runs clean). The Mind-shield profile now clears the half_life gate
+("1.71h vs sell window 36h") — the gate that used to reject it — and is only
+held back by data-freshness filters (staleness/divergence) that clear with a
+fresh collect; same-profile gear (Wizard boots, Spirit shield, Granite legs)
+appears in the shortlist. Expected side effect (not compensated): horizon 12→4
+cut commodity flow-based qty ~3× on the pipeline path; gear floored by
+`impact_free_units` unaffected.
+
 ## 2026-08-08 — Phase 5: Collection reliability
 
 Trigger: baseline status showed gaps in collection pipeline (3 gaps in last

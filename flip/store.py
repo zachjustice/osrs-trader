@@ -51,6 +51,11 @@ _SUGGESTION_MIGRATIONS = [
     ("p_sell_lcb", "REAL"),
     ("ess_buy", "REAL"),
     ("ess_sell", "REAL"),
+    # Phase 3: the sell window this row was scored under (the grader reads it to
+    # bound the sell search; NULL falls back to horizon_hours) and the predicted
+    # buy→sell hold (for realized-vs-predicted hold in the grade summary).
+    ("sell_window_hours", "REAL"),
+    ("expected_hold_h", "REAL"),
 ]
 
 
@@ -210,12 +215,15 @@ class MarketStore:
             """INSERT OR REPLACE INTO suggestions
                (run_ts, item_id, name, buy_price, sell_price, qty, net_unit,
                 e_profit, p_buy, p_sell, q, horizon_hours,
-                p_buy_lcb, p_sell_lcb, ess_buy, ess_sell)
+                p_buy_lcb, p_sell_lcb, ess_buy, ess_sell,
+                sell_window_hours, expected_hold_h)
                VALUES (:run_ts, :item_id, :name, :buy_price, :sell_price, :qty,
                        :net_unit, :e_profit, :p_buy, :p_sell, :q, :horizon_hours,
-                       :p_buy_lcb, :p_sell_lcb, :ess_buy, :ess_sell)""",
+                       :p_buy_lcb, :p_sell_lcb, :ess_buy, :ess_sell,
+                       :sell_window_hours, :expected_hold_h)""",
             [{"p_buy_lcb": None, "p_sell_lcb": None, "ess_buy": None,
-              "ess_sell": None, **r, "run_ts": run_ts} for r in rows],
+              "ess_sell": None, "sell_window_hours": None, "expected_hold_h": None,
+              **r, "run_ts": run_ts} for r in rows],
         )
         self.conn.commit()
 

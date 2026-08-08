@@ -275,7 +275,8 @@ class TestSuggestionMigration:
             # Point estimates preserved; new columns present but NULL/None.
             assert old["p_buy"] == pytest.approx(0.9)
             assert old["p_sell"] == pytest.approx(0.8)
-            for col in ("p_buy_lcb", "p_sell_lcb", "ess_buy", "ess_sell"):
+            for col in ("p_buy_lcb", "p_sell_lcb", "ess_buy", "ess_sell",
+                        "sell_window_hours", "expected_hold_h"):
                 assert col in old
                 assert old[col] is None
 
@@ -296,6 +297,7 @@ class TestSuggestionMigration:
                 "sell_price": 110, "qty": 5, "net_unit": 15.0, "e_profit": 60.0,
                 "p_buy": 0.9, "p_sell": 0.8, "q": 0.2, "horizon_hours": 12.0,
                 "p_buy_lcb": 0.7, "p_sell_lcb": 0.6, "ess_buy": 5.0, "ess_sell": 3.0,
+                "sell_window_hours": 36.0, "expected_hold_h": 12.5,
             }])
             row = store.load_suggestions()[0]
             assert row["p_buy"] == pytest.approx(0.9)
@@ -303,6 +305,8 @@ class TestSuggestionMigration:
             assert row["p_sell_lcb"] == pytest.approx(0.6)
             assert row["ess_buy"] == pytest.approx(5.0)
             assert row["ess_sell"] == pytest.approx(3.0)
+            assert row["sell_window_hours"] == pytest.approx(36.0)
+            assert row["expected_hold_h"] == pytest.approx(12.5)
 
     def test_insert_defaults_lcb_none_when_absent(self, tmp_path):
         # Callers that omit the LCB fields (e.g. a legacy caller) still insert;
@@ -317,3 +321,5 @@ class TestSuggestionMigration:
             row = store.load_suggestions()[0]
             assert row["p_buy_lcb"] is None
             assert row["ess_sell"] is None
+            assert row["sell_window_hours"] is None
+            assert row["expected_hold_h"] is None

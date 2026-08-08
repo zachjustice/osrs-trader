@@ -22,7 +22,10 @@ class Config:
     available_gold: int = 50_000_000
     n_slots: int = 8
     members: bool = True
-    horizon_hours: float = 4.0
+    horizon_hours: float = 4.0            # buy window (revisit cycle)
+    sell_window_hours: float = 36.0       # sell window after the buy fills; a
+                                          # starting point from operator hold
+                                          # history, validated by `flip grade`
     lookback_hours: float = 24.0
     min_hourly_volume: int = 5        # absolute dead-item floor
     min_hourly_edge_gp: int = 5_000   # hourly volume × per-unit gross edge (gp/h);

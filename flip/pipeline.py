@@ -16,6 +16,7 @@ from .model import (
     ge_tax,
     grid_decay_total,
     hampel_mask,
+    expected_hold_hours,
     ou_half_life,
     overlap_capped_n_eff,
     round_trip_conditioning,
@@ -188,13 +189,16 @@ class Candidate:
     sell_price: int = 0
     qty: int = 0
     net_unit: float = 0.0
-    e_profit: float = 0.0
+    e_profit: float = 0.0            # LCB-based expected profit (gp)
+    score: float = 0.0               # gp per slot-hour — the ranking objective
     p_fill_buy: float = 0.0          # point estimate P(buy) — calibration judged on this
     p_fill_sell: float = 0.0         # point estimate P(sell|buy)
     p_fill_buy_lcb: float = 0.0      # Wilson LCB used for ranking/allocation
     p_fill_sell_lcb: float = 0.0
     n_eff_buy: float = 0.0           # overlap-capped effective sample size (buy)
     n_eff_sell: float = 0.0
+    expected_hold_h: float | None = None  # recency-wtd median buy→sell hold (h)
+    slot_hours: float = 0.0          # expected slot occupancy (h) for ranking
     q: float = 0.0
     half_life_h: float | None = None
     drift_per_horizon: float = 0.0
@@ -269,8 +273,10 @@ def evaluate_item(
                f"β >= 0 or too little data (trending / random walk; {ou_src} fit)"
                if hl is None else f"half-life {hl:.2f}h ({ou_src} fit)")
     if hl is not None:
-        cand.check("half_life", hl <= cfg.horizon_hours,
-                   f"{hl:.2f}h vs horizon {cfg.horizon_hours}h")
+        # The position may take the whole sell window to revert, not just the
+        # buy window — gate against sell_window_hours, not horizon_hours.
+        cand.check("half_life", hl <= cfg.sell_window_hours,
+                   f"{hl:.2f}h vs sell window {cfg.sell_window_hours}h")
 
     if len(cleaned.bid_prices) == 0 or len(cleaned.ask_prices) == 0:
         cand.check("has_data", False, "one side has no cleaned buckets")
@@ -280,31 +286,42 @@ def evaluate_item(
     # Recency decay: recent buckets dominate levels, touch probs, and flow, so
     # the plan tracks where the market is now rather than the 24h average.
     buckets_in_horizon = cfg.horizon_hours / BUCKET_5M_HOURS
-    # Fill estimation runs over a sliding window of length horizon_hours. Both
-    # windowed estimators weight their start populations by recency with a
-    # half-life equal to the window length (not recency_half_life_hours, which
-    # weights *levels* only — see Phase 1 spec).
-    window_buckets_5m = max(1, int(round(cfg.horizon_hours / BUCKET_5M_HOURS)))
-    window_buckets_1h = max(1, int(round(cfg.horizon_hours)))
-    fill_hl = cfg.horizon_hours  # window-length half-life for fill start points
+    # Two windows now (Phase 3): the buy fill is estimated over the buy window
+    # (horizon_hours), the round-trip sell over the longer sell window
+    # (sell_window_hours). Both windowed estimators weight their start
+    # populations by recency with a half-life equal to their own window length
+    # (not recency_half_life_hours, which weights *levels* only).
+    buy_window_buckets_5m = max(1, int(round(cfg.horizon_hours / BUCKET_5M_HOURS)))
+    # Sell-side round-trip window. When the sell window is longer than 12h the
+    # 5m series is too short to be censor-safe over it (a 24h lookback leaves
+    # almost no start point with a full window after it), so estimate on the
+    # cleaned 1h series; otherwise keep 5m (with the Phase-1 starved-set fallback).
+    sell_on_1h = cfg.sell_window_hours > 12
+    sell_window_buckets_5m = max(1, int(round(cfg.sell_window_hours / BUCKET_5M_HOURS)))
+    sell_window_buckets_1h = max(1, int(round(cfg.sell_window_hours)))
+    buy_fill_hl = cfg.horizon_hours       # window-length half-life, buy side
+    sell_fill_hl = cfg.sell_window_hours  # window-length half-life, sell side
     hl_w = cfg.recency_half_life_hours
     w_bid = decay_weights(cleaned.bid_ts, now, hl_w)
     w_ask = decay_weights(cleaned.ask_ts, now, hl_w)
     w_grid = grid_decay_total(cleaned.total_buckets, BUCKET_5M_HOURS, hl_w)
 
-    # Start-point weights for window_touch_fraction, aligned to the censor-safe
-    # grid of each side (half-life = window length).
-    bid_start_grid = censor_safe_grid(cleaned.bid_ts, window_buckets_5m, BUCKET_5M_SECONDS)
-    bid_start_w = decay_weights(bid_start_grid, now, fill_hl) if len(bid_start_grid) else None
-    # Conditioning weights for round_trip_fraction, aligned to the full bid
-    # series (the estimator applies the touched + censor-safe masks itself).
-    bid_cond_w = decay_weights(cleaned.bid_ts, now, fill_hl)
+    # Start-point weights for window_touch_fraction (buy side), aligned to the
+    # censor-safe grid over the buy window (half-life = buy window length).
+    bid_start_grid = censor_safe_grid(cleaned.bid_ts, buy_window_buckets_5m, BUCKET_5M_SECONDS)
+    bid_start_w = decay_weights(bid_start_grid, now, buy_fill_hl) if len(bid_start_grid) else None
+    # Conditioning weights for round_trip_fraction (sell side), aligned to the
+    # full bid series (the estimator applies the touched + censor-safe masks
+    # itself); half-life = sell window length.
+    bid_cond_w = decay_weights(cleaned.bid_ts, now, sell_fill_hl)
 
-    # 1h fallback series (cleaned per-side) for round-trip when the 5m
-    # conditioning set is starved by right-censoring.
+    # 1h series (cleaned per-side): the primary round-trip series when the sell
+    # window is long, and the Phase-1 fallback when the 5m conditioning set is
+    # starved by right-censoring.
     bid1h_p, bid1h_ts = _clean_1h_side(series_1h, "avgLowPrice", "lowPriceVolume", cfg)
     ask1h_p, ask1h_ts = _clean_1h_side(series_1h, "avgHighPrice", "highPriceVolume", cfg)
-    bid1h_cond_w = decay_weights(bid1h_ts, now, fill_hl) if len(bid1h_ts) else None
+    bid1h_cond_w = decay_weights(bid1h_ts, now, sell_fill_hl) if len(bid1h_ts) else None
+    has_1h = bool(len(bid1h_ts) and len(ask1h_ts))
 
     # Overlap-capped ESS for the buy side is q-independent: the censor-safe
     # start grid and its weights don't move with the level. window == horizon.
@@ -321,29 +338,52 @@ def evaluate_item(
         if net <= 0:
             continue
         # Windowed fill estimators (rho / fill_probability no longer in the
-        # scoring path — see Phase 1 spec). p_buy: P(bid touches buy within the
-        # horizon). p_sell: P(ask touches sell within the horizon | bid touched
-        # buy) — the identical sequential event the grader scores.
+        # scoring path). p_buy: P(bid touches buy within the buy window).
+        # p_sell: P(ask touches sell within the SELL window | bid touched buy)
+        # — the identical sequential event the grader scores.
         p_buy, _n_buy = window_touch_fraction(
             cleaned.bid_prices, cleaned.bid_ts, buy, "buy",
-            window_buckets_5m, BUCKET_5M_SECONDS, weights=bid_start_w)
+            buy_window_buckets_5m, BUCKET_5M_SECONDS, weights=bid_start_w)
+        # Round-trip series choice: the cleaned 1h series when the sell window
+        # is long (a 1h *average* touching the level is a stricter event than the
+        # grader's 5m average, so long-window predictions run conservative — this
+        # is expected, per the Phase 3 spec, and not corrected for). Otherwise
+        # 5m, with the Phase-1 starved-conditioning fallback to 1h.
+        if sell_on_1h and has_1h:
+            rt_args = (bid1h_p, bid1h_ts, ask1h_p, ask1h_ts,
+                       sell_window_buckets_1h, BUCKET_1H_SECONDS, bid1h_cond_w)
+            cond_args = (bid1h_p, bid1h_ts, ask1h_ts,
+                         sell_window_buckets_1h, BUCKET_1H_SECONDS, bid1h_cond_w)
+        else:
+            rt_args = (cleaned.bid_prices, cleaned.bid_ts,
+                       cleaned.ask_prices, cleaned.ask_ts,
+                       sell_window_buckets_5m, BUCKET_5M_SECONDS, bid_cond_w)
+            cond_args = (cleaned.bid_prices, cleaned.bid_ts, cleaned.ask_ts,
+                         sell_window_buckets_5m, BUCKET_5M_SECONDS, bid_cond_w)
+        (rt_bidp, rt_bidts, rt_askp, rt_askts, rt_wb, rt_bs, rt_w) = rt_args
         p_sell, n_cond = round_trip_fraction(
-            cleaned.bid_prices, cleaned.bid_ts, cleaned.ask_prices, cleaned.ask_ts,
-            buy, sell, window_buckets_5m, BUCKET_5M_SECONDS, weights=bid_cond_w)
-        # ESS for the sell side keys off whichever series produced the estimate:
-        # the 5m conditioning set unless it was starved and refit on 1h.
-        sell_ts, sell_w = round_trip_conditioning(
-            cleaned.bid_prices, cleaned.bid_ts, cleaned.ask_ts, buy,
-            window_buckets_5m, BUCKET_5M_SECONDS, weights=bid_cond_w)
-        if n_cond < _MIN_ROUND_TRIP_CONDITIONING and len(bid1h_ts) and len(ask1h_ts):
-            p_sell, _n = round_trip_fraction(
+            rt_bidp, rt_bidts, rt_askp, rt_askts, buy, sell,
+            rt_wb, rt_bs, weights=rt_w)
+        sell_ts, sell_w = round_trip_conditioning(*cond_args[:3], buy, *cond_args[3:])
+        # 5m starved-set fallback to 1h (only relevant on the 5m path).
+        if (not sell_on_1h and n_cond < _MIN_ROUND_TRIP_CONDITIONING and has_1h):
+            p_sell, n_cond = round_trip_fraction(
                 bid1h_p, bid1h_ts, ask1h_p, ask1h_ts, buy, sell,
-                window_buckets_1h, BUCKET_1H_SECONDS, weights=bid1h_cond_w)
+                sell_window_buckets_1h, BUCKET_1H_SECONDS, weights=bid1h_cond_w)
             sell_ts, sell_w = round_trip_conditioning(
                 bid1h_p, bid1h_ts, ask1h_ts, buy,
-                window_buckets_1h, BUCKET_1H_SECONDS, weights=bid1h_cond_w)
+                sell_window_buckets_1h, BUCKET_1H_SECONDS, weights=bid1h_cond_w)
+            rt_bidp, rt_bidts, rt_askp, rt_askts, rt_wb, rt_bs, rt_w = (
+                bid1h_p, bid1h_ts, ask1h_p, ask1h_ts,
+                sell_window_buckets_1h, BUCKET_1H_SECONDS, bid1h_cond_w)
+        # Sell-side ESS window is now the sell window (not the buy horizon).
         n_eff_sell = overlap_capped_n_eff(
-            sell_w, start_span_hours(sell_ts), cfg.horizon_hours)
+            sell_w, start_span_hours(sell_ts), cfg.sell_window_hours)
+        # Recency-weighted median hold (buy-touch → first sell-touch) among the
+        # successful conditioning outcomes, on whichever series was scored.
+        hold_h = expected_hold_hours(
+            rt_bidp, rt_bidts, rt_askp, rt_askts, buy, sell,
+            rt_wb, rt_bs, weights=rt_w)
         # Lower confidence bounds: rank on a conservative EV so an over-lucky
         # estimate built on a handful of effective observations can't win
         # (winner's curse). Point estimates are kept for calibration/journal.
@@ -363,20 +403,33 @@ def evaluate_item(
         flow_qty = max(cfg.participation * full_flow,
                        min(full_flow, cfg.impact_free_units))
         qty = int(min(cand.limit, flow_qty))
-        # Rank/allocate on the LCB-based expected profit.
-        ev = net * qty * p_buy_lcb * p_sell_lcb
-        if best is None or ev > best[0]:
-            best = (ev, q, buy, sell, net, qty, p_buy, p_sell,
-                    p_buy_lcb, p_sell_lcb, n_eff_buy, n_eff_sell)
+        # LCB-based expected profit (still the numerator).
+        e_profit_lcb = net * qty * p_buy_lcb * p_sell_lcb
+        # Expected slot occupancy in hours. The slot is held on average half the
+        # buy window while the buy fills, then either the (recency-median) hold
+        # on a successful sell, or the FULL sell window on a failed sell — a
+        # position that never sells occupies the slot until the operator gives
+        # up. Same p_sell_lcb as the numerator so a shaky sell is penalised in
+        # both places. Missing hold estimate → conservatively use the sell window.
+        eff_hold = hold_h if hold_h is not None else cfg.sell_window_hours
+        slot_hours = (cfg.horizon_hours / 2
+                      + p_sell_lcb * eff_hold
+                      + (1 - p_sell_lcb) * cfg.sell_window_hours)
+        # Rank/allocate on gp per slot-hour: the binding constraint is GE slots,
+        # so a fast modest flip can beat a slow fat one.
+        score = e_profit_lcb / slot_hours if slot_hours > 0 else 0.0
+        if best is None or score > best[0]:
+            best = (score, e_profit_lcb, q, buy, sell, net, qty, p_buy, p_sell,
+                    p_buy_lcb, p_sell_lcb, n_eff_buy, n_eff_sell, hold_h, slot_hours)
 
     if best is None:
         cand.check("positive_net", False, "no q in grid yields net_unit > 0 after tax")
         return cand
 
-    cand.e_profit, cand.q, cand.buy_price, cand.sell_price, cand.net_unit, \
-        cand.qty, cand.p_fill_buy, cand.p_fill_sell, \
+    cand.score, cand.e_profit, cand.q, cand.buy_price, cand.sell_price, \
+        cand.net_unit, cand.qty, cand.p_fill_buy, cand.p_fill_sell, \
         cand.p_fill_buy_lcb, cand.p_fill_sell_lcb, \
-        cand.n_eff_buy, cand.n_eff_sell = best
+        cand.n_eff_buy, cand.n_eff_sell, cand.expected_hold_h, cand.slot_hours = best
     cand.check("positive_net", True,
                f"q={cand.q:.2f} buy={cand.buy_price} sell={cand.sell_price} net={cand.net_unit:.0f}")
     cand.check("min_qty", cand.qty >= 1, f"qty={cand.qty}")
@@ -421,11 +474,15 @@ def evaluate_item(
 # ---------------------------------------------------------------------------
 
 def allocate(candidates: list[Candidate], cfg: Config) -> list[Candidate]:
-    """Greedy: fill slots by E[profit] under the gold budget and category caps."""
+    """Greedy: fill slots by gp/slot-hour under the gold budget and category caps.
+
+    The binding constraint is GE slots, so items are ranked by expected profit
+    per slot-hour (`score`), not by raw E[profit]. `min_profit_per_slot` remains
+    an absolute gp floor on the LCB E[profit]."""
     budget = int(cfg.available_gold * (1 - cfg.cash_reserve_frac))
     picked: list[Candidate] = []
     cat_counts: dict[str, int] = {}
-    for cand in sorted(candidates, key=lambda c: c.e_profit, reverse=True):
+    for cand in sorted(candidates, key=lambda c: c.score, reverse=True):
         if len(picked) >= cfg.n_slots:
             break
         if cand.category and cat_counts.get(cand.category, 0) >= cfg.max_per_category:
@@ -438,7 +495,10 @@ def allocate(candidates: list[Candidate], cfg: Config) -> list[Candidate]:
                 continue
             scale = new_qty / cand.qty
             cand.qty = new_qty
+            # E[profit] and gp/slot-hour both scale linearly with qty
+            # (slot_hours is qty-independent).
             cand.e_profit *= scale
+            cand.score *= scale
             if cand.e_profit < cfg.min_profit_per_slot:
                 continue
             cost = cand.capital

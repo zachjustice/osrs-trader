@@ -251,3 +251,128 @@ README's "Collecting 5m data" section, and the log entries.
   sell side changes window in Phase 3.
 - `wilson_lower_bound`/`effective_sample_size`/`overlap_capped_n_eff` are pure
   and reusable as-is for the sell window.
+
+---
+
+## Phase 3: Sell window + gp/slot-hour ranking — opus — 2026-08-08
+
+**Status**: complete
+
+**What was built**:
+- `config.yaml` / `flip/config.py`: added `sell_window_hours: 36` (a starting
+  point from operator fill-to-fill hold history, to be validated by `flip
+  grade`, not a fitted constant) and set `horizon_hours: 4` (the revisit
+  cycle). `load_config` now accepts the new key.
+- `flip/model.py`: added `expected_hold_hours(...)` (recency-weighted median
+  buy-touch → first sell-touch over the *successful* round-trip conditioning
+  set, same touched+censor-safe masks as `round_trip_fraction`; `None` when no
+  conditioning bucket succeeds) plus a `_weighted_median` helper.
+- `flip/pipeline.py`, `evaluate_item`:
+  - Half-life gate retargeted from `hl <= horizon_hours` to
+    `hl <= sell_window_hours` (detail now reads "vs sell window Nh").
+  - The buy fill stays on the 5m buy-window estimator (`window_touch_fraction`,
+    window = `horizon_hours`). The round-trip sell now uses
+    `sell_window_hours`: when `sell_window_hours > 12` it estimates on the
+    cleaned 1h series (the 5m series is too short to be censor-safe over a long
+    window); otherwise 5m with the Phase-1 starved-set (<8) 1h fallback.
+  - The sell-side overlap-cap `window_hours` switched from `horizon_hours` to
+    `sell_window_hours`; the conditioning weights use a half-life = sell window.
+  - New per-q outputs: `expected_hold_h` and `expected_slot_hours =
+    horizon_hours/2 + p_sell_lcb·hold + (1−p_sell_lcb)·sell_window_hours` (the
+    failure branch uses the same `p_sell_lcb` as the numerator; a missing hold
+    estimate conservatively uses the full sell window). Ranking is now
+    `score = e_profit_lcb / expected_slot_hours`; the best-q is chosen on
+    `score`. New `Candidate` fields `score`, `expected_hold_h`, `slot_hours`.
+  - `allocate` sorts by `score` (gp/slot-hour), not raw `e_profit`;
+    `min_profit_per_slot` stays an absolute gp floor on the LCB E[profit]; qty
+    down-scaling scales both `e_profit` and `score` (slot_hours is
+    qty-independent).
+- `flip/store.py`: additive idempotent migration adds `sell_window_hours REAL`,
+  `expected_hold_h REAL`; `insert_suggestions` writes them (default None).
+- `flip/grade.py`: sell touch searched in `(buy_touch, buy_touch + sell_window]`
+  reading the row's stored `sell_window_hours` (NULL → `horizon_hours`, via
+  `_sell_window_hours`); gradeable once `run_ts + horizon + sell_window` has
+  elapsed; grader stays 5m. `calibration_summary` adds `pred_hold_h`/`real_hold_h`
+  (medians of journaled `expected_hold_h` vs realized `sell_touch − buy_touch`
+  over filled round trips).
+- `flip/cli.py`: shortlist table gains `gp/slot-hr` and `Hold` columns and a
+  "buy Nh / sell Mh" title; `flip run` journals `sell_window_hours` +
+  `expected_hold_h`; `flip explain` prints hold, slot-hours, gp/slot-hr; grade
+  summary prints predicted vs realized hold; run/grade CSVs gain the new fields.
+- `PLAN.md` §2.2b/§2.4/§2.6 and `README.md` updated for the two windows and the
+  per-slot-hour objective.
+- Tests (+12, 260 total): 1h-granularity round-trip + 1h censoring; expected-hold
+  median / None-on-no-success / None-on-empty; slot-hour ranking order flip;
+  failed-sell branch dominates slot-hours at low p_sell_lcb; half-life gate uses
+  the sell window; grader honors stored sell window; NULL falls back to horizon;
+  pending until `horizon + sell_window`; grade summary reports hold; migration
+  adds + persists the two columns and old rows read None.
+
+**Deviations from plan**: none material. The plan lists `flip/config.py`,
+`config.yaml`, `flip/pipeline.py`, `flip/grade.py`, `flip/store.py`,
+`flip/cli.py`, `tests/`, `PLAN.md`, `README.md` — all touched as specced.
+`expected_hold_hours`/`_weighted_median` (model) and `_sell_window_hours`/
+`_median` (grade) are small unnamed helpers the spec's behavior requires.
+
+**Verified**:
+- `uv run pytest`: **260 passed** (was 248 pre-Phase-3; +12). All green.
+- Backtest before = after, **unchanged**: `flip backtest --source db` — Cycles
+  136, GP/cycle -51,810, GP/hour -12,953, profitable 11%, total -7,046,192, max
+  drawdown 8,337,885; buy 97/54, sell 99/53. Explanation of the (non-)movement:
+  `flip backtest` uses `Config()` defaults (no `-c`), whose `horizon_hours` was
+  already 4.0 (set in Phase 2), and it scores via its *own* `fill_probability`/
+  `_plan_item` path — it does not call `evaluate_item`, does not read
+  `config.yaml`, and does not know about `sell_window_hours`. So the Phase 3
+  config edits and pipeline/gate/sizing changes cannot reach the backtest number
+  until Phase 4 aligns `_plan_item`/`_simulate` to the canonical two-window
+  event. The horizon 12→4 sizing-shrink the plan anticipated applies to the
+  *pipeline* scoring path (which `flip run` uses and which now sizes flow over a
+  4h buy window instead of 12h) and shows up in `flip run` output, not in this
+  backtest metric. No unexplained degradation; pytest fully green — Rule 4 met.
+- `flip run -c config.yaml`: shortlist renders the new "buy 4h / sell 36h" title
+  with `gp/slot-hr` and `Hold` columns; 65 items pass filters (was ~22 pre-plan,
+  ~37 before Phase-3 gate retarget); 8 suggestions journaled with
+  `sell_window_hours=36.0` and per-row `expected_hold_h` (Granite legs 14.0h,
+  Wizard boots 15.0h, Holy sandals 11.0h) confirmed in the DB.
+- Old-journal grading via fallback: `flip grade -c config.yaml` runs without
+  error over the pre-Phase-3 rows (25 scored, 6 no-data, 9 pending) — the NULL
+  `sell_window_hours` falls back to `horizon_hours`. Predicted hold shows `-`
+  for those rows (no journaled `expected_hold_h`); realized hold 0.4h.
+- **Mind-shield-profile acceptance**: `flip explain "Mind shield" -c
+  config.yaml` shows the item now **PASSES the half_life gate**
+  ("1.71h vs sell window 36h") — previously (horizon 1h/4h) this was the exact
+  gate that rejected the Mind-shield profile. It does not reach the top-8
+  shortlist and is instead rejected at `staleness` (data 68m old > 60m max) and
+  `divergence` (`/latest` low=25000 below the 24h [Q05,Q95] band) — both are
+  data-freshness / market-moved filters unrelated to the Phase 3 mechanism, and
+  both resolve with a fresh `flip collect`. Other wide-spread thin-book gear of
+  the same profile (Wizard boots, Spirit shield, Granite legs, Holy sandals) do
+  appear in the shortlist, satisfying the acceptance intent.
+
+**Handoff notes for Phase 4**:
+- The backtest must now mirror the **two-window canonical event**: buy touch in
+  the buy window `[t0, t0 + horizon_hours]`, then sell touch in
+  `(buy_touch, buy_touch + sell_window_hours]` — identical to
+  `grade_suggestion`. `_plan_item`/`_simulate` in `flip/backtest.py` currently
+  (a) gate half-life on `horizon_hours` (should be `sell_window_hours`),
+  (b) size flow over the horizon, and (c) simulate a single `horizon`-length
+  sell window using `fill_probability`/`touch_fraction` (independent product,
+  not the sequential round trip). All three diverge from HEAD's scoring path and
+  must be aligned; remove/repoint the `fill_probability` usage.
+- Sequential fill with **per-row sell window**: the grader already reads each
+  row's stored `sell_window_hours` (NULL→horizon); the backtest's `_simulate`
+  must take the sell window as a parameter driven by `cfg.sell_window_hours`
+  (not a second horizon), and its cycle spacing / minimum-history guard
+  (`lookback + 2×horizon`) must become `lookback + horizon + sell_window`.
+- Which numbers moved and why, for the before/after table:
+  - `flip backtest --source db` metric: **did not move** in Phase 3 (own path,
+    Config() default horizon already 4). It will move in Phase 4 once the
+    backtest consumes the two-window event + LCBs.
+  - `flip run` (pipeline, `-c config.yaml`): items-passing 22→~37 (Phase-1/2
+    changes) →65 (Phase-3 half-life gate now vs the 36h sell window); commodity
+    qty shrank ~3× vs horizon-12 (flow over a 4h buy window), gear floored by
+    `impact_free_units` unchanged — expected, not compensated.
+  - Point-estimate calibration is still judged on `p_buy`/`p_sell` sliced by
+    `run_ts` (Phase 4); long-sell-window rows run conservative on the sell side
+    by construction (1h-average touch is stricter than the 5m grader) — do not
+    correct.

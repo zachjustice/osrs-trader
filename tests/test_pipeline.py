@@ -288,10 +288,126 @@ class TestSparseOUFallback:
         assert ok and "5m fit" in detail
 
 
-class TestAllocate:
-    def _cand(self, i, e_profit, buy=100, qty=100, category=None):
+class TestSlotHourRanking:
+    """Phase 3: allocation ranks by gp/slot-hour, and a slow fat flip can lose
+    to a fast modest one even with higher raw E[profit]."""
+
+    def _cand(self, i, e_profit, score, buy=100, qty=100):
         return Candidate(id=i, name=f"item{i}", limit=qty, buy_price=buy, qty=qty,
-                         e_profit=e_profit, net_unit=10, category=category)
+                         e_profit=e_profit, score=score, net_unit=10)
+
+    def test_slot_hour_score_flips_order(self):
+        cfg = Config(n_slots=2, min_profit_per_slot=0)
+        # Slow fat: 300k profit but a 30h slot → 10k/slot-hr.
+        slow = self._cand(1, e_profit=300_000, score=300_000 / 30)
+        # Fast modest: 120k profit but a 3h slot → 40k/slot-hr.
+        fast = self._cand(2, e_profit=120_000, score=120_000 / 3)
+        picked = allocate([slow, fast], cfg)
+        # Fast wins the top slot despite lower raw E[profit].
+        assert picked[0].id == 2
+        # Under a raw-E[profit] ranking the order would have been reversed.
+        assert slow.e_profit > fast.e_profit
+
+
+class TestExpectedSlotHours:
+    """Phase 3: the slot-hour denominator's failure branch dominates when the
+    sell is unlikely, penalising uncertain sellers in the ranking."""
+
+    NOW = 1_752_000_000
+
+    def _cand(self, cfg):
+        # Wide-spread thin book: bid dips low sometimes, ask spikes high rarely
+        # so the round trip is uncertain (low p_sell) — the failed-sell branch
+        # then dominates the slot-hour estimate.
+        series = make_5m_series(self.NOW, low=40_000, high=48_000,
+                                low_vol=3, high_vol=1)
+        cleaned = clean_series(series, cfg, now=self.NOW)
+        item = {"id": 1, "name": "Test shield", "limit": 100}
+        latest = {"high": 48_000, "highTime": self.NOW,
+                  "low": 40_000, "lowTime": self.NOW}
+        return evaluate_item(item, cleaned, [], latest, cfg, now=self.NOW)
+
+    def test_failed_sell_branch_dominates_at_low_p_sell(self):
+        cfg = Config(participation=0.1, impact_free_units=8, horizon_hours=4.0,
+                     sell_window_hours=36.0, min_profit_per_slot=0)
+        c = self._cand(cfg)
+        assert c.buy_price  # scored
+        # slot_hours = horizon/2 + p_sell_lcb*hold + (1-p_sell_lcb)*sell_window.
+        # The full-window failure branch must be a large part of the total when
+        # p_sell_lcb is low; check it against a reconstruction.
+        hold = c.expected_hold_h if c.expected_hold_h is not None else cfg.sell_window_hours
+        expected = (cfg.horizon_hours / 2
+                    + c.p_fill_sell_lcb * hold
+                    + (1 - c.p_fill_sell_lcb) * cfg.sell_window_hours)
+        assert c.slot_hours == pytest.approx(expected, rel=1e-6)
+        # With a low p_sell_lcb the failure branch alone exceeds half the slot.
+        if c.p_fill_sell_lcb < 0.5:
+            fail_branch = (1 - c.p_fill_sell_lcb) * cfg.sell_window_hours
+            assert fail_branch > c.slot_hours / 2
+
+
+class TestHalfLifeGate:
+    """Phase 3: the mean-reversion half-life gate is retargeted from horizon to
+    the (longer) sell window, so items that revert slower than the 4h buy window
+    but inside the 36h sell window are no longer rejected."""
+
+    NOW = 1_752_000_000
+
+    def _sparse_cleaned(self, cfg):
+        # Bid and ask never share a bucket → zero 5m mids → OU fits on 1h mids.
+        series = []
+        n = int(24 * 12)
+        for i in range(n):
+            b = {"timestamp": int(self.NOW - (n - i) * 300),
+                 "avgLowPrice": None, "lowPriceVolume": 0,
+                 "avgHighPrice": None, "highPriceVolume": 0}
+            if i % 2 == 0:
+                b["avgLowPrice"], b["lowPriceVolume"] = 40_000, 3
+            else:
+                b["avgHighPrice"], b["highPriceVolume"] = 44_000, 3
+            series.append(b)
+        return clean_series(series, cfg, now=self.NOW)
+
+    def _series_1h(self, mids):
+        return [{"timestamp": int(self.NOW - (len(mids) - i) * 3600),
+                 "avgHighPrice": m + 1000, "avgLowPrice": m - 1000,
+                 "highPriceVolume": 10, "lowPriceVolume": 10}
+                for i, m in enumerate(mids)]
+
+    def test_gate_uses_sell_window(self):
+        import math
+        # A slow mean-reverting hourly mid: a long period gives a half-life
+        # above the 4h buy window but below the 36h sell window.
+        mids = [42_000 + 1500 * math.sin(2 * math.pi * i / 20) for i in range(48)]
+        cfg = Config(horizon_hours=4.0, sell_window_hours=36.0)
+        cleaned = self._sparse_cleaned(cfg)
+        assert len(cleaned.mid) == 0
+        item = {"id": 1, "name": "Mind shield", "limit": 70}
+        latest = {"high": 44_000, "highTime": self.NOW,
+                  "low": 40_000, "lowTime": self.NOW}
+        cand = evaluate_item(item, cleaned, self._series_1h(mids), latest, cfg,
+                             now=self.NOW)
+        checks = dict((n, (ok, d)) for n, ok, d in cand.checks)
+        # A half-life was fit and the gate detail references the sell window.
+        assert cand.half_life_h is not None
+        assert "half_life" in checks
+        ok, detail = checks["half_life"]
+        assert "sell window" in detail
+        # The half-life is above the 4h buy window (would fail the old gate)…
+        assert cand.half_life_h > cfg.horizon_hours
+        # …but at/below the 36h sell window, so the retargeted gate passes.
+        assert cand.half_life_h <= cfg.sell_window_hours
+        assert ok
+
+
+class TestAllocate:
+    def _cand(self, i, e_profit, buy=100, qty=100, category=None, score=None):
+        # Allocation ranks by gp/slot-hour (score); default it to e_profit so
+        # profit-ordered fixtures keep their intended order.
+        return Candidate(id=i, name=f"item{i}", limit=qty, buy_price=buy, qty=qty,
+                         e_profit=e_profit,
+                         score=e_profit if score is None else score,
+                         net_unit=10, category=category)
 
     def test_slots_respected(self):
         cfg = Config(n_slots=2, min_profit_per_slot=0)

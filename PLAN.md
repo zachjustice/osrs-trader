@@ -91,7 +91,7 @@ half_life = -ln(2) / ln(1 + β)        (in bucket units → convert to hours)
 ```
 
 - `β ≥ 0` → no mean reversion (trending or random walk). **Reject the item.**
-- `half_life > horizon_hours` (default 4) → too slow to revert within a cycle. **Reject.**
+- `half_life > sell_window_hours` (default 36) → too slow to revert within a full round trip. **Reject.** (The gate is the sell window, not the buy window: a position may take the whole sell window to revert, so it is only rejected when it reverts slower than that.)
 - Otherwise, `half_life` becomes a scoring input: faster reversion = more reliable round-trip.
 
 This is the standard pairs-trading mean-reversion estimator, and it directly answers the operator's real question ("will this come back within a couple of hours?") in *time units* rather than a vague volatility number.
@@ -104,30 +104,30 @@ For each item, grid-search q over {0.10, 0.20, 0.30, 0.40, 0.50} and pick the q 
 
 ### 2.4 Fill probability and expected profit
 
-**Empirical touch frequency (non-parametric, no distributional assumptions).**
+**Two windows: a buy window and a longer sell window.** `horizon_hours` (default **4**) is the buy window — how long a buy offer sits before the operator revisits and reprices. `sell_window_hours` (default **36**) is how long the sell may take *after* the buy fills. Operator hold history (fill-to-fill p75 ≈ 33h) motivates the default; it is a starting point validated by `flip grade`, not a fitted constant.
 
-Over the last `lookback_hours`, count what fraction of buckets had `avgLowPrice ≤ buy_price` (a buy offer at that price would have been hit) and `avgHighPrice ≥ sell_price`:
+**Windowed fill estimators (non-parametric, sequential).** Rather than compounding two independent per-bucket touch probabilities, the model measures the *canonical round-trip event* directly on a sliding, censor-safe grid:
 
-```
-p_buy_bucket  = touched_buy_buckets  / total_buckets
-p_sell_bucket = touched_sell_buckets / total_buckets
+- `P(buy)` = weighted fraction of buy-window start points whose forward buy window touches `buy_price` (`window_touch_fraction`).
+- `P(sell|buy)` = weighted fraction of censor-safe bid-touch buckets after which the ask touches `sell_price` within the **sell window** (`round_trip_fraction`) — the identical event the grader scores. When `sell_window_hours > 12` this is estimated on the cleaned 1h series (the 5m series is too short to be censor-safe over a long window); a 1h *average* touching the level is a stricter event than the grader's 5m average, so long-window sell predictions run deliberately conservative.
 
-P_fill_buy  = 1 - (1 - p_buy_bucket)  ^ (buckets_in_horizon × ρ)
-P_fill_sell = 1 - (1 - p_sell_bucket) ^ (buckets_in_horizon × ρ)
-```
+Start points are recency-weighted with a half-life equal to their own window length. Each point estimate is haircut to a **Wilson lower confidence bound** using an overlap-capped effective sample size (`min(Kish ESS, span / window)`), so a lucky estimate built on a handful of effectively-independent windows can't win the ranking (`ρ`/`fill_probability` are retained but no longer on the scoring path).
 
-`ρ` (default **0.6**) is a haircut for serial correlation — touches cluster, so consecutive buckets are not independent draws. Do not omit it; without it, fill probabilities are wildly optimistic.
+**Quantity.** `qty = min(buy_limit, max(participation × flow, min(flow, impact_free_units)))`, where `flow` is the thinner side's capturable volume over the *buy* window. `participation` (default **0.10**) guards against moving the price — but market impact is a function of absolute size, not flow share, so orders up to `impact_free_units` (default **8**, roughly one gear buy limit) may size to the full capturable flow. This keeps 10%-of-flow sizing for commodities while not zeroing out low-volume high-value gear whose few units per hour are invisible to the book. No flow at the level still sizes to 0.
 
-**Quantity.** `qty = min(buy_limit, max(participation × flow, min(flow, impact_free_units)))`, where `flow` is the thinner side's capturable volume over the horizon. `participation` (default **0.10**) guards against moving the price — but market impact is a function of absolute size, not flow share, so orders up to `impact_free_units` (default **8**, roughly one gear buy limit) may size to the full capturable flow. This keeps 10%-of-flow sizing for commodities while not zeroing out low-volume high-value gear whose few units per hour are invisible to the book. No flow at the level still sizes to 0.
-
-**Profit.**
+**Profit and per-slot-hour score.**
 
 ```
 net_unit  = sell_price × (1 - tax_rate) - buy_price      # see §3 for tax rules
-E[profit] = net_unit × qty × P_fill_buy × P_fill_sell
+E[profit] = net_unit × qty × P_buy_lcb × P_sell_lcb      # LCB values
+
+expected_slot_hours = horizon_hours / 2
+                    + P_sell_lcb × expected_hold_h
+                    + (1 − P_sell_lcb) × sell_window_hours
+score = E[profit] / expected_slot_hours                  # gp per slot-hour
 ```
 
-Reject if `net_unit ≤ 0` or `E[profit] < min_profit_per_slot` (default 50k, tunable).
+`expected_hold_h` is the recency-weighted median buy→sell hold among successful round trips. A failed sell occupies the slot for the full sell window (same `P_sell_lcb` as the numerator), so a slow or shaky seller is penalised in the denominator instead of inflating the score. Reject if `net_unit ≤ 0` or `E[profit] < min_profit_per_slot` (an absolute gp floor, tunable).
 
 ### 2.5 Risk filters (applied after scoring, before output)
 
@@ -139,11 +139,11 @@ Reject if `net_unit ≤ 0` or `E[profit] < min_profit_per_slot` (default 50k, tu
 
 ### 2.6 Allocation (slots + capital)
 
-Selection problem, not a ranking problem:
+Selection problem, not a ranking problem. GE slots are the binding constraint, so the objective is profit **per slot-hour**, not raw profit:
 
-> Choose at most `n_slots` items maximizing total `E[profit]`, subject to `Σ(buy_price × qty) ≤ available_gold`.
+> Choose at most `n_slots` items maximizing total gp per slot-hour, subject to `Σ(buy_price × qty) ≤ available_gold`.
 
-Greedy is fine: sort by `E[profit]` descending, take items while gold and slots remain; if an item doesn't fit, scale its `qty` down to fit remaining gold and re-check `min_profit_per_slot`.
+Greedy is fine: sort by `score` (gp/slot-hour) descending, take items while gold and slots remain; if an item doesn't fit, scale its `qty` down to fit remaining gold (both `E[profit]` and `score` scale linearly with qty; `expected_slot_hours` is qty-independent) and re-check the `min_profit_per_slot` gp floor. A fast modest flip can now outrank a slow fat one.
 
 Reserve `cash_reserve_frac` (default 0.15) of gold uncommitted.
 
