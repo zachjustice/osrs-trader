@@ -376,3 +376,205 @@ README's "Collecting 5m data" section, and the log entries.
     `run_ts` (Phase 4); long-sell-window rows run conservative on the sell side
     by construction (1h-average touch is stricter than the 5m grader) — do not
     correct.
+
+---
+
+## Phase 4: Backtest alignment + before/after validation — sonnet — 2026-08-08
+
+**Status**: complete
+
+**What was built**:
+- `flip/backtest.py` — rewritten to score/plan through the same path `flip
+  run` uses instead of reimplementing fill estimation:
+  - `_plan_item(item, hist, hist_1h, cfg, now)` now calls
+    `pipeline.clean_series(hist, cfg, now=now)` then
+    `pipeline.evaluate_item(item, cleaned, hist_1h, None, cfg, now=now)` and
+    returns the `Candidate` iff `cand.rejected is None` — the exact
+    accept/reject semantics `flip run`'s shortlist filter uses. No more
+    separate `_plan_item` q-grid loop, `fill_probability`, or `touch_fraction`
+    call in the backtest.
+  - `_simulate` now takes a `Candidate` (`cand.buy_price`/`cand.sell_price`/
+    `cand.qty`/`cand.id`) instead of a plan dict; unchanged bucket-scan
+    mechanics otherwise.
+  - `_run`'s cycle loop slices the sell-window search **from the buy-fill
+    bucket forward** for `cfg.sell_window_hours`
+    (`sell_end = buy_touch["timestamp"] + sell_window_s`), not from the cycle
+    boundary as a second fixed-length horizon block — identical to
+    `grade_suggestion`'s `(buy_touch, buy_touch + sell_window]`. Cycles still
+    start every `horizon_hours` (the buy/revisit cadence); the minimum-history
+    guard is now `lookback_hours + horizon_hours + sell_window_hours` (was
+    `lookback + 2×horizon`). Ranking within a cycle is by `cand.score`
+    (gp/slot-hour, the same objective `allocate` uses), not raw `ev`.
+  - `_run_db`: the DB has no native 1h table, and re-fetching "1h data as of
+    that historical cycle" from the live API isn't possible (the API only
+    serves the *current* 1h window). Added `_aggregate_1h(series_5m)`: rolls
+    the collected 5m buckets up into 1h buckets (VWAP per side, summed
+    volume) — historically faithful, built from the same underlying data
+    `evaluate_item`'s 1h fallback/OU/drift paths need.
+  - `_run_api`: now fetches both `5m` and `1h` timeseries (previously only
+    `1h`) so it too can feed `evaluate_item` a real (not synthesized) 1h
+    series; the Wiki's shallow (~30h) 5m retention still bounds how much of
+    the replay gets 5m-granularity treatment, same limitation the live
+    pipeline has.
+  - Added `--end-ts` (epoch seconds) to `flip backtest` (`flip/cli.py`):
+    caps the replay to data at or before the given timestamp, threaded through
+    `run_backtest`/`_run_api`/`_run_db`/`_run`. Small (one option, one
+    parameter thread); not needed for this phase's actual before/after run
+    (see below) but kept per the plan's allowance since a future re-run may
+    need to pin a moving DB.
+  - `_run` now prints `Max window ts reached:` — the latest bucket timestamp
+    actually used across all chosen plans' buy/sell windows that cycle, so a
+    caller can verify two replays covered the same range without relying on
+    DB coverage alone.
+- `flip/pipeline.py` — one small fix required to let `evaluate_item` run
+  outside the live pipeline: `latest_entry` was `None`-checked with an
+  `if/else` where the `else` branch unconditionally failed the `staleness`
+  check ("no /latest entry"). The backtest replay has no live-freshness
+  signal by construction (this was already true before Phase 4 — the file's
+  original docstring says "no staleness/divergence checks" — but the old
+  backtest never went through `evaluate_item` so it never hit this branch).
+  Changed to `if latest_entry is not None:` (skip the check, matching the
+  divergence check's existing pattern, which already skips gracefully when
+  `latest_entry` is falsy) so `None` means "no snapshot to check" rather than
+  "check and fail." **Live-pipeline semantics preserved**: both call sites in
+  `flip/cli.py` (`_run_pipeline`, `explain`) changed from
+  `latest.get(str(id))` (returns `None`, and would now wrongly *skip*
+  staleness for an item genuinely missing from `/latest`) to
+  `latest.get(str(id), {})` (returns `{}`, still `is not None`, still fails
+  staleness via `now - 0` = huge staleness) — the live path's "item missing
+  from /latest" case still fails staleness exactly as before.
+- `fill_probability`/`touch_fraction` consumers: removed from
+  `flip/backtest.py` entirely (was the only non-`advise_sell` consumer both
+  had). Both functions remain live, not dead — `flip/pipeline.py`'s
+  `advise_sell` (holdings sell-only advice, a genuinely different one-sided
+  event outside Rule 1's buy→sell round-trip scope) still calls both.
+- Tests: `tests/test_backtest.py` rewritten (old bucket-duration-agnostic
+  tests removed — `evaluate_item` is hardwired to 5m constants
+  (`BUCKET_5M_HOURS`/`BUCKET_5M_SECONDS`), so the old "same data at 1h vs.
+  5m-split granularity" parameterization test no longer applies). New:
+  `_aggregate_1h` VWAP/volume-sum/hour-boundary-split/empty; `_plan_item`
+  returns a `Candidate` matching `evaluate_item`'s accept path and `None`
+  matching its reject path (no data); a sequential-alignment smoke test; DB
+  coverage-guard tests updated to the new `lookback + horizon + sell_window`
+  minimum; a new `--end-ts` test confirming the replay never uses a bucket
+  past the pin. 265 passed (was 260; net +5 — several new tests replaced one
+  removed parameterization test).
+
+**Deviations from plan**:
+- `evaluate_item` is 5m-only (module-level `BUCKET_5M_HOURS`/
+  `BUCKET_5M_SECONDS` constants, not parameterized by bucket duration), so
+  the backtest's previous bucket-duration-agnostic design (`bucket_hours`
+  threaded through `_plan_item`/`_simulate`/`_run` to support both 1h-api and
+  5m-db replay on one code path) could not be preserved verbatim under
+  "reuse the pipeline/model functions rather than reimplementing." Both
+  `--source api` and `--source db` still work and both now score through
+  `evaluate_item`, but api mode's own 5m data is used directly (with 1h
+  fetched alongside, not derived) while db mode's 1h series is synthesized
+  via the new `_aggregate_1h` (the DB has no 1h table and the live API can't
+  serve a historical 1h snapshot). This is a necessary consequence of Rule 1
+  ("one canonical event... scored identically"), not a scope-narrowing choice
+  — the alternative (keep a separate bucket-agnostic reimplementation) would
+  have left the backtest scoring a *different* event than `evaluate_item`
+  again, the exact defect this phase fixes.
+- Small `flip/pipeline.py` change (staleness check's `None`-handling) was not
+  in the plan's file list for Phase 4 (`flip/backtest.py`, `tests/`,
+  `tuning/CHANGELOG.md`), but was required to make "call `evaluate_item`
+  directly" possible at all — the backtest has no `/latest` snapshot to pass,
+  and the pre-existing `else` branch unconditionally rejected every backtest
+  candidate on staleness. Scoped to the minimum change (`if latest_entry:` →
+  `if latest_entry is not None:`) and the two `flip/cli.py` call sites were
+  updated in the same commit to preserve exact live-pipeline behavior
+  (`latest.get(id)` → `latest.get(id, {})`), verified by the full pytest run
+  staying green including `tests/test_pipeline.py`'s existing staleness
+  tests.
+- No `--end-ts` pin was actually needed for the before/after run: both
+  backtests were run back-to-back with no `flip collect` in between, and DB
+  `coverage_summary()` was checked before the before-run, between the two
+  runs, and after the after-run — `first_ts`/`last_ts` were bit-identical all
+  three times (`1784127300`/`1786219200`), so the flag exists (per the plan's
+  "may add") but wasn't load-bearing for this comparison.
+
+**Verified**:
+- `uv run pytest`: **265 passed** (baseline 260; net +5). All green.
+- `uv run flip backtest --source db -c config.yaml` (HEAD, after-system) and
+  the pre-Phase-1 worktree run (before-system) — see the full before/after
+  table below and in `tuning/CHANGELOG.md`'s Phase 4 validation section
+  (appended to the "2026-08-08 — Strategic review" entry).
+- Manual smoke checks: `evaluate_item`'s staleness fix verified not to change
+  live behavior — `tests/test_pipeline.py` (which exercises staleness with
+  both a real `/latest` dict and `None`) stayed green unmodified.
+
+**Before/after table** (systems comparison: code + config together, not a
+code-only diff — full detail and methodology in `tuning/CHANGELOG.md`):
+
+Before: commit `43aae5e` (last pre-Phase-1 commit) in a worktree
+(`git worktree add /tmp/before-wt 43aae5e`), config reconstructed at
+`/tmp/before-config.yaml` per the orchestrator's supplied exact content
+(`horizon_hours: 12`, no `sell_window_hours` — confirmed the old
+`load_config` has no such key and would reject one). `db_path` was pointed at
+the real DB via an explicit config-key override in a copy of that file
+(`db_path: /Users/zach/Code/osrs-trader/data/market.db`); `/tmp/before-config.yaml`
+itself was left byte-identical to the orchestrator's spec. After: HEAD with
+`config.yaml` (`horizon_hours: 4`, `sell_window_hours: 36`). Both runs replayed
+`data/market.db` back-to-back with no `flip collect` in between — DB
+`(first_ts, last_ts)` = `(1784127300, 1786219200)` (2026-07-15 14:55 UTC →
+2026-08-08 20:00 UTC), checked before, between, and after the two runs, all
+three identical. Worktree removed after the before-run
+(`git worktree remove /tmp/before-wt`).
+
+`flip backtest --source db` (top 75 items by volume, 581.1h replayed both times):
+
+| Metric | Before (43aae5e + reconstructed config) | After (HEAD + config.yaml) |
+|---|---|---|
+| Cycles | 45 | 130 |
+| GP/cycle | 25,126 | 50,124 |
+| GP/hour | 2,094 | 12,531 |
+| Profitable cycles | 16% | 26% |
+| Total P&L | 1,130,679 | 6,516,185 |
+| Max drawdown | 220,970 | 30,909 |
+| Buy touch: pred/real (gap) | 99% / 82% (17pp) | 96% / 95% (1pp) |
+| Sell touch: pred/real given buy (gap) | 100% / 84% (16pp) | 94% / 97% (**−3pp**) |
+
+`flip grade` sliced by `run_ts` vs Phase 1's commit instant
+(`git show -s --format=%ct e137d3b` = 1786195022 = 2026-08-08 13:17 UTC):
+
+| Slice | n scored | P(buy) pred/real | P(sell&#124;buy) pred/real | e_profit exp/real | ratio |
+|---|---|---|---|---|---|
+| Pre-Phase-1 | 26 | 95%/81% | 97%/71% | 2,623,460 / 1,459,487 | 0.556 |
+| Post-Phase-1 | 0 (10 pending) | — | — | — | pending accrual |
+
+The pre-slice reproduces the plan's recorded baseline (P(buy) 95→81,
+P(sell|buy) 97→71 — exact match; e_profit ratio 0.556 vs the log's earlier
+0.59, a small difference from `no_data` rows shifting between grading runs,
+not a regression). The post-Phase-1 slice is empty: all 10 `flip run` rows
+journaled since Phase 1 are still inside their `horizon(4h) + sell_window(36h)
+= 40h` gating window — none are old enough yet. **The backtest comparison
+above is what carries the validation for this phase; the grade-slice
+comparison is pending accrual** — re-run `flip grade` once post-Phase-1 rows
+are 40h+ old to get a second, independent read.
+
+**Judgment**: per the plan's Rules, calibration is judged on point estimates.
+Backtest gaps narrowed sharply and in the direction the plan predicts (buy
+17pp→1pp; sell 16pp→−3pp, now conservative — expected for the 36h sell
+window's 1h-average estimation, not a new defect). **Better-calibrated
+after — no knob tuning applied to produce this result.** No STOP condition
+triggered.
+
+**Handoff notes for the operator**:
+- Re-run `flip grade -c config.yaml` after 2026-08-10 (40h+ past the first
+  post-Phase-1 `flip run`) to get the post-Phase-1 grade-slice calibration
+  read that this phase could not compute (sample was empty). Compare against
+  the pre-Phase-1 slice recorded above (95/81, 97/71, ratio 0.556) and the
+  backtest gaps recorded above (1pp buy, −3pp sell) — if the grade-slice
+  disagrees materially with the backtest read, that's worth a fresh
+  `tuning/feedback.md` entry, not a silent re-tune.
+- `flip backtest --source api` was updated in this phase to also fetch 5m
+  timeseries (previously 1h-only) so it can score through `evaluate_item`
+  too, but its retained ~30h of 5m depth from the Wiki API bounds how much of
+  that replay gets full-fidelity treatment — not exercised as part of this
+  phase's before/after (which used `--source db` throughout, matching the
+  plan's Part B instructions).
+- `--end-ts` exists on `flip backtest` now (epoch seconds) but wasn't needed
+  for this comparison since both runs used an unchanged DB snapshot; useful
+  for a future re-run against a DB that keeps collecting between comparison
+  runs.

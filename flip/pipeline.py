@@ -240,13 +240,17 @@ def evaluate_item(
         cleaned.coverage_bid >= cfg.min_coverage and cleaned.coverage_ask >= cfg.min_coverage,
         f"bid={cleaned.coverage_bid:.2f} ask={cleaned.coverage_ask:.2f} (min {cfg.min_coverage})",
     )
-    if latest_entry:
+    # `latest_entry` is only available in the live pipeline (`/latest` has no
+    # history). When it's genuinely absent from a live `/latest` response
+    # (item missing from that payload) the caller passes an empty dict `{}`,
+    # which still fails the check below; `None` means "no /latest snapshot
+    # to check at all" (the backtest replay path, which has no live-freshness
+    # signal by construction) and the check is skipped rather than failed.
+    if latest_entry is not None:
         stale_s = max(now - (latest_entry.get("highTime") or 0),
                       now - (latest_entry.get("lowTime") or 0))
         cand.check("staleness", stale_s <= cfg.max_staleness_min * 60,
                    f"oldest side {stale_s / 60:.0f}m ago (max {cfg.max_staleness_min:.0f}m)")
-    else:
-        cand.check("staleness", False, "no /latest entry")
     cand.check("volume_concentration",
                cleaned.max_bucket_vol_frac <= cfg.max_bucket_volume_frac,
                f"max bucket = {cleaned.max_bucket_vol_frac:.0%} of window volume")

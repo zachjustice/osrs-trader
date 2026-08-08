@@ -61,7 +61,7 @@ async def _run_pipeline(cfg: Config):
         if not s:
             continue
         cleaned = clean_series(s["5m"], cfg)
-        cand = evaluate_item(item, cleaned, s["1h"], latest.get(str(item["id"])), cfg)
+        cand = evaluate_item(item, cleaned, s["1h"], latest.get(str(item["id"]), {}), cfg)
         evaluated.append(cand)
 
     passed = [c for c in evaluated if c.rejected is None]
@@ -455,8 +455,12 @@ def backtest(
     gold: int = typer.Option(None),
     top_n: int = typer.Option(75, help="Most-liquid prefilter items to replay"),
     source: str = typer.Option("api", "--source", help="Data source: 'api' (1h) or 'db' (5m)"),
+    end_ts: int = typer.Option(
+        None, "--end-ts", help="Pin the replay to data at or before this epoch-second "
+        "timestamp (e.g. to reproduce a run against a fixed DB snapshot)."),
 ):
-    """Replay historical data in 4h cycles (coarse calibration check).
+    """Replay historical data, scored the same way `flip run` scores (coarse
+    calibration check).
 
     --source api: the Wiki's ~2 weeks of 1h buckets (default).
     --source db:  collected 5m buckets from the local MarketStore.
@@ -467,7 +471,7 @@ def backtest(
         console.print("[red]--source must be 'api' or 'db'.[/red]")
         raise typer.Exit(1)
     cfg = _config(config, gold, None, None)
-    asyncio.run(run_backtest(cfg, console, top_n, source=source))
+    asyncio.run(run_backtest(cfg, console, top_n, source=source, end_ts=end_ts))
 
 
 @app.command()

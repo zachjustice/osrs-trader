@@ -1,18 +1,26 @@
-"""Coarse backtest: replay historical buckets in 4h cycles.
+"""Backtest: replay historical buckets, scoring/planning identically to the
+live pipeline (`evaluate_item`) and simulating the same canonical event the
+grader scores: buy fill within the buy window (`horizon_hours`), then sell
+fill within `sell_window_hours` AFTER the buy-fill bucket.
 
 Two data sources:
-  - "api": the OSRS Wiki's ~2 weeks of 1h buckets, fetched on demand (bucket_hours=1).
-  - "db":  our collected 5m buckets from a local MarketStore (bucket_hours=1/12).
+  - "api": the OSRS Wiki's ~2 weeks of 1h buckets, plus its shallow (~30h) 5m
+    history, fetched on demand.
+  - "db":  our collected 5m buckets from a local MarketStore, with a 1h series
+    synthesized by aggregating the 5m data (VWAP per hour) — the DB has no
+    native 1h table, and re-fetching "1h as of that historical cycle" from the
+    live API isn't possible (the API only serves the current window).
 
-Deliberately simpler than the live pipeline (no staleness/divergence checks —
-those need /latest which has no history). Its job is to sanity-check calibration:
-realized vs predicted fill probability, GP/cycle, and whether the parameter
-defaults are in the right neighborhood.
-No lookahead within a cycle: levels are fit only on data before the cycle start.
+Deliberately simpler than the live pipeline in one respect: no staleness/
+divergence checks (those need /latest, which has no history). Everything else
+— cleaning, level fitting, the windowed fill estimators, LCB ranking, the
+gp/slot-hour score — is the identical `evaluate_item` path `flip run` uses.
+Its job is to sanity-check calibration: realized vs predicted fill
+probability, GP/cycle, and whether the parameter defaults are in the right
+neighborhood.
 
-The simulation is bucket-duration agnostic: `bucket_hours` is threaded through
-`_plan_item`/`_simulate`/`_run` so that anything counted in buckets (lookback,
-horizon, per-bucket volume splits) stays correct at either granularity.
+No lookahead within a cycle: `evaluate_item` fits levels only on data before
+the cycle start (`hist`, passed as `now=t0`).
 """
 
 from __future__ import annotations
@@ -23,137 +31,139 @@ import httpx
 import numpy as np
 
 from .config import Config
-from .model import (
-    capturable_volume,
-    fill_probability,
-    ge_tax,
-    hampel_mask,
-    ou_half_life,
-    touch_fraction,
-    vw_quantile,
-)
-from .pipeline import prefilter
+from .model import ge_tax
+from .pipeline import clean_series, evaluate_item, prefilter
+
+BUCKET_SECONDS_5M = 300
+BUCKET_SECONDS_1H = 3600
 
 
-def _clean_side(rows, price_key, vol_key, cfg):
-    rows = [b for b in rows if b.get(price_key) is not None and (b.get(vol_key) or 0) >= 1]
-    p = np.array([b[price_key] for b in rows], dtype=float)
-    v = np.array([b[vol_key] for b in rows], dtype=float)
-    if len(p):
-        mask = hampel_mask(p, window=6, k=cfg.hampel_k)
-        p, v = p[mask], v[mask]
-    return p, v
+def _aggregate_1h(series_5m: list[dict]) -> list[dict]:
+    """Roll 5m buckets up into 1h buckets (VWAP per side, summed volume).
+
+    Historically faithful synthesis of the "1h series" `evaluate_item` wants,
+    built from the same underlying collected data — not a live re-fetch (which
+    would return the *current* window, not the historical one)."""
+    by_hour: dict[int, list[dict]] = {}
+    for b in series_5m:
+        hour_ts = b["timestamp"] - (b["timestamp"] % BUCKET_SECONDS_1H)
+        by_hour.setdefault(hour_ts, []).append(b)
+
+    def vwap(rows, price_key, vol_key):
+        rows = [r for r in rows if r.get(price_key) is not None and (r.get(vol_key) or 0) > 0]
+        if not rows:
+            return None, 0
+        tot_vol = sum(r[vol_key] for r in rows)
+        tot_px = sum(r[price_key] * r[vol_key] for r in rows)
+        return tot_px / tot_vol, tot_vol
+
+    out = []
+    for hour_ts in sorted(by_hour):
+        rows = by_hour[hour_ts]
+        high, high_vol = vwap(rows, "avgHighPrice", "highPriceVolume")
+        low, low_vol = vwap(rows, "avgLowPrice", "lowPriceVolume")
+        out.append({
+            "timestamp": hour_ts,
+            "avgHighPrice": high,
+            "avgLowPrice": low,
+            "highPriceVolume": high_vol,
+            "lowPriceVolume": low_vol,
+        })
+    return out
 
 
-def _plan_item(item, hist, cfg, exempt, bucket_hours):
-    """Fit levels on `hist` (buckets of `bucket_hours` each) and pick the best q.
-
-    Returns a plan dict or None. Lookback/horizon are expressed as bucket counts
-    derived from `bucket_hours`, so touch fractions and flow scale correctly at
-    any granularity.
-    """
-    lookback_buckets = cfg.lookback_hours / bucket_hours
-    horizon_buckets = cfg.horizon_hours / bucket_hours
-    bid_p, bid_v = _clean_side(hist, "avgLowPrice", "lowPriceVolume", cfg)
-    ask_p, ask_v = _clean_side(hist, "avgHighPrice", "highPriceVolume", cfg)
-    if (len(bid_p) < lookback_buckets * cfg.min_coverage
-            or len(ask_p) < lookback_buckets * cfg.min_coverage):
+def _plan_item(item: dict, hist: list[dict], hist_1h: list[dict], cfg: Config, now: int):
+    """Score/plan one item exactly as the live pipeline does: `clean_series` +
+    `evaluate_item`. Returns the `Candidate` if it cleared every check
+    (`rejected is None`), else `None` — identical accept/reject semantics to
+    `flip run`'s shortlist filter."""
+    cleaned = clean_series(hist, cfg, now=now)
+    cand = evaluate_item(item, cleaned, hist_1h, None, cfg, now=now)
+    if cand.rejected is not None:
         return None
-    mids = np.array([(b["avgHighPrice"] + b["avgLowPrice"]) / 2 for b in hist
-                     if b.get("avgHighPrice") is not None and b.get("avgLowPrice") is not None])
-    hl = ou_half_life(mids, bucket_hours)
-    if hl is None or hl > cfg.horizon_hours:
-        return None
-
-    horizon_frac = cfg.horizon_hours / cfg.lookback_hours
-    best = None
-    for q in cfg.q_grid:
-        buy = int(vw_quantile(bid_p, bid_v, q))
-        sell = int(vw_quantile(ask_p, ask_v, 1 - q))
-        net = sell - ge_tax(sell, item["id"], cfg.tax_rate, cfg.tax_cap_per_item,
-                            cfg.tax_min_price, exempt) - buy
-        if net <= 0:
-            continue
-        p_buy = fill_probability(touch_fraction(bid_p, buy, "buy", lookback_buckets),
-                                 horizon_buckets, cfg.rho)
-        p_sell = fill_probability(touch_fraction(ask_p, sell, "sell", lookback_buckets),
-                                  horizon_buckets, cfg.rho)
-        cap = min(capturable_volume(bid_p, bid_v, buy, "buy"),
-                  capturable_volume(ask_p, ask_v, sell, "sell"))
-        qty = int(min(item["limit"], cfg.participation * cap * horizon_frac))
-        ev = net * qty * p_buy * p_sell
-        if qty >= 1 and (best is None or ev > best["ev"]):
-            best = dict(id=item["id"], name=item["name"], buy=buy, sell=sell, net=net,
-                        qty=qty, p_buy=p_buy, p_sell=p_sell, ev=ev)
-    if best is None or best["ev"] < cfg.min_profit_per_slot:
-        return None
-    return best
+    return cand
 
 
-def _simulate(plan, buy_window, sell_window, cfg, exempt):
-    """Simulate one flip: buy offer sits for cycle N, sell offer for cycle N+1
-    (the operator returns every `horizon` hours and flips the position then).
-
-    Bucket-duration agnostic: iterates per-bucket instaflow, so splitting an
-    hour of volume across 12 5m buckets yields the same total capturable flow.
+def _simulate(cand, buy_window: list[dict], sell_window: list[dict], cfg: Config, exempt):
+    """Simulate one flip against the canonical sequential event: a buy fill
+    somewhere in `buy_window`, then a sell fill somewhere in `sell_window`
+    (already sliced to start strictly after the buy-fill bucket and run
+    `sell_window_hours` from there — identical to `grade_suggestion`).
     """
     bought = 0
-    buy_touched = False
-    for b in buy_window:
-        if b.get("avgLowPrice") is not None and b["avgLowPrice"] <= plan["buy"]:
-            buy_touched = True
+    buy_touch_idx = None
+    for i, b in enumerate(buy_window):
+        if b.get("avgLowPrice") is not None and b["avgLowPrice"] <= cand.buy_price:
+            buy_touch_idx = i
             avail = int(cfg.participation * (b.get("lowPriceVolume") or 0))
-            bought = min(plan["qty"], bought + avail)
-            if bought >= plan["qty"]:
+            bought = min(cand.qty, bought + avail)
+            if bought >= cand.qty:
                 break
+    if buy_touch_idx is None:
+        return dict(pnl=0.0, buy_touched=False, sell_touched=False, bought=0, sold=0)
     if bought == 0:
-        return dict(pnl=0.0, buy_touched=buy_touched, sell_touched=False,
-                    bought=0, sold=0)
+        # Touched but zero capturable volume that bucket; still a buy touch,
+        # no fill — matches the grader's touch-based definition loosely, but
+        # without fills there's nothing to sell, so treat as buy-only no fill.
+        return dict(pnl=0.0, buy_touched=True, sell_touched=False, bought=0, sold=0)
 
-    tax = ge_tax(plan["sell"], plan["id"], cfg.tax_rate, cfg.tax_cap_per_item,
+    tax = ge_tax(cand.sell_price, cand.id, cfg.tax_rate, cfg.tax_cap_per_item,
                  cfg.tax_min_price, exempt)
     sold = 0
     sell_touched = False
     for b in sell_window:
-        if b.get("avgHighPrice") is not None and b["avgHighPrice"] >= plan["sell"]:
+        if b.get("avgHighPrice") is not None and b["avgHighPrice"] >= cand.sell_price:
             sell_touched = True
             avail = int(cfg.participation * (b.get("highPriceVolume") or 0))
             sold += min(bought - sold, avail)
             if sold >= bought:
                 break
-    pnl = sold * (plan["sell"] - tax - plan["buy"])
+    pnl = sold * (cand.sell_price - tax - cand.buy_price)
     # Unsold inventory: dump at the last instasell price of the sell window
     # (pessimistic-but-honest exit; carrying positions further isn't modeled).
     leftover = bought - sold
     if leftover > 0:
         exit_px = next((b["avgLowPrice"] for b in reversed(sell_window)
-                        if b.get("avgLowPrice") is not None), plan["buy"])
-        exit_tax = ge_tax(int(exit_px), plan["id"], cfg.tax_rate, cfg.tax_cap_per_item,
+                        if b.get("avgLowPrice") is not None), cand.buy_price)
+        exit_tax = ge_tax(int(exit_px), cand.id, cfg.tax_rate, cfg.tax_cap_per_item,
                           cfg.tax_min_price, exempt)
-        pnl += leftover * (exit_px - exit_tax - plan["buy"])
+        pnl += leftover * (exit_px - exit_tax - cand.buy_price)
     return dict(pnl=pnl, buy_touched=True, sell_touched=sell_touched,
                 bought=bought, sold=sold)
 
 
-def _run(series, by_id, cfg, console, bucket_hours, note):
-    """Core replay loop, shared by api/db modes. `series` maps item_id -> list of
-    ascending bucket dicts (each of `bucket_hours` duration)."""
+def _run(series, series_1h_by_id, by_id, cfg, console, end_ts=None, note=""):
+    """Core replay loop, shared by api/db modes.
+
+    `series` maps item_id -> ascending 5m bucket dicts; `series_1h_by_id` maps
+    item_id -> ascending 1h bucket dicts (real for api mode, aggregated from
+    the 5m series for db mode). Cycles start every `horizon_hours` (the buy/
+    revisit cadence); each needs a full lookback behind it and a buy window
+    plus the row's own `sell_window_hours` ahead of it — the same two-window
+    canonical event `grade_suggestion` scores.
+    """
     exempt = frozenset(cfg.tax_exempt_item_ids)
     horizon_s = int(cfg.horizon_hours * 3600)
     lookback_s = int(cfg.lookback_hours * 3600)
-    # Number of buckets per lookback / horizon window (fractional-safe).
-    lookback_buckets = cfg.lookback_hours / bucket_hours
-    horizon_buckets = cfg.horizon_hours / bucket_hours
+    sell_window_s = int(cfg.sell_window_hours * 3600)
 
     all_ts = sorted({b["timestamp"] for s in series.values() for b in s})
-    # Need at least a lookback window + a buy cycle + a sell cycle of buckets.
-    if len(all_ts) < lookback_buckets + 2 * horizon_buckets:
+    if end_ts is not None:
+        all_ts = [t for t in all_ts if t <= end_ts]
+    if not all_ts:
         console.print("[red]Not enough history to backtest.[/red]")
         return
 
-    # Cycle starts every `horizon` seconds, beginning one full lookback in.
+    # Need a full lookback, then a buy window, then a full sell window.
+    needed_s = lookback_s + horizon_s + sell_window_s
     first_start = all_ts[0] + lookback_s
-    last_start = all_ts[-1] - 2 * horizon_s
+    last_start = all_ts[-1] - horizon_s - sell_window_s
+    if last_start < first_start:
+        console.print(
+            f"[red]Not enough history to backtest: have {(all_ts[-1] - all_ts[0]) / 3600:.1f}h, "
+            f"need >= {needed_s / 3600:.1f}h (lookback + horizon + sell_window).[/red]")
+        return
+
     cycle_starts = []
     t = first_start
     while t <= last_start:
@@ -165,39 +175,56 @@ def _run(series, by_id, cfg, console, bucket_hours, note):
 
     cycle_pnls, pred_pb, pred_ps, real_b, real_s = [], [], [], [], []
     buy_fracs, sell_fracs = [], []
+    max_window_ts = 0
     for t0 in cycle_starts:
         plans = []
         for item_id, buckets in series.items():
             hist = [b for b in buckets if t0 - lookback_s <= b["timestamp"] < t0]
             buy_win = [b for b in buckets if t0 <= b["timestamp"] < t0 + horizon_s]
-            sell_win = [b for b in buckets
-                        if t0 + horizon_s <= b["timestamp"] < t0 + 2 * horizon_s]
-            if len(hist) < lookback_buckets / 2 or not buy_win or not sell_win:
+            if len(hist) < 1 or not buy_win:
                 continue
-            plan = _plan_item(by_id[item_id], hist, cfg, exempt, bucket_hours)
-            if plan:
-                plan["buy_win"], plan["sell_win"] = buy_win, sell_win
-                plans.append(plan)
-        plans.sort(key=lambda p: p["ev"], reverse=True)
+            hist_1h = [b for b in series_1h_by_id.get(item_id, []) if b["timestamp"] < t0]
+            cand = _plan_item(by_id[item_id], hist, hist_1h, cfg, now=t0)
+            if cand is None:
+                continue
+            plans.append((cand, buy_win, buckets))
+        plans.sort(key=lambda p: p[0].score, reverse=True)
         budget = cfg.available_gold * (1 - cfg.cash_reserve_frac)
         chosen = []
-        for p in plans:
+        for cand, buy_win, buckets in plans:
             if len(chosen) >= cfg.n_slots:
                 break
-            cost = p["buy"] * p["qty"]
+            cost = cand.buy_price * cand.qty
             if cost > budget:
                 continue
-            chosen.append(p)
+            chosen.append((cand, buy_win, buckets))
             budget -= cost
         pnl = 0.0
-        for p in chosen:
-            r = _simulate(p, p["buy_win"], p["sell_win"], cfg, exempt)
+        for cand, buy_win, buckets in chosen:
+            # The sell window is sliced dynamically starting strictly after
+            # the buy-fill bucket, running the row's own sell_window_hours —
+            # not a second fixed-length horizon block. This mirrors
+            # grade_suggestion's `(buy_touch, buy_touch + sell_window]`.
+            buy_touch = next(
+                (b for b in buy_win if b.get("avgLowPrice") is not None
+                 and b["avgLowPrice"] <= cand.buy_price), None)
+            if buy_touch is None:
+                r = dict(pnl=0.0, buy_touched=False, sell_touched=False, bought=0, sold=0)
+            else:
+                sell_end = buy_touch["timestamp"] + sell_window_s
+                sell_win = [b for b in buckets
+                            if buy_touch["timestamp"] < b["timestamp"] <= sell_end]
+                r = _simulate(cand, buy_win, sell_win, cfg, exempt)
+                if sell_win:
+                    max_window_ts = max(max_window_ts, sell_win[-1]["timestamp"])
             pnl += r["pnl"]
-            pred_pb.append(p["p_buy"]); pred_ps.append(p["p_sell"])
+            max_window_ts = max(max_window_ts, buy_win[-1]["timestamp"] if buy_win else t0)
+            pred_pb.append(cand.p_fill_buy); pred_ps.append(cand.p_fill_sell)
             real_b.append(r["buy_touched"])
             if r["buy_touched"]:
                 real_s.append(r["sell_touched"])
-            buy_fracs.append(r["bought"] / p["qty"])
+            if cand.qty:
+                buy_fracs.append(r["bought"] / cand.qty)
             if r["bought"]:
                 sell_fracs.append(r["sold"] / r["bought"])
         cycle_pnls.append(pnl)
@@ -214,50 +241,54 @@ def _run(series, by_id, cfg, console, bucket_hours, note):
                   f"Total: {pnls.sum():,.0f}   Max drawdown: {drawdown:,.0f}")
     if real_b:
         console.print(f"Buy touch:  predicted {np.mean(pred_pb):.0%}  realized {np.mean(real_b):.0%}"
-                      f"   (mean qty filled: {np.mean(buy_fracs):.0%})")
+                      + (f"   (mean qty filled: {np.mean(buy_fracs):.0%})" if buy_fracs else ""))
     if real_s:
         console.print(f"Sell touch: predicted {np.mean(pred_ps):.0%}  realized {np.mean(real_s):.0%}"
                       f" given buy"
                       + (f"   (mean qty sold: {np.mean(sell_fracs):.0%})" if sell_fracs else ""))
+    console.print(f"[dim]Max window ts reached: {max_window_ts}[/dim]")
     console.print(f"[dim]{note}[/dim]")
 
 
-async def _run_api(cfg: Config, console, top_n: int):
+async def _run_api(cfg: Config, console, top_n: int, end_ts: int | None):
     from .api import ApiClient
 
     api = ApiClient(cfg.cache_dir, cfg.user_agent, cfg.concurrency)
     async with httpx.AsyncClient() as client:
         mapping, one_hour = await asyncio.gather(api.mapping(client), api.one_hour(client))
         universe = prefilter(mapping, one_hour, cfg)[:top_n]
-        console.print(f"[dim]Backtesting {len(universe)} items over the API's 1h history…[/dim]")
+        console.print(f"[dim]Backtesting {len(universe)} items over the API's 1h history "
+                      f"(and shallow 5m history) …[/dim]")
         raw = await api.fetch_all_timeseries(
-            client, [u["id"] for u in universe], timesteps=("1h",))
+            client, [u["id"] for u in universe], timesteps=("5m", "1h"))
 
     by_id = {u["id"]: u for u in universe}
-    series = {item_id: s["1h"] for item_id, s in raw.items()}
-    _run(series, by_id, cfg, console, bucket_hours=1.0,
-         note="Note: 1h-bucket replay — coarser than the live 5m model; "
-              "treat as a calibration check, not a P&L forecast.")
+    series = {item_id: s["5m"] for item_id, s in raw.items()}
+    series_1h = {item_id: s["1h"] for item_id, s in raw.items()}
+    _run(series, series_1h, by_id, cfg, console, end_ts=end_ts,
+         note="Note: replay over the API's shallow (~30h) 5m history plus ~2 weeks of "
+              "1h history for the round-trip/OU fallback — a calibration check, not a "
+              "P&L forecast.")
 
 
-async def _run_db(cfg: Config, console, top_n: int):
+async def _run_db(cfg: Config, console, top_n: int, end_ts: int | None):
     from .store import BUCKET_SECONDS, MarketStore
 
-    bucket_hours = BUCKET_SECONDS / 3600.0
     with MarketStore(cfg.db_path) as store:
         summary = store.coverage_summary()
         if not summary["window_count"] or summary["first_ts"] is None:
             console.print(f"[red]No collected data in {cfg.db_path}. "
                           f"Run `flip collect` first.[/red]")
             return
-        first_ts, last_ts = summary["first_ts"], summary["last_ts"]
+        first_ts = summary["first_ts"]
+        last_ts = min(summary["last_ts"], end_ts) if end_ts is not None else summary["last_ts"]
         span_hours = (last_ts - first_ts) / 3600.0
-        # One cycle needs a full lookback plus a buy-and-sell horizon pair.
-        needed_hours = cfg.lookback_hours + 2 * cfg.horizon_hours
+        # One cycle needs a full lookback plus a buy window plus a sell window.
+        needed_hours = cfg.lookback_hours + cfg.horizon_hours + cfg.sell_window_hours
         if span_hours < needed_hours:
             console.print(
                 f"[red]DB coverage too short: {span_hours:.1f}h collected, "
-                f"need >= {needed_hours:.1f}h (lookback + 2×horizon).[/red]")
+                f"need >= {needed_hours:.1f}h (lookback + horizon + sell_window).[/red]")
             return
 
         item_ids = store.top_items_by_volume(first_ts, last_ts, top_n)
@@ -286,15 +317,22 @@ async def _run_db(cfg: Config, console, top_n: int):
         console.print("[red]None of the top DB items are flippable (no buy limit).[/red]")
         return
 
+    # No native 1h table in the DB; synthesize by aggregating the collected 5m
+    # data (VWAP per hour) — historically faithful, unlike a live /timeseries
+    # re-fetch which would return the *current* window, not the past one.
+    series_1h = {item_id: _aggregate_1h(buckets) for item_id, buckets in series.items()}
+
     console.print(f"[dim]Backtesting {len(series)} items over {span_hours:.1f}h "
                   f"of collected 5m data…[/dim]")
-    _run(series, by_id, cfg, console, bucket_hours=bucket_hours,
+    _run(series, series_1h, by_id, cfg, console, end_ts=end_ts,
          note="Note: 5m-bucket replay from collected data (no staleness/divergence "
-              "checks); calibration check, not a P&L forecast.")
+              "checks); 1h series synthesized from the same 5m data. Calibration "
+              "check, not a P&L forecast.")
 
 
-async def run_backtest(cfg: Config, console, top_n: int, source: str = "api"):
+async def run_backtest(cfg: Config, console, top_n: int, source: str = "api",
+                       end_ts: int | None = None):
     if source == "db":
-        await _run_db(cfg, console, top_n)
+        await _run_db(cfg, console, top_n, end_ts)
     else:
-        await _run_api(cfg, console, top_n)
+        await _run_api(cfg, console, top_n, end_ts)

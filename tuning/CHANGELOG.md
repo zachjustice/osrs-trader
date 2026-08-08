@@ -309,6 +309,76 @@ Validation: pending — Phase 4 appends the before/after table here.
 Baseline to beat: P(buy) 95→81, P(sell|buy) 97→71, profit ratio 0.59
 (1.55M/2.62M), top-half realized/expected 0.52.
 
+### Phase 4 validation (2026-08-08) — before/after, systems comparison
+
+Two systems compared, code + config together (not a code-only diff):
+
+- **Before**: commit `43aae5e` (last pre-Phase-1 commit) in a worktree, run
+  with a reconstructed pre-Phase-1 config (`/tmp/before-config.yaml`:
+  `horizon_hours: 12`, no `sell_window_hours` key — old `load_config` rejects
+  unknown keys, confirming the old code genuinely cannot read a config with
+  Phase 3's key). Scores via the old `_plan_item`'s own
+  `fill_probability`/`touch_fraction`/`rho` path — an independent-probability
+  product, not the sequential round-trip event.
+- **After**: HEAD (Phases 1–3 + this Phase 4 alignment) with the live
+  `config.yaml` (`horizon_hours: 4`, `sell_window_hours: 36`). Backtest now
+  calls `evaluate_item` directly (via `flip/pipeline.py`'s `clean_series` +
+  `evaluate_item`) — the identical scoring path `flip run` uses, including the
+  windowed estimators, Wilson-LCB ranking, and gp/slot-hour score.
+- **Range pinning**: no `--end-ts` was needed — both runs replayed
+  `data/market.db` back-to-back with no `flip collect` in between. DB
+  coverage checked before the before-run, between the two runs, and after the
+  after-run: `first_ts=1784127300, last_ts=1786219200` (2026-07-15 14:55 UTC
+  → 2026-08-08 20:00 UTC) identical all three times — the two backtests
+  replayed the exact same 581.1h of data, zero window drift.
+
+`flip backtest --source db` (top 75 items by volume):
+
+| Metric | Before (43aae5e + old config) | After (HEAD + config.yaml) |
+|---|---|---|
+| Cycles | 45 | 130 |
+| GP/cycle | 25,126 | 50,124 |
+| GP/hour | 2,094 | 12,531 |
+| Profitable cycles | 16% | 26% |
+| Total P&L | 1,130,679 | 6,516,185 |
+| Max drawdown | 220,970 | 30,909 |
+| Buy touch: predicted / realized | 99% / 82% (gap 17pp) | 96% / 95% (gap 1pp) |
+| Sell touch: predicted / realized given buy | 100% / 84% (gap 16pp) | 94% / 97% (gap **−3pp**, realized ≥ predicted) |
+
+Point-estimate calibration gaps narrowed sharply (buy 17pp→1pp, sell
+16pp→−3pp) — the after-system's sell side is now conservative by
+construction (Phase 3: long-sell-window rows estimate on the 1h series, a
+stricter event than the 5m grader), matching the plan's documented expected
+sign. This is the intended outcome, not a new miscalculation.
+
+`flip grade`, sliced by `run_ts` relative to Phase 1's commit time
+(`git show -s --format=%ct e137d3b` = 1786195022, 2026-08-08 13:17 UTC — rows
+before this instant were journaled under pre-Phase-1 semantics, rows after
+under the new estimator/grader):
+
+| Slice | n scored | P(buy) pred/real | P(sell&#124;buy) pred/real | e_profit expected/realized | ratio |
+|---|---|---|---|---|---|
+| Pre-Phase-1 (`run_ts` < 1786195022) | 26 | 95%/81% | 97%/71% | 2,623,460 / 1,459,487 | 0.556 |
+| Post-Phase-1 (`run_ts` ≥ 1786195022) | 0 (10 pending) | — | — | — | pending accrual |
+
+The pre-slice reproduces the plan's recorded baseline almost exactly (P(buy)
+95→81, P(sell|buy) 97→71 — identical; e_profit ratio 0.556 here vs 0.59
+recorded earlier, a small difference from `no_data` rows shifting between
+grading runs). The post-Phase-1 slice is empty as anticipated: all 10
+`flip run` journal rows since Phase 1 landed are still pending — with
+`sell_window_hours=36`, a suggestion isn't gradeable until
+`run_ts + horizon(4h) + sell_window(36h)` = 40h have elapsed, and none of
+those 10 rows are that old yet. **The backtest comparison above carries the
+calibration validation for this phase; the grade-slice comparison is marked
+pending accrual for the operator to re-run once post-Phase-1 rows age past
+40h.**
+
+Judgment (per the plan's Rules): point-estimate calibration is
+better-calibrated after (backtest gaps narrowed 17pp→1pp buy, 16pp→−3pp
+sell); the sell side runs conservative by design, matching the documented
+expected sign, not a defect. Success — no knob tuning was applied to produce
+this result. Full detail: `plans/model-calibration-log.md`, Phase 4 entry.
+
 Trigger: feedback 2026-08-06 (b) — mean-reversion gate reads thin data as a
 price trend (Verac's, Mind shield). Evidence: the 5m mid only exists where
 both sides traded in the same bucket; Verac's had ~50 one-sided buckets and
