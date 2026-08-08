@@ -24,11 +24,15 @@ rewritten):
 - Test suite: 265 passing.
 - Backtest (db source, 581.1h replay): 130 cycles, GP/cycle 50,124,
   profitable 26%, buy pred/real 96%/95% (1pp gap), sell 94%/97% (−3pp).
-- Journal: 48 suggestions across 9 runs; semantics strata 1–4 (see
-  plans/rewrite.md Definitions); 26 pre-overhaul rows graded
-  (P(buy) 95/81, P(sell|buy) 97/71), 10 post-overhaul rows pending.
-- market.db: 4,298,062 five_minute rows, 4,403 items, 24.2 days,
-  95 MB; collected_windows has 3 known phantom rows (row_count=0).
+- Journal: 48 suggestions across 9 runs; semantics strata present are
+  1/3/4 — the exact run_ts→semantics table is in plans/rewrite.md
+  Phase 3. Of the 38 semantics-1 rows, 26 graded (P(buy) 95/81,
+  P(sell|buy) 97/71) and 12 were no_data/never graded; the 10
+  semantics-3/4 rows are pending.
+- market.db: ~4.3M five_minute rows, 4,403 items, 24.2 days, 95 MB —
+  counts drift because collection keeps running; the Phase 0 snapshot is
+  the authoritative reconciliation baseline. collected_windows has 3
+  known phantom rows (row_count=0).
 - ge_offers/flip_overrides: not present in the live DB (flip web has not
   run against it); migration must handle their absence.
 - Design provenance: three greenfield review reports (architecture, data

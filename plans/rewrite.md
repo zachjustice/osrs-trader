@@ -19,8 +19,11 @@ they were just validated; port them verbatim).
 1. All work happens on branch `rewrite`. Never commit to main. Each phase
    ends with the branch green (`uv run pytest`) and one commit.
 2. **One canonical event, one implementation.** `simulate_flip` is the only
-   code that answers "does this flip fill." Predict, grade, and backtest
-   call it. No phase may add a second implementation, ever.
+   code that answers "does this flip fill — and how much, when a quantity
+   is given." Grade and backtest call it directly; the predict estimators
+   (`touch_within`, `round_trip`) are its vectorized equivalents, proven
+   equal by brute-force parity tests (Phase 1). No phase may add another
+   fill walker, ever.
 3. **Cleaned for choosing, raw for scoring.** Hampel/outlier cleaning
    applies only to *estimating levels and dynamics* (quantiles, OU, drift).
    Fill outcomes — predicted, graded, or simulated — are measured on raw
@@ -51,7 +54,9 @@ they were just validated; port them verbatim).
 - **Semantics version**: an integer bumped whenever a journaled column's
   *meaning* changes. The rewrite ships `SEMANTICS = 5` (history: 1 =
   pre-overhaul, 2 = Phase 1 conditional p_sell, 3 = Phase 2 LCB columns,
-  4 = Phase 3 sell window).
+  4 = Phase 3 sell window). The live journal contains strata 1, 3, and 4
+  only — no run was journaled while only Phase 1 was deployed. The
+  run→semantics table is in Phase 3.
 
 ## Target layout
 
@@ -69,9 +74,9 @@ flip/
   config.py      operator YAML (small) + code constants       (slimmed)
   cli.py         run / explain / collect / grade / backtest / web
   tradelog/
-    offers.py    ge_offers import                             (moved, unchanged)
+    offers.py    ge_offers import                             (moved; opens journal.db)
     matching.py  FIFO flip matching                           (moved, unchanged — it is the template)
-    web.py       POC server                                   (moved, imports fixed only)
+    web.py       POC server                                   (moved; opens journal.db)
 ```
 
 ## Core types (`series.py`, `estimators.py`)
@@ -89,6 +94,10 @@ class MarketSeries:                  # DENSE regular grid; NaN = no trades
         # the ONLY place "avgHighPrice"/"avgLowPrice" is spelled for series data
     @classmethod
     def from_db(cls, rows, start, end) -> "MarketSeries"
+        # start/end: unix seconds bounding the grid. Callers pass the
+        # item's own first/last observed ts — the grid is per-item, never
+        # the global collection span (most items are sparse; a global grid
+        # would change censoring vs main).
     def clean(self) -> "MarketSeries"        # Hampel → NaN; for ESTIMATION only (Rule 3)
     def slice(self, t0: int, t1: int) -> "MarketSeries"
     def to_1h(self) -> "MarketSeries"        # VWAP rollup; replaces _aggregate_1h + _clean_1h_side
@@ -116,11 +125,23 @@ class Outcome:                    # simulate_flip's result — the canonical eve
     sell_touch_ts: int | None
     hold_h: float | None
     censored: bool                # window extended past available data
+    bought: int                   # 0 unless qty was given
+    sold: int
+    exit_bid: float | None        # last raw bid in the sell window, for marking leftovers
 
 def simulate_flip(s: MarketSeries, buy: int, sell: int, t0: float,
-                  buy_window_h: float, sell_window_h: float) -> Outcome
-    # THE event. grade = one call at run_ts. predict = many calls aggregated.
-    # backtest = one call per cycle candidate + quantity proration on top.
+                  buy_window_h: float, sell_window_h: float,
+                  qty: int | None = None,
+                  participation: float = PARTICIPATION) -> Outcome
+    # THE event. t0 snaps to the grid via index_of; windows convert to
+    # whole buckets in bucket_s integer arithmetic (no float-second seams).
+    # qty=None → touch-only (grade: one call at run_ts). With qty, it also
+    # owns the quantity fill: accumulate participation·volume per touched
+    # bucket on each side until filled (backtest: one call per cycle
+    # candidate). Tax and P&L stay with the caller (tax.py on the returned
+    # trajectory); exit_bid is how the backtest marks unsold inventory.
+    # predict does NOT call this in a loop — it uses touch_within /
+    # round_trip (Rule 2).
 
 def touch_within(s: MarketSeries, side: Side, level: float,
                  window_h: float, now: float) -> Estimate
@@ -229,13 +250,19 @@ CREATE TABLE suggestions (
     sell_window_hours REAL, expected_hold_h REAL,
     PRIMARY KEY (run_id, item_id)
 ) WITHOUT ROWID;
--- ge_offers and flip_overrides move here verbatim (DDL unchanged from
--- flip/offers.py; they are correct as-is).
+-- ge_offers and flip_overrides live here too, DDL unchanged from
+-- flip/offers.py. Everything under flip/tradelog/ (OfferStore,
+-- OverrideStore, the web app) opens cfg.journal_path — never cfg.db_path.
 ```
 
-Calibration queries slice by `runs.semantics`, never by comparing run
-timestamps to git history. Migrations stay additive-ALTER-at-connect,
-guarded by `PRAGMA user_version` so a downgrade fails loudly.
+- `flip run` inserts its `runs` row with `ON CONFLICT(run_id) DO NOTHING`:
+  a re-run in the same second reuses the row. Tests must not fabricate
+  duplicate timestamps.
+- No secondary indexes anywhere in `journal.db` — row counts are in the
+  dozens; full scans are instant. Do not add any.
+- Calibration queries slice by `runs.semantics`, never by comparing run
+  timestamps to git history. Migrations stay additive-ALTER-at-connect,
+  guarded by `PRAGMA user_version` so a downgrade fails loudly.
 
 ## Config surface
 
@@ -279,6 +306,10 @@ allocation uses available gold directly).
 6. `advise_sell` re-expressed as `touch_within` on the ask side.
 7. `flip run` ends with a one-line calibration summary from the latest
    graded window (new).
+8. Derived coverage counts only windows with data. Main's
+   `coverage_summary` counted every `collected_windows` row including 3
+   phantom rows with `row_count = 0`; the derived window_count is exactly
+   3 lower on the baseline snapshot.
 
 Anything else that differs at Phase 5 is a defect, not a divergence.
 
@@ -303,13 +334,19 @@ Sequential; one agent at a time on the `rewrite` branch.
   - `flip backtest --source db --end-ts <pinned>` full output.
   - `flip grade --csv` output.
   - `flip explain` for 3 items: one dense commodity, one thin gear item
-    (Mind shield), one rejected item.
+    (Mind shield if it has cached buckets — verify in the snapshot and
+    pick another thin item if not; the thin case must be deliberate, not
+    accidentally empty), one rejected item.
   - The DB coverage summary numbers.
 - Snapshot `data/market.db` to `data/snapshots/rewrite-baseline.db`
   (gitignored; tests that need it skip when absent — this is a
-  single-user repo, no CI).
-- Record the pinned `--end-ts`, item ids, and row counts in the log entry;
-  note current suite size (265) and the backtest calibration numbers.
+  single-user repo, no CI). The snapshot is the authoritative baseline:
+  collection keeps running, so the live DB drifts past any recorded
+  count. Every later reconciliation and golden asserts against the
+  snapshot, never live `market.db`.
+- Record the pinned `--end-ts`, item ids, and the snapshot's row counts
+  in the log entry; note current suite size (265) and the backtest
+  calibration numbers.
 - Acceptance: goldens reproduce twice in a row (determinism proven).
 
 ### Phase 1 — Core (opus)
@@ -318,7 +355,8 @@ Sequential; one agent at a time on the `rewrite` branch.
   New files; old `model.py`/`pipeline.py` untouched and still passing.
 - Port the pure stats verbatim with their existing tests.
 - New tests: brute-force parity for `touch_within`/`round_trip` vs naive
-  loops on synthetic data; `simulate_flip` vs hand-computed outcomes;
+  loops on synthetic data; `simulate_flip` vs hand-computed outcomes,
+  both touch-only and with `qty` (partial fills, leftover `exit_bid`);
   dense-grid round-trips (`from_api` → arrays → `to_1h`) on real cached
   API fixtures; NaN-handling in the rolling extremes; censoring at both
   granularities; `Estimate.lcb` against the Phase-2 Wilson values
@@ -351,20 +389,39 @@ Sequential; one agent at a time on the `rewrite` branch.
   `collected_windows` dropped from code — leave the table in old DBs,
   ignore it).
 - One-shot migration command `flip migrate-journal`: creates
-  `journal.db`; backfills `runs` from the 9 distinct `run_ts` in
-  `market.db` (semantics 1–4 assigned from the dates in
-  `tuning/CHANGELOG.md` — hardcode the mapping in the migration with a
-  comment); copies `suggestions` byte-equivalent; moves
-  `ge_offers`/`flip_overrides` if present. Idempotent; prints a row-count
-  reconciliation table.
-- Move `offers.py`, `matching.py`, `web.py` → `flip/tradelog/`
-  (content unchanged; imports fixed; web smoke-tested only to "server
-  starts").
-- Tests: migration on a copy of the real DB (row counts match, spot-check
-  rows byte-equal), derived coverage matches the golden coverage summary,
-  `--strict` still works against derived gaps, `user_version` guard.
-- Acceptance: pytest green; migration reconciliation clean on the real DB
-  snapshot.
+  `journal.db`; backfills `runs` for the 9 historical runs with this
+  exact table, hardcoded:
+
+  | run_ts | rows | semantics |
+  |---|---|---|
+  | 1786060617, 1786061156, 1786061961, 1786062536, 1786062689, 1786159808, 1786159909 | 38 | 1 |
+  | 1786197182 | 2 | 3 |
+  | 1786198042 | 8 | 4 |
+
+  (48 rows total; 26 of the 38 semantics-1 rows are graded, 12 were
+  no_data/never graded, the 10 semantics-3/4 rows are pending. No run
+  exists at semantics 2.) The assignment is column-evidenced — 4 ⇔
+  `sell_window_hours NOT NULL`, 3 ⇔ `p_buy_lcb NOT NULL`, else 1 — and
+  the migration asserts the column pattern matches the table before
+  writing anything. Historical runs get sentinel `git_sha =
+  '(pre-migration)'` and `config_json = '{}'` (no source exists for
+  either; calibration slices by `semantics`, so sentinels are safe).
+  Then: copies `suggestions` byte-equivalent; moves
+  `ge_offers`/`flip_overrides` if present (both are absent in the live
+  DB today — creating them empty in `journal.db` is correct). Idempotent;
+  prints a row-count reconciliation table.
+- Move `offers.py`, `matching.py`, `web.py` → `flip/tradelog/`. This is
+  a move **plus a DB rewire**: `OfferStore`, `OverrideStore`, and
+  `create_app` open `cfg.journal_path` (their old default was
+  `market.db`; leaving it would silently create empty tables in the
+  wrong file and orphan the migrated rows). Matching logic itself
+  unchanged; web smoke-tested only to "server starts".
+- Tests: migration on a copy of the baseline snapshot (row counts match,
+  spot-check rows byte-equal), derived coverage matches the golden
+  coverage summary modulo divergence #8, `--strict` still works against
+  derived gaps, `user_version` guard.
+- Acceptance: pytest green; migration reconciliation clean on the
+  baseline snapshot.
 
 ### Phase 4 — Consumers (sonnet)
 
@@ -372,9 +429,11 @@ Sequential; one agent at a time on the `rewrite` branch.
   `t0 = run_ts` against `MarketSeries.from_db`; calibration summary
   grouped by `runs.semantics`; realized-vs-predicted hold; buy-only marks
   via `tax.py`.
-- Rewrite `backtest.py`: cycle loop → `evaluate()` → `simulate_flip` +
-  participation-prorated quantity fill (the only backtest-specific
-  logic); `--end-ts` kept.
+- Rewrite `backtest.py`: cycle loop → `evaluate()` → one
+  `simulate_flip(qty=...)` call per cycle candidate. The quantity fill
+  lives inside `simulate_flip` (Rule 2) — no backtest-local bucket
+  walking; the backtest only applies `tax.py` P&L to the returned
+  trajectory and marks leftovers at `exit_bid`. `--end-ts` kept.
 - Rewrite `cli.py` on the new modules: `run` (journals via `journal.py`
   with git sha + SEMANTICS + config snapshot; ends with the one-line
   calibration summary), `explain` (same `evaluate()` path, verbose
@@ -400,7 +459,10 @@ Sequential; one agent at a time on the `rewrite` branch.
 - Run `flip grade` on the branch against the real journal (all semantics
   strata) — old rows must grade identically to main's output (goldens).
 - Merge: `git merge --no-ff rewrite` into main; run the real
-  `flip migrate-journal`; append the closing entry to
+  `flip migrate-journal` against live `market.db` — it prints its
+  reconciliation table for review and asserts only the invariant
+  suggestions-in = suggestions-out (the live DB has grown past the
+  snapshot; hardcoded totals would be wrong); append the closing entry to
   `tuning/CHANGELOG.md` with the parity table; update `PLAN.md` §2/§8 and
   README to the new layout.
 - Acceptance: merged, migrated, all verbs working against live data,
