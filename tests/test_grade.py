@@ -104,6 +104,44 @@ def test_grade_all_scores_with_coverage(tmp_path):
     assert summ["realized_profit"] == 7.8 * 1000
 
 
+def test_grade_sell_after_buy_horizon_within_window_fills():
+    # Buy touches near the end of the buy window; the sell touch lands after
+    # run_ts + horizon but inside buy_touch + horizon → the canonical event
+    # grades "filled" (the sell gets a full window after the buy).
+    # horizon 1h = 12 buckets. Buy touches at bucket 11 (end of buy window);
+    # sell touches at bucket 20 (within buy_touch + 12 buckets, past run_ts+12).
+    series = []
+    for i in range(24):
+        kw = {"low": 105, "high": 108, "low_vol": 1, "high_vol": 1}
+        if i == 11:
+            kw = {"low": 99, "low_vol": 5}
+        elif i == 20:
+            kw = {"high": 112, "high_vol": 5}
+        series.append(_bucket(i, **kw))
+    g = grade_suggestion(_sug(), series, Config())
+    assert g.status == "filled"
+    assert g.buy_touch_ts == RUN_TS + 11 * BUCKET_SECONDS
+    assert g.sell_touch_ts == RUN_TS + 20 * BUCKET_SECONDS
+
+
+def test_grade_all_pending_until_two_horizons(tmp_path):
+    cfg = Config(db_path=str(tmp_path / "m.db"))
+    with MarketStore(cfg.db_path) as store:
+        store.insert_suggestions(RUN_TS, [_sug()])  # horizon 1h
+        for i in range(24):
+            store.insert_window(RUN_TS + i * BUCKET_SECONDS, {
+                "561": {"avgLowPrice": 99 if i == 2 else 105,
+                        "avgHighPrice": 112 if i == 6 else 108,
+                        "lowPriceVolume": 5, "highPriceVolume": 5}})
+    # At run_ts + 1.5h (past horizon, before 2×horizon) the suggestion is still
+    # pending — the sell could still fill in a full window after a late buy.
+    graded, pending = grade_all(cfg, now=RUN_TS + int(1.5 * 3600))
+    assert len(pending) == 1 and not graded
+    # At run_ts + 2h it is gradeable.
+    graded, pending = grade_all(cfg, now=RUN_TS + 2 * 3600)
+    assert not pending and graded[0].status == "filled"
+
+
 def test_suggestions_round_trip(tmp_path):
     cfg = Config(db_path=str(tmp_path / "m.db"))
     with MarketStore(cfg.db_path) as store:

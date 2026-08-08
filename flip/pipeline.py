@@ -10,18 +10,42 @@ import numpy as np
 from .config import Config
 from .model import (
     capturable_volume,
+    censor_safe_grid,
     decay_weights,
     fill_probability,
     ge_tax,
     grid_decay_total,
     hampel_mask,
     ou_half_life,
+    round_trip_fraction,
     theil_sen_drift,
     touch_fraction,
     vw_quantile,
+    window_touch_fraction,
 )
 
 BUCKET_5M_HOURS = 5 / 60
+BUCKET_5M_SECONDS = 300
+BUCKET_1H_SECONDS = 3600
+
+# Below this many censor-safe conditioning buckets on the 5m series, the
+# round-trip estimate is refit on the coarser (but longer-reaching, less
+# right-censored) 1h series.
+_MIN_ROUND_TRIP_CONDITIONING = 8
+
+
+def _clean_1h_side(series_1h: list[dict], price_key: str, vol_key: str,
+                   cfg: Config) -> tuple[np.ndarray, np.ndarray]:
+    """Clean one side of the 1h series like clean_series does the 5m side:
+    non-null price, volume >= 1, then Hampel. Returns (prices, ts)."""
+    rows = [b for b in series_1h
+            if b.get(price_key) is not None and (b.get(vol_key) or 0) >= 1]
+    prices = np.array([b[price_key] for b in rows], dtype=float)
+    ts = np.array([b["timestamp"] for b in rows], dtype=float)
+    if len(prices):
+        mask = hampel_mask(prices, cfg.hampel_window, cfg.hampel_k)
+        prices, ts = prices[mask], ts[mask]
+    return prices, ts
 
 # Name-suffix families for the diversification cap. /mapping has no category
 # field, so this is a heuristic: bulk commodities that crash together share a
@@ -248,10 +272,31 @@ def evaluate_item(
     # Recency decay: recent buckets dominate levels, touch probs, and flow, so
     # the plan tracks where the market is now rather than the 24h average.
     buckets_in_horizon = cfg.horizon_hours / BUCKET_5M_HOURS
+    # Fill estimation runs over a sliding window of length horizon_hours. Both
+    # windowed estimators weight their start populations by recency with a
+    # half-life equal to the window length (not recency_half_life_hours, which
+    # weights *levels* only — see Phase 1 spec).
+    window_buckets_5m = max(1, int(round(cfg.horizon_hours / BUCKET_5M_HOURS)))
+    window_buckets_1h = max(1, int(round(cfg.horizon_hours)))
+    fill_hl = cfg.horizon_hours  # window-length half-life for fill start points
     hl_w = cfg.recency_half_life_hours
     w_bid = decay_weights(cleaned.bid_ts, now, hl_w)
     w_ask = decay_weights(cleaned.ask_ts, now, hl_w)
     w_grid = grid_decay_total(cleaned.total_buckets, BUCKET_5M_HOURS, hl_w)
+
+    # Start-point weights for window_touch_fraction, aligned to the censor-safe
+    # grid of each side (half-life = window length).
+    bid_start_grid = censor_safe_grid(cleaned.bid_ts, window_buckets_5m, BUCKET_5M_SECONDS)
+    bid_start_w = decay_weights(bid_start_grid, now, fill_hl) if len(bid_start_grid) else None
+    # Conditioning weights for round_trip_fraction, aligned to the full bid
+    # series (the estimator applies the touched + censor-safe masks itself).
+    bid_cond_w = decay_weights(cleaned.bid_ts, now, fill_hl)
+
+    # 1h fallback series (cleaned per-side) for round-trip when the 5m
+    # conditioning set is starved by right-censoring.
+    bid1h_p, bid1h_ts = _clean_1h_side(series_1h, "avgLowPrice", "lowPriceVolume", cfg)
+    ask1h_p, ask1h_ts = _clean_1h_side(series_1h, "avgHighPrice", "highPriceVolume", cfg)
+    bid1h_cond_w = decay_weights(bid1h_ts, now, fill_hl) if len(bid1h_ts) else None
 
     best = None
     for q in cfg.q_grid:
@@ -262,14 +307,20 @@ def evaluate_item(
         net = sell - tax - buy
         if net <= 0:
             continue
-        p_buy = fill_probability(
-            touch_fraction(cleaned.bid_prices, buy, "buy", cleaned.total_buckets,
-                           weights=w_bid, total_weight=w_grid),
-            buckets_in_horizon, cfg.rho)
-        p_sell = fill_probability(
-            touch_fraction(cleaned.ask_prices, sell, "sell", cleaned.total_buckets,
-                           weights=w_ask, total_weight=w_grid),
-            buckets_in_horizon, cfg.rho)
+        # Windowed fill estimators (rho / fill_probability no longer in the
+        # scoring path — see Phase 1 spec). p_buy: P(bid touches buy within the
+        # horizon). p_sell: P(ask touches sell within the horizon | bid touched
+        # buy) — the identical sequential event the grader scores.
+        p_buy, _n_buy = window_touch_fraction(
+            cleaned.bid_prices, cleaned.bid_ts, buy, "buy",
+            window_buckets_5m, BUCKET_5M_SECONDS, weights=bid_start_w)
+        p_sell, n_cond = round_trip_fraction(
+            cleaned.bid_prices, cleaned.bid_ts, cleaned.ask_prices, cleaned.ask_ts,
+            buy, sell, window_buckets_5m, BUCKET_5M_SECONDS, weights=bid_cond_w)
+        if n_cond < _MIN_ROUND_TRIP_CONDITIONING and len(bid1h_ts) and len(ask1h_ts):
+            p_sell, _n = round_trip_fraction(
+                bid1h_p, bid1h_ts, ask1h_p, ask1h_ts, buy, sell,
+                window_buckets_1h, BUCKET_1H_SECONDS, weights=bid1h_cond_w)
         # Only volume trading at-or-better than each level is interceptable;
         # the round trip is capped by the thinner of the two sides. Decayed
         # volume / decayed grid weight = recency-weighted volume per bucket.

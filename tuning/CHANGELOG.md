@@ -19,7 +19,195 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
-## 2026-08-06 (b) — OU half-life fallback to 1h mids on sparse 5m series
+## 2026-08-08 — Phase 1: Windowed fill estimators + grader alignment
+
+Trigger: `plans/model-calibration.md` Phase 1. The old scoring path multiplied
+two independent per-bucket touch probabilities compounded over the horizon with
+`fill_probability`/`rho`, saturating P near 1.00 (a level touched once in 24h
+still read ~1) and scoring a *different* event than the grader (which clipped
+the sell to the residual horizon). Baseline calibration: P(buy) 95→81,
+P(sell|buy) 97→71 (26 scored suggestions).
+
+Change (algorithm + grader; no config.yaml, no frozen knobs touched):
+
+1. `flip/model.py`: added `censor_safe_grid`, `window_touch_fraction`, and
+   `round_trip_fraction`. Both estimators use censor-safe start populations
+   (a start point counts only if a full window of data exists after it) and
+   weight start points by recency with a half-life equal to the window length
+   (not `recency_half_life_hours`, which weights levels only).
+   `window_touch_fraction` measures P(side touches level within the window)
+   directly over the sliding grid; `round_trip_fraction` measures the
+   sequential P(ask touches sell within a window | bid touched buy) — the
+   identical event the grader scores. `fill_probability`/`rho` left in place
+   but no longer called by `evaluate_item`.
+2. `flip/pipeline.py`: `evaluate_item`'s q-grid loop now scores
+   `ev = net · qty · p_buy · p_sell` from the two windowed estimators. When the
+   5m conditioning set is starved (<8 censor-safe conditioning buckets) the
+   round-trip refits on the per-side-cleaned 1h series (non-null, vol≥1,
+   Hampel — never raw). The journaled `p_sell` column now carries the
+   conditional value, labeled "P(sell|buy)".
+3. `flip/grade.py`: buy touch searched in `[run_ts, run_ts + horizon]`, sell
+   touch in `(buy_touch, buy_touch + horizon]` (may extend past
+   `run_ts + horizon`, matching the estimator). Gradeable once
+   `run_ts + 2 × horizon` elapsed; coverage measured over the span actually
+   searched. Applies to all rows, old and new.
+4. `flip/cli.py`: shortlist/explain/grade labels now read "P(sell|buy)".
+
+Validation: `uv run pytest` — 230 → 241 passed (11 new: 9 in test_model.py
+covering brute-force match, single-touch non-saturation, censoring, empty
+conditioning, downtrend-kills-conditional, rangebound-positive; 2 in
+test_grade.py covering late-buy full-window sell and 2×horizon pending gate).
+`flip backtest --source db` unchanged vs baseline (GP/cycle -51,810; buy touch
+pred 97%/real 54%; sell touch pred 99%/real 53% — the backtest still uses its
+own `fill_probability` path, aligned in Phase 4, so no regression here is
+expected). `flip run` shortlist: P(sell|buy) de-saturated to a 69–100% spread
+(was pinned ~100%); remaining 100%s are dense commodities (Adamant dart: 239/288
+bid buckets) that genuinely trade through the whole lookback — allowed by the
+acceptance criterion. Point-estimate calibration (P(buy)/P(sell|buy)) is judged
+against baseline in Phase 4 once post-change rows accrue graded history.
+
+---
+
+## 2026-08-08 — Phase 5: Collection reliability
+
+Trigger: baseline status showed gaps in collection pipeline (3 gaps in last
+24h at baseline; drifted to 6–12 by Phase 1–2 review). Investigation revealed
+macOS cron does not fire missed jobs on system wake; laptop sleep was causing
+gaps during downtime.
+
+Change: infrastructure only (no algorithm change).
+
+1. Replaced crontab entry (`*/5 * * * *`) with launchd user agent
+   (`~/Library/LaunchAgents/dev.zachjustice.flip-collect.plist`, `StartInterval`
+   300s). Launchd fires missed runs on wake, guaranteeing continuous 5m collection
+   even across sleep.
+2. Added `flip collect --status --strict`: exits 1 if last 24h has gaps, 0
+   otherwise. Enables monitoring/CI checks for collection health.
+
+Validation: pytest all 230 tests pass; new tests for `--strict` logic both
+pass (healthy DB exits 0, gapped DB exits 1). Launchd job loaded and active.
+Baseline gap count: 13 gaps as of 2026-08-08 (cron-era tail); acceptance gate
+requires recheck at 2026-08-09 (0 gaps in last 24h after 24h of launchd
+operation).
+
+---
+
+## 2026-08-08 (c) — Second-pass review of the amended plan; five more fixes
+
+Trigger: operator asked whether anything else could be wrong before dev
+starts. Author pass over the amended plan, checking how the (b) amendments
+compose with each other and with the code.
+
+Change: plan text only. Fixes:
+
+1. Buy-side estimator unified with the sell side: Phase 1 now adds
+   `window_touch_fraction` (direct windowed estimate of "buy fills within
+   the horizon") instead of keeping `1-(1-p)^(n×ρ)` compounding. Without
+   this, the P(buy) 95→81 gap has no fix anywhere in the plan and Phase 4's
+   acceptance gate is unreachable; `rho` leaves the scoring path entirely.
+2. ESS overlap cap in Phase 2: sliding windows overlap, so outcomes are
+   correlated and Kish ESS overstates information;
+   `n_eff = min(kish_ess, span/window)`. Without it the LCB barely binds
+   and the anti-winner's-curse mechanism is cosmetic.
+3. Contradiction between (b) amendments resolved: Phase 3's NULL-fallback
+   for old journal rows said "old horizon-only semantics", but Phase 1
+   removed those semantics from the grader; fallback is now explicitly
+   `sell_window := horizon` (Phase 1 semantics).
+4. Phase 4 config trap: `load_config` rejects unknown keys
+   (flip/config.py:102-104), so the pre-Phase-1 worktree crashes on a
+   config containing `sell_window_hours`; the before-run gets the
+   pre-Phase-3 config from git history, and the log must present the
+   comparison as systems (code+config), not a code-only diff.
+5. Implementation traps documented: the 1h fallback series must get the
+   same per-side cleaning as 5m (it is currently consumed raw), and
+   horizon 12→4 shrinks flow-based qty ~3× on commodities — expected,
+   not to be "fixed" via participation.
+
+Validation: n/a (documentation). Frozen-knobs rule stands; `rho` is now
+unused by scoring as of Phase 1 rather than merely frozen.
+
+## 2026-08-08 (b) — Peer review of the calibration plan; amendments applied
+
+Trigger: operator requested a fresh-eyes agent review of
+`plans/model-calibration.md` before implementation. Verdict: ship with
+amendments — 7 findings; the reviewer independently reproduced all baseline
+calibration numbers (P(buy) 95/81, P(sell|buy) 97/71, profit 0.59,
+winner's-curse split 0.52 vs 0.92).
+
+Change: plan text only, no `flip/` code. Amendments applied:
+
+1. (Finding 1, severe) Phase 1 now updates `grade_suggestion` in the same
+   phase: the sell touch is searched in `(buy_touch, buy_touch + horizon]`,
+   not clipped to the run window. The plan had claimed model and grader
+   already scored the same event; they did not — the grader gives the sell
+   only the residual horizon, the estimator a full one.
+2. (Finding 2, severe) Phase 3's slot-hour denominator now includes the
+   failure branch: `horizon/2 + p_sell·hold + (1−p_sell)·sell_window`.
+   The old formula inflated scores ~4–5× on slow/uncertain sellers —
+   recreating the winner's curse in the denominator.
+3. (Finding 3, severe) Phase 3 explicitly sets `horizon_hours: 4` and
+   retargets the half-life gate from `hl <= horizon` to
+   `hl <= sell_window_hours`; otherwise shrinking the horizon would harden
+   the gate against exactly the Mind-shield profile the phase targets.
+4. (Finding 4) Hold statistics corrected: 19.1h/36.6h were posted→sold
+   (include buy-wait); fill-to-fill is 13.7h/32.9h. `sell_window_hours: 36`
+   retained but labeled a same-sample operator preference. Correction also
+   appended to `tuning/feedback.md` 2026-08-08 (b).
+5. (Finding 5) `round_trip_fraction` gets its own conditioning-weight
+   policy (half-life = sell window; the frozen 1h recency knob weights
+   levels only) plus a 1h-series fallback when right-censoring starves the
+   5m conditioning set below 8 buckets.
+6. (Finding 6) Journal gains `p_buy_lcb`/`p_sell_lcb` columns; `p_buy`/
+   `p_sell` keep point estimates (calibration is judged on those, sliced by
+   `run_ts` at deploy); realized/expected ≥ 1 on LCB-ranked `e_profit` is
+   defined as success, not miscalibration; Phase 4 backtests pin a common
+   DB replay range.
+7. (Finding 7) Long-window 1h-average touch events are stricter than the
+   5m grader's — the conservative bias is documented; the grader stays at
+   5m (ground truth is not coarsened to flatter the model).
+
+Validation: n/a (documentation only). Phase gates otherwise unchanged; the
+frozen-knobs rule stands.
+
+## 2026-08-08 — Strategic review → calibration overhaul plan (no code change yet)
+
+Trigger: operator-requested review of all three evidence sources rather than a
+single suggestion. Full evidence in `tuning/feedback.md` 2026-08-08; headline:
+P(sell|buy) predicted 97% vs realized 71%, and realized/expected profit is
+0.52 in the top half of suggestions by E[profit] vs 0.92 in the bottom half —
+the ranking step concentrates estimation error at the top (winner's curse).
+
+Change: none to `flip/` or `config.yaml` in this entry. Decision recorded:
+the problems are structural, so per this file's own guidance no further knob
+tuning; instead a five-phase plan at `plans/model-calibration.md`
+(implementation log: `plans/model-calibration-log.md`):
+
+1. Sequential round-trip probability — replace independent P(buy)×P(sell)
+   with the measured conditional P(sell within window | buy touched), the
+   same event `grade_suggestion` scores. Fixes the 97→71 gap's root cause
+   (remaining-horizon + adverse selection).
+2. Uncertainty-aware ranking — Kish effective sample size + Wilson lower
+   bound on touch/round-trip fractions; rank on conservative EV. Fixes the
+   winner's curse without new knobs; de-saturates the 1.00 probabilities
+   caused by ~18-effective-bucket estimates.
+3. Two-timescale horizon — `horizon_hours` reverts to the ~4h revisit cycle
+   (buy window); new `sell_window_hours` (default 36, from operator hold
+   distribution median 19.1h / p75 36.6h); rank by expected gp per
+   slot-hour. Resolves the 1→6→12 horizon oscillation structurally.
+4. Backtest/grade alignment + consolidated before/after validation (numbers
+   to be appended below by the Phase 4 agent).
+5. Collect reliability — 7/33 suggestions ungradeable; the loop starves
+   without the 5m stream.
+
+Explicitly frozen while the plan is in flight: `rho`,
+`recency_half_life_hours`, `min_edge`, q grid. The grade data cannot
+attribute error between those knobs and the structural issues, and phases
+1–2 change what their correct values would be. (`rho` is expected to become
+removable after phase 2; revisit with post-change calibration data.)
+
+Validation: pending — Phase 4 appends the before/after table here.
+Baseline to beat: P(buy) 95→81, P(sell|buy) 97→71, profit ratio 0.59
+(1.55M/2.62M), top-half realized/expected 0.52.
 
 Trigger: feedback 2026-08-06 (b) — mean-reversion gate reads thin data as a
 price trend (Verac's, Mind shield). Evidence: the 5m mid only exists where

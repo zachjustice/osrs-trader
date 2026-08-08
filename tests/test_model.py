@@ -3,15 +3,20 @@ import pytest
 
 from flip.model import (
     capturable_volume,
+    censor_safe_grid,
     decay_weights,
     fill_probability,
     ge_tax,
     grid_decay_total,
     hampel_mask,
     ou_half_life,
+    round_trip_fraction,
     touch_fraction,
     vw_quantile,
+    window_touch_fraction,
 )
+
+BUCKET_5M = 300
 
 
 class TestGeTax:
@@ -195,3 +200,106 @@ class TestDecayWeights:
         assert vw_quantile(prices, vols, 0.2) == 100.0
         w = decay_weights(ts, now, 2.0)
         assert vw_quantile(prices, vols * w, 0.2) == 150.0
+
+
+def _regular(n, start=0.0, bucket=BUCKET_5M):
+    """n consecutive 5m timestamps starting at `start`."""
+    return np.array([start + i * bucket for i in range(n)], dtype=float)
+
+
+class TestWindowTouchFraction:
+    def test_brute_force_match(self):
+        # A dense regular series; brute-force count of censor-safe starts whose
+        # forward 4-bucket window touches the level must match the estimator.
+        ts = _regular(20)
+        prices = np.array([10.0, 10, 10, 5, 10, 10, 10, 10, 10, 10,
+                           10, 10, 10, 10, 10, 10, 10, 10, 10, 10])
+        window = 4
+        p_hat, n = window_touch_fraction(prices, ts, 5, "buy", window, BUCKET_5M)
+        # censor-safe starts: t such that t + 4 buckets <= last ts. Last ts
+        # index 19; start indices 0..15 (16 starts). A start touches 5 if the
+        # single low print at index 3 falls in (start, start+4]: starts at
+        # index -1..2 → indices 0,1,2 among valid starts qualify (start<3<=start+4).
+        starts = censor_safe_grid(ts, window, BUCKET_5M)
+        assert n == len(starts)
+        hit_ts = ts[prices <= 5]
+        horizon = window * BUCKET_5M
+        brute = np.mean([
+            bool(np.any((hit_ts > t) & (hit_ts <= t + horizon))) for t in starts
+        ])
+        assert p_hat == pytest.approx(brute)
+
+    def test_single_touch_in_24h_is_not_saturated(self):
+        # A level touched once over a 24h 5m series with a 4h window must yield
+        # a small P, not ~1 (the old compounding bug).
+        n = 288  # 24h of 5m
+        ts = _regular(n)
+        prices = np.full(n, 100.0)
+        prices[100] = 50.0  # single touch of the buy level
+        window = 48  # 4h in 5m buckets
+        p_hat, _ = window_touch_fraction(prices, ts, 50, "buy", window, BUCKET_5M)
+        assert p_hat < 0.25
+
+    def test_censoring_excludes_trailing_starts(self):
+        # Starts within one window of the end are not counted (as failures or
+        # otherwise); n_starts reflects only censor-safe positions.
+        ts = _regular(10)
+        prices = np.full(10, 100.0)
+        window = 4
+        _, n = window_touch_fraction(prices, ts, 90, "buy", window, BUCKET_5M)
+        assert n == 6  # indices 0..5 have a full 4-window after them
+
+    def test_empty(self):
+        p, n = window_touch_fraction(np.array([]), np.array([]), 5, "buy", 4, BUCKET_5M)
+        assert (p, n) == (0.0, 0)
+
+    def test_sell_side(self):
+        ts = _regular(12)
+        prices = np.full(12, 100.0)
+        prices[5] = 150.0
+        p, _ = window_touch_fraction(prices, ts, 150, "sell", 4, BUCKET_5M)
+        assert p > 0
+
+
+class TestRoundTripFraction:
+    def _rangebound(self, n=40):
+        # bid oscillates below buy often, ask above sell often, no trend.
+        ts = _regular(n)
+        bid = np.array([95.0 if i % 2 == 0 else 105.0 for i in range(n)])
+        ask = np.array([115.0 if i % 2 == 1 else 108.0 for i in range(n)])
+        return ts, bid, ask
+
+    def test_downtrend_kills_conditional(self):
+        # Bid touches buy late; ask only cleared the sell level early. After each
+        # (late) buy touch the ask never reaches sell again → p ≈ 0, even though
+        # each side's marginal touch fraction is high.
+        n = 40
+        ts = _regular(n)
+        # Ask high early then falls; bid falls to buy level only in the back half.
+        ask = np.array([200.0] * 20 + [90.0] * 20)
+        bid = np.array([120.0] * 20 + [95.0] * 20)
+        p, ncond = round_trip_fraction(bid, ts, ask, ts, 100, 150, 4, BUCKET_5M)
+        assert ncond > 0
+        assert p == pytest.approx(0.0)
+
+    def test_rangebound_conditional_positive(self):
+        ts, bid, ask = self._rangebound()
+        p, ncond = round_trip_fraction(bid, ts, ask, ts, 100, 110, 4, BUCKET_5M)
+        assert ncond > 0
+        assert p > 0.5
+
+    def test_empty_conditioning(self):
+        ts = _regular(20)
+        bid = np.full(20, 200.0)  # never touches buy=100
+        ask = np.full(20, 120.0)
+        p, ncond = round_trip_fraction(bid, ts, ask, ts, 100, 110, 4, BUCKET_5M)
+        assert (p, ncond) == (0.0, 0)
+
+    def test_censoring_conditioning(self):
+        # Bid touches buy only in the last bucket → no censor-safe conditioning.
+        ts = _regular(20)
+        bid = np.full(20, 200.0)
+        bid[-1] = 90.0
+        ask = np.full(20, 120.0)
+        _, ncond = round_trip_fraction(bid, ts, ask, ts, 100, 110, 4, BUCKET_5M)
+        assert ncond == 0

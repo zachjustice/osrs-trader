@@ -92,7 +92,7 @@ def _print_shortlist(shortlist: list[Candidate], sells, cfg: Config):
         table = Table(title=f"Flip shortlist — horizon {cfg.horizon_hours:g}h, "
                             f"gold {_fmt_gp(cfg.available_gold)}")
         for col in ("Item", "Buy", "Sell", "Qty", "Capital", "Net/u", "E[profit]",
-                    "P(buy)", "P(sell)", "HL(h)", "Drift", "q"):
+                    "P(buy)", "P(sell|buy)", "HL(h)", "Drift", "q"):
             table.add_column(col, justify="right" if col != "Item" else "left")
         for c in shortlist:
             table.add_row(
@@ -207,7 +207,7 @@ def explain(
             console.print(f"Chosen q={cand.q:.2f}: buy {cand.buy_price:,} → "
                           f"sell {cand.sell_price:,}, net/unit {cand.net_unit:,.0f}, "
                           f"qty {cand.qty:,}, P(buy) {cand.p_fill_buy:.0%}, "
-                          f"P(sell) {cand.p_fill_sell:.0%}, "
+                          f"P(sell|buy) {cand.p_fill_sell:.0%}, "
                           f"expected profit {_fmt_gp(cand.e_profit)}")
         if cand.rejected:
             console.print(f"[red]REJECTED at: {cand.rejected}[/red]")
@@ -323,6 +323,7 @@ def collect(
     config: str = typer.Option(None, "--config", "-c", help="YAML config file"),
     backfill_hours: float = typer.Option(None, help="Backfill horizon override (hours)"),
     status: bool = typer.Option(False, "--status", help="Print coverage and exit; no network"),
+    strict: bool = typer.Option(False, "--strict", help="Exit 1 if last 24h has gaps (with --status)"),
 ):
     """Snapshot the full-market /5m endpoint into the local DB, backfilling gaps."""
     cfg = _config(config, None, None, None)
@@ -331,6 +332,13 @@ def collect(
 
     if status:
         _print_status(cfg)
+        if strict:
+            with MarketStore(cfg.db_path) as store:
+                latest = latest_completed_window(time.time())
+                start = int(latest - 24 * 3600)
+                gaps = len(store.missing_windows(start, latest, cfg.min_window_rows))
+                if gaps > 0:
+                    raise typer.Exit(1)
         return
 
     asyncio.run(_collect(cfg, cfg.backfill_hours))
@@ -359,7 +367,7 @@ def grade(
                     "no_fill": "dim", "no_data": "red"}
     table = Table(title="Suggestion grades (oldest first)")
     for col in ("Run (UTC)", "Item", "Buy", "Sell", "Qty", "Status",
-                "P(buy)", "P(sell)", "E[profit]", "Realized", "Cov"):
+                "P(buy)", "P(sell|buy)", "E[profit]", "Realized", "Cov"):
         table.add_column(col, justify="right" if col not in ("Item", "Status") else "left")
     for g in graded:
         s = g.sug

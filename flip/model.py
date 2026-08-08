@@ -122,6 +122,118 @@ def fill_probability(p_bucket: float, buckets_in_horizon: float, rho: float) -> 
     return 1.0 - (1.0 - p_bucket) ** (buckets_in_horizon * rho)
 
 
+def censor_safe_grid(ts: np.ndarray, window_buckets: int, bucket_seconds: float) -> np.ndarray:
+    """Regular bucket-grid start points that have a full window of data after them.
+
+    The series `ts` is sparse (only buckets that traded survive). We lay a
+    regular grid from the first to the last observed timestamp and keep every
+    grid position `t` for which `t + window` still falls inside the observed
+    span — i.e. a full window of *potential* observation exists after `t`. A
+    start point need not itself have traded.
+    """
+    if len(ts) == 0:
+        return np.array([], dtype=float)
+    t0, t1 = float(ts.min()), float(ts.max())
+    span_buckets = int(round((t1 - t0) / bucket_seconds))
+    grid = t0 + np.arange(span_buckets + 1) * bucket_seconds
+    horizon_s = window_buckets * bucket_seconds
+    return grid[grid + horizon_s <= t1 + 1e-6]
+
+
+def window_touch_fraction(
+    prices: np.ndarray,
+    ts: np.ndarray,
+    level: float,
+    side: str,
+    window_buckets: int,
+    bucket_seconds: float,
+    weights: np.ndarray | None = None,
+) -> tuple[float, int]:
+    """Weighted fraction of censor-safe start points whose forward window touches `level`.
+
+    Start population: every regular grid position in the lookback that is
+    censor-safe (a full `window_buckets` window of data exists after it). The
+    start point itself need not have traded.
+
+    Outcome for start `t`: 1 if any observed bucket in `(t, t + window]` has
+    `price <= level` (side="buy") or `price >= level` (side="sell").
+
+    Start points are recency-weighted with `weights` (aligned to the grid built
+    from `ts`); pass the output of `decay_weights` over the grid, using a
+    half-life equal to the window length. Returns `(p_hat, n_starts)` where
+    `n_starts` is the raw count of censor-safe start points.
+    """
+    starts = censor_safe_grid(ts, window_buckets, bucket_seconds)
+    n = len(starts)
+    if n == 0:
+        return 0.0, 0
+    hit = prices <= level if side == "buy" else prices >= level
+    hit_ts = ts[hit]
+    horizon_s = window_buckets * bucket_seconds
+    outcomes = np.array([
+        bool(np.any((hit_ts > t) & (hit_ts <= t + horizon_s))) for t in starts
+    ], dtype=float)
+    if weights is None:
+        return float(outcomes.mean()), n
+    w = np.asarray(weights, dtype=float)
+    denom = float(w.sum())
+    if denom <= 0:
+        return 0.0, n
+    return float((outcomes * w).sum() / denom), n
+
+
+def round_trip_fraction(
+    bid_prices: np.ndarray,
+    bid_ts: np.ndarray,
+    ask_prices: np.ndarray,
+    ask_ts: np.ndarray,
+    buy: float,
+    sell: float,
+    window_buckets: int,
+    bucket_seconds: float,
+    weights: np.ndarray | None = None,
+) -> tuple[float, int]:
+    """Weighted P(sell touches within a window | bid touched buy), the canonical event.
+
+    Conditioning set: censor-safe bid buckets with `bid_price <= buy`. A
+    conditioning bucket is censor-safe when a full `window_buckets` window
+    exists after it inside the ask series' observed span (so a non-touch is a
+    real failure, not right-censoring).
+
+    Outcome for conditioning bucket at time `t`: 1 if any ask bucket in
+    `(t, t + window]` has `ask_price >= sell`.
+
+    `weights`, if given, are recency weights aligned to `bid_ts` (the full bid
+    series); the touched + censor-safe masks are applied to them too, so the
+    caller passes one `decay_weights(bid_ts, ...)` array with half-life = window
+    length. Empty conditioning set → `(0.0, 0)`. Returns
+    `(p_sell_given_buy, n_conditioning)`.
+    """
+    if len(bid_ts) == 0 or len(ask_ts) == 0:
+        return 0.0, 0
+    horizon_s = window_buckets * bucket_seconds
+    ask_span_end = float(ask_ts.max())
+    touched = bid_prices <= buy
+    cond_ts = bid_ts[touched]
+    # Censor-safe: a full window of ask observation exists after the bid touch.
+    safe = cond_ts + horizon_s <= ask_span_end + 1e-6
+    cond_ts = cond_ts[safe]
+    n = len(cond_ts)
+    if n == 0:
+        return 0.0, 0
+    sell_hit_ts = ask_ts[ask_prices >= sell]
+    outcomes = np.array([
+        bool(np.any((sell_hit_ts > t) & (sell_hit_ts <= t + horizon_s))) for t in cond_ts
+    ], dtype=float)
+    if weights is None:
+        return float(outcomes.mean()), n
+    w = np.asarray(weights, dtype=float)[touched][safe]
+    denom = float(w.sum())
+    if denom <= 0:
+        return 0.0, n
+    return float((outcomes * w).sum() / denom), n
+
+
 def ge_tax(
     sell_price: int,
     item_id: int,

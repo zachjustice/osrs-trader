@@ -35,28 +35,43 @@ def _post_tax_exit(sug: dict, exit_price: float, cfg: Config) -> float:
 
 
 def grade_suggestion(sug: dict, series: list[dict], cfg: Config) -> GradedSuggestion:
-    """Score one suggestion against its item's 5m series over the horizon."""
-    start = sug["run_ts"]
-    end = start + int(sug["horizon_hours"] * 3600)
-    window = [b for b in series if start <= b["timestamp"] <= end]
-    expected_buckets = max(1, (end - start) // BUCKET_SECONDS)
-    coverage = len(window) / expected_buckets
+    """Score one suggestion against its item's 5m series — the canonical event.
 
-    if not window:
+    Buy touch is searched in the buy window `[run_ts, run_ts + horizon]`; the
+    sell touch in `(buy_touch, buy_touch + horizon]`, which may extend past
+    `run_ts + horizon` (so the sell always gets a full window, matching the
+    model's `round_trip_fraction`). Coverage is measured over the span actually
+    searched.
+    """
+    horizon_s = int(sug["horizon_hours"] * 3600)
+    start = sug["run_ts"]
+    buy_end = start + horizon_s
+
+    # Buy touch inside the buy window.
+    buy_window = [b for b in series if start <= b["timestamp"] <= buy_end]
+    if not buy_window:
         return GradedSuggestion(sug, "no_data", coverage=0.0)
 
     buy_touch = next(
-        (b for b in window
+        (b for b in buy_window
          if b["avgLowPrice"] is not None and b["lowPriceVolume"] > 0
          and b["avgLowPrice"] <= sug["buy_price"]),
         None,
     )
     if buy_touch is None:
-        return GradedSuggestion(sug, "no_fill", coverage=coverage)
+        # Searched span is the buy window only.
+        expected = max(1, (buy_end - start) // BUCKET_SECONDS)
+        return GradedSuggestion(sug, "no_fill", coverage=len(buy_window) / expected)
+
+    # Sell touch in a full horizon after the buy fill — may run past buy_end.
+    sell_end = buy_touch["timestamp"] + horizon_s
+    searched = [b for b in series if start <= b["timestamp"] <= sell_end]
+    expected = max(1, (sell_end - start) // BUCKET_SECONDS)
+    coverage = len(searched) / expected
 
     sell_touch = next(
-        (b for b in window
-         if b["timestamp"] > buy_touch["timestamp"]
+        (b for b in series
+         if buy_touch["timestamp"] < b["timestamp"] <= sell_end
          and b["avgHighPrice"] is not None and b["highPriceVolume"] > 0
          and b["avgHighPrice"] >= sug["sell_price"]),
         None,
@@ -71,9 +86,9 @@ def grade_suggestion(sug: dict, series: list[dict], cfg: Config) -> GradedSugges
         )
 
     # Buy filled, sell didn't: mark the stuck position to the last observed
-    # ask-side print in the window (approximate exit, not a realized trade).
+    # ask-side print in the searched span (approximate exit, not a realized trade).
     last_ask = next(
-        (b["avgHighPrice"] for b in reversed(window) if b["avgHighPrice"] is not None),
+        (b["avgHighPrice"] for b in reversed(searched) if b["avgHighPrice"] is not None),
         None,
     )
     mark = (_post_tax_exit(sug, last_ask, cfg) * sug["qty"]) if last_ask else 0.0
@@ -93,18 +108,20 @@ def grade_all(
 ) -> tuple[list[GradedSuggestion], list[dict]]:
     """Grade every gradeable suggestion; return (graded, skipped_pending).
 
-    A suggestion is gradeable once its horizon has fully elapsed. Suggestions
-    whose DB coverage over the horizon is below `min_coverage` come back with
-    status "no_data" rather than being scored on holes.
+    A suggestion is gradeable once `run_ts + 2 × horizon` has elapsed — the buy
+    may fill anywhere in the buy window and the sell then gets a full horizon
+    after that, so the worst-case searched span is two horizons. Suggestions
+    whose DB coverage over the searched span is below `min_coverage` come back
+    with status "no_data" rather than being scored on holes.
     """
     now = now if now is not None else time.time()
     with MarketStore(cfg.db_path) as store:
         start_ts = int(now - since_hours * 3600) if since_hours else None
         sugs = store.load_suggestions(start_ts=start_ts)
         pending = [s for s in sugs
-                   if s["run_ts"] + s["horizon_hours"] * 3600 > now]
+                   if s["run_ts"] + 2 * s["horizon_hours"] * 3600 > now]
         ready = [s for s in sugs
-                 if s["run_ts"] + s["horizon_hours"] * 3600 <= now]
+                 if s["run_ts"] + 2 * s["horizon_hours"] * 3600 <= now]
         series_by_item = store.load_all_series(
             item_ids=sorted({s["item_id"] for s in ready}),
             start_ts=min((s["run_ts"] for s in ready), default=None),

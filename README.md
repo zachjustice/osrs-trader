@@ -53,7 +53,42 @@ The threshold is `min_window_rows` (default 1, i.e. only fully empty windows);
 raise it to also re-collect partially degraded windows — a healthy full-market
 window has thousands of rows.
 
-Schedule it yourself, e.g. every 5 minutes via cron:
+Schedule it yourself. On macOS, a launchd user agent is preferred because it
+fires missed runs on wake (cron does not); create `~/Library/LaunchAgents/dev.zachjustice.flip-collect.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>dev.zachjustice.flip-collect</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/homebrew/bin/uv</string>
+        <string>run</string>
+        <string>flip</string>
+        <string>collect</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/zach/Code/osrs-trader</string>
+    <key>StartInterval</key>
+    <integer>300</integer>
+    <key>StandardOutPath</key>
+    <string>/Users/zach/Code/osrs-trader/data/collect.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/zach/Code/osrs-trader/data/collect.log</string>
+</dict>
+</plist>
+```
+
+Then load it:
+
+```sh
+launchctl load ~/Library/LaunchAgents/dev.zachjustice.flip-collect.plist
+```
+
+On Linux, use cron (every 5 minutes):
 
 ```cron
 */5 * * * * cd ~/Code/osrs-trader && uv run flip collect
