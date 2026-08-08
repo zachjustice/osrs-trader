@@ -192,7 +192,48 @@ operation).
 
 ---
 
-## 2026-08-08 (c) — Second-pass review of the amended plan; five more fixes
+## 2026-08-08 (d) — Clean-slate rewrite planned (plans/rewrite.md)
+
+Trigger: operator commissioned three independent greenfield reviews
+(architecture, in-memory data structures, DB schema) after the calibration
+overhaul landed, then requested a full rewrite on a branch.
+
+Change: plan only (`plans/rewrite.md` + `plans/rewrite-log.md`); no code.
+The overhaul's central lesson becomes the design: the canonical flip event
+is one function (`simulate_flip`) with predict/grade/backtest as callers,
+instead of a convention aligned across three implementations. Key
+decisions, each traceable to review findings:
+
+- Dense-grid `MarketSeries` (NaN = no trades) replaces sparse parallel
+  arrays; censor-safety becomes index arithmetic; `censor_safe_grid`,
+  `round_trip_conditioning`, `_aggregate_1h`, `grid_decay_total` dissolve.
+- `Estimate` value type (p, n_eff, lcb) replaces tuple/field plumbing.
+- New principle "cleaned for choosing, raw for scoring": outlier cleaning
+  only for level/OU/drift estimation; all fill outcomes measured on raw
+  vol≥1 buckets — resolves the residual model/grader/backtest divergences
+  in the grader's favor.
+- Journal gains a `runs` table (git_sha, semantics version, config
+  snapshot); calibration slices by semantics, ending run_ts-vs-git-history
+  archaeology. Rewrite ships semantics=5 (history 1–4 mapped from this
+  changelog).
+- Two DB files: re-derivable market cache vs irreplaceable journal
+  (suggestions/offers/overrides). five_minute PK layout kept — validated
+  by query plans; collected_windows dropped in favor of derived coverage.
+- Config shrinks ~30 → 12 operator keys; `rho`,
+  `recency_half_life_hours`, `ou_sparse_min_mids`, `min_window_rows`,
+  `max_position_frac`, `cash_reserve_frac` deleted; estimator internals
+  become code constants tuned via /tune + this changelog.
+- Tax unified into one module (also fixes grade's exemption-ignoring
+  buy-only marks); offers/matching/web move to flip/tradelog/ unchanged.
+
+Process: branch `rewrite`, 6 phases (0 golden masters → 1 core → 2
+evaluation → 3 persistence → 4 consumers → 5 parity gate + merge).
+Golden-master parity with a numbered intentional-divergence list;
+calibration gate vs main (buy 1pp / sell −3pp) must hold or the branch
+does not merge.
+
+Validation: pending — Phase 5 appends the parity table and post-merge
+calibration here.
 
 Trigger: operator asked whether anything else could be wrong before dev
 starts. Author pass over the amended plan, checking how the (b) amendments
