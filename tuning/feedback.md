@@ -16,7 +16,60 @@ the recency weighting is chasing a spike.
 
 ---
 
-## 2026-08-06 (b) — Verac's armour set, Mind shield (OU gate); Contract of divine severance (levels)
+## 2026-08-08 (b) — Peer-review corrections to the entry below
+
+A fresh-eyes agent reviewed `plans/model-calibration.md` and independently
+reproduced every calibration number in the 2026-08-08 entry, but found two
+mislabeled statistics (this file is append-only, so correcting here):
+
+- The "winning holds median 19.1h, p75 36.6h" are buy-*posted* →
+  sell-completed standing times — they include buy-wait. The fill-to-fill
+  distribution (buy completed → sell completed) is median 13.7h / p75 32.9h.
+  Verac's fill-to-fill median is 6.3h, so "top earners hold 16–36h median"
+  was wrong as stated. Direction of the argument unchanged; magnitudes
+  corrected, and `sell_window_hours` must be sized from fill-to-fill numbers
+  since the plan models buy-wait separately.
+- The "~18 effective buckets" is the decayed weight total (Σw); the Kish
+  effective sample size of the same grid is ~35. Same conclusion, right
+  units now specified in the plan.
+- `sell_window_hours: 36` is derived from the same 5-week sample it is meant
+  to serve — recorded as an operator preference to validate with `flip
+  grade`, not a fitted constant.
+- Collection gaps in the last 24h had grown from 3 to 6 between analysis and
+  review — the collect pipeline is actively degrading, not just historically
+  spotty.
+
+## 2026-08-08 — Strategic review: overconfidence concentrates at the top of the shortlist
+
+Not a single-item report; a review of all three data sources (grade journal,
+Flipping Utilities history, collected DB). Recording the evidence here so the
+resulting plan (`plans/model-calibration.md`) stays auditable.
+
+- `flip grade`, 26 scored suggestions: P(buy) predicted 95% vs realized 81%;
+  P(sell|buy) predicted 97% vs realized 71% (the big miss); profit expected
+  2.62M vs realized 1.55M.
+- Winner's curse, measured: split scored suggestions by predicted E[profit] —
+  top half completed 5/13 round trips, realized/expected 0.52; bottom half
+  10/13, 0.92. Every large failure (Zamorak d'hide body 222k×2, Saradomin
+  sword, Dark bow) carried predicted probabilities of 0.98–1.00.
+- Saturation mechanism: `recency_half_life_hours: 1` collapses the 288-bucket
+  lookback to ~18 effective buckets; that fraction is compounded over
+  144 × ρ(0.6) ≈ 86 effective draws → P ≈ 1.0. Ranking then degenerates to
+  `net × qty`, which favors the widest *estimated* spreads — where thin-book
+  level estimates are most wrong.
+- Structural mismatch with how the sell actually happens: the model multiplies
+  independent P(buy) × P(sell) over the full horizon; the grader (correctly)
+  scores sequentially — sell only gets the time remaining after the buy fills,
+  and a filled buy means price just dipped.
+- Operator ground truth (FIFO-matched Flipping Utilities lots, 5 weeks, 24.4M):
+  winning holds median 19.1h, p75 36.6h; top earners Mind shield 5.3M /
+  Verac's set 3.4M / divine severance 3.2M hold 16–36h median; worst item −28k
+  total. 29% of buy offers were cancelled/repriced. `horizon_hours` has
+  oscillated 1 → 6 → 12 — per this file's own header, that oscillation flags a
+  structural problem, not a threshold problem: one number can't be both the
+  ~4h revisit cycle and the 1–2 day hold.
+- Loop hygiene: 7 of 33 suggestions ungradeable (`no_data`); collect coverage
+  38.2% with 3 gaps in the last 24h.
 The mean-reversion (OU/AR(1)) fit is unreliable on sparse series and reads thin
 data as a price trend. Verac's has bid data in only ~15% of 5m buckets, so the
 fit returns "trending — reject" on an item that oscillated in a stable
