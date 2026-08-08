@@ -171,6 +171,48 @@ class TestImpactFreeSizing:
         assert cand.qty == 0
 
 
+class TestLcbWiring:
+    """Phase 2: evaluate_item ranks on LCB values, keeps point estimates."""
+
+    NOW = 1_752_000_000
+
+    def _cand(self, cfg):
+        series = make_5m_series(self.NOW, low=40_000, high=44_000,
+                                low_vol=5, high_vol=5)
+        cleaned = clean_series(series, cfg, now=self.NOW)
+        item = {"id": 1, "name": "Test shield", "limit": 100}
+        latest = {"high": 44_000, "highTime": self.NOW,
+                  "low": 40_000, "lowTime": self.NOW}
+        return evaluate_item(item, cleaned, [], latest, cfg, now=self.NOW)
+
+    def test_lcb_not_above_point_estimate(self):
+        cfg = Config(participation=0.1, impact_free_units=8, horizon_hours=1.0,
+                     min_profit_per_slot=0)
+        c = self._cand(cfg)
+        assert c.buy_price  # scored
+        assert c.p_fill_buy_lcb <= c.p_fill_buy
+        assert c.p_fill_sell_lcb <= c.p_fill_sell
+
+    def test_e_profit_uses_lcb_not_point(self):
+        # The journaled ranking value is the LCB-based EV, which is <= the EV
+        # a naive point-estimate product would give (LCB <= p_hat, both sides).
+        cfg = Config(participation=0.1, impact_free_units=8, horizon_hours=1.0,
+                     min_profit_per_slot=0)
+        c = self._cand(cfg)
+        point_ev = c.net_unit * c.qty * c.p_fill_buy * c.p_fill_sell
+        assert c.e_profit <= point_ev + 1e-6
+        # And it equals the LCB product (within the chosen-q best).
+        assert c.e_profit == pytest.approx(
+            c.net_unit * c.qty * c.p_fill_buy_lcb * c.p_fill_sell_lcb, rel=1e-6)
+
+    def test_n_eff_populated_and_capped(self):
+        # 24h span, 1h window → n_eff capped at 24 non-overlapping windows.
+        cfg = Config(participation=0.1, impact_free_units=8, horizon_hours=1.0,
+                     min_profit_per_slot=0)
+        c = self._cand(cfg)
+        assert 0 < c.n_eff_buy <= 24.0 + 1e-6
+
+
 class TestSparseOUFallback:
     """Mean-reversion fit falls back to 1h mids when 5m mids are sparse."""
 

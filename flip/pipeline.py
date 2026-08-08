@@ -17,10 +17,14 @@ from .model import (
     grid_decay_total,
     hampel_mask,
     ou_half_life,
+    overlap_capped_n_eff,
+    round_trip_conditioning,
     round_trip_fraction,
+    start_span_hours,
     theil_sen_drift,
     touch_fraction,
     vw_quantile,
+    wilson_lower_bound,
     window_touch_fraction,
 )
 
@@ -185,8 +189,12 @@ class Candidate:
     qty: int = 0
     net_unit: float = 0.0
     e_profit: float = 0.0
-    p_fill_buy: float = 0.0
-    p_fill_sell: float = 0.0
+    p_fill_buy: float = 0.0          # point estimate P(buy) — calibration judged on this
+    p_fill_sell: float = 0.0         # point estimate P(sell|buy)
+    p_fill_buy_lcb: float = 0.0      # Wilson LCB used for ranking/allocation
+    p_fill_sell_lcb: float = 0.0
+    n_eff_buy: float = 0.0           # overlap-capped effective sample size (buy)
+    n_eff_sell: float = 0.0
     q: float = 0.0
     half_life_h: float | None = None
     drift_per_horizon: float = 0.0
@@ -298,6 +306,11 @@ def evaluate_item(
     ask1h_p, ask1h_ts = _clean_1h_side(series_1h, "avgHighPrice", "highPriceVolume", cfg)
     bid1h_cond_w = decay_weights(bid1h_ts, now, fill_hl) if len(bid1h_ts) else None
 
+    # Overlap-capped ESS for the buy side is q-independent: the censor-safe
+    # start grid and its weights don't move with the level. window == horizon.
+    buy_span_h = start_span_hours(bid_start_grid)
+    n_eff_buy = overlap_capped_n_eff(bid_start_w, buy_span_h, cfg.horizon_hours)
+
     best = None
     for q in cfg.q_grid:
         buy = int(vw_quantile(cleaned.bid_prices, cleaned.bid_vols * w_bid, q))
@@ -317,10 +330,25 @@ def evaluate_item(
         p_sell, n_cond = round_trip_fraction(
             cleaned.bid_prices, cleaned.bid_ts, cleaned.ask_prices, cleaned.ask_ts,
             buy, sell, window_buckets_5m, BUCKET_5M_SECONDS, weights=bid_cond_w)
+        # ESS for the sell side keys off whichever series produced the estimate:
+        # the 5m conditioning set unless it was starved and refit on 1h.
+        sell_ts, sell_w = round_trip_conditioning(
+            cleaned.bid_prices, cleaned.bid_ts, cleaned.ask_ts, buy,
+            window_buckets_5m, BUCKET_5M_SECONDS, weights=bid_cond_w)
         if n_cond < _MIN_ROUND_TRIP_CONDITIONING and len(bid1h_ts) and len(ask1h_ts):
             p_sell, _n = round_trip_fraction(
                 bid1h_p, bid1h_ts, ask1h_p, ask1h_ts, buy, sell,
                 window_buckets_1h, BUCKET_1H_SECONDS, weights=bid1h_cond_w)
+            sell_ts, sell_w = round_trip_conditioning(
+                bid1h_p, bid1h_ts, ask1h_ts, buy,
+                window_buckets_1h, BUCKET_1H_SECONDS, weights=bid1h_cond_w)
+        n_eff_sell = overlap_capped_n_eff(
+            sell_w, start_span_hours(sell_ts), cfg.horizon_hours)
+        # Lower confidence bounds: rank on a conservative EV so an over-lucky
+        # estimate built on a handful of effective observations can't win
+        # (winner's curse). Point estimates are kept for calibration/journal.
+        p_buy_lcb = wilson_lower_bound(p_buy, n_eff_buy)
+        p_sell_lcb = wilson_lower_bound(p_sell, n_eff_sell)
         # Only volume trading at-or-better than each level is interceptable;
         # the round trip is capped by the thinner of the two sides. Decayed
         # volume / decayed grid weight = recency-weighted volume per bucket.
@@ -335,16 +363,20 @@ def evaluate_item(
         flow_qty = max(cfg.participation * full_flow,
                        min(full_flow, cfg.impact_free_units))
         qty = int(min(cand.limit, flow_qty))
-        ev = net * qty * p_buy * p_sell
+        # Rank/allocate on the LCB-based expected profit.
+        ev = net * qty * p_buy_lcb * p_sell_lcb
         if best is None or ev > best[0]:
-            best = (ev, q, buy, sell, net, qty, p_buy, p_sell)
+            best = (ev, q, buy, sell, net, qty, p_buy, p_sell,
+                    p_buy_lcb, p_sell_lcb, n_eff_buy, n_eff_sell)
 
     if best is None:
         cand.check("positive_net", False, "no q in grid yields net_unit > 0 after tax")
         return cand
 
     cand.e_profit, cand.q, cand.buy_price, cand.sell_price, cand.net_unit, \
-        cand.qty, cand.p_fill_buy, cand.p_fill_sell = best
+        cand.qty, cand.p_fill_buy, cand.p_fill_sell, \
+        cand.p_fill_buy_lcb, cand.p_fill_sell_lcb, \
+        cand.n_eff_buy, cand.n_eff_sell = best
     cand.check("positive_net", True,
                f"q={cand.q:.2f} buy={cand.buy_price} sell={cand.sell_price} net={cand.net_unit:.0f}")
     cand.check("min_qty", cand.qty >= 1, f"qty={cand.qty}")

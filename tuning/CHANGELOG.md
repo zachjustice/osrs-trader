@@ -68,6 +68,52 @@ against baseline in Phase 4 once post-change rows accrue graded history.
 
 ---
 
+## 2026-08-08 — Phase 2: Lower-confidence-bound ranking
+
+Trigger: `plans/model-calibration.md` Phase 2. Ranking by point-estimate
+E[profit] concentrates estimation error at the top (winner's curse: top half of
+suggestions realized 0.52 of predicted profit vs 0.92 in the bottom half), and
+Phase 1's windowed estimators still saturate to ~1.00 on dense commodities where
+only ~5 windows' worth of information actually exists.
+
+Change (algorithm + journal; no config.yaml, no frozen knobs touched):
+
+1. `flip/model.py`: added `effective_sample_size` (Kish `(Σw)²/Σw²`),
+   `wilson_lower_bound(p_hat, n_eff, z=1.0)` (z a fixed code constant, not
+   config), `overlap_capped_n_eff = min(kish_ess, span_hours/window_hours)`
+   (sliding windows overlap → outcomes correlated → Kish overstates
+   information; cap at one independent observation per non-overlapping window),
+   plus `start_span_hours` and `round_trip_conditioning` (re-derives the
+   round-trip estimator's masked conditioning weights so the ESS keys off
+   whichever series — 5m or 1h — produced the estimate).
+2. `flip/pipeline.py`: `evaluate_item` computes `p_buy_lcb`/`p_sell_lcb` from
+   the Phase 1 point estimates and ranks/allocates on
+   `ev = net · qty · p_buy_lcb · p_sell_lcb`. Point estimates kept on the
+   Candidate; new fields `p_fill_{buy,sell}_lcb`, `n_eff_{buy,sell}`.
+3. `flip/store.py`: idempotent additive migration at connect adds
+   `p_buy_lcb`, `p_sell_lcb`, `ess_buy`, `ess_sell`; old rows read as None.
+   `p_buy`/`p_sell` keep point estimates (calibration judged on those);
+   journaled `e_profit` is the LCB ranking value.
+4. `flip/cli.py`: `flip explain` shows per-side `p_hat` / `LCB` / `n_eff`;
+   run and grade CSVs gained the LCB/ESS columns.
+
+Deviation: the spec's illustrative "Wilson LCB at p_hat=1, n_eff=5 ≈ 0.68" is
+arithmetically inconsistent with the frozen z=1.0 constant (the correct value is
+0.833; 0.68 corresponds to n_eff≈2 at z=1.0). The binding rule is z=1.0 in code,
+so the standard Wilson bound is implemented and the tests assert the correct
+values plus the phase's actual requirement (saturated p̂ + small n_eff is
+haircut well below 1.0). Recorded in the plan log.
+
+Validation: `uv run pytest` 230 → **248 passed** (18 new: 10 model, 3 pipeline,
+5 store). `flip backtest --source db` **unchanged** vs Phase 1 (GP/cycle
+-51,810; buy 97/54; sell 99/53) — the backtest doesn't consume LCBs until
+Phase 4, so no change is the expected result. Acceptance met: in `flip run` no
+shortlisted row has an LCB≈1.00 with single-digit n_eff — Spirit shield's
+saturated p_buy 0.996 is haircut to LCB 0.826 (n_eff≈5, overlap-capped from
+hundreds of raw 5m starts); Seers ring p_buy 0.795→0.573, p_sell 0.697→0.461.
+
+---
+
 ## 2026-08-08 — Phase 5: Collection reliability
 
 Trigger: baseline status showed gaps in collection pipeline (3 gaps in last

@@ -5,14 +5,17 @@ from flip.model import (
     capturable_volume,
     censor_safe_grid,
     decay_weights,
+    effective_sample_size,
     fill_probability,
     ge_tax,
     grid_decay_total,
     hampel_mask,
     ou_half_life,
+    overlap_capped_n_eff,
     round_trip_fraction,
     touch_fraction,
     vw_quantile,
+    wilson_lower_bound,
     window_touch_fraction,
 )
 
@@ -303,3 +306,81 @@ class TestRoundTripFraction:
         ask = np.full(20, 120.0)
         _, ncond = round_trip_fraction(bid, ts, ask, ts, 100, 110, 4, BUCKET_5M)
         assert ncond == 0
+
+
+class TestEffectiveSampleSize:
+    def test_uniform_weights_recover_n(self):
+        # Kish ESS of n equal weights is exactly n.
+        for n in (1, 5, 20):
+            w = np.ones(n)
+            assert effective_sample_size(w) == pytest.approx(float(n))
+
+    def test_one_dominant_weight_collapses_to_one(self):
+        # A single huge weight dwarfing the rest → ESS ≈ 1.
+        w = np.array([1e6, 1.0, 1.0, 1.0])
+        assert effective_sample_size(w) == pytest.approx(1.0, abs=1e-3)
+
+    def test_empty_and_zero(self):
+        assert effective_sample_size(None) == 0.0
+        assert effective_sample_size(np.array([])) == 0.0
+        assert effective_sample_size(np.zeros(4)) == 0.0
+
+
+class TestWilsonLowerBound:
+    def test_n_eff_zero_is_zero(self):
+        assert wilson_lower_bound(1.0, 0) == 0.0
+        assert wilson_lower_bound(0.5, 0.0) == 0.0
+
+    def test_lcb_below_point_estimate(self):
+        # The lower bound never exceeds p_hat and strictly shrinks it for p<1.
+        assert wilson_lower_bound(0.8, 10) < 0.8
+
+    def test_p_hat_one_small_n(self):
+        # Standard Wilson score LCB with the frozen z=1.0 constant: p_hat=1,
+        # n_eff=5 → 0.833. (The plan's "≈0.68" illustration assumes a smaller
+        # effective sample; the binding constraint is z=1.0 in code — see the
+        # Phase 2 log entry. The property the phase needs is that a saturated
+        # p_hat with a small n_eff is haircut well below 1.0, which holds.)
+        assert wilson_lower_bound(1.0, 5) == pytest.approx(0.833, abs=0.01)
+        assert wilson_lower_bound(1.0, 5) < 0.9
+        # ~0.68 is reached near n_eff=2 at z=1.0.
+        assert wilson_lower_bound(1.0, 2) == pytest.approx(0.667, abs=0.01)
+
+    def test_more_data_tighter_bound(self):
+        # Same p_hat, larger n_eff → LCB closer to p_hat.
+        assert wilson_lower_bound(0.9, 50) > wilson_lower_bound(0.9, 5)
+
+
+class TestOverlapCap:
+    def test_cap_binds_when_windows_overlap(self):
+        # 24h span, 4h window → at most 6 non-overlapping windows even if the
+        # Kish ESS (many overlapping 5m starts) is far larger.
+        w = np.ones(288)  # e.g. one per 5m over 24h — huge Kish ESS
+        n_eff = overlap_capped_n_eff(w, span_hours=24.0, window_hours=4.0)
+        assert n_eff <= 6.0
+        assert n_eff == pytest.approx(6.0)
+
+    def test_kish_binds_when_below_cap(self):
+        # Two effective observations, span allows 6 → Kish (2) wins.
+        w = np.ones(2)
+        n_eff = overlap_capped_n_eff(w, span_hours=24.0, window_hours=4.0)
+        assert n_eff == pytest.approx(2.0)
+
+    def test_lcb_at_capped_n(self):
+        # The point of the cap: a p_hat saturated at 1.0 over 24h of 5m starts
+        # is NOT ranked as certain — the overlap cap holds n_eff to 6, so the
+        # Wilson LCB is well below 1.0 (the anti-saturation mechanism).
+        w = np.ones(288)
+        n_eff = overlap_capped_n_eff(w, 24.0, 4.0)
+        assert n_eff == pytest.approx(6.0)
+        assert wilson_lower_bound(1.0, n_eff) < 0.9
+
+
+class TestLcbRanking:
+    def test_higher_n_eff_ranks_first(self):
+        # Same point estimate, different effective sample sizes: the item with
+        # more information has the higher LCB and therefore ranks first.
+        p_hat = 0.9
+        lcb_small = wilson_lower_bound(p_hat, overlap_capped_n_eff(np.ones(288), 24.0, 4.0))
+        lcb_tiny = wilson_lower_bound(p_hat, overlap_capped_n_eff(np.ones(288), 8.0, 4.0))
+        assert lcb_small > lcb_tiny

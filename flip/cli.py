@@ -143,7 +143,9 @@ def run(
                 {"item_id": c.id, "name": c.name, "buy_price": c.buy_price,
                  "sell_price": c.sell_price, "qty": c.qty, "net_unit": c.net_unit,
                  "e_profit": c.e_profit, "p_buy": c.p_fill_buy, "p_sell": c.p_fill_sell,
-                 "q": c.q, "horizon_hours": cfg.horizon_hours}
+                 "q": c.q, "horizon_hours": cfg.horizon_hours,
+                 "p_buy_lcb": c.p_fill_buy_lcb, "p_sell_lcb": c.p_fill_sell_lcb,
+                 "ess_buy": c.n_eff_buy, "ess_sell": c.n_eff_sell}
                 for c in shortlist
             ])
         console.print(f"[dim]Journaled {len(shortlist)} suggestions (run_ts={run_ts}); "
@@ -152,11 +154,14 @@ def run(
         with Path(csv_out).open("w", newline="") as f:
             w = csv.writer(f)
             w.writerow(["item", "id", "buy", "sell", "qty", "capital", "net_unit",
-                        "e_profit", "p_buy", "p_sell", "half_life_h", "drift", "q", "wiki"])
+                        "e_profit", "p_buy", "p_sell", "p_buy_lcb", "p_sell_lcb",
+                        "n_eff_buy", "n_eff_sell", "half_life_h", "drift", "q", "wiki"])
             for c in shortlist:
                 w.writerow([c.name, c.id, c.buy_price, c.sell_price, c.qty, c.capital,
                             round(c.net_unit, 1), round(c.e_profit), round(c.p_fill_buy, 3),
-                            round(c.p_fill_sell, 3),
+                            round(c.p_fill_sell, 3), round(c.p_fill_buy_lcb, 3),
+                            round(c.p_fill_sell_lcb, 3), round(c.n_eff_buy, 2),
+                            round(c.n_eff_sell, 2),
                             round(c.half_life_h, 2) if c.half_life_h else "",
                             round(c.drift_per_horizon, 1), c.q, c.wiki_url])
         console.print(f"[dim]Wrote {csv_out}[/dim]")
@@ -206,9 +211,13 @@ def explain(
         if cand.buy_price:
             console.print(f"Chosen q={cand.q:.2f}: buy {cand.buy_price:,} → "
                           f"sell {cand.sell_price:,}, net/unit {cand.net_unit:,.0f}, "
-                          f"qty {cand.qty:,}, P(buy) {cand.p_fill_buy:.0%}, "
-                          f"P(sell|buy) {cand.p_fill_sell:.0%}, "
-                          f"expected profit {_fmt_gp(cand.e_profit)}")
+                          f"qty {cand.qty:,}")
+            console.print(
+                f"  P(buy):      p_hat {cand.p_fill_buy:.0%}  "
+                f"LCB {cand.p_fill_buy_lcb:.0%}  n_eff {cand.n_eff_buy:.1f}\n"
+                f"  P(sell|buy): p_hat {cand.p_fill_sell:.0%}  "
+                f"LCB {cand.p_fill_sell_lcb:.0%}  n_eff {cand.n_eff_sell:.1f}\n"
+                f"  E[profit] (LCB-ranked): {_fmt_gp(cand.e_profit)}")
         if cand.rejected:
             console.print(f"[red]REJECTED at: {cand.rejected}[/red]")
         else:
@@ -399,11 +408,15 @@ def grade(
         with Path(csv_out).open("w", newline="") as f:
             w = csv.writer(f)
             w.writerow(["run_ts", "item", "id", "buy", "sell", "qty", "status",
-                        "p_buy", "p_sell", "e_profit", "realized_profit", "coverage"])
+                        "p_buy", "p_sell", "p_buy_lcb", "p_sell_lcb",
+                        "ess_buy", "ess_sell", "e_profit", "realized_profit",
+                        "coverage"])
             for g in graded:
                 s = g.sug
                 w.writerow([s["run_ts"], s["name"], s["item_id"], s["buy_price"],
                             s["sell_price"], s["qty"], g.status, s["p_buy"], s["p_sell"],
+                            s.get("p_buy_lcb"), s.get("p_sell_lcb"),
+                            s.get("ess_buy"), s.get("ess_sell"),
                             round(s["e_profit"]), round(g.realized_profit),
                             round(g.coverage, 3)])
         console.print(f"[dim]Wrote {csv_out}[/dim]")

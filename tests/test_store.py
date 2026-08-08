@@ -230,3 +230,90 @@ class TestCoverageSummary:
             assert summary["expected_window_count"] == 3
             assert summary["coverage"] == pytest.approx(2 / 3)
             assert summary["row_count"] == 2
+
+
+# Pre-Phase-2 journal schema (no LCB/ESS columns), to seed an old DB.
+_OLD_SUGGESTIONS_SCHEMA = """
+CREATE TABLE suggestions (
+    run_ts        INTEGER NOT NULL,
+    item_id       INTEGER NOT NULL,
+    name          TEXT NOT NULL,
+    buy_price     INTEGER NOT NULL,
+    sell_price    INTEGER NOT NULL,
+    qty           INTEGER NOT NULL,
+    net_unit      REAL NOT NULL,
+    e_profit      REAL NOT NULL,
+    p_buy         REAL NOT NULL,
+    p_sell        REAL NOT NULL,
+    q             REAL NOT NULL,
+    horizon_hours REAL NOT NULL,
+    PRIMARY KEY (run_ts, item_id)
+) WITHOUT ROWID;
+"""
+
+
+class TestSuggestionMigration:
+    def _seed_old_db(self, db_path):
+        import sqlite3
+        conn = sqlite3.connect(db_path)
+        conn.executescript(_OLD_SUGGESTIONS_SCHEMA)
+        conn.execute(
+            """INSERT INTO suggestions (run_ts, item_id, name, buy_price,
+               sell_price, qty, net_unit, e_profit, p_buy, p_sell, q, horizon_hours)
+               VALUES (100, 1, 'Old item', 90, 110, 5, 15.0, 75.0, 0.9, 0.8, 0.2, 12.0)""")
+        conn.commit()
+        conn.close()
+
+    def test_migration_adds_columns_and_old_rows_read_none(self, tmp_path):
+        db_path = str(tmp_path / "old.db")
+        self._seed_old_db(db_path)
+        # Opening through MarketStore runs the additive migration.
+        with MarketStore(db_path) as store:
+            rows = store.load_suggestions()
+            assert len(rows) == 1
+            old = rows[0]
+            # Point estimates preserved; new columns present but NULL/None.
+            assert old["p_buy"] == pytest.approx(0.9)
+            assert old["p_sell"] == pytest.approx(0.8)
+            for col in ("p_buy_lcb", "p_sell_lcb", "ess_buy", "ess_sell"):
+                assert col in old
+                assert old[col] is None
+
+    def test_migration_is_idempotent(self, tmp_path):
+        db_path = str(tmp_path / "old.db")
+        self._seed_old_db(db_path)
+        # Two opens in a row must not raise (duplicate ADD COLUMN would).
+        with MarketStore(db_path):
+            pass
+        with MarketStore(db_path) as store:
+            assert len(store.load_suggestions()) == 1
+
+    def test_new_columns_persist_on_insert(self, tmp_path):
+        db_path = str(tmp_path / "new.db")
+        with MarketStore(db_path) as store:
+            store.insert_suggestions(200, [{
+                "item_id": 2, "name": "New item", "buy_price": 90,
+                "sell_price": 110, "qty": 5, "net_unit": 15.0, "e_profit": 60.0,
+                "p_buy": 0.9, "p_sell": 0.8, "q": 0.2, "horizon_hours": 12.0,
+                "p_buy_lcb": 0.7, "p_sell_lcb": 0.6, "ess_buy": 5.0, "ess_sell": 3.0,
+            }])
+            row = store.load_suggestions()[0]
+            assert row["p_buy"] == pytest.approx(0.9)
+            assert row["p_buy_lcb"] == pytest.approx(0.7)
+            assert row["p_sell_lcb"] == pytest.approx(0.6)
+            assert row["ess_buy"] == pytest.approx(5.0)
+            assert row["ess_sell"] == pytest.approx(3.0)
+
+    def test_insert_defaults_lcb_none_when_absent(self, tmp_path):
+        # Callers that omit the LCB fields (e.g. a legacy caller) still insert;
+        # the columns default to None.
+        db_path = str(tmp_path / "new.db")
+        with MarketStore(db_path) as store:
+            store.insert_suggestions(300, [{
+                "item_id": 3, "name": "Minimal", "buy_price": 90,
+                "sell_price": 110, "qty": 5, "net_unit": 15.0, "e_profit": 60.0,
+                "p_buy": 0.9, "p_sell": 0.8, "q": 0.2, "horizon_hours": 12.0,
+            }])
+            row = store.load_suggestions()[0]
+            assert row["p_buy_lcb"] is None
+            assert row["ess_sell"] is None

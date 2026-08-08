@@ -42,6 +42,17 @@ CREATE TABLE IF NOT EXISTS suggestions (
 ) WITHOUT ROWID;
 """
 
+# Additive, idempotent journal migrations run at connect. Old-schema DBs gain
+# these columns; existing rows read back as NULL/None without error. Each is
+# (column, type). p_buy/p_sell keep the point estimates — calibration is judged
+# on those; the LCB columns record the conservative values ranking used.
+_SUGGESTION_MIGRATIONS = [
+    ("p_buy_lcb", "REAL"),
+    ("p_sell_lcb", "REAL"),
+    ("ess_buy", "REAL"),
+    ("ess_sell", "REAL"),
+]
+
 
 class MarketStore:
     def __init__(self, db_path: str = "data/market.db"):
@@ -51,7 +62,18 @@ class MarketStore:
         self.conn = sqlite3.connect(db_path)
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.executescript(SCHEMA)
+        self._migrate_suggestions()
         self.conn.commit()
+
+    def _migrate_suggestions(self) -> None:
+        """Add any missing journal columns. Idempotent: ADD COLUMN only when
+        the column is absent, so re-running is a no-op and old rows survive."""
+        cols = {row[1] for row in
+                self.conn.execute("PRAGMA table_info(suggestions)").fetchall()}
+        for name, coltype in _SUGGESTION_MIGRATIONS:
+            if name not in cols:
+                self.conn.execute(
+                    f"ALTER TABLE suggestions ADD COLUMN {name} {coltype}")
 
     def close(self) -> None:
         self.conn.close()
@@ -187,10 +209,13 @@ class MarketStore:
         self.conn.executemany(
             """INSERT OR REPLACE INTO suggestions
                (run_ts, item_id, name, buy_price, sell_price, qty, net_unit,
-                e_profit, p_buy, p_sell, q, horizon_hours)
+                e_profit, p_buy, p_sell, q, horizon_hours,
+                p_buy_lcb, p_sell_lcb, ess_buy, ess_sell)
                VALUES (:run_ts, :item_id, :name, :buy_price, :sell_price, :qty,
-                       :net_unit, :e_profit, :p_buy, :p_sell, :q, :horizon_hours)""",
-            [{**r, "run_ts": run_ts} for r in rows],
+                       :net_unit, :e_profit, :p_buy, :p_sell, :q, :horizon_hours,
+                       :p_buy_lcb, :p_sell_lcb, :ess_buy, :ess_sell)""",
+            [{"p_buy_lcb": None, "p_sell_lcb": None, "ess_buy": None,
+              "ess_sell": None, **r, "run_ts": run_ts} for r in rows],
         )
         self.conn.commit()
 

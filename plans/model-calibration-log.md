@@ -160,3 +160,94 @@ this phase's file changes were committed in e137d3b together with Phase 1's
 README's "Collecting 5m data" section, and the log entries.
 
 ---
+
+## Phase 2: Lower-confidence-bound ranking — opus — 2026-08-08
+
+**Status**: complete
+
+**What was built**:
+- `flip/model.py`: `effective_sample_size(weights)` (Kish `(Σw)²/Σw²`, 0 for
+  empty/zero); `wilson_lower_bound(p_hat, n_eff, z=1.0)` (Wilson score interval
+  lower bound, `z` a fixed constant, `n_eff<=0 → 0`); `overlap_capped_n_eff(
+  weights, span_hours, window_hours) = min(kish_ess, span/window)`;
+  `start_span_hours(starts)` (span of a start population in hours);
+  `round_trip_conditioning(...)` — returns the `(cond_ts, cond_weights)` the
+  round-trip estimator actually scores (touched + censor-safe masks applied),
+  so the ESS/overlap cap keys off whichever series (5m or 1h) produced the
+  estimate.
+- `flip/pipeline.py`: `evaluate_item` now computes `p_buy_lcb`/`p_sell_lcb`
+  from the Phase 1 point estimates via the overlap-capped ESS. The buy-side
+  ESS is q-independent (start grid + weights don't move with the level), so
+  it's computed once before the q loop; the sell-side ESS is recomputed per q
+  and keys off the 1h conditioning set when the 5m set was starved and refit.
+  `ev` (ranking/allocation) now = `net · qty · p_buy_lcb · p_sell_lcb`. Point
+  estimates stay on `p_fill_buy`/`p_fill_sell`; new `Candidate` fields
+  `p_fill_buy_lcb`, `p_fill_sell_lcb`, `n_eff_buy`, `n_eff_sell`.
+- `flip/store.py`: additive idempotent migration at connect
+  (`_migrate_suggestions`, PRAGMA table_info + `ALTER TABLE ... ADD COLUMN`
+  only when absent) adds `p_buy_lcb`, `p_sell_lcb`, `ess_buy`, `ess_sell`.
+  `insert_suggestions` writes them (defaulting to None when a caller omits
+  them). `p_buy`/`p_sell` keep the point estimates; journaled `e_profit` is
+  the LCB-based ranking value. Old rows read back as None.
+- `flip/cli.py`: `flip run` journals the four new columns; `flip explain` now
+  prints, per side, `p_hat`, `LCB`, and `n_eff` plus the LCB-ranked E[profit];
+  `flip run --csv` and `flip grade --csv` gained the LCB/ESS columns.
+- Tests: +18 (10 model — Kish ESS uniform→n / dominant→1 / empty; Wilson
+  n_eff=0→0, LCB<p_hat, monotone in n_eff; overlap cap binds vs Kish binds,
+  anti-saturation; LCB ranking by n_eff. 3 pipeline — LCB<=point, e_profit uses
+  the LCB product, n_eff populated+capped. 5 store — migration adds columns +
+  old rows None, idempotent, new columns persist, absent-LCB defaults None.)
+
+**Deviations from plan**:
+- The plan's test anchor "Wilson LCB at p_hat=1, n_eff=5 ≈ 0.68" is arithmetically
+  inconsistent with the frozen `z=1.0` constant: a textbook Wilson score lower
+  bound at p̂=1, n=5, z=1.0 is **0.833**, not 0.68 (0.68 is reached near n_eff=2
+  at z=1.0, or near n≈5 at z≈1.96). The binding constraint is `z=1.0` in code
+  (Rule: "Wilson z is a fixed constant (1.0)"), so I implemented the standard
+  Wilson bound with z=1.0 and asserted the mathematically correct value (0.833),
+  plus the property the phase actually needs — a saturated p̂ with small n_eff is
+  haircut well below 1.0. `flip run` confirms this end-to-end (Spirit shield
+  p_hat 0.996 → LCB 0.826 at n_eff≈5). The "≤5" in the same spec line is also
+  loose: 24h span / 4h window = 6.
+- Added `round_trip_conditioning` and `start_span_hours` (not named in the spec)
+  as the mechanism to key the sell-side ESS off the series that produced the
+  estimate — the handoff note required this. `round_trip_fraction` itself is
+  unchanged (still returns only `(p, n)`); the new helper re-derives the masked
+  weights with the identical mask logic.
+- No config touched; `flip run`/`explain` use the `Config()` default
+  `horizon_hours=4.0` when no `-c config.yaml` is passed (pre-existing behavior,
+  not a Phase 2 change; config.yaml still holds 12).
+
+**Verified**:
+- `uv run pytest`: **248 passed** (baseline this tree was 230, not the 241 the
+  Phase 1 entry recorded — the discrepancy predates Phase 2; 230→248 is +18 from
+  Phase 2). All green.
+- `uv run flip backtest --source db`: **unchanged** vs Phase 1 baseline — Cycles
+  136, GP/cycle -51,810, GP/hour -12,953, profitable 11%, total -7,046,192, max
+  drawdown 8,337,885; buy touch pred 97%/real 54%, sell touch pred 99%/real 53%.
+  Expected: the backtest doesn't consume LCBs until Phase 4.
+- Acceptance spot-check (`flip run` shortlist, horizon 4h): no row has an
+  LCB≈1.00 with single-digit n_eff. Seers ring p_buy 0.795→LCB 0.573 /
+  p_sell 0.697→LCB 0.461, n_eff≈5; Spirit shield p_buy 0.996→LCB **0.826** /
+  p_sell 0.988→LCB 0.806, n_eff≈5. The overlap cap holds n_eff to ~5 (24h/4h)
+  even where the raw 5m start count is in the hundreds, so saturated point
+  estimates are de-saturated in the ranking.
+
+**Handoff notes for Phase 3**:
+- LCBs live on `Candidate.p_fill_buy_lcb`/`p_fill_sell_lcb`; the effective
+  sample sizes on `Candidate.n_eff_buy`/`n_eff_sell`. Journal columns:
+  `p_buy_lcb`, `p_sell_lcb`, `ess_buy`, `ess_sell`; point estimates still on
+  `p_buy`/`p_sell`; `e_profit` is already the LCB-based ranking value.
+- Phase 3's slot-hour numerator/denominator both use `p_sell_lcb` — it's already
+  computed and on the Candidate. When Phase 3 moves `round_trip_fraction`'s
+  window to `sell_window_hours` and estimates on the 1h series for long windows,
+  **update the overlap cap's `window_hours` argument to match** (currently
+  `cfg.horizon_hours` for both sides; the sell side should become
+  `cfg.sell_window_hours`). The ESS-keying helper `round_trip_conditioning`
+  already takes `window_buckets`/`bucket_seconds`, so it follows the estimator
+  automatically once you pass the 1h buckets.
+- The buy-side ESS is computed once before the q loop (start grid is
+  q-independent); leave it keyed to `horizon_hours` (the buy window). Only the
+  sell side changes window in Phase 3.
+- `wilson_lower_bound`/`effective_sample_size`/`overlap_capped_n_eff` are pure
+  and reusable as-is for the sell window.

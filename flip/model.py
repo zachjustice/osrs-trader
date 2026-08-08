@@ -234,6 +234,93 @@ def round_trip_fraction(
     return float((outcomes * w).sum() / denom), n
 
 
+def effective_sample_size(weights: np.ndarray | None) -> float:
+    """Kish effective sample size: (Σw)² / Σw². 0 for an empty/zero set.
+
+    Uniform weights give back n; one dominant weight collapses toward 1. This is
+    the count of independent observations the weighted estimate is *worth*."""
+    if weights is None:
+        return 0.0
+    w = np.asarray(weights, dtype=float)
+    if len(w) == 0:
+        return 0.0
+    s1 = float(w.sum())
+    s2 = float((w * w).sum())
+    if s2 <= 0:
+        return 0.0
+    return (s1 * s1) / s2
+
+
+def wilson_lower_bound(p_hat: float, n_eff: float, z: float = 1.0) -> float:
+    """Wilson score interval lower bound for a proportion.
+
+    `z` is a fixed constant (1.0), NOT a config knob. `n_eff <= 0 → 0.0`. The
+    bound shrinks the point estimate toward 0 by an amount that grows as the
+    effective sample size falls — the anti-winner's-curse haircut."""
+    if n_eff <= 0:
+        return 0.0
+    p = min(max(p_hat, 0.0), 1.0)
+    z2 = z * z
+    denom = 1.0 + z2 / n_eff
+    center = p + z2 / (2.0 * n_eff)
+    margin = z * math.sqrt(p * (1.0 - p) / n_eff + z2 / (4.0 * n_eff * n_eff))
+    return max(0.0, (center - margin) / denom)
+
+
+def overlap_capped_n_eff(
+    weights: np.ndarray | None, span_hours: float, window_hours: float
+) -> float:
+    """Cap Kish ESS at one independent observation per non-overlapping window.
+
+    Sliding windows overlap, so their outcomes are correlated and the Kish ESS
+    overstates the information. The true ceiling is the number of
+    non-overlapping windows that fit in the observed span:
+    `min(effective_sample_size(weights), span_hours / window_hours)`."""
+    kish = effective_sample_size(weights)
+    if window_hours <= 0:
+        return kish
+    cap = span_hours / window_hours
+    return min(kish, cap)
+
+
+def start_span_hours(starts: np.ndarray) -> float:
+    """Time (hours) spanned by a censor-safe start population; 0 if <2 points."""
+    if starts is None or len(starts) < 2:
+        return 0.0
+    return (float(starts.max()) - float(starts.min())) / 3600.0
+
+
+def round_trip_conditioning(
+    bid_prices: np.ndarray,
+    bid_ts: np.ndarray,
+    ask_ts: np.ndarray,
+    buy: float,
+    window_buckets: int,
+    bucket_seconds: float,
+    weights: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """The censor-safe conditioning set `round_trip_fraction` actually scores.
+
+    Returns `(cond_ts, cond_weights)` after applying the touched + censor-safe
+    masks — the same masks `round_trip_fraction` applies internally. The caller
+    uses these for the Kish ESS / overlap cap so the LCB's sample size keys off
+    whichever series (5m or 1h) produced the estimate. `cond_weights` is uniform
+    ones when `weights is None`."""
+    if len(bid_ts) == 0 or len(ask_ts) == 0:
+        return np.array([], dtype=float), np.array([], dtype=float)
+    horizon_s = window_buckets * bucket_seconds
+    ask_span_end = float(ask_ts.max())
+    touched = bid_prices <= buy
+    cond_ts = bid_ts[touched]
+    safe = cond_ts + horizon_s <= ask_span_end + 1e-6
+    cond_ts = cond_ts[safe]
+    if weights is None:
+        cond_w = np.ones(len(cond_ts), dtype=float)
+    else:
+        cond_w = np.asarray(weights, dtype=float)[touched][safe]
+    return cond_ts, cond_w
+
+
 def ge_tax(
     sell_price: int,
     item_id: int,
