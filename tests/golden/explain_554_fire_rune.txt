@@ -1,0 +1,22 @@
+Fire rune (id 554, limit 50,000) — https://prices.runescape.wiki/osrs/item/554
+Cleaned buckets: bid 276, ask 203 of 288 (24h window)
+                                   Filter checks                                    
+┏━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ check                ┃ result ┃ detail                                           ┃
+┡━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ coverage             │ PASS   │ bid=0.96 ask=0.70 (min 0.1)                      │
+│ staleness            │ PASS   │ oldest side 2m ago (max 60m)                     │
+│ volume_concentration │ PASS   │ max bucket = 6% of window volume                 │
+│ mean_reversion       │ PASS   │ half-life 0.12h (5m fit)                         │
+│ half_life            │ PASS   │ 0.12h vs sell window 36h                         │
+│ positive_net         │ PASS   │ q=0.10 buy=5 sell=6 net=1                        │
+│ min_qty              │ PASS   │ qty=50000                                        │
+│ min_profit           │ PASS   │ expected profit 37,459 (min 5,000)               │
+│ drift_guard          │ PASS   │ drift -0.0 gp/horizon vs -0.5 threshold          │
+│ divergence           │ PASS   │ latest low=5 in (5.0, 5.0), high=6 in (6.0, 6.0) │
+└──────────────────────┴────────┴──────────────────────────────────────────────────┘
+Chosen q=0.10: buy 5 → sell 6, net/unit 1, qty 50,000
+  P(buy):      p_hat 100%  LCB 83%  n_eff 5.0
+  P(sell|buy): p_hat 100%  LCB 90%  n_eff 9.0
+  E (LCB): 37.5k  hold 1.0h  slot-hours 6.5h  gp/slot-hr 5,772
+PASSES all filters.

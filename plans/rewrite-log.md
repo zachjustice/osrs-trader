@@ -40,3 +40,269 @@ rewritten):
   tuning/CHANGELOG.md 2026-08-08 (d).
 
 ---
+
+## Phase 0: Branch, golden masters, fixtures — sonnet — 2026-08-08
+
+**Status**: complete
+
+**What was built**:
+
+- `flip/backtest.py` / `flip/cli.py` (on `main`): added an output-only
+  `--trace` flag to `flip backtest`. Threaded `trace: bool = False` through
+  `run_backtest` → `_run_api`/`_run_db` → `_run`; when set, prints one line
+  per chosen cycle candidate (`trace cycle=<t0> item=<id>:<name>
+  buy=<px> sell=<px> bought=<qty> sold=<qty> pnl=<gp>`) at the point `r`
+  (the `_simulate`/no-touch result) is already computed — no new
+  computation, no change to any value fed into the aggregate stats.
+  Verified output-only by diffing `--trace` output (trace lines stripped)
+  against a no-`--trace` run at matched terminal width: byte-identical.
+  Committed to `main` at **`839c95f`** ("Add output-only --trace flag to
+  flip backtest"). `uv run pytest`: 265 passed (no regression) before
+  branching.
+- Branch `rewrite` created from `main` at `839c95f`.
+- `data/snapshots/rewrite-baseline.db`: point-in-time copy of
+  `data/market.db`, taken via `sqlite3.Connection.backup()` (safe under
+  WAL — a raw file copy could miss pages still in `-wal`), then switched
+  to `journal_mode=DELETE` so it's one self-contained file with no `-wal`/
+  `-shm` sidecars. `data/snapshots/` added to `.gitignore` explicitly
+  (belt-and-suspenders; already covered by the existing blanket `data/`
+  rule).
+- `tests/golden/` (new, committed on `rewrite`): `backtest.txt` (full
+  `flip backtest --source db --end-ts 1786238400 --trace` output, incl.
+  per-cycle trace), `grade.csv` (`flip grade --csv` output), `coverage.txt`
+  (`flip collect --status` output), and three `flip explain` captures —
+  `explain_554_fire_rune.txt`, `explain_9731_mind_shield.txt`,
+  `explain_1221_bronze_dagger_p_rejected.txt`.
+
+**Pinned `--end-ts`**: `1786238400` (2026-08-09T01:20:00Z) — the
+snapshot's own max `ts` in `five_minute`. Chosen so the pin is a no-op
+ceiling equal to the frozen data's actual max, not an arbitrary earlier
+cut inside it.
+
+**The 3 `explain` items** (all under the live, frozen `config.yaml`, not
+the golden-DB config — `explain` never reads `db_path`, see Determinism
+below):
+
+- **(a) dense commodity — Fire rune, id 554.** Highest-volume item in the
+  DB by total 5m volume among candidates checked (2,776 buckets,
+  ~623M cumulative volume in the collected span). Passes all filters
+  under the live config (min_profit_per_slot 5,000): E[profit] 37.5k,
+  gp/slot-hr 5,772.
+- **(b) thin gear item — Mind shield, id 9731.** Used the plan's suggested
+  item directly; verified it has real cached buckets in the snapshot
+  before treating it as non-empty (1,216 rows in the frozen snapshot, all
+  with volume > 0; live capture showed 44 bid / 84 ask cleaned buckets of
+  288 possible — genuinely thin, not accidentally empty). REJECTED at
+  `divergence` under the live config (not `has_data` or `coverage`) —
+  deliberately a "thin but real" case, distinct from item (c)'s total
+  absence of data.
+- **(c) rejected item — Bronze dagger(p), id 1221.** Found by querying the
+  snapshot for items with the least-ever recorded volume (`SUM(volumes) =
+  1`, i.e. traded exactly once in the entire 24.4-day collection window).
+  `explain` shows 0 cleaned buckets on both sides, `coverage`/`staleness`/
+  `mean_reversion`/`has_data` all FAIL, REJECTED at `coverage` — an
+  unambiguous, structurally-different rejection from Mind shield's
+  near-miss, satisfying "not accidentally overlapping with (b)."
+
+**Snapshot row counts** (`data/snapshots/rewrite-baseline.db`):
+
+- `five_minute`: 4,395,081 rows, 4,404 distinct items.
+- Span: ts 1784127300 → 1786238400 (2026-07-15T14:55:00Z →
+  2026-08-09T01:20:00Z), 24.434 days.
+- `collected_windows`: 2,786 rows (39.6% of 7,038 expected windows over
+  the full span), 3 phantom rows (`row_count = 0`) — matches the log
+  baseline's "3 known phantom rows" note (divergence #8 in the plan
+  removes this table's role in the rewrite).
+- `suggestions`: 48 rows (matches the baseline: 9 runs).
+- Coverage summary (`flip collect --status` golden, verbatim): "First
+  window: 2026-07-15T14:55:00+00:00  Last window:
+  2026-08-09T01:20:00+00:00 / Windows: 2,786 / 7,038 (39.6% coverage)
+  Rows: 4,395,081 / Gaps in last 24h: 2".
+
+**Current suite size**: 265 passing (`uv run pytest`), unchanged from
+baseline — Phase 0 added no new tests (fixture/golden capture only).
+
+**Backtest calibration numbers** (golden, against the frozen snapshot,
+`--end-ts 1786238400`, top 75 items by volume): **131 cycles, GP/cycle
+51,400, GP/hour 12,850, profitable 27%, total 6,733,432, max drawdown
+30,909. Buy touch: predicted 96% / realized 95% (mean qty filled 81%).
+Sell touch: predicted 94% / realized 97% given buy (mean qty sold 94%).**
+These are close to but not identical to the numbers recorded in this log's
+"Baseline" section above (130 cycles, GP/cycle 50,124, profitable 26%,
+96%/95%, 94%/97%) — see Deviations below for why, and why that's expected,
+not a defect.
+
+**Deviations from plan / notable findings**:
+
+1. **The live `market.db` is not append-only; it heals historical rows.**
+   While investigating a backtest discrepancy (replaying the *exact* `[
+   first_ts, last_ts]` window the baseline log used, `--end-ts
+   1786219200`, gave GP/cycle **−90,091**, sign-flipped from the logged
+   +50,124, with identical cycle count 130), I traced the cause to
+   `MarketStore.insert_window`'s `INSERT OR REPLACE`: the launchd
+   collector's gap-backfill can silently rewrite `five_minute` rows at
+   *already-collected* timestamps, not just append new future-ts rows, if
+   a later backfill pass heals a previously degraded/incomplete window.
+   The kickoff brief's framing ("the collector only appends future-ts
+   rows") is incomplete in this respect — confirmed by reproducing the
+   old baseline's exact cycle count (130) but wildly different P&L at the
+   identical nominal timestamp range, then confirming the *current* code
+   is internally deterministic (two live back-to-back runs at the same
+   `--end-ts` matched byte-for-byte) before concluding the row *values*
+   at those timestamps, not the code, had changed since the Phase 4 log
+   entry. This is exactly why capturing against a frozen snapshot (not
+   live `market.db`) is load-bearing, not a formality — flagging for the
+   driver since it means even a re-run of a backtest at a fixed
+   `--end-ts` against the live DB is not reproducible days later, only
+   against a snapshot. All Phase 0 goldens were captured against
+   `data/snapshots/rewrite-baseline.db`, frozen at 21:31 today, so this
+   does not affect goldens going forward — only explains why the golden
+   numbers differ slightly (131 vs 130 cycles, ~586.4h vs 581.1h span)
+   from the log's baseline section: that span simply ends ~19,200s later
+   (this Phase 0 pin uses the snapshot's actual max ts, one cycle beyond
+   the earlier capture), not because of any row-healing in the golden
+   numbers themselves.
+2. **`flip explain` has no DB-source / time-pinning option on `main`.**
+   Unlike `backtest --source db --end-ts`, `explain` always calls the live
+   wiki API (`/mapping`, `/latest`, `/timeseries`) — there is no code path
+   that reads `cfg.db_path` at all. Modifying `explain` to add one was out
+   of scope (the only sanctioned `main` change is `--trace` on
+   `backtest`). Mechanism used instead: `ApiClient`'s existing disk cache
+   (`.cache/`, TTLs: mapping 3d, latest 60s, timeseries_5m 5m,
+   timeseries_1h 30m) makes back-to-back captures byte-identical because
+   both hit the same warm cache files — verified for all three items
+   (diff exit 0 both times). This is the "documented-stable" fallback the
+   task explicitly allows, not byte-identical-forever: a capture taken
+   more than ~60s after this one (past the `/latest` TTL) could show
+   different staleness/divergence numbers if the live market has moved,
+   even though the *code path* and *cached historical timeseries* stay
+   the same. If Phase 5 needs to regenerate this golden, it should do so
+   in one sitting with two captures close together, the same way this
+   entry did.
+3. **`flip grade`'s "pending" split depends on live `time.time()`** (no
+   `--now` override on the CLI, matching the plan's own note that the
+   grade golden is inherently time-dependent). Both `db_path` (via the
+   golden-capture config, see below) and the `suggestions` rows it grades
+   are frozen in the snapshot, so only the ready/pending boundary is
+   live-clock-dependent; two captures a few seconds apart don't cross
+   that boundary. Verified byte-identical console output twice, and
+   byte-identical CSV content across two separately-named CSV writes
+   (the CSVs differed only in the trailing "Wrote <path>" console line
+   when I re-used the same console-output capture for both, which was a
+   capture-harness artifact, not nondeterminism — reproduced clean with
+   matched filenames).
+4. **Golden-capture mechanism**: rather than editing `config.yaml` (frozen
+   per Rule/task instructions) or passing scattered CLI overrides, Phase 0
+   used a separate YAML file (not committed; it's a capture tool, not a
+   golden) that is byte-identical to `config.yaml` in every key except
+   adding `db_path: data/snapshots/rewrite-baseline.db`, passed via
+   `--config` to `backtest`, `grade`, and `collect --status` (the three
+   DB-driven commands). `explain` was run with the real `config.yaml`
+   directly since it never reads `db_path`. This means `backtest`/`grade`/
+   `collect --status` goldens are reproducible against the snapshot file
+   itself (copy it anywhere, point a config at it, get the same numbers);
+   `explain` goldens are reproducible only via the API cache mechanism
+   in point 2.
+
+**Verified**:
+
+- `uv run pytest`: 265 passed on `main` after the `--trace` commit, and
+  265 passed again on `rewrite` after golden capture — no regression, no
+  drop from baseline.
+- `--trace` output-only property: `flip backtest --source db --end-ts
+  1786236300` with and without `--trace` (trace lines stripped, matched
+  `COLUMNS=300` to avoid rich line-wrap noise) diffed byte-identical.
+- All four goldens captured twice each, back-to-back, and diffed:
+  - `backtest.txt` (incl. trace): byte-identical (diff exit 0).
+  - `grade.csv`: byte-identical (diff exit 0); console output
+    byte-identical when captured under identical conditions (diff exit
+    0; see deviation 3 for the one non-reproducing artifact and its
+    cause).
+  - `coverage.txt`: byte-identical (diff exit 0) — the "Gaps in last 24h"
+    figure is technically `time.time()`-dependent (bucket-boundary
+    arithmetic) but stable across captures seconds apart.
+  - All three `explain_*.txt`: byte-identical (diff exit 0 each).
+- Snapshot integrity: `data/snapshots/rewrite-baseline.db` opened
+  independently post-conversion (`journal_mode` reads `delete`, no `-wal`/
+  `-shm` sidecar files), row counts re-verified after the mode switch
+  (4,395,081, unchanged).
+
+**config.yaml (frozen, full verbatim contents)**:
+
+```yaml
+available_gold: 8_500_000
+n_slots: 8
+members: true
+horizon_hours: 4          # buy window: how long a buy offer sits before the next GE visit
+sell_window_hours: 36     # how long the sell may take after the buy fills. A
+                          # starting point from operator hold history (fill-to-fill
+                          # p75 ~33h), to be validated by `flip grade` — not a
+                          # fitted constant.
+lookback_hours: 24
+min_hourly_volume: 5       # absolute dead-item floor only
+min_hourly_edge_gp: 25_000 # hourly vol × per-unit gross edge; lets wide-spread,
+                           # low-volume items (Mind Shield pattern) through
+min_edge: 0.02            # required margin above tax
+recency_half_life_hours: 1 # weight recent trades more in levels/fill probs (0 = flat 24h)
+drift_window_hours: 12     # trend window for the adverse-drift guard (was 7d)
+participation: 0.10
+impact_free_units: 8       # small orders don't move the book: below this many
+                           # units, size to full capturable flow, not 10% of it
+                           # (rescues low-volume high-value gear; 0 disables)
+max_position_frac: 1
+cash_reserve_frac: 0
+min_profit_per_slot: 5_000
+shortlist_size: 20
+min_coverage: 0.10
+ou_sparse_min_mids: 24     # below this many same-bucket 5m mids, fit the
+                           # mean-reversion half-life on 1h buckets instead
+                           # (thin items: sparse 5m fits misread gaps as trend)
+max_staleness_min: 60.0
+
+# GE tax — verify against the wiki if rules change
+tax_rate: 0.02
+tax_cap_per_item: 5_000_000
+tax_min_price: 50
+tax_exempt_item_ids: [13190]   # Old school bond
+
+blacklist_ids: []              # known-manipulated items to always skip
+
+# Optional: items you already hold, for the SELL table
+# holdings:
+#   - {id: 561, qty: 5000, avg_cost: 132}
+```
+
+Note: every key not listed above (`db_path`, `journal_path`,
+`user_agent`, `cache_dir`, etc.) is absent from `config.yaml` and takes
+`flip/config.py`'s dataclass default — e.g. `db_path: str = "data/
+market.db"`. `load_config` rejects unknown keys, so this file's key set
+is exactly the operator surface in effect for every golden above.
+
+**Handoff notes for Phase 1**:
+
+- Read this entry's Deviation 1 before touching anything backtest- or
+  grade-related: the live `market.db` can retroactively change historical
+  rows via backfill healing. Any reconciliation against "the baseline
+  numbers" must use `data/snapshots/rewrite-baseline.db`, never a fresh
+  read of live `market.db`, even at a pinned `--end-ts`.
+  `data/snapshots/rewrite-baseline.db` is gitignored (not committed) but
+  present on disk in this environment; Phase 5 (or any test that needs
+  it) should skip gracefully if it's absent, per the plan.
+  `tests/golden/` (committed, on `rewrite`) is the reproducible fixture
+  set derived from it.
+  - Explicit Phase 1 relevance: `tests/golden/backtest.txt` documents the
+    canonical event's real outcomes (per-cycle trace) under `main`'s
+    current fill logic — this is the fixture Phase 1's `simulate_flip`
+    parity tests and Phase 5's per-cycle divergence attribution will
+    diff against.
+- `--trace` is on `main` at `839c95f`; `rewrite` was branched from that
+  commit, so it already has the flag. Do not re-add it.
+- The golden-capture config (`db_path` override only, everything else
+  identical to `config.yaml`) was a scratch file, not committed. If a
+  later phase needs to regenerate DB-backed goldens, recreate it the same
+  way: copy `config.yaml`, add `db_path:
+  data/snapshots/rewrite-baseline.db`.
+- Item ids for fixture reuse: Fire rune 554 (dense), Mind shield 9731
+  (thin, real data), Bronze dagger(p) 1221 (rejected, zero data).
+
+---
