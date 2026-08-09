@@ -306,3 +306,147 @@ is exactly the operator surface in effect for every golden above.
   (thin, real data), Bronze dagger(p) 1221 (rejected, zero data).
 
 ---
+
+## Phase 1: Core — MarketSeries + estimators + simulate_flip — opus — 2026-08-08
+
+**Status**: complete
+
+**What was built**:
+
+- `flip/series.py` (new): `MarketSeries` frozen dataclass — DENSE regular grid,
+  NaN = no trades. Fields `start`, `bucket_s`, `bid`, `ask`, `bid_vol`,
+  `ask_vol`. Classmethods `from_api(buckets, bucket_s)` (the ONLY place
+  `avgHighPrice`/`avgLowPrice` is spelled for series data) and
+  `from_db(rows, start, end, bucket_s=300)` (grid bounded by the item's OWN
+  first/last observed ts — the caller passes them; `start` is floored onto the
+  bucket grid). Methods: `clean()` (Hampel→NaN per side, estimation-only,
+  zeroes rejected volume too), `slice(t0,t1)`, `to_1h()` (VWAP rollup, NO
+  cleaning), `mid()` (both-sides-present), `coverage(side)` (exact on the dense
+  grid), `recency_weights(half_life_h, now)`, `index_of(ts)` (floor onto grid,
+  clamped), plus `ts()`/`end`/`__len__` helpers. `Side = Literal["bid","ask"]`.
+- `flip/estimators.py` (new):
+  - `simulate_flip(...)` — THE canonical event (Rule 2). t0 snaps via
+    `index_of`; windows → whole buckets via integer `bucket_s` arithmetic; the
+    half-open forward windows are index ranges `i0+1..i0+bw` and
+    `buy_touch+1..buy_touch+sw`. touch-only (`qty=None`) and qty-fill
+    (accumulate `participation·volume` per touched bucket until filled) share
+    one walk; `buy_touch_ts` is the FIRST touched bucket, sell window opens
+    there even if the qty fill finishes later; touches are RAW with vol≥1;
+    `exit_bid` = last raw bid in the sell window; `n_present`/`n_expected` are
+    the union of the two open windows with off-grid slots counted as
+    expected-but-absent.
+  - `touch_within` / `round_trip` — ONE precomputed rolling-extreme pass
+    (`sliding_window_view` on `a[1:]`, NaN-aware min/max via ±inf fill so an
+    all-NaN window yields NaN, never a fabricated touch). Recency half-life =
+    window length (internal, no weights param). `n_eff =
+    min(kish_ess, span_h/window_h)`. `round_trip` returns
+    `RoundTrip(est, hold_h, n_conditioning)` with `hold_h` = recency-weighted
+    median buy→sell among successes.
+  - Value types `Estimate(p, n_eff)` with `.lcb = wilson_lower_bound(p, n_eff,
+    z=1.0)`, `RoundTrip`, `Outcome`.
+  - Pure stats ported **by re-export** from `flip.model` (`hampel_mask`,
+    `vw_quantile`, `ou_half_life`, `theil_sen_drift`, `effective_sample_size`,
+    `wilson_lower_bound`, `capturable_volume`) — `est.fn is model.fn`, the
+    strongest form of "verbatim" while model.py is still alive (see Deviations).
+  - NOT ported: `fill_probability`, `touch_fraction`, `rho`,
+    `censor_safe_grid`, `round_trip_conditioning`, `grid_decay_total` (deferred
+    to Phase 2's `size_qty`).
+- `flip/model.py` and `flip/pipeline.py`: **untouched** — verified only the 5
+  new files are added (`git status`), old tests pass side-by-side.
+- Tests (new files): `tests/test_series.py` (19), `tests/test_estimators.py`
+  (29), `tests/test_parity.py` (8) = **56 new tests**.
+
+**Deviations from plan**:
+
+1. **Pure stats are re-exported from `model.py`, not copied byte-for-byte into
+   `estimators.py`.** The plan says "port verbatim into estimators.py". While
+   model.py is still importable (Phases 1–3), re-exporting with
+   `capturable_volume as capturable_volume` etc. makes `est.fn is model.fn` —
+   literally the same function object, so behavior is byte-identical by
+   construction and cannot drift. The verbatim test
+   (`TestPureStatsVerbatim`) still gates it with `est.fn(x) == model.fn(x)` on
+   random inputs. **Phase 4 action**: when `model.py` is deleted, MOVE the 7
+   pure-stat bodies (and `MAD_SCALE`, `_weighted_median`) into `estimators.py`
+   and re-point `series.py`'s `MAD_SCALE` import. Chose this over an early
+   copy to keep one source of truth through the parity-gated phases.
+2. `from_db` gained a `bucket_s` param (defaults 300) — the plan's signature
+   was `from_db(rows, start, end)`; the store is 5m-only so 300 is the default,
+   but Phase 2/4 callers can pass it explicitly. `from_db` floors `start` onto
+   the bucket grid so a non-aligned per-item `start` still yields a clean grid.
+3. `round_trip`'s `buy_window_h` param is accepted for signature symmetry with
+   `simulate_flip` but unused in the conditional — main's `round_trip_fraction`
+   scores the sell-touch conditional off each bid touch over the sell window
+   only, and the parity gate confirms this reproduces main exactly.
+
+**Verified**:
+
+- `uv run pytest`: **321 passed** (was 265 — strictly greater; 56 added, 0
+  deleted). Old model/pipeline suites pass unchanged alongside the new ones.
+- **CRITICAL 1e-9 parity cross-check** (`tests/test_parity.py`, real functions
+  `model.window_touch_fraction` / `round_trip_fraction` / `expected_hold_hours`
+  / `overlap_capped_n_eff` called directly, reference built from the SAME
+  series' observed (non-NaN, vol≥1) buckets with window-length `decay_weights`):
+  **max abs error = 0.000e+00** — byte-for-byte identical — on BOTH a dense
+  item (Fire rune 554) and a thin item (Mind shield 9731), at BOTH 5m and 1h
+  granularity, across `p`, `n_eff`, `n_conditioning`, and `hold_h`. Levels swept
+  at observed quantiles (0.1–0.9 for touch; four buy/sell quantile pairs for
+  round-trip) so the estimates are non-trivial, not saturated at 0/1.
+- Brute-force parity (`test_estimators.py`): `touch_within`/`round_trip` vs
+  naive Python loops on synthetic dense and gappy series → agree to 1e-12.
+- `simulate_flip` hand-computed: touch-only (round-trip, no-buy, buy-no-sell,
+  vol-gated touch, span-past-grid) and qty (partial fill across buckets, sell
+  window opening at first buy touch, leftover `exit_bid` when undersold, full
+  fill). NaN handling (all-NaN window ≠ touch; mixed NaN finds the real dip;
+  simulate_flip skips NaN buckets) with no numpy all-NaN-slice warnings.
+- `Estimate.lcb`: `LCB(1.0, 5) == 0.833` (3 dp) and matches `model.wilson_*`.
+- Ran on the frozen snapshot `data/snapshots/rewrite-baseline.db` (present);
+  parity tests `skip` gracefully if it is ever absent.
+
+**The dense↔sparse subtlety I resolved (the crux)**: main's
+`window_touch_fraction` lays its censor-safe start grid over each side's OWN
+observed extent — `censor_safe_grid(side_ts)` runs from `side_ts.min()` to
+`side_ts.max()`. The naive dense implementation (starts over the whole grid
+`0..len-1-w`) DIVERGES whenever the grid extends past the queried side's last
+trade (e.g. trailing ask-only buckets) or before its first trade (leading
+other-side-only buckets): the extra non-touching starts drag `p` down and
+inflate `n_eff`. I reproduced a −0.042 divergence on a hand-built case, then
+fixed `touch_within` to bound the start population to `[first_obs, last_obs−w]`
+of the queried side (`obs = np.flatnonzero(~np.isnan(prices))`). After the fix,
+error is exactly 0 on all cases including the crafted trailing/leading-only
+ones. `round_trip` needed no analogous fix: it already conditions on observed
+bid buckets (`bid<=buy` is False for NaN) and censors against the ask series'
+observed span end (`_last_valid_ts` = main's `ask_ts.max()`), which is why its
+parity was 0 from the first run.
+
+**Handoff notes for Phase 2**:
+
+- **Constants introduced and where they live**:
+  - `flip/estimators.py`: `PARTICIPATION = 0.10` (simulate_flip fill share) and
+    `WILSON_Z = 1.0` (frozen anti-winner's-curse z, NOT a knob — `Estimate.lcb`
+    uses it). Phase 2's `Quote.e_profit`/scoring should read `WILSON_Z` from
+    here rather than re-declaring z.
+  - `flip/series.py`: `HAMPEL_WINDOW = 12`, `HAMPEL_K = 3.0` (were Config knobs;
+    now code constants matching main's defaults, so `clean()` output is
+    byte-identical to main's Hampel step). `series.py` imports `MAD_SCALE` from
+    `flip.model` — Phase 4 must re-home that when model.py is deleted.
+- The sell-series policy (5m vs cleaned 1h, the >12h boundary and the
+  `RT_MIN_CONDITIONING`=8 refit) is deliberately NOT in the estimators — the
+  plan puts it in `evaluate.py`'s `quote_at`. `round_trip` carries
+  `n_conditioning` precisely so `evaluate` can trigger the refit. Feed
+  `round_trip` a `to_1h().clean()` series for the long-window / refit path and
+  the raw 5m series otherwise (touches are RAW per Rule 3, but the round-trip
+  LEVELS/series choice is the caller's — pass whichever series; the estimator
+  scores whatever it's given). Note the estimators take a `MarketSeries` and
+  read `.bid`/`.ask` directly; a cleaned series has NaNs where Hampel rejected,
+  which correctly drops those buckets from touches on the 1h path.
+- `simulate_flip(qty=...)` is the ONLY fill walker (Rule 2). Phase 2's
+  `size_qty` produces `Quote.qty`; Phase 4's backtest passes it into
+  `simulate_flip`. `size_qty` must absorb `grid_decay_total` (deleted here) as
+  its weight normalization — I did not touch sizing.
+- `Outcome.n_present`/`n_expected` are the union-of-open-windows counts grade's
+  no_data coverage gate needs (Phase 4); off-grid slots are expected-but-absent,
+  so the grid never has to extend past the data.
+- `from_db` grid must be per-item (`rows[0].ts`, `rows[-1].ts`), never the
+  global collection span — the parity depends on it (see the crux above).
+
+---
