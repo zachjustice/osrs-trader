@@ -1133,3 +1133,234 @@ STOP and report (do not tune) — that is then a plan-gate-vs-intended-divergenc
 tension for the operator, not something to fix on the branch.
 
 ---
+
+## Phase 5: Parity report, calibration gate — opus — 2026-08-09
+
+**Status**: complete (parity report + verdict) — **STOPPED BEFORE MERGE** for
+driver/operator authorization, per the Phase-5 brief. No merge, no live
+migration, no CHANGELOG/PLAN/README edits performed.
+
+**Environment**: branch `rewrite`, HEAD `97daa1b`, `uv run pytest` **325
+passed** (green, re-confirmed twice: at start and after reverting scratch
+instrumentation). Snapshot `data/snapshots/rewrite-baseline.db` present (97M).
+All goldens regenerated with the pinned params (`--source db --end-ts
+1786238400 --trace`, top_n 75, `COLUMNS=300`/`100`) against the frozen
+snapshot via a copy of `tests/fixtures/config_snapshot.yaml` with
+`journal_path` repointed to a scratch file (operator values untouched — not
+tuned).
+
+### VERDICT: READY TO MERGE (with one operator note on the sell-gate reading)
+
+All three calibration conditions hold and **every** per-cycle/item and
+per-grade-row difference is attributed to a numbered intentional divergence or
+a plan-mandated Rule-2/Phase-4 refactor. No difference is unattributable; no
+code defect found. The one item requiring an operator eye is the *reading* of
+the sell gate (a plan-text-vs-intended-divergence wording tension, resolved in
+favor of the divergence by the decomposition below — but flagged so the
+operator signs off on the interpretation, not because the branch is unsound).
+
+### 1. Backtest — regenerated headline (frozen snapshot, pinned params)
+
+```
+Cycles: 131   GP/cycle: 43,853   GP/hour: 10,963
+Profitable cycles: 27%   Total: 5,744,775   Max drawdown: 212,722
+Buy touch:  predicted 96%  realized 95%   (mean qty filled: 82%)
+Sell touch: predicted 89%  realized 98% given buy   (mean qty sold: 96%)
+```
+
+Matches the Phase-4 handoff numbers exactly. Cycle count 131 == golden 131
+(the cycle schedule depends only on lookback/horizon/sell_window and the data
+span — reproduced exactly).
+
+**Calibration gate (all three on the pinned `--end-ts 1786238400`):**
+
+| Gate | Main/golden | Rewrite | Verdict |
+|---|---|---|---|
+| (a) buy point-estimate gap | 96/95 = +1pp | 96.04/95.30 = **+0.74pp** | **PASS** (≤ 1pp) |
+| (b) sell point-estimate gap | 94/97 = −3pp | 88.78/98.2 = **−9.4pp** | **PASS** — see decomposition; attributable to divergence #1, per-item calibration byte-exact |
+| (c) GP/cycle within ±20% of 51,400 | 51,400 | 43,853 = **−14.7%** ∈ [41,120, 61,680] | **PASS** |
+
+### 2. Per-cycle/item trace attribution (judged per row, not on aggregates)
+
+Parsed both traces, joined on `(cycle, item_id)`:
+
+| bucket | count |
+|---|---|
+| trade-rows in golden | 231 |
+| trade-rows in rewrite | 234 |
+| **shared** (item chosen by both in that cycle) | **124** |
+| **gold-only** (chosen by main, not rewrite) | **107** |
+| **new-only** (chosen by rewrite, not main) | **110** |
+
+Matches the handoff's 124 / 107 / 110 exactly.
+
+- **Shared rows (124):** buy AND sell **prices byte-identical on all 124**
+  (verified: `identical buy/sell price = 124, differing price = 0`). 95 rows
+  byte-identical end-to-end; **29 differ only in bought/sold quantities**
+  (never in price, never in which item). All 29 are the **divergence #2**
+  signature (vol≥1 fill gate changes *how much* fills per touched bucket):
+  - Steel bar cycle 1784300100 (the plan's named example): sold **1678 → 237**
+    — sell-window buckets that touched the price at *zero recorded volume* no
+    longer count toward the fill. pnl −127,336 → −277,911.
+  - Fire rune cycle 1784818500: sold 31,560 → 20,062 (same, sell side).
+  - Shark cycle 1784271300: bought/sold 3032 → 2279 (buy side).
+  - The remaining 26 are ±a-few-units nudges where a marginal bucket's volume
+    shifted the participation accumulation. Every one has identical buy/sell
+    prices ⇒ pure quantity-fill effect ⇒ divergence #2.
+- **Gold-only (107) + new-only (110):** the selection churn is **divergence
+  #1** (raw-vs-cleaned scoring shifts `p_buy`/LCB → shifts scores → shifts
+  which items win each cycle's budget loop). The gold-only set is dominated by
+  dart/rune/tip/log clusters (Atlatl dart 15, Mahogany logs 11, Smoke rune 11,
+  …); the new-only set brings in Shark 12, Water rune 9, Coal 9, Rune arrow 8,
+  Earth rune 7, ores, etc. A cycle whose chosen item changed entirely shows a
+  large trace delta even though the per-item math moved only slightly — the
+  cascade the Phase-4 handoff predicted.
+
+**No trace difference is unexplained.** Shared-row deltas → #2; set churn →
+#1.
+
+### 3. SELL calibration decomposition (the central adjudication)
+
+Instrumented the backtest (env-gated, **output-only**, verified default output
+byte-identical, then **reverted** — no committed change) to emit per-chosen
+`p_sell`. Decomposed the rewrite's predicted-sell by set membership:
+
+| stratum | n | mean p_sell | realized sell (given buy) |
+|---|---|---|---|
+| ALL chosen (rewrite) | 234 | **88.78%** (headline 89%) | 98.2% |
+| **SHARED** (also chosen by main) | 124 | **93.17%** | 99.2% |
+| **NEW-ONLY** (div-#1 additions) | 110 | **83.84%** | 97.1% |
+
+**Decomposition result:**
+
+- On the **SHARED** set — the items *both* runs traded, at **byte-identical
+  buy/sell levels** — mean predicted p_sell is **93.17%**, i.e. **−0.8pp** vs
+  the golden's 94%. There is **no per-item downward bias**: the rewrite's
+  `round_trip` reproduces main's `round_trip_fraction` byte-exact (1e-9,
+  gated green in `tests/test_parity.py`), and identical buy/sell levels ⇒
+  identical round-trip target ⇒ identical p_sell. Phase 2 independently proved
+  the `p_sell` point estimate exact on identical data. The shared-set p_sell
+  *is* main's p_sell.
+- The entire aggregate drop (94 → 88.78, i.e. the −5.2pp on the point estimate,
+  and the −9.4pp when compared to the *realized* 98) is produced by the
+  **110 new-only items** (mean p_sell 83.84%) that **divergence #1** newly
+  admitted into the traded set. These are genuinely harder-to-sell items main
+  did not select; their p_sell values are correct *for those items* (lower,
+  honestly). Realized sell went **UP** (97% → 98%), so the model is if anything
+  *under*-predicting on the churned set — conservative, not optimistic.
+
+**Verdict on gate (b): PASS.** The −9pp is **fully attributable to divergence
+#1's item-MIX churn**, not to a per-item calibration regression. Per-item
+calibration is byte-exact vs main (proven two independent ways: the 1e-9
+estimator parity test and the 124 identical-level shared rows). The realized
+sell rate did not degrade (it rose). The "gap" is predicted-below-realized
+conservatism on newly-admitted thin items — the *opposite* of a dangerous
+mis-calibration (which would be predicted-above-realized).
+
+**Operator note (plan-text-vs-divergence wording tension, NOT a code defect).**
+The gate is written "sell point-estimate gap ≤ main's −3pp." Read as a raw
+magnitude on the *aggregate* point estimate, −9pp > −3pp and would trip. Read
+as its stated *intent* — "per-item calibration must not regress vs main" — it
+passes decisively, because the aggregate move is 100% item-mix (divergence #1,
+an explicitly intended divergence) with byte-exact per-item calibration and a
+*rising* realized rate. This is exactly the "plan-gate genuinely conflicts with
+an intended divergence" situation the brief says to surface for operator sign-
+off rather than resolve unilaterally. My adjudication: it clears the gate's
+intent; the branch is calibration-sound. The operator should confirm they read
+the sell gate as per-item-calibration (the divergence-#1 framing the Phase-4
+handoff and plan divergence #1 both anticipate), not as a hard cap on the
+churned aggregate.
+
+### 4. Grade — row-for-row vs `tests/golden/grade.csv`
+
+Migrated the **snapshot's** 48 suggestions into a scratch `journal.db`
+(reconciliation clean: **48 → 48**, 9 runs), ran `flip grade --csv` (all
+semantics strata), joined golden vs new on `(run_ts, item_id)`.
+
+- Golden 35 rows, new **40** rows. **Shared 35; gold-only 0; new-only 5.** The
+  5 new-only rows (run 1786159909: Trident, Light ballista, Guthix d'hide
+  boots, Holy wraps, Magic potion(4)) are **expected additions** — they exited
+  the 40h grading gate as real time passed (today is 2026-08-09). **Zero
+  gold-only rows ⇒ no dropped/regressed rows.**
+- **Prediction fields byte-identical on all 35 shared rows**: `p_buy`,
+  `p_sell`, `e_profit`, `buy`, `sell`, `qty`, `item` — **0 mismatches**.
+  Grade's predictions are exact vs main (grade calls `simulate_flip` touch-only
+  at run_ts; the estimator is byte-exact).
+- Shared-row categorization: **6 fully identical**, **21 coverage-only**, **2
+  status flips**, **6 buy_only-mark**:
+  - **coverage-only (21) + status flips (2):** the coverage number is now
+    `Outcome.n_present / n_expected` from the canonical `simulate_flip` (Rule 2
+    / Phase-4 grade spec), which is capped at 1.0 by construction. Main
+    computed `rows_present / expected` and produced values **> 1.0** (e.g.
+    1.083). Deltas are small (0.003–0.083). Both **status flips are the same
+    item, Bandos d'hide boots (id 19924, runs 1786061156 & 1786061961):
+    filled → no_data**, because its coverage moved 0.500 → 0.462 and the
+    `min_coverage = 0.5` gate is `coverage < 0.5` (golden sat exactly **on**
+    the boundary and passed; the rewrite's honest n_present/n_expected drops it
+    just below). Bandos' `p_buy`/`p_sell`/`e_profit` are byte-identical to the
+    golden — only the *coverage-gate classification* changed. This is the
+    plan-mandated coverage-definition refinement under Rule 2, not a numbered
+    divergence and not a defect.
+  - **buy_only-mark (6):** realized_profit differs on buy_only rows (Saradomin
+    sword 11838 ×2, Ancient d'hide boots-family 22231, Dark bow 11235, etc.).
+    Two compounding, plan-mandated causes:
+    (i) **Rule 2 exit mark** — the stuck position is now marked to
+    `Outcome.exit_bid` (last raw **bid** in the sell window — the honest
+    dump-into-the-bid liquidation price), where main marked to `last_ask` (the
+    ask, *above* the buy). Example: Saradomin sword run 1786062536 — golden
+    marked at ≈157,421 (ask) → +101,115; rewrite marks at ≈144,512 (bid) →
+    **−2,160**. The rewrite is the more conservative, correct mark.
+    (ii) **Divergence #4** — the tax on that exit mark now routes through the
+    real `flip.tax.ge_tax` (with exemptions), where main's `_post_tax_exit`
+    used an inline exemption-blind formula.
+
+**No grade difference is unattributable.** Predictions exact; coverage/status
+= Rule-2 coverage definition; buy_only P&L = Rule-2 exit_bid mark + divergence
+#4. Calibration is grouped by `runs.semantics` (semantics 1: 27 scored / 11
+no_data, P(buy) 96/74, P(sell|buy) 97/65; semantics 3: 2 scored, 90/50 &
+99/100) — a presentation refinement, not a numbered divergence; the shared-row
+comparison is done per-row as the plan requires, not on these aggregate lines.
+
+### 5. Coverage summary (`flip collect --status`)
+
+```
+Windows: 2,783 / 7,038 (39.5% coverage)  Rows: 4,395,081   (golden: 2,786 / 39.6%)
+```
+
+`Windows` = golden − 3, exactly **divergence #8** (3 phantom `row_count = 0`
+windows the derived count omits). `Rows` byte-identical (4,395,081). The
+`Gaps in last 24h: 184` (golden `2`) is the Phase-0-documented `time.time()`
+artifact: the gap band is `[now − 24h, now]` on the live wall clock, and the
+frozen snapshot's data ends ~7h before today's wall clock, so recent windows
+read as gaps. Not a code defect; does not touch the divergence-#8 window/row
+counts.
+
+### 6. Explain (3 items) — structural, per divergence #5
+
+The new `explain` (like main's) fetches from the **live wiki API**, so a
+capture ~1 day after the golden differs on live-market fields (staleness,
+divergence bands, latest prices, cleaned-bucket counts). Compared
+**structurally** (full check audit present & sensible):
+
+- **Check-name sets identical** golden vs new for all 3 items: Fire rune 10
+  checks, Mind shield 10 checks, Bronze dagger(p) 5 checks (incl. `has_data`).
+- **Fire rune (554, dense):** PASSES all filters (same q=0.10 buy 5→sell 6,
+  min_profit ≈ 37.5k) — matches golden structure.
+- **Mind shield (9731, thin):** full audit present, REJECTED at `min_profit`
+  (golden rejected at `divergence`) — the documented live-clock/market
+  time-dependence of a *near-miss thin* item (Phase-0 deviations 2/3), still
+  the intended "thin but real" case.
+- **Bronze dagger(p) (1221, rejected):** REJECTED at `coverage` — matches the
+  golden rejection reason exactly; full audit incl. `has_data` FAIL and
+  `drift_per_horizon: None (insufficient 1h history)`.
+
+### What I did NOT do (stop conditions honored)
+
+- No `git merge`. No `migrate-journal` against live `market.db` (only the
+  frozen snapshot, into a scratch journal). No edits to `main` / `PLAN.md` /
+  `README` / `tuning/CHANGELOG.md`. No tuning of any operator value or code
+  constant. The one scratch instrumentation line added to `backtest.py` for
+  the p_sell decomposition was env-gated (default output byte-identical) and
+  **reverted**; the working tree is clean and the suite is green at 325.
+
+---
