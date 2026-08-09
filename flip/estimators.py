@@ -27,14 +27,13 @@ import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 from scipy.stats import theilslopes
 
-from .series import MarketSeries, Side
+from .series import MAD_SCALE, MarketSeries, Side
 
 # --- code constants (were config knobs on main; Rule 4) --------------------
 
 PARTICIPATION = 0.10  # fill-side share of each bucket's volume in simulate_flip
 WILSON_Z = 1.0  # frozen anti-winner's-curse z (NOT a knob) — matches main
-
-MAD_SCALE = 1.4826  # normal-consistency scaling for MAD (hampel_mask)
+# MAD_SCALE is imported from series.py (single source; used by hampel_mask).
 
 
 # --- pure stats, ported verbatim from the pre-rewrite model module (Phase 1

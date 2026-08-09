@@ -31,10 +31,9 @@ Side = Literal["bid", "ask"]
 HAMPEL_WINDOW = 12  # buckets (~1h of 5m data)
 HAMPEL_K = 3.0
 
-# normal-consistency MAD scaling (matches estimators.MAD_SCALE, itself a copy
-# of the pre-rewrite model.MAD_SCALE — series.py cannot import estimators.py,
-# which imports series.py, so this constant is duplicated here, not
-# re-exported).
+# normal-consistency MAD scaling for the Hampel filter. Single source; imported
+# by estimators.py (series.py cannot import estimators.py — the edge runs the
+# other way).
 MAD_SCALE = 1.4826
 
 
