@@ -36,10 +36,12 @@ they were just validated; port them verbatim).
    from main; Phase 5 must reproduce them except where this plan names an
    intentional divergence, each listed with its rationale in the parity
    report.
-6. Operator data is sacred: `suggestions`, `ge_offers`, `flip_overrides`
-   rows survive byte-equivalent through migration. The market cache
-   (`five_minute`) is re-derivable and is NOT migrated — the new code reads
-   the existing table in place.
+6. Operator data is sacred. `ge_offers`/`flip_overrides` rows survive
+   migration byte-equivalent; `suggestions` rows survive value-equivalent
+   (the single permitted change is the `run_ts` → `run_id` column rename,
+   same value — every other column asserted identical). The market cache
+   (`five_minute`) is re-derivable and is NOT migrated — the new code
+   reads the existing table in place.
 7. Every phase appends an entry to `plans/rewrite-log.md` (format at top of
    that file). Phases 1–5 read the previous entries before starting.
 
@@ -64,7 +66,8 @@ they were just validated; port them verbatim).
 flip/
   series.py      MarketSeries + cleaning                     (new)
   estimators.py  simulate_flip, touch/round-trip, stats      (new; absorbs model.py)
-  evaluate.py    Evaluation, checks, quote, q-grid, allocate (new; absorbs pipeline.py)
+  evaluate.py    Evaluation, checks, quote, q-grid, sizing,
+                 allocate, holdings sell advice               (new; absorbs pipeline.py)
   tax.py         ALL tax data + arithmetic                    (absorbs model.ge_tax, matching.TaxRules math)
   api.py         wiki fetch + cache                           (kept, small tweaks)
   store.py       market cache DB (five_minute only)           (slimmed)
@@ -100,7 +103,9 @@ class MarketSeries:                  # DENSE regular grid; NaN = no trades
         # would change censoring vs main).
     def clean(self) -> "MarketSeries"        # Hampel → NaN; for ESTIMATION only (Rule 3)
     def slice(self, t0: int, t1: int) -> "MarketSeries"
-    def to_1h(self) -> "MarketSeries"        # VWAP rollup; replaces _aggregate_1h + _clean_1h_side
+    def to_1h(self) -> "MarketSeries"        # VWAP rollup, NO cleaning (replaces _aggregate_1h);
+                                             # compose .to_1h().clean() where Rule 3 wants cleaned 1h
+                                             # (replaces _clean_1h_side)
     def mid(self) -> np.ndarray
     def coverage(self, side: Side) -> float
     def recency_weights(self, half_life_h: float, now: float) -> np.ndarray
@@ -125,6 +130,8 @@ class Outcome:                    # simulate_flip's result — the canonical eve
     sell_touch_ts: int | None
     hold_h: float | None
     censored: bool                # window extended past available data
+    n_present: int                # buckets with any trade across the event span
+    n_expected: int               # bucket slots the event span covers
     bought: int                   # 0 unless qty was given
     sold: int
     exit_bid: float | None        # last raw bid in the sell window, for marking leftovers
@@ -138,10 +145,16 @@ def simulate_flip(s: MarketSeries, buy: int, sell: int, t0: float,
     # qty=None → touch-only (grade: one call at run_ts). With qty, it also
     # owns the quantity fill: accumulate participation·volume per touched
     # bucket on each side until filled (backtest: one call per cycle
-    # candidate). Tax and P&L stay with the caller (tax.py on the returned
-    # trajectory); exit_bid is how the backtest marks unsold inventory.
-    # predict does NOT call this in a loop — it uses touch_within /
-    # round_trip (Rule 2).
+    # candidate). buy_touch_ts is the FIRST touched bucket, and the sell
+    # window opens there even if the qty fill completes in a later bucket
+    # (matches main). Tax and P&L stay with the caller (tax.py on the
+    # returned trajectory); exit_bid is how the backtest marks unsold
+    # inventory. n_present/n_expected count buckets over the event span
+    # (t0, t0+buy_window] ∪ (buy_touch, buy_touch+sell_window], with span
+    # past the grid counted as expected-but-absent — grade's no_data
+    # coverage gate needs these, and the grid never has to extend past
+    # the data to provide them. predict does NOT call this in a loop —
+    # it uses touch_within / round_trip (Rule 2).
 
 def touch_within(s: MarketSeries, side: Side, level: float,
                  window_h: float, now: float) -> Estimate
@@ -153,15 +166,18 @@ def round_trip(s: MarketSeries, buy: int, sell: int, buy_window_h: float,
     # so the q-grid queries five levels against ONE O(n) computation.
     # Weights: recency half-life = window length (internal; no weights params
     # in the signature). n_eff = min(kish_ess, span_h / window_h).
-    # Series choice (5m vs to_1h) is the CALLER's decision, made once.
+    # Series choice (5m vs cleaned 1h) belongs to the caller and is
+    # result-dependent — that is why RoundTrip carries n_conditioning.
+    # The policy lives in evaluate.py (see Evaluation layer).
 ```
 
 Pure stats ported verbatim into `estimators.py`: `hampel_mask`,
 `vw_quantile`, `ou_half_life`, `theil_sen_drift`, `effective_sample_size`,
-`wilson_lower_bound`. Deleted, no replacement: `fill_probability`,
-`touch_fraction`, `rho`, `censor_safe_grid`, `round_trip_conditioning`,
-`grid_decay_total` (all made unnecessary by the dense grid / internal
-weighting).
+`wilson_lower_bound`, `capturable_volume` (feeds sizing in evaluate.py).
+Deleted, no replacement: `fill_probability`, `touch_fraction`, `rho`,
+`censor_safe_grid`, `round_trip_conditioning` (made unnecessary by the
+dense grid / internal weighting). `grid_decay_total` is absorbed into
+`size_qty`'s weight normalization (see Evaluation layer).
 
 ## Evaluation layer (`evaluate.py`)
 
@@ -169,7 +185,12 @@ weighting).
 @dataclass(frozen=True)
 class ItemMeta:  id: int; name: str; limit: int; members: bool
 @dataclass(frozen=True)
-class Latest:    high: int | None; low: int | None; high_ts: int; low_ts: int
+class Latest:    high: int | None; low: int | None
+                 high_ts: int | None; low_ts: int | None
+# latest=None means "no /latest snapshot exists" (backtest) → staleness
+# check SKIPS. An item missing from a live snapshot is Latest(None, None,
+# None, None) → staleness check FAILS. These are different situations and
+# must stay distinguishable (main distinguishes them today).
 
 @dataclass(frozen=True)
 class Quote:                       # one priced plan at one q
@@ -197,6 +218,20 @@ class Evaluation:                  # ALL facts, computed unconditionally
 
 def evaluate(item: ItemMeta, s5m: MarketSeries, s1h: MarketSeries,
              latest: Latest | None, cfg: Config, now: float) -> Evaluation
+    # s1h is the raw to_1h() rollup; evaluate composes .clean() where
+    # Rule 3 calls for cleaned data.
+def size_qty(s: MarketSeries, buy: int, sell: int, window_h: float,
+             now: float, cfg: Config) -> int
+    # ports main's sizing exactly: capturable_volume per side →
+    # min(cap_buy, cap_sell) normalized over the horizon (recency-weight
+    # normalization on the dense grid — this absorbs grid_decay_total),
+    # participation fraction, impact_free_units floor, then GE buy-limit
+    # and gold caps. The only producer of Quote.qty.
+def advise_holding(item: ItemMeta, s5m: MarketSeries, s1h: MarketSeries,
+                   holding, cfg: Config, now: float) -> SellAdvice
+    # holdings SELL advice for `flip run`; sell-side probability via
+    # touch_within on the ask. SellAdvice is a frozen dataclass carrying
+    # the same fields main's SellAdvice renders today.
 def allocate(evals: list[Evaluation], cfg: Config) -> list[Quote]
     # returns scaled COPIES (dataclasses.replace); never mutates
 ```
@@ -206,6 +241,13 @@ Structure of `evaluate` (~40 lines of orchestration): compute facts →
 declarative check table. Checks and computation never interleave, so
 `flip explain` always shows the complete audit — including for items that
 fail early.
+
+Sell-estimation series policy (owned by `quote_at`, ported from main):
+when `sell_window_h > 12`, `round_trip` runs on the cleaned 1h series
+(`s1h.clean()`); otherwise it runs on 5m, and if the result comes back
+with `n_conditioning < RT_MIN_CONDITIONING` (code constant, 8) it refits
+on the cleaned 1h series. The choice is result-dependent by design —
+sparse items routinely trigger the refit.
 
 ## DB schemas
 
@@ -260,6 +302,9 @@ CREATE TABLE suggestions (
   duplicate timestamps.
 - No secondary indexes anywhere in `journal.db` — row counts are in the
   dozens; full scans are instant. Do not add any.
+- `journal.py` sets `PRAGMA foreign_keys = ON` on every connect (SQLite
+  defaults it off, which would let orphan suggestions in silently). The
+  migration writes `runs` before `suggestions`.
 - Calibration queries slice by `runs.semantics`, never by comparing run
   timestamps to git history. Migrations stay additive-ALTER-at-connect,
   guarded by `PRAGMA user_version` so a downgrade fails loudly.
@@ -295,9 +340,10 @@ allocation uses available gold directly).
    cleaned buckets); grader behavior unchanged (it was already raw).
 2. Backtest fills gain the volume ≥ 1 gate (main's `_simulate` checks
    price only).
-3. Long-window (>12h) sell estimation still uses the 1h series, but via
-   `to_1h()` VWAP; minor numeric differences vs main's `_aggregate_1h`
-   are acceptable if calibration holds (Phase 5 gate).
+3. Long-window (>12h) sell estimation still uses the cleaned 1h series,
+   but via `to_1h().clean()`; minor numeric differences vs main's
+   `_clean_1h_side` (and vs `_aggregate_1h` on the backtest side) are
+   acceptable if calibration holds (Phase 5 gate).
 4. `grade`'s buy-only exit mark uses the real `tax.py` (main's
    `_post_tax_exit` ignores exemptions — a bug, fixed by unification).
 5. `explain` renders from the same `evaluate()` call as `run` (main has a
@@ -331,7 +377,12 @@ Sequential; one agent at a time on the `rewrite` branch.
 - Create branch `rewrite` from main.
 - On MAIN (before switching), capture golden masters into
   `tests/golden/` (committed on the branch):
-  - `flip backtest --source db --end-ts <pinned>` full output.
+  - `flip backtest --source db --end-ts <pinned>` full output INCLUDING
+    a per-cycle trace (cycle ts, item, buy/sell prices, bought/sold,
+    pnl). Aggregates alone cannot localize a difference to a divergence;
+    the trace is what makes the Phase 5 gate decidable. If main's
+    backtest can't emit it, add a `--trace` flag to main first (output
+    only — no behavior change) and note the commit.
   - `flip grade --csv` output.
   - `flip explain` for 3 items: one dense commodity, one thin gear item
     (Mind shield if it has cached buckets — verify in the snapshot and
@@ -356,7 +407,8 @@ Sequential; one agent at a time on the `rewrite` branch.
 - Port the pure stats verbatim with their existing tests.
 - New tests: brute-force parity for `touch_within`/`round_trip` vs naive
   loops on synthetic data; `simulate_flip` vs hand-computed outcomes,
-  both touch-only and with `qty` (partial fills, leftover `exit_bid`);
+  both touch-only and with `qty` (partial fills, leftover `exit_bid`,
+  `n_present`/`n_expected` when the span runs past the grid);
   dense-grid round-trips (`from_api` → arrays → `to_1h`) on real cached
   API fixtures; NaN-handling in the rolling extremes; censoring at both
   granularities; `Estimate.lcb` against the Phase-2 Wilson values
@@ -376,7 +428,10 @@ Sequential; one agent at a time on the `rewrite` branch.
   anything new (deleted in Phase 4).
 - Tests: check-table completeness (a failing item still has all checks),
   allocation immutability, quote math vs main's `evaluate_item` on fixture
-  items (tolerances only where a listed divergence applies), config
+  items (tolerances only where a listed divergence applies), `size_qty`
+  vs main's sizing on the same fixtures, the sell-series policy (both
+  sides of the 12h boundary; refit triggered and not triggered around
+  `RT_MIN_CONDITIONING`), `advise_holding` vs main's `advise_sell`, config
   unknown-key rejection incl. all removed keys (a stale config.yaml with
   `rho:` must fail loudly with a message naming this plan).
 - Acceptance: pytest green; a fixture-driven `evaluate()` matches main's
@@ -406,7 +461,8 @@ Sequential; one agent at a time on the `rewrite` branch.
   writing anything. Historical runs get sentinel `git_sha =
   '(pre-migration)'` and `config_json = '{}'` (no source exists for
   either; calibration slices by `semantics`, so sentinels are safe).
-  Then: copies `suggestions` byte-equivalent; moves
+  Then: copies `suggestions` value-preserving per Rule 6 (`run_ts` →
+  `run_id`, same value; assert every other column identical); moves
   `ge_offers`/`flip_overrides` if present (both are absent in the live
   DB today — creating them empty in `journal.db` is correct). Idempotent;
   prints a row-count reconciliation table.
@@ -417,7 +473,7 @@ Sequential; one agent at a time on the `rewrite` branch.
   wrong file and orphan the migrated rows). Matching logic itself
   unchanged; web smoke-tested only to "server starts".
 - Tests: migration on a copy of the baseline snapshot (row counts match,
-  spot-check rows byte-equal), derived coverage matches the golden
+  spot-check rows equal per Rule 6), derived coverage matches the golden
   coverage summary modulo divergence #8, `--strict` still works against
   derived gaps, `user_version` guard.
 - Acceptance: pytest green; migration reconciliation clean on the
@@ -426,9 +482,11 @@ Sequential; one agent at a time on the `rewrite` branch.
 ### Phase 4 — Consumers (sonnet)
 
 - Rewrite `grade.py`: one `simulate_flip` call per suggestion at
-  `t0 = run_ts` against `MarketSeries.from_db`; calibration summary
-  grouped by `runs.semantics`; realized-vs-predicted hold; buy-only marks
-  via `tax.py`.
+  `t0 = run_ts` against `MarketSeries.from_db` (rows loaded over
+  `[run_ts, run_ts + buy_window + sell_window]`); the no_data coverage
+  gate computed from `Outcome.n_present / n_expected`; calibration
+  summary grouped by `runs.semantics`; realized-vs-predicted hold;
+  buy-only marks via `tax.py`.
 - Rewrite `backtest.py`: cycle loop → `evaluate()` → one
   `simulate_flip(qty=...)` call per cycle candidate. The quantity fill
   lives inside `simulate_flip` (Rule 2) — no backtest-local bucket
@@ -438,7 +496,8 @@ Sequential; one agent at a time on the `rewrite` branch.
   with git sha + SEMANTICS + config snapshot; ends with the one-line
   calibration summary), `explain` (same `evaluate()` path, verbose
   renderer), `collect` (derived gaps), `grade`, `backtest`, `web`
-  (tradelog import).
+  (tradelog import; its `--db-path` flag becomes `--journal-path` — the
+  old name would point operators at the wrong database).
 - DELETE: `model.py`, `pipeline.py`, old `grade.py`/`backtest.py` bodies,
   legacy store code, dead config keys. The old test files for deleted
   modules are replaced by the new suites from Phases 1–3 — total test
@@ -449,13 +508,16 @@ Sequential; one agent at a time on the `rewrite` branch.
 ### Phase 5 — Parity, calibration gate, merge (opus)
 
 - Regenerate every golden master on the branch; diff against Phase 0
-  captures. Every difference must map to the numbered intentional-
-  divergence list; write the parity report into the log entry.
-- Calibration gate: `flip backtest --source db --end-ts <pinned>` on the
-  branch must show point-estimate calibration gaps ≤ main's (main:
-  buy 1pp, sell −3pp) and replay profitability within noise. If the gate
-  fails: STOP, report, do not tune — the branch does not merge until the
-  cause is understood.
+  captures. "Maps to a divergence" is judged per cycle/item on the
+  backtest trace, not on aggregates: for each differing cycle, inspect
+  that cycle's buckets and name the divergence that explains it. A
+  difference no numbered divergence explains is a defect. Write the
+  parity report into the log entry.
+- Calibration gate (all three must hold on the pinned `--end-ts`):
+  point-estimate calibration gaps ≤ main's (buy 1pp, sell −3pp);
+  GP/cycle within ±20% of main's golden (50,124); every per-cycle trace
+  difference attributed as above. If any part fails: STOP, report, do
+  not tune — the branch does not merge until the cause is understood.
 - Run `flip grade` on the branch against the real journal (all semantics
   strata) — old rows must grade identically to main's output (goldens).
 - Merge: `git merge --no-ff rewrite` into main; run the real
