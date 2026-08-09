@@ -398,6 +398,10 @@ Sequential; one agent at a time on the `rewrite` branch.
 - Record the pinned `--end-ts`, item ids, and the snapshot's row counts
   in the log entry; note current suite size (265) and the backtest
   calibration numbers.
+- Copy the contents of `config.yaml` verbatim into the log entry. The
+  file is gitignored and the goldens depend on it. It is frozen for
+  Phases 0–5: goldens captured under one config cannot be reproduced
+  under another.
 - Acceptance: goldens reproduce twice in a row (determinism proven).
 
 ### Phase 1 — Core (opus)
@@ -520,6 +524,10 @@ Sequential; one agent at a time on the `rewrite` branch.
   not tune — the branch does not merge until the cause is understood.
 - Run `flip grade` on the branch against the real journal (all semantics
   strata) — old rows must grade identically to main's output (goldens).
+  The grade golden is time-dependent: rows exit the 40h grading gate as
+  time passes, so a later run grades MORE rows than the capture.
+  Compare row-for-row on the rows present in the Phase 0 golden; rows
+  graded for the first time are expected additions, not defects.
 - Merge: `git merge --no-ff rewrite` into main; run the real
   `flip migrate-journal` against live `market.db` — it prints its
   reconciliation table for review and asserts only the invariant
