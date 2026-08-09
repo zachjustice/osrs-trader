@@ -132,7 +132,7 @@ def _simulate(cand, buy_window: list[dict], sell_window: list[dict], cfg: Config
                 bought=bought, sold=sold)
 
 
-def _run(series, series_1h_by_id, by_id, cfg, console, end_ts=None, note=""):
+def _run(series, series_1h_by_id, by_id, cfg, console, end_ts=None, note="", trace=False):
     """Core replay loop, shared by api/db modes.
 
     `series` maps item_id -> ascending 5m bucket dicts; `series_1h_by_id` maps
@@ -141,6 +141,10 @@ def _run(series, series_1h_by_id, by_id, cfg, console, end_ts=None, note=""):
     revisit cadence); each needs a full lookback behind it and a buy window
     plus the row's own `sell_window_hours` ahead of it — the same two-window
     canonical event `grade_suggestion` scores.
+
+    `trace`: output-only. When set, prints one line per chosen cycle
+    candidate (cycle ts, item, buy/sell prices, bought/sold, pnl) as it is
+    computed. Does not alter any value fed into the aggregate stats below.
     """
     exempt = frozenset(cfg.tax_exempt_item_ids)
     horizon_s = int(cfg.horizon_hours * 3600)
@@ -217,6 +221,12 @@ def _run(series, series_1h_by_id, by_id, cfg, console, end_ts=None, note=""):
                 r = _simulate(cand, buy_win, sell_win, cfg, exempt)
                 if sell_win:
                     max_window_ts = max(max_window_ts, sell_win[-1]["timestamp"])
+            if trace:
+                console.print(
+                    f"[dim]trace[/dim] cycle={t0} item={cand.id}:{cand.name} "
+                    f"buy={cand.buy_price} sell={cand.sell_price} "
+                    f"bought={r['bought']} sold={r['sold']} pnl={r['pnl']:.0f}"
+                )
             pnl += r["pnl"]
             max_window_ts = max(max_window_ts, buy_win[-1]["timestamp"] if buy_win else t0)
             pred_pb.append(cand.p_fill_buy); pred_ps.append(cand.p_fill_sell)
@@ -250,7 +260,7 @@ def _run(series, series_1h_by_id, by_id, cfg, console, end_ts=None, note=""):
     console.print(f"[dim]{note}[/dim]")
 
 
-async def _run_api(cfg: Config, console, top_n: int, end_ts: int | None):
+async def _run_api(cfg: Config, console, top_n: int, end_ts: int | None, trace: bool = False):
     from .api import ApiClient
 
     api = ApiClient(cfg.cache_dir, cfg.user_agent, cfg.concurrency)
@@ -268,10 +278,11 @@ async def _run_api(cfg: Config, console, top_n: int, end_ts: int | None):
     _run(series, series_1h, by_id, cfg, console, end_ts=end_ts,
          note="Note: replay over the API's shallow (~30h) 5m history plus ~2 weeks of "
               "1h history for the round-trip/OU fallback — a calibration check, not a "
-              "P&L forecast.")
+              "P&L forecast.",
+         trace=trace)
 
 
-async def _run_db(cfg: Config, console, top_n: int, end_ts: int | None):
+async def _run_db(cfg: Config, console, top_n: int, end_ts: int | None, trace: bool = False):
     from .store import BUCKET_SECONDS, MarketStore
 
     with MarketStore(cfg.db_path) as store:
@@ -327,12 +338,13 @@ async def _run_db(cfg: Config, console, top_n: int, end_ts: int | None):
     _run(series, series_1h, by_id, cfg, console, end_ts=end_ts,
          note="Note: 5m-bucket replay from collected data (no staleness/divergence "
               "checks); 1h series synthesized from the same 5m data. Calibration "
-              "check, not a P&L forecast.")
+              "check, not a P&L forecast.",
+         trace=trace)
 
 
 async def run_backtest(cfg: Config, console, top_n: int, source: str = "api",
-                       end_ts: int | None = None):
+                       end_ts: int | None = None, trace: bool = False):
     if source == "db":
-        await _run_db(cfg, console, top_n, end_ts)
+        await _run_db(cfg, console, top_n, end_ts, trace=trace)
     else:
-        await _run_api(cfg, console, top_n, end_ts)
+        await _run_api(cfg, console, top_n, end_ts, trace=trace)

@@ -458,6 +458,10 @@ def backtest(
     end_ts: int = typer.Option(
         None, "--end-ts", help="Pin the replay to data at or before this epoch-second "
         "timestamp (e.g. to reproduce a run against a fixed DB snapshot)."),
+    trace: bool = typer.Option(
+        False, "--trace", help="Print a per-cycle trace line (cycle ts, item, "
+        "buy/sell prices, bought/sold, pnl) for every chosen candidate. "
+        "Output only — does not change scoring or aggregate results."),
 ):
     """Replay historical data, scored the same way `flip run` scores (coarse
     calibration check).
@@ -471,7 +475,7 @@ def backtest(
         console.print("[red]--source must be 'api' or 'db'.[/red]")
         raise typer.Exit(1)
     cfg = _config(config, gold, None, None)
-    asyncio.run(run_backtest(cfg, console, top_n, source=source, end_ts=end_ts))
+    asyncio.run(run_backtest(cfg, console, top_n, source=source, end_ts=end_ts, trace=trace))
 
 
 @app.command()
