@@ -274,3 +274,27 @@ class TestTo1h:
                  "lowPriceVolume": 1, "highPriceVolume": 1} for i in range(3)]
         s = MarketSeries.from_api(rows, BUCKET_1H)
         assert s.to_1h() is s
+
+
+class TestReadOnlyArrays:
+    """frozen=True must extend to the backing numpy arrays (Rule 3)."""
+
+    @staticmethod
+    def _series() -> MarketSeries:
+        rows = [{"timestamp": t, "avgLowPrice": 10, "avgHighPrice": 12,
+                 "lowPriceVolume": 3, "highPriceVolume": 4} for t in (900, 1200, 1500)]
+        return MarketSeries.from_db(rows, 900, 1500, BUCKET_5M)
+
+    def test_backing_arrays_are_read_only(self):
+        s = self._series()
+        for arr in (s.bid, s.ask, s.bid_vol, s.ask_vol):
+            assert not arr.flags.writeable
+            with pytest.raises(ValueError):
+                arr[0] = 0.0
+
+    def test_slice_view_is_read_only(self):
+        s = self._series()
+        sub = s.slice(900, 1500)
+        assert not sub.bid.flags.writeable
+        with pytest.raises(ValueError):
+            sub.bid[0] = 0.0

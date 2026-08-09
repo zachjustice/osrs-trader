@@ -89,6 +89,14 @@ class MarketSeries:
     bid_vol: np.ndarray
     ask_vol: np.ndarray
 
+    def __post_init__(self) -> None:
+        # frozen=True freezes only the field bindings, not the numpy arrays they
+        # point to. Mark the backing arrays read-only so the "raw series is never
+        # mutated" contract (Rule 3) is enforced, not just documented. Views
+        # returned by slice() inherit this, so they are read-only too.
+        for arr in (self.bid, self.ask, self.bid_vol, self.ask_vol):
+            arr.flags.writeable = False
+
     # -- construction --------------------------------------------------------
 
     @classmethod
