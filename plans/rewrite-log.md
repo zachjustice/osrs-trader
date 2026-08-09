@@ -450,3 +450,187 @@ parity was 0 from the first run.
   global collection span — the parity depends on it (see the crux above).
 
 ---
+
+## Phase 2: Evaluation layer + config/tax consolidation — opus — 2026-08-08
+
+**Status**: complete
+
+**What was built**:
+
+- `flip/evaluate.py` (new): the evaluation layer, re-expressing main's
+  `pipeline.evaluate_item` on the dense `MarketSeries`/`estimators` stack.
+  - Value types per spec: `ItemMeta(id,name,limit,members)`,
+    `Latest(high,low,high_ts,low_ts)`, `Quote(q,buy,sell,net_unit,qty,p_buy,rt,
+    slot_hours)` with `e_profit`/`score` properties, `Check(name,passed,detail)`,
+    `Evaluation(item,half_life_h,ou_source,drift_per_horizon,coverage_bid,
+    coverage_ask,best,checks)` with `.rejected`, and a frozen `SellAdvice`
+    carrying the SAME fields main's `SellAdvice` renders.
+  - `evaluate(...)`: computes ALL facts unconditionally (coverage, OU
+    half-life+source, drift, and a `Quote` per q over the grid via the shared
+    rolling-extreme estimators) → runs a DECLARATIVE check table. Computation
+    and checks never interleave, so `flip explain` shows the full audit even
+    for an item that fails an early check. `Latest=None` SKIPS staleness;
+    `Latest(None,None,None,None)` FAILS it — kept distinguishable by branching
+    on `latest is not None` (the object identity), exactly as main branches on
+    `latest_entry is not None`. `s1h` is the RAW `to_1h()`; `evaluate` composes
+    `.clean()` where Rule 3 wants cleaned 1h.
+  - `size_qty(...)`: ports main's sizing EXACTLY — `capturable_volume` per side
+    on the cleaned/lookback-sliced series with vol×recency(LEVEL_HALF_LIFE_H)
+    weights → `min(cap_buy,cap_sell)/w_grid*buckets_in_horizon` (the `w_grid`
+    `grid_decay_total` normalization ABSORBS the deleted `grid_decay_total`) →
+    participation with the `impact_free_units` floor → GE buy-limit. The ONLY
+    producer of `Quote.qty`.
+  - `advise_holding(...)`: re-expresses `advise_sell`; sell prob via
+    `touch_within` on the ask (divergence #6).
+  - `allocate(...)`: returns scaled COPIES via `dataclasses.replace`; never
+    mutates inputs (asserted by a test that snapshots input object-ids+values).
+  - Sell-estimation series policy (owned by the per-q `_quote_at`): `sell_window
+    _h > 12` → `round_trip` on `s1h.clean()`; else 5m, refit on `s1h.clean()`
+    when the 5m result has `n_conditioning < RT_MIN_CONDITIONING` (8).
+- `flip/tax.py`: unified — absorbed `model.ge_tax`'s arithmetic (body COPIED
+  verbatim, NOT imported; model.py stays untouched until Phase 4) plus the tax
+  constants `TAX_RATE`/`TAX_CAP_PER_ITEM`/`TAX_MIN_PRICE`. Now owns ALL tax data
+  + arithmetic + exemptions.
+- `flip/matching.py`: rewired `from .model import ge_tax` →
+  `from .tax import ge_tax` (plus docstring). FIFO logic byte-unchanged;
+  `test_matching.py` stays green.
+- `flip/config.py`: `load_config` now enforces the slim OPERATOR surface
+  (`OPERATOR_KEYS`, the plan's 12 keys) — rejects unknown keys AND rejects the
+  24 known-REMOVED keys (`REMOVED_KEYS`) with a LOUD error naming
+  `plans/rewrite.md`. The `Config` dataclass RETAINS the removed keys as
+  transitional compatibility fields (see Deviations) so the still-alive
+  pipeline/model/backtest/grade/cli modules keep reading `cfg.<key>` until
+  Phase 4 deletes them. The on-disk (gitignored) `config.yaml` was NOT touched.
+- Tests (new files): `tests/test_tax.py` (10), `tests/test_config.py` (44 — 26
+  of them the parametrized removed-key sweep), `tests/test_evaluate.py` (21) =
+  **65 new tests**.
+
+**Constant values set** (frozen effective = config.yaml value if present there,
+else config.py's old default; owning module in parens):
+
+- **The 5 TRAP keys (frozen yaml value wins over config.py default):**
+  - `LEVEL_HALF_LIFE_H = 1.0` (evaluate) — config.py default 8.0, yaml froze 1.
+    Weights LEVELS only (the vw_quantile buy/sell quantiles + `size_qty` flow);
+    the fill estimators use window-length half-life internally (Phase 1).
+  - `MIN_COVERAGE = 0.10` (evaluate) — config.py default 0.5.
+  - `MAX_STALENESS_MIN = 60.0` (evaluate) — config.py default 30.0.
+  - `DRIFT_WINDOW_HOURS = 12.0` (evaluate) — config.py default 48.0.
+  - `MIN_HOURLY_EDGE_GP = 25_000` (evaluate) — config.py default 5_000.
+- Keys ABSENT from yaml → config.py default (no trap): `Q_GRID =
+  (0.10,0.20,0.30,0.40,0.50)`, `MAX_BUCKET_VOLUME_FRAC = 0.30`, `DRIFT_GUARD_FRAC
+  = 0.5`, `MAX_PER_CATEGORY = 3`, `MAX_PREFILTER_ITEMS = 200` (all evaluate).
+- Keys present in yaml AND equal to the config.py default: `LOOKBACK_HOURS =
+  24.0`, `IMPACT_FREE_UNITS = 8`, `OU_SPARSE_MIN_MIDS = 24`, `MIN_HOURLY_VOLUME =
+  5`, `MIN_EDGE = 0.02` (evaluate); `TAX_RATE = 0.02`, `TAX_CAP_PER_ITEM =
+  5_000_000`, `TAX_MIN_PRICE = 50` (tax).
+- Pure code constants (not old config keys): `LONG_SELL_WINDOW_H = 12.0`,
+  `RT_MIN_CONDITIONING = 8` (evaluate). `PARTICIPATION`/`WILSON_Z` re-used from
+  estimators; `HAMPEL_WINDOW`/`HAMPEL_K` from series (Phase 1).
+
+**Quote-math parity results** (new `evaluate()` vs main's actual `evaluate_item`
+on Fire rune 554 dense + Mind shield 9731 thin, under the frozen config):
+
+- **EXACT (delta 0):** buy/sell levels (cleaned vw_quantile), `net_unit`/tax,
+  `qty` (`size_qty` — no divergence touches sizing), `drift_per_horizon`,
+  `p_buy` POINT estimate, `p_sell` POINT estimate, `n_eff_sell`, `hold_h`,
+  `slot_hours`. Also EXACT: coverage_bid/ask (bit-for-bit), accept/reject
+  outcome, and the winning `q`.
+- **Divergence-attributed (small):**
+  - #1 (raw vs cleaned fill start-population): `n_eff_buy` new 5.0 vs old
+    4.979 (Fire), 5.0-ish vs 4.98 (Mind) — max Δ ≈ 0.021. This flows to
+    `p_buy.lcb`: 0.8333 vs 0.8328 (Fire, Δ 0.0005), 0.8280 vs 0.8273 (Mind,
+    Δ 0.0007) — max Δ ≈ 0.0007. `e_profit` inherits ONLY this: relative
+    delta ≤ 0.075% (5355.6 vs 5351.8 Fire; 28825.8 vs 28804.2 Mind).
+    `p_sell.lcb`/`n_eff_sell` are EXACT (round-trip conditions on RAW bid
+    touches in BOTH — the Phase 1 crux). Test tolerances: n_eff_buy < 0.05,
+    lcb < 0.01, e_profit rel < 1%.
+  - #3 (`to_1h().clean()` vs `_clean_1h_side`): Mind shield's 1h-fit OU
+    half-life 12.43h (new) vs 12.58h (old) — Δ 0.15h. Both pass the
+    `mean_reversion`/`half_life` gates identically; harmless.
+- **End-to-end**: `allocate` over {Fire, Mind} reproduces main's shortlist
+  ORDER and best-quote (Mind above Fire; identical buy/sell/qty), scores
+  differing only by the #1 buy-lcb term (3701.58 vs 3698.82; 171.02 vs
+  170.90).
+
+**Deviations from plan**:
+
+1. **`Config` retains the removed keys as transitional compatibility fields.**
+   The plan sequences config slimming into Phase 2 but keeps `pipeline.py`/
+   `model.py`/`backtest.py`/`grade.py`/`cli collect` (all Phase-4 deletions)
+   ALIVE and untouched now — and those modules read `cfg.rho`, `cfg.q_grid`,
+   `cfg.min_coverage`, `cfg.hampel_window`, etc. at runtime, and their still-
+   present test suites construct `Config(min_coverage=…, q_grid=…, …)`. Dropping
+   the fields would break 43 legacy tests and the branch-green rule. Resolution:
+   Rule 4 governs the **operator surface** ("The operator config is the fixed
+   list"), which is exactly what `load_config` now enforces — unknown-key AND
+   removed-key rejection against `OPERATOR_KEYS`, with the removed-key error
+   naming the plan. The dataclass carries the removed keys as vestigial defaults
+   (frozen effective values) read ONLY by the not-yet-rewritten Phase-4 modules;
+   the NEW `evaluate.py` never reads them (it reads the module constants). Phase
+   4 removes these fields when it deletes their last reader. This satisfies every
+   hard constraint simultaneously: slim operator surface, loud removed-key
+   rejection, model/pipeline untouched, branch green, test count strictly up.
+   **Phase 4 action**: when pipeline/model/backtest/grade/cli-collect are
+   rewritten/deleted, strip the transitional fields (everything below the
+   "TRANSITIONAL compatibility fields" comment in config.py) and the
+   `tax_rate/tax_cap_per_item/tax_min_price/tax_exempt_item_ids` fields if the
+   new consumers read `flip.tax` directly.
+2. **`Evaluation.drift_per_horizon` is `None` (not `0.0`) when the drift window
+   has < 8 in-window 1h rows.** Main's `Candidate.drift_per_horizon` defaults to
+   `0.0` and stays there when the branch is skipped. The plan types the field
+   `float | None`; `None` ("not computed") is more honest and the spec allows it.
+   This never surfaces in a check (the `drift_guard` check is skipped-as-passed
+   in that case) and never affects the shortlist. Verified identical check
+   outcomes on Bronze dagger (rejected at `coverage` before drift is reached in
+   both).
+
+**Verified**:
+
+- `uv run pytest`: **386 passed** (was 321 — strictly greater; +65, 0 deleted).
+  New: test_tax (10), test_config (44), test_evaluate (21).
+- `git diff 839c95f -- flip/model.py flip/pipeline.py`: **empty** (untouched).
+- `test_matching.py` green (FIFO logic unchanged; tax rewired to flip.tax).
+- `tax.py == model.ge_tax` parity: byte-equal (max abs err 0) across 15 prices
+  × 8 items incl. exempt (bond/mind/lobster), floor, and cap boundaries.
+- Config: unknown-key rejection AND every one of the 24 removed keys rejected
+  with a message naming `plans/rewrite.md` (parametrized sweep); a stale
+  `rho:` yaml fails loudly.
+- Check-table completeness: Bronze dagger fails `coverage` early yet the full
+  audit (coverage/volume_concentration/mean_reversion, all with non-empty
+  details) is populated; facts (coverage_bid/ask, ou_source) computed regardless.
+- Allocation immutability: input `Evaluation.best` object-ids AND values
+  unchanged after `allocate`; scaled picks are fresh `dataclasses.replace`
+  copies; `Quote` is frozen (setattr raises).
+- Sell-series policy: >12h uses 1h (n_cond in the hundreds); ≤12h uses 5m
+  (n_cond in the thousands on a dense item); refit NOT triggered at
+  n_conditioning ≥ 8 and triggered (conditioning set changes) at < 8, on
+  synthetic series bracketing `RT_MIN_CONDITIONING`.
+- `advise_holding` vs `advise_sell`: `net_unit`/`no_data`/`underwater`/id/qty
+  match EXACTLY; `p_fill_sell` is a valid probability (divergence #6, not a
+  numeric target).
+- Ran against the frozen snapshot `data/snapshots/rewrite-baseline.db`; all
+  snapshot-dependent tests skip gracefully if it is absent.
+
+**Handoff notes for Phase 3**:
+
+- Phase 3 touches persistence (`journal.py`, slimmed `store.py`, `tradelog/`
+  move) — it does NOT consume `evaluate.py`. But note: `flip.tax.ge_tax` is now
+  the tax entry point; `tradelog/matching.py` (the move target) already imports
+  it via `flip.tax` after this phase's rewire, so the move keeps working.
+- `Config` gained `journal_path` (default `data/journal.db`) as a real operator
+  key — Phase 3's `journal.py`/`OfferStore`/`OverrideStore`/`create_app` open
+  `cfg.journal_path`, per the plan's DB-boundary rule. `min_window_rows` and
+  `backfill_hours` remain on Config as transitional fields (store constants per
+  the plan) — Phase 3's slimmed store may re-home `min_window_rows` as a code
+  constant, but it need not; it is still read by the current store today.
+- The five TRAP constant values (LEVEL_HALF_LIFE_H=1.0, MIN_COVERAGE=0.10,
+  MAX_STALENESS_MIN=60.0, DRIFT_WINDOW_HOURS=12.0, MIN_HOURLY_EDGE_GP=25_000)
+  live in `flip.evaluate` — Phase 4's `backtest.py`/`grade.py`/`cli.py` rewrite
+  must read them from there (not re-derive from the old config defaults), or
+  the parity/calibration gates in Phase 5 will drift.
+- `evaluate.size_qty` is the sole `Quote.qty` producer; Phase 4's backtest feeds
+  `Quote.qty` into `simulate_flip(qty=...)` (Rule 2). `evaluate.evaluate` takes
+  a RAW `s5m` and a RAW `s1h = s5m.to_1h()`; it slices s5m to the lookback
+  window and composes `.clean()` internally — callers pass raw series.
+
+---

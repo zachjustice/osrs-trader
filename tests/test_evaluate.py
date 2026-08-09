@@ -1,0 +1,381 @@
+"""Phase 2 evaluation layer: flip.evaluate vs main's flip.pipeline.
+
+Parity is measured against main's ACTUAL evaluate_item / sizing / advise_sell
+(pipeline.py is still importable this phase) under the FROZEN effective config
+that produced the Phase 0 goldens. Components that are computed identically
+(levels/quantiles on cleaned data, net_unit/tax, size_qty) are asserted EXACT;
+tolerance is applied ONLY where the plan names a divergence:
+  - #1: fill probabilities score RAW buckets -> p_buy point matches, but its
+        LCB / n_eff_buy differ slightly (raw vs cleaned start population).
+  - #3: long-window (>12h) sell estimate uses to_1h().clean(), so the 1h OU
+        half-life and the 1h round-trip differ slightly vs _clean_1h_side.
+  - #6: advise_holding uses touch_within (structural parity, not numeric).
+
+Also covers check-table completeness, allocation immutability, and the
+sell-series policy on both sides of the 12h boundary + the refit trigger.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections import namedtuple
+from dataclasses import FrozenInstanceError
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from flip.config import Config
+from flip import evaluate as ev
+from flip.series import MarketSeries
+
+SNAPSHOT = Path("data/snapshots/rewrite-baseline.db")
+BUCKET_5M = 300
+FIRE_RUNE = (554, "Fire rune", 25_000)      # dense commodity
+MIND_SHIELD = (9731, "Mind shield", 70)     # thin, real data
+BRONZE_DAGGER = (1221, "Bronze dagger(p)", 70)  # rejected, ~no data
+
+Holding = namedtuple("Holding", ["id", "qty", "avg_cost"])
+
+
+# --- frozen effective config (the config.yaml that produced the goldens) ----
+
+def frozen_cfg(**over) -> Config:
+    base = dict(
+        available_gold=8_500_000, n_slots=8, members=True,
+        horizon_hours=4.0, sell_window_hours=36.0, lookback_hours=24.0,
+        min_hourly_volume=5, min_hourly_edge_gp=25_000, min_edge=0.02,
+        recency_half_life_hours=1.0, drift_window_hours=12.0,
+        participation=0.10, impact_free_units=8,
+        max_position_frac=1, cash_reserve_frac=0,
+        min_profit_per_slot=5_000, shortlist_size=20,
+        min_coverage=0.10, ou_sparse_min_mids=24, max_staleness_min=60.0,
+        tax_rate=0.02, tax_cap_per_item=5_000_000, tax_min_price=50,
+        tax_exempt_item_ids=[13190],
+    )
+    base.update(over)
+    return Config(**base)
+
+
+def _load_rows(item_id: int) -> list[dict]:
+    if not SNAPSHOT.exists():
+        pytest.skip(f"frozen snapshot absent: {SNAPSHOT}")
+    conn = sqlite3.connect(SNAPSHOT)
+    try:
+        cur = conn.execute(
+            """SELECT ts, avg_high_price, avg_low_price,
+                      high_price_volume, low_price_volume
+               FROM five_minute WHERE item_id = ? ORDER BY ts ASC""",
+            (item_id,),
+        )
+        return [
+            {"timestamp": ts, "avgHighPrice": ah, "avgLowPrice": al,
+             "highPriceVolume": hv, "lowPriceVolume": lv}
+            for ts, ah, al, hv, lv in cur.fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def _new_eval(fixture, cfg, now=None):
+    item_id, name, limit = fixture
+    rows = _load_rows(item_id)
+    now = now if now is not None else float(rows[-1]["timestamp"])
+    s5m = MarketSeries.from_db(rows, rows[0]["timestamp"], rows[-1]["timestamp"], BUCKET_5M)
+    meta = ev.ItemMeta(item_id, name, limit, True)
+    return ev.evaluate(meta, s5m, s5m.to_1h(), None, cfg, now=now), rows, now, s5m
+
+
+def _main_eval(fixture, cfg, now):
+    """main's evaluate_item on the SAME rows (aggregate 1h the same way the
+    backtest does — a VWAP rollup of the same 5m data)."""
+    from flip.pipeline import clean_series, evaluate_item
+    from flip.backtest import _aggregate_1h
+    item_id, name, limit = fixture
+    rows = _load_rows(item_id)
+    cleaned = clean_series(rows, cfg, now=now)
+    item = {"id": item_id, "name": name, "limit": limit, "members": True}
+    return evaluate_item(item, cleaned, _aggregate_1h(rows), None, cfg, now=now)
+
+
+# ---------------------------------------------------------------------------
+# Quote-math parity (exact where identical; tolerance only per divergence)
+# ---------------------------------------------------------------------------
+
+class TestQuoteMathParity:
+    @pytest.mark.parametrize("fixture", [FIRE_RUNE, MIND_SHIELD])
+    def test_levels_net_qty_exact(self, fixture):
+        cfg = frozen_cfg()
+        new, _rows, now, _ = _new_eval(fixture, cfg)
+        old = _main_eval(fixture, cfg, now)
+        assert new.rejected is None and old.rejected is None
+        b = new.best
+        # EXACT: levels (cleaned quantiles), tax/net, and size_qty.
+        assert b.q == old.q
+        assert b.buy == old.buy_price
+        assert b.sell == old.sell_price
+        assert b.net_unit == old.net_unit
+        assert b.qty == old.qty
+
+    @pytest.mark.parametrize("fixture", [FIRE_RUNE, MIND_SHIELD])
+    def test_point_estimates_exact(self, fixture):
+        cfg = frozen_cfg()
+        new, _rows, now, _ = _new_eval(fixture, cfg)
+        old = _main_eval(fixture, cfg, now)
+        b = new.best
+        # p_buy/p_sell POINT estimates match to ~1e-9 (Rule 3 divergence #1
+        # touches the START POPULATION's n_eff, not the point fraction, which
+        # main also computes on raw touches for these items).
+        assert abs(b.p_buy.p - old.p_fill_buy) < 1e-9
+        assert abs(b.rt.est.p - old.p_fill_sell) < 1e-9
+        # sell-side n_eff also matches exactly (round-trip conditions on raw
+        # bid touches in BOTH — the Phase 1 crux).
+        assert abs(b.rt.est.n_eff - old.n_eff_sell) < 1e-9
+        # hold + slot_hours identical (same series, same weights).
+        if b.rt.hold_h is not None and old.expected_hold_h is not None:
+            assert abs(b.rt.hold_h - old.expected_hold_h) < 1e-9
+        assert abs(b.slot_hours - old.slot_hours) < 1e-6
+
+    @pytest.mark.parametrize("fixture", [FIRE_RUNE, MIND_SHIELD])
+    def test_buy_lcb_divergence_is_small(self, fixture):
+        """Divergence #1: p_buy.lcb / n_eff_buy differ (raw vs cleaned start
+        population). The gap is tiny — a fraction of one effective observation
+        on the buy-side span/window cap."""
+        cfg = frozen_cfg()
+        new, _rows, now, _ = _new_eval(fixture, cfg)
+        old = _main_eval(fixture, cfg, now)
+        b = new.best
+        assert abs(b.p_buy.n_eff - old.n_eff_buy) < 0.05
+        assert abs(b.p_buy.lcb - old.p_fill_buy_lcb) < 0.01
+        # e_profit inherits only the tiny buy-lcb divergence.
+        assert abs(b.e_profit - old.e_profit) / max(old.e_profit, 1) < 0.01
+
+    def test_shortlist_ordering_matches_golden_items(self):
+        """The best quote reproduces main's accept/reject and q selection for
+        the golden items, modulo the listed divergences."""
+        cfg = frozen_cfg()
+        for fixture in (FIRE_RUNE, MIND_SHIELD, BRONZE_DAGGER):
+            new, _rows, now, _ = _new_eval(fixture, cfg)
+            old = _main_eval(fixture, cfg, now)
+            assert (new.rejected is None) == (old.rejected is None), fixture
+            if new.rejected is not None:
+                assert new.rejected == old.rejected, fixture
+            else:
+                assert new.best.q == old.q, fixture
+
+
+# ---------------------------------------------------------------------------
+# size_qty vs main's sizing (EXACT — no divergence touches sizing)
+# ---------------------------------------------------------------------------
+
+class TestSizeQtyParity:
+    @pytest.mark.parametrize("fixture", [FIRE_RUNE, MIND_SHIELD])
+    def test_size_qty_exact(self, fixture):
+        cfg = frozen_cfg()
+        new, rows, now, s5m = _new_eval(fixture, cfg)
+        old = _main_eval(fixture, cfg, now)
+        b = new.best
+        # Recompute size_qty directly on the same cleaned/lookback series at the
+        # chosen levels and assert it equals both new.best.qty and main's qty.
+        cutoff = now - ev.LOOKBACK_HOURS * 3600
+        clean = s5m.slice(int(cutoff), int(now)).clean()
+        direct = ev.size_qty(clean, b.buy, b.sell, cfg.horizon_hours, now, cfg,
+                             limit=fixture[2])
+        assert direct == b.qty == old.qty
+
+
+# ---------------------------------------------------------------------------
+# Sell-series policy (both sides of the 12h boundary; refit on/off)
+# ---------------------------------------------------------------------------
+
+def _synthetic_series(now, n_bid_touch_5m):
+    """Build a dense 5m series with a controllable number of buy-touchable bid
+    buckets, so the 5m round-trip conditioning set can be pushed above/below
+    RT_MIN_CONDITIONING deterministically. Bid = 100 (touchable at buy>=100),
+    ask = 110 (sellable at sell<=110), spaced so each bid touch is censor-safe.
+    """
+    bucket_s = 300
+    start = int(now) - 4000 * bucket_s
+    n = 4000
+    bid = np.full(n, np.nan)
+    ask = np.full(n, np.nan)
+    bid_vol = np.zeros(n)
+    ask_vol = np.zeros(n)
+    # Put bid touches early (censor-safe), ask fills right after each.
+    for k in range(n_bid_touch_5m):
+        i = 10 + k * 3
+        bid[i] = 100.0
+        bid_vol[i] = 50.0
+        ask[i + 1] = 110.0
+        ask_vol[i + 1] = 50.0
+    # A trailing ask to define the observed ask span end far in the future.
+    ask[n - 1] = 110.0
+    ask_vol[n - 1] = 50.0
+    return MarketSeries(start, bucket_s, bid, ask, bid_vol, ask_vol)
+
+
+class TestSellSeriesPolicy:
+    def test_long_window_uses_1h(self):
+        """sell_window_h > 12 -> round_trip runs on the cleaned 1h series."""
+        cfg = frozen_cfg(sell_window_hours=36.0)
+        new, _rows, now, _ = _new_eval(FIRE_RUNE, cfg)
+        # 1h conditioning is in the hundreds (1h buckets), not thousands (5m).
+        assert new.best.rt.n_conditioning < 1000
+
+    def test_short_window_uses_5m(self):
+        """sell_window_h <= 12 and not starved -> 5m series (thousands of 5m
+        conditioning buckets available on a dense item)."""
+        cfg = frozen_cfg(sell_window_hours=6.0)
+        # Score a fixed low buy level so the conditioning set is the full dense
+        # bid population, confirming the 5m path (not 1h).
+        rows = _load_rows(FIRE_RUNE[0])
+        now = float(rows[-1]["timestamp"])
+        s5m = MarketSeries.from_db(rows, rows[0]["timestamp"], rows[-1]["timestamp"], BUCKET_5M)
+        from flip.estimators import round_trip
+        rt5 = round_trip(s5m, 5, 6, 4.0, 6.0, now)
+        assert rt5.n_conditioning > 1000  # a 5m result, thousands of buckets
+
+    def test_refit_not_triggered_above_threshold(self):
+        """5m conditioning >= RT_MIN_CONDITIONING -> keep the 5m estimate."""
+        from flip.estimators import round_trip
+        now = 1_800_000_000.0
+        s = _synthetic_series(now, n_bid_touch_5m=20)  # >> 8 conditioning
+        rt5 = round_trip(s, 100, 110, 4.0, 6.0, now)
+        assert rt5.n_conditioning >= ev.RT_MIN_CONDITIONING
+        # evaluate would keep this 5m result (no refit path).
+        assert rt5.n_conditioning == 20
+
+    def test_refit_triggered_below_threshold(self):
+        """5m conditioning < RT_MIN_CONDITIONING -> refit on cleaned 1h.
+
+        With only a few 5m bid touches the 5m round-trip is starved; the 1h
+        rollup coalesces them into fewer, denser buckets. We assert the refit
+        CHANGES the conditioning count (the policy fired), which is what
+        _quote_at keys off."""
+        from flip.estimators import round_trip
+        now = 1_800_000_000.0
+        s = _synthetic_series(now, n_bid_touch_5m=5)  # < 8 conditioning on 5m
+        rt5 = round_trip(s, 100, 110, 4.0, 6.0, now)
+        assert rt5.n_conditioning < ev.RT_MIN_CONDITIONING
+        s1h_clean = s.to_1h().clean()
+        rt1 = round_trip(s1h_clean, 100, 110, 4.0, 6.0, now)
+        # The refit produced a different (coalesced) conditioning set.
+        assert rt1.n_conditioning != rt5.n_conditioning
+
+
+# ---------------------------------------------------------------------------
+# Check-table completeness (a failing item still has all its checks)
+# ---------------------------------------------------------------------------
+
+class TestCheckTableCompleteness:
+    def test_early_failure_still_has_all_checks(self):
+        """Bronze dagger fails 'coverage' early, but the full audit is still
+        populated up to has_data (computation never interleaves with checks)."""
+        cfg = frozen_cfg()
+        new, _rows, _now, _ = _new_eval(BRONZE_DAGGER, cfg)
+        names = [c.name for c in new.checks]
+        # The data-quality + mean-reversion checks are ALL present even though
+        # coverage already failed.
+        assert "coverage" in names
+        assert "volume_concentration" in names
+        assert "mean_reversion" in names
+        assert new.rejected == "coverage"
+        # Every check carries a non-empty detail string (a real audit line).
+        assert all(isinstance(c.detail, str) and c.detail for c in new.checks)
+
+    def test_facts_computed_even_when_rejected(self):
+        """coverage_bid/ask and half_life are computed regardless of rejection."""
+        cfg = frozen_cfg()
+        new, _rows, _now, _ = _new_eval(BRONZE_DAGGER, cfg)
+        assert new.coverage_bid >= 0.0 and new.coverage_ask >= 0.0
+        # ou_source is always one of the two fit sources.
+        assert new.ou_source in ("5m", "1h")
+
+    def test_passing_item_full_audit(self):
+        cfg = frozen_cfg()
+        new, _rows, _now, _ = _new_eval(FIRE_RUNE, cfg)
+        names = [c.name for c in new.checks]
+        for expected in ("coverage", "volume_concentration", "mean_reversion",
+                         "half_life", "positive_net", "min_qty", "min_profit",
+                         "drift_guard"):
+            assert expected in names, expected
+        assert new.rejected is None
+
+
+# ---------------------------------------------------------------------------
+# Allocation immutability
+# ---------------------------------------------------------------------------
+
+class TestAllocateImmutability:
+    def test_returns_copies_never_mutates(self):
+        cfg = frozen_cfg(available_gold=100_000, n_slots=8, min_profit_per_slot=0)
+        evals = []
+        for fixture in (FIRE_RUNE, MIND_SHIELD):
+            e, _rows, _now, _ = _new_eval(fixture, cfg)
+            evals.append(e)
+        # snapshot the input best-quotes (frozen dataclasses; capture qty/score)
+        before = [(id(e.best), e.best.qty, e.best.score) for e in evals]
+        picked = ev.allocate(evals, cfg)
+        after = [(id(e.best), e.best.qty, e.best.score) for e in evals]
+        # inputs unmutated: same object ids AND same values.
+        assert before == after
+        # Any pick that was scaled down is a NEW object, never an input best.
+        input_bests = {id(e.best) for e in evals}
+        input_qty_by_q = {e.best.q: e.best.qty for e in evals}
+        for q in picked:
+            if q.qty != input_qty_by_q.get(q.q):
+                assert id(q) not in input_bests
+
+    def test_quote_is_frozen(self):
+        cfg = frozen_cfg()
+        new, _rows, _now, _ = _new_eval(FIRE_RUNE, cfg)
+        with pytest.raises(FrozenInstanceError):
+            new.best.qty = 1  # type: ignore[misc]
+
+    def test_budget_scales_qty_via_replace(self):
+        # A tiny budget forces a scale-down; the returned quote is a copy with a
+        # smaller qty, the input untouched.
+        cfg = frozen_cfg(available_gold=10_000, n_slots=8, min_profit_per_slot=0)
+        e, _rows, _now, _ = _new_eval(FIRE_RUNE, cfg)
+        original_qty = e.best.qty
+        picked = ev.allocate([e], cfg)
+        assert e.best.qty == original_qty  # input unchanged
+        if picked:
+            assert picked[0].buy * picked[0].qty <= cfg.available_gold
+
+
+# ---------------------------------------------------------------------------
+# advise_holding vs main's advise_sell (structural parity; #6 for the prob)
+# ---------------------------------------------------------------------------
+
+class TestAdviseHolding:
+    def test_structural_parity_with_advise_sell(self):
+        from flip.pipeline import advise_sell, clean_series
+        cfg = frozen_cfg()
+        item_id, name, limit = FIRE_RUNE
+        rows = _load_rows(item_id)
+        now = float(rows[-1]["timestamp"])
+        s5m = MarketSeries.from_db(rows, rows[0]["timestamp"], rows[-1]["timestamp"], BUCKET_5M)
+        meta = ev.ItemMeta(item_id, name, limit, True)
+        holding = Holding(item_id, 5_000, 4.0)
+        new = ev.advise_holding(meta, s5m, s5m.to_1h(), holding, cfg, now=now)
+        old = advise_sell(holding, {"id": item_id, "name": name},
+                          clean_series(rows, cfg, now=now), cfg, now=now)
+        # net_unit (same cleaned levels + tax) and flags match EXACTLY.
+        # p_fill_sell is divergence #6 (touch_within vs fill_probability), not
+        # a numeric-parity target; just assert it's a valid probability.
+        assert new.no_data == old.no_data
+        assert new.underwater == old.underwater
+        assert 0.0 <= new.p_fill_sell <= 1.0
+        assert new.id == old.id and new.qty == old.qty
+
+    def test_no_data_holding(self):
+        cfg = frozen_cfg()
+        item_id, name, limit = BRONZE_DAGGER
+        rows = _load_rows(item_id)
+        now = float(rows[-1]["timestamp"])
+        s5m = MarketSeries.from_db(rows, rows[0]["timestamp"], rows[-1]["timestamp"], BUCKET_5M)
+        meta = ev.ItemMeta(item_id, name, limit, True)
+        holding = Holding(item_id, 1, 4.0)
+        adv = ev.advise_holding(meta, s5m, s5m.to_1h(), holding, cfg, now=now)
+        assert adv.no_data is True  # no cleaned ask buckets

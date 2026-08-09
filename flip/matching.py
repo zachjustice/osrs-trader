@@ -33,11 +33,11 @@ ledger); callers filter the *resulting lots* by `sell_completed_at_ms`. See
 the module-level `filter_lots_by_range` helper.
 
 --- GE tax ---
-The tax arithmetic and its rule set live in one place: `flip.model.ge_tax`
-(config-knob driven) with exemptions documented in `flip.tax`. Matching
-resolves tax through `TaxRules` below, which wraps `ge_tax` with the Config
-knobs (rate, cap, min price, id-keyed exempt set) so the suggestion engine and
-the web P/L agree. See `flip/tax.py` for the wiki-researched rules.
+The tax arithmetic and its rule set live in one place: `flip.tax.ge_tax`
+(Phase 2 unification) with exemptions in `flip.tax`. Matching resolves tax
+through `TaxRules` below, which wraps `ge_tax` with the Config knobs (rate,
+cap, min price, id-keyed exempt set) so the suggestion engine and the web P/L
+agree. See `flip/tax.py` for the wiki-researched rules.
 """
 
 from __future__ import annotations
@@ -47,8 +47,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from .config import Config
-from .model import ge_tax
-from .tax import DEFAULT_EXEMPT_IDS
+from .tax import DEFAULT_EXEMPT_IDS, ge_tax
 
 # States whose qty_filled is a real, completed fill that participates.
 _PARTICIPATING_STATES = frozenset(
@@ -58,7 +57,7 @@ _PARTICIPATING_STATES = frozenset(
 
 @dataclass(frozen=True)
 class TaxRules:
-    """Config-driven GE sell-tax parameters, delegating to `model.ge_tax`."""
+    """Config-driven GE sell-tax parameters, delegating to `flip.tax.ge_tax`."""
 
     tax_rate: float = 0.02
     tax_cap_per_item: int = 5_000_000

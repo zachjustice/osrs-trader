@@ -1,8 +1,17 @@
-"""Single source of truth for the GE sell-tax rule set and its exemptions.
+"""Single source of truth for the GE sell-tax rule set, its arithmetic, and
+its exemptions.
 
-The tax *arithmetic* lives in `flip.model.ge_tax` (config-knob driven); this
-module only owns the exemption data (id-keyed) and the config defaults, so the
-suggestion engine (`flip run`) and the web P/L (`flip web`) agree on both.
+Phase 2 (plans/rewrite.md) unified ALL tax data + arithmetic into this one
+module: the arithmetic body was copied verbatim from the old
+`flip.model.ge_tax` (model.py is deleted in Phase 4 and must stay untouched
+until then, so this is a copy, not an import), and `flip.matching.TaxRules`
+now delegates here. This module owns the exemption data (id-keyed), the tax
+constants, and the per-unit arithmetic, so the suggestion engine (`flip run`)
+and the web P/L (`flip web`) agree on all of it.
+
+--- Tax constants (were operator config knobs on main; now code constants,
+Rule 4 / plan Config surface). Values match main's frozen effective config
+(config.yaml froze them at the same values as the config.py defaults). ---
 
 --- GE tax rules (researched against the OSRS Wiki, 2026-08) ---
 As of 2025-05-29 the Grand Exchange sell tax is 2% (was 1%; this codebase is
@@ -79,3 +88,30 @@ EXEMPT_ITEMS: dict[int, str] = {
 }
 
 DEFAULT_EXEMPT_IDS: frozenset[int] = frozenset(EXEMPT_ITEMS)
+
+# GE sell-tax constants. Frozen effective values = config.yaml where the key
+# is present, else config.py's dataclass default. All three keys ARE present
+# in the frozen config.yaml (tax_rate: 0.02, tax_cap_per_item: 5_000_000,
+# tax_min_price: 50) and equal config.py's defaults, so there is no trap here.
+TAX_RATE: float = 0.02
+TAX_CAP_PER_ITEM: int = 5_000_000
+TAX_MIN_PRICE: int = 50
+
+
+def ge_tax(
+    sell_price: int,
+    item_id: int,
+    tax_rate: float = TAX_RATE,
+    tax_cap: int = TAX_CAP_PER_ITEM,
+    tax_min_price: int = TAX_MIN_PRICE,
+    exempt_ids: frozenset[int] | set[int] = DEFAULT_EXEMPT_IDS,
+) -> int:
+    """GE tax per unit sold, rounded down, capped, with exemptions.
+
+    Body copied verbatim from the old `flip.model.ge_tax` (Phase 2 unification;
+    a parity test asserts byte-equal results vs model.ge_tax while model.py is
+    still alive). Flooring and the 5M cap are both PER UNIT, matching the wiki.
+    """
+    if item_id in exempt_ids or sell_price < tax_min_price:
+        return 0
+    return min(int(sell_price * tax_rate), tax_cap)
