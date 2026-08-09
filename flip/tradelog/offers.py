@@ -6,6 +6,13 @@ sibling). Offers are upserted by their plugin-assigned `uuid` so pruning on
 the plugin side (it trims old history from the live file) never loses data
 already imported — the backup file is the plugin's own older snapshot and is
 imported first so the live file's fresher state wins on conflicting uuids.
+
+Phase 3 (plans/rewrite.md): this ledger now lives in `data/journal.db` (the
+irreplaceable operator record), NOT `data/market.db` (the re-derivable
+cache). `OfferStore`/`OverrideStore` default to `data/journal.db`, and the
+`ge_offers`/`flip_overrides` DDL is the single copy in `flip.journal` (imported
+below, unchanged). Rule 6: operator data is sacred -- a market-cache rebuild
+must never wipe it.
 """
 
 from __future__ import annotations
@@ -14,38 +21,17 @@ import json
 import sqlite3
 from pathlib import Path
 
+from ..journal import FLIP_OVERRIDES_SCHEMA as OVERRIDE_SCHEMA
+from ..journal import GE_OFFERS_SCHEMA as SCHEMA
+
 DEFAULT_LIVE_PATH = "~/.runelite/flipping/manysmolbear.json"
 DEFAULT_BACKUP_PATH = "~/.runelite/flipping/manysmolbear.backup.json"
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS ge_offers (
-    uuid              TEXT PRIMARY KEY,
-    item_id           INTEGER NOT NULL,
-    item_name         TEXT NOT NULL,
-    is_buy            INTEGER NOT NULL,
-    price             INTEGER NOT NULL,
-    qty_filled        INTEGER NOT NULL,
-    qty_total         INTEGER NOT NULL,
-    slot              INTEGER,
-    state             TEXT NOT NULL,
-    completed_at_ms   INTEGER,
-    posted_at_ms      INTEGER,
-    imported_at       INTEGER NOT NULL
-) WITHOUT ROWID;
-"""
-
-# Phase 6: manual reclassification, keyed by offer uuid. Lives in the same
-# market.db file but a distinct table so `import_offers` (which only touches
-# ge_offers) never clears it -- overrides survive re-imports and restarts.
-# `override` is CHECK-constrained to the two valid classifications; clearing an
-# override deletes the row (absence == default heuristic classification).
-OVERRIDE_SCHEMA = """
-CREATE TABLE IF NOT EXISTS flip_overrides (
-    uuid        TEXT PRIMARY KEY,
-    override    TEXT NOT NULL CHECK (override IN ('not_flip', 'force_flip')),
-    updated_at  INTEGER NOT NULL
-) WITHOUT ROWID;
-"""
+# Where the operator ledger lives. `journal.db` (irreplaceable), never
+# `market.db` (re-derivable). The `ge_offers`/`flip_overrides` DDL is owned by
+# flip.journal and re-exported above (SCHEMA / OVERRIDE_SCHEMA) so this module
+# and the migration never drift.
+DEFAULT_JOURNAL_PATH = "data/journal.db"
 
 VALID_OVERRIDES = ("not_flip", "force_flip")
 
@@ -60,12 +46,14 @@ class _SqliteStore:
     Subclasses set `_schema` (a `CREATE TABLE IF NOT EXISTS ...` script run on
     open). Deliberately scoped to this module's stores (OfferStore /
     OverrideStore) -- `flip/store.py`'s MarketStore predates this and other code
-    depends on it, so it is left untouched.
+    depends on it, so it is left untouched. The `_schema` is `IF NOT EXISTS`
+    for just this store's table, so opening journal.db here leaves the
+    `runs`/`suggestions` tables (owned by flip.journal.Journal) untouched.
     """
 
     _schema: str = ""
 
-    def __init__(self, db_path: str = "data/market.db"):
+    def __init__(self, db_path: str = DEFAULT_JOURNAL_PATH):
         self.db_path = db_path
         path = Path(db_path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -86,7 +74,7 @@ class _SqliteStore:
 
 
 class OfferStore(_SqliteStore):
-    """Owns the `ge_offers` table in the shared market.db SQLite file."""
+    """Owns the `ge_offers` table in the journal.db SQLite file."""
 
     _schema = SCHEMA
 
@@ -151,7 +139,7 @@ class OfferStore(_SqliteStore):
 
 
 class OverrideStore(_SqliteStore):
-    """Owns the `flip_overrides` table in the shared market.db SQLite file.
+    """Owns the `flip_overrides` table in the journal.db SQLite file.
 
     Separate from OfferStore so that `import_offers` (OfferStore-only) can never
     touch overrides -- they persist across re-imports and server restarts.

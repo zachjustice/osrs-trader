@@ -1,0 +1,238 @@
+Backtesting 75 items over 586.4h of collected 5m data…
+trace cycle=1784271300 item=385:Shark buy=982 sell=1013 bought=3032 sold=3032 pnl=33352
+trace cycle=1784285700 item=21326:Amethyst arrow buy=144 sell=155 bought=0 sold=0 pnl=0
+trace cycle=1784285700 item=28991:Atlatl dart buy=140 sell=146 bought=10592 sold=10592 pnl=42368
+trace cycle=1784300100 item=2353:Steel bar buy=577 sell=596 bought=8716 sold=1678 pnl=-127336
+trace cycle=1784300100 item=28991:Atlatl dart buy=138 sell=145 bought=11000 sold=11000 pnl=55000
+trace cycle=1784300100 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784300100 item=21326:Amethyst arrow buy=145 sell=155 bought=11000 sold=5696 pnl=18656
+trace cycle=1784314500 item=27616:Ancient essence buy=13 sell=14 bought=93156 sold=93156 pnl=93156
+trace cycle=1784314500 item=4697:Smoke rune buy=67 sell=72 bought=8053 sold=8053 pnl=32212
+trace cycle=1784314500 item=1987:Grapes buy=67 sell=72 bought=20000 sold=20000 pnl=80000
+trace cycle=1784314500 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784314500 item=28991:Atlatl dart buy=137 sell=144 bought=10328 sold=10328 pnl=51640
+trace cycle=1784314500 item=564:Cosmic rune buy=111 sell=116 bought=1127 sold=1127 pnl=3381
+trace cycle=1784314500 item=557:Earth rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784314500 item=892:Rune arrow buy=50 sell=54 bought=10381 sold=10381 pnl=31143
+trace cycle=1784328900 item=19580:Rune javelin tips buy=365 sell=382 bought=10000 sold=10000 pnl=100000
+trace cycle=1784328900 item=27616:Ancient essence buy=13 sell=14 bought=98679 sold=98679 pnl=98679
+trace cycle=1784328900 item=28991:Atlatl dart buy=136 sell=145 bought=3012 sold=3012 pnl=21084
+trace cycle=1784328900 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784328900 item=1987:Grapes buy=66 sell=71 bought=2913 sold=2913 pnl=11652
+trace cycle=1784328900 item=557:Earth rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784328900 item=4697:Smoke rune buy=68 sell=73 bought=10819 sold=10819 pnl=43276
+trace cycle=1784343300 item=1513:Magic logs buy=832 sell=859 bought=8781 sold=8781 pnl=87810
+trace cycle=1784343300 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784343300 item=557:Earth rune buy=5 sell=6 bought=48849 sold=48849 pnl=48849
+trace cycle=1784343300 item=27616:Ancient essence buy=13 sell=14 bought=50273 sold=50273 pnl=50273
+trace cycle=1784357700 item=28991:Atlatl dart buy=137 sell=147 bought=10402 sold=10402 pnl=83216
+trace cycle=1784357700 item=21326:Amethyst arrow buy=145 sell=154 bought=6278 sold=6278 pnl=37668
+trace cycle=1784357700 item=554:Fire rune buy=5 sell=6 bought=48885 sold=48885 pnl=48885
+trace cycle=1784357700 item=314:Feather buy=2 sell=3 bought=2824 sold=2824 pnl=2824
+trace cycle=1784357700 item=557:Earth rune buy=5 sell=6 bought=35153 sold=35153 pnl=35153
+trace cycle=1784357700 item=810:Adamant dart buy=23 sell=25 bought=4442 sold=4442 pnl=8884
+trace cycle=1784357700 item=449:Adamantite ore buy=559 sell=589 bought=4500 sold=0 pnl=-90000
+trace cycle=1784357700 item=453:Coal buy=147 sell=156 bought=12603 sold=12603 pnl=75618
+trace cycle=1784372100 item=21326:Amethyst arrow buy=146 sell=153 bought=11000 sold=11000 pnl=44000
+trace cycle=1784372100 item=28991:Atlatl dart buy=143 sell=149 bought=10469 sold=10469 pnl=41876
+trace cycle=1784372100 item=557:Earth rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784372100 item=822:Mithril dart tip buy=103 sell=107 bought=16552 sold=16552 pnl=33104
+trace cycle=1784372100 item=892:Rune arrow buy=50 sell=54 bought=11000 sold=11000 pnl=33000
+trace cycle=1784372100 item=6332:Mahogany logs buy=153 sell=159 bought=11000 sold=11000 pnl=33000
+trace cycle=1784372100 item=1987:Grapes buy=69 sell=72 bought=10916 sold=10916 pnl=21832
+trace cycle=1784386500 item=28991:Atlatl dart buy=141 sell=151 bought=10213 sold=10213 pnl=71491
+trace cycle=1784386500 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784386500 item=1987:Grapes buy=67 sell=70 bought=11228 sold=11228 pnl=22456
+trace cycle=1784386500 item=557:Earth rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784386500 item=314:Feather buy=2 sell=3 bought=30000 sold=30000 pnl=30000
+trace cycle=1784386500 item=560:Death rune buy=180 sell=185 bought=25000 sold=25000 pnl=50000
+trace cycle=1784386500 item=27616:Ancient essence buy=13 sell=14 bought=29420 sold=29420 pnl=29420
+trace cycle=1784400900 item=28991:Atlatl dart buy=142 sell=149 bought=11000 sold=11000 pnl=55000
+trace cycle=1784400900 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784400900 item=4697:Smoke rune buy=69 sell=73 bought=17470 sold=17470 pnl=52410
+trace cycle=1784400900 item=1987:Grapes buy=68 sell=71 bought=20000 sold=20000 pnl=40000
+trace cycle=1784400900 item=822:Mithril dart tip buy=104 sell=109 bought=7238 sold=7238 pnl=21714
+trace cycle=1784400900 item=27616:Ancient essence buy=13 sell=14 bought=79908 sold=79908 pnl=79908
+trace cycle=1784400900 item=314:Feather buy=2 sell=3 bought=30000 sold=30000 pnl=30000
+trace cycle=1784400900 item=892:Rune arrow buy=49 sell=53 bought=11000 sold=11000 pnl=33000
+trace cycle=1784415300 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784415300 item=4697:Smoke rune buy=69 sell=73 bought=14052 sold=14052 pnl=42156
+trace cycle=1784415300 item=1987:Grapes buy=66 sell=70 bought=0 sold=0 pnl=0
+trace cycle=1784415300 item=314:Feather buy=2 sell=3 bought=14490 sold=14490 pnl=14490
+trace cycle=1784415300 item=557:Earth rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784415300 item=823:Adamant dart tip buy=185 sell=194 bought=12303 sold=12303 pnl=73818
+trace cycle=1784415300 item=9075:Astral rune buy=107 sell=111 bought=25000 sold=25000 pnl=50000
+trace cycle=1784415300 item=1937:Jug of water buy=14 sell=15 bought=4432 sold=4432 pnl=4432
+trace cycle=1784429700 item=19580:Rune javelin tips buy=363 sell=387 bought=7336 sold=7336 pnl=124712
+trace cycle=1784429700 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784429700 item=24607:Blighted ancient ice sack buy=324 sell=337 bought=8089 sold=8089 pnl=56623
+trace cycle=1784429700 item=6332:Mahogany logs buy=153 sell=165 bought=11000 sold=11000 pnl=99000
+trace cycle=1784429700 item=4697:Smoke rune buy=68 sell=73 bought=7819 sold=7819 pnl=31276
+trace cycle=1784429700 item=314:Feather buy=2 sell=3 bought=29386 sold=29386 pnl=29386
+trace cycle=1784429700 item=1941:Swamp paste buy=20 sell=23 bought=3269 sold=3269 pnl=9807
+trace cycle=1784429700 item=810:Adamant dart buy=23 sell=24 bought=11000 sold=11000 pnl=11000
+trace cycle=1784444100 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784444100 item=28991:Atlatl dart buy=140 sell=148 bought=9247 sold=9247 pnl=55482
+trace cycle=1784444100 item=6332:Mahogany logs buy=154 sell=166 bought=124 sold=124 pnl=1116
+trace cycle=1784444100 item=19580:Rune javelin tips buy=365 sell=387 bought=4227 sold=4227 pnl=63405
+trace cycle=1784444100 item=21326:Amethyst arrow buy=146 sell=154 bought=9889 sold=0 pnl=-49445
+trace cycle=1784444100 item=314:Feather buy=2 sell=3 bought=17601 sold=17601 pnl=17601
+trace cycle=1784444100 item=564:Cosmic rune buy=114 sell=120 bought=1471 sold=1471 pnl=5884
+trace cycle=1784444100 item=809:Mithril dart buy=5 sell=8 bought=7000 sold=7000 pnl=21000
+trace cycle=1784458500 item=11230:Dragon dart buy=1036 sell=1068 bought=0 sold=0 pnl=0
+trace cycle=1784458500 item=809:Mithril dart buy=5 sell=8 bought=5962 sold=5962 pnl=17886
+trace cycle=1784530500 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784530500 item=28991:Atlatl dart buy=140 sell=147 bought=5849 sold=5849 pnl=29245
+trace cycle=1784530500 item=24607:Blighted ancient ice sack buy=328 sell=337 bought=7275 sold=7275 pnl=21825
+trace cycle=1784530500 item=21326:Amethyst arrow buy=143 sell=150 bought=11000 sold=11000 pnl=44000
+trace cycle=1784530500 item=27616:Ancient essence buy=13 sell=14 bought=65437 sold=65437 pnl=65437
+trace cycle=1784530500 item=4822:Mithril nails buy=63 sell=69 bought=0 sold=0 pnl=0
+trace cycle=1784544900 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784544900 item=19580:Rune javelin tips buy=374 sell=396 bought=7745 sold=643 pnl=-47171
+trace cycle=1784544900 item=810:Adamant dart buy=23 sell=26 bought=11000 sold=11000 pnl=33000
+trace cycle=1784544900 item=28991:Atlatl dart buy=141 sell=147 bought=8724 sold=8724 pnl=34896
+trace cycle=1784544900 item=21326:Amethyst arrow buy=144 sell=150 bought=7300 sold=7300 pnl=21900
+trace cycle=1784544900 item=453:Coal buy=147 sell=153 bought=13000 sold=13000 pnl=39000
+trace cycle=1784544900 item=4699:Lava rune buy=31 sell=34 bought=10697 sold=10697 pnl=32091
+trace cycle=1784559300 item=1513:Magic logs buy=810 sell=831 bought=9243 sold=1764 pnl=-110844
+trace cycle=1784559300 item=810:Adamant dart buy=23 sell=26 bought=11000 sold=11000 pnl=33000
+trace cycle=1784559300 item=4697:Smoke rune buy=69 sell=73 bought=9645 sold=9645 pnl=28935
+trace cycle=1784559300 item=558:Mind rune buy=2 sell=3 bought=18000 sold=18000 pnl=18000
+trace cycle=1784573700 item=28991:Atlatl dart buy=141 sell=148 bought=11000 sold=11000 pnl=55000
+trace cycle=1784573700 item=24607:Blighted ancient ice sack buy=329 sell=340 bought=15000 sold=15000 pnl=75000
+trace cycle=1784573700 item=810:Adamant dart buy=22 sell=25 bought=11000 sold=11000 pnl=33000
+trace cycle=1784573700 item=1987:Grapes buy=67 sell=70 bought=2422 sold=2422 pnl=4844
+trace cycle=1784573700 item=1941:Swamp paste buy=19 sell=23 bought=12325 sold=12325 pnl=49300
+trace cycle=1784573700 item=555:Water rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784573700 item=4696:Dust rune buy=8 sell=9 bought=11004 sold=11004 pnl=11004
+trace cycle=1784573700 item=558:Mind rune buy=2 sell=3 bought=18000 sold=18000 pnl=18000
+trace cycle=1784588100 item=24607:Blighted ancient ice sack buy=327 sell=338 bought=4658 sold=4658 pnl=23290
+trace cycle=1784588100 item=28991:Atlatl dart buy=140 sell=146 bought=7399 sold=7399 pnl=29596
+trace cycle=1784588100 item=1941:Swamp paste buy=19 sell=23 bought=974 sold=974 pnl=3896
+trace cycle=1784588100 item=9144:Runite bolts buy=85 sell=89 bought=11000 sold=11000 pnl=33000
+trace cycle=1784588100 item=25849:Amethyst dart buy=178 sell=188 bought=11000 sold=5406 pnl=15466
+trace cycle=1784602500 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784602500 item=556:Air rune buy=5 sell=6 bought=32124 sold=32124 pnl=32124
+trace cycle=1784602500 item=24607:Blighted ancient ice sack buy=328 sell=340 bought=11456 sold=11456 pnl=68736
+trace cycle=1784602500 item=28991:Atlatl dart buy=141 sell=146 bought=11000 sold=11000 pnl=33000
+trace cycle=1784602500 item=4697:Smoke rune buy=68 sell=72 bought=10648 sold=10648 pnl=31944
+trace cycle=1784602500 item=19580:Rune javelin tips buy=363 sell=384 bought=3086 sold=3086 pnl=43204
+trace cycle=1784602500 item=9144:Runite bolts buy=85 sell=89 bought=9982 sold=9982 pnl=29946
+trace cycle=1784616900 item=11230:Dragon dart buy=1035 sell=1065 bought=5734 sold=5734 pnl=51606
+trace cycle=1784616900 item=556:Air rune buy=5 sell=6 bought=38143 sold=38143 pnl=38143
+trace cycle=1784616900 item=554:Fire rune buy=5 sell=6 bought=11886 sold=11886 pnl=11886
+trace cycle=1784616900 item=1937:Jug of water buy=14 sell=15 bought=4484 sold=4484 pnl=4484
+trace cycle=1784616900 item=27616:Ancient essence buy=13 sell=14 bought=20011 sold=20011 pnl=20011
+trace cycle=1784631300 item=823:Adamant dart tip buy=185 sell=190 bought=20000 sold=14328 pnl=-11048
+trace cycle=1784631300 item=556:Air rune buy=5 sell=6 bought=36554 sold=36554 pnl=36554
+trace cycle=1784631300 item=810:Adamant dart buy=22 sell=25 bought=10196 sold=10196 pnl=30588
+trace cycle=1784631300 item=25849:Amethyst dart buy=177 sell=183 bought=6586 sold=6586 pnl=19758
+trace cycle=1784631300 item=28991:Atlatl dart buy=141 sell=146 bought=7985 sold=7985 pnl=23955
+trace cycle=1784631300 item=21326:Amethyst arrow buy=139 sell=147 bought=8585 sold=0 pnl=-85850
+trace cycle=1784631300 item=555:Water rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784631300 item=554:Fire rune buy=5 sell=6 bought=11438 sold=11438 pnl=11438
+trace cycle=1784645700 item=556:Air rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784645700 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784645700 item=28991:Atlatl dart buy=140 sell=146 bought=11000 sold=11000 pnl=44000
+trace cycle=1784645700 item=823:Adamant dart tip buy=182 sell=189 bought=8551 sold=6735 pnl=25124
+trace cycle=1784645700 item=810:Adamant dart buy=22 sell=25 bought=4960 sold=4960 pnl=14880
+trace cycle=1784645700 item=1987:Grapes buy=67 sell=70 bought=8055 sold=8055 pnl=16110
+trace cycle=1784645700 item=4697:Smoke rune buy=68 sell=71 bought=11059 sold=11059 pnl=22118
+trace cycle=1784645700 item=9144:Runite bolts buy=83 sell=89 bought=4104 sold=4104 pnl=20520
+trace cycle=1784660100 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784660100 item=556:Air rune buy=5 sell=6 bought=43608 sold=43608 pnl=43608
+trace cycle=1784660100 item=24607:Blighted ancient ice sack buy=328 sell=339 bought=960 sold=960 pnl=4800
+trace cycle=1784660100 item=25849:Amethyst dart buy=175 sell=182 bought=11000 sold=11000 pnl=44000
+trace cycle=1784660100 item=810:Adamant dart buy=23 sell=25 bought=11000 sold=11000 pnl=22000
+trace cycle=1784660100 item=555:Water rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784660100 item=1937:Jug of water buy=14 sell=15 bought=6485 sold=6485 pnl=6485
+trace cycle=1784660100 item=892:Rune arrow buy=50 sell=54 bought=11000 sold=11000 pnl=33000
+trace cycle=1784746500 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784746500 item=6332:Mahogany logs buy=151 sell=161 bought=0 sold=0 pnl=0
+trace cycle=1784746500 item=563:Law rune buy=119 sell=123 bought=18000 sold=18000 pnl=36000
+trace cycle=1784746500 item=25849:Amethyst dart buy=171 sell=179 bought=11000 sold=11000 pnl=55000
+trace cycle=1784746500 item=9075:Astral rune buy=105 sell=110 bought=22523 sold=22523 pnl=67569
+trace cycle=1784760900 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784760900 item=6332:Mahogany logs buy=154 sell=161 bought=11000 sold=11000 pnl=44000
+trace cycle=1784760900 item=810:Adamant dart buy=22 sell=24 bought=11000 sold=11000 pnl=22000
+trace cycle=1784760900 item=4699:Lava rune buy=28 sell=30 bought=3057 sold=3057 pnl=6114
+trace cycle=1784760900 item=1987:Grapes buy=68 sell=71 bought=14035 sold=14035 pnl=28070
+trace cycle=1784760900 item=444:Gold ore buy=152 sell=156 bought=30000 sold=30000 pnl=30000
+trace cycle=1784760900 item=1941:Swamp paste buy=21 sell=23 bought=13000 sold=13000 pnl=26000
+trace cycle=1784775300 item=11230:Dragon dart buy=1028 sell=1059 bought=0 sold=0 pnl=0
+trace cycle=1784775300 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784789700 item=554:Fire rune buy=5 sell=6 bought=43876 sold=43876 pnl=43876
+trace cycle=1784789700 item=24607:Blighted ancient ice sack buy=327 sell=338 bought=725 sold=725 pnl=3625
+trace cycle=1784789700 item=314:Feather buy=2 sell=3 bought=30000 sold=30000 pnl=30000
+trace cycle=1784789700 item=6332:Mahogany logs buy=156 sell=164 bought=0 sold=0 pnl=0
+trace cycle=1784789700 item=810:Adamant dart buy=22 sell=24 bought=9440 sold=9440 pnl=18880
+trace cycle=1784789700 item=25853:Amethyst dart tip buy=346 sell=364 bought=0 sold=0 pnl=0
+trace cycle=1784789700 item=822:Mithril dart tip buy=107 sell=111 bought=0 sold=0 pnl=0
+trace cycle=1784789700 item=1987:Grapes buy=68 sell=71 bought=10227 sold=7014 pnl=10815
+trace cycle=1784804100 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1784804100 item=314:Feather buy=2 sell=3 bought=30000 sold=30000 pnl=30000
+trace cycle=1784804100 item=19580:Rune javelin tips buy=363 sell=389 bought=3848 sold=0 pnl=-38480
+trace cycle=1784804100 item=810:Adamant dart buy=22 sell=24 bought=5812 sold=5812 pnl=11624
+trace cycle=1784804100 item=6332:Mahogany logs buy=164 sell=175 bought=11000 sold=2601 pnl=-37985
+trace cycle=1784804100 item=4697:Smoke rune buy=68 sell=72 bought=5228 sold=5228 pnl=15684
+trace cycle=1784804100 item=823:Adamant dart tip buy=182 sell=189 bought=16926 sold=4061 pnl=-22351
+trace cycle=1784804100 item=892:Rune arrow buy=51 sell=53 bought=11000 sold=11000 pnl=11000
+trace cycle=1784818500 item=554:Fire rune buy=5 sell=6 bought=50000 sold=31560 pnl=31560
+trace cycle=1784818500 item=314:Feather buy=2 sell=3 bought=7687 sold=7687 pnl=7687
+trace cycle=1784818500 item=4697:Smoke rune buy=67 sell=73 bought=1226 sold=948 pnl=4462
+trace cycle=1784818500 item=6332:Mahogany logs buy=158 sell=171 bought=10470 sold=0 pnl=-10470
+trace cycle=1784818500 item=4699:Lava rune buy=29 sell=30 bought=1506 sold=0 pnl=-1506
+trace cycle=1784818500 item=21350:Amethyst arrowtips buy=190 sell=198 bought=886 sold=886 pnl=4430
+trace cycle=1784818500 item=440:Iron ore buy=75 sell=77 bought=1962 sold=227 pnl=227
+trace cycle=1784818500 item=892:Rune arrow buy=50 sell=53 bought=5510 sold=5510 pnl=11020
+trace cycle=1785999300 item=6332:Mahogany logs buy=151 sell=160 bought=0 sold=0 pnl=0
+trace cycle=1785999300 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1785999300 item=11230:Dragon dart buy=1079 sell=1120 bought=3087 sold=3087 pnl=58653
+trace cycle=1786013700 item=6332:Mahogany logs buy=159 sell=168 bought=8287 sold=8287 pnl=49722
+trace cycle=1786013700 item=453:Coal buy=147 sell=153 bought=13000 sold=13000 pnl=39000
+trace cycle=1786013700 item=1515:Yew logs buy=112 sell=116 bought=8208 sold=8208 pnl=16416
+trace cycle=1786013700 item=892:Rune arrow buy=49 sell=52 bought=11000 sold=11000 pnl=22000
+trace cycle=1786013700 item=4696:Dust rune buy=8 sell=9 bought=18000 sold=18000 pnl=18000
+trace cycle=1786028100 item=6332:Mahogany logs buy=156 sell=166 bought=11000 sold=11000 pnl=77000
+trace cycle=1786028100 item=1515:Yew logs buy=113 sell=117 bought=12000 sold=12000 pnl=24000
+trace cycle=1786028100 item=453:Coal buy=146 sell=154 bought=0 sold=0 pnl=0
+trace cycle=1786028100 item=449:Adamantite ore buy=545 sell=559 bought=4186 sold=4186 pnl=12558
+trace cycle=1786028100 item=4696:Dust rune buy=8 sell=9 bought=13181 sold=13181 pnl=13181
+trace cycle=1786028100 item=892:Rune arrow buy=48 sell=51 bought=11000 sold=11000 pnl=22000
+trace cycle=1786042500 item=4697:Smoke rune buy=67 sell=71 bought=18000 sold=18000 pnl=54000
+trace cycle=1786042500 item=6332:Mahogany logs buy=156 sell=164 bought=643 sold=643 pnl=3215
+trace cycle=1786042500 item=453:Coal buy=147 sell=152 bought=13000 sold=13000 pnl=26000
+trace cycle=1786042500 item=1515:Yew logs buy=113 sell=116 bought=12000 sold=12000 pnl=12000
+trace cycle=1786042500 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1786042500 item=4696:Dust rune buy=8 sell=9 bought=18000 sold=18000 pnl=18000
+trace cycle=1786042500 item=1941:Swamp paste buy=20 sell=23 bought=8108 sold=8108 pnl=24324
+trace cycle=1786042500 item=1939:Swamp tar buy=3 sell=4 bought=13000 sold=13000 pnl=13000
+trace cycle=1786056900 item=6332:Mahogany logs buy=157 sell=168 bought=9848 sold=9848 pnl=78784
+trace cycle=1786056900 item=53:Headless arrow buy=10 sell=12 bought=11000 sold=11000 pnl=22000
+trace cycle=1786056900 item=453:Coal buy=147 sell=153 bought=13000 sold=13000 pnl=39000
+trace cycle=1786056900 item=1941:Swamp paste buy=21 sell=23 bought=13000 sold=13000 pnl=26000
+trace cycle=1786056900 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1786056900 item=810:Adamant dart buy=23 sell=25 bought=11000 sold=11000 pnl=22000
+trace cycle=1786056900 item=4696:Dust rune buy=8 sell=9 bought=18000 sold=18000 pnl=18000
+trace cycle=1786056900 item=559:Body rune buy=4 sell=5 bought=7976 sold=7976 pnl=7976
+trace cycle=1786071300 item=6332:Mahogany logs buy=157 sell=165 bought=11000 sold=11000 pnl=55000
+trace cycle=1786071300 item=25853:Amethyst dart tip buy=350 sell=360 bought=9241 sold=9241 pnl=27723
+trace cycle=1786071300 item=4697:Smoke rune buy=65 sell=71 bought=1806 sold=1806 pnl=9030
+trace cycle=1786071300 item=810:Adamant dart buy=22 sell=25 bought=3056 sold=3056 pnl=9168
+trace cycle=1786071300 item=453:Coal buy=146 sell=152 bought=12489 sold=12489 pnl=37467
+trace cycle=1786071300 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1786071300 item=53:Headless arrow buy=11 sell=12 bought=11000 sold=11000 pnl=11000
+trace cycle=1786085700 item=6332:Mahogany logs buy=157 sell=168 bought=4276 sold=4276 pnl=34208
+trace cycle=1786085700 item=25853:Amethyst dart tip buy=348 sell=361 bought=0 sold=0 pnl=0
+trace cycle=1786085700 item=822:Mithril dart tip buy=105 sell=109 bought=13630 sold=13630 pnl=27260
+trace cycle=1786085700 item=453:Coal buy=147 sell=155 bought=12785 sold=12785 pnl=63925
+trace cycle=1786085700 item=554:Fire rune buy=5 sell=6 bought=50000 sold=50000 pnl=50000
+trace cycle=1786085700 item=53:Headless arrow buy=11 sell=13 bought=11000 sold=11000 pnl=22000
+trace cycle=1786085700 item=4696:Dust rune buy=8 sell=9 bought=11631 sold=11631 pnl=11631
+trace cycle=1786085700 item=1939:Swamp tar buy=3 sell=4 bought=8223 sold=8223 pnl=8223
+Cycles: 131   GP/cycle: 51,400   GP/hour: 12,850
+Profitable cycles: 27%   Total: 6,733,432   Max drawdown: 30,909
+Buy touch:  predicted 96%  realized 95%   (mean qty filled: 81%)
+Sell touch: predicted 94%  realized 97% given buy   (mean qty sold: 94%)
+Max window ts reached: 1786226700
+Note: 5m-bucket replay from collected data (no staleness/divergence checks); 1h series synthesized from the same 5m data. Calibration check, not a P&L forecast.

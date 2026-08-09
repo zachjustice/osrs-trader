@@ -4,9 +4,9 @@ import asyncio
 
 import pytest
 
-from flip.cli import _collect, latest_completed_window
+from flip.cli import COLLECT_BACKFILL_HOURS, _collect, latest_completed_window
 from flip.config import Config
-from flip.store import BUCKET_SECONDS, MarketStore
+from flip.store import BUCKET_SECONDS, MIN_WINDOW_ROWS, MarketStore
 
 BASE_TS = 1_752_000_000 - (1_752_000_000 % BUCKET_SECONDS)
 
@@ -67,7 +67,7 @@ class TestCollectFlow:
         db_path = str(tmp_path / "market.db")
         # Small horizon (2 buckets) so the gap set is exactly what we seed/stub.
         backfill_hours = 2 * BUCKET_SECONDS / 3600
-        cfg = Config(db_path=db_path, backfill_hours=backfill_hours)
+        cfg = Config(db_path=db_path)
 
         # Pre-seed the oldest window so there's a partial gap pattern to fill.
         latest = BASE_TS  # pretend "now" aligns so latest completed window is BASE_TS
@@ -87,7 +87,7 @@ class TestCollectFlow:
         asyncio.run(_collect(cfg, backfill_hours=backfill_hours))
 
         with MarketStore(db_path) as store:
-            missing = store.missing_windows(latest - 2 * BUCKET_SECONDS, latest)
+            missing = store.derived_missing_windows(latest - 2 * BUCKET_SECONDS, latest)
             assert missing == []
             series = store.load_item_series(1)
             timestamps = {b["timestamp"] for b in series}
@@ -106,7 +106,7 @@ class TestCollectFlow:
         db_path = str(tmp_path / "market.db")
         # Zero-width horizon: only the un-timestamped "latest" fetch happens,
         # no gap fetches, so we don't need to stub any timestamped responses.
-        cfg = Config(db_path=db_path, backfill_hours=0.0)
+        cfg = Config(db_path=db_path)
         latest = BASE_TS
 
         fake = FakeApiClient({latest: make_payload(latest)})
@@ -125,7 +125,7 @@ class TestCollectFlow:
 
         db_path = str(tmp_path / "market.db")
         backfill_hours = BUCKET_SECONDS / 3600
-        cfg = Config(db_path=db_path, backfill_hours=backfill_hours)
+        cfg = Config(db_path=db_path)
         latest = BASE_TS
         gap1 = latest - BUCKET_SECONDS
 
@@ -146,7 +146,7 @@ class TestCollectFlow:
         import flip.cli as cli_module
 
         db_path = str(tmp_path / "market.db")
-        cfg = Config(db_path=db_path, backfill_hours=0.0)
+        cfg = Config(db_path=db_path)
         latest = BASE_TS
 
         # API returns 200 with no data (transient hiccup). The window must not
@@ -158,8 +158,8 @@ class TestCollectFlow:
         asyncio.run(_collect(cfg, backfill_hours=0.0))
 
         with MarketStore(db_path) as store:
-            assert store.missing_windows(latest, latest, cfg.min_window_rows) == [latest]
-            assert store.coverage_summary()["window_count"] == 0
+            assert store.derived_missing_windows(latest, latest, MIN_WINDOW_ROWS) == [latest]
+            assert store.derived_coverage_summary()["window_count"] == 0
 
     def test_latest_fetch_failure_raises_exit(self, tmp_path, monkeypatch):
         import typer
@@ -167,7 +167,7 @@ class TestCollectFlow:
         import flip.cli as cli_module
 
         db_path = str(tmp_path / "market.db")
-        cfg = Config(db_path=db_path, backfill_hours=0.0)
+        cfg = Config(db_path=db_path)
         latest = BASE_TS
 
         # The latest window is now fetched by explicit timestamp, so make that
@@ -184,10 +184,9 @@ class TestCollectStrict:
     def test_strict_no_gaps_behavior(self, tmp_path, monkeypatch):
         """Verify gap detection with --strict for healthy DB."""
         import flip.cli as cli_module
-        import typer
 
         db_path = str(tmp_path / "market.db")
-        cfg = Config(db_path=db_path, backfill_hours=24.0)
+        cfg = Config(db_path=db_path)
         latest = BASE_TS
 
         # Populate 24h of continuous data at 5-minute intervals.
@@ -207,16 +206,15 @@ class TestCollectStrict:
         # Directly test the gap-detection logic: a healthy DB has no gaps
         with MarketStore(db_path) as store:
             start = int(latest - 24 * 3600)
-            gaps = len(store.missing_windows(start, latest, cfg.min_window_rows))
+            gaps = len(store.derived_missing_windows(start, latest, MIN_WINDOW_ROWS))
             assert gaps == 0
 
     def test_strict_with_gaps_exits(self, tmp_path, monkeypatch):
         """Verify --strict exits 1 when gaps exist in last 24h."""
         import flip.cli as cli_module
-        import typer
 
         db_path = str(tmp_path / "market.db")
-        cfg = Config(db_path=db_path, backfill_hours=24.0)
+        cfg = Config(db_path=db_path)
         latest = BASE_TS
 
         # Populate only 12h of data, leaving 12h of gaps in the last 24h.
@@ -234,6 +232,14 @@ class TestCollectStrict:
         # Directly test gap detection: sparse DB should have gaps
         with MarketStore(db_path) as store:
             start = int(latest - 24 * 3600)
-            gaps = len(store.missing_windows(start, latest, cfg.min_window_rows))
+            gaps = len(store.derived_missing_windows(start, latest, MIN_WINDOW_ROWS))
             # Should have approximately 12 hours worth of 5-minute gaps
             assert gaps > 0
+
+
+class TestCollectBackfillHoursConstant:
+    def test_default_backfill_is_24h(self):
+        # backfill_hours was a Config knob on main; now a cli.py code constant
+        # (Rule 4) — `flip collect --status`'s gap window and `_collect`'s
+        # default both read this.
+        assert COLLECT_BACKFILL_HOURS == 24.0

@@ -4,5 +4,6 @@ __pycache__/
 *.egg-info/
 config.yaml
 data/
+data/snapshots/
 web/node_modules/
 web/dist/

@@ -1,0 +1,621 @@
+"""Evaluation layer: turn one item's market data into a full audit + priced
+plan (``Evaluation``), size a quote (``size_qty``), advise on holdings
+(``advise_holding``), and pick the shortlist (``allocate``).
+
+Structure (plans/rewrite.md "Evaluation layer"): ``evaluate`` computes ALL
+facts unconditionally, prices a ``Quote`` at every q on the grid via ONE shared
+rolling-extreme pass (the estimators), then runs a DECLARATIVE check table.
+Computation and checks never interleave, so ``flip explain`` always shows the
+complete audit — even for an item that fails an early check.
+
+This re-expresses main's ``pipeline.evaluate_item`` on the dense
+``MarketSeries`` / ``estimators`` stack. It reproduces main EXACTLY where the
+computation is identical (levels/quantiles on cleaned data, net_unit/tax,
+sizing) and only diverges where the plan names a divergence:
+  - #1: fill probabilities score RAW buckets (vol>=1), not cleaned. Levels are
+        still cleaned in BOTH.
+  - #3: long-window (>12h) sell estimation runs on ``to_1h().clean()`` rather
+        than main's ``_clean_1h_side``.
+  - #6: ``advise_holding`` re-expresses main's ``advise_sell`` as a
+        ``touch_within`` on the ask side.
+
+Every strategy value is a code constant here (Rule 4 / plan Config surface),
+never an operator knob.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import time
+from dataclasses import dataclass
+
+import numpy as np
+
+from .config import Config
+from .estimators import (
+    PARTICIPATION,
+    Estimate,
+    RoundTrip,
+    capturable_volume,
+    ou_half_life,
+    round_trip,
+    theil_sen_drift,
+    touch_within,
+    vw_quantile,
+)
+from .series import MarketSeries, Side
+from .tax import ge_tax
+
+# --- code constants (were operator config knobs on main; Rule 4) -----------
+# Frozen effective value = config.yaml value if the key was present there, else
+# config.py's old dataclass default. The five TRAP keys (frozen yaml wins over
+# the config.py default) are called out inline.
+
+LOOKBACK_HOURS = 24.0            # config.yaml lookback_hours: 24 (== default)
+Q_GRID = (0.10, 0.20, 0.30, 0.40, 0.50)  # absent from yaml -> config.py default
+LEVEL_HALF_LIFE_H = 1.0          # TRAP: config.py default 8.0, yaml froze 1.
+#                                  Weights LEVELS only (the vw_quantile buy/sell
+#                                  price quantiles + sizing flow). Fill
+#                                  estimators use window-length half-life
+#                                  internally (Phase 1), not this.
+IMPACT_FREE_UNITS = 8            # config.yaml impact_free_units: 8 (== default)
+OU_SPARSE_MIN_MIDS = 24          # config.yaml ou_sparse_min_mids: 24 (== default)
+
+# prefilter thresholds (used by prefilter, kept here so evaluate.py owns the
+# scoring-side constants; the Phase-4 CLI's fetch path will call prefilter).
+MIN_HOURLY_VOLUME = 5            # config.yaml min_hourly_volume: 5 (== default)
+MIN_HOURLY_EDGE_GP = 25_000      # TRAP: config.py default 5_000, yaml froze 25_000
+MIN_EDGE = 0.02                  # config.yaml min_edge: 0.02 (== default)
+MAX_PREFILTER_ITEMS = 200        # absent from yaml -> config.py default
+
+# risk-filter thresholds
+MIN_COVERAGE = 0.10              # TRAP: config.py default 0.5, yaml froze 0.10
+MAX_STALENESS_MIN = 60.0         # TRAP: config.py default 30.0, yaml froze 60.0
+MAX_BUCKET_VOLUME_FRAC = 0.30    # absent from yaml -> config.py default
+DRIFT_GUARD_FRAC = 0.5           # absent from yaml -> config.py default
+DRIFT_WINDOW_HOURS = 12.0        # TRAP: config.py default 48.0, yaml froze 12
+MAX_PER_CATEGORY = 3             # absent from yaml -> config.py default
+
+# sell-estimation series policy
+LONG_SELL_WINDOW_H = 12.0        # sell_window_h > this -> estimate on cleaned 1h
+RT_MIN_CONDITIONING = 8          # 5m round-trip below this many conditioning
+#                                  buckets -> refit on cleaned 1h (result-dependent)
+
+BUCKET_5M_HOURS = 5.0 / 60.0
+BUCKET_5M_SECONDS = 300
+
+
+# --- prefilter ---------------------------------------------------------------
+# Ported from main's `pipeline.prefilter`, reading the module constants above
+# instead of removed Config knobs (min_hourly_volume/min_hourly_edge_gp/
+# min_edge/max_prefilter_items). `cfg.blacklist_ids`/`cfg.members`/
+# `cfg.available_gold` stay operator keys (the plan's Config surface); tax
+# rate comes from flip.tax now, not cfg.tax_rate. `max_position_frac` was
+# neutralized (deleted knob) — the sizing-side gold constraint the old
+# `limit * low > available_gold * max_position_frac` guarded against is
+# subsumed by `allocate`'s budget scale-down, so the prefilter drops just the
+# neutralized comparison, not the item.
+
+def prefilter(mapping: list[dict], one_hour: dict, cfg: Config) -> list[dict]:
+    """Coarse cut of the full market down to items worth a timeseries fetch."""
+    from .tax import TAX_RATE
+
+    out = []
+    blacklist = set(cfg.blacklist_ids)
+    for item in mapping:
+        item_id = item["id"]
+        limit = item.get("limit")
+        if item_id in blacklist or not limit or limit <= 0:
+            continue
+        if item.get("members", False) and not cfg.members:
+            continue
+        h = one_hour.get(str(item_id))
+        if not h:
+            continue
+        high, low = h.get("avgHighPrice"), h.get("avgLowPrice")
+        vol = (h.get("highPriceVolume") or 0) + (h.get("lowPriceVolume") or 0)
+        if not high or not low or low <= 0:
+            continue
+        if vol < MIN_HOURLY_VOLUME:
+            continue
+        # Gate on gp of gross edge flowing per hour, not raw volume: a 25%-spread
+        # item trading 15/h carries far more capturable edge than a 2%-spread
+        # item trading 500/h.
+        edge_gp = high - low - high * TAX_RATE
+        if vol * edge_gp < MIN_HOURLY_EDGE_GP:
+            continue
+        if (high - low) / low < TAX_RATE + MIN_EDGE:
+            continue
+        out.append({**item, "spread_1h": (high - low) / low, "vol_1h": vol,
+                    "edge_flow": vol * edge_gp})
+    # If still too many, keep the most edge-rich in gp terms.
+    out.sort(key=lambda x: x["edge_flow"], reverse=True)
+    return out[:MAX_PREFILTER_ITEMS]
+
+
+# Name-suffix families for the diversification cap (verbatim from main's
+# pipeline.categorize — /mapping has no category field, so this is a heuristic).
+_FAMILIES = {
+    "seed", "herb", "rune", "ore", "bar", "logs", "bolts", "arrow", "arrows",
+    "dart", "hide", "leather", "bones", "essence", "shard", "uncut", "gem",
+}
+
+
+def categorize(name: str) -> str | None:
+    tokens = name.lower().replace("(", " ").replace(")", " ").split()
+    if not tokens:
+        return None
+    if tokens[-1].isdigit() and len(tokens) > 1:  # potions: "Prayer potion(4)"
+        return "potion"
+    if tokens[-1] in _FAMILIES:
+        return tokens[-1]
+    if tokens[0] in ("grimy", "clean") and len(tokens) > 1:
+        return "herb"
+    return None
+
+
+# --- value types -----------------------------------------------------------
+
+@dataclass(frozen=True)
+class ItemMeta:
+    id: int
+    name: str
+    limit: int
+    members: bool
+
+
+@dataclass(frozen=True)
+class Latest:
+    """One item's ``/latest`` snapshot. ``latest=None`` (backtest, no snapshot)
+    -> staleness SKIPS; ``Latest(None, None, None, None)`` (item missing from a
+    live snapshot) -> staleness FAILS. These must stay distinguishable."""
+
+    high: int | None
+    low: int | None
+    high_ts: int | None
+    low_ts: int | None
+
+
+@dataclass(frozen=True)
+class Quote:
+    """One priced plan at one q on the grid."""
+
+    q: float
+    buy: int
+    sell: int
+    net_unit: float
+    qty: int
+    p_buy: Estimate
+    rt: RoundTrip
+    slot_hours: float  # horizon/2 + p_sell_lcb*hold + (1-p_sell_lcb)*sell_window
+
+    @property
+    def e_profit(self) -> float:
+        """LCB-based expected profit: net * qty * P(buy).lcb * P(sell|buy).lcb."""
+        return self.net_unit * self.qty * self.p_buy.lcb * self.rt.est.lcb
+
+    @property
+    def score(self) -> float:
+        """gp per slot-hour — the ranking objective."""
+        return self.e_profit / self.slot_hours if self.slot_hours > 0 else 0.0
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    passed: bool
+    detail: str
+
+
+@dataclass(frozen=True)
+class Evaluation:
+    """ALL facts, computed unconditionally, plus the full check audit."""
+
+    item: ItemMeta
+    half_life_h: float | None
+    ou_source: str
+    drift_per_horizon: float | None
+    coverage_bid: float
+    coverage_ask: float
+    best: Quote | None
+    checks: list[Check]
+
+    @property
+    def rejected(self) -> str | None:
+        for c in self.checks:
+            if not c.passed:
+                return c.name
+        return None
+
+
+@dataclass(frozen=True)
+class SellAdvice:
+    """Holdings SELL advice — carries the same fields main's SellAdvice renders."""
+
+    id: int
+    name: str
+    qty: int
+    avg_cost: float
+    ask: int = 0
+    net_unit: float = 0.0
+    p_fill_sell: float = 0.0
+    underwater: bool = False
+    no_data: bool = False
+
+
+# --- cleaned-side extraction (dense -> sparse observed, matching main) -------
+
+def _observed(price: np.ndarray, vol: np.ndarray, ts: np.ndarray):
+    """The sparse observed subsequence (non-NaN price AND vol>=1) — exactly the
+    per-side arrays main's ``clean_series`` carries."""
+    keep = (~np.isnan(price)) & (vol >= 1)
+    return price[keep], vol[keep], ts[keep]
+
+
+def _grid_decay_total(total_buckets: int, bucket_hours: float,
+                      half_life_hours: float) -> float:
+    """``model.grid_decay_total``: total decay weight of a full regular bucket
+    grid ending at ``now`` — the sizing normalizer that ``size_qty`` absorbs."""
+    if half_life_hours <= 0:
+        return float(total_buckets)
+    r = 0.5 ** (bucket_hours / half_life_hours)
+    return (1 - r ** total_buckets) / (1 - r)
+
+
+def _clean_levels(s5m_clean: MarketSeries, now: float, q: float,
+                  side: Side, weight: float = 1.0):
+    """Volume-weighted quantile on the CLEANED side with vol*recency weights
+    (half-life = LEVEL_HALF_LIFE_H). ``side='bid'`` uses quantile ``q`` (buy),
+    ``'ask'`` uses ``1-q`` (sell) — the caller passes the already-adjusted q.
+    Matches main's ``vw_quantile(prices, vols * decay_weights(ts, now, hl), q)``
+    exactly (levels are cleaned in both)."""
+    if side == "bid":
+        price, vol, ts = _observed(s5m_clean.bid, s5m_clean.bid_vol, s5m_clean.ts())
+    else:
+        price, vol, ts = _observed(s5m_clean.ask, s5m_clean.ask_vol, s5m_clean.ts())
+    if len(price) == 0:
+        return None, price, vol, ts
+    w = _decay(ts, now, LEVEL_HALF_LIFE_H)
+    return vw_quantile(price, vol * w * weight, q), price, vol, ts
+
+
+def _decay(ts: np.ndarray, now: float, half_life_h: float) -> np.ndarray:
+    if half_life_h <= 0:
+        return np.ones(len(ts))
+    age_h = np.clip((now - ts) / 3600.0, 0.0, None)
+    return np.power(0.5, age_h / half_life_h)
+
+
+# --- sizing ----------------------------------------------------------------
+
+def size_qty(s: MarketSeries, buy: int, sell: int, window_h: float,
+             now: float, cfg: Config, limit: int | None = None) -> int:
+    """Ports main's sizing EXACTLY (the ONLY producer of ``Quote.qty``).
+
+    ``capturable_volume`` per side on the CLEANED data with vol*recency
+    (LEVEL_HALF_LIFE_H) weights -> ``min(cap_buy, cap_sell)`` normalized over the
+    horizon by ``grid_decay_total`` (this normalization ABSORBS the deleted
+    ``grid_decay_total`` from main's scoring path) -> participation fraction with
+    the ``impact_free_units`` floor -> GE buy-limit (``limit``; ``None`` = no
+    cap here, applied by the caller) then gold caps (in ``allocate``).
+
+    ``s`` is the CLEANED, lookback-sliced 5m series (the caller passes
+    ``s5m.clean()``). ``window_h`` is the buy window (horizon_hours). This
+    matches main's ``min(cand.limit, flow_qty)`` when ``limit`` is given.
+    """
+    total_buckets = max(int(LOOKBACK_HOURS / BUCKET_5M_HOURS), 1)
+    buckets_in_horizon = window_h / BUCKET_5M_HOURS
+    w_grid = _grid_decay_total(total_buckets, BUCKET_5M_HOURS, LEVEL_HALF_LIFE_H)
+
+    bid_p, bid_v, bid_ts = _observed(s.bid, s.bid_vol, s.ts())
+    ask_p, ask_v, ask_ts = _observed(s.ask, s.ask_vol, s.ts())
+    w_bid = _decay(bid_ts, now, LEVEL_HALF_LIFE_H)
+    w_ask = _decay(ask_ts, now, LEVEL_HALF_LIFE_H)
+    cap_buy = capturable_volume(bid_p, bid_v * w_bid, buy, "buy")
+    cap_sell = capturable_volume(ask_p, ask_v * w_ask, sell, "sell")
+    full_flow = min(cap_buy, cap_sell) / w_grid * buckets_in_horizon
+    # Below impact_free_units, size to the thinner side's FULL capturable flow;
+    # the participation fraction only binds beyond that. No flow -> 0.
+    flow_qty = max(PARTICIPATION * full_flow,
+                   min(full_flow, IMPACT_FREE_UNITS))
+    if limit is not None:
+        return int(min(limit, flow_qty))
+    return int(flow_qty)
+
+
+# --- per-q pricing ---------------------------------------------------------
+
+def _quote_at(item: ItemMeta, s5m_raw: MarketSeries, s5m_clean: MarketSeries,
+              s1h_clean: MarketSeries, q: float, cfg: Config,
+              now: float) -> Quote | None:
+    """Price one plan at ``q``. Levels on CLEANED data; fill probabilities on
+    RAW data (divergence #1). Returns ``None`` if net_unit <= 0 after tax."""
+    buy_f, *_ = _clean_levels(s5m_clean, now, q, "bid")
+    sell_f, *_ = _clean_levels(s5m_clean, now, 1 - q, "ask")
+    if buy_f is None or sell_f is None:
+        return None
+    buy = int(buy_f)
+    sell = int(sell_f)
+    tax = ge_tax(sell, item.id, cfg.tax_rate, cfg.tax_cap_per_item,
+                 cfg.tax_min_price, frozenset(cfg.tax_exempt_item_ids))
+    net = sell - tax - buy
+    if net <= 0:
+        return None
+
+    # Buy fill: P(bid touches buy within the buy window), RAW (Rule 3 / #1).
+    p_buy = touch_within(s5m_raw, "bid", buy, cfg.horizon_hours, now)
+
+    # Round-trip (sell | buy) series policy (ported from main):
+    #   sell_window_h > 12  -> cleaned 1h series.
+    #   otherwise           -> 5m raw, refit on cleaned 1h if the 5m result is
+    #                          starved (n_conditioning < RT_MIN_CONDITIONING).
+    sell_window_h = cfg.sell_window_hours
+    if sell_window_h > LONG_SELL_WINDOW_H:
+        rt = round_trip(s1h_clean, buy, sell, cfg.horizon_hours, sell_window_h, now)
+    else:
+        rt = round_trip(s5m_raw, buy, sell, cfg.horizon_hours, sell_window_h, now)
+        if rt.n_conditioning < RT_MIN_CONDITIONING and len(s1h_clean):
+            rt = round_trip(s1h_clean, buy, sell, cfg.horizon_hours, sell_window_h, now)
+
+    # Sizing on the CLEANED, lookback-sliced 5m series (GE buy-limit applied).
+    qty = size_qty(s5m_clean, buy, sell, cfg.horizon_hours, now, cfg,
+                   limit=item.limit)
+
+    # Expected slot occupancy: half the buy window while the buy fills, then the
+    # (recency-median) hold on a successful sell, or the FULL sell window on a
+    # failed sell. Same p_sell_lcb in the slot cost and the numerator. Missing
+    # hold estimate -> conservatively the sell window.
+    p_sell_lcb = rt.est.lcb
+    eff_hold = rt.hold_h if rt.hold_h is not None else sell_window_h
+    slot_hours = (cfg.horizon_hours / 2.0
+                  + p_sell_lcb * eff_hold
+                  + (1 - p_sell_lcb) * sell_window_h)
+
+    return Quote(q=q, buy=buy, sell=sell, net_unit=float(net), qty=qty,
+                 p_buy=p_buy, rt=rt, slot_hours=slot_hours)
+
+
+# --- OU / drift facts ------------------------------------------------------
+
+def _ou_half_life(s5m_clean: MarketSeries, s1h_clean: MarketSeries):
+    """Mean-reversion half-life. On >= OU_SPARSE_MIN_MIDS same-bucket 5m mids,
+    fit on the 5m mid series; else on the cleaned 1h mid series (sparse 5m fits
+    misread multi-hour gaps as adjacent steps). Matches main's OU-source split.
+    Returns ``(half_life, source)``."""
+    mid5 = s5m_clean.mid()
+    mid5 = mid5[~np.isnan(mid5)]
+    if len(mid5) >= OU_SPARSE_MIN_MIDS:
+        return ou_half_life(mid5, BUCKET_5M_HOURS), "5m"
+    mid1 = s1h_clean.mid()
+    mid1 = mid1[~np.isnan(mid1)]
+    return ou_half_life(mid1, 1.0), "1h"
+
+
+def _drift_per_horizon(s1h_raw: MarketSeries, cfg: Config,
+                       now: float) -> float | None:
+    """Adverse-drift slope over the last DRIFT_WINDOW_HOURS of 1h mids
+    (Theil-Sen), scaled to one horizon. ``None`` when < 8 points in the window
+    (the check is then skipped/passed). Uses the RAW 1h mids where both sides
+    traded, matching main's drift computation (main reads raw series_1h)."""
+    cutoff = now - DRIFT_WINDOW_HOURS * 3600
+    ts = s1h_raw.ts()
+    both = (~np.isnan(s1h_raw.bid)) & (~np.isnan(s1h_raw.ask)) & (ts >= cutoff)
+    if int(np.count_nonzero(both)) < 8:
+        return None
+    mids = (s1h_raw.bid[both] + s1h_raw.ask[both]) / 2.0
+    ts_h = ts[both] / 3600.0
+    slope = theil_sen_drift(mids, ts_h)
+    return slope * cfg.horizon_hours
+
+
+# --- the orchestrator ------------------------------------------------------
+
+def evaluate(item: ItemMeta, s5m: MarketSeries, s1h: MarketSeries,
+             latest: Latest | None, cfg: Config, now: float | None = None) -> Evaluation:
+    """Compute ALL facts unconditionally, price a Quote per q, then run the
+    declarative check table. ``s1h`` is the RAW ``to_1h()`` rollup; this
+    composes ``.clean()`` where Rule 3 wants cleaned data.
+    """
+    now = now if now is not None else time.time()
+
+    # Lookback-slice the 5m series to the estimation window (matches main's
+    # clean_series windowing: buckets with ts >= now - lookback*3600).
+    cutoff = now - LOOKBACK_HOURS * 3600
+    s5m_win = s5m.slice(int(cutoff), int(now)) if len(s5m) else s5m
+    s5m_clean = s5m_win.clean()
+    s1h_clean = s1h.clean()
+
+    cov_bid = _coverage(s5m_clean, "bid")
+    cov_ask = _coverage(s5m_clean, "ask")
+    max_frac = _max_bucket_vol_frac(s5m_clean)
+
+    hl, ou_src = _ou_half_life(s5m_clean, s1h_clean)
+    drift = _drift_per_horizon(s1h, cfg, now)
+
+    # Price the q grid (best = argmax score over q that yields net_unit > 0).
+    best: Quote | None = None
+    for q in Q_GRID:
+        quote = _quote_at(item, s5m_win, s5m_clean, s1h_clean, q, cfg, now)
+        if quote is None:
+            continue
+        if best is None or quote.score > best.score:
+            best = quote
+
+    checks: list[Check] = []
+
+    def add(name: str, passed: bool, detail: str) -> None:
+        checks.append(Check(name, passed, detail))
+
+    # -- data quality --
+    add("coverage",
+        cov_bid >= MIN_COVERAGE and cov_ask >= MIN_COVERAGE,
+        f"bid={cov_bid:.2f} ask={cov_ask:.2f} (min {MIN_COVERAGE})")
+    if latest is not None:
+        stale_s = max(now - (latest.high_ts or 0), now - (latest.low_ts or 0))
+        add("staleness", stale_s <= MAX_STALENESS_MIN * 60,
+            f"oldest side {stale_s / 60:.0f}m ago (max {MAX_STALENESS_MIN:.0f}m)")
+    add("volume_concentration", max_frac <= MAX_BUCKET_VOLUME_FRAC,
+        f"max bucket = {max_frac:.0%} of window volume")
+
+    # -- mean reversion --
+    add("mean_reversion", hl is not None,
+        (f"beta >= 0 or too little data (trending / random walk; {ou_src} fit)"
+         if hl is None else f"half-life {hl:.2f}h ({ou_src} fit)"))
+    if hl is not None:
+        add("half_life", hl <= cfg.sell_window_hours,
+            f"{hl:.2f}h vs sell window {cfg.sell_window_hours}h")
+
+    # -- has data / positive net --
+    has_bid = int(np.count_nonzero(~np.isnan(s5m_clean.bid))) > 0
+    has_ask = int(np.count_nonzero(~np.isnan(s5m_clean.ask))) > 0
+    if not (has_bid and has_ask):
+        add("has_data", False, "one side has no cleaned buckets")
+    elif best is None:
+        add("positive_net", False, "no q in grid yields net_unit > 0 after tax")
+    else:
+        add("positive_net", True,
+            f"q={best.q:.2f} buy={best.buy} sell={best.sell} net={best.net_unit:.0f}")
+        add("min_qty", best.qty >= 1, f"qty={best.qty}")
+        add("min_profit", best.e_profit >= cfg.min_profit_per_slot,
+            f"expected profit {best.e_profit:,.0f} (min {cfg.min_profit_per_slot:,})")
+
+        # -- adverse drift guard --
+        if drift is None:
+            add("drift_guard", True,
+                f"insufficient 1h history in {DRIFT_WINDOW_HOURS:g}h window; skipped")
+        else:
+            add("drift_guard", drift >= -DRIFT_GUARD_FRAC * best.net_unit,
+                f"drift {drift:+.1f} gp/horizon vs "
+                f"-{DRIFT_GUARD_FRAC * best.net_unit:.1f} threshold")
+
+        # -- divergence: /latest inside the 24h [Q05, Q95] band --
+        if latest is not None and latest.low and latest.high:
+            lo_band = (_raw_quantile(s5m_clean, "bid", 0.05),
+                       _raw_quantile(s5m_clean, "bid", 0.95))
+            hi_band = (_raw_quantile(s5m_clean, "ask", 0.05),
+                       _raw_quantile(s5m_clean, "ask", 0.95))
+            ok = (lo_band[0] <= latest.low <= lo_band[1]
+                  and hi_band[0] <= latest.high <= hi_band[1])
+            add("divergence", ok,
+                f"latest low={latest.low} in {lo_band}, "
+                f"high={latest.high} in {hi_band}")
+
+    return Evaluation(
+        item=item, half_life_h=hl, ou_source=ou_src,
+        drift_per_horizon=drift, coverage_bid=cov_bid, coverage_ask=cov_ask,
+        best=best, checks=checks)
+
+
+def _coverage(s_clean: MarketSeries, side: Side) -> float:
+    """Coverage = observed buckets / expected buckets over the lookback window,
+    matching main's ``len(prices)/total_buckets``. The dense grid may be shorter
+    than the full lookback (the item's data starts partway in), so the
+    denominator is the FULL lookback bucket count, not ``len(grid)``."""
+    total_buckets = max(int(LOOKBACK_HOURS / BUCKET_5M_HOURS), 1)
+    arr = s_clean.bid if side == "bid" else s_clean.ask
+    vol = s_clean.bid_vol if side == "bid" else s_clean.ask_vol
+    observed = int(np.count_nonzero((~np.isnan(arr)) & (vol >= 1)))
+    return observed / total_buckets
+
+
+def _max_bucket_vol_frac(s_clean: MarketSeries) -> float:
+    """Largest single-bucket share of total (bid+ask) cleaned volume."""
+    bid_p, bid_v, bid_t = _observed(s_clean.bid, s_clean.bid_vol, s_clean.ts())
+    ask_p, ask_v, ask_t = _observed(s_clean.ask, s_clean.ask_vol, s_clean.ts())
+    total_vol = float(bid_v.sum() + ask_v.sum())
+    if total_vol <= 0:
+        return 0.0
+    by_bucket: dict[float, float] = {}
+    for t, v in list(zip(bid_t, bid_v)) + list(zip(ask_t, ask_v)):
+        by_bucket[t] = by_bucket.get(t, 0.0) + v
+    return max(by_bucket.values()) / total_vol if by_bucket else 0.0
+
+
+def _raw_quantile(s_clean: MarketSeries, side: Side, q: float) -> float:
+    """Unweighted volume-weighted quantile on the cleaned side (main's
+    ``vw_quantile(prices, vols, q)`` for the divergence band — no recency)."""
+    if side == "bid":
+        price, vol, _ = _observed(s_clean.bid, s_clean.bid_vol, s_clean.ts())
+    else:
+        price, vol, _ = _observed(s_clean.ask, s_clean.ask_vol, s_clean.ts())
+    if len(price) == 0:
+        return 0.0
+    return vw_quantile(price, vol, q)
+
+
+# --- holdings sell advice --------------------------------------------------
+
+def advise_holding(item: ItemMeta, s5m: MarketSeries, s1h: MarketSeries,
+                   holding, cfg: Config, now: float | None = None) -> SellAdvice:
+    """Holdings SELL advice for ``flip run``. Sell-side probability via
+    ``touch_within`` on the ask (divergence #6 — main used
+    ``fill_probability(touch_fraction(...), ...)`` with rho, deleted here).
+
+    Levels on the CLEANED ask with vol*recency (LEVEL_HALF_LIFE_H) weights, like
+    main. Picks the q maximizing ``net * p_sell`` over the grid.
+    """
+    now = now if now is not None else time.time()
+    adv_name = item.name
+    cutoff = now - LOOKBACK_HOURS * 3600
+    s5m_win = s5m.slice(int(cutoff), int(now)) if len(s5m) else s5m
+    s5m_clean = s5m_win.clean()
+    ask_p, ask_v, ask_ts = _observed(s5m_clean.ask, s5m_clean.ask_vol, s5m_clean.ts())
+    if len(ask_p) == 0:
+        return SellAdvice(id=holding.id, name=adv_name, qty=holding.qty,
+                          avg_cost=holding.avg_cost, no_data=True)
+    exempt = frozenset(cfg.tax_exempt_item_ids)
+    best = None
+    for q in Q_GRID:
+        sell_f, *_ = _clean_levels(s5m_clean, now, 1 - q, "ask")
+        sell = int(sell_f)
+        net = sell - ge_tax(sell, holding.id, cfg.tax_rate, cfg.tax_cap_per_item,
+                            cfg.tax_min_price, exempt)
+        p_sell = touch_within(s5m_win, "ask", sell, cfg.horizon_hours, now).p
+        ev = net * p_sell
+        if best is None or ev > best[0]:
+            best = (ev, sell, net, p_sell)
+    _, ask, net_unit, p_fill_sell = best
+    return SellAdvice(
+        id=holding.id, name=adv_name, qty=holding.qty, avg_cost=holding.avg_cost,
+        ask=ask, net_unit=net_unit, p_fill_sell=p_fill_sell,
+        underwater=net_unit < holding.avg_cost, no_data=False)
+
+
+# --- allocation ------------------------------------------------------------
+
+def allocate(evals: list[Evaluation], cfg: Config) -> list[Quote]:
+    """Greedy: fill slots by gp/slot-hour under the gold budget + category caps.
+
+    Returns scaled COPIES (``dataclasses.replace``) of the chosen best-quotes;
+    NEVER mutates the inputs. ``min_profit_per_slot`` is an absolute gp floor on
+    the LCB E[profit], re-checked after any scale-down.
+    """
+    budget = int(cfg.available_gold)
+    picked: list[Quote] = []
+    cat_counts: dict[str, int] = {}
+
+    # (eval, category, best-quote) for every accepted item with a best quote.
+    accepted = [(e, categorize(e.item.name), e.best)
+                for e in evals if e.rejected is None and e.best is not None]
+    accepted.sort(key=lambda t: t[2].score, reverse=True)
+
+    for ev, category, quote in accepted:
+        if len(picked) >= cfg.n_slots:
+            break
+        if category and cat_counts.get(category, 0) >= MAX_PER_CATEGORY:
+            continue
+        cost = quote.buy * quote.qty
+        out = quote
+        if cost > budget:
+            new_qty = budget // quote.buy if quote.buy > 0 else 0
+            if new_qty < 1:
+                continue
+            out = dataclasses.replace(quote, qty=new_qty)
+            if out.e_profit < cfg.min_profit_per_slot:
+                continue
+            cost = out.buy * out.qty
+        picked.append(out)
+        budget -= cost
+        if category:
+            cat_counts[category] = cat_counts.get(category, 0) + 1
+    return picked
