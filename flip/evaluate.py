@@ -33,6 +33,7 @@ import numpy as np
 
 from .config import Config
 from .estimators import (
+    _decay,
     PARTICIPATION,
     Estimate,
     RoundTrip,
@@ -277,13 +278,6 @@ def _clean_levels(s5m_clean: MarketSeries, now: float, q: float,
         return None, price, vol, ts
     w = _decay(ts, now, LEVEL_HALF_LIFE_H)
     return vw_quantile(price, vol * w * weight, q), price, vol, ts
-
-
-def _decay(ts: np.ndarray, now: float, half_life_h: float) -> np.ndarray:
-    if half_life_h <= 0:
-        return np.ones(len(ts))
-    age_h = np.clip((now - ts) / 3600.0, 0.0, None)
-    return np.power(0.5, age_h / half_life_h)
 
 
 # --- sizing ----------------------------------------------------------------
