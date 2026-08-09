@@ -1,4 +1,27 @@
-"""SQLite storage for full-market 5-minute price aggregates."""
+"""SQLite storage for full-market 5-minute price aggregates.
+
+Phase 3 (plans/rewrite.md, "DB schemas") slims this store's remit to the ONE
+re-derivable table it truly owns: `five_minute`. Coverage and missing-window
+detection are now DERIVED from that table directly --
+
+    SELECT ts, COUNT(*) FROM five_minute WHERE ts BETWEEN ? AND ?
+    GROUP BY ts HAVING COUNT(*) >= :min_rows
+
+-- with no `collected_windows` bookkeeping. `derived_coverage_summary` /
+`derived_missing_windows` implement this and are what Phase 4's rewritten
+collect/status path consumes. See divergence #8: derived `window_count`
+counts only windows that actually have data, so on the baseline snapshot it
+is exactly 3 LOWER than main's `collected_windows`-based count (which
+included 3 phantom `row_count = 0` rows) -- 2,783 vs 2,786.
+
+BRANCH-GREEN (transitional, until Phase 4): the old `collected_windows`-based
+`coverage_summary` / `missing_windows`, and the `suggestions`-table methods
+(`insert_suggestions` / `load_suggestions`), are STILL READ by the not-yet-
+rewritten legacy consumers (`cli._collect`/`_print_status`, `grade.py`,
+`backtest.py`). They are kept VESTIGIAL and unchanged here so the branch stays
+green; Phase 4 deletes them (and drops `collected_windows`/`suggestions` from
+the schema entirely) once those readers move to the derived path + journal.db.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +30,13 @@ import time
 from pathlib import Path
 
 BUCKET_SECONDS = 300
+
+# The minimum row count for a 5-minute window to count as "covered" in the
+# derived coverage/missing path. Was the `min_window_rows` operator knob on
+# main; now a code constant (Rule 4). A window with at least this many rows in
+# `five_minute` is present; anything below (incl. the phantom row_count=0
+# windows main's collected_windows recorded) is a gap to re-offer.
+MIN_WINDOW_ROWS = 1
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS five_minute (
@@ -133,6 +163,9 @@ class MarketStore:
     def missing_windows(
         self, start_ts: int, end_ts: int, min_rows: int = 1
     ) -> list[int]:
+        # VESTIGIAL (branch-green, until Phase 4): reads `collected_windows`.
+        # The derived replacement is `derived_missing_windows`. Kept unchanged
+        # because `cli._collect`/`_print_status` still call this today.
         start = start_ts - (start_ts % BUCKET_SECONDS)
         end = end_ts - (end_ts % BUCKET_SECONDS)
         expected = list(range(start, end + 1, BUCKET_SECONDS))
@@ -210,7 +243,12 @@ class MarketStore:
         return out
 
     def insert_suggestions(self, run_ts: int, rows: list[dict]) -> None:
-        """Journal one run's shortlist so `flip grade` can score it later."""
+        """Journal one run's shortlist so `flip grade` can score it later.
+
+        VESTIGIAL (branch-green, until Phase 4): the journal now lives in
+        `journal.db` (`flip.journal.Journal`). Kept because `cli run` still
+        writes here today; Phase 4 repoints `cli run` at the Journal and drops
+        this table from `market.db`."""
         self.conn.executemany(
             """INSERT OR REPLACE INTO suggestions
                (run_ts, item_id, name, buy_price, sell_price, qty, net_unit,
@@ -230,6 +268,10 @@ class MarketStore:
     def load_suggestions(
         self, start_ts: int | None = None, end_ts: int | None = None
     ) -> list[dict]:
+        # VESTIGIAL (branch-green, until Phase 4): reads market.db's
+        # `suggestions`. The journal now lives in journal.db
+        # (`flip.journal.Journal.load_suggestions`). Kept because `grade.py`
+        # still reads here today.
         query = "SELECT * FROM suggestions WHERE 1=1"
         params: list = []
         if start_ts is not None:
@@ -244,6 +286,10 @@ class MarketStore:
         return [dict(zip(cols, row)) for row in cur.fetchall()]
 
     def coverage_summary(self) -> dict:
+        # VESTIGIAL (branch-green, until Phase 4): reads `collected_windows`,
+        # so it includes the 3 phantom row_count=0 windows (divergence #8).
+        # The derived replacement is `derived_coverage_summary`. Kept unchanged
+        # because `cli._print_status`/`backtest` still call this today.
         cur = self.conn.execute(
             "SELECT MIN(ts), MAX(ts), COUNT(*) FROM collected_windows"
         )
@@ -275,3 +321,73 @@ class MarketStore:
             (start_ts, end_ts, n),
         )
         return [row[0] for row in cur.fetchall()]
+
+    # -- Derived coverage (the Phase 3 END-state path; divergence #8) --------
+    #
+    # No `collected_windows` bookkeeping: a window is "covered" iff at least
+    # MIN_WINDOW_ROWS rows exist for its ts in `five_minute`. This counts only
+    # windows that actually have data, so it excludes the phantom row_count=0
+    # windows main's collected_windows recorded -- on the baseline snapshot,
+    # exactly 3 fewer (2,783 vs 2,786).
+
+    def _present_windows(
+        self, start_ts: int, end_ts: int, min_rows: int = MIN_WINDOW_ROWS
+    ) -> set[int]:
+        """The set of bucket timestamps in [start_ts, end_ts] whose row count
+        in `five_minute` is at least `min_rows`."""
+        cur = self.conn.execute(
+            """SELECT ts FROM five_minute
+               WHERE ts BETWEEN ? AND ?
+               GROUP BY ts HAVING COUNT(*) >= ?""",
+            (start_ts, end_ts, min_rows),
+        )
+        return {row[0] for row in cur.fetchall()}
+
+    def derived_missing_windows(
+        self, start_ts: int, end_ts: int, min_rows: int = MIN_WINDOW_ROWS
+    ) -> list[int]:
+        """Missing 5-minute windows over [start_ts, end_ts], derived from
+        `five_minute` rather than `collected_windows`. A window is missing
+        when fewer than `min_rows` rows exist for it (this preserves the
+        degraded-window re-offer semantics with zero bookkeeping)."""
+        start = start_ts - (start_ts % BUCKET_SECONDS)
+        end = end_ts - (end_ts % BUCKET_SECONDS)
+        expected = list(range(start, end + 1, BUCKET_SECONDS))
+        if not expected:
+            return []
+        present = self._present_windows(start, end, min_rows)
+        return [ts for ts in expected if ts not in present]
+
+    def derived_coverage_summary(self, min_rows: int = MIN_WINDOW_ROWS) -> dict:
+        """Coverage over the full `five_minute` span, derived from the data.
+
+        `window_count` counts only windows with at least `min_rows` rows, so
+        it excludes phantom empty windows (divergence #8). `expected_window_
+        count` spans first->last observed ts on the 5-minute grid."""
+        first_ts, last_ts = self.conn.execute(
+            "SELECT MIN(ts), MAX(ts) FROM five_minute"
+        ).fetchone()
+        row_count = self.conn.execute("SELECT COUNT(*) FROM five_minute").fetchone()[0]
+        if first_ts is None:
+            return {
+                "first_ts": None, "last_ts": None, "window_count": 0,
+                "expected_window_count": 0, "coverage": 0.0, "row_count": row_count,
+            }
+        window_count = self.conn.execute(
+            """SELECT COUNT(*) FROM (
+                   SELECT ts FROM five_minute
+                   WHERE ts BETWEEN ? AND ?
+                   GROUP BY ts HAVING COUNT(*) >= ?
+               )""",
+            (first_ts, last_ts, min_rows),
+        ).fetchone()[0]
+        expected_count = (last_ts - first_ts) // BUCKET_SECONDS + 1
+        coverage = window_count / expected_count if expected_count else 0.0
+        return {
+            "first_ts": first_ts,
+            "last_ts": last_ts,
+            "window_count": window_count,
+            "expected_window_count": expected_count,
+            "coverage": coverage,
+            "row_count": row_count,
+        }

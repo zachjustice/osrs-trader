@@ -14,8 +14,8 @@ import time
 
 import pytest
 
-from flip.matching import build_timeseries, match_offers, summarize
-from flip.offers import (
+from flip.tradelog.matching import build_timeseries, match_offers, summarize
+from flip.tradelog.offers import (
     OfferStore,
     OverrideStore,
     import_offers,

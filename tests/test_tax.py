@@ -12,7 +12,7 @@ import pytest
 
 from flip import model
 from flip import tax
-from flip.matching import DEFAULT_TAX_RULES, TaxRules, sell_tax_per_unit
+from flip.tradelog.matching import DEFAULT_TAX_RULES, TaxRules, sell_tax_per_unit
 
 
 PRICES = [0, 1, 49, 50, 51, 99, 100, 999, 1_000, 49_999, 50_000,
@@ -68,5 +68,5 @@ class TestMatchingRoutesThroughTax:
 
     def test_ge_tax_is_taxs_symbol(self):
         # matching imports ge_tax from flip.tax, not flip.model.
-        import flip.matching as m
+        import flip.tradelog.matching as m
         assert m.ge_tax is tax.ge_tax

@@ -634,3 +634,141 @@ on Fire rune 554 dense + Mind shield 9731 thin, under the frozen config):
   window and composes `.clean()` internally — callers pass raw series.
 
 ---
+
+## Phase 3: Persistence — journal.db, store slimming, tradelog move — sonnet — 2026-08-09
+
+**Status**: complete
+
+**What was built**:
+
+- `flip/journal.py` (new): the irreplaceable operator-record DB (`journal.db`).
+  - `Journal` class: opens the file, sets `PRAGMA foreign_keys = ON` on EVERY
+    connect (SQLite defaults it OFF — without it an orphan suggestion under a
+    non-existent `run_id` inserts silently), `journal_mode=WAL`, and runs the
+    additive-at-connect migration guarded by `PRAGMA user_version`
+    (`SCHEMA_VERSION = 1`). A stored `user_version` HIGHER than the code's
+    raises `SchemaVersionError` (a downgrade fails loudly). Tables per the
+    plan's DDL: `runs(run_id PK, git_sha, semantics, config_json)` and
+    `suggestions(... PRIMARY KEY(run_id,item_id)) WITHOUT ROWID` with
+    `run_id REFERENCES runs(run_id)`. `ge_offers`/`flip_overrides` DDL lives
+    here too (unchanged from the old offers.py, `IF NOT EXISTS`, so opening
+    journal.db from the tradelog stores never clobbers runs/suggestions). NO
+    secondary indexes anywhere (row counts are dozens). `insert_run` uses
+    `ON CONFLICT(run_id) DO NOTHING` (a re-run in the same second reuses the
+    row). API: `insert_run`/`get_run`/`all_runs`/`insert_suggestions`/
+    `load_suggestions`.
+  - `migrate_journal(source_db_path, journal_path)` — one-shot, idempotent.
+    Backfills the 9 historical `runs` from the hardcoded `HISTORICAL_RUNS`
+    table (7 × semantics-1, 1 × semantics-3, 1 × semantics-4; sentinel
+    `git_sha='(pre-migration)'`, `config_json='{}'`). ASSERTS the source's
+    per-run column pattern (`4 ⇔ sell_window_hours NOT NULL`, `3 ⇔ p_buy_lcb
+    NOT NULL`, else `1`) AND the exact run set match the table BEFORE writing
+    anything (mismatch → `MigrationError`, journal.db never created). Writes
+    `runs` BEFORE `suggestions`. Copies `suggestions` VALUE-PRESERVING per
+    Rule 6 by COLUMN NAME (`run_ts` → `run_id`, same value; old/new column
+    SETS identical, ORDER differs), then ASSERTS every non-renamed column
+    byte-equal and `run_id == run_ts` for every migrated row. Moves
+    `ge_offers`/`flip_overrides` if present (absent today → created empty).
+    Returns a reconciliation dict.
+- `flip migrate-journal` CLI command (`cli.py`, `name="migrate-journal"`):
+  thin wrapper over `journal.migrate_journal`; `--source` (default
+  `cfg.db_path`) / `--journal` (default `cfg.journal_path`); prints a rich
+  reconciliation table. Kept small/self-contained so it survives the Phase-4
+  cli rewrite.
+- `flip/store.py` slimmed: added the DERIVED coverage/missing path
+  (`derived_coverage_summary`, `derived_missing_windows`, `_present_windows`)
+  computing coverage from `five_minute` directly
+  (`... GROUP BY ts HAVING COUNT(*) >= MIN_WINDOW_ROWS`) with NO
+  `collected_windows` bookkeeping. `MIN_WINDOW_ROWS = 1` is now a store
+  constant (was the `min_window_rows` knob). The old `collected_windows`-based
+  `coverage_summary`/`missing_windows` and the `suggestions`-table
+  `insert_suggestions`/`load_suggestions` are marked VESTIGIAL and left
+  unchanged (branch-green — still read by the not-yet-rewritten
+  cli/grade/backtest).
+- `flip/tradelog/` (new package): `offers.py`, `matching.py`, `web.py` moved
+  in via `git mv` (+ `__init__.py`). DB REWIRE: `OfferStore`/`OverrideStore`
+  default to `DEFAULT_JOURNAL_PATH = "data/journal.db"` (was `market.db`);
+  their DDL is now imported from `flip.journal` (`GE_OFFERS_SCHEMA`,
+  `FLIP_OVERRIDES_SCHEMA`) so there is one copy. `web.create_app`'s `db_path`
+  defaults to the journal path. `matching.py` FIFO logic byte-unchanged (only
+  `.config`→`..config`, `.tax`→`..tax` relative-import fixes). `cli web`
+  now resolves `db = db_path or cfg.journal_path` and imports from
+  `flip.tradelog.*`.
+- Importers updated to `flip.tradelog.*`: `cli.py` and tests
+  `test_offers`/`test_matching`/`test_web_flips`/`test_web_overrides`/
+  `test_overrides`/`test_tax`.
+- Tests (new files): `tests/test_journal.py` (15), `tests/test_store_derived.py`
+  (12), `tests/test_tradelog_wiring.py` (4) = **31 new tests**.
+
+**Reconciliation table** (migration on a COPY of the baseline snapshot;
+identical on the second, idempotent run):
+
+| metric | value |
+|---|---|
+| suggestions in (source) | 48 |
+| suggestions out (journal) | 48 |
+| runs created | 9 (7 × sem 1, 1 × sem 3, 1 × sem 4) |
+| ge_offers moved | 0 (source had none → created empty) |
+| flip_overrides moved | 0 (source had none → created empty) |
+
+**Derived-coverage numbers** (divergence #8, verified on the frozen snapshot):
+derived `window_count` = **2,783** (== golden 2,786 − 3 phantom
+`row_count=0` windows), `expected_window_count` = **7,038**, `row_count` =
+**4,395,081**. The legacy `coverage_summary` still reports 2,786 (unchanged),
+so the golden `coverage.txt` is untouched this phase.
+
+**Deviations from plan**: none material. Notes:
+- The tradelog stores open journal.db with a lightweight `_SqliteStore` (its
+  own `IF NOT EXISTS` DDL for just `ge_offers`/`flip_overrides`), NOT through
+  `Journal` — so they do NOT set `foreign_keys=ON` and do NOT create
+  runs/suggestions. This is correct: they never touch those tables, and the
+  DDL is a single copy imported from `flip.journal`. `runs`/`suggestions` are
+  created by `Journal`/`migrate_journal`.
+- `cli web`'s flag is still spelled `--db-path` (now resolving to
+  `cfg.journal_path`); the plan renames it to `--journal-path` in Phase 4.
+
+**Verified**:
+- `uv run pytest`: **417 passed** (was 386; +31, 0 deleted; well above the 265
+  floor).
+- `git diff 839c95f -- flip/model.py flip/pipeline.py`: **empty** (untouched).
+- `flip migrate-journal` on a snapshot copy: clean **48 → 48** reconciliation,
+  9 runs; identical on a second run (idempotent). Verified via the CLI and
+  directly.
+- foreign_keys orphan rejection (IntegrityError); `user_version` downgrade
+  guard (SchemaVersionError); `insert_run` ON CONFLICT DO NOTHING preserves the
+  first row; no secondary indexes; Rule-6 byte-equality across all 48 rows
+  (`run_id == run_ts`, every other column identical); column-pattern assertion
+  passes on real data AND raises on a doctored mismatch (writing nothing) and
+  on a missing run; derived coverage == 2783/7038/4,395,081 and is exactly 3
+  below the legacy count; `--strict`/gap path works on derived gaps; the
+  tradelog stores + web app open journal.db (server-starts smoke green).
+
+**Handoff notes for Phase 4**:
+- **Vestigial store methods deferred to Phase 4** (delete once their last
+  legacy reader is rewritten, then drop `collected_windows`/`suggestions` from
+  `SCHEMA` in store.py): `MarketStore.coverage_summary` (collected_windows —
+  reader: `cli._print_status`, `backtest._run`), `MarketStore.missing_windows`
+  (collected_windows — reader: `cli._collect`/`_print_status`),
+  `MarketStore.insert_suggestions` (reader: `cli run`),
+  `MarketStore.load_suggestions` (reader: `grade.grade_all`). `insert_window`'s
+  `collected_windows` write also goes when the table is dropped. Phase 4's
+  collect/status path should call `derived_coverage_summary`/
+  `derived_missing_windows` instead — note the deliberate 2786→2783 shift
+  (divergence #8) will change the `flip collect --status` golden by −3 windows;
+  attribute it to #8 in the Phase 5 parity report.
+- **`migrate-journal` must survive the cli rewrite** — keep it as a verb; its
+  logic is in `flip.journal.migrate_journal`, so the cli wrapper is disposable.
+  At merge (Phase 5) run it against the LIVE `market.db`: the live DB has grown
+  past the snapshot, so the hardcoded 48-row total will be wrong — assert only
+  the invariant suggestions-in == suggestions-out there, per the plan.
+- **tradelog import paths** are now `flip.tradelog.offers` /
+  `flip.tradelog.matching` / `flip.tradelog.web`. `cli run` should journal via
+  `flip.journal.Journal` (insert the `runs` row with git sha + `SEMANTICS`
+  (=5) + config snapshot FIRST, then `insert_suggestions`) rather than
+  `MarketStore.insert_suggestions`. `SEMANTICS = 5` is NOT yet defined in code
+  — Phase 4 introduces it (plan Definitions).
+- `Config.min_window_rows`/`backfill_hours` remain transitional fields (still
+  read by `cli._collect`/`_print_status`); Phase 4 removes them with the
+  legacy collect path. `store.MIN_WINDOW_ROWS` is the replacement constant.
+
+---

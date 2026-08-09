@@ -8,8 +8,8 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from flip.offers import OfferStore, import_offers, parse_plugin_json
-from flip.web import create_app
+from flip.tradelog.offers import OfferStore, import_offers, parse_plugin_json
+from flip.tradelog.web import create_app
 
 from conftest import plugin_json as _plugin
 from conftest import plugin_offer as _offer

@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from flip.offers import (
+from flip.tradelog.offers import (
     OfferImportError,
     OfferStore,
     import_offers,

@@ -12,7 +12,7 @@ from datetime import datetime
 
 import pytest
 
-from flip.matching import (
+from flip.tradelog.matching import (
     MatchedLot,
     TaxRules,
     Unmatched,

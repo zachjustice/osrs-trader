@@ -485,7 +485,8 @@ def web(
     port: int = typer.Option(8000, help="Bind port"),
     db_path: str = typer.Option(
         None, "--db-path",
-        help="SQLite DB path (overrides config.db_path; default data/market.db)"),
+        help="Journal DB path (overrides config.journal_path; default "
+             "data/journal.db). Phase 4 renames this to --journal-path."),
     plugin_file: str = typer.Option(
         None, help="Path to the Flipping Utilities live JSON "
                     "(default ~/.runelite/flipping/manysmolbear.json)"),
@@ -497,17 +498,63 @@ def web(
     """Start the flip trade-log web app (FastAPI + built React SPA)."""
     import uvicorn
 
-    from .offers import DEFAULT_BACKUP_PATH, DEFAULT_LIVE_PATH
-    from .web import create_app
+    from .tradelog.offers import DEFAULT_BACKUP_PATH, DEFAULT_LIVE_PATH
+    from .tradelog.web import create_app
 
     cfg = _config(config, None, None, None)
-    db = db_path or cfg.db_path  # explicit --db-path wins over config
+    # The offer/override ledgers live in journal.db (Rule 6); explicit
+    # --db-path wins over config.journal_path.
+    db = db_path or cfg.journal_path
     live = plugin_file or DEFAULT_LIVE_PATH
     backup = DEFAULT_BACKUP_PATH if backup_file is None else (backup_file or None)
 
     web_app = create_app(db_path=db, live_path=live, backup_path=backup, config=cfg)
     console.print(f"[dim]Serving on http://{host}:{port} — plugin file: {live}[/dim]")
     uvicorn.run(web_app, host=host, port=port)
+
+
+@app.command(name="migrate-journal")
+def migrate_journal_cmd(
+    config: str = typer.Option(None, "--config", "-c", help="YAML config file"),
+    source: str = typer.Option(
+        None, "--source",
+        help="Source DB to migrate FROM (default config.db_path / data/market.db)"),
+    journal: str = typer.Option(
+        None, "--journal",
+        help="Destination journal DB (default config.journal_path / data/journal.db)"),
+):
+    """One-shot, idempotent migration of the old market.db journal + operator
+    ledgers into journal.db.
+
+    Backfills the 9 historical `runs` (semantics from the column evidence),
+    copies `suggestions` value-preserving (run_ts -> run_id), and moves
+    `ge_offers`/`flip_overrides` if present. Re-running produces identical
+    counts with no duplicate rows. Prints a reconciliation table.
+    """
+    from .journal import migrate_journal
+
+    cfg = _config(config, None, None, None)
+    src = source or cfg.db_path
+    dst = journal or cfg.journal_path
+    recon = migrate_journal(src, dst)
+
+    table = Table(title=f"migrate-journal: {src} → {dst}")
+    table.add_column("metric"); table.add_column("value", justify="right")
+    table.add_row("suggestions in (source)", f"{recon['suggestions_in']:,}")
+    table.add_row("suggestions out (journal)", f"{recon['suggestions_out']:,}")
+    table.add_row("runs created", f"{recon['runs_created']:,}")
+    table.add_row(
+        "ge_offers moved",
+        f"{recon['offers_moved']:,}" + ("" if recon["source_had_offers"] else " (source had none → empty)"))
+    table.add_row(
+        "flip_overrides moved",
+        f"{recon['overrides_moved']:,}" + ("" if recon["source_had_overrides"] else " (source had none → empty)"))
+    console.print(table)
+    ok = recon["suggestions_in"] == recon["suggestions_out"]
+    console.print(
+        f"[green]Reconciled: {recon['suggestions_in']} → {recon['suggestions_out']} "
+        f"suggestions, {recon['runs_created']} runs.[/green]" if ok else
+        f"[red]MISMATCH: {recon['suggestions_in']} in vs {recon['suggestions_out']} out.[/red]")
 
 
 if __name__ == "__main__":

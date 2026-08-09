@@ -3,6 +3,12 @@
 `flip web` starts this app, which imports the Flipping Utilities plugin JSON
 (live + backup) into `ge_offers` on startup and then serves both the API and
 the built React SPA (web/dist) at `/`.
+
+Phase 3 (plans/rewrite.md): the offer/override tables live in `data/journal.db`
+(the irreplaceable operator record), so `create_app`'s `db_path` defaults to
+`DEFAULT_JOURNAL_PATH`. `flip web` passes `cfg.journal_path`. Pointing it at
+`market.db` (the old default) would silently create empty tables in the wrong
+file and orphan the migrated rows.
 """
 
 from __future__ import annotations
@@ -13,10 +19,11 @@ from pathlib import Path
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
 
-from .config import Config
+from ..config import Config
 from .matching import TaxRules, build_timeseries, filter_lots, match_offers, rank_items, summarize
 from .offers import (
     DEFAULT_BACKUP_PATH,
+    DEFAULT_JOURNAL_PATH,
     DEFAULT_LIVE_PATH,
     VALID_OVERRIDES,
     OfferImportError,
@@ -31,7 +38,7 @@ WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 
 
 def create_app(
-    db_path: str = "data/market.db",
+    db_path: str = DEFAULT_JOURNAL_PATH,
     live_path: str = DEFAULT_LIVE_PATH,
     backup_path: str | None = DEFAULT_BACKUP_PATH,
     config: Config | None = None,

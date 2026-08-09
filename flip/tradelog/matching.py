@@ -46,8 +46,8 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from .config import Config
-from .tax import DEFAULT_EXEMPT_IDS, ge_tax
+from ..config import Config
+from ..tax import DEFAULT_EXEMPT_IDS, ge_tax
 
 # States whose qty_filled is a real, completed fill that participates.
 _PARTICIPATING_STATES = frozenset(
