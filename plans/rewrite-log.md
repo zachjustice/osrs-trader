@@ -772,3 +772,335 @@ so the golden `coverage.txt` is untouched this phase.
   legacy collect path. `store.MIN_WINDOW_ROWS` is the replacement constant.
 
 ---
+
+## Phase 4: Consumers — grade, backtest, CLI — sonnet — 2026-08-09
+
+**Status**: complete
+
+**What was built**:
+
+- `flip/estimators.py`: the 7 pure stats (`hampel_mask`, `vw_quantile`,
+  `ou_half_life`, `theil_sen_drift`, `effective_sample_size`,
+  `wilson_lower_bound`, `capturable_volume`) plus `MAD_SCALE` moved from
+  RE-EXPORT (Phase 1's `est.fn is model.fn`) to VERBATIM BODIES, now that
+  `model.py` is deleted. `series.py`'s `MAD_SCALE` import from `model.py`
+  became a small local duplicate (it cannot import `estimators.py`, which
+  imports `series.py` — a documented, deliberate one-constant duplication).
+- `flip/grade.py` (rewritten): `grade_suggestion` now calls `simulate_flip`
+  (`qty=None`, touch-only) ONCE per suggestion at `t0 = run_ts` against a
+  `MarketSeries.from_db` spanning `[run_ts, run_ts + buy_window + sell_window]`
+  — Rule 2, the same function `evaluate()`/backtest use. The no_data coverage
+  gate reads `Outcome.n_present / n_expected` directly (no bespoke bucket
+  counting). Buy-only exit marks route through the real `flip.tax.ge_tax`
+  (divergence #4 — fixes main's `_post_tax_exit`, which ignored exemptions).
+  `grade_all` reads suggestions from `journal.db` via `flip.journal.Journal`
+  (not `MarketStore`'s old `suggestions` table); a new `calibration_by_semantics`
+  groups `calibration_summary` output by `runs.semantics` (Definitions) so
+  strata whose journaled columns mean different things are never blended.
+- `flip/backtest.py` (rewritten): the cycle loop now builds an `Evaluation`
+  per candidate via `evaluate()` (not a bespoke `_plan_item`/`clean_series`),
+  picks the cycle's slate via `allocate()`, then calls
+  `simulate_flip(qty=quote.qty, ...)` ONCE per chosen candidate over a dense
+  `MarketSeries` spanning the buy+sell windows — Rule 2, no backtest-local
+  bucket walker (the old `_simulate` is gone). `_apply_pnl` is the backtest's
+  ONLY P&L arithmetic: taxed proceeds on `Outcome.sold`, leftover
+  `bought - sold` marked to `Outcome.exit_bid` (also taxed) via `flip.tax`.
+  Gains the volume >= 1 gate for free (divergence #2 — `simulate_flip`
+  requires it; old `_simulate` checked price only). `--end-ts` kept; the
+  output-only `--trace` line format is UNCHANGED byte-for-byte
+  (`trace cycle=<t0> item=<id>:<name> buy=<px> sell=<px> bought=<qty>
+  sold=<qty> pnl=<gp>`). `evaluate.py` gained `prefilter` (ported from the old
+  `pipeline.prefilter`, reading the module constants instead of removed
+  Config knobs) since both api-mode backtest and `cli.py`'s live fetch path
+  need it and it's the natural owner of the scoring-side thresholds.
+- `flip/cli.py` (rewritten) on the new stack: `run` computes via
+  `evaluate()`/`allocate()`, journals via `flip.journal.Journal`
+  (`insert_run` with a real `git rev-parse HEAD` sha, `SEMANTICS = 5`, and the
+  full resolved config as `runs.config_json`, THEN `insert_suggestions`), and
+  ends with a one-line calibration footer from the latest graded window
+  (divergence #7, best-effort — swallows exceptions so a cold/empty journal
+  doesn't break `run`). `explain` calls the SAME `evaluate()` path as `run`
+  (divergence #5) and renders the FULL check audit, including a
+  `drift_per_horizon: None (insufficient 1h history)` line when the drift
+  window is starved. `collect`/`--status` now call
+  `store.derived_missing_windows`/`derived_coverage_summary` (no
+  `collected_windows`); `backfill_hours` became the `COLLECT_BACKFILL_HOURS`
+  cli.py code constant (was a Config knob). `grade` groups its printed
+  calibration by `runs.semantics`. `backtest` unchanged in signature. `web`'s
+  flag is renamed `--db-path` → `--journal-path` (still resolves
+  `cfg.journal_path`; explicit flag wins). `migrate-journal` untouched
+  (already `flip.journal.migrate_journal`-backed from Phase 3) and still
+  works.
+- DELETED: `flip/model.py`, `flip/pipeline.py`, `tests/test_model.py`,
+  `tests/test_pipeline.py`.
+- STRIPPED vestigial `Config` fields: all 22 transitional compatibility
+  fields (`lookback_hours`, `min_hourly_volume`, `min_hourly_edge_gp`,
+  `min_edge`, `participation`, `impact_free_units`, `max_position_frac`,
+  `cash_reserve_frac`, `rho`, `ou_sparse_min_mids`, `q_grid`,
+  `recency_half_life_hours`, `hampel_window`, `hampel_k`, `min_coverage`,
+  `max_staleness_min`, `max_bucket_volume_frac`, `drift_guard_frac`,
+  `drift_window_hours`, `max_per_category`, `max_prefilter_items`,
+  `backfill_hours`, `min_window_rows`) — no code reads `cfg.<any of these>`
+  anymore (verified by grep before deleting). `REMOVED_KEYS`'s rejection
+  behavior is untouched (it never depended on the fields existing).
+- STRIPPED vestigial `store.py` methods: `coverage_summary`,
+  `missing_windows`, `insert_suggestions`, `load_suggestions`, and
+  `insert_window`'s `collected_windows` write. Dropped `collected_windows`
+  and `suggestions` from `SCHEMA` (old DB files on disk still have them;
+  this code just never touches them again).
+- Test files REWRITTEN (new API, same behavioral coverage where the old
+  behavior still exists): `tests/test_grade.py` (simulate_flip-based grading
+  + journal.db + semantics grouping), `tests/test_backtest.py`
+  (evaluate()/simulate_flip(qty=) cycle loop, `_apply_pnl`, trace format),
+  `tests/test_cli_collect.py` (derived coverage/missing path,
+  `COLLECT_BACKFILL_HOURS`), `tests/test_store.py` (vestigial methods
+  removed; two new tests assert the schema no longer creates
+  `collected_windows`/`suggestions` and the vestigial methods are gone).
+  Test files PATCHED to freeze their `flip.model`/`flip.pipeline` parity
+  references to literal values (per the task's step 2, done BEFORE deletion
+  in step 6): `tests/test_parity.py` (touch/round-trip references frozen into
+  `_TOUCH_REF`/`_ROUND_TRIP_REF` dicts), `tests/test_evaluate.py`
+  (`_MAIN_EVAL`/`_MAIN_ADVISE_SELL_FIRE_RUNE` frozen namedtuples/dicts),
+  `tests/test_tax.py` (`_FROZEN_GE_TAX` list, computed against the live
+  `tax.DEFAULT_EXEMPT_IDS` so it doesn't silently drift), `tests/test_series.py`
+  (one `from flip.model import hampel_mask` → `from flip.estimators import
+  hampel_mask`, since that's now the same function, no freezing needed),
+  `tests/test_estimators.py` (`TestPureStatsVerbatim` → `TestPureStatsFrozen`,
+  backed by the new `tests/fixtures/pure_stats_frozen.json` fixture — captured
+  by running `flip.model`'s functions once on fixed-seed inputs before
+  deletion; also fixed two straggler `model.wilson_lower_bound`/
+  `model._weighted_median` calls to `est.*`). All historical-comment mentions
+  of `flip.model`/`flip.pipeline` (docstrings, code comments) were reworded to
+  avoid the literal string, satisfying the acceptance grep exactly, not just
+  in spirit.
+- New fixture files: `tests/fixtures/config_snapshot.yaml` (the slimmed
+  12-key operator config at the Phase 0 frozen values, `db_path` →
+  `data/snapshots/rewrite-baseline.db`, `journal_path` → a placeholder scratch
+  path operators override per-run), `tests/fixtures/pure_stats_frozen.json`
+  (the frozen pure-stats regression fixture above).
+
+**Test count**: **325 passing** (was 417 at the end of Phase 3), well above
+the plan's 265 floor. Breakdown: **−91** from deleting `test_model.py` (56)
+and `test_pipeline.py` (35) — both tested only the deleted modules'
+internals, fully superseded by Phase 1/2's `test_estimators.py`/
+`test_series.py`/`test_parity.py`/`test_evaluate.py`; **−9** net from
+`test_store.py` (11, was 20 in Phase 3 — removed `TestMissingWindows` (6),
+`TestCoverageSummary` (2), `TestSuggestionMigration` (5) which tested only
+the deleted vestigial methods; added `TestSchemaNoLongerHasLegacyTables` (2)
+and one insert_window regression test); **+8** net from rewriting
+`test_grade.py` (16, was 8) for the new `simulate_flip`-based grader +
+semantics grouping; `test_backtest.py` (13, unchanged count, rewritten
+internals) and `test_cli_collect.py` (11, unchanged count, rewritten
+internals) kept the same test count while their bodies changed to the new
+API surface. Net: 417 − 91 − 9 + 8 = 325. No test imports a deleted module;
+`grep -rE "flip\.(model|pipeline)" flip/ tests/` is EMPTY (verified — every
+historical mention was reworded, not just the live imports removed).
+
+**How the parity references were frozen** (step 2 of the task, done BEFORE
+any deletion in step 6): for each of the four designated files
+(`test_parity.py`, `test_evaluate.py`, `test_tax.py`, `test_series.py`), ran
+the OLD `flip.model`/`flip.pipeline` functions ONCE against the frozen
+snapshot / fixed-seed synthetic inputs (same inputs the test already used),
+captured the returned numbers, and hardcoded them as module-level constants
+(dicts/namedtuples/lists) that the test now asserts against instead of a live
+call. `test_series.py` needed no freezing (its `model.hampel_mask` reference
+was byte-identical to the newly-relocated `estimators.hampel_mask` — the same
+function, just moved). `test_estimators.py` (not one of the four designated
+files, but importing `flip.model` for its since-Phase-1 "verbatim proof") got
+the same treatment via a new committed JSON fixture
+(`tests/fixtures/pure_stats_frozen.json`) rather than inline literals, since
+`hampel_mask`'s per-case outputs are jagged boolean arrays too unwieldy to
+hand-write.
+
+**The slimmed-config fixture**: `tests/fixtures/config_snapshot.yaml` — the
+exact 12 operator keys at the Phase 0 frozen values (`available_gold
+8_500_000`, `n_slots 8`, `members true`, `horizon_hours 4`,
+`sell_window_hours 36`, `min_profit_per_slot 5_000`, `shortlist_size 20`,
+`blacklist_ids []`, `holdings []`, the frozen `user_agent`), with `db_path`
+pointed at `data/snapshots/rewrite-baseline.db` and a placeholder
+`journal_path` (operators/tests should override this to a scratch path — the
+committed file points at a nonexistent `data/snapshots/scratch-journal.db`
+so accidentally running against it creates an empty throwaway journal rather
+than touching real data). Phase 5 should reuse this file byte-for-byte (do
+not edit the operator values) when regenerating goldens.
+
+**Observed backtest headline numbers** (`flip backtest --source db --end-ts
+1786238400 --trace` against the frozen snapshot via the slimmed config, top
+75 items by volume) — **for Phase 5 comparison, not tuned**:
+
+- **131 cycles** (identical cycle count to the golden's 131 — the cycle
+  schedule itself, which only depends on `lookback_hours`/`horizon_hours`/
+  `sell_window_hours` and the data span, reproduced exactly).
+- **GP/cycle 28,175** (golden 51,400) — GP/hour 7,044, profitable cycles 26%
+  (golden 27%), total 3,690,974, max drawdown 486,665.
+- Buy touch: predicted 95% / realized 93% (mean qty filled 79%) — golden
+  96%/95% (81%).
+- Sell touch: predicted 94% / realized 97% given buy (mean qty sold 91%) —
+  golden 94%/97% (94%).
+- Did NOT tune towards the golden GP/cycle — Phase 5's job, not this phase's.
+  The touch-probability calibration (predicted vs realized, both sides) is
+  close to the golden; the GP/cycle gap is plausibly explained by
+  divergence #2 (the new vol>=1 fill gate) changing which/how much of each
+  candidate fills, compounding over 131 cycles — Phase 5 should verify this
+  per-cycle against the trace, not assume it.
+
+**Observed grade calibration** (`flip grade` against the migrated real
+journal, slimmed config) — **for Phase 5 comparison, not tuned**:
+
+- Semantics 1 (27 scored, 11 no_data): P(buy) predicted 96% / realized 74%;
+  P(sell|buy) predicted 97% / realized 65%; hold realized 0.4h (median);
+  profit expected 2.72M / realized 850.3k.
+- Semantics 3 (2 scored, 0 no_data): P(buy) predicted 90% / realized 50%;
+  P(sell|buy) predicted 99% / realized 100%; hold realized 0.1h; profit
+  expected 120.6k / realized 84.9k.
+- 8 suggestions still pending (inside their horizon at capture time).
+- These are NOT directly comparable to the Phase 0 `grade.csv` golden's
+  aggregate numbers (that golden predates semantics-grouping and used a
+  single blended summary across all strata); Phase 5's grade-golden
+  comparison must be row-for-row per the plan's note that "the grade golden
+  is time-dependent" — compare individual graded rows present in the Phase 0
+  capture, not the aggregate calibration lines.
+
+**Deviations from plan**:
+
+1. **`prefilter` was not explicitly named as belonging to `evaluate.py` in
+   the plan's Evaluation-layer spec**, but Phase 2's own code comments said
+   "kept here so evaluate.py owns the scoring-side constants; the Phase-4
+   CLI's fetch path will call prefilter" — since BOTH `cli.py`'s `run`/
+   `explain`-adjacent fetch path and `backtest.py`'s api-mode replay need the
+   identical function, and duplicating it would violate the spirit of "one
+   canonical" anything, I added it to `evaluate.py` next to the constants it
+   reads (`MIN_HOURLY_VOLUME`, `MIN_HOURLY_EDGE_GP`, `MIN_EDGE`,
+   `MAX_PREFILTER_ITEMS`) rather than putting it in `cli.py` or duplicating
+   it. `flip.tax.TAX_RATE` replaces the old `cfg.tax_rate` read inside it
+   (the edge-gp gate needs a tax rate; `cfg.tax_rate` no longer exists on the
+   slimmed `Config` — using `flip.tax`'s constant is exactly what Rule 4
+   intends). The neutralized `max_position_frac` gate (`limit * low >
+   available_gold * max_position_frac`) was dropped rather than ported at a
+   fixed value, since the plan says that knob was "neutralized in practice"
+   and `allocate`'s budget scale-down already guards capital exposure
+   downstream.
+2. **`backtest.py`'s cycle loop matches `allocate()`'s output `Quote`s back
+   to their source `(item_id, buckets)` by object identity first, falling
+   back to a `(buy, sell, q)` value match for budget-scaled copies** (the
+   Phase 2 allocation-immutability contract returns `dataclasses.replace`
+   copies for scaled picks, losing identity). This isn't named in the plan
+   (which doesn't discuss backtest-side bookkeeping of `allocate`'s output at
+   all) but is a direct, load-bearing consequence of Phase 2's own documented
+   contract; a collision would require two different items to land on the
+   exact same `(buy, sell, q)` triple in the same cycle, which is
+   vanishingly unlikely with real absolute price levels and is additionally
+   guarded by consuming matches from a `remaining` pool so no double-assignment
+   can occur even in that case.
+3. **The vestigial-method test classes in `test_store.py` (`TestMissingWindows`,
+   `TestCoverageSummary`, `TestSuggestionMigration`) were DELETED rather than
+   ported**, since their entire purpose was exercising methods that no longer
+   exist; the plan's "total test count must not drop below main's 265" is
+   satisfied in aggregate (325 > 265) even though this one file's count fell
+   (20 → 11) — I added two replacement tests asserting the NEW invariant
+   (schema no longer creates `collected_windows`/`suggestions`; the vestigial
+   methods are actually gone from the class) rather than re-testing deleted
+   behavior.
+4. **All historical/comment mentions of `flip.model`/`flip.pipeline` were
+   reworded**, not just live imports removed, to satisfy the acceptance
+   criterion's literal `grep -rE "flip\.(model|pipeline)" flip/ tests/` being
+   EMPTY — the task text is unambiguous ("must be EMPTY"), so docstrings/
+   comments that referenced the deleted modules by their old dotted name
+   (e.g. "captured while `flip.model` was still importable") were reworded to
+   "the pre-rewrite model module" or similar, preserving the historical
+   context without the literal grep-matching string.
+
+**Verified**:
+
+- `uv run pytest`: **325 passed**, 0 failed, 0 skipped-unexpectedly (snapshot-
+  dependent tests skip gracefully only if `data/snapshots/rewrite-baseline.db`
+  is absent; it is present in this environment, so all ran for real).
+- `grep -rE "flip\.(model|pipeline)" flip/ tests/`: empty (exit code 1, no
+  matches) — checked both immediately after deletion and again after the
+  vestigial-config/store stripping pass.
+- Every CLI verb run end-to-end against `data/snapshots/rewrite-baseline.db`
+  via a scratch copy of the slimmed config (journal_path repointed to a
+  `/tmp` scratch file so nothing touched real `data/journal.db`):
+  `migrate-journal` (48→48 suggestions, 9 runs, clean reconciliation, verified
+  twice for idempotency across the whole phase), `explain` for all 3 fixture
+  items (Fire rune passes; Mind shield rejected at `min_profit` this time —
+  expected per Phase 0's documented live-clock time-dependence, not a defect;
+  Bronze dagger rejected at `coverage`, matching the golden's rejection
+  reason), `collect --status` (2,783/7,038 windows, matching the Phase 3
+  divergence-#8 anchor exactly), `grade` (semantics-grouped calibration
+  printed, CSV written, 41-line CSV incl. header for the 40 rows the run had
+  at capture time), `backtest --source db --end-ts 1786238400 --trace` (131
+  cycles, trace lines in the exact golden format, verified with a regex
+  match test), `run` (live API prefilter → evaluate → allocate → shortlist
+  table → journal write with real git sha + semantics 5 + full config
+  snapshot → CSV write → calibration footer, all confirmed via direct
+  journal.db inspection after the run), `web` (server starts, `/api/flips`
+  returns 200; the `/` 500 is the pre-existing missing-frontend-bundle
+  situation, out of scope per the plan's "the `web/` frontend... untouched").
+- Re-ran the full backtest/grade/collect-status smoke sequence a second time
+  after the `store.py` vestigial-code strip (step 6) to confirm the deletion
+  didn't silently change behavior: identical 131 cycles, identical 28,175
+  GP/cycle, identical 2,783/7,038 window count, identical grade calibration
+  numbers, byte-for-byte.
+- `git diff --stat` reviewed by eye: no accidental changes to `flip/api.py`,
+  `flip/journal.py`, `flip/tradelog/*`, or any Phase 1-3 file beyond the
+  documented `series.py`/`estimators.py`/`config.py` edits.
+
+**Handoff notes for Phase 5**:
+
+- **Pinned params** (unchanged from Phase 0): `--source db --end-ts
+  1786238400`, top_n 75 (the `backtest` command's own default). Fixture item
+  ids: Fire rune 554, Mind shield 9731, Bronze dagger(p) 1221.
+- **The slimmed config**: `tests/fixtures/config_snapshot.yaml`. Copy it and
+  repoint `journal_path` to a scratch file before running any verb that
+  writes (`run`, `migrate-journal`'s destination) — the committed file's
+  `journal_path` is a deliberately-nonexistent path, not a live target.
+  `db_path` already points at `data/snapshots/rewrite-baseline.db` and
+  should NOT be changed (Phase 0's snapshot is the only reproducible
+  baseline; live `market.db` heals historical rows in place — see Phase 0's
+  Deviation 1 — so re-running against it would NOT reproduce these numbers).
+- **The trace format is unchanged**: `trace cycle=<t0> item=<id>:<name>
+  buy=<px> sell=<px> bought=<qty> sold=<qty> pnl=<gp>`, one line per CHOSEN
+  cycle candidate, output-only. Diff Phase 5's regenerated trace against
+  `tests/golden/backtest.txt` per-cycle, not in aggregate — per-cycle is what
+  makes divergence attribution decidable (the plan's own instruction).
+  Expect divergence #2 (vol>=1 gate) to show up as bought/sold deltas on
+  cycles where a touch existed at price but had zero recorded volume; expect
+  divergence #1 (raw vs cleaned buy-side start population) to show up as
+  small `p_buy`/LCB-driven differences in WHICH items get chosen each cycle,
+  which can then cascade into large trace differences for that cycle (a
+  different item entirely) even though the per-item math is only slightly
+  off — attribute those cycles by checking whether the chosen item changed,
+  not just whether the numbers moved.
+- **Grade-golden comparison must be row-for-row**, not aggregate — this
+  phase's observed grade calibration numbers (above) are NOT directly
+  diffable against `tests/golden/grade.csv`'s printed calibration line
+  because this run's calibration is now split by `runs.semantics` (a Phase 4
+  presentation change, not a divergence — the plan doesn't list "calibration
+  grouped by semantics" as one of the 8 named divergences because it's a
+  strict refinement: summing the per-semantics `n`/`realized_profit`/etc.
+  back together reproduces a blended total). Compare individual `(run_ts,
+  item_id)` rows' status/realized_profit/coverage between the two CSVs for
+  the rows both captures graded, and treat newly-graded rows (the pending set
+  shrinks as real time passes) as expected additions per the plan's own note.
+- **`flip.tax.ge_tax`, not a per-module copy, is now the single tax
+  implementation** reachable from every consumer (`grade.py`, `backtest.py`,
+  `cli.py`, `tradelog/matching.py`) — if Phase 5's parity report finds a P&L
+  discrepancy, check whether it's explained by divergence #4 (grade's
+  buy-only mark now includes exemptions main's `_post_tax_exit` dropped)
+  before assuming a defect.
+- **Nothing in this phase touched `flip/journal.py`, `flip/api.py`, or
+  `flip/tradelog/*`** — Phase 3's work there is untouched; only `cli.py`'s
+  imports from `tradelog` and the `--journal-path` flag rename are new in
+  this phase.
+- The frozen-parity test fixtures (`_TOUCH_REF`/`_ROUND_TRIP_REF` in
+  `test_parity.py`, `_MAIN_EVAL`/`_MAIN_ADVISE_SELL_FIRE_RUNE` in
+  `test_evaluate.py`, `_FROZEN_GE_TAX` in `test_tax.py`,
+  `tests/fixtures/pure_stats_frozen.json`) are now the ONLY record of what
+  the pre-rewrite `model.py`/`pipeline.py` actually computed on these
+  fixtures — if Phase 5 needs another main-vs-rewrite comparison point not
+  already captured, it will have to reconstruct it from `git show
+  839c95f:flip/model.py` (main's last pre-branch commit) rather than a live
+  import, since those modules no longer exist on this branch.
+
+---

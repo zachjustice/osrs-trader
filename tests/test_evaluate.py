@@ -1,10 +1,13 @@
-"""Phase 2 evaluation layer: flip.evaluate vs main's flip.pipeline.
+"""Phase 2 evaluation layer: flip.evaluate vs the pre-rewrite pipeline module.
 
-Parity is measured against main's ACTUAL evaluate_item / sizing / advise_sell
-(pipeline.py is still importable this phase) under the FROZEN effective config
-that produced the Phase 0 goldens. Components that are computed identically
-(levels/quantiles on cleaned data, net_unit/tax, size_qty) are asserted EXACT;
-tolerance is applied ONLY where the plan names a divergence:
+Phase 4 deleted the pre-rewrite pipeline/model modules, so the parity
+reference here is FROZEN LITERAL values captured by running the pre-rewrite
+module's ACTUAL evaluate_item / sizing / advise_sell once (while it was still
+importable) under the FROZEN effective config that produced the Phase 0
+goldens -- see ``_MAIN_EVAL`` / ``_MAIN_ADVISE_SELL`` below. Components that
+are computed identically (levels/quantiles on cleaned data, net_unit/tax,
+size_qty) are asserted EXACT; tolerance is applied ONLY where the plan names
+a divergence:
   - #1: fill probabilities score RAW buckets -> p_buy point matches, but its
         LCB / n_eff_buy differ slightly (raw vs cleaned start population).
   - #3: long-window (>12h) sell estimate uses to_1h().clean(), so the 1h OU
@@ -37,19 +40,62 @@ BRONZE_DAGGER = (1221, "Bronze dagger(p)", 70)  # rejected, ~no data
 
 Holding = namedtuple("Holding", ["id", "qty", "avg_cost"])
 
+# Frozen literal reference values, captured by running the pre-rewrite
+# pipeline module's ACTUAL evaluate_item(...) once per fixture under
+# frozen_cfg() before Phase 4 deleted that module. `now` is each fixture's own
+# rows[-1]["timestamp"] under the frozen snapshot -- reproduce by re-running
+# the same call on data/snapshots/rewrite-baseline.db if these ever need
+# regenerating (they must not drift; the snapshot is frozen).
+_MainEval = namedtuple(
+    "_MainEval",
+    ["now", "rejected", "q", "buy_price", "sell_price", "net_unit", "qty",
+     "p_fill_buy", "p_fill_sell", "n_eff_sell", "n_eff_buy",
+     "p_fill_buy_lcb", "expected_hold_h", "slot_hours", "e_profit"],
+)
+
+_MAIN_EVAL = {
+    554: _MainEval(
+        now=1786238400.0, rejected=None, q=0.1, buy_price=5, sell_price=6,
+        net_unit=1, qty=25000, p_fill_buy=1.0, p_fill_sell=0.368773219149566,
+        n_eff_sell=15.305555555555555, n_eff_buy=4.979166666666667,
+        p_fill_buy_lcb=0.832752613240418, expected_hold_h=10.0,
+        slot_hours=31.316235090932512, e_profit=5351.848744529379,
+    ),
+    9731: _MainEval(
+        now=1786238400.0, rejected=None, q=0.2, buy_price=33500,
+        sell_price=40846, net_unit=6530, qty=6, p_fill_buy=1.0,
+        p_fill_sell=1.0, n_eff_sell=7.977089302446559,
+        n_eff_buy=4.791666666666667, p_fill_buy_lcb=0.827338129496403,
+        expected_hold_h=2.0, slot_hours=7.787419157202084,
+        e_profit=28804.237304992505,
+    ),
+    1221: _MainEval(
+        now=1784652600.0, rejected="coverage", q=None, buy_price=None,
+        sell_price=None, net_unit=None, qty=None, p_fill_buy=None,
+        p_fill_sell=None, n_eff_sell=None, n_eff_buy=None,
+        p_fill_buy_lcb=None, expected_hold_h=None, slot_hours=None,
+        e_profit=None,
+    ),
+}
+
+# main's advise_sell(Holding(554, 5000, 4.0), ...) under frozen_cfg(), same
+# `now` as the FIRE_RUNE row above.
+_MAIN_ADVISE_SELL_FIRE_RUNE = dict(no_data=False, underwater=False, id=554, qty=5000)
+
 
 # --- frozen effective config (the config.yaml that produced the goldens) ----
 
 def frozen_cfg(**over) -> Config:
+    # The operator surface only (flip.config.OPERATOR_KEYS) plus the tax
+    # fields Config still carries for TaxRules construction. All the former
+    # strategy knobs (lookback_hours, min_hourly_volume, participation,
+    # min_coverage, etc.) are now module constants in flip.evaluate /
+    # flip.estimators / flip.series / flip.tax -- evaluate.py never reads
+    # cfg.<those keys> (Phase 2 note, confirmed by Phase 4's field removal).
     base = dict(
         available_gold=8_500_000, n_slots=8, members=True,
-        horizon_hours=4.0, sell_window_hours=36.0, lookback_hours=24.0,
-        min_hourly_volume=5, min_hourly_edge_gp=25_000, min_edge=0.02,
-        recency_half_life_hours=1.0, drift_window_hours=12.0,
-        participation=0.10, impact_free_units=8,
-        max_position_frac=1, cash_reserve_frac=0,
+        horizon_hours=4.0, sell_window_hours=36.0,
         min_profit_per_slot=5_000, shortlist_size=20,
-        min_coverage=0.10, ou_sparse_min_mids=24, max_staleness_min=60.0,
         tax_rate=0.02, tax_cap_per_item=5_000_000, tax_min_price=50,
         tax_exempt_item_ids=[13190],
     )
@@ -87,15 +133,12 @@ def _new_eval(fixture, cfg, now=None):
 
 
 def _main_eval(fixture, cfg, now):
-    """main's evaluate_item on the SAME rows (aggregate 1h the same way the
-    backtest does — a VWAP rollup of the same 5m data)."""
-    from flip.pipeline import clean_series, evaluate_item
-    from flip.backtest import _aggregate_1h
-    item_id, name, limit = fixture
-    rows = _load_rows(item_id)
-    cleaned = clean_series(rows, cfg, now=now)
-    item = {"id": item_id, "name": name, "limit": limit, "members": True}
-    return evaluate_item(item, cleaned, _aggregate_1h(rows), None, cfg, now=now)
+    """Frozen literal reference for main's evaluate_item on this fixture
+    (captured pre-Phase-4-deletion; see _MAIN_EVAL above). `cfg`/`now` are
+    accepted for call-site symmetry with the old live-call version but are
+    not used to recompute anything -- the frozen values are the golden."""
+    item_id, _name, _limit = fixture
+    return _MAIN_EVAL[item_id]
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +393,9 @@ class TestAllocateImmutability:
 
 class TestAdviseHolding:
     def test_structural_parity_with_advise_sell(self):
-        from flip.pipeline import advise_sell, clean_series
+        # Frozen reference: main's advise_sell(Holding(554, 5000, 4.0), ...)
+        # under frozen_cfg() (see _MAIN_ADVISE_SELL_FIRE_RUNE above).
+        old = _MAIN_ADVISE_SELL_FIRE_RUNE
         cfg = frozen_cfg()
         item_id, name, limit = FIRE_RUNE
         rows = _load_rows(item_id)
@@ -359,15 +404,13 @@ class TestAdviseHolding:
         meta = ev.ItemMeta(item_id, name, limit, True)
         holding = Holding(item_id, 5_000, 4.0)
         new = ev.advise_holding(meta, s5m, s5m.to_1h(), holding, cfg, now=now)
-        old = advise_sell(holding, {"id": item_id, "name": name},
-                          clean_series(rows, cfg, now=now), cfg, now=now)
         # net_unit (same cleaned levels + tax) and flags match EXACTLY.
         # p_fill_sell is divergence #6 (touch_within vs fill_probability), not
         # a numeric-parity target; just assert it's a valid probability.
-        assert new.no_data == old.no_data
-        assert new.underwater == old.underwater
+        assert new.no_data == old["no_data"]
+        assert new.underwater == old["underwater"]
         assert 0.0 <= new.p_fill_sell <= 1.0
-        assert new.id == old.id and new.qty == old.qty
+        assert new.id == old["id"] and new.qty == old["qty"]
 
     def test_no_data_holding(self):
         cfg = frozen_cfg()

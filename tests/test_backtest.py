@@ -1,13 +1,17 @@
-"""Backtest tests: canonical-event alignment with `evaluate_item`/`grade_suggestion`,
-per-plan sell windows, and db-mode integration."""
+"""Backtest tests (Phase 4 rewrite): cycle loop -> evaluate() -> ONE
+simulate_flip(qty=...) call per chosen candidate (Rule 2), db-mode
+integration, --end-ts pinning, and the --trace output format Phase 5 diffs
+against tests/golden/backtest.txt."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from flip.backtest import _aggregate_1h, _plan_item, _run, run_backtest
+from flip.backtest import _aggregate_1h, _apply_pnl, _run, run_backtest
 from flip.config import Config
+from flip.estimators import PARTICIPATION, simulate_flip
+from flip.series import MarketSeries
 from flip.store import BUCKET_SECONDS, MarketStore
 
 
@@ -32,13 +36,7 @@ def _cfg(**overrides) -> Config:
         n_slots=8,
         horizon_hours=4.0,
         sell_window_hours=8.0,
-        lookback_hours=24.0,
-        min_coverage=0.4,
         min_profit_per_slot=0,
-        participation=0.10,
-        q_grid=[0.10, 0.30, 0.50],
-        hampel_k=3.0,
-        ou_sparse_min_mids=8,
     )
     base.update(overrides)
     return Config(**base)
@@ -103,49 +101,76 @@ class TestAggregate1h:
         assert _aggregate_1h([]) == []
 
 
-class TestPlanItemUsesEvaluateItem:
-    def test_plan_matches_evaluate_item_rejection(self):
-        """_plan_item returns None for an item evaluate_item would reject
-        (e.g. no data), and a Candidate for one it accepts — same accept/
-        reject semantics as the live pipeline."""
-        base_ts = 1_700_000_000 - (1_700_000_000 % BUCKET_SECONDS)
+class TestApplyPnl:
+    """_apply_pnl turns a simulate_flip Outcome (with qty) into taxed P&L —
+    the backtest's only P&L arithmetic; the fill itself is simulate_flip's,
+    not backtest-local (Rule 2)."""
+
+    def _outcome(self, bought, sold, exit_bid=None):
+        from flip.estimators import Outcome
+        return Outcome(buy_touch_ts=1000, sell_touch_ts=None, hold_h=None,
+                       censored=False, n_present=1, n_expected=1,
+                       bought=bought, sold=sold, exit_bid=exit_bid)
+
+    def test_full_sell_taxed(self):
         cfg = _cfg()
-        item = {"id": 1, "name": "TestItem", "limit": 10_000}
+        outcome = self._outcome(bought=100, sold=100)
+        pnl = _apply_pnl(554, buy_price=10, sell_price=20, outcome=outcome,
+                         cfg=cfg, exempt=frozenset())
+        # tax = floor(20*0.02) = 0 (below tax_min_price 50 -> tax is actually 0
+        # since 20 < 50); net = 20 - 0 - 10 = 10/unit * 100 = 1000.
+        assert pnl == pytest.approx(1000.0)
 
-        hist = _mean_reverting_5m(24, base_ts)
-        now = hist[-1]["timestamp"] + BUCKET_SECONDS
-        cand = _plan_item(item, hist, [], cfg, now=now)
-        assert cand is not None
-        assert cand.buy_price > 0
-        assert cand.sell_price > cand.buy_price
-        assert cand.rejected is None
+    def test_leftover_marked_to_exit_bid(self):
+        cfg = _cfg()
+        outcome = self._outcome(bought=100, sold=60, exit_bid=18.0)
+        pnl = _apply_pnl(554, buy_price=10, sell_price=20, outcome=outcome,
+                         cfg=cfg, exempt=frozenset())
+        sold_pnl = 60 * (20 - 0 - 10)
+        leftover_pnl = 40 * (18.0 - 0 - 10)
+        assert pnl == pytest.approx(sold_pnl + leftover_pnl)
 
-        # No data at all -> evaluate_item rejects on has_data/coverage -> None.
-        cand_empty = _plan_item(item, [], [], cfg, now=now)
-        assert cand_empty is None
+    def test_no_buy_is_zero(self):
+        cfg = _cfg()
+        outcome = self._outcome(bought=0, sold=0)
+        pnl = _apply_pnl(554, buy_price=10, sell_price=20, outcome=outcome,
+                         cfg=cfg, exempt=frozenset())
+        assert pnl == 0.0
+
+    def test_leftover_without_exit_bid_not_marked(self):
+        # exit_bid is None (no raw bid observed in the sell window) -> the
+        # leftover contributes nothing (can't mark to a price that doesn't
+        # exist), only the sold portion counts.
+        cfg = _cfg()
+        outcome = self._outcome(bought=100, sold=60, exit_bid=None)
+        pnl = _apply_pnl(554, buy_price=10, sell_price=20, outcome=outcome,
+                         cfg=cfg, exempt=frozenset())
+        assert pnl == pytest.approx(60 * (20 - 0 - 10))
 
 
-class TestSequentialEventAlignment:
-    def test_sell_window_starts_after_buy_touch_not_at_cycle_start(self):
-        """The sell window must be sliced from the buy-fill bucket forward,
-        not from the cycle boundary — a late buy touch still gets its full
-        sell_window_hours, exactly like grade_suggestion's
-        `(buy_touch, buy_touch + sell_window]`."""
+class TestSimulateFlipIsTheOnlyFillWalker:
+    """Rule 2: backtest fills are simulate_flip(qty=...) calls, not a
+    backtest-local bucket walker. Confirm the qty fill on a hand-built series
+    matches simulate_flip's own documented semantics (partial fill, leftover
+    exit_bid) — a regression guard that nothing reintroduces a second walker."""
+
+    def test_qty_fill_and_leftover(self):
         base_ts = 1_700_000_000 - (1_700_000_000 % BUCKET_SECONDS)
-        cfg = _cfg(sell_window_hours=2.0, horizon_hours=4.0, lookback_hours=24.0,
-                   min_profit_per_slot=0)
-        item = {"id": 1, "name": "TestItem", "limit": 10_000}
-        # lookback(24) + horizon(4) + sell_window(2) = 30h minimum; generous margin.
-        hist = _mean_reverting_5m(40, base_ts)
-        db_path_series = {1: hist}
-
-        # Run the full replay and check the printed report exists with a
-        # sensible buy/sell touch report (smoke: the mechanism runs end to end).
-        console = RecordConsole()
-        by_id = {1: item}
-        series_1h = {1: _aggregate_1h(hist)}
-        _run(db_path_series, series_1h, by_id, cfg, console, note="test")
-        assert "Cycles:" in console.text
+        n = 20
+        bid = np.full(n, np.nan)
+        ask = np.full(n, np.nan)
+        bid_vol = np.zeros(n)
+        ask_vol = np.zeros(n)
+        bid[2] = 100.0
+        bid_vol[2] = 50.0  # participation 0.10 -> 5 units bought
+        ask[5] = 110.0
+        ask_vol[5] = 30.0  # participation 0.10 -> 3 units sold, 2 leftover
+        s = MarketSeries(base_ts, BUCKET_SECONDS, bid, ask, bid_vol, ask_vol)
+        outcome = simulate_flip(s, 100, 110, base_ts, 4.0, 4.0, qty=5,
+                                participation=PARTICIPATION)
+        assert outcome.bought == 5
+        assert outcome.sold == 3
+        assert outcome.exit_bid is None  # no raw bid observed in the sell window
 
 
 class TestDbMode:
@@ -180,6 +205,40 @@ class TestDbMode:
 
         assert "Cycles:" in console.text
         assert "GP/cycle:" in console.text
+
+    def test_trace_line_format(self, tmp_path, monkeypatch):
+        """Phase 5 diffs new --trace output against tests/golden/backtest.txt
+        per cycle; the line format must stay exactly
+        'trace cycle=<t0> item=<id>:<name> buy=<px> sell=<px> bought=<qty>
+        sold=<qty> pnl=<gp>'."""
+        base_ts = 1_700_000_000 - (1_700_000_000 % BUCKET_SECONDS)
+        db_path = str(tmp_path / "market.db")
+        with MarketStore(db_path) as store:
+            self._seed_db(store, base_ts, n_hours=40)
+
+        cfg = _cfg(db_path=db_path)
+
+        async def fake_mapping(self, client):
+            return [{"id": 1, "name": "TestItem", "limit": 10_000, "members": False}]
+
+        monkeypatch.setattr("flip.api.ApiClient.mapping", fake_mapping)
+
+        console = RecordConsole()
+        import asyncio
+        asyncio.run(run_backtest(cfg, console, top_n=10, source="db", trace=True))
+
+        # RecordConsole doesn't render rich markup (a real Console strips
+        # [dim]...[/dim] when printing to a terminal); strip it the same way
+        # before matching, as the smoke test already does for "Max window ts
+        # reached:".
+        stripped_lines = [l.replace("[dim]", "").replace("[/dim]", "") for l in console.lines]
+        trace_lines = [l for l in stripped_lines if "trace cycle=" in l]
+        assert trace_lines, "expected at least one trace line"
+        import re
+        pattern = re.compile(
+            r"trace cycle=\d+ item=\d+:\S+ buy=\d+ sell=\d+ bought=\d+ sold=\d+ pnl=-?\d+")
+        for line in trace_lines:
+            assert pattern.search(line), line
 
     def test_end_ts_pins_replay_range(self, tmp_path, monkeypatch):
         """--end-ts caps the replay to data at or before the given timestamp,

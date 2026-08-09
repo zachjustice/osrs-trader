@@ -1,10 +1,18 @@
-"""CLI: `flip run`, `flip explain <item>`, `flip collect`, `flip grade`, `flip backtest`."""
+"""CLI: `flip run`, `flip explain <item>`, `flip collect`, `flip grade`,
+`flip backtest`, `flip web`, `flip migrate-journal`.
+
+Rewired (Phase 4, plans/rewrite.md) onto the new stack: `evaluate()`/
+`allocate`/`advise_holding` (flip.evaluate), `simulate_flip` via grade.py/
+backtest.py, journaling via flip.journal.Journal (journal.db, not the old
+market.db `suggestions` table), and the derived coverage/missing-window path
+(flip.store's `derived_*` methods, no `collected_windows` bookkeeping).
+"""
 
 from __future__ import annotations
 
 import asyncio
 import csv
-import sys
+import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,18 +24,27 @@ from rich.table import Table
 
 from .api import ApiClient
 from .config import Config, load_config
-from .pipeline import (
-    Candidate,
-    advise_sell,
+from .evaluate import (
+    Evaluation,
+    ItemMeta,
+    Latest,
+    advise_holding,
     allocate,
-    clean_series,
-    evaluate_item,
+    evaluate,
     prefilter,
 )
+from .journal import Journal
+from .series import MarketSeries
 from .store import BUCKET_SECONDS, MarketStore
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 console = Console()
+
+# Bumped whenever a journaled column's *meaning* changes (Definitions,
+# plans/rewrite.md). The rewrite ships semantics 5 (history: 1 = pre-overhaul,
+# 2 = Phase 1 conditional p_sell, 3 = Phase 2 LCB columns, 4 = Phase 3 sell
+# window). `flip run` journals every new row under this version.
+SEMANTICS = 5
 
 
 def _config(config_path: str | None, gold: int | None, slots: int | None,
@@ -35,12 +52,14 @@ def _config(config_path: str | None, gold: int | None, slots: int | None,
     return load_config(config_path, available_gold=gold, n_slots=slots, members=members)
 
 
-async def _gather_market(cfg: Config):
-    api = ApiClient(cfg.cache_dir, cfg.user_agent, cfg.concurrency)
-    async with httpx.AsyncClient() as client:
-        mapping, latest, one_hour = await asyncio.gather(
-            api.mapping(client), api.latest(client), api.one_hour(client))
-        return api, client, mapping, latest, one_hour
+def _git_sha() -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parent.parent,
+            text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+        return "(unknown)"
 
 
 async def _run_pipeline(cfg: Config):
@@ -55,25 +74,57 @@ async def _run_pipeline(cfg: Config):
         fetch_ids = list({c["id"] for c in candidates_meta} | set(holding_ids))
         series = await api.fetch_all_timeseries(client, fetch_ids)
 
-    evaluated: list[Candidate] = []
+    now = time.time()
+    evaluated: list[Evaluation] = []
     for item in candidates_meta:
         s = series.get(item["id"])
         if not s:
             continue
-        cleaned = clean_series(s["5m"], cfg)
-        cand = evaluate_item(item, cleaned, s["1h"], latest.get(str(item["id"]), {}), cfg)
-        evaluated.append(cand)
+        s5m = MarketSeries.from_api(s["5m"], 300)
+        s1h_api = MarketSeries.from_api(s["1h"], 3600)
+        s1h = s1h_api if len(s1h_api) else s5m.to_1h()
+        meta = ItemMeta(id=item["id"], name=item["name"], limit=item.get("limit") or 0,
+                        members=bool(item.get("members", False)))
+        latest_entry = latest.get(str(item["id"]))
+        live = (Latest(
+            high=latest_entry.get("high"), low=latest_entry.get("low"),
+            high_ts=latest_entry.get("highTime"), low_ts=latest_entry.get("lowTime"),
+        ) if latest_entry is not None else Latest(None, None, None, None))
+        ev = evaluate(meta, s5m, s1h, live, cfg, now=now)
+        evaluated.append(ev)
 
-    passed = [c for c in evaluated if c.rejected is None]
+    passed = [e for e in evaluated if e.rejected is None]
     shortlist = allocate(passed, cfg)[: cfg.shortlist_size]
+    # allocate() returns Quotes, not Evaluations; pair each picked Quote back
+    # with its source Evaluation (by identity for un-scaled picks, else by
+    # value) so the renderer can show item name/half-life/etc alongside it.
+    by_best_id = {id(e.best): e for e in passed if e.best is not None}
+    remaining = list(passed)
+    shortlist_pairs: list[tuple[Evaluation, "object"]] = []
+    for quote in shortlist:
+        ev = by_best_id.get(id(quote))
+        if ev is None:
+            ev = next(
+                (e for e in remaining if e.best is not None
+                 and e.best.buy == quote.buy and e.best.sell == quote.sell
+                 and e.best.q == quote.q), None)
+        if ev is not None and ev in remaining:
+            remaining.remove(ev)
+        shortlist_pairs.append((ev, quote))
 
     sells = []
     by_id = {m["id"]: m for m in mapping}
     for h in cfg.holdings:
         s = series.get(h.id)
         if s:
-            sells.append(advise_sell(h, by_id.get(h.id, {}), clean_series(s["5m"], cfg), cfg))
-    return evaluated, shortlist, sells
+            s5m = MarketSeries.from_api(s["5m"], 300)
+            s1h = MarketSeries.from_api(s["1h"], 3600)
+            meta = ItemMeta(id=h.id, name=by_id.get(h.id, {}).get("name", str(h.id)),
+                            limit=by_id.get(h.id, {}).get("limit") or 0,
+                            members=bool(by_id.get(h.id, {}).get("members", False)))
+            sells.append(advise_holding(meta, s5m, s1h if len(s1h) else s5m.to_1h(),
+                                        h, cfg, now=now))
+    return evaluated, shortlist_pairs, sells
 
 
 def _fmt_gp(v: float) -> str:
@@ -84,8 +135,12 @@ def _fmt_gp(v: float) -> str:
     return f"{v:,.0f}"
 
 
-def _print_shortlist(shortlist: list[Candidate], sells, cfg: Config):
-    if not shortlist:
+def _wiki_url(item_id: int) -> str:
+    return f"https://prices.runescape.wiki/osrs/item/{item_id}"
+
+
+def _print_shortlist(shortlist_pairs, sells, cfg: Config):
+    if not shortlist_pairs:
         console.print("[yellow]No items passed all filters this cycle. "
                       "Consider loosening min_profit_per_slot or min_edge.[/yellow]")
     else:
@@ -95,20 +150,26 @@ def _print_shortlist(shortlist: list[Candidate], sells, cfg: Config):
         for col in ("Item", "Buy", "Sell", "Qty", "Capital", "Net/u", "E[profit]",
                     "gp/slot-hr", "Hold", "P(buy)", "P(sell|buy)", "HL(h)", "Drift", "q"):
             table.add_column(col, justify="right" if col != "Item" else "left")
-        for c in shortlist:
+        for ev, q in shortlist_pairs:
+            name = ev.item.name if ev is not None else "?"
+            hl = ev.half_life_h if ev is not None else None
+            drift = ev.drift_per_horizon if ev is not None else None
             table.add_row(
-                c.name, f"{c.buy_price:,}", f"{c.sell_price:,}", f"{c.qty:,}",
-                _fmt_gp(c.capital), _fmt_gp(c.net_unit), _fmt_gp(c.e_profit),
-                _fmt_gp(c.score),
-                f"{c.expected_hold_h:.1f}h" if c.expected_hold_h is not None else "-",
-                f"{c.p_fill_buy:.0%}", f"{c.p_fill_sell:.0%}",
-                f"{c.half_life_h:.1f}" if c.half_life_h else "-",
-                _fmt_gp(c.drift_per_horizon), f"{c.q:.1f}")
+                name, f"{q.buy:,}", f"{q.sell:,}", f"{q.qty:,}",
+                _fmt_gp(q.buy * q.qty), _fmt_gp(q.net_unit), _fmt_gp(q.e_profit),
+                _fmt_gp(q.score),
+                f"{q.rt.hold_h:.1f}h" if q.rt.hold_h is not None else "-",
+                f"{q.p_buy.p:.0%}", f"{q.rt.est.p:.0%}",
+                f"{hl:.1f}" if hl else "-",
+                _fmt_gp(drift) if drift is not None else "-", f"{q.q:.1f}")
         console.print(table)
-        console.print(f"[dim]Total capital: {_fmt_gp(sum(c.capital for c in shortlist))} "
-                      f"across {len(shortlist)} slots.[/dim]")
-        for c in shortlist:
-            console.print(f"  [link={c.wiki_url}]{c.name}[/link] — {c.wiki_url}")
+        total_capital = sum(q.buy * q.qty for _ev, q in shortlist_pairs)
+        console.print(f"[dim]Total capital: {_fmt_gp(total_capital)} "
+                      f"across {len(shortlist_pairs)} slots.[/dim]")
+        for ev, q in shortlist_pairs:
+            if ev is not None:
+                console.print(f"  [link={_wiki_url(ev.item.id)}]{ev.item.name}[/link] — "
+                              f"{_wiki_url(ev.item.id)}")
 
     if sells:
         st = Table(title="SELL — held positions")
@@ -131,30 +192,34 @@ def run(
     slots: int = typer.Option(None, help="GE slots (overrides config)"),
     members: bool = typer.Option(None, help="Members account (overrides config)"),
     csv_out: str = typer.Option(None, "--csv", help="Also write shortlist to CSV"),
-    journal: bool = typer.Option(True, help="Journal the shortlist to the DB for `flip grade`"),
+    journal: bool = typer.Option(True, help="Journal the shortlist to journal.db for `flip grade`"),
 ):
     """Produce the ranked flip shortlist for this cycle."""
     cfg = _config(config, gold, slots, members)
-    evaluated, shortlist, sells = asyncio.run(_run_pipeline(cfg))
+    evaluated, shortlist_pairs, sells = asyncio.run(_run_pipeline(cfg))
     console.print(f"[dim]Evaluated {len(evaluated)} items; "
-                  f"{sum(1 for c in evaluated if c.rejected is None)} passed filters.[/dim]")
-    _print_shortlist(shortlist, sells, cfg)
-    if journal and shortlist:
-        run_ts = int(time.time())
-        with MarketStore(cfg.db_path) as store:
-            store.insert_suggestions(run_ts, [
-                {"item_id": c.id, "name": c.name, "buy_price": c.buy_price,
-                 "sell_price": c.sell_price, "qty": c.qty, "net_unit": c.net_unit,
-                 "e_profit": c.e_profit, "p_buy": c.p_fill_buy, "p_sell": c.p_fill_sell,
-                 "q": c.q, "horizon_hours": cfg.horizon_hours,
-                 "p_buy_lcb": c.p_fill_buy_lcb, "p_sell_lcb": c.p_fill_sell_lcb,
-                 "ess_buy": c.n_eff_buy, "ess_sell": c.n_eff_sell,
+                  f"{sum(1 for e in evaluated if e.rejected is None)} passed filters.[/dim]")
+    _print_shortlist(shortlist_pairs, sells, cfg)
+
+    if journal and shortlist_pairs:
+        run_id = int(time.time())
+        with Journal(cfg.journal_path) as j:
+            j.insert_run(run_id, _git_sha(), SEMANTICS, _config_as_dict(cfg))
+            j.insert_suggestions(run_id, [
+                {"item_id": ev.item.id, "name": ev.item.name, "buy_price": q.buy,
+                 "sell_price": q.sell, "qty": q.qty, "net_unit": q.net_unit,
+                 "e_profit": q.e_profit, "p_buy": q.p_buy.p, "p_sell": q.rt.est.p,
+                 "q": q.q, "horizon_hours": cfg.horizon_hours,
+                 "p_buy_lcb": q.p_buy.lcb, "p_sell_lcb": q.rt.est.lcb,
+                 "ess_buy": q.p_buy.n_eff, "ess_sell": q.rt.est.n_eff,
                  "sell_window_hours": cfg.sell_window_hours,
-                 "expected_hold_h": c.expected_hold_h}
-                for c in shortlist
+                 "expected_hold_h": q.rt.hold_h}
+                for ev, q in shortlist_pairs if ev is not None
             ])
-        console.print(f"[dim]Journaled {len(shortlist)} suggestions (run_ts={run_ts}); "
+        console.print(f"[dim]Journaled {len(shortlist_pairs)} suggestions (run_id={run_id}); "
                       f"grade after {cfg.horizon_hours:g}h with `flip grade`.[/dim]")
+        _print_calibration_footer(cfg)
+
     if csv_out:
         with Path(csv_out).open("w", newline="") as f:
             w = csv.writer(f)
@@ -162,18 +227,48 @@ def run(
                         "e_profit", "score", "hold_h", "slot_hours",
                         "p_buy", "p_sell", "p_buy_lcb", "p_sell_lcb",
                         "n_eff_buy", "n_eff_sell", "half_life_h", "drift", "q", "wiki"])
-            for c in shortlist:
-                w.writerow([c.name, c.id, c.buy_price, c.sell_price, c.qty, c.capital,
-                            round(c.net_unit, 1), round(c.e_profit), round(c.score),
-                            round(c.expected_hold_h, 2) if c.expected_hold_h is not None else "",
-                            round(c.slot_hours, 2),
-                            round(c.p_fill_buy, 3),
-                            round(c.p_fill_sell, 3), round(c.p_fill_buy_lcb, 3),
-                            round(c.p_fill_sell_lcb, 3), round(c.n_eff_buy, 2),
-                            round(c.n_eff_sell, 2),
-                            round(c.half_life_h, 2) if c.half_life_h else "",
-                            round(c.drift_per_horizon, 1), c.q, c.wiki_url])
+            for ev, q in shortlist_pairs:
+                if ev is None:
+                    continue
+                w.writerow([ev.item.name, ev.item.id, q.buy, q.sell, q.qty, q.buy * q.qty,
+                            round(q.net_unit, 1), round(q.e_profit), round(q.score),
+                            round(q.rt.hold_h, 2) if q.rt.hold_h is not None else "",
+                            round(q.slot_hours, 2),
+                            round(q.p_buy.p, 3),
+                            round(q.rt.est.p, 3), round(q.p_buy.lcb, 3),
+                            round(q.rt.est.lcb, 3), round(q.p_buy.n_eff, 2),
+                            round(q.rt.est.n_eff, 2),
+                            round(ev.half_life_h, 2) if ev.half_life_h else "",
+                            round(ev.drift_per_horizon, 1) if ev.drift_per_horizon is not None else "",
+                            q.q, _wiki_url(ev.item.id)])
         console.print(f"[dim]Wrote {csv_out}[/dim]")
+
+
+def _config_as_dict(cfg: Config) -> dict:
+    """Full resolved operator config, as journaled `runs.config_json`."""
+    import dataclasses
+    return dataclasses.asdict(cfg)
+
+
+def _print_calibration_footer(cfg: Config) -> None:
+    """`flip run` ends with a one-line calibration summary from the latest
+    GRADED window (divergence #7, plans/rewrite.md) -- best-effort: a fresh
+    journal or one with nothing gradeable yet prints nothing extra."""
+    from .grade import calibration_summary, grade_all
+
+    try:
+        graded, _pending = grade_all(cfg)
+    except Exception:
+        return
+    if not graded:
+        return
+    summ = calibration_summary(graded)
+    if not summ.get("n"):
+        return
+    console.print(
+        f"[dim]Latest calibration ({summ['n']} scored): "
+        f"P(buy) pred {summ['pred_p_buy']:.0%} real {summ['real_p_buy']:.0%}  "
+        f"P(sell|buy) pred {summ['pred_p_sell']:.0%} real {summ['real_p_sell']:.0%}[/dim]")
 
 
 @app.command()
@@ -184,7 +279,11 @@ def explain(
     slots: int = typer.Option(None),
     members: bool = typer.Option(None),
 ):
-    """Show every filter's pass/fail and the fitted levels for one item."""
+    """Show every filter's pass/fail and the fitted levels for one item.
+
+    Uses the SAME evaluate() path `flip run` uses (divergence #5,
+    plans/rewrite.md) -- no parallel fetch/scoring path.
+    """
     cfg = _config(config, gold, slots, members)
 
     async def _explain():
@@ -204,34 +303,47 @@ def explain(
         if not s:
             console.print("[red]Timeseries fetch failed.[/red]")
             raise typer.Exit(1)
-        cleaned = clean_series(s["5m"], cfg)
-        cand = evaluate_item(match, cleaned, s["1h"], latest.get(str(match["id"])), cfg)
 
-        console.print(f"[bold]{cand.name}[/bold] (id {cand.id}, limit {cand.limit:,}) "
-                      f"— {cand.wiki_url}")
-        console.print(f"Cleaned buckets: bid {len(cleaned.bid_prices)}, "
-                      f"ask {len(cleaned.ask_prices)} of {cleaned.total_buckets} "
-                      f"({cfg.lookback_hours:g}h window)")
-        t = Table(title="Filter checks")
+        now = time.time()
+        s5m = MarketSeries.from_api(s["5m"], 300)
+        s1h_api = MarketSeries.from_api(s["1h"], 3600)
+        s1h = s1h_api if len(s1h_api) else s5m.to_1h()
+        meta = ItemMeta(id=match["id"], name=match["name"], limit=match.get("limit") or 0,
+                        members=bool(match.get("members", False)))
+        latest_entry = latest.get(str(match["id"]))
+        live = (Latest(
+            high=latest_entry.get("high"), low=latest_entry.get("low"),
+            high_ts=latest_entry.get("highTime"), low_ts=latest_entry.get("lowTime"),
+        ) if latest_entry is not None else Latest(None, None, None, None))
+        ev = evaluate(meta, s5m, s1h, live, cfg, now=now)
+
+        console.print(f"[bold]{ev.item.name}[/bold] (id {ev.item.id}, limit {ev.item.limit:,}) "
+                      f"— {_wiki_url(ev.item.id)}")
+        console.print(f"Coverage: bid {ev.coverage_bid:.0%}, ask {ev.coverage_ask:.0%} "
+                      f"(mean-reversion fit: {ev.ou_source})")
+        t = Table(title="Filter checks — full audit (Rule: checks never truncate)")
         t.add_column("check"); t.add_column("result"); t.add_column("detail")
-        for name, ok, detail in cand.checks:
-            t.add_row(name, "[green]PASS[/green]" if ok else "[red]FAIL[/red]", detail)
+        for c in ev.checks:
+            t.add_row(c.name, "[green]PASS[/green]" if c.passed else "[red]FAIL[/red]", c.detail)
         console.print(t)
-        if cand.buy_price:
-            console.print(f"Chosen q={cand.q:.2f}: buy {cand.buy_price:,} → "
-                          f"sell {cand.sell_price:,}, net/unit {cand.net_unit:,.0f}, "
-                          f"qty {cand.qty:,}")
-            hold_str = (f"{cand.expected_hold_h:.1f}h"
-                        if cand.expected_hold_h is not None else "-")
+        if ev.best is not None:
+            b = ev.best
+            hold_str = f"{b.rt.hold_h:.1f}h" if b.rt.hold_h is not None else "-"
+            console.print(f"Chosen q={b.q:.2f}: buy {b.buy:,} → "
+                          f"sell {b.sell:,}, net/unit {b.net_unit:,.0f}, "
+                          f"qty {b.qty:,}")
             console.print(
-                f"  P(buy):      p_hat {cand.p_fill_buy:.0%}  "
-                f"LCB {cand.p_fill_buy_lcb:.0%}  n_eff {cand.n_eff_buy:.1f}\n"
-                f"  P(sell|buy): p_hat {cand.p_fill_sell:.0%}  "
-                f"LCB {cand.p_fill_sell_lcb:.0%}  n_eff {cand.n_eff_sell:.1f}\n"
-                f"  E[profit] (LCB): {_fmt_gp(cand.e_profit)}  hold {hold_str}  "
-                f"slot-hours {cand.slot_hours:.1f}h  gp/slot-hr {_fmt_gp(cand.score)}")
-        if cand.rejected:
-            console.print(f"[red]REJECTED at: {cand.rejected}[/red]")
+                f"  P(buy):      p_hat {b.p_buy.p:.0%}  "
+                f"LCB {b.p_buy.lcb:.0%}  n_eff {b.p_buy.n_eff:.1f}\n"
+                f"  P(sell|buy): p_hat {b.rt.est.p:.0%}  "
+                f"LCB {b.rt.est.lcb:.0%}  n_eff {b.rt.est.n_eff:.1f}\n"
+                f"  E[profit] (LCB): {_fmt_gp(b.e_profit)}  hold {hold_str}  "
+                f"slot-hours {b.slot_hours:.1f}h  gp/slot-hr {_fmt_gp(b.score)}")
+        drift_str = (f"{ev.drift_per_horizon:+.1f} gp/horizon"
+                    if ev.drift_per_horizon is not None else "None (insufficient 1h history)")
+        console.print(f"  drift_per_horizon: {drift_str}")
+        if ev.rejected:
+            console.print(f"[red]REJECTED at: {ev.rejected}[/red]")
         else:
             console.print("[green]PASSES all filters.[/green]")
 
@@ -250,13 +362,22 @@ def latest_completed_window(now: float) -> int:
     return aligned - BUCKET_SECONDS
 
 
+# Backfill horizon for `flip collect` and `--status`'s gap count. Was the
+# `backfill_hours` operator knob on main; now a code constant (Rule 4) — the
+# store's derived path re-derives coverage from the data directly, so this
+# only bounds how far back the collector looks for gaps to backfill.
+COLLECT_BACKFILL_HOURS = 24.0
+
+
 async def _collect(cfg: Config, backfill_hours: float):
+    from .store import MIN_WINDOW_ROWS
+
     latest = latest_completed_window(time.time())
     with MarketStore(cfg.db_path) as store:
         start = int(latest - backfill_hours * 3600)
         gaps = [
             ts
-            for ts in store.missing_windows(start, latest, cfg.min_window_rows)
+            for ts in store.derived_missing_windows(start, latest, MIN_WINDOW_ROWS)
             if ts != latest
         ]
 
@@ -279,12 +400,12 @@ async def _collect(cfg: Config, backfill_hours: float):
                     console.print(f"[yellow]gap fetch failed for window {ts}: {err}[/yellow]")
                     continue
                 data = payload.get("data", {})
-                if len(data) < cfg.min_window_rows:
+                if len(data) < MIN_WINDOW_ROWS:
                     console.print(
                         f"[yellow]gap window {ts} came back empty/degraded "
                         f"({len(data)} rows); leaving it for re-collection[/yellow]"
                     )
-                rows_inserted += store.insert_window(ts, data, cfg.min_window_rows)
+                rows_inserted += store.insert_window(ts, data, MIN_WINDOW_ROWS)
                 fetched += 1
 
             # Latest window: request it explicitly by its fully-closed
@@ -301,15 +422,15 @@ async def _collect(cfg: Config, backfill_hours: float):
                 raise typer.Exit(1)
 
         latest_data = payload.get("data", {})
-        if len(latest_data) < cfg.min_window_rows:
+        if len(latest_data) < MIN_WINDOW_ROWS:
             console.print(
                 f"[yellow]latest window {latest} came back empty/degraded "
                 f"({len(latest_data)} rows); leaving it for re-collection[/yellow]"
             )
-        rows_inserted += store.insert_window(latest, latest_data, cfg.min_window_rows)
+        rows_inserted += store.insert_window(latest, latest_data, MIN_WINDOW_ROWS)
         fetched += 1
 
-        gaps_remaining = len(store.missing_windows(start, latest, cfg.min_window_rows))
+        gaps_remaining = len(store.derived_missing_windows(start, latest, MIN_WINDOW_ROWS))
         console.print(
             f"[dim]collect: {fetched} windows fetched, {rows_inserted} rows inserted, "
             f"{gaps_remaining} gaps remaining[/dim]"
@@ -317,11 +438,13 @@ async def _collect(cfg: Config, backfill_hours: float):
 
 
 def _print_status(cfg: Config):
+    from .store import MIN_WINDOW_ROWS
+
     with MarketStore(cfg.db_path) as store:
-        summary = store.coverage_summary()
+        summary = store.derived_coverage_summary()
         latest = latest_completed_window(time.time())
-        start = int(latest - cfg.backfill_hours * 3600)
-        gap_count = len(store.missing_windows(start, latest, cfg.min_window_rows)) if summary["first_ts"] else (
+        start = int(latest - COLLECT_BACKFILL_HOURS * 3600)
+        gap_count = len(store.derived_missing_windows(start, latest, MIN_WINDOW_ROWS)) if summary["first_ts"] else (
             len(range(start, latest + 1, BUCKET_SECONDS))
         )
 
@@ -335,7 +458,7 @@ def _print_status(cfg: Config):
         f"First window: {first_dt.isoformat()}  Last window: {last_dt.isoformat()}\n"
         f"Windows: {summary['window_count']:,} / {summary['expected_window_count']:,} "
         f"({summary['coverage']:.1%} coverage)  Rows: {summary['row_count']:,}\n"
-        f"Gaps in last {cfg.backfill_hours:g}h: {gap_count:,}"
+        f"Gaps in last {COLLECT_BACKFILL_HOURS:g}h: {gap_count:,}"
     )
 
 
@@ -346,10 +469,14 @@ def collect(
     status: bool = typer.Option(False, "--status", help="Print coverage and exit; no network"),
     strict: bool = typer.Option(False, "--strict", help="Exit 1 if last 24h has gaps (with --status)"),
 ):
-    """Snapshot the full-market /5m endpoint into the local DB, backfilling gaps."""
+    """Snapshot the full-market /5m endpoint into the local DB, backfilling
+    gaps. Coverage/missing-window detection is DERIVED from `five_minute`
+    directly (divergence #8, plans/rewrite.md) -- no `collected_windows`
+    bookkeeping."""
+    from .store import MIN_WINDOW_ROWS
+
     cfg = _config(config, None, None, None)
-    if backfill_hours is not None:
-        cfg.backfill_hours = backfill_hours
+    backfill = backfill_hours if backfill_hours is not None else COLLECT_BACKFILL_HOURS
 
     if status:
         _print_status(cfg)
@@ -357,12 +484,12 @@ def collect(
             with MarketStore(cfg.db_path) as store:
                 latest = latest_completed_window(time.time())
                 start = int(latest - 24 * 3600)
-                gaps = len(store.missing_windows(start, latest, cfg.min_window_rows))
+                gaps = len(store.derived_missing_windows(start, latest, MIN_WINDOW_ROWS))
                 if gaps > 0:
                     raise typer.Exit(1)
         return
 
-    asyncio.run(_collect(cfg, cfg.backfill_hours))
+    asyncio.run(_collect(cfg, backfill))
 
 
 @app.command()
@@ -374,9 +501,12 @@ def grade(
     """Score past journaled suggestions against collected 5m data.
 
     Requires `flip collect` to have coverage over each suggestion's horizon.
-    Shows per-suggestion outcomes plus predicted-vs-realized calibration.
+    Shows per-suggestion outcomes plus predicted-vs-realized calibration,
+    grouped by `runs.semantics` (Definitions, plans/rewrite.md) so strata
+    whose journaled columns mean different things are never averaged
+    together. Reads suggestions from journal.db, not market.db.
     """
-    from .grade import calibration_summary, grade_all
+    from .grade import calibration_by_semantics, calibration_summary, grade_all
 
     cfg = _config(config, None, None, None)
     graded, pending = grade_all(cfg, since_hours=since_hours)
@@ -401,8 +531,11 @@ def grade(
             f"{g.coverage:.0%}")
     console.print(table)
 
-    summ = calibration_summary(graded)
-    if summ["n"]:
+    by_sem = calibration_by_semantics(graded, cfg)
+    for sem in sorted(by_sem):
+        summ = by_sem[sem]
+        if not summ["n"]:
+            continue
         pred_hold = summ.get("pred_hold_h")
         real_hold = summ.get("real_hold_h")
         hold_line = (
@@ -412,7 +545,7 @@ def grade(
             f"  realized {real_hold:.1f}h" if real_hold is not None else "  realized -"
         ) + " (median over filled round trips)\n"
         console.print(
-            f"Calibration over {summ['n']} scored suggestions "
+            f"Calibration (semantics {sem}) over {summ['n']} scored suggestions "
             f"({summ['no_data']} lacked data):\n"
             f"  P(buy):  predicted {summ['pred_p_buy']:.0%}  realized {summ['real_p_buy']:.0%}\n"
             f"  P(sell|buy): predicted {summ['pred_p_sell']:.0%}  "
@@ -483,10 +616,9 @@ def web(
     config: str = typer.Option(None, "--config", "-c", help="YAML config file"),
     host: str = typer.Option("127.0.0.1", help="Bind host"),
     port: int = typer.Option(8000, help="Bind port"),
-    db_path: str = typer.Option(
-        None, "--db-path",
-        help="Journal DB path (overrides config.journal_path; default "
-             "data/journal.db). Phase 4 renames this to --journal-path."),
+    journal_path: str = typer.Option(
+        None, "--journal-path",
+        help="Journal DB path (overrides config.journal_path; default data/journal.db)."),
     plugin_file: str = typer.Option(
         None, help="Path to the Flipping Utilities live JSON "
                     "(default ~/.runelite/flipping/manysmolbear.json)"),
@@ -503,8 +635,8 @@ def web(
 
     cfg = _config(config, None, None, None)
     # The offer/override ledgers live in journal.db (Rule 6); explicit
-    # --db-path wins over config.journal_path.
-    db = db_path or cfg.journal_path
+    # --journal-path wins over config.journal_path.
+    db = journal_path or cfg.journal_path
     live = plugin_file or DEFAULT_LIVE_PATH
     backup = DEFAULT_BACKUP_PATH if backup_file is None else (backup_file or None)
 

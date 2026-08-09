@@ -23,8 +23,6 @@ from typing import Literal
 
 import numpy as np
 
-from .model import MAD_SCALE  # normal-consistency MAD scaling, shared with main
-
 Side = Literal["bid", "ask"]
 
 # Hampel cleaning constants (were operator knobs on main's Config; the rewrite
@@ -32,6 +30,12 @@ Side = Literal["bid", "ask"]
 # main's Config defaults so cleaned output is byte-identical.
 HAMPEL_WINDOW = 12  # buckets (~1h of 5m data)
 HAMPEL_K = 3.0
+
+# normal-consistency MAD scaling (matches estimators.MAD_SCALE, itself a copy
+# of the pre-rewrite model.MAD_SCALE — series.py cannot import estimators.py,
+# which imports series.py, so this constant is duplicated here, not
+# re-exported).
+MAD_SCALE = 1.4826
 
 
 def _hampel_side(values: np.ndarray, window: int, k: float) -> np.ndarray:

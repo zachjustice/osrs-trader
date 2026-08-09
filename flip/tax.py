@@ -2,12 +2,12 @@
 its exemptions.
 
 Phase 2 (plans/rewrite.md) unified ALL tax data + arithmetic into this one
-module: the arithmetic body was copied verbatim from the old
-`flip.model.ge_tax` (model.py is deleted in Phase 4 and must stay untouched
-until then, so this is a copy, not an import), and `flip.matching.TaxRules`
-now delegates here. This module owns the exemption data (id-keyed), the tax
-constants, and the per-unit arithmetic, so the suggestion engine (`flip run`)
-and the web P/L (`flip web`) agree on all of it.
+module: the arithmetic body was copied verbatim from the pre-rewrite
+`model.ge_tax` (that module was deleted in Phase 4; this is a copy from
+before the deletion, not an import), and `matching.TaxRules` now delegates
+here. This module owns the exemption data (id-keyed), the tax constants, and
+the per-unit arithmetic, so the suggestion engine (`flip run`) and the web
+P/L (`flip web`) agree on all of it.
 
 --- Tax constants (were operator config knobs on main; now code constants,
 Rule 4 / plan Config surface). Values match main's frozen effective config
@@ -20,7 +20,7 @@ is "capped at a maximum of 5 million coins per item", and "rounds down to the
 nearest whole number, so items sold for below 50 coins have a tax of less than
 one coin, and so have no tax obligation."
 
-So per unit sold at price `p` (see `flip.model.ge_tax`):
+So per unit sold at price `p`:
     tax_per_unit = 0                              if item exempt or p < 50
                  = min(floor(p * 0.02), 5_000_000)  otherwise
     lot_tax = tax_per_unit * qty
@@ -108,9 +108,10 @@ def ge_tax(
 ) -> int:
     """GE tax per unit sold, rounded down, capped, with exemptions.
 
-    Body copied verbatim from the old `flip.model.ge_tax` (Phase 2 unification;
-    a parity test asserts byte-equal results vs model.ge_tax while model.py is
-    still alive). Flooring and the 5M cap are both PER UNIT, matching the wiki.
+    Body copied verbatim from the pre-rewrite `model.ge_tax` (Phase 2
+    unification; a parity test asserted byte-equal results against it before
+    that module was deleted in Phase 4 -- see tests/test_tax.py). Flooring and
+    the 5M cap are both PER UNIT, matching the wiki.
     """
     if item_id in exempt_ids or sell_price < tax_min_price:
         return 0

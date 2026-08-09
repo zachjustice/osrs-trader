@@ -126,9 +126,14 @@ class TestDerivedVsSnapshotDivergence8:
 
     def test_derived_is_three_below_legacy(self):
         # Divergence #8: exactly 3 phantom row_count=0 windows are excluded.
+        # The legacy collected_windows-based coverage_summary() (which counted
+        # those 3 phantom rows) was deleted in Phase 4 along with the
+        # collected_windows table itself; the golden count it reported on
+        # this frozen snapshot -- 2,786, per plans/rewrite-log.md's Phase 0
+        # entry and tests/golden/coverage.txt -- is the frozen literal
+        # reference here.
+        LEGACY_WINDOW_COUNT = 2786
         with self._store() as store:
-            legacy = store.coverage_summary()["window_count"]
             derived = store.derived_coverage_summary()["window_count"]
-            assert legacy == 2786
             assert derived == 2783
-            assert legacy - derived == 3
+            assert LEGACY_WINDOW_COUNT - derived == 3

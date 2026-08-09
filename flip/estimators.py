@@ -1,7 +1,7 @@
 """Estimators over a dense ``MarketSeries``: the canonical fill event
 (``simulate_flip``) and its vectorized predict-side equivalents
 (``touch_within``, ``round_trip``), plus the pure statistics ported verbatim
-from ``flip.model``.
+from the pre-rewrite ``model`` module (deleted in Phase 4).
 
 Rule 2 (plan): there is exactly ONE fill walker — ``simulate_flip``. Grade and
 backtest call it directly; the predict estimators are proven equal to it by
@@ -25,22 +25,120 @@ from dataclasses import dataclass
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
+from scipy.stats import theilslopes
 
-from .model import (  # ported-verbatim stats live in model.py; re-export here
-    capturable_volume as capturable_volume,
-    effective_sample_size as effective_sample_size,
-    hampel_mask as hampel_mask,
-    ou_half_life as ou_half_life,
-    theil_sen_drift as theil_sen_drift,
-    vw_quantile as vw_quantile,
-    wilson_lower_bound as wilson_lower_bound,
-)
 from .series import MarketSeries, Side
 
 # --- code constants (were config knobs on main; Rule 4) --------------------
 
 PARTICIPATION = 0.10  # fill-side share of each bucket's volume in simulate_flip
 WILSON_Z = 1.0  # frozen anti-winner's-curse z (NOT a knob) — matches main
+
+MAD_SCALE = 1.4826  # normal-consistency scaling for MAD (hampel_mask)
+
+
+# --- pure stats, ported verbatim from the pre-rewrite model module (Phase 1
+# re-exported them; Phase 4 relocated the bodies here and deleted that module) --
+
+def hampel_mask(values: np.ndarray, window: int = 12, k: float = 3.0) -> np.ndarray:
+    """Boolean mask of points that survive a centered rolling median/MAD filter.
+
+    A point is rejected if it deviates from the window median by more than
+    k * 1.4826 * MAD. With MAD == 0 (flat window), any deviation is rejected.
+    """
+    n = len(values)
+    mask = np.ones(n, dtype=bool)
+    if n == 0:
+        return mask
+    half = max(window // 2, 1)
+    for i in range(n):
+        lo, hi = max(0, i - half), min(n, i + half + 1)
+        win = values[lo:hi]
+        med = np.median(win)
+        mad = np.median(np.abs(win - med))
+        if mad == 0:
+            mask[i] = values[i] == med
+        else:
+            mask[i] = abs(values[i] - med) <= k * MAD_SCALE * mad
+    return mask
+
+
+def vw_quantile(prices: np.ndarray, weights: np.ndarray, q: float) -> float:
+    """Volume-weighted empirical quantile: smallest price whose cumulative
+    weight fraction reaches q."""
+    order = np.argsort(prices, kind="stable")
+    p, w = prices[order], weights[order].astype(float)
+    cum = np.cumsum(w) / w.sum()
+    idx = int(np.searchsorted(cum, q, side="left"))
+    return float(p[min(idx, len(p) - 1)])
+
+
+def ou_half_life(mid: np.ndarray, bucket_hours: float) -> float | None:
+    """AR(1)/discrete-OU half-life in hours, or None if not mean-reverting.
+
+    Fits Δp_t = β·p_{t-1} + c by OLS. β >= 0 (or a degenerate fit) → None.
+    """
+    if len(mid) < 12:
+        return None
+    p_lag = mid[:-1]
+    dp = np.diff(mid)
+    x = np.column_stack([p_lag, np.ones_like(p_lag)])
+    try:
+        (beta, _c), *_ = np.linalg.lstsq(x, dp, rcond=None)
+    except np.linalg.LinAlgError:
+        return None
+    if beta >= 0 or beta <= -1:
+        return None
+    return -math.log(2) / math.log(1 + beta) * bucket_hours
+
+
+def effective_sample_size(weights: np.ndarray | None) -> float:
+    """Kish effective sample size: (Σw)² / Σw². 0 for an empty/zero set.
+
+    Uniform weights give back n; one dominant weight collapses toward 1. This is
+    the count of independent observations the weighted estimate is *worth*."""
+    if weights is None:
+        return 0.0
+    w = np.asarray(weights, dtype=float)
+    if len(w) == 0:
+        return 0.0
+    s1 = float(w.sum())
+    s2 = float((w * w).sum())
+    if s2 <= 0:
+        return 0.0
+    return (s1 * s1) / s2
+
+
+def wilson_lower_bound(p_hat: float, n_eff: float, z: float = 1.0) -> float:
+    """Wilson score interval lower bound for a proportion.
+
+    `z` is a fixed constant (1.0), NOT a config knob. `n_eff <= 0 → 0.0`. The
+    bound shrinks the point estimate toward 0 by an amount that grows as the
+    effective sample size falls — the anti-winner's-curse haircut."""
+    if n_eff <= 0:
+        return 0.0
+    p = min(max(p_hat, 0.0), 1.0)
+    z2 = z * z
+    denom = 1.0 + z2 / n_eff
+    center = p + z2 / (2.0 * n_eff)
+    margin = z * math.sqrt(p * (1.0 - p) / n_eff + z2 / (4.0 * n_eff * n_eff))
+    return max(0.0, (center - margin) / denom)
+
+
+def capturable_volume(prices: np.ndarray, vols: np.ndarray, level: float, side: str) -> float:
+    """Total volume that traded at-or-better than `level` — the flow a passive
+    offer at that price could actually intercept. A buy at P only sees volume
+    from buckets where the instasell average was <= P; symmetric for sells."""
+    hit = prices <= level if side == "buy" else prices >= level
+    return float(vols[hit].sum())
+
+
+def theil_sen_drift(mid: np.ndarray, times_hours: np.ndarray) -> float:
+    """Robust price slope in gp/hour over the given series."""
+    if len(mid) < 8:
+        return 0.0
+    slope, *_ = theilslopes(mid, times_hours)
+    return float(slope)
 
 
 # --- value types -----------------------------------------------------------

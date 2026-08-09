@@ -18,13 +18,11 @@ unknown keys AND rejects known-REMOVED keys with a LOUD error naming the plan,
 so a stale main-era config.yaml (e.g. one carrying `rho:` or
 `recency_half_life_hours:`) fails fast instead of silently dropping intent.
 
-The `Config` dataclass still carries the removed keys as transitional
-compatibility fields with their frozen effective defaults: the untouched
-Phase-4 modules (`pipeline.py`, `model.py`, `backtest.py`, `grade.py`,
-`cli collect`) still read `cfg.<key>` and are deleted/rewritten in Phase 4
-against the new code constants. New Phase-2 code (`evaluate.py`) never reads
-those fields — it reads the module constants. Phase 4 removes these fields
-when it removes their last reader.
+`Config` itself now carries ONLY the operator surface, plumbing (paths), and
+the tax-exemption fields (Phase 4, plans/rewrite.md): the transitional
+compatibility fields Phases 2-3 kept for the not-yet-rewritten pipeline.py/
+model.py/backtest.py/grade.py/cli.py bodies are gone now that those modules
+are deleted/rewritten and read the module constants directly.
 """
 
 from __future__ import annotations
@@ -121,35 +119,17 @@ class Config:
         default_factory=lambda: list(DEFAULT_EXEMPT_IDS)
     )
 
-    # -- TRANSITIONAL compatibility fields (Phase 4 deletes these with their
-    #    readers). The frozen effective values below are the values used to
-    #    capture the Phase 0 goldens (config.yaml if present there, else the
-    #    old config.py default). New Phase-2 code never reads them; only the
-    #    still-alive pipeline/model/backtest/grade/cli modules do. See
-    #    plans/rewrite.md "Config surface".
-    lookback_hours: float = 24.0
-    min_hourly_volume: int = 5
-    min_hourly_edge_gp: int = 5_000
-    min_edge: float = 0.02
-    participation: float = 0.10
-    impact_free_units: int = 8
-    max_position_frac: float = 0.35
-    cash_reserve_frac: float = 0.15
-    rho: float = 0.6
-    ou_sparse_min_mids: int = 24
-    q_grid: list[float] = field(default_factory=lambda: [0.10, 0.20, 0.30, 0.40, 0.50])
-    recency_half_life_hours: float = 8.0
-    hampel_window: int = 12
-    hampel_k: float = 3.0
-    min_coverage: float = 0.5
-    max_staleness_min: float = 30.0
-    max_bucket_volume_frac: float = 0.30
-    drift_guard_frac: float = 0.5
-    drift_window_hours: float = 48.0
-    max_per_category: int = 3
-    max_prefilter_items: int = 200
-    backfill_hours: float = 24.0
-    min_window_rows: int = 1
+    # The transitional compatibility fields that lived here through Phases
+    # 2-3 (lookback_hours, min_hourly_volume, min_hourly_edge_gp, min_edge,
+    # participation, impact_free_units, max_position_frac, cash_reserve_frac,
+    # rho, ou_sparse_min_mids, q_grid, recency_half_life_hours, hampel_window,
+    # hampel_k, min_coverage, max_staleness_min, max_bucket_volume_frac,
+    # drift_guard_frac, drift_window_hours, max_per_category,
+    # max_prefilter_items, backfill_hours, min_window_rows) are REMOVED here
+    # (Phase 4, plans/rewrite.md): their last legacy readers (pipeline.py,
+    # model.py, the old backtest.py/grade.py/cli.py bodies) are gone. Every
+    # one of them is now a named code constant in its owning module -- see
+    # REMOVED_KEYS above for the destination of each.
 
 
 def load_config(path: str | None = None, **overrides) -> Config:

@@ -84,6 +84,55 @@ RT_MIN_CONDITIONING = 8          # 5m round-trip below this many conditioning
 BUCKET_5M_HOURS = 5.0 / 60.0
 BUCKET_5M_SECONDS = 300
 
+
+# --- prefilter ---------------------------------------------------------------
+# Ported from main's `pipeline.prefilter`, reading the module constants above
+# instead of removed Config knobs (min_hourly_volume/min_hourly_edge_gp/
+# min_edge/max_prefilter_items). `cfg.blacklist_ids`/`cfg.members`/
+# `cfg.available_gold` stay operator keys (the plan's Config surface); tax
+# rate comes from flip.tax now, not cfg.tax_rate. `max_position_frac` was
+# neutralized (deleted knob) — the sizing-side gold constraint the old
+# `limit * low > available_gold * max_position_frac` guarded against is
+# subsumed by `allocate`'s budget scale-down, so the prefilter drops just the
+# neutralized comparison, not the item.
+
+def prefilter(mapping: list[dict], one_hour: dict, cfg: Config) -> list[dict]:
+    """Coarse cut of the full market down to items worth a timeseries fetch."""
+    from .tax import TAX_RATE
+
+    out = []
+    blacklist = set(cfg.blacklist_ids)
+    for item in mapping:
+        item_id = item["id"]
+        limit = item.get("limit")
+        if item_id in blacklist or not limit or limit <= 0:
+            continue
+        if item.get("members", False) and not cfg.members:
+            continue
+        h = one_hour.get(str(item_id))
+        if not h:
+            continue
+        high, low = h.get("avgHighPrice"), h.get("avgLowPrice")
+        vol = (h.get("highPriceVolume") or 0) + (h.get("lowPriceVolume") or 0)
+        if not high or not low or low <= 0:
+            continue
+        if vol < MIN_HOURLY_VOLUME:
+            continue
+        # Gate on gp of gross edge flowing per hour, not raw volume: a 25%-spread
+        # item trading 15/h carries far more capturable edge than a 2%-spread
+        # item trading 500/h.
+        edge_gp = high - low - high * TAX_RATE
+        if vol * edge_gp < MIN_HOURLY_EDGE_GP:
+            continue
+        if (high - low) / low < TAX_RATE + MIN_EDGE:
+            continue
+        out.append({**item, "spread_1h": (high - low) / low, "vol_1h": vol,
+                    "edge_flow": vol * edge_gp})
+    # If still too many, keep the most edge-rich in gp terms.
+    out.sort(key=lambda x: x["edge_flow"], reverse=True)
+    return out[:MAX_PREFILTER_ITEMS]
+
+
 # Name-suffix families for the diversification cap (verbatim from main's
 # pipeline.categorize — /mapping has no category field, so this is a heuristic).
 _FAMILIES = {

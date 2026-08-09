@@ -197,10 +197,10 @@ class TestClean:
         assert c.bid_vol[6] == 0.0         # its volume is zeroed too
         assert not np.isnan(c.bid[5])      # neighbors kept
 
-    def test_clean_matches_main_hampel_on_observed(self):
-        # The cleaned observed subsequence must equal main.hampel_mask applied
-        # to the sparse observed array — same filter, dense vs sparse.
-        from flip.model import hampel_mask
+    def test_clean_matches_hampel_mask_on_observed(self):
+        # The cleaned observed subsequence must equal estimators.hampel_mask
+        # applied to the sparse observed array — same filter, dense vs sparse.
+        from flip.estimators import hampel_mask
         rng = np.random.default_rng(1)
         prices = 100 + rng.normal(0, 2, 60)
         prices[20] = 400.0  # spike
