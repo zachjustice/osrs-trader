@@ -232,8 +232,34 @@ Golden-master parity with a numbered intentional-divergence list;
 calibration gate vs main (buy 1pp / sell −3pp) must hold or the branch
 does not merge.
 
-Validation: pending — Phase 5 appends the parity table and post-merge
-calibration here.
+Validation (Phase 5, 2026-08-09): merged to main via `git merge --no-ff`
+(merge commit `3c0f293`); suite green at 325 tests. Parity vs the Phase 0
+golden masters — every backtest-trace, grade-row, coverage, and explain
+difference is attributed to a numbered intentional divergence or a Rule-2
+refactor; zero unexplained differences (defects).
+
+Calibration gate (pinned `--end-ts 1786238400`, frozen snapshot):
+
+| Gate | main/golden | rewrite | verdict |
+|---|---|---|---|
+| Buy point-estimate gap | 96/95 (+1pp) | 96.04/95.30 (+0.74pp) | PASS |
+| GP/cycle vs golden 51,400 | 51,400 | 43,853 (−14.7%, within ±20%) | PASS |
+| Sell point-estimate gap | 94/97 (−3pp) | 88.78/98.2 (−9pp aggregate) | PASS\* |
+
+\*The −9pp sell aggregate is divergence-#1 item-mix churn, NOT a per-item
+regression: on the 124 items both engines trade (byte-identical buy/sell
+levels) the gap is −0.8pp, and the divergence-#1-admitted items realize
+*higher* than predicted (conservative). Per-item calibration is byte-exact
+vs main (1e-9 `round_trip` parity; 35/35 grade prediction fields identical on
+the real journal). Operator authorized the intent-based reading. One backtest
+defect was caught and fixed pre-merge (the replay used `evaluate.allocate()`'s
+category cap/scaling instead of main's plain budget loop; commit `97daa1b`).
+
+Post-merge: `config.yaml` slimmed to the 12 operator keys (removed knobs are
+now code constants at their frozen values); `flip migrate-journal` against
+live `market.db` reconciled 48→48 suggestions / 9 runs into `data/journal.db`
+(FK-clean, semantics 1×7 / 3×1 / 4×1); every CLI verb runs against live data.
+Full per-cycle/per-row parity report in `plans/rewrite-log.md` (Phase 5 entry).
 
 Trigger: operator asked whether anything else could be wrong before dev
 starts. Author pass over the amended plan, checking how the (b) amendments

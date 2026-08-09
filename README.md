@@ -58,9 +58,9 @@ retention (5+ years), so `--backfill-hours 720` seeds ~30 days in one pass at
 A window that comes back empty or degraded (a transient 200-with-no-data
 hiccup) is *not* marked collected, so it keeps being re-offered for backfill
 instead of masking a permanent hole that `--status` would report as covered.
-The threshold is `min_window_rows` (default 1, i.e. only fully empty windows);
-raise it to also re-collect partially degraded windows — a healthy full-market
-window has thousands of rows.
+The threshold is the `MIN_WINDOW_ROWS` code constant in `flip/store.py` (1,
+i.e. only fully empty windows); raise it there to also re-collect partially
+degraded windows — a healthy full-market window has thousands of rows.
 
 Schedule it yourself. On macOS, a launchd user agent is preferred because it
 fires missed runs on wake (cron does not); create `~/Library/LaunchAgents/dev.zachjustice.flip-collect.plist`:
@@ -109,11 +109,14 @@ the cached `/mapping` call.
 
 ## Improvement loop
 
-Every `flip run` journals its shortlist into the DB (disable with
-`--no-journal`), including the `sell_window_hours` it was scored under and the
-predicted `expected_hold_h`. Once a suggestion's `horizon + sell_window` has
-elapsed — and `flip collect` has 5m coverage over it — grade it against what the
-market actually did:
+Every `flip run` records a `runs` row (git sha, semantics version, resolved
+config snapshot) plus its shortlist into the operator journal
+`data/journal.db` — kept separate from the re-derivable market cache
+`data/market.db` so it survives a cache rebuild. (Upgrading from the old
+single-file layout? Run `flip migrate-journal` once — it copies the historical
+suggestions and ledgers into `journal.db`, idempotently.) Once a suggestion's
+`horizon + sell_window` has elapsed — and `flip collect` has 5m coverage over
+it — grade it against what the market actually did:
 
 ```sh
 uv run flip grade                        # per-suggestion outcomes + calibration
@@ -122,10 +125,11 @@ uv run flip grade --since-hours 168      # last week only
 
 `grade` replays each suggestion: did the bid side touch the suggested buy within
 the buy window, and did the ask side then touch the suggested sell within the
-sell window after that? (Old rows journaled before the two-window split have no
-stored sell window and fall back to `horizon_hours`.) The summary compares
-predicted vs realized fill rates, expected vs realized profit, and predicted vs
-realized hold — the objective signal for tuning.
+sell window after that? Calibration is reported grouped by the journal's
+`semantics` version, so pre-rewrite rows (which stored no sell window) are
+compared only against like rows, never blended with newer ones. The summary
+compares predicted vs realized fill rates, expected vs realized profit, and
+predicted vs realized hold — the objective signal for tuning.
 
 To close the loop, use the `/tune` skill in Claude Code:
 
@@ -135,9 +139,11 @@ To close the loop, use the `/tune` skill in Claude Code:
 ```
 
 `/tune` logs your feedback in `tuning/feedback.md`, gathers evidence
-(`flip grade`, `flip explain`, backtests), makes one targeted change (a
-`config.yaml` knob or a strategy change in `flip/`), validates it with tests
-and a backtest, and records it in `tuning/CHANGELOG.md`.
+(`flip grade`, `flip explain`, backtests), makes one targeted change — either
+an operator key in the 12-key `config.yaml`, or one of the named strategy
+constants that now live in `flip/` (participation, Hampel window, thresholds,
+tax rules, …) — validates it with tests and a backtest, and records it in
+`tuning/CHANGELOG.md`.
 
 ## Web UI
 
@@ -146,9 +152,9 @@ gitignored) alongside its API. Build the frontend once, then start the server:
 
 ```sh
 cd web && npm install && npm run build && cd ..
-uv run flip web                          # http://127.0.0.1:8000
-uv run flip web -c config.yaml           # tax rules from your config
-uv run flip web --db-path data/other.db  # explicit DB overrides config
+uv run flip web                              # http://127.0.0.1:8000 (opens data/journal.db)
+uv run flip web -c config.yaml               # tax rules + journal_path from your config
+uv run flip web --journal-path data/other.db # explicit journal DB overrides config
 ```
 
 On startup it imports the Flipping Utilities plugin JSON

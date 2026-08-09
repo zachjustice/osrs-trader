@@ -46,6 +46,15 @@ No key required. Send a descriptive `User-Agent` (e.g. `flip-research/1.0 - cont
                 →  shortlist (default 8–12 rows)
 ```
 
+> **Post-rewrite principle — "cleaned for choosing, raw for scoring."**
+> Outlier (Hampel) cleaning applies ONLY to estimating levels and dynamics
+> (quantiles, OU half-life, drift). Fill *outcomes* — predicted, graded, or
+> simulated — are measured on RAW buckets with volume ≥ 1: a trade is a trade.
+> The whole flow below is orchestrated by `evaluate()` (one call shared by
+> `run`, `explain`, and the backtest), which computes every fact
+> unconditionally and then runs a declarative check table, so `flip explain`
+> always shows the full audit even for items that fail early.
+
 ### 2.1 Coarse prefilter (cheap, on the full market)
 
 Keep an item only if all hold:
@@ -224,4 +233,28 @@ Without it, the parameters above are guesses.
 
 ## 8. Suggested stack
 
-Python 3.11+ · `httpx` (async fetch) · `polars` or `pandas` · `numpy` · `scipy` (Theil–Sen via `scipy.stats.theilslopes`) · `rich` (table output) · `typer` (CLI). Single module is fine; keep the level-estimation and fill-probability functions pure and unit-testable — they're the parts worth testing.
+Python 3.11+ · `httpx` (async fetch) · `numpy` · `scipy` (Theil–Sen via `scipy.stats.theilslopes`) · `rich` (table output) · `typer` (CLI).
+
+Actual layout (post-rewrite, `plans/rewrite.md`):
+
+```
+flip/
+  series.py      MarketSeries — dense NaN-filled 5m/1h grid + Hampel cleaning
+  estimators.py  simulate_flip (THE canonical event) + touch_within/round_trip
+                 (its vectorized equivalents) + pure stats (Wilson, ESS, OU, …)
+  evaluate.py    Evaluation/Quote/Check, the q-grid, sizing, allocate, hold advice
+  tax.py         all GE-tax data + arithmetic (one implementation)
+  api.py         wiki fetch + disk cache
+  store.py       market cache DB (five_minute only; coverage derived)
+  journal.py     journal DB: runs + suggestions (+ ge_offers/flip_overrides) + migration
+  grade.py       simulate_flip at run_ts + calibration (grouped by runs.semantics)
+  backtest.py    cycle loop over evaluate() + one simulate_flip(qty=…) per candidate
+  config.py      12-key operator YAML + code constants
+  cli.py         run / explain / collect / grade / backtest / migrate-journal / web
+  tradelog/      offers.py, matching.py (FIFO), web.py (POC) — open journal.db
+```
+
+The suggestion engine is built on ONE canonical flip event (`simulate_flip`);
+grade and backtest call it directly, and the predict-time estimators
+(`touch_within`, `round_trip`) are its vectorized equivalents, proven equal by
+brute-force parity tests. Keep it that way: no phase adds a second fill walker.
