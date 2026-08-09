@@ -41,7 +41,7 @@ import numpy as np
 
 from .config import Config
 from .estimators import PARTICIPATION, simulate_flip
-from .evaluate import LOOKBACK_HOURS, Evaluation, ItemMeta, allocate, evaluate, prefilter
+from .evaluate import LOOKBACK_HOURS, ItemMeta, evaluate, prefilter
 from .series import MarketSeries
 from .tax import ge_tax
 
@@ -181,31 +181,29 @@ def _run(series, series_1h_by_id, by_id, cfg, console, end_ts=None, note="", tra
             if ev.rejected is not None or ev.best is None:
                 continue
             plans.append((ev, item_id, buckets))
-        chosen_quotes = allocate([p[0] for p in plans], cfg)
-        # allocate() returns scaled COPIES (dataclasses.replace) of the
-        # winning Evaluation.best Quotes for BUDGET-scaled picks, but the same
-        # object (identity-preserved) for un-scaled ones (Phase 2 allocation-
-        # immutability contract). Match identity first; for a scaled copy
-        # (object identity lost), fall back to a (buy, sell, q) value match —
-        # collisions across different items at the exact same buy/sell/q are
-        # not possible to fully rule out by construction, but in practice
-        # different items trade at different absolute price levels, and the
-        # match consumes from `remaining` so it can't double-assign one plan
-        # to two quotes.
-        by_best_id = {id(p[0].best): p for p in plans}
-        chosen = []
-        remaining = list(plans)
-        for quote in chosen_quotes:
-            match = by_best_id.get(id(quote))
-            if match is None:
-                match = next(
-                    (p for p in remaining
-                     if p[0].best.buy == quote.buy and p[0].best.sell == quote.sell
-                     and p[0].best.q == quote.q), None)
-            if match is None:
-                continue
-            remaining.remove(match)
-            chosen.append((quote, match[1], match[2]))
+
+        # Per-cycle selection = main's backtest budget loop EXACTLY, NOT
+        # evaluate.allocate(). allocate() is for the LIVE `flip run` shortlist
+        # and applies a MAX_PER_CATEGORY cap, a score-sort, and budget-SCALING
+        # that main's backtest never had; using it here dropped ~76 profitable
+        # trades/cycle and pushed GP/cycle far below the golden. Main iterated
+        # `plans` in series.items() order (NO score sort), capped at n_slots,
+        # and SKIPPED any item whose full cost exceeded the remaining budget
+        # (NO category cap, NO qty scaling). Reference: 839c95f:flip/backtest.py
+        # (`budget = available_gold; ... if cost > budget: continue`). We do
+        # the same, selecting each item's `ev.best` Quote as-is. allocate()
+        # stays UNCHANGED for `flip run`, which correctly WANTS the cap.
+        budget = cfg.available_gold
+        chosen = []  # (quote, item_id, buckets)
+        for ev, item_id, buckets in plans:
+            if len(chosen) >= cfg.n_slots:
+                break
+            quote = ev.best
+            cost = quote.buy * quote.qty
+            if cost > budget:
+                continue  # skip the over-budget item; keep scanning (no scaling)
+            chosen.append((quote, item_id, buckets))
+            budget -= cost
 
         pnl = 0.0
         for quote, item_id, buckets in chosen:

@@ -1103,4 +1103,33 @@ journal, slimmed config) — **for Phase 5 comparison, not tuned**:
   839c95f:flip/model.py` (main's last pre-branch commit) rather than a live
   import, since those modules no longer exist on this branch.
 
+**Backtest defect fix (driver-verified, follow-up commit).** The initial
+Phase 4 backtest used `evaluate.allocate()` for per-cycle candidate
+selection, which applies a `MAX_PER_CATEGORY=3` cap, a score-sort, and
+budget-SCALING that main's backtest budget loop never had — collapsing
+GP/cycle to 28,175 (vs golden 51,400) by dropping ~76 profitable
+same-category trades (dart/rune/tip clusters). The dropped items PASS every
+`evaluate()` check (confirmed via `flip explain`); they were allocated away,
+not rejected. Per-cycle candidate count is not a numbered divergence → a
+defect, not a divergence. Fixed: `backtest.py` now replicates main's exact
+budget loop (`plans` in `series.items()` order, `n_slots` cap,
+`cost > budget → continue`, no scaling, no category cap). `evaluate.allocate()`
+is UNCHANGED — live `flip run` still wants the category cap; the fix is
+backtest-only. Re-verified against the frozen snapshot
+(`--source db --end-ts 1786238400`, top_n 75): GP/cycle **43,853**
+(∈ 51,400 ±20% = [41,120, 61,680]), profitable 27%, buy touch 96/95 (1pp).
+Suite green at 325.
+
+**OPEN for Phase 5 — calibration gate.** The corrected (broader) selection
+shifted the backtest SELL point estimate to **predicted 89% / realized 98%
+(gap −9pp)** vs the golden's 94/97 (−3pp). Phase 1 proved `round_trip` is
+byte-exact vs main's `round_trip_fraction` and Phase 2 proved `evaluate`'s
+`p_sell` point estimate is exact vs main on identical data, so this is
+divergence #1 (raw-vs-cleaned scoring) acting on a churned item set (shared
+124, gold-only 107, new-only 110), NOT a code defect. Phase 5 MUST rigorously
+adjudicate whether this clears the "sell gap ≤ main's −3pp" gate: decompose
+per item, attribute to divergence #1, and if it is a genuine gate failure,
+STOP and report (do not tune) — that is then a plan-gate-vs-intended-divergence
+tension for the operator, not something to fix on the branch.
+
 ---
