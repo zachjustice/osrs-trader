@@ -368,6 +368,9 @@ def simulate_flip(s: MarketSeries, buy: int, sell: int, t0: float,
                 acc += participation * s.bid_vol[i]
                 if acc >= qty:
                     break
+        # Floor the accumulated participation*volume to whole units — INTENTIONAL
+        # conservative partial-fill accounting (never over-count). Parity-gated;
+        # see plans/refactor-review-findings.md #9. Do not switch to round().
         bought = min(qty, int(acc)) if buy_touch_idx is not None else 0
 
     if buy_touch_idx is None:
@@ -400,6 +403,7 @@ def simulate_flip(s: MarketSeries, buy: int, sell: int, t0: float,
                 acc += participation * s.ask_vol[i]
                 if acc >= bought:
                     break
+        # Floor to whole units — intentional conservative fill accounting (#9).
         sold = min(bought, int(acc)) if sell_touch_idx is not None else 0
 
     # exit_bid: last RAW bid (vol >= 1) inside the sell window, for marking

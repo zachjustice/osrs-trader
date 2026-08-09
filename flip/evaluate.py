@@ -334,6 +334,10 @@ def _quote_at(item: ItemMeta, s5m_raw: MarketSeries, s5m_clean: MarketSeries,
     sell_f, *_ = _clean_levels(s5m_clean, now, 1 - q, "ask")
     if buy_f is None or sell_f is None:
         return None
+    # OSRS prices are integers; floor the cleaned/VWAP float level to int. The
+    # floor (not round) is INTENTIONAL, parity-gated behaviour — see
+    # plans/refactor-review-findings.md #9. Do not switch to round() without
+    # regenerating the golden masters and re-checking the calibration gate.
     buy = int(buy_f)
     sell = int(sell_f)
     tax = ge_tax(sell, item.id, cfg.tax_rate, cfg.tax_cap_per_item,
@@ -567,7 +571,7 @@ def advise_holding(item: ItemMeta, s5m: MarketSeries, s1h: MarketSeries,
     best = None
     for q in Q_GRID:
         sell_f, *_ = _clean_levels(s5m_clean, now, 1 - q, "ask")
-        sell = int(sell_f)
+        sell = int(sell_f)  # floor to int price — intentional; see #9 above
         net = sell - ge_tax(sell, holding.id, cfg.tax_rate, cfg.tax_cap_per_item,
                             cfg.tax_min_price, exempt)
         p_sell = touch_within(s5m_win, "ask", sell, cfg.horizon_hours, now).p
