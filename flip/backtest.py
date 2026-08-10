@@ -218,7 +218,7 @@ def _run(series, series_1h_by_id, by_id, cfg, console, end_ts=None, note="", tra
             s_event = MarketSeries.from_db(span_rows, t0, span_end, BUCKET_SECONDS_5M)
             outcome = simulate_flip(
                 s_event, quote.buy, quote.sell, t0,
-                cfg.horizon_hours, cfg.sell_window_hours,
+                buy_window_h=cfg.horizon_hours, sell_window_h=cfg.sell_window_hours,
                 qty=quote.qty, participation=PARTICIPATION)
             r_pnl = _apply_pnl(item_id, quote.buy, quote.sell, outcome, cfg, exempt)
             r_bought, r_sold = outcome.bought, outcome.sold

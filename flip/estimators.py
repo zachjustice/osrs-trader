@@ -321,7 +321,7 @@ def round_trip(s: MarketSeries, buy: int, sell: int, buy_window_h: float,
 # --- the canonical event ---------------------------------------------------
 
 def simulate_flip(s: MarketSeries, buy: int, sell: int, t0: float,
-                  buy_window_h: float, sell_window_h: float,
+                  *, buy_window_h: float, sell_window_h: float,
                   qty: int | None = None,
                   participation: float = PARTICIPATION) -> Outcome:
     """THE fill event (Rule 2). See the plan's contract comment.

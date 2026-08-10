@@ -166,7 +166,7 @@ class TestSimulateFlipIsTheOnlyFillWalker:
         ask[5] = 110.0
         ask_vol[5] = 30.0  # participation 0.10 -> 3 units sold, 2 leftover
         s = MarketSeries(base_ts, BUCKET_SECONDS, bid, ask, bid_vol, ask_vol)
-        outcome = simulate_flip(s, 100, 110, base_ts, 4.0, 4.0, qty=5,
+        outcome = simulate_flip(s, 100, 110, base_ts, buy_window_h=4.0, sell_window_h=4.0, qty=5,
                                 participation=PARTICIPATION)
         assert outcome.bought == 5
         assert outcome.sold == 3

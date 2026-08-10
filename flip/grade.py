@@ -77,7 +77,7 @@ def grade_suggestion(sug: dict, series_rows: list[dict], cfg: Config) -> GradedS
     s = MarketSeries.from_db(series_rows, start, end, BUCKET_SECONDS)
 
     outcome = simulate_flip(s, sug["buy_price"], sug["sell_price"], run_ts,
-                            buy_window_h, sell_window_h,
+                            buy_window_h=buy_window_h, sell_window_h=sell_window_h,
                             qty=None, participation=PARTICIPATION)
 
     coverage = (outcome.n_present / outcome.n_expected

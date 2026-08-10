@@ -64,7 +64,7 @@ class TestSimulateFlipTouchOnly:
         s = _series(bid, ask)
         buy_wh = 3 * BUCKET_5M / 3600      # 3 buckets
         sell_wh = 4 * BUCKET_5M / 3600     # 4 buckets
-        out = simulate_flip(s, 100, 110, s.start, buy_wh, sell_wh)
+        out = simulate_flip(s, 100, 110, s.start, buy_window_h=buy_wh, sell_window_h=sell_wh)
         assert out.buy_touch_ts == s.start + 2 * BUCKET_5M
         assert out.sell_touch_ts == s.start + 4 * BUCKET_5M
         assert out.hold_h == pytest.approx(2 * BUCKET_5M / 3600)
@@ -75,8 +75,8 @@ class TestSimulateFlipTouchOnly:
         bid = [120, 121, 122, 123]
         ask = [130, 131, 132, 133]
         s = _series(bid, ask)
-        out = simulate_flip(s, 100, 140, s.start, 3 * BUCKET_5M / 3600,
-                            2 * BUCKET_5M / 3600)
+        out = simulate_flip(s, 100, 140, s.start, buy_window_h=3 * BUCKET_5M / 3600,
+                            sell_window_h=2 * BUCKET_5M / 3600)
         assert out.buy_touch_ts is None
         assert out.sell_touch_ts is None
         assert out.n_expected == 3  # buy window only
@@ -85,8 +85,8 @@ class TestSimulateFlipTouchOnly:
         bid = [100, 100, 100, 100, 100]
         ask = [101, 101, 101, 101, 101]  # never reaches sell=110
         s = _series(bid, ask)
-        out = simulate_flip(s, 100, 110, s.start, 1 * BUCKET_5M / 3600,
-                            3 * BUCKET_5M / 3600)
+        out = simulate_flip(s, 100, 110, s.start, buy_window_h=1 * BUCKET_5M / 3600,
+                            sell_window_h=3 * BUCKET_5M / 3600)
         assert out.buy_touch_ts == s.start + 1 * BUCKET_5M
         assert out.sell_touch_ts is None
         assert out.exit_bid == 100.0  # last raw bid in the sell window
@@ -96,8 +96,8 @@ class TestSimulateFlipTouchOnly:
         bid = [100, 100]
         ask = [110, 110]
         s = _series(bid, ask, bid_vol=[0, 5], ask_vol=[5, 5])
-        out = simulate_flip(s, 100, 110, s.start, 2 * BUCKET_5M / 3600,
-                            1 * BUCKET_5M / 3600)
+        out = simulate_flip(s, 100, 110, s.start, buy_window_h=2 * BUCKET_5M / 3600,
+                            sell_window_h=1 * BUCKET_5M / 3600)
         # bucket 1 (vol 0) skipped; first real bid touch is bucket... wait, t0 at
         # bucket 0, window (t0, t0+2] = buckets 1,2. bucket 1 has vol 5 → touch.
         assert out.buy_touch_ts == s.start + 1 * BUCKET_5M
@@ -108,8 +108,8 @@ class TestSimulateFlipTouchOnly:
         bid = [100, 100]
         ask = [101, 101]
         s = _series(bid, ask)  # length 2
-        out = simulate_flip(s, 100, 200, s.start, 1 * BUCKET_5M / 3600,
-                            5 * BUCKET_5M / 3600)
+        out = simulate_flip(s, 100, 200, s.start, buy_window_h=1 * BUCKET_5M / 3600,
+                            sell_window_h=5 * BUCKET_5M / 3600)
         assert out.buy_touch_ts == s.start + 1 * BUCKET_5M
         assert out.censored
         # buy window (t0,t0+1] = {1}; sell window (t1,t1+5] = {2..6}. Union
@@ -130,8 +130,8 @@ class TestSimulateFlipQty:
         bid = [100, 100, 100, 100]
         ask = [110, 110, 110, 110]
         s = _series(bid, ask, bid_vol=[10, 10, 10, 10], ask_vol=[10, 10, 10, 10])
-        out = simulate_flip(s, 100, 110, s.start, 4 * BUCKET_5M / 3600,
-                            4 * BUCKET_5M / 3600, qty=12, participation=0.5)
+        out = simulate_flip(s, 100, 110, s.start, buy_window_h=4 * BUCKET_5M / 3600,
+                            sell_window_h=4 * BUCKET_5M / 3600, qty=12, participation=0.5)
         assert out.bought == 12
         # buy_touch is the FIRST touched bucket even though fill spans 3.
         assert out.buy_touch_ts == s.start + 1 * BUCKET_5M
@@ -142,8 +142,8 @@ class TestSimulateFlipQty:
         bid = [200, 100, 100, 100, 100]
         ask = [101, 101, 101, 111, 111]
         s = _series(bid, ask, bid_vol=[0, 4, 4, 4, 4], ask_vol=[5, 5, 5, 5, 5])
-        out = simulate_flip(s, 100, 110, s.start, 3 * BUCKET_5M / 3600,
-                            4 * BUCKET_5M / 3600, qty=6, participation=0.5)
+        out = simulate_flip(s, 100, 110, s.start, buy_window_h=3 * BUCKET_5M / 3600,
+                            sell_window_h=4 * BUCKET_5M / 3600, qty=6, participation=0.5)
         assert out.buy_touch_ts == s.start + 1 * BUCKET_5M
         # sell touch: ask>=110 first at bucket 3 → within (1,5].
         assert out.sell_touch_ts == s.start + 3 * BUCKET_5M
@@ -154,8 +154,8 @@ class TestSimulateFlipQty:
         bid = [100, 100, 100, 105]
         ask = [90, 90, 110, 90]
         s = _series(bid, ask, bid_vol=[100, 100, 100, 3], ask_vol=[5, 5, 4, 5])
-        out = simulate_flip(s, 100, 110, s.start, 1 * BUCKET_5M / 3600,
-                            3 * BUCKET_5M / 3600, qty=10, participation=1.0)
+        out = simulate_flip(s, 100, 110, s.start, buy_window_h=1 * BUCKET_5M / 3600,
+                            sell_window_h=3 * BUCKET_5M / 3600, qty=10, participation=1.0)
         assert out.bought == 10
         # sell touch at bucket 2 (ask 110), vol 4 * participation 1.0 = 4 < 10.
         assert out.sold == 4
@@ -167,8 +167,8 @@ class TestSimulateFlipQty:
         bid = [100, 100, 100]
         ask = [110, 110, 110]
         s = _series(bid, ask, bid_vol=[50, 50, 50], ask_vol=[50, 50, 50])
-        out = simulate_flip(s, 100, 110, s.start, 1 * BUCKET_5M / 3600,
-                            1 * BUCKET_5M / 3600, qty=5, participation=1.0)
+        out = simulate_flip(s, 100, 110, s.start, buy_window_h=1 * BUCKET_5M / 3600,
+                            sell_window_h=1 * BUCKET_5M / 3600, qty=5, participation=1.0)
         assert out.bought == 5 and out.sold == 5
 
 
@@ -341,8 +341,8 @@ class TestNanHandling:
         bid = [100, None, 100]
         ask = [110, 110, 110]
         s = _series(bid, ask)
-        out = simulate_flip(s, 100, 110, s.start, 2 * BUCKET_5M / 3600,
-                            1 * BUCKET_5M / 3600)
+        out = simulate_flip(s, 100, 110, s.start, buy_window_h=2 * BUCKET_5M / 3600,
+                            sell_window_h=1 * BUCKET_5M / 3600)
         # (t0, t0+2] = buckets 1,2. bucket 1 is NaN (skip), bucket 2 touches.
         assert out.buy_touch_ts == s.start + 2 * BUCKET_5M
 
