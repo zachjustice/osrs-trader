@@ -422,3 +422,29 @@ class TestAdviseHolding:
         holding = Holding(item_id, 1, 4.0)
         adv = ev.advise_holding(meta, s5m, s5m.to_1h(), holding, cfg, now=now)
         assert adv.no_data is True  # no cleaned ask buckets
+
+
+class TestLatestMissing:
+    """`latest=None` (no snapshot) skips staleness; `Latest.missing()` (item
+    absent from a live snapshot) makes staleness FAIL. They must stay distinct."""
+
+    def test_missing_is_all_none_and_distinct_from_none(self):
+        m = ev.Latest.missing()
+        assert (m.high, m.low, m.high_ts, m.low_ts) == (None, None, None, None)
+        assert m is not None
+        assert m == ev.Latest(None, None, None, None)
+
+    def test_none_skips_staleness_but_missing_fails_it(self):
+        cfg = frozen_cfg()
+        item_id, name, limit = FIRE_RUNE
+        rows = _load_rows(item_id)
+        now = float(rows[-1]["timestamp"])
+        s5m = MarketSeries.from_db(rows, rows[0]["timestamp"], rows[-1]["timestamp"], BUCKET_5M)
+        meta = ev.ItemMeta(item_id, name, limit, True)
+        # No snapshot at all -> staleness check is not even added.
+        e_none = ev.evaluate(meta, s5m, s5m.to_1h(), None, cfg, now=now)
+        assert "staleness" not in {c.name for c in e_none.checks}
+        # Item absent from the live snapshot -> staleness present and failed.
+        e_missing = ev.evaluate(meta, s5m, s5m.to_1h(), ev.Latest.missing(), cfg, now=now)
+        stale = next((c for c in e_missing.checks if c.name == "staleness"), None)
+        assert stale is not None and stale.passed is False

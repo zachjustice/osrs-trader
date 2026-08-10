@@ -89,7 +89,7 @@ async def _run_pipeline(cfg: Config):
         live = (Latest(
             high=latest_entry.get("high"), low=latest_entry.get("low"),
             high_ts=latest_entry.get("highTime"), low_ts=latest_entry.get("lowTime"),
-        ) if latest_entry is not None else Latest(None, None, None, None))
+        ) if latest_entry is not None else Latest.missing())
         ev = evaluate(meta, s5m, s1h, live, cfg, now=now)
         evaluated.append(ev)
 
@@ -314,7 +314,7 @@ def explain(
         live = (Latest(
             high=latest_entry.get("high"), low=latest_entry.get("low"),
             high_ts=latest_entry.get("highTime"), low_ts=latest_entry.get("lowTime"),
-        ) if latest_entry is not None else Latest(None, None, None, None))
+        ) if latest_entry is not None else Latest.missing())
         ev = evaluate(meta, s5m, s1h, live, cfg, now=now)
 
         console.print(f"[bold]{ev.item.name}[/bold] (id {ev.item.id}, limit {ev.item.limit:,}) "

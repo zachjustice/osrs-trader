@@ -168,13 +168,22 @@ class ItemMeta:
 @dataclass(frozen=True)
 class Latest:
     """One item's ``/latest`` snapshot. ``latest=None`` (backtest, no snapshot)
-    -> staleness SKIPS; ``Latest(None, None, None, None)`` (item missing from a
-    live snapshot) -> staleness FAILS. These must stay distinguishable."""
+    -> staleness SKIPS; ``Latest.missing()`` (item absent from a live snapshot)
+    -> staleness FAILS. These two states must stay distinguishable."""
 
     high: int | None
     low: int | None
     high_ts: int | None
     low_ts: int | None
+
+    @classmethod
+    def missing(cls) -> "Latest":
+        """The 'a /latest snapshot exists but this item is absent from it' state.
+        All fields None -> the staleness check treats it as infinitely stale and
+        FAILS. Use this instead of the bare all-None construction so the fragile
+        sentinel has one named call site and is not confused with ``latest=None``
+        (no snapshot at all, which SKIPS staleness)."""
+        return cls(None, None, None, None)
 
 
 @dataclass(frozen=True)
