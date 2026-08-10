@@ -275,7 +275,7 @@ class TestSellSeriesPolicy:
         now = float(rows[-1]["timestamp"])
         s5m = MarketSeries.from_db(rows, rows[0]["timestamp"], rows[-1]["timestamp"], BUCKET_5M)
         from flip.estimators import round_trip
-        rt5 = round_trip(s5m, 5, 6, 4.0, 6.0, now)
+        rt5 = round_trip(s5m, 5, 6, buy_window_h=4.0, sell_window_h=6.0, now=now)
         assert rt5.n_conditioning > 1000  # a 5m result, thousands of buckets
 
     def test_refit_not_triggered_above_threshold(self):
@@ -283,7 +283,7 @@ class TestSellSeriesPolicy:
         from flip.estimators import round_trip
         now = 1_800_000_000.0
         s = _synthetic_series(now, n_bid_touch_5m=20)  # >> 8 conditioning
-        rt5 = round_trip(s, 100, 110, 4.0, 6.0, now)
+        rt5 = round_trip(s, 100, 110, buy_window_h=4.0, sell_window_h=6.0, now=now)
         assert rt5.n_conditioning >= ev.RT_MIN_CONDITIONING
         # evaluate would keep this 5m result (no refit path).
         assert rt5.n_conditioning == 20
@@ -298,10 +298,10 @@ class TestSellSeriesPolicy:
         from flip.estimators import round_trip
         now = 1_800_000_000.0
         s = _synthetic_series(now, n_bid_touch_5m=5)  # < 8 conditioning on 5m
-        rt5 = round_trip(s, 100, 110, 4.0, 6.0, now)
+        rt5 = round_trip(s, 100, 110, buy_window_h=4.0, sell_window_h=6.0, now=now)
         assert rt5.n_conditioning < ev.RT_MIN_CONDITIONING
         s1h_clean = s.to_1h().clean()
-        rt1 = round_trip(s1h_clean, 100, 110, 4.0, 6.0, now)
+        rt1 = round_trip(s1h_clean, 100, 110, buy_window_h=4.0, sell_window_h=6.0, now=now)
         # The refit produced a different (coalesced) conditioning set.
         assert rt1.n_conditioning != rt5.n_conditioning
 

@@ -265,7 +265,7 @@ def touch_within(s: MarketSeries, side: Side, level: float,
     return Estimate(p, n_eff)
 
 
-def round_trip(s: MarketSeries, buy: int, sell: int, buy_window_h: float,
+def round_trip(s: MarketSeries, buy: int, sell: int, *, buy_window_h: float,
                sell_window_h: float, now: float) -> RoundTrip:
     """P(ask touches ``sell`` within the sell window | bid touched ``buy``),
     the canonical sequential event, plus the recency-weighted median hold.

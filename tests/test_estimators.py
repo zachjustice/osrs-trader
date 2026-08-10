@@ -294,7 +294,7 @@ class TestRoundTripBruteForce:
         buy, sell = 98, 116
         sell_wh = 6.0
         w = est._window_buckets(sell_wh, BUCKET_5M)
-        rt = round_trip(s, buy, sell, 4.0, sell_wh, now)
+        rt = round_trip(s, buy, sell, buy_window_h=4.0, sell_window_h=sell_wh, now=now)
         bp, bncond, bhold = _brute_round_trip(s, buy, sell, w, now)
         assert rt.est.p == pytest.approx(bp, abs=1e-12)
         assert rt.n_conditioning == bncond
@@ -373,7 +373,7 @@ class TestCensoringGranularities:
         ask = [120.0] * n
         s = _series(bid, ask, bucket=BUCKET_1H)
         now = float(s.end)
-        rt = round_trip(s, 100, 110, 4.0, 6.0, now)
+        rt = round_trip(s, 100, 110, buy_window_h=4.0, sell_window_h=6.0, now=now)
         assert rt.n_conditioning == 0
 
     def test_1h_round_trip_positive(self):
@@ -383,7 +383,7 @@ class TestCensoringGranularities:
         bid = [95.0 if i % 2 == 0 else 105.0 for i in range(n)]
         ask = [115.0 if i % 2 == 1 else 108.0 for i in range(n)]
         s = _series(bid, ask, bucket=BUCKET_1H)
-        rt = round_trip(s, 100, 110, 4.0, 6.0, float(s.end))
+        rt = round_trip(s, 100, 110, buy_window_h=4.0, sell_window_h=6.0, now=float(s.end))
         assert rt.n_conditioning > 0
         assert rt.est.p > 0.5
 

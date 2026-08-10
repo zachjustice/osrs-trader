@@ -358,11 +358,11 @@ def _quote_at(item: ItemMeta, s5m_raw: MarketSeries, s5m_clean: MarketSeries,
     #                          starved (n_conditioning < RT_MIN_CONDITIONING).
     sell_window_h = cfg.sell_window_hours
     if sell_window_h > LONG_SELL_WINDOW_H:
-        rt = round_trip(s1h_clean, buy, sell, cfg.horizon_hours, sell_window_h, now)
+        rt = round_trip(s1h_clean, buy, sell, buy_window_h=cfg.horizon_hours, sell_window_h=sell_window_h, now=now)
     else:
-        rt = round_trip(s5m_raw, buy, sell, cfg.horizon_hours, sell_window_h, now)
+        rt = round_trip(s5m_raw, buy, sell, buy_window_h=cfg.horizon_hours, sell_window_h=sell_window_h, now=now)
         if rt.n_conditioning < RT_MIN_CONDITIONING and len(s1h_clean):
-            rt = round_trip(s1h_clean, buy, sell, cfg.horizon_hours, sell_window_h, now)
+            rt = round_trip(s1h_clean, buy, sell, buy_window_h=cfg.horizon_hours, sell_window_h=sell_window_h, now=now)
 
     # Sizing on the CLEANED, lookback-sliced 5m series (GE buy-limit applied).
     qty = size_qty(s5m_clean, buy, sell, cfg.horizon_hours, now, cfg,
