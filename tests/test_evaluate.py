@@ -365,7 +365,9 @@ class TestAllocateImmutability:
         # Any pick that was scaled down is a NEW object, never an input best.
         input_bests = {id(e.best) for e in evals}
         input_qty_by_q = {e.best.q: e.best.qty for e in evals}
-        for q in picked:
+        # allocate() returns (Evaluation, Quote) pairs.
+        assert all(isinstance(e, ev.Evaluation) for e, _q in picked)
+        for _e, q in picked:
             if q.qty != input_qty_by_q.get(q.q):
                 assert id(q) not in input_bests
 
@@ -384,7 +386,8 @@ class TestAllocateImmutability:
         picked = ev.allocate([e], cfg)
         assert e.best.qty == original_qty  # input unchanged
         if picked:
-            assert picked[0].buy * picked[0].qty <= cfg.available_gold
+            _e, quote = picked[0]
+            assert quote.buy * quote.qty <= cfg.available_gold
 
 
 # ---------------------------------------------------------------------------

@@ -590,15 +590,17 @@ def advise_holding(item: ItemMeta, s5m: MarketSeries, s1h: MarketSeries,
 
 # --- allocation ------------------------------------------------------------
 
-def allocate(evals: list[Evaluation], cfg: Config) -> list[Quote]:
+def allocate(evals: list[Evaluation], cfg: Config) -> list[tuple[Evaluation, Quote]]:
     """Greedy: fill slots by gp/slot-hour under the gold budget + category caps.
 
-    Returns scaled COPIES (``dataclasses.replace``) of the chosen best-quotes;
-    NEVER mutates the inputs. ``min_profit_per_slot`` is an absolute gp floor on
+    Returns ``(Evaluation, chosen Quote)`` pairs — the item->quote linkage is
+    part of the return, so callers never re-pair by identity or value. The Quote
+    is a scaled COPY (``dataclasses.replace``) for budget-scaled picks; the
+    inputs are NEVER mutated. ``min_profit_per_slot`` is an absolute gp floor on
     the LCB E[profit], re-checked after any scale-down.
     """
     budget = int(cfg.available_gold)
-    picked: list[Quote] = []
+    picked: list[tuple[Evaluation, Quote]] = []
     cat_counts: dict[str, int] = {}
 
     # (eval, category, best-quote) for every accepted item with a best quote.
@@ -621,7 +623,7 @@ def allocate(evals: list[Evaluation], cfg: Config) -> list[Quote]:
             if out.e_profit < cfg.min_profit_per_slot:
                 continue
             cost = out.buy * out.qty
-        picked.append(out)
+        picked.append((ev, out))
         budget -= cost
         if category:
             cat_counts[category] = cat_counts.get(category, 0) + 1

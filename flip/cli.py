@@ -94,23 +94,8 @@ async def _run_pipeline(cfg: Config):
         evaluated.append(ev)
 
     passed = [e for e in evaluated if e.rejected is None]
-    shortlist = allocate(passed, cfg)[: cfg.shortlist_size]
-    # allocate() returns Quotes, not Evaluations; pair each picked Quote back
-    # with its source Evaluation (by identity for un-scaled picks, else by
-    # value) so the renderer can show item name/half-life/etc alongside it.
-    by_best_id = {id(e.best): e for e in passed if e.best is not None}
-    remaining = list(passed)
-    shortlist_pairs: list[tuple[Evaluation, "object"]] = []
-    for quote in shortlist:
-        ev = by_best_id.get(id(quote))
-        if ev is None:
-            ev = next(
-                (e for e in remaining if e.best is not None
-                 and e.best.buy == quote.buy and e.best.sell == quote.sell
-                 and e.best.q == quote.q), None)
-        if ev is not None and ev in remaining:
-            remaining.remove(ev)
-        shortlist_pairs.append((ev, quote))
+    # allocate() returns (Evaluation, chosen Quote) pairs — no re-pairing needed.
+    shortlist_pairs = allocate(passed, cfg)[: cfg.shortlist_size]
 
     sells = []
     by_id = {m["id"]: m for m in mapping}
