@@ -19,7 +19,6 @@ from pathlib import Path
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
 
-from ..config import Config
 from .matching import TaxRules, build_timeseries, filter_lots, match_offers, rank_items, summarize
 from .offers import (
     DEFAULT_BACKUP_PATH,
@@ -41,14 +40,14 @@ def create_app(
     db_path: str = DEFAULT_JOURNAL_PATH,
     live_path: str = DEFAULT_LIVE_PATH,
     backup_path: str | None = DEFAULT_BACKUP_PATH,
-    config: Config | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Flip Trading Frontend")
     app.state.db_path = db_path
     app.state.live_path = live_path
     app.state.backup_path = backup_path
-    # GE tax rules come from config so the web P/L matches the suggestion engine.
-    tax_rules = TaxRules.from_config(config) if config is not None else TaxRules()
+    # Canonical flip.tax rules (tax is not an operator knob), so the web P/L
+    # matches the suggestion engine.
+    tax_rules = TaxRules()
 
     def _import() -> dict:
         with OfferStore(db_path) as store:

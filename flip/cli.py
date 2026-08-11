@@ -625,7 +625,7 @@ def web(
     live = plugin_file or DEFAULT_LIVE_PATH
     backup = DEFAULT_BACKUP_PATH if backup_file is None else (backup_file or None)
 
-    web_app = create_app(db_path=db, live_path=live, backup_path=backup, config=cfg)
+    web_app = create_app(db_path=db, live_path=live, backup_path=backup)
     console.print(f"[dim]Serving on http://{host}:{port} — plugin file: {live}[/dim]")
     uvicorn.run(web_app, host=host, port=port)
 
