@@ -343,8 +343,7 @@ def _quote_at(item: ItemMeta, s5m_raw: MarketSeries, s5m_clean: MarketSeries,
     # regenerating the golden masters and re-checking the calibration gate.
     buy = int(buy_f)
     sell = int(sell_f)
-    tax = ge_tax(sell, item.id, cfg.tax_rate, cfg.tax_cap_per_item,
-                 cfg.tax_min_price, frozenset(cfg.tax_exempt_item_ids))
+    tax = ge_tax(sell, item.id)
     net = sell - tax - buy
     if net <= 0:
         return None
@@ -570,13 +569,11 @@ def advise_holding(item: ItemMeta, s5m: MarketSeries, s1h: MarketSeries,
     if len(ask_p) == 0:
         return SellAdvice(id=holding.id, name=adv_name, qty=holding.qty,
                           avg_cost=holding.avg_cost, no_data=True)
-    exempt = frozenset(cfg.tax_exempt_item_ids)
     best = None
     for q in Q_GRID:
         sell_f, *_ = _clean_levels(s5m_clean, now, 1 - q, "ask")
         sell = int(sell_f)  # floor to int price — intentional; see #9 above
-        net = sell - ge_tax(sell, holding.id, cfg.tax_rate, cfg.tax_cap_per_item,
-                            cfg.tax_min_price, exempt)
+        net = sell - ge_tax(sell, holding.id)
         p_sell = touch_within(s5m_win, Side.ASK, sell, cfg.horizon_hours, now).p
         ev = net * p_sell
         if best is None or ev > best[0]:

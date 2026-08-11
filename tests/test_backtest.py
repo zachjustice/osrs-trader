@@ -115,8 +115,7 @@ class TestApplyPnl:
     def test_full_sell_taxed(self):
         cfg = _cfg()
         outcome = self._outcome(bought=100, sold=100)
-        pnl = _apply_pnl(554, buy_price=10, sell_price=20, outcome=outcome,
-                         cfg=cfg, exempt=frozenset())
+        pnl = _apply_pnl(554, buy_price=10, sell_price=20, outcome=outcome)
         # tax = floor(20*0.02) = 0 (below tax_min_price 50 -> tax is actually 0
         # since 20 < 50); net = 20 - 0 - 10 = 10/unit * 100 = 1000.
         assert pnl == pytest.approx(1000.0)
@@ -124,8 +123,7 @@ class TestApplyPnl:
     def test_leftover_marked_to_exit_bid(self):
         cfg = _cfg()
         outcome = self._outcome(bought=100, sold=60, exit_bid=18.0)
-        pnl = _apply_pnl(554, buy_price=10, sell_price=20, outcome=outcome,
-                         cfg=cfg, exempt=frozenset())
+        pnl = _apply_pnl(554, buy_price=10, sell_price=20, outcome=outcome)
         sold_pnl = 60 * (20 - 0 - 10)
         leftover_pnl = 40 * (18.0 - 0 - 10)
         assert pnl == pytest.approx(sold_pnl + leftover_pnl)
@@ -133,8 +131,7 @@ class TestApplyPnl:
     def test_no_buy_is_zero(self):
         cfg = _cfg()
         outcome = self._outcome(bought=0, sold=0)
-        pnl = _apply_pnl(554, buy_price=10, sell_price=20, outcome=outcome,
-                         cfg=cfg, exempt=frozenset())
+        pnl = _apply_pnl(554, buy_price=10, sell_price=20, outcome=outcome)
         assert pnl == 0.0
 
     def test_leftover_without_exit_bid_not_marked(self):
@@ -143,8 +140,7 @@ class TestApplyPnl:
         # exist), only the sold portion counts.
         cfg = _cfg()
         outcome = self._outcome(bought=100, sold=60, exit_bid=None)
-        pnl = _apply_pnl(554, buy_price=10, sell_price=20, outcome=outcome,
-                         cfg=cfg, exempt=frozenset())
+        pnl = _apply_pnl(554, buy_price=10, sell_price=20, outcome=outcome)
         assert pnl == pytest.approx(60 * (20 - 0 - 10))
 
 

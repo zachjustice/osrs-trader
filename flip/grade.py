@@ -45,13 +45,12 @@ def _sell_window_hours(sug: dict) -> float:
     return float(sw) if sw is not None else float(sug["horizon_hours"])
 
 
-def _post_tax_exit(sug: dict, exit_price: float, cfg: Config) -> float:
+def _post_tax_exit(sug: dict, exit_price: float) -> float:
     """Per-unit pnl of exiting at exit_price, via the real tax.py (WITH
     exemptions) -- divergence #4: main's `_post_tax_exit` ignored exemptions,
     a bug fixed here by routing through the same `ge_tax` grade/backtest/run
     all use."""
-    tax = ge_tax(int(exit_price), sug["item_id"], cfg.tax_rate, cfg.tax_cap_per_item,
-                 cfg.tax_min_price, frozenset(cfg.tax_exempt_item_ids))
+    tax = ge_tax(int(exit_price), sug["item_id"])
     return exit_price - tax - sug["buy_price"]
 
 
@@ -98,7 +97,7 @@ def grade_suggestion(sug: dict, series_rows: list[dict], cfg: Config) -> GradedS
     # Buy filled, sell didn't: mark the stuck position to the last observed
     # raw bid in the sell window (approximate exit, not a realized trade),
     # via the REAL tax.py (divergence #4 -- fixes main's exemption-blind mark).
-    mark = ((_post_tax_exit(sug, outcome.exit_bid, cfg) * sug["qty"])
+    mark = ((_post_tax_exit(sug, outcome.exit_bid) * sug["qty"])
             if outcome.exit_bid is not None else 0.0)
     return GradedSuggestion(
         sug, "buy_only",
