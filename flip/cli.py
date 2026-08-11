@@ -189,8 +189,8 @@ def run(
     if journal and shortlist_pairs:
         run_id = int(time.time())
         with Journal(cfg.journal_path) as j:
-            j.insert_run(run_id, _git_sha(), SEMANTICS, _config_as_dict(cfg))
-            j.insert_suggestions(run_id, [
+            # run row + suggestions in ONE transaction (atomic; no orphan run).
+            j.record_run(run_id, _git_sha(), SEMANTICS, _config_as_dict(cfg), [
                 {"item_id": ev.item.id, "name": ev.item.name, "buy_price": q.buy,
                  "sell_price": q.sell, "qty": q.qty, "net_unit": q.net_unit,
                  "e_profit": q.e_profit, "p_buy": q.p_buy.p, "p_sell": q.rt.est.p,

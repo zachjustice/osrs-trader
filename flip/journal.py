@@ -162,8 +162,15 @@ class Journal:
     def __enter__(self) -> "Journal":
         return self
 
-    def __exit__(self, *exc) -> None:
-        self.close()
+    def __exit__(self, exc_type, exc, tb) -> None:
+        # Commit pending writes on a clean exit so `with Journal(...) as j: ...`
+        # persists (the individual insert_run/insert_suggestions no longer
+        # self-commit). On an exception, close() rolls back the open transaction.
+        try:
+            if exc_type is None:
+                self.conn.commit()
+        finally:
+            self.close()
 
     # -- runs -----------------------------------------------------------
 
@@ -177,7 +184,6 @@ class Journal:
                ON CONFLICT(run_id) DO NOTHING""",
             (run_id, git_sha, semantics, json.dumps(config, sort_keys=True, default=str)),
         )
-        self.conn.commit()
 
     def get_run(self, run_id: int) -> dict | None:
         cur = self.conn.execute(
@@ -218,7 +224,17 @@ class Journal:
                 VALUES ({placeholders})""",
             [{**defaults, **r, "run_id": run_id} for r in rows],
         )
-        self.conn.commit()
+
+    def record_run(self, run_id: int, git_sha: str, semantics: int,
+                   config: dict, rows: list[dict]) -> None:
+        """Insert the run row and its suggestions in ONE transaction. A failure
+        while writing the suggestions rolls back the run too, so `flip run` never
+        leaves a `runs` row with no `suggestions` (atomic journaling). The
+        individual insert_run / insert_suggestions no longer self-commit; this
+        (and `migrate_journal`'s final commit) is where the transaction closes."""
+        with self.conn:  # commits on success, rolls back on any exception
+            self.insert_run(run_id, git_sha, semantics, config)
+            self.insert_suggestions(run_id, rows)
 
     def load_suggestions(
         self, start_run_id: int | None = None, end_run_id: int | None = None
