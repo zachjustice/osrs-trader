@@ -42,7 +42,7 @@ import numpy as np
 from .config import Config
 from .estimators import PARTICIPATION, simulate_flip
 from .evaluate import LOOKBACK_HOURS, ItemMeta, evaluate, prefilter
-from .series import MarketSeries
+from .series import MarketSeries, _vwap_hour
 from .tax import ge_tax
 
 BUCKET_SECONDS_5M = 300
@@ -63,12 +63,12 @@ def _aggregate_1h(series_5m: list[dict]) -> list[dict]:
         by_hour.setdefault(hour_ts, []).append(b)
 
     def vwap(rows, price_key, vol_key):
-        rows = [r for r in rows if r.get(price_key) is not None and (r.get(vol_key) or 0) > 0]
-        if not rows:
-            return None, 0
-        tot_vol = sum(r[vol_key] for r in rows)
-        tot_px = sum(r[price_key] * r[vol_key] for r in rows)
-        return tot_px / tot_vol, tot_vol
+        priced = [r for r in rows if r.get(price_key) is not None]
+        prices = [r[price_key] for r in priced]
+        vols = [(r.get(vol_key) or 0) for r in priced]
+        # "drop" a volume-less hour (returns None) — the backtest's historical
+        # behaviour; the shared kernel single-sources the VWAP arithmetic (#6).
+        return _vwap_hour(prices, vols, zero_vol="drop")
 
     out = []
     for hour_ts in sorted(by_hour):

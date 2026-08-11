@@ -303,15 +303,34 @@ class MarketSeries:
                 sel = valid & (hour_idx == h)
                 if not np.any(sel):
                     continue
-                p = price[sel]
-                v = vol[sel]
-                out_vol[h] = float(v.sum())
-                wsum = float(v.sum())
-                if wsum > 0:
-                    out_price[h] = float((p * v).sum() / wsum)
-                else:
-                    out_price[h] = float(p.mean())
+                # "mean" fallback keeps a priced-but-volume-less hour (px is
+                # never None here — `sel` has priced buckets).
+                px, out_vol[h] = _vwap_hour(price[sel], vol[sel], zero_vol="mean")
+                out_price[h] = px
 
         rollup(self.bid, self.bid_vol, bid, bid_vol)
         rollup(self.ask, self.ask_vol, ask, ask_vol)
         return MarketSeries(hour_start, 3600, bid, ask, bid_vol, ask_vol)
+
+
+def _vwap_hour(prices, vols, zero_vol: str = "mean") -> tuple[float | None, float]:
+    """Volume-weighted average price of one bucket group (e.g. one hour), plus
+    its summed volume. Shared by ``MarketSeries.to_1h`` and
+    ``backtest._aggregate_1h`` so the rollup arithmetic lives in ONE place (#6).
+
+    ``prices``/``vols`` are the group's priced buckets (aligned). When the
+    group's total volume is 0 the two callers differ, selected by ``zero_vol``:
+      - ``"mean"``: fall back to the plain mean of the prices (``to_1h`` keeps a
+        priced-but-volume-less hour).
+      - ``"drop"``: return ``(None, 0.0)`` (the backtest drops such an hour).
+    When total volume > 0 the two policies are identical — zero-volume buckets
+    contribute nothing to a VWAP either way.
+    """
+    prices = np.asarray(prices, dtype=float)
+    vols = np.asarray(vols, dtype=float)
+    total = float(vols.sum())
+    if total > 0.0:
+        return float((prices * vols).sum() / total), total
+    if zero_vol == "mean" and len(prices):
+        return float(prices.mean()), 0.0
+    return None, 0.0
