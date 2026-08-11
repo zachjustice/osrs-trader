@@ -27,14 +27,13 @@ import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 from scipy.stats import theilslopes
 
-from .series import MarketSeries, Side
+from .series import MAD_SCALE, MarketSeries, Side
 
 # --- code constants (were config knobs on main; Rule 4) --------------------
 
 PARTICIPATION = 0.10  # fill-side share of each bucket's volume in simulate_flip
 WILSON_Z = 1.0  # frozen anti-winner's-curse z (NOT a knob) — matches main
-
-MAD_SCALE = 1.4826  # normal-consistency scaling for MAD (hampel_mask)
+# MAD_SCALE is imported from series.py (single source; used by hampel_mask).
 
 
 # --- pure stats, ported verbatim from the pre-rewrite model module (Phase 1
@@ -125,11 +124,17 @@ def wilson_lower_bound(p_hat: float, n_eff: float, z: float = 1.0) -> float:
     return max(0.0, (center - margin) / denom)
 
 
-def capturable_volume(prices: np.ndarray, vols: np.ndarray, level: float, side: str) -> float:
+def capturable_volume(prices: np.ndarray, vols: np.ndarray, level: float, side: Side) -> float:
     """Total volume that traded at-or-better than `level` — the flow a passive
-    offer at that price could actually intercept. A buy at P only sees volume
-    from buckets where the instasell average was <= P; symmetric for sells."""
-    hit = prices <= level if side == "buy" else prices >= level
+    offer at that price could actually intercept. A BID (buy) at P only sees
+    volume from buckets where the instasell average was <= P; symmetric for ASK
+    (sell)."""
+    if side is Side.BID:
+        hit = prices <= level
+    elif side is Side.ASK:
+        hit = prices >= level
+    else:
+        raise ValueError(f"unknown side: {side!r}")
     return float(vols[hit].sum())
 
 
@@ -225,22 +230,24 @@ def touch_within(s: MarketSeries, side: Side, level: float,
     overlap-capped effective sample size of the SAME start population.
 
     Touches are on RAW buckets with volume >= 1 (Rule 3): the caller passes a
-    raw (un-cleaned) series. ``side`` names which offer we place — ``"bid"``
-    means a buy offer (touched when the bucket's bid <= level), ``"ask"`` means
-    a sell offer (touched when the bucket's ask >= level).
+    raw (un-cleaned) series. ``side`` names which offer we place — ``Side.BID``
+    means a buy offer (touched when the bucket's bid <= level), ``Side.ASK``
+    means a sell offer (touched when the bucket's ask >= level).
     """
     w = _window_buckets(window_h, s.bucket_s)
     n = len(s)
     if n <= w:
         return Estimate(0.0, 0.0)
-    if side == "bid":
+    if side is Side.BID:
         prices = np.where(s.bid_vol >= 1, s.bid, np.nan)
         ext = _nan_rolling(prices, w, "min")
         hit = ext <= level  # NaN <= level is False → no fabricated touch
-    else:
+    elif side is Side.ASK:
         prices = np.where(s.ask_vol >= 1, s.ask, np.nan)
         ext = _nan_rolling(prices, w, "max")
         hit = ext >= level
+    else:
+        raise ValueError(f"unknown side: {side!r}")
     # Censor-safe start population, bounded by THIS side's own observed span —
     # exactly main's censor_safe_grid over side_ts.min()..side_ts.max(). The
     # dense grid may start before the side's first trade and end after its last;
@@ -266,7 +273,7 @@ def touch_within(s: MarketSeries, side: Side, level: float,
     return Estimate(p, n_eff)
 
 
-def round_trip(s: MarketSeries, buy: int, sell: int, buy_window_h: float,
+def round_trip(s: MarketSeries, buy: int, sell: int, *, buy_window_h: float,
                sell_window_h: float, now: float) -> RoundTrip:
     """P(ask touches ``sell`` within the sell window | bid touched ``buy``),
     the canonical sequential event, plus the recency-weighted median hold.
@@ -322,7 +329,7 @@ def round_trip(s: MarketSeries, buy: int, sell: int, buy_window_h: float,
 # --- the canonical event ---------------------------------------------------
 
 def simulate_flip(s: MarketSeries, buy: int, sell: int, t0: float,
-                  buy_window_h: float, sell_window_h: float,
+                  *, buy_window_h: float, sell_window_h: float,
                   qty: int | None = None,
                   participation: float = PARTICIPATION) -> Outcome:
     """THE fill event (Rule 2). See the plan's contract comment.
@@ -368,6 +375,9 @@ def simulate_flip(s: MarketSeries, buy: int, sell: int, t0: float,
                 acc += participation * s.bid_vol[i]
                 if acc >= qty:
                     break
+        # Floor the accumulated participation*volume to whole units — INTENTIONAL
+        # conservative partial-fill accounting (never over-count). Parity-gated;
+        # see plans/refactor-review-findings.md #9. Do not switch to round().
         bought = min(qty, int(acc)) if buy_touch_idx is not None else 0
 
     if buy_touch_idx is None:
@@ -400,6 +410,7 @@ def simulate_flip(s: MarketSeries, buy: int, sell: int, t0: float,
                 acc += participation * s.ask_vol[i]
                 if acc >= bought:
                     break
+        # Floor to whole units — intentional conservative fill accounting (#9).
         sold = min(bought, int(acc)) if sell_touch_idx is not None else 0
 
     # exit_bid: last RAW bid (vol >= 1) inside the sell window, for marking

@@ -92,6 +92,15 @@ class TestRemovedKeyRejection:
                   "min_window_rows", "max_position_frac", "cash_reserve_frac"):
             assert k in REMOVED_KEYS
 
+    def test_tax_keys_removed_from_config(self):
+        # #1: tax is owned by flip.tax, not Config -- the fields are gone, and
+        # the keys still fail loudly if they appear in a YAML.
+        cfg = Config()
+        for k in ("tax_rate", "tax_cap_per_item", "tax_min_price",
+                  "tax_exempt_item_ids"):
+            assert not hasattr(cfg, k)
+            assert k in REMOVED_KEYS
+
     def test_removed_and_operator_are_disjoint(self):
         assert not (set(REMOVED_KEYS) & OPERATOR_KEYS)
 

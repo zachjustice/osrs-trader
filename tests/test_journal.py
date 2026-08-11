@@ -79,6 +79,23 @@ class TestSchemaAndConnect:
             assert run["config"] == {"first": True}
             assert len(j.all_runs()) == 1
 
+    def test_record_run_is_atomic(self, tmp_path):
+        jp = str(tmp_path / "j.db")
+        # A suggestions failure mid-record must roll back the run row too.
+        with Journal(jp) as j:
+            with pytest.raises(Exception):
+                # a row missing NOT NULL columns fails after the run row inserts
+                j.record_run(1000, "sha", 5, {}, [{"item_id": 7}])
+            assert j.all_runs() == []
+            assert j.load_suggestions() == []
+        # A valid record_run commits both and survives a reopen (record_run is
+        # the transaction boundary now that the inserts do not self-commit).
+        with Journal(jp) as j:
+            j.record_run(1000, "sha", 5, {}, [_sug(item_id=7)])
+        with Journal(jp) as j:
+            assert len(j.all_runs()) == 1
+            assert len(j.load_suggestions()) == 1
+
     def test_user_version_set(self, tmp_path):
         jp = str(tmp_path / "j.db")
         with Journal(jp) as j:

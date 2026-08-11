@@ -5,6 +5,23 @@ design review (data structures, interfaces, database, architecture). All nine
 findings are forward-looking maintainability / misuse-resistance items. **None is
 a correctness bug** — the engine is parity-gated and its DB integrity is verified.
 
+## Status — EXECUTED (branch `refactor-review-findings`)
+
+All nine findings landed as 14 tiny, individually-green commits (safest-first):
+`#9` (dde4e9d) → `#2` (f297e68) → `#6a` (08f21d4) → `#6b` (37252f4) → `#8`
+(5147f2d) → `#3a` (9e81e89) → `#3b` (edfd4b2) → `#4` (6608332) → `#5` (5f59e4c)
+→ `#1a` (a3577b3) → `#1b` (88987f1) → `#1c` (d8e1e19) → `#7` (3ad927f) → `#6c`
+(d9d3194).
+
+Verification (per the plan's oracle): `uv run pytest` green throughout
+(325 → 332; new tests for #2, #4, #7, #8, and the allocate-pair / config-tax
+contracts). The deterministic behaviour baseline — `backtest --source db
+--end-ts 1786238400` and `grade --csv` against the frozen snapshot — stayed
+**byte-identical** across every commit; the only grade diff was appended rows as
+the 40h grading gate advanced with wall-clock time (expected, not a defect).
+Decisions applied: #9 documented (no behaviour change), #4 a real `Side` enum.
+Nothing in the "Out of Scope" list was touched.
+
 Two operator decisions are fixed for this plan:
 - **#9 (float→int truncation): document as intentional.** Keep `int()` flooring;
   add comments. Zero behaviour change.

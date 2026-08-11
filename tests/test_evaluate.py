@@ -86,18 +86,13 @@ _MAIN_ADVISE_SELL_FIRE_RUNE = dict(no_data=False, underwater=False, id=554, qty=
 # --- frozen effective config (the config.yaml that produced the goldens) ----
 
 def frozen_cfg(**over) -> Config:
-    # The operator surface only (flip.config.OPERATOR_KEYS) plus the tax
-    # fields Config still carries for TaxRules construction. All the former
-    # strategy knobs (lookback_hours, min_hourly_volume, participation,
-    # min_coverage, etc.) are now module constants in flip.evaluate /
-    # flip.estimators / flip.series / flip.tax -- evaluate.py never reads
-    # cfg.<those keys> (Phase 2 note, confirmed by Phase 4's field removal).
+    # The operator surface only (flip.config.OPERATOR_KEYS). All the former
+    # strategy AND tax knobs are now module constants in flip.evaluate /
+    # flip.estimators / flip.series / flip.tax -- nothing reads them off Config.
     base = dict(
         available_gold=8_500_000, n_slots=8, members=True,
         horizon_hours=4.0, sell_window_hours=36.0,
         min_profit_per_slot=5_000, shortlist_size=20,
-        tax_rate=0.02, tax_cap_per_item=5_000_000, tax_min_price=50,
-        tax_exempt_item_ids=[13190],
     )
     base.update(over)
     return Config(**base)
@@ -275,7 +270,7 @@ class TestSellSeriesPolicy:
         now = float(rows[-1]["timestamp"])
         s5m = MarketSeries.from_db(rows, rows[0]["timestamp"], rows[-1]["timestamp"], BUCKET_5M)
         from flip.estimators import round_trip
-        rt5 = round_trip(s5m, 5, 6, 4.0, 6.0, now)
+        rt5 = round_trip(s5m, 5, 6, buy_window_h=4.0, sell_window_h=6.0, now=now)
         assert rt5.n_conditioning > 1000  # a 5m result, thousands of buckets
 
     def test_refit_not_triggered_above_threshold(self):
@@ -283,7 +278,7 @@ class TestSellSeriesPolicy:
         from flip.estimators import round_trip
         now = 1_800_000_000.0
         s = _synthetic_series(now, n_bid_touch_5m=20)  # >> 8 conditioning
-        rt5 = round_trip(s, 100, 110, 4.0, 6.0, now)
+        rt5 = round_trip(s, 100, 110, buy_window_h=4.0, sell_window_h=6.0, now=now)
         assert rt5.n_conditioning >= ev.RT_MIN_CONDITIONING
         # evaluate would keep this 5m result (no refit path).
         assert rt5.n_conditioning == 20
@@ -298,10 +293,10 @@ class TestSellSeriesPolicy:
         from flip.estimators import round_trip
         now = 1_800_000_000.0
         s = _synthetic_series(now, n_bid_touch_5m=5)  # < 8 conditioning on 5m
-        rt5 = round_trip(s, 100, 110, 4.0, 6.0, now)
+        rt5 = round_trip(s, 100, 110, buy_window_h=4.0, sell_window_h=6.0, now=now)
         assert rt5.n_conditioning < ev.RT_MIN_CONDITIONING
         s1h_clean = s.to_1h().clean()
-        rt1 = round_trip(s1h_clean, 100, 110, 4.0, 6.0, now)
+        rt1 = round_trip(s1h_clean, 100, 110, buy_window_h=4.0, sell_window_h=6.0, now=now)
         # The refit produced a different (coalesced) conditioning set.
         assert rt1.n_conditioning != rt5.n_conditioning
 
@@ -365,7 +360,9 @@ class TestAllocateImmutability:
         # Any pick that was scaled down is a NEW object, never an input best.
         input_bests = {id(e.best) for e in evals}
         input_qty_by_q = {e.best.q: e.best.qty for e in evals}
-        for q in picked:
+        # allocate() returns (Evaluation, Quote) pairs.
+        assert all(isinstance(e, ev.Evaluation) for e, _q in picked)
+        for _e, q in picked:
             if q.qty != input_qty_by_q.get(q.q):
                 assert id(q) not in input_bests
 
@@ -384,7 +381,8 @@ class TestAllocateImmutability:
         picked = ev.allocate([e], cfg)
         assert e.best.qty == original_qty  # input unchanged
         if picked:
-            assert picked[0].buy * picked[0].qty <= cfg.available_gold
+            _e, quote = picked[0]
+            assert quote.buy * quote.qty <= cfg.available_gold
 
 
 # ---------------------------------------------------------------------------
@@ -422,3 +420,29 @@ class TestAdviseHolding:
         holding = Holding(item_id, 1, 4.0)
         adv = ev.advise_holding(meta, s5m, s5m.to_1h(), holding, cfg, now=now)
         assert adv.no_data is True  # no cleaned ask buckets
+
+
+class TestLatestMissing:
+    """`latest=None` (no snapshot) skips staleness; `Latest.missing()` (item
+    absent from a live snapshot) makes staleness FAIL. They must stay distinct."""
+
+    def test_missing_is_all_none_and_distinct_from_none(self):
+        m = ev.Latest.missing()
+        assert (m.high, m.low, m.high_ts, m.low_ts) == (None, None, None, None)
+        assert m is not None
+        assert m == ev.Latest(None, None, None, None)
+
+    def test_none_skips_staleness_but_missing_fails_it(self):
+        cfg = frozen_cfg()
+        item_id, name, limit = FIRE_RUNE
+        rows = _load_rows(item_id)
+        now = float(rows[-1]["timestamp"])
+        s5m = MarketSeries.from_db(rows, rows[0]["timestamp"], rows[-1]["timestamp"], BUCKET_5M)
+        meta = ev.ItemMeta(item_id, name, limit, True)
+        # No snapshot at all -> staleness check is not even added.
+        e_none = ev.evaluate(meta, s5m, s5m.to_1h(), None, cfg, now=now)
+        assert "staleness" not in {c.name for c in e_none.checks}
+        # Item absent from the live snapshot -> staleness present and failed.
+        e_missing = ev.evaluate(meta, s5m, s5m.to_1h(), ev.Latest.missing(), cfg, now=now)
+        stale = next((c for c in e_missing.checks if c.name == "staleness"), None)
+        assert stale is not None and stale.passed is False

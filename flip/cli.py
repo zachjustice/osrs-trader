@@ -89,28 +89,13 @@ async def _run_pipeline(cfg: Config):
         live = (Latest(
             high=latest_entry.get("high"), low=latest_entry.get("low"),
             high_ts=latest_entry.get("highTime"), low_ts=latest_entry.get("lowTime"),
-        ) if latest_entry is not None else Latest(None, None, None, None))
+        ) if latest_entry is not None else Latest.missing())
         ev = evaluate(meta, s5m, s1h, live, cfg, now=now)
         evaluated.append(ev)
 
     passed = [e for e in evaluated if e.rejected is None]
-    shortlist = allocate(passed, cfg)[: cfg.shortlist_size]
-    # allocate() returns Quotes, not Evaluations; pair each picked Quote back
-    # with its source Evaluation (by identity for un-scaled picks, else by
-    # value) so the renderer can show item name/half-life/etc alongside it.
-    by_best_id = {id(e.best): e for e in passed if e.best is not None}
-    remaining = list(passed)
-    shortlist_pairs: list[tuple[Evaluation, "object"]] = []
-    for quote in shortlist:
-        ev = by_best_id.get(id(quote))
-        if ev is None:
-            ev = next(
-                (e for e in remaining if e.best is not None
-                 and e.best.buy == quote.buy and e.best.sell == quote.sell
-                 and e.best.q == quote.q), None)
-        if ev is not None and ev in remaining:
-            remaining.remove(ev)
-        shortlist_pairs.append((ev, quote))
+    # allocate() returns (Evaluation, chosen Quote) pairs — no re-pairing needed.
+    shortlist_pairs = allocate(passed, cfg)[: cfg.shortlist_size]
 
     sells = []
     by_id = {m["id"]: m for m in mapping}
@@ -204,8 +189,8 @@ def run(
     if journal and shortlist_pairs:
         run_id = int(time.time())
         with Journal(cfg.journal_path) as j:
-            j.insert_run(run_id, _git_sha(), SEMANTICS, _config_as_dict(cfg))
-            j.insert_suggestions(run_id, [
+            # run row + suggestions in ONE transaction (atomic; no orphan run).
+            j.record_run(run_id, _git_sha(), SEMANTICS, _config_as_dict(cfg), [
                 {"item_id": ev.item.id, "name": ev.item.name, "buy_price": q.buy,
                  "sell_price": q.sell, "qty": q.qty, "net_unit": q.net_unit,
                  "e_profit": q.e_profit, "p_buy": q.p_buy.p, "p_sell": q.rt.est.p,
@@ -314,7 +299,7 @@ def explain(
         live = (Latest(
             high=latest_entry.get("high"), low=latest_entry.get("low"),
             high_ts=latest_entry.get("highTime"), low_ts=latest_entry.get("lowTime"),
-        ) if latest_entry is not None else Latest(None, None, None, None))
+        ) if latest_entry is not None else Latest.missing())
         ev = evaluate(meta, s5m, s1h, live, cfg, now=now)
 
         console.print(f"[bold]{ev.item.name}[/bold] (id {ev.item.id}, limit {ev.item.limit:,}) "
@@ -640,7 +625,7 @@ def web(
     live = plugin_file or DEFAULT_LIVE_PATH
     backup = DEFAULT_BACKUP_PATH if backup_file is None else (backup_file or None)
 
-    web_app = create_app(db_path=db, live_path=live, backup_path=backup, config=cfg)
+    web_app = create_app(db_path=db, live_path=live, backup_path=backup)
     console.print(f"[dim]Serving on http://{host}:{port} — plugin file: {live}[/dim]")
     uvicorn.run(web_app, host=host, port=port)
 

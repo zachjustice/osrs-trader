@@ -42,7 +42,7 @@ import numpy as np
 from .config import Config
 from .estimators import PARTICIPATION, simulate_flip
 from .evaluate import LOOKBACK_HOURS, ItemMeta, evaluate, prefilter
-from .series import MarketSeries
+from .series import MarketSeries, _vwap_hour
 from .tax import ge_tax
 
 BUCKET_SECONDS_5M = 300
@@ -63,12 +63,12 @@ def _aggregate_1h(series_5m: list[dict]) -> list[dict]:
         by_hour.setdefault(hour_ts, []).append(b)
 
     def vwap(rows, price_key, vol_key):
-        rows = [r for r in rows if r.get(price_key) is not None and (r.get(vol_key) or 0) > 0]
-        if not rows:
-            return None, 0
-        tot_vol = sum(r[vol_key] for r in rows)
-        tot_px = sum(r[price_key] * r[vol_key] for r in rows)
-        return tot_px / tot_vol, tot_vol
+        priced = [r for r in rows if r.get(price_key) is not None]
+        prices = [r[price_key] for r in priced]
+        vols = [(r.get(vol_key) or 0) for r in priced]
+        # "drop" a volume-less hour (returns None) — the backtest's historical
+        # behaviour; the shared kernel single-sources the VWAP arithmetic (#6).
+        return _vwap_hour(prices, vols, zero_vol="drop")
 
     out = []
     for hour_ts in sorted(by_hour):
@@ -85,21 +85,19 @@ def _aggregate_1h(series_5m: list[dict]) -> list[dict]:
     return out
 
 
-def _apply_pnl(item_id: int, buy_price: int, sell_price: int, outcome, cfg: Config, exempt):
+def _apply_pnl(item_id: int, buy_price: int, sell_price: int, outcome):
     """Turn one simulate_flip Outcome (with qty) into realized P&L: taxed sale
     proceeds on `sold` units, leftover `bought - sold` marked to `exit_bid`
     (also taxed) — the backtest's only P&L arithmetic, all via `tax.py`."""
     bought, sold = outcome.bought, outcome.sold
     if bought == 0:
         return 0.0
-    tax = ge_tax(sell_price, item_id, cfg.tax_rate, cfg.tax_cap_per_item,
-                 cfg.tax_min_price, exempt)
+    tax = ge_tax(sell_price, item_id)
     pnl = sold * (sell_price - tax - buy_price)
     leftover = bought - sold
     if leftover > 0 and outcome.exit_bid is not None:
         exit_px = outcome.exit_bid
-        exit_tax = ge_tax(int(exit_px), item_id, cfg.tax_rate, cfg.tax_cap_per_item,
-                          cfg.tax_min_price, exempt)
+        exit_tax = ge_tax(int(exit_px), item_id)
         pnl += leftover * (exit_px - exit_tax - buy_price)
     return pnl
 
@@ -118,7 +116,6 @@ def _run(series, series_1h_by_id, by_id, cfg, console, end_ts=None, note="", tra
     candidate (cycle ts, item, buy/sell prices, bought/sold, pnl) as it is
     computed. Does not alter any value fed into the aggregate stats below.
     """
-    exempt = frozenset(cfg.tax_exempt_item_ids)
     horizon_s = int(cfg.horizon_hours * 3600)
     lookback_s = int(LOOKBACK_HOURS * 3600)
     sell_window_s = int(cfg.sell_window_hours * 3600)
@@ -218,9 +215,9 @@ def _run(series, series_1h_by_id, by_id, cfg, console, end_ts=None, note="", tra
             s_event = MarketSeries.from_db(span_rows, t0, span_end, BUCKET_SECONDS_5M)
             outcome = simulate_flip(
                 s_event, quote.buy, quote.sell, t0,
-                cfg.horizon_hours, cfg.sell_window_hours,
+                buy_window_h=cfg.horizon_hours, sell_window_h=cfg.sell_window_hours,
                 qty=quote.qty, participation=PARTICIPATION)
-            r_pnl = _apply_pnl(item_id, quote.buy, quote.sell, outcome, cfg, exempt)
+            r_pnl = _apply_pnl(item_id, quote.buy, quote.sell, outcome)
             r_bought, r_sold = outcome.bought, outcome.sold
             buy_touched = outcome.buy_touch_ts is not None
             sell_touched = outcome.sell_touch_ts is not None

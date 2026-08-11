@@ -530,15 +530,6 @@ class TestTaxThreading:
         assert r.lots[0].tax == 0
         assert r.lots[0].profit == 150 * 10 - 100 * 10
 
-    def test_from_config_reads_knobs(self):
-        from flip.config import Config
-
-        cfg = Config(tax_rate=0.01, tax_exempt_item_ids=[7])
-        rules = TaxRules.from_config(cfg)
-        assert rules.tax_rate == 0.01
-        assert rules.per_unit(1000, 7) == 0
-        assert rules.per_unit(1000, 8) == 10  # 1% of 1000
-
 
 # --------------------------------------------------------------------------
 # filter_lots (findings 7, 8, 10)

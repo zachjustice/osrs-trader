@@ -18,12 +18,20 @@ estimates versus main.
 
 from __future__ import annotations
 
+import enum
 from dataclasses import dataclass
-from typing import Literal
 
 import numpy as np
 
-Side = Literal["bid", "ask"]
+
+class Side(enum.Enum):
+    """Which side of the order book. ``BID`` = the low side you BUY into;
+    ``ASK`` = the high side you SELL into. (Before this enum, callers used the
+    strings "bid"/"ask" and, for capturable_volume, "buy"/"sell" — one axis,
+    now one type. A value that is neither member is rejected, not defaulted.)"""
+
+    BID = "bid"
+    ASK = "ask"
 
 # Hampel cleaning constants (were operator knobs on main's Config; the rewrite
 # fixes them as code constants — Rule 4 / plan Config surface). Values match
@@ -31,10 +39,9 @@ Side = Literal["bid", "ask"]
 HAMPEL_WINDOW = 12  # buckets (~1h of 5m data)
 HAMPEL_K = 3.0
 
-# normal-consistency MAD scaling (matches estimators.MAD_SCALE, itself a copy
-# of the pre-rewrite model.MAD_SCALE — series.py cannot import estimators.py,
-# which imports series.py, so this constant is duplicated here, not
-# re-exported).
+# normal-consistency MAD scaling for the Hampel filter. Single source; imported
+# by estimators.py (series.py cannot import estimators.py — the edge runs the
+# other way).
 MAD_SCALE = 1.4826
 
 
@@ -88,6 +95,14 @@ class MarketSeries:
     ask: np.ndarray
     bid_vol: np.ndarray
     ask_vol: np.ndarray
+
+    def __post_init__(self) -> None:
+        # frozen=True freezes only the field bindings, not the numpy arrays they
+        # point to. Mark the backing arrays read-only so the "raw series is never
+        # mutated" contract (Rule 3) is enforced, not just documented. Views
+        # returned by slice() inherit this, so they are read-only too.
+        for arr in (self.bid, self.ask, self.bid_vol, self.ask_vol):
+            arr.flags.writeable = False
 
     # -- construction --------------------------------------------------------
 
@@ -202,7 +217,12 @@ class MarketSeries:
         """Fraction of the grid's buckets that have a (non-NaN) price on
         ``side``. This is main's ``len(prices) / total_buckets`` — here the
         dense grid IS the bucket population, so it is exact."""
-        arr = self.bid if side == "bid" else self.ask
+        if side is Side.BID:
+            arr = self.bid
+        elif side is Side.ASK:
+            arr = self.ask
+        else:
+            raise ValueError(f"unknown side: {side!r}")
         if len(arr) == 0:
             return 0.0
         return float(np.count_nonzero(~np.isnan(arr))) / len(arr)
@@ -283,15 +303,34 @@ class MarketSeries:
                 sel = valid & (hour_idx == h)
                 if not np.any(sel):
                     continue
-                p = price[sel]
-                v = vol[sel]
-                out_vol[h] = float(v.sum())
-                wsum = float(v.sum())
-                if wsum > 0:
-                    out_price[h] = float((p * v).sum() / wsum)
-                else:
-                    out_price[h] = float(p.mean())
+                # "mean" fallback keeps a priced-but-volume-less hour (px is
+                # never None here — `sel` has priced buckets).
+                px, out_vol[h] = _vwap_hour(price[sel], vol[sel], zero_vol="mean")
+                out_price[h] = px
 
         rollup(self.bid, self.bid_vol, bid, bid_vol)
         rollup(self.ask, self.ask_vol, ask, ask_vol)
         return MarketSeries(hour_start, 3600, bid, ask, bid_vol, ask_vol)
+
+
+def _vwap_hour(prices, vols, zero_vol: str = "mean") -> tuple[float | None, float]:
+    """Volume-weighted average price of one bucket group (e.g. one hour), plus
+    its summed volume. Shared by ``MarketSeries.to_1h`` and
+    ``backtest._aggregate_1h`` so the rollup arithmetic lives in ONE place (#6).
+
+    ``prices``/``vols`` are the group's priced buckets (aligned). When the
+    group's total volume is 0 the two callers differ, selected by ``zero_vol``:
+      - ``"mean"``: fall back to the plain mean of the prices (``to_1h`` keeps a
+        priced-but-volume-less hour).
+      - ``"drop"``: return ``(None, 0.0)`` (the backtest drops such an hour).
+    When total volume > 0 the two policies are identical — zero-volume buckets
+    contribute nothing to a VWAP either way.
+    """
+    prices = np.asarray(prices, dtype=float)
+    vols = np.asarray(vols, dtype=float)
+    total = float(vols.sum())
+    if total > 0.0:
+        return float((prices * vols).sum() / total), total
+    if zero_vol == "mean" and len(prices):
+        return float(prices.mean()), 0.0
+    return None, 0.0

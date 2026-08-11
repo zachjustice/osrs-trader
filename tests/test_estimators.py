@@ -8,7 +8,7 @@ import pytest
 
 from flip import estimators as est
 from flip.estimators import Estimate, simulate_flip, touch_within, round_trip
-from flip.series import MarketSeries
+from flip.series import MarketSeries, Side
 
 BUCKET_5M = 300
 BUCKET_1H = 3600
@@ -64,7 +64,7 @@ class TestSimulateFlipTouchOnly:
         s = _series(bid, ask)
         buy_wh = 3 * BUCKET_5M / 3600      # 3 buckets
         sell_wh = 4 * BUCKET_5M / 3600     # 4 buckets
-        out = simulate_flip(s, 100, 110, s.start, buy_wh, sell_wh)
+        out = simulate_flip(s, 100, 110, s.start, buy_window_h=buy_wh, sell_window_h=sell_wh)
         assert out.buy_touch_ts == s.start + 2 * BUCKET_5M
         assert out.sell_touch_ts == s.start + 4 * BUCKET_5M
         assert out.hold_h == pytest.approx(2 * BUCKET_5M / 3600)
@@ -75,8 +75,8 @@ class TestSimulateFlipTouchOnly:
         bid = [120, 121, 122, 123]
         ask = [130, 131, 132, 133]
         s = _series(bid, ask)
-        out = simulate_flip(s, 100, 140, s.start, 3 * BUCKET_5M / 3600,
-                            2 * BUCKET_5M / 3600)
+        out = simulate_flip(s, 100, 140, s.start, buy_window_h=3 * BUCKET_5M / 3600,
+                            sell_window_h=2 * BUCKET_5M / 3600)
         assert out.buy_touch_ts is None
         assert out.sell_touch_ts is None
         assert out.n_expected == 3  # buy window only
@@ -85,8 +85,8 @@ class TestSimulateFlipTouchOnly:
         bid = [100, 100, 100, 100, 100]
         ask = [101, 101, 101, 101, 101]  # never reaches sell=110
         s = _series(bid, ask)
-        out = simulate_flip(s, 100, 110, s.start, 1 * BUCKET_5M / 3600,
-                            3 * BUCKET_5M / 3600)
+        out = simulate_flip(s, 100, 110, s.start, buy_window_h=1 * BUCKET_5M / 3600,
+                            sell_window_h=3 * BUCKET_5M / 3600)
         assert out.buy_touch_ts == s.start + 1 * BUCKET_5M
         assert out.sell_touch_ts is None
         assert out.exit_bid == 100.0  # last raw bid in the sell window
@@ -96,8 +96,8 @@ class TestSimulateFlipTouchOnly:
         bid = [100, 100]
         ask = [110, 110]
         s = _series(bid, ask, bid_vol=[0, 5], ask_vol=[5, 5])
-        out = simulate_flip(s, 100, 110, s.start, 2 * BUCKET_5M / 3600,
-                            1 * BUCKET_5M / 3600)
+        out = simulate_flip(s, 100, 110, s.start, buy_window_h=2 * BUCKET_5M / 3600,
+                            sell_window_h=1 * BUCKET_5M / 3600)
         # bucket 1 (vol 0) skipped; first real bid touch is bucket... wait, t0 at
         # bucket 0, window (t0, t0+2] = buckets 1,2. bucket 1 has vol 5 → touch.
         assert out.buy_touch_ts == s.start + 1 * BUCKET_5M
@@ -108,8 +108,8 @@ class TestSimulateFlipTouchOnly:
         bid = [100, 100]
         ask = [101, 101]
         s = _series(bid, ask)  # length 2
-        out = simulate_flip(s, 100, 200, s.start, 1 * BUCKET_5M / 3600,
-                            5 * BUCKET_5M / 3600)
+        out = simulate_flip(s, 100, 200, s.start, buy_window_h=1 * BUCKET_5M / 3600,
+                            sell_window_h=5 * BUCKET_5M / 3600)
         assert out.buy_touch_ts == s.start + 1 * BUCKET_5M
         assert out.censored
         # buy window (t0,t0+1] = {1}; sell window (t1,t1+5] = {2..6}. Union
@@ -130,8 +130,8 @@ class TestSimulateFlipQty:
         bid = [100, 100, 100, 100]
         ask = [110, 110, 110, 110]
         s = _series(bid, ask, bid_vol=[10, 10, 10, 10], ask_vol=[10, 10, 10, 10])
-        out = simulate_flip(s, 100, 110, s.start, 4 * BUCKET_5M / 3600,
-                            4 * BUCKET_5M / 3600, qty=12, participation=0.5)
+        out = simulate_flip(s, 100, 110, s.start, buy_window_h=4 * BUCKET_5M / 3600,
+                            sell_window_h=4 * BUCKET_5M / 3600, qty=12, participation=0.5)
         assert out.bought == 12
         # buy_touch is the FIRST touched bucket even though fill spans 3.
         assert out.buy_touch_ts == s.start + 1 * BUCKET_5M
@@ -142,8 +142,8 @@ class TestSimulateFlipQty:
         bid = [200, 100, 100, 100, 100]
         ask = [101, 101, 101, 111, 111]
         s = _series(bid, ask, bid_vol=[0, 4, 4, 4, 4], ask_vol=[5, 5, 5, 5, 5])
-        out = simulate_flip(s, 100, 110, s.start, 3 * BUCKET_5M / 3600,
-                            4 * BUCKET_5M / 3600, qty=6, participation=0.5)
+        out = simulate_flip(s, 100, 110, s.start, buy_window_h=3 * BUCKET_5M / 3600,
+                            sell_window_h=4 * BUCKET_5M / 3600, qty=6, participation=0.5)
         assert out.buy_touch_ts == s.start + 1 * BUCKET_5M
         # sell touch: ask>=110 first at bucket 3 → within (1,5].
         assert out.sell_touch_ts == s.start + 3 * BUCKET_5M
@@ -154,8 +154,8 @@ class TestSimulateFlipQty:
         bid = [100, 100, 100, 105]
         ask = [90, 90, 110, 90]
         s = _series(bid, ask, bid_vol=[100, 100, 100, 3], ask_vol=[5, 5, 4, 5])
-        out = simulate_flip(s, 100, 110, s.start, 1 * BUCKET_5M / 3600,
-                            3 * BUCKET_5M / 3600, qty=10, participation=1.0)
+        out = simulate_flip(s, 100, 110, s.start, buy_window_h=1 * BUCKET_5M / 3600,
+                            sell_window_h=3 * BUCKET_5M / 3600, qty=10, participation=1.0)
         assert out.bought == 10
         # sell touch at bucket 2 (ask 110), vol 4 * participation 1.0 = 4 < 10.
         assert out.sold == 4
@@ -167,8 +167,8 @@ class TestSimulateFlipQty:
         bid = [100, 100, 100]
         ask = [110, 110, 110]
         s = _series(bid, ask, bid_vol=[50, 50, 50], ask_vol=[50, 50, 50])
-        out = simulate_flip(s, 100, 110, s.start, 1 * BUCKET_5M / 3600,
-                            1 * BUCKET_5M / 3600, qty=5, participation=1.0)
+        out = simulate_flip(s, 100, 110, s.start, buy_window_h=1 * BUCKET_5M / 3600,
+                            sell_window_h=1 * BUCKET_5M / 3600, qty=5, participation=1.0)
         assert out.bought == 5 and out.sold == 5
 
 
@@ -216,7 +216,7 @@ class TestTouchWithinBruteForce:
         now = float(s.end)
         for level in (95, 100, 105):
             w = est._window_buckets(4.0, BUCKET_5M)
-            e = touch_within(s, "bid", level, 4.0, now)
+            e = touch_within(s, Side.BID, level, 4.0, now)
             brute = _brute_touch(s, "bid", level, w, now)
             assert e.p == pytest.approx(brute, abs=1e-12)
 
@@ -231,12 +231,12 @@ class TestTouchWithinBruteForce:
         now = float(s.end)
         for level in (98, 102):
             w = est._window_buckets(4.0, BUCKET_5M)
-            e = touch_within(s, "bid", level, 4.0, now)
+            e = touch_within(s, Side.BID, level, 4.0, now)
             assert e.p == pytest.approx(
                 _brute_touch(s, "bid", level, w, now), abs=1e-12)
         for level in (110, 115):
             w = est._window_buckets(6.0, BUCKET_5M)
-            e = touch_within(s, "ask", level, 6.0, now)
+            e = touch_within(s, Side.ASK, level, 6.0, now)
             assert e.p == pytest.approx(
                 _brute_touch(s, "ask", level, w, now), abs=1e-12)
 
@@ -294,7 +294,7 @@ class TestRoundTripBruteForce:
         buy, sell = 98, 116
         sell_wh = 6.0
         w = est._window_buckets(sell_wh, BUCKET_5M)
-        rt = round_trip(s, buy, sell, 4.0, sell_wh, now)
+        rt = round_trip(s, buy, sell, buy_window_h=4.0, sell_window_h=sell_wh, now=now)
         bp, bncond, bhold = _brute_round_trip(s, buy, sell, w, now)
         assert rt.est.p == pytest.approx(bp, abs=1e-12)
         assert rt.n_conditioning == bncond
@@ -341,8 +341,8 @@ class TestNanHandling:
         bid = [100, None, 100]
         ask = [110, 110, 110]
         s = _series(bid, ask)
-        out = simulate_flip(s, 100, 110, s.start, 2 * BUCKET_5M / 3600,
-                            1 * BUCKET_5M / 3600)
+        out = simulate_flip(s, 100, 110, s.start, buy_window_h=2 * BUCKET_5M / 3600,
+                            sell_window_h=1 * BUCKET_5M / 3600)
         # (t0, t0+2] = buckets 1,2. bucket 1 is NaN (skip), bucket 2 touches.
         assert out.buy_touch_ts == s.start + 2 * BUCKET_5M
 
@@ -361,7 +361,7 @@ class TestCensoringGranularities:
         ask = [110.0] * n
         s = _series(bid, ask)
         now = float(s.end)
-        e = touch_within(s, "bid", 50, 4.0, now)  # 4h window
+        e = touch_within(s, Side.BID, 50, 4.0, now)  # 4h window
         assert e.p < 0.25  # single late touch, not saturated
 
     def test_1h_censoring_uses_hour_windows(self):
@@ -373,7 +373,7 @@ class TestCensoringGranularities:
         ask = [120.0] * n
         s = _series(bid, ask, bucket=BUCKET_1H)
         now = float(s.end)
-        rt = round_trip(s, 100, 110, 4.0, 6.0, now)
+        rt = round_trip(s, 100, 110, buy_window_h=4.0, sell_window_h=6.0, now=now)
         assert rt.n_conditioning == 0
 
     def test_1h_round_trip_positive(self):
@@ -383,7 +383,7 @@ class TestCensoringGranularities:
         bid = [95.0 if i % 2 == 0 else 105.0 for i in range(n)]
         ask = [115.0 if i % 2 == 1 else 108.0 for i in range(n)]
         s = _series(bid, ask, bucket=BUCKET_1H)
-        rt = round_trip(s, 100, 110, 4.0, 6.0, float(s.end))
+        rt = round_trip(s, 100, 110, buy_window_h=4.0, sell_window_h=6.0, now=float(s.end))
         assert rt.n_conditioning > 0
         assert rt.est.p > 0.5
 
@@ -473,7 +473,22 @@ class TestPureStatsFrozen:
             prices = rng.normal(100, 10, n)
             vols = rng.random(n) * 100
             level = float(rng.normal(100, 10))
-            for side in ("buy", "sell"):
+            for side in (Side.BID, Side.ASK):  # BID<-buy, ASK<-sell (same order)
                 assert est.capturable_volume(prices, vols, level, side) == \
                     pytest.approx(frozen[idx])
                 idx += 1
+
+
+class TestSideValidation:
+    """The Side enum rejects unknown values instead of silently defaulting to
+    one side (the old stringly-typed else-branch)."""
+
+    def test_capturable_volume_rejects_bad_side(self):
+        with pytest.raises(ValueError):
+            est.capturable_volume(np.array([1.0]), np.array([1.0]), 1.0, "buy")
+
+    def test_touch_within_rejects_bad_side(self):
+        s = _series([100, 100, 100, 100], [110, 110, 110, 110])
+        w = 2 * BUCKET_5M / 3600.0  # small window so n(4) > w(2) reaches the branch
+        with pytest.raises(ValueError):
+            touch_within(s, "bid", 100, w, float(s.start))  # a bare string, not Side

@@ -28,7 +28,7 @@ import numpy as np
 import pytest
 
 from flip import estimators as est
-from flip.series import MarketSeries
+from flip.series import MarketSeries, Side
 
 SNAPSHOT = Path("data/snapshots/rewrite-baseline.db")
 FIRE_RUNE = 554      # dense
@@ -133,7 +133,7 @@ def _check_touch(item_id: int, bucket_s: int):
         for q in (0.1, 0.3, 0.5, 0.7, 0.9):
             level = float(np.quantile(obs, q))
             window_h = 4.0 if bucket_s == BUCKET_5M else 8.0
-            e = est.touch_within(s, side, level, window_h, now)
+            e = est.touch_within(s, Side(side), level, window_h, now)
             p_ref, neff_ref = _TOUCH_REF[(item_id, gran, side, q)]
             max_err = max(max_err, abs(e.p - p_ref), abs(e.n_eff - neff_ref))
     return max_err
@@ -197,7 +197,7 @@ def _check_round_trip(item_id: int, bucket_s: int):
     for qb, qs in [(0.3, 0.7), (0.5, 0.5), (0.4, 0.6), (0.2, 0.8)]:
         buy = int(np.quantile(bid_obs, qb))
         sell = int(np.quantile(ask_obs, qs))
-        rt = est.round_trip(s, buy, sell, 4.0, sell_window_h, now)
+        rt = est.round_trip(s, buy, sell, buy_window_h=4.0, sell_window_h=sell_window_h, now=now)
         p_ref, n_ref, hold_ref, neff_ref = _ROUND_TRIP_REF[(item_id, gran, qb, qs)]
         assert rt.n_conditioning == n_ref
         max_err = max(max_err, abs(rt.est.p - p_ref), abs(rt.est.n_eff - neff_ref))

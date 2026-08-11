@@ -32,8 +32,6 @@ from pathlib import Path
 
 import yaml
 
-from .tax import DEFAULT_EXEMPT_IDS, TAX_CAP_PER_ITEM, TAX_MIN_PRICE, TAX_RATE
-
 
 @dataclass
 class Holding:
@@ -107,17 +105,6 @@ class Config:
     journal_path: str = "data/journal.db"     # irreplaceable operator record
     cache_dir: str = ".cache"
     concurrency: int = 5
-
-    # -- tax exemptions: id-keyed (wiki-researched, not an operator knob),
-    #    resolved from flip.tax so the suggestion engine and web P/L share one
-    #    exempt set. New code reads flip.tax directly; these fields let a
-    #    TaxRules be built from a Config without importing flip.tax at the call.
-    tax_rate: float = TAX_RATE
-    tax_cap_per_item: int = TAX_CAP_PER_ITEM
-    tax_min_price: int = TAX_MIN_PRICE
-    tax_exempt_item_ids: list[int] = field(
-        default_factory=lambda: list(DEFAULT_EXEMPT_IDS)
-    )
 
     # The transitional compatibility fields that lived here through Phases
     # 2-3 (lookback_hours, min_hourly_volume, min_hourly_edge_gp, min_edge,

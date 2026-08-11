@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from flip.series import MarketSeries
+from flip.series import MarketSeries, Side
 
 BUCKET_5M = 300
 BUCKET_1H = 3600
@@ -78,7 +78,7 @@ class TestFromApi:
     def test_empty(self):
         s = MarketSeries.from_api([], BUCKET_5M)
         assert len(s) == 0
-        assert s.coverage("bid") == 0.0
+        assert s.coverage(Side.BID) == 0.0
 
     def test_real_fire_rune_roundtrip(self):
         rows = _load_api(FIRE_RUNE, "5m")
@@ -143,8 +143,8 @@ class TestIndexing:
         ]
         s = MarketSeries.from_api(rows, BUCKET_5M)  # length 4 (interior gaps)
         assert len(s) == 4
-        assert s.coverage("bid") == pytest.approx(0.5)
-        assert s.coverage("ask") == 0.0
+        assert s.coverage(Side.BID) == pytest.approx(0.5)
+        assert s.coverage(Side.ASK) == 0.0
 
     def test_mid_only_where_both_sides(self):
         rows = [
@@ -267,10 +267,34 @@ class TestTo1h:
         # Rolled-up hours span the same wall-clock window.
         assert h.start == s.start - (s.start % 3600)
         # A dense commodity has most hours populated.
-        assert h.coverage("bid") > 0.5
+        assert h.coverage(Side.BID) > 0.5
 
     def test_to_1h_idempotent_on_1h(self):
         rows = [{"timestamp": 3600 * i, "avgLowPrice": 10, "avgHighPrice": 12,
                  "lowPriceVolume": 1, "highPriceVolume": 1} for i in range(3)]
         s = MarketSeries.from_api(rows, BUCKET_1H)
         assert s.to_1h() is s
+
+
+class TestReadOnlyArrays:
+    """frozen=True must extend to the backing numpy arrays (Rule 3)."""
+
+    @staticmethod
+    def _series() -> MarketSeries:
+        rows = [{"timestamp": t, "avgLowPrice": 10, "avgHighPrice": 12,
+                 "lowPriceVolume": 3, "highPriceVolume": 4} for t in (900, 1200, 1500)]
+        return MarketSeries.from_db(rows, 900, 1500, BUCKET_5M)
+
+    def test_backing_arrays_are_read_only(self):
+        s = self._series()
+        for arr in (s.bid, s.ask, s.bid_vol, s.ask_vol):
+            assert not arr.flags.writeable
+            with pytest.raises(ValueError):
+                arr[0] = 0.0
+
+    def test_slice_view_is_read_only(self):
+        s = self._series()
+        sub = s.slice(900, 1500)
+        assert not sub.bid.flags.writeable
+        with pytest.raises(ValueError):
+            sub.bid[0] = 0.0

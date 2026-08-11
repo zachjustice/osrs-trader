@@ -33,6 +33,7 @@ import numpy as np
 
 from .config import Config
 from .estimators import (
+    _decay,
     PARTICIPATION,
     Estimate,
     RoundTrip,
@@ -167,13 +168,22 @@ class ItemMeta:
 @dataclass(frozen=True)
 class Latest:
     """One item's ``/latest`` snapshot. ``latest=None`` (backtest, no snapshot)
-    -> staleness SKIPS; ``Latest(None, None, None, None)`` (item missing from a
-    live snapshot) -> staleness FAILS. These must stay distinguishable."""
+    -> staleness SKIPS; ``Latest.missing()`` (item absent from a live snapshot)
+    -> staleness FAILS. These two states must stay distinguishable."""
 
     high: int | None
     low: int | None
     high_ts: int | None
     low_ts: int | None
+
+    @classmethod
+    def missing(cls) -> "Latest":
+        """The 'a /latest snapshot exists but this item is absent from it' state.
+        All fields None -> the staleness check treats it as infinitely stale and
+        FAILS. Use this instead of the bare all-None construction so the fragile
+        sentinel has one named call site and is not confused with ``latest=None``
+        (no snapshot at all, which SKIPS staleness)."""
+        return cls(None, None, None, None)
 
 
 @dataclass(frozen=True)
@@ -279,13 +289,6 @@ def _clean_levels(s5m_clean: MarketSeries, now: float, q: float,
     return vw_quantile(price, vol * w * weight, q), price, vol, ts
 
 
-def _decay(ts: np.ndarray, now: float, half_life_h: float) -> np.ndarray:
-    if half_life_h <= 0:
-        return np.ones(len(ts))
-    age_h = np.clip((now - ts) / 3600.0, 0.0, None)
-    return np.power(0.5, age_h / half_life_h)
-
-
 # --- sizing ----------------------------------------------------------------
 
 def size_qty(s: MarketSeries, buy: int, sell: int, window_h: float,
@@ -311,8 +314,8 @@ def size_qty(s: MarketSeries, buy: int, sell: int, window_h: float,
     ask_p, ask_v, ask_ts = _observed(s.ask, s.ask_vol, s.ts())
     w_bid = _decay(bid_ts, now, LEVEL_HALF_LIFE_H)
     w_ask = _decay(ask_ts, now, LEVEL_HALF_LIFE_H)
-    cap_buy = capturable_volume(bid_p, bid_v * w_bid, buy, "buy")
-    cap_sell = capturable_volume(ask_p, ask_v * w_ask, sell, "sell")
+    cap_buy = capturable_volume(bid_p, bid_v * w_bid, buy, Side.BID)
+    cap_sell = capturable_volume(ask_p, ask_v * w_ask, sell, Side.ASK)
     full_flow = min(cap_buy, cap_sell) / w_grid * buckets_in_horizon
     # Below impact_free_units, size to the thinner side's FULL capturable flow;
     # the participation fraction only binds beyond that. No flow -> 0.
@@ -334,16 +337,19 @@ def _quote_at(item: ItemMeta, s5m_raw: MarketSeries, s5m_clean: MarketSeries,
     sell_f, *_ = _clean_levels(s5m_clean, now, 1 - q, "ask")
     if buy_f is None or sell_f is None:
         return None
+    # OSRS prices are integers; floor the cleaned/VWAP float level to int. The
+    # floor (not round) is INTENTIONAL, parity-gated behaviour — see
+    # plans/refactor-review-findings.md #9. Do not switch to round() without
+    # regenerating the golden masters and re-checking the calibration gate.
     buy = int(buy_f)
     sell = int(sell_f)
-    tax = ge_tax(sell, item.id, cfg.tax_rate, cfg.tax_cap_per_item,
-                 cfg.tax_min_price, frozenset(cfg.tax_exempt_item_ids))
+    tax = ge_tax(sell, item.id)
     net = sell - tax - buy
     if net <= 0:
         return None
 
     # Buy fill: P(bid touches buy within the buy window), RAW (Rule 3 / #1).
-    p_buy = touch_within(s5m_raw, "bid", buy, cfg.horizon_hours, now)
+    p_buy = touch_within(s5m_raw, Side.BID, buy, cfg.horizon_hours, now)
 
     # Round-trip (sell | buy) series policy (ported from main):
     #   sell_window_h > 12  -> cleaned 1h series.
@@ -351,11 +357,11 @@ def _quote_at(item: ItemMeta, s5m_raw: MarketSeries, s5m_clean: MarketSeries,
     #                          starved (n_conditioning < RT_MIN_CONDITIONING).
     sell_window_h = cfg.sell_window_hours
     if sell_window_h > LONG_SELL_WINDOW_H:
-        rt = round_trip(s1h_clean, buy, sell, cfg.horizon_hours, sell_window_h, now)
+        rt = round_trip(s1h_clean, buy, sell, buy_window_h=cfg.horizon_hours, sell_window_h=sell_window_h, now=now)
     else:
-        rt = round_trip(s5m_raw, buy, sell, cfg.horizon_hours, sell_window_h, now)
+        rt = round_trip(s5m_raw, buy, sell, buy_window_h=cfg.horizon_hours, sell_window_h=sell_window_h, now=now)
         if rt.n_conditioning < RT_MIN_CONDITIONING and len(s1h_clean):
-            rt = round_trip(s1h_clean, buy, sell, cfg.horizon_hours, sell_window_h, now)
+            rt = round_trip(s1h_clean, buy, sell, buy_window_h=cfg.horizon_hours, sell_window_h=sell_window_h, now=now)
 
     # Sizing on the CLEANED, lookback-sliced 5m series (GE buy-limit applied).
     qty = size_qty(s5m_clean, buy, sell, cfg.horizon_hours, now, cfg,
@@ -563,14 +569,12 @@ def advise_holding(item: ItemMeta, s5m: MarketSeries, s1h: MarketSeries,
     if len(ask_p) == 0:
         return SellAdvice(id=holding.id, name=adv_name, qty=holding.qty,
                           avg_cost=holding.avg_cost, no_data=True)
-    exempt = frozenset(cfg.tax_exempt_item_ids)
     best = None
     for q in Q_GRID:
         sell_f, *_ = _clean_levels(s5m_clean, now, 1 - q, "ask")
-        sell = int(sell_f)
-        net = sell - ge_tax(sell, holding.id, cfg.tax_rate, cfg.tax_cap_per_item,
-                            cfg.tax_min_price, exempt)
-        p_sell = touch_within(s5m_win, "ask", sell, cfg.horizon_hours, now).p
+        sell = int(sell_f)  # floor to int price — intentional; see #9 above
+        net = sell - ge_tax(sell, holding.id)
+        p_sell = touch_within(s5m_win, Side.ASK, sell, cfg.horizon_hours, now).p
         ev = net * p_sell
         if best is None or ev > best[0]:
             best = (ev, sell, net, p_sell)
@@ -583,15 +587,17 @@ def advise_holding(item: ItemMeta, s5m: MarketSeries, s1h: MarketSeries,
 
 # --- allocation ------------------------------------------------------------
 
-def allocate(evals: list[Evaluation], cfg: Config) -> list[Quote]:
+def allocate(evals: list[Evaluation], cfg: Config) -> list[tuple[Evaluation, Quote]]:
     """Greedy: fill slots by gp/slot-hour under the gold budget + category caps.
 
-    Returns scaled COPIES (``dataclasses.replace``) of the chosen best-quotes;
-    NEVER mutates the inputs. ``min_profit_per_slot`` is an absolute gp floor on
+    Returns ``(Evaluation, chosen Quote)`` pairs — the item->quote linkage is
+    part of the return, so callers never re-pair by identity or value. The Quote
+    is a scaled COPY (``dataclasses.replace``) for budget-scaled picks; the
+    inputs are NEVER mutated. ``min_profit_per_slot`` is an absolute gp floor on
     the LCB E[profit], re-checked after any scale-down.
     """
     budget = int(cfg.available_gold)
-    picked: list[Quote] = []
+    picked: list[tuple[Evaluation, Quote]] = []
     cat_counts: dict[str, int] = {}
 
     # (eval, category, best-quote) for every accepted item with a best quote.
@@ -614,7 +620,7 @@ def allocate(evals: list[Evaluation], cfg: Config) -> list[Quote]:
             if out.e_profit < cfg.min_profit_per_slot:
                 continue
             cost = out.buy * out.qty
-        picked.append(out)
+        picked.append((ev, out))
         budget -= cost
         if category:
             cat_counts[category] = cat_counts.get(category, 0) + 1

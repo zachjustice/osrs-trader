@@ -33,10 +33,10 @@ ledger); callers filter the *resulting lots* by `sell_completed_at_ms`. See
 the module-level `filter_lots_by_range` helper.
 
 --- GE tax ---
-The tax arithmetic and its rule set live in one place: `flip.tax.ge_tax`
-(Phase 2 unification) with exemptions in `flip.tax`. Matching resolves tax
-through `TaxRules` below, which wraps `ge_tax` with the Config knobs (rate,
-cap, min price, id-keyed exempt set) so the suggestion engine and the web P/L
+The tax arithmetic and its rule set live in one place: `flip.tax` (rate, cap,
+min price, id-keyed exempt set). Matching resolves tax through `TaxRules`
+below, which wraps `flip.tax.ge_tax` and defaults to the `flip.tax` constants —
+tax is not an operator knob (Rule 4) — so the suggestion engine and the web P/L
 agree. See `flip/tax.py` for the wiki-researched rules.
 """
 
@@ -46,8 +46,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from ..config import Config
-from ..tax import DEFAULT_EXEMPT_IDS, ge_tax
+from ..tax import DEFAULT_EXEMPT_IDS, TAX_CAP_PER_ITEM, TAX_MIN_PRICE, TAX_RATE, ge_tax
 
 # States whose qty_filled is a real, completed fill that participates.
 _PARTICIPATING_STATES = frozenset(
@@ -57,21 +56,14 @@ _PARTICIPATING_STATES = frozenset(
 
 @dataclass(frozen=True)
 class TaxRules:
-    """Config-driven GE sell-tax parameters, delegating to `flip.tax.ge_tax`."""
+    """GE sell-tax parameters, delegating to `flip.tax.ge_tax`. Defaults are the
+    `flip.tax` constants — tax is not an operator knob (Rule 4). Explicit
+    construction is still allowed for tests / one-off overrides."""
 
-    tax_rate: float = 0.02
-    tax_cap_per_item: int = 5_000_000
-    tax_min_price: int = 50
+    tax_rate: float = TAX_RATE
+    tax_cap_per_item: int = TAX_CAP_PER_ITEM
+    tax_min_price: int = TAX_MIN_PRICE
     exempt_ids: frozenset[int] = DEFAULT_EXEMPT_IDS
-
-    @classmethod
-    def from_config(cls, cfg: Config) -> "TaxRules":
-        return cls(
-            tax_rate=cfg.tax_rate,
-            tax_cap_per_item=cfg.tax_cap_per_item,
-            tax_min_price=cfg.tax_min_price,
-            exempt_ids=frozenset(cfg.tax_exempt_item_ids),
-        )
 
     def per_unit(self, price: int, item_id: int) -> int:
         """Floored GE sell tax for one unit of `item_id` sold at `price`."""
