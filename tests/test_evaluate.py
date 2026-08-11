@@ -86,18 +86,13 @@ _MAIN_ADVISE_SELL_FIRE_RUNE = dict(no_data=False, underwater=False, id=554, qty=
 # --- frozen effective config (the config.yaml that produced the goldens) ----
 
 def frozen_cfg(**over) -> Config:
-    # The operator surface only (flip.config.OPERATOR_KEYS) plus the tax
-    # fields Config still carries for TaxRules construction. All the former
-    # strategy knobs (lookback_hours, min_hourly_volume, participation,
-    # min_coverage, etc.) are now module constants in flip.evaluate /
-    # flip.estimators / flip.series / flip.tax -- evaluate.py never reads
-    # cfg.<those keys> (Phase 2 note, confirmed by Phase 4's field removal).
+    # The operator surface only (flip.config.OPERATOR_KEYS). All the former
+    # strategy AND tax knobs are now module constants in flip.evaluate /
+    # flip.estimators / flip.series / flip.tax -- nothing reads them off Config.
     base = dict(
         available_gold=8_500_000, n_slots=8, members=True,
         horizon_hours=4.0, sell_window_hours=36.0,
         min_profit_per_slot=5_000, shortlist_size=20,
-        tax_rate=0.02, tax_cap_per_item=5_000_000, tax_min_price=50,
-        tax_exempt_item_ids=[13190],
     )
     base.update(over)
     return Config(**base)
