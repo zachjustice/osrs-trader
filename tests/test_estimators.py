@@ -8,7 +8,7 @@ import pytest
 
 from flip import estimators as est
 from flip.estimators import Estimate, simulate_flip, touch_within, round_trip
-from flip.series import MarketSeries
+from flip.series import MarketSeries, Side
 
 BUCKET_5M = 300
 BUCKET_1H = 3600
@@ -216,7 +216,7 @@ class TestTouchWithinBruteForce:
         now = float(s.end)
         for level in (95, 100, 105):
             w = est._window_buckets(4.0, BUCKET_5M)
-            e = touch_within(s, "bid", level, 4.0, now)
+            e = touch_within(s, Side.BID, level, 4.0, now)
             brute = _brute_touch(s, "bid", level, w, now)
             assert e.p == pytest.approx(brute, abs=1e-12)
 
@@ -231,12 +231,12 @@ class TestTouchWithinBruteForce:
         now = float(s.end)
         for level in (98, 102):
             w = est._window_buckets(4.0, BUCKET_5M)
-            e = touch_within(s, "bid", level, 4.0, now)
+            e = touch_within(s, Side.BID, level, 4.0, now)
             assert e.p == pytest.approx(
                 _brute_touch(s, "bid", level, w, now), abs=1e-12)
         for level in (110, 115):
             w = est._window_buckets(6.0, BUCKET_5M)
-            e = touch_within(s, "ask", level, 6.0, now)
+            e = touch_within(s, Side.ASK, level, 6.0, now)
             assert e.p == pytest.approx(
                 _brute_touch(s, "ask", level, w, now), abs=1e-12)
 
@@ -361,7 +361,7 @@ class TestCensoringGranularities:
         ask = [110.0] * n
         s = _series(bid, ask)
         now = float(s.end)
-        e = touch_within(s, "bid", 50, 4.0, now)  # 4h window
+        e = touch_within(s, Side.BID, 50, 4.0, now)  # 4h window
         assert e.p < 0.25  # single late touch, not saturated
 
     def test_1h_censoring_uses_hour_windows(self):
@@ -473,7 +473,22 @@ class TestPureStatsFrozen:
             prices = rng.normal(100, 10, n)
             vols = rng.random(n) * 100
             level = float(rng.normal(100, 10))
-            for side in ("buy", "sell"):
+            for side in (Side.BID, Side.ASK):  # BID<-buy, ASK<-sell (same order)
                 assert est.capturable_volume(prices, vols, level, side) == \
                     pytest.approx(frozen[idx])
                 idx += 1
+
+
+class TestSideValidation:
+    """The Side enum rejects unknown values instead of silently defaulting to
+    one side (the old stringly-typed else-branch)."""
+
+    def test_capturable_volume_rejects_bad_side(self):
+        with pytest.raises(ValueError):
+            est.capturable_volume(np.array([1.0]), np.array([1.0]), 1.0, "buy")
+
+    def test_touch_within_rejects_bad_side(self):
+        s = _series([100, 100, 100, 100], [110, 110, 110, 110])
+        w = 2 * BUCKET_5M / 3600.0  # small window so n(4) > w(2) reaches the branch
+        with pytest.raises(ValueError):
+            touch_within(s, "bid", 100, w, float(s.start))  # a bare string, not Side

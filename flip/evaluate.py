@@ -314,8 +314,8 @@ def size_qty(s: MarketSeries, buy: int, sell: int, window_h: float,
     ask_p, ask_v, ask_ts = _observed(s.ask, s.ask_vol, s.ts())
     w_bid = _decay(bid_ts, now, LEVEL_HALF_LIFE_H)
     w_ask = _decay(ask_ts, now, LEVEL_HALF_LIFE_H)
-    cap_buy = capturable_volume(bid_p, bid_v * w_bid, buy, "buy")
-    cap_sell = capturable_volume(ask_p, ask_v * w_ask, sell, "sell")
+    cap_buy = capturable_volume(bid_p, bid_v * w_bid, buy, Side.BID)
+    cap_sell = capturable_volume(ask_p, ask_v * w_ask, sell, Side.ASK)
     full_flow = min(cap_buy, cap_sell) / w_grid * buckets_in_horizon
     # Below impact_free_units, size to the thinner side's FULL capturable flow;
     # the participation fraction only binds beyond that. No flow -> 0.
@@ -350,7 +350,7 @@ def _quote_at(item: ItemMeta, s5m_raw: MarketSeries, s5m_clean: MarketSeries,
         return None
 
     # Buy fill: P(bid touches buy within the buy window), RAW (Rule 3 / #1).
-    p_buy = touch_within(s5m_raw, "bid", buy, cfg.horizon_hours, now)
+    p_buy = touch_within(s5m_raw, Side.BID, buy, cfg.horizon_hours, now)
 
     # Round-trip (sell | buy) series policy (ported from main):
     #   sell_window_h > 12  -> cleaned 1h series.
@@ -577,7 +577,7 @@ def advise_holding(item: ItemMeta, s5m: MarketSeries, s1h: MarketSeries,
         sell = int(sell_f)  # floor to int price — intentional; see #9 above
         net = sell - ge_tax(sell, holding.id, cfg.tax_rate, cfg.tax_cap_per_item,
                             cfg.tax_min_price, exempt)
-        p_sell = touch_within(s5m_win, "ask", sell, cfg.horizon_hours, now).p
+        p_sell = touch_within(s5m_win, Side.ASK, sell, cfg.horizon_hours, now).p
         ev = net * p_sell
         if best is None or ev > best[0]:
             best = (ev, sell, net, p_sell)

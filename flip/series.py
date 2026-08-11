@@ -18,12 +18,20 @@ estimates versus main.
 
 from __future__ import annotations
 
+import enum
 from dataclasses import dataclass
-from typing import Literal
 
 import numpy as np
 
-Side = Literal["bid", "ask"]
+
+class Side(enum.Enum):
+    """Which side of the order book. ``BID`` = the low side you BUY into;
+    ``ASK`` = the high side you SELL into. (Before this enum, callers used the
+    strings "bid"/"ask" and, for capturable_volume, "buy"/"sell" — one axis,
+    now one type. A value that is neither member is rejected, not defaulted.)"""
+
+    BID = "bid"
+    ASK = "ask"
 
 # Hampel cleaning constants (were operator knobs on main's Config; the rewrite
 # fixes them as code constants — Rule 4 / plan Config surface). Values match
@@ -209,7 +217,12 @@ class MarketSeries:
         """Fraction of the grid's buckets that have a (non-NaN) price on
         ``side``. This is main's ``len(prices) / total_buckets`` — here the
         dense grid IS the bucket population, so it is exact."""
-        arr = self.bid if side == "bid" else self.ask
+        if side is Side.BID:
+            arr = self.bid
+        elif side is Side.ASK:
+            arr = self.ask
+        else:
+            raise ValueError(f"unknown side: {side!r}")
         if len(arr) == 0:
             return 0.0
         return float(np.count_nonzero(~np.isnan(arr))) / len(arr)

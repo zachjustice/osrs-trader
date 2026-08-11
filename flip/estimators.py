@@ -124,11 +124,17 @@ def wilson_lower_bound(p_hat: float, n_eff: float, z: float = 1.0) -> float:
     return max(0.0, (center - margin) / denom)
 
 
-def capturable_volume(prices: np.ndarray, vols: np.ndarray, level: float, side: str) -> float:
+def capturable_volume(prices: np.ndarray, vols: np.ndarray, level: float, side: Side) -> float:
     """Total volume that traded at-or-better than `level` — the flow a passive
-    offer at that price could actually intercept. A buy at P only sees volume
-    from buckets where the instasell average was <= P; symmetric for sells."""
-    hit = prices <= level if side == "buy" else prices >= level
+    offer at that price could actually intercept. A BID (buy) at P only sees
+    volume from buckets where the instasell average was <= P; symmetric for ASK
+    (sell)."""
+    if side is Side.BID:
+        hit = prices <= level
+    elif side is Side.ASK:
+        hit = prices >= level
+    else:
+        raise ValueError(f"unknown side: {side!r}")
     return float(vols[hit].sum())
 
 
@@ -224,22 +230,24 @@ def touch_within(s: MarketSeries, side: Side, level: float,
     overlap-capped effective sample size of the SAME start population.
 
     Touches are on RAW buckets with volume >= 1 (Rule 3): the caller passes a
-    raw (un-cleaned) series. ``side`` names which offer we place — ``"bid"``
-    means a buy offer (touched when the bucket's bid <= level), ``"ask"`` means
-    a sell offer (touched when the bucket's ask >= level).
+    raw (un-cleaned) series. ``side`` names which offer we place — ``Side.BID``
+    means a buy offer (touched when the bucket's bid <= level), ``Side.ASK``
+    means a sell offer (touched when the bucket's ask >= level).
     """
     w = _window_buckets(window_h, s.bucket_s)
     n = len(s)
     if n <= w:
         return Estimate(0.0, 0.0)
-    if side == "bid":
+    if side is Side.BID:
         prices = np.where(s.bid_vol >= 1, s.bid, np.nan)
         ext = _nan_rolling(prices, w, "min")
         hit = ext <= level  # NaN <= level is False → no fabricated touch
-    else:
+    elif side is Side.ASK:
         prices = np.where(s.ask_vol >= 1, s.ask, np.nan)
         ext = _nan_rolling(prices, w, "max")
         hit = ext >= level
+    else:
+        raise ValueError(f"unknown side: {side!r}")
     # Censor-safe start population, bounded by THIS side's own observed span —
     # exactly main's censor_safe_grid over side_ts.min()..side_ts.max(). The
     # dense grid may start before the side's first trade and end after its last;

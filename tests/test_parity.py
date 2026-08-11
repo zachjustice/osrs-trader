@@ -28,7 +28,7 @@ import numpy as np
 import pytest
 
 from flip import estimators as est
-from flip.series import MarketSeries
+from flip.series import MarketSeries, Side
 
 SNAPSHOT = Path("data/snapshots/rewrite-baseline.db")
 FIRE_RUNE = 554      # dense
@@ -133,7 +133,7 @@ def _check_touch(item_id: int, bucket_s: int):
         for q in (0.1, 0.3, 0.5, 0.7, 0.9):
             level = float(np.quantile(obs, q))
             window_h = 4.0 if bucket_s == BUCKET_5M else 8.0
-            e = est.touch_within(s, side, level, window_h, now)
+            e = est.touch_within(s, Side(side), level, window_h, now)
             p_ref, neff_ref = _TOUCH_REF[(item_id, gran, side, q)]
             max_err = max(max_err, abs(e.p - p_ref), abs(e.n_eff - neff_ref))
     return max_err
