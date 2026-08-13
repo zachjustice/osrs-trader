@@ -46,15 +46,15 @@ class Holding:
 # not-yet-rewritten Phase-4 modules.
 OPERATOR_KEYS: frozenset[str] = frozenset({
     "available_gold", "n_slots", "members", "horizon_hours",
-    "sell_window_hours", "min_profit_per_slot", "shortlist_size",
+    "sell_window_hours", "min_profit_per_slot", "min_net_margin", "shortlist_size",
     "blacklist_ids", "holdings", "user_agent", "db_path", "journal_path",
 })
 
 # Config keys that existed on main but are removed from the OPERATOR surface in
 # the rewrite (relocated to code constants or deleted). A stale config.yaml
 # carrying any of them must fail loudly, pointing the operator at the plan.
-# `None` = deleted, no replacement; a string names the code location that now
-# owns the value.
+# `None` = deleted, no replacement; a string names where the value went now
+# (a code constant in its owning module, or the operator key that replaced it).
 REMOVED_KEYS: dict[str, str | None] = {
     "rho": None,                       # serial-correlation haircut, deleted
     "recency_half_life_hours": "flip.evaluate.LEVEL_HALF_LIFE_H (levels only)",
@@ -65,7 +65,7 @@ REMOVED_KEYS: dict[str, str | None] = {
     "lookback_hours": "flip.evaluate.LOOKBACK_HOURS",
     "min_hourly_volume": "flip.evaluate.MIN_HOURLY_VOLUME",
     "min_hourly_edge_gp": "flip.evaluate.MIN_HOURLY_EDGE_GP",
-    "min_edge": "flip.evaluate.MIN_EDGE",
+    "min_edge": "the operator key `min_net_margin` (net take-home margin, after tax)",
     "participation": "flip.estimators.PARTICIPATION",
     "impact_free_units": "flip.evaluate.IMPACT_FREE_UNITS",
     "q_grid": "flip.evaluate.Q_GRID",
@@ -95,6 +95,7 @@ class Config:
     horizon_hours: float = 4.0            # buy window (revisit cycle)
     sell_window_hours: float = 36.0       # sell window after the buy fills
     min_profit_per_slot: int = 50_000     # absolute gp floor on LCB E[profit]
+    min_net_margin: float = 0.02          # prefilter floor: after-tax take-home / buy price
     shortlist_size: int = 10
     blacklist_ids: list[int] = field(default_factory=list)
     holdings: list[Holding] = field(default_factory=list)
@@ -137,7 +138,7 @@ def load_config(path: str | None = None, **overrides) -> Config:
         lines = []
         for k in sorted(stale):
             dest = REMOVED_KEYS[k]
-            where = "deleted (no replacement)" if dest is None else f"now a code constant: {dest}"
+            where = "deleted (no replacement)" if dest is None else f"relocated -> {dest}"
             lines.append(f"  - {k}: {where}")
         raise ValueError(
             "Config key(s) removed from the operator surface in the flip-engine "

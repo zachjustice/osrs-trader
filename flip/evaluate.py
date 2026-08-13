@@ -64,9 +64,10 @@ OU_SPARSE_MIN_MIDS = 24          # config.yaml ou_sparse_min_mids: 24 (== defaul
 
 # prefilter thresholds (used by prefilter, kept here so evaluate.py owns the
 # scoring-side constants; the Phase-4 CLI's fetch path will call prefilter).
+# The net-margin floor is NOT a constant here: it is the operator key
+# `cfg.min_net_margin` (after-tax take-home / buy price), read in prefilter().
 MIN_HOURLY_VOLUME = 5            # config.yaml min_hourly_volume: 5 (== default)
 MIN_HOURLY_EDGE_GP = 25_000      # TRAP: config.py default 5_000, yaml froze 25_000
-MIN_EDGE = 0.02                  # config.yaml min_edge: 0.02 (== default)
 MAX_PREFILTER_ITEMS = 200        # absent from yaml -> config.py default
 
 # risk-filter thresholds
@@ -89,7 +90,9 @@ BUCKET_5M_SECONDS = 300
 # --- prefilter ---------------------------------------------------------------
 # Ported from main's `pipeline.prefilter`, reading the module constants above
 # instead of removed Config knobs (min_hourly_volume/min_hourly_edge_gp/
-# min_edge/max_prefilter_items). `cfg.blacklist_ids`/`cfg.members`/
+# max_prefilter_items). The margin floor is the operator key `cfg.min_net_margin`
+# (after-tax take-home / buy price), which replaced main's `min_edge`
+# gross-spread knob. `cfg.blacklist_ids`/`cfg.members`/
 # `cfg.available_gold` stay operator keys (the plan's Config surface); tax
 # rate comes from flip.tax now, not cfg.tax_rate. `max_position_frac` was
 # neutralized (deleted knob) — the sizing-side gold constraint the old
@@ -125,7 +128,10 @@ def prefilter(mapping: list[dict], one_hour: dict, cfg: Config) -> list[dict]:
         edge_gp = high - low - high * TAX_RATE
         if vol * edge_gp < MIN_HOURLY_EDGE_GP:
             continue
-        if (high - low) / low < TAX_RATE + MIN_EDGE:
+        # Net take-home margin: after-tax profit as a fraction of capital
+        # deployed (buy price). This is the operator-set floor — the "final %
+        # number" — not the pre-tax gross spread.
+        if edge_gp / low < cfg.min_net_margin:
             continue
         out.append({**item, "spread_1h": (high - low) / low, "vol_1h": vol,
                     "edge_flow": vol * edge_gp})

@@ -61,7 +61,7 @@ Keep an item only if all hold:
 - Tradeable, and `members` matches the operator's account type.
 - `limit` (buy limit) is not null and > 0.
 - Combined 1h volume ≥ `min_hourly_volume` (default **50 units**, both sides summed).
-- Gross spread `(high - low) / low` ≥ `tax_rate + min_edge` (default `2% + 2% = 4%`).
+- Net take-home margin `(high - low - high×tax_rate) / low` ≥ `min_net_margin` (operator key, default **2%**): after-tax profit as a share of the buy price — the "final % number," not the pre-tax gross spread.
 - `buy_limit × low` ≤ `available_gold` × `max_position_frac` (default 0.35) — i.e. the item can absorb a meaningful, but not reckless, share of capital.
 - Not on the manipulation blacklist (§5).
 

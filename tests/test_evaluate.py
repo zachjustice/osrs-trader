@@ -98,6 +98,31 @@ def frozen_cfg(**over) -> Config:
     return Config(**base)
 
 
+class TestPrefilterNetMargin:
+    """The prefilter margin floor is the operator key `cfg.min_net_margin`:
+    after-tax take-home (edge_gp) as a fraction of the buy price, NOT the
+    pre-tax gross spread the old MIN_EDGE constant compared against."""
+
+    # low=1000, high=1030 -> gross spread 3% (under the old 4% gross floor), but
+    # net margin edge_gp/low = (30 - 1030*0.02)/1000 = 9.4/1000 = 0.94%.
+    # Clears every OTHER prefilter gate: vol=3000 >= MIN_HOURLY_VOLUME(5),
+    # vol*edge_gp = 28_200 >= MIN_HOURLY_EDGE_GP(25_000), limit>0, members ok.
+    _MAPPING = [{"id": 999, "name": "Thin margin", "limit": 1000, "members": True}]
+    _ONE_HOUR = {"999": {"avgHighPrice": 1030, "avgLowPrice": 1000,
+                         "highPriceVolume": 1500, "lowPriceVolume": 1500}}
+
+    def _ids(self, cfg):
+        return [c["id"] for c in ev.prefilter(self._MAPPING, self._ONE_HOUR, cfg)]
+
+    def test_default_floor_cuts_thin_net_margin(self):
+        # default min_net_margin = 0.02; 0.94% net take-home is below it -> cut.
+        assert 999 not in self._ids(frozen_cfg())
+
+    def test_low_margin_profile_keeps_it(self):
+        # operator lowers the floor to 0.5% -> the same item now passes.
+        assert 999 in self._ids(frozen_cfg(min_net_margin=0.005))
+
+
 def _load_rows(item_id: int) -> list[dict]:
     if not SNAPSHOT.exists():
         pytest.skip(f"frozen snapshot absent: {SNAPSHOT}")

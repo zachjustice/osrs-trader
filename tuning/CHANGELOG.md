@@ -19,6 +19,95 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-08-12 — Promote the prefilter margin floor to operator key `min_net_margin`
+
+Trigger: operator wants to run a low-margin / high-volume flip profile
+(`config-low-margin.yaml`). The prefilter's 4% floor was (a) frozen as the code
+constant `MIN_EDGE` and unconfigurable, and (b) the wrong quantity — it gated on
+the *gross* pre-tax spread `(high-low)/low ≥ tax_rate + min_edge` as a proxy,
+not the operator's actual target: after-tax take-home.
+
+Change: `flip/evaluate.py` prefilter now gates on
+`edge_gp / low ≥ cfg.min_net_margin`, where `edge_gp = high - low - high*tax` is
+the after-tax profit per unit already computed there — i.e. net take-home as a
+fraction of the buy price ("the final % number"). New operator key
+`min_net_margin` (`flip/config.py`, added to `OPERATOR_KEYS`), default **0.02**
+(≈ the old 4% gross floor, which is ~1.9% net at the boundary), so `config.yaml`
+behavior is preserved. `MIN_EDGE` constant deleted; `min_edge` stays in
+`REMOVED_KEYS` (stale configs still fail loud) but now points operators to
+`min_net_margin`. `config-low-margin.yaml` sets `min_net_margin: 0.005`. This is
+the deliberate, owner-approved exception to Rule 4 (rewrite.md amended).
+
+Validation: pytest 336 passed. Default `flip run -c config.yaml` structure
+unchanged (200 evaluated, 37 passed filters); `flip run -c config-low-margin.yaml`
+passes 56. Live prefilter cross-check: Dragonstone (0.83% net), Wrath rune
+(0.86%), Blue dragon leather (1.80%), Astral rune (1.84%) are all cut at the
+0.02 default and pass at 0.005 — the knob is monotonic; Onyx bolts (0.26% net)
+stays cut in both, below even the 0.5% floor. `flip backtest` runs unchanged.
+
+## 2026-08-10 — General tune: sell-window experiment run and REVERTED (no net change)
+
+Trigger: feedback 2026-08-10 (general tune from grades + history + live RuneLite
+data; operator caution that top earners may be suboptimal/stale). Evidence
+gathered:
+
+- `flip grade`: only OLD strata are gradeable. semantics 1 (27 scored): P(buy)
+  96/74, P(sell|buy) 97/65, profit 2.72M/850k. semantics 4 (8 scored): P(buy)
+  97/50, P(sell|buy) 100/100. **The current model (semantics 5) has ZERO graded
+  rows** — all 37 live suggestions are still inside `horizon + sell_window`, so
+  the live model is not yet measurable on the grader. Coverage 44.2%, 0 gaps in
+  the last 24h (collection healthy after the Phase-5 launchd fix).
+- Live RuneLite ledger (`manysmolbear.json`, FIFO-matched via `flip.tradelog`):
+  855 lots all-time; last 14d = 366 lots, **13.66M profit, 93% win**; last 7d =
+  6.09M, 94%. Fill-to-fill hold (buy-complete → sell-complete) p75 ≈ 36h in
+  every window (7d 34.1h / 14d 36.4h / 30d 36.6h), median ~15-17h.
+- Shortlist-vs-reality: of the top-6 real earners, only Wizard boots and
+  Amethyst dart pass filters; the rest fail at coverage/staleness (Verac's),
+  min_profit via level compression (divine severance), a stale sell level (Mind
+  shield), or drift_guard (Dragonstone bolts (e)). See feedback 2026-08-10.
+
+Change tried: `config.yaml` `sell_window_hours` 12 → 36 (config tune, first
+class). Rationale: the operator's real fill-to-fill p75 is ~36h, matching the
+`flip/config.py` default (36) and the Phase-3 derivation; the live value 12
+models selling 3× faster than reality and hardens the `half_life` gate against
+the slow-reverting gear profile (Verac's half-life 12.34h just fails at 12h).
+
+Validation → REVERTED. `flip backtest --source db` before/after (75 items,
+635.7h):
+
+| Metric | Before (12h) | After (36h) |
+|---|---|---|
+| GP/cycle | 67,959 | 57,295 (**−16%**) |
+| GP/hour | 16,990 | 14,324 |
+| Profitable cycles | 38% | 33% |
+| Max drawdown | 160,580 | 212,722 |
+| Buy touch pred/real | 97/95 | 96/94 |
+| Sell touch pred/real | 97/97 | 90/99 |
+
+The change moved its target metric the wrong way (GP/cycle −16%, drawdown +32%)
+and did **not** recover the target item: Verac's `half_life` gate opens (12.34h
+vs 36h) but it still `REJECTED at coverage` (bid 8%). Per the skill's rule
+(revert a change that fails to move — or reverses — its metric), `config.yaml`
+was restored to `sell_window_hours: 12`. No config or code change this cycle.
+
+Diagnosis (structural, do NOT re-flip the knob next cycle): a single global
+sell window cannot serve both liquid commodities (sell < 12h; the backtest
+universe is commodity-heavy and 12h scores them best) and the illiquid gear the
+operator profits on (real sell ~36h). Widening the window to fit the gear
+penalises the commodities' gp/slot-hour scores. This is the same
+one-number-two-timescales tension the changelog already flagged for
+`horizon_hours`. The backtest result also supports the operator's caution: on a
+velocity-adjusted basis the model is defensibly right to favour fast flips over
+the capital-heavy gear (Verac's = 65M buy-cost for 3.76M/14d ≈ 5.7% vs fast
+darts/bolts turning over many times).
+
+Watch / next cycle: (1) re-run `flip grade` once semantics-5 rows age past
+`4h + 12h`; the live model is currently unvalidated. (2) The two genuine
+estimator issues — divine severance level compression (net 235 vs ~8k real) and
+Mind shield's above-market sell level — are level-estimation strategy changes
+(class 3); defer until graded semantics-5 history exists to attribute the error.
+Do not weaken coverage/staleness/drift filters to resurface thin-book gear.
+
 ## 2026-08-08 — Phase 1: Windowed fill estimators + grader alignment
 
 Trigger: `plans/model-calibration.md` Phase 1. The old scoring path multiplied

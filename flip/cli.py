@@ -127,7 +127,7 @@ def _wiki_url(item_id: int) -> str:
 def _print_shortlist(shortlist_pairs, sells, cfg: Config):
     if not shortlist_pairs:
         console.print("[yellow]No items passed all filters this cycle. "
-                      "Consider loosening min_profit_per_slot or min_edge.[/yellow]")
+                      "Consider loosening min_profit_per_slot or min_net_margin.[/yellow]")
     else:
         table = Table(title=f"Flip shortlist — buy {cfg.horizon_hours:g}h / "
                             f"sell {cfg.sell_window_hours:g}h, "

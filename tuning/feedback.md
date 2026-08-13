@@ -16,6 +16,29 @@ the recency weighting is chasing a spike.
 
 ---
 
+## 2026-08-10 — General tune review; operator caution on top earners
+Not a single-item report. Operator asked for a general tune from grades,
+historical data, and live RuneLite (Flipping Utilities) history, then added:
+"it's also possible the stuff that makes me lots of money is suboptimal and/or
+is no longer a good deal — that's just one possibility though." Recording so
+the resulting analysis (CHANGELOG 2026-08-10) stays auditable.
+
+- The model's live shortlist barely overlaps my real trades. Of my top-6
+  earners over the last 14 days (Verac's set 3.76M, Contract of divine
+  severance 2.43M, Mind shield 1.68M, Amethyst dart 1.01M, Wizard boots 859k,
+  Dragonstone bolts (e) 552k), only Wizard boots and Amethyst dart pass the
+  filters. `flip explain` attributes the rest to distinct causes, not one bug:
+  Verac's fails `coverage` (bid 8% < 10%) + `staleness` (69m) — a thin/stale
+  book, a data limit; divine severance fails `min_profit` because the fitted
+  levels sit near the mid (net 235 gp/unit vs the ~8k spread I actually trade);
+  Mind shield's sell level is fitted above the recent ask band (40.5k vs recent
+  highs ~31k) so P(sell)=0; Dragonstone bolts (e) fails `drift_guard` (mild
+  current downtrend).
+- Operator's caution is supported by the backtest: I do NOT treat the
+  divergence as "the model is broken." See the reverted sell-window experiment
+  in the changelog — lengthening the sell window to fit the slow gear cut
+  backtested GP/cycle 16%.
+
 ## 2026-08-08 (b) — Peer-review corrections to the entry below
 
 A fresh-eyes agent reviewed `plans/model-calibration.md` and independently

@@ -54,10 +54,17 @@ class TestOperatorSurface:
     def test_operator_keys_is_the_plan_surface(self):
         assert OPERATOR_KEYS == frozenset({
             "available_gold", "n_slots", "members", "horizon_hours",
-            "sell_window_hours", "min_profit_per_slot", "shortlist_size",
-            "blacklist_ids", "holdings", "user_agent", "db_path",
-            "journal_path",
+            "sell_window_hours", "min_profit_per_slot", "min_net_margin",
+            "shortlist_size", "blacklist_ids", "holdings", "user_agent",
+            "db_path", "journal_path",
         })
+
+    def test_min_net_margin_loads_and_defaults(self, tmp_path):
+        # Operator key: the after-tax take-home floor (edge_gp / buy price).
+        # Present -> loaded; absent -> default 0.02 (~ the old 4% gross floor).
+        path = _write(tmp_path, "min_net_margin: 0.005\n")
+        assert load_config(path).min_net_margin == 0.005
+        assert Config().min_net_margin == 0.02
 
 
 class TestUnknownKeyRejection:
@@ -84,6 +91,17 @@ class TestRemovedKeyRejection:
             load_config(path)
         msg = str(exc.value)
         assert key in msg
+        assert "plans/rewrite.md" in msg
+
+    def test_stale_min_edge_points_to_new_key(self, tmp_path):
+        # min_edge stays rejected, but the message now migrates the operator to
+        # the replacement operator key rather than a (deleted) code constant.
+        path = _write(tmp_path, "min_edge: 0.02\n")
+        with pytest.raises(ValueError) as exc:
+            load_config(path)
+        msg = str(exc.value)
+        assert "min_edge" in msg
+        assert "min_net_margin" in msg
         assert "plans/rewrite.md" in msg
 
     def test_removed_keys_include_the_named_ones(self):

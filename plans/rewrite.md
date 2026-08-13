@@ -31,7 +31,10 @@ they were just validated; port them verbatim).
    the old model/grader/backtest divergences in the grader's favor.
 4. **No new knobs.** The operator config is the fixed list in this plan.
    Everything else is a code constant, changed via `/tune` with a
-   `tuning/CHANGELOG.md` entry.
+   `tuning/CHANGELOG.md` entry. (Amended 2026-08-12: the prefilter margin
+   floor is re-promoted to the operator key `min_net_margin` — after-tax
+   take-home / buy price — so a low-margin profile is operator-tunable; see the
+   CHANGELOG.)
 5. Behavior parity is gated, not assumed: Phase 0 captures golden masters
    from main; Phase 5 must reproduce them except where this plan names an
    intentional divergence, each listed with its rationale in the parity
@@ -324,8 +327,9 @@ db_path: data/market.db        journal_path: data/journal.db
 
 Everything else becomes a named code constant (in the module that uses
 it): lookback, Hampel window/k, q grid, participation, impact_free_units,
-prefilter thresholds (`min_hourly_volume`, `min_hourly_edge_gp`,
-`min_edge`), coverage/staleness/divergence/volume-concentration
+prefilter thresholds (`min_hourly_volume`, `min_hourly_edge_gp`; the former
+`min_edge` gross-spread floor is now the operator key `min_net_margin`),
+coverage/staleness/divergence/volume-concentration
 thresholds, drift window, OU sparse threshold, Wilson z, tax rules.
 Deleted with no replacement: `rho`, `recency_half_life_hours` (estimators
 own their weighting; levels use a LEVEL_HALF_LIFE_H constant),
