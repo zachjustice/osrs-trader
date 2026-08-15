@@ -76,7 +76,15 @@ MAX_STALENESS_MIN = 60.0         # TRAP: config.py default 30.0, yaml froze 60.0
 MAX_BUCKET_VOLUME_FRAC = 0.30    # absent from yaml -> config.py default
 DRIFT_GUARD_FRAC = 0.5           # absent from yaml -> config.py default
 DRIFT_WINDOW_HOURS = 12.0        # TRAP: config.py default 48.0, yaml froze 12
-MAX_PER_CATEGORY = 3             # absent from yaml -> config.py default
+# The explicit, named liquidity gate. It gates on `full_flow` (the raw fillable
+# units/horizon on the thinner side — a market measurement), NOT on `qty`. Gating
+# on the flow means a future sizing change cannot silently remove liquidity
+# protection the way qty-derived sizing did. 1.0 is a deliberate no-op: it makes
+# the same accept/reject decision as today's `min_qty` (`qty >= 1`), because
+# `qty` rounds to 0 exactly when `full_flow < 1`. Raising it is a /tune decision
+# and MUST be validated against low-flow high-value gear (Wizard boots, Verac's,
+# divine severance) — those earners have full_flow ~2-6 and must not be zeroed.
+MIN_FILLABLE_FLOW = 1.0
 
 # sell-estimation series policy
 LONG_SELL_WINDOW_H = 12.0        # sell_window_h > this -> estimate on cleaned 1h
@@ -140,27 +148,6 @@ def prefilter(mapping: list[dict], one_hour: dict, cfg: Config) -> list[dict]:
     return out[:MAX_PREFILTER_ITEMS]
 
 
-# Name-suffix families for the diversification cap (verbatim from main's
-# pipeline.categorize — /mapping has no category field, so this is a heuristic).
-_FAMILIES = {
-    "seed", "herb", "rune", "ore", "bar", "logs", "bolts", "arrow", "arrows",
-    "dart", "hide", "leather", "bones", "essence", "shard", "uncut", "gem",
-}
-
-
-def categorize(name: str) -> str | None:
-    tokens = name.lower().replace("(", " ").replace(")", " ").split()
-    if not tokens:
-        return None
-    if tokens[-1].isdigit() and len(tokens) > 1:  # potions: "Prayer potion(4)"
-        return "potion"
-    if tokens[-1] in _FAMILIES:
-        return tokens[-1]
-    if tokens[0] in ("grimy", "clean") and len(tokens) > 1:
-        return "herb"
-    return None
-
-
 # --- value types -----------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -204,6 +191,11 @@ class Quote:
     p_buy: Estimate
     rt: RoundTrip
     slot_hours: float  # horizon/2 + p_sell_lcb*hold + (1-p_sell_lcb)*sell_window
+    # Raw fillable units over the buy window on the thinner side, BEFORE the
+    # participation/impact-free/buy-limit caps that produce `qty`. Read by the
+    # `liquidity` check and shown in the shortlist `Flow` column. Defaulted so
+    # older constructors and `dataclasses.replace` keep working.
+    full_flow: float = 0.0
 
     @property
     def e_profit(self) -> float:
@@ -297,8 +289,19 @@ def _clean_levels(s5m_clean: MarketSeries, now: float, q: float,
 
 # --- sizing ----------------------------------------------------------------
 
+@dataclass(frozen=True)
+class Sizing:
+    """The result of ``size_qty``: the participation/limit-capped ``qty`` plus the
+    raw ``full_flow`` it was derived from. ``full_flow`` is exposed so the
+    ``liquidity`` check can gate on the market measurement directly (not on the
+    capped ``qty``), and so the shortlist can display it."""
+
+    qty: int
+    full_flow: float
+
+
 def size_qty(s: MarketSeries, buy: int, sell: int, window_h: float,
-             now: float, cfg: Config, limit: int | None = None) -> int:
+             now: float, cfg: Config, limit: int | None = None) -> Sizing:
     """Ports main's sizing EXACTLY (the ONLY producer of ``Quote.qty``).
 
     ``capturable_volume`` per side on the CLEANED data with vol*recency
@@ -311,6 +314,14 @@ def size_qty(s: MarketSeries, buy: int, sell: int, window_h: float,
     ``s`` is the CLEANED, lookback-sliced 5m series (the caller passes
     ``s5m.clean()``). ``window_h`` is the buy window (horizon_hours). This
     matches main's ``min(cand.limit, flow_qty)`` when ``limit`` is given.
+
+    NOTE (2026-08-13): the "No flow -> 0" behaviour below is load-bearing as an
+    implicit LIQUIDITY GATE, not just impact control — an item that barely
+    trades at these levels sizes to 0 and is then rejected by the ``min_qty``
+    check, so barely-traded junk (e.g. Topaz ring, 17% ask coverage) never
+    reaches the leaderboard. A brief experiment sizing to the raw buy-limit
+    removed this gate and surfaced exactly that junk; reverted. Keep sizing tied
+    to realized flow.
     """
     total_buckets = max(int(LOOKBACK_HOURS / BUCKET_5M_HOURS), 1)
     buckets_in_horizon = window_h / BUCKET_5M_HOURS
@@ -327,9 +338,8 @@ def size_qty(s: MarketSeries, buy: int, sell: int, window_h: float,
     # the participation fraction only binds beyond that. No flow -> 0.
     flow_qty = max(PARTICIPATION * full_flow,
                    min(full_flow, IMPACT_FREE_UNITS))
-    if limit is not None:
-        return int(min(limit, flow_qty))
-    return int(flow_qty)
+    qty = int(min(limit, flow_qty)) if limit is not None else int(flow_qty)
+    return Sizing(qty=qty, full_flow=full_flow)
 
 
 # --- per-q pricing ---------------------------------------------------------
@@ -370,8 +380,9 @@ def _quote_at(item: ItemMeta, s5m_raw: MarketSeries, s5m_clean: MarketSeries,
             rt = round_trip(s1h_clean, buy, sell, buy_window_h=cfg.horizon_hours, sell_window_h=sell_window_h, now=now)
 
     # Sizing on the CLEANED, lookback-sliced 5m series (GE buy-limit applied).
-    qty = size_qty(s5m_clean, buy, sell, cfg.horizon_hours, now, cfg,
-                   limit=item.limit)
+    sizing = size_qty(s5m_clean, buy, sell, cfg.horizon_hours, now, cfg,
+                      limit=item.limit)
+    qty = sizing.qty
 
     # Expected slot occupancy: half the buy window while the buy fills, then the
     # (recency-median) hold on a successful sell, or the FULL sell window on a
@@ -384,7 +395,8 @@ def _quote_at(item: ItemMeta, s5m_raw: MarketSeries, s5m_clean: MarketSeries,
                   + (1 - p_sell_lcb) * sell_window_h)
 
     return Quote(q=q, buy=buy, sell=sell, net_unit=float(net), qty=qty,
-                 p_buy=p_buy, rt=rt, slot_hours=slot_hours)
+                 p_buy=p_buy, rt=rt, slot_hours=slot_hours,
+                 full_flow=sizing.full_flow)
 
 
 # --- OU / drift facts ------------------------------------------------------
@@ -487,6 +499,14 @@ def evaluate(item: ItemMeta, s5m: MarketSeries, s1h: MarketSeries,
     else:
         add("positive_net", True,
             f"q={best.q:.2f} buy={best.buy} sell={best.sell} net={best.net_unit:.0f}")
+        # Explicit, named liquidity gate on the raw fillable flow (a market
+        # measurement), NOT on the capped qty — so a future sizing change can't
+        # silently drop this protection. `full_flow` is q-dependent and `best` is
+        # chosen by score, so we gate the plan we'd actually run. At the 1.0
+        # default this is a no-op vs the min_qty check below (qty rounds to 0
+        # exactly when full_flow < 1); it becomes a real filter only if raised.
+        add("liquidity", best.full_flow >= MIN_FILLABLE_FLOW,
+            f"fillable {best.full_flow:.1f}/horizon (min {MIN_FILLABLE_FLOW})")
         add("min_qty", best.qty >= 1, f"qty={best.qty}")
         add("min_profit", best.e_profit >= cfg.min_profit_per_slot,
             f"expected profit {best.e_profit:,.0f} (min {cfg.min_profit_per_slot:,})")
@@ -594,40 +614,49 @@ def advise_holding(item: ItemMeta, s5m: MarketSeries, s1h: MarketSeries,
 # --- allocation ------------------------------------------------------------
 
 def allocate(evals: list[Evaluation], cfg: Config) -> list[tuple[Evaluation, Quote]]:
-    """Greedy: fill slots by gp/slot-hour under the gold budget + category caps.
+    """Rank passing items by gp/slot-hour, sizing each independently vs full gold.
+
+    This is a *browse leaderboard*, not a joint slot allocation (see
+    tuning/CHANGELOG.md 2026-08-13): every row is sized against the FULL
+    ``available_gold`` as if it were the only trade, so one item's capital is
+    never subtracted from another's. The operator reads the ranked list and
+    picks which rows to actually run. Consequences vs the old greedy allocator:
+      * no cross-item budget deduction — rows are never dropped because an
+        earlier (pricier) pick "spent" the gold;
+      * no ``n_slots`` cap and no category diversification cap — the caller
+        truncates to ``shortlist_size``;
+      * the only gold constraint is per-item: a single row can't cost more than
+        ``available_gold``, so ``qty`` is scaled down to ``available_gold //
+        buy`` when the full participation-sized order won't fit.
 
     Returns ``(Evaluation, chosen Quote)`` pairs — the item->quote linkage is
     part of the return, so callers never re-pair by identity or value. The Quote
-    is a scaled COPY (``dataclasses.replace``) for budget-scaled picks; the
-    inputs are NEVER mutated. ``min_profit_per_slot`` is an absolute gp floor on
-    the LCB E[profit], re-checked after any scale-down.
+    is a scaled COPY (``dataclasses.replace``) for gold-scaled picks; the inputs
+    are NEVER mutated. ``min_profit_per_slot`` is an absolute gp floor on the
+    LCB E[profit], re-checked after any scale-down.
     """
     budget = int(cfg.available_gold)
     picked: list[tuple[Evaluation, Quote]] = []
-    cat_counts: dict[str, int] = {}
 
-    # (eval, category, best-quote) for every accepted item with a best quote.
-    accepted = [(e, categorize(e.item.name), e.best)
-                for e in evals if e.rejected is None and e.best is not None]
-    accepted.sort(key=lambda t: t[2].score, reverse=True)
-
-    for ev, category, quote in accepted:
-        if len(picked) >= cfg.n_slots:
-            break
-        if category and cat_counts.get(category, 0) >= MAX_PER_CATEGORY:
+    # Apply the per-item gold cap FIRST, then rank — so the leaderboard is
+    # ordered by the gp/slot-hour you can ACTUALLY realize with your gold, not
+    # by the (larger) full-buy-limit score. An expensive item you can only
+    # partly afford is correctly demoted below a cheaper one you can fully
+    # deploy into. e_profit and score scale linearly with qty; slot_hours is
+    # qty-independent, so scaling qty scales the score proportionally.
+    for ev in evals:
+        if ev.rejected is not None or ev.best is None:
             continue
-        cost = quote.buy * quote.qty
+        quote = ev.best
         out = quote
-        if cost > budget:
+        if quote.buy * quote.qty > budget:
             new_qty = budget // quote.buy if quote.buy > 0 else 0
             if new_qty < 1:
                 continue
             out = dataclasses.replace(quote, qty=new_qty)
             if out.e_profit < cfg.min_profit_per_slot:
                 continue
-            cost = out.buy * out.qty
         picked.append((ev, out))
-        budget -= cost
-        if category:
-            cat_counts[category] = cat_counts.get(category, 0) + 1
+
+    picked.sort(key=lambda t: t[1].score, reverse=True)
     return picked

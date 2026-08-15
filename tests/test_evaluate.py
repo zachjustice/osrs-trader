@@ -244,7 +244,39 @@ class TestSizeQtyParity:
         clean = s5m.slice(int(cutoff), int(now)).clean()
         direct = ev.size_qty(clean, b.buy, b.sell, cfg.horizon_hours, now, cfg,
                              limit=fixture[2])
-        assert direct == b.qty == old.qty
+        # size_qty now returns a Sizing(qty, full_flow); the qty parity is unchanged.
+        assert direct.qty == b.qty == old.qty
+        # full_flow is exposed and mirrored onto the chosen Quote.
+        assert direct.full_flow == b.full_flow > 0
+
+
+# ---------------------------------------------------------------------------
+# Explicit liquidity gate (full_flow >= MIN_FILLABLE_FLOW), named + un-buriable
+# ---------------------------------------------------------------------------
+
+class TestLiquidityGate:
+    @pytest.mark.parametrize("fixture", [FIRE_RUNE, MIND_SHIELD])
+    def test_default_floor_is_a_noop(self, fixture):
+        # At the 1.0 default the `liquidity` check passes and changes no decision:
+        # both fixtures still accept (rejected is None), matching pre-gate goldens.
+        cfg = frozen_cfg()
+        new, _rows, _now, _ = _new_eval(fixture, cfg)
+        assert new.rejected is None
+        liq = next(c for c in new.checks if c.name == "liquidity")
+        assert liq.passed
+        assert new.best.full_flow >= ev.MIN_FILLABLE_FLOW
+
+    def test_gate_discriminates_on_flow_when_raised(self, monkeypatch):
+        # Raising the floor rejects a low-flow item AT THE NAMED CHECK (not the
+        # incidental min_qty), while a high-flow item still passes — proving the
+        # gate is on full_flow, and locking the knob's behavior for a future /tune.
+        monkeypatch.setattr(ev, "MIN_FILLABLE_FLOW", 100.0)
+        cfg = frozen_cfg()
+        fr, *_ = _new_eval(FIRE_RUNE, cfg)      # full_flow ~2.9M -> passes
+        ms, *_ = _new_eval(MIND_SHIELD, cfg)    # full_flow ~6.2  -> rejects
+        assert fr.rejected is None
+        assert ms.best.full_flow < 100.0
+        assert ms.rejected == "liquidity"
 
 
 # ---------------------------------------------------------------------------
@@ -408,6 +440,34 @@ class TestAllocateImmutability:
         if picked:
             _e, quote = picked[0]
             assert quote.buy * quote.qty <= cfg.available_gold
+
+
+class TestAllocateBrowseMode:
+    """Browse leaderboard: rank by gp/slot-hr, size each row vs full gold,
+    no n_slots cap and no cross-item budget deduction (CHANGELOG 2026-08-13)."""
+
+    def test_no_n_slots_cap_and_ranked_by_score(self):
+        cfg = frozen_cfg(n_slots=2, shortlist_size=20, min_profit_per_slot=0)
+        e, _r, _n, _ = _new_eval(FIRE_RUNE, cfg)
+        picked = ev.allocate([e] * 5, cfg)  # 5 accepted, n_slots=2
+        assert len(picked) == 5  # n_slots no longer caps the leaderboard
+        scores = [q.score for _e, q in picked]
+        assert scores == sorted(scores, reverse=True)
+
+    def test_no_cross_item_budget_deduction(self):
+        # Two items whose COMBINED cost exceeds gold but each fits alone: both
+        # appear at full buy-limit qty. The old greedy allocator would have
+        # deducted the first pick's cost and scaled or dropped the second.
+        e_fr, _r, _n, _ = _new_eval(FIRE_RUNE, frozen_cfg(min_profit_per_slot=0))
+        e_ms, _r2, _n2, _ = _new_eval(MIND_SHIELD, frozen_cfg(min_profit_per_slot=0))
+        cost_fr = e_fr.best.buy * e_fr.best.qty
+        cost_ms = e_ms.best.buy * e_ms.best.qty
+        # fits either alone, not both together:
+        gold = max(cost_fr, cost_ms) + min(cost_fr, cost_ms) // 2
+        cfg = frozen_cfg(available_gold=gold, min_profit_per_slot=0)
+        picked = {e.item.id: q for e, q in ev.allocate([e_fr, e_ms], cfg)}
+        assert picked[FIRE_RUNE[0]].qty == e_fr.best.qty   # full, not scaled
+        assert picked[MIND_SHIELD[0]].qty == e_ms.best.qty  # full, not scaled
 
 
 # ---------------------------------------------------------------------------

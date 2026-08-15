@@ -19,6 +19,105 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-08-14 — Explicit, un-buriable liquidity gate (no-op floor) + journaling/output hardening
+
+Trigger: retro + feedback 2026-08-14. The retro found liquidity protection was an
+undocumented side effect of `size_qty` (`No flow → 0` → incidental `min_qty`
+reject), which the reverted buy-limit experiment silently removed. A fresh-eyes
+review then established that fillable flow CANNOT separate junk from the operator's
+valued thin gear (Wizard boots `full_flow ≈ 4`, Verac's/divine severance `≈2`, Mind
+shield `≈6`; the `impact_free_units=8` floor exists to keep them), so a real
+threshold would re-reject the exact earners prior tuning fought to admit. Junk is
+already handled by participation ranking, not by a filter.
+
+Change:
+- `flip/evaluate.py`: `size_qty` now returns a `Sizing(qty, full_flow)` (was a bare
+  int); `full_flow` (raw fillable units/horizon) is stored on a new defaulted
+  `Quote.full_flow` field. Added an explicit **`liquidity`** risk check in
+  `evaluate()` — `best.full_flow >= MIN_FILLABLE_FLOW` — placed before `min_qty`,
+  so a starved item reports `rejected == "liquidity"`. New constant
+  `MIN_FILLABLE_FLOW = 1.0`. The gate is on `full_flow` (a market measurement,
+  independent of the sizing formula), so a future sizing change cannot silently
+  drop liquidity protection. **1.0 is a deliberate no-op** (equal to `qty ≥ 1`);
+  raising it is a `/tune` decision that MUST be validated against the low-flow gear
+  above. `min_qty` kept as a residual sanity check.
+- `flip/cli.py`: journal only the top `cfg.n_slots` shortlist rows (not all
+  `shortlist_size`), so `flip grade`'s sample reflects the executable subset;
+  message updated. Added a `Flow` column (raw `full_flow`) to the shortlist table
+  and CSV so fill depth is visible even when `Qty` is buy-limit/gold capped.
+- Docs: PLAN.md §2.4/§2.5/§2.6 updated; tests added.
+
+Validation: pytest 341 passed — new `TestLiquidityGate` (default 1.0 is a no-op for
+FIRE_RUNE/MIND_SHIELD; monkeypatching the floor to 100 rejects the low-flow
+MIND_SHIELD at `liquidity` while the high-flow FIRE_RUNE still passes, proving the
+gate is on flow), plus `test_size_qty_exact` updated for the `Sizing` return.
+Backtest `--source db` before/after on the SAME db is **byte-identical** (172
+cycles, 99,508 GP/cycle, 86%/94% fill) — confirming the 1.0 floor changes no
+decision. Live `flip run -c config-low-margin.yaml`: `Flow` column renders (e.g.
+Smoke rune `full_flow` 168k vs capped `qty` 16.8k), footer reports `Journaled 8`
+(= n_slots), and `flip explain` shows the `liquidity` check passing before
+`min_qty`.
+
+Watch: `MIN_FILLABLE_FLOW` is the intended future lever if grading shows thin items
+are overconfident — but raise it in small steps and confirm no qty-2-to-4 gear the
+operator values (Wizard boots, Verac's, divine severance) starts rejecting at
+`liquidity`.
+
+## 2026-08-13 — Browse leaderboard: rank by achievable gp/slot-hr (sizing left on participation)
+
+Trigger: feedback 2026-08-13. Operator lowered `min_net_margin` to 0.005 to
+surface low-margin/high-volume items but they never appeared. Diagnosis (not one
+bug): (a) `min_net_margin` is only a prefilter admission gate, never a ranking
+term; (b) `allocate` was a greedy *joint* allocation that deducted each pick's
+cost from the gold budget, so a 7.56M top pick exhausted the 8.5M in ~3 slots and
+dropped every remaining item by budget contention — the low-margin/high-volume
+items were filtered out by capital, not by score.
+
+Change — the ALLOCATION half only (`PLAN.md` §2.6 updated):
+- `flip/evaluate.py` `allocate` — turned the greedy joint allocator into a browse
+  leaderboard: no cross-item budget deduction (each row sized against the full
+  gold, so no row is dropped because an earlier pick "spent" the gold), no
+  `n_slots` cap, no category cap. Per item, gold-cap the qty FIRST, then rank by
+  the resulting *achievable* score so a partly-affordable expensive item is
+  demoted below a fully-deployable cheaper one. Deleted the now-unused
+  `categorize`/`_FAMILIES`/`MAX_PER_CATEGORY`; `flip/config.py` REMOVED_KEYS
+  breadcrumb for `max_per_category` set to None.
+- `flip/cli.py` — replaced the "Total capital across N slots" footer (it summed
+  independently-sized rows, which double-counts gold) with a note that each row
+  is sized independently and the operator hand-picks which to run.
+
+Sizing DELIBERATELY UNCHANGED — a reverted experiment: mid-session the operator
+also asked to size `qty` to the raw buy-limit/gold (theoretical max) so they could
+judge liquidity themselves, and I shipped it. On review the operator caught junk
+recommendations (e.g. Topaz ring — 17% ask coverage, gp/slot-hr inflated to 401k
+on 2 effective samples). Root cause: `size_qty`'s participation `No flow → 0`
+behaviour is load-bearing as an implicit LIQUIDITY GATE — barely-traded items size
+to ~0 and get rejected by `min_qty`. Buy-limit sizing removed that gate. Reverted
+`size_qty` to participation sizing (restored `PARTICIPATION`/`capturable_volume`
+imports, `IMPACT_FREE_UNITS`, `_grid_decay_total`); documented the gate in
+`size_qty` and `PLAN.md` §2.4 so it isn't re-broken. Measured cost of the reverted
+experiment (why it was rejected): db-replay GP/cycle −9% (92.4k→83.7k), buy
+fill-rate 86%→77%.
+
+Net effect: the allocation fix alone gives the operator what they wanted — the
+budget-contention drops are gone, so high-*volume* items (which participation
+sizes to a real qty) now surface and rank by achievable gp/slot-hr — while
+participation keeps low-*volume* junk out.
+
+Validation: pytest 339 passed (added `TestAllocateBrowseMode`: no cross-item
+deduction / no n_slots cap / achievable-score ranking; the size_qty golden-parity
+tests are back to asserting exact parity with `main`). Backtest --source db,
+694.5h replay: GP/cycle 92,397, fill-rates 86%/94% — i.e. sizing metrics restored
+to the pre-experiment baseline; the allocator change does not touch the backtest
+(it has its own budget loop). Live `flip run -c config-low-margin.yaml` returns a
+full 20-row leaderboard (was 3 budget-exhausted rows) ranked by achievable
+gp/slot-hr.
+
+Watch: (1) with no `n_slots`/category cap the leaderboard can show many rows in one
+family — the operator diversifies by eye now. (2) If genuinely-liquid picks get
+buried, the next lever is an informational per-row fill-depth column, NOT
+re-decoupling qty from flow (that removes the liquidity gate — see above).
+
 ## 2026-08-12 — Promote the prefilter margin floor to operator key `min_net_margin`
 
 Trigger: operator wants to run a low-margin / high-volume flip profile

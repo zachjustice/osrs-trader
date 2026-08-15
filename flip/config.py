@@ -76,7 +76,7 @@ REMOVED_KEYS: dict[str, str | None] = {
     "max_bucket_volume_frac": "flip.evaluate.MAX_BUCKET_VOLUME_FRAC",
     "drift_guard_frac": "flip.evaluate.DRIFT_GUARD_FRAC",
     "drift_window_hours": "flip.evaluate.DRIFT_WINDOW_HOURS",
-    "max_per_category": "flip.evaluate.MAX_PER_CATEGORY",
+    "max_per_category": None,          # removed; browse leaderboard shows all rows (2026-08-13)
     "tax_rate": "flip.tax.TAX_RATE",
     "tax_cap_per_item": "flip.tax.TAX_CAP_PER_ITEM",
     "tax_min_price": "flip.tax.TAX_MIN_PRICE",

@@ -124,6 +124,8 @@ Start points are recency-weighted with a half-life equal to their own window len
 
 **Quantity.** `qty = min(buy_limit, max(participation × flow, min(flow, impact_free_units)))`, where `flow` is the thinner side's capturable volume over the *buy* window. `participation` (default **0.10**) guards against moving the price — but market impact is a function of absolute size, not flow share, so orders up to `impact_free_units` (default **8**, roughly one gear buy limit) may size to the full capturable flow. This keeps 10%-of-flow sizing for commodities while not zeroing out low-volume high-value gear whose few units per hour are invisible to the book. No flow at the level still sizes to 0.
 
+> **Liquidity gate (2026-08-14):** liquidity protection is now an **explicit, named `liquidity` risk check** (§2.5), not just the incidental `min_qty` side effect. It gates on `full_flow` (the raw fillable units/horizon that `size_qty` computes and now returns alongside `qty`), so it is a *market* measurement independent of the sizing formula — a future sizing change cannot silently remove it (the reverted buy-limit experiment did exactly that: decoupling `qty` from flow surfaced junk like Topaz ring, gp/slot-hr inflated to 401k on 2 effective samples). Its threshold `MIN_FILLABLE_FLOW` ships at **1.0**, a deliberate no-op equal to today's `qty ≥ 1`; raising it is a `/tune` decision that must be validated against low-flow high-value gear (Wizard boots, Verac's, divine severance — `full_flow ≈ 2–6`), which the `impact_free_units` floor exists to keep.
+
 **Profit and per-slot-hour score.**
 
 ```
@@ -145,18 +147,22 @@ score = E[profit] / expected_slot_hours                  # gp per slot-hour
 - **Staleness.** Reject if the `/latest` timestamp for either side is older than `max_staleness` (default 30 min).
 - **Divergence.** Reject if `/latest` prices sit outside the 24h [Q05, Q95] band — the market has moved and the model's levels are stale.
 - **Volume concentration.** Reject if a single 5m bucket accounts for >30% of the window's volume (a whale or a manipulation attempt, not a market).
+- **Liquidity.** Reject if `full_flow < MIN_FILLABLE_FLOW` (the raw fillable units/horizon on the thinner side). This is the explicit, sizing-independent liquidity gate (see §2.4). Default **1.0** — a no-op equal to `qty ≥ 1`, raisable via `/tune` with validation against low-flow high-value gear.
 
-### 2.6 Allocation (slots + capital)
+### 2.6 Allocation (browse leaderboard, 2026-08-13)
 
-Selection problem, not a ranking problem. GE slots are the binding constraint, so the objective is profit **per slot-hour**, not raw profit:
+**Ranking problem, not a joint selection problem** (changed from the original design; see tuning/CHANGELOG.md 2026-08-13). The shortlist is a *decision-support leaderboard*: the top `shortlist_size` items by achievable gp/slot-hour, each priced **as if it were the only trade**. The operator reads it and hand-picks which rows to run.
 
-> Choose at most `n_slots` items maximizing total gp per slot-hour, subject to `Σ(buy_price × qty) ≤ available_gold`.
+For every passing item: cap `qty` to `available_gold // buy_price` if the full buy-limit order exceeds gold (re-checking the `min_profit_per_slot` gp floor after the scale-down), then **rank by the resulting `score`** — the gp/slot-hour actually realizable with the operator's gold. Capping *before* ranking matters: an expensive item the operator can only partly afford is demoted below a cheaper one they can fully deploy into (both `E[profit]` and `score` scale linearly with qty; `expected_slot_hours` is qty-independent).
 
-Greedy is fine: sort by `score` (gp/slot-hour) descending, take items while gold and slots remain; if an item doesn't fit, scale its `qty` down to fit remaining gold (both `E[profit]` and `score` scale linearly with qty; `expected_slot_hours` is qty-independent) and re-check the `min_profit_per_slot` gp floor. A fast modest flip can now outrank a slow fat one.
+Explicitly **removed** in browse mode:
+- **No cross-item budget deduction.** One row's capital is never subtracted from another's — each is sized against the full `available_gold`. (Rows are no longer dropped because an earlier, pricier pick "spent" the gold, which was hiding thin-margin/high-volume items entirely.)
+- **No `n_slots` cap.** The leaderboard shows `shortlist_size` rows regardless of how many GE slots exist; the operator decides how many to run.
+- **No category diversification cap.** The old `max_per_category` cap is gone — the operator judges concentration themselves. (`categorize`/`MAX_PER_CATEGORY` deleted.)
 
-Reserve `cash_reserve_frac` (default 0.15) of gold uncommitted.
+`cash_reserve_frac` / `max_position_frac` remain neutralized (allocation uses gold directly).
 
-**Diversify:** cap the number of selected items sharing a category (from `/mapping`) at `max_per_category` (default 3) — bulk herbs all crash together.
+The shortlist output carries a **`Flow`** column (raw `full_flow`, fillable units/horizon) next to `Qty`, so the operator can judge real fill depth even when `Qty` is capped by the buy-limit or gold. The run is journaled to the top **`n_slots`** rows only (the executable subset), not the full `shortlist_size` leaderboard, so `flip grade`'s calibration sample reflects what is actually run.
 
 ---
 

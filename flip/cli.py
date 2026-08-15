@@ -132,7 +132,7 @@ def _print_shortlist(shortlist_pairs, sells, cfg: Config):
         table = Table(title=f"Flip shortlist — buy {cfg.horizon_hours:g}h / "
                             f"sell {cfg.sell_window_hours:g}h, "
                             f"gold {_fmt_gp(cfg.available_gold)}")
-        for col in ("Item", "Buy", "Sell", "Qty", "Capital", "Net/u", "E[profit]",
+        for col in ("Item", "Buy", "Sell", "Qty", "Flow", "Capital", "Net/u", "E[profit]",
                     "gp/slot-hr", "Hold", "P(buy)", "P(sell|buy)", "HL(h)", "Drift", "q"):
             table.add_column(col, justify="right" if col != "Item" else "left")
         for ev, q in shortlist_pairs:
@@ -141,6 +141,7 @@ def _print_shortlist(shortlist_pairs, sells, cfg: Config):
             drift = ev.drift_per_horizon if ev is not None else None
             table.add_row(
                 name, f"{q.buy:,}", f"{q.sell:,}", f"{q.qty:,}",
+                f"{q.full_flow:,.0f}",
                 _fmt_gp(q.buy * q.qty), _fmt_gp(q.net_unit), _fmt_gp(q.e_profit),
                 _fmt_gp(q.score),
                 f"{q.rt.hold_h:.1f}h" if q.rt.hold_h is not None else "-",
@@ -148,9 +149,11 @@ def _print_shortlist(shortlist_pairs, sells, cfg: Config):
                 f"{hl:.1f}" if hl else "-",
                 _fmt_gp(drift) if drift is not None else "-", f"{q.q:.1f}")
         console.print(table)
-        total_capital = sum(q.buy * q.qty for _ev, q in shortlist_pairs)
-        console.print(f"[dim]Total capital: {_fmt_gp(total_capital)} "
-                      f"across {len(shortlist_pairs)} slots.[/dim]")
+        console.print(
+            f"[dim]{len(shortlist_pairs)} items ranked by gp/slot-hr. Each row is sized "
+            f"independently against your {_fmt_gp(cfg.available_gold)} (ignoring gold spent "
+            f"on other rows); Qty is the realistically-fillable size at that price and "
+            f"Capital is that single trade's cost. Pick the rows you'll actually run.[/dim]")
         for ev, q in shortlist_pairs:
             if ev is not None:
                 console.print(f"  [link={_wiki_url(ev.item.id)}]{ev.item.name}[/link] — "
@@ -188,6 +191,11 @@ def run(
 
     if journal and shortlist_pairs:
         run_id = int(time.time())
+        # The shortlist is a browse leaderboard of up to shortlist_size rows, but
+        # the operator only runs ~n_slots of them. Journal just the top n_slots so
+        # `flip grade`'s calibration sample reflects the executable subset, not
+        # the full browse list of hypotheticals.
+        journaled = shortlist_pairs[: cfg.n_slots]
         with Journal(cfg.journal_path) as j:
             # run row + suggestions in ONE transaction (atomic; no orphan run).
             j.record_run(run_id, _git_sha(), SEMANTICS, _config_as_dict(cfg), [
@@ -199,23 +207,24 @@ def run(
                  "ess_buy": q.p_buy.n_eff, "ess_sell": q.rt.est.n_eff,
                  "sell_window_hours": cfg.sell_window_hours,
                  "expected_hold_h": q.rt.hold_h}
-                for ev, q in shortlist_pairs if ev is not None
+                for ev, q in journaled if ev is not None
             ])
-        console.print(f"[dim]Journaled {len(shortlist_pairs)} suggestions (run_id={run_id}); "
+        console.print(f"[dim]Journaled {len(journaled)} suggestions (run_id={run_id}); "
                       f"grade after {cfg.horizon_hours:g}h with `flip grade`.[/dim]")
         _print_calibration_footer(cfg)
 
     if csv_out:
         with Path(csv_out).open("w", newline="") as f:
             w = csv.writer(f)
-            w.writerow(["item", "id", "buy", "sell", "qty", "capital", "net_unit",
+            w.writerow(["item", "id", "buy", "sell", "qty", "full_flow", "capital", "net_unit",
                         "e_profit", "score", "hold_h", "slot_hours",
                         "p_buy", "p_sell", "p_buy_lcb", "p_sell_lcb",
                         "n_eff_buy", "n_eff_sell", "half_life_h", "drift", "q", "wiki"])
             for ev, q in shortlist_pairs:
                 if ev is None:
                     continue
-                w.writerow([ev.item.name, ev.item.id, q.buy, q.sell, q.qty, q.buy * q.qty,
+                w.writerow([ev.item.name, ev.item.id, q.buy, q.sell, q.qty,
+                            round(q.full_flow, 1), q.buy * q.qty,
                             round(q.net_unit, 1), round(q.e_profit), round(q.score),
                             round(q.rt.hold_h, 2) if q.rt.hold_h is not None else "",
                             round(q.slot_hours, 2),

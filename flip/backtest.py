@@ -180,16 +180,16 @@ def _run(series, series_1h_by_id, by_id, cfg, console, end_ts=None, note="", tra
             plans.append((ev, item_id, buckets))
 
         # Per-cycle selection = main's backtest budget loop EXACTLY, NOT
-        # evaluate.allocate(). allocate() is for the LIVE `flip run` shortlist
-        # and applies a MAX_PER_CATEGORY cap, a score-sort, and budget-SCALING
-        # that main's backtest never had; using it here dropped ~76 profitable
-        # trades/cycle and pushed GP/cycle far below the golden. Main iterated
-        # `plans` in series.items() order (NO score sort), capped at n_slots,
-        # and SKIPPED any item whose full cost exceeded the remaining budget
-        # (NO category cap, NO qty scaling). Reference: 839c95f:flip/backtest.py
-        # (`budget = available_gold; ... if cost > budget: continue`). We do
-        # the same, selecting each item's `ev.best` Quote as-is. allocate()
-        # stays UNCHANGED for `flip run`, which correctly WANTS the cap.
+        # evaluate.allocate(). allocate() is the LIVE `flip run` browse
+        # leaderboard: it sizes every row against the FULL gold independently (no
+        # cross-item deduction, no n_slots cap) and ranks by achievable
+        # gp/slot-hr — deliberately NOT a realistic joint deployment, so it is
+        # wrong for a P&L replay. Main's backtest iterated `plans` in
+        # series.items() order (NO score sort), capped at n_slots, and SKIPPED
+        # any item whose full cost exceeded the REMAINING budget (a real joint
+        # deployment; NO qty scaling). Reference: 839c95f:flip/backtest.py
+        # (`budget = available_gold; ... if cost > budget: continue`). We keep
+        # that loop here; allocate() serves the live shortlist only.
         budget = cfg.available_gold
         chosen = []  # (quote, item_id, buckets)
         for ev, item_id, buckets in plans:

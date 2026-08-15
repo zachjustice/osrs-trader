@@ -16,6 +16,60 @@ the recency weighting is chasing a spike.
 
 ---
 
+## 2026-08-14 — Harden the liquidity gate: make it explicit, named, and un-buriable
+Retro-driven hardening (not a suggestion report). After the buy-limit/junk episode
+the operator asked to make the implicit liquidity protection first-class. A
+fresh-eyes review then found that **fillable flow cannot separate junk from the
+operator's valued thin gear** — both show low flow. The documented top earners are
+low-flow gear: Wizard boots (`full_flow ≈ 4`), Verac's (`≈2`), divine severance
+(`≈2`), Mind shield (`≈6`); the 2026-08-06 `impact_free_units=8` change exists
+specifically to keep them. So any real threshold (~5) would re-reject exactly that
+population. The junk (Topaz ring) is already handled by participation *ranking*
+(tiny qty → low gp/slot-hr → never near the top), not by a filter.
+
+Operator chose Option 1: ship the `liquidity` check at a **1.0 no-op floor**. It
+gates on `full_flow` (a market measurement, independent of the sizing formula), so
+it names + tests the gate and makes it un-buriable by a future sizing change, while
+changing no accept/reject today. Also journal only the top `n_slots` rows (not the
+full browse leaderboard) and add a `Flow` column so thinness is visible. Raising
+the floor is a future `/tune` decision requiring validation against the thin-gear
+earners above. See CHANGELOG 2026-08-14.
+
+## 2026-08-13 (b) — Buy-limit sizing produced junk; participation was load-bearing
+After shipping buy-limit sizing (entry below), operator saw junk recommendations:
+"the topaz ring is barely selling. My understanding is that participation ensured
+there was consistent volume for trades — is that correct?" Correct in effect:
+participation sized `qty` FROM realized flow, so a barely-traded item sized to ~0
+and was rejected by `min_qty` — an implicit liquidity gate. Buy-limit sizing
+severed qty from flow, so Topaz ring (17% ask coverage) sized to its 10k buy limit
+and its thin-book spread inflated it to gp/slot-hr 401k. Resolution: reverted the
+sizing change, kept the allocation change (browse leaderboard). The allocation fix
+alone solved the original complaint — high-*volume* items surface (participation
+sizes them fine, budget contention no longer drops them) while low-*volume* junk
+stays filtered. See CHANGELOG 2026-08-13.
+
+## 2026-08-13 — Make the shortlist a browse leaderboard of max achievable gp/slot-hr
+Operator set `min_net_margin: 0.005` to surface low-margin/high-volume items
+(Diamond, Diamond dragon bolts, Moonlight antler bolts) but the shortlist still
+showed only big low-buy-limit gear. Diagnosis: `min_net_margin` is only a
+prefilter admission gate, never a ranking term; and the greedy `allocate`
+deducted each pick's cost from the budget, so a top-ranked 7.56M item exhausted
+the 8.5M gold in ~3 slots and every remaining item was dropped by budget
+contention, not by score.
+
+Operator's decision: "I want the shortlist to be the top `shortlist_size` items
+by max money I can make with my available GP, each item ignoring GP hypothetically
+spent on another item. I'll look at each item myself to decide whether to trade
+it. End goal: I see the highest gp/slot-hr in the recommendations."
+
+Follow-up Q — "why the participation thing, why not just buy as much as I can?"
+Explained participation models the *fillable-at-your-price* liquidity ceiling
+(market impact), not gold or buy-limit. Operator chose to size to the theoretical
+max (buy-limit capped by gold) and judge real liquidity per-item themselves, and
+to drop the category-diversification cap. Accepted the tradeoff that this inflates
+thin/illiquid items and breaks calibration-consistency (measured: backtest
+GP/cycle −9%, buy fill-rate 86%→77%). Resulting change: CHANGELOG 2026-08-13.
+
 ## 2026-08-10 — General tune review; operator caution on top earners
 Not a single-item report. Operator asked for a general tune from grades,
 historical data, and live RuneLite (Flipping Utilities) history, then added:
