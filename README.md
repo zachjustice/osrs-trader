@@ -22,14 +22,18 @@ uv sync
 ## Usage
 
 ```sh
-uv run flip run                          # shortlist with defaults
-uv run flip run -c config.yaml           # with your config
+uv run flip run                          # uses config.yaml automatically if present
+uv run flip run -c other.yaml            # or point at a different config
 uv run flip run --gold 120000000 --csv out.csv
 uv run flip explain "Nature rune"        # per-filter pass/fail audit for one item
-uv run flip explain 561 -c config.yaml
+uv run flip explain 561
 uv run flip backtest                     # coarse calibration check (~2 weeks of 1h data)
 uv run flip backtest --source db         # fine 5m replay from your collected DB (offline)
 ```
+
+Every command that takes `-c/--config` loads `config.yaml` from the current
+directory by default when it exists; pass `-c` to use a different file (e.g.
+`config-slow.yaml`) or run without one to fall back to code defaults.
 
 First run fetches ~150–200 timeseries (a minute or so); responses are cached
 under `.cache/` so re-runs are fast. Set your own contact in `user_agent` if
@@ -152,8 +156,7 @@ gitignored) alongside its API. Build the frontend once, then start the server:
 
 ```sh
 cd web && npm install && npm run build && cd ..
-uv run flip web                              # http://127.0.0.1:8000 (opens data/journal.db)
-uv run flip web -c config.yaml               # tax rules + journal_path from your config
+uv run flip web                              # http://127.0.0.1:8000, config.yaml applied if present
 uv run flip web --journal-path data/other.db # explicit journal DB overrides config
 ```
 

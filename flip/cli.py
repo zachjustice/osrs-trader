@@ -50,8 +50,13 @@ console = Console()
 SEMANTICS = 6
 
 
+DEFAULT_CONFIG_PATH = "config.yaml"
+
+
 def _config(config_path: str | None, gold: int | None, slots: int | None,
             members: bool | None) -> Config:
+    if config_path is None and Path(DEFAULT_CONFIG_PATH).exists():
+        config_path = DEFAULT_CONFIG_PATH
     return load_config(config_path, available_gold=gold, n_slots=slots, members=members)
 
 
@@ -185,7 +190,7 @@ def _print_shortlist(shortlist_pairs, sells, cfg: Config):
 
 @app.command()
 def run(
-    config: str = typer.Option(None, "--config", "-c", help="YAML config file"),
+    config: str = typer.Option(None, "--config", "-c", help="YAML config file (default: config.yaml if present)"),
     gold: int = typer.Option(None, help="Available gold (overrides config)"),
     slots: int = typer.Option(None, help="GE slots (overrides config)"),
     members: bool = typer.Option(None, help="Members account (overrides config)"),
@@ -278,7 +283,7 @@ def _print_calibration_footer(cfg: Config) -> None:
 @app.command()
 def explain(
     item: str = typer.Argument(help="Item name (exact, case-insensitive) or id"),
-    config: str = typer.Option(None, "--config", "-c"),
+    config: str = typer.Option(None, "--config", "-c", help="YAML config file (default: config.yaml if present)"),
     gold: int = typer.Option(None),
     slots: int = typer.Option(None),
     members: bool = typer.Option(None),
@@ -466,7 +471,7 @@ def _print_status(cfg: Config):
 
 @app.command()
 def collect(
-    config: str = typer.Option(None, "--config", "-c", help="YAML config file"),
+    config: str = typer.Option(None, "--config", "-c", help="YAML config file (default: config.yaml if present)"),
     backfill_hours: float = typer.Option(None, help="Backfill horizon override (hours)"),
     status: bool = typer.Option(False, "--status", help="Print coverage and exit; no network"),
     strict: bool = typer.Option(False, "--strict", help="Exit 1 if last 24h has gaps (with --status)"),
@@ -496,7 +501,7 @@ def collect(
 
 @app.command()
 def grade(
-    config: str = typer.Option(None, "--config", "-c"),
+    config: str = typer.Option(None, "--config", "-c", help="YAML config file (default: config.yaml if present)"),
     since_hours: float = typer.Option(None, help="Only grade runs from the last N hours"),
     csv_out: str = typer.Option(None, "--csv", help="Also write per-suggestion grades to CSV"),
 ):
@@ -586,7 +591,7 @@ def grade(
 
 @app.command()
 def backtest(
-    config: str = typer.Option(None, "--config", "-c"),
+    config: str = typer.Option(None, "--config", "-c", help="YAML config file (default: config.yaml if present)"),
     gold: int = typer.Option(None),
     top_n: int = typer.Option(75, help="Most-liquid prefilter items to replay"),
     source: str = typer.Option("api", "--source", help="Data source: 'api' (1h) or 'db' (5m)"),
@@ -615,7 +620,7 @@ def backtest(
 
 @app.command()
 def web(
-    config: str = typer.Option(None, "--config", "-c", help="YAML config file"),
+    config: str = typer.Option(None, "--config", "-c", help="YAML config file (default: config.yaml if present)"),
     host: str = typer.Option("127.0.0.1", help="Bind host"),
     port: int = typer.Option(8000, help="Bind port"),
     journal_path: str = typer.Option(
@@ -649,7 +654,7 @@ def web(
 
 @app.command(name="migrate-journal")
 def migrate_journal_cmd(
-    config: str = typer.Option(None, "--config", "-c", help="YAML config file"),
+    config: str = typer.Option(None, "--config", "-c", help="YAML config file (default: config.yaml if present)"),
     source: str = typer.Option(
         None, "--source",
         help="Source DB to migrate FROM (default config.db_path / data/market.db)"),
