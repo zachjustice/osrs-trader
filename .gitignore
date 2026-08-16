@@ -7,3 +7,5 @@ data/
 data/snapshots/
 web/node_modules/
 web/dist/
+runelite-plugin/build/
+runelite-plugin/.gradle/

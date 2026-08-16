@@ -1,0 +1,43 @@
+plugins {
+	id 'java'
+}
+
+def runeLiteVersion = 'latest.release'
+
+java {
+	sourceCompatibility = JavaVersion.VERSION_11
+	targetCompatibility = JavaVersion.VERSION_11
+}
+
+repositories {
+	mavenLocal()
+	maven {
+		url = 'https://repo.runelite.net'
+	}
+	mavenCentral()
+}
+
+dependencies {
+	compileOnly group: 'net.runelite', name: 'client', version: runeLiteVersion
+	compileOnly group: 'org.projectlombok', name: 'lombok', version: '1.18.30'
+	annotationProcessor group: 'org.projectlombok', name: 'lombok', version: '1.18.30'
+
+	testImplementation group: 'net.runelite', name: 'client', version: runeLiteVersion
+	testImplementation group: 'junit', name: 'junit', version: '4.13.2'
+	testCompileOnly group: 'org.projectlombok', name: 'lombok', version: '1.18.30'
+	testAnnotationProcessor group: 'org.projectlombok', name: 'lombok', version: '1.18.30'
+}
+
+test {
+	useJUnit()
+}
+
+// Launches a full RuneLite client with FlipCopilotPlugin loaded, for manual
+// in-client testing during development. See src/test/.../FlipCopilotPluginTest.
+task runClient(type: JavaExec) {
+	group = 'application'
+	description = 'Runs a dev RuneLite client with FlipCopilotPlugin sideloaded'
+	mainClass = 'com.flipcopilot.FlipCopilotPluginTest'
+	classpath = sourceSets.test.runtimeClasspath
+	jvmArgs = ['-ea']
+}
