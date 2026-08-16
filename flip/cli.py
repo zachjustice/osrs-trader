@@ -138,28 +138,32 @@ def _print_shortlist(shortlist_pairs, sells, cfg: Config):
         table = Table(title=f"Flip shortlist — buy {cfg.horizon_hours:g}h / "
                             f"sell {cfg.sell_window_hours:g}h, "
                             f"gold {_fmt_gp(cfg.available_gold)}")
-        for col in ("Item", "Buy", "Sell", "Qty", "Flow", "Capital", "Net/u", "E[profit]",
-                    "gp/slot-hr", "Hold", "P(buy)", "P(sell|buy)", "HL(h)", "Drift", "q"):
+        for col in ("Item", "Buy", "Sell", "Suggested Qty", "Expected Volume", "Capital",
+                    "Net/u", "E[profit]", "gp/slot-hr", "Hold", "HL(h)", "q"):
             table.add_column(col, justify="right" if col != "Item" else "left")
-        for ev, q in shortlist_pairs:
+        for ev, quote in shortlist_pairs:
             name = ev.item.name if ev is not None else "?"
             hl = ev.half_life_h if ev is not None else None
-            drift = ev.drift_per_horizon if ev is not None else None
             table.add_row(
-                name, f"{q.buy:,}", f"{q.sell:,}", f"{q.qty:,}",
-                f"{q.full_flow:,.0f}",
-                _fmt_gp(q.buy * q.qty), _fmt_gp(q.net_unit), _fmt_gp(q.e_profit),
-                _fmt_gp(q.score),
-                f"{q.rt.hold_h:.1f}h" if q.rt.hold_h is not None else "-",
-                f"{q.p_buy.p:.0%}", f"{q.rt.est.p:.0%}",
+                name, f"{quote.buy:,}", f"{quote.sell:,}",
+                f"{quote.qty:,}", f"{quote.full_flow:,.0f}",
+                _fmt_gp(quote.buy * quote.qty), _fmt_gp(quote.net_unit), _fmt_gp(quote.e_profit),
+                _fmt_gp(quote.score),
+                f"{quote.rt.hold_h:.1f}h" if quote.rt.hold_h is not None else "-",
                 f"{hl:.1f}" if hl else "-",
-                _fmt_gp(drift) if drift is not None else "-", f"{q.q:.1f}")
+                f"{quote.q:.1f}")
         console.print(table)
         console.print(
             f"[dim]{len(shortlist_pairs)} items ranked by gp/slot-hr. Each row is sized "
             f"independently against your {_fmt_gp(cfg.available_gold)} (ignoring gold spent "
-            f"on other rows); Qty is the realistically-fillable size at that price and "
-            f"Capital is that single trade's cost. Pick the rows you'll actually run.[/dim]")
+            f"on other rows); Suggested Qty is the realistically-fillable size at that "
+            f"price, Expected Volume is the market's estimated tradeable volume at that "
+            f"price (Suggested Qty is capped below it), and Capital is that single trade's "
+            f"cost. HL(h) is the price's half-life in hours: how long a price move takes to "
+            f"fade halfway back to normal (HL(h)=2 means a spike is usually half gone in 2 "
+            f"hours). q is how aggressively the buy/sell price was set, from 0.1 (cheap: "
+            f"near the bottom of recent trade prices) to 0.5 (near the median trade price). "
+            f"Pick the rows you'll actually run.[/dim]")
         for ev, q in shortlist_pairs:
             if ev is not None:
                 console.print(f"  [link={_wiki_url(ev.item.id)}]{ev.item.name}[/link] — "
