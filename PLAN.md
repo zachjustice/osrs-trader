@@ -159,7 +159,15 @@ expected_slot_hours = horizon_hours / 2
 score = E[profit] / expected_slot_hours                  # gp per slot-hour
 ```
 
-`expected_hold_h` is the recency-weighted median buy→sell hold among successful round trips. A failed sell occupies the slot for the full sell window (same `P_sell_lcb` as the numerator), so a slow or shaky seller is penalised in the denominator instead of inflating the score. Reject if `net_unit ≤ 0` or `E[profit] < min_profit_per_slot` (an absolute gp floor, tunable).
+`expected_hold_h` is the recency-weighted median buy→sell hold among successful round trips. A failed sell occupies the slot for the full sell window (same `P_sell_lcb` as the numerator), so a slow or shaky seller is penalised in the denominator instead of inflating the score.
+
+**Minimum profit: a per-cycle floor, not a per-shard one (Change 2, 2026-08-15).** Reject if `net_unit ≤ 0`. Otherwise reject if the profit for one full buy-limit cycle falls below `min_profit_per_slot`:
+
+```
+cycle_profit = min(buy_limit, conservative_volume) × net_unit × P_buy_lcb × P_sell_lcb
+```
+
+`conservative_volume` is the same Change-3 Q25 flow (`full_flow`) that sizes `qty`. This floor judges the item's full-cycle earning capacity, not `E[profit]` (which scales with the smaller, queue-share-capped `qty` — a single thin shard of one cycle). A fast, thin-margin flip with a small `qty` but a high `gp/slot-hr` (e.g. Smoke rune, Earth rune, Adamant dart) is no longer dropped just because one shard looks small; `score` (`gp/slot-hr`) stays the sole ranking value regardless. The `allocate` gold-scale-down re-check (§2.6) uses the same `cycle_profit`, not the gold-scaled `qty`'s `E[profit]`, so a tight budget on one row does not itself fail this gate.
 
 ### 2.5 Risk filters (applied after scoring, before output)
 
@@ -174,7 +182,7 @@ score = E[profit] / expected_slot_hours                  # gp per slot-hour
 
 **Ranking problem, not a joint selection problem** (changed from the original design; see tuning/CHANGELOG.md 2026-08-13). The shortlist is a *decision-support leaderboard*: the top `shortlist_size` items by achievable gp/slot-hour, each priced **as if it were the only trade**. The operator reads it and hand-picks which rows to run.
 
-For every passing item: cap `qty` to `available_gold // buy_price` if the full buy-limit order exceeds gold (re-checking the `min_profit_per_slot` gp floor after the scale-down), then **rank by the resulting `score`** — the gp/slot-hour actually realizable with the operator's gold. Capping *before* ranking matters: an expensive item the operator can only partly afford is demoted below a cheaper one they can fully deploy into (both `E[profit]` and `score` scale linearly with qty; `expected_slot_hours` is qty-independent).
+For every passing item: cap `qty` to `available_gold // buy_price` if the full buy-limit order exceeds gold (re-checking the `min_profit_per_slot` per-cycle floor — `cycle_profit`, §2.4 — after the scale-down; this floor does not itself move with the scale-down, since it judges the item's cycle capacity, not the gold-scaled `qty`), then **rank by the resulting `score`** — the gp/slot-hour actually realizable with the operator's gold. Capping *before* ranking matters: an expensive item the operator can only partly afford is demoted below a cheaper one they can fully deploy into (both `E[profit]` and `score` scale linearly with qty; `expected_slot_hours` is qty-independent).
 
 Explicitly **removed** in browse mode:
 - **No cross-item budget deduction.** One row's capital is never subtracted from another's — each is sized against the full `available_gold`. (Rows are no longer dropped because an earlier, pricier pick "spent" the gold, which was hiding thin-margin/high-volume items entirely.)

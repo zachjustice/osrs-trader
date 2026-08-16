@@ -135,7 +135,8 @@ item fails one rule, the tool drops the item from the shortlist. The main
 rules are:
 
 - **Minimum profit.** The item must clear `min_profit_per_slot`. This is a
-  gold-amount floor.
+  gold-amount floor on the profit for one full 4-hour buy-limit cycle, not on
+  one flip's worth. The sort stays `gp/slot-hr` either way.
 - **Minimum margin.** The item must clear `min_net_margin`. This is the
   after-tax profit as a fraction of the buy price.
 - **Data coverage.** The tool must have enough price history for the item.

@@ -94,7 +94,13 @@ class Config:
     members: bool = True
     horizon_hours: float = 4.0            # buy window (revisit cycle)
     sell_window_hours: float = 36.0       # sell window after the buy fills
-    min_profit_per_slot: int = 50_000     # absolute gp floor on LCB E[profit]
+    # Per-cycle gp floor (Change 2, 2026-08-15; was a floor on the LCB profit
+    # of one queue-share-capped shard). Now gates
+    # min(buy_limit, conservative_volume) x net_unit x P(buy).lcb x
+    # P(sell|buy).lcb -- the profit for one full 4h buy-limit cycle -- so it no
+    # longer removes fast, thin-margin flips (high gp/slot-hr, small qty) for
+    # looking small at one shard. See flip.evaluate.Quote.cycle_profit.
+    min_profit_per_slot: int = 50_000
     min_net_margin: float = 0.02          # prefilter floor: after-tax take-home / buy price
     shortlist_size: int = 10
     blacklist_ids: list[int] = field(default_factory=list)

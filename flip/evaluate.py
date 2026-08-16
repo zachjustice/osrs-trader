@@ -292,6 +292,17 @@ class Quote:
         """LCB-based expected profit: net * qty * P(buy).lcb * P(sell|buy).lcb."""
         return self.net_unit * self.qty * self.p_buy.lcb * self.rt.est.lcb
 
+    def cycle_profit(self, limit: int) -> float:
+        """LCB-based expected profit for one full buy-limit cycle (Change 2,
+        2026-08-15): min(buy_limit, conservative_volume) * net_unit *
+        P(buy).lcb * P(sell|buy).lcb. Used by the ``min_profit`` gate instead
+        of ``e_profit``, which scales with the queue-share-capped ``qty`` — a
+        single, often-thin shard of one cycle, not the full cycle the gate
+        should judge. ``full_flow`` is the shared Change-3 conservative (Q25)
+        volume, independent of ``qty``."""
+        units = min(limit, self.full_flow)
+        return self.net_unit * units * self.p_buy.lcb * self.rt.est.lcb
+
     @property
     def score(self) -> float:
         """gp per slot-hour — the ranking objective."""
@@ -633,8 +644,14 @@ def evaluate(item: ItemMeta, s5m: MarketSeries, s1h: MarketSeries,
         add("liquidity", best.full_flow >= MIN_FILLABLE_FLOW,
             f"fillable {best.full_flow:.1f}/horizon (min {MIN_FILLABLE_FLOW})")
         add("min_qty", best.qty >= 1, f"qty={best.qty}")
-        add("min_profit", best.e_profit >= cfg.min_profit_per_slot,
-            f"expected profit {best.e_profit:,.0f} (min {cfg.min_profit_per_slot:,})")
+        # Buy-limit-aware cycle gate (Change 2, 2026-08-15): floors on the
+        # profit for one full buy-limit cycle, not one queue-share-capped
+        # shard, so a fast thin-margin flip (e.g. Snakeskin bandana) isn't
+        # dropped for looking small at `qty`. `min_profit_per_slot` keeps its
+        # operator key but now means the per-cycle floor (see config.py).
+        cycle_profit = best.cycle_profit(item.limit)
+        add("min_profit", cycle_profit >= cfg.min_profit_per_slot,
+            f"cycle profit {cycle_profit:,.0f} (min {cfg.min_profit_per_slot:,})")
 
         # -- adverse drift guard --
         if drift is None:
@@ -757,8 +774,9 @@ def allocate(evals: list[Evaluation], cfg: Config) -> list[tuple[Evaluation, Quo
     Returns ``(Evaluation, chosen Quote)`` pairs — the item->quote linkage is
     part of the return, so callers never re-pair by identity or value. The Quote
     is a scaled COPY (``dataclasses.replace``) for gold-scaled picks; the inputs
-    are NEVER mutated. ``min_profit_per_slot`` is an absolute gp floor on the
-    LCB E[profit], re-checked after any scale-down.
+    are NEVER mutated. ``min_profit_per_slot`` is a gp floor on the per-cycle
+    LCB profit (``Quote.cycle_profit``, Change 2), re-checked after any
+    scale-down.
     """
     budget = int(cfg.available_gold)
     picked: list[tuple[Evaluation, Quote]] = []
@@ -779,7 +797,12 @@ def allocate(evals: list[Evaluation], cfg: Config) -> list[tuple[Evaluation, Quo
             if new_qty < 1:
                 continue
             out = dataclasses.replace(quote, qty=new_qty)
-            if out.e_profit < cfg.min_profit_per_slot:
+            # Re-check the same buy-limit-aware cycle floor (Change 2) — it
+            # judges the item's inherent per-cycle capacity (buy_limit,
+            # conservative volume), not the gold-scaled `out.qty`, so a gold
+            # crunch that shrinks this row's qty does not itself fail the
+            # gate.
+            if out.cycle_profit(ev.item.limit) < cfg.min_profit_per_slot:
                 continue
         picked.append((ev, out))
 

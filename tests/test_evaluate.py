@@ -506,6 +506,74 @@ class TestCheckTableCompleteness:
 
 
 # ---------------------------------------------------------------------------
+# Buy-limit-aware cycle profit gate (Change 2, 2026-08-15)
+# ---------------------------------------------------------------------------
+
+class TestCycleProfitGate:
+    """`min_profit_per_slot` floors `Quote.cycle_profit(limit)` — the profit
+    for one full buy-limit cycle (min(buy_limit, conservative_volume) x
+    net_unit x P(buy).lcb x P(sell|buy).lcb) — not `e_profit`, which scales
+    with the queue-share-capped `qty` (one thin shard of a cycle)."""
+
+    def test_cycle_profit_formula(self):
+        # Direct unit test of the formula, independent of the estimator stack.
+        p_buy = ev.Estimate(p=1.0, n_eff=10.0)
+        rt = ev.RoundTrip(est=ev.Estimate(p=1.0, n_eff=5.0), hold_h=1.0,
+                          n_conditioning=10)
+        q = ev.Quote(q=0.1, buy=100, sell=200, net_unit=50.0, qty=3,
+                    p_buy=p_buy, rt=rt, slot_hours=4.0, full_flow=40.0)
+        # limit binds (< full_flow): 20 * 50 * p_buy.lcb * rt.est.lcb
+        assert q.cycle_profit(20) == pytest.approx(
+            20 * 50.0 * p_buy.lcb * rt.est.lcb)
+        # flow binds (< limit): 40 * 50 * p_buy.lcb * rt.est.lcb
+        assert q.cycle_profit(1000) == pytest.approx(
+            40.0 * 50.0 * p_buy.lcb * rt.est.lcb)
+
+    def test_min_profit_gate_uses_cycle_profit_not_per_qty_shard(self):
+        # Mind shield: qty is queue-share-capped to 4 (a thin shard of the 70
+        # buy limit), so e_profit ~19.2k understates what a full cycle nets
+        # (~21.5k, using the full conservative flow ~4.48 instead of the
+        # rounded qty). A floor between the two only clears under the cycle
+        # gate -- proving the check reads cycle_profit, not e_profit.
+        cfg = frozen_cfg(min_profit_per_slot=20_000)
+        new, _rows, _now, _ = _new_eval(MIND_SHIELD, cfg)
+        b = new.best
+        assert b.e_profit < 20_000 < b.cycle_profit(MIND_SHIELD[2])
+        mp = next(c for c in new.checks if c.name == "min_profit")
+        assert mp.passed
+        assert new.rejected is None
+
+    def test_min_profit_gate_still_rejects_below_cycle_floor(self):
+        # A floor above BOTH e_profit and cycle_profit still rejects.
+        cfg = frozen_cfg(min_profit_per_slot=1_000_000)
+        new, _rows, _now, _ = _new_eval(MIND_SHIELD, cfg)
+        mp = next(c for c in new.checks if c.name == "min_profit")
+        assert not mp.passed
+        assert new.rejected == "min_profit"
+
+    def test_allocate_recheck_uses_cycle_profit_not_gold_scaled_qty(self):
+        # A tight gold budget scales Mind shield's qty down to 1 (buy=33,500),
+        # which alone would fail a floor between the scaled e_profit (~4.8k)
+        # and the (qty-independent) cycle_profit (~21.5k). The allocate
+        # re-check must use cycle_profit, so the row still survives.
+        cfg = frozen_cfg(available_gold=40_000, min_profit_per_slot=10_000)
+        new, _rows, _now, _ = _new_eval(MIND_SHIELD, cfg)
+        assert new.best.buy * new.best.qty > cfg.available_gold  # scale-down triggers
+        picked = ev.allocate([new], cfg)
+        assert len(picked) == 1
+        _e, out = picked[0]
+        assert out.qty * out.buy <= cfg.available_gold
+        assert out.e_profit < 10_000  # the scaled shard alone would fail the old check
+        assert out.cycle_profit(MIND_SHIELD[2]) >= 10_000
+
+    def test_allocate_recheck_still_drops_when_cycle_profit_too_low(self):
+        cfg = frozen_cfg(available_gold=40_000, min_profit_per_slot=1_000_000)
+        new, _rows, _now, _ = _new_eval(MIND_SHIELD, cfg)
+        picked = ev.allocate([new], cfg)
+        assert picked == []
+
+
+# ---------------------------------------------------------------------------
 # Allocation immutability
 # ---------------------------------------------------------------------------
 

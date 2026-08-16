@@ -16,6 +16,14 @@ the recency weighting is chasing a spike.
 
 ---
 
+## 2026-08-15 — The fixed gold floor removes high gp/slot-hr items
+Retro-driven. min_profit_per_slot removes fast, thin-margin flips with a high
+gp/slot-hr: Snakeskin bandana (586 gp/slot-hr), Headless arrow (293), rejected at
+min_profit. The floor also judges an under-sized flip, not a full cycle. Keep
+gp/slot-hr as the only sort; replace the floor with a gate on profit per cycle =
+min(buy_limit, conservative_volume) × net_unit × P(buy) × P(sell). Cheap items
+(Mind/Earth rune) still rank low on gp/slot-hr on their own.
+
 ## 2026-08-15 — The prefilter judges items on one noisy hour
 Retro-driven. Over 7 days, the recommended items passed the prefilter in a median of
 only 50% of hours; 25% passed in under 30% of hours (picked on a lucky hour). 95

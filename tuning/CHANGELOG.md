@@ -19,6 +19,55 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-08-15 — Buy-limit-aware profit gate; gp/slot-hr stays the sole ranking (semantics 6)
+
+Trigger: feedback 2026-08-15 (min_profit_per_slot removes fast, thin-margin flips
+with a high gp/slot-hr — Snakeskin bandana 586 gp/slot-hr, Headless arrow 293 —
+because the floor judges one queue-share-capped shard, not a full cycle).
+
+Change: `flip/evaluate.py` — new `Quote.cycle_profit(limit)` method:
+`min(buy_limit, full_flow) × net_unit × p_buy.lcb × rt.est.lcb`, i.e. the profit
+for one full buy-limit cycle using the Change-3 conservative (Q25) flow, not the
+queue-share-capped `qty`. Both floor check sites now use it instead of
+`e_profit`: the `min_profit` check in `evaluate()`, and the gold-scale-down
+re-check in `allocate()` (the re-check floors on the item's per-cycle capacity,
+not the gold-scaled row's `e_profit`, so a tight budget on one row does not
+itself fail the gate). `score` (gp/slot-hr) is untouched — still the sole sort
+key; this only changes which items clear the floor. `min_profit_per_slot` keeps
+its operator key and default; `flip/config.py` documents the new per-cycle
+meaning. `PLAN.md` §2.4/§2.6 updated. SEMANTICS stays 6 (bumped in Change 1).
+
+Validation: pytest 353 → **358 passed** (+5 `TestCycleProfitGate`: the formula
+in isolation, the evaluate()-level gate passing on cycle_profit where e_profit
+alone would fail, still rejecting above both, the allocate() re-check surviving
+a gold scale-down that fails e_profit alone, and still dropping when
+cycle_profit itself is too low). Backtest `--source db` before/after (same
+755.9h collected-data replay, 179 cycles both): GP/cycle 70,211→67,025 (−4.5%),
+total P&L 12.57M→12.00M, **max drawdown 80,237→56,200 (−30%)**, buy-touch
+realized 95%→94%, sell-touch realized 96%→97% — item-mix churn from admitting
+more thin-margin/fast items, not a regression (drawdown improved, sell-touch
+improved). Controlled single-fetch comparison (one live API pull, both formulas
+evaluated in-process to remove market drift): of items reaching the min_profit
+check, old-formula pass 56 → new-formula pass 74, **18 flips, all FAIL→PASS,
+zero PASS→FAIL** — Smoke rune, Earth rune, Bolt rack, Adamant dart, Amethyst
+broad bolts, Dust rune, Tarromin (fast/thin-margin commodities) and Verac's
+helm, Guthan's platebody (gear) now clear the floor; e.g. Smoke rune e_profit
+9,978 vs cycle_profit 37,053 against a 10,000 floor. Live `flip explain` on
+Snakeskin bandana / Headless arrow: still REJECTED at `min_profit` under
+current live market conditions (their live conservative flow and LCBs are much
+thinner now than the plan's 7-day-median analysis implied), but cycle_profit is
+now well above e_profit for both (bandana 2,965 vs 1,548; arrow 692 vs 104) —
+moving in the intended direction, just not enough to clear the floor today.
+Sort order confirmed monotonic non-increasing by `score` in the live shortlist
+CSV — ranking mechanism unchanged.
+
+Watch: the 18 newly-admitted fast/thin-margin items are worth a `flip grade`
+check once semantics-6 rows age past `horizon + sell_window`, to confirm their
+realized fill rate matches the (already-LCB-haircut) prediction. If the drawdown
+improvement in the db backtest doesn't hold up live, the next lever is
+`min_profit_per_slot` itself (an operator key), not re-coupling the floor to
+`qty`.
+
 ## 2026-08-15 — Prefilter uses a multi-hour history, not one snapshot (semantics 6)
 
 Trigger: feedback 2026-08-15 (prefilter pass-rate median 50% among recommended
