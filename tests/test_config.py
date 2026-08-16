@@ -61,10 +61,12 @@ class TestOperatorSurface:
 
     def test_min_net_margin_loads_and_defaults(self, tmp_path):
         # Operator key: the after-tax take-home floor (edge_gp / buy price).
-        # Present -> loaded; absent -> default 0.02 (~ the old 4% gross floor).
+        # Present -> loaded; absent -> default 0.01 (Change 5, 2026-08-15: a
+        # per-unit drift buffer, not a throughput floor -- MIN_HOURLY_EDGE_GP
+        # already floors gp/hr throughput).
         path = _write(tmp_path, "min_net_margin: 0.005\n")
         assert load_config(path).min_net_margin == 0.005
-        assert Config().min_net_margin == 0.02
+        assert Config().min_net_margin == 0.01
 
 
 class TestUnknownKeyRejection:

@@ -115,12 +115,50 @@ class TestPrefilterNetMargin:
         return [c["id"] for c in ev.prefilter(self._MAPPING, self._ONE_HOUR, cfg)]
 
     def test_default_floor_cuts_thin_net_margin(self):
-        # default min_net_margin = 0.02; 0.94% net take-home is below it -> cut.
+        # default min_net_margin = 0.01 (Change 5, 2026-08-15); 0.94% net
+        # take-home is below it -> cut.
         assert 999 not in self._ids(frozen_cfg())
 
     def test_low_margin_profile_keeps_it(self):
         # operator lowers the floor to 0.5% -> the same item now passes.
         assert 999 in self._ids(frozen_cfg(min_net_margin=0.005))
+
+
+class TestPrefilterVelocityMargin:
+    """Change 5 (2026-08-15): the per-unit min_net_margin floor is a drift
+    buffer, not a throughput tax -- MIN_HOURLY_EDGE_GP already floors gp/hr
+    throughput, so a liquid item with a thin-but-real per-unit margin (like
+    Helm of neitiznot: 1.6% margin, 324 sells/hr) should clear the default
+    floor, while a genuinely too-thin margin still gets cut."""
+
+    # low=50000, high=51837 -> edge_gp = 1837 - 51837*0.02 = 800.26, margin
+    # 1.60% (mirrors the Helm of neitiznot retro numbers). vol=350/hr clears
+    # MIN_HOURLY_EDGE_GP (edge_flow ~280k).
+    _LIQUID_THIN = [{"id": 111, "name": "Liquid thin margin", "limit": 100,
+                      "members": True}]
+    _LIQUID_THIN_1H = {"111": {"avgHighPrice": 51837, "avgLowPrice": 50000,
+                                "highPriceVolume": 200, "lowPriceVolume": 150}}
+
+    # low=50000, high=51173 -> edge_gp = 1173 - 51173*0.02 = 149.5, margin
+    # 0.30% -- too thin to survive normal price noise. vol=2000/hr still
+    # clears MIN_HOURLY_EDGE_GP (edge_flow ~299k) on its own.
+    _NOISE_THIN = [{"id": 112, "name": "Noise thin margin", "limit": 100,
+                     "members": True}]
+    _NOISE_THIN_1H = {"112": {"avgHighPrice": 51173, "avgLowPrice": 50000,
+                               "highPriceVolume": 1200, "lowPriceVolume": 800}}
+
+    def _ids(self, mapping, one_hour, cfg):
+        return [c["id"] for c in ev.prefilter(mapping, one_hour, cfg)]
+
+    def test_liquid_thin_margin_passes_default_floor(self):
+        assert 111 in self._ids(self._LIQUID_THIN, self._LIQUID_THIN_1H, frozen_cfg())
+
+    def test_liquid_thin_margin_would_have_failed_old_2pct_floor(self):
+        assert 111 not in self._ids(self._LIQUID_THIN, self._LIQUID_THIN_1H,
+                                     frozen_cfg(min_net_margin=0.02))
+
+    def test_noise_thin_margin_still_cut_at_default_floor(self):
+        assert 112 not in self._ids(self._NOISE_THIN, self._NOISE_THIN_1H, frozen_cfg())
 
 
 class _FakeStore:

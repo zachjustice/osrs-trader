@@ -101,7 +101,18 @@ class Config:
     # longer removes fast, thin-margin flips (high gp/slot-hr, small qty) for
     # looking small at one shard. See flip.evaluate.Quote.cycle_profit.
     min_profit_per_slot: int = 50_000
-    min_net_margin: float = 0.02          # prefilter floor: after-tax take-home / buy price
+    # Per-unit drift buffer (Change 5, 2026-08-15; was a 2% throughput floor).
+    # The prefilter's edge-flow gate (MIN_HOURLY_EDGE_GP) already floors gp/hr
+    # throughput, so this per-unit floor only needs to block margins too thin
+    # to survive normal price noise/drift before the sell window closes -- not
+    # tax a liquid, low-margin item like Helm of neitiznot (1.6% margin, 324
+    # sells/hr, already clears MIN_HOURLY_EDGE_GP). Lowered 2% -> 1%: 7d
+    # market.db evidence shows sub-1% "margins" among items that also clear
+    # MIN_HOURLY_EDGE_GP are dominated by single-gp/near-zero-% spreads
+    # (Cosmic rune 0.81%, Scythe of vitur (uncharged) 0.01%, Elder maul 0.05%)
+    # -- noise, not durable edge -- while 1%-2% items include real liquid
+    # edge (Helm of neitiznot 1.65%, Ancient staff 1.01%).
+    min_net_margin: float = 0.01          # prefilter floor: after-tax take-home / buy price
     shortlist_size: int = 10
     blacklist_ids: list[int] = field(default_factory=list)
     holdings: list[Holding] = field(default_factory=list)

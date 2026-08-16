@@ -137,8 +137,12 @@ rules are:
 - **Minimum profit.** The item must clear `min_profit_per_slot`. This is a
   gold-amount floor on the profit for one full 4-hour buy-limit cycle, not on
   one flip's worth. The sort stays `gp/slot-hr` either way.
-- **Minimum margin.** The item must clear `min_net_margin`. This is the
-  after-tax profit as a fraction of the buy price.
+- **Minimum margin.** The prefilter gates mainly on the sell rate: edge flowing
+  per hour (volume × after-tax margin) must clear `MIN_HOURLY_EDGE_GP`, so a
+  liquid item with a thin per-unit margin can still pass. `min_net_margin` is
+  a smaller per-unit floor kept as a drift buffer — it blocks only margins too
+  thin to survive noise before the sell window closes, not fast items with a
+  small but real edge.
 - **Data coverage.** The tool must have enough price history for the item.
   If too many time buckets have no trades, the tool drops the item.
 - **Staleness.** The most recent trade must be recent enough. If the last

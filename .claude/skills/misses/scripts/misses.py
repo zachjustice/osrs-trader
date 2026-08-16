@@ -18,7 +18,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 TAX_RATE, TAX_CAP = 0.02, 5_000_000
-MIN_HOURLY_VOLUME, MIN_HOURLY_EDGE_GP, MIN_NET_MARGIN = 5, 25_000, 0.02
+MIN_HOURLY_VOLUME, MIN_HOURLY_EDGE_GP, MIN_NET_MARGIN = 5, 25_000, 0.01
 PARTICIPATION = 0.10
 MAP_URL = "https://prices.runescape.wiki/api/v1/osrs/mapping"
 
@@ -118,7 +118,7 @@ def main() -> None:
         if r["vol_hr"] * r["net"] < MIN_HOURLY_EDGE_GP:
             return "edge-flow < 25k"
         if r["pct"] < MIN_NET_MARGIN:
-            return "margin < 2%"
+            return "margin < 1%"
         return "passes prefilter (lost to min_profit / 200-cap / 1h-noise)"
 
     miss = sorted((r for r in res if consistent(r) and not r["reco"]), key=lambda r: -r["gp_hr"])

@@ -189,3 +189,9 @@ limit. Fix: size on a Q25 conservative volume (the shared volume definition); sp
 PARTICIPATION into QUEUE_SHARE (sizing) and a separate replay fill rate; gate
 liquidity on the conservative volume, not a fixed minimum quantity; use a ~4h
 half-life for the volume flow.
+
+## 2026-08-15 — The 2% margin floor ignores how fast an item sells
+Retro-driven. min_net_margin gates on per-unit margin only, so it drops liquid
+low-margin items with large edge-flow. Helm of neitiznot: 1.6% margin × 324/hr = high
+edge per hour, dropped. The edge-flow gate already exists; lower the per-unit floor so
+it blocks only margins too thin to survive the sell window.

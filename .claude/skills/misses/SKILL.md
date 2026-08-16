@@ -22,7 +22,7 @@ and the cached item mapping (run `uv run flip run` once if `.cache` is empty).
 - A ranked table of consistent misses by buy-limit-aware `gp/hr` per slot, with
   net/unit, margin %, volume/hr, and prefilter pass-rate.
 - An attribution summary: how many misses each gate drops — no buy limit,
-  vol < 5/hr, edge-flow < 25k, margin < 2%, or "passes prefilter" (lost later to
+  vol < 5/hr, edge-flow < 25k, margin < 1%, or "passes prefilter" (lost later to
   min_profit, the 200-item cap, or one-hour noise).
 
 ## Method (why the numbers are trustworthy)

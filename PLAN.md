@@ -70,13 +70,21 @@ reads the last `PREFILTER_WINDOW_HOURS` (default **168h**) of hourly history fro
 `MIN_HOURLY_VOLUME` (default **5**), gross edge flowing per hour `volume × (high −
 low − high×tax_rate)` ≥ `MIN_HOURLY_EDGE_GP` (default **25,000 gp**), and net
 take-home margin `(high − low − high×tax_rate) / low` ≥ `min_net_margin` (operator
-key, default **2%**; the "final % number," not the pre-tax gross spread) — to every
+key, default **1%**; the "final % number," not the pre-tax gross spread) — to every
 hour, and keeps the item if it cleared that gate in at least `PREFILTER_PASS_FRACTION`
 (default **0.5**) of the hours it has data for. Judging the median/pass-fraction of
 many hours instead of one snapshot means a single quiet hour can't hide a
 consistently-good item, and a single lucky hour can't admit a usually-bad one
 (retro evidence: recommended items historically passed a one-hour prefilter in a
 median of only 50% of hours).
+
+The per-unit margin floor is a **drift buffer, not a throughput tax** (Change 5,
+2026-08-15): `MIN_HOURLY_EDGE_GP` already floors gp/hr throughput, so `min_net_margin`
+only needs to block margins too thin to survive normal price noise before the sell
+window closes. Lowered from 2% to 1% — 7d market.db evidence shows the sub-1% items
+that also clear `MIN_HOURLY_EDGE_GP` are dominated by near-zero-gp/unit spreads
+(noise), while liquid, high-velocity items with a real edge sit at 1-2% (e.g. Helm
+of neitiznot, 1.6% margin × 324 sells/hr).
 
 **Thin-history fallback.** An item with fewer than `PREFILTER_MIN_HISTORY_HOURS`
 (default **24h**) of data in the window — and every item when no market store is

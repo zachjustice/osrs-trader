@@ -813,3 +813,49 @@ gate; Topaz ring stays low (6.8, qty 6); Mind rune stays liquid (qty 2314). back
 --source db before→after: mean qty filled 63%→68%, mean qty sold 93%→97% — fill rate
 rose toward predicted, as intended (nominal GP/hour falls 3,568→1,115 because
 quantities are sized honestly). Calibrate Q20-vs-Q25 and QUEUE_SHARE from flip grade.
+
+---
+
+## 2026-08-15 — Velocity-aware margin gate (edge-flow), with a per-unit drift buffer (semantics 6)
+
+Trigger: feedback 2026-08-15 (Helm of neitiznot 1.6% × 324/hr dropped by the 2%
+per-unit floor).
+
+Change: `flip/config.py` `min_net_margin` default 0.02 → 0.01. The prefilter's
+edge-flow gate (`MIN_HOURLY_EDGE_GP`, `flip/evaluate.py` `_hour_gate`) already
+floors gp/hr throughput and is unchanged; `min_net_margin` now only needs to block
+margins too thin to survive normal price noise/drift before the sell window closes
+— a drift buffer, not a second throughput floor. After Change 1 this floor is
+already applied to the multi-hour median edge/margin in `_multi_hour_gate`, so no
+change was needed to feed it multi-hour data. `PLAN.md` §2.1 and `CLAUDE.md`
+"Minimum margin" updated to describe the edge-flow gate as primary and the per-unit
+floor as a drift buffer. The `misses`/`profile` skill scripts mirror the constant
+(`MIN_NET_MARGIN`) and were updated to 0.01 to match. SEMANTICS is 6 (bumped in
+Change 1).
+
+Validation: pytest 358 → **361 passed** (+3 `TestPrefilterVelocityMargin`: a
+liquid 1.6%-margin/high-volume item passes the new default but would have failed
+the old 2% floor; a genuinely thin 0.3%-margin item that also clears
+`MIN_HOURLY_EDGE_GP` still fails). `flip explain` does not exercise the prefilter
+(it calls `evaluate()` directly, divergence #5), so the margin gate was validated
+with a live prefilter admit-set diff instead: Helm of neitiznot (id 10828) —
+rejected at the old 2% floor, **admitted at the new 1% floor** (confirmed via
+`flip.evaluate.prefilter` called directly against the live `/mapping` + `/1h`
+snapshot at both margins); the live-1h admit-set (`MAX_PREFILTER_ITEMS` cap, no
+market.db store) shifted by 61 of 200 slots. Live single-hour margin check
+(`_one_hour_gate`) on three high-value, wide-noisy-spread items (Cosmic rune,
+Elder maul, Scythe of vitur (uncharged) — all with a 7d-median margin under 1%
+in `data/market.db`, and net-negative/near-zero on the live `/1h` snapshot at
+capture time) still returns `None` (rejected) at the new floor — they clear
+`MIN_HOURLY_EDGE_GP` on volume alone but not the margin floor, confirming the
+floor still does its drift-buffer job on genuinely thin spreads. `uv run python
+.claude/skills/misses/scripts/misses.py --days 7` before→after: consistent misses
+31→41, Helm of neitiznot now appears in the list (1.6% margin, 80% prefilter
+pass-rate, attributed to "passes prefilter" i.e. lost further downstream, not to
+margin); other newly-visible 1-2%-margin liquid items include Boots of brimstone
+(1.8%), Karil's leatherskirt (1.3%), Toktz-ket-xil (1.5%), Bloodbark legs (1.1%).
+
+Watch: `flip grade` once these newly-admitted low-margin items clear the shortlist
+and age past `horizon + sell_window` — confirm their realized margin isn't eaten by
+drift/noise more often than the higher-margin cohort. If it is, raise
+`min_net_margin` back toward 1.5% rather than re-adding a second throughput check.

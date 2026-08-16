@@ -18,7 +18,7 @@ from collections import defaultdict
 from pathlib import Path
 
 TAX_RATE, TAX_CAP = 0.02, 5_000_000
-MIN_HOURLY_VOLUME, MIN_HOURLY_EDGE_GP, MIN_NET_MARGIN = 5, 25_000, 0.02
+MIN_HOURLY_VOLUME, MIN_HOURLY_EDGE_GP, MIN_NET_MARGIN = 5, 25_000, 0.01
 PARTICIPATION = 0.10
 MAP_URL = "https://prices.runescape.wiki/api/v1/osrs/mapping"
 
