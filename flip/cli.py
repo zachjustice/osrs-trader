@@ -25,6 +25,7 @@ from rich.table import Table
 from .api import ApiClient
 from .config import Config, load_config
 from .evaluate import (
+    DEFAULT_BUY_LIMIT,
     Evaluation,
     ItemMeta,
     Latest,
@@ -294,9 +295,6 @@ def explain(
             if match is None:
                 console.print(f"[red]Item not found in /mapping: {item!r}[/red]")
                 raise typer.Exit(1)
-            if not match.get("limit"):
-                console.print(f"[red]{match['name']} has no buy limit — not flippable.[/red]")
-                raise typer.Exit(1)
             series = await api.fetch_all_timeseries(client, [match["id"]])
         s = series.get(match["id"])
         if not s:
@@ -307,7 +305,8 @@ def explain(
         s5m = MarketSeries.from_api(s["5m"], 300)
         s1h_api = MarketSeries.from_api(s["1h"], 3600)
         s1h = s1h_api if len(s1h_api) else s5m.to_1h()
-        meta = ItemMeta(id=match["id"], name=match["name"], limit=match.get("limit") or 0,
+        meta = ItemMeta(id=match["id"], name=match["name"],
+                        limit=match.get("limit") or DEFAULT_BUY_LIMIT,
                         members=bool(match.get("members", False)))
         latest_entry = latest.get(str(match["id"]))
         live = (Latest(

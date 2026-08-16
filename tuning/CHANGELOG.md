@@ -859,3 +859,56 @@ Watch: `flip grade` once these newly-admitted low-margin items clear the shortli
 and age past `horizon + sell_window` — confirm their realized margin isn't eaten by
 drift/noise more often than the higher-margin cohort. If it is, raise
 `min_net_margin` back toward 1.5% rather than re-adding a second throughput check.
+
+---
+
+## 2026-08-16 — Missing buy limit gets a safe default, not a hard drop
+
+Trigger: feedback 2026-08-15 (Ardeaglais teleport and 510 other limit-less items
+dropped by prefilter).
+
+Change: `flip/evaluate.py` prefilter — added `DEFAULT_BUY_LIMIT = 100` (below the
+median documented mapping limit of 150, above the low end of documented limits for
+comparable low-supply items of 2-15). The `not limit` branch (missing/`None`/`0`)
+now assigns the default and lets the item continue through the persistence/margin
+gates instead of `continue`-ing past it; a present-but-negative `limit` still drops.
+The emitted item carries `"limit": limit` so `ItemMeta.limit` (`cli.py` `_run_pipeline`
+~91, `backtest.py` `_run_api` via the same `prefilter()` call) sees the default too.
+Also fixed `flip explain`, which has its own independent hard-block on missing
+`limit` (`cli.py`, `explain` command) since it calls `evaluate()` directly and never
+runs `prefilter()` (divergence #5) — removed the block and switched its `ItemMeta`
+construction to `DEFAULT_BUY_LIMIT` as well, so `run` and `explain` agree. Ships
+after Change 3 (conservative-volume sizing), so the default can't inflate sizing on
+a thin book — `limit` is only ever read as `min(limit, flow)` in `cycle_profit` and
+`size_qty`. Mirrored the fix in `.claude/skills/misses/scripts/misses.py` (which
+duplicated the OLD hard-drop as a `"no buy limit (hard drop)"` gate-attribution
+category) and updated `PLAN.md` §2.1 + `CLAUDE.md`'s rules list to describe the
+default instead of a hard `not null and > 0` requirement. SEMANTICS stays 6 (bumped
+in Change 1) — this only widens which items reach evaluation, it doesn't change any
+existing item's scored numbers.
+
+Validation: `pytest` 361 → **367 passed** (+6 `TestPrefilterDefaultBuyLimit`:
+missing key / `None` / `0` all get the default and pass through; a negative limit
+still drops; blacklist still wins over a missing limit; a present limit passes
+through unchanged). Live prefilter admit-set diff against the real `/mapping` +
+`/1h` snapshot + `data/market.db` (`backtest --source db` skips the prefilter
+entirely, so validated with the live admit-set instead, per the plan's own rule):
+200→200 items after the `MAX_PREFILTER_ITEMS` truncation, **29 newly-admitted**
+limit-less items, including Ardeaglais teleport (id 34033, `edge_flow`≈513k, ranked
+#4 of the newly-admitted set by edge). `flip explain "Ardeaglais teleport"` now runs
+the full audit (previously "not flippable" — confirmed the `cli.py` fix was
+necessary, not just the prefilter one); it currently fails `min_profit` (cycle
+profit 22,713 gp vs the 50,000 floor), a legitimate reject unrelated to this change.
+`uv run flip run` against the live market: 5 of the 10 shortlisted rows are
+newly-admitted limit-less items (Sunfire fanatic chausses, Hueycoatl hide
+vambraces, Ring of the elements, Echo ahrim's ornament kit, Trailblazer reloaded
+blowpipe ornament kit) — every one sized to `Qty` <= its `Flow` column (e.g.
+Sunfire fanatic chausses qty=8/flow=9, Echo ahrim's ornament kit qty=3/flow=3), well
+below `DEFAULT_BUY_LIMIT`=100, confirming the conservative-volume cap (Change 3) is
+doing the real sizing work and the fake limit isn't inflating any of them.
+
+Watch: none of the newly-admitted items are thin junk sized above their real flow —
+if `flip grade` later shows this cohort's fill rate diverging from the
+already-limited cohort, revisit `DEFAULT_BUY_LIMIT` (it only matters for items whose
+real, unknown limit is below their conservative flow — currently untestable since
+the true limit is unknown by definition).

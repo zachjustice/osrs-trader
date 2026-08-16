@@ -195,3 +195,10 @@ Retro-driven. min_net_margin gates on per-unit margin only, so it drops liquid
 low-margin items with large edge-flow. Helm of neitiznot: 1.6% margin × 324/hr = high
 edge per hour, dropped. The edge-flow gate already exists; lower the per-unit floor so
 it blocks only margins too thin to survive the sell window.
+
+## 2026-08-15 — The prefilter hard-drops every item with no buy limit
+Retro-driven. prefilter skips any item where the mapping has no limit (511 items,
+11%). Some flip consistently. Ardeaglais teleport was the highest-gp/slot-hr missed
+item, dropped only for a missing limit. Treat a missing limit as unknown, not as
+untradeable: use a small named default. Land after change 3 so the conservative
+volume caps the quantity.

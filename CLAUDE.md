@@ -157,6 +157,8 @@ rules are:
   `config.yaml`.
 - **Members status.** If the user's config excludes members-only items, the
   tool drops those items.
+- **Missing buy limit.** An item with no known buy limit gets a small safe
+  default, not an automatic drop.
 
 The tool sorts the items that pass every rule by profit per slot-hour. It
 takes the top items, up to `shortlist_size`, and prints them as a table. The

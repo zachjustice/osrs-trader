@@ -405,7 +405,7 @@ rate (edge-flow) and keeps a per-unit floor as a safety buffer.
 1. **(DONE) Change 1 — prefilter history.** Independent. Largest benefit. Do it first.
 2. **(DONE) Change 3 — conservative-volume sizing.** Defines the shared safe volume that changes 2 and 4 use. Do it before them.
 3. **(DONE) Change 2 — buy-limit-aware gate.** Uses the safe volume. Keeps gp/slot-hr as the sort.
-4. **Change 4 — default buy limit.** Safe now, because the conservative volume caps the quantity.
+4. **(DONE) Change 4 — default buy limit.** Safe now, because the conservative volume caps the quantity.
 5. **(DONE) Change 5 — sell-rate margin rule.** Do it after change 1, so it reuses the multi-hour edge-flow.
 
 All five changes share one semantics bump (to 6). Make the bump with Change 1, the

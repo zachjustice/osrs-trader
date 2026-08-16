@@ -20,6 +20,7 @@ from pathlib import Path
 TAX_RATE, TAX_CAP = 0.02, 5_000_000
 MIN_HOURLY_VOLUME, MIN_HOURLY_EDGE_GP, MIN_NET_MARGIN = 5, 25_000, 0.01
 PARTICIPATION = 0.10
+DEFAULT_BUY_LIMIT = 100  # missing mapping `limit` -> safe default, not a hard drop
 MAP_URL = "https://prices.runescape.wiki/api/v1/osrs/mapping"
 
 
@@ -97,8 +98,8 @@ def main() -> None:
         pr = [1 if passes_prefilter(med([c[0] for c in cs]), med([c[1] for c in cs]),
                                     sum(c[2] for c in cs)) else 0 for cs in hours.values()]
         pass_rate = sum(pr) / len(pr) if pr else 0.0
-        limit = m.get("limit") or 0
-        cap = min(limit, PARTICIPATION * vol_hr * 4) if limit > 0 else PARTICIPATION * vol_hr * 4
+        limit = m.get("limit") or DEFAULT_BUY_LIMIT
+        cap = min(limit, PARTICIPATION * vol_hr * 4)
         res.append(dict(name=m.get("name", "?"), limit=limit, net=net, vol_hr=vol_hr,
                         pct=med(pcts), pos=pos, days_pos=days_pos, ndays=len(byday),
                         pass_rate=pass_rate, gp_hr=cap * net / 4, reco=iid in recs))
@@ -111,8 +112,6 @@ def main() -> None:
                 and r["pass_rate"] >= 0.5)
 
     def gate(r) -> str:
-        if r["limit"] <= 0:
-            return "no buy limit (hard drop)"
         if r["vol_hr"] < MIN_HOURLY_VOLUME:
             return "vol < 5/hr"
         if r["vol_hr"] * r["net"] < MIN_HOURLY_EDGE_GP:

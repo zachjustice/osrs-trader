@@ -60,7 +60,12 @@ No key required. Send a descriptive `User-Agent` (e.g. `flip-research/1.0 - cont
 The prefilter admits an item only if it is *persistently* worth a close look, not
 just worth one right now. It first drops items on structural grounds:
 - Tradeable, and `members` matches the operator's account type.
-- `limit` (buy limit) is not null and > 0.
+- `limit` (buy limit) is not negative. A missing/null `limit` (~11% of mapping
+  items, mostly rare teleport tablets/scrolls) is not treated as untradeable: the
+  item gets a small `DEFAULT_BUY_LIMIT` (Change 4, 2026-08-15, default **100**)
+  instead of being dropped. `limit` only ever acts as a `min()` cap alongside the
+  Change-3 conservative flow (`cycle_profit`, `size_qty`), so a small default
+  cannot inflate sizing on a thin book — the flow still does the real capping.
 - Not on the manipulation blacklist (§5).
 
 **Persistence gate (multi-hour, 2026-08-15).** For each surviving item, the tool

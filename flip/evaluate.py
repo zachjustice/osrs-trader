@@ -97,6 +97,18 @@ PREFILTER_WINDOW_HOURS = 168.0   # hours of history to read from market.db (7d)
 PREFILTER_PASS_FRACTION = 0.5    # keep if good in >= this fraction of data hours
 PREFILTER_MIN_HISTORY_HOURS = 24  # fewer data hours than this -> live-1h fallback
 
+# Missing buy limit gets a safe default, not a hard drop (Change 4, 2026-08-15).
+# ~11% of mapping items (mostly rare teleport scrolls/tablets) carry no `limit`
+# at all. The old prefilter treated "no limit" as "untradeable" and dropped the
+# item outright, which lost real, consistent earners (e.g. the Ardeaglais
+# teleport) purely for a missing field. `limit` is only ever used as a min()
+# cap alongside the Change-3 conservative flow (`cycle_profit`, `size_qty`), so
+# a small default cannot inflate sizing on a thin book — the flow still does
+# the real capping. 100 sits below the median documented limit (150) but well
+# above the low end of documented limits for comparable low-supply items
+# (2-15), so it is a genuinely conservative stand-in, not a generous guess.
+DEFAULT_BUY_LIMIT = 100
+
 # risk-filter thresholds
 MIN_COVERAGE = 0.10              # TRAP: config.py default 0.5, yaml froze 0.10
 MAX_STALENESS_MIN = 60.0         # TRAP: config.py default 30.0, yaml froze 60.0
@@ -219,7 +231,15 @@ def prefilter(mapping: list[dict], one_hour: dict, cfg: Config,
     for item in mapping:
         item_id = item["id"]
         limit = item.get("limit")
-        if item_id in blacklist or not limit or limit <= 0:
+        if item_id in blacklist:
+            continue
+        if not limit:
+            # Missing limit (not a bad/negative one) -> unknown, not
+            # untradeable. Give it the safe default (Change 4) instead of
+            # dropping it; the emitted item carries the default onward so
+            # ItemMeta.limit (cli.py) sees it too.
+            limit = DEFAULT_BUY_LIMIT
+        elif limit <= 0:
             continue
         if item.get("members", False) and not cfg.members:
             continue
@@ -232,7 +252,7 @@ def prefilter(mapping: list[dict], one_hour: dict, cfg: Config,
             extras = _one_hour_gate(item, one_hour, cfg, TAX_RATE)
         if extras is None:
             continue
-        out.append({**item, **extras})
+        out.append({**item, "limit": limit, **extras})
     # If still too many, keep the most edge-rich in gp terms.
     out.sort(key=lambda x: x["edge_flow"], reverse=True)
     return out[:MAX_PREFILTER_ITEMS]

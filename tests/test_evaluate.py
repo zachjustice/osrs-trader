@@ -228,6 +228,51 @@ class TestMultiHourPrefilter:
             self._MAPPING, self._GOOD_1H, frozen_cfg())]
 
 
+class TestPrefilterDefaultBuyLimit:
+    """Change 4 (2026-08-15): a missing `limit` in the mapping is "unknown", not
+    "untradeable" -- the prefilter no longer hard-drops it, it assigns
+    DEFAULT_BUY_LIMIT and lets the item through to the persistence/margin gates
+    like any other. A present-but-invalid (negative) limit still drops."""
+
+    # Clears every other gate: vol=1500 >= MIN_HOURLY_VOLUME, edge_flow ~117k >=
+    # MIN_HOURLY_EDGE_GP, margin 7.8% >= min_net_margin. Mirrors _GOOD in
+    # TestMultiHourPrefilter.
+    _ONE_HOUR = {"77": {"avgHighPrice": 1100, "avgLowPrice": 1000,
+                        "highPriceVolume": 1000, "lowPriceVolume": 500}}
+
+    def test_missing_limit_key_is_kept_with_default(self):
+        mapping = [{"id": 77, "name": "No limit field", "members": True}]
+        out = ev.prefilter(mapping, self._ONE_HOUR, frozen_cfg())
+        assert [c["id"] for c in out] == [77]
+        assert out[0]["limit"] == ev.DEFAULT_BUY_LIMIT
+
+    def test_null_limit_is_kept_with_default(self):
+        mapping = [{"id": 77, "name": "Null limit", "limit": None, "members": True}]
+        out = ev.prefilter(mapping, self._ONE_HOUR, frozen_cfg())
+        assert [c["id"] for c in out] == [77]
+        assert out[0]["limit"] == ev.DEFAULT_BUY_LIMIT
+
+    def test_zero_limit_is_kept_with_default(self):
+        mapping = [{"id": 77, "name": "Zero limit", "limit": 0, "members": True}]
+        out = ev.prefilter(mapping, self._ONE_HOUR, frozen_cfg())
+        assert [c["id"] for c in out] == [77]
+        assert out[0]["limit"] == ev.DEFAULT_BUY_LIMIT
+
+    def test_negative_limit_still_dropped(self):
+        mapping = [{"id": 77, "name": "Negative limit", "limit": -5, "members": True}]
+        assert ev.prefilter(mapping, self._ONE_HOUR, frozen_cfg()) == []
+
+    def test_blacklisted_missing_limit_still_dropped(self):
+        mapping = [{"id": 77, "name": "Blacklisted, no limit", "members": True}]
+        cfg = frozen_cfg(blacklist_ids=[77])
+        assert ev.prefilter(mapping, self._ONE_HOUR, cfg) == []
+
+    def test_present_limit_still_passes_through_unchanged(self):
+        mapping = [{"id": 77, "name": "Has limit", "limit": 250, "members": True}]
+        out = ev.prefilter(mapping, self._ONE_HOUR, frozen_cfg())
+        assert out[0]["limit"] == 250
+
+
 def _load_rows(item_id: int) -> list[dict]:
     if not SNAPSHOT.exists():
         pytest.skip(f"frozen snapshot absent: {SNAPSHOT}")
