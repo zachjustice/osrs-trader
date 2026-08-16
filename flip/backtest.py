@@ -40,7 +40,7 @@ import httpx
 import numpy as np
 
 from .config import Config
-from .estimators import PARTICIPATION, simulate_flip
+from .estimators import REPLAY_FILL_RATE, simulate_flip
 from .evaluate import LOOKBACK_HOURS, ItemMeta, evaluate, prefilter
 from .series import MarketSeries, _vwap_hour
 from .tax import ge_tax
@@ -216,7 +216,7 @@ def _run(series, series_1h_by_id, by_id, cfg, console, end_ts=None, note="", tra
             outcome = simulate_flip(
                 s_event, quote.buy, quote.sell, t0,
                 buy_window_h=cfg.horizon_hours, sell_window_h=cfg.sell_window_hours,
-                qty=quote.qty, participation=PARTICIPATION)
+                qty=quote.qty, participation=REPLAY_FILL_RATE)
             r_pnl = _apply_pnl(item_id, quote.buy, quote.sell, outcome)
             r_bought, r_sold = outcome.bought, outcome.sold
             buy_touched = outcome.buy_touch_ts is not None

@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass
 
 from .config import Config
-from .estimators import PARTICIPATION, simulate_flip
+from .estimators import REPLAY_FILL_RATE, simulate_flip
 from .journal import Journal
 from .series import MarketSeries
 from .store import BUCKET_SECONDS, MarketStore
@@ -77,7 +77,7 @@ def grade_suggestion(sug: dict, series_rows: list[dict], cfg: Config) -> GradedS
 
     outcome = simulate_flip(s, sug["buy_price"], sug["sell_price"], run_ts,
                             buy_window_h=buy_window_h, sell_window_h=sell_window_h,
-                            qty=None, participation=PARTICIPATION)
+                            qty=None, participation=REPLAY_FILL_RATE)
 
     coverage = (outcome.n_present / outcome.n_expected
                 if outcome.n_expected > 0 else 0.0)

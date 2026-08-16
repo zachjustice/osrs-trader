@@ -66,7 +66,7 @@ REMOVED_KEYS: dict[str, str | None] = {
     "min_hourly_volume": "flip.evaluate.MIN_HOURLY_VOLUME",
     "min_hourly_edge_gp": "flip.evaluate.MIN_HOURLY_EDGE_GP",
     "min_edge": "the operator key `min_net_margin` (net take-home margin, after tax)",
-    "participation": "flip.estimators.PARTICIPATION",
+    "participation": "flip.estimators.QUEUE_SHARE (sizing) + REPLAY_FILL_RATE (replay)",
     "impact_free_units": "flip.evaluate.IMPACT_FREE_UNITS",
     "q_grid": "flip.evaluate.Q_GRID",
     "hampel_window": "flip.series.HAMPEL_WINDOW",

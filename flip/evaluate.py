@@ -34,10 +34,9 @@ import numpy as np
 from .config import Config
 from .estimators import (
     _decay,
-    PARTICIPATION,
+    QUEUE_SHARE,
     Estimate,
     RoundTrip,
-    capturable_volume,
     ou_half_life,
     round_trip,
     theil_sen_drift,
@@ -55,10 +54,24 @@ from .tax import ge_tax
 LOOKBACK_HOURS = 24.0            # config.yaml lookback_hours: 24 (== default)
 Q_GRID = (0.10, 0.20, 0.30, 0.40, 0.50)  # absent from yaml -> config.py default
 LEVEL_HALF_LIFE_H = 1.0          # TRAP: config.py default 8.0, yaml froze 1.
-#                                  Weights LEVELS only (the vw_quantile buy/sell
-#                                  price quantiles + sizing flow). Fill
+#                                  Weights the PRICE LEVELS only (the vw_quantile
+#                                  buy/sell price quantiles). Change 3 split the
+#                                  volume flow onto VOLUME_HALF_LIFE_H below. Fill
 #                                  estimators use window-length half-life
 #                                  internally (Phase 1), not this.
+
+# Sizing volume weighting (Change 3, 2026-08-15). The size step measures how much
+# you can buy/sell at your price over the 4h buy window, so it weights recent
+# per-bucket volume with a half-life matched to that window (was folded onto the
+# 1h LEVEL_HALF_LIFE_H, which decayed volume ~4x too fast for a 4h horizon). The
+# flow and its grid normalizer (`_grid_decay_total`) MUST share this half-life.
+VOLUME_HALF_LIFE_H = 4.0         # recency half-life for the sizing volume flow
+# The size step sizes on a CONSERVATIVE (low-quantile) per-bucket capturable
+# volume, not the mean — the mean is a level the market undershoots ~half the
+# time, so sizing on it is inconsistent with the Wilson-LCB fill probabilities.
+# VOLUME_QUANTILE is the low quantile (Q25 ~ "the market beats this in most
+# buckets"); calibrate Q20-vs-Q25 from `flip grade`. See size_qty.
+VOLUME_QUANTILE = 0.25
 IMPACT_FREE_UNITS = 8            # config.yaml impact_free_units: 8 (== default)
 OU_SPARSE_MIN_MIDS = 24          # config.yaml ou_sparse_min_mids: 24 (== default)
 
@@ -90,14 +103,15 @@ MAX_STALENESS_MIN = 60.0         # TRAP: config.py default 30.0, yaml froze 60.0
 MAX_BUCKET_VOLUME_FRAC = 0.30    # absent from yaml -> config.py default
 DRIFT_GUARD_FRAC = 0.5           # absent from yaml -> config.py default
 DRIFT_WINDOW_HOURS = 12.0        # TRAP: config.py default 48.0, yaml froze 12
-# The explicit, named liquidity gate. It gates on `full_flow` (the raw fillable
-# units/horizon on the thinner side — a market measurement), NOT on `qty`. Gating
-# on the flow means a future sizing change cannot silently remove liquidity
-# protection the way qty-derived sizing did. 1.0 is a deliberate no-op: it makes
-# the same accept/reject decision as today's `min_qty` (`qty >= 1`), because
-# `qty` rounds to 0 exactly when `full_flow < 1`. Raising it is a /tune decision
-# and MUST be validated against low-flow high-value gear (Wizard boots, Verac's,
-# divine severance) — those earners have full_flow ~2-6 and must not be zeroed.
+# The explicit, named liquidity gate. It gates on the CONSERVATIVE flow
+# (`full_flow` — the Q25 fillable units/horizon on the thinner side, a market
+# measurement), NOT on `qty`. Gating on the flow means a future sizing change
+# cannot silently remove liquidity protection the way qty-derived sizing did.
+# Change 3 (2026-08-15) moved this gate onto the conservative Q25 flow (was the
+# mean flow): junk with no flow at your price sizes to 0 and is dropped here,
+# while thin high-value gear (Wizard boots, Verac's, divine severance) has a low
+# but nonzero Q25 flow and stays on the board. Raising the 1.0 floor is a /tune
+# decision and MUST be re-validated against those low-flow earners.
 MIN_FILLABLE_FLOW = 1.0
 
 # sell-estimation series policy
@@ -267,10 +281,10 @@ class Quote:
     p_buy: Estimate
     rt: RoundTrip
     slot_hours: float  # horizon/2 + p_sell_lcb*hold + (1-p_sell_lcb)*sell_window
-    # Raw fillable units over the buy window on the thinner side, BEFORE the
-    # participation/impact-free/buy-limit caps that produce `qty`. Read by the
-    # `liquidity` check and shown in the shortlist `Flow` column. Defaulted so
-    # older constructors and `dataclasses.replace` keep working.
+    # Conservative (Q25) fillable units over the buy window on the thinner side,
+    # BEFORE the queue-share/impact-free/buy-limit caps that produce `qty`. Read
+    # by the `liquidity` check and shown in the shortlist `Flow` column.
+    # Defaulted so older constructors and `dataclasses.replace` keep working.
     full_flow: float = 0.0
 
     @property
@@ -367,52 +381,87 @@ def _clean_levels(s5m_clean: MarketSeries, now: float, q: float,
 
 @dataclass(frozen=True)
 class Sizing:
-    """The result of ``size_qty``: the participation/limit-capped ``qty`` plus the
-    raw ``full_flow`` it was derived from. ``full_flow`` is exposed so the
-    ``liquidity`` check can gate on the market measurement directly (not on the
-    capped ``qty``), and so the shortlist can display it."""
+    """The result of ``size_qty``: the queue-share/limit-capped ``qty`` plus the
+    conservative ``full_flow`` it was derived from. ``full_flow`` is exposed so
+    the ``liquidity`` check can gate on the market measurement directly (not on
+    the capped ``qty``), and so the shortlist can display it."""
 
     qty: int
     full_flow: float
 
 
+def _conservative_flow(prices: np.ndarray, vols: np.ndarray, weights: np.ndarray,
+                       level: float, side: Side, w_grid: float,
+                       buckets_in_horizon: float) -> float:
+    """Conservative capturable volume over the buy window on one side (Change 3).
+
+    Takes a LOW quantile (``VOLUME_QUANTILE`` ~ Q25) of the recency-weighted
+    per-bucket volume that traded at-or-better than ``level`` — a per-bucket level
+    the market beats in most active buckets — then scales it to the horizon by the
+    recency-weighted count of active buckets it expects there
+    (``freq * buckets_in_horizon``, where ``freq`` is the capturable weight as a
+    fraction of the full decayed grid ``w_grid``). This is the mean flow's
+    ``capturable_weight / w_grid * buckets_in_horizon`` with the per-bucket MEAN
+    replaced by its Q25 — a conservative haircut (the ``wilson_lower_bound``
+    idea), not the mean the fill probabilities never assume. No flow at ``level``
+    -> 0.0 (the liquidity gate then drops it)."""
+    hit = prices <= level if side is Side.BID else prices >= level
+    v, w = vols[hit], weights[hit]
+    wsum = float(w.sum())
+    if v.sum() <= 0 or wsum <= 0:
+        return 0.0
+    q = vw_quantile(v, w, VOLUME_QUANTILE)   # low per-active-bucket volume
+    freq = wsum / w_grid                     # recency-weighted active fraction
+    return q * freq * buckets_in_horizon
+
+
 def size_qty(s: MarketSeries, buy: int, sell: int, window_h: float,
              now: float, cfg: Config, limit: int | None = None) -> Sizing:
-    """Ports main's sizing EXACTLY (the ONLY producer of ``Quote.qty``).
+    """Size the quote from a CONSERVATIVE volume (Change 3; the ONLY producer of
+    ``Quote.qty``).
 
-    ``capturable_volume`` per side on the CLEANED data with vol*recency
-    (LEVEL_HALF_LIFE_H) weights -> ``min(cap_buy, cap_sell)`` normalized over the
-    horizon by ``grid_decay_total`` (this normalization ABSORBS the deleted
-    ``grid_decay_total`` from main's scoring path) -> participation fraction with
-    the ``impact_free_units`` floor -> GE buy-limit (``limit``; ``None`` = no
-    cap here, applied by the caller) then gold caps (in ``allocate``).
+    ``_conservative_flow`` per side on the CLEANED data with vol*recency
+    (VOLUME_HALF_LIFE_H, matched to the buy window) weights: a low quantile
+    (``VOLUME_QUANTILE`` ~ Q25) of per-bucket capturable volume scaled to the
+    horizon -> ``min(cap_buy, cap_sell)`` (the thinner side) = ``full_flow`` ->
+    ``qty = min(limit, max(QUEUE_SHARE * full_flow, min(full_flow,
+    IMPACT_FREE_UNITS)))``, then gold caps (in ``allocate``). Sizing on the Q25
+    (not the mean) makes the quantity consistent with the Wilson-LCB fill
+    probabilities — both are safe low numbers, so you size a quantity the market
+    actually gives you in most windows.
 
     ``s`` is the CLEANED, lookback-sliced 5m series (the caller passes
-    ``s5m.clean()``). ``window_h`` is the buy window (horizon_hours). This
-    matches main's ``min(cand.limit, flow_qty)`` when ``limit`` is given.
+    ``s5m.clean()``). ``window_h`` is the buy window (horizon_hours).
 
-    NOTE (2026-08-13): the "No flow -> 0" behaviour below is load-bearing as an
-    implicit LIQUIDITY GATE, not just impact control — an item that barely
-    trades at these levels sizes to 0 and is then rejected by the ``min_qty``
-    check, so barely-traded junk (e.g. Topaz ring, 17% ask coverage) never
-    reaches the leaderboard. A brief experiment sizing to the raw buy-limit
-    removed this gate and surfaced exactly that junk; reverted. Keep sizing tied
-    to realized flow.
+    NOTE (2026-08-13, still true): the "No flow -> 0" behaviour is load-bearing as
+    a LIQUIDITY GATE, not just impact control — an item that barely trades at
+    these levels sizes to 0 and is then rejected by the named ``liquidity`` check,
+    so barely-traded junk (e.g. Topaz ring, 17% ask coverage) never reaches the
+    leaderboard. A brief experiment sizing to the raw buy-limit removed this gate
+    and surfaced exactly that junk; reverted. Keep sizing tied to realized flow.
+
+    ``QUEUE_SHARE`` is the share of that conservative flow you win from other
+    players; the ``IMPACT_FREE_UNITS`` floor keeps thin high-value gear at a small
+    usable size below that share (``min(full_flow, IMPACT_FREE_UNITS)``).
     """
     total_buckets = max(int(LOOKBACK_HOURS / BUCKET_5M_HOURS), 1)
     buckets_in_horizon = window_h / BUCKET_5M_HOURS
-    w_grid = _grid_decay_total(total_buckets, BUCKET_5M_HOURS, LEVEL_HALF_LIFE_H)
+    # Volume flow and its grid normalizer share VOLUME_HALF_LIFE_H (Change 3):
+    # both weight per-bucket volume over the buy window, not the 1h price half-life.
+    w_grid = _grid_decay_total(total_buckets, BUCKET_5M_HOURS, VOLUME_HALF_LIFE_H)
 
     bid_p, bid_v, bid_ts = _observed(s.bid, s.bid_vol, s.ts())
     ask_p, ask_v, ask_ts = _observed(s.ask, s.ask_vol, s.ts())
-    w_bid = _decay(bid_ts, now, LEVEL_HALF_LIFE_H)
-    w_ask = _decay(ask_ts, now, LEVEL_HALF_LIFE_H)
-    cap_buy = capturable_volume(bid_p, bid_v * w_bid, buy, Side.BID)
-    cap_sell = capturable_volume(ask_p, ask_v * w_ask, sell, Side.ASK)
-    full_flow = min(cap_buy, cap_sell) / w_grid * buckets_in_horizon
-    # Below impact_free_units, size to the thinner side's FULL capturable flow;
-    # the participation fraction only binds beyond that. No flow -> 0.
-    flow_qty = max(PARTICIPATION * full_flow,
+    w_bid = _decay(bid_ts, now, VOLUME_HALF_LIFE_H)
+    w_ask = _decay(ask_ts, now, VOLUME_HALF_LIFE_H)
+    cap_buy = _conservative_flow(bid_p, bid_v, w_bid, buy, Side.BID, w_grid,
+                                 buckets_in_horizon)
+    cap_sell = _conservative_flow(ask_p, ask_v, w_ask, sell, Side.ASK, w_grid,
+                                  buckets_in_horizon)
+    full_flow = min(cap_buy, cap_sell)
+    # Below impact_free_units, size to the thinner side's FULL conservative flow;
+    # the queue-share fraction only binds beyond that. No flow -> 0.
+    flow_qty = max(QUEUE_SHARE * full_flow,
                    min(full_flow, IMPACT_FREE_UNITS))
     qty = int(min(limit, flow_qty)) if limit is not None else int(flow_qty)
     return Sizing(qty=qty, full_flow=full_flow)

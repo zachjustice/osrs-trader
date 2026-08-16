@@ -31,7 +31,19 @@ from .series import MAD_SCALE, MarketSeries, Side
 
 # --- code constants (were config knobs on main; Rule 4) --------------------
 
-PARTICIPATION = 0.10  # fill-side share of each bucket's volume in simulate_flip
+# The old single `PARTICIPATION` knob meant two different things at once — the
+# share of a bucket's flow you win when SIZING a live quote, and the fill rate
+# the REPLAY (simulate_flip) grants per bucket when scoring history. Change 3
+# (2026-08-15) splits them so each can be calibrated on its own axis:
+#   * QUEUE_SHARE     — sizing: the share of the volume at your price you win
+#                       from other players. Read by evaluate.size_qty. ~0.10-0.20.
+#   * REPLAY_FILL_RATE — replay: the per-bucket fill fraction simulate_flip grants
+#                       in backtest/grade. Kept at the old 0.10 so the replay's
+#                       fill accounting is unchanged by the sizing change.
+# Do NOT reuse QUEUE_SHARE inside simulate_flip (that would couple the sizing
+# calibration to the replay's fill accounting).
+QUEUE_SHARE = 0.15
+REPLAY_FILL_RATE = 0.10
 WILSON_Z = 1.0  # frozen anti-winner's-curse z (NOT a knob) — matches main
 # MAD_SCALE is imported from series.py (single source; used by hampel_mask).
 
@@ -331,7 +343,7 @@ def round_trip(s: MarketSeries, buy: int, sell: int, *, buy_window_h: float,
 def simulate_flip(s: MarketSeries, buy: int, sell: int, t0: float,
                   *, buy_window_h: float, sell_window_h: float,
                   qty: int | None = None,
-                  participation: float = PARTICIPATION) -> Outcome:
+                  participation: float = REPLAY_FILL_RATE) -> Outcome:
     """THE fill event (Rule 2). See the plan's contract comment.
 
     - ``t0`` snaps to the grid via ``index_of``; windows convert to whole

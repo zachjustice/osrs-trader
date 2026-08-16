@@ -738,3 +738,29 @@ overconfident at these sizes, lower impact_free_units before touching
 participation. Known remaining blockers for the operator's other winners:
 mean-reversion gate on sparse series (Verac's, Mind shield) and level
 compression on thin books (divine severance).
+
+---
+
+## 2026-08-15 — Conservative-volume sizing: qty = min(buy_limit, QUEUE_SHARE × Q25) (semantics 6)
+
+Trigger: feedback 2026-08-15 + research report 2026-08-15 (qty on mean flow × flat
+0.10; asymmetric with the Wilson-LCB fill probs; 1h half-life over a 4h window).
+
+Change: flip/evaluate.py size_qty now sizes on a recency-weighted Q25 of per-bucket
+capturable volume (thinner side), scaled to the horizon (new `_conservative_flow`
+helper, constants VOLUME_QUANTILE=0.25 and VOLUME_HALF_LIFE_H=4.0 with the flow's
+grid normalizer on the same half-life; LEVEL_HALF_LIFE_H=1.0 stays on the price
+levels only). Split flip/estimators.py PARTICIPATION into QUEUE_SHARE=0.15 (sizing)
+and REPLAY_FILL_RATE=0.10 (simulate_flip's default; grade.py/backtest.py updated).
+The MIN_FILLABLE_FLOW liquidity gate now reads the conservative Q25 flow (no fixed
+minimum quantity added). config.py REMOVED_KEYS `participation` note points at both
+new constants. SEMANTICS stays 6 (bumped in Change 1).
+
+Validation: pytest 353 passed (size_qty parity-vs-main retired — sizing now diverges
+by design; new TestConservativeSizing covers the Q25 haircut, zero-flow→0, and the
+QUEUE_SHARE/REPLAY split). flip evaluate on the live market.db: Wizard boots
+(full_flow 2.3, qty 2) and Verac's plateskirt (1.7, qty 1) still pass the liquidity
+gate; Topaz ring stays low (6.8, qty 6); Mind rune stays liquid (qty 2314). backtest
+--source db before→after: mean qty filled 63%→68%, mean qty sold 93%→97% — fill rate
+rose toward predicted, as intended (nominal GP/hour falls 3,568→1,115 because
+quantities are sized honestly). Calibrate Q20-vs-Q25 and QUEUE_SHARE from flip grade.

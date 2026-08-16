@@ -240,12 +240,14 @@ class TestQuoteMathParity:
         old = _main_eval(fixture, cfg, now)
         assert new.rejected is None and old.rejected is None
         b = new.best
-        # EXACT: levels (cleaned quantiles), tax/net, and size_qty.
+        # EXACT: levels (cleaned quantiles) and tax/net. `qty` is NO LONGER a
+        # parity value — Change 3 (2026-08-15) re-sizes on a conservative Q25
+        # volume instead of main's mean flow, so it diverges by design (covered
+        # by TestConservativeSizing). Levels/net are untouched by that change.
         assert b.q == old.q
         assert b.buy == old.buy_price
         assert b.sell == old.sell_price
         assert b.net_unit == old.net_unit
-        assert b.qty == old.qty
 
     @pytest.mark.parametrize("fixture", [FIRE_RUNE, MIND_SHIELD])
     def test_point_estimates_exact(self, fixture):
@@ -277,8 +279,12 @@ class TestQuoteMathParity:
         b = new.best
         assert abs(b.p_buy.n_eff - old.n_eff_buy) < 0.05
         assert abs(b.p_buy.lcb - old.p_fill_buy_lcb) < 0.01
-        # e_profit inherits only the tiny buy-lcb divergence.
-        assert abs(b.e_profit - old.e_profit) / max(old.e_profit, 1) < 0.01
+        # PER-UNIT e_profit inherits only the tiny buy-lcb divergence. (Total
+        # e_profit also moves with the Change-3 qty re-sizing, so normalize out
+        # qty to isolate the lcb gap this test is about.)
+        new_per_unit = b.e_profit / b.qty
+        old_per_unit = old.e_profit / old.qty
+        assert abs(new_per_unit - old_per_unit) / max(old_per_unit, 1) < 0.01
 
     def test_shortlist_ordering_matches_golden_items(self):
         """The best quote reproduces main's accept/reject and q selection for
@@ -295,26 +301,61 @@ class TestQuoteMathParity:
 
 
 # ---------------------------------------------------------------------------
-# size_qty vs main's sizing (EXACT — no divergence touches sizing)
+# Change 3 (2026-08-15): conservative-volume sizing. size_qty now sizes on a
+# low quantile (Q25) of per-bucket capturable volume, not main's mean flow, so
+# the qty is NO LONGER a parity value against main.
 # ---------------------------------------------------------------------------
 
-class TestSizeQtyParity:
+class TestConservativeSizing:
     @pytest.mark.parametrize("fixture", [FIRE_RUNE, MIND_SHIELD])
-    def test_size_qty_exact(self, fixture):
+    def test_size_qty_matches_the_chosen_quote(self, fixture):
         cfg = frozen_cfg()
         new, rows, now, s5m = _new_eval(fixture, cfg)
-        old = _main_eval(fixture, cfg, now)
         b = new.best
         # Recompute size_qty directly on the same cleaned/lookback series at the
-        # chosen levels and assert it equals both new.best.qty and main's qty.
+        # chosen levels: it reproduces the Quote's qty AND full_flow (the Sizing
+        # is the sole producer of both).
         cutoff = now - ev.LOOKBACK_HOURS * 3600
         clean = s5m.slice(int(cutoff), int(now)).clean()
         direct = ev.size_qty(clean, b.buy, b.sell, cfg.horizon_hours, now, cfg,
                              limit=fixture[2])
-        # size_qty now returns a Sizing(qty, full_flow); the qty parity is unchanged.
-        assert direct.qty == b.qty == old.qty
-        # full_flow is exposed and mirrored onto the chosen Quote.
+        assert direct.qty == b.qty >= 1
         assert direct.full_flow == b.full_flow > 0
+
+    def test_conservative_flow_is_a_low_quantile_haircut(self):
+        # Hand-checkable: right-skewed per-bucket volumes. The Q25 flow keys off
+        # the LOW quantile (1), never the mean (26.5) — a conservative haircut.
+        from flip.series import Side
+        prices = np.array([100.0, 100.0, 100.0, 100.0])  # all at/under the buy
+        vols = np.array([1.0, 2.0, 3.0, 100.0])          # heavy right tail
+        w = np.ones(4)
+        flow = ev._conservative_flow(prices, vols, w, level=100, side=Side.BID,
+                                     w_grid=4.0, buckets_in_horizon=10.0)
+        # Q25 of the volume = 1, freq = 4/4 = 1 -> 1 * 1 * 10.
+        assert flow == pytest.approx(10.0)
+        mean_flow = float((vols * w).sum()) / 4.0 * 10.0
+        assert flow < mean_flow          # strictly below the mean-based flow
+
+    def test_no_flow_at_level_sizes_to_zero(self):
+        # Every bucket trades ABOVE the buy price -> nothing capturable -> 0.0,
+        # which the liquidity gate then rejects (junk with no flow drops out).
+        from flip.series import Side
+        prices = np.array([200.0, 200.0, 200.0])
+        vols = np.array([5.0, 5.0, 5.0])
+        flow = ev._conservative_flow(prices, vols, np.ones(3), level=100,
+                                     side=Side.BID, w_grid=3.0,
+                                     buckets_in_horizon=10.0)
+        assert flow == 0.0
+
+    def test_sizing_and_replay_fill_rates_are_split(self):
+        # Change 3 split the old single PARTICIPATION knob into two independent
+        # constants; the sizing share must NOT be the replay fill rate.
+        from flip import estimators as est
+        assert est.QUEUE_SHARE != est.REPLAY_FILL_RATE
+        # Volume flow half-life is matched to the buy window, distinct from the
+        # 1h price-level half-life.
+        assert ev.VOLUME_HALF_LIFE_H == frozen_cfg().horizon_hours
+        assert ev.VOLUME_HALF_LIFE_H != ev.LEVEL_HALF_LIFE_H
 
 
 # ---------------------------------------------------------------------------
@@ -339,8 +380,8 @@ class TestLiquidityGate:
         # gate is on full_flow, and locking the knob's behavior for a future /tune.
         monkeypatch.setattr(ev, "MIN_FILLABLE_FLOW", 100.0)
         cfg = frozen_cfg()
-        fr, *_ = _new_eval(FIRE_RUNE, cfg)      # full_flow ~2.9M -> passes
-        ms, *_ = _new_eval(MIND_SHIELD, cfg)    # full_flow ~6.2  -> rejects
+        fr, *_ = _new_eval(FIRE_RUNE, cfg)      # conservative flow ~412k -> passes
+        ms, *_ = _new_eval(MIND_SHIELD, cfg)    # conservative flow ~4.5  -> rejects
         assert fr.rejected is None
         assert ms.best.full_flow < 100.0
         assert ms.rejected == "liquidity"

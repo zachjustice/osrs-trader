@@ -10,7 +10,7 @@ import pytest
 
 from flip.backtest import _aggregate_1h, _apply_pnl, _run, run_backtest
 from flip.config import Config
-from flip.estimators import PARTICIPATION, simulate_flip
+from flip.estimators import REPLAY_FILL_RATE, simulate_flip
 from flip.series import MarketSeries
 from flip.store import BUCKET_SECONDS, MarketStore
 
@@ -163,7 +163,7 @@ class TestSimulateFlipIsTheOnlyFillWalker:
         ask_vol[5] = 30.0  # participation 0.10 -> 3 units sold, 2 leftover
         s = MarketSeries(base_ts, BUCKET_SECONDS, bid, ask, bid_vol, ask_vol)
         outcome = simulate_flip(s, 100, 110, base_ts, buy_window_h=4.0, sell_window_h=4.0, qty=5,
-                                participation=PARTICIPATION)
+                                participation=REPLAY_FILL_RATE)
         assert outcome.bought == 5
         assert outcome.sold == 3
         assert outcome.exit_bid is None  # no raw bid observed in the sell window

@@ -171,3 +171,13 @@ earners (Verac's 2.40M, Mind shield 1.19M, Wizard boots 842k, divine severance
 one dying at `min_qty` with qty=0: `participation × one horizon of unit flow`
 rounds to zero for items that trade a few units per hour, even though their
 buy limits (8–70) are exactly the sizes I actually fill.
+
+## 2026-08-15 — The size step buys the average volume, not a safe volume
+Retro-driven, informed by the 2026-08-15 research report. size_qty sizes qty on the
+MEAN capturable volume × a flat 0.10 — a number the market undershoots ~half the
+time — while p_buy/p_sell use a Wilson LCB (a safe low number). The two sides are
+inconsistent. Snakeskin bandana qty 27 vs 125 limit; Draynor tablet qty 8 vs 10,000
+limit. Fix: size on a Q25 conservative volume (the shared volume definition); split
+PARTICIPATION into QUEUE_SHARE (sizing) and a separate replay fill rate; gate
+liquidity on the conservative volume, not a fixed minimum quantity; use a ~4h
+half-life for the volume flow.
