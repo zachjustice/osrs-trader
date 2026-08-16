@@ -265,11 +265,16 @@ def _run(series, series_1h_by_id, by_id, cfg, console, end_ts=None, note="", tra
 
 async def _run_api(cfg: Config, console, top_n: int, end_ts: int | None, trace: bool = False):
     from .api import ApiClient
+    from .store import MarketStore
 
     api = ApiClient(cfg.cache_dir, cfg.user_agent, cfg.concurrency)
     async with httpx.AsyncClient() as client:
         mapping, one_hour = await asyncio.gather(api.mapping(client), api.one_hour(client))
-        universe = prefilter(mapping, one_hour, cfg)[:top_n]
+        # Same multi-hour persistence prefilter as `flip run` (Change 1): the
+        # window of recent market.db hours selects the replay universe, with the
+        # live /1h gate as the thin-history fallback.
+        with MarketStore(cfg.db_path) as store:
+            universe = prefilter(mapping, one_hour, cfg, store=store)[:top_n]
         console.print(f"[dim]Backtesting {len(universe)} items over the API's 1h history "
                       f"(and shallow 5m history) …[/dim]")
         raw = await api.fetch_all_timeseries(

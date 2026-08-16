@@ -16,6 +16,14 @@ the recency weighting is chasing a spike.
 
 ---
 
+## 2026-08-15 — The prefilter judges items on one noisy hour
+Retro-driven. Over 7 days, the recommended items passed the prefilter in a median of
+only 50% of hours; 25% passed in under 30% of hours (picked on a lucky hour). 95
+never-recommended items passed more reliably than the median recommendation. Example
+misses: Draynor manor teleport (tablet), Zombie helmet, Apples(5). Cause: the
+prefilter reads one 1h snapshot, so persistent edge is invisible. Judge persistence
+over many recent hours from market.db, with a live-1h fallback for thin coverage.
+
 ## 2026-08-14 — Harden the liquidity gate: make it explicit, named, and un-buriable
 Retro-driven hardening (not a suggestion report). After the buy-limit/junk episode
 the operator asked to make the implicit liquidity protection first-class. A

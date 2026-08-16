@@ -57,15 +57,36 @@ No key required. Send a descriptive `User-Agent` (e.g. `flip-research/1.0 - cont
 
 ### 2.1 Coarse prefilter (cheap, on the full market)
 
-Keep an item only if all hold:
+The prefilter admits an item only if it is *persistently* worth a close look, not
+just worth one right now. It first drops items on structural grounds:
 - Tradeable, and `members` matches the operator's account type.
 - `limit` (buy limit) is not null and > 0.
-- Combined 1h volume ≥ `min_hourly_volume` (default **50 units**, both sides summed).
-- Net take-home margin `(high - low - high×tax_rate) / low` ≥ `min_net_margin` (operator key, default **2%**): after-tax profit as a share of the buy price — the "final % number," not the pre-tax gross spread.
-- `buy_limit × low` ≤ `available_gold` × `max_position_frac` (default 0.35) — i.e. the item can absorb a meaningful, but not reckless, share of capital.
 - Not on the manipulation blacklist (§5).
 
-This is a *loose* filter; it only exists to cut the timeseries fetches down to a manageable number.
+**Persistence gate (multi-hour, 2026-08-15).** For each surviving item, the tool
+reads the last `PREFILTER_WINDOW_HOURS` (default **168h**) of hourly history from
+`data/market.db` (5m buckets rolled up to per-hour VWAP levels + summed volume via
+`MarketStore.hourly_metrics`). It applies the **per-hour** gate — combined volume ≥
+`MIN_HOURLY_VOLUME` (default **5**), gross edge flowing per hour `volume × (high −
+low − high×tax_rate)` ≥ `MIN_HOURLY_EDGE_GP` (default **25,000 gp**), and net
+take-home margin `(high − low − high×tax_rate) / low` ≥ `min_net_margin` (operator
+key, default **2%**; the "final % number," not the pre-tax gross spread) — to every
+hour, and keeps the item if it cleared that gate in at least `PREFILTER_PASS_FRACTION`
+(default **0.5**) of the hours it has data for. Judging the median/pass-fraction of
+many hours instead of one snapshot means a single quiet hour can't hide a
+consistently-good item, and a single lucky hour can't admit a usually-bad one
+(retro evidence: recommended items historically passed a one-hour prefilter in a
+median of only 50% of hours).
+
+**Thin-history fallback.** An item with fewer than `PREFILTER_MIN_HISTORY_HOURS`
+(default **24h**) of data in the window — and every item when no market store is
+supplied (`flip explain`, tests, a cold DB) — is judged by the original
+single-snapshot `/1h` gate (the same volume/edge-flow/margin thresholds on the live
+`/1h` bucket). Short history never drops an item on its own.
+
+If more than `MAX_PREFILTER_ITEMS` (default **200**) survive, keep the most
+edge-rich by representative (median) hourly edge-flow. This is a *loose* filter; it
+only exists to cut the timeseries fetches down to a manageable number.
 
 ### 2.2 Cleaning the timeseries
 

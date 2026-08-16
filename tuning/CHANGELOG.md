@@ -19,6 +19,50 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-08-15 — Prefilter uses a multi-hour history, not one snapshot (semantics 6)
+
+Trigger: feedback 2026-08-15 (prefilter pass-rate median 50% among recommended
+items; 25% passed in <30% of hours — lucky-hour picks; 95 never-recommended items
+passed more reliably than the median recommendation). Named misses: Draynor manor
+teleport (tablet), Zombie helmet, Apples(5).
+
+Change: `flip/evaluate.py` `prefilter` takes a `store` (MarketStore) argument and,
+for any item with at least `PREFILTER_MIN_HISTORY_HOURS` (24) of data in the last
+`PREFILTER_WINDOW_HOURS` (168), gates on the PERSISTENCE of its hourly gates —
+volume, edge-flow, and net margin — keeping it if it cleared them in at least
+`PREFILTER_PASS_FRACTION` (0.5) of the hours it has data for. Items with thin
+history, and every item when no store is supplied (`flip explain`, tests, a cold
+DB), fall back to the original single-snapshot `/1h` gate; short history never drops
+an item on its own. The per-hour gate is factored into `_hour_gate` and shared by
+both paths, so the thresholds stay identical. New `flip/store.py` `hourly_metrics`
+rolls the 5m grid up to per-hour `(ask_vwap, bid_vwap, volume)` in one SQL scan.
+Both callers updated: `flip/cli.py` (`_run_pipeline`) and `flip/backtest.py`
+(`_run_api`) open `MarketStore(cfg.db_path)` and pass it. Window/pass-fraction/
+min-hours are named constants in `flip/evaluate.py`. Bumped `SEMANTICS` 5 → 6
+(`flip/cli.py`) — this change lands first, so the bump ships here; `flip grade`
+won't blend pre/post-change strata.
+
+Validation: `uv run pytest` 341 → **350 passed** (+9: 6 `TestMultiHourPrefilter`
+covering persistent-kept / lucky-hour-cut-despite-good-snapshot / exactly-at-
+pass-fraction / thin-history-1h-fallback / thin+no-snapshot-dropped / no-store-
+preserves-old-behavior, plus 3 `TestHourlyMetrics` for the 5m→1h VWAP rollup).
+Prefilter admit-set diff on live `/mapping`+`/1h` against the real `market.db`
+(4,652 mapping items; 3,762 have ≥24h history in the 168h window): old 1h-only
+admits 200, new multi-hour admits 195 (both truncated at `MAX_PREFILTER_ITEMS`
+200), but the composition shifts by **128 in / 133 out** — 128 persistent items the
+1h-only gate missed now surface (incl. Mind shield, Fire rune, Headless arrow),
+133 lucky-hour items drop. All three named misses flip from `old_admit=False` to
+`new_admit=True` (each 169h history). `flip explain "Draynor manor teleport
+(tablet)"` confirms it now clears the prefilter and reaches scoring (its residual
+`min_profit`/`divergence` rejections are the targets of Changes 2–5, not the
+prefilter). db-source backtest not used here on purpose — it skips the prefilter
+(shared rule), so it cannot see this change.
+
+Watch: `PREFILTER_PASS_FRACTION` (0.5) and `PREFILTER_MIN_HISTORY_HOURS` (24) are
+the levers if the new admit set proves too loose/strict; re-run the admit-set diff
+and, once semantics-6 rows age past `horizon + sell_window`, `flip grade` per
+semantics 6 to confirm the newly-surfaced persistent items actually fill.
+
 ## 2026-08-14 — Explicit, un-buriable liquidity gate (no-op floor) + journaling/output hardening
 
 Trigger: retro + feedback 2026-08-14. The retro found liquidity protection was an

@@ -10,6 +10,59 @@ decision-support: the user places buy/sell offers by hand. `PLAN.md` is the
 canonical spec of the model (data source, pipeline stages, tax rules, output
 format) — read it before changing scoring/filtering logic.
 
+## Key terms
+
+**Slot.** A slot is one Grand Exchange trade space. The user has a fixed,
+small number of slots. Slots are the bottleneck, not gold. This is why the
+tool ranks by `gp/slot-hr` instead of by raw profit.
+
+**buy_limit.** The buy limit is the largest number of one item you can buy
+in a rolling 4-hour window. Selling has no limit. The buy limit caps the
+units the tool sizes into a suggestion.
+
+**gp/slot-hr.** This is gold for each slot for each hour. It is the main
+ranking value. The tool sorts the shortlist by this value, not by profit
+per flip.
+
+**Margin / net_unit.** Margin is the after-tax gold you make on one unit.
+`net_unit` is the same value expressed per unit, in gold. `min_net_margin`
+expresses this as a fraction of the buy price.
+
+**Prefilter.** The prefilter is the first, cheap check the tool runs on
+every item. It removes items that are not worth a close look, before the
+tool spends time on full price history and scoring.
+
+**Horizon / buy window.** The horizon is the buy window. It is the time the
+tool allows for a buy order to fill. The tool estimates the chance a buy
+order fills within this window.
+
+**Sell window.** The sell window is the time the tool allows for a sell
+order to fill, after the buy order fills. The tool estimates the chance a
+sell order fills within this window.
+
+**Tax.** Tax is the Grand Exchange sale tax. The tool subtracts it from the
+sell price before it computes margin and profit. Tax rules live in
+`tax.py`.
+
+**Shortlist.** The shortlist is the ranked list of items the tool prints
+after every rule passes. It holds up to `shortlist_size` items, sorted by
+`gp/slot-hr`.
+
+**Capturable volume / full_flow.** Capturable volume is the volume the tool
+thinks you could buy or sell at your price over the buy window. Today the
+code computes this as `full_flow`, a recency-weighted mean.
+
+**queue_share.** Queue-share is the share of the volume at your price that
+you win from other players. This is a proposed rename of the current
+`PARTICIPATION` constant, in `plans/strategic-misses-tuning.md`. It is not
+yet in the code.
+
+**conservative_flow.** Conservative flow is a safe, low estimate of
+capturable volume. It uses a low quantile (about Q25), a level the market
+beats in most windows. This is proposed in
+`plans/strategic-misses-tuning.md`, as a replacement for the mean
+`full_flow`. It is not yet in the code.
+
 ## Commands
 
 ```sh
@@ -49,12 +102,16 @@ The tool gets price data from the OSRS Wiki API. It gets three things: the
 item list, the latest prices, and one hour of price history for each item.
 
 The tool then runs a cheap first check on every item. This check is the
-prefilter. The check looks only at one hour of data. The check rejects an
-item if the item did not trade enough volume in the last hour. The check
-also rejects an item if the price gap between buy and sell is too small. For
-example, the check rejects an item if it traded fewer than 5 units in the
-last hour. This check keeps the next, more expensive steps fast. Only items
-that pass the prefilter move to the next step.
+prefilter. The check reads a history of recent hours from `data/market.db`
+(about the last week) and keeps an item only if it was good in most of those
+hours. "Good" means the hour cleared the same gates as before: enough volume,
+enough edge flowing per hour, and enough after-tax margin. Judging many hours
+instead of one means a single quiet hour cannot hide an item that is good
+most of the time, and a single lucky hour cannot admit one that usually is
+not. If `market.db` has too little history for an item, the tool falls back to
+the old one-hour check on that item, so short history never drops an item on
+its own. This check keeps the next, more expensive steps fast. Only items that
+pass the prefilter move to the next step.
 
 For each item that passes the prefilter, the tool gets full price history.
 The tool then cleans the price data. Cleaning removes bad price spikes. A

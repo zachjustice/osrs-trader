@@ -137,3 +137,50 @@ class TestDerivedVsSnapshotDivergence8:
             derived = store.derived_coverage_summary()["window_count"]
             assert derived == 2783
             assert LEGACY_WINDOW_COUNT - derived == 3
+
+
+class TestHourlyMetrics:
+    """`hourly_metrics` rolls the 5m grid up to per-hour (ask_vwap, bid_vwap,
+    volume) tuples for the multi-hour prefilter (Change 1, 2026-08-15)."""
+
+    def test_rolls_5m_into_hours_with_vwap_and_volume(self, tmp_path):
+        db = str(tmp_path / "m.db")
+        hour = BASE_TS - (BASE_TS % 3600)
+        with MarketStore(db) as store:
+            # Two 5m buckets in the same hour: ask VWAP is volume-weighted,
+            # bid VWAP likewise; volume is both sides summed over the hour.
+            store.insert_window(hour, {
+                "1": {"avgHighPrice": 100, "avgLowPrice": 90,
+                      "highPriceVolume": 10, "lowPriceVolume": 5}})
+            store.insert_window(hour + 300, {
+                "1": {"avgHighPrice": 120, "avgLowPrice": 80,
+                      "highPriceVolume": 30, "lowPriceVolume": 15}})
+            out = store.hourly_metrics(hour, hour + 3600)
+        assert list(out) == [1]
+        (high, low, vol), = out[1]
+        # ask VWAP = (100*10 + 120*30) / 40 = 115; bid VWAP = (90*5 + 80*15)/20 = 82.5
+        assert high == pytest.approx(115.0)
+        assert low == pytest.approx(82.5)
+        assert vol == 60  # 10+5 + 30+15
+
+    def test_one_sided_hour_yields_none_for_the_absent_side(self, tmp_path):
+        db = str(tmp_path / "m.db")
+        hour = BASE_TS - (BASE_TS % 3600)
+        with MarketStore(db) as store:
+            store.insert_window(hour, {
+                "1": {"avgHighPrice": 100, "avgLowPrice": None,
+                      "highPriceVolume": 7, "lowPriceVolume": 0}})
+            out = store.hourly_metrics(hour, hour + 3600)
+        (high, low, vol), = out[1]
+        assert high == pytest.approx(100.0)
+        assert low is None
+        assert vol == 7
+
+    def test_only_hours_with_data_appear(self, tmp_path):
+        db = str(tmp_path / "m.db")
+        h0 = BASE_TS - (BASE_TS % 3600)
+        with MarketStore(db) as store:
+            store.insert_window(h0, _win())              # hour 0
+            store.insert_window(h0 + 2 * 3600, _win())   # hour 2 (hour 1 empty)
+            out = store.hourly_metrics(h0, h0 + 3 * 3600)
+        assert len(out[1]) == 2  # only the two hours with data

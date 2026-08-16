@@ -123,6 +123,73 @@ class TestPrefilterNetMargin:
         assert 999 in self._ids(frozen_cfg(min_net_margin=0.005))
 
 
+class _FakeStore:
+    """Duck-typed MarketStore for the multi-hour prefilter: returns a fixed
+    `{item_id: [(high, low, vol), ...]}` from `hourly_metrics`, ignoring the
+    window args (the prefilter only reads the returned rows)."""
+
+    def __init__(self, hourly):
+        self._hourly = hourly
+
+    def hourly_metrics(self, start_ts, end_ts, item_ids=None):
+        return self._hourly
+
+
+class TestMultiHourPrefilter:
+    """Change 1 (2026-08-15): with a market store, the prefilter judges an item's
+    persistence over a window of recent hours instead of one live /1h snapshot."""
+
+    # A passing hour: high=1100/low=1000/vol=1500 -> edge_gp=78, edge_flow=117k
+    # (>= MIN_HOURLY_EDGE_GP 25k), margin 7.8% (>= 2%), vol 1500 (>= 5).
+    _GOOD = (1100, 1000, 1500)
+    # A failing hour: thin volume, no capturable edge-flow.
+    _BAD = (1100, 1000, 1)
+    _MAPPING = [{"id": 42, "name": "Persistent", "limit": 100, "members": True}]
+    # A live /1h snapshot that WOULD pass the single-snapshot gate on its own.
+    _GOOD_1H = {"42": {"avgHighPrice": 1100, "avgLowPrice": 1000,
+                       "highPriceVolume": 1000, "lowPriceVolume": 500}}
+
+    def _ids(self, cfg, store, one_hour=None):
+        oh = self._GOOD_1H if one_hour is None else one_hour
+        return [c["id"] for c in ev.prefilter(self._MAPPING, oh, cfg, store=store)]
+
+    def test_persistent_item_kept(self):
+        store = _FakeStore({42: [self._GOOD] * 100})
+        assert 42 in self._ids(frozen_cfg(), store)
+
+    def test_lucky_hour_item_cut_despite_good_snapshot(self):
+        # Good in only 10 of 100 hours (< PREFILTER_PASS_FRACTION) -> cut, even
+        # though its live /1h snapshot alone would sail through the old gate.
+        store = _FakeStore({42: [self._GOOD] * 10 + [self._BAD] * 90})
+        assert 42 not in self._ids(frozen_cfg(), store)
+        # Prove the fallback gate WOULD have admitted it (regression on the miss).
+        assert 42 in [c["id"] for c in ev.prefilter(
+            self._MAPPING, self._GOOD_1H, frozen_cfg())]  # no store -> 1h path
+
+    def test_exactly_pass_fraction_is_kept(self):
+        # 50/100 good == PREFILTER_PASS_FRACTION (0.5); the gate is `>=`.
+        store = _FakeStore({42: [self._GOOD] * 50 + [self._BAD] * 50})
+        assert 42 in self._ids(frozen_cfg(), store)
+
+    def test_thin_history_falls_back_to_live_1h(self):
+        # Only 10 hours of data (< PREFILTER_MIN_HISTORY_HOURS 24) -> the store
+        # rows are ignored and the live /1h gate decides. Here the store rows are
+        # ALL bad but the 1h snapshot is good, so the fallback keeps it.
+        store = _FakeStore({42: [self._BAD] * 10})
+        assert 42 in self._ids(frozen_cfg(), store)
+
+    def test_thin_history_with_no_snapshot_is_dropped_not_crashed(self):
+        # Thin history AND absent from the live snapshot -> fallback finds no /1h
+        # row and drops it (short history alone never keeps it, never crashes).
+        store = _FakeStore({42: [self._BAD] * 10})
+        assert self._ids(frozen_cfg(), store, one_hour={}) == []
+
+    def test_no_store_preserves_single_snapshot_behavior(self):
+        # store=None routes every item through the original gate unchanged.
+        assert 42 in [c["id"] for c in ev.prefilter(
+            self._MAPPING, self._GOOD_1H, frozen_cfg())]
+
+
 def _load_rows(item_id: int) -> list[dict]:
     if not SNAPSHOT.exists():
         pytest.skip(f"frozen snapshot absent: {SNAPSHOT}")

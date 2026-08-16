@@ -43,8 +43,10 @@ console = Console()
 # Bumped whenever a journaled column's *meaning* changes (Definitions,
 # plans/rewrite.md). The rewrite ships semantics 5 (history: 1 = pre-overhaul,
 # 2 = Phase 1 conditional p_sell, 3 = Phase 2 LCB columns, 4 = Phase 3 sell
-# window). `flip run` journals every new row under this version.
-SEMANTICS = 5
+# window). `flip run` journals every new row under this version. 6 = the
+# strategic-misses tuning (Change 1: multi-hour persistence prefilter — which
+# items reach the shortlist changed, so old and new rows must not be blended).
+SEMANTICS = 6
 
 
 def _config(config_path: str | None, gold: int | None, slots: int | None,
@@ -67,7 +69,10 @@ async def _run_pipeline(cfg: Config):
     async with httpx.AsyncClient() as client:
         mapping, latest, one_hour = await asyncio.gather(
             api.mapping(client), api.latest(client), api.one_hour(client))
-        candidates_meta = prefilter(mapping, one_hour, cfg)
+        # Judge the prefilter over a window of recent hours from market.db
+        # (Change 1), falling back to the live /1h gate for thin-history items.
+        with MarketStore(cfg.db_path) as store:
+            candidates_meta = prefilter(mapping, one_hour, cfg, store=store)
         console.print(f"[dim]Prefilter: {len(mapping)} items → {len(candidates_meta)}; "
                       f"fetching timeseries…[/dim]")
         holding_ids = [h.id for h in cfg.holdings]

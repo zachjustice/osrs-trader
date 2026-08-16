@@ -161,6 +161,45 @@ class MarketStore:
             })
         return out
 
+    def hourly_metrics(
+        self, start_ts: int, end_ts: int, item_ids: list[int] | None = None
+    ) -> dict[int, list[tuple[float | None, float | None, int]]]:
+        """Per-item, per-hour ``(ask_vwap, bid_vwap, volume)`` over
+        ``[start_ts, end_ts]``, rolling the 5-minute grid up to whole hours.
+
+        Used by the multi-hour prefilter (Change 1, 2026-08-15): it judges an
+        item's persistence over a window of recent hours instead of one live
+        ``/1h`` snapshot. The VWAP per side is ``Σ(price·vol)/Σ(vol)`` over the
+        hour's buckets (a side with no trades that hour yields ``None``); volume
+        is both sides summed. The 5m→1h aggregation runs in SQL so the whole
+        market's window is one grouped scan, not thousands of Python rollups.
+        Only hours that actually have data appear (the caller counts them as the
+        item's history depth and falls back to the live 1h gate below its
+        ``PREFILTER_MIN_HISTORY_HOURS`` floor)."""
+        query = """SELECT item_id,
+                          ts - (ts % 3600) AS hour,
+                          SUM(high_price_volume) AS hv,
+                          SUM(low_price_volume) AS lv,
+                          SUM(avg_high_price * high_price_volume) AS hp_wsum,
+                          SUM(avg_low_price * low_price_volume) AS lp_wsum
+                   FROM five_minute
+                   WHERE ts BETWEEN ? AND ?"""
+        params: list = [start_ts, end_ts]
+        if item_ids is not None:
+            placeholders = ",".join("?" for _ in item_ids)
+            query += f" AND item_id IN ({placeholders})"
+            params.extend(item_ids)
+        query += " GROUP BY item_id, hour ORDER BY item_id ASC, hour ASC"
+        cur = self.conn.execute(query, params)
+        out: dict[int, list[tuple[float | None, float | None, int]]] = {}
+        for item_id, _hour, hv, lv, hp_wsum, lp_wsum in cur.fetchall():
+            hv = hv or 0
+            lv = lv or 0
+            high = hp_wsum / hv if hv and hp_wsum is not None else None
+            low = lp_wsum / lv if lv and lp_wsum is not None else None
+            out.setdefault(item_id, []).append((high, low, hv + lv))
+        return out
+
     def top_items_by_volume(self, start_ts: int, end_ts: int, n: int) -> list[int]:
         cur = self.conn.execute(
             """SELECT item_id, SUM(high_price_volume + low_price_volume) AS vol

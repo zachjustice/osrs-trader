@@ -70,6 +70,20 @@ MIN_HOURLY_VOLUME = 5            # config.yaml min_hourly_volume: 5 (== default)
 MIN_HOURLY_EDGE_GP = 25_000      # TRAP: config.py default 5_000, yaml froze 25_000
 MAX_PREFILTER_ITEMS = 200        # absent from yaml -> config.py default
 
+# Multi-hour prefilter window (Change 1, 2026-08-15). The prefilter judges an
+# item's PERSISTENCE over a window of recent hours read from market.db, not one
+# live /1h snapshot — one quiet hour can no longer hide an item that is good most
+# of the time, and one lucky hour can no longer admit one that usually is not.
+# An item is kept if it cleared the per-hour gates (volume, edge-flow, net
+# margin) in at least PREFILTER_PASS_FRACTION of the hours it has data for,
+# judged only once it has at least PREFILTER_MIN_HISTORY_HOURS of data in the
+# window. Below that (or when no market store is supplied — e.g. `flip explain`,
+# or a cold DB) it falls back to the live 1h gate, so short history never drops
+# an item on its own. See tuning/CHANGELOG.md 2026-08-15 + PLAN.md §2.1.
+PREFILTER_WINDOW_HOURS = 168.0   # hours of history to read from market.db (7d)
+PREFILTER_PASS_FRACTION = 0.5    # keep if good in >= this fraction of data hours
+PREFILTER_MIN_HISTORY_HOURS = 24  # fewer data hours than this -> live-1h fallback
+
 # risk-filter thresholds
 MIN_COVERAGE = 0.10              # TRAP: config.py default 0.5, yaml froze 0.10
 MAX_STALENESS_MIN = 60.0         # TRAP: config.py default 30.0, yaml froze 60.0
@@ -108,9 +122,83 @@ BUCKET_5M_SECONDS = 300
 # subsumed by `allocate`'s budget scale-down, so the prefilter drops just the
 # neutralized comparison, not the item.
 
-def prefilter(mapping: list[dict], one_hour: dict, cfg: Config) -> list[dict]:
-    """Coarse cut of the full market down to items worth a timeseries fetch."""
+def _hour_gate(high, low, vol, cfg: Config, tax_rate: float):
+    """Evaluate one hour's VWAP levels against the prefilter gates. Returns
+    ``(spread, edge_flow, passes)``.
+
+    ``high``/``low`` are the ask/bid VWAP for the hour (either may be ``None``
+    when that side did not trade). A one-sided or non-positive hour is
+    untradeable and never passes. The gate is identical to the old
+    single-snapshot prefilter (volume ``>= MIN_HOURLY_VOLUME``, edge-flow
+    ``>= MIN_HOURLY_EDGE_GP``, net margin ``>= cfg.min_net_margin``), just
+    factored out so it can be applied per hour to measure persistence."""
+    if not high or not low or low <= 0:
+        return 0.0, 0.0, False
+    edge_gp = high - low - high * tax_rate
+    edge_flow = vol * edge_gp
+    margin = edge_gp / low
+    passes = (vol >= MIN_HOURLY_VOLUME
+              and edge_flow >= MIN_HOURLY_EDGE_GP
+              and margin >= cfg.min_net_margin)
+    return (high - low) / low, edge_flow, passes
+
+
+def _one_hour_gate(item: dict, one_hour: dict, cfg: Config, tax_rate: float):
+    """The original single-snapshot gate. Returns the emit-dict extras (spread_1h,
+    vol_1h, edge_flow) if the item passes, else ``None``. Used both as the live
+    path (no market store) and as the thin-history fallback (Change 1)."""
+    h = one_hour.get(str(item["id"]))
+    if not h:
+        return None
+    high, low = h.get("avgHighPrice"), h.get("avgLowPrice")
+    vol = (h.get("highPriceVolume") or 0) + (h.get("lowPriceVolume") or 0)
+    spread, edge_flow, passes = _hour_gate(high, low, vol, cfg, tax_rate)
+    if not passes:
+        return None
+    return {"spread_1h": spread, "vol_1h": vol, "edge_flow": edge_flow}
+
+
+def _multi_hour_gate(rows: list, cfg: Config, tax_rate: float):
+    """Persistence gate over a window of hourly ``(high, low, vol)`` tuples read
+    from market.db. Keep the item if it cleared the per-hour gates (volume,
+    edge-flow, net margin) in at least PREFILTER_PASS_FRACTION of the hours it has
+    data for. Returns the emit-dict extras (median hourly spread/vol/edge_flow, so
+    the MAX_PREFILTER_ITEMS truncation still ranks by representative edge) if it
+    passes, else ``None``. The caller only routes here once ``len(rows) >=
+    PREFILTER_MIN_HISTORY_HOURS``, so ``rows`` is never empty."""
+    edge_flows, vols, spreads, passes = [], [], [], 0
+    for high, low, vol in rows:
+        spread, edge_flow, ok = _hour_gate(high, low, vol, cfg, tax_rate)
+        edge_flows.append(edge_flow)
+        vols.append(vol)
+        spreads.append(spread)
+        if ok:
+            passes += 1
+    if passes / len(rows) < PREFILTER_PASS_FRACTION:
+        return None
+    return {"spread_1h": float(np.median(spreads)),
+            "vol_1h": float(np.median(vols)),
+            "edge_flow": float(np.median(edge_flows))}
+
+
+def prefilter(mapping: list[dict], one_hour: dict, cfg: Config,
+              store=None, now: float | None = None) -> list[dict]:
+    """Coarse cut of the full market down to items worth a timeseries fetch.
+
+    Change 1 (2026-08-15): when a ``store`` (MarketStore) is given, an item with
+    at least PREFILTER_MIN_HISTORY_HOURS of history in the last
+    PREFILTER_WINDOW_HOURS is judged on the PERSISTENCE of its hourly gates
+    (median/pass-fraction) rather than one live ``/1h`` snapshot; items with thin
+    history — and every item when no store is supplied (`flip explain`, tests) —
+    fall back to the original single-snapshot gate. Short history never drops an
+    item on its own."""
     from .tax import TAX_RATE
+
+    now = now if now is not None else time.time()
+    hourly: dict = {}
+    if store is not None:
+        start = int(now - PREFILTER_WINDOW_HOURS * 3600)
+        hourly = store.hourly_metrics(start, int(now))
 
     out = []
     blacklist = set(cfg.blacklist_ids)
@@ -121,28 +209,16 @@ def prefilter(mapping: list[dict], one_hour: dict, cfg: Config) -> list[dict]:
             continue
         if item.get("members", False) and not cfg.members:
             continue
-        h = one_hour.get(str(item_id))
-        if not h:
+        rows = hourly.get(item_id)
+        if rows is not None and len(rows) >= PREFILTER_MIN_HISTORY_HOURS:
+            extras = _multi_hour_gate(rows, cfg, TAX_RATE)
+        else:
+            # Thin (or absent) market-db history -> the live single-snapshot gate.
+            # Do NOT drop an item merely because its history is short.
+            extras = _one_hour_gate(item, one_hour, cfg, TAX_RATE)
+        if extras is None:
             continue
-        high, low = h.get("avgHighPrice"), h.get("avgLowPrice")
-        vol = (h.get("highPriceVolume") or 0) + (h.get("lowPriceVolume") or 0)
-        if not high or not low or low <= 0:
-            continue
-        if vol < MIN_HOURLY_VOLUME:
-            continue
-        # Gate on gp of gross edge flowing per hour, not raw volume: a 25%-spread
-        # item trading 15/h carries far more capturable edge than a 2%-spread
-        # item trading 500/h.
-        edge_gp = high - low - high * TAX_RATE
-        if vol * edge_gp < MIN_HOURLY_EDGE_GP:
-            continue
-        # Net take-home margin: after-tax profit as a fraction of capital
-        # deployed (buy price). This is the operator-set floor — the "final %
-        # number" — not the pre-tax gross spread.
-        if edge_gp / low < cfg.min_net_margin:
-            continue
-        out.append({**item, "spread_1h": (high - low) / low, "vol_1h": vol,
-                    "edge_flow": vol * edge_gp})
+        out.append({**item, **extras})
     # If still too many, keep the most edge-rich in gp terms.
     out.sort(key=lambda x: x["edge_flow"], reverse=True)
     return out[:MAX_PREFILTER_ITEMS]
