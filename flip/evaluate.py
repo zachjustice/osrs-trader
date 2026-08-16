@@ -171,8 +171,10 @@ def _hour_gate(high, low, vol, cfg: Config, tax_rate: float):
 
 def _one_hour_gate(item: dict, one_hour: dict, cfg: Config, tax_rate: float):
     """The original single-snapshot gate. Returns the emit-dict extras (spread_1h,
-    vol_1h, edge_flow) if the item passes, else ``None``. Used both as the live
-    path (no market store) and as the thin-history fallback (Change 1)."""
+    vol_1h, edge_flow, prefilter_path) if the item passes, else ``None``. Used
+    both as the live path (no market store) and as the thin-history fallback
+    (Change 1). ``prefilter_path`` is always ``"1h"`` here, so `flip explain`/
+    audits can tell a one-lucky-hour pass apart from a persistence pass."""
     h = one_hour.get(str(item["id"]))
     if not h:
         return None
@@ -181,30 +183,39 @@ def _one_hour_gate(item: dict, one_hour: dict, cfg: Config, tax_rate: float):
     spread, edge_flow, passes = _hour_gate(high, low, vol, cfg, tax_rate)
     if not passes:
         return None
-    return {"spread_1h": spread, "vol_1h": vol, "edge_flow": edge_flow}
+    return {"spread_1h": spread, "vol_1h": vol, "edge_flow": edge_flow,
+            "prefilter_path": "1h"}
 
 
 def _multi_hour_gate(rows: list, cfg: Config, tax_rate: float):
     """Persistence gate over a window of hourly ``(high, low, vol)`` tuples read
     from market.db. Keep the item if it cleared the per-hour gates (volume,
     edge-flow, net margin) in at least PREFILTER_PASS_FRACTION of the hours it has
-    data for. Returns the emit-dict extras (median hourly spread/vol/edge_flow, so
-    the MAX_PREFILTER_ITEMS truncation still ranks by representative edge) if it
-    passes, else ``None``. The caller only routes here once ``len(rows) >=
-    PREFILTER_MIN_HISTORY_HOURS``, so ``rows`` is never empty."""
-    edge_flows, vols, spreads, passes = [], [], [], 0
+    data for. Returns the emit-dict extras (median hourly spread/vol/edge_flow
+    over only the PASSING hours, so the MAX_PREFILTER_ITEMS truncation ranks by
+    representative edge rather than being dragged toward the 0.0 values of
+    failing hours; plus ``prefilter_path: "multi"`` so `flip explain`/audits can
+    tell a persistence pass from a one-lucky-hour pass) if it passes, else
+    ``None``. The pass-fraction denominator (``passes / len(rows)``) still
+    covers ALL rows -- only the median inputs are restricted to passing hours.
+    The caller only routes here once ``len(rows) >= PREFILTER_MIN_HISTORY_HOURS``,
+    so ``rows`` is never empty; and since PREFILTER_PASS_FRACTION > 0, this
+    function never returns non-None with zero passing hours, so the median is
+    never taken over an empty list."""
+    passing_edge_flows, passing_vols, passing_spreads, passes = [], [], [], 0
     for high, low, vol in rows:
         spread, edge_flow, ok = _hour_gate(high, low, vol, cfg, tax_rate)
-        edge_flows.append(edge_flow)
-        vols.append(vol)
-        spreads.append(spread)
         if ok:
+            passing_edge_flows.append(edge_flow)
+            passing_vols.append(vol)
+            passing_spreads.append(spread)
             passes += 1
     if passes / len(rows) < PREFILTER_PASS_FRACTION:
         return None
-    return {"spread_1h": float(np.median(spreads)),
-            "vol_1h": float(np.median(vols)),
-            "edge_flow": float(np.median(edge_flows))}
+    return {"spread_1h": float(np.median(passing_spreads)),
+            "vol_1h": float(np.median(passing_vols)),
+            "edge_flow": float(np.median(passing_edge_flows)),
+            "prefilter_path": "multi"}
 
 
 def prefilter(mapping: list[dict], one_hour: dict, cfg: Config,
@@ -217,7 +228,9 @@ def prefilter(mapping: list[dict], one_hour: dict, cfg: Config,
     (median/pass-fraction) rather than one live ``/1h`` snapshot; items with thin
     history — and every item when no store is supplied (`flip explain`, tests) —
     fall back to the original single-snapshot gate. Short history never drops an
-    item on its own."""
+    item on its own. Each emitted item carries ``prefilter_path`` ("multi" or
+    "1h") recording which gate it passed through, so downstream audits (`flip
+    explain`) can distinguish a persistence pass from a one-lucky-hour pass."""
     from .tax import TAX_RATE
 
     now = now if now is not None else time.time()
@@ -319,7 +332,9 @@ class Quote:
         of ``e_profit``, which scales with the queue-share-capped ``qty`` — a
         single, often-thin shard of one cycle, not the full cycle the gate
         should judge. ``full_flow`` is the shared Change-3 conservative (Q25)
-        volume, independent of ``qty``."""
+        volume, independent of ``qty``. Both ``limit`` (the buy_limit) and
+        ``self.full_flow`` are counts of units for one 4-hour cycle, so taking
+        their min is unit-consistent."""
         units = min(limit, self.full_flow)
         return self.net_unit * units * self.p_buy.lcb * self.rt.est.lcb
 

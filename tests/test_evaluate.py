@@ -227,6 +227,39 @@ class TestMultiHourPrefilter:
         assert 42 in [c["id"] for c in ev.prefilter(
             self._MAPPING, self._GOOD_1H, frozen_cfg())]
 
+    def test_median_extras_ignore_failing_hours(self):
+        # Review follow-up: the emitted spread_1h/vol_1h/edge_flow used to be a
+        # median over ALL rows (including failing, zero-edge hours), which drags
+        # the ranking value toward 0 even though the item persistently passes.
+        # 60 good hours (pass) + 40 bad hours (fail, edge_flow=0) -> 60/100 = 0.6
+        # >= PREFILTER_PASS_FRACTION, so the item is kept, but the emitted
+        # edge_flow/vol_1h must reflect ONLY the 60 good hours, not be dragged
+        # down by the 40 zero-edge bad hours.
+        store = _FakeStore({42: [self._GOOD] * 60 + [self._BAD] * 40})
+        out = ev.prefilter(self._MAPPING, self._GOOD_1H, frozen_cfg(), store=store)
+        assert len(out) == 1
+        good_high, good_low, good_vol_raw = self._GOOD
+        good_edge_gp = good_high - good_low - good_high * 0.02
+        good_edge_flow = good_vol_raw * good_edge_gp
+        assert out[0]["edge_flow"] == pytest.approx(good_edge_flow)
+        assert out[0]["vol_1h"] == pytest.approx(good_vol_raw)
+
+    def test_prefilter_path_marked_multi_on_persistence_pass(self):
+        store = _FakeStore({42: [self._GOOD] * 100})
+        out = ev.prefilter(self._MAPPING, self._GOOD_1H, frozen_cfg(), store=store)
+        assert out[0]["prefilter_path"] == "multi"
+
+    def test_prefilter_path_marked_1h_on_thin_history_fallback(self):
+        # Thin history (< PREFILTER_MIN_HISTORY_HOURS) -> falls back to the live
+        # 1h gate, which must mark prefilter_path as "1h", not "multi".
+        store = _FakeStore({42: [self._BAD] * 10})
+        out = ev.prefilter(self._MAPPING, self._GOOD_1H, frozen_cfg(), store=store)
+        assert out[0]["prefilter_path"] == "1h"
+
+    def test_prefilter_path_marked_1h_when_no_store(self):
+        out = ev.prefilter(self._MAPPING, self._GOOD_1H, frozen_cfg())
+        assert out[0]["prefilter_path"] == "1h"
+
 
 class TestPrefilterDefaultBuyLimit:
     """Change 4 (2026-08-15): a missing `limit` in the mapping is "unknown", not
