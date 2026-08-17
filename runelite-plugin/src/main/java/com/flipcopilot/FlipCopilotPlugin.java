@@ -6,6 +6,7 @@ import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.api.TaxConfig;
 import com.flipcopilot.api.TaxConfigCache;
 import com.flipcopilot.fill.OfferFiller;
+import com.flipcopilot.fill.OfferFocuser;
 import com.flipcopilot.highlight.GeOverviewHighlighter;
 import com.flipcopilot.highlight.SellOfferHighlighter;
 import com.flipcopilot.ui.FlipCopilotPanel;
@@ -61,6 +62,9 @@ public class FlipCopilotPlugin extends Plugin
 	private OfferFiller offerFiller;
 
 	@Inject
+	private OfferFocuser offerFocuser;
+
+	@Inject
 	private EventBus eventBus;
 
 	@Inject
@@ -106,6 +110,14 @@ public class FlipCopilotPlugin extends Plugin
 			else if (config.fillQuantityHotkey().matches(e))
 			{
 				fillQuantity();
+			}
+			else if (config.focusPriceHotkey().matches(e))
+			{
+				offerFocuser.focusPrice();
+			}
+			else if (config.focusQuantityHotkey().matches(e))
+			{
+				offerFocuser.focusQuantity();
 			}
 		}
 

@@ -62,4 +62,26 @@ public interface FlipCopilotConfig extends Config
 	{
 		return Keybind.NOT_SET;
 	}
+
+	@ConfigItem(
+		keyName = "focusPriceHotkey",
+		name = "Focus price hotkey",
+		description = "Open the GE price prompt for manual typing, without filling a value",
+		position = 5
+	)
+	default Keybind focusPriceHotkey()
+	{
+		return Keybind.NOT_SET;
+	}
+
+	@ConfigItem(
+		keyName = "focusQuantityHotkey",
+		name = "Focus quantity hotkey",
+		description = "Open the GE quantity prompt for manual typing, without filling a value",
+		position = 6
+	)
+	default Keybind focusQuantityHotkey()
+	{
+		return Keybind.NOT_SET;
+	}
 }
