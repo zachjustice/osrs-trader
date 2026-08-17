@@ -19,6 +19,7 @@ from pathlib import Path
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
 
+from .. import tax
 from .matching import TaxRules, build_timeseries, filter_lots, match_offers, rank_items, summarize
 from .offers import (
     DEFAULT_BACKUP_PATH,
@@ -66,6 +67,20 @@ def create_app(
             # empty) and the user can fix the plugin file path and hit
             # Refresh, which re-runs the same import.
             logger.warning("Startup import failed: %s", exc)
+
+    @app.get("/api/tax-config")
+    def api_tax_config():
+        """GE tax constants, straight from flip/tax.py (not an operator knob).
+
+        Lets the RuneLite plugin port the break-even arithmetic into Java
+        without hardcoding values that could drift from this module.
+        """
+        return {
+            "tax_rate": tax.TAX_RATE,
+            "tax_cap_per_item": tax.TAX_CAP_PER_ITEM,
+            "tax_min_price": tax.TAX_MIN_PRICE,
+            "exempt_item_ids": sorted(tax.DEFAULT_EXEMPT_IDS),
+        }
 
     @app.post("/api/import")
     def api_import():

@@ -1,7 +1,10 @@
 package com.flipcopilot;
 
+import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.TaxConfig;
 import com.flipcopilot.ui.FlipCopilotPanel;
 import com.google.inject.Provides;
+import java.io.IOException;
 import javax.inject.Inject;
 import javax.swing.SwingUtilities;
 import net.runelite.client.config.ConfigManager;
@@ -20,6 +23,9 @@ public class FlipCopilotPlugin extends Plugin
 {
 	@Inject
 	private ClientToolbar clientToolbar;
+
+	@Inject
+	private FlipApiClient apiClient;
 
 	private FlipCopilotPanel panel;
 	private NavigationButton navButton;
@@ -43,6 +49,26 @@ public class FlipCopilotPlugin extends Plugin
 			.build();
 
 		clientToolbar.addNavigation(navButton);
+
+		fetchTaxConfig();
+	}
+
+	private void fetchTaxConfig()
+	{
+		apiClient.fetchTaxConfig(new FlipApiClient.TaxConfigCallback()
+		{
+			@Override
+			public void onSuccess(TaxConfig taxConfig)
+			{
+				SwingUtilities.invokeLater(() -> panel.showTaxRate(taxConfig.getTaxRate()));
+			}
+
+			@Override
+			public void onFailure(IOException e)
+			{
+				SwingUtilities.invokeLater(() -> panel.showServerUnreachable());
+			}
+		});
 	}
 
 	@Override
