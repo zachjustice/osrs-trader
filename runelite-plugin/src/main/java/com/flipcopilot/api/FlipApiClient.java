@@ -104,6 +104,40 @@ public class FlipApiClient
 		});
 	}
 
+	public void fetchLiveShortlist(LiveShortlistCallback callback)
+	{
+		Request request = new Request.Builder()
+			.url(baseUrl() + "/api/live-shortlist")
+			.build();
+
+		httpClient.newCall(request).enqueue(new Callback()
+		{
+			@Override
+			public void onFailure(Call call, IOException e)
+			{
+				callback.onFailure(e);
+			}
+
+			@Override
+			public void onResponse(Call call, Response response)
+			{
+				try (Response r = response; ResponseBody body = r.body())
+				{
+					if (!r.isSuccessful() || body == null)
+					{
+						callback.onFailure(new IOException("Unexpected response: " + r.code()));
+						return;
+					}
+					callback.onSuccess(gson.fromJson(body.string(), LiveShortlist.class));
+				}
+				catch (IOException e)
+				{
+					callback.onFailure(e);
+				}
+			}
+		});
+	}
+
 	public interface TaxConfigCallback
 	{
 		void onSuccess(TaxConfig taxConfig);
@@ -114,6 +148,13 @@ public class FlipApiClient
 	public interface LastBuyPriceCallback
 	{
 		void onSuccess(LastBuyPrice lastBuyPrice);
+
+		void onFailure(IOException e);
+	}
+
+	public interface LiveShortlistCallback
+	{
+		void onSuccess(LiveShortlist liveShortlist);
 
 		void onFailure(IOException e);
 	}

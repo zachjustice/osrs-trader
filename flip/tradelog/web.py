@@ -13,13 +13,16 @@ file and orphan the migrated rows.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
 
 from .. import tax
+from ..config import Config
 from .matching import TaxRules, build_timeseries, filter_lots, match_offers, rank_items, summarize
 from .offers import (
     DEFAULT_BACKUP_PATH,
@@ -36,16 +39,48 @@ logger = logging.getLogger(__name__)
 
 WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 
+# How often the background scheduler reruns the evaluate pipeline to refresh
+# `/api/live-shortlist` (plan: runelite-plugin.md Commit 5). `flip collect`'s
+# own cadence is the freshness ceiling for market.db, so matching it here
+# means the shortlist never refreshes faster than its own data can move.
+LIVE_SHORTLIST_INTERVAL_SECONDS = 300
+
+
+def _serialize_shortlist(shortlist_pairs) -> list[dict]:
+    """`(Evaluation, Quote)` pairs -> JSON-able rows for `/api/live-shortlist`,
+    mirroring `_print_shortlist`'s columns (`flip/cli.py`)."""
+    return [
+        {
+            "item_id": ev.item.id,
+            "name": ev.item.name,
+            "buy": quote.buy,
+            "sell": quote.sell,
+            "qty": quote.qty,
+            "net_unit": quote.net_unit,
+            "e_profit": quote.e_profit,
+            "score": quote.score,
+        }
+        for ev, quote in shortlist_pairs
+        if ev is not None
+    ]
+
 
 def create_app(
     db_path: str = DEFAULT_JOURNAL_PATH,
     live_path: str = DEFAULT_LIVE_PATH,
     backup_path: str | None = DEFAULT_BACKUP_PATH,
+    cfg: Config | None = None,
 ) -> FastAPI:
+    """`cfg`, if given, starts the background live-shortlist scheduler (Commit
+    5) against that config. Left `None` in tests that don't need it -- a real
+    `cfg` would rerun the full fetch/evaluate pipeline against the live wiki
+    API on every startup, which integration tests must never do implicitly.
+    """
     app = FastAPI(title="Flip Trading Frontend")
     app.state.db_path = db_path
     app.state.live_path = live_path
     app.state.backup_path = backup_path
+    app.state.live_shortlist = {"run_id": None, "generated_at": None, "items": []}
     # Canonical flip.tax rules (tax is not an operator knob), so the web P/L
     # matches the suggestion engine.
     tax_rules = TaxRules()
@@ -67,6 +102,37 @@ def create_app(
             # empty) and the user can fix the plugin file path and hit
             # Refresh, which re-runs the same import.
             logger.warning("Startup import failed: %s", exc)
+
+    async def _live_shortlist_loop(cfg: Config) -> None:
+        # Local import: flip.cli doesn't import this module at module scope
+        # (only inside its own `web` command), so this stays a one-way edge.
+        from ..cli import _run_pipeline
+
+        while True:
+            try:
+                _evaluated, shortlist_pairs, _sells = await _run_pipeline(cfg)
+                app.state.live_shortlist = {
+                    "run_id": int(time.time()),
+                    "generated_at": time.time(),
+                    "items": _serialize_shortlist(shortlist_pairs),
+                }
+            except Exception:
+                # A failed refresh (wiki API hiccup, etc) must not kill the
+                # loop -- the next tick tries again, and until then the
+                # endpoint keeps serving the last good cache.
+                logger.exception("Live shortlist refresh failed")
+            await asyncio.sleep(LIVE_SHORTLIST_INTERVAL_SECONDS)
+
+    @app.on_event("startup")
+    async def _startup_live_shortlist() -> None:
+        if cfg is not None:
+            app.state.live_shortlist_task = asyncio.create_task(_live_shortlist_loop(cfg))
+
+    @app.on_event("shutdown")
+    async def _shutdown_live_shortlist() -> None:
+        task = getattr(app.state, "live_shortlist_task", None)
+        if task is not None:
+            task.cancel()
 
     @app.get("/api/tax-config")
     def api_tax_config():
@@ -94,6 +160,18 @@ def create_app(
         with OfferStore(db_path) as store:
             price = store.last_buy_price(item_id)
         return {"item_id": item_id, "last_buy_price": price}
+
+    @app.get("/api/live-shortlist")
+    def api_live_shortlist():
+        """The background scheduler's latest cached shortlist (Commit 5).
+
+        `run_id`/`generated_at` are null and `items` is empty until the first
+        scheduler tick lands (or always, if the server was started without a
+        `cfg` and the scheduler never runs). Returns the full cached
+        shortlist, not just the top row, so a future skip feature can page
+        through it client-side without a second endpoint.
+        """
+        return app.state.live_shortlist
 
     @app.post("/api/import")
     def api_import():

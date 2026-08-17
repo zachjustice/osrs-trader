@@ -14,6 +14,7 @@ import asyncio
 import csv
 import subprocess
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -70,7 +71,14 @@ def _git_sha() -> str:
         return "(unknown)"
 
 
-async def _run_pipeline(cfg: Config):
+async def _run_pipeline(cfg: Config, log: Callable[[str], None] | None = None):
+    """Run the fetch/prefilter/evaluate/allocate pipeline.
+
+    `log`, if given, is called with rich-markup status lines (only the
+    prefilter progress line today) instead of the pipeline printing to the
+    module `console` itself -- so this function has no CLI-coupled side
+    effects when called from `flip web`'s background scheduler.
+    """
     api = ApiClient(cfg.cache_dir, cfg.user_agent, cfg.concurrency)
     async with httpx.AsyncClient() as client:
         mapping, latest, one_hour = await asyncio.gather(
@@ -79,8 +87,9 @@ async def _run_pipeline(cfg: Config):
         # (Change 1), falling back to the live /1h gate for thin-history items.
         with MarketStore(cfg.db_path) as store:
             candidates_meta = prefilter(mapping, one_hour, cfg, store=store)
-        console.print(f"[dim]Prefilter: {len(mapping)} items → {len(candidates_meta)}; "
-                      f"fetching timeseries…[/dim]")
+        if log is not None:
+            log(f"[dim]Prefilter: {len(mapping)} items → {len(candidates_meta)}; "
+                f"fetching timeseries…[/dim]")
         holding_ids = [h.id for h in cfg.holdings]
         fetch_ids = list({c["id"] for c in candidates_meta} | set(holding_ids))
         series = await api.fetch_all_timeseries(client, fetch_ids)
@@ -199,7 +208,7 @@ def run(
 ):
     """Produce the ranked flip shortlist for this cycle."""
     cfg = _config(config, gold, slots, members)
-    evaluated, shortlist_pairs, sells = asyncio.run(_run_pipeline(cfg))
+    evaluated, shortlist_pairs, sells = asyncio.run(_run_pipeline(cfg, log=console.print))
     console.print(f"[dim]Evaluated {len(evaluated)} items; "
                   f"{sum(1 for e in evaluated if e.rejected is None)} passed filters.[/dim]")
     _print_shortlist(shortlist_pairs, sells, cfg)
@@ -647,7 +656,7 @@ def web(
     live = plugin_file or DEFAULT_LIVE_PATH
     backup = DEFAULT_BACKUP_PATH if backup_file is None else (backup_file or None)
 
-    web_app = create_app(db_path=db, live_path=live, backup_path=backup)
+    web_app = create_app(db_path=db, live_path=live, backup_path=backup, cfg=cfg)
     console.print(f"[dim]Serving on http://{host}:{port} — plugin file: {live}[/dim]")
     uvicorn.run(web_app, host=host, port=port)
 
