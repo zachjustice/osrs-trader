@@ -9,7 +9,9 @@ import com.flipcopilot.highlight.GeOverviewHighlighter;
 import com.flipcopilot.highlight.SellOfferHighlighter;
 import com.flipcopilot.ui.FlipCopilotPanel;
 import com.google.inject.Provides;
+import java.awt.event.KeyEvent;
 import java.io.IOException;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -18,6 +20,8 @@ import javax.inject.Inject;
 import javax.swing.SwingUtilities;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.EventBus;
+import net.runelite.client.input.KeyListener;
+import net.runelite.client.input.KeyManager;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
@@ -58,9 +62,46 @@ public class FlipCopilotPlugin extends Plugin
 	@Inject
 	private ScheduledExecutorService executor;
 
+	@Inject
+	private KeyManager keyManager;
+
+	@Inject
+	private FlipCopilotConfig config;
+
 	private FlipCopilotPanel panel;
 	private NavigationButton navButton;
 	private ScheduledFuture<?> shortlistPollTask;
+
+	// Session-only skip pointer into the latest cached shortlist -- touched
+	// ONLY on the Swing EDT (every read/write below is inside a Runnable
+	// passed to SwingUtilities.invokeLater), same discipline as
+	// LastBuyPriceCache's client-thread-only rule, so button clicks, hotkey
+	// presses, and poll results never race each other.
+	private List<ShortlistItem> currentItems = Collections.emptyList();
+	private Long currentRunId;
+	private int candidateIndex;
+
+	private final KeyListener skipKeyListener = new KeyListener()
+	{
+		@Override
+		public void keyTyped(KeyEvent e)
+		{
+		}
+
+		@Override
+		public void keyPressed(KeyEvent e)
+		{
+			if (config.skipHotkey().matches(e))
+			{
+				skip();
+			}
+		}
+
+		@Override
+		public void keyReleased(KeyEvent e)
+		{
+		}
+	};
 
 	@Provides
 	FlipCopilotConfig provideConfig(ConfigManager configManager)
@@ -71,7 +112,7 @@ public class FlipCopilotPlugin extends Plugin
 	@Override
 	protected void startUp()
 	{
-		panel = new FlipCopilotPanel();
+		panel = new FlipCopilotPanel(this::skip);
 
 		navButton = NavigationButton.builder()
 			.tooltip("Flip Copilot")
@@ -83,6 +124,7 @@ public class FlipCopilotPlugin extends Plugin
 		clientToolbar.addNavigation(navButton);
 		sellOfferHighlighter.register(eventBus);
 		geOverviewHighlighter.register(eventBus);
+		keyManager.registerKeyListener(skipKeyListener);
 
 		fetchTaxConfig();
 		shortlistPollTask = executor.scheduleWithFixedDelay(
@@ -115,16 +157,20 @@ public class FlipCopilotPlugin extends Plugin
 			@Override
 			public void onSuccess(LiveShortlist liveShortlist)
 			{
+				Long runId = liveShortlist.getRunId();
 				List<ShortlistItem> items = liveShortlist.getItems();
 				SwingUtilities.invokeLater(() -> {
-					if (items.isEmpty())
+					// A new run_id means the server produced a fresh
+					// shortlist -- the skip pointer resets to #1 even if the
+					// operator had skipped further down the old one (session-
+					// only skip, plans/runelite-plugin.md Commit 6).
+					if (runId != null && !runId.equals(currentRunId))
 					{
-						panel.showNoCandidates();
+						candidateIndex = 0;
 					}
-					else
-					{
-						panel.showTopCandidate(items.get(0));
-					}
+					currentRunId = runId;
+					currentItems = items;
+					renderCurrentCandidate();
 				});
 			}
 
@@ -136,6 +182,29 @@ public class FlipCopilotPlugin extends Plugin
 		});
 	}
 
+	private void skip()
+	{
+		SwingUtilities.invokeLater(() -> {
+			if (!currentItems.isEmpty())
+			{
+				candidateIndex = (candidateIndex + 1) % currentItems.size();
+				renderCurrentCandidate();
+			}
+		});
+	}
+
+	private void renderCurrentCandidate()
+	{
+		if (currentItems.isEmpty())
+		{
+			panel.showNoCandidates();
+		}
+		else
+		{
+			panel.showCandidate(currentItems.get(candidateIndex), candidateIndex, currentItems.size());
+		}
+	}
+
 	@Override
 	protected void shutDown()
 	{
@@ -144,9 +213,13 @@ public class FlipCopilotPlugin extends Plugin
 			shortlistPollTask.cancel(true);
 			shortlistPollTask = null;
 		}
+		keyManager.unregisterKeyListener(skipKeyListener);
 		sellOfferHighlighter.unregister(eventBus);
 		geOverviewHighlighter.unregister(eventBus);
 		clientToolbar.removeNavigation(navButton);
+		currentItems = Collections.emptyList();
+		currentRunId = null;
+		candidateIndex = 0;
 		panel = null;
 	}
 }

@@ -2,7 +2,9 @@ package com.flipcopilot.ui;
 
 import com.flipcopilot.api.ShortlistItem;
 import java.awt.BorderLayout;
+import javax.swing.JButton;
 import javax.swing.JLabel;
+import javax.swing.JPanel;
 import javax.swing.SwingConstants;
 import net.runelite.client.ui.PluginPanel;
 
@@ -10,8 +12,9 @@ public class FlipCopilotPanel extends PluginPanel
 {
 	private final JLabel statusLabel;
 	private final JLabel shortlistLabel;
+	private final JButton skipButton;
 
-	public FlipCopilotPanel()
+	public FlipCopilotPanel(Runnable onSkip)
 	{
 		super();
 		setLayout(new BorderLayout());
@@ -21,6 +24,12 @@ public class FlipCopilotPanel extends PluginPanel
 
 		shortlistLabel = new JLabel(shortlistHtml("Waiting for shortlist…"), SwingConstants.CENTER);
 		add(shortlistLabel, BorderLayout.CENTER);
+
+		skipButton = new JButton("Skip");
+		skipButton.addActionListener(e -> onSkip.run());
+		JPanel south = new JPanel(new BorderLayout());
+		south.add(skipButton, BorderLayout.CENTER);
+		add(south, BorderLayout.SOUTH);
 	}
 
 	public void showTaxRate(double taxRate)
@@ -33,12 +42,12 @@ public class FlipCopilotPanel extends PluginPanel
 		statusLabel.setText("<html><center>Server unreachable<br>(is `flip web` running?)</center></html>");
 	}
 
-	/** Candidate #1 of the latest cached shortlist. No skip yet (Commit 6). */
-	public void showTopCandidate(ShortlistItem item)
+	/** The candidate at `index` (0-based) of `total` cached shortlist rows. */
+	public void showCandidate(ShortlistItem item, int index, int total)
 	{
 		shortlistLabel.setText(shortlistHtml(String.format(
-			"<b>%s</b><br>Buy %,d &rarr; Sell %,d<br>Qty %,d<br>gp/slot-hr %,.0f",
-			item.getName(), item.getBuy(), item.getSell(), item.getQty(), item.getScore())));
+			"Candidate %d of %d<br><b>%s</b><br>Buy %,d &rarr; Sell %,d<br>Qty %,d<br>gp/slot-hr %,.0f",
+			index + 1, total, item.getName(), item.getBuy(), item.getSell(), item.getQty(), item.getScore())));
 	}
 
 	public void showNoCandidates()

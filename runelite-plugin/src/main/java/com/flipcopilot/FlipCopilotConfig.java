@@ -3,6 +3,7 @@ package com.flipcopilot;
 import net.runelite.client.config.Config;
 import net.runelite.client.config.ConfigGroup;
 import net.runelite.client.config.ConfigItem;
+import net.runelite.client.config.Keybind;
 
 @ConfigGroup("flipcopilot")
 public interface FlipCopilotConfig extends Config
@@ -27,5 +28,16 @@ public interface FlipCopilotConfig extends Config
 	default int serverPort()
 	{
 		return 8000;
+	}
+
+	@ConfigItem(
+		keyName = "skipHotkey",
+		name = "Skip hotkey",
+		description = "Advance the sidebar to the next shortlist candidate",
+		position = 2
+	)
+	default Keybind skipHotkey()
+	{
+		return Keybind.NOT_SET;
 	}
 }
