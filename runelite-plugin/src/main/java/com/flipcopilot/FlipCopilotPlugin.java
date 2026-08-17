@@ -2,12 +2,16 @@ package com.flipcopilot;
 
 import com.flipcopilot.api.FlipApiClient;
 import com.flipcopilot.api.TaxConfig;
+import com.flipcopilot.api.TaxConfigCache;
+import com.flipcopilot.highlight.GeOverviewHighlighter;
+import com.flipcopilot.highlight.SellOfferHighlighter;
 import com.flipcopilot.ui.FlipCopilotPanel;
 import com.google.inject.Provides;
 import java.io.IOException;
 import javax.inject.Inject;
 import javax.swing.SwingUtilities;
 import net.runelite.client.config.ConfigManager;
+import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
@@ -26,6 +30,18 @@ public class FlipCopilotPlugin extends Plugin
 
 	@Inject
 	private FlipApiClient apiClient;
+
+	@Inject
+	private TaxConfigCache taxConfigCache;
+
+	@Inject
+	private SellOfferHighlighter sellOfferHighlighter;
+
+	@Inject
+	private GeOverviewHighlighter geOverviewHighlighter;
+
+	@Inject
+	private EventBus eventBus;
 
 	private FlipCopilotPanel panel;
 	private NavigationButton navButton;
@@ -49,6 +65,8 @@ public class FlipCopilotPlugin extends Plugin
 			.build();
 
 		clientToolbar.addNavigation(navButton);
+		sellOfferHighlighter.register(eventBus);
+		geOverviewHighlighter.register(eventBus);
 
 		fetchTaxConfig();
 	}
@@ -60,6 +78,7 @@ public class FlipCopilotPlugin extends Plugin
 			@Override
 			public void onSuccess(TaxConfig taxConfig)
 			{
+				taxConfigCache.set(taxConfig);
 				SwingUtilities.invokeLater(() -> panel.showTaxRate(taxConfig.getTaxRate()));
 			}
 
@@ -74,6 +93,8 @@ public class FlipCopilotPlugin extends Plugin
 	@Override
 	protected void shutDown()
 	{
+		sellOfferHighlighter.unregister(eventBus);
+		geOverviewHighlighter.unregister(eventBus);
 		clientToolbar.removeNavigation(navButton);
 		panel = null;
 	}

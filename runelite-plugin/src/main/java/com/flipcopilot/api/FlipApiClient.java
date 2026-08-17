@@ -70,9 +70,50 @@ public class FlipApiClient
 		});
 	}
 
+	public void fetchLastBuyPrice(int itemId, LastBuyPriceCallback callback)
+	{
+		Request request = new Request.Builder()
+			.url(baseUrl() + "/api/last-buy/" + itemId)
+			.build();
+
+		httpClient.newCall(request).enqueue(new Callback()
+		{
+			@Override
+			public void onFailure(Call call, IOException e)
+			{
+				callback.onFailure(e);
+			}
+
+			@Override
+			public void onResponse(Call call, Response response)
+			{
+				try (Response r = response; ResponseBody body = r.body())
+				{
+					if (!r.isSuccessful() || body == null)
+					{
+						callback.onFailure(new IOException("Unexpected response: " + r.code()));
+						return;
+					}
+					callback.onSuccess(gson.fromJson(body.string(), LastBuyPrice.class));
+				}
+				catch (IOException e)
+				{
+					callback.onFailure(e);
+				}
+			}
+		});
+	}
+
 	public interface TaxConfigCallback
 	{
 		void onSuccess(TaxConfig taxConfig);
+
+		void onFailure(IOException e);
+	}
+
+	public interface LastBuyPriceCallback
+	{
+		void onSuccess(LastBuyPrice lastBuyPrice);
 
 		void onFailure(IOException e);
 	}

@@ -137,6 +137,21 @@ class OfferStore(_SqliteStore):
         )
         return cur.fetchone() is not None
 
+    def last_buy_price(self, item_id: int) -> int | None:
+        """Price of the most recent buy offer row for `item_id`, or None if
+        there isn't one. Deliberately the raw last-buy price, not the fuller
+        FIFO lot-matching in matching.py -- the RuneLite plugin's sell-screen
+        highlight wants "what did I last pay", not an averaged cost basis."""
+        cur = self.conn.execute(
+            """SELECT price FROM ge_offers
+               WHERE item_id = ? AND is_buy = 1
+               ORDER BY completed_at_ms DESC
+               LIMIT 1""",
+            (item_id,),
+        )
+        row = cur.fetchone()
+        return row[0] if row else None
+
 
 class OverrideStore(_SqliteStore):
     """Owns the `flip_overrides` table in the journal.db SQLite file.

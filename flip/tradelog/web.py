@@ -82,6 +82,19 @@ def create_app(
             "exempt_item_ids": sorted(tax.DEFAULT_EXEMPT_IDS),
         }
 
+    @app.get("/api/last-buy/{item_id}")
+    def api_last_buy(item_id: int):
+        """Most recent buy price for `item_id`, or null if never bought.
+
+        Backs the RuneLite plugin's sell-screen break-even highlight: it
+        needs "what did I last pay", not an averaged FIFO cost basis, so
+        this reads `ge_offers` directly (OfferStore.last_buy_price) rather
+        than going through matching.py's lot matcher.
+        """
+        with OfferStore(db_path) as store:
+            price = store.last_buy_price(item_id)
+        return {"item_id": item_id, "last_buy_price": price}
+
     @app.post("/api/import")
     def api_import():
         try:
