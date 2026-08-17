@@ -40,4 +40,26 @@ public interface FlipCopilotConfig extends Config
 	{
 		return Keybind.NOT_SET;
 	}
+
+	@ConfigItem(
+		keyName = "fillPriceHotkey",
+		name = "Fill price hotkey",
+		description = "Fill the open GE price prompt with the current candidate's suggested price",
+		position = 3
+	)
+	default Keybind fillPriceHotkey()
+	{
+		return Keybind.NOT_SET;
+	}
+
+	@ConfigItem(
+		keyName = "fillQuantityHotkey",
+		name = "Fill quantity hotkey",
+		description = "Fill the open GE quantity prompt with the current candidate's suggested quantity",
+		position = 4
+	)
+	default Keybind fillQuantityHotkey()
+	{
+		return Keybind.NOT_SET;
+	}
 }

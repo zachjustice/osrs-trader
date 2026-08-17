@@ -5,6 +5,7 @@ import com.flipcopilot.api.LiveShortlist;
 import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.api.TaxConfig;
 import com.flipcopilot.api.TaxConfigCache;
+import com.flipcopilot.fill.OfferFiller;
 import com.flipcopilot.highlight.GeOverviewHighlighter;
 import com.flipcopilot.highlight.SellOfferHighlighter;
 import com.flipcopilot.ui.FlipCopilotPanel;
@@ -57,6 +58,9 @@ public class FlipCopilotPlugin extends Plugin
 	private GeOverviewHighlighter geOverviewHighlighter;
 
 	@Inject
+	private OfferFiller offerFiller;
+
+	@Inject
 	private EventBus eventBus;
 
 	@Inject
@@ -81,7 +85,7 @@ public class FlipCopilotPlugin extends Plugin
 	private Long currentRunId;
 	private int candidateIndex;
 
-	private final KeyListener skipKeyListener = new KeyListener()
+	private final KeyListener hotkeyListener = new KeyListener()
 	{
 		@Override
 		public void keyTyped(KeyEvent e)
@@ -94,6 +98,14 @@ public class FlipCopilotPlugin extends Plugin
 			if (config.skipHotkey().matches(e))
 			{
 				skip();
+			}
+			else if (config.fillPriceHotkey().matches(e))
+			{
+				fillPrice();
+			}
+			else if (config.fillQuantityHotkey().matches(e))
+			{
+				fillQuantity();
 			}
 		}
 
@@ -112,7 +124,7 @@ public class FlipCopilotPlugin extends Plugin
 	@Override
 	protected void startUp()
 	{
-		panel = new FlipCopilotPanel(this::skip);
+		panel = new FlipCopilotPanel(this::skip, this::fillPrice, this::fillQuantity);
 
 		navButton = NavigationButton.builder()
 			.tooltip("Flip Copilot")
@@ -124,7 +136,7 @@ public class FlipCopilotPlugin extends Plugin
 		clientToolbar.addNavigation(navButton);
 		sellOfferHighlighter.register(eventBus);
 		geOverviewHighlighter.register(eventBus);
-		keyManager.registerKeyListener(skipKeyListener);
+		keyManager.registerKeyListener(hotkeyListener);
 
 		fetchTaxConfig();
 		shortlistPollTask = executor.scheduleWithFixedDelay(
@@ -193,6 +205,32 @@ public class FlipCopilotPlugin extends Plugin
 		});
 	}
 
+	// Fills only the numeric prompt the player already has open (see
+	// OfferFiller's doc comment) -- these read currentItems/candidateIndex,
+	// so like skip() they're funneled through the EDT even though button
+	// clicks and hotkey presses already arrive there.
+	private void fillPrice()
+	{
+		SwingUtilities.invokeLater(() -> {
+			if (!currentItems.isEmpty())
+			{
+				ShortlistItem item = currentItems.get(candidateIndex);
+				offerFiller.fillPrice(item.getBuy(), item.getSell());
+			}
+		});
+	}
+
+	private void fillQuantity()
+	{
+		SwingUtilities.invokeLater(() -> {
+			if (!currentItems.isEmpty())
+			{
+				ShortlistItem item = currentItems.get(candidateIndex);
+				offerFiller.fillQuantity(item.getQty());
+			}
+		});
+	}
+
 	private void renderCurrentCandidate()
 	{
 		if (currentItems.isEmpty())
@@ -213,7 +251,7 @@ public class FlipCopilotPlugin extends Plugin
 			shortlistPollTask.cancel(true);
 			shortlistPollTask = null;
 		}
-		keyManager.unregisterKeyListener(skipKeyListener);
+		keyManager.unregisterKeyListener(hotkeyListener);
 		sellOfferHighlighter.unregister(eventBus);
 		geOverviewHighlighter.unregister(eventBus);
 		clientToolbar.removeNavigation(navButton);

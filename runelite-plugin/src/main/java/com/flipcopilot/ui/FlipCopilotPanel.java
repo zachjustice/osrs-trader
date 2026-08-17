@@ -2,6 +2,7 @@ package com.flipcopilot.ui;
 
 import com.flipcopilot.api.ShortlistItem;
 import java.awt.BorderLayout;
+import java.awt.GridLayout;
 import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -10,11 +11,15 @@ import net.runelite.client.ui.PluginPanel;
 
 public class FlipCopilotPanel extends PluginPanel
 {
+	private static final String FILL_TOOLTIP_SUFFIX = " -- click the offer's box first to open it, same as typing by hand";
+
 	private final JLabel statusLabel;
 	private final JLabel shortlistLabel;
 	private final JButton skipButton;
+	private final JButton fillPriceButton;
+	private final JButton fillQuantityButton;
 
-	public FlipCopilotPanel(Runnable onSkip)
+	public FlipCopilotPanel(Runnable onSkip, Runnable onFillPrice, Runnable onFillQuantity)
 	{
 		super();
 		setLayout(new BorderLayout());
@@ -27,8 +32,22 @@ public class FlipCopilotPanel extends PluginPanel
 
 		skipButton = new JButton("Skip");
 		skipButton.addActionListener(e -> onSkip.run());
+
+		fillPriceButton = new JButton("Fill price");
+		fillPriceButton.setToolTipText("Fills the open price prompt with this candidate's price" + FILL_TOOLTIP_SUFFIX);
+		fillPriceButton.addActionListener(e -> onFillPrice.run());
+
+		fillQuantityButton = new JButton("Fill qty");
+		fillQuantityButton.setToolTipText("Fills the open quantity prompt with this candidate's quantity" + FILL_TOOLTIP_SUFFIX);
+		fillQuantityButton.addActionListener(e -> onFillQuantity.run());
+
+		JPanel fillButtons = new JPanel(new GridLayout(1, 2));
+		fillButtons.add(fillPriceButton);
+		fillButtons.add(fillQuantityButton);
+
 		JPanel south = new JPanel(new BorderLayout());
-		south.add(skipButton, BorderLayout.CENTER);
+		south.add(skipButton, BorderLayout.NORTH);
+		south.add(fillButtons, BorderLayout.SOUTH);
 		add(south, BorderLayout.SOUTH);
 	}
 
