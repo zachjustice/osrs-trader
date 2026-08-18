@@ -5,6 +5,7 @@ import com.flipcopilot.api.LiveShortlist;
 import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.api.TaxConfig;
 import com.flipcopilot.api.TaxConfigCache;
+import com.flipcopilot.fill.GeSearchSuggestion;
 import com.flipcopilot.fill.OfferFiller;
 import com.flipcopilot.fill.OfferFocuser;
 import com.flipcopilot.highlight.GeOverviewHighlighter;
@@ -18,10 +19,20 @@ import java.util.List;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.swing.SwingUtilities;
+import lombok.extern.slf4j.Slf4j;
+import net.runelite.api.Client;
+import net.runelite.api.GrandExchangeOffer;
+import net.runelite.api.GrandExchangeOfferState;
+import net.runelite.api.events.GameTick;
+import net.runelite.api.events.GrandExchangeOfferChanged;
+import net.runelite.api.events.VarClientIntChanged;
+import net.runelite.api.widgets.Widget;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.EventBus;
+import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.input.KeyListener;
 import net.runelite.client.input.KeyManager;
 import net.runelite.client.plugins.Plugin;
@@ -29,7 +40,9 @@ import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
 import net.runelite.client.util.ImageUtil;
+import net.runelite.client.util.LinkBrowser;
 
+@Slf4j
 @PluginDescriptor(
 	name = "Flip Copilot",
 	description = "Live sidebar and break-even highlighting for the osrs-trader flip strategy",
@@ -42,6 +55,35 @@ public class FlipCopilotPlugin extends Plugin
 	// LIVE_SHORTLIST_INTERVAL_SECONDS), so this just needs to be fast enough
 	// to feel live without hammering the local server.
 	private static final int SHORTLIST_POLL_SECONDS = 12;
+
+	private static final String WIKI_ITEM_URL_PREFIX = "https://prices.runescape.wiki/osrs/item/";
+
+	// GE "Set up offer" screen -- same ids OfferFiller/SellOfferHighlighter
+	// already use (live-verified there) for reading the open item and
+	// buy/sell type.
+	private static final int GE_GROUP = 465;
+	private static final int GE_OFFER_CONTAINER_CHILD = 26;
+	private static final int GE_OFFER_TYPE_CHILD = 20;
+	private static final String BUY_OFFER_LABEL = "Buy offer";
+	private static final String SELL_OFFER_LABEL = "Sell offer";
+	private static final int VARP_CURRENT_GE_ITEM = 1151;
+	private static final int NO_ITEM = -1;
+
+	// Chatbox dialog-state varc -- same as OfferFiller/SellOfferHighlighter.
+	// Any nonzero value other than the numeric-entry prompt (7, e.g. the GE
+	// item-search text prompt) means the player is typing free text into
+	// some other in-game box right now, so single-letter hotkeys (like the
+	// default "O" for openWikiHotkey) must not fire -- see keyPressed.
+	private static final int VARC_CHATBOX_STATE_INDEX = 5;
+	private static final int VARC_CHATBOX_STATE_NUMERIC_PROMPT = 7;
+	// The GE item-search screen (the one that opens when starting a new buy
+	// offer) -- same varc index as the numeric prompt above, different
+	// value. Drives when GeSearchSuggestion should (re)paint its row; see
+	// onVarClientIntChanged below.
+	private static final int VARC_CHATBOX_STATE_ITEM_SEARCH_PROMPT = 14;
+
+	@Inject
+	private Client client;
 
 	@Inject
 	private ClientToolbar clientToolbar;
@@ -65,6 +107,9 @@ public class FlipCopilotPlugin extends Plugin
 	private OfferFocuser offerFocuser;
 
 	@Inject
+	private GeSearchSuggestion geSearchSuggestion;
+
+	@Inject
 	private EventBus eventBus;
 
 	@Inject
@@ -80,14 +125,36 @@ public class FlipCopilotPlugin extends Plugin
 	private NavigationButton navButton;
 	private ScheduledFuture<?> shortlistPollTask;
 
-	// Session-only skip pointer into the latest cached shortlist -- touched
-	// ONLY on the Swing EDT (every read/write below is inside a Runnable
+	// Session-only skip pointer into the latest cached shortlist. WRITES
+	// happen ONLY on the Swing EDT (every write below is inside a Runnable
 	// passed to SwingUtilities.invokeLater), same discipline as
 	// LastBuyPriceCache's client-thread-only rule, so button clicks, hotkey
-	// presses, and poll results never race each other.
-	private List<ShortlistItem> currentItems = Collections.emptyList();
+	// presses, and poll results never race each other. `volatile` because
+	// onGameTick (below) also READS currentItems/candidateIndex, but from
+	// the client thread -- matching a shortlisted item against whatever
+	// offer screen is open can't itself hop to the EDT and back without
+	// the whole GameTick handler turning into a multi-tick state machine,
+	// so this makes the EDT's writes visible to that one other reader
+	// instead. currentRunId has no cross-thread reader, so it stays plain.
+	private volatile List<ShortlistItem> currentItems = Collections.emptyList();
 	private Long currentRunId;
-	private int candidateIndex;
+	private volatile int candidateIndex;
+
+	// Written only from the client thread (GameTick always fires there), but
+	// read from the EDT too: renderCurrentCandidate() (below) checks it on
+	// every shortlist poll so a poll landing while a "Set up offer" screen
+	// is open doesn't clobber the "Viewing" display back to the
+	// recommendations view -- a sell offer typed by hand routinely stays
+	// open longer than SHORTLIST_POLL_SECONDS, which is what made this
+	// visible. volatile makes the client thread's writes visible to that
+	// EDT reader. Distinct from candidateIndex/currentItems: opening an
+	// offer screen must never move the skip pointer, it only changes what
+	// the sidebar displays and (for a shortlisted buy offer) drives the
+	// one-shot price auto-fill below.
+	private volatile int viewingItemId = NO_ITEM;
+	// Client-thread-only (GameTick always fires there, and only onGameTick
+	// reads/writes this), unlike viewingItemId above.
+	private boolean autoFillPending;
 
 	private final KeyListener hotkeyListener = new KeyListener()
 	{
@@ -99,6 +166,17 @@ public class FlipCopilotPlugin extends Plugin
 		@Override
 		public void keyPressed(KeyEvent e)
 		{
+			if (isNonNumericPromptOpen())
+			{
+				// Some other in-game text box (e.g. the GE item-search
+				// prompt) currently has keyboard focus -- none of our
+				// hotkeys should fire while the player is just typing a
+				// name into it. The numeric price/quantity prompt is
+				// deliberately excluded from this guard: fillPriceHotkey/
+				// fillQuantityHotkey are specifically meant to fire while
+				// that one is open.
+				return;
+			}
 			if (config.skipHotkey().matches(e))
 			{
 				skip();
@@ -119,6 +197,10 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				offerFocuser.focusQuantity();
 			}
+			else if (config.openWikiHotkey().matches(e))
+			{
+				openWiki();
+			}
 		}
 
 		@Override
@@ -126,6 +208,24 @@ public class FlipCopilotPlugin extends Plugin
 		{
 		}
 	};
+
+	/**
+	 * True while some in-game text/numeric entry box other than the GE
+	 * price/quantity prompt has keyboard focus (the GE item-search box
+	 * being the one that actually prompted this check -- typing "o" while
+	 * searching an item name was popping the wiki-link hotkey). KeyManager
+	 * delivers keyPressed on the AWT event thread, not the client thread
+	 * this codebase otherwise always hops to before touching Client -- but
+	 * this decision has to be made synchronously to decide whether to
+	 * handle the keystroke at all, and a single varc int read is the kind
+	 * of cheap, non-compound read plugins across the ecosystem do make
+	 * directly from listener callbacks like this one.
+	 */
+	private boolean isNonNumericPromptOpen()
+	{
+		int chatboxState = client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX);
+		return chatboxState != 0 && chatboxState != VARC_CHATBOX_STATE_NUMERIC_PROMPT;
+	}
 
 	@Provides
 	FlipCopilotConfig provideConfig(ConfigManager configManager)
@@ -163,13 +263,15 @@ public class FlipCopilotPlugin extends Plugin
 			public void onSuccess(TaxConfig taxConfig)
 			{
 				taxConfigCache.set(taxConfig);
-				SwingUtilities.invokeLater(() -> panel.showTaxRate(taxConfig.getTaxRate()));
 			}
 
 			@Override
 			public void onFailure(IOException e)
 			{
-				SwingUtilities.invokeLater(() -> panel.showServerUnreachable());
+				// No panel feedback here -- the live-shortlist poller (also
+				// started at startup) reports "server unreachable" on its
+				// own cadence, so a second copy of that message would just
+				// be redundant.
 			}
 		});
 	}
@@ -208,11 +310,181 @@ public class FlipCopilotPlugin extends Plugin
 
 	private void skip()
 	{
-		SwingUtilities.invokeLater(() -> {
-			if (!currentItems.isEmpty())
+		SwingUtilities.invokeLater(this::advanceCandidate);
+	}
+
+	// EDT-only, like every other read/write of currentItems/candidateIndex
+	// (see the field comment above) -- callers hop over via
+	// SwingUtilities.invokeLater before calling this.
+	private void advanceCandidate()
+	{
+		if (!currentItems.isEmpty())
+		{
+			candidateIndex = (candidateIndex + 1) % currentItems.size();
+			renderCurrentCandidate();
+			showSuggestedSearchItem();
+		}
+	}
+
+	/**
+	 * Repaints the GE item-search screen's quick-select row with the
+	 * current candidate -- a no-op (via GeSearchSuggestion's own check) if
+	 * that screen isn't open right now. Reads currentItems/candidateIndex
+	 * directly rather than hopping to the EDT: safe from either thread, see
+	 * the field comment on currentItems above.
+	 */
+	private void showSuggestedSearchItem()
+	{
+		if (!currentItems.isEmpty())
+		{
+			geSearchSuggestion.show(currentItems.get(candidateIndex));
+		}
+	}
+
+	/**
+	 * Fires the moment the GE item-search screen opens (among other varc-5
+	 * transitions) -- (re)paints its quick-select row with the current
+	 * candidate so it shows our recommendation instead of whatever the
+	 * player last actually searched for. Fires on the client thread, same
+	 * as onGameTick, so reading currentItems/candidateIndex directly here
+	 * is safe for the same reason.
+	 */
+	@Subscribe
+	public void onVarClientIntChanged(VarClientIntChanged event)
+	{
+		if (event.getIndex() != VARC_CHATBOX_STATE_INDEX
+			|| client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX) != VARC_CHATBOX_STATE_ITEM_SEARCH_PROMPT)
+		{
+			return;
+		}
+		showSuggestedSearchItem();
+	}
+
+	/**
+	 * Tracks the GE "Set up offer" screen so the sidebar can show whichever
+	 * item is actually open instead of the recommended candidate, and so a
+	 * freshly opened buy offer for a shortlisted item gets its price
+	 * prompt auto-filled with our recommended price. Client-thread-only
+	 * (GameTick always fires there), reading currentItems/candidateIndex
+	 * directly rather than hopping to the EDT and back -- see the field
+	 * comment on currentItems for why that's safe here.
+	 *
+	 * Deliberately does NOT touch candidateIndex: opening an offer screen
+	 * is a look, not a skip, so the pointer the operator was working
+	 * through stays put and resumes right where they left off once they
+	 * close the screen (handled by the "screen just closed" branch below).
+	 */
+	@Subscribe
+	public void onGameTick(GameTick event)
+	{
+		Widget offerContainer = client.getWidget(GE_GROUP, GE_OFFER_CONTAINER_CHILD);
+		boolean offerScreenOpen = offerContainer != null && !offerContainer.isHidden();
+
+		if (!offerScreenOpen)
+		{
+			if (viewingItemId != NO_ITEM)
 			{
-				candidateIndex = (candidateIndex + 1) % currentItems.size();
-				renderCurrentCandidate();
+				viewingItemId = NO_ITEM;
+				autoFillPending = false;
+				SwingUtilities.invokeLater(this::renderCurrentCandidate);
+			}
+			return;
+		}
+
+		Widget offerType = offerContainer.getChild(GE_OFFER_TYPE_CHILD);
+		String typeText = offerType != null ? offerType.getText() : null;
+		boolean isBuyOffer = BUY_OFFER_LABEL.equals(typeText);
+		boolean isSellOffer = SELL_OFFER_LABEL.equals(typeText);
+		if (!isBuyOffer && !isSellOffer)
+		{
+			// Screen is still opening/animating and the type label hasn't
+			// resolved yet -- try again next tick rather than guess.
+			return;
+		}
+
+		int itemId = client.getVarpValue(VARP_CURRENT_GE_ITEM);
+		if (itemId != viewingItemId)
+		{
+			// Newly opened, or the player switched to a different item's
+			// offer screen without the container ever fully closing --
+			// either way this is a fresh "look", so (re)start tracking it.
+			viewingItemId = itemId;
+			ShortlistItem matched = findCandidateByItemId(itemId);
+			SwingUtilities.invokeLater(this::renderCurrentCandidate);
+
+			autoFillPending = isBuyOffer && matched != null;
+			if (autoFillPending)
+			{
+				log.warn("auto-fill: buy offer opened for shortlisted itemId={} -- opening price prompt", itemId);
+				offerFocuser.focusPrice();
+			}
+		}
+
+		if (autoFillPending && offerFiller.isPricePromptOpenNow())
+		{
+			ShortlistItem matched = findCandidateByItemId(itemId);
+			if (matched != null)
+			{
+				log.warn("auto-fill: price prompt open for itemId={} -- filling recommended buy price {}", itemId, matched.getBuy());
+				offerFiller.fillPrice(matched.getBuy(), matched.getSell());
+			}
+			autoFillPending = false;
+		}
+	}
+
+	// Called from both the client thread (onGameTick above) and the EDT
+	// (renderCurrentCandidate below) -- safe from either since it only reads
+	// the volatile currentItems field, no Client access.
+	@Nullable
+	private ShortlistItem findCandidateByItemId(int itemId)
+	{
+		for (ShortlistItem item : currentItems)
+		{
+			if (item.getItemId() == itemId)
+			{
+				return item;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Auto-advances the sidebar once the player confirms a real buy offer
+	 * for the currently suggested candidate -- entering that offer is a
+	 * clearer "I'm done with this one" signal than remembering to press
+	 * Skip. Fires on every GE offer state change; only offers newly
+	 * entering BUYING matter here (a no-op filters out the repeat events a
+	 * single buy throws off as it partially fills, since BOUGHT/etc. never
+	 * match), and it only acts if the bought item is still the one on
+	 * screen -- if the player already skipped past it themselves before the
+	 * offer filled, this doesn't skip a second time.
+	 */
+	@Subscribe
+	public void onGrandExchangeOfferChanged(GrandExchangeOfferChanged event)
+	{
+		GrandExchangeOffer offer = event.getOffer();
+		log.warn("GE offer changed: slot={} state={} itemId={}", event.getSlot(), offer.getState(), offer.getItemId());
+		if (offer.getState() != GrandExchangeOfferState.BUYING)
+		{
+			return;
+		}
+		int boughtItemId = offer.getItemId();
+		SwingUtilities.invokeLater(() -> {
+			if (currentItems.isEmpty())
+			{
+				log.warn("GE offer changed: itemId={} entered BUYING but the sidebar has no cached candidates", boughtItemId);
+				return;
+			}
+			int currentCandidateItemId = currentItems.get(candidateIndex).getItemId();
+			if (currentCandidateItemId == boughtItemId)
+			{
+				log.warn("GE offer changed: itemId={} matches the current candidate -- auto-advancing", boughtItemId);
+				advanceCandidate();
+			}
+			else
+			{
+				log.warn("GE offer changed: itemId={} entered BUYING but current candidate is itemId={} -- not advancing",
+					boughtItemId, currentCandidateItemId);
 			}
 		});
 	}
@@ -243,8 +515,42 @@ public class FlipCopilotPlugin extends Plugin
 		});
 	}
 
+	// Opens the current candidate's OSRS Wiki price page in the system's
+	// default browser via LinkBrowser -- same currentItems/candidateIndex
+	// read as fillPrice()/fillQuantity(), so likewise funneled through the
+	// EDT.
+	private void openWiki()
+	{
+		SwingUtilities.invokeLater(() -> {
+			if (!currentItems.isEmpty())
+			{
+				ShortlistItem item = currentItems.get(candidateIndex);
+				LinkBrowser.browse(WIKI_ITEM_URL_PREFIX + item.getItemId());
+			}
+		});
+	}
+
+	// The single render path for the sidebar's main label -- called after
+	// every event that could change what it should show (shortlist poll,
+	// skip, offer screen opened/closed). Checking viewingItemId first keeps
+	// a shortlist poll landing mid-"Set up offer" from clobbering the
+	// "Viewing" display back to the recommendations view (see the field
+	// comment on viewingItemId above).
 	private void renderCurrentCandidate()
 	{
+		if (viewingItemId != NO_ITEM)
+		{
+			ShortlistItem matched = findCandidateByItemId(viewingItemId);
+			if (matched != null)
+			{
+				panel.showViewingCandidate(matched);
+			}
+			else
+			{
+				panel.showViewingUnknownItem(viewingItemId);
+			}
+			return;
+		}
 		if (currentItems.isEmpty())
 		{
 			panel.showNoCandidates();
@@ -270,6 +576,8 @@ public class FlipCopilotPlugin extends Plugin
 		currentItems = Collections.emptyList();
 		currentRunId = null;
 		candidateIndex = 0;
+		viewingItemId = NO_ITEM;
+		autoFillPending = false;
 		panel = null;
 	}
 }

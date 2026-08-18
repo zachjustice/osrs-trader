@@ -13,7 +13,6 @@ public class FlipCopilotPanel extends PluginPanel
 {
 	private static final String FILL_TOOLTIP_SUFFIX = " -- click the offer's box first to open it, same as typing by hand";
 
-	private final JLabel statusLabel;
 	private final JLabel shortlistLabel;
 	private final JButton skipButton;
 	private final JButton fillPriceButton;
@@ -23,9 +22,6 @@ public class FlipCopilotPanel extends PluginPanel
 	{
 		super();
 		setLayout(new BorderLayout());
-
-		statusLabel = new JLabel("Flip Copilot loaded", SwingConstants.CENTER);
-		add(statusLabel, BorderLayout.NORTH);
 
 		shortlistLabel = new JLabel(shortlistHtml("Waiting for shortlist…"), SwingConstants.CENTER);
 		add(shortlistLabel, BorderLayout.CENTER);
@@ -51,27 +47,38 @@ public class FlipCopilotPanel extends PluginPanel
 		add(south, BorderLayout.SOUTH);
 	}
 
-	public void showTaxRate(double taxRate)
-	{
-		statusLabel.setText(String.format("GE tax rate: %.0f%%", taxRate * 100));
-	}
-
-	public void showServerUnreachable()
-	{
-		statusLabel.setText("<html><center>Server unreachable<br>(is `flip web` running?)</center></html>");
-	}
-
 	/** The candidate at `index` (0-based) of `total` cached shortlist rows. */
 	public void showCandidate(ShortlistItem item, int index, int total)
 	{
 		shortlistLabel.setText(shortlistHtml(String.format(
-			"Candidate %d of %d<br><b>%s</b><br>Buy %,d &rarr; Sell %,d<br>Qty %,d<br>gp/slot-hr %,.0f",
+			"Candidate %d of %d<br><b>%s</b><br>Buy %,d<br>Sell %,d<br>Qty %,d<br>gp/slot-hr %,.0f",
 			index + 1, total, item.getName(), item.getBuy(), item.getSell(), item.getQty(), item.getScore())));
 	}
 
 	public void showNoCandidates()
 	{
 		shortlistLabel.setText(shortlistHtml("No candidates in the current shortlist"));
+	}
+
+	/**
+	 * Shown instead of {@link #showCandidate} while the player has a "Set
+	 * up offer" screen open for a shortlisted item -- lets them see that
+	 * item's numbers while they're actually looking at it, in place of
+	 * whichever candidate the skip pointer happens to be sitting on.
+	 * {@link com.flipcopilot.FlipCopilotPlugin} switches back to
+	 * showCandidate once the offer screen closes.
+	 */
+	public void showViewingCandidate(ShortlistItem item)
+	{
+		shortlistLabel.setText(shortlistHtml(String.format(
+			"Viewing (offer open)<br><b>%s</b><br>Buy %,d<br>Sell %,d<br>Qty %,d<br>gp/slot-hr %,.0f",
+			item.getName(), item.getBuy(), item.getSell(), item.getQty(), item.getScore())));
+	}
+
+	/** Same as {@link #showViewingCandidate} but for an open offer whose item isn't in the current shortlist. */
+	public void showViewingUnknownItem(int itemId)
+	{
+		shortlistLabel.setText(shortlistHtml(String.format("Viewing item #%,d<br>(not in current shortlist)", itemId)));
 	}
 
 	public void showShortlistUnreachable()

@@ -103,6 +103,20 @@ public class OfferFiller
 		});
 	}
 
+	/**
+	 * True if the GE price chatbox prompt is currently open, for callers
+	 * (e.g. an auto-fill GameTick poller) that need to know when it's safe
+	 * to call {@link #fillPrice(int, int)} without racing the prompt's own
+	 * open animation. Unlike the other public methods here, this reads
+	 * client state directly rather than hopping via ClientThread, so it
+	 * must only be called from the client thread (a GameTick subscriber
+	 * qualifies).
+	 */
+	public boolean isPricePromptOpenNow()
+	{
+		return isPricePromptOpen();
+	}
+
 	private void fillChatboxInput(int value)
 	{
 		Widget input = client.getWidget(CHATBOX_GROUP, CHATBOX_FULL_INPUT_CHILD);

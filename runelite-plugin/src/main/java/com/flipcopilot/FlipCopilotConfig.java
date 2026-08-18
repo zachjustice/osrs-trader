@@ -1,5 +1,6 @@
 package com.flipcopilot;
 
+import java.awt.event.KeyEvent;
 import net.runelite.client.config.Config;
 import net.runelite.client.config.ConfigGroup;
 import net.runelite.client.config.ConfigItem;
@@ -83,5 +84,16 @@ public interface FlipCopilotConfig extends Config
 	default Keybind focusQuantityHotkey()
 	{
 		return Keybind.NOT_SET;
+	}
+
+	@ConfigItem(
+		keyName = "openWikiHotkey",
+		name = "Open wiki hotkey",
+		description = "Open the current candidate's OSRS Wiki price page in your default browser",
+		position = 7
+	)
+	default Keybind openWikiHotkey()
+	{
+		return new Keybind(KeyEvent.VK_O, 0);
 	}
 }
