@@ -70,7 +70,29 @@ public class OfferHistoryFile
 		catch (IOException | JsonSyntaxException e)
 		{
 			log.warn("Failed to read offer history file {}: {}", path, e.toString());
+			quarantine(path);
 			return new PluginJson();
+		}
+	}
+
+	/**
+	 * Moves an unreadable/corrupt file aside instead of leaving it to be
+	 * silently overwritten by the next successful write -- {@link #load}
+	 * degrades to an empty model on a parse failure, and without this the
+	 * corrupt bytes (and every trade recorded before the corruption) would
+	 * be gone for good the moment the plugin next persists.
+	 */
+	private void quarantine(Path path)
+	{
+		Path quarantined = path.resolveSibling(path.getFileName() + ".corrupt-" + System.currentTimeMillis());
+		try
+		{
+			Files.move(path, quarantined, StandardCopyOption.REPLACE_EXISTING);
+			log.warn("Preserved corrupt offer history file at {}", quarantined);
+		}
+		catch (IOException e)
+		{
+			log.warn("Failed to preserve corrupt offer history file {}: {}", path, e.toString());
 		}
 	}
 

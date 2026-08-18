@@ -93,6 +93,36 @@ class TestParsePluginJson:
             assert result["offers_processed"] == 1
             assert {o["uuid"] for o in store.all_offers()} == {"good"}
 
+    def test_offer_missing_item_id_is_skipped(self):
+        # ge_offers.item_id is NOT NULL; a record with no trade-level id and
+        # no offer-level id would violate that constraint and (via
+        # executemany) roll back the whole import batch. Built by hand,
+        # not via _plugin_json/plugin_json, since that helper always sets
+        # a trade-level "id".
+        good = _offer("good", item_id=42)
+        bad = _offer("bad")
+        raw = {"trades": [
+            {"id": 42, "name": "Item 42", "h": {"sO": [good]}},
+            {"name": "Mystery item", "h": {"sO": [bad]}},
+        ]}
+        offers = parse_plugin_json(raw)
+        assert [o["uuid"] for o in offers] == ["good"]
+
+    def test_import_tolerates_missing_item_id(self, tmp_path):
+        # End-to-end: a bad entry doesn't break startup import / POST /api/import.
+        good = _offer("good", item_id=42)
+        bad = _offer("bad")
+        raw = {"trades": [
+            {"id": 42, "name": "Item 42", "h": {"sO": [good]}},
+            {"name": "Mystery item", "h": {"sO": [bad]}},
+        ]}
+        live = tmp_path / "live.json"
+        live.write_text(json.dumps(raw))
+        with OfferStore(str(tmp_path / "m.db")) as store:
+            result = import_offers(store, live_path=str(live), backup_path="")
+            assert result["offers_processed"] == 1
+            assert {o["uuid"] for o in store.all_offers()} == {"good"}
+
 
 class TestOfferStoreUpsert:
     def test_idempotent_reimport_no_duplicates(self, tmp_path):
@@ -155,6 +185,15 @@ class TestLoadPluginFile:
         bad = tmp_path / "bad.json"
         bad.write_text("{not valid json")
         with pytest.raises(OfferImportError, match="not valid JSON"):
+            load_plugin_file(str(bad))
+
+    def test_undecodable_file_raises_clear_error(self, tmp_path):
+        # A file corrupted mid-write (or otherwise not valid UTF-8) must
+        # raise the same well-handled OfferImportError, not a raw
+        # UnicodeDecodeError.
+        bad = tmp_path / "bad.json"
+        bad.write_bytes(b"\xff\xfe\x00\x80")
+        with pytest.raises(OfferImportError, match="could not be read"):
             load_plugin_file(str(bad))
 
 

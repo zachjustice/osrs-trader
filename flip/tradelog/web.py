@@ -86,8 +86,21 @@ def create_app(
     tax_rules = TaxRules()
 
     def _import() -> dict:
-        with OfferStore(db_path) as store:
-            return import_offers(store, live_path=live_path, backup_path=backup_path)
+        try:
+            with OfferStore(db_path) as store:
+                return import_offers(store, live_path=live_path, backup_path=backup_path)
+        except OfferImportError:
+            raise
+        except Exception as exc:
+            # A hard boundary: both callers below (startup, which must
+            # degrade rather than crash the server, and the Refresh
+            # endpoint, which must return a 400 rather than an unhandled
+            # 500) only know how to handle OfferImportError. Anything else
+            # -- a locked/corrupt journal.db, an integrity violation, a
+            # structurally malformed plugin JSON -- gets wrapped so neither
+            # caller can be blindsided by an exception type it doesn't
+            # catch.
+            raise OfferImportError(f"Import failed: {exc}") from exc
 
     @app.on_event("startup")
     def _startup_import() -> None:

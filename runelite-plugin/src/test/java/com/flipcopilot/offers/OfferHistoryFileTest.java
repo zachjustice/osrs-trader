@@ -35,6 +35,36 @@ public class OfferHistoryFileTest
 	}
 
 	@Test
+	public void loadCorruptFileQuarantinesItInsteadOfDiscarding() throws IOException
+	{
+		OfferHistoryFile file = new OfferHistoryFile();
+		Path path = tmp.getRoot().toPath().resolve("trades.json");
+		String garbage = "{not valid json";
+		Files.write(path, garbage.getBytes(StandardCharsets.UTF_8));
+
+		OfferHistoryFile.PluginJson model = file.load(path);
+
+		assertTrue("corrupt file should degrade to an empty model, not crash",
+			model.trades.isEmpty());
+		assertTrue("corrupt file must not be left in place to be silently overwritten",
+			Files.notExists(path));
+
+		Path quarantined = findQuarantinedFile();
+		assertEquals(garbage, new String(Files.readAllBytes(quarantined), StandardCharsets.UTF_8));
+	}
+
+	private Path findQuarantinedFile() throws IOException
+	{
+		try (java.util.stream.Stream<Path> files = Files.list(tmp.getRoot().toPath()))
+		{
+			return files
+				.filter(p -> p.getFileName().toString().contains(".corrupt-"))
+				.findFirst()
+				.orElseThrow(() -> new AssertionError("expected a quarantined *.corrupt-* file"));
+		}
+	}
+
+	@Test
 	public void writeThenLoadRoundTripsOfferFields() throws IOException
 	{
 		OfferHistoryFile file = new OfferHistoryFile();

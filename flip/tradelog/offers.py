@@ -218,9 +218,16 @@ def parse_plugin_json(raw: dict) -> list[dict]:
                 # upserted (uuid is the primary key); skip it rather than
                 # crash the whole import.
                 continue
+            offer_item_id = offer.get("id", item_id)
+            if offer_item_id is None:
+                # ge_offers.item_id is NOT NULL; a record with neither an
+                # offer-level nor trade-level id would fail that constraint
+                # and (via executemany) roll back the whole import batch.
+                # Skip it instead, same as the uuid case above.
+                continue
             out.append({
                 "uuid": uuid,
-                "item_id": offer.get("id", item_id),
+                "item_id": offer_item_id,
                 "item_name": item_name,
                 "is_buy": bool(offer.get("b")),
                 "price": offer.get("p", 0),
@@ -242,6 +249,11 @@ def load_plugin_file(path: str) -> dict:
         return json.loads(expanded.read_text())
     except json.JSONDecodeError as exc:
         raise OfferImportError(f"Plugin file is not valid JSON: {expanded} ({exc})") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        # Unreadable (permissions, disk error) or undecodable (bad
+        # encoding, e.g. a file corrupted mid-write) -- same treatment as
+        # invalid JSON: a clear, catchable import error, not a crash.
+        raise OfferImportError(f"Plugin file could not be read: {expanded} ({exc})") from exc
 
 
 def import_offers(

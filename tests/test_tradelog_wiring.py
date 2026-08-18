@@ -78,3 +78,20 @@ def test_web_server_starts_against_journal_db(tmp_path):
         "SELECT name FROM sqlite_master WHERE type='table'")}
     assert "ge_offers" in tables
     conn.close()
+
+
+def test_import_failure_other_than_offer_import_error_does_not_crash_server(tmp_path):
+    # db_path pointed at a directory: OfferStore's sqlite3.connect raises
+    # sqlite3.OperationalError, not OfferImportError -- a realistic failure
+    # (locked/corrupt journal.db) that must not crash the whole server on
+    # startup, and must surface as a 400 (not an unhandled 500) on Refresh.
+    not_a_db = tmp_path / "journal_dir"
+    not_a_db.mkdir()
+    app = create_app(db_path=str(not_a_db), live_path=str(tmp_path / "missing.json"),
+                     backup_path=None)
+    # Entering the TestClient context runs FastAPI's startup event
+    # (_startup_import); it must not raise even though OfferStore(db_path)
+    # can't open a directory as a sqlite file.
+    with TestClient(app) as client:
+        resp = client.post("/api/import")
+        assert resp.status_code == 400
