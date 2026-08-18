@@ -5,12 +5,21 @@ import json
 import pytest
 
 from flip.tradelog.offers import (
+    DEFAULT_BACKUP_PATH,
+    DEFAULT_LIVE_PATH,
     OfferImportError,
     OfferStore,
     import_offers,
     load_plugin_file,
     parse_plugin_json,
 )
+
+
+def test_default_paths_point_at_flip_copilot_own_file():
+    # Flip Copilot fully replaced the third-party Flipping Utilities plugin
+    # as the offer-history source -- these must not point at its file.
+    assert DEFAULT_LIVE_PATH == "~/.runelite/flipcopilot/trades.json"
+    assert DEFAULT_BACKUP_PATH == "~/.runelite/flipcopilot/trades.backup.json"
 
 
 from conftest import plugin_json as _plugin_json
@@ -185,11 +194,16 @@ class TestImportOffers:
         assert result["offers_processed"] == 1
         assert len(offers) == 1
 
-    def test_missing_live_file_raises(self, tmp_path):
+    def test_missing_live_file_is_skipped_not_fatal(self, tmp_path):
+        # A fresh install (plugin added, no trades yet) has neither file --
+        # that must not be an error.
         db_path = str(tmp_path / "market.db")
         with OfferStore(db_path) as store:
-            with pytest.raises(OfferImportError):
-                import_offers(store, live_path=str(tmp_path / "missing.json"), backup_path=None)
+            result = import_offers(store, live_path=str(tmp_path / "missing.json"), backup_path=None)
+            offers = store.all_offers()
+        assert result["offers_processed"] == 0
+        assert result["live_offer_count"] == 0
+        assert offers == []
 
     def test_reimport_is_idempotent(self, tmp_path):
         db_path = str(tmp_path / "market.db")

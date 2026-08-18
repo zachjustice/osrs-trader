@@ -1,11 +1,13 @@
-"""SQLite storage + import for Flipping Utilities' raw GE offer ledger.
+"""SQLite storage + import for the Flip Copilot plugin's raw GE offer ledger.
 
-Source: the RuneLite Flipping Utilities plugin's per-account JSON dump
-(default `~/.runelite/flipping/manysmolbear.json`, plus a `.backup.json`
-sibling). Offers are upserted by their plugin-assigned `uuid` so pruning on
-the plugin side (it trims old history from the live file) never loses data
-already imported — the backup file is the plugin's own older snapshot and is
-imported first so the live file's fresher state wins on conflicting uuids.
+Source: the Flip Copilot RuneLite plugin's own per-account JSON dump
+(default `~/.runelite/flipcopilot/trades.json`, plus a `.backup.json`
+sibling kept for shape-parity — nothing populates it yet, no pruning is
+implemented). This reuses the exact JSON shape the third-party "Flipping
+Utilities" plugin used to write (Flip Copilot fully replaces it as the
+offer-history source; parse_plugin_json is unchanged from that era), so
+offers are still upserted by their `uuid` — a stable id Flip Copilot assigns
+per offer lifecycle, kept for the life of that GE slot's offer.
 
 Phase 3 (plans/rewrite.md): this ledger now lives in `data/journal.db` (the
 irreplaceable operator record), NOT `data/market.db` (the re-derivable
@@ -24,8 +26,8 @@ from pathlib import Path
 from ..journal import FLIP_OVERRIDES_SCHEMA as OVERRIDE_SCHEMA
 from ..journal import GE_OFFERS_SCHEMA as SCHEMA
 
-DEFAULT_LIVE_PATH = "~/.runelite/flipping/manysmolbear.json"
-DEFAULT_BACKUP_PATH = "~/.runelite/flipping/manysmolbear.backup.json"
+DEFAULT_LIVE_PATH = "~/.runelite/flipcopilot/trades.json"
+DEFAULT_BACKUP_PATH = "~/.runelite/flipcopilot/trades.backup.json"
 
 # Where the operator ledger lives. `journal.db` (irreplaceable), never
 # `market.db` (re-derivable). The `ge_offers`/`flip_overrides` DDL is owned by
@@ -196,7 +198,7 @@ class OverrideStore(_SqliteStore):
 
 
 def parse_plugin_json(raw: dict) -> list[dict]:
-    """Flatten a Flipping Utilities dump's `trades` into offer records.
+    """Flatten a plugin JSON dump's `trades` into offer records.
 
     `trades` is a list of per-item entries; each carries `id` (item id),
     `name`, and `h.sO` (a list of individual offer records). Offer record
@@ -250,9 +252,9 @@ def import_offers(
 ) -> dict:
     """Import backup then live plugin JSON (live wins on conflicting uuids).
 
-    The backup file is optional and silently skipped if missing (it may not
-    exist on a fresh plugin install). The live file is required; a missing or
-    unreadable live file raises OfferImportError.
+    Both paths are optional and silently skipped if missing — a fresh
+    install (no trades yet, or a player who just added the plugin) has
+    neither file, and that must not be an error.
     """
     import time
 
@@ -266,8 +268,11 @@ def import_offers(
             backup_raw = load_plugin_file(backup_path)
             total += store.upsert_offers(parse_plugin_json(backup_raw), imported_at)
 
-    live_raw = load_plugin_file(live_path)
-    live_offers = parse_plugin_json(live_raw)
-    total += store.upsert_offers(live_offers, imported_at)
+    live_offers: list[dict] = []
+    live_file = Path(live_path).expanduser()
+    if live_file.exists():
+        live_raw = load_plugin_file(live_path)
+        live_offers = parse_plugin_json(live_raw)
+        total += store.upsert_offers(live_offers, imported_at)
 
     return {"imported_at": imported_at, "offers_processed": total, "live_offer_count": len(live_offers)}

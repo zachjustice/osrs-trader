@@ -1,0 +1,118 @@
+package com.flipcopilot.offers;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+/**
+ * Verifies OfferHistoryFile's JSON round-trips into the exact
+ * trades[]/h.sO[] shape flip/tradelog/offers.py:parse_plugin_json expects
+ * (abbreviated keys b/p/t/cQIT/tQIT/s/st/tradeStartedAt), and that writes
+ * are readable back losslessly. No live RuneLite client needed.
+ */
+public class OfferHistoryFileTest
+{
+	@Rule
+	public TemporaryFolder tmp = new TemporaryFolder();
+
+	@Test
+	public void loadMissingFileReturnsEmptyModel()
+	{
+		OfferHistoryFile file = new OfferHistoryFile();
+		Path path = tmp.getRoot().toPath().resolve("does-not-exist.json");
+
+		OfferHistoryFile.PluginJson model = file.load(path);
+
+		assertTrue(model.trades.isEmpty());
+	}
+
+	@Test
+	public void writeThenLoadRoundTripsOfferFields() throws IOException
+	{
+		OfferHistoryFile file = new OfferHistoryFile();
+		Path path = tmp.getRoot().toPath().resolve("trades.json");
+
+		OfferHistoryFile.PluginJson model = new OfferHistoryFile.PluginJson();
+		OfferHistoryFile.OfferRecord record = new OfferHistoryFile.OfferRecord();
+		record.uuid = "abc-123";
+		record.id = 554;
+		record.buy = true;
+		record.price = 5;
+		record.qtyFilled = 100;
+		record.qtyTotal = 1000;
+		record.slot = 0;
+		record.state = "BUYING";
+		record.tradeStartedAt = 1000L;
+		model.upsert(554, "Fire rune", record);
+
+		file.write(path, model);
+
+		String raw = new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
+		assertTrue("expected abbreviated key \"b\" in JSON: " + raw, raw.contains("\"b\":"));
+		assertTrue("expected abbreviated key \"cQIT\" in JSON: " + raw, raw.contains("\"cQIT\":"));
+		assertTrue("expected abbreviated key \"sO\" in JSON: " + raw, raw.contains("\"sO\":"));
+
+		OfferHistoryFile.PluginJson reloaded = file.load(path);
+		assertEquals(1, reloaded.trades.size());
+		assertEquals(554, reloaded.trades.get(0).id);
+		assertEquals("Fire rune", reloaded.trades.get(0).name);
+		OfferHistoryFile.OfferRecord reloadedRecord = reloaded.trades.get(0).h.offers.get(0);
+		assertEquals("abc-123", reloadedRecord.uuid);
+		assertEquals(true, reloadedRecord.buy);
+		assertEquals(5, reloadedRecord.price);
+		assertEquals(100, reloadedRecord.qtyFilled);
+		assertEquals(1000, reloadedRecord.qtyTotal);
+		assertEquals("BUYING", reloadedRecord.state);
+		assertEquals(Long.valueOf(1000L), reloadedRecord.tradeStartedAt);
+		assertNull(reloadedRecord.completedAtMs);
+	}
+
+	@Test
+	public void upsertReplacesExistingRecordByUuidInsteadOfDuplicating()
+	{
+		OfferHistoryFile.PluginJson model = new OfferHistoryFile.PluginJson();
+
+		OfferHistoryFile.OfferRecord posted = new OfferHistoryFile.OfferRecord();
+		posted.uuid = "same-uuid";
+		posted.id = 554;
+		posted.state = "BUYING";
+		model.upsert(554, "Fire rune", posted);
+
+		OfferHistoryFile.OfferRecord completed = new OfferHistoryFile.OfferRecord();
+		completed.uuid = "same-uuid";
+		completed.id = 554;
+		completed.state = "BOUGHT";
+		completed.completedAtMs = 2000L;
+		model.upsert(554, "Fire rune", completed);
+
+		assertEquals(1, model.trades.size());
+		assertEquals(1, model.trades.get(0).h.offers.size());
+		assertEquals("BOUGHT", model.trades.get(0).h.offers.get(0).state);
+	}
+
+	@Test
+	public void upsertGroupsDifferentItemsIntoSeparateTradeEntries()
+	{
+		OfferHistoryFile.PluginJson model = new OfferHistoryFile.PluginJson();
+
+		OfferHistoryFile.OfferRecord fireRune = new OfferHistoryFile.OfferRecord();
+		fireRune.uuid = "uuid-1";
+		fireRune.id = 554;
+		model.upsert(554, "Fire rune", fireRune);
+
+		OfferHistoryFile.OfferRecord waterRune = new OfferHistoryFile.OfferRecord();
+		waterRune.uuid = "uuid-2";
+		waterRune.id = 555;
+		model.upsert(555, "Water rune", waterRune);
+
+		assertEquals(2, model.trades.size());
+	}
+}

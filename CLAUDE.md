@@ -63,6 +63,16 @@ beats in most windows. This is proposed in
 `plans/strategic-misses-tuning.md`, as a replacement for the mean
 `full_flow`. It is not yet in the code.
 
+**Offer History File.** The Offer History File is the JSON file the Flip
+Copilot RuneLite plugin writes itself, at `~/.runelite/flipcopilot/trades.json`.
+The plugin tracks every GE buy/sell offer it sees (`OfferTracker`,
+`runelite-plugin/.../offers/`) and records it here, in the same
+`trades[]`/`h.sO[]` shape the third-party Flipping Utilities plugin used —
+Flip Copilot fully replaces that plugin as the offer-history source, so
+`flip/tradelog/offers.py`'s parser needed no changes, only the default path.
+`flip web` imports the Offer History File into `journal.db`'s `ge_offers`
+table on startup and on Refresh.
+
 ## Commands
 
 ```sh
@@ -193,8 +203,8 @@ never add a new knob to `Config` without strong justification.
   record**. `runs` (one row per `flip run`, keyed by unix-ts `run_id`,
   carrying git sha + a `semantics` version + the resolved config as JSON) and
   `suggestions` (that run's shortlist, FK'd to `run_id`). Also owns
-  `ge_offers`/`flip_overrides` (imported from the RuneLite Flipping Utilities
-  plugin) — everything under `flip/tradelog/` reads/writes `journal_path`,
+  `ge_offers`/`flip_overrides` (imported from the Flip Copilot RuneLite
+  plugin's own offer history) — everything under `flip/tradelog/` reads/writes `journal_path`,
   never `db_path`, so a market-cache rebuild can never lose operator data.
   `runs` rows insert `ON CONFLICT(run_id) DO NOTHING`; no secondary indexes
   (row counts are in the dozens — don't add any). Calibration queries
@@ -205,9 +215,10 @@ never add a new knob to `Config` without strong justification.
 ### Web UI (`flip web`, `flip/tradelog/`)
 
 FastAPI + a React SPA (`web/`) served over `journal.db`. On startup it
-imports the RuneLite Flipping Utilities plugin JSON
-(`~/.runelite/flipping/manysmolbear.json` + `.backup.json`) into `ge_offers`
-and derives the FIFO flip log at read time; the Refresh button re-imports.
+imports the Flip Copilot RuneLite plugin's own offer-history JSON
+(`~/.runelite/flipcopilot/trades.json` + `.backup.json`, the latter kept for
+shape-parity only — nothing writes it yet) into `ge_offers` and derives the
+FIFO flip log at read time; the Refresh button re-imports.
 
 ## Improvement loop
 

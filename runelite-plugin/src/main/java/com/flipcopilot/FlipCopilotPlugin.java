@@ -10,6 +10,7 @@ import com.flipcopilot.fill.OfferFiller;
 import com.flipcopilot.fill.OfferFocuser;
 import com.flipcopilot.highlight.GeOverviewHighlighter;
 import com.flipcopilot.highlight.SellOfferHighlighter;
+import com.flipcopilot.offers.OfferTracker;
 import com.flipcopilot.ui.FlipCopilotPanel;
 import com.google.inject.Provides;
 import java.awt.event.KeyEvent;
@@ -31,6 +32,7 @@ import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.api.events.VarClientIntChanged;
 import net.runelite.api.widgets.Widget;
 import net.runelite.client.config.ConfigManager;
+import net.runelite.client.config.Keybind;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.input.KeyListener;
@@ -110,6 +112,9 @@ public class FlipCopilotPlugin extends Plugin
 	private GeSearchSuggestion geSearchSuggestion;
 
 	@Inject
+	private OfferTracker offerTracker;
+
+	@Inject
 	private EventBus eventBus;
 
 	@Inject
@@ -149,12 +154,9 @@ public class FlipCopilotPlugin extends Plugin
 	// visible. volatile makes the client thread's writes visible to that
 	// EDT reader. Distinct from candidateIndex/currentItems: opening an
 	// offer screen must never move the skip pointer, it only changes what
-	// the sidebar displays and (for a shortlisted buy offer) drives the
-	// one-shot price auto-fill below.
+	// the sidebar displays and which item's numbers the fill hotkey/prompt
+	// suggestion label use.
 	private volatile int viewingItemId = NO_ITEM;
-	// Client-thread-only (GameTick always fires there, and only onGameTick
-	// reads/writes this), unlike viewingItemId above.
-	private boolean autoFillPending;
 
 	private final KeyListener hotkeyListener = new KeyListener()
 	{
@@ -172,21 +174,23 @@ public class FlipCopilotPlugin extends Plugin
 				// prompt) currently has keyboard focus -- none of our
 				// hotkeys should fire while the player is just typing a
 				// name into it. The numeric price/quantity prompt is
-				// deliberately excluded from this guard: fillPriceHotkey/
-				// fillQuantityHotkey are specifically meant to fire while
-				// that one is open.
+				// deliberately excluded from this guard: fillHotkey is
+				// specifically meant to fire while that one is open.
 				return;
 			}
 			if (config.skipHotkey().matches(e))
 			{
 				skip();
 			}
-			else if (config.fillPriceHotkey().matches(e))
+			else if (config.fillHotkey().matches(e))
 			{
+				// Exactly one of the two is ever open at a time (they're
+				// mutually exclusive prompts), and both fillPrice()/
+				// fillQuantity() already no-op via OfferFiller's own
+				// isPricePromptOpen()/isQuantityPromptOpen() checks when
+				// their prompt isn't the one showing -- so firing both here
+				// is safe and needs no extra "which one is open" branch.
 				fillPrice();
-			}
-			else if (config.fillQuantityHotkey().matches(e))
-			{
 				fillQuantity();
 			}
 			else if (config.focusPriceHotkey().matches(e))
@@ -248,6 +252,7 @@ public class FlipCopilotPlugin extends Plugin
 		clientToolbar.addNavigation(navButton);
 		sellOfferHighlighter.register(eventBus);
 		geOverviewHighlighter.register(eventBus);
+		offerTracker.register(eventBus);
 		keyManager.registerKeyListener(hotkeyListener);
 
 		fetchTaxConfig();
@@ -362,17 +367,25 @@ public class FlipCopilotPlugin extends Plugin
 
 	/**
 	 * Tracks the GE "Set up offer" screen so the sidebar can show whichever
-	 * item is actually open instead of the recommended candidate, and so a
-	 * freshly opened buy offer for a shortlisted item gets its price
-	 * prompt auto-filled with our recommended price. Client-thread-only
-	 * (GameTick always fires there), reading currentItems/candidateIndex
-	 * directly rather than hopping to the EDT and back -- see the field
-	 * comment on currentItems for why that's safe here.
+	 * item is actually open instead of the recommended candidate, and so the
+	 * open price/quantity prompt's title gets relabeled with the suggested
+	 * value for a shortlisted item. Client-thread-only (GameTick always
+	 * fires there), reading currentItems/candidateIndex directly rather than
+	 * hopping to the EDT and back -- see the field comment on currentItems
+	 * for why that's safe here.
 	 *
 	 * Deliberately does NOT touch candidateIndex: opening an offer screen
 	 * is a look, not a skip, so the pointer the operator was working
 	 * through stays put and resumes right where they left off once they
 	 * close the screen (handled by the "screen just closed" branch below).
+	 *
+	 * The prompt-title relabel (via OfferFiller.labelPricePrompt/
+	 * labelQuantityPrompt) is reasserted every tick the offer screen is
+	 * open and the item is shortlisted, mirroring SellOfferHighlighter's
+	 * own per-tick recolor -- cheap, idempotent, and stays correct if the
+	 * live shortlist refreshes with new numbers while the prompt sits open.
+	 * Both calls are no-ops unless their own prompt (price vs. quantity) is
+	 * the one currently showing, so calling both unconditionally is safe.
 	 */
 	@Subscribe
 	public void onGameTick(GameTick event)
@@ -385,7 +398,6 @@ public class FlipCopilotPlugin extends Plugin
 			if (viewingItemId != NO_ITEM)
 			{
 				viewingItemId = NO_ITEM;
-				autoFillPending = false;
 				SwingUtilities.invokeLater(this::renderCurrentCandidate);
 			}
 			return;
@@ -409,32 +421,29 @@ public class FlipCopilotPlugin extends Plugin
 			// offer screen without the container ever fully closing --
 			// either way this is a fresh "look", so (re)start tracking it.
 			viewingItemId = itemId;
-			ShortlistItem matched = findCandidateByItemId(itemId);
 			SwingUtilities.invokeLater(this::renderCurrentCandidate);
-
-			autoFillPending = isBuyOffer && matched != null;
-			if (autoFillPending)
-			{
-				log.warn("auto-fill: buy offer opened for shortlisted itemId={} -- opening price prompt", itemId);
-				offerFocuser.focusPrice();
-			}
 		}
 
-		if (autoFillPending && offerFiller.isPricePromptOpenNow())
+		ShortlistItem matched = findCandidateByItemId(itemId);
+		if (matched != null)
 		{
-			ShortlistItem matched = findCandidateByItemId(itemId);
-			if (matched != null)
-			{
-				log.warn("auto-fill: price prompt open for itemId={} -- filling recommended buy price {}", itemId, matched.getBuy());
-				offerFiller.fillPrice(matched.getBuy(), matched.getSell());
-			}
-			autoFillPending = false;
+			String hotkeyLabel = hotkeyLabel(config.fillHotkey());
+			offerFiller.labelPricePrompt(matched.getBuy(), matched.getSell(), hotkeyLabel);
+			offerFiller.labelQuantityPrompt(matched.getQty(), hotkeyLabel);
 		}
 	}
 
+	/** The configured keybind's display text (e.g. "E"), or null if it's unset -- drops the "(...)" suffix in the prompt suggestion label. */
+	@Nullable
+	private static String hotkeyLabel(Keybind keybind)
+	{
+		return Keybind.NOT_SET.equals(keybind) ? null : keybind.toString();
+	}
+
 	// Called from both the client thread (onGameTick above) and the EDT
-	// (renderCurrentCandidate below) -- safe from either since it only reads
-	// the volatile currentItems field, no Client access.
+	// (renderCurrentCandidate, fillPrice, fillQuantity below) -- safe from
+	// either since it only reads the volatile currentItems field, no Client
+	// access.
 	@Nullable
 	private ShortlistItem findCandidateByItemId(int itemId)
 	{
@@ -490,15 +499,17 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	// Fills only the numeric prompt the player already has open (see
-	// OfferFiller's doc comment) -- these read currentItems/candidateIndex,
-	// so like skip() they're funneled through the EDT even though button
-	// clicks and hotkey presses already arrive there.
+	// OfferFiller's doc comment), using the open offer's own item -- not the
+	// skip-pointer candidate, which can point at a different item than
+	// what's actually on screen. Reads viewingItemId/currentItems, so like
+	// skip() they're funneled through the EDT even though button clicks and
+	// hotkey presses already arrive there.
 	private void fillPrice()
 	{
 		SwingUtilities.invokeLater(() -> {
-			if (!currentItems.isEmpty())
+			ShortlistItem item = findCandidateByItemId(viewingItemId);
+			if (item != null)
 			{
-				ShortlistItem item = currentItems.get(candidateIndex);
 				offerFiller.fillPrice(item.getBuy(), item.getSell());
 			}
 		});
@@ -507,9 +518,9 @@ public class FlipCopilotPlugin extends Plugin
 	private void fillQuantity()
 	{
 		SwingUtilities.invokeLater(() -> {
-			if (!currentItems.isEmpty())
+			ShortlistItem item = findCandidateByItemId(viewingItemId);
+			if (item != null)
 			{
-				ShortlistItem item = currentItems.get(candidateIndex);
 				offerFiller.fillQuantity(item.getQty());
 			}
 		});
@@ -572,12 +583,12 @@ public class FlipCopilotPlugin extends Plugin
 		keyManager.unregisterKeyListener(hotkeyListener);
 		sellOfferHighlighter.unregister(eventBus);
 		geOverviewHighlighter.unregister(eventBus);
+		offerTracker.unregister(eventBus);
 		clientToolbar.removeNavigation(navButton);
 		currentItems = Collections.emptyList();
 		currentRunId = null;
 		candidateIndex = 0;
 		viewingItemId = NO_ITEM;
-		autoFillPending = false;
 		panel = null;
 	}
 }

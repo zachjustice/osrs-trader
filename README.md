@@ -160,11 +160,12 @@ uv run flip web                              # http://127.0.0.1:8000, config.yam
 uv run flip web --journal-path data/other.db # explicit journal DB overrides config
 ```
 
-On startup it imports the Flipping Utilities plugin JSON
-(`~/.runelite/flipping/manysmolbear.json` plus its `.backup.json`) into
-`ge_offers` and derives the FIFO flip log at read time. The Refresh button
-re-imports and re-fetches. If `web/dist` is missing, `flip web` still starts
-but serving `/` returns a 500 telling you to run `npm run build`.
+On startup it imports the Flip Copilot RuneLite plugin's own offer-history
+JSON (`~/.runelite/flipcopilot/trades.json` plus its `.backup.json`, the
+latter kept for shape-parity only — nothing writes it yet) into `ge_offers`
+and derives the FIFO flip log at read time. The Refresh button re-imports
+and re-fetches. If `web/dist` is missing, `flip web` still starts but
+serving `/` returns a 500 telling you to run `npm run build`.
 
 ## Tests
 

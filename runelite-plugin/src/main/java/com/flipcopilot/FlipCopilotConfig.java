@@ -43,23 +43,12 @@ public interface FlipCopilotConfig extends Config
 	}
 
 	@ConfigItem(
-		keyName = "fillPriceHotkey",
-		name = "Fill price hotkey",
-		description = "Fill the open GE price prompt with the current candidate's suggested price",
+		keyName = "fillHotkey",
+		name = "Fill hotkey",
+		description = "Fill whichever GE price/quantity prompt is currently open with the suggested value",
 		position = 3
 	)
-	default Keybind fillPriceHotkey()
-	{
-		return Keybind.NOT_SET;
-	}
-
-	@ConfigItem(
-		keyName = "fillQuantityHotkey",
-		name = "Fill quantity hotkey",
-		description = "Fill the open GE quantity prompt with the current candidate's suggested quantity",
-		position = 4
-	)
-	default Keybind fillQuantityHotkey()
+	default Keybind fillHotkey()
 	{
 		return Keybind.NOT_SET;
 	}

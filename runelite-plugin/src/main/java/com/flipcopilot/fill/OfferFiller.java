@@ -6,6 +6,7 @@ import javax.inject.Singleton;
 import net.runelite.api.Client;
 import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.widgets.Widget;
+import net.runelite.api.widgets.WidgetTextAlignment;
 import net.runelite.client.callback.ClientThread;
 
 /**
@@ -61,6 +62,20 @@ public class OfferFiller
 	// Shared by buy AND sell quantity prompts -- see class doc comment.
 	private static final String QUANTITY_PROMPT_TITLE = "How many do you wish to buy?";
 
+	// setPromptTitle() overwrites CHATBOX_TITLE_CHILD with one of these
+	// prefixes for a shortlisted item -- isPricePromptOpen()/
+	// isQuantityPromptOpen() must recognize our own overwritten text too,
+	// not just the native title, or the very next tick after the first
+	// label write would see neither PRICE_PROMPT_TITLE nor
+	// QUANTITY_PROMPT_TITLE and conclude the prompt had closed (breaking
+	// both the fill hotkey and the every-tick relabel refresh). Safe to
+	// prefix-match: the game itself resets this title fresh from its own
+	// clientscript every time the (shared, reused-elsewhere-in-game, e.g.
+	// bank/shop) numeric prompt newly opens, so a stale suggestion string
+	// never survives into an unrelated prompt.
+	private static final String PRICE_SUGGESTION_PREFIX = "Suggested price";
+	private static final String QUANTITY_SUGGESTION_PREFIX = "Suggested quantity";
+
 	private final Client client;
 	private final ClientThread clientThread;
 
@@ -104,17 +119,59 @@ public class OfferFiller
 	}
 
 	/**
-	 * True if the GE price chatbox prompt is currently open, for callers
-	 * (e.g. an auto-fill GameTick poller) that need to know when it's safe
-	 * to call {@link #fillPrice(int, int)} without racing the prompt's own
-	 * open animation. Unlike the other public methods here, this reads
-	 * client state directly rather than hopping via ClientThread, so it
-	 * must only be called from the client thread (a GameTick subscriber
-	 * qualifies).
+	 * Overwrites the open price prompt's title -- normally the game's own
+	 * "Set a price for each item:" -- with a left-aligned suggestion line
+	 * ("Suggested price (E): 155"), using whichever of buyPrice/sellPrice
+	 * matches the offer type currently open. `hotkeyLabel` is the configured
+	 * fill hotkey's display text (e.g. "E"), or null/blank to omit the
+	 * parenthetical when no hotkey is configured. No-op if the price prompt
+	 * isn't open. Client-thread-only (no ClientThread hop), like
+	 * SellOfferHighlighter's per-tick recoloring -- callers are expected to
+	 * reassert this every GameTick so it stays current while the prompt
+	 * sits open.
 	 */
-	public boolean isPricePromptOpenNow()
+	public void labelPricePrompt(int buyPrice, int sellPrice, @Nullable String hotkeyLabel)
 	{
-		return isPricePromptOpen();
+		if (!isPricePromptOpen())
+		{
+			return;
+		}
+		Boolean isBuyOffer = isBuyOfferOpen();
+		if (isBuyOffer == null)
+		{
+			return;
+		}
+		setPromptTitle(suggestionText(PRICE_SUGGESTION_PREFIX, isBuyOffer ? buyPrice : sellPrice, hotkeyLabel));
+	}
+
+	/**
+	 * Same as {@link #labelPricePrompt} for the quantity prompt (native
+	 * title "How many do you wish to buy?" -> "Suggested quantity (E):
+	 * 5,000"). Client-thread-only, like {@link #labelPricePrompt}.
+	 */
+	public void labelQuantityPrompt(int qty, @Nullable String hotkeyLabel)
+	{
+		if (isQuantityPromptOpen())
+		{
+			setPromptTitle(suggestionText(QUANTITY_SUGGESTION_PREFIX, qty, hotkeyLabel));
+		}
+	}
+
+	private void setPromptTitle(String text)
+	{
+		Widget title = client.getWidget(CHATBOX_GROUP, CHATBOX_TITLE_CHILD);
+		if (title == null)
+		{
+			return;
+		}
+		title.setText(text);
+		title.setXTextAlignment(WidgetTextAlignment.LEFT);
+	}
+
+	private static String suggestionText(String prefix, int value, @Nullable String hotkeyLabel)
+	{
+		String suffix = hotkeyLabel != null && !hotkeyLabel.isEmpty() ? " (" + hotkeyLabel + ")" : "";
+		return String.format("%s%s: %,d", prefix, suffix, value);
 	}
 
 	private void fillChatboxInput(int value)
@@ -132,12 +189,17 @@ public class OfferFiller
 
 	private boolean isPricePromptOpen()
 	{
-		return isNumericPromptOpen() && PRICE_PROMPT_TITLE.equals(chatboxTitle());
+		return isNumericPromptOpen() && matchesTitle(chatboxTitle(), PRICE_PROMPT_TITLE, PRICE_SUGGESTION_PREFIX);
 	}
 
 	private boolean isQuantityPromptOpen()
 	{
-		return isNumericPromptOpen() && QUANTITY_PROMPT_TITLE.equals(chatboxTitle());
+		return isNumericPromptOpen() && matchesTitle(chatboxTitle(), QUANTITY_PROMPT_TITLE, QUANTITY_SUGGESTION_PREFIX);
+	}
+
+	private static boolean matchesTitle(@Nullable String title, String nativeTitle, String suggestionPrefix)
+	{
+		return nativeTitle.equals(title) || (title != null && title.startsWith(suggestionPrefix));
 	}
 
 	private boolean isNumericPromptOpen()

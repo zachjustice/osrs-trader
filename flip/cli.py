@@ -636,11 +636,11 @@ def web(
         None, "--journal-path",
         help="Journal DB path (overrides config.journal_path; default data/journal.db)."),
     plugin_file: str = typer.Option(
-        None, help="Path to the Flipping Utilities live JSON "
-                    "(default ~/.runelite/flipping/manysmolbear.json)"),
+        None, help="Path to the Flip Copilot plugin's live offer JSON "
+                    "(default ~/.runelite/flipcopilot/trades.json)"),
     backup_file: str = typer.Option(
-        None, help="Path to the Flipping Utilities backup JSON "
-                    "(default ~/.runelite/flipping/manysmolbear.backup.json); "
+        None, help="Path to the Flip Copilot plugin's backup offer JSON "
+                    "(default ~/.runelite/flipcopilot/trades.backup.json); "
                     "pass '' to skip"),
 ):
     """Start the flip trade-log web app (FastAPI + built React SPA)."""

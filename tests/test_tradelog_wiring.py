@@ -67,8 +67,8 @@ def test_web_server_starts_against_journal_db(tmp_path):
     app = create_app(db_path=jp, live_path=str(tmp_path / "missing.json"),
                      backup_path=None)
     with TestClient(app) as client:
-        # Startup import fails gracefully on the missing plugin file; the app
-        # still serves. /api/offers returns an empty ledger.
+        # Startup import is a no-op on a missing plugin file (fresh install);
+        # the app still serves. /api/offers returns an empty ledger.
         resp = client.get("/api/offers")
         assert resp.status_code == 200
         assert resp.json() == []

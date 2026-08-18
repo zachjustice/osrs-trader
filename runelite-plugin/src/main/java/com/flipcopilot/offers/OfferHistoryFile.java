@@ -1,0 +1,192 @@
+package com.flipcopilot.offers;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonSyntaxException;
+import com.google.gson.annotations.SerializedName;
+import java.io.IOException;
+import java.io.Reader;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.List;
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * Reads/writes Flip Copilot's own GE offer-history JSON, in the same
+ * {@code trades[]}/{@code h.sO[]} shape the "Flipping Utilities" RuneLite
+ * plugin uses -- flip/tradelog/offers.py's parse_plugin_json is reused
+ * unchanged against this file, so only the default path changed on the
+ * Python side.
+ *
+ * Writes are atomic (temp file + rename) since a separate process (`flip
+ * web`, on startup and on its Refresh button) reads this file concurrently
+ * with the plugin writing to it.
+ *
+ * Mirrors Flipping Utilities' live+backup file pair in shape only --
+ * {@link #defaultBackupPath()} exists so the Python importer keeps working
+ * unchanged, but nothing populates it yet; no pruning is implemented.
+ */
+@Slf4j
+public class OfferHistoryFile
+{
+	private static final String DATA_DIR_NAME = "flipcopilot";
+	private static final String LIVE_FILE_NAME = "trades.json";
+	private static final String BACKUP_FILE_NAME = "trades.backup.json";
+
+	private final Gson gson = new GsonBuilder().setPrettyPrinting().create();
+
+	public static Path defaultLivePath()
+	{
+		return runeliteDir().resolve(LIVE_FILE_NAME);
+	}
+
+	public static Path defaultBackupPath()
+	{
+		return runeliteDir().resolve(BACKUP_FILE_NAME);
+	}
+
+	private static Path runeliteDir()
+	{
+		return Paths.get(System.getProperty("user.home"), ".runelite", DATA_DIR_NAME);
+	}
+
+	public PluginJson load(Path path)
+	{
+		if (!Files.exists(path))
+		{
+			return new PluginJson();
+		}
+		try (Reader r = Files.newBufferedReader(path, StandardCharsets.UTF_8))
+		{
+			PluginJson parsed = gson.fromJson(r, PluginJson.class);
+			return parsed != null ? parsed : new PluginJson();
+		}
+		catch (IOException | JsonSyntaxException e)
+		{
+			log.warn("Failed to read offer history file {}: {}", path, e.toString());
+			return new PluginJson();
+		}
+	}
+
+	/** Serializes off the caller's model reference so a slow write can be handed to another thread without racing further mutation of a live model. */
+	public String toJson(PluginJson model)
+	{
+		return gson.toJson(model);
+	}
+
+	public void write(Path path, PluginJson model) throws IOException
+	{
+		writeJson(path, toJson(model));
+	}
+
+	public void writeJson(Path path, String json) throws IOException
+	{
+		Files.createDirectories(path.getParent());
+		Path tmp = Files.createTempFile(path.getParent(), "trades", ".json.tmp");
+		try
+		{
+			try (Writer w = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8))
+			{
+				w.write(json);
+			}
+			try
+			{
+				Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			}
+			catch (AtomicMoveNotSupportedException e)
+			{
+				Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+			}
+		}
+		finally
+		{
+			// No-op if the move above succeeded (tmp no longer exists at
+			// this path); cleans up the temp file on any failure instead of
+			// leaking it into the data directory.
+			Files.deleteIfExists(tmp);
+		}
+	}
+
+	/** Top-level {@code {"trades": [...]}} shape. */
+	public static class PluginJson
+	{
+		public List<TradeEntry> trades = new ArrayList<>();
+
+		/** Upsert by {@code record.uuid} within the item's offer list, creating the item's entry if needed. */
+		public void upsert(int itemId, String itemName, OfferRecord record)
+		{
+			TradeEntry entry = null;
+			for (TradeEntry candidate : trades)
+			{
+				if (candidate.id == itemId)
+				{
+					entry = candidate;
+					break;
+				}
+			}
+			if (entry == null)
+			{
+				entry = new TradeEntry();
+				entry.id = itemId;
+				entry.name = itemName;
+				trades.add(entry);
+			}
+			else if (itemName != null && !itemName.isEmpty())
+			{
+				entry.name = itemName;
+			}
+
+			List<OfferRecord> offers = entry.h.offers;
+			for (int i = 0; i < offers.size(); i++)
+			{
+				if (offers.get(i).uuid.equals(record.uuid))
+				{
+					offers.set(i, record);
+					return;
+				}
+			}
+			offers.add(record);
+		}
+	}
+
+	public static class TradeEntry
+	{
+		public int id;
+		public String name;
+		public History h = new History();
+	}
+
+	public static class History
+	{
+		@SerializedName("sO")
+		public List<OfferRecord> offers = new ArrayList<>();
+	}
+
+	/** One offer record; field names mirror flip/tradelog/offers.py:parse_plugin_json's expected keys. */
+	public static class OfferRecord
+	{
+		public String uuid;
+		public int id;
+		@SerializedName("b")
+		public boolean buy;
+		@SerializedName("p")
+		public int price;
+		@SerializedName("t")
+		public Long completedAtMs;
+		@SerializedName("cQIT")
+		public int qtyFilled;
+		@SerializedName("tQIT")
+		public int qtyTotal;
+		@SerializedName("s")
+		public int slot;
+		@SerializedName("st")
+		public String state;
+		public Long tradeStartedAt;
+	}
+}
