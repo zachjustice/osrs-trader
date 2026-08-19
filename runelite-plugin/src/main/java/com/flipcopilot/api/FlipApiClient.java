@@ -1,13 +1,17 @@
 package com.flipcopilot.api;
 
 import com.flipcopilot.FlipCopilotConfig;
+import com.flipcopilot.offers.OfferHistoryWal;
 import com.google.gson.Gson;
 import java.io.IOException;
+import java.util.List;
 import javax.inject.Inject;
 import okhttp3.Call;
 import okhttp3.Callback;
+import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
+import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 
@@ -138,6 +142,82 @@ public class FlipApiClient
 		});
 	}
 
+	/** No callback for a 404 (unknown item id) or 503 (server has no config loaded) -- both surface as onFailure. */
+	public void fetchQuote(int itemId, ItemQuoteCallback callback)
+	{
+		Request request = new Request.Builder()
+			.url(baseUrl() + "/api/quote/" + itemId)
+			.build();
+
+		httpClient.newCall(request).enqueue(new Callback()
+		{
+			@Override
+			public void onFailure(Call call, IOException e)
+			{
+				callback.onFailure(e);
+			}
+
+			@Override
+			public void onResponse(Call call, Response response)
+			{
+				try (Response r = response; ResponseBody body = r.body())
+				{
+					if (!r.isSuccessful() || body == null)
+					{
+						callback.onFailure(new IOException("Unexpected response: " + r.code()));
+						return;
+					}
+					callback.onSuccess(gson.fromJson(body.string(), ItemQuote.class));
+				}
+				catch (IOException e)
+				{
+					callback.onFailure(e);
+				}
+			}
+		});
+	}
+
+	/**
+	 * Pushes a batch of finished offer events to the server as they happen
+	 * (see {@code com.flipcopilot.offers.OfferPusher}), instead of relying on
+	 * `POST /api/import` re-scanning the plugin's JSON dump on a delay. The
+	 * batch is Gson-serialized directly -- {@link OfferHistoryWal.Entry}'s
+	 * shape already matches the JSON array `/api/offers` expects, so no
+	 * separate request DTO is needed. The response body ({@code {"accepted":
+	 * N}}) is intentionally not parsed; nothing consumes it yet.
+	 */
+	public void pushOffers(List<OfferHistoryWal.Entry> batch, PushOffersCallback callback)
+	{
+		RequestBody body = RequestBody.create(MediaType.get("application/json; charset=utf-8"), gson.toJson(batch));
+		Request request = new Request.Builder()
+			.url(baseUrl() + "/api/offers")
+			.post(body)
+			.build();
+
+		httpClient.newCall(request).enqueue(new Callback()
+		{
+			@Override
+			public void onFailure(Call call, IOException e)
+			{
+				callback.onFailure(e);
+			}
+
+			@Override
+			public void onResponse(Call call, Response response)
+			{
+				try (Response r = response; ResponseBody ignored = r.body())
+				{
+					if (!r.isSuccessful())
+					{
+						callback.onFailure(new IOException("Unexpected response: " + r.code()));
+						return;
+					}
+					callback.onSuccess();
+				}
+			}
+		});
+	}
+
 	public interface TaxConfigCallback
 	{
 		void onSuccess(TaxConfig taxConfig);
@@ -155,6 +235,20 @@ public class FlipApiClient
 	public interface LiveShortlistCallback
 	{
 		void onSuccess(LiveShortlist liveShortlist);
+
+		void onFailure(IOException e);
+	}
+
+	public interface ItemQuoteCallback
+	{
+		void onSuccess(ItemQuote itemQuote);
+
+		void onFailure(IOException e);
+	}
+
+	public interface PushOffersCallback
+	{
+		void onSuccess();
 
 		void onFailure(IOException e);
 	}

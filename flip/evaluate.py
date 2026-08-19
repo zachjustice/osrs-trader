@@ -363,6 +363,13 @@ class Evaluation:
     coverage_ask: float
     best: Quote | None
     checks: list[Check]
+    # The /latest snapshot's own high/low (the wiki's "insta-buy"/"insta-sell"
+    # prices -- the last actual trade seen, not a fitted quantile), carried
+    # through unconditionally alongside `best` so callers can show it next to
+    # the modeled buy/sell suggestion without a second /latest fetch. None
+    # when `latest` was itself None or missing (see `Latest.missing`).
+    latest_high: int | None = None
+    latest_low: int | None = None
 
     @property
     def rejected(self) -> str | None:
@@ -712,7 +719,9 @@ def evaluate(item: ItemMeta, s5m: MarketSeries, s1h: MarketSeries,
     return Evaluation(
         item=item, half_life_h=hl, ou_source=ou_src,
         drift_per_horizon=drift, coverage_bid=cov_bid, coverage_ask=cov_ask,
-        best=best, checks=checks)
+        best=best, checks=checks,
+        latest_high=latest.high if latest is not None else None,
+        latest_low=latest.low if latest is not None else None)
 
 
 def _coverage(s_clean: MarketSeries, side: Side) -> float:

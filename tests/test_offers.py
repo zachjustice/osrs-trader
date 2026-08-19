@@ -9,6 +9,7 @@ from flip.tradelog.offers import (
     DEFAULT_LIVE_PATH,
     OfferImportError,
     OfferStore,
+    flatten_offer_record,
     import_offers,
     load_plugin_file,
     parse_plugin_json,
@@ -39,18 +40,61 @@ def _offer(uuid, b=True, p=100, cqit=1, tqit=1, s=1, st="BOUGHT",
     return o
 
 
-class TestParsePluginJson:
-    def test_field_mapping(self):
-        raw = _plugin_json({42: [_offer("u1", b=True, p=500, cqit=3, tqit=5, s=2,
-                                         st="CANCELLED_BUY", t=123, started=100, item_id=42)]})
-        offers = parse_plugin_json(raw)
-        assert len(offers) == 1
-        o = offers[0]
-        assert o == {
+class TestFlattenOfferRecord:
+    """flatten_offer_record is shared by parse_plugin_json (batch import)
+    and POST /api/offers (the plugin's push path) -- tested directly here
+    so both stay covered by construction."""
+
+    def test_valid_record(self):
+        row = flatten_offer_record(42, "Item 42", _offer("u1", b=True, p=500, cqit=3, tqit=5, s=2,
+                                                            st="CANCELLED_BUY", t=123, started=100))
+        assert row == {
             "uuid": "u1", "item_id": 42, "item_name": "Item 42", "is_buy": True,
             "price": 500, "qty_filled": 3, "qty_total": 5, "slot": 2,
             "state": "CANCELLED_BUY", "completed_at_ms": 123, "posted_at_ms": 100,
         }
+
+    def test_missing_uuid_returns_none(self):
+        offer = _offer("u1")
+        del offer["uuid"]
+        assert flatten_offer_record(42, "Item 42", offer) is None
+
+    def test_missing_item_id_returns_none(self):
+        # No offer-level "id" and item_id=None (no trade-level fallback).
+        assert flatten_offer_record(None, "Mystery item", _offer("u1")) is None
+
+    def test_item_level_id_used_as_fallback(self):
+        # The offer itself has no "id" key -- falls back to item_id.
+        row = flatten_offer_record(42, "Item 42", _offer("u1"))
+        assert row["item_id"] == 42
+
+    def test_offer_level_id_takes_precedence(self):
+        row = flatten_offer_record(42, "Item 42", _offer("u1", item_id=99))
+        assert row["item_id"] == 99
+
+    def test_string_numeric_fields_are_coerced_to_int(self):
+        # POST /api/offers is an open localhost endpoint, unlike the
+        # trades.json import path -- a client sending "id": "554" instead of
+        # 554 must not write a TEXT item_id (SQLite is dynamically typed, so
+        # that would silently stop matching later integer lookups).
+        offer = _offer("u1", p="500", cqit="3", tqit="5", s="2", item_id="42")
+        row = flatten_offer_record(42, "Item 42", offer)
+        assert row == {
+            "uuid": "u1", "item_id": 42, "item_name": "Item 42", "is_buy": True,
+            "price": 500, "qty_filled": 3, "qty_total": 5, "slot": 2,
+            "state": "BOUGHT", "completed_at_ms": 1_700_000_000_000,
+            "posted_at_ms": 1_699_999_000_000,
+        }
+
+    def test_non_numeric_field_returns_none(self):
+        offer = _offer("u1", p="not-a-number")
+        assert flatten_offer_record(42, "Item 42", offer) is None
+
+
+class TestParsePluginJson:
+    # Field-mapping/skip-condition coverage lives in TestFlattenOfferRecord
+    # now (parse_plugin_json's loop is a thin wrapper around it) -- this
+    # class owns only the trades[]/h.sO[] traversal itself.
 
     def test_missing_posted_at_is_none(self):
         offer = _offer("u1")
@@ -71,16 +115,6 @@ class TestParsePluginJson:
         offers = parse_plugin_json(raw)
         assert {o["uuid"] for o in offers} == {"a", "b", "c"}
 
-    def test_offer_missing_uuid_is_skipped(self):
-        # Finding 3: a malformed entry with no uuid must be skipped, not crash
-        # (it can't be upserted since uuid is the primary key).
-        good = _offer("good")
-        bad = _offer("bad")
-        del bad["uuid"]
-        raw = _plugin_json({1: [good, bad]})
-        offers = parse_plugin_json(raw)
-        assert [o["uuid"] for o in offers] == ["good"]
-
     def test_import_tolerates_missing_uuid(self, tmp_path):
         # End-to-end: a bad entry doesn't break startup import / POST /api/import.
         bad = _offer("bad")
@@ -92,21 +126,6 @@ class TestParsePluginJson:
             result = import_offers(store, live_path=str(live), backup_path="")
             assert result["offers_processed"] == 1
             assert {o["uuid"] for o in store.all_offers()} == {"good"}
-
-    def test_offer_missing_item_id_is_skipped(self):
-        # ge_offers.item_id is NOT NULL; a record with no trade-level id and
-        # no offer-level id would violate that constraint and (via
-        # executemany) roll back the whole import batch. Built by hand,
-        # not via _plugin_json/plugin_json, since that helper always sets
-        # a trade-level "id".
-        good = _offer("good", item_id=42)
-        bad = _offer("bad")
-        raw = {"trades": [
-            {"id": 42, "name": "Item 42", "h": {"sO": [good]}},
-            {"name": "Mystery item", "h": {"sO": [bad]}},
-        ]}
-        offers = parse_plugin_json(raw)
-        assert [o["uuid"] for o in offers] == ["good"]
 
     def test_import_tolerates_missing_item_id(self, tmp_path):
         # End-to-end: a bad entry doesn't break startup import / POST /api/import.

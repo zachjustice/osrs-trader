@@ -1,10 +1,12 @@
 package com.flipcopilot;
 
 import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.LiveShortlist;
 import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.api.TaxConfig;
 import com.flipcopilot.api.TaxConfigCache;
+import com.flipcopilot.fill.GeOfferTypeClicker;
 import com.flipcopilot.fill.GeSearchSuggestion;
 import com.flipcopilot.fill.OfferFiller;
 import com.flipcopilot.fill.OfferFocuser;
@@ -16,7 +18,9 @@ import com.google.inject.Provides;
 import java.awt.event.KeyEvent;
 import java.io.IOException;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -112,6 +116,9 @@ public class FlipCopilotPlugin extends Plugin
 	private GeSearchSuggestion geSearchSuggestion;
 
 	@Inject
+	private GeOfferTypeClicker geOfferTypeClicker;
+
+	@Inject
 	private OfferTracker offerTracker;
 
 	@Inject
@@ -158,6 +165,33 @@ public class FlipCopilotPlugin extends Plugin
 	// suggestion label use.
 	private volatile int viewingItemId = NO_ITEM;
 
+	// On-demand quote for viewingItemId, fetched via FlipApiClient.fetchQuote
+	// when the open offer screen's item ISN'T one of the current shortlist
+	// candidates (e.g. birdhouse loot the operator is offloading) -- lets the
+	// sidebar show a suggested price/quantity for it anyway, see
+	// FlipCopilotPanel.showViewingQuote. Reset to null (both fields) every
+	// time viewingItemId changes (onGameTick), so a stale quote from a
+	// previously viewed item can never linger into a new one. Written only on
+	// the EDT (the fetch callback hops there before touching either field,
+	// same discipline as currentItems/candidateIndex), read from the client
+	// thread by onGameTick to label the price/quantity prompt -- volatile
+	// makes those EDT writes visible there, mirroring viewingItemId's own
+	// comment but in the opposite write/read direction.
+	private volatile ItemQuote viewingItemQuote;
+	private volatile boolean viewingItemQuoteFailed;
+
+	// Item ids with a standing (state == BUYING, i.e. posted but not yet
+	// fully filled) buy offer in any of the 8 GE slots right now -- a
+	// shortlist candidate matching one of these gets skipped by
+	// ensureCandidateEligible() below, since a second buy suggestion for an
+	// item the operator is already mid-buying on is not useful. Recomputed
+	// every GameTick (collectStandingBuyItemIds(), client thread, cheap: 8
+	// slots) and only ever written when it actually changed, mirroring
+	// viewingItemId's cross-thread discipline -- written on the client
+	// thread, read from the EDT (ensureCandidateEligible, called from
+	// renderCurrentCandidate), volatile makes those writes visible there.
+	private volatile Set<Integer> standingBuyItemIds = Collections.emptySet();
+
 	private final KeyListener hotkeyListener = new KeyListener()
 	{
 		@Override
@@ -168,14 +202,29 @@ public class FlipCopilotPlugin extends Plugin
 		@Override
 		public void keyPressed(KeyEvent e)
 		{
+			if (config.selectPreviousSearchHotkey().matches(e))
+			{
+				// Deliberately checked BEFORE the isNonNumericPromptOpen()
+				// guard below, not after: this hotkey exists specifically
+				// FOR the Item Search screen, one of the "other in-game
+				// text box" states that guard exists to protect against.
+				// The default (Tab) can't collide with typed item-name
+				// characters the way a letter or spacebar would, and
+				// geSearchSuggestion.selectPrevious() no-ops on its own
+				// unless that screen is actually open with a row to
+				// select -- so checking it unconditionally, on every
+				// keypress, is still safe.
+				geSearchSuggestion.selectPrevious();
+			}
 			if (isNonNumericPromptOpen())
 			{
 				// Some other in-game text box (e.g. the Item Search
 				// screen) currently has keyboard focus -- none of our
-				// hotkeys should fire while the player is just typing a
-				// name into it. The numeric price/quantity prompt is
-				// deliberately excluded from this guard: fillHotkey is
-				// specifically meant to fire while that one is open.
+				// remaining hotkeys should fire while the player is just
+				// typing a name into it. The numeric price/quantity
+				// prompt is deliberately excluded from this guard:
+				// fillHotkey is specifically meant to fire while that one
+				// is open.
 				return;
 			}
 			if (config.skipHotkey().matches(e))
@@ -200,6 +249,14 @@ public class FlipCopilotPlugin extends Plugin
 			else if (config.focusQuantityHotkey().matches(e))
 			{
 				offerFocuser.focusQuantity();
+			}
+			else if (config.buyHotkey().matches(e))
+			{
+				geOfferTypeClicker.clickBuy();
+			}
+			else if (config.sellHotkey().matches(e))
+			{
+				geOfferTypeClicker.clickSell();
 			}
 			else if (config.openWikiHotkey().matches(e))
 			{
@@ -391,6 +448,17 @@ public class FlipCopilotPlugin extends Plugin
 	@Subscribe
 	public void onGameTick(GameTick event)
 	{
+		Set<Integer> newStandingBuyItemIds = collectStandingBuyItemIds();
+		if (!newStandingBuyItemIds.equals(standingBuyItemIds))
+		{
+			standingBuyItemIds = newStandingBuyItemIds;
+			// The item now (or no longer) standing might be the current
+			// skip-pointer candidate -- let renderCurrentCandidate's
+			// ensureCandidateEligible() re-check it. EDT hop: candidateIndex
+			// is EDT-only-write, same as every other reader/writer of it.
+			SwingUtilities.invokeLater(this::renderCurrentCandidate);
+		}
+
 		// Unconditional, not gated on offerScreenOpen below: guarantees a
 		// stale suggestion from a previous prompt/candidate never lingers
 		// into an unrelated chatbox use (bank, shop, an unmatched item's own
@@ -406,6 +474,8 @@ public class FlipCopilotPlugin extends Plugin
 			if (viewingItemId != NO_ITEM)
 			{
 				viewingItemId = NO_ITEM;
+				viewingItemQuote = null;
+				viewingItemQuoteFailed = false;
 				SwingUtilities.invokeLater(this::renderCurrentCandidate);
 			}
 			return;
@@ -429,16 +499,156 @@ public class FlipCopilotPlugin extends Plugin
 			// offer screen without the container ever fully closing --
 			// either way this is a fresh "look", so (re)start tracking it.
 			viewingItemId = itemId;
+			viewingItemQuote = null;
+			viewingItemQuoteFailed = false;
 			SwingUtilities.invokeLater(this::renderCurrentCandidate);
+			if (findCandidateByItemId(itemId) == null)
+			{
+				// Not one of the current shortlist candidates -- fetch an
+				// on-demand quote so the sidebar/prompt suggestion can still
+				// show a price for it (see viewingItemQuote's field comment).
+				fetchViewingItemQuote(itemId);
+			}
 		}
 
-		ShortlistItem matched = findCandidateByItemId(itemId);
-		if (matched != null)
+		ViewingPricing pricing = resolveViewingPricing();
+		if (pricing != null)
 		{
 			String hotkeyLabel = hotkeyLabel(config.fillHotkey());
-			offerFiller.labelPricePrompt(matched.getBuy(), matched.getSell(), hotkeyLabel);
-			offerFiller.labelQuantityPrompt(matched.getQty(), hotkeyLabel);
+			offerFiller.labelPricePrompt(pricing.buy, pricing.sell, hotkeyLabel);
+			offerFiller.labelQuantityPrompt(pricing.qty, hotkeyLabel);
 		}
+	}
+
+	/** All item ids with a state == BUYING offer in any GE slot right now. Client-thread-only (reads Client), called from onGameTick. */
+	private Set<Integer> collectStandingBuyItemIds()
+	{
+		GrandExchangeOffer[] offers = client.getGrandExchangeOffers();
+		if (offers == null)
+		{
+			return Collections.emptySet();
+		}
+		Set<Integer> ids = new HashSet<>();
+		for (GrandExchangeOffer offer : offers)
+		{
+			if (offer != null && offer.getState() == GrandExchangeOfferState.BUYING)
+			{
+				ids.add(offer.getItemId());
+			}
+		}
+		return ids;
+	}
+
+	/**
+	 * Moves candidateIndex forward (wrapping, bounded to one full pass) past
+	 * any candidate whose item id is in standingBuyItemIds -- a standing buy
+	 * offer means the operator is already mid-buying that item, so
+	 * suggesting it again isn't useful. Called at the top of
+	 * renderCurrentCandidate() so every display path (poll, skip, an offer
+	 * screen closing, a standing offer appearing/disappearing) self-heals
+	 * through the same check. If every candidate has a standing offer,
+	 * candidateIndex is left where it is -- showing one is still better than
+	 * showing nothing. EDT-only, like every other read/write of
+	 * currentItems/candidateIndex.
+	 */
+	private void ensureCandidateEligible()
+	{
+		Set<Integer> standing = standingBuyItemIds;
+		if (currentItems.isEmpty() || standing.isEmpty())
+		{
+			return;
+		}
+		int size = currentItems.size();
+		for (int i = 0; i < size; i++)
+		{
+			int idx = (candidateIndex + i) % size;
+			if (!standing.contains(currentItems.get(idx).getItemId()))
+			{
+				candidateIndex = idx;
+				return;
+			}
+		}
+	}
+
+	/**
+	 * Fetches an on-demand quote for `itemId` (a "Set up offer" screen open
+	 * for an item that isn't a current shortlist candidate) and stores it in
+	 * viewingItemQuote once it lands. Safe to call from the client thread
+	 * (onGameTick does) -- FlipApiClient.fetchQuote is fire-and-forget over
+	 * OkHttp's own dispatcher, same as fetchLiveShortlist.
+	 */
+	private void fetchViewingItemQuote(int itemId)
+	{
+		apiClient.fetchQuote(itemId, new FlipApiClient.ItemQuoteCallback()
+		{
+			@Override
+			public void onSuccess(ItemQuote quote)
+			{
+				SwingUtilities.invokeLater(() -> {
+					if (viewingItemId != itemId)
+					{
+						// The player already moved on to a different item
+						// (or closed the screen) before this landed --
+						// drop it rather than clobbering the current view.
+						return;
+					}
+					viewingItemQuote = quote;
+					renderCurrentCandidate();
+				});
+			}
+
+			@Override
+			public void onFailure(IOException e)
+			{
+				SwingUtilities.invokeLater(() -> {
+					if (viewingItemId != itemId)
+					{
+						return;
+					}
+					viewingItemQuoteFailed = true;
+					renderCurrentCandidate();
+				});
+			}
+		});
+	}
+
+	/** buy/sell/qty for whatever's actually open in the offer screen right now, or null if neither a matched shortlist candidate nor a viewing quote has one. */
+	private static final class ViewingPricing
+	{
+		final int buy;
+		final int sell;
+		final int qty;
+
+		ViewingPricing(int buy, int sell, int qty)
+		{
+			this.buy = buy;
+			this.sell = sell;
+			this.qty = qty;
+		}
+	}
+
+	/**
+	 * Resolves the numbers to use for whatever's open in the offer screen: the
+	 * matched shortlist candidate if viewingItemId is one, else the on-demand
+	 * viewingItemQuote if it has a viable quote, else null. Called from both
+	 * the client thread (onGameTick) and the EDT (fillPrice/fillQuantity) --
+	 * safe from either, like findCandidateByItemId, since it only reads
+	 * volatile fields.
+	 */
+	@Nullable
+	private ViewingPricing resolveViewingPricing()
+	{
+		ShortlistItem matched = findCandidateByItemId(viewingItemId);
+		if (matched != null)
+		{
+			return new ViewingPricing(matched.getBuy(), matched.getSell(), matched.getQty());
+		}
+		ItemQuote quote = viewingItemQuote;
+		if (quote != null && quote.getItemId() == viewingItemId && quote.hasQuote())
+		{
+			return new ViewingPricing(quote.getBuy(), quote.getSell(), quote.getQty());
+		}
+		return null;
 	}
 
 	/** The configured keybind's display text (e.g. "E"), or null if it's unset -- drops the "(...)" suffix in the prompt suggestion label. */
@@ -515,10 +725,10 @@ public class FlipCopilotPlugin extends Plugin
 	private void fillPrice()
 	{
 		SwingUtilities.invokeLater(() -> {
-			ShortlistItem item = findCandidateByItemId(viewingItemId);
-			if (item != null)
+			ViewingPricing pricing = resolveViewingPricing();
+			if (pricing != null)
 			{
-				offerFiller.fillPrice(item.getBuy(), item.getSell());
+				offerFiller.fillPrice(pricing.buy, pricing.sell);
 			}
 		});
 	}
@@ -526,10 +736,10 @@ public class FlipCopilotPlugin extends Plugin
 	private void fillQuantity()
 	{
 		SwingUtilities.invokeLater(() -> {
-			ShortlistItem item = findCandidateByItemId(viewingItemId);
-			if (item != null)
+			ViewingPricing pricing = resolveViewingPricing();
+			if (pricing != null)
 			{
-				offerFiller.fillQuantity(item.getQty());
+				offerFiller.fillQuantity(pricing.qty);
 			}
 		});
 	}
@@ -557,6 +767,7 @@ public class FlipCopilotPlugin extends Plugin
 	// comment on viewingItemId above).
 	private void renderCurrentCandidate()
 	{
+		ensureCandidateEligible();
 		if (viewingItemId != NO_ITEM)
 		{
 			ShortlistItem matched = findCandidateByItemId(viewingItemId);
@@ -564,9 +775,17 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				panel.showViewingCandidate(matched);
 			}
+			else if (viewingItemQuote != null)
+			{
+				panel.showViewingQuote(viewingItemQuote);
+			}
+			else if (viewingItemQuoteFailed)
+			{
+				panel.showViewingQuoteUnavailable(viewingItemId);
+			}
 			else
 			{
-				panel.showViewingUnknownItem(viewingItemId);
+				panel.showViewingQuoteLoading(viewingItemId);
 			}
 			return;
 		}
@@ -597,6 +816,9 @@ public class FlipCopilotPlugin extends Plugin
 		currentRunId = null;
 		candidateIndex = 0;
 		viewingItemId = NO_ITEM;
+		viewingItemQuote = null;
+		viewingItemQuoteFailed = false;
+		standingBuyItemIds = Collections.emptySet();
 		panel = null;
 	}
 }

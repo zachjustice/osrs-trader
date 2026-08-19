@@ -1,0 +1,148 @@
+package com.flipcopilot.api;
+
+import com.google.gson.annotations.SerializedName;
+import javax.annotation.Nullable;
+
+/**
+ * Mirrors GET /api/quote/{item_id} in flip/tradelog/web.py -- an on-demand
+ * buy/sell/qty suggestion for one item, independent of the live shortlist.
+ * Used for the sidebar's "viewing item" view when the open "Set up offer"
+ * screen is for an item that isn't in the current shortlist at all (e.g.
+ * birdhouse loot the operator is offloading).
+ *
+ * `buy`/`sell`/`qty`/`netUnit`/`eProfit`/`score` are null when the item has
+ * no viable quote at all (e.g. too little price history). `rejected` names
+ * the first filter check this item itself fails, or is null if it would
+ * pass every gate -- callers should treat a non-null `rejected` as an
+ * unvetted price, not a vetted recommendation.
+ */
+public class ItemQuote
+{
+	@SerializedName("item_id")
+	private int itemId;
+
+	private String name;
+
+	@Nullable
+	private Integer buy;
+
+	@Nullable
+	private Integer sell;
+
+	@Nullable
+	private Integer qty;
+
+	@SerializedName("net_unit")
+	@Nullable
+	private Double netUnit;
+
+	@SerializedName("e_profit")
+	@Nullable
+	private Double eProfit;
+
+	@Nullable
+	private Double score;
+
+	@Nullable
+	private String rejected;
+
+	// Same meaning as ShortlistItem's own fields of the same names -- see
+	// that class's field comments.
+	@SerializedName("insta_buy")
+	@Nullable
+	private Integer instaBuy;
+
+	@SerializedName("insta_sell")
+	@Nullable
+	private Integer instaSell;
+
+	@SerializedName("last_buy_price")
+	@Nullable
+	private Integer lastBuyPrice;
+
+	@SerializedName("last_sell_price")
+	@Nullable
+	private Integer lastSellPrice;
+
+	public int getItemId()
+	{
+		return itemId;
+	}
+
+	public String getName()
+	{
+		return name;
+	}
+
+	@Nullable
+	public Integer getBuy()
+	{
+		return buy;
+	}
+
+	@Nullable
+	public Integer getSell()
+	{
+		return sell;
+	}
+
+	@Nullable
+	public Integer getQty()
+	{
+		return qty;
+	}
+
+	@Nullable
+	public Double getNetUnit()
+	{
+		return netUnit;
+	}
+
+	@Nullable
+	public Double getEProfit()
+	{
+		return eProfit;
+	}
+
+	@Nullable
+	public Double getScore()
+	{
+		return score;
+	}
+
+	@Nullable
+	public String getRejected()
+	{
+		return rejected;
+	}
+
+	@Nullable
+	public Integer getInstaBuy()
+	{
+		return instaBuy;
+	}
+
+	@Nullable
+	public Integer getInstaSell()
+	{
+		return instaSell;
+	}
+
+	@Nullable
+	public Integer getLastBuyPrice()
+	{
+		return lastBuyPrice;
+	}
+
+	@Nullable
+	public Integer getLastSellPrice()
+	{
+		return lastSellPrice;
+	}
+
+	/** True if this item has a priced buy/sell/qty plan at all (some items never do, e.g. too little price history). */
+	public boolean hasQuote()
+	{
+		return buy != null && sell != null && qty != null;
+	}
+}

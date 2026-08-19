@@ -5,6 +5,7 @@ import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import net.runelite.api.Client;
+import net.runelite.api.MenuAction;
 import net.runelite.api.widgets.JavaScriptCallback;
 import net.runelite.api.widgets.Widget;
 import net.runelite.client.callback.ClientThread;
@@ -66,6 +67,7 @@ public class GeSearchSuggestion
 	private static final String NAME_COLOR_PREFIX = "<col=ff9040>";
 	private static final String NAME_COLOR_SUFFIX = "</col>";
 	private static final String LABEL_TEXT = "Suggested item:";
+	private static final String SELECT_OPTION = "Select";
 
 	private final Client client;
 	private final ClientThread clientThread;
@@ -98,6 +100,37 @@ public class GeSearchSuggestion
 				return;
 			}
 			createRow(searchResults, itemId, name);
+		});
+	}
+
+	/**
+	 * Clicks the search-suggestion row, as if the player had clicked it
+	 * themselves -- the hotkey form of the one-click shortcut the row itself
+	 * already offers. No-op if the Item Search screen isn't open, or no row
+	 * exists to select (e.g. the player has never searched anything and the
+	 * native "remember last search" client setting is off, so the game
+	 * never built one -- see the class doc comment). Safe to call from any
+	 * thread.
+	 */
+	public void selectPrevious()
+	{
+		clientThread.invokeLater(() -> {
+			Widget searchResults = client.getWidget(SEARCH_GROUP, SEARCH_RESULTS_CHILD);
+			if (searchResults == null || searchResults.isHidden())
+			{
+				return;
+			}
+			Widget row = searchResults.getChild(0);
+			if (row == null)
+			{
+				return;
+			}
+			int id = WidgetSearch.indexOf(row.getActions(), SELECT_OPTION) + 1;
+			if (id <= 0)
+			{
+				return;
+			}
+			client.menuAction(row.getIndex(), row.getId(), MenuAction.CC_OP, id, -1, SELECT_OPTION, "");
 		});
 	}
 
@@ -191,7 +224,7 @@ public class GeSearchSuggestion
 		row.setHasListener(true);
 		row.setOnOpListener(SCRIPT_SELECT_SEARCH_ITEM, itemId, OP_SELECT);
 		row.setOnKeyListener(SCRIPT_SELECT_SEARCH_ITEM, itemId, KEY_SELECT);
-		row.setAction(0, "Select");
+		row.setAction(0, SELECT_OPTION);
 		row.setOnMouseOverListener((JavaScriptCallback) ev -> row.setOpacity(200));
 		row.setOnMouseLeaveListener((JavaScriptCallback) ev -> row.setOpacity(255));
 		row.revalidate();

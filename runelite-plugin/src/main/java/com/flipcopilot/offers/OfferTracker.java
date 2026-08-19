@@ -9,6 +9,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import javax.inject.Inject;
 import javax.inject.Singleton;
@@ -58,16 +59,28 @@ import net.runelite.client.game.ItemManager;
  * `model` object.
  *
  * Two-tier write model (avoids rewriting the entire account history on every
- * single offer event): each event first only appends one line to
- * {@link OfferHistoryWal} (`trades.wal.jsonl`) -- O(1), fsynced. Only every
+ * single offer event): every event, including the one that crosses a
+ * compaction threshold, first appends one line to {@link OfferHistoryWal}
+ * (`trades.wal.jsonl`) -- O(1), fsynced. Only every
  * {@link #COMPACT_EVERY_N_EVENTS}th event serializes the full `model` and
- * rewrites the `trades.json` snapshot via {@link OfferHistoryFile}, then
- * clears the WAL. `register()` replays any WAL entries left over from a
- * session that ended without compacting (a crash -- {@link #unregister}
- * forces one last compaction on a normal plugin disable, but that's the only
- * guaranteed checkpoint, so recovery on the next `register()` is what bounds
+ * rewrites the `trades.json` snapshot via {@link OfferHistoryFile}.
+ * `register()` replays any WAL entries left over from a session that ended
+ * without compacting (a crash -- {@link #unregister} forces one last
+ * compaction on a normal plugin disable, but that's the only guaranteed
+ * checkpoint, so recovery on the next `register()` is what bounds
  * `trades.json`'s staleness in the crash case). Replay is safe to repeat
  * since `PluginJson.upsert` is idempotent, keyed by uuid.
+ *
+ * {@link OfferPusher} turns finished offers into a push queue: every append
+ * also hands the same entry to the pusher, which attempts to POST it (and
+ * anything else still queued) to `flip web`'s `/api/offers` right away.
+ * That queue is independent of the WAL file's own lifecycle -- compaction
+ * clears the WAL on its usual schedule regardless of push status, and a
+ * push that hasn't landed yet simply stays in the pusher's in-memory queue
+ * until it does. Since the server upserts by uuid, re-pushing an
+ * already-accepted entry (e.g. after a crash, which drops the in-memory
+ * queue) is a harmless no-op -- `register()`'s WAL replay re-enqueues
+ * whatever a crash left uncompacted, same as it re-folds it into `model`.
  */
 @Slf4j
 @Singleton
@@ -79,10 +92,16 @@ public class OfferTracker
 	// staleness to roughly 10 completed flips between compactions.
 	private static final int COMPACT_EVERY_N_EVENTS = 20;
 
+	// How often a background retry drains any WAL entries the server hasn't
+	// acknowledged yet (e.g. it was unreachable when they were first
+	// appended) -- see OfferPusher.
+	private static final int PUSH_POLL_SECONDS = 60;
+
 	private final Client client;
 	private final ItemManager itemManager;
 	private final OfferHistoryFile historyFile;
 	private final OfferHistoryWal wal;
+	private final OfferPusher pusher;
 
 	// Package-private (not final) so tests can point this at a temp file
 	// instead of the real ~/.runelite/flipcopilot/trades.json.
@@ -99,17 +118,26 @@ public class OfferTracker
 	// Runnable::run) instead of RuneLite's real background executor.
 	Executor writeExecutor;
 
+	// Same underlying executor as writeExecutor, kept under its real type so
+	// the periodic push-retry task can be scheduled -- writeExecutor's
+	// declared type is deliberately narrowed to plain Executor for the test
+	// seam above.
+	private final ScheduledExecutorService scheduledExecutor;
+	private ScheduledFuture<?> pushPollTask;
+
 	private final Map<Integer, TrackedOffer> tracked = new HashMap<>();
 	private int appendsSinceCompaction;
 
 	@Inject
-	public OfferTracker(Client client, ItemManager itemManager, OfferHistoryFile historyFile, OfferHistoryWal wal, ScheduledExecutorService executor)
+	public OfferTracker(Client client, ItemManager itemManager, OfferHistoryFile historyFile, OfferHistoryWal wal, ScheduledExecutorService executor, OfferPusher pusher)
 	{
 		this.client = client;
 		this.itemManager = itemManager;
 		this.historyFile = historyFile;
 		this.wal = wal;
 		this.writeExecutor = executor;
+		this.scheduledExecutor = executor;
+		this.pusher = pusher;
 	}
 
 	public void register(EventBus eventBus)
@@ -118,6 +146,22 @@ public class OfferTracker
 		tracked.clear();
 		eventBus.register(this);
 		adoptActiveOffers();
+		if (pushPollTask != null)
+		{
+			// Guards against a second register() (without an intervening
+			// unregister()) leaking the previous poll task.
+			pushPollTask.cancel(false);
+		}
+		if (pusher != null && scheduledExecutor != null)
+		{
+			// In production writeExecutor and scheduledExecutor are the same
+			// object, so this inner execute() is a same-thread re-post -- kept
+			// anyway so confinement always follows the (mutable, test-facing)
+			// writeExecutor field rather than assuming the two never diverge.
+			pushPollTask = scheduledExecutor.scheduleWithFixedDelay(
+				() -> writeExecutor.execute(() -> pusher.drainPending(writeExecutor)),
+				PUSH_POLL_SECONDS, PUSH_POLL_SECONDS, TimeUnit.SECONDS);
+		}
 	}
 
 	// Package-private so tests can exercise the snapshot-load + WAL-replay
@@ -138,12 +182,32 @@ public class OfferTracker
 			// fresh snapshot now so a recovered start is never left
 			// straddling an un-compacted WAL.
 			compactAsync();
+			if (pusher != null)
+			{
+				// The same entries may also never have reached the server
+				// (e.g. the crash coincided with, or followed, a stretch
+				// where it was unreachable) -- catch it up now instead of
+				// waiting for the next periodic tick.
+				writeExecutor.execute(() -> {
+					pusher.enqueueAll(pending);
+					pusher.drainPending(writeExecutor);
+				});
+			}
 		}
 	}
 
 	public void unregister(EventBus eventBus)
 	{
 		eventBus.unregister(this);
+		if (pushPollTask != null)
+		{
+			// false: this task only ever runs on scheduledExecutor, RuneLite's
+			// own shared thread -- interrupting it is not this plugin's call,
+			// and could abort an in-progress write on that same thread (see
+			// compactAndAwait below, which runs on it next).
+			pushPollTask.cancel(false);
+			pushPollTask = null;
+		}
 		// The only guaranteed checkpoint (register()'s crash-recovery
 		// replay is what covers the case where this never ran, e.g. an
 		// unclean shutdown) -- so a normal plugin disable always leaves
@@ -170,7 +234,7 @@ public class OfferTracker
 	/** Fire-and-forget compaction -- {@link #register}'s crash-recovery fold-in, where nothing is waiting on the result. */
 	private void compactAsync()
 	{
-		writeExecutor.execute(buildCompactionTask(() -> { }));
+		writeExecutor.execute(buildCompactionTask());
 	}
 
 	/**
@@ -182,7 +246,7 @@ public class OfferTracker
 	private void compactAndAwait()
 	{
 		CountDownLatch done = new CountDownLatch(1);
-		Runnable task = buildCompactionTask(() -> { });
+		Runnable task = buildCompactionTask();
 		writeExecutor.execute(() -> {
 			try
 			{
@@ -210,13 +274,17 @@ public class OfferTracker
 	 * threshold branch). Serializes synchronously -- on the client thread,
 	 * before this returns -- so the returned Runnable's slow disk I/O can be
 	 * handed to the executor without racing a later mutation of the live
-	 * `model` object. `onWriteFailure` runs (still off the client thread)
-	 * only if the write itself fails; {@link #persist} uses it to re-append
-	 * the event that triggered this compaction so a failed compaction can't
-	 * lose it, while the other two callers have nothing left to fall back to
-	 * (the WAL already holds everything) and pass a no-op.
+	 * `model` object.
+	 *
+	 * The WAL is cleared unconditionally, regardless of push status --
+	 * {@link OfferPusher}'s queue is independent of this file (see its class
+	 * doc), so clearing the WAL here can never drop an entry the pusher
+	 * still needs. Every event is appended to the WAL, and handed to the
+	 * pusher, before this ever runs (see {@link #persist}/{@link
+	 * #appendWal}), so there's nothing left to fall back to on a failed
+	 * snapshot write, only a warning.
 	 */
-	private Runnable buildCompactionTask(Runnable onWriteFailure)
+	private Runnable buildCompactionTask()
 	{
 		String json = historyFile.toJson(model);
 		appendsSinceCompaction = 0;
@@ -231,7 +299,6 @@ public class OfferTracker
 			catch (IOException e)
 			{
 				log.warn("Failed to write offer history snapshot {}: {}", liveTarget, e.toString());
-				onWriteFailure.run();
 			}
 		};
 	}
@@ -345,9 +412,15 @@ public class OfferTracker
 		// is offloaded, never a `model`/`appendsSinceCompaction` mutation.
 		if (++appendsSinceCompaction >= COMPACT_EVERY_N_EVENTS)
 		{
-			// The compaction didn't happen, so this event isn't in
-			// trades.json yet -- fall back to the WAL so it isn't lost.
-			writeExecutor.execute(buildCompactionTask(() -> appendWal(walTarget, walEntry)));
+			// Every event -- including this, the triggering one -- is
+			// appended to the WAL before compaction runs, so a push
+			// triggered off that append (see appendWal) always sees it, and
+			// compaction's own catch-up check always includes it.
+			Runnable compaction = buildCompactionTask();
+			writeExecutor.execute(() -> {
+				appendWal(walTarget, walEntry);
+				compaction.run();
+			});
 		}
 		else
 		{
@@ -360,6 +433,11 @@ public class OfferTracker
 		try
 		{
 			wal.append(walTarget, entry);
+			if (pusher != null)
+			{
+				pusher.enqueue(entry);
+				pusher.drainPending(writeExecutor);
+			}
 		}
 		catch (IOException e)
 		{

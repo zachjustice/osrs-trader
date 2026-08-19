@@ -14,10 +14,13 @@ from flip.tradelog.offers import OfferStore, parse_plugin_json
 from flip.tradelog.web import _serialize_shortlist, create_app
 
 from conftest import plugin_json as _plugin
+from conftest import plugin_offer as _offer
 
 
-def _fake_pair(item_id, name, buy, sell, qty, net_unit, e_profit, score):
-    ev = SimpleNamespace(item=SimpleNamespace(id=item_id, name=name))
+def _fake_pair(item_id, name, buy, sell, qty, net_unit, e_profit, score,
+                latest_high=None, latest_low=None):
+    ev = SimpleNamespace(item=SimpleNamespace(id=item_id, name=name),
+                          latest_high=latest_high, latest_low=latest_low)
     quote = SimpleNamespace(buy=buy, sell=sell, qty=qty, net_unit=net_unit,
                              e_profit=e_profit, score=score)
     return ev, quote
@@ -35,12 +38,32 @@ def db_and_live(tmp_path):
 
 
 def test_serialize_shortlist_matches_print_shortlist_columns():
-    pairs = [_fake_pair(1, "Nature rune", 180, 190, 1000, 8.5, 8500.0, 4200.0)]
+    pairs = [_fake_pair(1, "Nature rune", 180, 190, 1000, 8.5, 8500.0, 4200.0,
+                         latest_high=192, latest_low=178)]
     rows = _serialize_shortlist(pairs)
     assert rows == [{
         "item_id": 1, "name": "Nature rune", "buy": 180, "sell": 190,
         "qty": 1000, "net_unit": 8.5, "e_profit": 8500.0, "score": 4200.0,
+        "insta_buy": 192, "insta_sell": 178,
+        "last_buy_price": None, "last_sell_price": None,
     }]
+
+
+def test_serialize_shortlist_reads_last_trade_prices_from_offer_store(tmp_path):
+    db_path = str(tmp_path / "market.db")
+    raw = _plugin({
+        (1, "Verac's armour set"): [
+            _offer("b1", True, 785150, 6, "BOUGHT", 1000),
+            _offer("b2", True, 787500, 3, "BOUGHT", 2000),
+            _offer("s1", False, 825454, 3, "SOLD", 3000),
+        ],
+    })
+    with OfferStore(db_path) as store:
+        store.upsert_offers(parse_plugin_json(raw), imported_at=1)
+        pairs = [_fake_pair(1, "Verac's armour set", 180, 190, 1000, 8.5, 8500.0, 4200.0)]
+        rows = _serialize_shortlist(pairs, store)
+    assert rows[0]["last_buy_price"] == 787500
+    assert rows[0]["last_sell_price"] == 825454
 
 
 def test_serialize_shortlist_skips_none_evaluation():

@@ -85,4 +85,37 @@ public interface FlipCopilotConfig extends Config
 	{
 		return new Keybind(KeyEvent.VK_O, 0);
 	}
+
+	@ConfigItem(
+		keyName = "buyHotkey",
+		name = "Buy hotkey",
+		description = "On the 'Set up offer' screen's Buy/Sell choice (before an item is picked), click Buy",
+		position = 8
+	)
+	default Keybind buyHotkey()
+	{
+		return new Keybind(KeyEvent.VK_B, 0);
+	}
+
+	@ConfigItem(
+		keyName = "sellHotkey",
+		name = "Sell hotkey",
+		description = "On the 'Set up offer' screen's Buy/Sell choice (before an item is picked), click Sell",
+		position = 9
+	)
+	default Keybind sellHotkey()
+	{
+		return new Keybind(KeyEvent.VK_S, 0);
+	}
+
+	@ConfigItem(
+		keyName = "selectPreviousSearchHotkey",
+		name = "Select previous search hotkey",
+		description = "On the Item Search screen, click the search-suggestion row (the plugin's candidate, or your last search)",
+		position = 10
+	)
+	default Keybind selectPreviousSearchHotkey()
+	{
+		return new Keybind(KeyEvent.VK_TAB, 0);
+	}
 }

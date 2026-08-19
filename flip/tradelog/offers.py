@@ -144,12 +144,22 @@ class OfferStore(_SqliteStore):
         there isn't one. Deliberately the raw last-buy price, not the fuller
         FIFO lot-matching in matching.py -- the RuneLite plugin's sell-screen
         highlight wants "what did I last pay", not an averaged cost basis."""
+        return self._last_offer_price(item_id, is_buy=1)
+
+    def last_sell_price(self, item_id: int) -> int | None:
+        """Price of the most recent sell offer row for `item_id`, or None if
+        there isn't one. Same raw-price semantics as `last_buy_price` (pre-tax
+        -- `ge_offers.price` is the offer's own set price, tax is only ever
+        applied at sale-completion time downstream in matching.py/tax.py)."""
+        return self._last_offer_price(item_id, is_buy=0)
+
+    def _last_offer_price(self, item_id: int, is_buy: int) -> int | None:
         cur = self.conn.execute(
             """SELECT price FROM ge_offers
-               WHERE item_id = ? AND is_buy = 1
+               WHERE item_id = ? AND is_buy = ?
                ORDER BY completed_at_ms DESC
                LIMIT 1""",
-            (item_id,),
+            (item_id, is_buy),
         )
         row = cur.fetchone()
         return row[0] if row else None
@@ -197,47 +207,75 @@ class OverrideStore(_SqliteStore):
         return {row[0] for row in cur.fetchall()}
 
 
+def flatten_offer_record(item_id: int | None, item_name: str, offer: dict) -> dict | None:
+    """One offer record -> a `ge_offers`-shaped row dict, or `None` if it
+    can't be used.
+
+    `offer` uses the plugin's compact key names: `uuid` (stable id), `b`
+    (bool, true=buy), `p` (price), `t` (completion/last-update ms), `cQIT`
+    (qty filled in this transaction), `tQIT` (total qty for the trade), `s`
+    (slot), `st` (state), `tradeStartedAt` (posted ms; sometimes absent).
+    `item_id` is the trade-level id, used only as a fallback when the offer
+    itself doesn't carry one. Shared by `parse_plugin_json` (the batch
+    `trades.json` import, sourced from the plugin's own Gson output -- types
+    are already trustworthy there) and `POST /api/offers` (an open localhost
+    endpoint; a client sending e.g. `"id": "554"` instead of `554` would
+    otherwise write a TEXT `item_id` that silently stops matching later
+    integer lookups, since SQLite columns are dynamically typed) -- numeric
+    fields are coerced and rejected together with the uuid/item_id checks
+    below so both callers get the same validation for free.
+    """
+    uuid = offer.get("uuid")
+    if not uuid:
+        # A malformed/incomplete offer with no stable id can't be upserted
+        # (uuid is the primary key); skip it rather than crash the batch.
+        return None
+    offer_item_id = offer.get("id", item_id)
+    if offer_item_id is None:
+        # ge_offers.item_id is NOT NULL; a record with neither an
+        # offer-level nor trade-level id would fail that constraint and
+        # (via executemany) roll back the whole import batch. Skip it
+        # instead, same as the uuid case above.
+        return None
+    try:
+        offer_item_id = int(offer_item_id)
+        price = int(offer.get("p", 0))
+        qty_filled = int(offer.get("cQIT", 0))
+        qty_total = int(offer.get("tQIT", 0))
+        slot = offer.get("s")
+        slot = int(slot) if slot is not None else None
+    except (TypeError, ValueError):
+        return None
+    return {
+        "uuid": uuid,
+        "item_id": offer_item_id,
+        "item_name": item_name,
+        "is_buy": bool(offer.get("b")),
+        "price": price,
+        "qty_filled": qty_filled,
+        "qty_total": qty_total,
+        "slot": slot,
+        "state": offer.get("st", ""),
+        "completed_at_ms": offer.get("t"),
+        "posted_at_ms": offer.get("tradeStartedAt"),
+    }
+
+
 def parse_plugin_json(raw: dict) -> list[dict]:
     """Flatten a plugin JSON dump's `trades` into offer records.
 
     `trades` is a list of per-item entries; each carries `id` (item id),
-    `name`, and `h.sO` (a list of individual offer records). Offer record
-    keys: `uuid` (stable id), `b` (bool, true=buy), `p` (price), `t`
-    (completion/last-update ms), `cQIT` (qty filled in this transaction),
-    `tQIT` (total qty for the trade), `s` (slot), `st` (state),
-    `tradeStartedAt` (posted ms; sometimes absent).
+    `name`, and `h.sO` (a list of individual offer records, see
+    `flatten_offer_record`).
     """
     out: list[dict] = []
     for trade in raw.get("trades", []):
         item_id = trade.get("id")
         item_name = trade.get("name", "")
         for offer in trade.get("h", {}).get("sO", []):
-            uuid = offer.get("uuid")
-            if not uuid:
-                # A malformed/incomplete offer with no stable id can't be
-                # upserted (uuid is the primary key); skip it rather than
-                # crash the whole import.
-                continue
-            offer_item_id = offer.get("id", item_id)
-            if offer_item_id is None:
-                # ge_offers.item_id is NOT NULL; a record with neither an
-                # offer-level nor trade-level id would fail that constraint
-                # and (via executemany) roll back the whole import batch.
-                # Skip it instead, same as the uuid case above.
-                continue
-            out.append({
-                "uuid": uuid,
-                "item_id": offer_item_id,
-                "item_name": item_name,
-                "is_buy": bool(offer.get("b")),
-                "price": offer.get("p", 0),
-                "qty_filled": offer.get("cQIT", 0),
-                "qty_total": offer.get("tQIT", 0),
-                "slot": offer.get("s"),
-                "state": offer.get("st", ""),
-                "completed_at_ms": offer.get("t"),
-                "posted_at_ms": offer.get("tradeStartedAt"),
-            })
+            row = flatten_offer_record(item_id, item_name, offer)
+            if row is not None:
+                out.append(row)
     return out
 
 

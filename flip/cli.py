@@ -289,6 +289,42 @@ def _print_calibration_footer(cfg: Config) -> None:
         f"P(sell|buy) pred {summ['pred_p_sell']:.0%} real {summ['real_p_sell']:.0%}[/dim]")
 
 
+async def _evaluate_item(item_key: str, cfg: Config) -> Evaluation | None:
+    """Fetch price data and evaluate() a single item, by name or id.
+
+    Shared by `flip explain` and the web API's per-item quote endpoint
+    (flip/tradelog/web.py's `/api/quote/{item_id}`, used by the RuneLite
+    plugin's "viewing item" panel) -- one fetch/evaluate path, no parallel
+    logic to drift. Returns None if the item isn't in /mapping or its
+    timeseries fetch fails.
+    """
+    api = ApiClient(cfg.cache_dir, cfg.user_agent, cfg.concurrency)
+    async with httpx.AsyncClient() as client:
+        mapping, latest = await asyncio.gather(api.mapping(client), api.latest(client))
+        match = next((m for m in mapping
+                      if str(m["id"]) == item_key or m["name"].lower() == item_key.lower()), None)
+        if match is None:
+            return None
+        series = await api.fetch_all_timeseries(client, [match["id"]])
+    s = series.get(match["id"])
+    if not s:
+        return None
+
+    now = time.time()
+    s5m = MarketSeries.from_api(s["5m"], 300)
+    s1h_api = MarketSeries.from_api(s["1h"], 3600)
+    s1h = s1h_api if len(s1h_api) else s5m.to_1h()
+    meta = ItemMeta(id=match["id"], name=match["name"],
+                    limit=match.get("limit") or DEFAULT_BUY_LIMIT,
+                    members=bool(match.get("members", False)))
+    latest_entry = latest.get(str(match["id"]))
+    live = (Latest(
+        high=latest_entry.get("high"), low=latest_entry.get("low"),
+        high_ts=latest_entry.get("highTime"), low_ts=latest_entry.get("lowTime"),
+    ) if latest_entry is not None else Latest.missing())
+    return evaluate(meta, s5m, s1h, live, cfg, now=now)
+
+
 @app.command()
 def explain(
     item: str = typer.Argument(help="Item name (exact, case-insensitive) or id"),
@@ -305,33 +341,10 @@ def explain(
     cfg = _config(config, gold, slots, members)
 
     async def _explain():
-        api = ApiClient(cfg.cache_dir, cfg.user_agent, cfg.concurrency)
-        async with httpx.AsyncClient() as client:
-            mapping, latest = await asyncio.gather(api.mapping(client), api.latest(client))
-            match = next((m for m in mapping
-                          if str(m["id"]) == item or m["name"].lower() == item.lower()), None)
-            if match is None:
-                console.print(f"[red]Item not found in /mapping: {item!r}[/red]")
-                raise typer.Exit(1)
-            series = await api.fetch_all_timeseries(client, [match["id"]])
-        s = series.get(match["id"])
-        if not s:
-            console.print("[red]Timeseries fetch failed.[/red]")
+        ev = await _evaluate_item(item, cfg)
+        if ev is None:
+            console.print(f"[red]Item not found in /mapping, or its timeseries fetch failed: {item!r}[/red]")
             raise typer.Exit(1)
-
-        now = time.time()
-        s5m = MarketSeries.from_api(s["5m"], 300)
-        s1h_api = MarketSeries.from_api(s["1h"], 3600)
-        s1h = s1h_api if len(s1h_api) else s5m.to_1h()
-        meta = ItemMeta(id=match["id"], name=match["name"],
-                        limit=match.get("limit") or DEFAULT_BUY_LIMIT,
-                        members=bool(match.get("members", False)))
-        latest_entry = latest.get(str(match["id"]))
-        live = (Latest(
-            high=latest_entry.get("high"), low=latest_entry.get("low"),
-            high_ts=latest_entry.get("highTime"), low_ts=latest_entry.get("lowTime"),
-        ) if latest_entry is not None else Latest.missing())
-        ev = evaluate(meta, s5m, s1h, live, cfg, now=now)
 
         console.print(f"[bold]{ev.item.name}[/bold] (id {ev.item.id}, limit {ev.item.limit:,}) "
                       f"— {_wiki_url(ev.item.id)}")

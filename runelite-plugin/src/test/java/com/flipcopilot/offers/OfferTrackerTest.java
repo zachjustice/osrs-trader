@@ -8,6 +8,8 @@ import static org.junit.Assert.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.Executor;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.client.eventbus.EventBus;
@@ -41,7 +43,7 @@ public class OfferTrackerTest
 	@Before
 	public void setUp()
 	{
-		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null);
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, null);
 		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
 		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
 		// Synchronous by default so assertions can run immediately after a
@@ -113,7 +115,7 @@ public class OfferTrackerTest
 		// WAL (never a full trades.json rewrite) -- count WAL appends as the
 		// proxy for "was persist() called".
 		CountingWal counting = new CountingWal();
-		tracker = new OfferTracker(null, null, new OfferHistoryFile(), counting, null);
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), counting, null, null);
 		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
 		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
 		tracker.writeExecutor = Runnable::run;
@@ -164,6 +166,76 @@ public class OfferTrackerTest
 	}
 
 	@Test
+	public void everyAppend_enqueuesTheEntryAndTriggersADrainAttempt()
+	{
+		StubPusher pusher = new StubPusher();
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher);
+		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
+		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
+		tracker.writeExecutor = Runnable::run;
+
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 1000), false);
+
+		assertEquals(1, pusher.enqueued.size());
+		assertEquals(1, pusher.drainCount);
+	}
+
+	@Test
+	public void reachingThreshold_enqueuesTheTriggeringEventEvenThoughCompactionClearsTheWal() throws IOException
+	{
+		// Regression test: previously the compaction-triggering (20th)
+		// event only reached the WAL (and, by extension, the pusher) if the
+		// snapshot write itself failed -- on a successful write it landed
+		// in trades.json but was never handed to the pusher, so it would
+		// silently never be pushed. The pusher's queue is fed directly (not
+		// by re-reading the WAL), so it must still see all 20 events even
+		// though compaction clears the WAL file in the very same step.
+		StubPusher pusher = new StubPusher();
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher);
+		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
+		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
+		tracker.writeExecutor = Runnable::run;
+
+		for (int i = 0; i < 20; i++)
+		{
+			tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 1000), false);
+			tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 554, 0, 0, 0), false);
+		}
+
+		assertEquals("all 20 events, including the triggering one, must reach the pusher",
+			20, pusher.enqueued.size());
+		assertTrue("trades.json is rewritten on compaction as before",
+			Files.exists(tracker.livePath));
+		assertFalse("the WAL is still cleared on compaction, independent of push status",
+			Files.exists(tracker.walPath));
+	}
+
+	@Test
+	public void loadModel_enqueuesReplayedPendingWalEntries() throws IOException
+	{
+		OfferHistoryFile.OfferRecord record = new OfferHistoryFile.OfferRecord();
+		record.uuid = "recovered-uuid";
+		record.id = 554;
+		record.buy = true;
+		record.price = 5;
+		record.state = "BOUGHT";
+		record.completedAtMs = 1000L;
+
+		StubPusher pusher = new StubPusher();
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher);
+		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
+		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
+		tracker.writeExecutor = Runnable::run;
+		new OfferHistoryWal().append(tracker.walPath, new OfferHistoryWal.Entry(554, "Fire rune", record));
+
+		tracker.loadModel();
+
+		assertEquals(1, pusher.enqueued.size());
+		assertEquals("recovered-uuid", pusher.enqueued.get(0).offer.uuid);
+		assertTrue("a pending WAL replay should also trigger a push attempt", pusher.drainCount > 0);
+	}
+
+	@Test
 	public void compactionWriteFailure_fallsBackToAppendingTheTriggeringEventToWal() throws IOException
 	{
 		// Regression test for buildCompactionTask's onWriteFailure callback:
@@ -180,7 +252,7 @@ public class OfferTrackerTest
 				throw new IOException("simulated disk failure");
 			}
 		};
-		tracker = new OfferTracker(null, null, failingHistoryFile, new OfferHistoryWal(), null);
+		tracker = new OfferTracker(null, null, failingHistoryFile, new OfferHistoryWal(), null, null);
 		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
 		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
 		tracker.writeExecutor = Runnable::run;
@@ -386,6 +458,39 @@ public class OfferTrackerTest
 		{
 			appendCount++;
 			super.append(path, entry);
+		}
+	}
+
+	/** A pusher stub with no real FlipApiClient -- drainPending is overridden
+	 * so it never touches it, only records that it was called. */
+	/** A pusher stub with no real FlipApiClient -- enqueue/drainPending are
+	 * overridden so it never touches it, only records what it was given. */
+	private static class StubPusher extends OfferPusher
+	{
+		List<OfferHistoryWal.Entry> enqueued = new java.util.ArrayList<>();
+		int drainCount;
+
+		StubPusher()
+		{
+			super(null);
+		}
+
+		@Override
+		void enqueue(OfferHistoryWal.Entry entry)
+		{
+			enqueued.add(entry);
+		}
+
+		@Override
+		void enqueueAll(List<OfferHistoryWal.Entry> entries)
+		{
+			enqueued.addAll(entries);
+		}
+
+		@Override
+		void drainPending(Executor callbackExecutor)
+		{
+			drainCount++;
 		}
 	}
 

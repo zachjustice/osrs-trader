@@ -32,6 +32,7 @@ from .offers import (
     OfferImportError,
     OfferStore,
     OverrideStore,
+    flatten_offer_record,
     import_offers,
 )
 
@@ -46,9 +47,18 @@ WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 LIVE_SHORTLIST_INTERVAL_SECONDS = 300
 
 
-def _serialize_shortlist(shortlist_pairs) -> list[dict]:
+def _serialize_shortlist(shortlist_pairs, offer_store: OfferStore | None = None) -> list[dict]:
     """`(Evaluation, Quote)` pairs -> JSON-able rows for `/api/live-shortlist`,
-    mirroring `_print_shortlist`'s columns (`flip/cli.py`)."""
+    mirroring `_print_shortlist`'s columns (`flip/cli.py`).
+
+    `insta_buy`/`insta_sell` are the wiki's own last-trade prices (Evaluation's
+    `latest_high`/`latest_low`), not the fitted `buy`/`sell` suggestion --
+    shown alongside it in the RuneLite plugin so the operator can see how far
+    the suggestion sits from what actually last traded. `last_buy_price`/
+    `last_sell_price` are the operator's own most recent offers for the item
+    (pre-tax, from `offer_store`), or null for every row when `offer_store`
+    isn't given (unit tests that don't need a real journal.db).
+    """
     return [
         {
             "item_id": ev.item.id,
@@ -59,6 +69,10 @@ def _serialize_shortlist(shortlist_pairs) -> list[dict]:
             "net_unit": quote.net_unit,
             "e_profit": quote.e_profit,
             "score": quote.score,
+            "insta_buy": ev.latest_high,
+            "insta_sell": ev.latest_low,
+            "last_buy_price": offer_store.last_buy_price(ev.item.id) if offer_store is not None else None,
+            "last_sell_price": offer_store.last_sell_price(ev.item.id) if offer_store is not None else None,
         }
         for ev, quote in shortlist_pairs
         if ev is not None
@@ -124,10 +138,12 @@ def create_app(
         while True:
             try:
                 _evaluated, shortlist_pairs, _sells = await _run_pipeline(cfg)
+                with OfferStore(db_path) as store:
+                    items = _serialize_shortlist(shortlist_pairs, store)
                 app.state.live_shortlist = {
                     "run_id": int(time.time()),
                     "generated_at": time.time(),
-                    "items": _serialize_shortlist(shortlist_pairs),
+                    "items": items,
                 }
             except Exception:
                 # A failed refresh (wiki API hiccup, etc) must not kill the
@@ -186,12 +202,101 @@ def create_app(
         """
         return app.state.live_shortlist
 
+    @app.get("/api/quote/{item_id}")
+    async def api_quote(item_id: int):
+        """On-demand buy/sell/qty suggestion for one item, independent of the
+        live shortlist.
+
+        Backs the RuneLite plugin's "viewing item" panel
+        (plans/runelite-plugin.md): the operator can have a "Set up offer"
+        screen open for an item that isn't shortlisted at all (e.g. bird
+        nests picked up from birdhouses, being offloaded), and the plugin
+        still wants a suggested price/quantity for it. Runs the SAME
+        evaluate() path `flip explain`/`flip run` use (via `_evaluate_item`)
+        so the number shown here always matches what the CLI would say -- no
+        parallel scoring path. `rejected` names the first failing filter
+        check (None if the item would itself pass every gate) so the plugin
+        can flag an unvetted price rather than presenting it as a vetted
+        recommendation. `insta_buy`/`insta_sell`/`last_buy_price`/
+        `last_sell_price` mean the same thing as in `_serialize_shortlist`
+        (flip/tradelog/web.py) -- the wiki's own last-trade prices and the
+        operator's own most recent offers (pre-tax), shown alongside the
+        fitted suggestion.
+        """
+        if cfg is None:
+            raise HTTPException(status_code=503, detail="Server started without a config; no evaluate() pipeline available")
+        # Local import: flip.cli doesn't import this module at module scope
+        # (only inside its own `web` command), matching `_live_shortlist_loop`
+        # above -- keeps this a one-way edge.
+        from ..cli import _evaluate_item
+
+        ev = await _evaluate_item(str(item_id), cfg)
+        if ev is None:
+            raise HTTPException(status_code=404, detail=f"Unknown item id: {item_id}")
+        b = ev.best
+        with OfferStore(db_path) as store:
+            last_buy = store.last_buy_price(ev.item.id)
+            last_sell = store.last_sell_price(ev.item.id)
+        return {
+            "item_id": ev.item.id,
+            "name": ev.item.name,
+            "buy": b.buy if b is not None else None,
+            "sell": b.sell if b is not None else None,
+            "qty": b.qty if b is not None else None,
+            "net_unit": b.net_unit if b is not None else None,
+            "e_profit": b.e_profit if b is not None else None,
+            "score": b.score if b is not None else None,
+            "rejected": ev.rejected,
+            "insta_buy": ev.latest_high,
+            "insta_sell": ev.latest_low,
+            "last_buy_price": last_buy,
+            "last_sell_price": last_sell,
+        }
+
     @app.post("/api/import")
     def api_import():
         try:
             return _import()
         except OfferImportError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/offers")
+    def api_push_offers(payload: list = Body(...)):
+        """Push endpoint for the RuneLite plugin: upserts finished offers the
+        moment they happen, instead of waiting for the next `/api/import`
+        (server startup, or a manual Refresh) to notice them.
+
+        Body: a JSON array of `{id, name, offer: {...}}` entries -- the same
+        per-trade shape `trades.json`'s `h.sO[]` entries use, just one offer
+        at a time. Tolerant of malformed entries (same convention as
+        `parse_plugin_json`): skips and logs them rather than rejecting the
+        whole batch.
+
+        `store.upsert_offers` is left unguarded -- a genuine DB-layer failure
+        (locked/corrupt journal.db) surfaces as an unhandled 500, which the
+        RuneLite plugin's OfferPusher treats as "retry the same entries
+        later" (they stay queued client-side either way). A `try/except`
+        here wouldn't change that retry behavior, only whether the failure
+        is a clean 500 or a swallowed one -- left as a 500 so it's visible
+        in the server log instead of silently returning `{"accepted": 0}`.
+        """
+        rows = []
+        for entry in payload:
+            if not isinstance(entry, dict):
+                continue
+            offer = entry.get("offer")
+            if not isinstance(offer, dict):
+                continue
+            row = flatten_offer_record(entry.get("id"), entry.get("name", ""), offer)
+            if row is not None:
+                rows.append(row)
+        with OfferStore(db_path) as store:
+            accepted = store.upsert_offers(rows, imported_at=int(time.time()))
+        if accepted < len(payload):
+            logger.warning("Push accepted %d/%d offers (some entries were malformed)", accepted, len(payload))
+        else:
+            logger.info("Pushed %d/%d offers accepted", accepted, len(payload))
+        return {"accepted": accepted}
 
     def _load_offers_and_overrides() -> tuple[list[dict], dict[str, str], set[str], set[str]]:
         """Read the ledger + all overrides once. Returns (offers, override map,

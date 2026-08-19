@@ -1,6 +1,7 @@
 package com.flipcopilot.api;
 
 import com.google.gson.annotations.SerializedName;
+import javax.annotation.Nullable;
 
 /**
  * One row of GET /api/live-shortlist's `items` array in flip/tradelog/web.py
@@ -27,6 +28,26 @@ public class ShortlistItem
 	private double eProfit;
 
 	private double score;
+
+	// The wiki's own last-trade prices (not the fitted buy/sell suggestion
+	// above) -- null if the item was absent from the wiki's /latest snapshot.
+	@SerializedName("insta_buy")
+	@Nullable
+	private Integer instaBuy;
+
+	@SerializedName("insta_sell")
+	@Nullable
+	private Integer instaSell;
+
+	// The operator's own most recent offers for this item, pre-tax -- null if
+	// they've never bought/sold it (per the Offer History File).
+	@SerializedName("last_buy_price")
+	@Nullable
+	private Integer lastBuyPrice;
+
+	@SerializedName("last_sell_price")
+	@Nullable
+	private Integer lastSellPrice;
 
 	public int getItemId()
 	{
@@ -66,5 +87,29 @@ public class ShortlistItem
 	public double getScore()
 	{
 		return score;
+	}
+
+	@Nullable
+	public Integer getInstaBuy()
+	{
+		return instaBuy;
+	}
+
+	@Nullable
+	public Integer getInstaSell()
+	{
+		return instaSell;
+	}
+
+	@Nullable
+	public Integer getLastBuyPrice()
+	{
+		return lastBuyPrice;
+	}
+
+	@Nullable
+	public Integer getLastSellPrice()
+	{
+		return lastSellPrice;
 	}
 }

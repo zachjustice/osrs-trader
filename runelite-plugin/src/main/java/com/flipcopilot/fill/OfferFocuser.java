@@ -1,11 +1,5 @@
 package com.flipcopilot.fill;
 
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.IdentityHashMap;
-import java.util.List;
-import java.util.Set;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
@@ -81,6 +75,12 @@ import net.runelite.client.callback.ClientThread;
  * "")` -- though that widget was a plain top-level static one (its own
  * unique id), unlike the shared-id nested rows here, hence param0 there
  * being -1 rather than an index.
+ *
+ * The tree-walk/dump mechanics (everything above the "search by action
+ * text" paragraph describes) now live in {@link WidgetSearch}, shared with
+ * {@link GeOfferTypeClicker} -- the GE offer-setup screen's initial
+ * Buy/Sell choice has the exact same "no real widget id, must search by
+ * action text" shape as this class's own price/quantity click.
  */
 @Slf4j
 @Singleton
@@ -93,10 +93,6 @@ public class OfferFocuser
 
 	private static final String ENTER_PRICE_OPTION = "Enter price";
 	private static final String ENTER_QUANTITY_OPTION = "Enter quantity";
-
-	private static final int MAX_SEARCH_DEPTH = 8;
-	private static final int MAX_DUMP_DEPTH = 6;
-	private static final int MAX_DUMP_NODES = 400;
 
 	private final Client client;
 	private final ClientThread clientThread;
@@ -154,102 +150,18 @@ public class OfferFocuser
 			return;
 		}
 
-		Widget target = findByAction(offerContainer, wantedOption, 0);
+		Widget target = WidgetSearch.findByAction(offerContainer, wantedOption, WidgetSearch.DEFAULT_MAX_SEARCH_DEPTH);
 		if (target == null)
 		{
 			log.warn("focus click: no widget under {},{} exposes action \"{}\" -- dumping its tree so the real widget can be identified",
 				GE_GROUP, GE_OFFER_CONTAINER_CHILD, wantedOption);
-			dumpTree(offerContainer, 0, new int[]{MAX_DUMP_NODES});
+			WidgetSearch.dumpTree(offerContainer);
 			return;
 		}
 
-		int id = indexOf(target.getActions(), wantedOption) + 1;
+		int id = WidgetSearch.indexOf(target.getActions(), wantedOption) + 1;
 		int index = target.getIndex();
 		log.warn("focus click: widget={} index={} id={} option=\"{}\"", target.getId(), index, id, wantedOption);
 		client.menuAction(index, target.getId(), MenuAction.CC_OP, id, -1, wantedOption, "");
-	}
-
-	@javax.annotation.Nullable
-	private static Widget findByAction(Widget root, String wantedOption, int depth)
-	{
-		if (root == null || depth > MAX_SEARCH_DEPTH)
-		{
-			return null;
-		}
-		if (indexOf(root.getActions(), wantedOption) >= 0)
-		{
-			return root;
-		}
-		for (Widget child : allChildrenOf(root))
-		{
-			Widget found = findByAction(child, wantedOption, depth + 1);
-			if (found != null)
-			{
-				return found;
-			}
-		}
-		return null;
-	}
-
-	private static void dumpTree(Widget widget, int depth, int[] remainingBudget)
-	{
-		if (widget == null || depth > MAX_DUMP_DEPTH || remainingBudget[0] <= 0)
-		{
-			return;
-		}
-		remainingBudget[0]--;
-		log.warn("{}id={} index={} hidden={} text=\"{}\" actions={}",
-			"  ".repeat(depth), widget.getId(), widget.getIndex(), widget.isHidden(), widget.getText(),
-			Arrays.toString(widget.getActions()));
-		for (Widget child : allChildrenOf(widget))
-		{
-			dumpTree(child, depth + 1, remainingBudget);
-		}
-	}
-
-	/**
-	 * Every non-null child across all four of RuneLite's child accessors,
-	 * de-duplicated by identity -- it's unclear which of these this if3
-	 * offer-setup layer actually populates, so this checks all of them
-	 * rather than guess one.
-	 */
-	private static List<Widget> allChildrenOf(Widget widget)
-	{
-		Set<Widget> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-		List<Widget> result = new ArrayList<>();
-		Widget[][] sources = {
-			widget.getChildren(), widget.getStaticChildren(), widget.getDynamicChildren(), widget.getNestedChildren()
-		};
-		for (Widget[] source : sources)
-		{
-			if (source == null)
-			{
-				continue;
-			}
-			for (Widget child : source)
-			{
-				if (child != null && seen.add(child))
-				{
-					result.add(child);
-				}
-			}
-		}
-		return result;
-	}
-
-	private static int indexOf(String[] actions, String wanted)
-	{
-		if (actions == null)
-		{
-			return -1;
-		}
-		for (int i = 0; i < actions.length; i++)
-		{
-			if (wanted.equals(actions[i]))
-			{
-				return i;
-			}
-		}
-		return -1;
 	}
 }
