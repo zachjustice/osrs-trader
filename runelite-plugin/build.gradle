@@ -41,3 +41,11 @@ task runClient(type: JavaExec) {
 	classpath = sourceSets.test.runtimeClasspath
 	jvmArgs = ['-ea']
 }
+
+// Dev-only: renders the Sidebar to a PNG for layout review. See PanelPreview.
+task panelPreview(type: JavaExec) {
+	group = 'application'
+	mainClass = 'com.flipcopilot.ui.PanelPreview'
+	classpath = sourceSets.test.runtimeClasspath
+	args = [project.findProperty('out') ?: 'panel-preview.png', project.findProperty('mode') ?: 'candidate']
+}

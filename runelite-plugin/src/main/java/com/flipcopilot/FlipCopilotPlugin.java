@@ -40,6 +40,7 @@ import net.runelite.client.config.ConfigManager;
 import net.runelite.client.config.Keybind;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
+import net.runelite.client.game.ItemManager;
 import net.runelite.client.input.KeyListener;
 import net.runelite.client.input.KeyManager;
 import net.runelite.client.plugins.Plugin;
@@ -75,6 +76,19 @@ public class FlipCopilotPlugin extends Plugin
 	private static final String SELL_OFFER_LABEL = "Sell offer";
 	private static final int VARP_CURRENT_GE_ITEM = 1151;
 	private static final int NO_ITEM = -1;
+
+	// GE "Offer status" screen -- opens when the player clicks an
+	// already-placed offer's GE slot (InterfaceID.GeOffers.DETAILS), as
+	// opposed to GE_OFFER_CONTAINER_CHILD above (the pre-placement "Set up
+	// offer" screen, InterfaceID.GeOffers.SETUP). The two are mutually
+	// exclusive and share the same GE_GROUP.
+	private static final int GE_OFFER_DETAILS_CHILD = 15;
+	// Which of the 8 GE slots (0-7) the Offer status screen is currently
+	// showing (VarbitID.GE_SELECTEDSLOT) -- read instead of
+	// VARP_CURRENT_GE_ITEM, which tracks the item-search box and is never
+	// updated by this screen, so the item id always matches the slot's own
+	// GrandExchangeOffer instead of a stale search.
+	private static final int VARBIT_GE_SELECTED_SLOT = 4439;
 
 	// Chatbox dialog-state varc -- same as OfferFiller/SellOfferHighlighter.
 	// Any nonzero value other than the numeric-entry prompt (7, e.g. the GE
@@ -136,6 +150,11 @@ public class FlipCopilotPlugin extends Plugin
 
 	@Inject
 	private FlipCopilotConfig config;
+
+	// Only the Sidebar uses this, to draw each candidate's item sprite --
+	// OfferTracker injects its own copy for name resolution.
+	@Inject
+	private ItemManager itemManager;
 
 	private FlipCopilotPanel panel;
 	private NavigationButton navButton;
@@ -310,7 +329,8 @@ public class FlipCopilotPlugin extends Plugin
 	@Override
 	protected void startUp()
 	{
-		panel = new FlipCopilotPanel(this::skip, this::fillPrice, this::fillQuantity);
+		panel = new FlipCopilotPanel(this::skip, itemManager, taxConfigCache);
+		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(config.fillHotkey()));
 
 		navButton = NavigationButton.builder()
 			.tooltip("Flip Copilot")
@@ -359,6 +379,7 @@ public class FlipCopilotPlugin extends Plugin
 			public void onSuccess(LiveShortlist liveShortlist)
 			{
 				Long runId = liveShortlist.getRunId();
+				Double generatedAt = liveShortlist.getGeneratedAt();
 				List<ShortlistItem> items = liveShortlist.getItems();
 				SwingUtilities.invokeLater(() -> {
 					// A new run_id means the server produced a fresh
@@ -371,6 +392,7 @@ public class FlipCopilotPlugin extends Plugin
 					}
 					currentRunId = runId;
 					currentItems = items;
+					panel.setShortlistAge(generatedAt);
 					renderCurrentCandidate();
 				});
 			}
@@ -436,27 +458,31 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * Tracks the GE "Set up offer" screen so the sidebar can show whichever
-	 * item is actually open instead of the recommended candidate, and so the
-	 * open price/quantity prompt gets a suggestion line for a shortlisted
-	 * item (see OfferFiller's class doc comment for why that's a separate
-	 * widget below the native title, not a title overwrite). Client-thread-
-	 * only (GameTick always fires there), reading currentItems/candidateIndex
+	 * Tracks the GE "Set up offer" screen and the GE "Offer status" screen
+	 * (an already-placed offer, opened by clicking an active GE slot) so the
+	 * sidebar can show whichever item is actually open instead of the
+	 * recommended candidate, and so the "Set up offer" screen's open
+	 * price/quantity prompt gets a suggestion line for a shortlisted item
+	 * (see OfferFiller's class doc comment for why that's a separate widget
+	 * below the native title, not a title overwrite). Client-thread-only
+	 * (GameTick always fires there), reading currentItems/candidateIndex
 	 * directly rather than hopping to the EDT and back -- see the field
 	 * comment on currentItems for why that's safe here.
 	 *
-	 * Deliberately does NOT touch candidateIndex: opening an offer screen
+	 * Deliberately does NOT touch candidateIndex: opening either screen
 	 * is a look, not a skip, so the pointer the operator was working
 	 * through stays put and resumes right where they left off once they
-	 * close the screen (handled by the "screen just closed" branch below).
+	 * close the screen (handled by the "neither screen open" branch below).
 	 *
 	 * Every tick starts by clearing any existing suggestion line
-	 * (OfferFiller.clearSuggestion), then, only if the offer screen is open
-	 * for a shortlisted item, re-shows it via OfferFiller.labelPricePrompt/
-	 * labelQuantityPrompt -- mirroring SellOfferHighlighter's own per-tick
-	 * recolor, cheap and idempotent. Both label calls are no-ops unless
-	 * their own prompt (price vs. quantity) is the one currently showing, so
-	 * calling both unconditionally is safe.
+	 * (OfferFiller.clearSuggestion), then, only if the "Set up offer" screen
+	 * is open for a shortlisted item, re-shows it via
+	 * OfferFiller.labelPricePrompt/labelQuantityPrompt -- mirroring
+	 * SellOfferHighlighter's own per-tick recolor, cheap and idempotent.
+	 * Both label calls are no-ops unless their own prompt (price vs.
+	 * quantity) is the one currently showing, so calling both
+	 * unconditionally is safe. The "Offer status" screen has no
+	 * price/quantity prompt of its own, so it skips this step entirely.
 	 */
 	@Subscribe
 	public void onGameTick(GameTick event)
@@ -472,17 +498,21 @@ public class FlipCopilotPlugin extends Plugin
 			SwingUtilities.invokeLater(this::renderCurrentCandidate);
 		}
 
-		// Unconditional, not gated on offerScreenOpen below: guarantees a
-		// stale suggestion from a previous prompt/candidate never lingers
-		// into an unrelated chatbox use (bank, shop, an unmatched item's own
-		// price prompt, ...). labelPricePrompt/labelQuantityPrompt re-show it
-		// further down this same tick when it's actually applicable.
+		// Unconditional, not gated on either screen-open check below:
+		// guarantees a stale suggestion from a previous prompt/candidate
+		// never lingers into an unrelated chatbox use (bank, shop, an
+		// unmatched item's own price prompt, ...). labelPricePrompt/
+		// labelQuantityPrompt re-show it further down this same tick when
+		// it's actually applicable.
 		offerFiller.clearSuggestion();
 
 		Widget offerContainer = client.getWidget(GE_GROUP, GE_OFFER_CONTAINER_CHILD);
-		boolean offerScreenOpen = offerContainer != null && !offerContainer.isHidden();
+		boolean setupScreenOpen = offerContainer != null && !offerContainer.isHidden();
 
-		if (!offerScreenOpen)
+		Widget detailsContainer = client.getWidget(GE_GROUP, GE_OFFER_DETAILS_CHILD);
+		boolean detailsScreenOpen = detailsContainer != null && !detailsContainer.isHidden();
+
+		if (!setupScreenOpen && !detailsScreenOpen)
 		{
 			if (viewingItemId != NO_ITEM)
 			{
@@ -490,6 +520,20 @@ public class FlipCopilotPlugin extends Plugin
 				viewingItemQuote = null;
 				viewingItemQuoteFailed = false;
 				SwingUtilities.invokeLater(this::renderCurrentCandidate);
+			}
+			return;
+		}
+
+		if (detailsScreenOpen)
+		{
+			// Offer status screen for an already-placed offer -- show its
+			// item's recommendation in the sidebar the same way as the "Set
+			// up offer" screen below, minus the price/quantity prompt
+			// labeling (no prompt is open here).
+			int itemId = resolveDetailsScreenItemId();
+			if (itemId != NO_ITEM)
+			{
+				trackViewingItem(itemId);
 			}
 			return;
 		}
@@ -505,24 +549,7 @@ public class FlipCopilotPlugin extends Plugin
 			return;
 		}
 
-		int itemId = client.getVarpValue(VARP_CURRENT_GE_ITEM);
-		if (itemId != viewingItemId)
-		{
-			// Newly opened, or the player switched to a different item's
-			// offer screen without the container ever fully closing --
-			// either way this is a fresh "look", so (re)start tracking it.
-			viewingItemId = itemId;
-			viewingItemQuote = null;
-			viewingItemQuoteFailed = false;
-			SwingUtilities.invokeLater(this::renderCurrentCandidate);
-			if (findCandidateByItemId(itemId) == null)
-			{
-				// Not one of the current shortlist candidates -- fetch an
-				// on-demand quote so the sidebar/prompt suggestion can still
-				// show a price for it (see viewingItemQuote's field comment).
-				fetchViewingItemQuote(itemId);
-			}
-		}
+		trackViewingItem(client.getVarpValue(VARP_CURRENT_GE_ITEM));
 
 		ViewingPricing pricing = resolveViewingPricing();
 		if (pricing != null)
@@ -530,6 +557,56 @@ public class FlipCopilotPlugin extends Plugin
 			String hotkeyLabel = hotkeyLabel(config.fillHotkey());
 			offerFiller.labelPricePrompt(pricing.buy, pricing.sell, hotkeyLabel);
 			offerFiller.labelQuantityPrompt(pricing.qty, hotkeyLabel);
+		}
+	}
+
+	/**
+	 * The item id for the GE "Offer status" screen currently open, resolved
+	 * via the selected-slot varbit against that slot's own
+	 * GrandExchangeOffer -- NOT VARP_CURRENT_GE_ITEM (the "Set up offer"
+	 * screen path above uses that one), since the Offer status screen never
+	 * updates it. Returns NO_ITEM if the slot or its offer can't be read.
+	 *
+	 * VARBIT_GE_SELECTED_SLOT is 1-indexed (slots 1-8), while
+	 * getGrandExchangeOffers() is 0-indexed (live-verified: using the raw
+	 * value as the array index consistently pointed one slot ahead of the
+	 * screen actually open).
+	 */
+	private int resolveDetailsScreenItemId()
+	{
+		int slot = client.getVarbitValue(VARBIT_GE_SELECTED_SLOT) - 1;
+		GrandExchangeOffer[] offers = client.getGrandExchangeOffers();
+		if (offers == null || slot < 0 || slot >= offers.length)
+		{
+			return NO_ITEM;
+		}
+		GrandExchangeOffer offer = offers[slot];
+		return offer != null ? offer.getItemId() : NO_ITEM;
+	}
+
+	/**
+	 * (Re)starts tracking itemId as the sidebar's "viewing" item if it isn't
+	 * already -- shared by both the "Set up offer" and "Offer status" screen
+	 * paths in onGameTick above. No-ops if itemId is already what's being
+	 * tracked (screen re-opened for the same item, or GameTick just
+	 * repeating).
+	 */
+	private void trackViewingItem(int itemId)
+	{
+		if (itemId == viewingItemId)
+		{
+			return;
+		}
+		viewingItemId = itemId;
+		viewingItemQuote = null;
+		viewingItemQuoteFailed = false;
+		SwingUtilities.invokeLater(this::renderCurrentCandidate);
+		if (findCandidateByItemId(itemId) == null)
+		{
+			// Not one of the current shortlist candidates -- fetch an
+			// on-demand quote so the sidebar/prompt suggestion can still
+			// show a price for it (see viewingItemQuote's field comment).
+			fetchViewingItemQuote(itemId);
 		}
 	}
 
@@ -825,7 +902,7 @@ public class FlipCopilotPlugin extends Plugin
 		}
 		else
 		{
-			panel.showCandidate(currentItems.get(candidateIndex), candidateIndex, currentItems.size());
+			panel.showCandidate(currentItems.get(candidateIndex));
 		}
 	}
 

@@ -55,8 +55,48 @@ instead.
 
 **Sidebar.** The Sidebar is the plugin's own panel, shown in RuneLite's side
 panel area (RuneLite's generic term for this kind of panel is "Plugin
-Panel"). The Sidebar shows the current candidate and 3 buttons: Skip,
-Fill price, Fill qty.
+Panel"). The Sidebar shows an offline notice, one trade card, the Skip
+button, and a Session card. Skip is the only button. Filling a price or a
+quantity is hotkey-only: a button that writes into a live Grand Exchange box
+is one stray click from a real offer. Do not add a fill button. `ui/PanelTheme.java` holds the
+Sidebar's colours and fonts and states the two rules every widget follows:
+blue always marks the low side of a spread and orange the high side, and
+gold always marks money the operator is being asked to commit. Read it
+before you add a widget.
+
+**Trade card.** The trade card is the Sidebar's main block. It shows the item
+icon, the item name, the Spread Rail, and then four groups of label/value
+rows: the order to place (buy at, sell at, quantity, total cost), what the
+model expects if it fills (profit each, ROI, expected profit, gp/slot-hr),
+the wiki's live prices, and the operator's own last trades. Every group
+shares one horizontal gutter (`GUTTER_PX`) so all values right-align to a
+single column. Put one value on one row. Do not put two values on one row.
+
+**Spread Rail.** The Spread Rail is the drawn bar in the trade card
+(`ui/SpreadRail.java`). The bar runs from the suggested buy price to the
+suggested sell price. Grey ticks mark the wiki's insta-buy and insta-sell
+prices. A gold tick marks the Break-even price. The rail paints a legend
+below itself that names each tick it drew, and only the ticks it drew.
+
+**Help text.** Every label, value, and section header in the Sidebar carries
+a tooltip. Write each tooltip in ASD-STE100 Simplified Technical English:
+one idea to a sentence, active voice, present tense, common words. Pass the
+text through `PanelTheme.tooltip`, which puts each sentence on its own line.
+Give a new row help text when you add it.
+
+**Message card.** The message card replaces the trade card when there is
+nothing to trade: no candidates, no quote for the open offer, or a quote
+still loading. It shows a title and one line that tells the operator what to
+do next.
+
+**Offline notice.** The offline notice is a red line above the trade card.
+It appears only when `flip web` is unreachable. A healthy connection shows
+no badge. A failed poll only shows this notice; it never blanks the trade
+card, because the operator may still be reading those numbers.
+
+Run `./gradlew panelPreview -Pout=<file>.png -Pmode=candidate|quote|empty`
+to paint the Sidebar to a PNG and check a layout change without a game
+client.
 
 ## Behavior terms
 
