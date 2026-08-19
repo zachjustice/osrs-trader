@@ -31,17 +31,13 @@ import net.runelite.client.callback.ClientThread;
  * same as a player would naturally reach for whichever empty box appears
  * first.
  *
- * The exact action text for either option on an empty slot is still
- * UNVERIFIED against a live client: no public RuneLite source (including
- * the installed Flipping Utilities/Flipping Copilot decompiles
- * {@link OfferFocuser} cites) references it, since neither plugin interacts
- * with starting a new offer at all -- both only drive the price/quantity
- * entry that comes after an item's already picked. The candidate lists
- * below are a best guess pending one live check; if none of them match,
- * {@link WidgetSearch#findByAction} no-ops and this class logs the real
- * tree instead of guessing further (see {@link WidgetSearch}'s class doc
- * comment for why that beats guessing: a stray click here is a real,
- * uncancellable step toward a real offer).
+ * The exact action text for either option on an empty slot was confirmed
+ * live (2026-08-19), via the tree {@link WidgetSearch#dumpTree} logged when
+ * the earlier guessed candidates all missed: {@code "Create <col=ff9040>Buy</col>
+ * offer"} / {@code "Create <col=ff9040>Sell</col> offer"} at slot widget
+ * indices 3/4, inline color tag and all -- so the option string passed to
+ * {@link WidgetSearch#findByAction} must match that literally, not a
+ * plain "Buy"/"Sell".
  */
 @Slf4j
 @Singleton
@@ -60,10 +56,10 @@ public class GeOfferTypeClicker
 	private static final int SLOT_COUNT = 8;
 
 	private static final String[] BUY_OPTION_CANDIDATES = {
-		"Offer to buy items", "Offer to buy item", "Buy items", "Buy"
+		"Create <col=ff9040>Buy</col> offer"
 	};
 	private static final String[] SELL_OPTION_CANDIDATES = {
-		"Offer to sell items", "Offer to sell item", "Sell items", "Sell"
+		"Create <col=ff9040>Sell</col> offer"
 	};
 
 	private final Client client;

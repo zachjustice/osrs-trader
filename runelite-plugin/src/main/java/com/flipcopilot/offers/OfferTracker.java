@@ -1,5 +1,6 @@
 package com.flipcopilot.offers;
 
+import com.flipcopilot.highlight.LastBuyPriceCache;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -102,6 +103,7 @@ public class OfferTracker
 	private final OfferHistoryFile historyFile;
 	private final OfferHistoryWal wal;
 	private final OfferPusher pusher;
+	private final LastBuyPriceCache lastBuyPriceCache;
 
 	// Package-private (not final) so tests can point this at a temp file
 	// instead of the real ~/.runelite/flipcopilot/trades.json.
@@ -129,7 +131,7 @@ public class OfferTracker
 	private int appendsSinceCompaction;
 
 	@Inject
-	public OfferTracker(Client client, ItemManager itemManager, OfferHistoryFile historyFile, OfferHistoryWal wal, ScheduledExecutorService executor, OfferPusher pusher)
+	public OfferTracker(Client client, ItemManager itemManager, OfferHistoryFile historyFile, OfferHistoryWal wal, ScheduledExecutorService executor, OfferPusher pusher, LastBuyPriceCache lastBuyPriceCache)
 	{
 		this.client = client;
 		this.itemManager = itemManager;
@@ -138,6 +140,7 @@ public class OfferTracker
 		this.writeExecutor = executor;
 		this.scheduledExecutor = executor;
 		this.pusher = pusher;
+		this.lastBuyPriceCache = lastBuyPriceCache;
 	}
 
 	public void register(EventBus eventBus)
@@ -399,6 +402,16 @@ public class OfferTracker
 		if (terminal)
 		{
 			record.completedAtMs = System.currentTimeMillis();
+		}
+
+		if (terminal && isBuy(state) && lastBuyPriceCache != null)
+		{
+			// The break-even highlight (SellOfferHighlighter) reads this cache
+			// and never re-fetches an item once it's been looked up once, so
+			// without this push the sell screen would keep coloring against
+			// whatever price (or lack of one) was cached before this trade
+			// completed, for the rest of the session.
+			lastBuyPriceCache.set(offer.getItemId(), offer.getPrice());
 		}
 
 		String itemName = resolveItemName(offer.getItemId());

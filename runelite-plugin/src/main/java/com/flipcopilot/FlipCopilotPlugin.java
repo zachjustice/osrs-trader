@@ -744,19 +744,36 @@ public class FlipCopilotPlugin extends Plugin
 		});
 	}
 
-	// Opens the current candidate's OSRS Wiki price page in the system's
-	// default browser via LinkBrowser -- same currentItems/candidateIndex
-	// read as fillPrice()/fillQuantity(), so likewise funneled through the
-	// EDT.
+	// Opens the sidebar's currently displayed item's OSRS Wiki price page in
+	// the system's default browser via LinkBrowser -- reads viewingItemId/
+	// currentItems, so like fillPrice()/fillQuantity() this is funneled
+	// through the EDT.
 	private void openWiki()
 	{
 		SwingUtilities.invokeLater(() -> {
-			if (!currentItems.isEmpty())
+			int itemId = displayedItemId();
+			if (itemId != NO_ITEM)
 			{
-				ShortlistItem item = currentItems.get(candidateIndex);
-				LinkBrowser.browse(WIKI_ITEM_URL_PREFIX + item.getItemId());
+				LinkBrowser.browse(WIKI_ITEM_URL_PREFIX + itemId);
 			}
 		});
+	}
+
+	/**
+	 * The item id of whatever the sidebar is actually showing right now --
+	 * mirrors renderCurrentCandidate()'s own precedence (an open "Set up
+	 * offer" screen's item wins over the skip-pointer candidate, matched
+	 * shortlist item or not) so hotkeys that act on "the displayed item"
+	 * (openWiki) never disagree with what's on screen. EDT-only, like every
+	 * other read of viewingItemId/currentItems/candidateIndex.
+	 */
+	private int displayedItemId()
+	{
+		if (viewingItemId != NO_ITEM)
+		{
+			return viewingItemId;
+		}
+		return currentItems.isEmpty() ? NO_ITEM : currentItems.get(candidateIndex).getItemId();
 	}
 
 	// The single render path for the sidebar's main label -- called after

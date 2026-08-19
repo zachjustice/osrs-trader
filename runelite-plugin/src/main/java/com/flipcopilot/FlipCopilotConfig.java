@@ -78,7 +78,7 @@ public interface FlipCopilotConfig extends Config
 	@ConfigItem(
 		keyName = "openWikiHotkey",
 		name = "Open wiki hotkey",
-		description = "Open the current candidate's OSRS Wiki price page in your default browser",
+		description = "Open the currently displayed item's OSRS Wiki price page in your default browser",
 		position = 7
 	)
 	default Keybind openWikiHotkey()

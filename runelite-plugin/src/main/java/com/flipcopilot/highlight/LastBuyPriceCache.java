@@ -76,4 +76,19 @@ public class LastBuyPriceCache
 		}
 		return null;
 	}
+
+	/**
+	 * Immediately updates the cached price for `itemId`, bypassing the
+	 * server round trip -- called by {@link com.flipcopilot.offers.OfferTracker}
+	 * the moment a buy offer completes, since the client already knows the
+	 * authoritative price it just paid. Without this, {@link #get} never
+	 * re-fetches once an item has been looked up once, so a price cached
+	 * (or cached as "no record") before this trade completed would
+	 * otherwise linger -- stale, and possibly on the wrong side of
+	 * break-even -- for the rest of the session.
+	 */
+	public void set(int itemId, int price)
+	{
+		priceByItem.put(itemId, price);
+	}
 }

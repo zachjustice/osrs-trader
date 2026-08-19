@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.flipcopilot.highlight.LastBuyPriceCache;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -43,7 +44,7 @@ public class OfferTrackerTest
 	@Before
 	public void setUp()
 	{
-		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, null);
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, null, null);
 		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
 		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
 		// Synchronous by default so assertions can run immediately after a
@@ -103,6 +104,30 @@ public class OfferTrackerTest
 	}
 
 	@Test
+	public void terminalBuy_updatesLastBuyPriceCacheImmediately()
+	{
+		// Regression test: SellOfferHighlighter's break-even coloring reads
+		// LastBuyPriceCache, which never re-fetches an item once it's been
+		// looked up once. Without OfferTracker pushing the fresh price the
+		// moment a buy completes, the highlight would keep using whatever
+		// price (or lack of one) happened to be cached before this trade,
+		// for the rest of the session.
+		LastBuyPriceCache cache = new LastBuyPriceCache(null, null);
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, null, cache);
+		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
+		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
+		tracker.writeExecutor = Runnable::run;
+
+		// A posted (not yet filled) offer must not touch the cache -- only
+		// checked implicitly, since a premature get(554) here would trigger
+		// a real fetch attempt against the null FlipApiClient above.
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 2074162, 0, 1000), false);
+
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 2074162, 1000, 1000), false);
+		assertEquals(Integer.valueOf(2074162), cache.get(554));
+	}
+
+	@Test
 	public void repeatedTerminalEvent_isNotPersistedASecondTime()
 	{
 		// Regression test: a slot can, in principle, report the same
@@ -115,7 +140,7 @@ public class OfferTrackerTest
 		// WAL (never a full trades.json rewrite) -- count WAL appends as the
 		// proxy for "was persist() called".
 		CountingWal counting = new CountingWal();
-		tracker = new OfferTracker(null, null, new OfferHistoryFile(), counting, null, null);
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), counting, null, null, null);
 		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
 		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
 		tracker.writeExecutor = Runnable::run;
@@ -169,7 +194,7 @@ public class OfferTrackerTest
 	public void everyAppend_enqueuesTheEntryAndTriggersADrainAttempt()
 	{
 		StubPusher pusher = new StubPusher();
-		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher);
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher, null);
 		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
 		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
 		tracker.writeExecutor = Runnable::run;
@@ -191,7 +216,7 @@ public class OfferTrackerTest
 		// by re-reading the WAL), so it must still see all 20 events even
 		// though compaction clears the WAL file in the very same step.
 		StubPusher pusher = new StubPusher();
-		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher);
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher, null);
 		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
 		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
 		tracker.writeExecutor = Runnable::run;
@@ -222,7 +247,7 @@ public class OfferTrackerTest
 		record.completedAtMs = 1000L;
 
 		StubPusher pusher = new StubPusher();
-		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher);
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher, null);
 		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
 		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
 		tracker.writeExecutor = Runnable::run;
@@ -252,7 +277,7 @@ public class OfferTrackerTest
 				throw new IOException("simulated disk failure");
 			}
 		};
-		tracker = new OfferTracker(null, null, failingHistoryFile, new OfferHistoryWal(), null, null);
+		tracker = new OfferTracker(null, null, failingHistoryFile, new OfferHistoryWal(), null, null, null);
 		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
 		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
 		tracker.writeExecutor = Runnable::run;
