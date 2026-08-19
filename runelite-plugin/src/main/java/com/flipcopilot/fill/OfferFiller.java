@@ -22,8 +22,8 @@ import net.runelite.client.callback.ClientThread;
  * (~/.runelite/plugins/flipping-utilities*.jar:
  * GameUiChangesHandler.lambda$onVarClientIntChanged$2 selects
  * OfferEditor.showQuantityWidgets/showInstaSellPrices/showInstaBuyPrices by
- * matching the chatbox title exactly as done here, and each of those wire a
- * click to OfferEditor.lambda$showQuantityWidgets$4 /
+ * matching the chatbox title *exactly* against the native strings, and each
+ * of those wire a click to OfferEditor.lambda$showQuantityWidgets$4 /
  * lambda$showInstaSellPrices$7 / lambda$showInstaBuyPrices$11, which all do
  * `widget(162,44).setText(value + "*")` then
  * `client.setVarcStrValue(359, String.valueOf(value))` -- 359 is
@@ -35,6 +35,21 @@ import net.runelite.client.callback.ClientThread;
  * This class only fills an *already open* prompt -- like Flipping
  * Utilities, it does not simulate the initial click that opens the price or
  * quantity box, so the player opens it the normal way first.
+ *
+ * IMPORTANT: because Flipping Utilities' own insta-buy/insta-sell/quantity
+ * quick-fill buttons key off an *exact* match against the chatbox's native
+ * title text (see above), this class must never overwrite
+ * CHATBOX_TITLE_CHILD (162, 43) -- doing so silently breaks Flipping
+ * Utilities' own detection, so its buttons stop rendering entirely (not
+ * just visually covered) while this plugin's title text is showing. The
+ * native title always stays untouched; the suggestion line instead lives in
+ * a small text widget this class creates as a *child of the title widget
+ * itself* (not a sibling in the shared chatbox container), so it can't
+ * collide with whatever child index Flipping Utilities' own dynamically
+ * created buttons happen to use elsewhere in group 162. Position
+ * (SUGGESTION_Y_OFFSET) was chosen to sit just below the title text without
+ * live-verifying where Flipping Utilities actually renders its own buttons
+ * -- check for visual overlap in-game and adjust if needed.
  */
 @Singleton
 public class OfferFiller
@@ -62,19 +77,18 @@ public class OfferFiller
 	// Shared by buy AND sell quantity prompts -- see class doc comment.
 	private static final String QUANTITY_PROMPT_TITLE = "How many do you wish to buy?";
 
-	// setPromptTitle() overwrites CHATBOX_TITLE_CHILD with one of these
-	// prefixes for a shortlisted item -- isPricePromptOpen()/
-	// isQuantityPromptOpen() must recognize our own overwritten text too,
-	// not just the native title, or the very next tick after the first
-	// label write would see neither PRICE_PROMPT_TITLE nor
-	// QUANTITY_PROMPT_TITLE and conclude the prompt had closed (breaking
-	// both the fill hotkey and the every-tick relabel refresh). Safe to
-	// prefix-match: the game itself resets this title fresh from its own
-	// clientscript every time the (shared, reused-elsewhere-in-game, e.g.
-	// bank/shop) numeric prompt newly opens, so a stale suggestion string
-	// never survives into an unrelated prompt.
 	private static final String PRICE_SUGGESTION_PREFIX = "Suggested price";
 	private static final String QUANTITY_SUGGESTION_PREFIX = "Suggested quantity";
+
+	// The suggestion line is a text widget (type 4, same as
+	// GeSearchSuggestion's WIDGET_TYPE_TEXT) created as a child of the title
+	// widget itself, at this fixed child index -- title has no children of
+	// its own otherwise, so index 0 is always free.
+	private static final int SUGGESTION_CHILD_INDEX = 0;
+	private static final int WIDGET_TYPE_TEXT = 4;
+	private static final int SUGGESTION_Y_OFFSET = 14;
+	private static final int SUGGESTION_HEIGHT = 16;
+	private static final int SUGGESTION_TEXT_COLOR = 0xFF9040;
 
 	private final Client client;
 	private final ClientThread clientThread;
@@ -119,16 +133,15 @@ public class OfferFiller
 	}
 
 	/**
-	 * Overwrites the open price prompt's title -- normally the game's own
-	 * "Set a price for each item:" -- with a left-aligned suggestion line
-	 * ("Suggested price (E): 155"), using whichever of buyPrice/sellPrice
-	 * matches the offer type currently open. `hotkeyLabel` is the configured
-	 * fill hotkey's display text (e.g. "E"), or null/blank to omit the
-	 * parenthetical when no hotkey is configured. No-op if the price prompt
-	 * isn't open. Client-thread-only (no ClientThread hop), like
-	 * SellOfferHighlighter's per-tick recoloring -- callers are expected to
-	 * reassert this every GameTick so it stays current while the prompt
-	 * sits open.
+	 * Shows a suggestion line ("Suggested price (E): 155") below the price
+	 * prompt's native title -- which stays untouched, see class doc comment
+	 * -- using whichever of buyPrice/sellPrice matches the offer type
+	 * currently open. `hotkeyLabel` is the configured fill hotkey's display
+	 * text (e.g. "E"), or null/blank to omit the parenthetical when no
+	 * hotkey is configured. No-op if the price prompt isn't open. Client-
+	 * thread-only (no ClientThread hop), like SellOfferHighlighter's
+	 * per-tick recoloring -- callers are expected to reassert this every
+	 * GameTick so it stays current while the prompt sits open.
 	 */
 	public void labelPricePrompt(int buyPrice, int sellPrice, @Nullable String hotkeyLabel)
 	{
@@ -141,31 +154,66 @@ public class OfferFiller
 		{
 			return;
 		}
-		setPromptTitle(suggestionText(PRICE_SUGGESTION_PREFIX, isBuyOffer ? buyPrice : sellPrice, hotkeyLabel));
+		showSuggestion(suggestionText(PRICE_SUGGESTION_PREFIX, isBuyOffer ? buyPrice : sellPrice, hotkeyLabel));
 	}
 
 	/**
-	 * Same as {@link #labelPricePrompt} for the quantity prompt (native
-	 * title "How many do you wish to buy?" -> "Suggested quantity (E):
-	 * 5,000"). Client-thread-only, like {@link #labelPricePrompt}.
+	 * Same as {@link #labelPricePrompt} for the quantity prompt (suggestion
+	 * line "Suggested quantity (E): 5,000" below the untouched native title
+	 * "How many do you wish to buy?"). Client-thread-only, like
+	 * {@link #labelPricePrompt}.
 	 */
 	public void labelQuantityPrompt(int qty, @Nullable String hotkeyLabel)
 	{
 		if (isQuantityPromptOpen())
 		{
-			setPromptTitle(suggestionText(QUANTITY_SUGGESTION_PREFIX, qty, hotkeyLabel));
+			showSuggestion(suggestionText(QUANTITY_SUGGESTION_PREFIX, qty, hotkeyLabel));
 		}
 	}
 
-	private void setPromptTitle(String text)
+	/**
+	 * Hides the suggestion line if it's currently showing. Callers are
+	 * expected to call this every GameTick regardless of whether a prompt is
+	 * open or a candidate is matched, so a suggestion from a previous prompt
+	 * (or a previous, different shortlisted item) can never linger into an
+	 * unrelated chatbox use (bank, shop, an unmatched item's own price
+	 * prompt, ...) -- {@link #labelPricePrompt}/{@link #labelQuantityPrompt}
+	 * re-show it the same tick when it's actually applicable. Client-thread-
+	 * only, like the label methods.
+	 */
+	public void clearSuggestion()
+	{
+		Widget title = client.getWidget(CHATBOX_GROUP, CHATBOX_TITLE_CHILD);
+		Widget suggestion = title != null ? title.getChild(SUGGESTION_CHILD_INDEX) : null;
+		if (suggestion != null && !suggestion.isHidden())
+		{
+			suggestion.setHidden(true);
+			suggestion.revalidate();
+		}
+	}
+
+	private void showSuggestion(String text)
 	{
 		Widget title = client.getWidget(CHATBOX_GROUP, CHATBOX_TITLE_CHILD);
 		if (title == null)
 		{
 			return;
 		}
-		title.setText(text);
-		title.setXTextAlignment(WidgetTextAlignment.LEFT);
+		Widget suggestion = title.getChild(SUGGESTION_CHILD_INDEX);
+		if (suggestion == null)
+		{
+			suggestion = title.createChild(SUGGESTION_CHILD_INDEX, WIDGET_TYPE_TEXT);
+			suggestion.setFontId(495);
+			suggestion.setTextColor(SUGGESTION_TEXT_COLOR);
+			suggestion.setXTextAlignment(WidgetTextAlignment.LEFT);
+			suggestion.setOriginalX(0);
+			suggestion.setOriginalY(SUGGESTION_Y_OFFSET);
+			suggestion.setOriginalWidth(title.getWidth());
+			suggestion.setOriginalHeight(SUGGESTION_HEIGHT);
+		}
+		suggestion.setText(text);
+		suggestion.setHidden(false);
+		suggestion.revalidate();
 	}
 
 	private static String suggestionText(String prefix, int value, @Nullable String hotkeyLabel)
@@ -189,17 +237,12 @@ public class OfferFiller
 
 	private boolean isPricePromptOpen()
 	{
-		return isNumericPromptOpen() && matchesTitle(chatboxTitle(), PRICE_PROMPT_TITLE, PRICE_SUGGESTION_PREFIX);
+		return isNumericPromptOpen() && PRICE_PROMPT_TITLE.equals(chatboxTitle());
 	}
 
 	private boolean isQuantityPromptOpen()
 	{
-		return isNumericPromptOpen() && matchesTitle(chatboxTitle(), QUANTITY_PROMPT_TITLE, QUANTITY_SUGGESTION_PREFIX);
-	}
-
-	private static boolean matchesTitle(@Nullable String title, String nativeTitle, String suggestionPrefix)
-	{
-		return nativeTitle.equals(title) || (title != null && title.startsWith(suggestionPrefix));
+		return isNumericPromptOpen() && QUANTITY_PROMPT_TITLE.equals(chatboxTitle());
 	}
 
 	private boolean isNumericPromptOpen()

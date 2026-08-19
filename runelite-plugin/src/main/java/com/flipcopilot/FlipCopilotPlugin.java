@@ -78,7 +78,7 @@ public class FlipCopilotPlugin extends Plugin
 	// default "O" for openWikiHotkey) must not fire -- see keyPressed.
 	private static final int VARC_CHATBOX_STATE_INDEX = 5;
 	private static final int VARC_CHATBOX_STATE_NUMERIC_PROMPT = 7;
-	// The GE item-search screen (the one that opens when starting a new buy
+	// The Item Search screen (the one that opens when starting a new buy
 	// offer) -- same varc index as the numeric prompt above, different
 	// value. Drives when GeSearchSuggestion should (re)paint its row; see
 	// onVarClientIntChanged below.
@@ -170,8 +170,8 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			if (isNonNumericPromptOpen())
 			{
-				// Some other in-game text box (e.g. the GE item-search
-				// prompt) currently has keyboard focus -- none of our
+				// Some other in-game text box (e.g. the Item Search
+				// screen) currently has keyboard focus -- none of our
 				// hotkeys should fire while the player is just typing a
 				// name into it. The numeric price/quantity prompt is
 				// deliberately excluded from this guard: fillHotkey is
@@ -214,9 +214,9 @@ public class FlipCopilotPlugin extends Plugin
 	};
 
 	/**
-	 * True while some in-game text/numeric entry box other than the GE
-	 * price/quantity prompt has keyboard focus (the GE item-search box
-	 * being the one that actually prompted this check -- typing "o" while
+	 * True while some in-game text/numeric entry box other than the
+	 * Price Prompt / Quantity Prompt has keyboard focus (the Item Search
+	 * screen being the one that actually prompted this check -- typing "o" while
 	 * searching an item name was popping the wiki-link hotkey). KeyManager
 	 * delivers keyPressed on the AWT event thread, not the client thread
 	 * this codebase otherwise always hops to before touching Client -- but
@@ -332,7 +332,7 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * Repaints the GE item-search screen's quick-select row with the
+	 * Repaints the Item Search screen's search-suggestion row with the
 	 * current candidate -- a no-op (via GeSearchSuggestion's own check) if
 	 * that screen isn't open right now. Reads currentItems/candidateIndex
 	 * directly rather than hopping to the EDT: safe from either thread, see
@@ -347,8 +347,8 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * Fires the moment the GE item-search screen opens (among other varc-5
-	 * transitions) -- (re)paints its quick-select row with the current
+	 * Fires the moment the Item Search screen opens (among other varc-5
+	 * transitions) -- (re)paints its search-suggestion row with the current
 	 * candidate so it shows our recommendation instead of whatever the
 	 * player last actually searched for. Fires on the client thread, same
 	 * as onGameTick, so reading currentItems/candidateIndex directly here
@@ -368,28 +368,36 @@ public class FlipCopilotPlugin extends Plugin
 	/**
 	 * Tracks the GE "Set up offer" screen so the sidebar can show whichever
 	 * item is actually open instead of the recommended candidate, and so the
-	 * open price/quantity prompt's title gets relabeled with the suggested
-	 * value for a shortlisted item. Client-thread-only (GameTick always
-	 * fires there), reading currentItems/candidateIndex directly rather than
-	 * hopping to the EDT and back -- see the field comment on currentItems
-	 * for why that's safe here.
+	 * open price/quantity prompt gets a suggestion line for a shortlisted
+	 * item (see OfferFiller's class doc comment for why that's a separate
+	 * widget below the native title, not a title overwrite). Client-thread-
+	 * only (GameTick always fires there), reading currentItems/candidateIndex
+	 * directly rather than hopping to the EDT and back -- see the field
+	 * comment on currentItems for why that's safe here.
 	 *
 	 * Deliberately does NOT touch candidateIndex: opening an offer screen
 	 * is a look, not a skip, so the pointer the operator was working
 	 * through stays put and resumes right where they left off once they
 	 * close the screen (handled by the "screen just closed" branch below).
 	 *
-	 * The prompt-title relabel (via OfferFiller.labelPricePrompt/
-	 * labelQuantityPrompt) is reasserted every tick the offer screen is
-	 * open and the item is shortlisted, mirroring SellOfferHighlighter's
-	 * own per-tick recolor -- cheap, idempotent, and stays correct if the
-	 * live shortlist refreshes with new numbers while the prompt sits open.
-	 * Both calls are no-ops unless their own prompt (price vs. quantity) is
-	 * the one currently showing, so calling both unconditionally is safe.
+	 * Every tick starts by clearing any existing suggestion line
+	 * (OfferFiller.clearSuggestion), then, only if the offer screen is open
+	 * for a shortlisted item, re-shows it via OfferFiller.labelPricePrompt/
+	 * labelQuantityPrompt -- mirroring SellOfferHighlighter's own per-tick
+	 * recolor, cheap and idempotent. Both label calls are no-ops unless
+	 * their own prompt (price vs. quantity) is the one currently showing, so
+	 * calling both unconditionally is safe.
 	 */
 	@Subscribe
 	public void onGameTick(GameTick event)
 	{
+		// Unconditional, not gated on offerScreenOpen below: guarantees a
+		// stale suggestion from a previous prompt/candidate never lingers
+		// into an unrelated chatbox use (bank, shop, an unmatched item's own
+		// price prompt, ...). labelPricePrompt/labelQuantityPrompt re-show it
+		// further down this same tick when it's actually applicable.
+		offerFiller.clearSuggestion();
+
 		Widget offerContainer = client.getWidget(GE_GROUP, GE_OFFER_CONTAINER_CHILD);
 		boolean offerScreenOpen = offerContainer != null && !offerContainer.isHidden();
 

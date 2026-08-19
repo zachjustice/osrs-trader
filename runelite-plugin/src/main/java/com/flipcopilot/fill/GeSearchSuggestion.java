@@ -10,7 +10,7 @@ import net.runelite.api.widgets.Widget;
 import net.runelite.client.callback.ClientThread;
 
 /**
- * Pre-populates the GE item-search screen's "last search" quick-select row
+ * Pre-populates the Item Search screen's "last search" search-suggestion row
  * with the plugin's current candidate, instead of leaving whatever the
  * player actually last searched for. The row itself is a native client
  * feature (search for an item once, and it appears as a one-click shortcut
@@ -78,7 +78,7 @@ public class GeSearchSuggestion
 	}
 
 	/**
-	 * Shows `item` as the item-search screen's quick-select row. No-op if
+	 * Shows `item` as the Item Search screen's search-suggestion row. No-op if
 	 * that screen isn't currently open. Safe to call from any thread.
 	 */
 	public void show(ShortlistItem item)

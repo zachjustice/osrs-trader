@@ -102,8 +102,8 @@ class Config:
     # looking small at one shard. See flip.evaluate.Quote.cycle_profit.
     min_profit_per_slot: int = 50_000
     # Per-unit drift buffer (Change 5, 2026-08-15; was a 2% throughput floor).
-    # The prefilter's edge-flow gate (MIN_HOURLY_EDGE_GP) already floors gp/hr
-    # throughput, so this per-unit floor only needs to block margins too thin
+    # The prefilter's edge-flow gate (MIN_HOURLY_EDGE_GP) already floors
+    # hourly edge (gp) throughput, so this per-unit floor only needs to block margins too thin
     # to survive normal price noise/drift before the sell window closes -- not
     # tax a liquid, low-margin item like Helm of neitiznot (1.6% margin, 324
     # sells/hr, already clears MIN_HOURLY_EDGE_GP). Lowered 2% -> 1%: 7d

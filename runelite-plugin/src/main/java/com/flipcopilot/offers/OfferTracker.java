@@ -3,10 +3,13 @@ package com.flipcopilot.offers;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
@@ -46,24 +49,47 @@ import net.runelite.client.game.ItemManager;
  *
  * Thread-confinement: like every other RuneLite event-driven collaborator in
  * this plugin, `startUp()`/`shutDown()` and all {@code @Subscribe} callbacks
- * run on the single client thread, so `tracked` and `model` are only ever
- * touched there and need no synchronization. Disk writes are the one thing
- * moved off that thread (see {@link #persist}) -- the model is serialized to
- * a JSON string synchronously, on the client thread, before being handed to
- * {@link #writeExecutor}, so the background write can never race a later
- * client-thread mutation of the live `model` object.
+ * run on the single client thread, so `tracked`, `model`, and
+ * `appendsSinceCompaction` are only ever touched there and need no
+ * synchronization. Disk writes are the one thing moved off that thread (see
+ * {@link #persist}) -- anything serialized to a string happens synchronously,
+ * on the client thread, before being handed to {@link #writeExecutor}, so the
+ * background write can never race a later client-thread mutation of the live
+ * `model` object.
+ *
+ * Two-tier write model (avoids rewriting the entire account history on every
+ * single offer event): each event first only appends one line to
+ * {@link OfferHistoryWal} (`trades.wal.jsonl`) -- O(1), fsynced. Only every
+ * {@link #COMPACT_EVERY_N_EVENTS}th event serializes the full `model` and
+ * rewrites the `trades.json` snapshot via {@link OfferHistoryFile}, then
+ * clears the WAL. `register()` replays any WAL entries left over from a
+ * session that ended without compacting (a crash -- {@link #unregister}
+ * forces one last compaction on a normal plugin disable, but that's the only
+ * guaranteed checkpoint, so recovery on the next `register()` is what bounds
+ * `trades.json`'s staleness in the crash case). Replay is safe to repeat
+ * since `PluginJson.upsert` is idempotent, keyed by uuid.
  */
 @Slf4j
 @Singleton
 public class OfferTracker
 {
+	// Every event appends to the WAL; only every Nth one triggers a full
+	// trades.json rewrite. Persisted events are already only post+terminal
+	// per offer (~2 per completed flip), so this bounds trades.json
+	// staleness to roughly 10 completed flips between compactions.
+	private static final int COMPACT_EVERY_N_EVENTS = 20;
+
 	private final Client client;
 	private final ItemManager itemManager;
 	private final OfferHistoryFile historyFile;
+	private final OfferHistoryWal wal;
 
 	// Package-private (not final) so tests can point this at a temp file
 	// instead of the real ~/.runelite/flipcopilot/trades.json.
 	Path livePath = OfferHistoryFile.defaultLivePath();
+
+	// Package-private, same reason as livePath.
+	Path walPath = OfferHistoryWal.defaultPath();
 
 	// Package-private so tests can seed/inspect it without going through a
 	// real Client via register()/adoptActiveOffers().
@@ -74,27 +100,140 @@ public class OfferTracker
 	Executor writeExecutor;
 
 	private final Map<Integer, TrackedOffer> tracked = new HashMap<>();
+	private int appendsSinceCompaction;
 
 	@Inject
-	public OfferTracker(Client client, ItemManager itemManager, OfferHistoryFile historyFile, ScheduledExecutorService executor)
+	public OfferTracker(Client client, ItemManager itemManager, OfferHistoryFile historyFile, OfferHistoryWal wal, ScheduledExecutorService executor)
 	{
 		this.client = client;
 		this.itemManager = itemManager;
 		this.historyFile = historyFile;
+		this.wal = wal;
 		this.writeExecutor = executor;
 	}
 
 	public void register(EventBus eventBus)
 	{
-		model = historyFile.load(livePath);
+		loadModel();
 		tracked.clear();
 		eventBus.register(this);
 		adoptActiveOffers();
 	}
 
+	// Package-private so tests can exercise the snapshot-load + WAL-replay
+	// recovery without a real Client (adoptActiveOffers, called by
+	// register(), requires one) -- same seam philosophy as adoptOffers().
+	void loadModel()
+	{
+		model = historyFile.load(livePath);
+		List<OfferHistoryWal.Entry> pending = readWalTolerantly();
+		for (OfferHistoryWal.Entry entry : pending)
+		{
+			model.upsert(entry.id, entry.name, entry.offer);
+		}
+		if (!pending.isEmpty())
+		{
+			// Entries a previous session appended but never compacted (a
+			// crash before the next threshold/shutdown) -- fold them into a
+			// fresh snapshot now so a recovered start is never left
+			// straddling an un-compacted WAL.
+			compactAsync();
+		}
+	}
+
 	public void unregister(EventBus eventBus)
 	{
 		eventBus.unregister(this);
+		// The only guaranteed checkpoint (register()'s crash-recovery
+		// replay is what covers the case where this never ran, e.g. an
+		// unclean shutdown) -- so a normal plugin disable always leaves
+		// trades.json fully fresh. Must block: the client process can exit
+		// shortly after shutDown() returns, and a fire-and-forget write
+		// handed to the shared executor is not actually guaranteed to reach
+		// disk before that happens.
+		compactAndAwait();
+	}
+
+	private List<OfferHistoryWal.Entry> readWalTolerantly()
+	{
+		try
+		{
+			return wal.readAll(walPath);
+		}
+		catch (IOException e)
+		{
+			log.warn("Failed to read offer history WAL {}: {}", walPath, e.toString());
+			return List.of();
+		}
+	}
+
+	/** Fire-and-forget compaction -- {@link #register}'s crash-recovery fold-in, where nothing is waiting on the result. */
+	private void compactAsync()
+	{
+		writeExecutor.execute(buildCompactionTask(() -> { }));
+	}
+
+	/**
+	 * Blocks (bounded, so a stuck disk can't hang client shutdown forever)
+	 * until the compaction actually reaches disk -- {@link #unregister}'s
+	 * shutdown checkpoint, the one caller for which "guaranteed" needs to be
+	 * true rather than best-effort.
+	 */
+	private void compactAndAwait()
+	{
+		CountDownLatch done = new CountDownLatch(1);
+		Runnable task = buildCompactionTask(() -> { });
+		writeExecutor.execute(() -> {
+			try
+			{
+				task.run();
+			}
+			finally
+			{
+				done.countDown();
+			}
+		});
+		try
+		{
+			done.await(5, TimeUnit.SECONDS);
+		}
+		catch (InterruptedException e)
+		{
+			Thread.currentThread().interrupt();
+		}
+	}
+
+	/**
+	 * Builds the "write the current model as a fresh snapshot, then clear the
+	 * WAL entries it just superseded" task shared by every compaction caller
+	 * ({@link #compactAsync}, {@link #compactAndAwait}, and {@link #persist}'s
+	 * threshold branch). Serializes synchronously -- on the client thread,
+	 * before this returns -- so the returned Runnable's slow disk I/O can be
+	 * handed to the executor without racing a later mutation of the live
+	 * `model` object. `onWriteFailure` runs (still off the client thread)
+	 * only if the write itself fails; {@link #persist} uses it to re-append
+	 * the event that triggered this compaction so a failed compaction can't
+	 * lose it, while the other two callers have nothing left to fall back to
+	 * (the WAL already holds everything) and pass a no-op.
+	 */
+	private Runnable buildCompactionTask(Runnable onWriteFailure)
+	{
+		String json = historyFile.toJson(model);
+		appendsSinceCompaction = 0;
+		Path liveTarget = livePath;
+		Path walTarget = walPath;
+		return () -> {
+			try
+			{
+				historyFile.writeJson(liveTarget, json);
+				wal.clear(walTarget);
+			}
+			catch (IOException e)
+			{
+				log.warn("Failed to write offer history snapshot {}: {}", liveTarget, e.toString());
+				onWriteFailure.run();
+			}
+		};
 	}
 
 	@Subscribe
@@ -149,8 +288,7 @@ public class OfferTracker
 
 		boolean terminal = isTerminal(state);
 		TrackedOffer t = tracked.get(slot);
-		boolean isNew = t == null;
-		if (isNew)
+		if (t == null)
 		{
 			Long postedAtMs = adopted ? null : System.currentTimeMillis();
 			t = new TrackedOffer(UUID.randomUUID().toString(), postedAtMs);
@@ -196,23 +334,37 @@ public class OfferTracker
 			record.completedAtMs = System.currentTimeMillis();
 		}
 
-		model.upsert(offer.getItemId(), resolveItemName(offer.getItemId()), record);
+		String itemName = resolveItemName(offer.getItemId());
+		model.upsert(offer.getItemId(), itemName, record);
 
-		// Serialize now, on the client thread, so the background write
-		// below can never race a later mutation of the live `model` object
-		// -- only the slow disk I/O is offloaded, not the model update.
-		String json = historyFile.toJson(model);
-		Path target = livePath;
-		writeExecutor.execute(() -> {
-			try
-			{
-				historyFile.writeJson(target, json);
-			}
-			catch (IOException e)
-			{
-				log.warn("Failed to write offer history to {}: {}", target, e.toString());
-			}
-		});
+		OfferHistoryWal.Entry walEntry = new OfferHistoryWal.Entry(offer.getItemId(), itemName, record);
+		Path walTarget = walPath;
+
+		// The counter and the compact-or-append decision are made here, on
+		// the client thread (see class doc) -- only the slow disk I/O below
+		// is offloaded, never a `model`/`appendsSinceCompaction` mutation.
+		if (++appendsSinceCompaction >= COMPACT_EVERY_N_EVENTS)
+		{
+			// The compaction didn't happen, so this event isn't in
+			// trades.json yet -- fall back to the WAL so it isn't lost.
+			writeExecutor.execute(buildCompactionTask(() -> appendWal(walTarget, walEntry)));
+		}
+		else
+		{
+			writeExecutor.execute(() -> appendWal(walTarget, walEntry));
+		}
+	}
+
+	private void appendWal(Path walTarget, OfferHistoryWal.Entry entry)
+	{
+		try
+		{
+			wal.append(walTarget, entry);
+		}
+		catch (IOException e)
+		{
+			log.warn("Failed to append offer history WAL {}: {}", walTarget, e.toString());
+		}
 	}
 
 	private String resolveItemName(int itemId)

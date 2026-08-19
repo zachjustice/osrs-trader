@@ -145,7 +145,7 @@ public class OfferFocuser
 		Widget offerContainer = client.getWidget(GE_GROUP, GE_OFFER_CONTAINER_CHILD);
 		if (offerContainer == null)
 		{
-			log.warn("focus click: GE offer container {},{} not found -- is the Grand Exchange window even open?", GE_GROUP, GE_OFFER_CONTAINER_CHILD);
+			log.warn("focus click: GE offer container {},{} not found -- is the GE Overview even open?", GE_GROUP, GE_OFFER_CONTAINER_CHILD);
 			return;
 		}
 		if (offerContainer.isHidden())

@@ -7,12 +7,14 @@ import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
@@ -26,7 +28,9 @@ import lombok.extern.slf4j.Slf4j;
  *
  * Writes are atomic (temp file + rename) since a separate process (`flip
  * web`, on startup and on its Refresh button) reads this file concurrently
- * with the plugin writing to it.
+ * with the plugin writing to it, and durable (fsync of the temp file before
+ * the rename, best-effort fsync of the directory after) so an unclean
+ * shutdown can't revert this file to a stale version.
  *
  * Mirrors Flipping Utilities' live+backup file pair in shape only --
  * {@link #defaultBackupPath()} exists so the Python importer keeps working
@@ -51,7 +55,10 @@ public class OfferHistoryFile
 		return runeliteDir().resolve(BACKUP_FILE_NAME);
 	}
 
-	private static Path runeliteDir()
+	// Package-private so OfferHistoryWal's trades.wal.jsonl resolves against
+	// the same directory instead of hardcoding the ".runelite/flipcopilot"
+	// path a second time.
+	static Path runeliteDir()
 	{
 		return Paths.get(System.getProperty("user.home"), ".runelite", DATA_DIR_NAME);
 	}
@@ -65,7 +72,17 @@ public class OfferHistoryFile
 		try (Reader r = Files.newBufferedReader(path, StandardCharsets.UTF_8))
 		{
 			PluginJson parsed = gson.fromJson(r, PluginJson.class);
-			return parsed != null ? parsed : new PluginJson();
+			if (parsed == null)
+			{
+				return new PluginJson();
+			}
+			if (!isStructurallyValid(parsed))
+			{
+				log.warn("Offer history file {} has a missing/null field Gson didn't reject as invalid JSON", path);
+				quarantine(path);
+				return new PluginJson();
+			}
+			return parsed;
 		}
 		catch (IOException | JsonSyntaxException e)
 		{
@@ -73,6 +90,39 @@ public class OfferHistoryFile
 			quarantine(path);
 			return new PluginJson();
 		}
+	}
+
+	/**
+	 * Gson leaves a field {@code null} instead of raising {@link JsonSyntaxException}
+	 * when a key is absent or explicitly {@code null} -- a syntactically valid
+	 * file can still carry a structurally broken entry (e.g. {@code "h":null},
+	 * or an offer with no {@code uuid}). {@link PluginJson#upsert} assumes
+	 * every entry/offer field it touches is non-null and NPEs otherwise, so
+	 * this check runs once here, at the boundary that already knows how to
+	 * quarantine bad data, instead of defending every call site that reads
+	 * the model afterward.
+	 */
+	private boolean isStructurallyValid(PluginJson model)
+	{
+		if (model.trades == null)
+		{
+			return false;
+		}
+		for (TradeEntry entry : model.trades)
+		{
+			if (entry == null || entry.h == null || entry.h.offers == null)
+			{
+				return false;
+			}
+			for (OfferRecord record : entry.h.offers)
+			{
+				if (record == null || !record.hasUsableUuid())
+				{
+					return false;
+				}
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -117,6 +167,16 @@ public class OfferHistoryFile
 			{
 				w.write(json);
 			}
+			// Atomicity (the move below) only guarantees a reader never
+			// sees a torn file -- it says nothing about durability. Without
+			// fsyncing the temp file's data first, an unclean shutdown can
+			// leave the rename durable in the filesystem journal while the
+			// data it points at isn't, reverting this file to a stale
+			// version on reboot.
+			try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.WRITE))
+			{
+				ch.force(true);
+			}
 			try
 			{
 				Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
@@ -125,6 +185,7 @@ public class OfferHistoryFile
 			{
 				Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
 			}
+			fsyncDirectoryBestEffort(path.getParent());
 		}
 		finally
 		{
@@ -132,6 +193,25 @@ public class OfferHistoryFile
 			// this path); cleans up the temp file on any failure instead of
 			// leaking it into the data directory.
 			Files.deleteIfExists(tmp);
+		}
+	}
+
+	/**
+	 * The rename itself needs its own fsync (of the containing directory)
+	 * to be durable across a crash on most POSIX filesystems -- best-effort
+	 * because directory fsync isn't supported on Windows (throws
+	 * IOException there), and losing that half of the durability guarantee
+	 * on Windows is an acceptable degrade, not a reason to fail the write.
+	 */
+	private void fsyncDirectoryBestEffort(Path dir)
+	{
+		try (FileChannel ch = FileChannel.open(dir, StandardOpenOption.READ))
+		{
+			ch.force(true);
+		}
+		catch (IOException e)
+		{
+			log.debug("Directory fsync unsupported or failed for {}: {}", dir, e.toString());
 		}
 	}
 
@@ -210,5 +290,11 @@ public class OfferHistoryFile
 		@SerializedName("st")
 		public String state;
 		public Long tradeStartedAt;
+
+		/** {@code uuid} is the primary key {@link PluginJson#upsert} matches on -- unusable without one. */
+		boolean hasUsableUuid()
+		{
+			return uuid != null && !uuid.isEmpty();
+		}
 	}
 }

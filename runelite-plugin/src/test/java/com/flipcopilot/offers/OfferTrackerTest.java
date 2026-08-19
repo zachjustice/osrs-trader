@@ -1,11 +1,16 @@
 package com.flipcopilot.offers;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
+import net.runelite.client.eventbus.EventBus;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -16,8 +21,9 @@ import org.junit.rules.TemporaryFolder;
  * transitions get persisted, and how posted/completed times are recorded.
  * Constructed with null Client/ItemManager -- neither is touched by
  * handleOfferChange (only adoptActiveOffers touches Client, exercised here
- * via the testable adoptOffers(GrandExchangeOffer[]) seam instead), and
- * resolveItemName degrades to "" when itemManager is null.
+ * via the testable adoptOffers(GrandExchangeOffer[]) seam instead, and
+ * loadModel() for register()'s WAL-replay logic), and resolveItemName
+ * degrades to "" when itemManager is null.
  *
  * livePath is always redirected into a JUnit TemporaryFolder -- the field
  * defaults to the real ~/.runelite/flipcopilot/trades.json, and leaving that
@@ -35,8 +41,9 @@ public class OfferTrackerTest
 	@Before
 	public void setUp()
 	{
-		tracker = new OfferTracker(null, null, new OfferHistoryFile(), null);
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null);
 		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
+		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
 		// Synchronous by default so assertions can run immediately after a
 		// handleOfferChange call without waiting on a real background thread.
 		tracker.writeExecutor = Runnable::run;
@@ -102,22 +109,170 @@ public class OfferTrackerTest
 		// second such event must be dropped -- otherwise completedAtMs
 		// would be overwritten with a later, wrong timestamp on every
 		// refire.
-		CountingHistoryFile counting = new CountingHistoryFile();
-		tracker = new OfferTracker(null, null, counting, null);
+		// Below COMPACT_EVERY_N_EVENTS, every persist() call appends to the
+		// WAL (never a full trades.json rewrite) -- count WAL appends as the
+		// proxy for "was persist() called".
+		CountingWal counting = new CountingWal();
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), counting, null);
 		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
+		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
 		tracker.writeExecutor = Runnable::run;
 
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 1000), false);
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 1000, 1000), false);
-		assertEquals(2, counting.serializeCount);
+		assertEquals(2, counting.appendCount);
 		OfferHistoryFile.OfferRecord firstCompletion = onlyRecord();
 
 		// Same terminal state, same slot, offer not yet cleared to EMPTY.
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 1000, 1000), false);
 
-		assertEquals(2, counting.serializeCount);
+		assertEquals(2, counting.appendCount);
 		assertEquals(1, tracker.model.trades.get(0).h.offers.size());
 		assertEquals(firstCompletion.completedAtMs, onlyRecord().completedAtMs);
+	}
+
+	@Test
+	public void eventsBelowThreshold_onlyAppendToWal_snapshotUntouched() throws IOException
+	{
+		for (int i = 0; i < 19; i++)
+		{
+			tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 1000), false);
+			tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 554, 0, 0, 0), false);
+		}
+		// 19 posts persisted (the paired EMPTY events aren't persisted
+		// events at all), well under COMPACT_EVERY_N_EVENTS (20).
+
+		assertFalse("trades.json must not be written until the compaction threshold",
+			Files.exists(tracker.livePath));
+		assertTrue("the WAL is where events land below the threshold",
+			Files.exists(tracker.walPath));
+	}
+
+	@Test
+	public void reachingThreshold_writesFullSnapshotAndClearsWal() throws IOException
+	{
+		for (int i = 0; i < 20; i++)
+		{
+			tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 1000), false);
+			tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 554, 0, 0, 0), false);
+		}
+
+		assertTrue("the 20th persisted event compacts into a full snapshot",
+			Files.exists(tracker.livePath));
+		assertFalse("compaction clears the WAL it just folded in",
+			Files.exists(tracker.walPath));
+	}
+
+	@Test
+	public void compactionWriteFailure_fallsBackToAppendingTheTriggeringEventToWal() throws IOException
+	{
+		// Regression test for buildCompactionTask's onWriteFailure callback:
+		// if the threshold-triggered trades.json rewrite itself fails (disk
+		// full, permission error, ...), the event that triggered it must not
+		// be silently dropped -- it has to land in the WAL instead, same as
+		// every event below the threshold. Nothing else in this test file
+		// exercises that fallback.
+		OfferHistoryFile failingHistoryFile = new OfferHistoryFile()
+		{
+			@Override
+			public void writeJson(Path path, String json) throws IOException
+			{
+				throw new IOException("simulated disk failure");
+			}
+		};
+		tracker = new OfferTracker(null, null, failingHistoryFile, new OfferHistoryWal(), null);
+		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
+		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
+		tracker.writeExecutor = Runnable::run;
+
+		for (int i = 0; i < 20; i++)
+		{
+			tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 1000), false);
+			tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 554, 0, 0, 0), false);
+		}
+
+		assertFalse("a failed snapshot write must not leave a partial/corrupt trades.json",
+			Files.exists(tracker.livePath));
+		assertTrue("the 20th event must survive in the WAL when the compaction that would"
+			+ " have folded it in fails", Files.exists(tracker.walPath));
+		assertEquals("all 20 persisted events (19 pre-threshold appends plus the 20th"
+			+ " triggering event) must be recoverable from the WAL after a failed compaction",
+			20, new OfferHistoryWal().readAll(tracker.walPath).size());
+	}
+
+	@Test
+	public void unregister_forcesCompactionBelowThreshold()
+	{
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 1000), false);
+
+		tracker.unregister(new EventBus());
+
+		assertTrue("unregister() must flush a fresh snapshot even below the threshold",
+			Files.exists(tracker.livePath));
+		assertFalse(Files.exists(tracker.walPath));
+	}
+
+	@Test
+	public void unregister_blocksUntilTheSnapshotActuallyReachesDiskOnARealExecutor() throws Exception
+	{
+		// Regression test: unregister()'s compaction used to be pure
+		// fire-and-forget (writeExecutor.execute(...) without waiting), so a
+		// client process exiting right after unregister() returned could
+		// beat the background write to disk -- defeating the "guaranteed
+		// checkpoint" the WAL crash-recovery design relies on. A synchronous
+		// stand-in executor (Runnable::run, used by every other test in this
+		// file) can't catch that race since it always finishes "in time" by
+		// construction, so this test uses a real background thread with an
+		// artificial delay instead.
+		java.util.concurrent.ExecutorService realExecutor = java.util.concurrent.Executors.newSingleThreadExecutor();
+		try
+		{
+			tracker.writeExecutor = command -> realExecutor.execute(() -> {
+				try
+				{
+					Thread.sleep(50);
+				}
+				catch (InterruptedException e)
+				{
+					Thread.currentThread().interrupt();
+				}
+				command.run();
+			});
+
+			tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 1000), false);
+			tracker.unregister(new EventBus());
+
+			assertTrue("unregister() must not return before the snapshot write it triggered lands on disk",
+				Files.exists(tracker.livePath));
+		}
+		finally
+		{
+			realExecutor.shutdownNow();
+		}
+	}
+
+	@Test
+	public void register_replaysPendingWalEntriesFromPriorCrash() throws IOException
+	{
+		// Simulate a crash: an event was appended to the WAL but the
+		// tracker never reached the compaction threshold or a clean
+		// unregister(), so trades.json (missing here) predates it.
+		OfferHistoryFile.OfferRecord record = new OfferHistoryFile.OfferRecord();
+		record.uuid = "recovered-uuid";
+		record.id = 554;
+		record.buy = true;
+		record.price = 5;
+		record.state = "BOUGHT";
+		record.completedAtMs = 1000L;
+		new OfferHistoryWal().append(tracker.walPath, new OfferHistoryWal.Entry(554, "Fire rune", record));
+
+		tracker.loadModel();
+
+		assertEquals(1, tracker.model.trades.size());
+		assertEquals("recovered-uuid", onlyRecord().uuid);
+		// Recovery folds the replayed entry into a fresh snapshot immediately.
+		assertTrue(Files.exists(tracker.livePath));
+		assertFalse(Files.exists(tracker.walPath));
 	}
 
 	@Test
@@ -222,15 +377,15 @@ public class OfferTrackerTest
 		return tracker.model.trades.get(tracker.model.trades.size() - 1).h.offers.get(0);
 	}
 
-	private static class CountingHistoryFile extends OfferHistoryFile
+	private static class CountingWal extends OfferHistoryWal
 	{
-		int serializeCount;
+		int appendCount;
 
 		@Override
-		public String toJson(PluginJson model)
+		public void append(Path path, Entry entry) throws IOException
 		{
-			serializeCount++;
-			return super.toJson(model);
+			appendCount++;
+			super.append(path, entry);
 		}
 	}
 

@@ -30,11 +30,11 @@ public class FlipCopilotPanel extends PluginPanel
 		skipButton.addActionListener(e -> onSkip.run());
 
 		fillPriceButton = new JButton("Fill price");
-		fillPriceButton.setToolTipText("Fills the open price prompt with this candidate's price" + FILL_TOOLTIP_SUFFIX);
+		fillPriceButton.setToolTipText("Fills the open Price Prompt with this candidate's price" + FILL_TOOLTIP_SUFFIX);
 		fillPriceButton.addActionListener(e -> onFillPrice.run());
 
 		fillQuantityButton = new JButton("Fill qty");
-		fillQuantityButton.setToolTipText("Fills the open quantity prompt with this candidate's quantity" + FILL_TOOLTIP_SUFFIX);
+		fillQuantityButton.setToolTipText("Fills the open Quantity Prompt with this candidate's quantity" + FILL_TOOLTIP_SUFFIX);
 		fillQuantityButton.addActionListener(e -> onFillQuantity.run());
 
 		JPanel fillButtons = new JPanel(new GridLayout(1, 2));
@@ -57,7 +57,7 @@ public class FlipCopilotPanel extends PluginPanel
 
 	public void showNoCandidates()
 	{
-		shortlistLabel.setText(shortlistHtml("No candidates in the current shortlist"));
+		shortlistLabel.setText(shortlistHtml("No candidates in the current live shortlist"));
 	}
 
 	/**
@@ -83,7 +83,7 @@ public class FlipCopilotPanel extends PluginPanel
 
 	public void showShortlistUnreachable()
 	{
-		shortlistLabel.setText(shortlistHtml("Shortlist unreachable<br>(is `flip web` running?)"));
+		shortlistLabel.setText(shortlistHtml("Live shortlist unreachable<br>(is `flip web` running?)"));
 	}
 
 	private static String shortlistHtml(String body)

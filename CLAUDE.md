@@ -49,19 +49,16 @@ after every rule passes. It holds up to `shortlist_size` items, sorted by
 `gp/slot-hr`.
 
 **Capturable volume / full_flow.** Capturable volume is the volume the tool
-thinks you could buy or sell at your price over the buy window. Today the
-code computes this as `full_flow`, a recency-weighted mean.
+thinks you could buy or sell at your price over the buy window. The code
+computes this as `full_flow`, a conservative estimate: a low quantile (about
+Q25 — see `_conservative_flow` in `evaluate.py`) of recency-weighted
+per-bucket volume, not a mean, so sizing stays consistent with the
+Wilson-LCB fill probabilities.
 
 **queue_share.** Queue-share is the share of the volume at your price that
-you win from other players. This is a proposed rename of the current
-`PARTICIPATION` constant, in `plans/strategic-misses-tuning.md`. It is not
-yet in the code.
-
-**conservative_flow.** Conservative flow is a safe, low estimate of
-capturable volume. It uses a low quantile (about Q25), a level the market
-beats in most windows. This is proposed in
-`plans/strategic-misses-tuning.md`, as a replacement for the mean
-`full_flow`. It is not yet in the code.
+you win from other players. It is the `QUEUE_SHARE` constant in
+`estimators.py` (renamed from the old `PARTICIPATION` constant), read by
+`evaluate.size_qty` when sizing a live quote.
 
 **Offer History File.** The Offer History File is the JSON file the Flip
 Copilot RuneLite plugin writes itself, at `~/.runelite/flipcopilot/trades.json`.

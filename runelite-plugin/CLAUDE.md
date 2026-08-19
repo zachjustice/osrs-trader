@@ -53,8 +53,9 @@ inside the Item Search screen. The game fills this row with the last item
 the user searched. The plugin repaints this row with the current candidate
 instead.
 
-**Plugin Panel.** The plugin panel is the plugin's own panel in the sidebar. RuneLite shows the
-Sidebar in its side panel area. The Sidebar shows the current candidate and 3 buttons: Skip,
+**Sidebar.** The Sidebar is the plugin's own panel, shown in RuneLite's side
+panel area (RuneLite's generic term for this kind of panel is "Plugin
+Panel"). The Sidebar shows the current candidate and 3 buttons: Skip,
 Fill price, Fill qty.
 
 ## Behavior terms

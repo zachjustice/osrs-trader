@@ -53,6 +53,50 @@ public class OfferHistoryFileTest
 		assertEquals(garbage, new String(Files.readAllBytes(quarantined), StandardCharsets.UTF_8));
 	}
 
+	@Test
+	public void loadFileWithNullOffersListQuarantinesItInsteadOfCrashing() throws IOException
+	{
+		// Syntactically valid JSON -- Gson parses "sO":null without error --
+		// but structurally broken: PluginJson#upsert assumes h.offers is a
+		// (possibly empty) list, never null, and would NPE on it later.
+		OfferHistoryFile file = new OfferHistoryFile();
+		Path path = tmp.getRoot().toPath().resolve("trades.json");
+		String json = "{\"trades\":[{\"id\":554,\"name\":\"Fire rune\",\"h\":{\"sO\":null}}]}";
+		Files.write(path, json.getBytes(StandardCharsets.UTF_8));
+
+		OfferHistoryFile.PluginJson model = file.load(path);
+
+		assertTrue("structurally invalid file should degrade to an empty model, not crash",
+			model.trades.isEmpty());
+		assertTrue("structurally invalid file must be quarantined, not left in place",
+			Files.notExists(path));
+		findQuarantinedFile();
+
+		// Confirms the empty model is actually safe to keep using afterward.
+		OfferHistoryFile.OfferRecord record = new OfferHistoryFile.OfferRecord();
+		record.uuid = "new-uuid";
+		record.id = 554;
+		model.upsert(554, "Fire rune", record);
+		assertEquals(1, model.trades.get(0).h.offers.size());
+	}
+
+	@Test
+	public void loadFileWithOfferMissingUuidQuarantinesItInsteadOfCrashing() throws IOException
+	{
+		// A stored offer with no uuid can't be matched by PluginJson#upsert's
+		// equality check (offers.get(i).uuid.equals(...)) without NPEing.
+		OfferHistoryFile file = new OfferHistoryFile();
+		Path path = tmp.getRoot().toPath().resolve("trades.json");
+		String json = "{\"trades\":[{\"id\":554,\"h\":{\"sO\":[{\"id\":554,\"st\":\"BOUGHT\"}]}}]}";
+		Files.write(path, json.getBytes(StandardCharsets.UTF_8));
+
+		OfferHistoryFile.PluginJson model = file.load(path);
+
+		assertTrue(model.trades.isEmpty());
+		assertTrue(Files.notExists(path));
+		findQuarantinedFile();
+	}
+
 	private Path findQuarantinedFile() throws IOException
 	{
 		try (java.util.stream.Stream<Path> files = Files.list(tmp.getRoot().toPath()))

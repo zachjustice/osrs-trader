@@ -40,7 +40,7 @@ public class GeOverviewHighlighter
 
 	// Lazily-captured default text color per slot, so "no highlight" means
 	// "back to whatever the game normally draws", not a guessed constant.
-	// Cleared whenever the GE window closes, since widget instances (and
+	// Cleared whenever the GE Overview closes, since widget instances (and
 	// their colors) are recreated on next open.
 	private final Integer[] defaultTextColor = new Integer[SLOT_COUNT];
 
