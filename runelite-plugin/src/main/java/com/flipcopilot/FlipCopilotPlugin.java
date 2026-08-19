@@ -6,6 +6,7 @@ import com.flipcopilot.api.LiveShortlist;
 import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.api.TaxConfig;
 import com.flipcopilot.api.TaxConfigCache;
+import com.flipcopilot.fill.GeOfferConfirmer;
 import com.flipcopilot.fill.GeOfferTypeClicker;
 import com.flipcopilot.fill.GeSearchSuggestion;
 import com.flipcopilot.fill.OfferFiller;
@@ -117,6 +118,9 @@ public class FlipCopilotPlugin extends Plugin
 
 	@Inject
 	private GeOfferTypeClicker geOfferTypeClicker;
+
+	@Inject
+	private GeOfferConfirmer geOfferConfirmer;
 
 	@Inject
 	private OfferTracker offerTracker;
@@ -241,6 +245,15 @@ public class FlipCopilotPlugin extends Plugin
 				// is safe and needs no extra "which one is open" branch.
 				fillPrice();
 				fillQuantity();
+			}
+			else if (config.confirmOfferHotkey().matches(e))
+			{
+				// GeOfferConfirmer no-ops on its own unless the "Set up
+				// offer" screen is open with no price/quantity prompt
+				// showing -- see its class doc comment -- so this hotkey is
+				// never effective while either prompt is open, matching the
+				// default binding of Enter without colliding with it.
+				geOfferConfirmer.confirm();
 			}
 			else if (config.focusPriceHotkey().matches(e))
 			{

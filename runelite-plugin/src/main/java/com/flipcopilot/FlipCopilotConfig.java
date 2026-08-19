@@ -54,6 +54,17 @@ public interface FlipCopilotConfig extends Config
 	}
 
 	@ConfigItem(
+		keyName = "confirmOfferHotkey",
+		name = "Confirm offer hotkey",
+		description = "On the 'Set up offer' screen with no price/quantity prompt open, click Confirm",
+		position = 4
+	)
+	default Keybind confirmOfferHotkey()
+	{
+		return new Keybind(KeyEvent.VK_ENTER, 0);
+	}
+
+	@ConfigItem(
 		keyName = "focusPriceHotkey",
 		name = "Focus price hotkey",
 		description = "Open the GE price prompt for manual typing, without filling a value",
