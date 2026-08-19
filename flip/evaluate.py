@@ -799,7 +799,55 @@ def advise_holding(item: ItemMeta, s5m: MarketSeries, s1h: MarketSeries,
 
 # --- allocation ------------------------------------------------------------
 
-def allocate(evals: list[Evaluation], cfg: Config) -> list[tuple[Evaluation, Quote]]:
+def cap_quote_to_budget(ev: Evaluation, quote: Quote, budget: int, cfg: Config,
+                         limit: int | None = None) -> Quote | None:
+    """Scale `quote` down to fit `budget` gold AND `limit` units if needed,
+    re-checking the per-cycle `min_profit_per_slot` floor (`Quote.
+    cycle_profit`, evaluated against `limit`) after any scale-down -- this
+    floor judges the item's cycle capacity, not the scaled qty, so it must be
+    re-derived from `out`, not `quote`.
+
+    `limit` defaults to `ev.item.limit` (the item's full static buy limit) --
+    a no-op for existing callers, since `quote.qty` is already `<= ev.item.
+    limit` by construction (`size_qty` caps it upstream in `evaluate()`).
+    Live callers pass the operator's REMAINING buy-limit capacity (full limit
+    minus units already bought in the trailing 4h window, from
+    `flip.tradelog.offers.OfferStore.recent_buy_qty_by_item`), so a
+    suggestion never exceeds what the GE will actually still let them buy.
+
+    Returns `quote` unchanged (same object) if it already fits both `budget`
+    and `limit`. Returns a `dataclasses.replace`d COPY (never mutates
+    `quote`) if it needs scaling and the scaled-down quote still clears the
+    cycle-profit floor. Returns `None` if it doesn't fit at all (scales to
+    qty < 1) or the scaled-down quote fails the recheck.
+
+    Shared by `allocate` (per-row cap vs the full budget), `allocate_live`
+    (per-row cap vs a running live balance), and `/api/quote/{item_id}`
+    (cap vs live `remaining_gold`, single item, no running balance) -- one
+    cap-then-recheck rule, not three copies of it.
+    """
+    if limit is None:
+        limit = ev.item.limit
+    out = quote
+    capped = False
+    if out.qty > limit:
+        if limit < 1:
+            return None
+        out = dataclasses.replace(out, qty=limit)
+        capped = True
+    if out.buy * out.qty > budget:
+        new_qty = budget // out.buy if out.buy > 0 else 0
+        if new_qty < 1:
+            return None
+        out = dataclasses.replace(out, qty=new_qty)
+        capped = True
+    if capped and out.cycle_profit(limit) < cfg.min_profit_per_slot:
+        return None
+    return out
+
+
+def allocate(evals: list[Evaluation], cfg: Config,
+             recent_buys: dict[int, int] | None = None) -> list[tuple[Evaluation, Quote]]:
     """Rank passing items by gp/slot-hour, sizing each independently vs full gold.
 
     This is a *browse leaderboard*, not a joint slot allocation (see
@@ -814,6 +862,14 @@ def allocate(evals: list[Evaluation], cfg: Config) -> list[tuple[Evaluation, Quo
       * the only gold constraint is per-item: a single row can't cost more than
         ``available_gold``, so ``qty`` is scaled down to ``available_gold //
         buy`` when the full participation-sized order won't fit.
+
+    ``recent_buys`` (item_id -> units already bought in the trailing 4h
+    window) is ``None`` by default — the browse leaderboard's own hypothetical
+    "if this were your only trade" view, sized to the item's FULL buy limit
+    regardless of what you've actually bought recently, same as it already
+    ignores your current gold/slots. Live callers (``allocate_live``, and
+    ``flip run --live`` indirectly through it) pass real recent-purchase data
+    so each row's buy-limit cap reflects what's ACTUALLY still purchasable.
 
     Returns ``(Evaluation, chosen Quote)`` pairs — the item->quote linkage is
     part of the return, so callers never re-pair by identity or value. The Quote
@@ -834,21 +890,70 @@ def allocate(evals: list[Evaluation], cfg: Config) -> list[tuple[Evaluation, Quo
     for ev in evals:
         if ev.rejected is not None or ev.best is None:
             continue
-        quote = ev.best
-        out = quote
-        if quote.buy * quote.qty > budget:
-            new_qty = budget // quote.buy if quote.buy > 0 else 0
-            if new_qty < 1:
-                continue
-            out = dataclasses.replace(quote, qty=new_qty)
-            # Re-check the same buy-limit-aware cycle floor (Change 2) — it
-            # judges the item's inherent per-cycle capacity (buy_limit,
-            # conservative volume), not the gold-scaled `out.qty`, so a gold
-            # crunch that shrinks this row's qty does not itself fail the
-            # gate.
-            if out.cycle_profit(ev.item.limit) < cfg.min_profit_per_slot:
-                continue
+        limit = None
+        if recent_buys is not None:
+            limit = max(0, ev.item.limit - recent_buys.get(ev.item.id, 0))
+        out = cap_quote_to_budget(ev, ev.best, budget, cfg, limit=limit)
+        if out is None:
+            continue
         picked.append((ev, out))
 
     picked.sort(key=lambda t: t[1].score, reverse=True)
+    return picked
+
+
+def allocate_live(evals: list[Evaluation], cfg: Config, remaining_gold: int,
+                   remaining_slots: int,
+                   recent_buys: dict[int, int] | None = None) -> list[tuple[Evaluation, Quote]]:
+    """Session mode: a real shopping list sized to fit TOGETHER in what's
+    actually left right now, for the RuneLite-plugin workflow of walking down
+    the list placing trades one at a time.
+
+    `allocate` (the default `flip run` output) is deliberately a *browse*
+    leaderboard: every row sized independently against the FULL budget, with
+    no cross-item deduction, because a joint allocator that depletes gold
+    across rows starves out good-but-not-top-ranked items from view (see
+    tuning/CHANGELOG.md 2026-08-13 -- a 7.56M top pick exhausted an 8.5M
+    budget in ~3 slots and hid everything else by budget contention, not
+    score). That failure mode is exactly the DESIRED behaviour here: the
+    operator is actively spending real gold and filling real slots as they go,
+    so row 5 should reflect what's actually still affordable after rows 1-4,
+    not a hypothetical fresh budget.
+
+    `remaining_gold`/`remaining_slots` are the caller's LIVE numbers (e.g.
+    `cfg.available_gold`/`cfg.n_slots` minus gold and slots already tied up in
+    open GE offers, from `flip.tradelog.offers`) -- resolved once, before
+    scoring/ranking, so the whole shortlist reflects real capacity "from the
+    beginning" rather than a post-hoc filter. `cfg` itself (and hence
+    `allocate`'s browse mode) is never mutated. `recent_buys` (item_id ->
+    units already bought in the trailing 4h window, from `OfferStore.
+    recent_buy_qty_by_item`) additionally caps each row to the buy limit
+    capacity ACTUALLY still available -- passed straight through to `allocate`
+    (the ranking pass) so an item you've mostly already bought is correctly
+    demoted, not just capped after the fact.
+
+    Ranks by the achievable score against `remaining_gold`/`recent_buys` (same
+    per-item cap-then-rank logic as `allocate`, just against the live budget
+    instead of the full one), then walks that ranking top-down, deducting
+    each pick's capital from a running gold balance and one slot from a
+    running slot count, re-capping/dropping a row if it no longer fits what's
+    left after earlier picks. Stops once slots or gold run out.
+    """
+    ranked = allocate(evals, dataclasses.replace(cfg, available_gold=remaining_gold),
+                       recent_buys=recent_buys)
+    picked: list[tuple[Evaluation, Quote]] = []
+    gold = remaining_gold
+    slots = remaining_slots
+    for ev, quote in ranked:
+        if slots <= 0 or gold <= 0:
+            break
+        limit = None
+        if recent_buys is not None:
+            limit = max(0, ev.item.limit - recent_buys.get(ev.item.id, 0))
+        out = cap_quote_to_budget(ev, quote, gold, cfg, limit=limit)
+        if out is None:
+            continue
+        picked.append((ev, out))
+        gold -= out.buy * out.qty
+        slots -= 1
     return picked

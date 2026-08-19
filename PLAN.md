@@ -195,7 +195,7 @@ cycle_profit = min(buy_limit, conservative_volume) × net_unit × P_buy_lcb × P
 
 **Ranking problem, not a joint selection problem** (changed from the original design; see tuning/CHANGELOG.md 2026-08-13). The shortlist is a *decision-support leaderboard*: the top `shortlist_size` items by achievable gp/slot-hour, each priced **as if it were the only trade**. The operator reads it and hand-picks which rows to run.
 
-For every passing item: cap `qty` to `available_gold // buy_price` if the full buy-limit order exceeds gold (re-checking the `min_profit_per_slot` per-cycle floor — `cycle_profit`, §2.4 — after the scale-down; this floor does not itself move with the scale-down, since it judges the item's cycle capacity, not the gold-scaled `qty`), then **rank by the resulting `score`** — the gp/slot-hour actually realizable with the operator's gold. Capping *before* ranking matters: an expensive item the operator can only partly afford is demoted below a cheaper one they can fully deploy into (both `E[profit]` and `score` scale linearly with qty; `expected_slot_hours` is qty-independent).
+For every passing item: cap `qty` to `available_gold // buy_price` if the full buy-limit order exceeds gold (re-checking the `min_profit_per_slot` per-cycle floor — `cycle_profit`, §2.4 — after the scale-down; this floor does not itself move with the scale-down, since it judges the item's cycle capacity, not the gold-scaled `qty`), then **rank by the resulting `score`** — the gp/slot-hour actually realizable with the operator's gold. Capping *before* ranking matters: an expensive item the operator can only partly afford is demoted below a cheaper one they can fully deploy into (both `E[profit]` and `score` scale linearly with qty; `expected_slot_hours` is qty-independent). This gold-cap-then-recheck rule is a single function, `evaluate.cap_quote_to_budget`, shared by `allocate`, `allocate_live` (§2.6.1), and `/api/quote/{item_id}` (§2.6.2) — not three copies of it.
 
 Explicitly **removed** in browse mode:
 - **No cross-item budget deduction.** One row's capital is never subtracted from another's — each is sized against the full `available_gold`. (Rows are no longer dropped because an earlier, pricier pick "spent" the gold, which was hiding thin-margin/high-volume items entirely.)
@@ -205,6 +205,32 @@ Explicitly **removed** in browse mode:
 `cash_reserve_frac` / `max_position_frac` remain neutralized (allocation uses gold directly).
 
 The shortlist output carries a **`Flow`** column (raw `full_flow`, fillable units/horizon) next to `Qty`, so the operator can judge real fill depth even when `Qty` is capped by the buy-limit or gold. The run is journaled to the top **`n_slots`** rows only (the executable subset), not the full `shortlist_size` leaderboard, so `flip grade`'s calibration sample reflects what is actually run.
+
+### 2.6.1 Session mode (`run --live`, `allocate_live`)
+
+A second, opt-in mode for the RuneLite-plugin workflow: walking down the shortlist placing real trades one at a time, where the browse leaderboard's "size every row against the full budget" is exactly the wrong semantics — row 5 should reflect what's actually still affordable after rows 1-4 committed real gold and real slots.
+
+`flip run --live` resolves, **before** scoring/ranking runs:
+- **Remaining gold** — `available_gold` minus gold reserved in GE offers currently open (state `BUYING`/`SELLING`) in the RuneLite plugin's own offer history (`ge_offers`, imported fresh from the plugin's live JSON). An open buy offer reserves its full `price * qty_total` (the GE takes the whole order's gold up front); an open sell offer reserves no gold.
+- **Remaining slots** — `n_slots` minus the count of those open offers.
+
+A physical GE slot holds one offer at a time, but the plugin can leave a *stale* non-terminal row behind (a missed `EMPTY` transition — crash, or a manual collect outside the tracked flow) while a later offer already completed in that same slot. So openness is judged per **slot number**, keeping only the most-recently-posted record for each slot and checking only that one — not every row that happens to still say `BUYING`/`SELLING`.
+
+`evaluate.allocate_live(evals, cfg, remaining_gold, remaining_slots, recent_buys)` then does what `allocate` deliberately does not: a genuine joint walk. It ranks the same way as browse mode (per-item cap against the live `remaining_gold`/`recent_buys`, then by achievable `score`), then walks that ranking top-down, deducting each pick's capital and one slot from a running balance, re-capping or dropping a row that no longer fits what earlier picks left behind. Stops when slots or gold run out. `cfg`/`allocate`'s browse mode are never mutated by this — the two modes coexist.
+
+`/api/live-shortlist` (the RuneLite plugin's sidebar poller) always runs this mode — it's inherently a live session, not a browse leaderboard — resolving `remaining_gold`/`remaining_slots`/`recent_buys` fresh on every background-scheduler tick and returning `remaining_gold`/`remaining_slots`/`open_offers` alongside `items` in the response.
+
+### 2.6.2 On-demand quote (`/api/quote/{item_id}`)
+
+The RuneLite plugin's "viewing item" panel wants a suggestion for one item, possibly not on the shortlist at all — no ranking, no list to walk. So this is a **single-item cap against `remaining_gold`/the item's own remaining buy limit** (`evaluate.cap_quote_to_budget`, same rule as `allocate`'s per-row cap, just against the live budget), not a running balance across other items the way `allocate_live` deducts across a list — each on-demand request is independent, resolving `_live_remaining()` fresh every call.
+
+`remaining_slots <= 0` forces `qty` (and `e_profit`/`score`, which are pure functions of `qty`) to `0` outright, bypassing the gold/buy-limit cap entirely: no free GE slot means no trade can be placed right now regardless of gold or buy limit. `buy`/`sell`/`net_unit` are never capped — always the raw fitted price, shown as reference even when `qty` is `0`. The response carries both the raw `full_qty` (what `evaluate()` sized this trade to) and the live-capped `qty`, plus `live_capped` (`qty != full_qty`) and `remaining_buy_limit` (the item's own live buy-limit capacity, see §2.6.3) so a client can tell the two apart. `rejected` (evaluate()'s structural check-table verdict) and `live_capped` (budget/slot/buy-limit fit) are orthogonal — an item can fail one, both, or neither.
+
+### 2.6.3 Live buy-limit awareness
+
+`size_qty`/`cycle_profit` already cap `qty` to an item's full STATIC buy limit (§2.4) — but that ignores units the operator has ALREADY bought recently, which OSRS's own rolling buy limit (`BUY_LIMIT_WINDOW_HOURS = 4.0`, a fixed game mechanic — distinct from `cfg.horizon_hours`, the tool's own buy-fill window) would refuse to let them buy again. The live modes (`run --live`, `/api/live-shortlist`, `/api/quote/{item_id}`) close that gap; the default browse leaderboard (`flip run`, no `--live`) deliberately does not — same reasoning as why it ignores current gold/slots (§2.6): a hypothetical "if this were your only trade" view.
+
+`OfferStore.recent_buy_qty_by_item(since_ms)` sums `qty_filled` per item across every buy offer with a nonzero fill in the trailing window — including an in-flight `BUYING` offer's already-filled portion, since those units are genuinely already bought even though the offer itself hasn't completed. `_live_remaining()` computes this alongside gold/slots and returns it as `summary["recent_buys"]` (`{item_id: qty}`). Callers derive `remaining_buy_limit = max(0, item.limit - recent_buys.get(item.id, 0))` and pass it as `cap_quote_to_budget`'s `limit` parameter (default `None` → the item's full static limit, a no-op for browse mode); `allocate`/`allocate_live` thread `recent_buys` straight through so the RANKING pass also demotes items whose remaining capacity is nearly exhausted, not just the final qty.
 
 ---
 

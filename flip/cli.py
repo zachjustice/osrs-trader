@@ -32,12 +32,20 @@ from .evaluate import (
     Latest,
     advise_holding,
     allocate,
+    allocate_live,
     evaluate,
     prefilter,
 )
 from .journal import Journal
 from .series import MarketSeries
 from .store import BUCKET_SECONDS, MarketStore
+from .tradelog.offers import (
+    BUY_LIMIT_WINDOW_HOURS,
+    DEFAULT_BACKUP_PATH,
+    DEFAULT_LIVE_PATH,
+    OfferStore,
+    import_offers,
+)
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 console = Console()
@@ -61,6 +69,67 @@ def _config(config_path: str | None, gold: int | None, slots: int | None,
     return load_config(config_path, available_gold=gold, n_slots=slots, members=members)
 
 
+# Offer states that mean "still sitting in a GE slot right now" (not yet
+# BOUGHT/SOLD/CANCELLED_*) -- see runelite-plugin OfferTracker.isTerminal.
+_OPEN_OFFER_STATES = frozenset({"BUYING", "SELLING"})
+
+
+def _live_remaining(cfg: Config, journal_path: str | None = None,
+                     live_path: str = DEFAULT_LIVE_PATH,
+                     backup_path: str | None = DEFAULT_BACKUP_PATH) -> tuple[int, int, dict]:
+    """Resolve real remaining gold/slots for `run --live` / `flip web`'s
+    live-shortlist scheduler, from GE offers currently open in the RuneLite
+    plugin's own offer history.
+
+    Re-imports the plugin's live JSON into `journal_path` first (default
+    `cfg.journal_path`; `flip web` passes its own possibly-overridden
+    `db_path` so this reads the SAME file the server's own offer import
+    uses), so this reflects the client's current state, not a stale
+    snapshot. `live_path`/`backup_path` default to the plugin's real files
+    but are overridable (tests point them at a tmp file). A buy offer still
+    open reserves its full `price * qty_total` (the GE takes the whole
+    order's gold up front); an open sell offer ties up a slot but no gold.
+    Returns ``(remaining_gold, remaining_slots, summary)`` where `summary`
+    carries the raw numbers for callers to print/serialize, plus
+    `summary["recent_buys"]` (`{item_id: qty}`, units actually bought within
+    the trailing `BUY_LIMIT_WINDOW_HOURS` -- OSRS's own rolling buy-limit
+    reset window, a fixed game mechanic distinct from `cfg.horizon_hours`)
+    for callers to subtract off each item's buy limit (`evaluate.allocate_live`
+    / `cap_quote_to_budget`'s `limit` param) so a suggestion never exceeds
+    what the GE will actually still let the operator buy.
+    """
+    with OfferStore(journal_path or cfg.journal_path) as store:
+        import_offers(store, live_path=live_path, backup_path=backup_path)
+        offers = store.all_offers()  # ordered most-recent-first (COALESCE completed/posted)
+        since_ms = int((time.time() - BUY_LIMIT_WINDOW_HOURS * 3600) * 1000)
+        recent_buys = store.recent_buy_qty_by_item(since_ms)
+    # A physical GE slot holds ONE offer at a time; the plugin assigns each
+    # offer in that slot its own uuid and only ever reaches a terminal state
+    # for SOME of them (a missed EMPTY transition -- crash, manual collect
+    # outside the tracked flow -- leaves the old uuid's row stuck at
+    # BUYING/SELLING forever). So *most* non-terminal rows are stale history,
+    # not open offers: keep only the latest row per slot number (offers is
+    # already sorted newest-first) and judge openness from that one row.
+    # `slot` can be None on older/degraded records; those can't be
+    # deduplicated against a physical slot, so each is judged individually.
+    latest_per_slot: dict = {}
+    for o in offers:
+        key = o["slot"] if o["slot"] is not None else o["uuid"]
+        latest_per_slot.setdefault(key, o)
+    open_offers = [o for o in latest_per_slot.values() if o["state"] in _OPEN_OFFER_STATES]
+    committed_gold = sum(o["price"] * o["qty_total"] for o in open_offers if o["is_buy"])
+    remaining_gold = max(0, cfg.available_gold - committed_gold)
+    remaining_slots = max(0, cfg.n_slots - len(open_offers))
+    summary = {
+        "open_offers": len(open_offers),
+        "committed_gold": committed_gold,
+        "remaining_gold": remaining_gold,
+        "remaining_slots": remaining_slots,
+        "recent_buys": recent_buys,
+    }
+    return remaining_gold, remaining_slots, summary
+
+
 def _git_sha() -> str:
     try:
         return subprocess.check_output(
@@ -71,13 +140,27 @@ def _git_sha() -> str:
         return "(unknown)"
 
 
-async def _run_pipeline(cfg: Config, log: Callable[[str], None] | None = None):
+async def _run_pipeline(cfg: Config, log: Callable[[str], None] | None = None,
+                         remaining_gold: int | None = None,
+                         remaining_slots: int | None = None,
+                         recent_buys: dict[int, int] | None = None):
     """Run the fetch/prefilter/evaluate/allocate pipeline.
 
     `log`, if given, is called with rich-markup status lines (only the
     prefilter progress line today) instead of the pipeline printing to the
     module `console` itself -- so this function has no CLI-coupled side
     effects when called from `flip web`'s background scheduler.
+
+    `remaining_gold`/`remaining_slots`, if given (session/live mode -- see
+    `run --live`), switch the final ranking from `allocate` (the default
+    browse leaderboard, sized independently against the full `cfg`) to
+    `allocate_live` (a real joint shopping list sized to fit together in
+    what's actually left right now). `recent_buys` (item_id -> units already
+    bought in the trailing buy-limit window) rides along, further capping
+    each row to the buy-limit capacity actually still available. All three
+    are resolved BEFORE this function runs -- see `_live_remaining` -- so the
+    whole shortlist reflects live capacity from the start, not a post-hoc
+    filter.
     """
     api = ApiClient(cfg.cache_dir, cfg.user_agent, cfg.concurrency)
     async with httpx.AsyncClient() as client:
@@ -114,8 +197,13 @@ async def _run_pipeline(cfg: Config, log: Callable[[str], None] | None = None):
         evaluated.append(ev)
 
     passed = [e for e in evaluated if e.rejected is None]
-    # allocate() returns (Evaluation, chosen Quote) pairs — no re-pairing needed.
-    shortlist_pairs = allocate(passed, cfg)[: cfg.shortlist_size]
+    # allocate()/allocate_live() return (Evaluation, chosen Quote) pairs — no
+    # re-pairing needed.
+    if remaining_gold is not None and remaining_slots is not None:
+        shortlist_pairs = allocate_live(passed, cfg, remaining_gold, remaining_slots,
+                                         recent_buys=recent_buys)
+    else:
+        shortlist_pairs = allocate(passed, cfg)[: cfg.shortlist_size]
 
     sells = []
     by_id = {m["id"]: m for m in mapping}
@@ -144,14 +232,22 @@ def _wiki_url(item_id: int) -> str:
     return f"https://prices.runescape.wiki/osrs/item/{item_id}"
 
 
-def _print_shortlist(shortlist_pairs, sells, cfg: Config):
+def _print_shortlist(shortlist_pairs, sells, cfg: Config, live_summary: dict | None = None):
     if not shortlist_pairs:
-        console.print("[yellow]No items passed all filters this cycle. "
-                      "Consider loosening min_profit_per_slot or min_net_margin.[/yellow]")
+        msg = ("[yellow]No items passed all filters this cycle. "
+               "Consider loosening min_profit_per_slot or min_net_margin.[/yellow]")
+        if live_summary is not None:
+            msg = ("[yellow]No items fit your remaining gold/slots this cycle "
+                   f"({_fmt_gp(live_summary['remaining_gold'])} / "
+                   f"{live_summary['remaining_slots']} slots free).[/yellow]")
+        console.print(msg)
     else:
-        table = Table(title=f"Flip shortlist — buy {cfg.horizon_hours:g}h / "
+        gold_label = (_fmt_gp(live_summary["remaining_gold"]) if live_summary is not None
+                      else _fmt_gp(cfg.available_gold))
+        title_kind = "Live session" if live_summary is not None else "Flip shortlist"
+        table = Table(title=f"{title_kind} — buy {cfg.horizon_hours:g}h / "
                             f"sell {cfg.sell_window_hours:g}h, "
-                            f"gold {_fmt_gp(cfg.available_gold)}")
+                            f"gold {gold_label}")
         for col in ("Item", "Buy", "Sell", "Suggested Qty", "Expected Volume", "Capital",
                     "Net/u", "E[profit]", "gp/slot-hr", "Hold", "HL(h)", "q"):
             table.add_column(col, justify="right" if col != "Item" else "left")
@@ -167,17 +263,32 @@ def _print_shortlist(shortlist_pairs, sells, cfg: Config):
                 f"{hl:.1f}" if hl else "-",
                 f"{quote.q:.1f}")
         console.print(table)
-        console.print(
-            f"[dim]{len(shortlist_pairs)} items ranked by gp/slot-hr. Each row is sized "
-            f"independently against your {_fmt_gp(cfg.available_gold)} (ignoring gold spent "
-            f"on other rows); Suggested Qty is the realistically-fillable size at that "
-            f"price, Expected Volume is the market's estimated tradeable volume at that "
-            f"price (Suggested Qty is capped below it), and Capital is that single trade's "
-            f"cost. HL(h) is the price's half-life in hours: how long a price move takes to "
-            f"fade halfway back to normal (HL(h)=2 means a spike is usually half gone in 2 "
-            f"hours). q is how aggressively the buy/sell price was set, from 0.1 (cheap: "
-            f"near the bottom of recent trade prices) to 0.5 (near the median trade price). "
-            f"Pick the rows you'll actually run.[/dim]")
+        if live_summary is not None:
+            console.print(
+                f"[dim]{len(shortlist_pairs)} items sized to fit TOGETHER in what's left: "
+                f"{_fmt_gp(live_summary['remaining_gold'])} / {live_summary['remaining_slots']} "
+                f"slots free ({live_summary['open_offers']} GE offer(s) already open, "
+                f"{_fmt_gp(live_summary['committed_gold'])} tied up in them). Each row's "
+                f"capital is deducted before sizing the next, so this list is a real shopping "
+                f"list, not a browse leaderboard — work down it in order. Suggested Qty is the "
+                f"realistically-fillable size at that price, Expected Volume is the market's "
+                f"estimated tradeable volume at that price (Suggested Qty is capped below it), "
+                f"and Capital is that trade's cost. HL(h) is the price's half-life in hours: how "
+                f"long a price move takes to fade halfway back to normal. q is how aggressively "
+                f"the buy/sell price was set, from 0.1 (cheap) to 0.5 (near median).[/dim]")
+        else:
+            console.print(
+                f"[dim]{len(shortlist_pairs)} items ranked by gp/slot-hr. Each row is sized "
+                f"independently against your {_fmt_gp(cfg.available_gold)} (ignoring gold spent "
+                f"on other rows); Suggested Qty is the realistically-fillable size at that "
+                f"price, Expected Volume is the market's estimated tradeable volume at that "
+                f"price (Suggested Qty is capped below it), and Capital is that single trade's "
+                f"cost. HL(h) is the price's half-life in hours: how long a price move takes to "
+                f"fade halfway back to normal (HL(h)=2 means a spike is usually half gone in 2 "
+                f"hours). q is how aggressively the buy/sell price was set, from 0.1 (cheap: "
+                f"near the bottom of recent trade prices) to 0.5 (near the median trade price). "
+                f"Pick the rows you'll actually run. Use `flip run --live` to size a real "
+                f"shopping list against your currently open GE offers.[/dim]")
         for ev, q in shortlist_pairs:
             if ev is not None:
                 console.print(f"  [link={_wiki_url(ev.item.id)}]{ev.item.name}[/link] — "
@@ -205,13 +316,31 @@ def run(
     members: bool = typer.Option(None, help="Members account (overrides config)"),
     csv_out: str = typer.Option(None, "--csv", help="Also write shortlist to CSV"),
     journal: bool = typer.Option(True, help="Journal the shortlist to journal.db for `flip grade`"),
+    live: bool = typer.Option(False, "--live",
+                               help="Session mode: size a real shopping list against gold/slots "
+                                    "still free after your currently open GE offers (from the "
+                                    "RuneLite plugin's offer history), instead of the default "
+                                    "browse leaderboard."),
 ):
     """Produce the ranked flip shortlist for this cycle."""
     cfg = _config(config, gold, slots, members)
-    evaluated, shortlist_pairs, sells = asyncio.run(_run_pipeline(cfg, log=console.print))
+    remaining_gold = remaining_slots = None
+    live_summary = None
+    if live:
+        remaining_gold, remaining_slots, live_summary = _live_remaining(cfg)
+        console.print(
+            f"[dim]Live: {live_summary['open_offers']} GE offer(s) open, "
+            f"{_fmt_gp(live_summary['committed_gold'])} committed -> "
+            f"{_fmt_gp(remaining_gold)} / {remaining_slots} slots free.[/dim]")
+        if remaining_slots == 0:
+            console.print("[yellow]No GE slots free — every slot is already in an open offer.[/yellow]")
+            raise typer.Exit()
+    evaluated, shortlist_pairs, sells = asyncio.run(_run_pipeline(
+        cfg, log=console.print, remaining_gold=remaining_gold, remaining_slots=remaining_slots,
+        recent_buys=live_summary["recent_buys"] if live_summary is not None else None))
     console.print(f"[dim]Evaluated {len(evaluated)} items; "
                   f"{sum(1 for e in evaluated if e.rejected is None)} passed filters.[/dim]")
-    _print_shortlist(shortlist_pairs, sells, cfg)
+    _print_shortlist(shortlist_pairs, sells, cfg, live_summary=live_summary)
 
     if journal and shortlist_pairs:
         run_id = int(time.time())

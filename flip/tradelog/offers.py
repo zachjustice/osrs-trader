@@ -37,6 +37,11 @@ DEFAULT_JOURNAL_PATH = "data/journal.db"
 
 VALID_OVERRIDES = ("not_flip", "force_flip")
 
+# OSRS's own GE buy-limit reset window -- a fixed game mechanic, NOT
+# `cfg.horizon_hours` (the tool's own buy-fill window setting, which can be a
+# different length). Units bought roll back off the limit 4h after purchase.
+BUY_LIMIT_WINDOW_HOURS = 4.0
+
 
 class OfferImportError(RuntimeError):
     """Raised when the plugin JSON can't be read or parsed."""
@@ -132,6 +137,27 @@ class OfferStore(_SqliteStore):
         )
         cols = [c[0] for c in cur.description]
         return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+    def recent_buy_qty_by_item(self, since_ms: int) -> dict[int, int]:
+        """Units actually bought (`qty_filled`) per item since `since_ms`
+        (epoch ms) -- the real consumption against OSRS's rolling GE buy
+        limit (`BUY_LIMIT_WINDOW_HOURS`).
+
+        Includes every buy offer with a nonzero fill, regardless of `state`:
+        an in-flight `BUYING` offer's already-filled portion has genuinely
+        been bought and already counts against the limit right now, same as
+        a terminal `BOUGHT`/`CANCELLED_BUY` row's filled portion. Uses the
+        same `COALESCE(completed_at_ms, posted_at_ms)` recency convention as
+        `all_offers()`.
+        """
+        cur = self.conn.execute(
+            """SELECT item_id, SUM(qty_filled) FROM ge_offers
+               WHERE is_buy = 1 AND qty_filled > 0
+                 AND COALESCE(completed_at_ms, posted_at_ms, 0) >= ?
+               GROUP BY item_id""",
+            (since_ms,),
+        )
+        return {row[0]: row[1] for row in cur.fetchall()}
 
     def offer_exists(self, uuid: str) -> bool:
         cur = self.conn.execute(

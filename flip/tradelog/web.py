@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .. import tax
 from ..config import Config
+from ..evaluate import cap_quote_to_budget
 from .matching import TaxRules, build_timeseries, filter_lots, match_offers, rank_items, summarize
 from .offers import (
     DEFAULT_BACKUP_PATH,
@@ -94,7 +95,10 @@ def create_app(
     app.state.db_path = db_path
     app.state.live_path = live_path
     app.state.backup_path = backup_path
-    app.state.live_shortlist = {"run_id": None, "generated_at": None, "items": []}
+    app.state.live_shortlist = {
+        "run_id": None, "generated_at": None, "items": [],
+        "remaining_gold": None, "remaining_slots": None, "open_offers": None,
+    }
     # Canonical flip.tax rules (tax is not an operator knob), so the web P/L
     # matches the suggestion engine.
     tax_rules = TaxRules()
@@ -133,17 +137,30 @@ def create_app(
     async def _live_shortlist_loop(cfg: Config) -> None:
         # Local import: flip.cli doesn't import this module at module scope
         # (only inside its own `web` command), so this stays a one-way edge.
-        from ..cli import _run_pipeline
+        from ..cli import _live_remaining, _run_pipeline
 
         while True:
             try:
-                _evaluated, shortlist_pairs, _sells = await _run_pipeline(cfg)
+                # This IS the RuneLite plugin's real "what do I do right now"
+                # panel -- the operator is actively spending gold and filling
+                # slots as they go, so it must use session mode
+                # (`allocate_live`, same as CLI `run --live`), not the
+                # research-oriented browse leaderboard `flip run` (no
+                # `--live`) uses by default.
+                remaining_gold, remaining_slots, summary = _live_remaining(
+                    cfg, journal_path=db_path, live_path=live_path, backup_path=backup_path)
+                _evaluated, shortlist_pairs, _sells = await _run_pipeline(
+                    cfg, remaining_gold=remaining_gold, remaining_slots=remaining_slots,
+                    recent_buys=summary["recent_buys"])
                 with OfferStore(db_path) as store:
                     items = _serialize_shortlist(shortlist_pairs, store)
                 app.state.live_shortlist = {
                     "run_id": int(time.time()),
                     "generated_at": time.time(),
                     "items": items,
+                    "remaining_gold": remaining_gold,
+                    "remaining_slots": remaining_slots,
+                    "open_offers": summary["open_offers"],
                 }
             except Exception:
                 # A failed refresh (wiki API hiccup, etc) must not kill the
@@ -194,11 +211,17 @@ def create_app(
     def api_live_shortlist():
         """The background scheduler's latest cached shortlist (Commit 5).
 
-        `run_id`/`generated_at` are null and `items` is empty until the first
-        scheduler tick lands (or always, if the server was started without a
-        `cfg` and the scheduler never runs). Returns the full cached
-        shortlist, not just the top row, so a future skip feature can page
-        through it client-side without a second endpoint.
+        `items` is a session-mode shopping list (`allocate_live`, same as CLI
+        `run --live`): sized to fit TOGETHER in `remaining_gold`/
+        `remaining_slots` (gold/slots left after `open_offers` currently-open
+        GE offers) AND each item's own remaining buy-limit capacity (full
+        limit minus units already bought in the trailing 4h window), not the
+        research-oriented browse leaderboard `flip run` (no `--live`) shows.
+        `run_id`/`generated_at` are null and `items` is
+        empty until the first scheduler tick lands (or always, if the server
+        was started without a `cfg` and the scheduler never runs). Returns
+        the full cached shortlist, not just the top row, so a future skip
+        feature can page through it client-side without a second endpoint.
         """
         return app.state.live_shortlist
 
@@ -222,18 +245,51 @@ def create_app(
         (flip/tradelog/web.py) -- the wiki's own last-trade prices and the
         operator's own most recent offers (pre-tax), shown alongside the
         fitted suggestion.
+
+        `qty`/`e_profit`/`score` are LIVE-CAPPED, same as `/api/live-shortlist`:
+        `full_qty` is the raw, uncapped `evaluate()` size, `qty` is scaled down
+        (via `cap_quote_to_budget`) to fit gold AND the buy-limit capacity
+        still free right now -- gold/slots from the operator's currently-open
+        GE offers, buy limit from `remaining_buy_limit` (the item's full limit
+        minus units already bought in the trailing 4h window) -- forced to 0
+        outright if no slot is free at all, since NO trade can be placed then
+        regardless of gold or buy limit. `live_capped` is `True` whenever
+        `qty != full_qty`. `buy`/`sell`/`net_unit` are never capped -- always
+        the raw fitted prices, shown as reference even when `qty` is 0.
+        `rejected` (structural evaluate() verdict) and `live_capped`
+        (budget/slot/buy-limit fit) are orthogonal.
         """
         if cfg is None:
             raise HTTPException(status_code=503, detail="Server started without a config; no evaluate() pipeline available")
         # Local import: flip.cli doesn't import this module at module scope
         # (only inside its own `web` command), matching `_live_shortlist_loop`
         # above -- keeps this a one-way edge.
-        from ..cli import _evaluate_item
+        from ..cli import _evaluate_item, _live_remaining
 
         ev = await _evaluate_item(str(item_id), cfg)
         if ev is None:
             raise HTTPException(status_code=404, detail=f"Unknown item id: {item_id}")
+
+        remaining_gold, remaining_slots, summary = _live_remaining(
+            cfg, journal_path=db_path, live_path=live_path, backup_path=backup_path)
+        remaining_buy_limit = max(0, ev.item.limit - summary["recent_buys"].get(ev.item.id, 0))
+
         b = ev.best
+        if b is None:
+            full_qty = qty = e_profit = score = None
+            live_capped = False
+        elif remaining_slots <= 0:
+            full_qty, qty, e_profit, score = b.qty, 0, 0.0, 0.0
+            live_capped = True
+        else:
+            full_qty = b.qty
+            capped = cap_quote_to_budget(ev, b, remaining_gold, cfg, limit=remaining_buy_limit)
+            if capped is None:
+                qty, e_profit, score = 0, 0.0, 0.0
+            else:
+                qty, e_profit, score = capped.qty, capped.e_profit, capped.score
+            live_capped = qty != full_qty
+
         with OfferStore(db_path) as store:
             last_buy = store.last_buy_price(ev.item.id)
             last_sell = store.last_sell_price(ev.item.id)
@@ -242,15 +298,21 @@ def create_app(
             "name": ev.item.name,
             "buy": b.buy if b is not None else None,
             "sell": b.sell if b is not None else None,
-            "qty": b.qty if b is not None else None,
+            "qty": qty,
             "net_unit": b.net_unit if b is not None else None,
-            "e_profit": b.e_profit if b is not None else None,
-            "score": b.score if b is not None else None,
+            "e_profit": e_profit,
+            "score": score,
+            "full_qty": full_qty,
+            "live_capped": live_capped,
             "rejected": ev.rejected,
             "insta_buy": ev.latest_high,
             "insta_sell": ev.latest_low,
             "last_buy_price": last_buy,
             "last_sell_price": last_sell,
+            "remaining_gold": remaining_gold,
+            "remaining_slots": remaining_slots,
+            "open_offers": summary["open_offers"],
+            "remaining_buy_limit": remaining_buy_limit,
         }
 
     @app.post("/api/import")

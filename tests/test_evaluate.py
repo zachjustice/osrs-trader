@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections import namedtuple
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 
 import numpy as np
@@ -689,6 +689,86 @@ class TestCycleProfitGate:
         assert picked == []
 
 
+class TestCapQuoteToBudget:
+    """`cap_quote_to_budget` is the gold-cap-then-recheck rule shared by
+    `allocate`, `allocate_live`, and `/api/quote/{item_id}` -- unit-tested
+    directly here, independent of any caller."""
+
+    def test_fits_within_budget_returns_same_object(self):
+        cfg = frozen_cfg(available_gold=1_000_000_000, min_profit_per_slot=0)
+        new, _rows, _now, _ = _new_eval(MIND_SHIELD, cfg)
+        out = ev.cap_quote_to_budget(new, new.best, 1_000_000_000, cfg)
+        assert out is new.best  # unchanged: same object, not just equal
+
+    def test_scales_down_and_survives_recheck(self):
+        cfg = frozen_cfg(available_gold=40_000, min_profit_per_slot=10_000)
+        new, _rows, _now, _ = _new_eval(MIND_SHIELD, cfg)
+        assert new.best.buy * new.best.qty > 40_000  # scale-down triggers
+        out = ev.cap_quote_to_budget(new, new.best, 40_000, cfg)
+        assert out is not None and out is not new.best
+        assert out.qty * out.buy <= 40_000
+        assert out.cycle_profit(MIND_SHIELD[2]) >= 10_000
+
+    def test_scales_down_and_fails_recheck_returns_none(self):
+        cfg = frozen_cfg(available_gold=40_000, min_profit_per_slot=1_000_000)
+        new, _rows, _now, _ = _new_eval(MIND_SHIELD, cfg)
+        out = ev.cap_quote_to_budget(new, new.best, 40_000, cfg)
+        assert out is None
+
+    def test_budget_too_small_for_one_unit_returns_none(self):
+        cfg = frozen_cfg(min_profit_per_slot=0)
+        new, _rows, _now, _ = _new_eval(MIND_SHIELD, cfg)
+        out = ev.cap_quote_to_budget(new, new.best, budget=1, cfg=cfg)
+        assert out is None
+
+    def test_zero_buy_price_guarded(self):
+        # buy=0 with a negative budget would divide by zero without the
+        # `if quote.buy > 0 else 0` guard.
+        cfg = frozen_cfg(min_profit_per_slot=0)
+        new, _rows, _now, _ = _new_eval(MIND_SHIELD, cfg)
+        zero_buy = replace(new.best, buy=0, qty=5)
+        out = ev.cap_quote_to_budget(new, zero_buy, budget=-1, cfg=cfg)
+        assert out is None
+
+    def test_limit_override_caps_qty_when_smaller_than_quote_qty(self):
+        # A REMAINING buy-limit (units already bought recently subtracted
+        # off) smaller than the quote's own qty must cap it, independent of
+        # gold.
+        cfg = frozen_cfg(available_gold=1_000_000_000, min_profit_per_slot=0)
+        new, _rows, _now, _ = _new_eval(MIND_SHIELD, cfg)
+        assert new.best.qty > 2  # sanity: qty exceeds the test's tiny limit
+        out = ev.cap_quote_to_budget(new, new.best, 1_000_000_000, cfg, limit=2)
+        assert out is not None and out is not new.best
+        assert out.qty == 2
+
+    def test_limit_override_zero_returns_none(self):
+        cfg = frozen_cfg(available_gold=1_000_000_000, min_profit_per_slot=0)
+        new, _rows, _now, _ = _new_eval(MIND_SHIELD, cfg)
+        out = ev.cap_quote_to_budget(new, new.best, 1_000_000_000, cfg, limit=0)
+        assert out is None
+
+    def test_limit_override_triggers_recheck_even_without_gold_scaling(self):
+        # A limit small enough to cap qty, but not small enough to make the
+        # gold check bind, must still re-check cycle_profit -- the recheck is
+        # not gold-scaling-only.
+        cfg0 = frozen_cfg(available_gold=1_000_000_000, min_profit_per_slot=0)
+        new, _rows, _now, _ = _new_eval(MIND_SHIELD, cfg0)
+        capped_cycle_profit = new.best.cycle_profit(2)
+        cfg = frozen_cfg(available_gold=1_000_000_000,
+                          min_profit_per_slot=capped_cycle_profit + 1)
+        out = ev.cap_quote_to_budget(new, new.best, 1_000_000_000, cfg, limit=2)
+        assert out is None  # capped cycle_profit(2) falls just short of the floor
+
+    def test_limit_defaults_to_item_limit_when_omitted(self):
+        # Omitting `limit` must behave exactly like passing `ev.item.limit`
+        # (existing `allocate`/`allocate_live` callers rely on this default).
+        cfg = frozen_cfg(available_gold=40_000, min_profit_per_slot=10_000)
+        new, _rows, _now, _ = _new_eval(MIND_SHIELD, cfg)
+        default_out = ev.cap_quote_to_budget(new, new.best, 40_000, cfg)
+        explicit_out = ev.cap_quote_to_budget(new, new.best, 40_000, cfg, limit=MIND_SHIELD[2])
+        assert default_out == explicit_out
+
+
 # ---------------------------------------------------------------------------
 # Allocation immutability
 # ---------------------------------------------------------------------------
@@ -760,6 +840,85 @@ class TestAllocateBrowseMode:
         picked = {e.item.id: q for e, q in ev.allocate([e_fr, e_ms], cfg)}
         assert picked[FIRE_RUNE[0]].qty == e_fr.best.qty   # full, not scaled
         assert picked[MIND_SHIELD[0]].qty == e_ms.best.qty  # full, not scaled
+
+    def test_recent_buys_caps_qty_when_passed(self):
+        # allocate() itself supports recent_buys (used internally by
+        # allocate_live's ranking pass, §2.6.1) -- passing it directly here
+        # proves the cap composes correctly even though the plain browse
+        # leaderboard never passes it (recent_buys=None, full item limit).
+        cfg = frozen_cfg(available_gold=1_000_000_000, min_profit_per_slot=0)
+        e, _r, _n, _ = _new_eval(MIND_SHIELD, cfg)
+        assert e.best.qty > 2
+        picked = ev.allocate([e], cfg, recent_buys={MIND_SHIELD[0]: MIND_SHIELD[2] - 2})
+        assert len(picked) == 1
+        assert picked[0][1].qty == 2
+
+    def test_recent_buys_none_default_uses_full_item_limit(self):
+        cfg = frozen_cfg(available_gold=1_000_000_000, min_profit_per_slot=0)
+        e, _r, _n, _ = _new_eval(MIND_SHIELD, cfg)
+        picked = ev.allocate([e], cfg)
+        assert picked[0][1].qty == e.best.qty  # unaffected: full item limit used
+
+
+class TestAllocateLive:
+    """Session mode (`run --live`): unlike the browse leaderboard, picks ARE
+    deducted from a running gold/slot balance as the ranking is walked, and
+    `remaining_slots` DOES cap the result — a real joint shopping list."""
+
+    def test_cross_item_budget_deduction(self):
+        # Same setup as test_no_cross_item_budget_deduction: fits either
+        # alone, not both together. allocate_live must drop/shrink the
+        # second pick instead of sizing it against the full budget again.
+        e_fr, _r, _n, _ = _new_eval(FIRE_RUNE, frozen_cfg(min_profit_per_slot=0))
+        e_ms, _r2, _n2, _ = _new_eval(MIND_SHIELD, frozen_cfg(min_profit_per_slot=0))
+        cost_fr = e_fr.best.buy * e_fr.best.qty
+        cost_ms = e_ms.best.buy * e_ms.best.qty
+        gold = max(cost_fr, cost_ms) + min(cost_fr, cost_ms) // 2
+        cfg = frozen_cfg(available_gold=gold, min_profit_per_slot=0)
+        picked = ev.allocate_live([e_fr, e_ms], cfg, remaining_gold=gold, remaining_slots=8)
+        total_cost = sum(q.buy * q.qty for _e, q in picked)
+        assert total_cost <= gold
+        # The two rows could not both run at full qty -- at least one shrank
+        # or was dropped versus the browse-mode (independent) sizing.
+        browse = {e.item.id: q for e, q in ev.allocate([e_fr, e_ms], cfg)}
+        live = {e.item.id: q for e, q in picked}
+        assert any(live[i].qty < browse[i].qty for i in live if i in browse) or len(live) < 2
+
+    def test_remaining_slots_caps_result(self):
+        cfg = frozen_cfg(n_slots=8, shortlist_size=20, min_profit_per_slot=0)
+        e, _r, _n, _ = _new_eval(FIRE_RUNE, cfg)
+        picked = ev.allocate_live([e] * 5, cfg, remaining_gold=cfg.available_gold, remaining_slots=2)
+        assert len(picked) == 2  # unlike allocate(), remaining_slots DOES cap here
+
+    def test_zero_remaining_gold_or_slots_returns_empty(self):
+        cfg = frozen_cfg(min_profit_per_slot=0)
+        e, _r, _n, _ = _new_eval(FIRE_RUNE, cfg)
+        assert ev.allocate_live([e], cfg, remaining_gold=0, remaining_slots=8) == []
+        assert ev.allocate_live([e], cfg, remaining_gold=cfg.available_gold, remaining_slots=0) == []
+
+    def test_does_not_mutate_cfg(self):
+        cfg = frozen_cfg(available_gold=5_000_000, min_profit_per_slot=0)
+        e, _r, _n, _ = _new_eval(FIRE_RUNE, cfg)
+        ev.allocate_live([e], cfg, remaining_gold=1_000, remaining_slots=8)
+        assert cfg.available_gold == 5_000_000
+
+    def test_recent_buys_caps_remaining_limit(self):
+        cfg = frozen_cfg(available_gold=1_000_000_000, min_profit_per_slot=0, n_slots=8)
+        e, _r, _n, _ = _new_eval(MIND_SHIELD, cfg)
+        assert e.best.qty > 2
+        recent_buys = {MIND_SHIELD[0]: MIND_SHIELD[2] - 2}
+        picked = ev.allocate_live([e], cfg, remaining_gold=cfg.available_gold,
+                                   remaining_slots=8, recent_buys=recent_buys)
+        assert len(picked) == 1
+        assert picked[0][1].qty == 2
+
+    def test_recent_buys_can_exhaust_item_entirely(self):
+        cfg = frozen_cfg(available_gold=1_000_000_000, min_profit_per_slot=0, n_slots=8)
+        e, _r, _n, _ = _new_eval(MIND_SHIELD, cfg)
+        recent_buys = {MIND_SHIELD[0]: MIND_SHIELD[2]}  # limit already fully used
+        picked = ev.allocate_live([e], cfg, remaining_gold=cfg.available_gold,
+                                   remaining_slots=8, recent_buys=recent_buys)
+        assert picked == []
 
 
 # ---------------------------------------------------------------------------

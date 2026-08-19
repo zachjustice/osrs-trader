@@ -77,7 +77,10 @@ def test_live_shortlist_default_empty_without_scheduler(db_and_live):
     client = TestClient(app)
     r = client.get("/api/live-shortlist")
     assert r.status_code == 200
-    assert r.json() == {"run_id": None, "generated_at": None, "items": []}
+    assert r.json() == {
+        "run_id": None, "generated_at": None, "items": [],
+        "remaining_gold": None, "remaining_slots": None, "open_offers": None,
+    }
 
 
 def test_no_scheduler_task_without_cfg(db_and_live):
@@ -95,7 +98,11 @@ def test_scheduler_populates_live_shortlist(db_and_live, monkeypatch):
     db_path, live = db_and_live
     pair = _fake_pair(2, "Cannonball", 150, 160, 5000, 9.0, 40000.0, 12000.0)
 
-    async def fake_run_pipeline(cfg):
+    async def fake_run_pipeline(cfg, log=None, remaining_gold=None, remaining_slots=None,
+                                 recent_buys=None):
+        assert remaining_gold == cfg.available_gold  # no open offers -> full budget
+        assert remaining_slots == cfg.n_slots
+        assert recent_buys == {}  # no recent buy history
         return [], [pair], []
 
     monkeypatch.setattr("flip.cli._run_pipeline", fake_run_pipeline)
@@ -112,3 +119,6 @@ def test_scheduler_populates_live_shortlist(db_and_live, monkeypatch):
             time.sleep(0.05)
         assert body is not None and body["run_id"] is not None
         assert body["items"] == _serialize_shortlist([pair])
+        assert body["remaining_gold"] == cfg.available_gold
+        assert body["remaining_slots"] == cfg.n_slots
+        assert body["open_offers"] == 0

@@ -275,3 +275,88 @@ class TestImportOffers:
             import_offers(store, live_path=str(live_path), backup_path=None)
             offers = store.all_offers()
         assert len(offers) == 2
+
+
+class TestRecentBuyQtyByItem:
+    """`recent_buy_qty_by_item` backs the live modes' buy-limit awareness
+    (`allocate_live`, `/api/quote/{item_id}`) -- how many units of an item
+    the operator has ACTUALLY bought recently, so a suggestion never exceeds
+    what OSRS's rolling buy limit will still allow."""
+
+    def test_sums_qty_filled_within_window(self, tmp_path):
+        db_path = str(tmp_path / "m.db")
+        raw = _plugin_json({
+            1: [_offer("u1", cqit=100, tqit=100, st="BOUGHT", t=2_000_000)],
+            2: [_offer("u2", cqit=50, tqit=50, st="BOUGHT", t=2_000_000)],
+        })
+        with OfferStore(db_path) as store:
+            store.upsert_offers(parse_plugin_json(raw), imported_at=1)
+            result = store.recent_buy_qty_by_item(since_ms=1_000_000)
+        assert result == {1: 100, 2: 50}
+
+    def test_excludes_offers_before_cutoff(self, tmp_path):
+        db_path = str(tmp_path / "m.db")
+        raw = _plugin_json({
+            1: [_offer("u1", cqit=100, tqit=100, st="BOUGHT", t=500_000)],
+        })
+        with OfferStore(db_path) as store:
+            store.upsert_offers(parse_plugin_json(raw), imported_at=1)
+            result = store.recent_buy_qty_by_item(since_ms=1_000_000)
+        assert result == {}
+
+    def test_excludes_sell_offers(self, tmp_path):
+        db_path = str(tmp_path / "m.db")
+        raw = _plugin_json({
+            1: [_offer("u1", b=False, cqit=100, tqit=100, st="SOLD", t=2_000_000)],
+        })
+        with OfferStore(db_path) as store:
+            store.upsert_offers(parse_plugin_json(raw), imported_at=1)
+            result = store.recent_buy_qty_by_item(since_ms=1_000_000)
+        assert result == {}
+
+    def test_excludes_zero_fill_offers(self, tmp_path):
+        db_path = str(tmp_path / "m.db")
+        raw = _plugin_json({
+            1: [_offer("u1", cqit=0, tqit=100, st="CANCELLED_BUY", t=2_000_000)],
+        })
+        with OfferStore(db_path) as store:
+            store.upsert_offers(parse_plugin_json(raw), imported_at=1)
+            result = store.recent_buy_qty_by_item(since_ms=1_000_000)
+        assert result == {}
+
+    def test_includes_in_flight_buying_with_partial_fill(self, tmp_path):
+        # An open BUYING offer's already-filled portion has genuinely been
+        # bought and counts against the limit right now, even though the
+        # offer itself hasn't completed (no completed_at_ms yet -- falls
+        # back to posted_at_ms for the recency check).
+        db_path = str(tmp_path / "m.db")
+        raw = _plugin_json({
+            1: [_offer("u1", cqit=40, tqit=100, st="BUYING", t=None, started=2_000_000)],
+        })
+        with OfferStore(db_path) as store:
+            store.upsert_offers(parse_plugin_json(raw), imported_at=1)
+            result = store.recent_buy_qty_by_item(since_ms=1_000_000)
+        assert result == {1: 40}
+
+    def test_in_flight_offer_posted_before_cutoff_excluded(self, tmp_path):
+        db_path = str(tmp_path / "m.db")
+        raw = _plugin_json({
+            1: [_offer("u1", cqit=40, tqit=100, st="BUYING", t=None, started=500_000)],
+        })
+        with OfferStore(db_path) as store:
+            store.upsert_offers(parse_plugin_json(raw), imported_at=1)
+            result = store.recent_buy_qty_by_item(since_ms=1_000_000)
+        assert result == {}
+
+    def test_sums_multiple_buy_offers_for_same_item(self, tmp_path):
+        db_path = str(tmp_path / "m.db")
+        raw = _plugin_json({
+            1: [
+                _offer("u1", cqit=100, tqit=100, st="BOUGHT", t=2_000_000),
+                _offer("u2", cqit=200, tqit=200, st="BOUGHT", t=2_500_000),
+            ],
+        })
+        with OfferStore(db_path) as store:
+            store.upsert_offers(parse_plugin_json(raw), imported_at=1)
+            result = store.recent_buy_qty_by_item(since_ms=1_000_000)
+        assert result == {1: 300}
