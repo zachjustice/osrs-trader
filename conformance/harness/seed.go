@@ -77,9 +77,18 @@ func (w *Workdir) SeedMarket(t *testing.T, rows []FiveMinuteRow) {
 }
 
 // SeedMarketRows inserts rows into an already-open market.db connection.
+// All rows go through a single transaction -- without it, each INSERT OR
+// REPLACE is its own SQLite commit (fsync), which measured at ~2.5s for the
+// full 18,980-row fixture across the 13 tests that seed it.
 func SeedMarketRows(t *testing.T, db *sql.DB, rows []FiveMinuteRow) {
 	t.Helper()
-	stmt, err := db.Prepare(`INSERT OR REPLACE INTO five_minute
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin five_minute insert tx: %v", err)
+	}
+	defer tx.Rollback() // no-op once committed
+
+	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO five_minute
 		(ts, item_id, avg_high_price, avg_low_price, high_price_volume, low_price_volume)
 		VALUES (?, ?, ?, ?, ?, ?)`)
 	if err != nil {
@@ -90,6 +99,9 @@ func SeedMarketRows(t *testing.T, db *sql.DB, rows []FiveMinuteRow) {
 		if _, err := stmt.Exec(r.TS, r.ItemID, r.AvgHighPrice, r.AvgLowPrice, r.HighPriceVolume, r.LowPriceVolume); err != nil {
 			t.Fatalf("insert five_minute row %+v: %v", r, err)
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit five_minute insert tx: %v", err)
 	}
 }
 

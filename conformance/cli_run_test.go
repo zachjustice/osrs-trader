@@ -1,6 +1,7 @@
 package conformance
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,14 +12,90 @@ import (
 
 const runNow = 1787273002.0 // testdata/wiki/meta.json captured_at
 
+// runJSONLive mirrors `run --json`'s "live" object (cli.py's
+// `_live_summary_to_json`) -- nil when --live wasn't passed.
+type runJSONLive struct {
+	OpenOffers     int   `json:"open_offers"`
+	CommittedGold  int64 `json:"committed_gold"`
+	RemainingGold  int64 `json:"remaining_gold"`
+	RemainingSlots int   `json:"remaining_slots"`
+}
+
+// runJSONRow mirrors one entry of `run --json`'s "shortlist" array
+// (cli.py's `_shortlist_row_to_json`).
+type runJSONRow struct {
+	ItemID    int      `json:"item_id"`
+	Name      string   `json:"name"`
+	Buy       float64  `json:"buy"`
+	Sell      float64  `json:"sell"`
+	Qty       float64  `json:"qty"`
+	FullFlow  float64  `json:"full_flow"`
+	Capital   float64  `json:"capital"`
+	NetUnit   float64  `json:"net_unit"`
+	EProfit   float64  `json:"e_profit"`
+	Score     float64  `json:"score"`
+	HoldH     *float64 `json:"hold_h"`
+	HalfLifeH *float64 `json:"half_life_h"`
+	Q         float64  `json:"q"`
+}
+
+// runJSONOut mirrors the top-level object `run --json` prints (cli.py's
+// `_run_to_json`): evaluated/passed counts, the live budget summary (nil
+// outside --live), the shortlist rows, and the journaled run_id (nil when
+// --no-journal or nothing journaled).
+// runJSONHolding mirrors cli.py's _sell_advice_to_json contract -- the
+// machine-readable twin of the "SELL — held positions" table.
+type runJSONHolding struct {
+	ItemID     int     `json:"item_id"`
+	Name       string  `json:"name"`
+	Qty        int     `json:"qty"`
+	AvgCost    float64 `json:"avg_cost"`
+	Ask        int     `json:"ask"`
+	NetUnit    float64 `json:"net_unit"`
+	PFillSell  float64 `json:"p_fill_sell"`
+	Underwater bool    `json:"underwater"`
+	NoData     bool    `json:"no_data"`
+}
+
+type runJSONOut struct {
+	Evaluated int              `json:"evaluated"`
+	Passed    int              `json:"passed"`
+	Live      *runJSONLive     `json:"live"`
+	Shortlist []runJSONRow     `json:"shortlist"`
+	Holdings  []runJSONHolding `json:"holdings"`
+	RunID     *int64           `json:"run_id"`
+}
+
+// parseRunJSON unmarshals `run --json`'s stdout, failing the test with the
+// raw output on any parse error.
+func parseRunJSON(t *testing.T, stdout string) runJSONOut {
+	t.Helper()
+	var out runJSONOut
+	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+		t.Fatalf("run --json: invalid JSON: %v\nstdout: %s", err, stdout)
+	}
+	return out
+}
+
 // runBaseCfg is the config that reliably produces a non-empty shortlist
-// against the 52-item testdata/wiki fixture: at the operator DEFAULTS
-// (50,000 min_profit_per_slot) every item in this small fixture is rejected
-// on the `min_profit` check (verified by hand against the real Python impl
-// -- see cli_backtest_test.go's header comment on the same fixture), so
-// every test below that wants a real shortlist lowers the floor. The
-// resulting passing set (Water rune 555, Rune arrow 892, Earth rune 557,
-// Zulrah's scales 12934) is what testdata/golden/run_shortlist.json pins.
+// against the 52-item testdata/wiki fixture. At the operator DEFAULTS
+// (50,000 min_profit_per_slot), `flip run` shows nothing here -- but NOT
+// because every item fails the `min_profit` check inside evaluate(): running
+// every fixture item through `flip explain --json` at the same defaults
+// (verified by hand against the real Python impl) shows only 35/52 reject
+// there as their FIRST failing check, 9/52 reject earlier on `positive_net`,
+// 3/52 on `mean_reversion`, 2/52 on `divergence`, and 3/52 pass every
+// evaluate() check outright. What actually empties `flip run`'s shortlist
+// at defaults is the PREFILTER (the cheap first check evaluate() never even
+// sees -- see the root CLAUDE.md's "Prefilter" entry): it judges an item
+// against a week of `data/market.db` history, which a test workdir never
+// seeds, so every item falls back to a thin one-hour check and drops there
+// before most of them ever reach evaluate() at all. Every test below that
+// wants a real shortlist lowers `min_profit_per_slot` and `min_net_margin`
+// (both prefilter inputs, not just evaluate() inputs) far enough that this
+// fixture's four best items clear the fallback check too. The resulting
+// passing set (Water rune 555, Rune arrow 892, Earth rune 557, Zulrah's
+// scales 12934) is what testdata/golden/run_shortlist.json pins.
 func runBaseCfg() harness.Config {
 	minProfit := int64(1000)
 	minMargin := 0.0
@@ -115,13 +192,23 @@ type runGolden struct {
 	Rows []runGoldenRow `json:"rows"`
 }
 
-// TestRunShortlistGolden is the ordering+tolerance parity gate (the plan's
-// "Parity bar"): item IDs and their ORDER must match a committed golden
-// baselined against Python exactly; numeric fields land within an epsilon,
-// never byte-compared, since the Go rewrite's own quantile/Wilson-LCB
-// arithmetic will legitimately diverge in the last few digits.
-func TestRunShortlistGolden(t *testing.T) {
-	goldenBytes, err := os.ReadFile("testdata/golden/run_shortlist.json")
+// runGoldenCase runs `flip run --csv` against goldenPath's committed
+// baseline and checks the ordering+tolerance parity bar (the plan's "Parity
+// bar"): item IDs and their ORDER must match exactly; numeric fields land
+// within an epsilon, never byte-compared, since the Go rewrite's own
+// quantile/Wilson-LCB arithmetic will legitimately diverge in the last few
+// digits. seedRows, if non-nil, is written into market.db via w.SeedMarket
+// BEFORE `flip run` executes -- this is what routes the prefilter onto
+// evaluate.py's store-backed multi-hour persistence gate (`_multi_hour_gate`)
+// instead of the thin single-snapshot fallback (`_one_hour_gate`); see
+// TestRunShortlistGolden vs TestRunShortlistGoldenSeeded below. wantPrefilter
+// is asserted verbatim against the "Prefilter: N items → M" status line --
+// the one line that proves WHICH gate ran, since a Go port implementing only
+// the 1h gate would reach the exact same shortlist IDs on the unseeded case
+// and give no other signal it took the wrong path.
+func runGoldenCase(t *testing.T, goldenPath string, cfg harness.Config, seedRows []harness.FiveMinuteRow, wantPrefilter string) {
+	t.Helper()
+	goldenBytes, err := os.ReadFile(goldenPath)
 	if err != nil {
 		t.Fatalf("read golden: %v", err)
 	}
@@ -132,9 +219,15 @@ func TestRunShortlistGolden(t *testing.T) {
 
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
-	w.WriteConfig(t, runBaseCfg())
+	w.WriteConfig(t, cfg)
+	if seedRows != nil {
+		w.SeedMarket(t, seedRows)
+	}
 	csvPath := w.Path("out.csv")
-	w.MustRun(t, fw.BaseURL(), runNow, "run", "--no-journal", "--csv", csvPath)
+	res := w.MustRun(t, fw.BaseURL(), runNow, "run", "--no-journal", "--csv", csvPath)
+	if !contains(res.Stdout, wantPrefilter) {
+		t.Errorf("expected the prefilter status line to read %q (this is what proves which gate -- multi-hour persistence vs 1h fallback -- actually ran), got:\n%s", wantPrefilter, res.Stdout)
+	}
 	b, err := readFile(csvPath)
 	if err != nil {
 		t.Fatalf("read csv: %v", err)
@@ -164,6 +257,162 @@ func TestRunShortlistGolden(t *testing.T) {
 		harness.ApproxEqual(t, harness.MustParseFloat(t, r["qty"]), g.Qty, g.Qty*0.15+5, g.Item, "qty")
 		harness.ApproxEqual(t, harness.MustParseFloat(t, r["net_unit"]), g.NetUnit, 1.0, g.Item, "net_unit")
 		harness.ApproxEqual(t, harness.MustParseFloat(t, r["score"]), g.Score, g.Score*0.15+5, g.Item, "score")
+	}
+}
+
+// TestRunShortlistGolden is the UNSEEDED golden case: no test workdir seeds
+// market.db, so every item's history in the store is empty and the
+// prefilter falls back to evaluate.py's single-snapshot `_one_hour_gate` for
+// all 52 items (see runBaseCfg's doc comment). This is NOT the gate a real
+// operator runs under -- see TestRunShortlistGoldenSeeded for that -- but it
+// stays as its own pinned case because `flip explain` and other one-shot
+// paths that never see a populated store hit exactly this fallback.
+//
+// HAZARD (review Change 8): all four golden rows have distinct scores and
+// none of the 200-item MAX_PREFILTER_ITEMS truncation is exercised by this
+// 52-item fixture, so Python's stable sort (`picked.sort(key=score,
+// reverse=True)`, itself breaking ties on the prefilter's own stable
+// `edge_flow` sort) is never actually observed here. Go's `sort.Slice` is
+// NOT stable and Go map iteration order is randomized, so a real market (the
+// prefilter routinely admits >200 candidates and cheap items tie at
+// identical rounded prices) could see the Go rewrite pick a different admit
+// set / order at a tie than Python does, with nothing in this suite to catch
+// it. Fixing this needs either fixture items that genuinely tie in score (not
+// achievable from the existing captured wiki fixture without hand-editing
+// prices in testdata/wiki, which risks invalidating every other golden that
+// shares that fixture) or new harness support for injecting a controlled
+// price tie -- both judged out of scope for this pass; flagging so the Go
+// implementer knows `sort.SliceStable` (not `sort.Slice`) is load-bearing
+// here even though nothing currently fails if they get it wrong.
+func TestRunShortlistGolden(t *testing.T) {
+	runGoldenCase(t, "testdata/golden/run_shortlist.json", runBaseCfg(), nil, "Prefilter: 52 items → 9")
+}
+
+// TestRunShortlistGoldenSeeded is the SEEDED golden case (review Change 1):
+// market.db is pre-loaded with the full testdata/market/five_minute.jsonl
+// corpus (~74h, well over PREFILTER_MIN_HISTORY_HOURS=24h) before `flip run`
+// executes, so the prefilter routes every item through evaluate.py's
+// store-backed multi-hour persistence gate (`_multi_hour_gate`) instead of
+// the thin single-snapshot fallback the unseeded golden above exercises.
+// This is the gate a real operator actually runs under (they always have at
+// least a week of collected history) -- and it admits a 5th item (Mind rune,
+// 558) that the fallback gate drops, changing the observable shortlist. A Go
+// port that implements only the 1h gate passes TestRunShortlistGolden above
+// but fails here.
+func TestRunShortlistGoldenSeeded(t *testing.T) {
+	rows := harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl")
+	runGoldenCase(t, "testdata/golden/run_shortlist_seeded.json", runBaseCfg(), rows, "Prefilter: 52 items → 12")
+}
+
+// TestRunPrefilterFallbackBelowHistoryFloor pins the multi-hour/1h fallback
+// BOUNDARY itself (evaluate.py's PREFILTER_MIN_HISTORY_HOURS=24): seeding
+// market.db with only the most recent 12h of the same corpus
+// TestRunShortlistGoldenSeeded seeds in full must NOT be enough history to
+// route onto the multi-hour gate, so the result must be indistinguishable
+// from the fully-unseeded case -- same "→ 9" prefilter count, same 4-item
+// admit set, Mind rune (558) still absent. A Go port that mis-implements the
+// >= 24h threshold (e.g. treats "some history" as "enough history") would
+// wrongly admit 558 here.
+func TestRunPrefilterFallbackBelowHistoryFloor(t *testing.T) {
+	all := harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl")
+	cutoff := int64(runNow) - 12*3600
+	var recent []harness.FiveMinuteRow
+	for _, r := range all {
+		if r.TS >= cutoff {
+			recent = append(recent, r)
+		}
+	}
+	if len(recent) == 0 {
+		t.Fatal("expected some rows within the last 12h of runNow -- fixture may have changed")
+	}
+	runGoldenCase(t, "testdata/golden/run_shortlist.json", runBaseCfg(), recent, "Prefilter: 52 items → 9")
+}
+
+// TestRunMinNetMarginDropsThinMargin: min_net_margin (review Change 3) is an
+// operator-config prefilter input (`_hour_gate`'s `margin >= cfg.
+// min_net_margin` term, flip/evaluate.py) that every OTHER run-producing
+// test in this suite sets to 0, so nothing exercises it actually filtering
+// anything. Raising it to 0.01 (1% after-tax take-home per unit) drops
+// Zulrah's scales (12934, net_unit=2 on a buy price of 160 -> ~1.25% margin,
+// right at the edge) from the unseeded golden's 4-item passing set while
+// leaving the thicker-margin items (555 Water rune, 892 Rune arrow, 557
+// Earth rune) untouched -- a Go port that never reads this key would keep
+// 12934 on the shortlist and silently drop the operator's drift buffer.
+func TestRunMinNetMarginDropsThinMargin(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	minProfit := int64(1000)
+	minMargin := 0.01
+	w.WriteConfig(t, harness.Config{MinProfitPerSlot: &minProfit, MinNetMargin: &minMargin})
+	csvPath := w.Path("out.csv")
+	res := w.MustRun(t, fw.BaseURL(), runNow, "run", "--no-journal", "--csv", csvPath)
+	if !contains(res.Stdout, "Prefilter: 52 items → 5") {
+		t.Errorf("expected 'Prefilter: 52 items → 5' at min_net_margin=0.01, got:\n%s", res.Stdout)
+	}
+	b, _ := readFile(csvPath)
+	rows := harness.ParseCSV(t, string(b))
+	got := map[string]bool{}
+	for _, r := range rows {
+		got[r["id"]] = true
+	}
+	if got["12934"] {
+		t.Errorf("expected thin-margin Zulrah's scales (12934, ~1.25%% margin) to drop at min_net_margin=0.01; got rows: %v", rows)
+	}
+	for _, want := range []string{"555", "892", "557"} {
+		if !got[want] {
+			t.Errorf("expected thicker-margin item %s to still pass at min_net_margin=0.01; got rows: %v", want, rows)
+		}
+	}
+}
+
+// TestRunTimeseriesFailureDropsOnlyThatItem: the most likely real-world
+// upstream fault is the wiki flaking on ONE item, not the whole API going
+// down. flip/api.py's fetch_all_timeseries fetches "5m"+"1h" per item
+// concurrently and catches httpx.HTTPError PER ITEM (`one()`, api.py:120-127)
+// -- a failing item is simply dropped from the returned dict, never raised
+// up to fail the whole gather/run. A port that lets one item's error
+// propagate out of fetch_all_timeseries would kill `flip run` entirely
+// whenever the API hiccups on a single item, which -- unlike a wholesale
+// API outage -- is the kind of fault an operator would hit routinely.
+//
+// FailTimeseries(555, "5m") makes every request for Water rune's "5m"
+// series 500 (retried 3x at 1.5s/3s ~4.5s before fetch_all_timeseries's
+// per-item catch gives up and drops it -- this is the one test that pays
+// that real cost, deliberately, using the harness's existing knob rather
+// than a new one). Water rune (555) is the #1 golden row (runBaseCfg's doc
+// comment); the rest of the passing set (892, 557, 12934) must still
+// appear, and the run must still exit 0, proving the failure is isolated to
+// the one item rather than aborting the run.
+func TestRunTimeseriesFailureDropsOnlyThatItem(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	w.WriteConfig(t, runBaseCfg())
+	fw.FailTimeseries(555, "5m")
+	t.Cleanup(func() { fw.ResetFailTimeseries(555, "5m") })
+
+	csvPath := w.Path("out.csv")
+	res := w.Run(t, fw.BaseURL(), runNow, "run", "--no-journal", "--csv", csvPath)
+	if res.ExitCode != 0 {
+		t.Fatalf("a single item's timeseries failure must not fail the whole run, got exit %d\nstdout:%s\nstderr:%s",
+			res.ExitCode, res.Stdout, res.Stderr)
+	}
+
+	b, err := readFile(csvPath)
+	if err != nil {
+		t.Fatalf("read csv: %v", err)
+	}
+	rows := harness.ParseCSV(t, string(b))
+	got := map[string]bool{}
+	for _, r := range rows {
+		got[r["id"]] = true
+	}
+	if got["555"] {
+		t.Errorf("item 555 (Water rune), whose timeseries fetch was made to fail, must be dropped from the shortlist, got rows: %v", rows)
+	}
+	for _, want := range []string{"892", "557", "12934"} {
+		if !got[want] {
+			t.Errorf("expected unaffected item %s to still pass despite 555's failure; got rows: %v", want, rows)
+		}
 	}
 }
 
@@ -219,19 +468,22 @@ func TestRunMembersFalse(t *testing.T) {
 }
 
 // TestRunHugeMinProfitNoItemsPass: an unreachable min_profit_per_slot floor
-// must produce the exact "No items passed all filters" message and exit 0
-// -- an empty shortlist is a normal outcome, not a CLI error.
+// must produce exit 0 and an empty shortlist -- a normal outcome, not a CLI
+// error. Asserted structurally via `--json` (empty `shortlist` array)
+// rather than pinning the Rich prose's exact wording ("No items passed all
+// filters"), which a correct-but-differently-worded Go rewrite could fail.
 func TestRunHugeMinProfitNoItemsPass(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	huge := int64(1_000_000_000)
 	w.WriteConfig(t, harness.Config{MinProfitPerSlot: &huge})
-	res := w.Run(t, fw.BaseURL(), runNow, "run", "--no-journal")
+	res := w.Run(t, fw.BaseURL(), runNow, "run", "--no-journal", "--json")
 	if res.ExitCode != 0 {
 		t.Errorf("expected exit 0 for an empty (not failed) shortlist, got %d\nstderr:%s", res.ExitCode, res.Stderr)
 	}
-	if !contains(res.Stdout, "No items passed all filters") {
-		t.Errorf("expected the empty-shortlist message, got:\n%s", res.Stdout)
+	out := parseRunJSON(t, res.Stdout)
+	if len(out.Shortlist) != 0 {
+		t.Errorf("expected an empty shortlist, got %d rows: %+v", len(out.Shortlist), out.Shortlist)
 	}
 }
 
@@ -292,6 +544,104 @@ func TestRunJournaling(t *testing.T) {
 	}
 }
 
+// TestRunJournalSuggestionsMatchCSV round-trips the writer (journal.py's
+// `insert_suggestions`, fed by cli.py's `run` command) against the reader
+// (a raw SELECT on `suggestions`) by cross-checking BOTH against a THIRD,
+// independent rendering of the exact same shortlist: `--csv`. Every other
+// test in this file either checks row COUNTS (TestRunJournaling) or checks
+// the CSV in isolation (TestRunCSVHeader) -- nothing compares a journaled
+// row's VALUES to anything, so a port that writes buy_price where
+// sell_price belongs (or any other column transposition among the row's 18
+// fields, flip/journal.py:57) would pass both today. `--csv` and
+// journaling both come from the SAME `shortlist_pairs` in the SAME `flip
+// run` invocation (cli.py: the csv writerow and the journaled-suggestion
+// dict are built from the same `(ev, q)` pairs), so this is a same-process,
+// same-data comparison, not two separate runs that could drift for
+// unrelated reasons.
+//
+// buy_price/sell_price/qty are written to both CSV and DB from the exact
+// same unrounded source values (q.buy, q.sell, q.qty) -- these must match
+// EXACTLY. net_unit and e_profit are rounded for CSV display (round(x,1)
+// and round(x), respectively) but not for the DB, so those use a tolerance
+// wide enough to absorb the rounding but far too tight to let a
+// transposition slip through undetected.
+func TestRunJournalSuggestionsMatchCSV(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	w.WriteConfig(t, runBaseCfg())
+	csvPath := w.Path("out.csv")
+	w.MustRun(t, fw.BaseURL(), runNow, "run", "--csv", csvPath) // journal on by default
+
+	b, err := readFile(csvPath)
+	if err != nil {
+		t.Fatalf("read csv: %v", err)
+	}
+	rows := harness.ParseCSV(t, string(b))
+	if len(rows) == 0 {
+		t.Fatal("expected a non-empty shortlist for this test's config")
+	}
+
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	defer db.Close()
+
+	var sugCount int
+	if err := db.QueryRow("SELECT COUNT(*) FROM suggestions").Scan(&sugCount); err != nil {
+		t.Fatalf("count suggestions: %v", err)
+	}
+	if sugCount == 0 {
+		t.Fatal("expected at least one journaled suggestion")
+	}
+
+	checked := 0
+	for _, r := range rows {
+		itemID := int(harness.MustParseInt(t, r["id"]))
+
+		var buyPrice, sellPrice, qty int64
+		var netUnit, eProfit float64
+		err := db.QueryRow(
+			`SELECT buy_price, sell_price, qty, net_unit, e_profit
+			 FROM suggestions WHERE item_id = ?`, itemID,
+		).Scan(&buyPrice, &sellPrice, &qty, &netUnit, &eProfit)
+		if err == sql.ErrNoRows {
+			// Not every printed shortlist row is journaled (only the top
+			// n_slots, per TestRunJournaling) -- skip rows that weren't.
+			continue
+		}
+		if err != nil {
+			t.Fatalf("query suggestions for item_id=%d: %v", itemID, err)
+		}
+		checked++
+
+		csvBuy := harness.MustParseFloat(t, r["buy"])
+		csvSell := harness.MustParseFloat(t, r["sell"])
+		csvQty := harness.MustParseFloat(t, r["qty"])
+		csvNetUnit := harness.MustParseFloat(t, r["net_unit"])
+		csvEProfit := harness.MustParseFloat(t, r["e_profit"])
+
+		// buy_price/sell_price/qty: unrounded in both CSV and DB -- exact.
+		harness.ApproxEqual(t, float64(buyPrice), csvBuy, 0.0, r["item"], "buy_price (DB) vs buy (CSV)")
+		harness.ApproxEqual(t, float64(sellPrice), csvSell, 0.0, r["item"], "sell_price (DB) vs sell (CSV)")
+		harness.ApproxEqual(t, float64(qty), csvQty, 0.0, r["item"], "qty (DB) vs qty (CSV)")
+		// net_unit: CSV is round(x, 1) of the same DB value -- 0.05 eps.
+		harness.ApproxEqual(t, netUnit, csvNetUnit, 0.05, r["item"], "net_unit (DB) vs net_unit (CSV, rounded to 1dp)")
+		// e_profit: CSV is round(x) (nearest integer) of the same DB value -- 0.5 eps.
+		harness.ApproxEqual(t, eProfit, csvEProfit, 0.5, r["item"], "e_profit (DB) vs e_profit (CSV, rounded)")
+
+		// A transposition check that ApproxEqual alone can miss if two
+		// fields happen to be numerically close: buy must stay strictly
+		// less than sell for every real suggestion in this fixture (net_unit
+		// > 0 is a shortlist precondition), so swapped buy_price/sell_price
+		// columns would show up as buyPrice > sellPrice here even when both
+		// individually pass their eps check against the wrong CSV column.
+		if buyPrice >= sellPrice {
+			t.Errorf("%s: buy_price(%d) >= sell_price(%d) in the DB row -- looks transposed", r["item"], buyPrice, sellPrice)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no CSV row matched a journaled suggestion by item_id -- test setup is broken")
+	}
+}
+
 // TestRunNoJournal: --no-journal must write neither a runs row nor any
 // suggestions, even though the shortlist itself is non-empty.
 func TestRunNoJournal(t *testing.T) {
@@ -322,13 +672,17 @@ func TestRunNoJournal(t *testing.T) {
 
 // --- run --live ------------------------------------------------------------
 
-// TestRunLiveOpenBuyReservesFullQtyTotal: an open BUYING offer reserves its
-// FULL qty_total * price, not qty_filled * price -- the GE takes the whole
-// order's gold up front when the offer is placed, so a partially-filled buy
-// still has the rest of its gold locked up. testdata/plugin/in_flight.json's
-// Mind shield offer is qty_filled=0, qty_total=2, price=350 -> 700 committed
-// (NOT 0, which is what a qty_filled-based reservation would wrongly show).
-func TestRunLiveOpenBuyReservesFullQtyTotal(t *testing.T) {
+// TestRunLiveOpenBuyReservesFullQtyTotalAndSellReservesNoGold: an open
+// BUYING offer reserves its FULL qty_total * price, not qty_filled * price
+// -- the GE takes the whole order's gold up front when the offer is placed,
+// so a partially-filled buy still has the rest of its gold locked up.
+// testdata/plugin/in_flight.json's Mind shield offer is qty_filled=0,
+// qty_total=2, price=350 -> 700 committed (NOT 0, which is what a
+// qty_filled-based reservation would wrongly show). The same fixture's open
+// SELLING offer (Old school bond) occupies a slot but commits no gold
+// (selling doesn't cost the operator anything up front): 2 open offers but
+// only 700 committed (from the BUYING one alone), and 8-2=6 slots free.
+func TestRunLiveOpenBuyReservesFullQtyTotalAndSellReservesNoGold(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	w.WriteConfig(t, runBaseCfg())
@@ -338,33 +692,22 @@ func TestRunLiveOpenBuyReservesFullQtyTotal(t *testing.T) {
 	}
 	w.WriteTrades(t, inflight)
 
-	res := w.MustRun(t, fw.BaseURL(), runNow, "run", "--no-journal", "--live")
+	res := w.MustRun(t, fw.BaseURL(), runNow, "run", "--no-journal", "--live", "--json")
+	out := parseRunJSON(t, res.Stdout)
+	if out.Live == nil {
+		t.Fatalf("expected a non-nil live summary under --live, got:\n%s", res.Stdout)
+	}
 	// in_flight.json: BUYING Mind shield (price 350, qty_total 2) -> 700 gp
-	// committed; SELLING Old school bond ties up a slot but 0 gold (see the
-	// next test) -> total committed_gold printed is exactly 700, not 0 and
-	// not (350*0=0 from qty_filled).
-	if !contains(res.Stdout, "700 committed") {
-		t.Errorf("expected '700 committed' (350 price * 2 qty_total, the full reservation), got:\n%s", res.Stdout)
+	// committed; SELLING Old school bond ties up a slot but 0 gold -> total
+	// committed_gold is exactly 700, not 0 and not (350*0=0 from qty_filled).
+	if out.Live.CommittedGold != 700 {
+		t.Errorf("expected committed_gold=700 (350 price * 2 qty_total, the full reservation), got %+v", out.Live)
 	}
-	if !contains(res.Stdout, "2 GE offer(s) open") {
-		t.Errorf("expected 2 open offers (1 BUYING + 1 SELLING), got:\n%s", res.Stdout)
+	if out.Live.OpenOffers != 2 {
+		t.Errorf("expected 2 open offers (1 BUYING + 1 SELLING), got %+v", out.Live)
 	}
-}
-
-// TestRunLiveOpenSellNoGoldReserved: an open SELLING offer occupies a slot
-// but commits no gold (selling doesn't cost the operator anything up
-// front) -- confirmed by the same in_flight.json fixture: 2 open offers but
-// only 700 committed (from the BUYING one alone), and 8-2=6 slots free.
-func TestRunLiveOpenSellNoGoldReserved(t *testing.T) {
-	w := harness.NewWorkdir(t)
-	fw := harness.NewFakeWiki(t, "testdata/wiki")
-	w.WriteConfig(t, runBaseCfg())
-	inflight, _ := readFile("testdata/plugin/in_flight.json")
-	w.WriteTrades(t, inflight)
-
-	res := w.MustRun(t, fw.BaseURL(), runNow, "run", "--no-journal", "--live")
-	if !contains(res.Stdout, "6 slots free") {
-		t.Errorf("expected 6 slots free (8 - 2 open offers, the SELLING one still costs a slot), got:\n%s", res.Stdout)
+	if out.Live.RemainingSlots != 6 {
+		t.Errorf("expected 6 slots free (8 - 2 open offers, the SELLING one still costs a slot), got %+v", out.Live)
 	}
 }
 
@@ -383,12 +726,16 @@ func TestRunLiveTerminalStatesNotOpen(t *testing.T) {
 				t.Fatalf("read fixture: %v", err)
 			}
 			w.WriteTrades(t, b)
-			res := w.MustRun(t, fw.BaseURL(), runNow, "run", "--no-journal", "--live")
-			if !contains(res.Stdout, "0 GE offer(s) open") {
-				t.Errorf("terminal-state-only fixture %s should show 0 open offers, got:\n%s", fixture, res.Stdout)
+			res := w.MustRun(t, fw.BaseURL(), runNow, "run", "--no-journal", "--live", "--json")
+			out := parseRunJSON(t, res.Stdout)
+			if out.Live == nil {
+				t.Fatalf("expected a non-nil live summary under --live, got:\n%s", res.Stdout)
 			}
-			if !contains(res.Stdout, "8 slots free") {
-				t.Errorf("terminal-state-only fixture %s should show all 8 slots free, got:\n%s", fixture, res.Stdout)
+			if out.Live.OpenOffers != 0 {
+				t.Errorf("terminal-state-only fixture %s should show 0 open offers, got %+v", fixture, out.Live)
+			}
+			if out.Live.RemainingSlots != 8 {
+				t.Errorf("terminal-state-only fixture %s should show all 8 slots free, got %+v", fixture, out.Live)
 			}
 		})
 	}
@@ -417,12 +764,16 @@ func TestRunLiveStalePerSlotHistorySuperseded(t *testing.T) {
 	})
 	w.WriteTrades(t, trades)
 
-	res := w.MustRun(t, fw.BaseURL(), runNow, "run", "--no-journal", "--live")
-	if !contains(res.Stdout, "0 GE offer(s) open") {
-		t.Errorf("the stale BUYING row in slot 0 should be superseded by the later terminal SOLD row in the same slot; got:\n%s", res.Stdout)
+	res := w.MustRun(t, fw.BaseURL(), runNow, "run", "--no-journal", "--live", "--json")
+	out := parseRunJSON(t, res.Stdout)
+	if out.Live == nil {
+		t.Fatalf("expected a non-nil live summary under --live, got:\n%s", res.Stdout)
 	}
-	if !contains(res.Stdout, "8 slots free") {
-		t.Errorf("expected all 8 slots free once the stale row is superseded, got:\n%s", res.Stdout)
+	if out.Live.OpenOffers != 0 {
+		t.Errorf("the stale BUYING row in slot 0 should be superseded by the later terminal SOLD row in the same slot; got %+v", out.Live)
+	}
+	if out.Live.RemainingSlots != 8 {
+		t.Errorf("expected all 8 slots free once the stale row is superseded, got %+v", out.Live)
 	}
 }
 
@@ -451,10 +802,95 @@ func TestRunLiveAllSlotsBusy(t *testing.T) {
 	if res.ExitCode != 0 {
 		t.Errorf("all slots busy is an expected outcome, not an error -- expected exit 0, got %d\nstderr:%s", res.ExitCode, res.Stderr)
 	}
-	if !contains(res.Stdout, "No GE slots free") {
-		t.Errorf("expected 'No GE slots free', got:\n%s", res.Stdout)
-	}
 	if contains(res.Stdout, "Prefilter:") {
 		t.Errorf("expected the pipeline to short-circuit before fetching/scoring once slots==0, but prefilter ran:\n%s", res.Stdout)
+	}
+
+	// Structural check of the same outcome via --json, rather than pinning
+	// the Rich prose's exact wording ("No GE slots free").
+	resJSON := w.Run(t, fw.BaseURL(), runNow, "run", "--no-journal", "--live", "--json")
+	if resJSON.ExitCode != 0 {
+		t.Errorf("all slots busy is an expected outcome, not an error -- expected exit 0, got %d\nstderr:%s", resJSON.ExitCode, resJSON.Stderr)
+	}
+	out := parseRunJSON(t, resJSON.Stdout)
+	if out.Live == nil {
+		t.Fatalf("expected a non-nil live summary under --live, got:\n%s", resJSON.Stdout)
+	}
+	if out.Live.RemainingSlots != 0 {
+		t.Errorf("expected 0 slots free with all 8 physical slots busy, got %+v", out.Live)
+	}
+	if len(out.Shortlist) != 0 {
+		t.Errorf("expected an empty shortlist when no slots are free, got %d rows", len(out.Shortlist))
+	}
+}
+
+// TestRunHoldingsAdvice pins the `holdings` operator key and the SELL-advice
+// path (evaluate.py's advise_holding), which had no coverage at all: a Go
+// port that ignored `holdings` entirely, or never emitted the "SELL — held
+// positions" table, passed the whole suite.
+//
+// The two positions are chosen so `underwater` DISCRIMINATES. advise_holding
+// sets underwater = net_unit < avg_cost, so the assertion is only meaningful
+// with one position on each side of that line:
+//   - 561 Nature rune at avg_cost 1gp: net_unit lands ~147, so 147 < 1 is
+//     false -> underwater false.
+//   - 565 Blood rune at avg_cost 99999gp: net_unit lands ~338, so 338 < 99999
+//     is true -> underwater true.
+//
+// A port that hardcoded either value, or inverted the comparison, fails.
+//
+// Both items are held-only: neither is in the shortlist, which is the point
+// -- advise_holding runs over cfg.holdings independently of what passed the
+// filters, so a port that only advised on shortlisted items would return an
+// empty holdings list here.
+func TestRunHoldingsAdvice(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	cfg := runBaseCfg()
+	cfg.Holdings = []harness.Holding{
+		{ID: 561, Qty: 100, AvgCost: 1.0},
+		{ID: 565, Qty: 50, AvgCost: 99999.0},
+	}
+	w.WriteConfig(t, cfg)
+	res := w.MustRun(t, fw.BaseURL(), runNow, "run", "--no-journal", "--json")
+
+	out := decodeJSON[runJSONOut](t, []byte(res.Stdout))
+	if len(out.Holdings) != 2 {
+		t.Fatalf("expected advice for both held positions, got %d: %+v", len(out.Holdings), out.Holdings)
+	}
+	byID := map[int]runJSONHolding{}
+	for _, h := range out.Holdings {
+		byID[h.ItemID] = h
+	}
+
+	cheap, ok := byID[561]
+	if !ok {
+		t.Fatalf("no advice row for held item 561: %+v", out.Holdings)
+	}
+	if cheap.Qty != 100 {
+		t.Errorf("held qty must round-trip from config: got %d, want 100", cheap.Qty)
+	}
+	if cheap.NoData {
+		t.Errorf("item 561 has fixture data; no_data must be false: %+v", cheap)
+	}
+	if cheap.Underwater {
+		t.Errorf("avg_cost 1gp is far below net_unit %v: underwater must be false: %+v",
+			cheap.NetUnit, cheap)
+	}
+	if cheap.NetUnit >= float64(cheap.Ask) {
+		t.Errorf("net_unit (%v) must be strictly below ask (%d) -- GE tax is subtracted",
+			cheap.NetUnit, cheap.Ask)
+	}
+	if cheap.PFillSell < 0 || cheap.PFillSell > 1 {
+		t.Errorf("p_fill_sell must be a probability, got %v", cheap.PFillSell)
+	}
+
+	pricey, ok := byID[565]
+	if !ok {
+		t.Fatalf("no advice row for held item 565: %+v", out.Holdings)
+	}
+	if !pricey.Underwater {
+		t.Errorf("avg_cost 99999gp is far above net_unit %v: underwater must be true: %+v",
+			pricey.NetUnit, pricey)
 	}
 }

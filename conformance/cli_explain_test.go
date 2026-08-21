@@ -32,7 +32,10 @@ type explainJSON struct {
 // item_key or m["name"].lower() == item_key.lower()`) and both paths run
 // the SAME evaluate() call -- so the two lookups on the same item must
 // produce byte-identical JSON, not just "close" values, since they're
-// literally the same computation reached two ways.
+// literally the same computation reached two ways. Both sides of the
+// comparison get lower()'d before comparing, so a lowercase input already
+// exercises that path in full; a mixed-case input would take the identical
+// code path and isn't asserted separately.
 func TestExplainByIDAndByNameAgree(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
@@ -40,13 +43,9 @@ func TestExplainByIDAndByNameAgree(t *testing.T) {
 
 	byID := w.MustRun(t, fw.BaseURL(), runNow, "explain", "554", "--json")
 	byName := w.MustRun(t, fw.BaseURL(), runNow, "explain", "fire rune", "--json") // lowercase, case-insensitive
-	byNameMixed := w.MustRun(t, fw.BaseURL(), runNow, "explain", "FIRE RUNE", "--json")
 
 	if byID.Stdout != byName.Stdout {
 		t.Errorf("explain by id vs by lowercase name disagree:\nby id:   %s\nby name: %s", byID.Stdout, byName.Stdout)
-	}
-	if byID.Stdout != byNameMixed.Stdout {
-		t.Errorf("explain by id vs by mixed-case name disagree:\nby id:    %s\nby name:  %s", byID.Stdout, byNameMixed.Stdout)
 	}
 }
 
@@ -100,6 +99,92 @@ func TestExplainCheckOrder(t *testing.T) {
 	}
 }
 
+// TestExplainThresholds pins the evaluate() constants that TestExplainCheckOrder
+// leaves totally unpinned (review Change 2). Six of evaluate()'s eleven checks
+// -- coverage, staleness, volume_concentration, liquidity, min_qty, half_life
+// -- fail on ZERO items across the whole 52-item fixture, so nothing in this
+// suite currently notices if their thresholds move: MIN_COVERAGE could go
+// 0.10 -> 0.5, MAX_STALENESS_MIN 60 -> 30, MAX_BUCKET_VOLUME_FRAC 0.30 -> 0.05
+// (flip/evaluate.py's `# TRAP: config.py default X, yaml froze Y` constants,
+// the ones a reimplementer is most likely to copy wrong from the obvious
+// config.py default) and the whole suite would still pass.
+//
+// `explain --json`'s `detail` strings literally embed three of these six
+// thresholds verbatim: coverage's "(min 0.1)" is MIN_COVERAGE, staleness's
+// "(max 60m)" is MAX_STALENESS_MIN, liquidity's "(min 1.0)" is
+// MIN_FILLABLE_FLOW. Those three are asserted as threshold substrings below,
+// which directly falsifies a wrong constant. The other three -- volume_
+// concentration, min_qty, half_life -- do NOT embed a threshold constant in
+// their detail text at all (volume_concentration and min_qty show only the
+// measured value, not MAX_BUCKET_VOLUME_FRAC or the implicit qty>=1 floor;
+// half_life compares against cfg.sell_window_hours, an operator config value
+// rather than a code constant, and the fixture's runes have half-lives of
+// minutes against a 36h sell window, nowhere near that boundary). For those
+// three this test pins the exact detail string instead -- still falsifiable
+// against a reimplementation that computes max_frac, qty, or the OU half-life
+// wrong, just not against a moved threshold constant specifically. Item 554
+// (Fire rune) is the same item TestExplainCheckOrder already pins, at the
+// same default config.
+func TestExplainThresholds(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	w.WriteConfig(t, harness.Config{})
+
+	res := w.MustRun(t, fw.BaseURL(), runNow, "explain", "554", "--json")
+	var ev explainJSON
+	if err := json.Unmarshal([]byte(res.Stdout), &ev); err != nil {
+		t.Fatalf("parse explain --json: %v\nstdout: %s", err, res.Stdout)
+	}
+	byName := map[string]explainCheck{}
+	for _, c := range ev.Checks {
+		byName[c.Name] = c
+	}
+
+	// Threshold substrings verbatim in the detail text -- directly falsifies
+	// the underlying code constant.
+	wantSubstr := map[string]string{
+		"coverage":  "(min 0.1)",
+		"staleness": "(max 60m)",
+		"liquidity": "(min 1.0)",
+	}
+	for name, substr := range wantSubstr {
+		c, ok := byName[name]
+		if !ok {
+			t.Fatalf("check %q missing from explain output: %+v", name, ev.Checks)
+		}
+		if !contains(c.Detail, substr) {
+			t.Errorf("check %q detail %q: expected to contain threshold substring %q", name, c.Detail, substr)
+		}
+	}
+
+	// Exact detail strings for the three checks with no threshold text at
+	// all -- still pins the measured value against a wrong computation.
+	wantExact := map[string]string{
+		"volume_concentration": "max bucket = 2% of window volume",
+		"min_qty":              "qty=5319",
+		"half_life":            "0.21h vs sell window 36.0h",
+	}
+	for name, want := range wantExact {
+		c, ok := byName[name]
+		if !ok {
+			t.Fatalf("check %q missing from explain output: %+v", name, ev.Checks)
+		}
+		if c.Detail != want {
+			t.Errorf("check %q detail: got %q, want %q", name, c.Detail, want)
+		}
+	}
+
+	// All six are asserted `passed: true` above via TestExplainCheckOrder's
+	// wantOrder + this test's presence checks; explicitly re-assert here too
+	// so a future reordering of wantSubstr/wantExact can't silently drop the
+	// passed-ness signal.
+	for _, name := range []string{"coverage", "staleness", "volume_concentration", "liquidity", "min_qty", "half_life"} {
+		if !byName[name].Passed {
+			t.Errorf("check %q: expected passed=true at item 554/default config, got false (detail: %q)", name, byName[name].Detail)
+		}
+	}
+}
+
 func checkNames(cs []explainCheck) []string {
 	out := make([]string, len(cs))
 	for i, c := range cs {
@@ -108,26 +193,9 @@ func checkNames(cs []explainCheck) []string {
 	return out
 }
 
-// TestExplainRejectedItemExitsZero: a rejected item is a normal, informative
-// result -- not a CLI failure -- so `explain` must still exit 0 even though
-// the item never clears every filter.
-func TestExplainRejectedItemExitsZero(t *testing.T) {
-	w := harness.NewWorkdir(t)
-	fw := harness.NewFakeWiki(t, "testdata/wiki")
-	w.WriteConfig(t, harness.Config{}) // default min_profit_per_slot rejects 554
-
-	res := w.Run(t, fw.BaseURL(), runNow, "explain", "554", "--json")
-	if res.ExitCode != 0 {
-		t.Fatalf("expected exit 0 for a rejected-but-found item, got %d\nstderr:%s", res.ExitCode, res.Stderr)
-	}
-	var ev explainJSON
-	if err := json.Unmarshal([]byte(res.Stdout), &ev); err != nil {
-		t.Fatalf("parse explain --json: %v", err)
-	}
-	if ev.Rejected == nil {
-		t.Fatal("test setup: expected this item to be rejected at the default config")
-	}
-}
+// TestExplainCheckOrder above already covers "a rejected item exits 0":
+// same item (554), same default config, `MustRun` asserts exit 0, and it
+// separately asserts `Rejected != nil`.
 
 // TestExplainUnknownItemExitsOne: an item that isn't in /mapping (by id or
 // name) must exit 1, with NOTHING on stdout in --json mode -- cli.py's

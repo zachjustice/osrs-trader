@@ -19,10 +19,17 @@ func TestBacktestBogusSource(t *testing.T) {
 		t.Errorf("expected exit 1 for an unrecognized --source, got %d\nstdout:%s\nstderr:%s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
-	if !contains(res.Stdout, "--source must be") {
-		t.Errorf("expected the --source validation message, got:\n%s", res.Stdout)
+	// Loosened to a regex over the load-bearing parts (the flag name and the
+	// two valid values) rather than an exact contiguous substring -- there's
+	// no --json seam over this pre-config validation error, so a correctly
+	// behaving Go rewrite phrasing this differently (e.g. "source must be
+	// one of: api, db") must not fail here.
+	if !sourceValidationRe.MatchString(res.Stdout) {
+		t.Errorf("expected a --source validation message naming 'api' and 'db', got:\n%s", res.Stdout)
 	}
 }
+
+var sourceValidationRe = regexp.MustCompile(`(?i)--?source\b.*\bapi\b.*\bdb\b`)
 
 // TestBacktestDBCoverageTooShort: --source db needs
 // LOOKBACK_HOURS(24h) + horizon_hours(4h default) + sell_window_hours(36h
@@ -41,10 +48,16 @@ func TestBacktestDBCoverageTooShort(t *testing.T) {
 		t.Errorf("short DB coverage is an expected outcome, not an error -- expected exit 0, got %d\nstderr:%s",
 			res.ExitCode, res.Stderr)
 	}
-	if !contains(res.Stdout, "DB coverage too short") {
-		t.Errorf("expected the 'DB coverage too short' message, got:\n%s", res.Stdout)
+	// Loosened to a regex over the load-bearing parts (mentions coverage AND
+	// shortfall) rather than an exact contiguous substring -- no --json seam
+	// exists over this path, so a differently-worded but correct message
+	// (e.g. "insufficient DB coverage") must still pass.
+	if !dbCoverageShortRe.MatchString(res.Stdout) {
+		t.Errorf("expected a 'DB coverage too short' style message, got:\n%s", res.Stdout)
 	}
 }
+
+var dbCoverageShortRe = regexp.MustCompile(`(?i)coverage\b.*\b(too short|insufficient|not enough)\b`)
 
 var (
 	cyclesRe = regexp.MustCompile(`Cycles: (\d+)\s+GP/cycle: ([\d,-]+)\s+GP/hour: ([\d,-]+)`)
@@ -156,5 +169,74 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	first := traceLines[0]
 	if first[1] != "1787107500" || first[2] != "9731" {
 		t.Errorf("first trace line: got cycle=%s item=%s, want cycle=1787107500 item=9731 (baselined)", first[1], first[2])
+	}
+}
+
+var (
+	backtestCyclesRe    = regexp.MustCompile(`(?i)cycles:\s*([0-9,]+)`)
+	backtestMaxWindowRe = regexp.MustCompile(`(?i)max window ts reached:\s*([0-9]+)`)
+	backtestBuyTouchRe  = regexp.MustCompile(`(?i)buy touch:\s*predicted\s*([0-9]+)%\s*realized\s*([0-9]+)%`)
+)
+
+// TestBacktestAPISourceReplays covers `--source api`, the DEFAULT invocation
+// of a documented command (CLAUDE.md's Commands list has plain
+// `uv run flip backtest`), which had no test: only `--source db` and the
+// bogus-source case were covered.
+//
+// The fixture's 5m history spans only ~30.3h, and api mode walks the 5m
+// series for its cycle grid while requiring
+// LOOKBACK_HOURS(24) + horizon + sell_window of span. At the operator
+// defaults (4h + 36h = 64h) that gate always trips, so this test shortens
+// BOTH windows via their operator keys -- 24 + 1 + 4 = 29h, just inside the
+// fixture -- to exercise the actual replay rather than the bail-out branch.
+// (The 1h series is 364h deep and is NOT the cycle grid; api mode uses it
+// per-cycle for the round-trip/OU fallback, which is what earns that
+// fixture depth its place.)
+//
+// Assertions are deliberately structural: the cycle COUNT and the final
+// window timestamp pin that the Go port walked the same grid, and the
+// calibration percentages are only bounds-checked, because their exact
+// values depend on quantile arithmetic that the rewrite is explicitly
+// allowed to differ on (the ordering+tolerance parity bar).
+func TestBacktestAPISourceReplays(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	cfg := runBaseCfg()
+	horizon, sellWindow := 1.0, 4.0
+	cfg.HorizonHours = &horizon
+	cfg.SellWindowHours = &sellWindow
+	w.WriteConfig(t, cfg)
+
+	res := w.MustRun(t, fw.BaseURL(), runNow, "backtest", "--source", "api")
+
+	m := backtestCyclesRe.FindStringSubmatch(res.Stdout)
+	if m == nil {
+		t.Fatalf("expected a cycle count in the api-mode report, got:\n%s", res.Stdout)
+	}
+	if got := strings.ReplaceAll(m[1], ",", ""); got != "2" {
+		t.Errorf("api replay over the fixture's 5m span must produce exactly 2 cycles, got %s\n%s",
+			got, res.Stdout)
+	}
+
+	// The grid's last t0 is deterministic given FLIP_NOW and the fixture, so
+	// a port that walked a differently-aligned or differently-truncated grid
+	// lands somewhere else even if the cycle count coincidentally matches.
+	mw := backtestMaxWindowRe.FindStringSubmatch(res.Stdout)
+	if mw == nil {
+		t.Fatalf("expected a 'max window ts reached' line, got:\n%s", res.Stdout)
+	}
+	if mw[1] != "1787270400" {
+		t.Errorf("max window ts: got %s, want 1787270400 (5m-aligned end of the replay grid)", mw[1])
+	}
+
+	bt := backtestBuyTouchRe.FindStringSubmatch(res.Stdout)
+	if bt == nil {
+		t.Fatalf("expected a buy-touch calibration line, got:\n%s", res.Stdout)
+	}
+	for i, label := range []string{"predicted", "realized"} {
+		v := harness.MustParseInt(t, bt[i+1])
+		if v < 0 || v > 100 {
+			t.Errorf("buy touch %s must be a percentage in [0,100], got %d", label, v)
+		}
 	}
 }

@@ -2,7 +2,6 @@ package harness
 
 import (
 	"bytes"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,13 +16,9 @@ import (
 // Result is what one CLI invocation produced.
 type Result struct {
 	// Stdout/Stderr have ANSI escape sequences stripped -- assert on these.
-	Stdout string
-	Stderr string
-	// RawStdout/RawStderr keep the unmodified bytes, for a test that needs to
-	// assert on styling itself.
-	RawStdout string
-	RawStderr string
-	ExitCode  int
+	Stdout   string
+	Stderr   string
+	ExitCode int
 }
 
 // flipBin returns the command (as argv) to exec for the `flip` CLI, from
@@ -149,13 +144,7 @@ func formatNow(now float64) string {
 // to the wiki or cares about wall-clock-derived output.
 func (w *Workdir) Run(t *testing.T, apiBase string, now float64, args ...string) Result {
 	t.Helper()
-	return w.RunWithEnv(t, w.Env(apiBase, now), args...)
-}
-
-// RunWithEnv is Run with a caller-supplied environment, for cases that need
-// to add/override an env var (e.g. re-injecting FLIP_NOW mid-test).
-func (w *Workdir) RunWithEnv(t *testing.T, env []string, args ...string) Result {
-	t.Helper()
+	env := w.Env(apiBase, now)
 	bin := flipBin()
 	if len(bin) == 0 {
 		t.Fatalf("FLIP_BIN resolved to an empty command")
@@ -181,14 +170,11 @@ func (w *Workdir) RunWithEnv(t *testing.T, env []string, args ...string) Result 
 	// Strip styling before handing output to assertions. Even with
 	// FORCE_COLOR filtered and TERM=dumb, a future rich/typer version could
 	// still decide to style; a black-box test should assert on the text a
-	// human reads either way. RawStdout keeps the bytes for the rare case
-	// that wants them.
+	// human reads either way.
 	return Result{
-		Stdout:    StripANSI(stdout.String()),
-		Stderr:    StripANSI(stderr.String()),
-		RawStdout: stdout.String(),
-		RawStderr: stderr.String(),
-		ExitCode:  exitCode,
+		Stdout:   StripANSI(stdout.String()),
+		Stderr:   StripANSI(stderr.String()),
+		ExitCode: exitCode,
 	}
 }
 
@@ -210,9 +196,4 @@ func (w *Workdir) MustRun(t *testing.T, apiBase string, now float64, args ...str
 		t.Fatalf("flip %v exited %d\nstdout:\n%s\nstderr:\n%s", args, res.ExitCode, res.Stdout, res.Stderr)
 	}
 	return res
-}
-
-// String is a debug helper for Result.
-func (r Result) String() string {
-	return fmt.Sprintf("exit=%d stdout=%q stderr=%q", r.ExitCode, r.Stdout, r.Stderr)
 }

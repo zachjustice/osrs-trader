@@ -418,7 +418,7 @@ func politeSleep() {
 }
 
 func writeJSON(path string, v any) int {
-	b, err := json.MarshalIndent(v, "", "  ")
+	b, err := json.Marshal(v)
 	must(err)
 	must(os.WriteFile(path, b, 0o644))
 	return len(b)

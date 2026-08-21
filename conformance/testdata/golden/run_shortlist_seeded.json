@@ -1,0 +1,10 @@
+{
+  "_comment": "Baseline for TestRunShortlistGoldenSeeded -- same config/wiki/clock as run_shortlist.json, but market.db is seeded with the FULL testdata/market/five_minute.jsonl corpus (~74h of history, via w.SeedMarket(t, harness.LoadMarketJSONL(...))) before `flip run` executes. Seeding pushes every item with >=PREFILTER_MIN_HISTORY_HOURS (24h, flip/evaluate.py) of history onto the multi-hour persistence prefilter gate (`_multi_hour_gate`) instead of the single-snapshot fallback (`_one_hour_gate`) that run_shortlist.json's unseeded case exercises -- production always has a week of history, so THIS is the gate an operator actually runs under, and it admits a 5th item (Mind rune 558) that the fallback gate drops. Captured against the real Python `flip run --csv` at HEAD with FLIP_API_BASE pointed at the fake wiki (testdata/wiki), FLIP_NOW=1787273002, and config.yaml min_profit_per_slot:1000 min_net_margin:0.0 (defaults otherwise). Re-baseline by running `FLIP_BIN=\"uv run flip\" go test ./... -run TestRunShortlistGoldenSeeded -v` against a known-good Python `flip` and copying the printed CSV rows back into this file (id/order exact; numeric fields carry generous eps -- see ApproxEqual's doc comment). The prefilter line printed by this run must read 'Prefilter: 52 items → 12' (vs '→ 9' unseeded); a Go port that never wires up the store-backed multi-hour gate will print '→ 9' here and silently diverge from production forever.",
+  "rows": [
+    { "id": 555, "item": "Water rune", "buy": 5, "sell": 6, "qty": 28033, "net_unit": 1.0, "score": 3141 },
+    { "id": 892, "item": "Rune arrow", "buy": 42, "sell": 44, "qty": 11000, "net_unit": 2.0, "score": 1235 },
+    { "id": 557, "item": "Earth rune", "buy": 5, "sell": 6, "qty": 6369, "net_unit": 1.0, "score": 459 },
+    { "id": 12934, "item": "Zulrah's scales", "buy": 160, "sell": 165, "qty": 30000, "net_unit": 2.0, "score": 281 },
+    { "id": 558, "item": "Mind rune", "buy": 2, "sell": 3, "qty": 1111, "net_unit": 1.0, "score": 127 }
+  ]
+}

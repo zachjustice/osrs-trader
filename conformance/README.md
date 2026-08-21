@@ -85,10 +85,19 @@ immediately as a wrong prefilter count and a blown golden.
 - `testdata/plugin/` — `trades.json` variants (`happy.json`,
   `in_flight.json`, `malformed.json`, `partial_fill.json`) in the plugin's
   exact `{"trades":[{"id","name","h":{"sO":[...]}}]}` shape.
-- `testdata/golden/` — reserved for per-case expected shortlist/explain/grade
-  JSON, to be baselined against the Python implementation as each `*_test.go`
-  file is written (not yet populated — this harness phase only built the
-  machinery and the raw fixture corpus).
+- `testdata/golden/` — per-case expected shortlist/explain/grade JSON,
+  baselined against the Python implementation as each `*_test.go` file is
+  written. Holds `run_shortlist.json` (unseeded market.db, exercising the
+  prefilter's 1h single-snapshot fallback) and `run_shortlist_seeded.json`
+  (market.db pre-loaded via `SeedMarket`, exercising the store-backed
+  multi-hour persistence gate a real operator actually runs under); more get
+  added as cases are ported.
+- All `testdata/wiki/` JSON is stored **compact** (no indentation) — it is
+  machine-captured and never hand-edited, and pretty-printing it cost ~1.9MB.
+  `FakeWiki` serves these files as raw bytes, so formatting is invisible to
+  every test; `tools/capture` writes compact so re-captures stay small.
+  `testdata/plugin/` and `testdata/golden/` stay pretty-printed — those are
+  hand-maintained and meant to be read.
 - `tools/capture/` — the one-shot recorder (below).
 
 ## Re-running `tools/capture`

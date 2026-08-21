@@ -92,14 +92,34 @@ func TestConfigMissingFile(t *testing.T) {
 // file: `flip run` reaches past config loading and starts actually fetching
 // (it should NOT fail with a config-load exit before ever touching the
 // network). We point FLIP_API_BASE at a nonexistent local port to keep the
-// case fast and offline, then assert the failure mode is "network error",
-// not "config rejected" -- i.e. no "Unknown config keys" / "removed" text.
+// case offline, then assert the failure mode is "network error", not
+// "config rejected" -- i.e. no "Unknown config keys" / "removed" text.
+//
+// This is the suite's only "upstream down" coverage, and it was previously
+// under-asserting: it burned ~5s in the API client's real retry/backoff
+// (flip/api.py's `_get`: 3 attempts, sleeping 1.5s then 3s between them --
+// this is unavoidable here, since exercising the real failure path means
+// paying flip's own real backoff cost; there is no knob in conformance/ to
+// shorten it) but checked only the ABSENCE of two config-rejection strings,
+// never the exit code or that a real failure actually happened. A Go port
+// that silently swallowed the network error and printed an empty shortlist
+// (exit 0) would have passed the old assertions unchanged. Tightened here
+// to also require a nonzero exit and non-empty stderr -- proof the run
+// reached the network stage and failed loudly there, not that it silently
+// did nothing.
 func TestConfigEmptyFileDefaults(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteRawConfig(t, "   \n\n")
 	res := w.Run(t, "http://127.0.0.1:1", 1787273002, "run", "--no-journal")
 	if strings.Contains(res.Stderr, "Unknown config keys") || strings.Contains(res.Stderr, "no longer operator knobs") {
 		t.Errorf("empty config.yaml should apply defaults, not be rejected; stderr:\n%s", res.Stderr)
+	}
+	if res.ExitCode == 0 {
+		t.Errorf("an unreachable wiki API must fail the run (nonzero exit), not silently succeed; stdout:\n%s\nstderr:\n%s",
+			res.Stdout, res.Stderr)
+	}
+	if strings.TrimSpace(res.Stderr) == "" {
+		t.Error("expected some error output on stderr for an unreachable wiki API, got none")
 	}
 }
 

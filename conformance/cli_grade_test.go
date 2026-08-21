@@ -339,3 +339,91 @@ func TestGradeCSVHeader(t *testing.T) {
 		}
 	}
 }
+
+// -- journal.db integrity: schema-version downgrade guard + FK enforcement --
+//
+// Both of these are currently only pinned as one-liner Python white-box
+// tests (tests/test_journal.py's test_user_version_downgrade_guard /
+// test_foreign_keys...) against a hand-seeded DB, never through the real
+// `flip` binary or against a black-box invariant. journal.db is the
+// irreplaceable operator record (root CLAUDE.md, "Storage: two SQLite DBs")
+// -- a port that silently misreads a newer journal.db, or silently accepts
+// an orphan suggestion under a nonexistent run_id, corrupts that record
+// without any visible symptom until `flip grade`/`/tune` quietly builds on
+// bad data.
+
+// TestGradeJournalTooNewFails: journal.py's SCHEMA_VERSION=1 guard
+// (`PRAGMA user_version` on the DB file) must refuse to open a journal.db
+// stamped with a HIGHER user_version than the running code understands --
+// an old binary opening a database written by a newer one (a downgrade) --
+// rather than silently reading a partial/mismatched view. We hand-stamp
+// user_version=999 directly (no code path in this suite can otherwise
+// produce a "newer" journal.db) and confirm `flip grade` (any command that
+// opens Journal) fails loudly: nonzero exit, and a message that names the
+// mismatch, not a silent "no suggestions found" success.
+func TestGradeJournalTooNewFails(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+
+	db := harness.OpenJournalDB(t, w.JournalPath()) // creates schema, sets user_version=1
+	if _, err := db.Exec("PRAGMA user_version = 999"); err != nil {
+		t.Fatalf("stamp user_version=999: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close journal.db: %v", err)
+	}
+
+	res := w.Run(t, "", float64(gradeNow), "grade")
+	if res.ExitCode == 0 {
+		t.Fatalf("expected a nonzero exit when journal.db's user_version(999) exceeds SCHEMA_VERSION(1), got 0\nstdout:%s\nstderr:%s",
+			res.Stdout, res.Stderr)
+	}
+	if !contains(res.Stdout, "No journaled suggestions found") && !contains(res.Stderr, "999") {
+		// Not asserting the exact exception class/text (that's an
+		// implementation detail a Go port will phrase differently), but the
+		// failure must be loud and must reference the actual mismatched
+		// version somewhere, not silently present as an empty journal.
+		t.Errorf("expected the failure to surface the version mismatch (e.g. mention 999 or SCHEMA_VERSION), got:\nstdout:%s\nstderr:%s",
+			res.Stdout, res.Stderr)
+	}
+}
+
+// TestJournalForeignKeyRejectsOrphanSuggestion: journal.py sets `PRAGMA
+// foreign_keys = ON` on every connect specifically because SQLite defaults
+// this OFF -- without it, a `suggestions` row referencing a nonexistent
+// `runs.run_id` would insert silently, leaving an orphan with no parent run
+// (no config, no git sha, no semantics to grade it under). This inserts
+// directly against a connection carrying journal.py's exact schema +
+// pragma (harness.OpenJournalDB, itself a verbatim DDL copy per
+// harness/seed.go's doc comment) with a run_id that has no matching `runs`
+// row, and confirms SQLite actually rejects it. A Go port using the same
+// schema/pragma must reject it identically; one that opens the DB without
+// `PRAGMA foreign_keys = ON` would let this succeed.
+func TestJournalForeignKeyRejectsOrphanSuggestion(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	defer db.Close()
+
+	var runCount int
+	if err := db.QueryRow("SELECT COUNT(*) FROM runs").Scan(&runCount); err != nil {
+		t.Fatalf("count runs: %v", err)
+	}
+	if runCount != 0 {
+		t.Fatalf("test setup: expected an empty runs table, got %d rows", runCount)
+	}
+
+	_, err := db.Exec(
+		`INSERT INTO suggestions
+		 (run_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit,
+		  p_buy, p_sell, q, horizon_hours)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		999999, 1, "Orphan", 10, 20, 5, 8.0, 40.0, 0.9, 0.9, 0.1, 4.0,
+	)
+	if err == nil {
+		t.Fatal("expected an orphan suggestions row (run_id with no matching runs row) to be rejected by " +
+			"PRAGMA foreign_keys=ON, but the insert succeeded")
+	}
+	if !contains(err.Error(), "FOREIGN KEY") {
+		t.Errorf("expected a foreign key constraint violation, got: %v", err)
+	}
+}

@@ -32,7 +32,8 @@ func TestQuote503WithoutConfig(t *testing.T) {
 func TestQuote404UnknownItem(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
-	w.SeedMarket(t, harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl"))
+	// No SeedMarket: an item absent from /mapping 404s before market.db is
+	// ever consulted, so a fully-seeded market.db adds nothing to this case.
 	srv := w.StartServer(t, fw.BaseURL(), 1787273002.0, "--plugin-file", w.Path("no-such-plugin.json"))
 
 	status, _, err := srv.GetJSON("/api/quote/999999999")

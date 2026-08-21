@@ -31,6 +31,7 @@ from .evaluate import (
     Evaluation,
     ItemMeta,
     Latest,
+    SellAdvice,
     advise_holding,
     allocate,
     allocate_live,
@@ -309,6 +310,77 @@ def _print_shortlist(shortlist_pairs, sells, cfg: Config, live_summary: dict | N
         console.print(st)
 
 
+def _live_summary_to_json(live_summary: dict | None) -> dict | None:
+    if live_summary is None:
+        return None
+    return {
+        "open_offers": live_summary["open_offers"],
+        "committed_gold": live_summary["committed_gold"],
+        "remaining_gold": live_summary["remaining_gold"],
+        "remaining_slots": live_summary["remaining_slots"],
+    }
+
+
+def _shortlist_row_to_json(ev: Evaluation, q) -> dict:
+    """One shortlist row, in the `run --json` contract.
+
+    Machine-readable twin of `_print_shortlist`'s table below and of the
+    `--csv` writer -- the conformance suite (conformance/, the
+    cross-language contract for the Go rewrite) drives `run --json` as a
+    black box, so every fact the prose/table prints (the live budget
+    summary especially — see `_live_summary_to_json`) must also appear here.
+    """
+    return {
+        "item_id": ev.item.id,
+        "name": ev.item.name,
+        "buy": q.buy,
+        "sell": q.sell,
+        "qty": q.qty,
+        "full_flow": q.full_flow,
+        "capital": q.buy * q.qty,
+        "net_unit": q.net_unit,
+        "e_profit": q.e_profit,
+        "score": q.score,
+        "hold_h": q.rt.hold_h,
+        "half_life_h": ev.half_life_h,
+        "q": q.q,
+    }
+
+
+def _sell_advice_to_json(s: SellAdvice) -> dict:
+    """One held-position SELL row, in the `run --json` contract.
+
+    Machine-readable twin of `_print_shortlist`'s "SELL — held positions"
+    table. `no_data` items print "-" in every numeric column; the JSON keeps
+    the raw zeros and lets `no_data` carry that meaning, so a consumer never
+    has to parse a sentinel string.
+    """
+    return {
+        "item_id": s.id,
+        "name": s.name,
+        "qty": s.qty,
+        "avg_cost": s.avg_cost,
+        "ask": s.ask,
+        "net_unit": s.net_unit,
+        "p_fill_sell": s.p_fill_sell,
+        "underwater": bool(s.underwater),
+        "no_data": bool(s.no_data),
+    }
+
+
+def _run_to_json(evaluated: list[Evaluation], shortlist_pairs, cfg: Config,
+                  live_summary: dict | None, run_id: int | None,
+                  sells: list[SellAdvice] | None = None) -> dict:
+    return {
+        "evaluated": len(evaluated),
+        "passed": sum(1 for e in evaluated if e.rejected is None),
+        "live": _live_summary_to_json(live_summary),
+        "shortlist": [_shortlist_row_to_json(ev, q) for ev, q in shortlist_pairs if ev is not None],
+        "holdings": [_sell_advice_to_json(s) for s in (sells or [])],
+        "run_id": run_id,
+    }
+
+
 @app.command()
 def run(
     config: str = typer.Option(None, "--config", "-c", help="YAML config file (default: config.yaml if present)"),
@@ -322,6 +394,7 @@ def run(
                                     "still free after your currently open GE offers (from the "
                                     "RuneLite plugin's offer history), instead of the default "
                                     "browse leaderboard."),
+    json_output: bool = typer.Option(False, "--json", help="Print one JSON object instead of the Rich report"),
 ):
     """Produce the ranked flip shortlist for this cycle."""
     cfg = _config(config, gold, slots, members)
@@ -329,20 +402,27 @@ def run(
     live_summary = None
     if live:
         remaining_gold, remaining_slots, live_summary = _live_remaining(cfg)
-        console.print(
-            f"[dim]Live: {live_summary['open_offers']} GE offer(s) open, "
-            f"{_fmt_gp(live_summary['committed_gold'])} committed -> "
-            f"{_fmt_gp(remaining_gold)} / {remaining_slots} slots free.[/dim]")
+        if not json_output:
+            console.print(
+                f"[dim]Live: {live_summary['open_offers']} GE offer(s) open, "
+                f"{_fmt_gp(live_summary['committed_gold'])} committed -> "
+                f"{_fmt_gp(remaining_gold)} / {remaining_slots} slots free.[/dim]")
         if remaining_slots == 0:
-            console.print("[yellow]No GE slots free — every slot is already in an open offer.[/yellow]")
+            if json_output:
+                print(json.dumps(_run_to_json([], [], cfg, live_summary, run_id=None)))
+            else:
+                console.print("[yellow]No GE slots free — every slot is already in an open offer.[/yellow]")
             raise typer.Exit()
     evaluated, shortlist_pairs, sells = asyncio.run(_run_pipeline(
-        cfg, log=console.print, remaining_gold=remaining_gold, remaining_slots=remaining_slots,
+        cfg, log=None if json_output else console.print, remaining_gold=remaining_gold,
+        remaining_slots=remaining_slots,
         recent_buys=live_summary["recent_buys"] if live_summary is not None else None))
-    console.print(f"[dim]Evaluated {len(evaluated)} items; "
-                  f"{sum(1 for e in evaluated if e.rejected is None)} passed filters.[/dim]")
-    _print_shortlist(shortlist_pairs, sells, cfg, live_summary=live_summary)
+    if not json_output:
+        console.print(f"[dim]Evaluated {len(evaluated)} items; "
+                      f"{sum(1 for e in evaluated if e.rejected is None)} passed filters.[/dim]")
+        _print_shortlist(shortlist_pairs, sells, cfg, live_summary=live_summary)
 
+    run_id = None
     if journal and shortlist_pairs:
         run_id = int(clock.now())
         # The shortlist is a browse leaderboard of up to shortlist_size rows, but
@@ -363,9 +443,10 @@ def run(
                  "expected_hold_h": q.rt.hold_h}
                 for ev, q in journaled if ev is not None
             ])
-        console.print(f"[dim]Journaled {len(journaled)} suggestions (run_id={run_id}); "
-                      f"grade after {cfg.horizon_hours:g}h with `flip grade`.[/dim]")
-        _print_calibration_footer(cfg)
+        if not json_output:
+            console.print(f"[dim]Journaled {len(journaled)} suggestions (run_id={run_id}); "
+                          f"grade after {cfg.horizon_hours:g}h with `flip grade`.[/dim]")
+            _print_calibration_footer(cfg)
 
     if csv_out:
         with Path(csv_out).open("w", newline="") as f:
@@ -389,7 +470,11 @@ def run(
                             round(ev.half_life_h, 2) if ev.half_life_h else "",
                             round(ev.drift_per_horizon, 1) if ev.drift_per_horizon is not None else "",
                             q.q, _wiki_url(ev.item.id)])
-        console.print(f"[dim]Wrote {csv_out}[/dim]")
+        if not json_output:
+            console.print(f"[dim]Wrote {csv_out}[/dim]")
+
+    if json_output:
+        print(json.dumps(_run_to_json(evaluated, shortlist_pairs, cfg, live_summary, run_id, sells)))
 
 
 def _config_as_dict(cfg: Config) -> dict:

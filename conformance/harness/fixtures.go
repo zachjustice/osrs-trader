@@ -1,6 +1,9 @@
 package harness
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strconv"
+)
 
 // Fixture builders ported verbatim (in shape) from tests/conftest.py's
 // plugin_offer / plugin_json / offer_row, so the Python white-box suite and
@@ -83,29 +86,7 @@ func PluginJSON(items []TradeOffers) []byte {
 }
 
 func itemDefaultName(id int) string {
-	return "Item " + itoa(id)
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
+	return "Item " + strconv.Itoa(id)
 }
 
 // OfferRowOpts are the optional fields on OfferRow.

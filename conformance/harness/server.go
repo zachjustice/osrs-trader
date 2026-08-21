@@ -151,23 +151,3 @@ func (s *Server) doWithBody(method, path string, payload any) (int, []byte, erro
 	}
 	return resp.StatusCode, respBody, nil
 }
-
-// PostRaw POSTs raw bytes with the given content-type -- for malformed-JSON
-// cases the typed PostJSON can't express.
-func (s *Server) PostRaw(path, contentType string, raw []byte) (int, []byte, error) {
-	req, err := http.NewRequest(http.MethodPost, s.BaseURL+path, bytes.NewReader(raw))
-	if err != nil {
-		return 0, nil, err
-	}
-	req.Header.Set("Content-Type", contentType)
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return resp.StatusCode, nil, err
-	}
-	return resp.StatusCode, body, nil
-}

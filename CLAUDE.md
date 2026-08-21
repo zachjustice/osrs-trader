@@ -107,7 +107,7 @@ quantile math will legitimately differ in the last bits.
 
 Three env seams exist ONLY to make that suite hermetic, and the Go port must
 honor them: `FLIP_API_BASE` (wiki base URL), `FLIP_NOW` (freezes
-`flip.clock.now()`), and `--json` on `explain`/`grade`/`collect --status`.
+`flip.clock.now()`), and `--json` on `run`/`explain`/`grade`/`collect --status`.
 They are deliberately environment/flag-level, not config keys — Rule 4 ("no
 new knobs") still holds. When you change CLI output, HTTP response shapes, or
 filter semantics, update `conformance/` in the same change: that is the file
