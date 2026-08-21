@@ -131,10 +131,10 @@ public class FlipCopilotPanel extends PluginPanel
 		"This is the gold one Grand Exchange slot makes in one hour. The tool ranks items by this number. "
 			+ "You have only 8 slots, so the slots limit you, not the gold.");
 
-	private final StatRow instaBuy = StatRow.of("Insta buy",
-		"This is the price you pay if you buy the item now. The wiki reports this price.");
 	private final StatRow instaSell = StatRow.of("Insta sell",
 		"This is the price you get if you sell the item now. The wiki reports this price.");
+	private final StatRow instaBuy = StatRow.of("Insta buy",
+		"This is the price you pay if you buy the item now. The wiki reports this price.");
 	private final StatRow lastBuy = StatRow.of("Last buy",
 		"This is the price you paid the last time you bought this item.");
 	private final StatRow lastSell = StatRow.of("Last sell",
@@ -591,7 +591,11 @@ public class FlipCopilotPanel extends PluginPanel
 		card.add(Box.createVerticalStrut(8));
 		card.add(sectionHeader("Wiki, right now",
 			"These are the last prices the item traded at. The OSRS wiki reports them. They are not the tool's suggestion."));
-		card.add(group(instaBuy, instaSell));
+		// Low price first, then high -- the same order as "Buy at" over "Sell
+		// at" above and as the Spread Rail's left-to-right run, so a price
+		// never changes sides as the eye moves down the card. Insta sell is
+		// the low one: it is what a buyer will pay you right now.
+		card.add(group(instaSell, instaBuy));
 		card.add(Box.createVerticalStrut(8));
 		card.add(sectionHeader("Your trades",
 			"These are your own last offers for this item. The plugin reads them from your offer history."));
