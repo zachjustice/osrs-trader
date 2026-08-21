@@ -1,0 +1,36 @@
+{
+  "trades": [
+    {
+      "id": 4151,
+      "name": "Abyssal whip",
+      "h": {
+        "sO": [
+          {
+            "uuid": "partial-4151-buy-1",
+            "id": 4151,
+            "b": true,
+            "p": 1500000,
+            "t": 1787270000000,
+            "cQIT": 6,
+            "tQIT": 10,
+            "s": 0,
+            "st": "CANCELLED_BUY",
+            "tradeStartedAt": 1787269800000
+          },
+          {
+            "uuid": "partial-4151-sell-1",
+            "id": 4151,
+            "b": false,
+            "p": 1550000,
+            "t": 1787270400000,
+            "cQIT": 4,
+            "tQIT": 6,
+            "s": 1,
+            "st": "CANCELLED_SELL",
+            "tradeStartedAt": 1787270100000
+          }
+        ]
+      }
+    }
+  ]
+}

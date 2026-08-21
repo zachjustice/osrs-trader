@@ -106,7 +106,15 @@ CREATE TABLE IF NOT EXISTS flip_overrides (
 ) WITHOUT ROWID;
 """
 
-SCHEMA = RUNS_SCHEMA + SUGGESTIONS_SCHEMA + GE_OFFERS_SCHEMA + FLIP_OVERRIDES_SCHEMA
+NOTIFIED_FILLS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS notified_fills (
+    uuid          TEXT PRIMARY KEY,
+    notified_at   INTEGER NOT NULL
+) WITHOUT ROWID;
+"""
+
+SCHEMA = (RUNS_SCHEMA + SUGGESTIONS_SCHEMA + GE_OFFERS_SCHEMA + FLIP_OVERRIDES_SCHEMA
+          + NOTIFIED_FILLS_SCHEMA)
 
 # Columns in `suggestions`, in insert order -- also the column set copied
 # byte-for-byte (Rule 6) from the old market.db `suggestions` table during

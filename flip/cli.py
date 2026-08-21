@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import json
 import subprocess
-import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,6 +23,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from . import clock
 from .api import ApiClient
 from .config import Config, load_config
 from .evaluate import (
@@ -101,7 +102,7 @@ def _live_remaining(cfg: Config, journal_path: str | None = None,
     with OfferStore(journal_path or cfg.journal_path) as store:
         import_offers(store, live_path=live_path, backup_path=backup_path)
         offers = store.all_offers()  # ordered most-recent-first (COALESCE completed/posted)
-        since_ms = int((time.time() - BUY_LIMIT_WINDOW_HOURS * 3600) * 1000)
+        since_ms = int((clock.now() - BUY_LIMIT_WINDOW_HOURS * 3600) * 1000)
         recent_buys = store.recent_buy_qty_by_item(since_ms)
     # A physical GE slot holds ONE offer at a time; the plugin assigns each
     # offer in that slot its own uuid and only ever reaches a terminal state
@@ -177,7 +178,7 @@ async def _run_pipeline(cfg: Config, log: Callable[[str], None] | None = None,
         fetch_ids = list({c["id"] for c in candidates_meta} | set(holding_ids))
         series = await api.fetch_all_timeseries(client, fetch_ids)
 
-    now = time.time()
+    now = clock.now()
     evaluated: list[Evaluation] = []
     for item in candidates_meta:
         s = series.get(item["id"])
@@ -343,7 +344,7 @@ def run(
     _print_shortlist(shortlist_pairs, sells, cfg, live_summary=live_summary)
 
     if journal and shortlist_pairs:
-        run_id = int(time.time())
+        run_id = int(clock.now())
         # The shortlist is a browse leaderboard of up to shortlist_size rows, but
         # the operator only runs ~n_slots of them. Journal just the top n_slots so
         # `flip grade`'s calibration sample reflects the executable subset, not
@@ -439,7 +440,7 @@ async def _evaluate_item(item_key: str, cfg: Config) -> Evaluation | None:
     if not s:
         return None
 
-    now = time.time()
+    now = clock.now()
     s5m = MarketSeries.from_api(s["5m"], 300)
     s1h_api = MarketSeries.from_api(s["1h"], 3600)
     s1h = s1h_api if len(s1h_api) else s5m.to_1h()
@@ -454,6 +455,51 @@ async def _evaluate_item(item_key: str, cfg: Config) -> Evaluation | None:
     return evaluate(meta, s5m, s1h, live, cfg, now=now)
 
 
+def _evaluation_to_json(ev: Evaluation) -> dict:
+    """Serialize an `Evaluation` to the `explain --json` contract.
+
+    Machine-readable twin of `explain`'s Rich printout below -- the
+    conformance suite (conformance/, the cross-language contract for the Go
+    rewrite) drives `explain --json` as a black box, so every field the
+    prose prints must also appear here, by the exact names given in the
+    approved plan.
+    """
+    best = None
+    if ev.best is not None:
+        b = ev.best
+        best = {
+            "q": b.q,
+            "buy": b.buy,
+            "sell": b.sell,
+            "qty": b.qty,
+            "net_unit": b.net_unit,
+            "e_profit": b.e_profit,
+            "score": b.score,
+            "slot_hours": b.slot_hours,
+            "hold_h": b.rt.hold_h,
+            "p_buy": {"p": b.p_buy.p, "lcb": b.p_buy.lcb, "n_eff": b.p_buy.n_eff},
+            "p_sell": {"p": b.rt.est.p, "lcb": b.rt.est.lcb, "n_eff": b.rt.est.n_eff},
+        }
+    return {
+        "item": {
+            "id": ev.item.id,
+            "name": ev.item.name,
+            "limit": ev.item.limit,
+            "members": ev.item.members,
+        },
+        "coverage_bid": ev.coverage_bid,
+        "coverage_ask": ev.coverage_ask,
+        "ou_source": ev.ou_source,
+        # bool(...): some checks pass a numpy bool_ (from a numpy comparison
+        # upstream in evaluate()), which stdlib json can't serialize even
+        # though it prints identically to a real bool.
+        "checks": [{"name": c.name, "passed": bool(c.passed), "detail": c.detail} for c in ev.checks],
+        "best": best,
+        "drift_per_horizon": ev.drift_per_horizon,
+        "rejected": ev.rejected,
+    }
+
+
 @app.command()
 def explain(
     item: str = typer.Argument(help="Item name (exact, case-insensitive) or id"),
@@ -461,6 +507,7 @@ def explain(
     gold: int = typer.Option(None),
     slots: int = typer.Option(None),
     members: bool = typer.Option(None),
+    json_output: bool = typer.Option(False, "--json", help="Print one JSON object instead of the Rich report"),
 ):
     """Show every filter's pass/fail and the fitted levels for one item.
 
@@ -472,8 +519,16 @@ def explain(
     async def _explain():
         ev = await _evaluate_item(item, cfg)
         if ev is None:
-            console.print(f"[red]Item not found in /mapping, or its timeseries fetch failed: {item!r}[/red]")
+            # No stdout at all in --json mode on failure -- a caller parsing
+            # JSON must never have to distinguish "valid empty object" from
+            # "not found" by content; the nonzero exit code is the signal.
+            if not json_output:
+                console.print(f"[red]Item not found in /mapping, or its timeseries fetch failed: {item!r}[/red]")
             raise typer.Exit(1)
+
+        if json_output:
+            print(json.dumps(_evaluation_to_json(ev)))
+            return
 
         console.print(f"[bold]{ev.item.name}[/bold] (id {ev.item.id}, limit {ev.item.limit:,}) "
                       f"— {_wiki_url(ev.item.id)}")
@@ -530,7 +585,7 @@ COLLECT_BACKFILL_HOURS = 24.0
 async def _collect(cfg: Config, backfill_hours: float):
     from .store import MIN_WINDOW_ROWS
 
-    latest = latest_completed_window(time.time())
+    latest = latest_completed_window(clock.now())
     with MarketStore(cfg.db_path) as store:
         start = int(latest - backfill_hours * 3600)
         gaps = [
@@ -595,17 +650,34 @@ async def _collect(cfg: Config, backfill_hours: float):
         )
 
 
-def _print_status(cfg: Config):
+def _status_summary(cfg: Config) -> dict:
+    """The facts behind `collect --status`, gathered once and shared by both
+    the Rich printout and `--json` so the two can never disagree.
+
+    `gaps_24h` is always a fixed last-24h window -- distinct from the prose
+    line's `COLLECT_BACKFILL_HOURS` gap count -- because it must match what
+    `--strict` actually gates on (also a fixed 24h window, below).
+    """
     from .store import MIN_WINDOW_ROWS
 
     with MarketStore(cfg.db_path) as store:
         summary = store.derived_coverage_summary()
-        latest = latest_completed_window(time.time())
-        start = int(latest - COLLECT_BACKFILL_HOURS * 3600)
-        gap_count = len(store.derived_missing_windows(start, latest, MIN_WINDOW_ROWS)) if summary["first_ts"] else (
-            len(range(start, latest + 1, BUCKET_SECONDS))
+        latest = latest_completed_window(clock.now())
+        start_backfill = int(latest - COLLECT_BACKFILL_HOURS * 3600)
+        gap_count = (
+            len(store.derived_missing_windows(start_backfill, latest, MIN_WINDOW_ROWS))
+            if summary["first_ts"] else len(range(start_backfill, latest + 1, BUCKET_SECONDS))
         )
+        start_24h = int(latest - 24 * 3600)
+        gaps_24h = (
+            len(store.derived_missing_windows(start_24h, latest, MIN_WINDOW_ROWS))
+            if summary["first_ts"] else len(range(start_24h, latest + 1, BUCKET_SECONDS))
+        )
+    return {**summary, "gap_count": gap_count, "gaps_24h": gaps_24h}
 
+
+def _print_status(cfg: Config):
+    summary = _status_summary(cfg)
     if summary["first_ts"] is None:
         console.print("[yellow]No windows collected yet.[/yellow]")
         return
@@ -616,8 +688,20 @@ def _print_status(cfg: Config):
         f"First window: {first_dt.isoformat()}  Last window: {last_dt.isoformat()}\n"
         f"Windows: {summary['window_count']:,} / {summary['expected_window_count']:,} "
         f"({summary['coverage']:.1%} coverage)  Rows: {summary['row_count']:,}\n"
-        f"Gaps in last {COLLECT_BACKFILL_HOURS:g}h: {gap_count:,}"
+        f"Gaps in last {COLLECT_BACKFILL_HOURS:g}h: {summary['gap_count']:,}"
     )
+
+
+def _status_to_json(summary: dict) -> dict:
+    return {
+        "first_ts": summary["first_ts"],
+        "last_ts": summary["last_ts"],
+        "windows": summary["window_count"],
+        "windows_expected": summary["expected_window_count"],
+        "coverage": summary["coverage"],
+        "rows": summary["row_count"],
+        "gaps_24h": summary["gaps_24h"],
+    }
 
 
 @app.command()
@@ -626,28 +710,66 @@ def collect(
     backfill_hours: float = typer.Option(None, help="Backfill horizon override (hours)"),
     status: bool = typer.Option(False, "--status", help="Print coverage and exit; no network"),
     strict: bool = typer.Option(False, "--strict", help="Exit 1 if last 24h has gaps (with --status)"),
+    json_output: bool = typer.Option(False, "--json", help="Print one JSON object instead of the Rich report (with --status)"),
 ):
     """Snapshot the full-market /5m endpoint into the local DB, backfilling
     gaps. Coverage/missing-window detection is DERIVED from `five_minute`
     directly (divergence #8, plans/rewrite.md) -- no `collected_windows`
     bookkeeping."""
-    from .store import MIN_WINDOW_ROWS
-
     cfg = _config(config, None, None, None)
     backfill = backfill_hours if backfill_hours is not None else COLLECT_BACKFILL_HOURS
 
     if status:
-        _print_status(cfg)
-        if strict:
-            with MarketStore(cfg.db_path) as store:
-                latest = latest_completed_window(time.time())
-                start = int(latest - 24 * 3600)
-                gaps = len(store.derived_missing_windows(start, latest, MIN_WINDOW_ROWS))
-                if gaps > 0:
-                    raise typer.Exit(1)
+        summary = _status_summary(cfg)
+        if json_output:
+            print(json.dumps(_status_to_json(summary)))
+        else:
+            _print_status(cfg)
+        if strict and summary["gaps_24h"] > 0:
+            raise typer.Exit(1)
         return
 
     asyncio.run(_collect(cfg, backfill))
+
+
+def _graded_row_to_json(g) -> dict:
+    """One graded suggestion, in the same 19 fields/names as the `--csv`
+    writer below -- kept in lockstep with it deliberately (see
+    `_evaluation_to_json`'s docstring) since both are read by the
+    conformance suite (conformance/, the cross-language contract for the Go
+    rewrite)."""
+    s = g.sug
+    realized_hold = (
+        round((g.sell_touch_ts - g.buy_touch_ts) / 3600.0, 2)
+        if g.buy_touch_ts is not None and g.sell_touch_ts is not None else None)
+    return {
+        "run_ts": s["run_ts"], "item": s["name"], "id": s["item_id"],
+        "buy": s["buy_price"], "sell": s["sell_price"], "qty": s["qty"],
+        "status": g.status, "p_buy": s["p_buy"], "p_sell": s["p_sell"],
+        "p_buy_lcb": s.get("p_buy_lcb"), "p_sell_lcb": s.get("p_sell_lcb"),
+        "ess_buy": s.get("ess_buy"), "ess_sell": s.get("ess_sell"),
+        "sell_window_hours": s.get("sell_window_hours"),
+        "expected_hold_h": s.get("expected_hold_h"),
+        "realized_hold_h": realized_hold,
+        "e_profit": round(s["e_profit"]), "realized_profit": round(g.realized_profit),
+        "coverage": round(g.coverage, 3),
+    }
+
+
+def _calibration_to_json(sem: int, summ: dict) -> dict:
+    return {
+        "semantics": sem,
+        "scored": summ["n"],
+        "no_data": summ["no_data"],
+        "p_buy_pred": summ["pred_p_buy"],
+        "p_buy_real": summ["real_p_buy"],
+        "p_sell_pred": summ["pred_p_sell"],
+        "p_sell_real": summ["real_p_sell"],
+        "hold_pred": summ["pred_hold_h"],
+        "hold_real": summ["real_hold_h"],
+        "profit_expected": summ["expected_profit"],
+        "profit_realized": summ["realized_profit"],
+    }
 
 
 @app.command()
@@ -655,6 +777,7 @@ def grade(
     config: str = typer.Option(None, "--config", "-c", help="YAML config file (default: config.yaml if present)"),
     since_hours: float = typer.Option(None, help="Only grade runs from the last N hours"),
     csv_out: str = typer.Option(None, "--csv", help="Also write per-suggestion grades to CSV"),
+    json_output: bool = typer.Option(False, "--json", help="Print one JSON object instead of the Rich report"),
 ):
     """Score past journaled suggestions against collected 5m data.
 
@@ -669,7 +792,25 @@ def grade(
     cfg = _config(config, None, None, None)
     graded, pending = grade_all(cfg, since_hours=since_hours)
     if not graded and not pending:
-        console.print("[yellow]No journaled suggestions found. Run `flip run` first.[/yellow]")
+        if json_output:
+            # Still a valid, complete JSON object -- exit 0 either way, since
+            # "no suggestions yet" is not an error condition.
+            print(json.dumps({"rows": [], "calibration": [], "pending": 0}))
+        else:
+            console.print("[yellow]No journaled suggestions found. Run `flip run` first.[/yellow]")
+        return
+
+    if json_output:
+        by_sem = calibration_by_semantics(graded, cfg)
+        calibration = [
+            _calibration_to_json(sem, summ)
+            for sem, summ in sorted(by_sem.items()) if summ["n"]
+        ]
+        print(json.dumps({
+            "rows": [_graded_row_to_json(g) for g in graded],
+            "calibration": calibration,
+            "pending": len(pending),
+        }))
         return
 
     status_style = {"filled": "green", "buy_only": "yellow",

@@ -46,6 +46,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from .. import clock
 from ..tax import DEFAULT_EXEMPT_IDS, TAX_CAP_PER_ITEM, TAX_MIN_PRICE, TAX_RATE, ge_tax
 
 # States whose qty_filled is a real, completed fill that participates.
@@ -561,8 +562,14 @@ def _local_day_key(ms: int) -> str:
 
 def _today_end_ms() -> int:
     """Epoch ms for the current server-local moment (used as an open range's
-    upper zero-fill boundary -- resolves to today's local calendar day)."""
-    return int(datetime.now().timestamp() * 1000)
+    upper zero-fill boundary -- resolves to today's local calendar day).
+
+    Routed through `clock.now()` (not `datetime.now()`) so `FLIP_NOW` freezes
+    it for the conformance suite -- both resolve to the same epoch value,
+    since `datetime.now().timestamp()` is just the local wall clock read
+    back out as epoch seconds.
+    """
+    return int(clock.now() * 1000)
 
 
 def _day_key_to_ms(day_key: str) -> int:

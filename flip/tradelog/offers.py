@@ -23,8 +23,10 @@ import json
 import sqlite3
 from pathlib import Path
 
+from .. import clock
 from ..journal import FLIP_OVERRIDES_SCHEMA as OVERRIDE_SCHEMA
 from ..journal import GE_OFFERS_SCHEMA as SCHEMA
+from ..journal import NOTIFIED_FILLS_SCHEMA
 
 DEFAULT_LIVE_PATH = "~/.runelite/flipcopilot/trades.json"
 DEFAULT_BACKUP_PATH = "~/.runelite/flipcopilot/trades.backup.json"
@@ -81,9 +83,14 @@ class _SqliteStore:
 
 
 class OfferStore(_SqliteStore):
-    """Owns the `ge_offers` table in the journal.db SQLite file."""
+    """Owns the `ge_offers` table in the journal.db SQLite file.
 
-    _schema = SCHEMA
+    Also owns `notified_fills` (probable-fill desktop-notification dedup,
+    `notify.py`) -- it's a small sidecar table keyed off `ge_offers.uuid`,
+    not worth a third store class for.
+    """
+
+    _schema = SCHEMA + NOTIFIED_FILLS_SCHEMA
 
     def upsert_offers(self, offers: list[dict], imported_at: int) -> int:
         """Upsert by uuid. Returns the number of offers processed."""
@@ -137,6 +144,41 @@ class OfferStore(_SqliteStore):
         )
         cols = [c[0] for c in cur.description]
         return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+    def open_offers(self) -> list[dict]:
+        """Offers whose last-observed state is non-terminal (`BUYING`/
+        `SELLING`) -- i.e. still open as of the last event the plugin
+        actually saw. If the client logged out while the offer was live,
+        this row never gets updated to its terminal state, so this is the
+        "still open, last we knew" set `notify.py` polls for a probable-fill
+        check against `market.db`'s realized price/volume."""
+        cur = self.conn.execute(
+            """SELECT uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,
+                      slot, state, completed_at_ms, posted_at_ms, imported_at
+               FROM ge_offers
+               WHERE state IN ('BUYING', 'SELLING')"""
+        )
+        cols = [c[0] for c in cur.description]
+        return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+    def already_notified(self, uuids: list[str]) -> set[str]:
+        """Subset of `uuids` a probable-fill notification has already fired
+        for -- `notify.py`'s guard against re-notifying the same offer every
+        scheduler tick until its terminal state actually lands."""
+        if not uuids:
+            return set()
+        placeholders = ",".join("?" * len(uuids))
+        cur = self.conn.execute(
+            f"SELECT uuid FROM notified_fills WHERE uuid IN ({placeholders})", uuids
+        )
+        return {row[0] for row in cur.fetchall()}
+
+    def mark_notified(self, uuid: str, notified_at: int) -> None:
+        self.conn.execute(
+            "INSERT OR IGNORE INTO notified_fills (uuid, notified_at) VALUES (?, ?)",
+            (uuid, notified_at),
+        )
+        self.conn.commit()
 
     def recent_buy_qty_by_item(self, since_ms: int) -> dict[int, int]:
         """Units actually bought (`qty_filled`) per item since `since_ms`
@@ -332,10 +374,8 @@ def import_offers(
     install (no trades yet, or a player who just added the plugin) has
     neither file, and that must not be an error.
     """
-    import time
-
     if imported_at is None:
-        imported_at = int(time.time())
+        imported_at = int(clock.now())
 
     total = 0
     if backup_path:

@@ -87,7 +87,31 @@ uv run flip web                          # trade-log SPA + API on data/journal.d
 uv run pytest                            # full test suite
 uv run pytest tests/test_evaluate.py     # single file
 uv run pytest tests/test_evaluate.py::test_name -q   # single test
+
+cd conformance && go test ./...          # black-box conformance suite
 ```
+
+## Two test suites, two jobs
+
+`tests/` is the **Python white-box suite**: it imports `flip.*`, monkeypatches
+internals, and drives the server with `fastapi.testclient.TestClient`. It is
+the day-to-day safety net for the Python implementation and dies with it.
+
+`conformance/` is the **cross-language contract**, added for the Go rewrite. It
+is a separate Go module that execs a `flip` binary (`FLIP_BIN`, default
+`uv run flip`) and speaks HTTP to a real `flip web` subprocess — never a Python
+import. Point `FLIP_BIN` at the Go binary and the same suite is the rewrite's
+acceptance gate. Parity bar is **ordering + tolerance**, not byte-equality:
+item IDs and their order must match, numerics within an epsilon, because Go's
+quantile math will legitimately differ in the last bits.
+
+Three env seams exist ONLY to make that suite hermetic, and the Go port must
+honor them: `FLIP_API_BASE` (wiki base URL), `FLIP_NOW` (freezes
+`flip.clock.now()`), and `--json` on `explain`/`grade`/`collect --status`.
+They are deliberately environment/flag-level, not config keys — Rule 4 ("no
+new knobs") still holds. When you change CLI output, HTTP response shapes, or
+filter semantics, update `conformance/` in the same change: that is the file
+the rewrite is being graded against.
 
 ## Web frontend
 `flip web`)

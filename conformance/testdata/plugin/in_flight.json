@@ -1,0 +1,44 @@
+{
+  "trades": [
+    {
+      "id": 9731,
+      "name": "Mind shield",
+      "h": {
+        "sO": [
+          {
+            "uuid": "inflight-9731-buying-1",
+            "id": 9731,
+            "b": true,
+            "p": 350,
+            "t": null,
+            "cQIT": 0,
+            "tQIT": 2,
+            "s": 0,
+            "st": "BUYING",
+            "tradeStartedAt": 1787272900000
+          }
+        ]
+      }
+    },
+    {
+      "id": 13190,
+      "name": "Old school bond",
+      "h": {
+        "sO": [
+          {
+            "uuid": "inflight-13190-selling-1",
+            "id": 13190,
+            "b": false,
+            "p": 5200000,
+            "t": null,
+            "cQIT": 0,
+            "tQIT": 1,
+            "s": 4,
+            "st": "SELLING",
+            "tradeStartedAt": 1787272950000
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+{
+  "trades": [
+    {
+      "id": 555,
+      "name": "Water rune",
+      "h": {
+        "sO": [
+          {
+            "b": true,
+            "p": 3,
+            "t": 1787270000000,
+            "cQIT": 1000,
+            "tQIT": 1000,
+            "s": 0,
+            "st": "BOUGHT"
+          },
+          {
+            "uuid": "malformed-555-badprice",
+            "id": 555,
+            "b": true,
+            "p": "not-a-number",
+            "t": 1787270100000,
+            "cQIT": 1000,
+            "tQIT": 1000,
+            "s": 1,
+            "st": "BOUGHT"
+          },
+          {
+            "uuid": "malformed-555-good",
+            "id": 555,
+            "b": true,
+            "p": 3,
+            "t": 1787270200000,
+            "cQIT": 1000,
+            "tQIT": 1000,
+            "s": 2,
+            "st": "BOUGHT",
+            "tradeStartedAt": 1787270100000
+          }
+        ]
+      }
+    },
+    {
+      "id": 556,
+      "name": "Air rune",
+      "h": {
+        "sO": []
+      }
+    }
+  ]
+}

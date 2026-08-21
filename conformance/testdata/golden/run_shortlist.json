@@ -1,0 +1,9 @@
+{
+  "_comment": "Baseline for TestRunShortlistGolden. Captured against the real Python `flip run --csv` at HEAD, run with FLIP_API_BASE pointed at the fake wiki (testdata/wiki), FLIP_NOW=1787273002 (testdata/wiki/meta.json captured_at), and config.yaml min_profit_per_slot:1000 min_net_margin:0.0 (defaults otherwise: gold 50M, 8 slots, horizon 4h, sell_window 36h, members true). Re-baseline by running `FLIP_BIN=\"uv run flip\" go test ./... -run TestRunShortlistGolden -v` against a known-good Python `flip` and copying the printed CSV rows back into this file (id/order exact; numeric fields carry generous eps since the Go rewrite's quantile/estimator math will legitimately differ in the last few digits -- see ApproxEqual's doc comment).",
+  "rows": [
+    { "id": 555, "item": "Water rune", "buy": 5, "sell": 6, "qty": 28033, "net_unit": 1.0, "score": 3141 },
+    { "id": 892, "item": "Rune arrow", "buy": 42, "sell": 44, "qty": 11000, "net_unit": 2.0, "score": 1235 },
+    { "id": 557, "item": "Earth rune", "buy": 5, "sell": 6, "qty": 6369, "net_unit": 1.0, "score": 459 },
+    { "id": 12934, "item": "Zulrah's scales", "buy": 160, "sell": 165, "qty": 30000, "net_unit": 2.0, "score": 281 }
+  ]
+}

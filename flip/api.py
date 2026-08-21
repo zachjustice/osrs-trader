@@ -5,12 +5,19 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import time
 from pathlib import Path
 
 import httpx
 
-BASE = "https://prices.runescape.wiki/api/v1/osrs"
+# FLIP_API_BASE is a test seam: the black-box conformance suite (conformance/,
+# the cross-language contract for the Go rewrite) points this at an
+# httptest fake wiki so tests run hermetically, without hitting the real
+# network. Read once at import time -- fine because tests set the env var
+# before the subprocess starts, and nothing in this module needs it to
+# change mid-process.
+BASE = os.environ.get("FLIP_API_BASE", "https://prices.runescape.wiki/api/v1/osrs")
 
 # TTLs in seconds, per endpoint kind
 TTL = {

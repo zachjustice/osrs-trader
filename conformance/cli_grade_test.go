@@ -1,0 +1,341 @@
+package conformance
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/zachjustice/osrs-trader/conformance/harness"
+)
+
+// `flip grade` scores journaled suggestions against collected 5m data
+// (flip/grade.py). These tests seed market.db directly with SYNTHETIC
+// (not fixture-derived) price series, rather than testdata/market's real
+// captured data -- the real fixture is naturally gap-y (only buckets with an
+// actual trade were captured), which makes it fragile to hit all four
+// status outcomes (filled/buy_only/no_fill/no_data) deterministically. A
+// hand-built dense series gives byte-exact control over which bucket a
+// touch happens in, with no dependency on the wiki at all (grade never
+// calls the API), so these run instantly and offline.
+
+const gradeNow = int64(1787273002)
+
+// genGradeRows builds a fully dense 5-minute grid for one item from `start`
+// to `end` inclusive, with the same bid/ask/volume on every bucket (or every
+// `skipEvery`-th bucket only, for the low-coverage case) -- just enough
+// shape for simulate_flip's touch logic (flip/estimators.py): bid<=buy_price
+// fills a buy, ask>=sell_price fills a sell, both require vol>=1.
+func genGradeRows(itemID int, start, end int64, bid, ask int64, skipEvery int) []harness.FiveMinuteRow {
+	var rows []harness.FiveMinuteRow
+	n := 0
+	for ts := start; ts <= end; ts += 300 {
+		n++
+		if skipEvery > 0 && n%skipEvery != 0 {
+			continue
+		}
+		b, a := bid, ask
+		rows = append(rows, harness.FiveMinuteRow{
+			TS: ts, ItemID: itemID,
+			AvgLowPrice: &b, AvgHighPrice: &a,
+			LowPriceVolume: 100, HighPriceVolume: 100,
+		})
+	}
+	return rows
+}
+
+type gradedRowJSON struct {
+	RunTS          int64    `json:"run_ts"`
+	Item           string   `json:"item"`
+	ID             int      `json:"id"`
+	Status         string   `json:"status"`
+	RealizedHoldH  *float64 `json:"realized_hold_h"`
+	EProfit        float64  `json:"e_profit"`
+	RealizedProfit float64  `json:"realized_profit"`
+	Coverage       float64  `json:"coverage"`
+}
+
+type calibrationJSON struct {
+	Semantics int `json:"semantics"`
+	Scored    int `json:"scored"`
+	NoData    int `json:"no_data"`
+}
+
+type gradeJSONOut struct {
+	Rows        []gradedRowJSON   `json:"rows"`
+	Calibration []calibrationJSON `json:"calibration"`
+	Pending     int               `json:"pending"`
+}
+
+// TestGradeEmptyJournal: a fresh journal.db with no runs at all must report
+// "No journaled suggestions found" (Rich mode) and exit 0 -- "nothing to
+// grade yet" is not an error. --json must still emit a complete, valid
+// object ({"rows":[],"calibration":[],"pending":0}), not skip output, so a
+// scripted caller never has to special-case an empty journal by parse
+// failure.
+func TestGradeEmptyJournal(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+
+	res := w.MustRun(t, "", float64(gradeNow), "grade")
+	if got := res.Stdout; !contains(got, "No journaled suggestions found") {
+		t.Errorf("expected the empty-journal message, got:\n%s", got)
+	}
+
+	resJSON := w.MustRun(t, "", float64(gradeNow), "grade", "--json")
+	var out gradeJSONOut
+	if err := json.Unmarshal([]byte(resJSON.Stdout), &out); err != nil {
+		t.Fatalf("--json on an empty journal must still be valid JSON: %v\nstdout: %s", err, resJSON.Stdout)
+	}
+	if len(out.Rows) != 0 || len(out.Calibration) != 0 || out.Pending != 0 {
+		t.Errorf("expected an all-empty object, got %+v", out)
+	}
+}
+
+// TestGradeStatuses seeds one suggestion per outcome the grader recognizes
+// and asserts each lands in the right bucket:
+//   - filled:   buy touches early in the buy window, sell touches early in
+//     the sell window (dense coverage throughout).
+//   - buy_only: buy touches, sell price is never reached in the whole sell
+//     window -- graded status "buy_only", `realized_profit` marks the
+//     leftover position to the last observed raw bid (post-tax, via the
+//     REAL tax.py per grade.py's `_post_tax_exit`).
+//   - no_fill:  bid never reaches the buy price at all -- "no_fill",
+//     realized_profit 0.
+//   - no_data:  buy/sell touch normally, but only 1-in-3 buckets are
+//     present (coverage ~0.33) -- grade_all's min_coverage=0.5 downgrade
+//     forces status "no_data" regardless of what simulate_flip found,
+//     since a suggestion can't be honestly graded on that many holes.
+//
+// All four suggestions share the same run_ts, 41h before FLIP_NOW so
+// run_ts + horizon(4h) + sell_window(36h) = 40h has already fully elapsed
+// (grade_all's `_ready_ts` gate) -- see TestGradePending for the inverse.
+func TestGradeStatuses(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+
+	const horizonH, sellWindowH = 4.0, 36.0
+	horizonS := int64(horizonH * 3600)
+	sellWinS := int64(sellWindowH * 3600)
+	runTS := gradeNow - 41*3600 // > horizon+sell_window(40h) ago -> ready
+
+	const buyPrice, sellPrice = int64(100), int64(110)
+
+	// filled: bid touches <=100 and ask touches >=110 throughout -- fills
+	// immediately in both windows.
+	w.SeedMarket(t, genGradeRows(999, runTS, runTS+horizonS+sellWinS, 95, 115, 0))
+	// buy_only: bid touches <=100, but ask stays at 50 the whole time (never
+	// >=110) -- buy fills, sell never does.
+	w.SeedMarket(t, genGradeRows(998, runTS, runTS+horizonS+sellWinS, 90, 50, 0))
+	// no_fill: bid stays at 1000 the whole time (never <=100) -- buy never
+	// touches.
+	w.SeedMarket(t, genGradeRows(997, runTS, runTS+horizonS+sellWinS, 1000, 1000, 0))
+	// no_data: same prices as "filled" but only every 3rd bucket present
+	// (~33% coverage), below grade_all's min_coverage=0.5 floor.
+	w.SeedMarket(t, genGradeRows(996, runTS, runTS+horizonS+sellWinS, 95, 115, 3))
+
+	w.SeedRuns(t, []harness.Run{
+		{RunID: runTS, GitSHA: "deadbeef", Semantics: 6, ConfigJSON: map[string]any{"available_gold": 50000000}},
+	})
+	mkSug := func(itemID int, name string) harness.Suggestion {
+		sw := sellWindowH
+		return harness.Suggestion{
+			RunID: runTS, ItemID: itemID, Name: name,
+			BuyPrice: buyPrice, SellPrice: sellPrice, Qty: 10,
+			NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9,
+			Q: 0.1, HorizonHours: horizonH, SellWindowHours: &sw,
+		}
+	}
+	w.SeedSuggestions(t, []harness.Suggestion{
+		mkSug(999, "Filled item"),
+		mkSug(998, "BuyOnly item"),
+		mkSug(997, "NoFill item"),
+		mkSug(996, "NoData item"),
+	})
+
+	res := w.MustRun(t, "", float64(gradeNow), "grade", "--json")
+	var out gradeJSONOut
+	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+		t.Fatalf("parse grade --json: %v\nstdout: %s", err, res.Stdout)
+	}
+	if len(out.Rows) != 4 {
+		t.Fatalf("expected 4 graded rows, got %d: %+v", len(out.Rows), out.Rows)
+	}
+	byID := map[int]gradedRowJSON{}
+	for _, r := range out.Rows {
+		byID[r.ID] = r
+	}
+
+	if r, ok := byID[999]; !ok || r.Status != "filled" {
+		t.Errorf("item 999: expected status=filled, got %+v", r)
+	} else {
+		// realized_profit for "filled" is sug.net_unit * sug.qty = 8*10 = 80,
+		// taken verbatim from the journaled row (grade.py never recomputes
+		// net_unit on a real fill -- the trade happened exactly as quoted).
+		if r.RealizedProfit != 80 {
+			t.Errorf("item 999 (filled): expected realized_profit=80 (net_unit*qty), got %v", r.RealizedProfit)
+		}
+		if r.RealizedHoldH == nil {
+			t.Errorf("item 999 (filled): expected a non-null realized_hold_h (a completed round trip)")
+		}
+	}
+
+	if r, ok := byID[998]; !ok || r.Status != "buy_only" {
+		t.Errorf("item 998: expected status=buy_only, got %+v", r)
+	} else if r.RealizedProfit >= 0 {
+		// Marked to the last observed bid (90) minus tax minus the 100 buy
+		// price -> negative per unit -- the position is underwater, which is
+		// exactly why it's flagged buy_only rather than counted as a win.
+		t.Errorf("item 998 (buy_only): expected a negative mark (exit bid 90 < buy 100), got %v", r.RealizedProfit)
+	}
+
+	if r, ok := byID[997]; !ok || r.Status != "no_fill" {
+		t.Errorf("item 997: expected status=no_fill, got %+v", r)
+	} else if r.RealizedProfit != 0 {
+		t.Errorf("item 997 (no_fill): expected realized_profit=0, got %v", r.RealizedProfit)
+	}
+
+	if r, ok := byID[996]; !ok || r.Status != "no_data" {
+		t.Errorf("item 996: expected status=no_data (coverage below the 0.5 floor), got %+v", r)
+	}
+
+	// Calibration is stratified by runs.semantics (grade.py's
+	// calibration_by_semantics) -- everything here is semantics=6, so there
+	// must be exactly one calibration bucket, scoring the 3 non-no_data rows
+	// (filled + buy_only + no_fill) and excluding the no_data one.
+	if len(out.Calibration) != 1 {
+		t.Fatalf("expected exactly one calibration stratum (all rows share semantics=6), got %d: %+v",
+			len(out.Calibration), out.Calibration)
+	}
+	cal := out.Calibration[0]
+	if cal.Semantics != 6 {
+		t.Errorf("calibration.semantics: got %d, want 6", cal.Semantics)
+	}
+	if cal.Scored != 3 {
+		t.Errorf("calibration.scored: got %d, want 3 (no_data rows are excluded from scoring)", cal.Scored)
+	}
+	if cal.NoData != 1 {
+		t.Errorf("calibration.no_data: got %d, want 1", cal.NoData)
+	}
+}
+
+// TestGradePending: a suggestion whose run_id + horizon + sell_window has
+// NOT yet elapsed must be reported as pending, never graded on a
+// still-open window (grade_all's `_ready_ts` gate) -- even though it has
+// full 5m coverage seeded, exactly like the "filled" case above, so a
+// no_data misclassification here would prove the pending gate itself is
+// broken, not a coverage problem.
+func TestGradePending(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+
+	runTS := gradeNow - 1*3600 // only 1h elapsed; horizon+sell_window = 40h
+	horizonS := int64(4 * 3600)
+	sellWinS := int64(36 * 3600)
+	w.SeedMarket(t, genGradeRows(995, runTS, runTS+horizonS+sellWinS, 95, 115, 0))
+	w.SeedRuns(t, []harness.Run{{RunID: runTS, GitSHA: "abc", Semantics: 6, ConfigJSON: map[string]any{}}})
+	sw := 36.0
+	w.SeedSuggestions(t, []harness.Suggestion{{
+		RunID: runTS, ItemID: 995, Name: "Pending item",
+		BuyPrice: 100, SellPrice: 110, Qty: 10, NetUnit: 8, EProfit: 80,
+		PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &sw,
+	}})
+
+	res := w.MustRun(t, "", float64(gradeNow), "grade", "--json")
+	var out gradeJSONOut
+	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+		t.Fatalf("parse grade --json: %v\nstdout: %s", err, res.Stdout)
+	}
+	if len(out.Rows) != 0 {
+		t.Errorf("expected 0 graded rows (suggestion still inside its horizon+sell_window), got %d: %+v", len(out.Rows), out.Rows)
+	}
+	if out.Pending != 1 {
+		t.Errorf("expected pending=1, got %d", out.Pending)
+	}
+}
+
+// TestGradeCalibrationStratifiedBySemantics: two runs journaled under
+// DIFFERENT `runs.semantics` values must never be blended into one
+// calibration summary (root CLAUDE.md: "Calibration queries slice by
+// runs.semantics, never... blended with newer ones"). We seed one filled
+// suggestion under semantics=6 and one under a fake older semantics=3, and
+// assert the JSON carries two separate calibration entries, each scoring
+// exactly its own row.
+func TestGradeCalibrationStratifiedBySemantics(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+
+	horizonS := int64(4 * 3600)
+	sellWinS := int64(36 * 3600)
+	runA := gradeNow - 41*3600
+	runB := gradeNow - 42*3600 // also ready, distinct run_id so both runs coexist
+
+	w.SeedMarket(t, genGradeRows(991, runA, runA+horizonS+sellWinS, 95, 115, 0))
+	w.SeedMarket(t, genGradeRows(992, runB, runB+horizonS+sellWinS, 95, 115, 0))
+
+	w.SeedRuns(t, []harness.Run{
+		{RunID: runA, GitSHA: "a", Semantics: 6, ConfigJSON: map[string]any{}},
+		{RunID: runB, GitSHA: "b", Semantics: 3, ConfigJSON: map[string]any{}},
+	})
+	sw := 36.0
+	w.SeedSuggestions(t, []harness.Suggestion{
+		{RunID: runA, ItemID: 991, Name: "SemSix", BuyPrice: 100, SellPrice: 110, Qty: 10,
+			NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &sw},
+		{RunID: runB, ItemID: 992, Name: "SemThree", BuyPrice: 100, SellPrice: 110, Qty: 10,
+			NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &sw},
+	})
+
+	res := w.MustRun(t, "", float64(gradeNow), "grade", "--json")
+	var out gradeJSONOut
+	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+		t.Fatalf("parse grade --json: %v\nstdout: %s", err, res.Stdout)
+	}
+	if len(out.Calibration) != 2 {
+		t.Fatalf("expected 2 calibration strata (semantics 3 and 6 never blended), got %d: %+v",
+			len(out.Calibration), out.Calibration)
+	}
+	for _, cal := range out.Calibration {
+		if cal.Scored != 1 {
+			t.Errorf("semantics %d: expected exactly 1 scored suggestion in its own stratum, got %d", cal.Semantics, cal.Scored)
+		}
+	}
+}
+
+// TestGradeCSVHeader: the --csv writer's 19 columns, exact names and order
+// (cli.py's `grade` command, the `w.writerow([...])` call under `if
+// csv_out:`) -- this is the machine contract external tooling (and this
+// conformance suite's own future consumers) can rely on staying stable
+// across the Go rewrite.
+func TestGradeCSVHeader(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+
+	runTS := gradeNow - 41*3600
+	horizonS := int64(4 * 3600)
+	sellWinS := int64(36 * 3600)
+	w.SeedMarket(t, genGradeRows(993, runTS, runTS+horizonS+sellWinS, 95, 115, 0))
+	w.SeedRuns(t, []harness.Run{{RunID: runTS, GitSHA: "a", Semantics: 6, ConfigJSON: map[string]any{}}})
+	sw := 36.0
+	w.SeedSuggestions(t, []harness.Suggestion{{
+		RunID: runTS, ItemID: 993, Name: "CSV item", BuyPrice: 100, SellPrice: 110, Qty: 10,
+		NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &sw,
+	}})
+
+	csvPath := w.Path("grades.csv")
+	w.MustRun(t, "", float64(gradeNow), "grade", "--csv", csvPath)
+	b, err := readFile(csvPath)
+	if err != nil {
+		t.Fatalf("read grades.csv: %v", err)
+	}
+	header := harness.CSVHeader(t, string(b))
+	want := []string{"run_ts", "item", "id", "buy", "sell", "qty", "status",
+		"p_buy", "p_sell", "p_buy_lcb", "p_sell_lcb",
+		"ess_buy", "ess_sell", "sell_window_hours", "expected_hold_h",
+		"realized_hold_h", "e_profit", "realized_profit", "coverage"}
+	if len(header) != 19 {
+		t.Fatalf("expected 19 columns, got %d: %v", len(header), header)
+	}
+	for i, col := range want {
+		if header[i] != col {
+			t.Errorf("column %d: got %q, want %q (full header: %v)", i, header[i], col, header)
+		}
+	}
+}

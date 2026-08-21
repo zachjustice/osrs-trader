@@ -15,13 +15,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
 
-from .. import tax
+from .. import clock, tax
 from ..config import Config
 from ..evaluate import allocate_live, cap_quote_to_budget
 from .matching import TaxRules, build_timeseries, filter_lots, match_offers, rank_items, summarize
@@ -39,7 +38,11 @@ from .offers import (
 
 logger = logging.getLogger(__name__)
 
-WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
+# flip/tradelog/web.py -> parents: tradelog, flip, <repo root>. The built SPA
+# lives at the repo root's web/dist, not flip/web/dist -- an earlier version
+# of this path was one `.parent` short, so `/` always 500'd (never caught
+# because nothing exercised it as a black box; see conformance/).
+WEB_DIST = Path(__file__).resolve().parent.parent.parent / "web" / "dist"
 
 # How often the background scheduler reruns the full fetch/evaluate pipeline
 # to refresh `/api/live-shortlist` (plan: runelite-plugin.md Commit 5).
@@ -104,6 +107,14 @@ def create_app(
         "run_id": None, "generated_at": None, "items": [],
         "remaining_gold": None, "remaining_slots": None, "open_offers": None,
     }
+    # The RuneLite plugin's last-reported REAL inventory coin count (POST
+    # /api/gold), used AS-IS for remaining_gold on the live/web path instead
+    # of the static `available_gold` config ceiling -- see
+    # `_resolve_remaining_gold`. None until the plugin's first report lands
+    # (or forever, for a server started without a `cfg`/live scheduler, or
+    # against an older plugin build that doesn't push gold), in which case
+    # the config-derived remaining_gold is used as before.
+    app.state.live_gold = None
     # The full pipeline's last passing (evaluate()-cleared) items, kept so
     # `_refresh_live_budget` can re-rank/re-size them against a fresh
     # remaining_gold/remaining_slots without re-fetching or re-evaluating.
@@ -149,6 +160,24 @@ def create_app(
             # Refresh, which re-runs the same import.
             logger.warning("Startup import failed: %s", exc)
 
+    def _resolve_remaining_gold(config_remaining_gold: int) -> int:
+        """The live/web path's remaining_gold: the plugin's last-reported
+        REAL inventory coin count if one has ever landed, else the
+        config-derived `available_gold - committed_gold` fallback computed
+        by `_live_remaining` (pre-gold-reporting behavior, and what a server
+        with no plugin talking to it, or an older plugin build, still gets).
+
+        The live figure REPLACES rather than further reduces the
+        config-derived one: an open buy offer already deducts its cost from
+        the inventory the instant it's placed, so the reported coin count is
+        already net of anything committed to open offers -- subtracting
+        `committed_gold` again would double-count it. Only the CLI (`flip
+        run --live` with no running game client to ask) keeps using
+        `available_gold` as its budget ceiling; that path never calls this.
+        """
+        live_gold = app.state.live_gold
+        return live_gold if live_gold is not None else config_remaining_gold
+
     async def _live_shortlist_loop(cfg: Config) -> None:
         # Local import: flip.cli doesn't import this module at module scope
         # (only inside its own `web` command), so this stays a one-way edge.
@@ -164,6 +193,7 @@ def create_app(
                 # `--live`) uses by default.
                 remaining_gold, remaining_slots, summary = _live_remaining(
                     cfg, journal_path=db_path, live_path=live_path, backup_path=backup_path)
+                remaining_gold = _resolve_remaining_gold(remaining_gold)
                 evaluated, shortlist_pairs, _sells = await _run_pipeline(
                     cfg, remaining_gold=remaining_gold, remaining_slots=remaining_slots,
                     recent_buys=summary["recent_buys"])
@@ -174,8 +204,8 @@ def create_app(
                 # re-running the expensive fetch/evaluate above.
                 app.state.live_shortlist_passed = [e for e in evaluated if e.rejected is None]
                 app.state.live_shortlist = {
-                    "run_id": int(time.time()),
-                    "generated_at": time.time(),
+                    "run_id": int(clock.now()),
+                    "generated_at": clock.now(),
                     "items": items,
                     "remaining_gold": remaining_gold,
                     "remaining_slots": remaining_slots,
@@ -186,6 +216,19 @@ def create_app(
                 # loop -- the next tick tries again, and until then the
                 # endpoint keeps serving the last good cache.
                 logger.exception("Live shortlist refresh failed")
+            try:
+                # Piggybacks on this same always-on loop rather than a
+                # separate daemon: `flip web` is already the one long-running
+                # process (CLAUDE.md), and this check is cheap (reads
+                # `market.db`, no network). Isolated from the shortlist
+                # refresh above so a notify bug never blocks the shortlist
+                # from updating.
+                from ..notify import check_and_notify
+                from ..store import MarketStore
+                with OfferStore(db_path) as offer_store, MarketStore(cfg.db_path) as market_store:
+                    check_and_notify(offer_store, market_store)
+            except Exception:
+                logger.exception("Probable-fill notification check failed")
             await asyncio.sleep(LIVE_SHORTLIST_INTERVAL_SECONDS)
 
     def _refresh_live_budget() -> None:
@@ -194,10 +237,12 @@ def create_app(
         re-evaluating anything -- cheap enough to call the instant an offer
         is pushed or imported, instead of waiting up to
         `LIVE_SHORTLIST_INTERVAL_SECONDS` for the next scheduler tick to
-        notice a trade completed. This is the fix for the shortlist not
-        reacting to a fill: `ge_offers` updates the moment `OfferPusher`
-        posts a finished offer, but until this ran, nothing re-derived
-        remaining_gold/remaining_slots from that until the next full tick.
+        notice a trade completed or the operator's gold moved. This is the
+        fix for the shortlist not reacting to a fill: `ge_offers` updates
+        the moment `OfferPusher` posts a finished offer (and `live_gold` the
+        moment the plugin reports a coin-count change, `POST /api/gold`),
+        but until this ran, nothing re-derived remaining_gold/remaining_slots
+        from that until the next full tick.
 
         A no-op before the scheduler's first tick has populated
         `live_shortlist_passed`, and always a no-op when the server was
@@ -221,6 +266,7 @@ def create_app(
 
         remaining_gold, remaining_slots, summary = _live_remaining(
             cfg, journal_path=db_path, live_path=live_path, backup_path=backup_path)
+        remaining_gold = _resolve_remaining_gold(remaining_gold)
         shortlist_pairs = allocate_live(passed, cfg, remaining_gold, remaining_slots,
                                          recent_buys=summary["recent_buys"])
         with OfferStore(db_path) as store:
@@ -318,8 +364,11 @@ def create_app(
         `qty`/`e_profit`/`score` are LIVE-CAPPED, same as `/api/live-shortlist`:
         `full_qty` is the raw, uncapped `evaluate()` size, `qty` is scaled down
         (via `cap_quote_to_budget`) to fit gold AND the buy-limit capacity
-        still free right now -- gold/slots from the operator's currently-open
-        GE offers, buy limit from `remaining_buy_limit` (the item's full limit
+        still free right now -- gold from the plugin's last-reported real
+        inventory coin count (`_resolve_remaining_gold`, falling back to the
+        config-derived figure if the plugin has never reported), slots from
+        the operator's currently-open GE offers, buy limit from
+        `remaining_buy_limit` (the item's full limit
         minus units already bought in the trailing 4h window) -- forced to 0
         outright if no slot is free at all, since NO trade can be placed then
         regardless of gold or buy limit. `live_capped` is `True` whenever
@@ -341,6 +390,7 @@ def create_app(
 
         remaining_gold, remaining_slots, summary = _live_remaining(
             cfg, journal_path=db_path, live_path=live_path, backup_path=backup_path)
+        remaining_gold = _resolve_remaining_gold(remaining_gold)
         remaining_buy_limit = max(0, ev.item.limit - summary["recent_buys"].get(ev.item.id, 0))
 
         b = ev.best
@@ -391,6 +441,26 @@ def create_app(
         except OfferImportError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.post("/api/gold")
+    def api_push_gold(payload: dict = Body(...)):
+        """Push endpoint for the RuneLite plugin's real, currently-spendable
+        gold (coins in the inventory -- see `FlipCopilotPlugin.
+        reportGoldIfChanged`), sent whenever it changes. Replaces the static
+        `available_gold` config ceiling for `/api/live-shortlist`/
+        `/api/quote` (`_resolve_remaining_gold`): the CLI's `available_gold`
+        is a budget an operator sets by hand and lets go stale, but the
+        plugin can just tell the server what's actually in the bank.
+        Re-fits the cached live shortlist immediately (`_refresh_live_budget`)
+        so a gold change shows up without waiting for the next scheduler tick,
+        same as `POST /api/offers`.
+        """
+        gold = payload.get("gold")
+        if not isinstance(gold, int) or isinstance(gold, bool) or gold < 0:
+            raise HTTPException(status_code=400, detail="gold must be a non-negative integer")
+        app.state.live_gold = gold
+        _refresh_live_budget()
+        return {"gold": gold}
+
     @app.post("/api/offers")
     def api_push_offers(payload: list = Body(...)):
         """Push endpoint for the RuneLite plugin: upserts finished offers the
@@ -426,7 +496,7 @@ def create_app(
             if row is not None:
                 rows.append(row)
         with OfferStore(db_path) as store:
-            accepted = store.upsert_offers(rows, imported_at=int(time.time()))
+            accepted = store.upsert_offers(rows, imported_at=int(clock.now()))
         if accepted < len(payload):
             logger.warning("Push accepted %d/%d offers (some entries were malformed)", accepted, len(payload))
         else:

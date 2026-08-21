@@ -1,0 +1,2559 @@
+{
+  "data": [
+    {
+      "avgHighPrice": 154,
+      "avgLowPrice": 150,
+      "highPriceVolume": 72194,
+      "lowPriceVolume": 41744,
+      "timestamp": 1787163300
+    },
+    {
+      "avgHighPrice": 153,
+      "avgLowPrice": 151,
+      "highPriceVolume": 29385,
+      "lowPriceVolume": 29135,
+      "timestamp": 1787163600
+    },
+    {
+      "avgHighPrice": 154,
+      "avgLowPrice": 150,
+      "highPriceVolume": 47114,
+      "lowPriceVolume": 16084,
+      "timestamp": 1787163900
+    },
+    {
+      "avgHighPrice": 155,
+      "avgLowPrice": 150,
+      "highPriceVolume": 61614,
+      "lowPriceVolume": 109401,
+      "timestamp": 1787164200
+    },
+    {
+      "avgHighPrice": 155,
+      "avgLowPrice": 152,
+      "highPriceVolume": 10598,
+      "lowPriceVolume": 9794,
+      "timestamp": 1787164500
+    },
+    {
+      "avgHighPrice": 156,
+      "avgLowPrice": 154,
+      "highPriceVolume": 32551,
+      "lowPriceVolume": 47412,
+      "timestamp": 1787164800
+    },
+    {
+      "avgHighPrice": 155,
+      "avgLowPrice": 154,
+      "highPriceVolume": 50891,
+      "lowPriceVolume": 26754,
+      "timestamp": 1787165100
+    },
+    {
+      "avgHighPrice": 155,
+      "avgLowPrice": 154,
+      "highPriceVolume": 76754,
+      "lowPriceVolume": 17548,
+      "timestamp": 1787165400
+    },
+    {
+      "avgHighPrice": 142,
+      "avgLowPrice": 153,
+      "highPriceVolume": 49572,
+      "lowPriceVolume": 16753,
+      "timestamp": 1787165700
+    },
+    {
+      "avgHighPrice": 154,
+      "avgLowPrice": 152,
+      "highPriceVolume": 163537,
+      "lowPriceVolume": 43812,
+      "timestamp": 1787166000
+    },
+    {
+      "avgHighPrice": 152,
+      "avgLowPrice": 151,
+      "highPriceVolume": 22080,
+      "lowPriceVolume": 23277,
+      "timestamp": 1787166300
+    },
+    {
+      "avgHighPrice": 152,
+      "avgLowPrice": 150,
+      "highPriceVolume": 8481,
+      "lowPriceVolume": 6325,
+      "timestamp": 1787166600
+    },
+    {
+      "avgHighPrice": 153,
+      "avgLowPrice": 151,
+      "highPriceVolume": 35295,
+      "lowPriceVolume": 29508,
+      "timestamp": 1787166900
+    },
+    {
+      "avgHighPrice": 153,
+      "avgLowPrice": 152,
+      "highPriceVolume": 45718,
+      "lowPriceVolume": 8565,
+      "timestamp": 1787167200
+    },
+    {
+      "avgHighPrice": 156,
+      "avgLowPrice": 151,
+      "highPriceVolume": 24145,
+      "lowPriceVolume": 21029,
+      "timestamp": 1787167500
+    },
+    {
+      "avgHighPrice": 156,
+      "avgLowPrice": 151,
+      "highPriceVolume": 22002,
+      "lowPriceVolume": 24448,
+      "timestamp": 1787167800
+    },
+    {
+      "avgHighPrice": 155,
+      "avgLowPrice": 151,
+      "highPriceVolume": 4694,
+      "lowPriceVolume": 12676,
+      "timestamp": 1787168100
+    },
+    {
+      "avgHighPrice": 156,
+      "avgLowPrice": 152,
+      "highPriceVolume": 38113,
+      "lowPriceVolume": 28628,
+      "timestamp": 1787168400
+    },
+    {
+      "avgHighPrice": 156,
+      "avgLowPrice": 153,
+      "highPriceVolume": 22201,
+      "lowPriceVolume": 15966,
+      "timestamp": 1787168700
+    },
+    {
+      "avgHighPrice": 156,
+      "avgLowPrice": 153,
+      "highPriceVolume": 39567,
+      "lowPriceVolume": 54469,
+      "timestamp": 1787169000
+    },
+    {
+      "avgHighPrice": 153,
+      "avgLowPrice": 151,
+      "highPriceVolume": 104591,
+      "lowPriceVolume": 68803,
+      "timestamp": 1787169300
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 204353,
+      "lowPriceVolume": 20946,
+      "timestamp": 1787169600
+    },
+    {
+      "avgHighPrice": 153,
+      "avgLowPrice": 149,
+      "highPriceVolume": 71870,
+      "lowPriceVolume": 26133,
+      "timestamp": 1787169900
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 153286,
+      "lowPriceVolume": 13003,
+      "timestamp": 1787170200
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 150,
+      "highPriceVolume": 183064,
+      "lowPriceVolume": 34038,
+      "timestamp": 1787170500
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 149,
+      "highPriceVolume": 268715,
+      "lowPriceVolume": 56615,
+      "timestamp": 1787170800
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 149,
+      "highPriceVolume": 135313,
+      "lowPriceVolume": 29268,
+      "timestamp": 1787171100
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 112966,
+      "lowPriceVolume": 46885,
+      "timestamp": 1787171400
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 97649,
+      "lowPriceVolume": 64,
+      "timestamp": 1787171700
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 150,
+      "highPriceVolume": 56969,
+      "lowPriceVolume": 11824,
+      "timestamp": 1787172000
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 53501,
+      "lowPriceVolume": 8076,
+      "timestamp": 1787172300
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 150,
+      "highPriceVolume": 16803,
+      "lowPriceVolume": 4208,
+      "timestamp": 1787172600
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 148,
+      "highPriceVolume": 75857,
+      "lowPriceVolume": 30815,
+      "timestamp": 1787172900
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 21111,
+      "lowPriceVolume": 30128,
+      "timestamp": 1787173200
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 154826,
+      "lowPriceVolume": 8418,
+      "timestamp": 1787173500
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 64014,
+      "lowPriceVolume": 22158,
+      "timestamp": 1787173800
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 146,
+      "highPriceVolume": 106857,
+      "lowPriceVolume": 13663,
+      "timestamp": 1787174100
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 147,
+      "highPriceVolume": 46063,
+      "lowPriceVolume": 22582,
+      "timestamp": 1787174400
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 146,
+      "highPriceVolume": 81056,
+      "lowPriceVolume": 134646,
+      "timestamp": 1787174700
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 82191,
+      "lowPriceVolume": 31716,
+      "timestamp": 1787175000
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 36912,
+      "lowPriceVolume": 28822,
+      "timestamp": 1787175300
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 146,
+      "highPriceVolume": 86265,
+      "lowPriceVolume": 65881,
+      "timestamp": 1787175600
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 41640,
+      "lowPriceVolume": 31853,
+      "timestamp": 1787175900
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 146,
+      "highPriceVolume": 146893,
+      "lowPriceVolume": 112636,
+      "timestamp": 1787176200
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 150,
+      "highPriceVolume": 79295,
+      "lowPriceVolume": 53057,
+      "timestamp": 1787176500
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 150,
+      "highPriceVolume": 68557,
+      "lowPriceVolume": 29448,
+      "timestamp": 1787176800
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 64364,
+      "lowPriceVolume": 738,
+      "timestamp": 1787177100
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 146,
+      "highPriceVolume": 96835,
+      "lowPriceVolume": 78493,
+      "timestamp": 1787177400
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 145,
+      "highPriceVolume": 47229,
+      "lowPriceVolume": 26632,
+      "timestamp": 1787177700
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 145,
+      "highPriceVolume": 101980,
+      "lowPriceVolume": 22052,
+      "timestamp": 1787178000
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 145,
+      "highPriceVolume": 190769,
+      "lowPriceVolume": 79801,
+      "timestamp": 1787178300
+    },
+    {
+      "avgHighPrice": 146,
+      "avgLowPrice": 145,
+      "highPriceVolume": 87380,
+      "lowPriceVolume": 54432,
+      "timestamp": 1787178600
+    },
+    {
+      "avgHighPrice": 145,
+      "avgLowPrice": 144,
+      "highPriceVolume": 94691,
+      "lowPriceVolume": 38707,
+      "timestamp": 1787178900
+    },
+    {
+      "avgHighPrice": 145,
+      "avgLowPrice": 144,
+      "highPriceVolume": 50076,
+      "lowPriceVolume": 137333,
+      "timestamp": 1787179200
+    },
+    {
+      "avgHighPrice": 145,
+      "avgLowPrice": 143,
+      "highPriceVolume": 10799,
+      "lowPriceVolume": 2055,
+      "timestamp": 1787179500
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 143,
+      "highPriceVolume": 219083,
+      "lowPriceVolume": 358,
+      "timestamp": 1787179800
+    },
+    {
+      "avgHighPrice": 146,
+      "avgLowPrice": 143,
+      "highPriceVolume": 89485,
+      "lowPriceVolume": 9432,
+      "timestamp": 1787180100
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 145,
+      "highPriceVolume": 91632,
+      "lowPriceVolume": 1629,
+      "timestamp": 1787180400
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 145,
+      "highPriceVolume": 105109,
+      "lowPriceVolume": 13143,
+      "timestamp": 1787180700
+    },
+    {
+      "avgHighPrice": 145,
+      "avgLowPrice": 142,
+      "highPriceVolume": 108853,
+      "lowPriceVolume": 1572,
+      "timestamp": 1787181000
+    },
+    {
+      "avgHighPrice": 145,
+      "avgLowPrice": 142,
+      "highPriceVolume": 66612,
+      "lowPriceVolume": 5695,
+      "timestamp": 1787181300
+    },
+    {
+      "avgHighPrice": 147,
+      "avgLowPrice": 142,
+      "highPriceVolume": 90856,
+      "lowPriceVolume": 5362,
+      "timestamp": 1787181600
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 144,
+      "highPriceVolume": 129494,
+      "lowPriceVolume": 3159,
+      "timestamp": 1787181900
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 141,
+      "highPriceVolume": 99596,
+      "lowPriceVolume": 6624,
+      "timestamp": 1787182200
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 141,
+      "highPriceVolume": 71896,
+      "lowPriceVolume": 241,
+      "timestamp": 1787182500
+    },
+    {
+      "avgHighPrice": 143,
+      "avgLowPrice": 140,
+      "highPriceVolume": 86662,
+      "lowPriceVolume": 78159,
+      "timestamp": 1787182800
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 143,
+      "highPriceVolume": 42058,
+      "lowPriceVolume": 8101,
+      "timestamp": 1787183100
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 141,
+      "highPriceVolume": 68366,
+      "lowPriceVolume": 86001,
+      "timestamp": 1787183400
+    },
+    {
+      "avgHighPrice": 142,
+      "avgLowPrice": 140,
+      "highPriceVolume": 60440,
+      "lowPriceVolume": 17662,
+      "timestamp": 1787183700
+    },
+    {
+      "avgHighPrice": 145,
+      "avgLowPrice": 140,
+      "highPriceVolume": 191877,
+      "lowPriceVolume": 12827,
+      "timestamp": 1787184000
+    },
+    {
+      "avgHighPrice": 145,
+      "avgLowPrice": 143,
+      "highPriceVolume": 117011,
+      "lowPriceVolume": 20140,
+      "timestamp": 1787184300
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 142,
+      "highPriceVolume": 27143,
+      "lowPriceVolume": 3022,
+      "timestamp": 1787184600
+    },
+    {
+      "avgHighPrice": 142,
+      "avgLowPrice": 141,
+      "highPriceVolume": 263889,
+      "lowPriceVolume": 1973,
+      "timestamp": 1787184900
+    },
+    {
+      "avgHighPrice": 146,
+      "avgLowPrice": 139,
+      "highPriceVolume": 292979,
+      "lowPriceVolume": 17718,
+      "timestamp": 1787185200
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 73514,
+      "lowPriceVolume": 6582,
+      "timestamp": 1787185500
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 142,
+      "highPriceVolume": 47332,
+      "lowPriceVolume": 28137,
+      "timestamp": 1787185800
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 71778,
+      "lowPriceVolume": 34259,
+      "timestamp": 1787186100
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 67432,
+      "lowPriceVolume": 44423,
+      "timestamp": 1787186400
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 143,
+      "highPriceVolume": 35614,
+      "lowPriceVolume": 39024,
+      "timestamp": 1787186700
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 143,
+      "highPriceVolume": 16986,
+      "lowPriceVolume": 6372,
+      "timestamp": 1787187000
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 89233,
+      "lowPriceVolume": 22874,
+      "timestamp": 1787187300
+    },
+    {
+      "avgHighPrice": 147,
+      "avgLowPrice": 147,
+      "highPriceVolume": 78682,
+      "lowPriceVolume": 15580,
+      "timestamp": 1787187600
+    },
+    {
+      "avgHighPrice": 143,
+      "avgLowPrice": 142,
+      "highPriceVolume": 186270,
+      "lowPriceVolume": 38525,
+      "timestamp": 1787187900
+    },
+    {
+      "avgHighPrice": 146,
+      "avgLowPrice": 145,
+      "highPriceVolume": 88019,
+      "lowPriceVolume": 4435,
+      "timestamp": 1787188200
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 142,
+      "highPriceVolume": 277226,
+      "lowPriceVolume": 4934,
+      "timestamp": 1787188500
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 143,
+      "highPriceVolume": 46387,
+      "lowPriceVolume": 31050,
+      "timestamp": 1787188800
+    },
+    {
+      "avgHighPrice": 146,
+      "avgLowPrice": 142,
+      "highPriceVolume": 66615,
+      "lowPriceVolume": 2777,
+      "timestamp": 1787189100
+    },
+    {
+      "avgHighPrice": 145,
+      "avgLowPrice": 143,
+      "highPriceVolume": 64117,
+      "lowPriceVolume": 86424,
+      "timestamp": 1787189400
+    },
+    {
+      "avgHighPrice": 146,
+      "avgLowPrice": 144,
+      "highPriceVolume": 60872,
+      "lowPriceVolume": 45050,
+      "timestamp": 1787189700
+    },
+    {
+      "avgHighPrice": 147,
+      "avgLowPrice": 144,
+      "highPriceVolume": 50130,
+      "lowPriceVolume": 33445,
+      "timestamp": 1787190000
+    },
+    {
+      "avgHighPrice": 146,
+      "avgLowPrice": 144,
+      "highPriceVolume": 101564,
+      "lowPriceVolume": 2341,
+      "timestamp": 1787190300
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 146,
+      "highPriceVolume": 103162,
+      "lowPriceVolume": 4473,
+      "timestamp": 1787190600
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 144,
+      "highPriceVolume": 57720,
+      "lowPriceVolume": 115975,
+      "timestamp": 1787190900
+    },
+    {
+      "avgHighPrice": 143,
+      "avgLowPrice": 140,
+      "highPriceVolume": 293958,
+      "lowPriceVolume": 19084,
+      "timestamp": 1787191200
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 141,
+      "highPriceVolume": 89239,
+      "lowPriceVolume": 8111,
+      "timestamp": 1787191500
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 141,
+      "highPriceVolume": 192955,
+      "lowPriceVolume": 41131,
+      "timestamp": 1787191800
+    },
+    {
+      "avgHighPrice": 146,
+      "avgLowPrice": 142,
+      "highPriceVolume": 77974,
+      "lowPriceVolume": 20731,
+      "timestamp": 1787192100
+    },
+    {
+      "avgHighPrice": 146,
+      "avgLowPrice": 144,
+      "highPriceVolume": 70573,
+      "lowPriceVolume": 7899,
+      "timestamp": 1787192400
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 145,
+      "highPriceVolume": 113774,
+      "lowPriceVolume": 33310,
+      "timestamp": 1787192700
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 144,
+      "highPriceVolume": 58414,
+      "lowPriceVolume": 22957,
+      "timestamp": 1787193000
+    },
+    {
+      "avgHighPrice": 145,
+      "avgLowPrice": 144,
+      "highPriceVolume": 154965,
+      "lowPriceVolume": 24158,
+      "timestamp": 1787193300
+    },
+    {
+      "avgHighPrice": 145,
+      "avgLowPrice": 143,
+      "highPriceVolume": 195752,
+      "lowPriceVolume": 53938,
+      "timestamp": 1787193600
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 143,
+      "highPriceVolume": 63730,
+      "lowPriceVolume": 37913,
+      "timestamp": 1787193900
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 142,
+      "highPriceVolume": 216339,
+      "lowPriceVolume": 56468,
+      "timestamp": 1787194200
+    },
+    {
+      "avgHighPrice": 146,
+      "avgLowPrice": 141,
+      "highPriceVolume": 159607,
+      "lowPriceVolume": 77561,
+      "timestamp": 1787194500
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 142,
+      "highPriceVolume": 169255,
+      "lowPriceVolume": 7938,
+      "timestamp": 1787194800
+    },
+    {
+      "avgHighPrice": 147,
+      "avgLowPrice": 146,
+      "highPriceVolume": 72837,
+      "lowPriceVolume": 3924,
+      "timestamp": 1787195100
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 147,
+      "highPriceVolume": 16700,
+      "lowPriceVolume": 1183,
+      "timestamp": 1787195400
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 146,
+      "highPriceVolume": 4975,
+      "lowPriceVolume": 37363,
+      "timestamp": 1787195700
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 146,
+      "highPriceVolume": 29486,
+      "lowPriceVolume": 14317,
+      "timestamp": 1787196000
+    },
+    {
+      "avgHighPrice": 146,
+      "avgLowPrice": 144,
+      "highPriceVolume": 149779,
+      "lowPriceVolume": 27097,
+      "timestamp": 1787196300
+    },
+    {
+      "avgHighPrice": 146,
+      "avgLowPrice": 144,
+      "highPriceVolume": 161549,
+      "lowPriceVolume": 2100,
+      "timestamp": 1787196600
+    },
+    {
+      "avgHighPrice": 147,
+      "avgLowPrice": 142,
+      "highPriceVolume": 62268,
+      "lowPriceVolume": 29181,
+      "timestamp": 1787196900
+    },
+    {
+      "avgHighPrice": 146,
+      "avgLowPrice": 143,
+      "highPriceVolume": 71478,
+      "lowPriceVolume": 25261,
+      "timestamp": 1787197200
+    },
+    {
+      "avgHighPrice": 146,
+      "avgLowPrice": 142,
+      "highPriceVolume": 71775,
+      "lowPriceVolume": 21929,
+      "timestamp": 1787197500
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 142,
+      "highPriceVolume": 102575,
+      "lowPriceVolume": 17807,
+      "timestamp": 1787197800
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 145,
+      "highPriceVolume": 90051,
+      "lowPriceVolume": 7699,
+      "timestamp": 1787198100
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 83814,
+      "lowPriceVolume": 59913,
+      "timestamp": 1787198400
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 111696,
+      "lowPriceVolume": 16709,
+      "timestamp": 1787198700
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 144,
+      "highPriceVolume": 108772,
+      "lowPriceVolume": 76025,
+      "timestamp": 1787199000
+    },
+    {
+      "avgHighPrice": 145,
+      "avgLowPrice": 141,
+      "highPriceVolume": 107058,
+      "lowPriceVolume": 16664,
+      "timestamp": 1787199300
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 53280,
+      "lowPriceVolume": 54,
+      "timestamp": 1787199600
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 145,
+      "highPriceVolume": 19563,
+      "lowPriceVolume": 11277,
+      "timestamp": 1787199900
+    },
+    {
+      "avgHighPrice": 147,
+      "avgLowPrice": 141,
+      "highPriceVolume": 11604,
+      "lowPriceVolume": 27074,
+      "timestamp": 1787200200
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 143,
+      "highPriceVolume": 8680,
+      "lowPriceVolume": 7478,
+      "timestamp": 1787200500
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 150,
+      "highPriceVolume": 12228,
+      "lowPriceVolume": 1567,
+      "timestamp": 1787200800
+    },
+    {
+      "avgHighPrice": 152,
+      "avgLowPrice": 150,
+      "highPriceVolume": 10755,
+      "lowPriceVolume": 15129,
+      "timestamp": 1787201100
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 147,
+      "highPriceVolume": 8304,
+      "lowPriceVolume": 24974,
+      "timestamp": 1787201400
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 147,
+      "highPriceVolume": 14944,
+      "lowPriceVolume": 1405,
+      "timestamp": 1787201700
+    },
+    {
+      "avgHighPrice": null,
+      "avgLowPrice": 147,
+      "highPriceVolume": 0,
+      "lowPriceVolume": 3318,
+      "timestamp": 1787202000
+    },
+    {
+      "avgHighPrice": 152,
+      "avgLowPrice": 147,
+      "highPriceVolume": 17777,
+      "lowPriceVolume": 4508,
+      "timestamp": 1787202300
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 11885,
+      "lowPriceVolume": 13487,
+      "timestamp": 1787202600
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 146,
+      "highPriceVolume": 130806,
+      "lowPriceVolume": 92316,
+      "timestamp": 1787202900
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 149,
+      "highPriceVolume": 224739,
+      "lowPriceVolume": 30114,
+      "timestamp": 1787203200
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 144,
+      "highPriceVolume": 107927,
+      "lowPriceVolume": 59704,
+      "timestamp": 1787203500
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 144,
+      "highPriceVolume": 110064,
+      "lowPriceVolume": 21857,
+      "timestamp": 1787203800
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 144,
+      "highPriceVolume": 191151,
+      "lowPriceVolume": 16990,
+      "timestamp": 1787204100
+    },
+    {
+      "avgHighPrice": 145,
+      "avgLowPrice": 142,
+      "highPriceVolume": 120521,
+      "lowPriceVolume": 45735,
+      "timestamp": 1787204400
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 143,
+      "highPriceVolume": 68346,
+      "lowPriceVolume": 1965,
+      "timestamp": 1787204700
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 142,
+      "highPriceVolume": 113204,
+      "lowPriceVolume": 48,
+      "timestamp": 1787205000
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 145,
+      "highPriceVolume": 93339,
+      "lowPriceVolume": 1120,
+      "timestamp": 1787205300
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 144,
+      "highPriceVolume": 137749,
+      "lowPriceVolume": 17910,
+      "timestamp": 1787205600
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 145,
+      "highPriceVolume": 102603,
+      "lowPriceVolume": 4460,
+      "timestamp": 1787205900
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 146,
+      "highPriceVolume": 113630,
+      "lowPriceVolume": 294,
+      "timestamp": 1787206200
+    },
+    {
+      "avgHighPrice": 145,
+      "avgLowPrice": 145,
+      "highPriceVolume": 38321,
+      "lowPriceVolume": 47409,
+      "timestamp": 1787206500
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 142,
+      "highPriceVolume": 62164,
+      "lowPriceVolume": 1095,
+      "timestamp": 1787206800
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 40092,
+      "lowPriceVolume": 7039,
+      "timestamp": 1787207100
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 27414,
+      "lowPriceVolume": 9584,
+      "timestamp": 1787207400
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 146,
+      "highPriceVolume": 17158,
+      "lowPriceVolume": 3094,
+      "timestamp": 1787207700
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 56652,
+      "lowPriceVolume": 25750,
+      "timestamp": 1787208000
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 38381,
+      "lowPriceVolume": 461,
+      "timestamp": 1787208300
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 145,
+      "highPriceVolume": 25620,
+      "lowPriceVolume": 4266,
+      "timestamp": 1787208600
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 146,
+      "highPriceVolume": 59833,
+      "lowPriceVolume": 24910,
+      "timestamp": 1787208900
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 146,
+      "highPriceVolume": 64039,
+      "lowPriceVolume": 25277,
+      "timestamp": 1787209200
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 147,
+      "highPriceVolume": 30417,
+      "lowPriceVolume": 79240,
+      "timestamp": 1787209500
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 67839,
+      "lowPriceVolume": 11896,
+      "timestamp": 1787209800
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 144,
+      "highPriceVolume": 84852,
+      "lowPriceVolume": 3140,
+      "timestamp": 1787210100
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 144,
+      "highPriceVolume": 69862,
+      "lowPriceVolume": 17160,
+      "timestamp": 1787210400
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 147,
+      "highPriceVolume": 33052,
+      "lowPriceVolume": 2135,
+      "timestamp": 1787210700
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 145,
+      "highPriceVolume": 40836,
+      "lowPriceVolume": 19362,
+      "timestamp": 1787211000
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 146,
+      "highPriceVolume": 20032,
+      "lowPriceVolume": 17734,
+      "timestamp": 1787211300
+    },
+    {
+      "avgHighPrice": 145,
+      "avgLowPrice": 144,
+      "highPriceVolume": 39068,
+      "lowPriceVolume": 15865,
+      "timestamp": 1787211600
+    },
+    {
+      "avgHighPrice": 147,
+      "avgLowPrice": 144,
+      "highPriceVolume": 51361,
+      "lowPriceVolume": 29887,
+      "timestamp": 1787211900
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 148,
+      "highPriceVolume": 24702,
+      "lowPriceVolume": 7063,
+      "timestamp": 1787212200
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 144,
+      "highPriceVolume": 40259,
+      "lowPriceVolume": 8034,
+      "timestamp": 1787212500
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 148,
+      "highPriceVolume": 24522,
+      "lowPriceVolume": 4314,
+      "timestamp": 1787212800
+    },
+    {
+      "avgHighPrice": 147,
+      "avgLowPrice": 148,
+      "highPriceVolume": 24125,
+      "lowPriceVolume": 32646,
+      "timestamp": 1787213100
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 19300,
+      "lowPriceVolume": 7645,
+      "timestamp": 1787213400
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 144,
+      "highPriceVolume": 42445,
+      "lowPriceVolume": 15008,
+      "timestamp": 1787213700
+    },
+    {
+      "avgHighPrice": 152,
+      "avgLowPrice": 144,
+      "highPriceVolume": 21672,
+      "lowPriceVolume": 1628,
+      "timestamp": 1787214000
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 149,
+      "highPriceVolume": 43857,
+      "lowPriceVolume": 72,
+      "timestamp": 1787214300
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 146,
+      "highPriceVolume": 16176,
+      "lowPriceVolume": 2043,
+      "timestamp": 1787214600
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 1554,
+      "lowPriceVolume": 9313,
+      "timestamp": 1787214900
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 146,
+      "highPriceVolume": 23098,
+      "lowPriceVolume": 23785,
+      "timestamp": 1787215200
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 144,
+      "highPriceVolume": 79759,
+      "lowPriceVolume": 5660,
+      "timestamp": 1787215500
+    },
+    {
+      "avgHighPrice": 152,
+      "avgLowPrice": 145,
+      "highPriceVolume": 39534,
+      "lowPriceVolume": 2931,
+      "timestamp": 1787215800
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 20081,
+      "lowPriceVolume": 27328,
+      "timestamp": 1787216100
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 149,
+      "highPriceVolume": 32410,
+      "lowPriceVolume": 3108,
+      "timestamp": 1787216400
+    },
+    {
+      "avgHighPrice": 152,
+      "avgLowPrice": 148,
+      "highPriceVolume": 65378,
+      "lowPriceVolume": 13538,
+      "timestamp": 1787216700
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 310,
+      "lowPriceVolume": 923,
+      "timestamp": 1787217000
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 496,
+      "lowPriceVolume": 4000,
+      "timestamp": 1787217300
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 149,
+      "highPriceVolume": 71216,
+      "lowPriceVolume": 9931,
+      "timestamp": 1787217600
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 27034,
+      "lowPriceVolume": 39423,
+      "timestamp": 1787217900
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 51330,
+      "lowPriceVolume": 438,
+      "timestamp": 1787218200
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 57781,
+      "lowPriceVolume": 3429,
+      "timestamp": 1787218500
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 12787,
+      "lowPriceVolume": 16385,
+      "timestamp": 1787218800
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 46730,
+      "lowPriceVolume": 46780,
+      "timestamp": 1787219100
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 72918,
+      "lowPriceVolume": 5559,
+      "timestamp": 1787219400
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 146,
+      "highPriceVolume": 16903,
+      "lowPriceVolume": 4833,
+      "timestamp": 1787219700
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 68863,
+      "lowPriceVolume": 4378,
+      "timestamp": 1787220000
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 47532,
+      "lowPriceVolume": 8504,
+      "timestamp": 1787220300
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 149,
+      "highPriceVolume": 94128,
+      "lowPriceVolume": 3456,
+      "timestamp": 1787220600
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 99286,
+      "lowPriceVolume": 4621,
+      "timestamp": 1787220900
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 149,
+      "highPriceVolume": 51856,
+      "lowPriceVolume": 741,
+      "timestamp": 1787221200
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 91790,
+      "lowPriceVolume": 25481,
+      "timestamp": 1787221500
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 25490,
+      "lowPriceVolume": 5200,
+      "timestamp": 1787221800
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 146,
+      "highPriceVolume": 77503,
+      "lowPriceVolume": 60263,
+      "timestamp": 1787222100
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 54288,
+      "lowPriceVolume": 3479,
+      "timestamp": 1787222400
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 146,
+      "highPriceVolume": 10340,
+      "lowPriceVolume": 3678,
+      "timestamp": 1787222700
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 146,
+      "highPriceVolume": 34178,
+      "lowPriceVolume": 33662,
+      "timestamp": 1787223000
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 146,
+      "highPriceVolume": 63350,
+      "lowPriceVolume": 62031,
+      "timestamp": 1787223300
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 10274,
+      "lowPriceVolume": 50,
+      "timestamp": 1787223600
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 149,
+      "highPriceVolume": 14366,
+      "lowPriceVolume": 103,
+      "timestamp": 1787223900
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 149,
+      "highPriceVolume": 25146,
+      "lowPriceVolume": 122,
+      "timestamp": 1787224200
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 26816,
+      "lowPriceVolume": 436,
+      "timestamp": 1787224500
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 26483,
+      "lowPriceVolume": 708,
+      "timestamp": 1787224800
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 136424,
+      "lowPriceVolume": 415,
+      "timestamp": 1787225100
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 48643,
+      "lowPriceVolume": 7513,
+      "timestamp": 1787225400
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 149,
+      "highPriceVolume": 18154,
+      "lowPriceVolume": 272,
+      "timestamp": 1787225700
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 17384,
+      "lowPriceVolume": 1111,
+      "timestamp": 1787226000
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 57735,
+      "lowPriceVolume": 669,
+      "timestamp": 1787226300
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 4316,
+      "lowPriceVolume": 7122,
+      "timestamp": 1787226600
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 10840,
+      "lowPriceVolume": 24812,
+      "timestamp": 1787226900
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 149,
+      "highPriceVolume": 17554,
+      "lowPriceVolume": 126,
+      "timestamp": 1787227200
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 20639,
+      "lowPriceVolume": 1021,
+      "timestamp": 1787227500
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 149,
+      "highPriceVolume": 108,
+      "lowPriceVolume": 1311,
+      "timestamp": 1787227800
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 149,
+      "highPriceVolume": 18467,
+      "lowPriceVolume": 561,
+      "timestamp": 1787228100
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 148,
+      "highPriceVolume": 17652,
+      "lowPriceVolume": 52487,
+      "timestamp": 1787228400
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 72928,
+      "lowPriceVolume": 295,
+      "timestamp": 1787228700
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 149,
+      "highPriceVolume": 53363,
+      "lowPriceVolume": 119,
+      "timestamp": 1787229000
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 148,
+      "highPriceVolume": 57865,
+      "lowPriceVolume": 546,
+      "timestamp": 1787229300
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 147,
+      "highPriceVolume": 46019,
+      "lowPriceVolume": 51567,
+      "timestamp": 1787229600
+    },
+    {
+      "avgHighPrice": 152,
+      "avgLowPrice": 148,
+      "highPriceVolume": 124130,
+      "lowPriceVolume": 20429,
+      "timestamp": 1787229900
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 148,
+      "highPriceVolume": 39540,
+      "lowPriceVolume": 31537,
+      "timestamp": 1787230200
+    },
+    {
+      "avgHighPrice": 152,
+      "avgLowPrice": 150,
+      "highPriceVolume": 21798,
+      "lowPriceVolume": 643,
+      "timestamp": 1787230500
+    },
+    {
+      "avgHighPrice": 154,
+      "avgLowPrice": 149,
+      "highPriceVolume": 13046,
+      "lowPriceVolume": 31722,
+      "timestamp": 1787230800
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 148,
+      "highPriceVolume": 15232,
+      "lowPriceVolume": 15095,
+      "timestamp": 1787231100
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 65803,
+      "lowPriceVolume": 29613,
+      "timestamp": 1787231400
+    },
+    {
+      "avgHighPrice": 153,
+      "avgLowPrice": 148,
+      "highPriceVolume": 30531,
+      "lowPriceVolume": 2125,
+      "timestamp": 1787231700
+    },
+    {
+      "avgHighPrice": 153,
+      "avgLowPrice": 148,
+      "highPriceVolume": 50458,
+      "lowPriceVolume": 15038,
+      "timestamp": 1787232000
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 150,
+      "highPriceVolume": 96225,
+      "lowPriceVolume": 22954,
+      "timestamp": 1787232300
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 78213,
+      "lowPriceVolume": 3760,
+      "timestamp": 1787232600
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 109494,
+      "lowPriceVolume": 10843,
+      "timestamp": 1787232900
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 82297,
+      "lowPriceVolume": 12441,
+      "timestamp": 1787233200
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 134387,
+      "lowPriceVolume": 6296,
+      "timestamp": 1787233500
+    },
+    {
+      "avgHighPrice": 146,
+      "avgLowPrice": 146,
+      "highPriceVolume": 95433,
+      "lowPriceVolume": 208984,
+      "timestamp": 1787233800
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 48483,
+      "lowPriceVolume": 4191,
+      "timestamp": 1787234100
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 145,
+      "highPriceVolume": 42406,
+      "lowPriceVolume": 476,
+      "timestamp": 1787234400
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 145,
+      "highPriceVolume": 73628,
+      "lowPriceVolume": 7981,
+      "timestamp": 1787234700
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 48509,
+      "lowPriceVolume": 18818,
+      "timestamp": 1787235000
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 145,
+      "highPriceVolume": 103571,
+      "lowPriceVolume": 30404,
+      "timestamp": 1787235300
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 149,
+      "highPriceVolume": 71338,
+      "lowPriceVolume": 1309,
+      "timestamp": 1787235600
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 88158,
+      "lowPriceVolume": 14035,
+      "timestamp": 1787235900
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 121233,
+      "lowPriceVolume": 2500,
+      "timestamp": 1787236200
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 93562,
+      "lowPriceVolume": 12266,
+      "timestamp": 1787236500
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 78426,
+      "lowPriceVolume": 10058,
+      "timestamp": 1787236800
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 149,
+      "highPriceVolume": 77299,
+      "lowPriceVolume": 1470,
+      "timestamp": 1787237100
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 156258,
+      "lowPriceVolume": 3682,
+      "timestamp": 1787237400
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 149,
+      "highPriceVolume": 53536,
+      "lowPriceVolume": 177,
+      "timestamp": 1787237700
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 47567,
+      "lowPriceVolume": 3926,
+      "timestamp": 1787238000
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 148020,
+      "lowPriceVolume": 3684,
+      "timestamp": 1787238300
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 147,
+      "highPriceVolume": 127168,
+      "lowPriceVolume": 13252,
+      "timestamp": 1787238600
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 96475,
+      "lowPriceVolume": 18003,
+      "timestamp": 1787238900
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 146,
+      "highPriceVolume": 96111,
+      "lowPriceVolume": 10421,
+      "timestamp": 1787239200
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 27350,
+      "lowPriceVolume": 348,
+      "timestamp": 1787239500
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 82581,
+      "lowPriceVolume": 34440,
+      "timestamp": 1787239800
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 148,
+      "highPriceVolume": 54234,
+      "lowPriceVolume": 472,
+      "timestamp": 1787240100
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 148,
+      "highPriceVolume": 36465,
+      "lowPriceVolume": 37383,
+      "timestamp": 1787240400
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 147,
+      "highPriceVolume": 60624,
+      "lowPriceVolume": 10554,
+      "timestamp": 1787240700
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 28048,
+      "lowPriceVolume": 47543,
+      "timestamp": 1787241000
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 41232,
+      "lowPriceVolume": 14082,
+      "timestamp": 1787241300
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 49916,
+      "lowPriceVolume": 3153,
+      "timestamp": 1787241600
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 6436,
+      "lowPriceVolume": 5165,
+      "timestamp": 1787241900
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 17062,
+      "lowPriceVolume": 3645,
+      "timestamp": 1787242200
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 98514,
+      "lowPriceVolume": 105983,
+      "timestamp": 1787242500
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 147,
+      "highPriceVolume": 144994,
+      "lowPriceVolume": 74686,
+      "timestamp": 1787242800
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 150,
+      "highPriceVolume": 16483,
+      "lowPriceVolume": 17558,
+      "timestamp": 1787243100
+    },
+    {
+      "avgHighPrice": 152,
+      "avgLowPrice": 149,
+      "highPriceVolume": 44826,
+      "lowPriceVolume": 876,
+      "timestamp": 1787243400
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 150,
+      "highPriceVolume": 119151,
+      "lowPriceVolume": 28892,
+      "timestamp": 1787243700
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 78361,
+      "lowPriceVolume": 3170,
+      "timestamp": 1787244000
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 52722,
+      "lowPriceVolume": 66324,
+      "timestamp": 1787244300
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 149,
+      "highPriceVolume": 88501,
+      "lowPriceVolume": 8552,
+      "timestamp": 1787244600
+    },
+    {
+      "avgHighPrice": 153,
+      "avgLowPrice": 150,
+      "highPriceVolume": 53104,
+      "lowPriceVolume": 17093,
+      "timestamp": 1787244900
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 32034,
+      "lowPriceVolume": 19909,
+      "timestamp": 1787245200
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 147,
+      "highPriceVolume": 63972,
+      "lowPriceVolume": 8344,
+      "timestamp": 1787245500
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 147,
+      "highPriceVolume": 84675,
+      "lowPriceVolume": 36173,
+      "timestamp": 1787245800
+    },
+    {
+      "avgHighPrice": 153,
+      "avgLowPrice": 149,
+      "highPriceVolume": 21809,
+      "lowPriceVolume": 36013,
+      "timestamp": 1787246100
+    },
+    {
+      "avgHighPrice": 152,
+      "avgLowPrice": 151,
+      "highPriceVolume": 1826,
+      "lowPriceVolume": 11222,
+      "timestamp": 1787246400
+    },
+    {
+      "avgHighPrice": 154,
+      "avgLowPrice": 151,
+      "highPriceVolume": 14532,
+      "lowPriceVolume": 21040,
+      "timestamp": 1787246700
+    },
+    {
+      "avgHighPrice": 154,
+      "avgLowPrice": 152,
+      "highPriceVolume": 35843,
+      "lowPriceVolume": 9212,
+      "timestamp": 1787247000
+    },
+    {
+      "avgHighPrice": 155,
+      "avgLowPrice": 154,
+      "highPriceVolume": 10321,
+      "lowPriceVolume": 17961,
+      "timestamp": 1787247300
+    },
+    {
+      "avgHighPrice": 153,
+      "avgLowPrice": 150,
+      "highPriceVolume": 46264,
+      "lowPriceVolume": 48783,
+      "timestamp": 1787247600
+    },
+    {
+      "avgHighPrice": 155,
+      "avgLowPrice": 150,
+      "highPriceVolume": 31914,
+      "lowPriceVolume": 6724,
+      "timestamp": 1787247900
+    },
+    {
+      "avgHighPrice": 153,
+      "avgLowPrice": 149,
+      "highPriceVolume": 50991,
+      "lowPriceVolume": 7546,
+      "timestamp": 1787248200
+    },
+    {
+      "avgHighPrice": 153,
+      "avgLowPrice": 151,
+      "highPriceVolume": 55862,
+      "lowPriceVolume": 9241,
+      "timestamp": 1787248500
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 150,
+      "highPriceVolume": 46926,
+      "lowPriceVolume": 21942,
+      "timestamp": 1787248800
+    },
+    {
+      "avgHighPrice": 153,
+      "avgLowPrice": 146,
+      "highPriceVolume": 37910,
+      "lowPriceVolume": 208108,
+      "timestamp": 1787249100
+    },
+    {
+      "avgHighPrice": 153,
+      "avgLowPrice": 150,
+      "highPriceVolume": 112816,
+      "lowPriceVolume": 25314,
+      "timestamp": 1787249400
+    },
+    {
+      "avgHighPrice": 154,
+      "avgLowPrice": 149,
+      "highPriceVolume": 53312,
+      "lowPriceVolume": 11002,
+      "timestamp": 1787249700
+    },
+    {
+      "avgHighPrice": 155,
+      "avgLowPrice": 150,
+      "highPriceVolume": 86550,
+      "lowPriceVolume": 5249,
+      "timestamp": 1787250000
+    },
+    {
+      "avgHighPrice": 154,
+      "avgLowPrice": 148,
+      "highPriceVolume": 95528,
+      "lowPriceVolume": 39625,
+      "timestamp": 1787250300
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 147,
+      "highPriceVolume": 69426,
+      "lowPriceVolume": 15038,
+      "timestamp": 1787250600
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 146,
+      "highPriceVolume": 55380,
+      "lowPriceVolume": 44927,
+      "timestamp": 1787250900
+    },
+    {
+      "avgHighPrice": 145,
+      "avgLowPrice": 144,
+      "highPriceVolume": 178224,
+      "lowPriceVolume": 137905,
+      "timestamp": 1787251200
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 85426,
+      "lowPriceVolume": 22292,
+      "timestamp": 1787251500
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 100912,
+      "lowPriceVolume": 3602,
+      "timestamp": 1787251800
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 145,
+      "highPriceVolume": 31095,
+      "lowPriceVolume": 18371,
+      "timestamp": 1787252100
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 145,
+      "highPriceVolume": 64205,
+      "lowPriceVolume": 144487,
+      "timestamp": 1787252400
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 143,
+      "highPriceVolume": 111711,
+      "lowPriceVolume": 50367,
+      "timestamp": 1787252700
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 118905,
+      "lowPriceVolume": 18405,
+      "timestamp": 1787253000
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 84335,
+      "lowPriceVolume": 9518,
+      "timestamp": 1787253300
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 144,
+      "highPriceVolume": 56684,
+      "lowPriceVolume": 9899,
+      "timestamp": 1787253600
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 147,
+      "highPriceVolume": 62367,
+      "lowPriceVolume": 432,
+      "timestamp": 1787253900
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 145,
+      "highPriceVolume": 61807,
+      "lowPriceVolume": 16983,
+      "timestamp": 1787254200
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 149,
+      "highPriceVolume": 114709,
+      "lowPriceVolume": 12334,
+      "timestamp": 1787254500
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 146,
+      "highPriceVolume": 48167,
+      "lowPriceVolume": 21608,
+      "timestamp": 1787254800
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 146,
+      "highPriceVolume": 28108,
+      "lowPriceVolume": 24541,
+      "timestamp": 1787255100
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 147,
+      "highPriceVolume": 109652,
+      "lowPriceVolume": 46149,
+      "timestamp": 1787255400
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 147,
+      "highPriceVolume": 53715,
+      "lowPriceVolume": 13547,
+      "timestamp": 1787255700
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 114306,
+      "lowPriceVolume": 29843,
+      "timestamp": 1787256000
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 147,
+      "highPriceVolume": 76158,
+      "lowPriceVolume": 32290,
+      "timestamp": 1787256300
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 144,
+      "highPriceVolume": 133413,
+      "lowPriceVolume": 46993,
+      "timestamp": 1787256600
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 145,
+      "highPriceVolume": 128614,
+      "lowPriceVolume": 9707,
+      "timestamp": 1787256900
+    },
+    {
+      "avgHighPrice": 151,
+      "avgLowPrice": 145,
+      "highPriceVolume": 69264,
+      "lowPriceVolume": 7426,
+      "timestamp": 1787257200
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 147,
+      "highPriceVolume": 61910,
+      "lowPriceVolume": 37286,
+      "timestamp": 1787257500
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 149,
+      "highPriceVolume": 99980,
+      "lowPriceVolume": 11446,
+      "timestamp": 1787257800
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 105873,
+      "lowPriceVolume": 506,
+      "timestamp": 1787258100
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 143,
+      "highPriceVolume": 119409,
+      "lowPriceVolume": 2843,
+      "timestamp": 1787258400
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 99384,
+      "lowPriceVolume": 18038,
+      "timestamp": 1787258700
+    },
+    {
+      "avgHighPrice": 147,
+      "avgLowPrice": 145,
+      "highPriceVolume": 209543,
+      "lowPriceVolume": 18102,
+      "timestamp": 1787259000
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 142,
+      "highPriceVolume": 165574,
+      "lowPriceVolume": 1211,
+      "timestamp": 1787259300
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 142,
+      "highPriceVolume": 80450,
+      "lowPriceVolume": 4110,
+      "timestamp": 1787259600
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 143,
+      "highPriceVolume": 147584,
+      "lowPriceVolume": 19214,
+      "timestamp": 1787259900
+    },
+    {
+      "avgHighPrice": 144,
+      "avgLowPrice": 143,
+      "highPriceVolume": 94949,
+      "lowPriceVolume": 18406,
+      "timestamp": 1787260200
+    },
+    {
+      "avgHighPrice": 145,
+      "avgLowPrice": 143,
+      "highPriceVolume": 53640,
+      "lowPriceVolume": 1736,
+      "timestamp": 1787260500
+    },
+    {
+      "avgHighPrice": 145,
+      "avgLowPrice": 143,
+      "highPriceVolume": 69482,
+      "lowPriceVolume": 16976,
+      "timestamp": 1787260800
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 144,
+      "highPriceVolume": 69210,
+      "lowPriceVolume": 10179,
+      "timestamp": 1787261100
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 54260,
+      "lowPriceVolume": 4674,
+      "timestamp": 1787261400
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 142,
+      "highPriceVolume": 18865,
+      "lowPriceVolume": 111949,
+      "timestamp": 1787261700
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 144,
+      "highPriceVolume": 37187,
+      "lowPriceVolume": 6829,
+      "timestamp": 1787262000
+    },
+    {
+      "avgHighPrice": 147,
+      "avgLowPrice": 145,
+      "highPriceVolume": 26190,
+      "lowPriceVolume": 149,
+      "timestamp": 1787262300
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 143,
+      "highPriceVolume": 106439,
+      "lowPriceVolume": 10721,
+      "timestamp": 1787262600
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 142,
+      "highPriceVolume": 97204,
+      "lowPriceVolume": 28697,
+      "timestamp": 1787262900
+    },
+    {
+      "avgHighPrice": 147,
+      "avgLowPrice": 143,
+      "highPriceVolume": 107483,
+      "lowPriceVolume": 1375,
+      "timestamp": 1787263200
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 110595,
+      "lowPriceVolume": 22819,
+      "timestamp": 1787263500
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 146,
+      "highPriceVolume": 78471,
+      "lowPriceVolume": 8373,
+      "timestamp": 1787263800
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 146,
+      "highPriceVolume": 80048,
+      "lowPriceVolume": 13192,
+      "timestamp": 1787264100
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 147,
+      "highPriceVolume": 70270,
+      "lowPriceVolume": 4450,
+      "timestamp": 1787264400
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 147,
+      "highPriceVolume": 154078,
+      "lowPriceVolume": 38227,
+      "timestamp": 1787264700
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 145,
+      "highPriceVolume": 69250,
+      "lowPriceVolume": 57196,
+      "timestamp": 1787265000
+    },
+    {
+      "avgHighPrice": 147,
+      "avgLowPrice": 145,
+      "highPriceVolume": 90481,
+      "lowPriceVolume": 3402,
+      "timestamp": 1787265300
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 146,
+      "highPriceVolume": 38148,
+      "lowPriceVolume": 2067,
+      "timestamp": 1787265600
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 145,
+      "highPriceVolume": 78988,
+      "lowPriceVolume": 13427,
+      "timestamp": 1787265900
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 145,
+      "highPriceVolume": 118576,
+      "lowPriceVolume": 12757,
+      "timestamp": 1787266200
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 144,
+      "highPriceVolume": 73209,
+      "lowPriceVolume": 17656,
+      "timestamp": 1787266500
+    },
+    {
+      "avgHighPrice": 146,
+      "avgLowPrice": 144,
+      "highPriceVolume": 67971,
+      "lowPriceVolume": 24472,
+      "timestamp": 1787266800
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 147,
+      "highPriceVolume": 39172,
+      "lowPriceVolume": 28835,
+      "timestamp": 1787267100
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 146,
+      "highPriceVolume": 74946,
+      "lowPriceVolume": 53176,
+      "timestamp": 1787267400
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 146,
+      "highPriceVolume": 108821,
+      "lowPriceVolume": 17279,
+      "timestamp": 1787267700
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 145,
+      "highPriceVolume": 101831,
+      "lowPriceVolume": 14027,
+      "timestamp": 1787268000
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 145,
+      "highPriceVolume": 36045,
+      "lowPriceVolume": 8867,
+      "timestamp": 1787268300
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 145,
+      "highPriceVolume": 86602,
+      "lowPriceVolume": 50341,
+      "timestamp": 1787268600
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 147,
+      "highPriceVolume": 98511,
+      "lowPriceVolume": 16829,
+      "timestamp": 1787268900
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 83697,
+      "lowPriceVolume": 15172,
+      "timestamp": 1787269200
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 146,
+      "highPriceVolume": 57852,
+      "lowPriceVolume": 2822,
+      "timestamp": 1787269500
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 144,
+      "highPriceVolume": 109537,
+      "lowPriceVolume": 18994,
+      "timestamp": 1787269800
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 79260,
+      "lowPriceVolume": 3642,
+      "timestamp": 1787270100
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 149,
+      "highPriceVolume": 93310,
+      "lowPriceVolume": 11842,
+      "timestamp": 1787270400
+    },
+    {
+      "avgHighPrice": 150,
+      "avgLowPrice": 148,
+      "highPriceVolume": 113046,
+      "lowPriceVolume": 12620,
+      "timestamp": 1787270700
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 58117,
+      "lowPriceVolume": 618,
+      "timestamp": 1787271000
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 148,
+      "highPriceVolume": 68998,
+      "lowPriceVolume": 58246,
+      "timestamp": 1787271300
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 142384,
+      "lowPriceVolume": 26119,
+      "timestamp": 1787271600
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 146,
+      "highPriceVolume": 45969,
+      "lowPriceVolume": 25929,
+      "timestamp": 1787271900
+    },
+    {
+      "avgHighPrice": 149,
+      "avgLowPrice": 145,
+      "highPriceVolume": 124363,
+      "lowPriceVolume": 3082,
+      "timestamp": 1787272200
+    },
+    {
+      "avgHighPrice": 148,
+      "avgLowPrice": 145,
+      "highPriceVolume": 63948,
+      "lowPriceVolume": 4363,
+      "timestamp": 1787272500
+    }
+  ]
+}
