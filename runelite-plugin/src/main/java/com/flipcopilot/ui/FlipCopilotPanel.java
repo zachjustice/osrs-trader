@@ -10,16 +10,24 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.Cursor;
 import java.awt.Dimension;
+import java.awt.Graphics;
+import java.awt.Rectangle;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
+import javax.swing.DefaultListCellRenderer;
 import javax.swing.JButton;
+import javax.swing.JComboBox;
 import javax.swing.JLabel;
+import javax.swing.JList;
 import javax.swing.JPanel;
 import javax.swing.SwingConstants;
+import javax.swing.plaf.basic.BasicArrowButton;
+import javax.swing.plaf.basic.BasicComboBoxUI;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.ui.PluginPanel;
 import net.runelite.client.util.AsyncBufferedImage;
@@ -38,12 +46,13 @@ import net.runelite.client.util.AsyncBufferedImage;
  * always means the sell side, matching the in-game overlays.
  *
  * Every {@code show*} method is EDT-only; FlipCopilotPlugin's
- * renderCurrentCandidate() is the single caller and already hops here via
- * SwingUtilities.invokeLater. The panel holds no state the plugin does not
- * own, with one exception: {@link #showShortlistUnreachable()} only shows the
- * offline notice and leaves the last good card standing, because a poll
- * failing while the operator is mid-offer must not blank the numbers they are
- * reading.
+ * renderCurrentCandidate() and renderStats() are the only callers and both
+ * already hop here via SwingUtilities.invokeLater. The panel holds no state
+ * the plugin does not own, with two exceptions, both of the same kind:
+ * {@link #showShortlistUnreachable()} and {@link #showStatsUnavailable(String)}
+ * only report the failure and leave the last good figures standing, because a
+ * poll failing while the operator is mid-offer must not blank the numbers
+ * they are reading.
  */
 public class FlipCopilotPanel extends PluginPanel
 {
@@ -66,8 +75,14 @@ public class FlipCopilotPanel extends PluginPanel
 	/** {@link #shownItemId} before the card has ever drawn an item. */
 	private static final int NO_ITEM = -1;
 
-	private static final String SESSION_HELP =
-		"The plugin does not read your flip log yet. This number is not live.";
+	/**
+	 * The Stats card counts flips only: one buy matched to one sell. The
+	 * server pairs them oldest buy first. A sell with no buy to match, such
+	 * as loot you cleared out, is not a flip and is not counted here.
+	 */
+	private static final String FLIPS_ONLY_HELP =
+		"This number counts finished flips only. A flip is one buy and then one sell of the same item. "
+			+ "The tool does not count a sale of an item you did not buy.";
 
 	@Nullable
 	private final ItemManager itemManager;
@@ -127,9 +142,25 @@ public class FlipCopilotPanel extends PluginPanel
 	private final StatRow breakEven = StatRow.of("Break-even",
 		"Sell at this price to make no profit and no loss. The plugin uses your last buy price and the sale tax.");
 
-	private final StatRow sessionProfit = StatRow.of("Profit", SESSION_HELP);
-	private final StatRow sessionFlips = StatRow.of("Flips", SESSION_HELP);
-	private final StatRow sessionRoi = StatRow.of("ROI", SESSION_HELP);
+	private final StatRow statsProfit = StatRow.of("Profit",
+		"This is the gold you made in the time range. The tool takes the sale tax off first. " + FLIPS_ONLY_HELP);
+	private final StatRow statsFlips = StatRow.of("Flips",
+		"This is how many flips finished in the time range. " + FLIPS_ONLY_HELP);
+	private final StatRow statsRoi = StatRow.of("ROI",
+		"This is the profit as a part of the gold you spent. Example: 4% means you made 4 gp for each 100 gp you spent. "
+			+ FLIPS_ONLY_HELP);
+
+	/** Explains an empty or unavailable card; hidden as soon as there are numbers. */
+	private final JLabel statsNote = new JLabel();
+
+	private final JComboBox<StatsWindow> statsPicker = new JComboBox<>(StatsWindow.values());
+
+	/**
+	 * True while {@link #showStats} is setting the picker's selection, so the
+	 * plugin's own render does not bounce back through the listener as if the
+	 * operator had chosen the range.
+	 */
+	private boolean settingWindow;
 
 	private final JLabel messageTitle = new JLabel("", SwingConstants.CENTER);
 	private final JLabel messageBody = new JLabel("", SwingConstants.CENTER);
@@ -140,12 +171,16 @@ public class FlipCopilotPanel extends PluginPanel
 	/** Item id currently drawn in the trade card, so a repaint of the same item does not reload its sprite. */
 	private int shownItemId = NO_ITEM;
 
-	public FlipCopilotPanel(Runnable onSkip)
+	public FlipCopilotPanel(Runnable onSkip, Consumer<StatsWindow> onWindowChanged)
 	{
-		this(onSkip, null, null);
+		this(onSkip, onWindowChanged, null, null);
 	}
 
 	/**
+	 * @param onWindowChanged fired when the operator picks a range in the Stats
+	 *                       card. The panel holds no flip data of its own, so
+	 *                       the plugin answers by slicing its ledger and
+	 *                       calling {@link #showStats} back.
 	 * @param itemManager    resolves item sprites; null degrades to a card with
 	 *                       no icon rather than failing (the dev launcher and
 	 *                       any headless construction pass null).
@@ -153,8 +188,8 @@ public class FlipCopilotPanel extends PluginPanel
 	 *                       startup fetch has not filled yet, renders that one
 	 *                       row as unknown.
 	 */
-	public FlipCopilotPanel(Runnable onSkip, @Nullable ItemManager itemManager,
-		@Nullable TaxConfigCache taxConfigCache)
+	public FlipCopilotPanel(Runnable onSkip, Consumer<StatsWindow> onWindowChanged,
+		@Nullable ItemManager itemManager, @Nullable TaxConfigCache taxConfigCache)
 	{
 		super();
 		this.itemManager = itemManager;
@@ -183,7 +218,7 @@ public class FlipCopilotPanel extends PluginPanel
 		column.add(Box.createVerticalStrut(6));
 		column.add(buildActions());
 		column.add(Box.createVerticalStrut(6));
-		column.add(buildSessionCard());
+		column.add(buildStatsCard(onWindowChanged));
 
 		body.setOpaque(false);
 		body.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -277,6 +312,82 @@ public class FlipCopilotPanel extends PluginPanel
 		if (shownItemId == NO_ITEM)
 		{
 			showMessage("Server unreachable", "Run `flip web`, then this panel fills in on its own.");
+		}
+	}
+
+	/**
+	 * Draws one time range's realized flip performance in the Stats card.
+	 *
+	 * The card is independent of the trade card above it: a shortlist poll
+	 * never touches these rows, and these rows never blank the candidate. So
+	 * this method also owns the picker's selection, which lets the plugin
+	 * restore the range after a rebuild without the operator's pick and the
+	 * plugin's render fighting each other.
+	 */
+	public void showStats(StatsWindow window, StatsView view)
+	{
+		setStatsRange(window);
+
+		if (view.isEmpty())
+		{
+			// Zeroes here would claim the operator flipped and made nothing.
+			// No flip closed in this range at all, which is a different fact.
+			statsProfit.set("—", PanelTheme.DIM);
+			statsFlips.set("0", PanelTheme.DIM);
+			statsRoi.set("—", PanelTheme.DIM);
+			setStatsNote("No flip finished in this range.");
+			return;
+		}
+
+		statsProfit.set(PanelTheme.compact(view.profit) + " gp", PanelTheme.signColor(view.profit));
+		statsFlips.set(PanelTheme.exact(view.flips), PanelTheme.TEXT);
+		Double roi = view.roi();
+		if (roi == null)
+		{
+			statsRoi.set("—", PanelTheme.DIM);
+		}
+		else
+		{
+			statsRoi.set(PanelTheme.percent(roi), PanelTheme.signColor(roi));
+		}
+		setStatsNote(null);
+	}
+
+	/**
+	 * Moves the picker without firing the operator's own callback, so the
+	 * plugin can restore a remembered range at startup (and keep the control
+	 * honest on every redraw) without that looking like a fresh pick.
+	 */
+	public void setStatsRange(StatsWindow window)
+	{
+		settingWindow = true;
+		try
+		{
+			statsPicker.setSelectedItem(window);
+		}
+		finally
+		{
+			settingWindow = false;
+		}
+	}
+
+	/**
+	 * The flip log could not be read. Same rule as
+	 * {@link #showShortlistUnreachable()}: the last good figures stay on
+	 * screen when there are any, and only the note changes -- a poll failing
+	 * is not a reason to take numbers away from the operator.
+	 */
+	public void showStatsUnavailable(String reason)
+	{
+		setStatsNote(reason);
+	}
+
+	private void setStatsNote(@Nullable String text)
+	{
+		statsNote.setVisible(text != null);
+		if (text != null)
+		{
+			statsNote.setText(wrapped(text));
 		}
 	}
 
@@ -534,34 +645,137 @@ public class FlipCopilotPanel extends PluginPanel
 	}
 
 	/**
-	 * Realized session performance. The figures are placeholders until the
-	 * plugin reads GET /api/flips (FIFO-matched completed flips) -- the block
-	 * ships visible and labelled so the panel's shape does not change when
-	 * that lands.
+	 * Realized performance over the picked time range. The card owns no data:
+	 * the plugin holds the ledger of matched flips and answers the picker by
+	 * calling {@link #showStats} back, the same division of labour the Skip
+	 * button already follows.
 	 */
-	private JPanel buildSessionCard()
+	private JPanel buildStatsCard(Consumer<StatsWindow> onWindowChanged)
 	{
-		sessionProfit.setPending();
-		sessionFlips.setPending();
-		sessionRoi.setPending();
+		statsProfit.setPending();
+		statsFlips.setPending();
+		statsRoi.setPending();
 
-		JLabel note = new JLabel("Not connected to your flip log yet.");
-		note.setFont(PanelTheme.SMALL);
-		note.setForeground(PanelTheme.TBD);
+		statsNote.setFont(PanelTheme.SMALL);
+		statsNote.setForeground(PanelTheme.TBD);
+		statsNote.setText(wrapped("Reading your flip log."));
+
+		stylePicker(statsPicker);
+		// The plugin calls setStatsRange() with the remembered range straight
+		// after construction; this only keeps the control from opening on
+		// whichever range happens to be first in the enum before that lands.
+		statsPicker.setSelectedItem(StatsWindow.SESSION);
+		statsPicker.addActionListener(e -> {
+			if (settingWindow)
+			{
+				return;
+			}
+			Object picked = statsPicker.getSelectedItem();
+			if (picked instanceof StatsWindow)
+			{
+				onWindowChanged.accept((StatsWindow) picked);
+			}
+		});
 
 		JPanel card = new JPanel();
 		card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
 		card.setBackground(PanelTheme.CARD);
 		card.setBorder(PanelTheme.card());
 		card.setAlignmentX(Component.LEFT_ALIGNMENT);
-		card.add(sectionHeader("Session",
-			"This is what you made since the session started."));
-		card.add(sessionProfit);
-		card.add(sessionFlips);
-		card.add(sessionRoi);
+		card.add(buildStatsHeader());
+		card.add(group(statsProfit, statsFlips, statsRoi));
 		card.add(Box.createVerticalStrut(4));
-		card.add(row(note));
+		card.add(row(statsNote));
 		return card;
+	}
+
+	/** The card's title and its range picker, on one line. */
+	private JPanel buildStatsHeader()
+	{
+		JLabel header = new JLabel("STATS");
+		header.setFont(PanelTheme.EYEBROW);
+		header.setForeground(PanelTheme.DIM);
+		header.setToolTipText(PanelTheme.tooltip(
+			"This is what your finished flips made. Pick a time range on the right. " + FLIPS_ONLY_HELP));
+
+		JPanel line = new JPanel(new BorderLayout());
+		line.setOpaque(false);
+		line.setBorder(PanelTheme.pad(0, GUTTER_PX, 3, GUTTER_PX));
+		line.add(header, BorderLayout.WEST);
+		line.add(statsPicker, BorderLayout.EAST);
+		return row(line);
+	}
+
+	/**
+	 * Swing's own combo box paints itself in the platform look and feel --
+	 * on macOS that is a white pill with a blue arrow, which against
+	 * {@link PanelTheme#CARD} reads as a different application dropped into
+	 * the panel. Worse, Aqua ignores setBackground entirely, so colours alone
+	 * cannot fix it; only replacing the UI delegate can. This gives the
+	 * picker the Skip button's treatment instead -- raised fill, edge border,
+	 * gold on the row under the cursor.
+	 */
+	private static void stylePicker(JComboBox<StatsWindow> picker)
+	{
+		picker.setUI(new BasicComboBoxUI()
+		{
+			@Override
+			public void paintCurrentValueBackground(Graphics g, Rectangle bounds, boolean hasFocus)
+			{
+				// The default implementation fills from the look and feel's
+				// own ComboBox.background, which several platforms hand back
+				// as a near-white UIResource no matter what setBackground
+				// says. Painting the fill outright is the only way to be sure
+				// the closed control matches the card.
+				g.setColor(PanelTheme.RAISED);
+				g.fillRect(bounds.x, bounds.y, bounds.width, bounds.height);
+			}
+
+			@Override
+			protected JButton createArrowButton()
+			{
+				// The default arrow is a platform-drawn button with its own
+				// fill. A flat caret keeps the control reading as one block.
+				JButton arrow = new BasicArrowButton(BasicArrowButton.SOUTH,
+					PanelTheme.RAISED, PanelTheme.RAISED, PanelTheme.DIM, PanelTheme.RAISED);
+				arrow.setBorder(BorderFactory.createEmptyBorder());
+				return arrow;
+			}
+		});
+		picker.setFont(PanelTheme.SMALL);
+		picker.setForeground(PanelTheme.TEXT);
+		picker.setBackground(PanelTheme.RAISED);
+		picker.setOpaque(true);
+		picker.setBorder(BorderFactory.createCompoundBorder(
+			BorderFactory.createLineBorder(PanelTheme.EDGE),
+			PanelTheme.pad(1, 4, 1, 2)));
+		picker.setFocusable(false);
+		picker.setCursor(new Cursor(Cursor.HAND_CURSOR));
+		picker.setToolTipText(PanelTheme.tooltip(
+			"Pick the time range for the numbers above. Session means since you logged in."));
+		picker.setRenderer(new DefaultListCellRenderer()
+		{
+			@Override
+			public Component getListCellRendererComponent(JList<?> list, Object value, int index,
+				boolean isSelected, boolean cellHasFocus)
+			{
+				super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
+				setFont(PanelTheme.SMALL);
+				// index == -1 is the closed control itself, which must never
+				// look hovered; the highlight belongs to the open list only.
+				boolean highlighted = isSelected && index >= 0;
+				setBackground(highlighted ? PanelTheme.EDGE : PanelTheme.RAISED);
+				setForeground(highlighted ? PanelTheme.GOLD : PanelTheme.TEXT);
+				setBorder(PanelTheme.pad(1, 4, 1, 4));
+				return this;
+			}
+		});
+
+		// The widest label decides the width; without this the control takes
+		// whatever the BoxLayout will give it and swallows the header.
+		Dimension size = picker.getPreferredSize();
+		picker.setPreferredSize(size);
+		picker.setMaximumSize(size);
 	}
 
 	/**

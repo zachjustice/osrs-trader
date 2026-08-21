@@ -142,6 +142,46 @@ public class FlipApiClient
 		});
 	}
 
+	/**
+	 * Fetches every FIFO-matched flip the server knows about, unfiltered.
+	 * The Stats card slices these lots into its own time windows locally, so
+	 * one call serves all six ranges and changing the range costs no request
+	 * at all -- see {@link com.flipcopilot.ui.StatsLedger}.
+	 */
+	public void fetchFlips(FlipStatsCallback callback)
+	{
+		Request request = new Request.Builder()
+			.url(baseUrl() + "/api/flips")
+			.build();
+
+		httpClient.newCall(request).enqueue(new Callback()
+		{
+			@Override
+			public void onFailure(Call call, IOException e)
+			{
+				callback.onFailure(e);
+			}
+
+			@Override
+			public void onResponse(Call call, Response response)
+			{
+				try (Response r = response; ResponseBody body = r.body())
+				{
+					if (!r.isSuccessful() || body == null)
+					{
+						callback.onFailure(new IOException("Unexpected response: " + r.code()));
+						return;
+					}
+					callback.onSuccess(gson.fromJson(body.string(), FlipStats.class));
+				}
+				catch (IOException e)
+				{
+					callback.onFailure(e);
+				}
+			}
+		});
+	}
+
 	/** No callback for a 404 (unknown item id) or 503 (server has no config loaded) -- both surface as onFailure. */
 	public void fetchQuote(int itemId, ItemQuoteCallback callback)
 	{
@@ -235,6 +275,13 @@ public class FlipApiClient
 	public interface LiveShortlistCallback
 	{
 		void onSuccess(LiveShortlist liveShortlist);
+
+		void onFailure(IOException e);
+	}
+
+	public interface FlipStatsCallback
+	{
+		void onSuccess(FlipStats flipStats);
 
 		void onFailure(IOException e);
 	}

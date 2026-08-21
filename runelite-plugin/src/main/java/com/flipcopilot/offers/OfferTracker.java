@@ -143,6 +143,20 @@ public class OfferTracker
 		this.lastBuyPriceCache = lastBuyPriceCache;
 	}
 
+	/**
+	 * Registers a listener for "the server has accepted some offers", so a
+	 * consumer of `flip web`'s derived views (the Sidebar's Stats card) can
+	 * refetch exactly when there is something new to see, instead of polling
+	 * or guessing how long a push takes. Set it before {@link #register}.
+	 */
+	public void setOnOffersPushed(Runnable listener)
+	{
+		if (pusher != null)
+		{
+			pusher.setOnBatchPushed(listener);
+		}
+	}
+
 	public void register(EventBus eventBus)
 	{
 		loadModel();

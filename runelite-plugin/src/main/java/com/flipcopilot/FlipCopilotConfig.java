@@ -1,14 +1,18 @@
 package com.flipcopilot;
 
+import com.flipcopilot.ui.StatsWindow;
 import java.awt.event.KeyEvent;
 import net.runelite.client.config.Config;
 import net.runelite.client.config.ConfigGroup;
 import net.runelite.client.config.ConfigItem;
 import net.runelite.client.config.Keybind;
 
-@ConfigGroup("flipcopilot")
+@ConfigGroup(FlipCopilotConfig.GROUP)
 public interface FlipCopilotConfig extends Config
 {
+	/** Also the key ConfigManager writes under -- see FlipCopilotPlugin.selectStatsWindow. */
+	String GROUP = "flipcopilot";
+
 	@ConfigItem(
 		keyName = "serverHost",
 		name = "Server host",
@@ -128,5 +132,23 @@ public interface FlipCopilotConfig extends Config
 	default Keybind selectPreviousSearchHotkey()
 	{
 		return new Keybind(KeyEvent.VK_TAB, 0);
+	}
+
+	/**
+	 * The Stats card's last picked time range, so it survives a client
+	 * restart. Hidden: the picker in the Sidebar is where this is chosen, and
+	 * a second control for it in the settings panel would be one more place
+	 * to disagree with the card the operator is looking at.
+	 */
+	@ConfigItem(
+		keyName = "statsWindow",
+		name = "Stats range",
+		description = "Time range shown in the sidebar's Stats card",
+		hidden = true,
+		position = 11
+	)
+	default StatsWindow statsWindow()
+	{
+		return StatsWindow.SESSION;
 	}
 }

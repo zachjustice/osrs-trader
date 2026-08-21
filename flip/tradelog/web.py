@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .. import tax
 from ..config import Config
-from ..evaluate import cap_quote_to_budget
+from ..evaluate import allocate_live, cap_quote_to_budget
 from .matching import TaxRules, build_timeseries, filter_lots, match_offers, rank_items, summarize
 from .offers import (
     DEFAULT_BACKUP_PATH,
@@ -41,10 +41,15 @@ logger = logging.getLogger(__name__)
 
 WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 
-# How often the background scheduler reruns the evaluate pipeline to refresh
-# `/api/live-shortlist` (plan: runelite-plugin.md Commit 5). `flip collect`'s
-# own cadence is the freshness ceiling for market.db, so matching it here
-# means the shortlist never refreshes faster than its own data can move.
+# How often the background scheduler reruns the full fetch/evaluate pipeline
+# to refresh `/api/live-shortlist` (plan: runelite-plugin.md Commit 5).
+# `flip collect`'s own cadence is the freshness ceiling for market.db, so
+# matching it here means the shortlist's ITEM SCORES never refresh faster
+# than their own data can move. This does NOT throttle remaining_gold/
+# remaining_slots/recent_buys -- those are cheap (no wiki fetch) and are
+# re-resolved and reapplied to the last evaluated item set immediately on
+# every offer push/import (see `_refresh_live_budget`), not just on this
+# tick.
 LIVE_SHORTLIST_INTERVAL_SECONDS = 300
 
 
@@ -99,6 +104,10 @@ def create_app(
         "run_id": None, "generated_at": None, "items": [],
         "remaining_gold": None, "remaining_slots": None, "open_offers": None,
     }
+    # The full pipeline's last passing (evaluate()-cleared) items, kept so
+    # `_refresh_live_budget` can re-rank/re-size them against a fresh
+    # remaining_gold/remaining_slots without re-fetching or re-evaluating.
+    app.state.live_shortlist_passed = []
     # Canonical flip.tax rules (tax is not an operator knob), so the web P/L
     # matches the suggestion engine.
     tax_rules = TaxRules()
@@ -106,7 +115,13 @@ def create_app(
     def _import() -> dict:
         try:
             with OfferStore(db_path) as store:
-                return import_offers(store, live_path=live_path, backup_path=backup_path)
+                result = import_offers(store, live_path=live_path, backup_path=backup_path)
+            # A world hop, a manual Refresh, or the plugin catching up after a
+            # crash can all change which offers are open -- re-fit the last
+            # evaluated item set to whatever gold/slots that leaves right now,
+            # rather than waiting for the next full-pipeline tick.
+            _refresh_live_budget()
+            return result
         except OfferImportError:
             raise
         except Exception as exc:
@@ -149,11 +164,15 @@ def create_app(
                 # `--live`) uses by default.
                 remaining_gold, remaining_slots, summary = _live_remaining(
                     cfg, journal_path=db_path, live_path=live_path, backup_path=backup_path)
-                _evaluated, shortlist_pairs, _sells = await _run_pipeline(
+                evaluated, shortlist_pairs, _sells = await _run_pipeline(
                     cfg, remaining_gold=remaining_gold, remaining_slots=remaining_slots,
                     recent_buys=summary["recent_buys"])
                 with OfferStore(db_path) as store:
                     items = _serialize_shortlist(shortlist_pairs, store)
+                # Kept so `_refresh_live_budget` can re-rank/re-size THESE
+                # items against a fresher budget in between ticks, without
+                # re-running the expensive fetch/evaluate above.
+                app.state.live_shortlist_passed = [e for e in evaluated if e.rejected is None]
                 app.state.live_shortlist = {
                     "run_id": int(time.time()),
                     "generated_at": time.time(),
@@ -168,6 +187,51 @@ def create_app(
                 # endpoint keeps serving the last good cache.
                 logger.exception("Live shortlist refresh failed")
             await asyncio.sleep(LIVE_SHORTLIST_INTERVAL_SECONDS)
+
+    def _refresh_live_budget() -> None:
+        """Re-fit the last full pipeline's passing items against a FRESH
+        remaining_gold/remaining_slots/recent_buys, without re-fetching or
+        re-evaluating anything -- cheap enough to call the instant an offer
+        is pushed or imported, instead of waiting up to
+        `LIVE_SHORTLIST_INTERVAL_SECONDS` for the next scheduler tick to
+        notice a trade completed. This is the fix for the shortlist not
+        reacting to a fill: `ge_offers` updates the moment `OfferPusher`
+        posts a finished offer, but until this ran, nothing re-derived
+        remaining_gold/remaining_slots from that until the next full tick.
+
+        A no-op before the scheduler's first tick has populated
+        `live_shortlist_passed`, and always a no-op when the server was
+        started without a `cfg` (no evaluate() pipeline to re-fit).
+        `run_id`/`generated_at` are deliberately left untouched -- the
+        RuneLite plugin resets its skip pointer on a new `run_id`
+        (plans/runelite-plugin.md Commit 6), and a budget-only refresh must
+        not trigger that, since the item scores/prices are still from the
+        last full pipeline run and only qty/e_profit/score/remaining_* can
+        have changed.
+        """
+        if cfg is None:
+            return
+        passed = app.state.live_shortlist_passed
+        if not passed:
+            return
+        # Local import: flip.cli doesn't import this module at module scope
+        # (only inside its own `web` command), matching `_live_shortlist_loop`
+        # above -- keeps this a one-way edge.
+        from ..cli import _live_remaining
+
+        remaining_gold, remaining_slots, summary = _live_remaining(
+            cfg, journal_path=db_path, live_path=live_path, backup_path=backup_path)
+        shortlist_pairs = allocate_live(passed, cfg, remaining_gold, remaining_slots,
+                                         recent_buys=summary["recent_buys"])
+        with OfferStore(db_path) as store:
+            items = _serialize_shortlist(shortlist_pairs, store)
+        app.state.live_shortlist = {
+            **app.state.live_shortlist,
+            "items": items,
+            "remaining_gold": remaining_gold,
+            "remaining_slots": remaining_slots,
+            "open_offers": summary["open_offers"],
+        }
 
     @app.on_event("startup")
     async def _startup_live_shortlist() -> None:
@@ -217,7 +281,12 @@ def create_app(
         GE offers) AND each item's own remaining buy-limit capacity (full
         limit minus units already bought in the trailing 4h window), not the
         research-oriented browse leaderboard `flip run` (no `--live`) shows.
-        `run_id`/`generated_at` are null and `items` is
+        The full evaluate() pipeline behind `items`' scores/prices only
+        reruns every `LIVE_SHORTLIST_INTERVAL_SECONDS`, but `remaining_gold`/
+        `remaining_slots`/`open_offers` are re-resolved and reapplied
+        immediately on every offer push or import too (`_refresh_live_budget`),
+        so completing a trade shows up here right away, not on a 5-minute
+        delay. `run_id`/`generated_at` are null and `items` is
         empty until the first scheduler tick lands (or always, if the server
         was started without a `cfg` and the scheduler never runs). Returns
         the full cached shortlist, not just the top row, so a future skip
@@ -326,7 +395,11 @@ def create_app(
     def api_push_offers(payload: list = Body(...)):
         """Push endpoint for the RuneLite plugin: upserts finished offers the
         moment they happen, instead of waiting for the next `/api/import`
-        (server startup, or a manual Refresh) to notice them.
+        (server startup, or a manual Refresh) to notice them. Also re-fits
+        `/api/live-shortlist`'s cached items to the gold/slots this batch
+        just freed or committed (`_refresh_live_budget`), so completing a
+        trade is reflected right away instead of on the next background
+        scheduler tick (up to `LIVE_SHORTLIST_INTERVAL_SECONDS` later).
 
         Body: a JSON array of `{id, name, offer: {...}}` entries -- the same
         per-trade shape `trades.json`'s `h.sO[]` entries use, just one offer
@@ -358,6 +431,8 @@ def create_app(
             logger.warning("Push accepted %d/%d offers (some entries were malformed)", accepted, len(payload))
         else:
             logger.info("Pushed %d/%d offers accepted", accepted, len(payload))
+        if accepted:
+            _refresh_live_budget()
         return {"accepted": accepted}
 
     def _load_offers_and_overrides() -> tuple[list[dict], dict[str, str], set[str], set[str]]:

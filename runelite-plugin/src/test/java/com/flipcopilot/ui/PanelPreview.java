@@ -1,5 +1,6 @@
 package com.flipcopilot.ui;
 
+import com.flipcopilot.api.FlipStats;
 import com.flipcopilot.api.ShortlistItem;
 import com.google.gson.Gson;
 import java.awt.Component;
@@ -14,7 +15,7 @@ import javax.swing.JFrame;
 public class PanelPreview
 {
 	private static final int WIDTH = 242;
-	private static final int HEIGHT = 560;
+	private static final int HEIGHT = 600;
 
 	public static void main(String[] args) throws Exception
 	{
@@ -32,9 +33,18 @@ public class PanelPreview
 		taxConfigCache.set(new com.flipcopilot.api.TaxConfig(0.02d, 5_000_000L, 50,
 			java.util.Collections.emptyList()));
 
-		FlipCopilotPanel panel = new FlipCopilotPanel(() -> {}, null, taxConfigCache);
+		// Two lots an hour apart, so the "stats" mode exercises a range that
+		// holds some of the log rather than all of it.
+		long now = System.currentTimeMillis();
+		FlipStats stats = gson.fromJson("{\"items\":[{\"lots\":["
+			+ "{\"sell_completed_at_ms\":" + (now - 600_000L) + ",\"profit\":8640,\"buy_cost\":194600},"
+			+ "{\"sell_completed_at_ms\":" + (now - 7_200_000L) + ",\"profit\":-1200,\"buy_cost\":80000}"
+			+ "]}]}", FlipStats.class);
+
+		FlipCopilotPanel panel = new FlipCopilotPanel(() -> {}, window -> {}, null, taxConfigCache);
 		panel.setHotkeys("Tab", "E");
 		String mode = args.length > 1 ? args[1] : "candidate";
+		panel.showStats(StatsWindow.H24, StatsLedger.of(stats).slice(0L));
 		if ("quote".equals(mode))
 		{
 			panel.showViewingQuote(quote);
@@ -42,10 +52,19 @@ public class PanelPreview
 		else if ("empty".equals(mode))
 		{
 			panel.showNoCandidates();
+			// Nothing to trade and nothing traded: the card's own empty state,
+			// which must read as "no flip closed", not as "you made 0 gp".
+			panel.showStats(StatsWindow.SESSION, StatsLedger.empty().slice(0L));
 		}
 		else if ("offline".equals(mode))
 		{
 			panel.showShortlistUnreachable();
+		}
+		else if ("stats".equals(mode))
+		{
+			panel.showCandidate(item);
+			panel.showStats(StatsWindow.H1,
+				StatsLedger.of(stats).slice(StatsWindow.H1.startMs(now, now)));
 		}
 		else
 		{

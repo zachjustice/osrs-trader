@@ -56,7 +56,7 @@ instead.
 **Sidebar.** The Sidebar is the plugin's own panel, shown in RuneLite's side
 panel area (RuneLite's generic term for this kind of panel is "Plugin
 Panel"). The Sidebar shows an offline notice, one trade card, the Skip
-button, and a Session card. Skip is the only button. Filling a price or a
+button, and a Stats card. Skip is the only button. Filling a price or a
 quantity is hotkey-only: a button that writes into a live Grand Exchange box
 is one stray click from a real offer. Do not add a fill button. `ui/PanelTheme.java` holds the
 Sidebar's colours and fonts and states the two rules every widget follows:
@@ -71,6 +71,21 @@ model expects if it fills (profit each, ROI, expected profit, gp/slot-hr),
 the wiki's live prices, and the operator's own last trades. Every group
 shares one horizontal gutter (`GUTTER_PX`) so all values right-align to a
 single column. Put one value on one row. Do not put two values on one row.
+
+**Stats card.** The Stats card is the last block in the Sidebar. It shows
+what the operator's finished flips made: profit, flips, and ROI. A picker at
+the right of its header sets the time range. The ranges are All, Session,
+1hr, 12hr, 24hr, and 1 week. Session starts at each login. A world hop does
+not start a new session.
+
+The card counts flips only. A flip is one buy matched to one sell of the
+same item. The server does this match and the plugin does not repeat it: the
+plugin reads `GET /api/flips` and keeps the lots in `ui/StatsLedger.java`,
+sorted by sell time with running totals. A range is then a search, not a
+scan, so a change of range makes no request. The plugin reads the server
+again only after the server accepts a finished offer
+(`OfferTracker.setOnOffersPushed`). A sale of an item the operator did not
+buy, such as loot, is not a flip. The card does not count it.
 
 **Spread Rail.** The Spread Rail is the drawn bar in the trade card
 (`ui/SpreadRail.java`). The bar runs from the suggested buy price to the
@@ -94,7 +109,7 @@ It appears only when `flip web` is unreachable. A healthy connection shows
 no badge. A failed poll only shows this notice; it never blanks the trade
 card, because the operator may still be reading those numbers.
 
-Run `./gradlew panelPreview -Pout=<file>.png -Pmode=candidate|quote|empty`
+Run `./gradlew panelPreview -Pout=<file>.png -Pmode=candidate|quote|empty|offline|stats`
 to paint the Sidebar to a PNG and check a layout change without a game
 client.
 

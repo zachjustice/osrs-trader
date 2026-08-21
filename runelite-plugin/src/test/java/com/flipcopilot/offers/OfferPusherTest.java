@@ -65,6 +65,37 @@ public class OfferPusherTest
 	}
 
 	@Test
+	public void success_notifiesTheListenerOnceThePushLanded()
+	{
+		StubApiClient client = new StubApiClient(true);
+		OfferPusher pusher = new OfferPusher(client);
+		int[] fired = {0};
+		pusher.setOnBatchPushed(() -> fired[0]++);
+		pusher.enqueue(entry("a"));
+
+		pusher.drainPending(Runnable::run);
+
+		assertEquals(1, fired[0]);
+	}
+
+	@Test
+	public void failure_doesNotNotifyTheListener()
+	{
+		// The offers are still only in this queue, so anything derived from
+		// them on the server cannot have changed -- telling a listener to go
+		// look would just refetch the same numbers.
+		StubApiClient client = new StubApiClient(false);
+		OfferPusher pusher = new OfferPusher(client);
+		int[] fired = {0};
+		pusher.setOnBatchPushed(() -> fired[0]++);
+		pusher.enqueue(entry("a"));
+
+		pusher.drainPending(Runnable::run);
+
+		assertEquals(0, fired[0]);
+	}
+
+	@Test
 	public void entryEnqueuedWhileABatchIsInFlight_isNotLostAndIsNotResent()
 	{
 		// A client that never invokes its callback -- simulates a push

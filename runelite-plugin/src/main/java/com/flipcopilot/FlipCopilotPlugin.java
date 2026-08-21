@@ -1,6 +1,7 @@
 package com.flipcopilot;
 
 import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.FlipStats;
 import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.LiveShortlist;
 import com.flipcopilot.api.ShortlistItem;
@@ -15,6 +16,9 @@ import com.flipcopilot.highlight.GeOverviewHighlighter;
 import com.flipcopilot.highlight.SellOfferHighlighter;
 import com.flipcopilot.offers.OfferTracker;
 import com.flipcopilot.ui.FlipCopilotPanel;
+import com.flipcopilot.ui.StatsLedger;
+import com.flipcopilot.ui.StatsView;
+import com.flipcopilot.ui.StatsWindow;
 import com.google.inject.Provides;
 import java.awt.event.KeyEvent;
 import java.io.IOException;
@@ -30,8 +34,10 @@ import javax.inject.Inject;
 import javax.swing.SwingUtilities;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Client;
+import net.runelite.api.GameState;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
+import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.api.events.VarClientIntChanged;
@@ -63,6 +69,12 @@ public class FlipCopilotPlugin extends Plugin
 	// LIVE_SHORTLIST_INTERVAL_SECONDS), so this just needs to be fast enough
 	// to feel live without hammering the local server.
 	private static final int SHORTLIST_POLL_SECONDS = 12;
+
+	// Redraws the Stats card so its rolling ranges (1hr and up) keep moving
+	// as time passes. Purely local -- it re-slices the ledger already in
+	// memory and never touches the network, so the interval only has to be
+	// short enough that a stale figure is never worth noticing.
+	private static final int STATS_REDRAW_SECONDS = 30;
 
 	private static final String WIKI_ITEM_URL_PREFIX = "https://prices.runescape.wiki/osrs/item/";
 
@@ -151,6 +163,11 @@ public class FlipCopilotPlugin extends Plugin
 	@Inject
 	private FlipCopilotConfig config;
 
+	// Only used to write the Stats card's picked range back, so it survives a
+	// client restart -- everything else here reads config through `config`.
+	@Inject
+	private ConfigManager configManager;
+
 	// Only the Sidebar uses this, to draw each candidate's item sprite --
 	// OfferTracker injects its own copy for name resolution.
 	@Inject
@@ -159,6 +176,23 @@ public class FlipCopilotPlugin extends Plugin
 	private FlipCopilotPanel panel;
 	private NavigationButton navButton;
 	private ScheduledFuture<?> shortlistPollTask;
+	private ScheduledFuture<?> statsRedrawTask;
+
+	// The Stats card's data, all owned here so the panel stays a renderer.
+	// The ledger is swapped whole on each fetch (built off-thread, in the
+	// OkHttp callback) and only ever read to slice a range, so a reader can
+	// never see a half-built one. statsWindow is written on the EDT (the
+	// picker) and read wherever a redraw starts; sessionStartMs is written
+	// on the client thread at login. volatile on all three for the same
+	// reason as currentItems below: several threads, one writer each.
+	private volatile StatsLedger statsLedger = StatsLedger.empty();
+	private volatile StatsWindow statsWindow = StatsWindow.SESSION;
+	private volatile long sessionStartMs;
+
+	// Previous GameState, so a world hop (LOGGED_IN -> HOPPING -> LOADING ->
+	// LOGGED_IN) does not read as a new login and reset the session range
+	// under the operator mid-flip. Client thread only.
+	private GameState lastGameState;
 
 	// Session-only skip pointer into the latest cached shortlist. WRITES
 	// happen ONLY on the Swing EDT (every write below is inside a Runnable
@@ -329,8 +363,16 @@ public class FlipCopilotPlugin extends Plugin
 	@Override
 	protected void startUp()
 	{
-		panel = new FlipCopilotPanel(this::skip, itemManager, taxConfigCache);
+		sessionStartMs = System.currentTimeMillis();
+		// RuneLite stores an enum by name and falls back to the interface's
+		// default when the stored name no longer resolves, so a range dropped
+		// in a later build cannot break startup. The null check is only for
+		// the case where that fallback itself is bypassed.
+		StatsWindow saved = config.statsWindow();
+		statsWindow = saved != null ? saved : StatsWindow.SESSION;
+		panel = new FlipCopilotPanel(this::skip, this::selectStatsWindow, itemManager, taxConfigCache);
 		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(config.fillHotkey()));
+		panel.setStatsRange(statsWindow);
 
 		navButton = NavigationButton.builder()
 			.tooltip("Flip Copilot")
@@ -342,12 +384,101 @@ public class FlipCopilotPlugin extends Plugin
 		clientToolbar.addNavigation(navButton);
 		sellOfferHighlighter.register(eventBus);
 		geOverviewHighlighter.register(eventBus);
+		// Set before register(), which can replay a crashed session's WAL and
+		// push it straight away.
+		offerTracker.setOnOffersPushed(this::fetchFlipStats);
 		offerTracker.register(eventBus);
 		keyManager.registerKeyListener(hotkeyListener);
 
 		fetchTaxConfig();
+		fetchFlipStats();
 		shortlistPollTask = executor.scheduleWithFixedDelay(
 			this::fetchLiveShortlist, 0, SHORTLIST_POLL_SECONDS, TimeUnit.SECONDS);
+		statsRedrawTask = executor.scheduleWithFixedDelay(
+			this::renderStats, STATS_REDRAW_SECONDS, STATS_REDRAW_SECONDS, TimeUnit.SECONDS);
+	}
+
+	/**
+	 * Refetches the whole flip log. Called at startup and then only when the
+	 * server has just accepted a batch of finished offers (see
+	 * {@link com.flipcopilot.offers.OfferTracker#setOnOffersPushed}) -- that
+	 * is the only moment the answer can have changed, so there is no poll.
+	 */
+	private void fetchFlipStats()
+	{
+		apiClient.fetchFlips(new FlipApiClient.FlipStatsCallback()
+		{
+			@Override
+			public void onSuccess(FlipStats flipStats)
+			{
+				statsLedger = StatsLedger.of(flipStats);
+				renderStats();
+			}
+
+			@Override
+			public void onFailure(IOException e)
+			{
+				// The last good ledger is kept and stays on screen; only the
+				// card's note degrades, same rule as the offline notice.
+				SwingUtilities.invokeLater(() -> {
+					if (panel != null)
+					{
+						panel.showStatsUnavailable("The plugin cannot read your flip log. Check that `flip web` runs.");
+					}
+				});
+			}
+		});
+	}
+
+	/**
+	 * Picker callback. Slicing is local, so a range change costs no request.
+	 * The pick is written back to the config so the card comes up on the same
+	 * range next session -- an operator who watches one range wants it, not a
+	 * default, every time they log in.
+	 */
+	private void selectStatsWindow(StatsWindow window)
+	{
+		statsWindow = window;
+		configManager.setConfiguration(FlipCopilotConfig.GROUP, "statsWindow", window);
+		renderStats();
+	}
+
+	/**
+	 * Re-slices the ledger for the current range and draws it. Safe to call
+	 * from any thread -- it hops to the EDT itself, because its three callers
+	 * (an OkHttp callback, the redraw timer, and the picker) each arrive on a
+	 * different one.
+	 */
+	private void renderStats()
+	{
+		StatsWindow window = statsWindow;
+		long startMs = window.startMs(System.currentTimeMillis(), sessionStartMs);
+		StatsView view = statsLedger.slice(startMs);
+		SwingUtilities.invokeLater(() -> {
+			if (panel != null)
+			{
+				panel.showStats(window, view);
+			}
+		});
+	}
+
+	/**
+	 * Starts the "Session" range at each login. A world hop passes through
+	 * LOGGED_IN too, so only a transition out of the login screen counts --
+	 * hopping worlds mid-session must not zero the operator's numbers.
+	 */
+	@Subscribe
+	public void onGameStateChanged(GameStateChanged event)
+	{
+		GameState previous = lastGameState;
+		GameState current = event.getGameState();
+		lastGameState = current;
+		if (current == GameState.LOGGED_IN
+			&& (previous == GameState.LOGIN_SCREEN || previous == GameState.LOGGING_IN))
+		{
+			sessionStartMs = System.currentTimeMillis();
+			renderStats();
+		}
 	}
 
 	private void fetchTaxConfig()
@@ -914,6 +1045,12 @@ public class FlipCopilotPlugin extends Plugin
 			shortlistPollTask.cancel(true);
 			shortlistPollTask = null;
 		}
+		if (statsRedrawTask != null)
+		{
+			statsRedrawTask.cancel(true);
+			statsRedrawTask = null;
+		}
+		offerTracker.setOnOffersPushed(null);
 		keyManager.unregisterKeyListener(hotkeyListener);
 		sellOfferHighlighter.unregister(eventBus);
 		geOverviewHighlighter.unregister(eventBus);
@@ -926,6 +1063,8 @@ public class FlipCopilotPlugin extends Plugin
 		viewingItemQuote = null;
 		viewingItemQuoteFailed = false;
 		standingBuyItemIds = Collections.emptySet();
+		statsLedger = StatsLedger.empty();
+		lastGameState = null;
 		panel = null;
 	}
 }

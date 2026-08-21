@@ -49,6 +49,24 @@ public class OfferPusher
 	private final Deque<OfferHistoryWal.Entry> pending = new ArrayDeque<>();
 	private boolean pushInFlight;
 
+	/**
+	 * Fired after the server has accepted a batch -- the moment those offers
+	 * are readable through `flip web`'s own endpoints, which is what the
+	 * Sidebar's Stats card waits for before it refetches the flip log.
+	 * Deliberately not fired on a failed push: the offers are still only in
+	 * this queue then, so a refetch would return the same numbers.
+	 *
+	 * volatile because it is set once from the client thread at plugin
+	 * startup while everything else here is confined to the write executor.
+	 */
+	private volatile Runnable onBatchPushed;
+
+	/** @param listener run on the write executor after each accepted batch; null clears it. */
+	public void setOnBatchPushed(Runnable listener)
+	{
+		this.onBatchPushed = listener;
+	}
+
 	@Inject
 	public OfferPusher(FlipApiClient apiClient)
 	{
@@ -97,6 +115,11 @@ public class OfferPusher
 						pending.pollFirst();
 					}
 					pushInFlight = false;
+					Runnable listener = onBatchPushed;
+					if (listener != null)
+					{
+						listener.run();
+					}
 				});
 			}
 
