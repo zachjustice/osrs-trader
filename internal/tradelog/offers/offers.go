@@ -639,7 +639,7 @@ func ParsePluginJSON(raw map[string]any) []OfferRecord {
 // a leading "~". Returns an *ImportError if the file is missing, unreadable,
 // or not valid JSON.
 func LoadPluginFile(path string) (map[string]any, error) {
-	expanded := expandUser(path)
+	expanded := ExpandUser(path)
 	data, err := os.ReadFile(expanded)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -681,7 +681,7 @@ func ImportOffers(store *OfferStore, livePath, backupPath string, importedAt *in
 
 	total := 0
 	if backupPath != "" {
-		if _, err := os.Stat(expandUser(backupPath)); err == nil {
+		if _, err := os.Stat(ExpandUser(backupPath)); err == nil {
 			backupRaw, err := LoadPluginFile(backupPath)
 			if err != nil {
 				return ImportResult{}, err
@@ -695,7 +695,7 @@ func ImportOffers(store *OfferStore, livePath, backupPath string, importedAt *in
 	}
 
 	var liveOffers []OfferRecord
-	if _, err := os.Stat(expandUser(livePath)); err == nil {
+	if _, err := os.Stat(ExpandUser(livePath)); err == nil {
 		liveRaw, err := LoadPluginFile(livePath)
 		if err != nil {
 			return ImportResult{}, err
@@ -802,8 +802,14 @@ func truthy(v any) bool {
 	}
 }
 
-// expandUser expands a leading "~" to the current user's home directory.
-func expandUser(p string) string {
+// ExpandUser expands a leading "~" to the current user's home directory.
+// Exported because DefaultLivePath/DefaultBackupPath are tilde-prefixed,
+// and a caller that wants to stat those same files -- cmd/flip's
+// importGate -- has to resolve them exactly the way LoadPluginFile and
+// ImportOffers do. Stat the unexpanded path instead and it reads as
+// missing forever, which in a change-detection gate reads as "never
+// changes".
+func ExpandUser(p string) string {
 	if p == "~" {
 		if home, err := os.UserHomeDir(); err == nil {
 			return home

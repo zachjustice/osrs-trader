@@ -8,9 +8,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/config"
@@ -281,10 +283,65 @@ type liveSummary struct {
 // slot right now".
 var openOfferStates = map[string]bool{"BUYING": true, "SELLING": true}
 
+// importGate suppresses a re-import of plugin history whose files have not
+// changed since the last one. `flip web` calls liveRemaining on every
+// /api/quote poll, every offer push, and every manual Refresh; without a
+// gate each of those re-reads trades.json and re-upserts every row it
+// holds, so a read-shaped endpoint the plugin polls on a timer turns into
+// a whole-table write against the operator's irreplaceable journal.db.
+//
+// Deliberately keyed on (mtime, size) rather than a content hash: the
+// point is to skip work, and a file the plugin has not rewritten is the
+// overwhelmingly common case. The zero value is a gate that has seen
+// nothing, so the first call through it always imports. A nil *importGate
+// disables gating entirely -- what one-shot CLI paths want, since they
+// have no earlier import in the same process to trust.
+type importGate struct {
+	mu   sync.Mutex
+	seen map[string]fileStamp
+}
+
+type fileStamp struct {
+	modTime time.Time
+	size    int64
+}
+
+// changed reports whether any of paths differs from what this gate last
+// recorded, and records the current stamps either way. A path that cannot
+// be stat'ed (the usual case: a fresh install with no trades.json yet)
+// stamps as the zero fileStamp, so its appearance later reads as a change.
+func (g *importGate) changed(paths ...string) bool {
+	if g == nil {
+		return true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.seen == nil {
+		g.seen = map[string]fileStamp{}
+	}
+	dirty := false
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		var stamp fileStamp
+		if info, err := os.Stat(offers.ExpandUser(p)); err == nil {
+			stamp = fileStamp{modTime: info.ModTime(), size: info.Size()}
+		}
+		if prev, ok := g.seen[p]; !ok || prev != stamp {
+			dirty = true
+		}
+		g.seen[p] = stamp
+	}
+	return dirty
+}
+
 // liveRemaining resolves real remaining gold/slots from GE offers currently
 // open in the RuneLite plugin's own offer history, re-importing that
-// history first. journalPath empty uses cfg.JournalPath.
-func liveRemaining(cfg *config.Config, journalPath, livePath, backupPath string) (int64, int, liveSummary, error) {
+// history first. journalPath empty uses cfg.JournalPath. A non-nil gate
+// skips the re-import when neither plugin file has changed since that
+// gate's last call; pass nil from one-shot paths that must always import.
+func liveRemaining(cfg *config.Config, journalPath, livePath, backupPath string, gate *importGate) (int64, int, liveSummary, error) {
 	jp := journalPath
 	if jp == "" {
 		jp = cfg.JournalPath
@@ -295,8 +352,10 @@ func liveRemaining(cfg *config.Config, journalPath, livePath, backupPath string)
 	}
 	defer st.Close()
 
-	if _, err := offers.ImportOffers(st, livePath, backupPath, nil); err != nil {
-		return 0, 0, liveSummary{}, err
+	if gate.changed(livePath, backupPath) {
+		if _, err := offers.ImportOffers(st, livePath, backupPath, nil); err != nil {
+			return 0, 0, liveSummary{}, err
+		}
 	}
 	all, err := st.AllOffers()
 	if err != nil {

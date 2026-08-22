@@ -26,6 +26,11 @@ type cliHooks struct {
 	journalPath string
 	livePath    string
 	backupPath  string
+	// gate suppresses a re-import of unchanged plugin history. `flip web`
+	// is the only long-lived liveRemaining caller, and the only one that
+	// calls it often enough for the repeat imports to cost anything -- see
+	// importGate's doc comment.
+	gate *importGate
 }
 
 func (h *cliHooks) RunPipeline(ctx context.Context, remainingGold int64, remainingSlots int, recentBuys map[int64]int64) ([]evaluate.Evaluation, []evaluate.Pick, error) {
@@ -37,7 +42,7 @@ func (h *cliHooks) RunPipeline(ctx context.Context, remainingGold int64, remaini
 }
 
 func (h *cliHooks) LiveRemaining(ctx context.Context) (int64, int, tlweb.LiveRemainingSummary, error) {
-	rg, rs, summ, err := liveRemaining(h.cfg, h.journalPath, h.livePath, h.backupPath)
+	rg, rs, summ, err := liveRemaining(h.cfg, h.journalPath, h.livePath, h.backupPath, h.gate)
 	if err != nil {
 		return 0, 0, tlweb.LiveRemainingSummary{}, err
 	}
@@ -87,7 +92,7 @@ func newWebCmd() *cobra.Command {
 			backup = backupFile
 		}
 
-		hooks := &cliHooks{cfg: cfg, journalPath: db, livePath: live, backupPath: backup}
+		hooks := &cliHooks{cfg: cfg, journalPath: db, livePath: live, backupPath: backup, gate: &importGate{}}
 		srv := tlweb.NewServer(tlweb.Config{
 			JournalPath: db, LivePath: live, BackupPath: backup, Cfg: cfg, Hooks: hooks,
 		})

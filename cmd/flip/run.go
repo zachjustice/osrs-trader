@@ -287,7 +287,9 @@ func newRunCmd() *cobra.Command {
 		var remainingSlots *int
 		var ls *liveSummary
 		if live {
-			rg, rs, summ, err := liveRemaining(cfg, "", offers.DefaultLivePath, offers.DefaultBackupPath)
+			// nil gate: `flip run --live` is one-shot, so it has no earlier
+			// import in this process to trust and must always re-read.
+			rg, rs, summ, err := liveRemaining(cfg, "", offers.DefaultLivePath, offers.DefaultBackupPath, nil)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
