@@ -101,6 +101,22 @@ type liveShortlistState struct {
 // one -- an open buy offer already deducts its cost from the inventory the
 // instant it's placed, so double-subtracting committed gold on top of the
 // plugin's own report would double-count it.
+//
+// KNOWN LIMITATION: liveGold has no expiry, so once any report has landed
+// the config figure never comes back for the life of the process. Log out,
+// close RuneLite, or crash the plugin and the server keeps sizing every
+// quote against a frozen number.
+//
+// This is left as-is deliberately, because no server-side fix is safe on
+// its own. The plugin reports gold only from onItemContainerChanged, and
+// only when the count actually moved (FlipCopilotPlugin.lastReportedGold),
+// so there is no heartbeat: an operator who is logged in but not trading
+// legitimately sends nothing for hours, and any TTL short enough to catch
+// a logout would also discard their still-correct figure. Worse,
+// lastReportedGold is not reset on logout, so even a re-login does not
+// re-push if the count is unchanged. Fixing this properly means giving the
+// plugin a gold heartbeat (or a logout signal) FIRST; a TTL added here
+// before that lands would trade a stale number for a wrong one.
 func (s *Server) resolveRemainingGold(configRemainingGold int64) int64 {
 	s.mu.Lock()
 	live := s.liveGold

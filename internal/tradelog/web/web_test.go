@@ -3,7 +3,10 @@ package web
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,9 +14,12 @@ import (
 	"sync"
 	"testing"
 
+	_ "modernc.org/sqlite"
+
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/estimators"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
 )
 
@@ -242,6 +248,79 @@ func TestImportMalformedJSON(t *testing.T) {
 	detail, _ := got["detail"].(string)
 	if detail == "" {
 		t.Error("expected a detail message")
+	}
+}
+
+// TestImportInfrastructureFailureIs500 pins the other half of
+// handleImport's split: a plugin file the operator can fix is a 400
+// (TestImportMalformedJSON above), but the server failing to open its own
+// journal.db is a 500. Reporting that as a 400 sends the operator off to
+// check a plugin file that is perfectly fine.
+//
+// Stamping user_version past internal/journal's SchemaVersion is the
+// cheapest real instance of that class: it is the downgrade guard an old
+// binary hits against a journal a newer one wrote.
+func TestImportInfrastructureFailureIs500(t *testing.T) {
+	dir := t.TempDir()
+	journalPath := filepath.Join(dir, "journal.db")
+
+	j, err := journal.Open(journalPath)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	db, err := sql.Open("sqlite", journalPath)
+	if err != nil {
+		t.Fatalf("open for stamping: %v", err)
+	}
+	if _, err := db.Exec("PRAGMA user_version = 999"); err != nil {
+		t.Fatalf("stamp user_version: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close stamping connection: %v", err)
+	}
+
+	s := NewServer(Config{
+		JournalPath: journalPath,
+		LivePath:    filepath.Join(dir, "no-such-plugin.json"),
+		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
+		WebDist:     filepath.Join(dir, "no-such-dist"),
+		Logger:      log.New(io.Discard, "", 0),
+	})
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/import", nil))
+	if rr.Code != 500 {
+		t.Errorf("status = %d, want 500 for a journal.db this binary cannot open, body=%s",
+			rr.Code, rr.Body.String())
+	}
+}
+
+// -- request body limits ------------------------------------------------
+
+// TestWriteEndpointsCapBodySize pins that the endpoints which decode a
+// request body refuse an oversized one instead of allocating for it.
+// /api/offers is the one that matters: it decodes into []any, so without a
+// cap a plugin build stuck in a push loop could make the server allocate
+// without bound.
+func TestWriteEndpointsCapBodySize(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	huge := bytes.Repeat([]byte("a"), maxRequestBody+1024)
+
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/api/offers"},
+		{http.MethodPost, "/api/gold"},
+		{http.MethodPut, "/api/overrides/some-uuid"},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			req := httptest.NewRequest(tc.method, tc.path, newBodyReader(huge))
+			s.Handler().ServeHTTP(rr, req)
+			if rr.Code != 422 {
+				t.Errorf("status = %d, want 422 for a body over the cap", rr.Code)
+			}
+		})
 	}
 }
 

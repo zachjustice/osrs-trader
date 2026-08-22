@@ -29,6 +29,7 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -196,6 +197,21 @@ func writeError(w http.ResponseWriter, status int, detail string) {
 	writeJSON(w, status, map[string]string{"detail": detail})
 }
 
+// maxRequestBody caps every write endpoint's body. Generous on purpose --
+// the largest legitimate body here is one POST /api/offers batch, which is
+// a handful of GE offers, so 8 MiB is orders of magnitude of headroom and
+// nothing well-behaved will ever approach it. The cap exists because
+// handlePushOffers decodes into []any, so without it a buggy plugin build
+// looping on a push could make the server allocate without bound. Over the
+// cap, Decode returns an error and the handler's existing 422 path
+// answers.
+const maxRequestBody = 8 << 20
+
+// limitBody caps r.Body in place, for handlers that decode a request body.
+func limitBody(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
+}
+
 // -- /api/tax-config -----------------------------------------------------
 
 // handleTaxConfig serves internal/taxes's constants unmodified: the
@@ -261,10 +277,22 @@ func (s *Server) importOffers() (offers.ImportResult, error) {
 	return result, nil
 }
 
+// handleImport splits the two ways an import can fail, because they ask
+// the operator for opposite things. An *offers.ImportError means the
+// plugin file itself is missing, unreadable, or not JSON -- the operator's
+// own path/config to fix, so 400. Anything else is this server failing:
+// an unwritable journal.db, or a *journal.SchemaVersionError from a
+// journal stamped by a newer binary. Reporting those as 400 tells the
+// operator to go fix a plugin file that is perfectly fine.
 func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	result, err := s.importOffers()
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		status := http.StatusInternalServerError
+		var importErr *offers.ImportError
+		if errors.As(err, &importErr) {
+			status = http.StatusBadRequest
+		}
+		writeError(w, status, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
@@ -279,6 +307,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 // deliberate two-tier distinction between a malformed request and a
 // validly-shaped one that fails a rule.
 func (s *Server) handlePushGold(w http.ResponseWriter, r *http.Request) {
+	limitBody(w, r)
 	dec := json.NewDecoder(r.Body)
 	dec.UseNumber()
 	var payload map[string]any
@@ -315,6 +344,7 @@ func (s *Server) handlePushGold(w http.ResponseWriter, r *http.Request) {
 // -- POST /api/offers ---------------------------------------------------------
 
 func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
+	limitBody(w, r)
 	var payload []any
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "body must be a JSON array")
@@ -419,6 +449,7 @@ func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 	uuid := r.PathValue("uuid")
+	limitBody(w, r)
 
 	var payload map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
