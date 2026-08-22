@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"encoding/json"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -80,7 +81,12 @@ func TestLastBuy(t *testing.T) {
 	buy2 := harness.OfferRow("b2", true, 787500, 3, "BOUGHT", int64ptr(2000), harness.OfferRowOpts{ItemID: 1, ItemName: "Verac's armour set", PostedAtMs: &b2Posted})
 	sell := harness.OfferRow("s1", false, 825454, 3, "SOLD", int64ptr(3000), harness.OfferRowOpts{ItemID: 1, ItemName: "Verac's armour set"})
 	sellOnly := harness.OfferRow("s2", false, 900, 100, "SOLD", int64ptr(1000), harness.OfferRowOpts{ItemID: 2, ItemName: "Shark"})
-	w.SeedOffers(t, []harness.GEOffer{buy1, buy2, sell, sellOnly})
+	// Item 3: an older FINISHED buy, plus a newer one still filling (no
+	// completion stamp, only a posted stamp).
+	openPosted := int64(9000)
+	doneBuy := harness.OfferRow("b3", true, 500, 10, "BOUGHT", int64ptr(4000), harness.OfferRowOpts{ItemID: 3, ItemName: "Nature rune"})
+	openBuy := harness.OfferRow("b4", true, 1234, 2, "BUYING", nil, harness.OfferRowOpts{ItemID: 3, ItemName: "Nature rune", PostedAtMs: &openPosted, QtyTotal: int64ptr(50)})
+	w.SeedOffers(t, []harness.GEOffer{buy1, buy2, sell, sellOnly, doneBuy, openBuy})
 
 	srv := w.StartServer(t, fw.BaseURL(), 1787273002.0, "--plugin-file", w.Path("no-such-plugin.json"))
 
@@ -114,6 +120,24 @@ func TestLastBuy(t *testing.T) {
 		got := decodeJSON[map[string]any](t, body)
 		if got["last_buy_price"] != nil {
 			t.Errorf("last_buy_price = %v, want null", got["last_buy_price"])
+		}
+	})
+
+	t.Run("a still-open buy is the last buy price once it is the most recent", func(t *testing.T) {
+		// Item 3's newer buy is still filling, so it has no
+		// completed_at_ms -- only a posted_at_ms. It is nonetheless what
+		// the operator last paid, and the plugin's break-even highlight
+		// wants that number. Ordering by a bare completed_at_ms would sort
+		// it below the finished offer (NULL sorts last under DESC) and
+		// hand back the older price.
+		status, body, err := srv.GetJSON("/api/last-buy/3")
+		if err != nil || status != 200 {
+			t.Fatalf("status=%d err=%v", status, err)
+		}
+		got := decodeJSON[map[string]any](t, body)
+		if got["last_buy_price"] != float64(1234) {
+			t.Errorf("last_buy_price = %v, want 1234 (the open buy posted at 9000, not the one completed at 4000)",
+				got["last_buy_price"])
 		}
 	})
 
@@ -281,6 +305,31 @@ func TestImport(t *testing.T) {
 		detail, _ := got["detail"].(string)
 		if !strings.Contains(detail, "not valid JSON") {
 			t.Errorf("detail = %q, want it to mention 'not valid JSON'", detail)
+		}
+	})
+
+	t.Run("a journal.db the server cannot open is 500, not 400", func(t *testing.T) {
+		// The two ways an import fails ask the operator for opposite
+		// things. A bad plugin file (400, above) is theirs to fix. The
+		// server failing to open its own journal.db is not -- answering
+		// 400 there sends them off to check a plugin file that is fine.
+		//
+		// A directory where journal.db should be is the cheapest way to
+		// make that real failure happen from outside the process.
+		w := harness.NewWorkdir(t)
+		fw := harness.NewFakeWiki(t, "testdata/wiki")
+		badJournal := w.Path("not-a-db")
+		if err := os.MkdirAll(badJournal, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		srv := w.StartServer(t, fw.BaseURL(), 1787273002.0, "--journal-path", badJournal)
+
+		status, body, err := srv.PostJSON("/api/import", nil)
+		if err != nil {
+			t.Fatalf("request error: %v", err)
+		}
+		if status != 500 {
+			t.Errorf("status = %d, want 500 for a journal.db the server cannot open, body=%s", status, body)
 		}
 	})
 }

@@ -101,3 +101,76 @@ func TestOffersPush(t *testing.T) {
 		}
 	})
 }
+
+// TestPushedOfferSurvivesAStaleSnapshotImport is the end-to-end shape of
+// the reason POST /api/offers exists at all.
+//
+// The plugin rewrites trades.json only every OfferTracker's
+// COMPACT_EVERY_N_EVENTS (20) events, so the file on disk lags the offers
+// it has already pushed -- that lag is precisely the window OfferPusher
+// was added to close. But the server re-imports that same file on every
+// LiveRemaining call, and an unconditional upsert would let the lagging
+// snapshot win: a completed flip reverts to "still buying", disappearing
+// from /api/flips, keeping its gold counted as committed, and dropping its
+// units off the 4h buy-limit tally. It heals at the next compaction, which
+// is what makes it read as flakiness rather than as a bug.
+//
+// /api/quote is the trigger here because it calls LiveRemaining
+// unconditionally. POST /api/offers only refreshes the budget once the
+// scheduler has a populated pick cache, which is not deterministic from
+// outside the process.
+//
+// The ordering below is the one that survives the import gate, and it is
+// also the honest one. The gate skips re-reading a file that has not
+// changed, so it already suppresses the repeat-import case; what it cannot
+// suppress is the real race. A compaction lands, writing the plugin's
+// model as of that moment. Offers that go terminal AFTER it are pushed
+// straight to the server. The server then reads that already-lagging
+// snapshot -- the gate lets it through precisely because the file did just
+// change -- and without a monotonic upsert those later pushes are undone.
+// So: server up, snapshot appears, push, read.
+func TestPushedOfferSurvivesAStaleSnapshotImport(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	w.SeedMarket(t, harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl"))
+
+	srv := w.StartServer(t, fw.BaseURL(), 1787273002.0)
+
+	// The plugin compacts: trades.json now holds its model as of that
+	// write, in which the offer is still open at 5 of 100 units.
+	w.WriteTrades(t, harness.PluginJSON([]harness.TradeOffers{{
+		ItemID: 561, Name: "Nature rune",
+		Offers: []map[string]any{harness.PluginOffer(
+			"stale-1", true, 145, 5, "BUYING", nil,
+			harness.PluginOfferOpts{TQIT: int64ptr(100), Started: int64ptr(1787272000000)},
+		)},
+	}}))
+
+	// The offer then fills and is pushed, well before the next compaction
+	// would put it in the file.
+	status, body, err := srv.PostJSON("/api/offers", []map[string]any{{
+		"id": 561, "name": "Nature rune", "offer": harness.PluginOffer(
+			"stale-1", true, 145, 100, "BOUGHT", int64ptr(1787273000000),
+			harness.PluginOfferOpts{TQIT: int64ptr(100)},
+		),
+	}})
+	if err != nil || status != 200 {
+		t.Fatalf("POST /api/offers: status=%d err=%v body=%s", status, err, body)
+	}
+
+	// Force a LiveRemaining, which re-reads the now-lagging trades.json.
+	status, body, err = srv.GetJSON("/api/quote/561")
+	if err != nil || status != 200 {
+		t.Fatalf("GET /api/quote/561: status=%d err=%v body=%s", status, err, body)
+	}
+
+	status, body, err = srv.GetJSON("/api/offers")
+	if err != nil || status != 200 {
+		t.Fatalf("GET /api/offers: status=%d err=%v", status, err)
+	}
+	got := findOfferByUUID(t, decodeJSON[[]map[string]any](t, body), "stale-1")
+	if got["state"] != "BOUGHT" || got["qty_filled"] != float64(100) {
+		t.Errorf("re-importing a stale trades.json reverted a pushed offer: state=%v qty_filled=%v, want BOUGHT/100",
+			got["state"], got["qty_filled"])
+	}
+}
