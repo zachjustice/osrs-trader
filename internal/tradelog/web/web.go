@@ -1,0 +1,498 @@
+// Package web serves the flip trade-log SPA and its JSON API over
+// journal.db, and is what `flip web` binds to a port.
+//
+// journal.db is the irreplaceable operator record (see internal/journal's
+// doc comment), never market.db -- so a Server always opens
+// internal/tradelog/offers stores against the journal path a caller gives
+// it, and every endpoint here that touches offers/overrides goes through
+// those stores rather than a second, parallel schema. On construction the
+// server imports the Flip Copilot RuneLite plugin's own offer-history JSON
+// (live + backup) into ge_offers; the Refresh button (POST /api/import)
+// re-runs the same import on demand. A missing or unreadable plugin file at
+// startup is logged and swallowed, not fatal -- the ledger is viewable
+// (likely empty) and the operator can fix the path and hit Refresh, which
+// surfaces the same failure as a 400 instead.
+//
+// This package also serves the live shortlist the RuneLite plugin polls
+// every few seconds -- a different thing from the CLI's own journaled
+// shortlist from `flip run`. Running the fetch/evaluate pipeline behind
+// that shortlist means talking to the live wiki API, which belongs to
+// cmd/flip (the Go port of flip/cli.py), not this package -- importing it
+// here would create the same import cycle the Python avoided with a
+// function-local `from ..cli import ...`. Server instead takes a Hooks
+// value: cmd/flip constructs one closing over its own pipeline/config and
+// hands it to NewServer, so this package depends on cmd/flip in neither
+// direction. A Server built with nil Hooks (a bare offer-ledger viewer,
+// used by tests that have no need to talk to the wiki) serves every
+// ledger-derived endpoint normally and answers /api/quote with 503 and
+// /api/live-shortlist with its permanent pre-first-tick shape.
+package web
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+
+	"github.com/zachjustice/osrs-trader/internal/clock"
+	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/taxes"
+	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
+	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
+)
+
+// Config is everything NewServer needs to build a Server. JournalPath
+// defaults to offers.DefaultJournalPath; LivePath/BackupPath default to the
+// plugin's own real file locations. Cfg and Hooks are both optional
+// (nil is a legal, deliberately degraded mode -- see the package doc
+// comment); WebDist defaults to defaultWebDist(), the repo's built SPA
+// beside the compiled binary.
+type Config struct {
+	JournalPath string
+	LivePath    string
+	BackupPath  string
+	WebDist     string
+	Cfg         *config.Config
+	Hooks       Hooks
+	Logger      *log.Logger
+}
+
+// Server is one running (or not-yet-started) `flip web` instance. Every
+// exported method is safe for concurrent use: net/http serves each request
+// on its own goroutine (unlike the Python's single-threaded-by-default
+// ASGI loop), so any mutable field the request handlers touch -- the
+// cached live shortlist, the plugin's last-reported gold figure -- is
+// guarded by mu.
+type Server struct {
+	journalPath string
+	livePath    string
+	backupPath  string
+	webDist     string
+	cfg         *config.Config
+	hooks       Hooks
+	logger      *log.Logger
+	taxRules    matching.TaxRules
+
+	mu                 sync.Mutex
+	liveShortlist      liveShortlistState
+	liveGold           *int64
+	liveShortlistPicks []pickWithEval
+
+	mux *http.ServeMux
+}
+
+// NewServer builds a Server and runs the startup offer import (mirroring
+// flip/tradelog/web.py's @app.on_event("startup") import). It does not
+// start the live-shortlist scheduler -- call Start for that, once the
+// caller is ready to also own its shutdown.
+func NewServer(cfg Config) *Server {
+	journalPath := cfg.JournalPath
+	if journalPath == "" {
+		journalPath = offers.DefaultJournalPath
+	}
+	livePath := cfg.LivePath
+	if livePath == "" {
+		livePath = offers.DefaultLivePath
+	}
+	backupPath := cfg.BackupPath
+	if backupPath == "" {
+		backupPath = offers.DefaultBackupPath
+	}
+	webDist := cfg.WebDist
+	if webDist == "" {
+		webDist = defaultWebDist()
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = log.Default()
+	}
+
+	s := &Server{
+		journalPath: journalPath,
+		livePath:    livePath,
+		backupPath:  backupPath,
+		webDist:     webDist,
+		cfg:         cfg.Cfg,
+		hooks:       cfg.Hooks,
+		logger:      logger,
+		taxRules:    matching.DefaultTaxRules,
+		liveShortlist: liveShortlistState{
+			Items: []shortlistItem{},
+		},
+	}
+
+	if _, err := s.importOffers(); err != nil {
+		s.logger.Printf("flip web: startup import failed: %v", err)
+	}
+
+	s.mux = http.NewServeMux()
+	s.routes()
+	return s
+}
+
+// Handler returns the Server's http.Handler, for use with httptest or a
+// real http.Server.
+func (s *Server) Handler() http.Handler { return s.mux }
+
+func (s *Server) routes() {
+	s.mux.HandleFunc("GET /api/tax-config", s.handleTaxConfig)
+	s.mux.HandleFunc("GET /api/last-buy/{item_id}", s.handleLastBuy)
+	s.mux.HandleFunc("GET /api/live-shortlist", s.handleLiveShortlist)
+	s.mux.HandleFunc("GET /api/quote/{item_id}", s.handleQuote)
+	s.mux.HandleFunc("POST /api/import", s.handleImport)
+	s.mux.HandleFunc("POST /api/gold", s.handlePushGold)
+	s.mux.HandleFunc("POST /api/offers", s.handlePushOffers)
+	s.mux.HandleFunc("GET /api/offers", s.handleGetOffers)
+	s.mux.HandleFunc("GET /api/flips", s.handleFlips)
+	s.mux.HandleFunc("GET /api/timeseries", s.handleTimeseries)
+	s.mux.HandleFunc("GET /api/top-items", s.handleTopItems)
+	s.mux.HandleFunc("PUT /api/overrides/{uuid}", s.handleSetOverride)
+
+	if info, err := os.Stat(s.webDist); err == nil && info.IsDir() {
+		s.mux.Handle("/", http.FileServer(http.Dir(s.webDist)))
+	} else {
+		detail := fmt.Sprintf("Frontend build not found at %s. Run `npm run build` in web/.", s.webDist)
+		s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			writeError(w, http.StatusInternalServerError, detail)
+		})
+	}
+}
+
+// defaultWebDist locates the built SPA beside the compiled binary:
+// <repo>/bin/flip -> <repo>/web/dist (see "Build with `go build -o
+// bin/flip ./cmd/flip`" in plans/go-migration.md). Python located WEB_DIST
+// relative to its own source file (flip/tradelog/web.py's own comment
+// records an earlier version that got that relative path wrong, and it
+// silently 500'd on every request to `/` until a black-box test caught
+// it) -- a compiled Go binary has no equivalent "relative to my own
+// source", so os.Executable() standing in for __file__ is the closest
+// analogue: both are "relative to where this code physically lives", not
+// relative to the caller's current working directory (which, under the
+// conformance harness, is a throwaway per-test sandbox that never contains
+// a web/ directory at all).
+func defaultWebDist() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return filepath.Join("web", "dist")
+	}
+	return filepath.Join(filepath.Dir(exe), "..", "web", "dist")
+}
+
+// -- small response helpers --------------------------------------------------
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// writeError mirrors FastAPI's HTTPException JSON body: {"detail": "..."}.
+func writeError(w http.ResponseWriter, status int, detail string) {
+	writeJSON(w, status, map[string]string{"detail": detail})
+}
+
+// -- /api/tax-config -----------------------------------------------------
+
+// handleTaxConfig serves flip/tax.py's constants unmodified: the RuneLite
+// plugin ports the break-even arithmetic into Java from this response, so
+// a drift here is a silent gameplay-affecting bug, not just a test nit.
+func (s *Server) handleTaxConfig(w http.ResponseWriter, r *http.Request) {
+	ids := make([]int, 0, len(taxes.DefaultExemptIDs))
+	for id := range taxes.DefaultExemptIDs {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tax_rate":         taxes.TaxRate,
+		"tax_cap_per_item": taxes.TaxCapPerItem,
+		"tax_min_price":    taxes.TaxMinPrice,
+		"exempt_item_ids":  ids,
+	})
+}
+
+// -- /api/last-buy/{item_id} ----------------------------------------------
+
+func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
+	itemID, ok := parseIntPathParam(r, "item_id")
+	if !ok {
+		writeError(w, http.StatusUnprocessableEntity, "item_id must be an integer")
+		return
+	}
+	store, err := offers.NewOfferStore(s.journalPath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer store.Close()
+	price, err := store.LastBuyPrice(itemID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"item_id": itemID, "last_buy_price": price})
+}
+
+// -- import / offer ledger --------------------------------------------------
+
+// importOffers imports the plugin's live+backup JSON into journal.db, then
+// re-fits the cached live shortlist to whatever gold/slots that leaves
+// right now (mirrors web.py's `_import`'s call to `_refresh_live_budget`:
+// a world hop, a manual Refresh, or the plugin catching up after a crash
+// can all change which offers are open).
+func (s *Server) importOffers() (offers.ImportResult, error) {
+	store, err := offers.NewOfferStore(s.journalPath)
+	if err != nil {
+		return offers.ImportResult{}, fmt.Errorf("Import failed: %w", err)
+	}
+	defer store.Close()
+	result, err := offers.ImportOffers(store, s.livePath, s.backupPath, nil)
+	if err != nil {
+		if _, ok := err.(*offers.ImportError); ok {
+			return offers.ImportResult{}, err
+		}
+		return offers.ImportResult{}, fmt.Errorf("Import failed: %w", err)
+	}
+	s.refreshLiveBudget()
+	return result, nil
+}
+
+func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
+	result, err := s.importOffers()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// -- POST /api/gold ---------------------------------------------------------
+
+// handlePushGold accepts the RuneLite plugin's real, currently-spendable
+// gold figure. A JSON body that isn't an object at all is a 422 (the shape
+// FastAPI's own Body(...) parsing would reject); a well-formed object with
+// a bad/missing/negative/boolean "gold" value is a 400 (the handler's own
+// business-rule rejection) -- same two-tier distinction web.py draws
+// between a malformed request and a validly-shaped one that fails a rule.
+func (s *Server) handlePushGold(w http.ResponseWriter, r *http.Request) {
+	dec := json.NewDecoder(r.Body)
+	dec.UseNumber()
+	var payload map[string]any
+	if err := dec.Decode(&payload); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "body must be a JSON object")
+		return
+	}
+	raw, present := payload["gold"]
+	if !present {
+		writeError(w, http.StatusBadRequest, "gold must be a non-negative integer")
+		return
+	}
+	if _, isBool := raw.(bool); isBool {
+		writeError(w, http.StatusBadRequest, "gold must be a non-negative integer")
+		return
+	}
+	num, ok := raw.(json.Number)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "gold must be a non-negative integer")
+		return
+	}
+	gold, err := num.Int64()
+	if err != nil || gold < 0 {
+		writeError(w, http.StatusBadRequest, "gold must be a non-negative integer")
+		return
+	}
+	s.mu.Lock()
+	s.liveGold = &gold
+	s.mu.Unlock()
+	s.refreshLiveBudget()
+	writeJSON(w, http.StatusOK, map[string]any{"gold": gold})
+}
+
+// -- POST /api/offers ---------------------------------------------------------
+
+func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
+	var payload []any
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "body must be a JSON array")
+		return
+	}
+	var records []offers.OfferRecord
+	for _, ev := range payload {
+		entry, ok := ev.(map[string]any)
+		if !ok {
+			continue
+		}
+		offerMap, ok := entry["offer"].(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := entry["name"].(string)
+		rec, ok := offers.FlattenOfferRecord(entry["id"], name, offerMap)
+		if !ok {
+			continue
+		}
+		records = append(records, *rec)
+	}
+
+	store, err := offers.NewOfferStore(s.journalPath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer store.Close()
+	accepted, err := store.UpsertOffers(records, int64(clock.Now()))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if accepted > 0 {
+		s.refreshLiveBudget()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"accepted": accepted})
+}
+
+// -- GET /api/offers ----------------------------------------------------------
+
+// offerJSON is one GET /api/offers row: an OfferRow flattened with its
+// current override (nil if none), matching offers.py's raw-ledger + stamped
+// override shape.
+type offerJSON struct {
+	UUID          string  `json:"uuid"`
+	ItemID        int64   `json:"item_id"`
+	ItemName      string  `json:"item_name"`
+	IsBuy         bool    `json:"is_buy"`
+	Price         int64   `json:"price"`
+	QtyFilled     int64   `json:"qty_filled"`
+	QtyTotal      int64   `json:"qty_total"`
+	Slot          *int64  `json:"slot"`
+	State         string  `json:"state"`
+	CompletedAtMs *int64  `json:"completed_at_ms"`
+	PostedAtMs    *int64  `json:"posted_at_ms"`
+	ImportedAt    int64   `json:"imported_at"`
+	Override      *string `json:"override"`
+}
+
+func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
+	store, err := offers.NewOfferStore(s.journalPath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer store.Close()
+	rows, err := store.AllOffers()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	ostore, err := offers.NewOverrideStore(s.journalPath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer ostore.Close()
+	overrideMap, err := ostore.AllOverrides()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	out := make([]offerJSON, 0, len(rows))
+	for _, o := range rows {
+		var override *string
+		if v, ok := overrideMap[o.UUID]; ok {
+			override = &v
+		}
+		out = append(out, offerJSON{
+			UUID: o.UUID, ItemID: o.ItemID, ItemName: o.ItemName, IsBuy: o.IsBuy,
+			Price: o.Price, QtyFilled: o.QtyFilled, QtyTotal: o.QtyTotal, Slot: o.Slot,
+			State: o.State, CompletedAtMs: o.CompletedAtMs, PostedAtMs: o.PostedAtMs,
+			ImportedAt: o.ImportedAt, Override: override,
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// -- PUT /api/overrides/{uuid} ------------------------------------------------
+
+func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
+	uuid := r.PathValue("uuid")
+
+	var payload map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "Body must include 'override'")
+		return
+	}
+	raw, present := payload["override"]
+	if !present {
+		writeError(w, http.StatusUnprocessableEntity, "Body must include 'override'")
+		return
+	}
+	var override *string
+	if raw != nil {
+		str, ok := raw.(string)
+		if !ok || !isValidOverrideValue(str) {
+			writeError(w, http.StatusUnprocessableEntity,
+				fmt.Sprintf("Invalid override %v; expected one of %v or null", raw, offers.ValidOverrides))
+			return
+		}
+		override = &str
+	}
+
+	store, err := offers.NewOfferStore(s.journalPath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	exists, err := store.OfferExists(uuid)
+	store.Close()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !exists {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("Unknown offer uuid: %s", uuid))
+		return
+	}
+
+	ostore, err := offers.NewOverrideStore(s.journalPath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer ostore.Close()
+	if err := ostore.SetOverride(uuid, override, int64(clock.Now())); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"uuid": uuid, "override": override})
+}
+
+func isValidOverrideValue(v string) bool {
+	for _, o := range offers.ValidOverrides {
+		if v == o {
+			return true
+		}
+	}
+	return false
+}
+
+// -- helpers ------------------------------------------------------------------
+
+func parseIntPathParam(r *http.Request, name string) (int64, bool) {
+	raw := r.PathValue(name)
+	var n int64
+	_, err := fmt.Sscanf(raw, "%d", &n)
+	if err != nil {
+		return 0, false
+	}
+	// Sscanf accepts a leading integer out of a longer string (e.g.
+	// "123abc" -> 123); guard against that so a genuinely non-integer path
+	// segment 422s instead of silently truncating.
+	if fmt.Sprintf("%d", n) != raw {
+		return 0, false
+	}
+	return n, true
+}

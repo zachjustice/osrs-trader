@@ -88,8 +88,17 @@ uv run pytest                            # full test suite
 uv run pytest tests/test_evaluate.py     # single file
 uv run pytest tests/test_evaluate.py::test_name -q   # single test
 
-cd conformance && go test ./...          # black-box conformance suite
+go build -o bin/flip ./cmd/flip          # build the Go implementation
+go test ./internal/...                   # Go unit + parity tests
+go vet ./...                             # typecheck everything
+
+cd conformance && go test ./...                       # grade Python
+cd conformance && FLIP_BIN=$PWD/../bin/flip go test ./...   # grade Go
 ```
+
+Do not run a bare `go build ./...` at the repo root: `cmd/flip` would write a
+binary named `flip` on top of the `flip/` Python package directory. Use
+`go vet ./...` to typecheck and `-o bin/flip` to build.
 
 ## Two test suites, two jobs
 
@@ -112,6 +121,27 @@ They are deliberately environment/flag-level, not config keys — Rule 4 ("no
 new knobs") still holds. When you change CLI output, HTTP response shapes, or
 filter semantics, update `conformance/` in the same change: that is the file
 the rewrite is being graded against.
+
+## Two implementations, one contract
+
+The repo root is also a Go module, `github.com/zachjustice/osrs-trader`. The Go
+port lives in `cmd/flip` + `internal/*`, one package per Python module, and it
+passes the same 65 conformance tests as the Python (same 2 skips) in 37s
+against Python's 4m28s. `plans/go-migration.md` is the migration's working
+contract: the package map, the pinned dependency set, the parity-fixture
+technique, and the portability hazards that actually produced bugs.
+
+Both implementations are live. **A change to filter semantics, CLI output or an
+HTTP response shape has to land in both, plus `conformance/`** — that suite is
+the only thing keeping them honest, and it grades whichever binary `FLIP_BIN`
+points at.
+
+Go carries exactly three direct dependencies: `modernc.org/sqlite` (pure Go, no
+cgo), `gopkg.in/yaml.v3`, and `github.com/spf13/cobra`. Everything numeric that
+Python gets from numpy/scipy — the Hampel filter, Theil-Sen, the OU fit,
+weighted quantiles — is hand-written and pinned against fixtures generated from
+the Python. Each package's `testdata/gen_fixtures.py` regenerates its own. Do
+not add a Go dependency to avoid writing a median.
 
 ## Web frontend
 `flip web`)

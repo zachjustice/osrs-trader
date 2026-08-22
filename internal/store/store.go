@@ -1,0 +1,465 @@
+// Package store is the re-derivable market cache: it owns exactly one
+// table, five_minute, in data/market.db.
+//
+// A market.db file is disposable. It exists to answer "what did the wiki API
+// say about this item at this five-minute bucket", and nothing in it cannot
+// be re-fetched from the wiki given enough time. That single fact drives
+// every other decision in this package: there is deliberately no
+// bookkeeping table recording which windows were collected. Coverage and
+// missing-window detection instead derive straight from five_minute itself
+// —
+//
+//	SELECT ts, COUNT(*) FROM five_minute WHERE ts BETWEEN ? AND ?
+//	GROUP BY ts HAVING COUNT(*) >= :min_rows
+//
+// — because a bookkeeping table can drift from the data it describes (the
+// Python history here is exactly that: an old collected_windows table once
+// recorded three phantom ts rows with row_count=0, windows that were
+// "offered" but never actually got data, which the derived approach here
+// excludes by construction — a window with fewer than MinWindowRows rows in
+// five_minute simply is not present, no separate bit to fall out of sync).
+//
+// Two tables that used to live alongside five_minute — collected_windows and
+// an old suggestions table — are gone from this schema entirely. Suggestions
+// now live in the irreplaceable journal.db (see the store's sibling
+// package, internal/journal): once a table holds operator-authored records
+// rather than re-fetchable market data, it does not belong in a file that
+// this package's own contract says is safe to delete and rebuild from
+// scratch.
+package store
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	_ "modernc.org/sqlite"
+)
+
+// BucketSeconds is the width of one five_minute row's time bucket.
+const BucketSeconds int64 = 300
+
+// MinWindowRows is the minimum row count for a five-minute window to count
+// as "covered" in the derived coverage/missing-window path. A window with
+// at least this many rows in five_minute is present; anything below it
+// (including the phantom row_count=0 windows an older, now-removed
+// collected_windows table used to record) is a gap to re-offer.
+const MinWindowRows = 1
+
+const schema = `
+CREATE TABLE IF NOT EXISTS five_minute (
+    ts        INTEGER NOT NULL,
+    item_id   INTEGER NOT NULL,
+    avg_high_price     INTEGER,
+    avg_low_price      INTEGER,
+    high_price_volume  INTEGER NOT NULL DEFAULT 0,
+    low_price_volume   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (ts, item_id)
+) WITHOUT ROWID;
+`
+
+// Store is the connection and schema owner for market.db.
+//
+// It holds the database/sql connection pool open for its lifetime rather
+// than opening per-call: modernc.org/sqlite is pure Go (no cgo, no
+// process-wide global state to worry about), and unlike journal.db this
+// package never needs a pragma that has to survive on every pooled
+// connection — WAL mode is a file-level setting, not a per-connection one,
+// so the default pool is fine here.
+type Store struct {
+	DBPath string
+	db     *sql.DB
+}
+
+// Open opens (creating if absent) a market.db at dbPath with this package's
+// schema applied. The caller must Close it.
+func Open(dbPath string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		return nil, fmt.Errorf("store: mkdir %s: %w", filepath.Dir(dbPath), err)
+	}
+	// _busy_timeout matches Python's sqlite3.connect(timeout=5.0) default:
+	// `flip collect` can be writing a 5m window while `flip run` reads the
+	// prefilter's 168h history out of the same file.
+	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=5000")
+	if err != nil {
+		return nil, fmt.Errorf("store: open %s: %w", dbPath, err)
+	}
+	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: set WAL on %s: %w", dbPath, err)
+	}
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: apply schema to %s: %w", dbPath, err)
+	}
+	return &Store{DBPath: dbPath, db: db}, nil
+}
+
+// Close closes the underlying connection pool.
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+// Row is one five_minute row's price/volume fields (item_id and ts are
+// carried separately by the callers that need them — InsertWindow keys by
+// ts once for the whole window, LoadItemSeries/LoadAllSeries key by
+// item_id).
+type Row struct {
+	AvgHighPrice    *int64
+	AvgLowPrice     *int64
+	HighPriceVolume int64
+	LowPriceVolume  int64
+}
+
+// SeriesPoint is one bucket of an item's loaded price series, field-named to
+// match the wiki API's own JSON shape (avgHighPrice, ...) since callers
+// downstream feed this straight into the same cleaning/scoring code that
+// consumes live API responses.
+type SeriesPoint struct {
+	Timestamp       int64
+	AvgHighPrice    *int64
+	AvgLowPrice     *int64
+	HighPriceVolume int64
+	LowPriceVolume  int64
+}
+
+// HourlyMetric is one item's one hour of rolled-up (ask_vwap, bid_vwap,
+// volume). A nil side means that side had no trades that hour.
+type HourlyMetric struct {
+	AskVWAP *float64
+	BidVWAP *float64
+	Volume  int64
+}
+
+// CoverageSummary is the derived coverage report over the full five_minute
+// span, as returned by DerivedCoverageSummary.
+type CoverageSummary struct {
+	FirstTS             *int64
+	LastTS              *int64
+	WindowCount         int64
+	ExpectedWindowCount int64
+	Coverage            float64
+	RowCount            int64
+}
+
+// InsertWindow upserts one five-minute window's worth of per-item rows.
+// INSERT OR REPLACE (not INSERT OR IGNORE, and not INSERT ... ON CONFLICT DO
+// NOTHING): five-minute windows are only ever inserted once fully closed and
+// are then immutable in the normal case, but if a stale or partial row for
+// this (ts, item_id) already exists — e.g. from an older collector run that
+// snapshotted a still-open bucket — a re-collect heals it instead of
+// silently keeping the truncated values.
+//
+// All rows for the window go through a single transaction with one prepared
+// statement: at collection scale (thousands of items per window) this is
+// the difference between sub-second and multi-second inserts.
+func (s *Store) InsertWindow(ts int64, data map[int64]Row) (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("store: begin insert_window tx: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+
+	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO five_minute
+		(ts, item_id, avg_high_price, avg_low_price, high_price_volume, low_price_volume)
+		VALUES (?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return 0, fmt.Errorf("store: prepare insert_window: %w", err)
+	}
+	defer stmt.Close()
+
+	inserted := 0
+	for itemID, row := range data {
+		if _, err := stmt.Exec(ts, itemID, row.AvgHighPrice, row.AvgLowPrice, row.HighPriceVolume, row.LowPriceVolume); err != nil {
+			return 0, fmt.Errorf("store: insert_window row (ts=%d item_id=%d): %w", ts, itemID, err)
+		}
+		inserted++
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("store: commit insert_window tx: %w", err)
+	}
+	return inserted, nil
+}
+
+// LoadItemSeries loads one item's five_minute rows, ordered by ts ascending.
+// A nil startTS/endTS omits that bound, matching the Python's optional
+// start_ts/end_ts.
+func (s *Store) LoadItemSeries(itemID int64, startTS, endTS *int64) ([]SeriesPoint, error) {
+	query := `SELECT ts, avg_high_price, avg_low_price, high_price_volume, low_price_volume
+		FROM five_minute WHERE item_id = ?`
+	args := []any{itemID}
+	if startTS != nil {
+		query += " AND ts >= ?"
+		args = append(args, *startTS)
+	}
+	if endTS != nil {
+		query += " AND ts <= ?"
+		args = append(args, *endTS)
+	}
+	query += " ORDER BY ts ASC"
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: load_item_series: %w", err)
+	}
+	defer rows.Close()
+
+	var out []SeriesPoint
+	for rows.Next() {
+		var p SeriesPoint
+		if err := rows.Scan(&p.Timestamp, &p.AvgHighPrice, &p.AvgLowPrice, &p.HighPriceVolume, &p.LowPriceVolume); err != nil {
+			return nil, fmt.Errorf("store: scan load_item_series row: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// LoadAllSeries loads five_minute rows for the given itemIDs (or every item
+// if itemIDs is nil), keyed by item_id, each item's rows ordered by ts
+// ascending.
+func (s *Store) LoadAllSeries(itemIDs []int64, startTS, endTS *int64) (map[int64][]SeriesPoint, error) {
+	query := `SELECT item_id, ts, avg_high_price, avg_low_price, high_price_volume, low_price_volume
+		FROM five_minute WHERE 1=1`
+	var args []any
+	if itemIDs != nil {
+		query += " AND item_id IN (" + placeholders(len(itemIDs)) + ")"
+		for _, id := range itemIDs {
+			args = append(args, id)
+		}
+	}
+	if startTS != nil {
+		query += " AND ts >= ?"
+		args = append(args, *startTS)
+	}
+	if endTS != nil {
+		query += " AND ts <= ?"
+		args = append(args, *endTS)
+	}
+	query += " ORDER BY item_id ASC, ts ASC"
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: load_all_series: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[int64][]SeriesPoint)
+	for rows.Next() {
+		var itemID int64
+		var p SeriesPoint
+		if err := rows.Scan(&itemID, &p.Timestamp, &p.AvgHighPrice, &p.AvgLowPrice, &p.HighPriceVolume, &p.LowPriceVolume); err != nil {
+			return nil, fmt.Errorf("store: scan load_all_series row: %w", err)
+		}
+		out[itemID] = append(out[itemID], p)
+	}
+	return out, rows.Err()
+}
+
+// HourlyMetrics rolls five_minute up to whole hours per item over
+// [startTS, endTS], for the multi-hour prefilter: it judges an item's
+// persistence over a window of recent hours instead of one live 1h wiki
+// snapshot. The VWAP per side is Σ(price·vol)/Σ(vol) over the hour's
+// buckets (a side with no trades that hour yields a nil AskVWAP/BidVWAP);
+// Volume is both sides summed. The 5m -> 1h aggregation runs in SQL so the
+// whole market's window is one grouped scan, not thousands of per-item
+// rollups in Go. Only hours that actually have data appear — the caller
+// counts them as the item's history depth and falls back to the live 1h
+// gate below its own minimum-history floor.
+func (s *Store) HourlyMetrics(startTS, endTS int64, itemIDs []int64) (map[int64][]HourlyMetric, error) {
+	query := `SELECT item_id,
+			ts - (ts % 3600) AS hour,
+			SUM(high_price_volume) AS hv,
+			SUM(low_price_volume) AS lv,
+			SUM(avg_high_price * high_price_volume) AS hp_wsum,
+			SUM(avg_low_price * low_price_volume) AS lp_wsum
+		FROM five_minute
+		WHERE ts BETWEEN ? AND ?`
+	args := []any{startTS, endTS}
+	if itemIDs != nil {
+		query += " AND item_id IN (" + placeholders(len(itemIDs)) + ")"
+		for _, id := range itemIDs {
+			args = append(args, id)
+		}
+	}
+	query += " GROUP BY item_id, hour ORDER BY item_id ASC, hour ASC"
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: hourly_metrics: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[int64][]HourlyMetric)
+	for rows.Next() {
+		var itemID, hour int64
+		var hv, lv sql.NullInt64
+		var hpWSum, lpWSum sql.NullFloat64
+		if err := rows.Scan(&itemID, &hour, &hv, &lv, &hpWSum, &lpWSum); err != nil {
+			return nil, fmt.Errorf("store: scan hourly_metrics row: %w", err)
+		}
+		hvVal := hv.Int64
+		lvVal := lv.Int64
+		var high, low *float64
+		if hvVal != 0 && hpWSum.Valid {
+			v := hpWSum.Float64 / float64(hvVal)
+			high = &v
+		}
+		if lvVal != 0 && lpWSum.Valid {
+			v := lpWSum.Float64 / float64(lvVal)
+			low = &v
+		}
+		out[itemID] = append(out[itemID], HourlyMetric{AskVWAP: high, BidVWAP: low, Volume: hvVal + lvVal})
+	}
+	return out, rows.Err()
+}
+
+// TopItemsByVolume returns the n item IDs with the highest summed volume
+// (both sides) over [startTS, endTS], highest first.
+func (s *Store) TopItemsByVolume(startTS, endTS int64, n int) ([]int64, error) {
+	rows, err := s.db.Query(
+		`SELECT item_id, SUM(high_price_volume + low_price_volume) AS vol
+		 FROM five_minute
+		 WHERE ts BETWEEN ? AND ?
+		 GROUP BY item_id
+		 ORDER BY vol DESC
+		 LIMIT ?`,
+		startTS, endTS, n,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: top_items_by_volume: %w", err)
+	}
+	defer rows.Close()
+
+	var out []int64
+	for rows.Next() {
+		var itemID int64
+		var vol int64
+		if err := rows.Scan(&itemID, &vol); err != nil {
+			return nil, fmt.Errorf("store: scan top_items_by_volume row: %w", err)
+		}
+		out = append(out, itemID)
+	}
+	return out, rows.Err()
+}
+
+// -- Derived coverage --------------------------------------------------
+//
+// No collected_windows bookkeeping: a window is "covered" iff at least
+// minRows rows exist for its ts in five_minute. This counts only windows
+// that actually have data, excluding the phantom row_count=0 windows an
+// old collected_windows-based count used to include.
+
+func (s *Store) presentWindows(startTS, endTS int64, minRows int) (map[int64]struct{}, error) {
+	rows, err := s.db.Query(
+		`SELECT ts FROM five_minute
+		 WHERE ts BETWEEN ? AND ?
+		 GROUP BY ts HAVING COUNT(*) >= ?`,
+		startTS, endTS, minRows,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: present_windows: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[int64]struct{})
+	for rows.Next() {
+		var ts int64
+		if err := rows.Scan(&ts); err != nil {
+			return nil, fmt.Errorf("store: scan present_windows row: %w", err)
+		}
+		out[ts] = struct{}{}
+	}
+	return out, rows.Err()
+}
+
+// DerivedMissingWindows returns the missing five-minute window timestamps
+// over [startTS, endTS], derived from five_minute rather than a bookkeeping
+// table. A window is missing when fewer than minRows rows exist for it
+// (this preserves the degraded-window re-offer semantics with zero
+// bookkeeping). minRows of 0 or less uses MinWindowRows.
+func (s *Store) DerivedMissingWindows(startTS, endTS int64, minRows int) ([]int64, error) {
+	if minRows <= 0 {
+		minRows = MinWindowRows
+	}
+	start := startTS - (startTS % BucketSeconds)
+	end := endTS - (endTS % BucketSeconds)
+	if end < start {
+		return nil, nil
+	}
+	present, err := s.presentWindows(start, end, minRows)
+	if err != nil {
+		return nil, err
+	}
+	var missing []int64
+	for ts := start; ts <= end; ts += BucketSeconds {
+		if _, ok := present[ts]; !ok {
+			missing = append(missing, ts)
+		}
+	}
+	return missing, nil
+}
+
+// DerivedCoverageSummary reports coverage over the full five_minute span,
+// derived from the data. WindowCount counts only windows with at least
+// minRows rows, excluding phantom empty windows. ExpectedWindowCount spans
+// first->last observed ts on the five-minute grid. minRows of 0 or less
+// uses MinWindowRows.
+func (s *Store) DerivedCoverageSummary(minRows int) (CoverageSummary, error) {
+	if minRows <= 0 {
+		minRows = MinWindowRows
+	}
+	var firstTS, lastTS sql.NullInt64
+	if err := s.db.QueryRow("SELECT MIN(ts), MAX(ts) FROM five_minute").Scan(&firstTS, &lastTS); err != nil {
+		return CoverageSummary{}, fmt.Errorf("store: coverage first/last ts: %w", err)
+	}
+	var rowCount int64
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM five_minute").Scan(&rowCount); err != nil {
+		return CoverageSummary{}, fmt.Errorf("store: coverage row count: %w", err)
+	}
+	if !firstTS.Valid {
+		return CoverageSummary{RowCount: rowCount}, nil
+	}
+
+	var windowCount int64
+	if err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM (
+			SELECT ts FROM five_minute
+			WHERE ts BETWEEN ? AND ?
+			GROUP BY ts HAVING COUNT(*) >= ?
+		)`,
+		firstTS.Int64, lastTS.Int64, minRows,
+	).Scan(&windowCount); err != nil {
+		return CoverageSummary{}, fmt.Errorf("store: coverage window count: %w", err)
+	}
+
+	expectedCount := (lastTS.Int64-firstTS.Int64)/BucketSeconds + 1
+	var coverage float64
+	if expectedCount != 0 {
+		coverage = float64(windowCount) / float64(expectedCount)
+	}
+	first, last := firstTS.Int64, lastTS.Int64
+	return CoverageSummary{
+		FirstTS:             &first,
+		LastTS:              &last,
+		WindowCount:         windowCount,
+		ExpectedWindowCount: expectedCount,
+		Coverage:            coverage,
+		RowCount:            rowCount,
+	}, nil
+}
+
+func placeholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	b := make([]byte, 0, n*2-1)
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = append(b, '?')
+	}
+	return string(b)
+}

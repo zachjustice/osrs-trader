@@ -1,0 +1,152 @@
+[
+  {
+    "name": "both_none",
+    "input": {
+      "high": null,
+      "low": null,
+      "vol": 100,
+      "min_net_margin": 0.01,
+      "tax_rate": 0.02
+    },
+    "output": {
+      "spread": 0.0,
+      "edge_flow": 0.0,
+      "passes": false
+    }
+  },
+  {
+    "name": "low_none",
+    "input": {
+      "high": 100.0,
+      "low": null,
+      "vol": 100,
+      "min_net_margin": 0.01,
+      "tax_rate": 0.02
+    },
+    "output": {
+      "spread": 0.0,
+      "edge_flow": 0.0,
+      "passes": false
+    }
+  },
+  {
+    "name": "low_zero",
+    "input": {
+      "high": 100.0,
+      "low": 0.0,
+      "vol": 100,
+      "min_net_margin": 0.01,
+      "tax_rate": 0.02
+    },
+    "output": {
+      "spread": 0.0,
+      "edge_flow": 0.0,
+      "passes": false
+    }
+  },
+  {
+    "name": "high_falsy_zero",
+    "input": {
+      "high": 0.0,
+      "low": 50.0,
+      "vol": 100,
+      "min_net_margin": 0.01,
+      "tax_rate": 0.02
+    },
+    "output": {
+      "spread": 0.0,
+      "edge_flow": 0.0,
+      "passes": false
+    }
+  },
+  {
+    "name": "clears_all_gates",
+    "input": {
+      "high": 200.0,
+      "low": 100.0,
+      "vol": 1000,
+      "min_net_margin": 0.01,
+      "tax_rate": 0.02
+    },
+    "output": {
+      "spread": 1.0,
+      "edge_flow": 96000.0,
+      "passes": true
+    }
+  },
+  {
+    "name": "volume_just_below_floor",
+    "input": {
+      "high": 200.0,
+      "low": 100.0,
+      "vol": 4,
+      "min_net_margin": 0.01,
+      "tax_rate": 0.02
+    },
+    "output": {
+      "spread": 1.0,
+      "edge_flow": 384.0,
+      "passes": false
+    }
+  },
+  {
+    "name": "volume_at_floor_edge_flow_fails",
+    "input": {
+      "high": 200.0,
+      "low": 199.0,
+      "vol": 5,
+      "min_net_margin": 0.01,
+      "tax_rate": 0.02
+    },
+    "output": {
+      "spread": 0.005025125628140704,
+      "edge_flow": -15.0,
+      "passes": false
+    }
+  },
+  {
+    "name": "edge_flow_exactly_at_floor",
+    "input": {
+      "high": 127.55102040816327,
+      "low": 100.0,
+      "vol": 1000,
+      "min_net_margin": 0.01,
+      "tax_rate": 0.02
+    },
+    "output": {
+      "spread": 0.2755102040816327,
+      "edge_flow": 25000.000000000004,
+      "passes": true
+    }
+  },
+  {
+    "name": "margin_just_below_cfg_floor",
+    "input": {
+      "high": 100.49999999999999,
+      "low": 100.0,
+      "vol": 100000,
+      "min_net_margin": 0.01,
+      "tax_rate": 0.02
+    },
+    "output": {
+      "spread": 0.004999999999999858,
+      "edge_flow": -151000.0000000014,
+      "passes": false
+    }
+  },
+  {
+    "name": "negative_spread_high_below_low",
+    "input": {
+      "high": 90.0,
+      "low": 100.0,
+      "vol": 1000,
+      "min_net_margin": 0.01,
+      "tax_rate": 0.02
+    },
+    "output": {
+      "spread": -0.1,
+      "edge_flow": -11800.0,
+      "passes": false
+    }
+  }
+]

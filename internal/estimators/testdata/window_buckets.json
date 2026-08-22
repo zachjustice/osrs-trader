@@ -1,0 +1,58 @@
+[
+  {
+    "name": "half_bucket_boundary_rounds_to_even_2",
+    "input": {
+      "window_h": 0.125,
+      "bucket_s": 300
+    },
+    "output": 2
+  },
+  {
+    "name": "two_point_five_rounds_to_even_2",
+    "input": {
+      "window_h": 0.20833333333333334,
+      "bucket_s": 300
+    },
+    "output": 2
+  },
+  {
+    "name": "three_point_five_rounds_to_even_4",
+    "input": {
+      "window_h": 0.2916666666666667,
+      "bucket_s": 300
+    },
+    "output": 4
+  },
+  {
+    "name": "below_one_clamped_to_1",
+    "input": {
+      "window_h": 0.01,
+      "bucket_s": 300
+    },
+    "output": 1
+  },
+  {
+    "name": "exact_integer_1h_at_5m",
+    "input": {
+      "window_h": 1.0,
+      "bucket_s": 300
+    },
+    "output": 12
+  },
+  {
+    "name": "exact_integer_1h_at_1h_bucket",
+    "input": {
+      "window_h": 1.0,
+      "bucket_s": 3600
+    },
+    "output": 1
+  },
+  {
+    "name": "zero_clamped_to_1",
+    "input": {
+      "window_h": 0.0,
+      "bucket_s": 300
+    },
+    "output": 1
+  }
+]

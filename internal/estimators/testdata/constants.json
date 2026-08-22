@@ -1,0 +1,6 @@
+{
+  "QUEUE_SHARE": 0.15,
+  "REPLAY_FILL_RATE": 0.1,
+  "WILSON_Z": 1.0,
+  "MAD_SCALE": 1.4826
+}

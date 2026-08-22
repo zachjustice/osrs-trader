@@ -1,0 +1,1125 @@
+{
+  "bucket_seconds": 300,
+  "cases": [
+    {
+      "name": "filled",
+      "sug": {
+        "run_ts": 1699999800,
+        "item_id": 561,
+        "name": "Nature rune",
+        "buy_price": 100,
+        "sell_price": 110,
+        "qty": 1000,
+        "net_unit": 7.8,
+        "e_profit": 5000.0,
+        "p_buy": 0.8,
+        "p_sell": 0.7,
+        "q": 0.2,
+        "horizon_hours": 1.0
+      },
+      "series_rows": [
+        {
+          "timestamp": 1699999800,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700000100,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700000400,
+          "avgLowPrice": 99,
+          "avgHighPrice": null,
+          "lowPriceVolume": 5,
+          "highPriceVolume": 0
+        },
+        {
+          "timestamp": 1700000700,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700001000,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700001300,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700001600,
+          "avgLowPrice": null,
+          "avgHighPrice": 112,
+          "lowPriceVolume": 0,
+          "highPriceVolume": 5
+        },
+        {
+          "timestamp": 1700001900,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700002200,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700002500,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700002800,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700003100,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        }
+      ],
+      "want": {
+        "status": "filled",
+        "buy_touch_ts": 1700000400,
+        "sell_touch_ts": 1700001600,
+        "realized_profit": 7800.0,
+        "coverage": 0.7857142857142857
+      }
+    },
+    {
+      "name": "buy_only_sell_before_buy",
+      "sug": {
+        "run_ts": 1699999800,
+        "item_id": 561,
+        "name": "Nature rune",
+        "buy_price": 100,
+        "sell_price": 110,
+        "qty": 1000,
+        "net_unit": 7.8,
+        "e_profit": 5000.0,
+        "p_buy": 0.8,
+        "p_sell": 0.7,
+        "q": 0.2,
+        "horizon_hours": 1.0
+      },
+      "series_rows": [
+        {
+          "timestamp": 1699999800,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700000100,
+          "avgLowPrice": null,
+          "avgHighPrice": 115,
+          "lowPriceVolume": 0,
+          "highPriceVolume": 5
+        },
+        {
+          "timestamp": 1700000400,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700000700,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700001000,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700001300,
+          "avgLowPrice": 99,
+          "avgHighPrice": null,
+          "lowPriceVolume": 5,
+          "highPriceVolume": 0
+        },
+        {
+          "timestamp": 1700001600,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700001900,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700002200,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700002500,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700002800,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700003100,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        }
+      ],
+      "want": {
+        "status": "buy_only",
+        "buy_touch_ts": 1700001300,
+        "sell_touch_ts": null,
+        "realized_profit": 3000.0,
+        "coverage": 0.6470588235294118
+      }
+    },
+    {
+      "name": "no_fill",
+      "sug": {
+        "run_ts": 1699999800,
+        "item_id": 561,
+        "name": "Nature rune",
+        "buy_price": 100,
+        "sell_price": 110,
+        "qty": 1000,
+        "net_unit": 7.8,
+        "e_profit": 5000.0,
+        "p_buy": 0.8,
+        "p_sell": 0.7,
+        "q": 0.2,
+        "horizon_hours": 1.0
+      },
+      "series_rows": [
+        {
+          "timestamp": 1699999800,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700000100,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700000400,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700000700,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700001000,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700001300,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700001600,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700001900,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700002200,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700002500,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700002800,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700003100,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        }
+      ],
+      "want": {
+        "status": "no_fill",
+        "buy_touch_ts": null,
+        "sell_touch_ts": null,
+        "realized_profit": 0.0,
+        "coverage": 0.9166666666666666
+      }
+    },
+    {
+      "name": "no_data_empty_rows",
+      "sug": {
+        "run_ts": 1699999800,
+        "item_id": 561,
+        "name": "Nature rune",
+        "buy_price": 100,
+        "sell_price": 110,
+        "qty": 1000,
+        "net_unit": 7.8,
+        "e_profit": 5000.0,
+        "p_buy": 0.8,
+        "p_sell": 0.7,
+        "q": 0.2,
+        "horizon_hours": 1.0
+      },
+      "series_rows": [],
+      "want": {
+        "status": "no_data",
+        "buy_touch_ts": null,
+        "sell_touch_ts": null,
+        "realized_profit": 0.0,
+        "coverage": 0.0
+      }
+    },
+    {
+      "name": "stored_sell_window_hours",
+      "sug": {
+        "run_ts": 1699999800,
+        "item_id": 561,
+        "name": "Nature rune",
+        "buy_price": 100,
+        "sell_price": 110,
+        "qty": 1000,
+        "net_unit": 7.8,
+        "e_profit": 5000.0,
+        "p_buy": 0.8,
+        "p_sell": 0.7,
+        "q": 0.2,
+        "horizon_hours": 1.0,
+        "sell_window_hours": 4.0
+      },
+      "series_rows": [
+        {
+          "timestamp": 1699999800,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700000100,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700000400,
+          "avgLowPrice": 99,
+          "avgHighPrice": null,
+          "lowPriceVolume": 5,
+          "highPriceVolume": 0
+        },
+        {
+          "timestamp": 1700000700,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700001000,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700001300,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700001600,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700001900,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700002200,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700002500,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700002800,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700003100,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700003400,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700003700,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700004000,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700004300,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700004600,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700004900,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700005200,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700005500,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700005800,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700006100,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700006400,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700006700,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700007000,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700007300,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700007600,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700007900,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700008200,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700008500,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700008800,
+          "avgLowPrice": null,
+          "avgHighPrice": 112,
+          "lowPriceVolume": 0,
+          "highPriceVolume": 5
+        },
+        {
+          "timestamp": 1700009100,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700009400,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700009700,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700010000,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700010300,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700010600,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700010900,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700011200,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700011500,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700011800,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700012100,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700012400,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700012700,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700013000,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700013300,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700013600,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700013900,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        }
+      ],
+      "want": {
+        "status": "filled",
+        "buy_touch_ts": 1700000400,
+        "sell_touch_ts": 1700008800,
+        "realized_profit": 7800.0,
+        "coverage": 0.94
+      }
+    },
+    {
+      "name": "null_sell_window_falls_back_to_horizon",
+      "sug": {
+        "run_ts": 1699999800,
+        "item_id": 561,
+        "name": "Nature rune",
+        "buy_price": 100,
+        "sell_price": 110,
+        "qty": 1000,
+        "net_unit": 7.8,
+        "e_profit": 5000.0,
+        "p_buy": 0.8,
+        "p_sell": 0.7,
+        "q": 0.2,
+        "horizon_hours": 1.0
+      },
+      "series_rows": [
+        {
+          "timestamp": 1699999800,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700000100,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700000400,
+          "avgLowPrice": 99,
+          "avgHighPrice": null,
+          "lowPriceVolume": 5,
+          "highPriceVolume": 0
+        },
+        {
+          "timestamp": 1700000700,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700001000,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700001300,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700001600,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700001900,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700002200,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700002500,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700002800,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700003100,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700003400,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700003700,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700004000,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700004300,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700004600,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700004900,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700005200,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700005500,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700005800,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700006100,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700006400,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700006700,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700007000,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700007300,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700007600,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700007900,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700008200,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700008500,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700008800,
+          "avgLowPrice": null,
+          "avgHighPrice": 112,
+          "lowPriceVolume": 0,
+          "highPriceVolume": 5
+        },
+        {
+          "timestamp": 1700009100,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700009400,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700009700,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700010000,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700010300,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700010600,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700010900,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700011200,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700011500,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700011800,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700012100,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700012400,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700012700,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700013000,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700013300,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700013600,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700013900,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        }
+      ],
+      "want": {
+        "status": "buy_only",
+        "buy_touch_ts": 1700000400,
+        "sell_touch_ts": null,
+        "realized_profit": 3000.0,
+        "coverage": 1.0
+      }
+    },
+    {
+      "name": "partial_coverage",
+      "sug": {
+        "run_ts": 1699999800,
+        "item_id": 561,
+        "name": "Nature rune",
+        "buy_price": 100,
+        "sell_price": 110,
+        "qty": 1000,
+        "net_unit": 7.8,
+        "e_profit": 5000.0,
+        "p_buy": 0.8,
+        "p_sell": 0.7,
+        "q": 0.2,
+        "horizon_hours": 1.0
+      },
+      "series_rows": [
+        {
+          "timestamp": 1699999800,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        },
+        {
+          "timestamp": 1700000100,
+          "avgLowPrice": 105,
+          "avgHighPrice": 108,
+          "lowPriceVolume": 1,
+          "highPriceVolume": 1
+        }
+      ],
+      "want": {
+        "status": "no_fill",
+        "buy_touch_ts": null,
+        "sell_touch_ts": null,
+        "realized_profit": 0.0,
+        "coverage": 0.08333333333333333
+      }
+    }
+  ]
+}

@@ -1,0 +1,688 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/estimators"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
+)
+
+// -- test setup helpers ------------------------------------------------------
+
+// newTestServer builds a Server over a fresh journal.db in a temp dir, with
+// no plugin file (so startup import is a silent no-op) and no built SPA
+// (so "/" 500s deterministically instead of depending on this checkout
+// having run `npm run build`).
+func newTestServer(t *testing.T, hooks Hooks, cfg *config.Config) *Server {
+	t.Helper()
+	dir := t.TempDir()
+	journalPath := filepath.Join(dir, "journal.db")
+	return NewServer(Config{
+		JournalPath: journalPath,
+		LivePath:    filepath.Join(dir, "no-such-plugin.json"),
+		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
+		WebDist:     filepath.Join(dir, "no-such-dist"),
+		Cfg:         cfg,
+		Hooks:       hooks,
+	})
+}
+
+func seedOffers(t *testing.T, s *Server, records ...offers.OfferRecord) {
+	t.Helper()
+	store, err := offers.NewOfferStore(s.journalPath)
+	if err != nil {
+		t.Fatalf("open offer store: %v", err)
+	}
+	defer store.Close()
+	if _, err := store.UpsertOffers(records, 1_000_000); err != nil {
+		t.Fatalf("seed offers: %v", err)
+	}
+}
+
+func offerRecord(uuid string, isBuy bool, price, qtyFilled int64, state string, completedAtMs *int64, itemID int64, itemName string) offers.OfferRecord {
+	return offers.OfferRecord{
+		UUID: uuid, ItemID: itemID, ItemName: itemName, IsBuy: isBuy,
+		Price: price, QtyFilled: qtyFilled, QtyTotal: qtyFilled, State: state,
+		CompletedAtMs: completedAtMs,
+	}
+}
+
+func i64(v int64) *int64 { return &v }
+
+func decode[T any](t *testing.T, body []byte) T {
+	t.Helper()
+	var v T
+	if err := json.Unmarshal(body, &v); err != nil {
+		t.Fatalf("decode JSON: %v\nbody: %s", err, body)
+	}
+	return v
+}
+
+func newBodyReader(b []byte) *bytes.Reader {
+	return bytes.NewReader(b)
+}
+
+// -- /api/tax-config ----------------------------------------------------
+
+func TestTaxConfig(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/tax-config", nil))
+	if rr.Code != 200 {
+		t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
+	}
+	got := decode[map[string]any](t, rr.Body.Bytes())
+	if got["tax_rate"] != 0.02 {
+		t.Errorf("tax_rate = %v, want 0.02", got["tax_rate"])
+	}
+	if got["tax_cap_per_item"] != float64(5_000_000) {
+		t.Errorf("tax_cap_per_item = %v", got["tax_cap_per_item"])
+	}
+	if got["tax_min_price"] != float64(50) {
+		t.Errorf("tax_min_price = %v", got["tax_min_price"])
+	}
+	ids, ok := got["exempt_item_ids"].([]any)
+	if !ok || len(ids) == 0 {
+		t.Errorf("exempt_item_ids missing/empty: %v", got["exempt_item_ids"])
+	}
+}
+
+// -- /api/last-buy/{item_id} ----------------------------------------------
+
+func TestLastBuy(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	seedOffers(t, s,
+		offerRecord("b1", true, 100, 5, "BOUGHT", i64(1000), 1, "Fire rune"),
+		offerRecord("b2", true, 200, 5, "BOUGHT", i64(2000), 1, "Fire rune"),
+	)
+
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/last-buy/1", nil))
+	got := decode[map[string]any](t, rr.Body.Bytes())
+	if got["last_buy_price"] != float64(200) {
+		t.Errorf("last_buy_price = %v, want 200 (most recent by completed_at_ms)", got["last_buy_price"])
+	}
+
+	rr = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/last-buy/999", nil))
+	got = decode[map[string]any](t, rr.Body.Bytes())
+	if got["last_buy_price"] != nil {
+		t.Errorf("last_buy_price = %v, want null for an item never bought", got["last_buy_price"])
+	}
+
+	rr = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/last-buy/abc", nil))
+	if rr.Code != 422 {
+		t.Errorf("status = %d, want 422 for a non-integer path param", rr.Code)
+	}
+}
+
+// -- POST /api/offers, GET /api/offers -------------------------------------
+
+func TestPushAndGetOffers(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+
+	payload := []any{
+		map[string]any{"id": float64(554), "name": "Fire rune", "offer": map[string]any{
+			"uuid": "push-1", "b": true, "p": float64(4), "cQIT": float64(100), "tQIT": float64(100),
+			"st": "BOUGHT", "t": float64(1_000_000),
+		}},
+		map[string]any{"id": float64(561), "name": "Nature rune"}, // malformed: no offer
+		map[string]any{"id": float64(561), "name": "Nature rune", "offer": "not an object"},
+		"just a string",
+		map[string]any{"id": float64(555), "name": "Water rune", "offer": map[string]any{
+			"uuid": "push-2", "b": false, "p": float64(6), "cQIT": float64(50), "tQIT": float64(50),
+			"st": "SOLD", "t": float64(1_000_001),
+		}},
+	}
+	body, _ := json.Marshal(payload)
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/offers", newBodyReader(body))
+	s.Handler().ServeHTTP(rr, req)
+	if rr.Code != 200 {
+		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	got := decode[map[string]any](t, rr.Body.Bytes())
+	if got["accepted"] != float64(2) {
+		t.Errorf("accepted = %v, want 2", got["accepted"])
+	}
+
+	rr = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/offers", nil))
+	offerRows := decode[[]map[string]any](t, rr.Body.Bytes())
+	if len(offerRows) != 2 {
+		t.Fatalf("expected 2 offers visible with no import step, got %d: %+v", len(offerRows), offerRows)
+	}
+
+	// Idempotent repost by uuid.
+	repost := []any{map[string]any{"id": float64(554), "name": "Fire rune", "offer": map[string]any{
+		"uuid": "push-1", "b": true, "p": float64(999), "cQIT": float64(100), "tQIT": float64(100),
+		"st": "BOUGHT", "t": float64(1_000_000),
+	}}}
+	body, _ = json.Marshal(repost)
+	rr = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/offers", newBodyReader(body)))
+	if rr.Code != 200 {
+		t.Fatalf("repost status = %d", rr.Code)
+	}
+	rr = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/offers", nil))
+	offerRows = decode[[]map[string]any](t, rr.Body.Bytes())
+	if len(offerRows) != 2 {
+		t.Fatalf("repost must upsert, not duplicate: got %d rows", len(offerRows))
+	}
+	found := false
+	for _, o := range offerRows {
+		if o["uuid"] == "push-1" {
+			found = true
+			if o["price"] != float64(999) {
+				t.Errorf("repost did not overwrite price: %v", o["price"])
+			}
+		}
+	}
+	if !found {
+		t.Fatal("push-1 not found after repost")
+	}
+
+	// 422 on non-array body.
+	rr = httptest.NewRecorder()
+	badBody, _ := json.Marshal(map[string]any{"not": "an array"})
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/offers", newBodyReader(badBody)))
+	if rr.Code != 422 {
+		t.Errorf("status = %d, want 422 for a non-array body", rr.Code)
+	}
+}
+
+// -- POST /api/import -------------------------------------------------------
+
+func TestImportMissingPluginFileIsOK(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/import", nil))
+	if rr.Code != 200 {
+		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	got := decode[map[string]any](t, rr.Body.Bytes())
+	if got["offers_processed"] != float64(0) || got["live_offer_count"] != float64(0) {
+		t.Errorf("expected a no-op import, got %+v", got)
+	}
+	if got["imported_at"] == nil {
+		t.Error("imported_at must always be present")
+	}
+}
+
+func TestImportMalformedJSON(t *testing.T) {
+	dir := t.TempDir()
+	livePath := filepath.Join(dir, "trades.json")
+	if err := os.WriteFile(livePath, []byte("not json{{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(Config{
+		JournalPath: filepath.Join(dir, "journal.db"),
+		LivePath:    livePath,
+		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
+		WebDist:     filepath.Join(dir, "no-such-dist"),
+	})
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/import", nil))
+	if rr.Code != 400 {
+		t.Fatalf("status = %d, want 400, body=%s", rr.Code, rr.Body.String())
+	}
+	got := decode[map[string]any](t, rr.Body.Bytes())
+	detail, _ := got["detail"].(string)
+	if detail == "" {
+		t.Error("expected a detail message")
+	}
+}
+
+// -- POST /api/gold -----------------------------------------------------
+
+func TestPushGold(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+
+	cases := []struct {
+		name string
+		body any
+		want int
+	}{
+		{"valid", map[string]any{"gold": 123456}, 200},
+		{"negative", map[string]any{"gold": -1}, 400},
+		{"bool", map[string]any{"gold": true}, 400},
+		{"missing", map[string]any{}, 400},
+		{"string", map[string]any{"gold": "lots"}, 400},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body, _ := json.Marshal(tc.body)
+			rr := httptest.NewRecorder()
+			s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/gold", newBodyReader(body)))
+			if rr.Code != tc.want {
+				t.Errorf("status = %d, want %d, body=%s", rr.Code, tc.want, rr.Body.String())
+			}
+		})
+	}
+
+	// 422 on a non-object body.
+	rr := httptest.NewRecorder()
+	arr, _ := json.Marshal([]int{1, 2, 3})
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/gold", newBodyReader(arr)))
+	if rr.Code != 422 {
+		t.Errorf("status = %d, want 422 for a non-object body", rr.Code)
+	}
+
+	// valid gold echoed back
+	rr = httptest.NewRecorder()
+	body, _ := json.Marshal(map[string]any{"gold": 42})
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/gold", newBodyReader(body)))
+	got := decode[map[string]any](t, rr.Body.Bytes())
+	if got["gold"] != float64(42) {
+		t.Errorf("gold = %v, want 42", got["gold"])
+	}
+}
+
+// -- /api/flips, /api/timeseries, /api/top-items ---------------------------
+
+func TestFlipsFIFOAndTax(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	seedOffers(t, s,
+		offerRecord("buy-1", true, 100, 10, "BOUGHT", i64(1_000_000), 1, "Fire rune"),
+		offerRecord("sell-1", false, 300, 10, "SOLD", i64(2_000_000), 1, "Fire rune"),
+	)
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/flips", nil))
+	if rr.Code != 200 {
+		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	got := decode[struct {
+		Items []struct {
+			ItemID int `json:"item_id"`
+			Lots   []struct {
+				Tax    int64 `json:"tax"`
+				Profit int64 `json:"profit"`
+			} `json:"lots"`
+		} `json:"items"`
+	}](t, rr.Body.Bytes())
+	if len(got.Items) != 1 || len(got.Items[0].Lots) != 1 {
+		t.Fatalf("expected 1 item with 1 lot, got %+v", got)
+	}
+	// tax = floor(300*0.02) = 6/unit * 10 = 60; profit = (300*10-60) - 100*10 = 2940-1000=1940
+	lot := got.Items[0].Lots[0]
+	if lot.Tax != 60 || lot.Profit != 1940 {
+		t.Errorf("lot = %+v, want tax=60 profit=1940", lot)
+	}
+
+	// item filter substring
+	rr = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/flips?item=fire", nil))
+	got2 := decode[map[string]any](t, rr.Body.Bytes())
+	items, _ := got2["items"].([]any)
+	if len(items) != 1 {
+		t.Errorf("case-insensitive substring filter failed: %+v", got2)
+	}
+}
+
+func TestTimeseriesUnrecognizedAllTime(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	seedOffers(t, s, offerRecord("unk-sell", false, 500, 3, "SOLD", nil, 9, "Weird item"))
+
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/timeseries?start=1&end=2", nil))
+	got := decode[map[string]any](t, rr.Body.Bytes())
+	wantNet := float64(500*3 - (500*2/100)*3)
+	if got["unrecognized_income"] != wantNet {
+		t.Errorf("unrecognized_income = %v, want %v", got["unrecognized_income"], wantNet)
+	}
+}
+
+func TestTopItems(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	seedOffers(t, s,
+		offerRecord("t-buy-1", true, 100, 20, "BOUGHT", i64(1_000_000), 1, "Fire rune"),
+		offerRecord("t-sell-1", false, 200, 20, "SOLD", i64(1_500_000), 1, "Fire rune"),
+	)
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/top-items", nil))
+	got := decode[struct {
+		Items []struct {
+			ItemID  int      `json:"item_id"`
+			Qty     int64    `json:"qty"`
+			Profit  int64    `json:"profit"`
+			ROI     *float64 `json:"roi"`
+			BuyCost int64    `json:"buy_cost"`
+		} `json:"items"`
+	}](t, rr.Body.Bytes())
+	if len(got.Items) != 1 {
+		t.Fatalf("expected 1 item, got %+v", got)
+	}
+	item := got.Items[0]
+	if item.Qty != 20 || item.BuyCost != 2000 {
+		t.Errorf("item = %+v", item)
+	}
+	if item.ROI == nil {
+		t.Error("roi must not be null when buy_cost > 0")
+	}
+}
+
+// -- PUT /api/overrides/{uuid} ---------------------------------------------
+
+func TestOverrides(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	seedOffers(t, s, offerRecord("b1", true, 100, 10, "BOUGHT", i64(1000), 1, "Fire rune"))
+
+	set := func(uuid string, body any) (int, map[string]any) {
+		b, _ := json.Marshal(body)
+		rr := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPut, "/api/overrides/"+uuid, newBodyReader(b)))
+		if rr.Code >= 300 {
+			return rr.Code, nil
+		}
+		return rr.Code, decode[map[string]any](t, rr.Body.Bytes())
+	}
+
+	code, got := set("b1", map[string]any{"override": "not_flip"})
+	if code != 200 || got["override"] != "not_flip" {
+		t.Fatalf("set: code=%d got=%v", code, got)
+	}
+
+	code, got = set("b1", map[string]any{"override": nil})
+	if code != 200 || got["override"] != nil {
+		t.Fatalf("clear: code=%d got=%v", code, got)
+	}
+
+	code, _ = set("does-not-exist", map[string]any{"override": "not_flip"})
+	if code != 404 {
+		t.Errorf("code = %d, want 404 for unknown uuid", code)
+	}
+
+	code, _ = set("b1", map[string]any{})
+	if code != 422 {
+		t.Errorf("code = %d, want 422 for missing override key", code)
+	}
+
+	code, _ = set("b1", map[string]any{"override": "bogus"})
+	if code != 422 {
+		t.Errorf("code = %d, want 422 for invalid override value", code)
+	}
+
+	// validation runs before existence check
+	code, _ = set("also-does-not-exist", map[string]any{"override": "bogus"})
+	if code != 422 {
+		t.Errorf("code = %d, want 422 (validation before existence)", code)
+	}
+}
+
+// -- live-shortlist / quote with nil Hooks ---------------------------------
+
+func TestLiveShortlistPreTickShapeWithNilHooks(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/live-shortlist", nil))
+	got := decode[map[string]any](t, rr.Body.Bytes())
+	if got["run_id"] != nil || got["generated_at"] != nil {
+		t.Errorf("expected null run_id/generated_at with no Hooks, got %+v", got)
+	}
+	items, ok := got["items"].([]any)
+	if !ok || len(items) != 0 {
+		t.Errorf("expected empty items array, got %v", got["items"])
+	}
+}
+
+func TestQuote503WithoutHooks(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/561", nil))
+	if rr.Code != 503 {
+		t.Errorf("status = %d, want 503 with no Hooks", rr.Code)
+	}
+}
+
+// -- GET / -----------------------------------------------------------------
+
+func TestServeSPAMissingBuild(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rr.Code != 500 {
+		t.Errorf("status = %d, want 500 when web/dist is missing", rr.Code)
+	}
+	got := decode[map[string]any](t, rr.Body.Bytes())
+	if got["detail"] == nil {
+		t.Error("expected a detail message naming the missing build")
+	}
+}
+
+func TestServeSPAPresent(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(`<div id="root"></div>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(Config{
+		JournalPath: filepath.Join(dir, "journal.db"),
+		LivePath:    filepath.Join(dir, "no-such-plugin.json"),
+		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
+		WebDist:     dir,
+	})
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rr.Code != 200 {
+		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+	if !bytes.Contains(rr.Body.Bytes(), []byte(`<div id="root">`)) {
+		t.Errorf("expected the built SPA's index.html shell, got: %s", rr.Body.String())
+	}
+}
+
+// -- fakeHooks: a minimal Hooks for exercising /api/quote and the scheduler
+// without a real wiki/evaluate pipeline. ------------------------------------
+
+type fakeHooks struct {
+	evals          map[string]*evaluate.Evaluation
+	remainingGold  int64
+	remainingSlots int
+	summary        LiveRemainingSummary
+	pipelineEvals  []evaluate.Evaluation
+	pipelinePicks  []evaluate.Pick
+}
+
+func (f *fakeHooks) RunPipeline(ctx context.Context, remainingGold int64, remainingSlots int, recentBuys map[int64]int64) ([]evaluate.Evaluation, []evaluate.Pick, error) {
+	return f.pipelineEvals, f.pipelinePicks, nil
+}
+
+func (f *fakeHooks) LiveRemaining(ctx context.Context) (int64, int, LiveRemainingSummary, error) {
+	return f.remainingGold, f.remainingSlots, f.summary, nil
+}
+
+func (f *fakeHooks) EvaluateItem(ctx context.Context, query string) (*evaluate.Evaluation, error) {
+	return f.evals[query], nil
+}
+
+func makeEval(itemID int64, name string, limit int64, buy, sell, qty int) evaluate.Evaluation {
+	q := evaluate.Quote{
+		Buy: buy, Sell: sell, NetUnit: float64(sell - buy), Qty: qty,
+		PBuy:      estimators.Estimate{P: 0.95, NEff: 100},
+		RT:        estimators.RoundTripResult{Est: estimators.Estimate{P: 0.9, NEff: 100}},
+		SlotHours: 4.0,
+		FullFlow:  float64(qty),
+	}
+	return evaluate.Evaluation{
+		Item:   evaluate.ItemMeta{ID: itemID, Name: name, Limit: limit},
+		Best:   &q,
+		Checks: []evaluate.Check{{Name: "min_profit", Passed: true}},
+	}
+}
+
+func TestQuote404UnknownItem(t *testing.T) {
+	hooks := &fakeHooks{evals: map[string]*evaluate.Evaluation{}}
+	cfg := config.Default()
+	s := newTestServer(t, hooks, &cfg)
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/999999999", nil))
+	if rr.Code != 404 {
+		t.Errorf("status = %d, want 404, body=%s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestQuoteHappyPathAndCapping(t *testing.T) {
+	ev := makeEval(561, "Nature rune", 18000, 145, 149, 11929)
+	hooks := &fakeHooks{
+		evals:          map[string]*evaluate.Evaluation{"561": &ev},
+		remainingGold:  100_000, // 100000/145 ~= 689, far below full_qty
+		remainingSlots: 8,
+		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
+	}
+	cfg := config.Default()
+	cfg.MinProfitPerSlot = 0
+	s := newTestServer(t, hooks, &cfg)
+
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/561", nil))
+	if rr.Code != 200 {
+		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	got := decode[map[string]any](t, rr.Body.Bytes())
+	if got["live_capped"] != true {
+		t.Errorf("live_capped = %v, want true (gold-capped)", got["live_capped"])
+	}
+	qty, _ := got["qty"].(float64)
+	full, _ := got["full_qty"].(float64)
+	if !(qty > 0 && qty < full) {
+		t.Errorf("expected 0 < qty(%v) < full_qty(%v)", qty, full)
+	}
+	if got["buy"] == nil || got["sell"] == nil || got["net_unit"] == nil {
+		t.Errorf("buy/sell/net_unit must remain raw fitted values: %+v", got)
+	}
+}
+
+func TestQuoteNoFreeSlotsForcesZero(t *testing.T) {
+	ev := makeEval(561, "Nature rune", 18000, 145, 149, 11929)
+	hooks := &fakeHooks{
+		evals:          map[string]*evaluate.Evaluation{"561": &ev},
+		remainingGold:  50_000_000,
+		remainingSlots: 0,
+		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 8},
+	}
+	cfg := config.Default()
+	s := newTestServer(t, hooks, &cfg)
+
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/561", nil))
+	got := decode[map[string]any](t, rr.Body.Bytes())
+	if got["qty"] != float64(0) || got["e_profit"] != float64(0) || got["score"] != float64(0) {
+		t.Errorf("expected qty/e_profit/score all 0 with no free slots, got %+v", got)
+	}
+	if got["live_capped"] != true {
+		t.Errorf("live_capped should be true, got %v", got["live_capped"])
+	}
+	if got["buy"] == nil || got["sell"] == nil || got["net_unit"] == nil {
+		t.Errorf("buy/sell/net_unit must stay raw values: %+v", got)
+	}
+}
+
+func TestQuoteBuyLimitCapping(t *testing.T) {
+	ev := makeEval(561, "Nature rune", 18000, 145, 149, 11929)
+	hooks := &fakeHooks{
+		evals:          map[string]*evaluate.Evaluation{"561": &ev},
+		remainingGold:  50_000_000,
+		remainingSlots: 8,
+		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{561: 17990}, OpenOffers: 0},
+	}
+	cfg := config.Default()
+	cfg.MinProfitPerSlot = 0
+	s := newTestServer(t, hooks, &cfg)
+
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/561", nil))
+	got := decode[map[string]any](t, rr.Body.Bytes())
+	if got["remaining_buy_limit"] != float64(10) {
+		t.Fatalf("remaining_buy_limit = %v, want 10", got["remaining_buy_limit"])
+	}
+	qty, _ := got["qty"].(float64)
+	if qty > 10 {
+		t.Errorf("qty(%v) must not exceed remaining_buy_limit(10)", qty)
+	}
+	if got["live_capped"] != true {
+		t.Errorf("live_capped should be true (buy-limit capped)")
+	}
+}
+
+func TestQuoteRejectedItemStillPriced(t *testing.T) {
+	ev := makeEval(554, "Fire rune", 25000, 4, 5, 5319)
+	ev.Checks = []evaluate.Check{{Name: "min_profit", Passed: false, Detail: "too low"}}
+	hooks := &fakeHooks{
+		evals:          map[string]*evaluate.Evaluation{"554": &ev},
+		remainingGold:  50_000_000,
+		remainingSlots: 8,
+		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
+	}
+	cfg := config.Default()
+	s := newTestServer(t, hooks, &cfg)
+
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/554", nil))
+	got := decode[map[string]any](t, rr.Body.Bytes())
+	if got["rejected"] == nil {
+		t.Fatalf("expected rejected to be set, got %+v", got)
+	}
+	if got["buy"] == nil || got["sell"] == nil || got["qty"] == nil {
+		t.Errorf("a rejected item must still be priced: %+v", got)
+	}
+}
+
+// -- scheduler / RunPipelineTick / RefreshLiveBudget ------------------------
+
+func TestRunPipelineTickAndRefreshLiveBudget(t *testing.T) {
+	ev := makeEval(561, "Nature rune", 18000, 145, 149, 100)
+	hooks := &fakeHooks{
+		remainingGold:  50_000_000,
+		remainingSlots: 8,
+		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
+		pipelineEvals:  []evaluate.Evaluation{ev},
+		pipelinePicks:  []evaluate.Pick{{Eval: ev, Quote: *ev.Best}},
+	}
+	cfg := config.Default()
+	s := newTestServer(t, hooks, &cfg)
+
+	if err := s.RunPipelineTick(context.Background()); err != nil {
+		t.Fatalf("RunPipelineTick: %v", err)
+	}
+
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/live-shortlist", nil))
+	got := decode[map[string]any](t, rr.Body.Bytes())
+	if got["run_id"] == nil {
+		t.Fatal("expected run_id to be populated after a tick")
+	}
+	items, _ := got["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 shortlist item, got %+v", got["items"])
+	}
+	beforeRunID := got["run_id"]
+
+	// A gold push must re-fit remaining_gold WITHOUT changing run_id.
+	hooks.remainingGold = 111
+	body, _ := json.Marshal(map[string]any{"gold": 111})
+	rr = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/gold", newBodyReader(body)))
+	if rr.Code != 200 {
+		t.Fatalf("POST /api/gold: %d", rr.Code)
+	}
+
+	rr = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/live-shortlist", nil))
+	after := decode[map[string]any](t, rr.Body.Bytes())
+	if after["run_id"] != beforeRunID {
+		t.Errorf("run_id changed after a budget-only refresh: %v -> %v", beforeRunID, after["run_id"])
+	}
+	if after["remaining_gold"] != float64(111) {
+		t.Errorf("remaining_gold = %v, want 111", after["remaining_gold"])
+	}
+}

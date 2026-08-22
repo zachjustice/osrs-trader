@@ -1,0 +1,451 @@
+package wiki
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// fakeWiki is a minimal local stand-in for conformance/harness.FakeWiki,
+// built from a copy of the same recorded fixtures
+// (conformance/testdata/wiki/ -> internal/wiki/testdata/wiki/). It is not
+// the conformance harness itself -- this package must not import across the
+// conformance module boundary -- but it serves the same shapes and supports
+// the same fault-injection knobs this client's retry logic needs to be
+// tested against.
+type fakeWiki struct {
+	server *httptest.Server
+
+	mu             sync.Mutex
+	mapping        json.RawMessage
+	latest         json.RawMessage
+	oneHour        json.RawMessage
+	timeseries     map[string]json.RawMessage
+	fiveMinute     map[string]json.RawMessage
+	failTimeseries map[string]bool
+	fail5m         map[string]bool
+
+	requestCount atomic.Int64
+}
+
+func mustRead(t *testing.T, path string) json.RawMessage {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", path, err)
+	}
+	return json.RawMessage(b)
+}
+
+func trimJSONExt(name string) string {
+	const suf = ".json"
+	if len(name) > len(suf) && name[len(name)-len(suf):] == suf {
+		return name[:len(name)-len(suf)]
+	}
+	return name
+}
+
+func newFakeWiki(t *testing.T) *fakeWiki {
+	t.Helper()
+	dataDir := "testdata/wiki"
+	fw := &fakeWiki{
+		timeseries:     map[string]json.RawMessage{},
+		fiveMinute:     map[string]json.RawMessage{},
+		failTimeseries: map[string]bool{},
+		fail5m:         map[string]bool{},
+	}
+	fw.mapping = mustRead(t, filepath.Join(dataDir, "mapping.json"))
+	fw.latest = mustRead(t, filepath.Join(dataDir, "latest.json"))
+	fw.oneHour = mustRead(t, filepath.Join(dataDir, "1h.json"))
+
+	tsDir := filepath.Join(dataDir, "timeseries")
+	entries, err := os.ReadDir(tsDir)
+	if err != nil {
+		t.Fatalf("read %s: %v", tsDir, err)
+	}
+	for _, e := range entries {
+		fw.timeseries[trimJSONExt(e.Name())] = mustRead(t, filepath.Join(tsDir, e.Name()))
+	}
+
+	fmDir := filepath.Join(dataDir, "5m")
+	entries, err = os.ReadDir(fmDir)
+	if err != nil {
+		t.Fatalf("read %s: %v", fmDir, err)
+	}
+	for _, e := range entries {
+		key := trimJSONExt(e.Name())
+		if key == "latest" {
+			key = ""
+		}
+		fw.fiveMinute[key] = mustRead(t, filepath.Join(fmDir, e.Name()))
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mapping", fw.handleMapping)
+	mux.HandleFunc("/latest", fw.handleLatest)
+	mux.HandleFunc("/1h", fw.handleOneHour)
+	mux.HandleFunc("/timeseries", fw.handleTimeseries)
+	mux.HandleFunc("/5m", fw.handleFiveMinute)
+	fw.server = httptest.NewServer(mux)
+	t.Cleanup(fw.server.Close)
+	return fw
+}
+
+func (fw *fakeWiki) baseURL() string { return fw.server.URL }
+
+func (fw *fakeWiki) failNextTimeseries(itemID int, timestep string) {
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	fw.failTimeseries[fmt.Sprintf("%d-%s", itemID, timestep)] = true
+}
+
+func (fw *fakeWiki) failFiveMinute(ts string) {
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	fw.fail5m[ts] = true
+}
+
+func writeJSON(w http.ResponseWriter, body json.RawMessage) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}
+
+func (fw *fakeWiki) handleMapping(w http.ResponseWriter, r *http.Request) {
+	fw.requestCount.Add(1)
+	writeJSON(w, fw.mapping)
+}
+
+func (fw *fakeWiki) handleLatest(w http.ResponseWriter, r *http.Request) {
+	fw.requestCount.Add(1)
+	writeJSON(w, fw.latest)
+}
+
+func (fw *fakeWiki) handleOneHour(w http.ResponseWriter, r *http.Request) {
+	fw.requestCount.Add(1)
+	writeJSON(w, fw.oneHour)
+}
+
+func (fw *fakeWiki) handleTimeseries(w http.ResponseWriter, r *http.Request) {
+	fw.requestCount.Add(1)
+	timestep := r.URL.Query().Get("timestep")
+	id := r.URL.Query().Get("id")
+	key := fmt.Sprintf("%s-%s", id, timestep)
+
+	fw.mu.Lock()
+	fail := fw.failTimeseries[key]
+	body, ok := fw.timeseries[key]
+	fw.mu.Unlock()
+
+	if fail {
+		http.Error(w, "injected failure", http.StatusInternalServerError)
+		return
+	}
+	if !ok {
+		writeJSON(w, json.RawMessage(`{"data":[]}`))
+		return
+	}
+	writeJSON(w, body)
+}
+
+func (fw *fakeWiki) handleFiveMinute(w http.ResponseWriter, r *http.Request) {
+	fw.requestCount.Add(1)
+	ts := r.URL.Query().Get("timestamp")
+
+	fw.mu.Lock()
+	fail := fw.fail5m[ts]
+	body, ok := fw.fiveMinute[ts]
+	fw.mu.Unlock()
+
+	if fail {
+		http.Error(w, "injected failure", http.StatusInternalServerError)
+		return
+	}
+	if !ok {
+		tsInt, _ := strconv.ParseInt(ts, 10, 64)
+		writeJSON(w, json.RawMessage(fmt.Sprintf(`{"timestamp":%d,"data":{}}`, tsInt)))
+		return
+	}
+	writeJSON(w, body)
+}
+
+func newTestClient(t *testing.T, fw *fakeWiki) *Client {
+	t.Helper()
+	t.Setenv("FLIP_API_BASE", fw.baseURL())
+	c, err := NewClient(t.TempDir(), "flip-test/1.0", 5)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	return c
+}
+
+func TestBaseUsesEnvSeam(t *testing.T) {
+	t.Setenv("FLIP_API_BASE", "http://example.invalid")
+	if got := Base(); got != "http://example.invalid" {
+		t.Errorf("Base() = %q, want env override", got)
+	}
+	t.Setenv("FLIP_API_BASE", "")
+	if got := Base(); got != defaultBase {
+		t.Errorf("Base() = %q, want default %q", got, defaultBase)
+	}
+}
+
+func TestMapping(t *testing.T) {
+	fw := newFakeWiki(t)
+	c := newTestClient(t, fw)
+	got, err := c.Mapping(context.Background())
+	if err != nil {
+		t.Fatalf("Mapping: %v", err)
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(got, &items); err != nil {
+		t.Fatalf("unmarshal mapping: %v", err)
+	}
+	if len(items) == 0 {
+		t.Fatalf("expected non-empty mapping")
+	}
+}
+
+func TestLatestUnwrapsEnvelope(t *testing.T) {
+	fw := newFakeWiki(t)
+	c := newTestClient(t, fw)
+	got, err := c.Latest(context.Background())
+	if err != nil {
+		t.Fatalf("Latest: %v", err)
+	}
+	var data map[string]any
+	if err := json.Unmarshal(got, &data); err != nil {
+		t.Fatalf("unmarshal latest data: %v", err)
+	}
+	if _, ok := data["1079"]; !ok {
+		t.Errorf("expected item 1079 in latest data, got keys: %v", keysOf(data))
+	}
+}
+
+func TestOneHourUnwrapsEnvelope(t *testing.T) {
+	fw := newFakeWiki(t)
+	c := newTestClient(t, fw)
+	got, err := c.OneHour(context.Background())
+	if err != nil {
+		t.Fatalf("OneHour: %v", err)
+	}
+	var data map[string]any
+	if err := json.Unmarshal(got, &data); err != nil {
+		t.Fatalf("unmarshal 1h data: %v", err)
+	}
+	if _, ok := data["1079"]; !ok {
+		t.Errorf("expected item 1079 in 1h data, got keys: %v", keysOf(data))
+	}
+}
+
+func TestTimeseries(t *testing.T) {
+	fw := newFakeWiki(t)
+	c := newTestClient(t, fw)
+	got, err := c.Timeseries(context.Background(), 1079, "5m")
+	if err != nil {
+		t.Fatalf("Timeseries: %v", err)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(got, &rows); err != nil {
+		t.Fatalf("unmarshal timeseries: %v", err)
+	}
+	if len(rows) == 0 {
+		t.Fatalf("expected non-empty timeseries for item 1079")
+	}
+}
+
+func TestTimeseriesUnknownItemReturnsEmptySeries(t *testing.T) {
+	fw := newFakeWiki(t)
+	c := newTestClient(t, fw)
+	got, err := c.Timeseries(context.Background(), 999999, "5m")
+	if err != nil {
+		t.Fatalf("Timeseries: %v", err)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(got, &rows); err != nil {
+		t.Fatalf("unmarshal timeseries: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Errorf("expected empty series for unknown item, got %d rows", len(rows))
+	}
+}
+
+func TestFiveMinuteLatest(t *testing.T) {
+	fw := newFakeWiki(t)
+	c := newTestClient(t, fw)
+	got, err := c.FiveMinute(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("FiveMinute: %v", err)
+	}
+	var env struct {
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(got, &env); err != nil {
+		t.Fatalf("unmarshal 5m envelope: %v", err)
+	}
+	if len(env.Data) == 0 {
+		t.Fatalf("expected non-empty 5m data")
+	}
+}
+
+func TestFiveMinuteWithTimestamp(t *testing.T) {
+	fw := newFakeWiki(t)
+	c := newTestClient(t, fw)
+	ts := int64(1787260800)
+	got, err := c.FiveMinute(context.Background(), &ts)
+	if err != nil {
+		t.Fatalf("FiveMinute: %v", err)
+	}
+	var env struct {
+		Timestamp int64          `json:"timestamp"`
+		Data      map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(got, &env); err != nil {
+		t.Fatalf("unmarshal 5m envelope: %v", err)
+	}
+	if len(env.Data) == 0 {
+		t.Fatalf("expected non-empty 5m data for known timestamp")
+	}
+}
+
+func TestFiveMinuteUnknownTimestampSynthesizesEmptyEnvelope(t *testing.T) {
+	fw := newFakeWiki(t)
+	c := newTestClient(t, fw)
+	ts := int64(1700000000)
+	got, err := c.FiveMinute(context.Background(), &ts)
+	if err != nil {
+		t.Fatalf("FiveMinute: %v", err)
+	}
+	var env struct {
+		Timestamp int64          `json:"timestamp"`
+		Data      map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(got, &env); err != nil {
+		t.Fatalf("unmarshal 5m envelope: %v", err)
+	}
+	if env.Timestamp != ts {
+		t.Errorf("expected echoed timestamp %d, got %d", ts, env.Timestamp)
+	}
+	if len(env.Data) != 0 {
+		t.Errorf("expected empty data for unknown timestamp, got %d entries", len(env.Data))
+	}
+}
+
+// TestFiveMinuteBypassesCache: two live FiveMinute calls at the same
+// timestamp must both reach the fake server -- flip/api.py's five_minute
+// never reads or writes the disk cache. Contrast with TestLatestIsCached
+// below, which asserts the opposite for a cached endpoint.
+func TestFiveMinuteBypassesCache(t *testing.T) {
+	fw := newFakeWiki(t)
+	c := newTestClient(t, fw)
+	ts := int64(1787260800)
+	if _, err := c.FiveMinute(context.Background(), &ts); err != nil {
+		t.Fatalf("FiveMinute #1: %v", err)
+	}
+	if _, err := c.FiveMinute(context.Background(), &ts); err != nil {
+		t.Fatalf("FiveMinute #2: %v", err)
+	}
+	if got := fw.requestCount.Load(); got != 2 {
+		t.Errorf("expected 2 requests to reach the server (no cache), got %d", got)
+	}
+}
+
+// TestLatestIsCached: a second Latest() call within the TTL must be served
+// from disk, not hit the network again.
+func TestLatestIsCached(t *testing.T) {
+	fw := newFakeWiki(t)
+	c := newTestClient(t, fw)
+	if _, err := c.Latest(context.Background()); err != nil {
+		t.Fatalf("Latest #1: %v", err)
+	}
+	if _, err := c.Latest(context.Background()); err != nil {
+		t.Fatalf("Latest #2: %v", err)
+	}
+	if got := fw.requestCount.Load(); got != 1 {
+		t.Errorf("expected 1 request to reach the server (second served from cache), got %d", got)
+	}
+}
+
+// TestCachePathIsStableAndURLSpecific: same URL -> same cache file; a
+// different URL -> a different cache file. Pins the derivation (sha256(url)
+// hex[:24] + ".json") without depending on the exact hash bytes.
+func TestCachePathIsStableAndURLSpecific(t *testing.T) {
+	c := &Client{cacheDir: "/tmp/whatever"}
+	p1 := c.cachePath("https://example.com/a")
+	p2 := c.cachePath("https://example.com/a")
+	p3 := c.cachePath("https://example.com/b")
+	if p1 != p2 {
+		t.Errorf("cachePath not stable: %q != %q", p1, p2)
+	}
+	if p1 == p3 {
+		t.Errorf("cachePath collided across different URLs: %q", p1)
+	}
+	base := filepath.Base(p1)
+	if len(base) != len("xxxxxxxxxxxxxxxxxxxxxxxx.json") {
+		t.Errorf("unexpected cache filename shape: %q", base)
+	}
+}
+
+func TestFetchAllTimeseriesDropsFailingItems(t *testing.T) {
+	fw := newFakeWiki(t)
+	fw.failNextTimeseries(1079, "5m")
+	c := newTestClient(t, fw)
+
+	start := time.Now()
+	out := c.FetchAllTimeseries(context.Background(), []int{1079, 11212}, []string{"5m", "1h"})
+	elapsed := time.Since(start)
+
+	if _, ok := out[1079]; ok {
+		t.Errorf("expected item 1079 dropped after injected failure, but it is present")
+	}
+	res, ok := out[11212]
+	if !ok {
+		t.Fatalf("expected item 11212 to succeed")
+	}
+	if _, ok := res["5m"]; !ok {
+		t.Errorf("expected 5m series for item 11212")
+	}
+	if _, ok := res["1h"]; !ok {
+		t.Errorf("expected 1h series for item 11212")
+	}
+	// Retry cost for the failing item is ~4.5s (1.5s + 3s sleeps); this must
+	// not serialize behind the other (bounded concurrency, not sequential).
+	if elapsed > 8*time.Second {
+		t.Errorf("FetchAllTimeseries took %v, suspiciously long for 2 items with bounded concurrency", elapsed)
+	}
+}
+
+func TestGetRetriesThenFails(t *testing.T) {
+	fw := newFakeWiki(t)
+	fw.failFiveMinute("")
+	c := newTestClient(t, fw)
+
+	start := time.Now()
+	_, err := c.FiveMinute(context.Background(), nil)
+	elapsed := time.Since(start)
+
+	if err == nil {
+		t.Fatalf("expected error after exhausting retries")
+	}
+	// 3 attempts, sleeps of 1.5s and 3s between them => >= 4.5s.
+	if elapsed < 4*time.Second {
+		t.Errorf("expected retries to take >= ~4.5s, took %v", elapsed)
+	}
+}
+
+func keysOf(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}

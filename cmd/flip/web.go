@@ -1,0 +1,124 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
+	tlweb "github.com/zachjustice/osrs-trader/internal/tradelog/web"
+)
+
+// cliHooks implements tradelog/web.Hooks by closing over cmd/flip's own
+// fetch/evaluate pipeline -- see internal/tradelog/web's package doc
+// comment for why the dependency runs this direction (Hooks avoids an
+// import cycle the Python dodged with a function-local import).
+type cliHooks struct {
+	cfg         *config.Config
+	journalPath string
+	livePath    string
+	backupPath  string
+}
+
+func (h *cliHooks) RunPipeline(ctx context.Context, remainingGold int64, remainingSlots int, recentBuys map[int64]int64) ([]evaluate.Evaluation, []evaluate.Pick, error) {
+	res, err := runPipeline(ctx, h.cfg, nil, &remainingGold, &remainingSlots, recentBuys)
+	if err != nil {
+		return nil, nil, err
+	}
+	return res.Evaluated, res.Picks, nil
+}
+
+func (h *cliHooks) LiveRemaining(ctx context.Context) (int64, int, tlweb.LiveRemainingSummary, error) {
+	rg, rs, summ, err := liveRemaining(h.cfg, h.journalPath, h.livePath, h.backupPath)
+	if err != nil {
+		return 0, 0, tlweb.LiveRemainingSummary{}, err
+	}
+	return rg, rs, tlweb.LiveRemainingSummary{RecentBuys: summ.RecentBuys, OpenOffers: summ.OpenOffers}, nil
+}
+
+func (h *cliHooks) EvaluateItem(ctx context.Context, query string) (*evaluate.Evaluation, error) {
+	return evaluateItem(ctx, h.cfg, query)
+}
+
+func newWebCmd() *cobra.Command {
+	var configPath string
+	var host string
+	var port int
+	var journalPath string
+	var pluginFile string
+	var backupFile string
+
+	cmd := &cobra.Command{
+		Use:   "web",
+		Short: "Start the flip trade-log web app",
+	}
+	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
+	cmd.Flags().StringVar(&host, "host", "127.0.0.1", "Bind host")
+	cmd.Flags().IntVar(&port, "port", 8000, "Bind port")
+	cmd.Flags().StringVar(&journalPath, "journal-path", "", "Journal DB path (overrides config.journal_path; default data/journal.db)")
+	cmd.Flags().StringVar(&pluginFile, "plugin-file", "", "Path to the Flip Copilot plugin's live offer JSON (default ~/.runelite/flipcopilot/trades.json)")
+	cmd.Flags().StringVar(&backupFile, "backup-file", "", "Path to the Flip Copilot plugin's backup offer JSON (pass '' to skip)")
+
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		cfg, err := resolveConfig(configPath, 0, false, 0, false, nil)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
+		db := journalPath
+		if db == "" {
+			db = cfg.JournalPath
+		}
+		live := pluginFile
+		if live == "" {
+			live = offers.DefaultLivePath
+		}
+		backup := offers.DefaultBackupPath
+		if cmd.Flags().Changed("backup-file") {
+			backup = backupFile
+		}
+
+		hooks := &cliHooks{cfg: cfg, journalPath: db, livePath: live, backupPath: backup}
+		srv := tlweb.NewServer(tlweb.Config{
+			JournalPath: db, LivePath: live, BackupPath: backup, Cfg: cfg, Hooks: hooks,
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		stopScheduler := srv.StartScheduler(ctx)
+
+		httpServer := &http.Server{Addr: fmt.Sprintf("%s:%d", host, port), Handler: srv.Handler()}
+		fmt.Printf("Serving on http://%s:%d — plugin file: %s\n", host, port, live)
+
+		errCh := make(chan error, 1)
+		go func() { errCh <- httpServer.ListenAndServe() }()
+
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+
+		select {
+		case <-sigCh:
+		case err := <-errCh:
+			if err != nil && err != http.ErrServerClosed {
+				fmt.Fprintln(os.Stderr, err)
+			}
+		}
+
+		cancel()
+		stopScheduler()
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer shutdownCancel()
+		_ = httpServer.Shutdown(shutdownCtx)
+		return nil
+	}
+
+	return cmd
+}

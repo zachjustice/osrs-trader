@@ -1,0 +1,67 @@
+{
+  "result_second": {
+    "imported_at": 2000,
+    "live_offer_count": 4,
+    "offers_processed": 4
+  },
+  "row_count_first": 4,
+  "row_count_second": 4,
+  "rows": [
+    {
+      "completed_at_ms": 1787270000000,
+      "imported_at": 2000,
+      "is_buy": 1,
+      "item_id": 554,
+      "item_name": "Fire rune",
+      "posted_at_ms": 1787269900000,
+      "price": 4,
+      "qty_filled": 10000,
+      "qty_total": 10000,
+      "slot": 0,
+      "state": "BOUGHT",
+      "uuid": "happy-554-buy-1"
+    },
+    {
+      "completed_at_ms": 1787270500000,
+      "imported_at": 2000,
+      "is_buy": 0,
+      "item_id": 554,
+      "item_name": "Fire rune",
+      "posted_at_ms": 1787270100000,
+      "price": 5,
+      "qty_filled": 10000,
+      "qty_total": 10000,
+      "slot": 1,
+      "state": "SOLD",
+      "uuid": "happy-554-sell-1"
+    },
+    {
+      "completed_at_ms": 1787271000000,
+      "imported_at": 2000,
+      "is_buy": 1,
+      "item_id": 561,
+      "item_name": "Nature rune",
+      "posted_at_ms": 1787270900000,
+      "price": 180,
+      "qty_filled": 5000,
+      "qty_total": 5000,
+      "slot": 2,
+      "state": "BOUGHT",
+      "uuid": "happy-561-buy-1"
+    },
+    {
+      "completed_at_ms": 1787271600000,
+      "imported_at": 2000,
+      "is_buy": 0,
+      "item_id": 561,
+      "item_name": "Nature rune",
+      "posted_at_ms": 1787271200000,
+      "price": 190,
+      "qty_filled": 5000,
+      "qty_total": 5000,
+      "slot": 3,
+      "state": "SOLD",
+      "uuid": "happy-561-sell-1"
+    }
+  ]
+}

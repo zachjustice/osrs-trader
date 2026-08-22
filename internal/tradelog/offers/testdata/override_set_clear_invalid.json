@@ -1,0 +1,13 @@
+{
+  "after_clear": {
+    "happy-561-buy-1": "force_flip"
+  },
+  "invalid_raised": true,
+  "mid": {
+    "happy-554-buy-1": "not_flip",
+    "happy-561-buy-1": "force_flip"
+  },
+  "not_flip_uuids": [
+    "happy-554-buy-1"
+  ]
+}

@@ -1,0 +1,1644 @@
+[
+  {
+    "name": "single_buy_single_sell",
+    "offers": [
+      {
+        "uuid": "b1",
+        "item_id": 1,
+        "item_name": "Item",
+        "is_buy": true,
+        "price": 100,
+        "qty_filled": 10,
+        "qty_total": 10,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s1",
+        "item_id": 1,
+        "item_name": "Item",
+        "is_buy": false,
+        "price": 150,
+        "qty_filled": 10,
+        "qty_total": 10,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 2000,
+        "posted_at_ms": null
+      }
+    ],
+    "excluded_uuids": [],
+    "force_flip_uuids": [],
+    "ts_start_ms": null,
+    "ts_end_ms": null,
+    "result": {
+      "lots": [
+        {
+          "item_id": 1,
+          "item_name": "Item",
+          "qty": 10,
+          "buy_price": 100,
+          "sell_price": 150,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1000,
+          "sell_completed_at_ms": 2000,
+          "buy_uuid": "b1",
+          "sell_uuid": "s1",
+          "buy_cost": 1000,
+          "tax": 30,
+          "sell_revenue_net": 1470,
+          "profit": 470,
+          "standing_ms": null
+        }
+      ],
+      "unmatched_buys": [],
+      "unmatched_sells": []
+    },
+    "summary": {
+      "items": [
+        {
+          "item_id": 1,
+          "item_name": "Item",
+          "qty": 10,
+          "profit": 470,
+          "buy_cost": 1000,
+          "tax": 30,
+          "lot_count": 1
+        }
+      ],
+      "totals": {
+        "qty": 10,
+        "profit": 470,
+        "buy_cost": 1000,
+        "tax": 30,
+        "lot_count": 1
+      }
+    },
+    "rank_items": [
+      {
+        "item_id": 1,
+        "item_name": "Item",
+        "qty": 10,
+        "profit": 470,
+        "buy_cost": 1000,
+        "tax": 30,
+        "lot_count": 1,
+        "roi": 0.47,
+        "profit_per_unit": 47.0
+      }
+    ],
+    "timeseries": {
+      "days": [
+        {
+          "date": "1969-12-31",
+          "flip_profit": 470,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        }
+      ],
+      "unrecognized_income": 0,
+      "unrecognized_spend": 0
+    }
+  },
+  {
+    "name": "acceptance_split",
+    "offers": [
+      {
+        "uuid": "b1",
+        "item_id": 1,
+        "item_name": "Verac's armour set",
+        "is_buy": true,
+        "price": 785150,
+        "qty_filled": 6,
+        "qty_total": 6,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "b2",
+        "item_id": 1,
+        "item_name": "Verac's armour set",
+        "is_buy": true,
+        "price": 787500,
+        "qty_filled": 3,
+        "qty_total": 3,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1100,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s1",
+        "item_id": 1,
+        "item_name": "Verac's armour set",
+        "is_buy": false,
+        "price": 825454,
+        "qty_filled": 3,
+        "qty_total": 3,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 2000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s2",
+        "item_id": 1,
+        "item_name": "Verac's armour set",
+        "is_buy": false,
+        "price": 808500,
+        "qty_filled": 7,
+        "qty_total": 7,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 3000,
+        "posted_at_ms": null
+      }
+    ],
+    "excluded_uuids": [],
+    "force_flip_uuids": [],
+    "ts_start_ms": null,
+    "ts_end_ms": null,
+    "result": {
+      "lots": [
+        {
+          "item_id": 1,
+          "item_name": "Verac's armour set",
+          "qty": 3,
+          "buy_price": 785150,
+          "sell_price": 825454,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1000,
+          "sell_completed_at_ms": 2000,
+          "buy_uuid": "b1",
+          "sell_uuid": "s1",
+          "buy_cost": 2355450,
+          "tax": 49527,
+          "sell_revenue_net": 2426835,
+          "profit": 71385,
+          "standing_ms": null
+        },
+        {
+          "item_id": 1,
+          "item_name": "Verac's armour set",
+          "qty": 3,
+          "buy_price": 785150,
+          "sell_price": 808500,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1000,
+          "sell_completed_at_ms": 3000,
+          "buy_uuid": "b1",
+          "sell_uuid": "s2",
+          "buy_cost": 2355450,
+          "tax": 48510,
+          "sell_revenue_net": 2376990,
+          "profit": 21540,
+          "standing_ms": null
+        },
+        {
+          "item_id": 1,
+          "item_name": "Verac's armour set",
+          "qty": 3,
+          "buy_price": 787500,
+          "sell_price": 808500,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1100,
+          "sell_completed_at_ms": 3000,
+          "buy_uuid": "b2",
+          "sell_uuid": "s2",
+          "buy_cost": 2362500,
+          "tax": 48510,
+          "sell_revenue_net": 2376990,
+          "profit": 14490,
+          "standing_ms": null
+        }
+      ],
+      "unmatched_buys": [],
+      "unmatched_sells": [
+        {
+          "uuid": "s2",
+          "item_id": 1,
+          "item_name": "Verac's armour set",
+          "is_buy": false,
+          "price": 808500,
+          "qty": 1,
+          "completed_at_ms": 3000,
+          "posted_at_ms": null,
+          "reason": ""
+        }
+      ]
+    },
+    "summary": {
+      "items": [
+        {
+          "item_id": 1,
+          "item_name": "Verac's armour set",
+          "qty": 9,
+          "profit": 107415,
+          "buy_cost": 7073400,
+          "tax": 146547,
+          "lot_count": 3
+        }
+      ],
+      "totals": {
+        "qty": 9,
+        "profit": 107415,
+        "buy_cost": 7073400,
+        "tax": 146547,
+        "lot_count": 3
+      }
+    },
+    "rank_items": [
+      {
+        "item_id": 1,
+        "item_name": "Verac's armour set",
+        "qty": 9,
+        "profit": 107415,
+        "buy_cost": 7073400,
+        "tax": 146547,
+        "lot_count": 3,
+        "roi": 0.015185766392399694,
+        "profit_per_unit": 11935.0
+      }
+    ],
+    "timeseries": {
+      "days": [
+        {
+          "date": "1969-12-31",
+          "flip_profit": 107415,
+          "non_flip_income": 792330,
+          "non_flip_spend": 0
+        }
+      ],
+      "unrecognized_income": 0,
+      "unrecognized_spend": 0
+    }
+  },
+  {
+    "name": "one_buy_splits_across_two_sells",
+    "offers": [
+      {
+        "uuid": "b1",
+        "item_id": 1,
+        "item_name": "Item",
+        "is_buy": true,
+        "price": 100,
+        "qty_filled": 10,
+        "qty_total": 10,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s1",
+        "item_id": 1,
+        "item_name": "Item",
+        "is_buy": false,
+        "price": 150,
+        "qty_filled": 4,
+        "qty_total": 4,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 2000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s2",
+        "item_id": 1,
+        "item_name": "Item",
+        "is_buy": false,
+        "price": 160,
+        "qty_filled": 6,
+        "qty_total": 6,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 3000,
+        "posted_at_ms": null
+      }
+    ],
+    "excluded_uuids": [],
+    "force_flip_uuids": [],
+    "ts_start_ms": null,
+    "ts_end_ms": null,
+    "result": {
+      "lots": [
+        {
+          "item_id": 1,
+          "item_name": "Item",
+          "qty": 4,
+          "buy_price": 100,
+          "sell_price": 150,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1000,
+          "sell_completed_at_ms": 2000,
+          "buy_uuid": "b1",
+          "sell_uuid": "s1",
+          "buy_cost": 400,
+          "tax": 12,
+          "sell_revenue_net": 588,
+          "profit": 188,
+          "standing_ms": null
+        },
+        {
+          "item_id": 1,
+          "item_name": "Item",
+          "qty": 6,
+          "buy_price": 100,
+          "sell_price": 160,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1000,
+          "sell_completed_at_ms": 3000,
+          "buy_uuid": "b1",
+          "sell_uuid": "s2",
+          "buy_cost": 600,
+          "tax": 18,
+          "sell_revenue_net": 942,
+          "profit": 342,
+          "standing_ms": null
+        }
+      ],
+      "unmatched_buys": [],
+      "unmatched_sells": []
+    },
+    "summary": {
+      "items": [
+        {
+          "item_id": 1,
+          "item_name": "Item",
+          "qty": 10,
+          "profit": 530,
+          "buy_cost": 1000,
+          "tax": 30,
+          "lot_count": 2
+        }
+      ],
+      "totals": {
+        "qty": 10,
+        "profit": 530,
+        "buy_cost": 1000,
+        "tax": 30,
+        "lot_count": 2
+      }
+    },
+    "rank_items": [
+      {
+        "item_id": 1,
+        "item_name": "Item",
+        "qty": 10,
+        "profit": 530,
+        "buy_cost": 1000,
+        "tax": 30,
+        "lot_count": 2,
+        "roi": 0.53,
+        "profit_per_unit": 53.0
+      }
+    ],
+    "timeseries": {
+      "days": [
+        {
+          "date": "1969-12-31",
+          "flip_profit": 530,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        }
+      ],
+      "unrecognized_income": 0,
+      "unrecognized_spend": 0
+    }
+  },
+  {
+    "name": "partial_fill_and_in_flight",
+    "offers": [
+      {
+        "uuid": "b1",
+        "item_id": 1,
+        "item_name": "Item",
+        "is_buy": true,
+        "price": 100,
+        "qty_filled": 6,
+        "qty_total": 10,
+        "slot": 0,
+        "state": "CANCELLED_BUY",
+        "completed_at_ms": 1000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s1",
+        "item_id": 1,
+        "item_name": "Item",
+        "is_buy": false,
+        "price": 150,
+        "qty_filled": 6,
+        "qty_total": 6,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 2000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "b2",
+        "item_id": 2,
+        "item_name": "Item",
+        "is_buy": true,
+        "price": 50,
+        "qty_filled": 10,
+        "qty_total": 10,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 500,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s2",
+        "item_id": 2,
+        "item_name": "Item",
+        "is_buy": false,
+        "price": 80,
+        "qty_filled": 4,
+        "qty_total": 10,
+        "slot": 0,
+        "state": "CANCELLED_SELL",
+        "completed_at_ms": 1500,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "b_flight",
+        "item_id": 3,
+        "item_name": "Item",
+        "is_buy": true,
+        "price": 100,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": 0,
+        "state": "BUYING",
+        "completed_at_ms": 900,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s_flight",
+        "item_id": 3,
+        "item_name": "Item",
+        "is_buy": false,
+        "price": 150,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": 0,
+        "state": "SELLING",
+        "completed_at_ms": 1200,
+        "posted_at_ms": null
+      }
+    ],
+    "excluded_uuids": [],
+    "force_flip_uuids": [],
+    "ts_start_ms": null,
+    "ts_end_ms": null,
+    "result": {
+      "lots": [
+        {
+          "item_id": 1,
+          "item_name": "Item",
+          "qty": 6,
+          "buy_price": 100,
+          "sell_price": 150,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1000,
+          "sell_completed_at_ms": 2000,
+          "buy_uuid": "b1",
+          "sell_uuid": "s1",
+          "buy_cost": 600,
+          "tax": 18,
+          "sell_revenue_net": 882,
+          "profit": 282,
+          "standing_ms": null
+        },
+        {
+          "item_id": 2,
+          "item_name": "Item",
+          "qty": 4,
+          "buy_price": 50,
+          "sell_price": 80,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 500,
+          "sell_completed_at_ms": 1500,
+          "buy_uuid": "b2",
+          "sell_uuid": "s2",
+          "buy_cost": 200,
+          "tax": 4,
+          "sell_revenue_net": 316,
+          "profit": 116,
+          "standing_ms": null
+        }
+      ],
+      "unmatched_buys": [
+        {
+          "uuid": "b2",
+          "item_id": 2,
+          "item_name": "Item",
+          "is_buy": true,
+          "price": 50,
+          "qty": 6,
+          "completed_at_ms": 500,
+          "posted_at_ms": null,
+          "reason": ""
+        }
+      ],
+      "unmatched_sells": []
+    },
+    "summary": {
+      "items": [
+        {
+          "item_id": 1,
+          "item_name": "Item",
+          "qty": 6,
+          "profit": 282,
+          "buy_cost": 600,
+          "tax": 18,
+          "lot_count": 1
+        },
+        {
+          "item_id": 2,
+          "item_name": "Item",
+          "qty": 4,
+          "profit": 116,
+          "buy_cost": 200,
+          "tax": 4,
+          "lot_count": 1
+        }
+      ],
+      "totals": {
+        "qty": 10,
+        "profit": 398,
+        "buy_cost": 800,
+        "tax": 22,
+        "lot_count": 2
+      }
+    },
+    "rank_items": [
+      {
+        "item_id": 1,
+        "item_name": "Item",
+        "qty": 6,
+        "profit": 282,
+        "buy_cost": 600,
+        "tax": 18,
+        "lot_count": 1,
+        "roi": 0.47,
+        "profit_per_unit": 47.0
+      },
+      {
+        "item_id": 2,
+        "item_name": "Item",
+        "qty": 4,
+        "profit": 116,
+        "buy_cost": 200,
+        "tax": 4,
+        "lot_count": 1,
+        "roi": 0.58,
+        "profit_per_unit": 29.0
+      }
+    ],
+    "timeseries": {
+      "days": [
+        {
+          "date": "1969-12-31",
+          "flip_profit": 398,
+          "non_flip_income": 0,
+          "non_flip_spend": 300
+        }
+      ],
+      "unrecognized_income": 0,
+      "unrecognized_spend": 0
+    }
+  },
+  {
+    "name": "time_gate_rejects_out_of_order",
+    "offers": [
+      {
+        "uuid": "s1",
+        "item_id": 6,
+        "item_name": "Item",
+        "is_buy": false,
+        "price": 100,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 1000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "b1",
+        "item_id": 6,
+        "item_name": "Item",
+        "is_buy": true,
+        "price": 50,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 2000,
+        "posted_at_ms": null
+      }
+    ],
+    "excluded_uuids": [],
+    "force_flip_uuids": [],
+    "ts_start_ms": null,
+    "ts_end_ms": null,
+    "result": {
+      "lots": [],
+      "unmatched_buys": [
+        {
+          "uuid": "b1",
+          "item_id": 6,
+          "item_name": "Item",
+          "is_buy": true,
+          "price": 50,
+          "qty": 5,
+          "completed_at_ms": 2000,
+          "posted_at_ms": null,
+          "reason": ""
+        }
+      ],
+      "unmatched_sells": [
+        {
+          "uuid": "s1",
+          "item_id": 6,
+          "item_name": "Item",
+          "is_buy": false,
+          "price": 100,
+          "qty": 5,
+          "completed_at_ms": 1000,
+          "posted_at_ms": null,
+          "reason": ""
+        }
+      ]
+    },
+    "summary": {
+      "items": [],
+      "totals": {
+        "qty": 0,
+        "profit": 0,
+        "buy_cost": 0,
+        "tax": 0,
+        "lot_count": 0
+      }
+    },
+    "rank_items": [],
+    "timeseries": {
+      "days": [
+        {
+          "date": "1969-12-31",
+          "flip_profit": 0,
+          "non_flip_income": 490,
+          "non_flip_spend": 250
+        }
+      ],
+      "unrecognized_income": 0,
+      "unrecognized_spend": 0
+    }
+  },
+  {
+    "name": "sell_only_is_loot",
+    "offers": [
+      {
+        "uuid": "s1",
+        "item_id": 9,
+        "item_name": "Item",
+        "is_buy": false,
+        "price": 150,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 1000,
+        "posted_at_ms": null
+      }
+    ],
+    "excluded_uuids": [],
+    "force_flip_uuids": [],
+    "ts_start_ms": null,
+    "ts_end_ms": null,
+    "result": {
+      "lots": [],
+      "unmatched_buys": [],
+      "unmatched_sells": [
+        {
+          "uuid": "s1",
+          "item_id": 9,
+          "item_name": "Item",
+          "is_buy": false,
+          "price": 150,
+          "qty": 5,
+          "completed_at_ms": 1000,
+          "posted_at_ms": null,
+          "reason": ""
+        }
+      ]
+    },
+    "summary": {
+      "items": [],
+      "totals": {
+        "qty": 0,
+        "profit": 0,
+        "buy_cost": 0,
+        "tax": 0,
+        "lot_count": 0
+      }
+    },
+    "rank_items": [],
+    "timeseries": {
+      "days": [
+        {
+          "date": "1969-12-31",
+          "flip_profit": 0,
+          "non_flip_income": 735,
+          "non_flip_spend": 0
+        }
+      ],
+      "unrecognized_income": 0,
+      "unrecognized_spend": 0
+    }
+  },
+  {
+    "name": "tax_boundaries",
+    "offers": [
+      {
+        "uuid": "b_exempt",
+        "item_id": 558,
+        "item_name": "Mind rune",
+        "is_buy": true,
+        "price": 10,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s_exempt",
+        "item_id": 558,
+        "item_name": "Mind rune",
+        "is_buy": false,
+        "price": 1000,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 2000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "b_sub50",
+        "item_id": 700,
+        "item_name": "Cheap ore",
+        "is_buy": true,
+        "price": 1,
+        "qty_filled": 1000,
+        "qty_total": 1000,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s_sub50",
+        "item_id": 700,
+        "item_name": "Cheap ore",
+        "is_buy": false,
+        "price": 49,
+        "qty_filled": 1000,
+        "qty_total": 1000,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 2000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "b_cap",
+        "item_id": 20997,
+        "item_name": "Twisted bow",
+        "is_buy": true,
+        "price": 1,
+        "qty_filled": 2,
+        "qty_total": 2,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s_cap",
+        "item_id": 20997,
+        "item_name": "Twisted bow",
+        "is_buy": false,
+        "price": 300000000,
+        "qty_filled": 2,
+        "qty_total": 2,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 2000,
+        "posted_at_ms": null
+      }
+    ],
+    "excluded_uuids": [],
+    "force_flip_uuids": [],
+    "ts_start_ms": null,
+    "ts_end_ms": null,
+    "result": {
+      "lots": [
+        {
+          "item_id": 20997,
+          "item_name": "Twisted bow",
+          "qty": 2,
+          "buy_price": 1,
+          "sell_price": 300000000,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1000,
+          "sell_completed_at_ms": 2000,
+          "buy_uuid": "b_cap",
+          "sell_uuid": "s_cap",
+          "buy_cost": 2,
+          "tax": 10000000,
+          "sell_revenue_net": 590000000,
+          "profit": 589999998,
+          "standing_ms": null
+        },
+        {
+          "item_id": 700,
+          "item_name": "Cheap ore",
+          "qty": 1000,
+          "buy_price": 1,
+          "sell_price": 49,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1000,
+          "sell_completed_at_ms": 2000,
+          "buy_uuid": "b_sub50",
+          "sell_uuid": "s_sub50",
+          "buy_cost": 1000,
+          "tax": 0,
+          "sell_revenue_net": 49000,
+          "profit": 48000,
+          "standing_ms": null
+        },
+        {
+          "item_id": 558,
+          "item_name": "Mind rune",
+          "qty": 5,
+          "buy_price": 10,
+          "sell_price": 1000,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1000,
+          "sell_completed_at_ms": 2000,
+          "buy_uuid": "b_exempt",
+          "sell_uuid": "s_exempt",
+          "buy_cost": 50,
+          "tax": 0,
+          "sell_revenue_net": 5000,
+          "profit": 4950,
+          "standing_ms": null
+        }
+      ],
+      "unmatched_buys": [],
+      "unmatched_sells": []
+    },
+    "summary": {
+      "items": [
+        {
+          "item_id": 20997,
+          "item_name": "Twisted bow",
+          "qty": 2,
+          "profit": 589999998,
+          "buy_cost": 2,
+          "tax": 10000000,
+          "lot_count": 1
+        },
+        {
+          "item_id": 700,
+          "item_name": "Cheap ore",
+          "qty": 1000,
+          "profit": 48000,
+          "buy_cost": 1000,
+          "tax": 0,
+          "lot_count": 1
+        },
+        {
+          "item_id": 558,
+          "item_name": "Mind rune",
+          "qty": 5,
+          "profit": 4950,
+          "buy_cost": 50,
+          "tax": 0,
+          "lot_count": 1
+        }
+      ],
+      "totals": {
+        "qty": 1007,
+        "profit": 590052948,
+        "buy_cost": 1052,
+        "tax": 10000000,
+        "lot_count": 3
+      }
+    },
+    "rank_items": [
+      {
+        "item_id": 20997,
+        "item_name": "Twisted bow",
+        "qty": 2,
+        "profit": 589999998,
+        "buy_cost": 2,
+        "tax": 10000000,
+        "lot_count": 1,
+        "roi": 294999999.0,
+        "profit_per_unit": 294999999.0
+      },
+      {
+        "item_id": 700,
+        "item_name": "Cheap ore",
+        "qty": 1000,
+        "profit": 48000,
+        "buy_cost": 1000,
+        "tax": 0,
+        "lot_count": 1,
+        "roi": 48.0,
+        "profit_per_unit": 48.0
+      },
+      {
+        "item_id": 558,
+        "item_name": "Mind rune",
+        "qty": 5,
+        "profit": 4950,
+        "buy_cost": 50,
+        "tax": 0,
+        "lot_count": 1,
+        "roi": 99.0,
+        "profit_per_unit": 990.0
+      }
+    ],
+    "timeseries": {
+      "days": [
+        {
+          "date": "1969-12-31",
+          "flip_profit": 590052948,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        }
+      ],
+      "unrecognized_income": 0,
+      "unrecognized_spend": 0
+    }
+  },
+  {
+    "name": "overrides",
+    "offers": [
+      {
+        "uuid": "b_forced",
+        "item_id": 11,
+        "item_name": "Item",
+        "is_buy": true,
+        "price": 100,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": null,
+        "posted_at_ms": 1000
+      },
+      {
+        "uuid": "s_forced",
+        "item_id": 11,
+        "item_name": "Item",
+        "is_buy": false,
+        "price": 200,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 2000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "b_not_flip",
+        "item_id": 12,
+        "item_name": "Item",
+        "is_buy": true,
+        "price": 100,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s_not_flip",
+        "item_id": 12,
+        "item_name": "Item",
+        "is_buy": false,
+        "price": 200,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 2000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "b_both",
+        "item_id": 13,
+        "item_name": "Item",
+        "is_buy": true,
+        "price": 100,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": null,
+        "posted_at_ms": 1000
+      }
+    ],
+    "excluded_uuids": [
+      "b_both",
+      "b_not_flip"
+    ],
+    "force_flip_uuids": [
+      "b_both",
+      "b_forced"
+    ],
+    "ts_start_ms": null,
+    "ts_end_ms": null,
+    "result": {
+      "lots": [
+        {
+          "item_id": 11,
+          "item_name": "Item",
+          "qty": 5,
+          "buy_price": 100,
+          "sell_price": 200,
+          "buy_posted_at_ms": 1000,
+          "buy_completed_at_ms": 1000,
+          "sell_completed_at_ms": 2000,
+          "buy_uuid": "b_forced",
+          "sell_uuid": "s_forced",
+          "buy_cost": 500,
+          "tax": 20,
+          "sell_revenue_net": 980,
+          "profit": 480,
+          "standing_ms": 1000
+        }
+      ],
+      "unmatched_buys": [
+        {
+          "uuid": "b_not_flip",
+          "item_id": 12,
+          "item_name": "Item",
+          "is_buy": true,
+          "price": 100,
+          "qty": 5,
+          "completed_at_ms": 1000,
+          "posted_at_ms": null,
+          "reason": "not_flip"
+        },
+        {
+          "uuid": "b_both",
+          "item_id": 13,
+          "item_name": "Item",
+          "is_buy": true,
+          "price": 100,
+          "qty": 5,
+          "completed_at_ms": null,
+          "posted_at_ms": 1000,
+          "reason": "not_flip"
+        }
+      ],
+      "unmatched_sells": [
+        {
+          "uuid": "s_not_flip",
+          "item_id": 12,
+          "item_name": "Item",
+          "is_buy": false,
+          "price": 200,
+          "qty": 5,
+          "completed_at_ms": 2000,
+          "posted_at_ms": null,
+          "reason": ""
+        }
+      ]
+    },
+    "summary": {
+      "items": [
+        {
+          "item_id": 11,
+          "item_name": "Item",
+          "qty": 5,
+          "profit": 480,
+          "buy_cost": 500,
+          "tax": 20,
+          "lot_count": 1
+        }
+      ],
+      "totals": {
+        "qty": 5,
+        "profit": 480,
+        "buy_cost": 500,
+        "tax": 20,
+        "lot_count": 1
+      }
+    },
+    "rank_items": [
+      {
+        "item_id": 11,
+        "item_name": "Item",
+        "qty": 5,
+        "profit": 480,
+        "buy_cost": 500,
+        "tax": 20,
+        "lot_count": 1,
+        "roi": 0.96,
+        "profit_per_unit": 96.0
+      }
+    ],
+    "timeseries": {
+      "days": [
+        {
+          "date": "1969-12-31",
+          "flip_profit": 480,
+          "non_flip_income": 980,
+          "non_flip_spend": 500
+        }
+      ],
+      "unrecognized_income": 0,
+      "unrecognized_spend": 500
+    }
+  },
+  {
+    "name": "top_items_roi",
+    "offers": [
+      {
+        "uuid": "t-buy-1",
+        "item_id": 1,
+        "item_name": "Fire rune",
+        "is_buy": true,
+        "price": 100,
+        "qty_filled": 20,
+        "qty_total": 20,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1000000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "t-sell-1a",
+        "item_id": 1,
+        "item_name": "Fire rune",
+        "is_buy": false,
+        "price": 200,
+        "qty_filled": 10,
+        "qty_total": 10,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 1500000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "t-sell-1b",
+        "item_id": 1,
+        "item_name": "Fire rune",
+        "is_buy": false,
+        "price": 200,
+        "qty_filled": 10,
+        "qty_total": 10,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 1600000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "t-buy-2",
+        "item_id": 2,
+        "item_name": "Nature rune",
+        "is_buy": true,
+        "price": 1000,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 2000000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "t-sell-2",
+        "item_id": 2,
+        "item_name": "Nature rune",
+        "is_buy": false,
+        "price": 1100,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 2500000,
+        "posted_at_ms": null
+      }
+    ],
+    "excluded_uuids": [],
+    "force_flip_uuids": [],
+    "ts_start_ms": null,
+    "ts_end_ms": null,
+    "result": {
+      "lots": [
+        {
+          "item_id": 1,
+          "item_name": "Fire rune",
+          "qty": 10,
+          "buy_price": 100,
+          "sell_price": 200,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1000000,
+          "sell_completed_at_ms": 1500000,
+          "buy_uuid": "t-buy-1",
+          "sell_uuid": "t-sell-1a",
+          "buy_cost": 1000,
+          "tax": 40,
+          "sell_revenue_net": 1960,
+          "profit": 960,
+          "standing_ms": null
+        },
+        {
+          "item_id": 1,
+          "item_name": "Fire rune",
+          "qty": 10,
+          "buy_price": 100,
+          "sell_price": 200,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1000000,
+          "sell_completed_at_ms": 1600000,
+          "buy_uuid": "t-buy-1",
+          "sell_uuid": "t-sell-1b",
+          "buy_cost": 1000,
+          "tax": 40,
+          "sell_revenue_net": 1960,
+          "profit": 960,
+          "standing_ms": null
+        },
+        {
+          "item_id": 2,
+          "item_name": "Nature rune",
+          "qty": 5,
+          "buy_price": 1000,
+          "sell_price": 1100,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 2000000,
+          "sell_completed_at_ms": 2500000,
+          "buy_uuid": "t-buy-2",
+          "sell_uuid": "t-sell-2",
+          "buy_cost": 5000,
+          "tax": 110,
+          "sell_revenue_net": 5390,
+          "profit": 390,
+          "standing_ms": null
+        }
+      ],
+      "unmatched_buys": [],
+      "unmatched_sells": []
+    },
+    "summary": {
+      "items": [
+        {
+          "item_id": 1,
+          "item_name": "Fire rune",
+          "qty": 20,
+          "profit": 1920,
+          "buy_cost": 2000,
+          "tax": 80,
+          "lot_count": 2
+        },
+        {
+          "item_id": 2,
+          "item_name": "Nature rune",
+          "qty": 5,
+          "profit": 390,
+          "buy_cost": 5000,
+          "tax": 110,
+          "lot_count": 1
+        }
+      ],
+      "totals": {
+        "qty": 25,
+        "profit": 2310,
+        "buy_cost": 7000,
+        "tax": 190,
+        "lot_count": 3
+      }
+    },
+    "rank_items": [
+      {
+        "item_id": 1,
+        "item_name": "Fire rune",
+        "qty": 20,
+        "profit": 1920,
+        "buy_cost": 2000,
+        "tax": 80,
+        "lot_count": 2,
+        "roi": 0.96,
+        "profit_per_unit": 96.0
+      },
+      {
+        "item_id": 2,
+        "item_name": "Nature rune",
+        "qty": 5,
+        "profit": 390,
+        "buy_cost": 5000,
+        "tax": 110,
+        "lot_count": 1,
+        "roi": 0.078,
+        "profit_per_unit": 78.0
+      }
+    ],
+    "timeseries": {
+      "days": [
+        {
+          "date": "1969-12-31",
+          "flip_profit": 2310,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        }
+      ],
+      "unrecognized_income": 0,
+      "unrecognized_spend": 0
+    }
+  },
+  {
+    "name": "build_timeseries_bucketing",
+    "offers": [
+      {
+        "uuid": "b1",
+        "item_id": 1,
+        "item_name": "Item",
+        "is_buy": true,
+        "price": 100,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1785556800000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s1",
+        "item_id": 1,
+        "item_name": "Item",
+        "is_buy": false,
+        "price": 150,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 1785643140000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "b2",
+        "item_id": 2,
+        "item_name": "Item",
+        "is_buy": true,
+        "price": 100,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1785556800000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s2",
+        "item_id": 2,
+        "item_name": "Item",
+        "is_buy": false,
+        "price": 150,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 1785643260000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "b3",
+        "item_id": 3,
+        "item_name": "Item",
+        "is_buy": true,
+        "price": 500,
+        "qty_filled": 2,
+        "qty_total": 2,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": 1785592800000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s4",
+        "item_id": 4,
+        "item_name": "Item",
+        "is_buy": false,
+        "price": 1000,
+        "qty_filled": 1,
+        "qty_total": 1,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": 1785596400000,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "b5",
+        "item_id": 5,
+        "item_name": "Item",
+        "is_buy": true,
+        "price": 100,
+        "qty_filled": 5,
+        "qty_total": 5,
+        "slot": 0,
+        "state": "BOUGHT",
+        "completed_at_ms": null,
+        "posted_at_ms": null
+      },
+      {
+        "uuid": "s5",
+        "item_id": 6,
+        "item_name": "Item",
+        "is_buy": false,
+        "price": 200,
+        "qty_filled": 3,
+        "qty_total": 3,
+        "slot": 0,
+        "state": "SOLD",
+        "completed_at_ms": null,
+        "posted_at_ms": null
+      }
+    ],
+    "excluded_uuids": [],
+    "force_flip_uuids": [],
+    "ts_start_ms": 1785556800000,
+    "ts_end_ms": 1785729599000,
+    "result": {
+      "lots": [
+        {
+          "item_id": 1,
+          "item_name": "Item",
+          "qty": 1,
+          "buy_price": 100,
+          "sell_price": 150,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1785556800000,
+          "sell_completed_at_ms": 1785643140000,
+          "buy_uuid": "b1",
+          "sell_uuid": "s1",
+          "buy_cost": 100,
+          "tax": 3,
+          "sell_revenue_net": 147,
+          "profit": 47,
+          "standing_ms": null
+        },
+        {
+          "item_id": 2,
+          "item_name": "Item",
+          "qty": 1,
+          "buy_price": 100,
+          "sell_price": 150,
+          "buy_posted_at_ms": null,
+          "buy_completed_at_ms": 1785556800000,
+          "sell_completed_at_ms": 1785643260000,
+          "buy_uuid": "b2",
+          "sell_uuid": "s2",
+          "buy_cost": 100,
+          "tax": 3,
+          "sell_revenue_net": 147,
+          "profit": 47,
+          "standing_ms": null
+        }
+      ],
+      "unmatched_buys": [
+        {
+          "uuid": "b5",
+          "item_id": 5,
+          "item_name": "Item",
+          "is_buy": true,
+          "price": 100,
+          "qty": 5,
+          "completed_at_ms": null,
+          "posted_at_ms": null,
+          "reason": "unknown_completion"
+        },
+        {
+          "uuid": "b3",
+          "item_id": 3,
+          "item_name": "Item",
+          "is_buy": true,
+          "price": 500,
+          "qty": 2,
+          "completed_at_ms": 1785592800000,
+          "posted_at_ms": null,
+          "reason": ""
+        }
+      ],
+      "unmatched_sells": [
+        {
+          "uuid": "s5",
+          "item_id": 6,
+          "item_name": "Item",
+          "is_buy": false,
+          "price": 200,
+          "qty": 3,
+          "completed_at_ms": null,
+          "posted_at_ms": null,
+          "reason": "unknown_completion"
+        },
+        {
+          "uuid": "s4",
+          "item_id": 4,
+          "item_name": "Item",
+          "is_buy": false,
+          "price": 1000,
+          "qty": 1,
+          "completed_at_ms": 1785596400000,
+          "posted_at_ms": null,
+          "reason": ""
+        }
+      ]
+    },
+    "summary": {
+      "items": [
+        {
+          "item_id": 1,
+          "item_name": "Item",
+          "qty": 1,
+          "profit": 47,
+          "buy_cost": 100,
+          "tax": 3,
+          "lot_count": 1
+        },
+        {
+          "item_id": 2,
+          "item_name": "Item",
+          "qty": 1,
+          "profit": 47,
+          "buy_cost": 100,
+          "tax": 3,
+          "lot_count": 1
+        }
+      ],
+      "totals": {
+        "qty": 2,
+        "profit": 94,
+        "buy_cost": 200,
+        "tax": 6,
+        "lot_count": 2
+      }
+    },
+    "rank_items": [
+      {
+        "item_id": 1,
+        "item_name": "Item",
+        "qty": 1,
+        "profit": 47,
+        "buy_cost": 100,
+        "tax": 3,
+        "lot_count": 1,
+        "roi": 0.47,
+        "profit_per_unit": 47.0
+      },
+      {
+        "item_id": 2,
+        "item_name": "Item",
+        "qty": 1,
+        "profit": 47,
+        "buy_cost": 100,
+        "tax": 3,
+        "lot_count": 1,
+        "roi": 0.47,
+        "profit_per_unit": 47.0
+      }
+    ],
+    "timeseries": {
+      "days": [
+        {
+          "date": "2026-08-01",
+          "flip_profit": 47,
+          "non_flip_income": 980,
+          "non_flip_spend": 1000
+        },
+        {
+          "date": "2026-08-02",
+          "flip_profit": 47,
+          "non_flip_income": 0,
+          "non_flip_spend": 0
+        }
+      ],
+      "unrecognized_income": 588,
+      "unrecognized_spend": 500
+    }
+  }
+]

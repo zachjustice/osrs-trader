@@ -1,0 +1,271 @@
+package main
+
+import (
+	"encoding/csv"
+	"fmt"
+	"os"
+	"sort"
+	"strconv"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/zachjustice/osrs-trader/internal/clock"
+	"github.com/zachjustice/osrs-trader/internal/grade"
+)
+
+type jsonGradedRow struct {
+	RunTS           int64    `json:"run_ts"`
+	Item            string   `json:"item"`
+	ID              int64    `json:"id"`
+	Buy             int64    `json:"buy"`
+	Sell            int64    `json:"sell"`
+	Qty             int64    `json:"qty"`
+	Status          string   `json:"status"`
+	PBuy            float64  `json:"p_buy"`
+	PSell           float64  `json:"p_sell"`
+	PBuyLCB         *float64 `json:"p_buy_lcb"`
+	PSellLCB        *float64 `json:"p_sell_lcb"`
+	EssBuy          *float64 `json:"ess_buy"`
+	EssSell         *float64 `json:"ess_sell"`
+	SellWindowHours *float64 `json:"sell_window_hours"`
+	ExpectedHoldH   *float64 `json:"expected_hold_h"`
+	RealizedHoldH   *float64 `json:"realized_hold_h"`
+	EProfit         float64  `json:"e_profit"`
+	RealizedProfit  float64  `json:"realized_profit"`
+	Coverage        float64  `json:"coverage"`
+}
+
+type jsonCalibration struct {
+	Semantics      int64    `json:"semantics"`
+	Scored         int      `json:"scored"`
+	NoData         int      `json:"no_data"`
+	PBuyPred       float64  `json:"p_buy_pred"`
+	PBuyReal       float64  `json:"p_buy_real"`
+	PSellPred      float64  `json:"p_sell_pred"`
+	PSellReal      float64  `json:"p_sell_real"`
+	HoldPred       *float64 `json:"hold_pred"`
+	HoldReal       *float64 `json:"hold_real"`
+	ProfitExpected float64  `json:"profit_expected"`
+	ProfitRealized float64  `json:"profit_realized"`
+}
+
+type jsonGradeOut struct {
+	Rows        []jsonGradedRow   `json:"rows"`
+	Calibration []jsonCalibration `json:"calibration"`
+	Pending     int               `json:"pending"`
+}
+
+func realizedHoldH(g grade.GradedSuggestion) *float64 {
+	if g.BuyTouchTS == nil || g.SellTouchTS == nil {
+		return nil
+	}
+	v := round2(float64(*g.SellTouchTS-*g.BuyTouchTS) / 3600.0)
+	return &v
+}
+
+func gradedRowToJSON(g grade.GradedSuggestion) jsonGradedRow {
+	s := g.Sug
+	return jsonGradedRow{
+		RunTS: s.RunID, Item: s.Name, ID: s.ItemID, Buy: s.BuyPrice, Sell: s.SellPrice, Qty: s.Qty,
+		Status: string(g.Status), PBuy: s.PBuy, PSell: s.PSell, PBuyLCB: s.PBuyLCB, PSellLCB: s.PSellLCB,
+		EssBuy: s.EssBuy, EssSell: s.EssSell, SellWindowHours: s.SellWindowHours, ExpectedHoldH: s.ExpectedHoldH,
+		RealizedHoldH: realizedHoldH(g), EProfit: round0(s.EProfit), RealizedProfit: round0(g.RealizedProfit),
+		Coverage: round3(g.Coverage),
+	}
+}
+
+func calibrationToJSON(sem int64, summ grade.CalibrationSummary) jsonCalibration {
+	return jsonCalibration{
+		Semantics: sem, Scored: summ.N, NoData: summ.NoData,
+		PBuyPred: summ.PredPBuy, PBuyReal: summ.RealPBuy,
+		PSellPred: summ.PredPSell, PSellReal: summ.RealPSell,
+		HoldPred: summ.PredHoldH, HoldReal: summ.RealHoldH,
+		ProfitExpected: summ.ExpectedProfit, ProfitRealized: summ.RealizedProfit,
+	}
+}
+
+func round0(v float64) float64 { return float64(int64(v + sign(v)*0.5)) }
+func sign(v float64) float64 {
+	if v < 0 {
+		return -1
+	}
+	return 1
+}
+
+func newGradeCmd() *cobra.Command {
+	var configPath string
+	var sinceHours float64
+	var csvOut string
+	var jsonOutput bool
+
+	cmd := &cobra.Command{
+		Use:   "grade",
+		Short: "Score past journaled suggestions against collected 5m data",
+	}
+	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
+	cmd.Flags().Float64Var(&sinceHours, "since-hours", 0, "Only grade runs from the last N hours")
+	cmd.Flags().StringVar(&csvOut, "csv", "", "Also write per-suggestion grades to CSV")
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON object instead of the report")
+
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		cfg, err := resolveConfig(configPath, 0, false, 0, false, nil)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
+		var sinceHoursPtr *float64
+		if cmd.Flags().Changed("since-hours") {
+			sinceHoursPtr = &sinceHours
+		}
+
+		graded, pending, err := grade.GradeAll(cfg, sinceHoursPtr, clock.Now())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
+		if len(graded) == 0 && len(pending) == 0 {
+			if jsonOutput {
+				printJSON(jsonGradeOut{Rows: []jsonGradedRow{}, Calibration: []jsonCalibration{}, Pending: 0})
+			} else {
+				fmt.Println("No journaled suggestions found. Run `flip run` first.")
+			}
+			return nil
+		}
+
+		if jsonOutput {
+			bySem, err := grade.CalibrationBySemantics(cfg, graded)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			sems := make([]int64, 0, len(bySem))
+			for sem, summ := range bySem {
+				if summ.N > 0 {
+					sems = append(sems, sem)
+				}
+			}
+			sort.Slice(sems, func(i, j int) bool { return sems[i] < sems[j] })
+			cal := make([]jsonCalibration, 0, len(sems))
+			for _, sem := range sems {
+				cal = append(cal, calibrationToJSON(sem, bySem[sem]))
+			}
+			rows := make([]jsonGradedRow, 0, len(graded))
+			for _, g := range graded {
+				rows = append(rows, gradedRowToJSON(g))
+			}
+			printJSON(jsonGradeOut{Rows: rows, Calibration: cal, Pending: len(pending)})
+			return nil
+		}
+
+		fmt.Println("Suggestion grades (oldest first)")
+		for _, g := range graded {
+			s := g.Sug
+			dt := time.Unix(s.RunID, 0).UTC().Format("01-02 15:04")
+			fmt.Printf("%s\t%s\t%d\t%d\t%d\t%s\t%.0f%%\t%.0f%%\t%s\t%s\t%.0f%%\n",
+				dt, s.Name, s.BuyPrice, s.SellPrice, s.Qty, g.Status, s.PBuy*100, s.PSell*100,
+				fmtGP(s.EProfit), realizedStr(g), g.Coverage*100)
+		}
+
+		bySem, err := grade.CalibrationBySemantics(cfg, graded)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		sems := make([]int64, 0, len(bySem))
+		for sem := range bySem {
+			sems = append(sems, sem)
+		}
+		sort.Slice(sems, func(i, j int) bool { return sems[i] < sems[j] })
+		for _, sem := range sems {
+			summ := bySem[sem]
+			if summ.N == 0 {
+				continue
+			}
+			holdPred := "-"
+			if summ.PredHoldH != nil {
+				holdPred = fmt.Sprintf("%.1fh", *summ.PredHoldH)
+			}
+			holdReal := "-"
+			if summ.RealHoldH != nil {
+				holdReal = fmt.Sprintf("%.1fh", *summ.RealHoldH)
+			}
+			fmt.Printf("Calibration (semantics %d) over %d scored suggestions (%d lacked data):\n", sem, summ.N, summ.NoData)
+			fmt.Printf("  P(buy):  predicted %.0f%%  realized %.0f%%\n", summ.PredPBuy*100, summ.RealPBuy*100)
+			fmt.Printf("  P(sell|buy): predicted %.0f%%  realized %.0f%%\n", summ.PredPSell*100, summ.RealPSell*100)
+			fmt.Printf("  Hold: predicted %s  realized %s (median over filled round trips)\n", holdPred, holdReal)
+			fmt.Printf("  Profit: expected %s  realized %s (buy_only rows use an end-of-horizon exit mark)\n",
+				fmtGP(summ.ExpectedProfit), fmtGP(summ.RealizedProfit))
+		}
+		if len(pending) > 0 {
+			fmt.Printf("%d suggestions still inside their horizon; re-run later to grade them.\n", len(pending))
+		}
+
+		if csvOut != "" {
+			if err := writeGradeCSV(csvOut, graded); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			fmt.Printf("Wrote %s\n", csvOut)
+		}
+		return nil
+	}
+
+	return cmd
+}
+
+func realizedStr(g grade.GradedSuggestion) string {
+	if g.Status == grade.StatusNoData {
+		return "-"
+	}
+	return fmtGP(g.RealizedProfit)
+}
+
+var gradeCSVHeader = []string{"run_ts", "item", "id", "buy", "sell", "qty", "status",
+	"p_buy", "p_sell", "p_buy_lcb", "p_sell_lcb",
+	"ess_buy", "ess_sell", "sell_window_hours", "expected_hold_h",
+	"realized_hold_h", "e_profit", "realized_profit", "coverage"}
+
+func writeGradeCSV(path string, graded []grade.GradedSuggestion) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w := csv.NewWriter(f)
+	defer w.Flush()
+	if err := w.Write(gradeCSVHeader); err != nil {
+		return err
+	}
+	optF := func(v *float64) string {
+		if v == nil {
+			return ""
+		}
+		return formatFloat(*v)
+	}
+	for _, g := range graded {
+		s := g.Sug
+		realized := ""
+		if h := realizedHoldH(g); h != nil {
+			realized = formatFloat(*h)
+		}
+		row := []string{
+			strconv.FormatInt(s.RunID, 10), s.Name, strconv.FormatInt(s.ItemID, 10),
+			strconv.FormatInt(s.BuyPrice, 10), strconv.FormatInt(s.SellPrice, 10), strconv.FormatInt(s.Qty, 10),
+			string(g.Status),
+			formatFloat(s.PBuy), formatFloat(s.PSell),
+			optF(s.PBuyLCB), optF(s.PSellLCB),
+			optF(s.EssBuy), optF(s.EssSell),
+			optF(s.SellWindowHours), optF(s.ExpectedHoldH),
+			realized,
+			formatFloat(round0(s.EProfit)), formatFloat(round0(g.RealizedProfit)),
+			formatFloat(round3(g.Coverage)),
+		}
+		if err := w.Write(row); err != nil {
+			return err
+		}
+	}
+	return nil
+}

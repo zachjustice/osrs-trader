@@ -1,0 +1,132 @@
+package evaluate
+
+// --- code constants (were operator config knobs on an earlier version of
+// the tool; see the package doc comment, "Config surface") -----------------
+//
+// Every value below was copied from flip/evaluate.py's own constant, never
+// from config.py's dataclass default and never inferred. Six of them
+// (marked TRAP below, matching the Python's inline comment) are frozen at a
+// value that a reimplementer copying from config.py's default would get
+// wrong. TestConstantsPinnedAgainstPython pins all of them against a
+// fixture captured from the Python module.
+
+const (
+	// LookbackHours is the estimation window: how far back a MarketSeries is
+	// sliced before cleaning and scoring.
+	LookbackHours = 24.0
+
+	// LevelHalfLifeH weights the PRICE LEVELS only (the vw_quantile buy/sell
+	// price quantiles) with this recency half-life.
+	// TRAP: config.py's default for this knob was 8.0; this frozen value is
+	// 1.0, because an operator config.yaml once pinned it there.
+	LevelHalfLifeH = 1.0
+
+	// VolumeHalfLifeH is the recency half-life for the SIZING volume flow
+	// (SizeQty), matched to the buy window rather than to LevelHalfLifeH:
+	// the size step measures how much you can buy/sell at your price over
+	// the buy window, and a 1h half-life would decay that flow ~4x too fast
+	// for a 4h horizon.
+	VolumeHalfLifeH = 4.0
+
+	// VolumeQuantile is the low per-bucket volume quantile (~Q25) SizeQty
+	// sizes on, not the mean — see the package doc comment.
+	VolumeQuantile = 0.25
+
+	// ImpactFreeUnits is the floor below which a quote sizes to the full
+	// conservative flow rather than the QueueShare fraction of it, keeping
+	// thin high-value gear usable at a small size.
+	ImpactFreeUnits = 8.0
+
+	// OUSparseMinMids is the minimum number of same-bucket 5-minute mids
+	// required to fit the OU half-life on the 5m series; below this, the
+	// fit runs on the cleaned hourly series instead (sparse 5m fits
+	// misread multi-hour gaps as adjacent steps).
+	OUSparseMinMids = 24
+
+	// MinHourlyVolume is the per-hour volume floor both prefilter gates
+	// apply.
+	MinHourlyVolume = 5.0
+
+	// MinHourlyEdgeGP is the per-hour edge-flow (volume * after-tax margin)
+	// floor both prefilter gates apply.
+	// TRAP: config.py's default for this knob was 5,000; this frozen value
+	// is 25,000.
+	MinHourlyEdgeGP = 25_000.0
+
+	// MaxPrefilterItems caps Prefilter's output after sorting by edge_flow
+	// descending — see the package doc comment on why the sort's stability
+	// and tie-break matter here.
+	MaxPrefilterItems = 200
+
+	// PrefilterWindowHours is how much stored history (hours) the
+	// multi-hour prefilter gate reads.
+	PrefilterWindowHours = 168.0
+
+	// PrefilterPassFraction is the minimum fraction of an item's data hours
+	// that must clear the per-hour gate for the multi-hour gate to pass it.
+	PrefilterPassFraction = 0.5
+
+	// PrefilterMinHistoryHours is the minimum number of stored data hours
+	// an item must have before the multi-hour gate is used at all; below
+	// this, Prefilter falls back to the single-snapshot gate.
+	PrefilterMinHistoryHours = 24
+
+	// DefaultBuyLimit is the safe stand-in buy limit for an item whose
+	// mapping entry carries no `limit` field at all (~11% of items, mostly
+	// rare teleport scrolls/tablets) — a missing limit means "unknown", not
+	// "untradeable", so Prefilter keeps the item instead of dropping it.
+	DefaultBuyLimit = 100
+
+	// MinCoverage is the minimum fraction of lookback-window buckets that
+	// must have a trade on both sides.
+	// TRAP: config.py's default for this knob was 0.5; this frozen value is
+	// 0.10.
+	MinCoverage = 0.10
+
+	// MaxStalenessMin is the maximum age, in minutes, of the most recent
+	// /latest trade on either side.
+	// TRAP: config.py's default for this knob was 30.0; this frozen value
+	// is 60.0.
+	MaxStalenessMin = 60.0
+
+	// MaxBucketVolumeFrac is the maximum share of an item's cleaned window
+	// volume that may sit in a single bucket (guards against one large
+	// trade skewing the estimate).
+	MaxBucketVolumeFrac = 0.30
+
+	// DriftGuardFrac is the fraction of net_unit the adverse drift over
+	// DriftWindowHours may erase before the drift_guard check fails.
+	DriftGuardFrac = 0.5
+
+	// DriftWindowHours is the lookback window (hours) the Theil-Sen drift
+	// slope is fit over.
+	// TRAP: config.py's default for this knob was 48.0; this frozen value
+	// is 12.0.
+	DriftWindowHours = 12.0
+
+	// MinFillableFlow is the liquidity gate's floor on Quote.FullFlow (the
+	// conservative Q25 fillable volume), independent of the queue-share-
+	// capped Qty.
+	MinFillableFlow = 1.0
+
+	// LongSellWindowH is the sell-window threshold above which sell-side
+	// estimation switches from the raw 5-minute series to the cleaned
+	// hourly rollup (divergence #3, package doc comment).
+	LongSellWindowH = 12.0
+
+	// RTMinConditioning is the minimum number of conditioning buckets a 5m
+	// RoundTrip fit needs before it is trusted; below this, the fit is
+	// re-run on the cleaned hourly series.
+	RTMinConditioning = 8
+
+	// Bucket5mHours is 5 minutes expressed in hours.
+	Bucket5mHours = 5.0 / 60.0
+
+	// Bucket5mSeconds is 5 minutes expressed in seconds.
+	Bucket5mSeconds = 300
+)
+
+// QGrid is the grid of buy-side quantiles a Quote is priced at; the sell
+// side prices at 1-q. Not a code constant slice (Go has no const slice) but
+// never mutated by anything in this package.
+var QGrid = []float64{0.10, 0.20, 0.30, 0.40, 0.50}

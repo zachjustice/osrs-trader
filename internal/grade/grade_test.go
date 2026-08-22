@@ -1,0 +1,394 @@
+package grade
+
+import (
+	"encoding/json"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"testing"
+
+	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/store"
+)
+
+const eps = 1e-9
+
+func almostEqual(a, b, e float64) bool {
+	if math.IsNaN(a) && math.IsNaN(b) {
+		return true
+	}
+	if a == b {
+		return true
+	}
+	diff := math.Abs(a - b)
+	if diff < e {
+		return true
+	}
+	scale := math.Max(math.Abs(a), math.Abs(b))
+	return diff <= e*scale
+}
+
+func mustReadJSON(t *testing.T, path string, v any) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+}
+
+// -- fixture shapes mirroring testdata/gen_fixtures.py's JSON output --
+
+type fixtureSug struct {
+	RunTS           int64    `json:"run_ts"`
+	ItemID          int64    `json:"item_id"`
+	Name            string   `json:"name"`
+	BuyPrice        int64    `json:"buy_price"`
+	SellPrice       int64    `json:"sell_price"`
+	Qty             int64    `json:"qty"`
+	NetUnit         float64  `json:"net_unit"`
+	EProfit         float64  `json:"e_profit"`
+	PBuy            float64  `json:"p_buy"`
+	PSell           float64  `json:"p_sell"`
+	Q               float64  `json:"q"`
+	HorizonHours    float64  `json:"horizon_hours"`
+	SellWindowHours *float64 `json:"sell_window_hours"`
+	ExpectedHoldH   *float64 `json:"expected_hold_h"`
+}
+
+func (s fixtureSug) toSuggestion() journal.Suggestion {
+	return journal.Suggestion{
+		RunID: s.RunTS, ItemID: s.ItemID, Name: s.Name,
+		BuyPrice: s.BuyPrice, SellPrice: s.SellPrice, Qty: s.Qty,
+		NetUnit: s.NetUnit, EProfit: s.EProfit, PBuy: s.PBuy, PSell: s.PSell,
+		Q: s.Q, HorizonHours: s.HorizonHours,
+		SellWindowHours: s.SellWindowHours, ExpectedHoldH: s.ExpectedHoldH,
+	}
+}
+
+type fixtureRow struct {
+	Timestamp       int64    `json:"timestamp"`
+	AvgLowPrice     *float64 `json:"avgLowPrice"`
+	AvgHighPrice    *float64 `json:"avgHighPrice"`
+	LowPriceVolume  float64  `json:"lowPriceVolume"`
+	HighPriceVolume float64  `json:"highPriceVolume"`
+}
+
+func (r fixtureRow) toSeriesPoint() store.SeriesPoint {
+	p := store.SeriesPoint{
+		Timestamp:       r.Timestamp,
+		HighPriceVolume: int64(r.HighPriceVolume),
+		LowPriceVolume:  int64(r.LowPriceVolume),
+	}
+	if r.AvgLowPrice != nil {
+		v := int64(*r.AvgLowPrice)
+		p.AvgLowPrice = &v
+	}
+	if r.AvgHighPrice != nil {
+		v := int64(*r.AvgHighPrice)
+		p.AvgHighPrice = &v
+	}
+	return p
+}
+
+type gradedWant struct {
+	Status         string  `json:"status"`
+	BuyTouchTS     *int64  `json:"buy_touch_ts"`
+	SellTouchTS    *int64  `json:"sell_touch_ts"`
+	RealizedProfit float64 `json:"realized_profit"`
+	Coverage       float64 `json:"coverage"`
+}
+
+func assertOptInt64Eq(t *testing.T, label string, got, want *int64) {
+	t.Helper()
+	if (got == nil) != (want == nil) {
+		t.Errorf("%s: nil-ness mismatch: got %v want %v", label, got, want)
+		return
+	}
+	if got != nil && *got != *want {
+		t.Errorf("%s: got %d want %d", label, *got, *want)
+	}
+}
+
+// -- 1. grade_suggestion parity ------------------------------------------
+
+func TestGradeSuggestionParity(t *testing.T) {
+	var fixture struct {
+		BucketSeconds int64 `json:"bucket_seconds"`
+		Cases         []struct {
+			Name       string       `json:"name"`
+			Sug        fixtureSug   `json:"sug"`
+			SeriesRows []fixtureRow `json:"series_rows"`
+			Want       gradedWant   `json:"want"`
+		} `json:"cases"`
+	}
+	mustReadJSON(t, filepath.Join("testdata", "grade_suggestion_parity.json"), &fixture)
+	if fixture.BucketSeconds != store.BucketSeconds {
+		t.Fatalf("fixture bucket_seconds=%d != store.BucketSeconds=%d", fixture.BucketSeconds, store.BucketSeconds)
+	}
+
+	for _, c := range fixture.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			rows := make([]store.SeriesPoint, len(c.SeriesRows))
+			for i, r := range c.SeriesRows {
+				rows[i] = r.toSeriesPoint()
+			}
+			got := GradeSuggestion(c.Sug.toSuggestion(), rows)
+			if string(got.Status) != c.Want.Status {
+				t.Errorf("status: got %q want %q", got.Status, c.Want.Status)
+			}
+			assertOptInt64Eq(t, "buy_touch_ts", got.BuyTouchTS, c.Want.BuyTouchTS)
+			assertOptInt64Eq(t, "sell_touch_ts", got.SellTouchTS, c.Want.SellTouchTS)
+			if !almostEqual(got.RealizedProfit, c.Want.RealizedProfit, eps) {
+				t.Errorf("realized_profit: got %v want %v", got.RealizedProfit, c.Want.RealizedProfit)
+			}
+			if !almostEqual(got.Coverage, c.Want.Coverage, 1e-6) {
+				t.Errorf("coverage: got %v want %v", got.Coverage, c.Want.Coverage)
+			}
+		})
+	}
+}
+
+// -- 2. calibration_summary parity ----------------------------------------
+
+type summaryWant struct {
+	N              int      `json:"n"`
+	NoData         *int     `json:"no_data"`
+	PredPBuy       *float64 `json:"pred_p_buy"`
+	RealPBuy       *float64 `json:"real_p_buy"`
+	PredPSell      *float64 `json:"pred_p_sell"`
+	RealPSell      *float64 `json:"real_p_sell"`
+	ExpectedProfit *float64 `json:"expected_profit"`
+	RealizedProfit *float64 `json:"realized_profit"`
+	PredHoldH      *float64 `json:"pred_hold_h"`
+	RealHoldH      *float64 `json:"real_hold_h"`
+}
+
+func assertOptFloatEq(t *testing.T, label string, got *float64, want *float64) {
+	t.Helper()
+	if (got == nil) != (want == nil) {
+		t.Errorf("%s: nil-ness mismatch: got %v want %v", label, got, want)
+		return
+	}
+	if got != nil && !almostEqual(*got, *want, 1e-6) {
+		t.Errorf("%s: got %v want %v", label, *got, *want)
+	}
+}
+
+func TestCalibrationSummarizeParity(t *testing.T) {
+	var fixture struct {
+		Cases []struct {
+			Name string      `json:"name"`
+			Want summaryWant `json:"want"`
+		} `json:"cases"`
+	}
+	mustReadJSON(t, filepath.Join("testdata", "calibration_summary_parity.json"), &fixture)
+
+	buildMixed := func() []GradedSuggestion {
+		fh1, fh2 := 1.0, 2.0
+		return []GradedSuggestion{
+			mkGraded(1, 0.9, 0.8, 100.0, &fh1, StatusFilled, ptr(int64(0)), ptr(int64(600)), 50.0, 1.0),
+			mkGraded(2, 0.7, 0.6, 200.0, &fh2, StatusFilled, ptr(int64(0)), ptr(int64(1800)), 80.0, 1.0),
+			mkGraded(3, 0.5, 0.5, 300.0, nil, StatusBuyOnly, ptr(int64(0)), nil, -20.0, 0.9),
+			mkGraded(4, 0.3, 0.3, 10.0, nil, StatusNoFill, nil, nil, 0.0, 0.95),
+			mkGraded(5, 0.6, 0.6, 999.0, nil, StatusNoData, nil, nil, 0.0, 0.1),
+		}
+	}
+	buildAllNoData := func() []GradedSuggestion {
+		return []GradedSuggestion{mkGraded(9, 0, 0, 0, nil, StatusNoData, nil, nil, 0.0, 0.2)}
+	}
+	buildNoBuyFills := func() []GradedSuggestion {
+		return []GradedSuggestion{mkGraded(10, 0.5, 0.5, 5.0, nil, StatusNoFill, nil, nil, 0.0, 1.0)}
+	}
+
+	for _, c := range fixture.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			var rows []GradedSuggestion
+			switch c.Name {
+			case "empty":
+				rows = nil
+			case "mixed_statuses":
+				rows = buildMixed()
+			case "all_no_data":
+				rows = buildAllNoData()
+			case "no_buy_fills":
+				rows = buildNoBuyFills()
+			default:
+				t.Fatalf("unknown fixture case %q", c.Name)
+			}
+			got := CalibrationSummarize(rows)
+			if got.N != c.Want.N {
+				t.Errorf("n: got %d want %d", got.N, c.Want.N)
+			}
+			if c.Want.NoData != nil && got.NoData != *c.Want.NoData {
+				t.Errorf("no_data: got %d want %d", got.NoData, *c.Want.NoData)
+			}
+			if c.Want.PredPBuy != nil {
+				assertOptFloatEq(t, "pred_p_buy", &got.PredPBuy, c.Want.PredPBuy)
+			}
+			if c.Want.RealPBuy != nil {
+				assertOptFloatEq(t, "real_p_buy", &got.RealPBuy, c.Want.RealPBuy)
+			}
+			if c.Want.PredPSell != nil {
+				assertOptFloatEq(t, "pred_p_sell", &got.PredPSell, c.Want.PredPSell)
+			}
+			if c.Want.RealPSell != nil {
+				assertOptFloatEq(t, "real_p_sell", &got.RealPSell, c.Want.RealPSell)
+			}
+			if c.Want.ExpectedProfit != nil {
+				assertOptFloatEq(t, "expected_profit", &got.ExpectedProfit, c.Want.ExpectedProfit)
+			}
+			if c.Want.RealizedProfit != nil {
+				assertOptFloatEq(t, "realized_profit", &got.RealizedProfit, c.Want.RealizedProfit)
+			}
+			assertOptFloatEq(t, "pred_hold_h", got.PredHoldH, c.Want.PredHoldH)
+			assertOptFloatEq(t, "real_hold_h", got.RealHoldH, c.Want.RealHoldH)
+		})
+	}
+}
+
+func ptr(v int64) *int64 { return &v }
+
+func mkGraded(itemID int64, pBuy, pSell, eProfit float64, expectedHoldH *float64,
+	status Status, buyTouchTS, sellTouchTS *int64, realizedProfit, coverage float64) GradedSuggestion {
+	return GradedSuggestion{
+		Sug: journal.Suggestion{
+			ItemID: itemID, PBuy: pBuy, PSell: pSell, EProfit: eProfit,
+			ExpectedHoldH: expectedHoldH,
+		},
+		Status:         status,
+		BuyTouchTS:     buyTouchTS,
+		SellTouchTS:    sellTouchTS,
+		RealizedProfit: realizedProfit,
+		Coverage:       coverage,
+	}
+}
+
+// -- 3. grade_all / calibration_by_semantics end-to-end parity -----------
+
+func TestGradeAllAndCalibrationBySemanticsParity(t *testing.T) {
+	var want struct {
+		Now          int64 `json:"now"`
+		PendingCount int   `json:"pending_count"`
+		Graded       []struct {
+			RunTS  int64  `json:"run_ts"`
+			ItemID int64  `json:"item_id"`
+			Name   string `json:"name"`
+			gradedWant
+		} `json:"graded"`
+		Calibration map[string]summaryWant `json:"calibration"`
+	}
+	mustReadJSON(t, filepath.Join("testdata", "grade_all_parity.json"), &want)
+
+	journalPath := filepath.Join("testdata", "parity_journal.db")
+	marketPath := filepath.Join("testdata", "parity_market.db")
+	for _, p := range []string{journalPath, marketPath} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("missing fixture %s (regenerate with `uv run python internal/grade/testdata/gen_fixtures.py`): %v", p, err)
+		}
+	}
+
+	cfg := &config.Config{JournalPath: journalPath, DBPath: marketPath}
+	graded, pending, err := GradeAll(cfg, nil, float64(want.Now))
+	if err != nil {
+		t.Fatalf("GradeAll: %v", err)
+	}
+	if len(pending) != want.PendingCount {
+		t.Errorf("pending count: got %d want %d", len(pending), want.PendingCount)
+	}
+	if len(graded) != len(want.Graded) {
+		t.Fatalf("graded count: got %d want %d", len(graded), len(want.Graded))
+	}
+
+	// Sort both sides by (run_ts, item_id) for a stable comparison —
+	// GradeAll's order follows LoadSuggestions (run_id ASC, e_profit DESC)
+	// composed with map iteration over items, which Go does not guarantee;
+	// the fixture itself was captured in Python dict/list order, so compare
+	// as sets keyed by (run_ts, item_id) rather than by position.
+	type key struct {
+		runTS  int64
+		itemID int64
+	}
+	gotByKey := map[key]GradedSuggestion{}
+	for _, g := range graded {
+		gotByKey[key{g.Sug.RunID, g.Sug.ItemID}] = g
+	}
+	var wantKeys []key
+	for _, w := range want.Graded {
+		wantKeys = append(wantKeys, key{w.RunTS, w.ItemID})
+	}
+	sort.Slice(wantKeys, func(i, j int) bool {
+		if wantKeys[i].runTS != wantKeys[j].runTS {
+			return wantKeys[i].runTS < wantKeys[j].runTS
+		}
+		return wantKeys[i].itemID < wantKeys[j].itemID
+	})
+
+	for _, w := range want.Graded {
+		g, ok := gotByKey[key{w.RunTS, w.ItemID}]
+		if !ok {
+			t.Errorf("missing graded row for run_ts=%d item_id=%d (%s)", w.RunTS, w.ItemID, w.Name)
+			continue
+		}
+		if string(g.Status) != w.Status {
+			t.Errorf("item %d: status got %q want %q", w.ItemID, g.Status, w.Status)
+		}
+		assertOptInt64Eq(t, "buy_touch_ts", g.BuyTouchTS, w.BuyTouchTS)
+		assertOptInt64Eq(t, "sell_touch_ts", g.SellTouchTS, w.SellTouchTS)
+		if !almostEqual(g.RealizedProfit, w.RealizedProfit, eps) {
+			t.Errorf("item %d: realized_profit got %v want %v", w.ItemID, g.RealizedProfit, w.RealizedProfit)
+		}
+		if !almostEqual(g.Coverage, w.Coverage, 1e-6) {
+			t.Errorf("item %d: coverage got %v want %v", w.ItemID, g.Coverage, w.Coverage)
+		}
+	}
+
+	bySem, err := CalibrationBySemantics(cfg, graded)
+	if err != nil {
+		t.Fatalf("CalibrationBySemantics: %v", err)
+	}
+	if len(bySem) != len(want.Calibration) {
+		t.Fatalf("calibration strata: got %d want %d", len(bySem), len(want.Calibration))
+	}
+	for semStr, w := range want.Calibration {
+		sem, err := strconv.ParseInt(semStr, 10, 64)
+		if err != nil {
+			t.Fatalf("parse semantics key %q: %v", semStr, err)
+		}
+		summ, ok := bySem[sem]
+		if !ok {
+			t.Fatalf("missing calibration stratum for semantics=%d", sem)
+		}
+		if summ.N != w.N {
+			t.Errorf("semantics %d: n got %d want %d", sem, summ.N, w.N)
+		}
+		if w.NoData != nil && summ.NoData != *w.NoData {
+			t.Errorf("semantics %d: no_data got %d want %d", sem, summ.NoData, *w.NoData)
+		}
+		if w.PredPBuy != nil && !almostEqual(summ.PredPBuy, *w.PredPBuy, 1e-6) {
+			t.Errorf("semantics %d: pred_p_buy got %v want %v", sem, summ.PredPBuy, *w.PredPBuy)
+		}
+		if w.RealPBuy != nil && !almostEqual(summ.RealPBuy, *w.RealPBuy, 1e-6) {
+			t.Errorf("semantics %d: real_p_buy got %v want %v", sem, summ.RealPBuy, *w.RealPBuy)
+		}
+		if w.PredPSell != nil && !almostEqual(summ.PredPSell, *w.PredPSell, 1e-6) {
+			t.Errorf("semantics %d: pred_p_sell got %v want %v", sem, summ.PredPSell, *w.PredPSell)
+		}
+		if w.RealPSell != nil && !almostEqual(summ.RealPSell, *w.RealPSell, 1e-6) {
+			t.Errorf("semantics %d: real_p_sell got %v want %v", sem, summ.RealPSell, *w.RealPSell)
+		}
+		if w.ExpectedProfit != nil && !almostEqual(summ.ExpectedProfit, *w.ExpectedProfit, eps) {
+			t.Errorf("semantics %d: expected_profit got %v want %v", sem, summ.ExpectedProfit, *w.ExpectedProfit)
+		}
+		if w.RealizedProfit != nil && !almostEqual(summ.RealizedProfit, *w.RealizedProfit, eps) {
+			t.Errorf("semantics %d: realized_profit got %v want %v", sem, summ.RealizedProfit, *w.RealizedProfit)
+		}
+		assertOptFloatEq(t, "pred_hold_h", summ.PredHoldH, w.PredHoldH)
+		assertOptFloatEq(t, "real_hold_h", summ.RealHoldH, w.RealHoldH)
+	}
+}

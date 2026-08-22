@@ -1,0 +1,154 @@
+[
+  {
+    "name": "single_full_hour_two_buckets",
+    "input": [
+      {
+        "timestamp": 0,
+        "avgHighPrice": 10,
+        "avgLowPrice": 8,
+        "highPriceVolume": 100,
+        "lowPriceVolume": 50
+      },
+      {
+        "timestamp": 300,
+        "avgHighPrice": 12,
+        "avgLowPrice": 9,
+        "highPriceVolume": 200,
+        "lowPriceVolume": 150
+      }
+    ],
+    "output": [
+      {
+        "timestamp": 0,
+        "avgHighPrice": 11.333333333333334,
+        "avgLowPrice": 8.75,
+        "highPriceVolume": 300.0,
+        "lowPriceVolume": 200.0
+      }
+    ]
+  },
+  {
+    "name": "gap_hour_dropped_by_absence",
+    "input": [
+      {
+        "timestamp": 0,
+        "avgHighPrice": 10,
+        "avgLowPrice": 8,
+        "highPriceVolume": 100,
+        "lowPriceVolume": 50
+      },
+      {
+        "timestamp": 7200,
+        "avgHighPrice": 20,
+        "avgLowPrice": 18,
+        "highPriceVolume": 100,
+        "lowPriceVolume": 50
+      }
+    ],
+    "output": [
+      {
+        "timestamp": 0,
+        "avgHighPrice": 10.0,
+        "avgLowPrice": 8.0,
+        "highPriceVolume": 100.0,
+        "lowPriceVolume": 50.0
+      },
+      {
+        "timestamp": 7200,
+        "avgHighPrice": 20.0,
+        "avgLowPrice": 18.0,
+        "highPriceVolume": 100.0,
+        "lowPriceVolume": 50.0
+      }
+    ]
+  },
+  {
+    "name": "priced_but_zero_volume_hour_is_dropped",
+    "input": [
+      {
+        "timestamp": 0,
+        "avgHighPrice": 10,
+        "avgLowPrice": 8,
+        "highPriceVolume": 0,
+        "lowPriceVolume": 0
+      },
+      {
+        "timestamp": 300,
+        "avgHighPrice": 11,
+        "avgLowPrice": 9,
+        "highPriceVolume": 0,
+        "lowPriceVolume": 0
+      }
+    ],
+    "output": [
+      {
+        "timestamp": 0,
+        "avgHighPrice": null,
+        "avgLowPrice": null,
+        "highPriceVolume": 0.0,
+        "lowPriceVolume": 0.0
+      }
+    ]
+  },
+  {
+    "name": "one_side_null_price_in_bucket",
+    "input": [
+      {
+        "timestamp": 0,
+        "avgHighPrice": 10,
+        "avgLowPrice": null,
+        "highPriceVolume": 100,
+        "lowPriceVolume": 0
+      },
+      {
+        "timestamp": 300,
+        "avgHighPrice": 12,
+        "avgLowPrice": 9,
+        "highPriceVolume": 50,
+        "lowPriceVolume": 80
+      }
+    ],
+    "output": [
+      {
+        "timestamp": 0,
+        "avgHighPrice": 10.666666666666666,
+        "avgLowPrice": 9.0,
+        "highPriceVolume": 150.0,
+        "lowPriceVolume": 80.0
+      }
+    ]
+  },
+  {
+    "name": "mixed_hour_some_zero_vol_some_not",
+    "input": [
+      {
+        "timestamp": 0,
+        "avgHighPrice": 10,
+        "avgLowPrice": 8,
+        "highPriceVolume": 0,
+        "lowPriceVolume": 0
+      },
+      {
+        "timestamp": 300,
+        "avgHighPrice": 14,
+        "avgLowPrice": 8,
+        "highPriceVolume": 40,
+        "lowPriceVolume": 20
+      }
+    ],
+    "output": [
+      {
+        "timestamp": 0,
+        "avgHighPrice": 14.0,
+        "avgLowPrice": 8.0,
+        "highPriceVolume": 40.0,
+        "lowPriceVolume": 20.0
+      }
+    ]
+  },
+  {
+    "name": "empty",
+    "input": [],
+    "output": []
+  }
+]

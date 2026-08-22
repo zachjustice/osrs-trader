@@ -1,0 +1,245 @@
+package store
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+func p(v int64) *int64 { return &v }
+
+func newTestStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "market.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func TestInsertWindowAndLoadItemSeries(t *testing.T) {
+	s := newTestStore(t)
+
+	n, err := s.InsertWindow(1000, map[int64]Row{
+		2: {AvgHighPrice: p(100), AvgLowPrice: p(90), HighPriceVolume: 5, LowPriceVolume: 3},
+		3: {AvgLowPrice: p(80)},
+	})
+	if err != nil {
+		t.Fatalf("InsertWindow: %v", err)
+	}
+	if n != 2 {
+		t.Errorf("InsertWindow: expected 2 rows inserted, got %d", n)
+	}
+
+	series, err := s.LoadItemSeries(2, nil, nil)
+	if err != nil {
+		t.Fatalf("LoadItemSeries: %v", err)
+	}
+	if len(series) != 1 || series[0].Timestamp != 1000 {
+		t.Fatalf("unexpected series: %+v", series)
+	}
+}
+
+// TestInsertWindowReplacesStalePartialRow pins the "INSERT OR REPLACE, not
+// IGNORE" behavior the Python docstring calls out: a re-collect over an
+// existing (ts, item_id) heals a stale/partial row instead of keeping the
+// old truncated values.
+func TestInsertWindowReplacesStalePartialRow(t *testing.T) {
+	s := newTestStore(t)
+
+	if _, err := s.InsertWindow(1000, map[int64]Row{2: {AvgHighPrice: p(50), HighPriceVolume: 1}}); err != nil {
+		t.Fatalf("first InsertWindow: %v", err)
+	}
+	if _, err := s.InsertWindow(1000, map[int64]Row{2: {AvgHighPrice: p(100), AvgLowPrice: p(90), HighPriceVolume: 5, LowPriceVolume: 3}}); err != nil {
+		t.Fatalf("second InsertWindow: %v", err)
+	}
+
+	series, err := s.LoadItemSeries(2, nil, nil)
+	if err != nil {
+		t.Fatalf("LoadItemSeries: %v", err)
+	}
+	if len(series) != 1 {
+		t.Fatalf("expected the row to be replaced in place, got %d rows: %+v", len(series), series)
+	}
+	if *series[0].AvgHighPrice != 100 || series[0].HighPriceVolume != 5 {
+		t.Errorf("expected the healed row, got %+v", series[0])
+	}
+}
+
+func TestLoadAllSeriesFiltersByItemIDsAndRange(t *testing.T) {
+	s := newTestStore(t)
+	if _, err := s.InsertWindow(1000, map[int64]Row{
+		2: {AvgHighPrice: p(100), HighPriceVolume: 1},
+		3: {AvgHighPrice: p(200), HighPriceVolume: 1},
+	}); err != nil {
+		t.Fatalf("InsertWindow: %v", err)
+	}
+	if _, err := s.InsertWindow(1300, map[int64]Row{
+		2: {AvgHighPrice: p(110), HighPriceVolume: 1},
+	}); err != nil {
+		t.Fatalf("InsertWindow: %v", err)
+	}
+
+	all, err := s.LoadAllSeries(nil, nil, nil)
+	if err != nil {
+		t.Fatalf("LoadAllSeries: %v", err)
+	}
+	if len(all) != 2 || len(all[2]) != 2 || len(all[3]) != 1 {
+		t.Fatalf("unexpected LoadAllSeries(nil): %+v", all)
+	}
+
+	filtered, err := s.LoadAllSeries([]int64{2}, nil, nil)
+	if err != nil {
+		t.Fatalf("LoadAllSeries filtered: %v", err)
+	}
+	if len(filtered) != 1 || len(filtered[2]) != 2 {
+		t.Fatalf("unexpected filtered LoadAllSeries: %+v", filtered)
+	}
+
+	start := int64(1300)
+	ranged, err := s.LoadAllSeries(nil, &start, nil)
+	if err != nil {
+		t.Fatalf("LoadAllSeries ranged: %v", err)
+	}
+	if len(ranged) != 1 || len(ranged[2]) != 1 || ranged[2][0].Timestamp != 1300 {
+		t.Fatalf("unexpected ranged LoadAllSeries: %+v", ranged)
+	}
+}
+
+func TestHourlyMetrics(t *testing.T) {
+	s := newTestStore(t)
+	// Two 5-minute buckets in the same hour (ts=3600, ts=3900), item 2 trades
+	// both sides in one bucket and only the sell side in the other.
+	if _, err := s.InsertWindow(3600, map[int64]Row{
+		2: {AvgHighPrice: p(100), AvgLowPrice: p(90), HighPriceVolume: 2, LowPriceVolume: 2},
+	}); err != nil {
+		t.Fatalf("InsertWindow: %v", err)
+	}
+	if _, err := s.InsertWindow(3900, map[int64]Row{
+		2: {AvgHighPrice: p(110), HighPriceVolume: 3},
+	}); err != nil {
+		t.Fatalf("InsertWindow: %v", err)
+	}
+
+	metrics, err := s.HourlyMetrics(3600, 3900, nil)
+	if err != nil {
+		t.Fatalf("HourlyMetrics: %v", err)
+	}
+	hours := metrics[2]
+	if len(hours) != 1 {
+		t.Fatalf("expected one rolled-up hour, got %d: %+v", len(hours), hours)
+	}
+	h := hours[0]
+	// ask_vwap = (100*2 + 110*3) / (2+3) = 500/5 = 106
+	if h.AskVWAP == nil || *h.AskVWAP != 106 {
+		t.Errorf("expected AskVWAP=106, got %v", h.AskVWAP)
+	}
+	// bid_vwap = 90*2 / 2 = 90 (only one bucket traded the sell side)
+	if h.BidVWAP == nil || *h.BidVWAP != 90 {
+		t.Errorf("expected BidVWAP=90, got %v", h.BidVWAP)
+	}
+	// hv = 2+3 = 5, lv = 2+0 = 2, Volume = both sides summed = 7.
+	if h.Volume != 7 {
+		t.Errorf("expected Volume=7 (both sides summed), got %d", h.Volume)
+	}
+}
+
+func TestHourlyMetricsNilSideWhenNoTrades(t *testing.T) {
+	s := newTestStore(t)
+	if _, err := s.InsertWindow(3600, map[int64]Row{
+		2: {AvgHighPrice: p(100), HighPriceVolume: 2},
+	}); err != nil {
+		t.Fatalf("InsertWindow: %v", err)
+	}
+	metrics, err := s.HourlyMetrics(3600, 3600, nil)
+	if err != nil {
+		t.Fatalf("HourlyMetrics: %v", err)
+	}
+	h := metrics[2][0]
+	if h.BidVWAP != nil {
+		t.Errorf("expected a nil BidVWAP (no sell-side trades that hour), got %v", *h.BidVWAP)
+	}
+}
+
+func TestTopItemsByVolume(t *testing.T) {
+	s := newTestStore(t)
+	if _, err := s.InsertWindow(1000, map[int64]Row{
+		2: {HighPriceVolume: 10, LowPriceVolume: 5},
+		3: {HighPriceVolume: 100, LowPriceVolume: 50},
+		4: {HighPriceVolume: 1, LowPriceVolume: 1},
+	}); err != nil {
+		t.Fatalf("InsertWindow: %v", err)
+	}
+	top, err := s.TopItemsByVolume(1000, 1000, 2)
+	if err != nil {
+		t.Fatalf("TopItemsByVolume: %v", err)
+	}
+	if len(top) != 2 || top[0] != 3 || top[1] != 2 {
+		t.Fatalf("expected [3, 2] (150 vol, then 15), got %v", top)
+	}
+}
+
+func TestDerivedMissingWindows(t *testing.T) {
+	s := newTestStore(t)
+	// Present: 0, 600. Missing: 300 (a gap in the middle).
+	if _, err := s.InsertWindow(0, map[int64]Row{1: {HighPriceVolume: 1}}); err != nil {
+		t.Fatalf("InsertWindow: %v", err)
+	}
+	if _, err := s.InsertWindow(600, map[int64]Row{1: {HighPriceVolume: 1}}); err != nil {
+		t.Fatalf("InsertWindow: %v", err)
+	}
+
+	missing, err := s.DerivedMissingWindows(0, 600, 0)
+	if err != nil {
+		t.Fatalf("DerivedMissingWindows: %v", err)
+	}
+	if len(missing) != 1 || missing[0] != 300 {
+		t.Fatalf("expected [300], got %v", missing)
+	}
+}
+
+func TestDerivedCoverageSummaryEmpty(t *testing.T) {
+	s := newTestStore(t)
+	cov, err := s.DerivedCoverageSummary(0)
+	if err != nil {
+		t.Fatalf("DerivedCoverageSummary: %v", err)
+	}
+	if cov.FirstTS != nil || cov.LastTS != nil || cov.WindowCount != 0 || cov.ExpectedWindowCount != 0 || cov.Coverage != 0 || cov.RowCount != 0 {
+		t.Errorf("expected an all-zero summary on an empty table, got %+v", cov)
+	}
+}
+
+// TestDerivedCoverageExcludesPhantomWindows pins divergence #8 from the
+// Python docstring: a window only counts as present if it has at least
+// MinWindowRows rows -- an empty/degenerate window must not inflate
+// window_count.
+func TestDerivedCoverageSummary(t *testing.T) {
+	s := newTestStore(t)
+	// 3 consecutive buckets present (0, 300, 600); 3rd is skipped (900
+	// missing) then one more present (1200) -- 4 present out of 5 expected.
+	for _, ts := range []int64{0, 300, 600, 1200} {
+		if _, err := s.InsertWindow(ts, map[int64]Row{1: {HighPriceVolume: 1}}); err != nil {
+			t.Fatalf("InsertWindow(%d): %v", ts, err)
+		}
+	}
+	cov, err := s.DerivedCoverageSummary(0)
+	if err != nil {
+		t.Fatalf("DerivedCoverageSummary: %v", err)
+	}
+	if cov.FirstTS == nil || *cov.FirstTS != 0 || cov.LastTS == nil || *cov.LastTS != 1200 {
+		t.Fatalf("unexpected first/last ts: %+v", cov)
+	}
+	if cov.ExpectedWindowCount != 5 {
+		t.Errorf("expected ExpectedWindowCount=5 ((1200-0)/300+1), got %d", cov.ExpectedWindowCount)
+	}
+	if cov.WindowCount != 4 {
+		t.Errorf("expected WindowCount=4, got %d", cov.WindowCount)
+	}
+	if cov.RowCount != 4 {
+		t.Errorf("expected RowCount=4 (one row per bucket, one item), got %d", cov.RowCount)
+	}
+	wantCoverage := 4.0 / 5.0
+	if cov.Coverage != wantCoverage {
+		t.Errorf("expected Coverage=%v, got %v", wantCoverage, cov.Coverage)
+	}
+}

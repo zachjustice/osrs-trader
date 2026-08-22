@@ -1,0 +1,62 @@
+[
+  {
+    "name": "never_bought",
+    "item_id": 561,
+    "buy": 100,
+    "sell": 110,
+    "bought": 0,
+    "sold": 0,
+    "exit_bid": null,
+    "want_pnl": 0.0
+  },
+  {
+    "name": "fully_sold_no_leftover",
+    "item_id": 561,
+    "buy": 100,
+    "sell": 110,
+    "bought": 1000,
+    "sold": 1000,
+    "exit_bid": null,
+    "want_pnl": 8000
+  },
+  {
+    "name": "partial_sell_leftover_marked_to_exit_bid",
+    "item_id": 561,
+    "buy": 100,
+    "sell": 110,
+    "bought": 1000,
+    "sold": 400,
+    "exit_bid": 105.0,
+    "want_pnl": 5000.0
+  },
+  {
+    "name": "partial_sell_no_exit_bid_leftover_unmarked",
+    "item_id": 561,
+    "buy": 100,
+    "sell": 110,
+    "bought": 1000,
+    "sold": 400,
+    "exit_bid": null,
+    "want_pnl": 3200
+  },
+  {
+    "name": "high_value_item_tax_cap",
+    "item_id": 11832,
+    "buy": 20000000,
+    "sell": 20500000,
+    "bought": 8,
+    "sold": 8,
+    "exit_bid": null,
+    "want_pnl": 720000
+  },
+  {
+    "name": "exempt_item_bond",
+    "item_id": 13190,
+    "buy": 9000000,
+    "sell": 9100000,
+    "bought": 2,
+    "sold": 1,
+    "exit_bid": 9050000.0,
+    "want_pnl": 150000.0
+  }
+]

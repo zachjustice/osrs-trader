@@ -1,0 +1,443 @@
+// Package grade closes the improvement loop: it replays a journaled `flip
+// run` suggestion against the 5-minute data `flip collect` actually
+// gathered, and reports whether the prediction came true.
+//
+// The replay is deliberately not a bespoke grading formula. It calls
+// estimators.SimulateFlip — the same canonical fill event evaluate() and
+// backtest use to decide whether a buy and then a sell would have touched —
+// against a series.MarketSeries built from the real rows over
+// [run_id, run_id + buy_window + sell_window]. Grading a suggestion through
+// the identical function that scored it in the first place is what makes
+// the comparison meaningful: any drift between "what we predicted" and
+// "what we're checking it against" would show up as false miscalibration,
+// not a real one.
+//
+// A suggestion becomes gradeable once that whole span has elapsed — the buy
+// may fill anywhere inside the buy window, and the sell then gets a full
+// sell window measured from wherever the buy actually touched, so the
+// worst-case span to search is horizon+sell_window measured from run_id,
+// not from "now". Suggestions that haven't reached that point yet come back
+// as pending, never guessed at on a still-open window. A suggestion whose
+// searched span has too many missing 5-minute buckets in market.db — the
+// store never backfills on its own — is downgraded to "no_data" rather than
+// scored on holes, even if SimulateFlip found an apparent touch in what
+// little data is there.
+//
+// Calibration aggregates (predicted vs. realized fill rates, hold time,
+// profit) must be grouped by runs.semantics, never by comparing a
+// suggestion's timestamp against git history. semantics is the version of
+// what a journaled row's own columns *mean* — a rewrite that changes how
+// e.g. p_buy or net_unit is computed bumps it — so two rows can sit next to
+// each other in journal.db, look alike, and still be answering different
+// questions. Averaging them together would silently corrupt the read that
+// /tune depends on to decide whether a change actually helped. Every
+// grouping function in this package takes that grouping as seriously as the
+// fill simulation itself.
+package grade
+
+import (
+	"sort"
+
+	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/estimators"
+	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/osrs-trader/internal/store"
+	"github.com/zachjustice/osrs-trader/internal/taxes"
+)
+
+// MinCoverage is the floor on a graded suggestion's fraction of present
+// (vs. expected) 5-minute buckets across its searched span. Below this, a
+// suggestion is reported as "no_data" regardless of what SimulateFlip found
+// in the sparse data that is there — a touch computed from mostly-missing
+// buckets isn't an honest grade. This was never made an operator knob in
+// the Python reference (grade_all's min_coverage kwarg has exactly one
+// caller, with the default), so it stays a named constant here too.
+const MinCoverage = 0.5
+
+// Status is a graded suggestion's outcome.
+type Status string
+
+const (
+	// StatusFilled means both the buy and the sell touched within their
+	// windows — a completed round trip.
+	StatusFilled Status = "filled"
+	// StatusBuyOnly means the buy touched but the sell never did within
+	// its window — a stuck position, marked to the last observed bid.
+	StatusBuyOnly Status = "buy_only"
+	// StatusNoFill means the buy itself never touched.
+	StatusNoFill Status = "no_fill"
+	// StatusNoData means there wasn't enough 5-minute coverage over the
+	// searched span to grade the suggestion honestly, whatever
+	// SimulateFlip's raw touch result was.
+	StatusNoData Status = "no_data"
+)
+
+// GradedSuggestion is one journaled suggestion's grading result.
+type GradedSuggestion struct {
+	// Sug is the journaled suggestion this result is for. Sug.RunID is
+	// the run's timestamp — journal.py/grade.py's "run_ts".
+	Sug journal.Suggestion
+	// Status is the outcome bucket (see the Status constants).
+	Status Status
+	// BuyTouchTS/SellTouchTS are unix-second timestamps, nil when that
+	// side never touched (or was never graded far enough to check).
+	BuyTouchTS  *int64
+	SellTouchTS *int64
+	// RealizedProfit is gp. For StatusFilled it is the journaled
+	// net_unit*qty (the trade happened exactly as quoted — never
+	// recomputed on a real fill). For StatusBuyOnly it is an
+	// end-of-horizon mark-to-market of the leftover position at the last
+	// observed raw bid, post-tax. Zero for StatusNoFill and StatusNoData.
+	RealizedProfit float64
+	// Coverage is the fraction (present buckets / expected buckets) of
+	// the searched span actually found in market.db.
+	Coverage float64
+}
+
+// sellWindowHoursOf returns the sell window a suggestion was scored under.
+// Pre-Phase-3 journal rows (Python's rewrite) have no stored
+// sell_window_hours; those fall back to horizon_hours, the semantics those
+// rows were journaled under.
+func sellWindowHoursOf(sug journal.Suggestion) float64 {
+	if sug.SellWindowHours != nil {
+		return *sug.SellWindowHours
+	}
+	return sug.HorizonHours
+}
+
+// postTaxExit is the per-unit P&L of exiting a stuck buy_only position at
+// exitPrice, routed through the real taxes package (with exemptions) rather
+// than a bespoke tax calc — the same function evaluate() and backtest use,
+// so a buy_only mark and a real trade agree on what tax would be owed.
+func postTaxExit(sug journal.Suggestion, exitPrice float64) float64 {
+	tax := taxes.GeTaxDefault(int(exitPrice), int(sug.ItemID))
+	return exitPrice - float64(tax) - float64(sug.BuyPrice)
+}
+
+// toSeriesRows adapts store.SeriesPoint (market.db's row shape) to
+// series.Row (the shape series.FromDB consumes), widening the integer
+// price/volume columns to float64 as series.MarketSeries requires.
+func toSeriesRows(pts []store.SeriesPoint) []series.Row {
+	out := make([]series.Row, len(pts))
+	for i, p := range pts {
+		r := series.Row{Timestamp: p.Timestamp}
+		if p.AvgLowPrice != nil {
+			v := float64(*p.AvgLowPrice)
+			r.AvgLowPrice = &v
+		}
+		if p.AvgHighPrice != nil {
+			v := float64(*p.AvgHighPrice)
+			r.AvgHighPrice = &v
+		}
+		lv := float64(p.LowPriceVolume)
+		r.LowPriceVolume = &lv
+		hv := float64(p.HighPriceVolume)
+		r.HighPriceVolume = &hv
+		out[i] = r
+	}
+	return out
+}
+
+// GradeSuggestion scores one suggestion against its item's 5-minute series
+// via SimulateFlip — the canonical fill event, the same function
+// evaluate()/backtest call.
+//
+// seriesRows are store.LoadItemSeries/LoadAllSeries-shaped rows spanning at
+// least [sug.RunID, sug.RunID + buy_window + sell_window]; a shorter or
+// empty span still works — series.FromDB builds whatever grid the rows
+// cover, and SimulateFlip's censoring naturally reports low coverage via
+// NPresent/NExpected rather than erroring.
+func GradeSuggestion(sug journal.Suggestion, seriesRows []store.SeriesPoint) GradedSuggestion {
+	runTS := sug.RunID
+	buyWindowH := sug.HorizonHours
+	sellWindowH := sellWindowHoursOf(sug)
+
+	if len(seriesRows) == 0 {
+		return GradedSuggestion{Sug: sug, Status: StatusNoData, Coverage: 0.0}
+	}
+
+	start := runTS
+	if seriesRows[0].Timestamp < start {
+		start = seriesRows[0].Timestamp
+	}
+	end := runTS + int64((buyWindowH+sellWindowH)*3600)
+	if last := seriesRows[len(seriesRows)-1].Timestamp; last > end {
+		end = last
+	}
+	s := series.FromDB(toSeriesRows(seriesRows), start, end, store.BucketSeconds)
+
+	outcome := estimators.SimulateFlip(
+		s, int(sug.BuyPrice), int(sug.SellPrice), float64(runTS),
+		buyWindowH, sellWindowH, nil, estimators.ReplayFillRate,
+	)
+
+	var coverage float64
+	if outcome.NExpected > 0 {
+		coverage = float64(outcome.NPresent) / float64(outcome.NExpected)
+	}
+
+	if outcome.BuyTouchTS == nil {
+		return GradedSuggestion{Sug: sug, Status: StatusNoFill, Coverage: coverage}
+	}
+
+	if outcome.SellTouchTS != nil {
+		return GradedSuggestion{
+			Sug:            sug,
+			Status:         StatusFilled,
+			BuyTouchTS:     outcome.BuyTouchTS,
+			SellTouchTS:    outcome.SellTouchTS,
+			RealizedProfit: sug.NetUnit * float64(sug.Qty),
+			Coverage:       coverage,
+		}
+	}
+
+	// Buy filled, sell didn't: mark the stuck position to the last
+	// observed raw bid in the sell window (approximate exit, not a
+	// realized trade), via the real taxes package.
+	mark := 0.0
+	if outcome.ExitBid != nil {
+		mark = postTaxExit(sug, *outcome.ExitBid) * float64(sug.Qty)
+	}
+	return GradedSuggestion{
+		Sug:            sug,
+		Status:         StatusBuyOnly,
+		BuyTouchTS:     outcome.BuyTouchTS,
+		RealizedProfit: mark,
+		Coverage:       coverage,
+	}
+}
+
+// readyTS is the wall-clock timestamp at which a suggestion becomes
+// gradeable: run_id + horizon + sell_window. The buy may fill anywhere in
+// the buy window, and the sell then gets a full sell window after wherever
+// it actually touched, so the worst-case searched span is horizon +
+// sell_window measured from run_id.
+func readyTS(sug journal.Suggestion) float64 {
+	return float64(sug.RunID) + (sug.HorizonHours+sellWindowHoursOf(sug))*3600
+}
+
+// GradeAll grades every gradeable suggestion journaled in cfg.JournalPath
+// against cfg.DBPath, and returns (graded, pending). now is the caller's
+// wall-clock read (through internal/clock at the CLI edge) — this function
+// itself stays pure so it is testable without the environment.
+//
+// A suggestion is gradeable once readyTS(suggestion) <= now. Suggestions
+// whose market.db coverage over the searched span is below MinCoverage come
+// back with Status StatusNoData rather than being scored on holes, even if
+// GradeSuggestion found an apparent touch in the fragment that is there.
+func GradeAll(cfg *config.Config, sinceHours *float64, now float64) ([]GradedSuggestion, []journal.Suggestion, error) {
+	j, err := journal.Open(cfg.JournalPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer j.Close()
+
+	var startRunID *int64
+	if sinceHours != nil {
+		v := int64(now - *sinceHours*3600)
+		startRunID = &v
+	}
+	rows, err := j.LoadSuggestions(startRunID, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var pending, ready []journal.Suggestion
+	for _, s := range rows {
+		if readyTS(s) > now {
+			pending = append(pending, s)
+		} else {
+			ready = append(ready, s)
+		}
+	}
+
+	st, err := store.Open(cfg.DBPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer st.Close()
+
+	seriesByItem := map[int64][]store.SeriesPoint{}
+	if len(ready) > 0 {
+		itemIDSet := map[int64]struct{}{}
+		minRunTS := ready[0].RunID
+		for _, s := range ready {
+			itemIDSet[s.ItemID] = struct{}{}
+			if s.RunID < minRunTS {
+				minRunTS = s.RunID
+			}
+		}
+		itemIDs := make([]int64, 0, len(itemIDSet))
+		for id := range itemIDSet {
+			itemIDs = append(itemIDs, id)
+		}
+		sort.Slice(itemIDs, func(i, j int) bool { return itemIDs[i] < itemIDs[j] })
+
+		seriesByItem, err = st.LoadAllSeries(itemIDs, &minRunTS, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	graded := make([]GradedSuggestion, 0, len(ready))
+	for _, s := range ready {
+		g := GradeSuggestion(s, seriesByItem[s.ItemID])
+		if g.Status != StatusNoData && g.Coverage < MinCoverage {
+			g = GradedSuggestion{Sug: s, Status: StatusNoData, Coverage: g.Coverage}
+		}
+		graded = append(graded, g)
+	}
+	return graded, pending, nil
+}
+
+// CalibrationSummary is predicted-vs-realized fill rates, profit, and hold
+// time aggregated over a set of graded suggestions. Zero value fields
+// (PredHoldH/RealHoldH nil, everything else 0) when N is 0.
+type CalibrationSummary struct {
+	// N is the number of scored (non-StatusNoData) suggestions this
+	// summary was built from. NoData is how many more were excluded.
+	N      int
+	NoData int
+	// PredPBuy/RealPBuy are the mean journaled p_buy vs. the observed buy
+	// fill rate over all scored suggestions.
+	PredPBuy float64
+	RealPBuy float64
+	// PredPSell/RealPSell are conditional on the buy having filled,
+	// matching how P(sell) is consumed in E[profit]: the mean journaled
+	// p_sell vs. the observed sell rate, both over buy-filled rows only.
+	PredPSell float64
+	RealPSell float64
+	// ExpectedProfit/RealizedProfit are gp, summed over scored rows.
+	ExpectedProfit float64
+	RealizedProfit float64
+	// PredHoldH/RealHoldH are medians (hours) over completed round trips
+	// only — predicted expected_hold_h vs. realized buy-touch->sell-touch
+	// gap. nil when there are no filled round trips (or, for PredHoldH,
+	// none of them carried a journaled expected_hold_h).
+	PredHoldH *float64
+	RealHoldH *float64
+}
+
+func median(xs []float64) *float64 {
+	if len(xs) == 0 {
+		return nil
+	}
+	sorted := make([]float64, len(xs))
+	copy(sorted, xs)
+	sort.Float64s(sorted)
+	m := len(sorted) / 2
+	var v float64
+	if len(sorted)%2 == 1 {
+		v = sorted[m]
+	} else {
+		v = (sorted[m-1] + sorted[m]) / 2
+	}
+	return &v
+}
+
+// CalibrationSummarize computes predicted-vs-realized calibration over
+// graded. Callers slice graded by runs.semantics BEFORE calling this (see
+// the package doc comment) — this function itself is semantics-agnostic,
+// just an aggregate over whatever slice it's given.
+func CalibrationSummarize(graded []GradedSuggestion) CalibrationSummary {
+	scored := make([]GradedSuggestion, 0, len(graded))
+	for _, g := range graded {
+		if g.Status != StatusNoData {
+			scored = append(scored, g)
+		}
+	}
+	n := len(scored)
+	if n == 0 {
+		return CalibrationSummary{N: 0}
+	}
+
+	var buyFilled, roundTrips []GradedSuggestion
+	for _, g := range scored {
+		if g.Status == StatusFilled || g.Status == StatusBuyOnly {
+			buyFilled = append(buyFilled, g)
+		}
+		if g.Status == StatusFilled {
+			roundTrips = append(roundTrips, g)
+		}
+	}
+
+	// Realized hold (buy-touch -> sell-touch, hours) over completed round
+	// trips vs. the journaled prediction; both medians over the same set
+	// of filled rows.
+	var realizedHolds, predictedHolds []float64
+	for _, g := range roundTrips {
+		if g.BuyTouchTS != nil && g.SellTouchTS != nil {
+			realizedHolds = append(realizedHolds, float64(*g.SellTouchTS-*g.BuyTouchTS)/3600.0)
+		}
+		if g.Sug.ExpectedHoldH != nil {
+			predictedHolds = append(predictedHolds, *g.Sug.ExpectedHoldH)
+		}
+	}
+
+	sumPBuy := 0.0
+	sumEProfit := 0.0
+	sumRealizedProfit := 0.0
+	for _, g := range scored {
+		sumPBuy += g.Sug.PBuy
+		sumEProfit += g.Sug.EProfit
+		sumRealizedProfit += g.RealizedProfit
+	}
+
+	summ := CalibrationSummary{
+		N:              n,
+		NoData:         len(graded) - n,
+		PredPBuy:       sumPBuy / float64(n),
+		RealPBuy:       float64(len(buyFilled)) / float64(n),
+		ExpectedProfit: sumEProfit,
+		RealizedProfit: sumRealizedProfit,
+		PredHoldH:      median(predictedHolds),
+		RealHoldH:      median(realizedHolds),
+	}
+	if len(buyFilled) > 0 {
+		sumPSell := 0.0
+		for _, g := range buyFilled {
+			sumPSell += g.Sug.PSell
+		}
+		summ.PredPSell = sumPSell / float64(len(buyFilled))
+		summ.RealPSell = float64(len(roundTrips)) / float64(len(buyFilled))
+	}
+	return summ
+}
+
+// CalibrationBySemantics groups graded suggestions by runs.semantics
+// (reading it from cfg.JournalPath, keyed by run_ts/run_id) and returns one
+// CalibrationSummarize per stratum. A graded suggestion whose run_ts has no
+// matching runs row (shouldn't normally happen) is silently excluded rather
+// than crashing or falling into a wrong bucket.
+func CalibrationBySemantics(cfg *config.Config, graded []GradedSuggestion) (map[int64]CalibrationSummary, error) {
+	j, err := journal.Open(cfg.JournalPath)
+	if err != nil {
+		return nil, err
+	}
+	defer j.Close()
+
+	runs, err := j.AllRuns()
+	if err != nil {
+		return nil, err
+	}
+	runSemantics := make(map[int64]int64, len(runs))
+	for _, r := range runs {
+		runSemantics[r.RunID] = r.Semantics
+	}
+
+	bySem := map[int64][]GradedSuggestion{}
+	for _, g := range graded {
+		sem, ok := runSemantics[g.Sug.RunID]
+		if !ok {
+			continue
+		}
+		bySem[sem] = append(bySem[sem], g)
+	}
+
+	out := make(map[int64]CalibrationSummary, len(bySem))
+	for sem, rows := range bySem {
+		out[sem] = CalibrationSummarize(rows)
+	}
+	return out, nil
+}

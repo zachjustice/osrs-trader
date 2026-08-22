@@ -1,0 +1,64 @@
+{
+  "cases": [
+    {
+      "name": "empty",
+      "want": {
+        "n": 0,
+        "no_data": null,
+        "pred_p_buy": null,
+        "real_p_buy": null,
+        "pred_p_sell": null,
+        "real_p_sell": null,
+        "expected_profit": null,
+        "realized_profit": null,
+        "pred_hold_h": null,
+        "real_hold_h": null
+      }
+    },
+    {
+      "name": "mixed_statuses",
+      "want": {
+        "n": 4,
+        "no_data": 1,
+        "pred_p_buy": 0.6,
+        "real_p_buy": 0.75,
+        "pred_p_sell": 0.6333333333333333,
+        "real_p_sell": 0.6666666666666666,
+        "expected_profit": 610.0,
+        "realized_profit": 110.0,
+        "pred_hold_h": 1.5,
+        "real_hold_h": 0.3333333333333333
+      }
+    },
+    {
+      "name": "all_no_data",
+      "want": {
+        "n": 0,
+        "no_data": null,
+        "pred_p_buy": null,
+        "real_p_buy": null,
+        "pred_p_sell": null,
+        "real_p_sell": null,
+        "expected_profit": null,
+        "realized_profit": null,
+        "pred_hold_h": null,
+        "real_hold_h": null
+      }
+    },
+    {
+      "name": "no_buy_fills",
+      "want": {
+        "n": 1,
+        "no_data": 0,
+        "pred_p_buy": 0.5,
+        "real_p_buy": 0.0,
+        "pred_p_sell": 0.0,
+        "real_p_sell": 0.0,
+        "expected_profit": 5.0,
+        "realized_profit": 0.0,
+        "pred_hold_h": null,
+        "real_hold_h": null
+      }
+    }
+  ]
+}

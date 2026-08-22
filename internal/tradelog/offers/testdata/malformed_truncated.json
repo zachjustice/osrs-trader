@@ -1,0 +1,23 @@
+{
+  "result": {
+    "imported_at": 42,
+    "live_offer_count": 1,
+    "offers_processed": 1
+  },
+  "rows": [
+    {
+      "completed_at_ms": 1787270200000,
+      "imported_at": 42,
+      "is_buy": 1,
+      "item_id": 555,
+      "item_name": "Water rune",
+      "posted_at_ms": 1787270100000,
+      "price": 3,
+      "qty_filled": 1000,
+      "qty_total": 1000,
+      "slot": 2,
+      "state": "BOUGHT",
+      "uuid": "malformed-555-good"
+    }
+  ]
+}

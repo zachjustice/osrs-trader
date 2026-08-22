@@ -1,0 +1,82 @@
+{
+  "now": 1700359800,
+  "pending_count": 1,
+  "graded": [
+    {
+      "run_ts": 1699996200,
+      "item_id": 995,
+      "name": "SemThree item",
+      "status": "filled",
+      "buy_touch_ts": 1699996500,
+      "sell_touch_ts": 1699996800,
+      "realized_profit": 80.0,
+      "coverage": 1.0
+    },
+    {
+      "run_ts": 1699999800,
+      "item_id": 996,
+      "name": "NoData item",
+      "status": "no_data",
+      "buy_touch_ts": null,
+      "sell_touch_ts": null,
+      "realized_profit": 0.0,
+      "coverage": 0.33410138248847926
+    },
+    {
+      "run_ts": 1699999800,
+      "item_id": 997,
+      "name": "NoFill item",
+      "status": "no_fill",
+      "buy_touch_ts": null,
+      "sell_touch_ts": null,
+      "realized_profit": 0.0,
+      "coverage": 1.0
+    },
+    {
+      "run_ts": 1699999800,
+      "item_id": 998,
+      "name": "BuyOnly item",
+      "status": "buy_only",
+      "buy_touch_ts": 1700000100,
+      "sell_touch_ts": null,
+      "realized_profit": -110.0,
+      "coverage": 1.0
+    },
+    {
+      "run_ts": 1699999800,
+      "item_id": 999,
+      "name": "Filled item",
+      "status": "filled",
+      "buy_touch_ts": 1700000100,
+      "sell_touch_ts": 1700000400,
+      "realized_profit": 80.0,
+      "coverage": 1.0
+    }
+  ],
+  "calibration": {
+    "3": {
+      "n": 1,
+      "no_data": 0,
+      "pred_p_buy": 0.9,
+      "real_p_buy": 1.0,
+      "pred_p_sell": 0.9,
+      "real_p_sell": 1.0,
+      "expected_profit": 80.0,
+      "realized_profit": 80.0,
+      "pred_hold_h": null,
+      "real_hold_h": 0.08333333333333333
+    },
+    "6": {
+      "n": 3,
+      "no_data": 1,
+      "pred_p_buy": 0.9,
+      "real_p_buy": 0.6666666666666666,
+      "pred_p_sell": 0.9,
+      "real_p_sell": 0.5,
+      "expected_profit": 240.0,
+      "realized_profit": -30.0,
+      "pred_hold_h": null,
+      "real_hold_h": 0.08333333333333333
+    }
+  }
+}

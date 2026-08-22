@@ -1,0 +1,894 @@
+// Package matching derives the FIFO flip log, read-time, from a raw GE
+// offer ledger. Nothing here is persisted: given the ledger (offer rows
+// however the caller sourced them — journal.db's ge_offers table in
+// production), MatchOffers pairs completed buy fills to later completed
+// sell fills, per item, oldest buy first, producing "matched lots". A
+// lot's P/L is the sell revenue net of GE sell tax minus the buy cost, all
+// quantity-weighted.
+//
+// Three invariants shape every function here, and a caller (the web API
+// layer) must not work around them:
+//
+//   - Matching is derived at read time, never stored. There is no schema
+//     for a "flip" — it is recomputed from the offer ledger on every call.
+//   - FIFO, per item: the oldest still-open buy is always the one a sell
+//     consumes from first.
+//   - A sell can only consume a buy that finished no later than the sell
+//     did — you cannot sell stock you had not yet finished buying. This is
+//     enforced by comparing fillSortKey values with <=, not <, so a buy and
+//     a sell completing in the same instant still pair (see fillSortKey).
+//
+// Which offers participate is deliberately narrower than "every row in the
+// ledger": only fills with a nonzero filled quantity count, BOUGHT/SOLD
+// participate in full, CANCELLED_BUY/CANCELLED_SELL participate at
+// whatever quantity filled before the cancel (a partial fill before a
+// cancel is still a real trade), and BUYING/SELLING (still in flight)
+// never participate — an open order has no price/quantity history yet that
+// FIFO can treat as settled.
+//
+// A fill with no known completion time cannot honor the "sell only matches
+// earlier buys" rule, so it is excluded from matching outright and surfaced
+// directly as Unmatched with Reason "unknown_completion" — the only
+// population MatchOffers excludes by default. ForceFlipUUIDs is the escape
+// hatch: re-admitting such a fill only makes sense if it has a posted time
+// to order it by (an offer with neither a completion nor a posted time has
+// no deterministic place in FIFO and stays excluded even when forced).
+// ExcludedUUIDs is a stronger, explicit exclusion (an operator override
+// marking an offer "not a flip") and wins over ForceFlipUUIDs if a UUID
+// somehow carries both — an excluded fill's value must not vanish, so it
+// is surfaced as Unmatched with Reason "not_flip" instead of entering the
+// FIFO pool at all.
+//
+// GE tax arithmetic and its rule set live in one place, internal/taxes;
+// TaxRules here wraps it and defaults to those package constants — tax is
+// not an operator-configurable knob, so the suggestion engine and this
+// package's web-facing P/L always agree.
+package matching
+
+import (
+	"encoding/json"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/zachjustice/osrs-trader/internal/clock"
+	"github.com/zachjustice/osrs-trader/internal/taxes"
+)
+
+// participatingStates are the offer states whose filled quantity is a real,
+// completed (or completed-enough) fill. BUYING and SELLING — in-flight
+// offers — are deliberately absent: an open order has no settled price or
+// quantity history for FIFO to treat as a trade, no matter what its
+// qty_filled currently reads.
+var participatingStates = map[string]struct{}{
+	"BOUGHT":         {},
+	"SOLD":           {},
+	"CANCELLED_BUY":  {},
+	"CANCELLED_SELL": {},
+}
+
+// TaxRules holds the GE sell-tax parameters used when computing a matched
+// lot's tax. Its zero value is NOT a usable default (ExemptIDs would be
+// nil, TaxRate 0) — use DefaultTaxRules, which mirrors the internal/taxes
+// package constants that are not operator-configurable.
+type TaxRules struct {
+	TaxRate       float64
+	TaxCapPerItem int
+	TaxMinPrice   int
+	ExemptIDs     map[int]struct{}
+}
+
+// DefaultTaxRules is the TaxRules built from internal/taxes' package
+// constants — the rules every production caller should pass unless a test
+// needs to override them.
+var DefaultTaxRules = TaxRules{
+	TaxRate:       taxes.TaxRate,
+	TaxCapPerItem: taxes.TaxCapPerItem,
+	TaxMinPrice:   taxes.TaxMinPrice,
+	ExemptIDs:     taxes.DefaultExemptIDs,
+}
+
+// PerUnit returns the floored GE sell tax for one unit of itemID sold at
+// price.
+func (r TaxRules) PerUnit(price int64, itemID int) int64 {
+	return int64(taxes.GeTax(int(price), itemID, r.TaxRate, r.TaxCapPerItem, r.TaxMinPrice, r.ExemptIDs))
+}
+
+// SellTaxPerUnit is a convenience for callers that don't need a custom
+// TaxRules: the floored GE sell tax for one unit of itemID sold at price,
+// using DefaultTaxRules.
+func SellTaxPerUnit(price int64, itemID int) int64 {
+	return DefaultTaxRules.PerUnit(price, itemID)
+}
+
+// OfferRow is one row of the raw ledger MatchOffers consumes — the
+// normalized, post-parse shape of a `ge_offers` record. Callers own
+// sourcing this (journal.db in production, in-memory fixtures in tests);
+// this package only reads it.
+type OfferRow struct {
+	UUID          string `json:"uuid"`
+	ItemID        int    `json:"item_id"`
+	ItemName      string `json:"item_name"`
+	IsBuy         bool   `json:"is_buy"`
+	Price         int64  `json:"price"`
+	QtyFilled     int64  `json:"qty_filled"`
+	State         string `json:"state"`
+	CompletedAtMs *int64 `json:"completed_at_ms"`
+	PostedAtMs    *int64 `json:"posted_at_ms"`
+}
+
+// Fill is a completed (or partially-completed) participating fill,
+// normalized from an OfferRow. Qty is always > 0 for a Fill produced by
+// NormalizeFills/ExcludedFills.
+type Fill struct {
+	UUID          string
+	ItemID        int
+	ItemName      string
+	IsBuy         bool
+	Price         int64
+	Qty           int64
+	CompletedAtMs *int64
+	PostedAtMs    *int64
+}
+
+func isParticipating(o OfferRow) bool {
+	if _, ok := participatingStates[o.State]; !ok {
+		return false
+	}
+	return o.QtyFilled > 0
+}
+
+func toFill(o OfferRow) Fill {
+	return Fill{
+		UUID:          o.UUID,
+		ItemID:        o.ItemID,
+		ItemName:      o.ItemName,
+		IsBuy:         o.IsBuy,
+		Price:         o.Price,
+		Qty:           o.QtyFilled,
+		CompletedAtMs: o.CompletedAtMs,
+		PostedAtMs:    o.PostedAtMs,
+	}
+}
+
+// NormalizeFills filters the raw ledger down to participating fills. It
+// drops in-flight states, zero-fill offers, and any UUID present in
+// excludedUUIDs (nil is treated as empty).
+func NormalizeFills(offers []OfferRow, excludedUUIDs map[string]struct{}) []Fill {
+	var fills []Fill
+	for _, o := range offers {
+		if _, excluded := excludedUUIDs[o.UUID]; excluded {
+			continue
+		}
+		if !isParticipating(o) {
+			continue
+		}
+		fills = append(fills, toFill(o))
+	}
+	return fills
+}
+
+// ExcludedFills returns the participating fills that WERE excluded from
+// matching by UUID (the `not_flip` override population): an excluded
+// offer's value must not vanish, it flows into non-flip income/spend
+// instead of a flip lot. Only genuinely participating fills are returned —
+// an override on an in-flight or zero-fill offer is a no-op, same as
+// excluding nothing.
+func ExcludedFills(offers []OfferRow, excludedUUIDs map[string]struct{}) []Fill {
+	if len(excludedUUIDs) == 0 {
+		return nil
+	}
+	var fills []Fill
+	for _, o := range offers {
+		if _, excluded := excludedUUIDs[o.UUID]; excluded && isParticipating(o) {
+			fills = append(fills, toFill(o))
+		}
+	}
+	return fills
+}
+
+// MatchedLot is one FIFO-paired buy->sell slice, quantity-weighted across
+// buy/sell quantity boundaries. Its derived money fields (BuyCost, Tax,
+// SellRevenueNet, Profit, StandingMs) are methods, not stored fields, so
+// they can never drift from the rule set the lot was matched with
+// (TaxRules); MarshalJSON flattens them into the same field set the
+// Python API returns.
+type MatchedLot struct {
+	ItemID            int
+	ItemName          string
+	Qty               int64
+	BuyPrice          int64
+	SellPrice         int64
+	BuyPostedAtMs     *int64
+	BuyCompletedAtMs  *int64
+	SellCompletedAtMs int64
+	BuyUUID           string
+	SellUUID          string
+	TaxRules          TaxRules
+}
+
+// BuyCost is the total (untaxed — buys are never taxed) cost of the lot.
+func (l MatchedLot) BuyCost() int64 { return l.BuyPrice * l.Qty }
+
+// Tax is the lot's total GE sell tax: the per-unit tax (per l.TaxRules) at
+// the lot's sell price, times quantity. Computed per unit, never by
+// flooring the lot total — see internal/taxes' package doc for why those
+// disagree.
+func (l MatchedLot) Tax() int64 {
+	return l.TaxRules.PerUnit(l.SellPrice, l.ItemID) * l.Qty
+}
+
+// SellRevenueNet is the lot's sell revenue after tax.
+func (l MatchedLot) SellRevenueNet() int64 { return l.SellPrice*l.Qty - l.Tax() }
+
+// Profit is the lot's net profit: sell revenue net of tax, minus buy cost.
+func (l MatchedLot) Profit() int64 { return l.SellRevenueNet() - l.BuyCost() }
+
+// StandingMs is the time the position stood: buy-posted to sell-completed.
+// It returns nil when the buy's posted time is unknown (a real fraction of
+// offers never have one) or when the delta would be negative (clock skew
+// between the buy and sell records) — never a garbage negative value.
+func (l MatchedLot) StandingMs() *int64 {
+	if l.BuyPostedAtMs == nil {
+		return nil
+	}
+	delta := l.SellCompletedAtMs - *l.BuyPostedAtMs
+	if delta < 0 {
+		return nil
+	}
+	return &delta
+}
+
+// MarshalJSON flattens MatchedLot's stored fields plus its derived money
+// fields into one object, matching flip.tradelog.matching.MatchedLot.to_dict.
+func (l MatchedLot) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		ItemID            int    `json:"item_id"`
+		ItemName          string `json:"item_name"`
+		Qty               int64  `json:"qty"`
+		BuyPrice          int64  `json:"buy_price"`
+		SellPrice         int64  `json:"sell_price"`
+		BuyPostedAtMs     *int64 `json:"buy_posted_at_ms"`
+		BuyCompletedAtMs  *int64 `json:"buy_completed_at_ms"`
+		SellCompletedAtMs int64  `json:"sell_completed_at_ms"`
+		BuyUUID           string `json:"buy_uuid"`
+		SellUUID          string `json:"sell_uuid"`
+		BuyCost           int64  `json:"buy_cost"`
+		Tax               int64  `json:"tax"`
+		SellRevenueNet    int64  `json:"sell_revenue_net"`
+		Profit            int64  `json:"profit"`
+		StandingMs        *int64 `json:"standing_ms"`
+	}{
+		ItemID: l.ItemID, ItemName: l.ItemName, Qty: l.Qty,
+		BuyPrice: l.BuyPrice, SellPrice: l.SellPrice,
+		BuyPostedAtMs: l.BuyPostedAtMs, BuyCompletedAtMs: l.BuyCompletedAtMs,
+		SellCompletedAtMs: l.SellCompletedAtMs,
+		BuyUUID:           l.BuyUUID, SellUUID: l.SellUUID,
+		BuyCost: l.BuyCost(), Tax: l.Tax(), SellRevenueNet: l.SellRevenueNet(),
+		Profit: l.Profit(), StandingMs: l.StandingMs(),
+	})
+}
+
+// Unmatched is leftover buy or sell quantity that never paired, exposed
+// for overrides/UI (a personal purchase, a collected-item sale, or a fill
+// this package could not place in FIFO order at all).
+type Unmatched struct {
+	UUID          string `json:"uuid"`
+	ItemID        int    `json:"item_id"`
+	ItemName      string `json:"item_name"`
+	IsBuy         bool   `json:"is_buy"`
+	Price         int64  `json:"price"`
+	Qty           int64  `json:"qty"`
+	CompletedAtMs *int64 `json:"completed_at_ms"`
+	PostedAtMs    *int64 `json:"posted_at_ms"`
+	// Reason explains why this fill didn't pair, e.g. "unknown_completion"
+	// or "not_flip". Empty when the fill simply never found a counterpart
+	// (a genuine personal buy or collected-item sale).
+	Reason string `json:"reason"`
+}
+
+// MatchResult is MatchOffers' output: matched lots plus unmatched buy and
+// sell remainders. All three slices are initialized non-nil (empty rather
+// than nil when there's nothing to report), so JSON callers always see
+// "[]", never "null".
+type MatchResult struct {
+	Lots           []MatchedLot `json:"lots"`
+	UnmatchedBuys  []Unmatched  `json:"unmatched_buys"`
+	UnmatchedSells []Unmatched  `json:"unmatched_sells"`
+}
+
+// fillSortKey is fills' FIFO ordering key: completion time first, then
+// posted time (fills with no posted time sort last within a completion
+// tie), then UUID as a final deterministic tiebreak. A Fill with a nil
+// CompletedAtMs must never reach this — MatchOffers routes those to
+// Unmatched (or gives them a synthetic completion via ForceFlipUUIDs)
+// before sorting ever happens.
+type fillSortKey struct {
+	completedMs int64
+	postedMs    int64
+	uuid        string
+}
+
+const sortKeyNoPosted = int64(1) << 62
+
+func keyOf(f Fill) fillSortKey {
+	completed := int64(0)
+	if f.CompletedAtMs != nil {
+		completed = *f.CompletedAtMs
+	}
+	posted := sortKeyNoPosted
+	if f.PostedAtMs != nil {
+		posted = *f.PostedAtMs
+	}
+	return fillSortKey{completedMs: completed, postedMs: posted, uuid: f.UUID}
+}
+
+func (a fillSortKey) less(b fillSortKey) bool {
+	if a.completedMs != b.completedMs {
+		return a.completedMs < b.completedMs
+	}
+	if a.postedMs != b.postedMs {
+		return a.postedMs < b.postedMs
+	}
+	return a.uuid < b.uuid
+}
+
+// le reports a <= b under the same ordering as less. This is the exact
+// comparison the FIFO admission loop uses: a buy is only admitted into the
+// open pool for a sell whose key is >= the buy's — you cannot sell stock
+// you had not yet finished buying, but a buy and a sell completing at the
+// same instant (and, on a further tie, the same posted time) still pair.
+func (a fillSortKey) le(b fillSortKey) bool {
+	return a.less(b) || a == b
+}
+
+type openBuy struct {
+	fill      Fill
+	remaining int64
+}
+
+// MatchOffers FIFO-matches buy fills to later sell fills, per item. Pure
+// and read-only: it derives its result entirely from offers plus the three
+// override inputs, never mutating offers or touching storage.
+//
+// excludedUUIDs is the `not_flip` override population (see package doc);
+// nil is treated as empty. forceFlipUUIDs is the `force_flip` override
+// population, re-admitting an unknown-completion fill when it has a posted
+// time to order it by; nil is treated as empty. If a UUID is in both,
+// excludedUUIDs wins.
+func MatchOffers(offers []OfferRow, excludedUUIDs, forceFlipUUIDs map[string]struct{}, taxRules TaxRules) MatchResult {
+	fills := NormalizeFills(offers, excludedUUIDs)
+
+	result := MatchResult{
+		Lots:           []MatchedLot{},
+		UnmatchedBuys:  []Unmatched{},
+		UnmatchedSells: []Unmatched{},
+	}
+
+	for _, f := range ExcludedFills(offers, excludedUUIDs) {
+		u := Unmatched{
+			UUID: f.UUID, ItemID: f.ItemID, ItemName: f.ItemName, IsBuy: f.IsBuy,
+			Price: f.Price, Qty: f.Qty, CompletedAtMs: f.CompletedAtMs, PostedAtMs: f.PostedAtMs,
+			Reason: "not_flip",
+		}
+		if f.IsBuy {
+			result.UnmatchedBuys = append(result.UnmatchedBuys, u)
+		} else {
+			result.UnmatchedSells = append(result.UnmatchedSells, u)
+		}
+	}
+
+	byItemBuys := map[int][]Fill{}
+	byItemSells := map[int][]Fill{}
+
+	for _, f := range fills {
+		if f.CompletedAtMs == nil {
+			if _, forced := forceFlipUUIDs[f.UUID]; forced && f.PostedAtMs != nil {
+				f.CompletedAtMs = f.PostedAtMs
+				if f.IsBuy {
+					byItemBuys[f.ItemID] = append(byItemBuys[f.ItemID], f)
+				} else {
+					byItemSells[f.ItemID] = append(byItemSells[f.ItemID], f)
+				}
+				continue
+			}
+			u := Unmatched{
+				UUID: f.UUID, ItemID: f.ItemID, ItemName: f.ItemName, IsBuy: f.IsBuy,
+				Price: f.Price, Qty: f.Qty, CompletedAtMs: nil, PostedAtMs: f.PostedAtMs,
+				Reason: "unknown_completion",
+			}
+			if f.IsBuy {
+				result.UnmatchedBuys = append(result.UnmatchedBuys, u)
+			} else {
+				result.UnmatchedSells = append(result.UnmatchedSells, u)
+			}
+			continue
+		}
+		if f.IsBuy {
+			byItemBuys[f.ItemID] = append(byItemBuys[f.ItemID], f)
+		} else {
+			byItemSells[f.ItemID] = append(byItemSells[f.ItemID], f)
+		}
+	}
+
+	// Iterate items in a deterministic (sorted) order. Go map iteration
+	// order is randomized; the Python original iterates a set, which has no
+	// documented order guarantee either, but nothing there actually depends
+	// on cross-item ordering — result.Lots/UnmatchedBuys/UnmatchedSells are
+	// always grouped or sorted downstream (Summarize sorts by profit,
+	// FilterLots doesn't care about order). Sorting here just removes the
+	// nondeterminism at the source instead of relying on every downstream
+	// consumer to mask it.
+	itemIDSet := make(map[int]struct{}, len(byItemBuys)+len(byItemSells))
+	for id := range byItemBuys {
+		itemIDSet[id] = struct{}{}
+	}
+	for id := range byItemSells {
+		itemIDSet[id] = struct{}{}
+	}
+	itemIDs := make([]int, 0, len(itemIDSet))
+	for id := range itemIDSet {
+		itemIDs = append(itemIDs, id)
+	}
+	sort.Ints(itemIDs)
+
+	for _, itemID := range itemIDs {
+		buys := byItemBuys[itemID]
+		sells := byItemSells[itemID]
+		sort.SliceStable(buys, func(i, j int) bool { return keyOf(buys[i]).less(keyOf(buys[j])) })
+		sort.SliceStable(sells, func(i, j int) bool { return keyOf(sells[i]).less(keyOf(sells[j])) })
+
+		var openBuys []openBuy
+		buyIdx := 0
+
+		for _, sell := range sells {
+			sellKey := keyOf(sell)
+			// Admit every buy that completed at or before this sell's
+			// completion (fillSortKey.le, not less: a same-instant tie
+			// still pairs — see fillSortKey doc).
+			for buyIdx < len(buys) && keyOf(buys[buyIdx]).le(sellKey) {
+				b := buys[buyIdx]
+				openBuys = append(openBuys, openBuy{fill: b, remaining: b.Qty})
+				buyIdx++
+			}
+
+			sellRemaining := sell.Qty
+			for sellRemaining > 0 && len(openBuys) > 0 {
+				head := &openBuys[0]
+				take := head.remaining
+				if sellRemaining < take {
+					take = sellRemaining
+				}
+				itemName := sell.ItemName
+				if itemName == "" {
+					itemName = head.fill.ItemName
+				}
+				result.Lots = append(result.Lots, MatchedLot{
+					ItemID:            itemID,
+					ItemName:          itemName,
+					Qty:               take,
+					BuyPrice:          head.fill.Price,
+					SellPrice:         sell.Price,
+					BuyPostedAtMs:     head.fill.PostedAtMs,
+					BuyCompletedAtMs:  head.fill.CompletedAtMs,
+					SellCompletedAtMs: *sell.CompletedAtMs,
+					BuyUUID:           head.fill.UUID,
+					SellUUID:          sell.UUID,
+					TaxRules:          taxRules,
+				})
+				head.remaining -= take
+				sellRemaining -= take
+				if head.remaining == 0 {
+					openBuys = openBuys[1:]
+				}
+			}
+
+			if sellRemaining > 0 {
+				// Sold more than we had bought (by this time): the
+				// remainder is a collected-item / unmatched sell.
+				result.UnmatchedSells = append(result.UnmatchedSells, Unmatched{
+					UUID: sell.UUID, ItemID: itemID, ItemName: sell.ItemName, IsBuy: false,
+					Price: sell.Price, Qty: sellRemaining,
+					CompletedAtMs: sell.CompletedAtMs, PostedAtMs: sell.PostedAtMs,
+				})
+			}
+		}
+
+		// Any buys still open (fully or partially) never sold: personal buys.
+		for _, ob := range openBuys {
+			result.UnmatchedBuys = append(result.UnmatchedBuys, Unmatched{
+				UUID: ob.fill.UUID, ItemID: itemID, ItemName: ob.fill.ItemName, IsBuy: true,
+				Price: ob.fill.Price, Qty: ob.remaining,
+				CompletedAtMs: ob.fill.CompletedAtMs, PostedAtMs: ob.fill.PostedAtMs,
+			})
+		}
+		// And any buys not yet admitted (completed after the last sell).
+		for ; buyIdx < len(buys); buyIdx++ {
+			b := buys[buyIdx]
+			result.UnmatchedBuys = append(result.UnmatchedBuys, Unmatched{
+				UUID: b.UUID, ItemID: itemID, ItemName: b.ItemName, IsBuy: true,
+				Price: b.Price, Qty: b.Qty,
+				CompletedAtMs: b.CompletedAtMs, PostedAtMs: b.PostedAtMs,
+			})
+		}
+	}
+
+	return result
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// lotMatchesItem reports whether lot matches item: a trimmed
+// case-insensitive name substring, or (when all-digits) an exact
+// item-id match.
+func lotMatchesItem(lot MatchedLot, item string) bool {
+	needle := strings.TrimSpace(item)
+	if needle == "" {
+		return true // empty-after-trim is treated as no filter
+	}
+	if isAllDigits(needle) {
+		id, err := strconv.Atoi(needle)
+		return err == nil && lot.ItemID == id
+	}
+	return strings.Contains(strings.ToLower(lot.ItemName), strings.ToLower(needle))
+}
+
+// FilterLots filters matched lots by item and/or sell-completion time
+// range. Range bounds apply to SellCompletedAtMs (the profit-recognition
+// anchor); matching itself always runs over full history so FIFO cost
+// basis is stable — only the resulting lots are filtered here. item nil
+// means no item filter (distinct from an empty/whitespace string, which
+// also means no filter once trimmed); startMs/endMs nil means unbounded on
+// that side. Bounds are inclusive.
+func FilterLots(lots []MatchedLot, item *string, startMs, endMs *int64) []MatchedLot {
+	out := make([]MatchedLot, 0, len(lots))
+	for _, lot := range lots {
+		t := lot.SellCompletedAtMs
+		if startMs != nil && t < *startMs {
+			continue
+		}
+		if endMs != nil && t > *endMs {
+			continue
+		}
+		if item != nil && !lotMatchesItem(lot, *item) {
+			continue
+		}
+		out = append(out, lot)
+	}
+	return out
+}
+
+// ItemSummary is one item's aggregate over a set of matched lots.
+type ItemSummary struct {
+	ItemID   int          `json:"item_id"`
+	ItemName string       `json:"item_name"`
+	Qty      int64        `json:"qty"`
+	Profit   int64        `json:"profit"`
+	BuyCost  int64        `json:"buy_cost"`
+	Tax      int64        `json:"tax"`
+	Lots     []MatchedLot `json:"lots"`
+	LotCount int          `json:"lot_count"`
+}
+
+// Totals is the grand total across every ItemSummary in a SummaryResult.
+type Totals struct {
+	Qty      int64 `json:"qty"`
+	Profit   int64 `json:"profit"`
+	BuyCost  int64 `json:"buy_cost"`
+	Tax      int64 `json:"tax"`
+	LotCount int   `json:"lot_count"`
+}
+
+// SummaryResult is Summarize's output: per-item groups plus a grand total,
+// exactly the shape GET /api/flips returns.
+type SummaryResult struct {
+	Items  []ItemSummary `json:"items"`
+	Totals Totals        `json:"totals"`
+}
+
+// Summarize groups lots by item with per-item and grand totals, for the
+// API/UI. Items are ordered by total profit descending; ties preserve each
+// item's first-appearance order in lots (Go's sort.SliceStable, matching
+// Python's stable sorted()).
+func Summarize(lots []MatchedLot) SummaryResult {
+	byItem := map[int]*ItemSummary{}
+	order := make([]int, 0)
+	for _, lot := range lots {
+		grp, ok := byItem[lot.ItemID]
+		if !ok {
+			grp = &ItemSummary{ItemID: lot.ItemID, ItemName: lot.ItemName}
+			byItem[lot.ItemID] = grp
+			order = append(order, lot.ItemID)
+		}
+		grp.Qty += lot.Qty
+		grp.Profit += lot.Profit()
+		grp.BuyCost += lot.BuyCost()
+		grp.Tax += lot.Tax()
+		grp.Lots = append(grp.Lots, lot)
+	}
+
+	items := make([]ItemSummary, 0, len(order))
+	for _, id := range order {
+		g := byItem[id]
+		g.LotCount = len(g.Lots)
+		items = append(items, *g)
+	}
+	sort.SliceStable(items, func(i, j int) bool { return items[i].Profit > items[j].Profit })
+
+	var totals Totals
+	for _, g := range items {
+		totals.Qty += g.Qty
+		totals.Profit += g.Profit
+		totals.BuyCost += g.BuyCost
+		totals.Tax += g.Tax
+		totals.LotCount += g.LotCount
+	}
+
+	return SummaryResult{Items: items, Totals: totals}
+}
+
+// TopItemMetrics lists the metrics /api/top-items can sort by — a
+// documentation constant, not consumed by RankItems itself (sorting is a
+// presentation concern owned by the caller).
+var TopItemMetrics = []string{"profit", "roi", "profit_per_unit", "qty", "lot_count"}
+
+// TopItem is one item's aggregate for the Top Earners view: ItemSummary's
+// fields (minus the per-lot detail) plus two derived ratios.
+type TopItem struct {
+	ItemID   int    `json:"item_id"`
+	ItemName string `json:"item_name"`
+	Qty      int64  `json:"qty"`
+	Profit   int64  `json:"profit"`
+	BuyCost  int64  `json:"buy_cost"`
+	Tax      int64  `json:"tax"`
+	LotCount int    `json:"lot_count"`
+	// ROI is Profit/BuyCost. nil (not 0 or +Inf, either of which would
+	// misleadingly rank as "worst" or "best") when BuyCost is 0 — every
+	// matched lot of the item had a zero buy price.
+	ROI *float64 `json:"roi"`
+	// ProfitPerUnit is Profit/Qty. Qty is always > 0 for any item with at
+	// least one lot, but guarded anyway for safety.
+	ProfitPerUnit *float64 `json:"profit_per_unit"`
+}
+
+// RankItems computes per-item aggregates for the Top Earners view: a thin
+// wrapper over Summarize(lots).Items that adds ROI and ProfitPerUnit and
+// drops the per-lot detail (top-items is an aggregate view, not the trade
+// log). Does not itself filter by range — callers should FilterLots first,
+// exactly like /api/timeseries filters lots before BuildTimeseries. Not
+// sorted here; returned in Summarize's default profit-descending order.
+func RankItems(lots []MatchedLot) []TopItem {
+	items := Summarize(lots).Items
+	ranked := make([]TopItem, 0, len(items))
+	for _, g := range items {
+		var roi, profitPerUnit *float64
+		if g.BuyCost != 0 {
+			v := float64(g.Profit) / float64(g.BuyCost)
+			roi = &v
+		}
+		if g.Qty != 0 {
+			v := float64(g.Profit) / float64(g.Qty)
+			profitPerUnit = &v
+		}
+		ranked = append(ranked, TopItem{
+			ItemID: g.ItemID, ItemName: g.ItemName, Qty: g.Qty, Profit: g.Profit,
+			BuyCost: g.BuyCost, Tax: g.Tax, LotCount: g.LotCount,
+			ROI: roi, ProfitPerUnit: profitPerUnit,
+		})
+	}
+	return ranked
+}
+
+// localDayKey buckets an epoch-ms timestamp into its local calendar day
+// ("2006-01-02"). Uses the Go process's local time.Location (whatever the
+// OS/TZ reports), matching flip.tradelog.matching's use of
+// datetime.fromtimestamp: this app runs as a single-user localhost server,
+// so "local" unambiguously means the machine running `flip web`.
+func localDayKey(ms int64) string {
+	return time.UnixMilli(ms).Local().Format("2006-01-02")
+}
+
+// todayEndMs is epoch ms for the current server-local moment, routed
+// through clock.Now() (not time.Now()) so FLIP_NOW freezes it for the
+// conformance suite.
+func todayEndMs() int64 {
+	return int64(clock.Now() * 1000)
+}
+
+// dayKeyToMs is epoch ms for local midnight of a "2006-01-02" day key.
+func dayKeyToMs(dayKey string) int64 {
+	t, err := time.ParseInLocation("2006-01-02", dayKey, time.Local)
+	if err != nil {
+		return 0
+	}
+	return t.UnixMilli()
+}
+
+// daterangeKeys returns every local calendar day key from startMs's day to
+// endMs's day, inclusive. AddDate(0,0,1) advances the calendar-day field
+// directly, not a raw +24h, so this is correct across DST transitions —
+// matching Python's timedelta(days=1) on a naive (tz-less) datetime, which
+// has no DST concept to get wrong in the first place.
+func daterangeKeys(startMs, endMs int64) []string {
+	startDay := time.UnixMilli(startMs).Local()
+	startDay = time.Date(startDay.Year(), startDay.Month(), startDay.Day(), 0, 0, 0, 0, startDay.Location())
+	endDay := time.UnixMilli(endMs).Local()
+	endDay = time.Date(endDay.Year(), endDay.Month(), endDay.Day(), 0, 0, 0, 0, endDay.Location())
+
+	var keys []string
+	for d := startDay; !d.After(endDay); d = d.AddDate(0, 0, 1) {
+		keys = append(keys, d.Format("2006-01-02"))
+	}
+	return keys
+}
+
+// Day is one local calendar day's slice of the timeseries.
+type Day struct {
+	Date          string `json:"date"`
+	FlipProfit    int64  `json:"flip_profit"`
+	NonFlipIncome int64  `json:"non_flip_income"`
+	NonFlipSpend  int64  `json:"non_flip_spend"`
+}
+
+// Timeseries is BuildTimeseries' output.
+type Timeseries struct {
+	Days []Day `json:"days"`
+	// UnrecognizedIncome/UnrecognizedSpend are unmatched sells/buys with no
+	// completion timestamp: they can't be placed in any day bucket, so they
+	// are NOT range-filtered — all-time totals regardless of startMs/endMs.
+	// In practice every observed record carries a completion time, so this
+	// is a defensive edge, not a common case.
+	UnrecognizedIncome int64 `json:"unrecognized_income"`
+	UnrecognizedSpend  int64 `json:"unrecognized_spend"`
+}
+
+type dayBucket struct {
+	flipProfit, nonFlipIncome, nonFlipSpend int64
+}
+
+// BuildTimeseries computes a per-local-day series: flip profit, non-flip
+// income, non-flip spend. It reuses MatchOffers' own outputs — no
+// tax/pairing re-derivation:
+//
+//   - flip_profit sums MatchedLot.Profit() (already net of tax), bucketed
+//     by SellCompletedAtMs (the profit-recognition anchor, consistent with
+//     FilterLots/GET /api/flips).
+//   - non_flip_income sums Unmatched SELL revenue net of tax, bucketed by
+//     CompletedAtMs.
+//   - non_flip_spend sums Unmatched BUY cost (buys are never taxed),
+//     bucketed by CompletedAtMs.
+//
+// Days with zero activity are zero-filled, not omitted. The fill boundary
+// is resolved so the ranges callers actually send still zero-fill
+// correctly:
+//
+//   - both bounds given (and start<=end): fill every local day in
+//     [startMs, endMs].
+//   - only startMs given (an open-ended "since N days ago" range):
+//     fill from startMs's day up to "today" (server-local), so a quiet day
+//     inside the window plots as zero rather than collapsing the gap.
+//   - only endMs given: fill from the first active day up to endMs's day.
+//   - neither bound: fill from the first active day to the last active day.
+//   - inverted range (start>end) or no data with an unbounded side: the day
+//     list is just the sorted keys that actually have data.
+func BuildTimeseries(lots []MatchedLot, unmatchedBuys, unmatchedSells []Unmatched, startMs, endMs *int64, taxRules TaxRules) Timeseries {
+	byDay := map[string]*dayBucket{}
+	bucket := func(key string) *dayBucket {
+		b, ok := byDay[key]
+		if !ok {
+			b = &dayBucket{}
+			byDay[key] = b
+		}
+		return b
+	}
+
+	for _, lot := range lots {
+		t := lot.SellCompletedAtMs
+		if startMs != nil && t < *startMs {
+			continue
+		}
+		if endMs != nil && t > *endMs {
+			continue
+		}
+		bucket(localDayKey(t)).flipProfit += lot.Profit()
+	}
+
+	var unrecognizedIncome int64
+	for _, u := range unmatchedSells {
+		if u.CompletedAtMs == nil {
+			unrecognizedIncome += u.Price*u.Qty - taxRules.PerUnit(u.Price, u.ItemID)*u.Qty
+			continue
+		}
+		t := *u.CompletedAtMs
+		if startMs != nil && t < *startMs {
+			continue
+		}
+		if endMs != nil && t > *endMs {
+			continue
+		}
+		net := u.Price*u.Qty - taxRules.PerUnit(u.Price, u.ItemID)*u.Qty
+		bucket(localDayKey(t)).nonFlipIncome += net
+	}
+
+	var unrecognizedSpend int64
+	for _, u := range unmatchedBuys {
+		if u.CompletedAtMs == nil {
+			unrecognizedSpend += u.Price * u.Qty
+			continue
+		}
+		t := *u.CompletedAtMs
+		if startMs != nil && t < *startMs {
+			continue
+		}
+		if endMs != nil && t > *endMs {
+			continue
+		}
+		bucket(localDayKey(t)).nonFlipSpend += u.Price * u.Qty
+	}
+
+	dataKeys := make([]string, 0, len(byDay))
+	for k := range byDay {
+		dataKeys = append(dataKeys, k)
+	}
+	sort.Strings(dataKeys)
+
+	fillStart, fillEnd := startMs, endMs
+	if fillEnd == nil && fillStart != nil {
+		v := todayEndMs()
+		fillEnd = &v
+	}
+	if fillStart == nil && fillEnd != nil && len(dataKeys) > 0 {
+		v := dayKeyToMs(dataKeys[0])
+		fillStart = &v
+	}
+	if fillStart == nil && fillEnd == nil && len(dataKeys) > 0 {
+		v0 := dayKeyToMs(dataKeys[0])
+		v1 := dayKeyToMs(dataKeys[len(dataKeys)-1])
+		fillStart, fillEnd = &v0, &v1
+	}
+
+	var dayKeys []string
+	if fillStart != nil && fillEnd != nil && *fillStart <= *fillEnd {
+		dayKeys = daterangeKeys(*fillStart, *fillEnd)
+		present := make(map[string]struct{}, len(dayKeys))
+		for _, k := range dayKeys {
+			present[k] = struct{}{}
+		}
+		// Defend against data outside the fill window (shouldn't happen
+		// when the caller filtered, but never silently drop a day with
+		// value).
+		for _, k := range dataKeys {
+			if _, ok := present[k]; !ok {
+				dayKeys = append(dayKeys, k)
+			}
+		}
+		sort.Strings(dayKeys)
+	} else {
+		dayKeys = dataKeys
+	}
+
+	days := make([]Day, 0, len(dayKeys))
+	for _, k := range dayKeys {
+		b := byDay[k]
+		if b == nil {
+			b = &dayBucket{}
+		}
+		days = append(days, Day{
+			Date: k, FlipProfit: b.flipProfit,
+			NonFlipIncome: b.nonFlipIncome, NonFlipSpend: b.nonFlipSpend,
+		})
+	}
+
+	return Timeseries{Days: days, UnrecognizedIncome: unrecognizedIncome, UnrecognizedSpend: unrecognizedSpend}
+}

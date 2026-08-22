@@ -1,0 +1,5 @@
+{
+  "HAMPEL_WINDOW": 12,
+  "HAMPEL_K": 3.0,
+  "MAD_SCALE": 1.4826
+}

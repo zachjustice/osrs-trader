@@ -1,0 +1,64 @@
+[
+  {
+    "name": "none",
+    "input": {
+      "weights": null
+    },
+    "output": 0.0
+  },
+  {
+    "name": "empty",
+    "input": {
+      "weights": []
+    },
+    "output": 0.0
+  },
+  {
+    "name": "uniform_5",
+    "input": {
+      "weights": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ]
+    },
+    "output": 5.0
+  },
+  {
+    "name": "one_dominant",
+    "input": {
+      "weights": [
+        100.0,
+        0.01,
+        0.01,
+        0.01
+      ]
+    },
+    "output": 1.0006000599819986
+  },
+  {
+    "name": "all_zero",
+    "input": {
+      "weights": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "output": 0.0
+  },
+  {
+    "name": "mixed_decay",
+    "input": {
+      "weights": [
+        1.0,
+        0.5,
+        0.25,
+        0.125
+      ]
+    },
+    "output": 2.6470588235294117
+  }
+]

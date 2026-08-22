@@ -1,0 +1,3798 @@
+[
+  {
+    "name": "real_mapping_no_store_live_1h_gate",
+    "kind": "prefilter",
+    "input": {
+      "mapping": [
+        {
+          "examine": "A weapon from the Abyss.",
+          "highalch": 72000,
+          "icon": "Abyssal whip.png",
+          "id": 4151,
+          "limit": 70,
+          "lowalch": 48000,
+          "members": true,
+          "name": "Abyssal whip",
+          "value": 120001
+        },
+        {
+          "examine": "It's a bar of adamantite.",
+          "highalch": 384,
+          "icon": "Adamantite bar.png",
+          "id": 2361,
+          "limit": 10000,
+          "lowalch": 256,
+          "members": false,
+          "name": "Adamantite bar",
+          "value": 640
+        },
+        {
+          "examine": "One of the 4 basic elemental Runes.",
+          "highalch": 2,
+          "icon": "Air rune.png",
+          "id": 556,
+          "limit": 50000,
+          "lowalch": 1,
+          "members": false,
+          "name": "Air rune",
+          "value": 4
+        },
+        {
+          "examine": "A sturdy chestplate.",
+          "highalch": 174006,
+          "icon": "Bandos chestplate.png",
+          "id": 11832,
+          "limit": 8,
+          "lowalch": 116004,
+          "members": true,
+          "name": "Bandos chestplate",
+          "value": 290010
+        },
+        {
+          "examine": "A sturdy pair of tassets.",
+          "highalch": 173946,
+          "icon": "Bandos tassets.png",
+          "id": 11834,
+          "limit": 8,
+          "lowalch": 115964,
+          "members": true,
+          "name": "Bandos tassets",
+          "value": 289910
+        },
+        {
+          "examine": "Used for high level missile spells.",
+          "highalch": 240,
+          "icon": "Blood rune.png",
+          "id": 565,
+          "limit": 25000,
+          "lowalch": 160,
+          "members": true,
+          "name": "Blood rune",
+          "value": 400
+        },
+        {
+          "examine": "I need a bow stave to attach this to.",
+          "highalch": 6,
+          "icon": "Bow string.png",
+          "id": 1777,
+          "limit": 13000,
+          "lowalch": 4,
+          "members": true,
+          "name": "Bow string",
+          "value": 10
+        },
+        {
+          "examine": "Arrows with bronze heads.",
+          "highalch": 1,
+          "icon": "Bronze arrow 5.png",
+          "id": 882,
+          "limit": 7000,
+          "lowalch": 1,
+          "members": false,
+          "name": "Bronze arrow",
+          "value": 1
+        },
+        {
+          "examine": "Used for low level missile spells.",
+          "highalch": 54,
+          "icon": "Chaos rune.png",
+          "id": 562,
+          "limit": 18000,
+          "lowalch": 36,
+          "members": false,
+          "name": "Chaos rune",
+          "value": 90
+        },
+        {
+          "examine": "Good for detailed Crafting.",
+          "highalch": 1,
+          "icon": "Chisel.png",
+          "id": 1755,
+          "limit": 40,
+          "lowalch": 1,
+          "members": false,
+          "name": "Chisel",
+          "value": 1
+        },
+        {
+          "examine": "Hmm a non-renewable energy source!",
+          "highalch": 27,
+          "icon": "Coal.png",
+          "id": 453,
+          "limit": 13000,
+          "lowalch": 18,
+          "members": false,
+          "name": "Coal",
+          "value": 45
+        },
+        {
+          "examine": "Used for medium level missile spells.",
+          "highalch": 108,
+          "icon": "Death rune.png",
+          "id": 560,
+          "limit": 25000,
+          "lowalch": 72,
+          "members": false,
+          "name": "Death rune",
+          "value": 180
+        },
+        {
+          "examine": "This looks valuable.",
+          "highalch": 1200,
+          "icon": "Diamond.png",
+          "id": 1601,
+          "limit": 11000,
+          "lowalch": 800,
+          "members": false,
+          "name": "Diamond",
+          "value": 2000
+        },
+        {
+          "examine": "An arrow made using a dragon's talon.",
+          "highalch": 480,
+          "icon": "Dragon arrow 5.png",
+          "id": 11212,
+          "limit": 11000,
+          "lowalch": 320,
+          "members": true,
+          "name": "Dragon arrow",
+          "value": 800
+        },
+        {
+          "examine": "These will protect my feet.",
+          "highalch": 12000,
+          "icon": "Dragon boots.png",
+          "id": 11840,
+          "limit": 70,
+          "lowalch": 8000,
+          "members": true,
+          "name": "Dragon boots",
+          "value": 20000
+        },
+        {
+          "examine": "A set of fighting claws.",
+          "highalch": 123000,
+          "icon": "Dragon claws.png",
+          "id": 13652,
+          "limit": 8,
+          "lowalch": 82000,
+          "members": true,
+          "name": "Dragon claws",
+          "value": 205000
+        },
+        {
+          "examine": "A powerful dagger.",
+          "highalch": 18000,
+          "icon": "Dragon dagger.png",
+          "id": 1215,
+          "limit": 70,
+          "lowalch": 12000,
+          "members": true,
+          "name": "Dragon dagger",
+          "value": 30000
+        },
+        {
+          "examine": "A very powerful sword.",
+          "highalch": 60000,
+          "icon": "Dragon longsword.png",
+          "id": 1305,
+          "limit": 70,
+          "lowalch": 40000,
+          "members": true,
+          "name": "Dragon longsword",
+          "value": 100000
+        },
+        {
+          "examine": "A heavy shield with a snarling, draconic visage.",
+          "highalch": 1200000,
+          "icon": "Dragonfire shield (uncharged).png",
+          "id": 11284,
+          "limit": 8,
+          "lowalch": 800000,
+          "members": true,
+          "name": "Dragonfire shield",
+          "value": 2000000
+        },
+        {
+          "examine": "One of the 4 basic elemental Runes.",
+          "highalch": 2,
+          "icon": "Earth rune.png",
+          "id": 557,
+          "limit": 50000,
+          "lowalch": 1,
+          "members": false,
+          "name": "Earth rune",
+          "value": 4
+        },
+        {
+          "examine": "A maul crafted from the component parts of Tekton.",
+          "highalch": 300006,
+          "icon": "Elder maul.png",
+          "id": 21003,
+          "limit": 8,
+          "lowalch": 200004,
+          "members": true,
+          "name": "Elder maul",
+          "value": 500010
+        },
+        {
+          "examine": "Used for fly fishing.",
+          "highalch": 1,
+          "icon": "Feather.png",
+          "id": 314,
+          "limit": 30000,
+          "lowalch": 1,
+          "members": false,
+          "name": "Feather",
+          "value": 2
+        },
+        {
+          "examine": "One of the 4 basic elemental Runes.",
+          "highalch": 2,
+          "icon": "Fire rune.png",
+          "id": 554,
+          "limit": 50000,
+          "lowalch": 1,
+          "members": false,
+          "name": "Fire rune",
+          "value": 4
+        },
+        {
+          "examine": "It needs cleaning.",
+          "highalch": 18,
+          "icon": "Grimy ranarr weed.png",
+          "id": 207,
+          "limit": 11000,
+          "lowalch": 12,
+          "members": true,
+          "name": "Grimy ranarr weed",
+          "value": 30
+        },
+        {
+          "examine": "Good for hitting things!",
+          "highalch": 1,
+          "icon": "Hammer.png",
+          "id": 2347,
+          "limit": 40,
+          "lowalch": 1,
+          "members": false,
+          "name": "Hammer",
+          "value": 1
+        },
+        {
+          "examine": "This needs refining.",
+          "highalch": 10,
+          "icon": "Iron ore.png",
+          "id": 440,
+          "limit": 13000,
+          "lowalch": 6,
+          "members": false,
+          "name": "Iron ore",
+          "value": 17
+        },
+        {
+          "examine": "Used for teleport spells.",
+          "highalch": 144,
+          "icon": "Law rune.png",
+          "id": 563,
+          "limit": 18000,
+          "lowalch": 96,
+          "members": false,
+          "name": "Law rune",
+          "value": 240
+        },
+        {
+          "examine": "This looks tricky to eat.",
+          "highalch": 42,
+          "icon": "Lobster.png",
+          "id": 379,
+          "limit": 6000,
+          "lowalch": 28,
+          "members": false,
+          "name": "Lobster",
+          "value": 70
+        },
+        {
+          "examine": "Logs cut from a magic tree.",
+          "highalch": 192,
+          "icon": "Magic logs.png",
+          "id": 1513,
+          "limit": 12000,
+          "lowalch": 128,
+          "members": true,
+          "name": "Magic logs",
+          "value": 320
+        },
+        {
+          "examine": "Used for basic level missile spells.",
+          "highalch": 1,
+          "icon": "Mind rune.png",
+          "id": 558,
+          "limit": 18000,
+          "lowalch": 1,
+          "members": false,
+          "name": "Mind rune",
+          "value": 3
+        },
+        {
+          "examine": "A magic shield.",
+          "highalch": 1800,
+          "icon": "Mind shield.png",
+          "id": 9731,
+          "limit": 70,
+          "lowalch": 1200,
+          "members": true,
+          "name": "Mind shield",
+          "value": 3000
+        },
+        {
+          "examine": "It's a bar of mithril.",
+          "highalch": 180,
+          "icon": "Mithril bar.png",
+          "id": 2359,
+          "limit": 10000,
+          "lowalch": 120,
+          "members": false,
+          "name": "Mithril bar",
+          "value": 300
+        },
+        {
+          "examine": "A tasty fish.",
+          "highalch": 138,
+          "icon": "Monkfish.png",
+          "id": 7946,
+          "limit": 13000,
+          "lowalch": 92,
+          "members": true,
+          "name": "Monkfish",
+          "value": 230
+        },
+        {
+          "examine": "Used for alchemy spells.",
+          "highalch": 108,
+          "icon": "Nature rune.png",
+          "id": 561,
+          "limit": 18000,
+          "lowalch": 72,
+          "members": false,
+          "name": "Nature rune",
+          "value": 180
+        },
+        {
+          "examine": "This bond can be redeemed for membership.",
+          "icon": "Old school bond.png",
+          "id": 13190,
+          "limit": 100,
+          "members": false,
+          "name": "Old school bond",
+          "value": 2000000
+        },
+        {
+          "examine": "4 doses of Prayer restore potion.",
+          "highalch": 114,
+          "icon": "Prayer potion(4).png",
+          "id": 2434,
+          "limit": 2000,
+          "lowalch": 76,
+          "members": true,
+          "name": "Prayer potion(4)",
+          "value": 190
+        },
+        {
+          "examine": "Use this to clear weeds.",
+          "highalch": 3,
+          "icon": "Rake.png",
+          "id": 5341,
+          "limit": 40,
+          "lowalch": 2,
+          "members": true,
+          "name": "Rake",
+          "value": 6
+        },
+        {
+          "examine": "A ranarr seed - plant in a herb patch.",
+          "highalch": 30,
+          "icon": "Ranarr seed 5.png",
+          "id": 5295,
+          "limit": 200,
+          "lowalch": 20,
+          "members": true,
+          "name": "Ranarr seed",
+          "value": 50
+        },
+        {
+          "examine": "Arrows with rune heads.",
+          "highalch": 240,
+          "icon": "Rune arrow 5.png",
+          "id": 892,
+          "limit": 11000,
+          "lowalch": 160,
+          "members": true,
+          "name": "Rune arrow",
+          "value": 400
+        },
+        {
+          "examine": "Provides excellent protection.",
+          "highalch": 39000,
+          "icon": "Rune platebody.png",
+          "id": 1127,
+          "limit": 70,
+          "lowalch": 26000,
+          "members": false,
+          "name": "Rune platebody",
+          "value": 65000
+        },
+        {
+          "examine": "These look pretty heavy.",
+          "highalch": 38400,
+          "icon": "Rune platelegs.png",
+          "id": 1079,
+          "limit": 70,
+          "lowalch": 25600,
+          "members": false,
+          "name": "Rune platelegs",
+          "value": 64000
+        },
+        {
+          "examine": "I'd better be careful eating this.",
+          "highalch": 102,
+          "icon": "Shark.png",
+          "id": 385,
+          "limit": 10000,
+          "lowalch": 68,
+          "members": true,
+          "name": "Shark",
+          "value": 170
+        },
+        {
+          "examine": "For shearing sheep.",
+          "highalch": 1,
+          "icon": "Shears.png",
+          "id": 1735,
+          "limit": 40,
+          "lowalch": 1,
+          "members": false,
+          "name": "Shears",
+          "value": 1
+        },
+        {
+          "examine": "Some nicely cooked shrimp.",
+          "highalch": 3,
+          "icon": "Shrimps.png",
+          "id": 315,
+          "limit": 6000,
+          "lowalch": 2,
+          "members": false,
+          "name": "Shrimps",
+          "value": 5
+        },
+        {
+          "examine": "Used for high level curse spells.",
+          "highalch": 180,
+          "icon": "Soul rune.png",
+          "id": 566,
+          "limit": 25000,
+          "lowalch": 120,
+          "members": true,
+          "name": "Soul rune",
+          "value": 300
+        },
+        {
+          "examine": "A slightly muddy spade.",
+          "highalch": 1,
+          "icon": "Spade.png",
+          "id": 952,
+          "limit": 40,
+          "lowalch": 1,
+          "members": false,
+          "name": "Spade",
+          "value": 3
+        },
+        {
+          "examine": "It's a bar of steel.",
+          "highalch": 60,
+          "icon": "Steel bar.png",
+          "id": 2353,
+          "limit": 10000,
+          "lowalch": 40,
+          "members": false,
+          "name": "Steel bar",
+          "value": 100
+        },
+        {
+          "examine": "4 doses of super restore potion.",
+          "highalch": 180,
+          "icon": "Super restore(4).png",
+          "id": 3024,
+          "limit": 2000,
+          "lowalch": 120,
+          "members": true,
+          "name": "Super restore(4)",
+          "value": 300
+        },
+        {
+          "examine": "A mystical bow carved from the twisted remains of the Great Olm.",
+          "highalch": 2400000,
+          "icon": "Twisted bow.png",
+          "id": 20997,
+          "limit": 8,
+          "lowalch": 1600000,
+          "members": true,
+          "name": "Twisted bow",
+          "value": 4000000
+        },
+        {
+          "examine": "One of the 4 basic elemental Runes.",
+          "highalch": 2,
+          "icon": "Water rune.png",
+          "id": 555,
+          "limit": 50000,
+          "lowalch": 1,
+          "members": false,
+          "name": "Water rune",
+          "value": 4
+        },
+        {
+          "examine": "Logs cut from a yew tree.",
+          "highalch": 96,
+          "icon": "Yew logs.png",
+          "id": 1515,
+          "limit": 12000,
+          "lowalch": 64,
+          "members": false,
+          "name": "Yew logs",
+          "value": 160
+        },
+        {
+          "examine": "Flakes of toxic snakeskin.",
+          "highalch": 12,
+          "icon": "Zulrah's scales 5.png",
+          "id": 12934,
+          "limit": 30000,
+          "lowalch": 8,
+          "members": true,
+          "name": "Zulrah's scales",
+          "value": 20
+        }
+      ],
+      "one_hour": {
+        "1079": {
+          "avgHighPrice": 38280,
+          "avgLowPrice": 37880,
+          "highPriceVolume": 274,
+          "lowPriceVolume": 3633
+        },
+        "11212": {
+          "avgHighPrice": 1868,
+          "avgLowPrice": 1867,
+          "highPriceVolume": 17022,
+          "lowPriceVolume": 38412
+        },
+        "1127": {
+          "avgHighPrice": 38715,
+          "avgLowPrice": 38490,
+          "highPriceVolume": 318,
+          "lowPriceVolume": 3130
+        },
+        "11284": {
+          "avgHighPrice": 3282382,
+          "avgLowPrice": 3232049,
+          "highPriceVolume": 41,
+          "lowPriceVolume": 22
+        },
+        "11832": {
+          "avgHighPrice": 22921162,
+          "avgLowPrice": 22505374,
+          "highPriceVolume": 61,
+          "lowPriceVolume": 33
+        },
+        "11834": {
+          "avgHighPrice": 15190733,
+          "avgLowPrice": 14898442,
+          "highPriceVolume": 56,
+          "lowPriceVolume": 31
+        },
+        "11840": {
+          "avgHighPrice": 221470,
+          "avgLowPrice": 215616,
+          "highPriceVolume": 216,
+          "lowPriceVolume": 72
+        },
+        "1215": {
+          "avgHighPrice": 17215,
+          "avgLowPrice": 17153,
+          "highPriceVolume": 199,
+          "lowPriceVolume": 2747
+        },
+        "12934": {
+          "avgHighPrice": 165,
+          "avgLowPrice": 161,
+          "highPriceVolume": 1676936,
+          "lowPriceVolume": 526739
+        },
+        "1305": {
+          "avgHighPrice": 59947,
+          "avgLowPrice": 59195,
+          "highPriceVolume": 129,
+          "lowPriceVolume": 1118
+        },
+        "13190": {
+          "avgHighPrice": 11658064,
+          "avgLowPrice": 11616775,
+          "highPriceVolume": 468,
+          "lowPriceVolume": 150
+        },
+        "13652": {
+          "avgHighPrice": 38349300,
+          "avgLowPrice": 38008812,
+          "highPriceVolume": 15,
+          "lowPriceVolume": 15
+        },
+        "1513": {
+          "avgHighPrice": 811,
+          "avgLowPrice": 790,
+          "highPriceVolume": 75544,
+          "lowPriceVolume": 114455
+        },
+        "1515": {
+          "avgHighPrice": 111,
+          "avgLowPrice": 109,
+          "highPriceVolume": 60637,
+          "lowPriceVolume": 266966
+        },
+        "1601": {
+          "avgHighPrice": 1671,
+          "avgLowPrice": 1656,
+          "highPriceVolume": 58958,
+          "lowPriceVolume": 35970
+        },
+        "1735": {
+          "avgHighPrice": 99,
+          "avgLowPrice": 98,
+          "highPriceVolume": 213,
+          "lowPriceVolume": 11
+        },
+        "1755": {
+          "avgHighPrice": 97,
+          "avgLowPrice": 94,
+          "highPriceVolume": 98,
+          "lowPriceVolume": 13
+        },
+        "1777": {
+          "avgHighPrice": 168,
+          "avgLowPrice": 167,
+          "highPriceVolume": 73631,
+          "lowPriceVolume": 31030
+        },
+        "207": {
+          "avgHighPrice": 5805,
+          "avgLowPrice": 5821,
+          "highPriceVolume": 9477,
+          "lowPriceVolume": 32296
+        },
+        "20997": {
+          "avgHighPrice": 1396089210,
+          "avgLowPrice": 1393615600,
+          "highPriceVolume": 2,
+          "lowPriceVolume": 7
+        },
+        "21003": {
+          "avgHighPrice": 94367248,
+          "avgLowPrice": 93221239,
+          "highPriceVolume": 9,
+          "lowPriceVolume": 17
+        },
+        "2347": {
+          "avgHighPrice": 136,
+          "avgLowPrice": 124,
+          "highPriceVolume": 281,
+          "lowPriceVolume": 57
+        },
+        "2353": {
+          "avgHighPrice": 589,
+          "avgLowPrice": 579,
+          "highPriceVolume": 83590,
+          "lowPriceVolume": 58290
+        },
+        "2359": {
+          "avgHighPrice": 982,
+          "avgLowPrice": 975,
+          "highPriceVolume": 58375,
+          "lowPriceVolume": 69148
+        },
+        "2361": {
+          "avgHighPrice": 1898,
+          "avgLowPrice": 1888,
+          "highPriceVolume": 44963,
+          "lowPriceVolume": 75588
+        },
+        "2434": {
+          "avgHighPrice": 9282,
+          "avgLowPrice": 9192,
+          "highPriceVolume": 51670,
+          "lowPriceVolume": 11112
+        },
+        "3024": {
+          "avgHighPrice": 10005,
+          "avgLowPrice": 9941,
+          "highPriceVolume": 20190,
+          "lowPriceVolume": 10015
+        },
+        "314": {
+          "avgHighPrice": 3,
+          "avgLowPrice": 2,
+          "highPriceVolume": 1457724,
+          "lowPriceVolume": 33994
+        },
+        "315": {
+          "avgHighPrice": 20,
+          "avgLowPrice": 20,
+          "highPriceVolume": 1243,
+          "lowPriceVolume": 669
+        },
+        "379": {
+          "avgHighPrice": 95,
+          "avgLowPrice": 94,
+          "highPriceVolume": 6225,
+          "lowPriceVolume": 7456
+        },
+        "385": {
+          "avgHighPrice": 998,
+          "avgLowPrice": 988,
+          "highPriceVolume": 102270,
+          "lowPriceVolume": 62906
+        },
+        "4151": {
+          "avgHighPrice": 792647,
+          "avgLowPrice": 775373,
+          "highPriceVolume": 210,
+          "lowPriceVolume": 117
+        },
+        "440": {
+          "avgHighPrice": 70,
+          "avgLowPrice": 70,
+          "highPriceVolume": 51819,
+          "lowPriceVolume": 151455
+        },
+        "453": {
+          "avgHighPrice": 150,
+          "avgLowPrice": 148,
+          "highPriceVolume": 592251,
+          "lowPriceVolume": 584725
+        },
+        "5295": {
+          "avgHighPrice": 31379,
+          "avgLowPrice": 30840,
+          "highPriceVolume": 2920,
+          "lowPriceVolume": 4304
+        },
+        "5341": {
+          "avgHighPrice": 230,
+          "avgLowPrice": 227,
+          "highPriceVolume": 68,
+          "lowPriceVolume": 6
+        },
+        "554": {
+          "avgHighPrice": 5,
+          "avgLowPrice": 5,
+          "highPriceVolume": 1426462,
+          "lowPriceVolume": 268448
+        },
+        "555": {
+          "avgHighPrice": 6,
+          "avgLowPrice": 5,
+          "highPriceVolume": 772560,
+          "lowPriceVolume": 237438
+        },
+        "556": {
+          "avgHighPrice": 5,
+          "avgLowPrice": 5,
+          "highPriceVolume": 3372062,
+          "lowPriceVolume": 135566
+        },
+        "557": {
+          "avgHighPrice": 6,
+          "avgLowPrice": 5,
+          "highPriceVolume": 708229,
+          "lowPriceVolume": 193544
+        },
+        "558": {
+          "avgHighPrice": 2,
+          "avgLowPrice": 3,
+          "highPriceVolume": 1244669,
+          "lowPriceVolume": 62946
+        },
+        "560": {
+          "avgHighPrice": 189,
+          "avgLowPrice": 186,
+          "highPriceVolume": 968846,
+          "lowPriceVolume": 562231
+        },
+        "561": {
+          "avgHighPrice": 148,
+          "avgLowPrice": 146,
+          "highPriceVolume": 1069597,
+          "lowPriceVolume": 194941
+        },
+        "562": {
+          "avgHighPrice": 105,
+          "avgLowPrice": 103,
+          "highPriceVolume": 1126405,
+          "lowPriceVolume": 804093
+        },
+        "563": {
+          "avgHighPrice": 127,
+          "avgLowPrice": 125,
+          "highPriceVolume": 183339,
+          "lowPriceVolume": 180681
+        },
+        "565": {
+          "avgHighPrice": 339,
+          "avgLowPrice": 333,
+          "highPriceVolume": 2321738,
+          "lowPriceVolume": 884080
+        },
+        "566": {
+          "avgHighPrice": 388,
+          "avgLowPrice": 383,
+          "highPriceVolume": 1002309,
+          "lowPriceVolume": 309425
+        },
+        "7946": {
+          "avgHighPrice": 165,
+          "avgLowPrice": 156,
+          "highPriceVolume": 35371,
+          "lowPriceVolume": 12602
+        },
+        "882": {
+          "avgHighPrice": 4,
+          "avgLowPrice": 4,
+          "highPriceVolume": 70268,
+          "lowPriceVolume": 17545
+        },
+        "892": {
+          "avgHighPrice": 45,
+          "avgLowPrice": 43,
+          "highPriceVolume": 328709,
+          "lowPriceVolume": 241210
+        },
+        "952": {
+          "avgHighPrice": 149,
+          "avgLowPrice": 144,
+          "highPriceVolume": 249,
+          "lowPriceVolume": 180
+        },
+        "9731": {
+          "avgHighPrice": 35899,
+          "avgLowPrice": 34029,
+          "highPriceVolume": 12,
+          "lowPriceVolume": 5
+        }
+      },
+      "now": 1787273002.0
+    },
+    "output": [
+      {
+        "id": 314,
+        "prefilter_path": "1h",
+        "edge_flow": 1402214.92,
+        "limit": 30000
+      },
+      {
+        "id": 555,
+        "prefilter_path": "1h",
+        "edge_flow": 888798.24,
+        "limit": 50000
+      },
+      {
+        "id": 557,
+        "prefilter_path": "1h",
+        "edge_flow": 793560.24,
+        "limit": 50000
+      },
+      {
+        "id": 892,
+        "prefilter_path": "1h",
+        "edge_flow": 626910.9,
+        "limit": 11000
+      },
+      {
+        "id": 7946,
+        "prefilter_path": "1h",
+        "edge_flow": 273446.1,
+        "limit": 13000
+      }
+    ]
+  },
+  {
+    "name": "blacklist_members_missing_and_bad_limit",
+    "kind": "prefilter",
+    "input": {
+      "mapping": [
+        {
+          "id": 1,
+          "name": "Blacklisted",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 2,
+          "name": "Members-only excluded",
+          "limit": 100,
+          "members": true
+        },
+        {
+          "id": 3,
+          "name": "No limit field",
+          "members": false
+        },
+        {
+          "id": 4,
+          "name": "Negative limit",
+          "limit": -5,
+          "members": false
+        },
+        {
+          "id": 5,
+          "name": "Zero limit",
+          "limit": 0,
+          "members": false
+        },
+        {
+          "id": 6,
+          "name": "Fine",
+          "limit": 100,
+          "members": false
+        }
+      ],
+      "one_hour": {
+        "1": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "2": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "3": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "6": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        }
+      },
+      "blacklist_ids": [
+        1
+      ],
+      "members": false,
+      "now": 1787273002.0
+    },
+    "output": [
+      {
+        "id": 3,
+        "limit": 100,
+        "prefilter_path": "1h"
+      },
+      {
+        "id": 6,
+        "limit": 100,
+        "prefilter_path": "1h"
+      }
+    ]
+  },
+  {
+    "name": "max_prefilter_items_stable_truncation_tie",
+    "kind": "prefilter",
+    "input": {
+      "mapping": [
+        {
+          "id": 10203,
+          "name": "tie10203",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10014,
+          "name": "tie10014",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10154,
+          "name": "tie10154",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10033,
+          "name": "tie10033",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10115,
+          "name": "tie10115",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10102,
+          "name": "tie10102",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10194,
+          "name": "tie10194",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10134,
+          "name": "tie10134",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10133,
+          "name": "tie10133",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10161,
+          "name": "tie10161",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10079,
+          "name": "tie10079",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10113,
+          "name": "tie10113",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10125,
+          "name": "tie10125",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10086,
+          "name": "tie10086",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10075,
+          "name": "tie10075",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10190,
+          "name": "tie10190",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10083,
+          "name": "tie10083",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10095,
+          "name": "tie10095",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10092,
+          "name": "tie10092",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10000,
+          "name": "tie10000",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10071,
+          "name": "tie10071",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10169,
+          "name": "tie10169",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10002,
+          "name": "tie10002",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10173,
+          "name": "tie10173",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10098,
+          "name": "tie10098",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10107,
+          "name": "tie10107",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10039,
+          "name": "tie10039",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10172,
+          "name": "tie10172",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10047,
+          "name": "tie10047",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10091,
+          "name": "tie10091",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10117,
+          "name": "tie10117",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10030,
+          "name": "tie10030",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10031,
+          "name": "tie10031",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10073,
+          "name": "tie10073",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10164,
+          "name": "tie10164",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10202,
+          "name": "tie10202",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10181,
+          "name": "tie10181",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10087,
+          "name": "tie10087",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10208,
+          "name": "tie10208",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10058,
+          "name": "tie10058",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10065,
+          "name": "tie10065",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10026,
+          "name": "tie10026",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10184,
+          "name": "tie10184",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10080,
+          "name": "tie10080",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10120,
+          "name": "tie10120",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10162,
+          "name": "tie10162",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10152,
+          "name": "tie10152",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10061,
+          "name": "tie10061",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10180,
+          "name": "tie10180",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10052,
+          "name": "tie10052",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10209,
+          "name": "tie10209",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10145,
+          "name": "tie10145",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10012,
+          "name": "tie10012",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10155,
+          "name": "tie10155",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10081,
+          "name": "tie10081",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10109,
+          "name": "tie10109",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10054,
+          "name": "tie10054",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10191,
+          "name": "tie10191",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10204,
+          "name": "tie10204",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10089,
+          "name": "tie10089",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10183,
+          "name": "tie10183",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10105,
+          "name": "tie10105",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10103,
+          "name": "tie10103",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10040,
+          "name": "tie10040",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10168,
+          "name": "tie10168",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10064,
+          "name": "tie10064",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10137,
+          "name": "tie10137",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10156,
+          "name": "tie10156",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10136,
+          "name": "tie10136",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10139,
+          "name": "tie10139",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10027,
+          "name": "tie10027",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10050,
+          "name": "tie10050",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10129,
+          "name": "tie10129",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10009,
+          "name": "tie10009",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10057,
+          "name": "tie10057",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10144,
+          "name": "tie10144",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10179,
+          "name": "tie10179",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10034,
+          "name": "tie10034",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10111,
+          "name": "tie10111",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10020,
+          "name": "tie10020",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10175,
+          "name": "tie10175",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10114,
+          "name": "tie10114",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10024,
+          "name": "tie10024",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10082,
+          "name": "tie10082",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10032,
+          "name": "tie10032",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10084,
+          "name": "tie10084",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10048,
+          "name": "tie10048",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10062,
+          "name": "tie10062",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10147,
+          "name": "tie10147",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10067,
+          "name": "tie10067",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10094,
+          "name": "tie10094",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10141,
+          "name": "tie10141",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10053,
+          "name": "tie10053",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10185,
+          "name": "tie10185",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10015,
+          "name": "tie10015",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10035,
+          "name": "tie10035",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10037,
+          "name": "tie10037",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10101,
+          "name": "tie10101",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10066,
+          "name": "tie10066",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10150,
+          "name": "tie10150",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10093,
+          "name": "tie10093",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10056,
+          "name": "tie10056",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10200,
+          "name": "tie10200",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10076,
+          "name": "tie10076",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10110,
+          "name": "tie10110",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10163,
+          "name": "tie10163",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10100,
+          "name": "tie10100",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10187,
+          "name": "tie10187",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10198,
+          "name": "tie10198",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10174,
+          "name": "tie10174",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10104,
+          "name": "tie10104",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10074,
+          "name": "tie10074",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10043,
+          "name": "tie10043",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10160,
+          "name": "tie10160",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10044,
+          "name": "tie10044",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10097,
+          "name": "tie10097",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10049,
+          "name": "tie10049",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10072,
+          "name": "tie10072",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10005,
+          "name": "tie10005",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10059,
+          "name": "tie10059",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10176,
+          "name": "tie10176",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10099,
+          "name": "tie10099",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10126,
+          "name": "tie10126",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10108,
+          "name": "tie10108",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10122,
+          "name": "tie10122",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10186,
+          "name": "tie10186",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10143,
+          "name": "tie10143",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10167,
+          "name": "tie10167",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10045,
+          "name": "tie10045",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10132,
+          "name": "tie10132",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10070,
+          "name": "tie10070",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10106,
+          "name": "tie10106",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10010,
+          "name": "tie10010",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10158,
+          "name": "tie10158",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10078,
+          "name": "tie10078",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10140,
+          "name": "tie10140",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10188,
+          "name": "tie10188",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10028,
+          "name": "tie10028",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10192,
+          "name": "tie10192",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10006,
+          "name": "tie10006",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10151,
+          "name": "tie10151",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10055,
+          "name": "tie10055",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10166,
+          "name": "tie10166",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10146,
+          "name": "tie10146",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10041,
+          "name": "tie10041",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10127,
+          "name": "tie10127",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10019,
+          "name": "tie10019",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10013,
+          "name": "tie10013",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10042,
+          "name": "tie10042",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10096,
+          "name": "tie10096",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10121,
+          "name": "tie10121",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10036,
+          "name": "tie10036",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10085,
+          "name": "tie10085",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10206,
+          "name": "tie10206",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10018,
+          "name": "tie10018",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10130,
+          "name": "tie10130",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10193,
+          "name": "tie10193",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10135,
+          "name": "tie10135",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10116,
+          "name": "tie10116",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10051,
+          "name": "tie10051",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10178,
+          "name": "tie10178",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10068,
+          "name": "tie10068",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10197,
+          "name": "tie10197",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10189,
+          "name": "tie10189",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10077,
+          "name": "tie10077",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10201,
+          "name": "tie10201",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10142,
+          "name": "tie10142",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10069,
+          "name": "tie10069",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10011,
+          "name": "tie10011",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10148,
+          "name": "tie10148",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10131,
+          "name": "tie10131",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10022,
+          "name": "tie10022",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10153,
+          "name": "tie10153",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10017,
+          "name": "tie10017",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10119,
+          "name": "tie10119",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10138,
+          "name": "tie10138",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10170,
+          "name": "tie10170",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10016,
+          "name": "tie10016",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10063,
+          "name": "tie10063",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10124,
+          "name": "tie10124",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10128,
+          "name": "tie10128",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10003,
+          "name": "tie10003",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10207,
+          "name": "tie10207",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10182,
+          "name": "tie10182",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10046,
+          "name": "tie10046",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10205,
+          "name": "tie10205",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10038,
+          "name": "tie10038",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10118,
+          "name": "tie10118",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10157,
+          "name": "tie10157",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10123,
+          "name": "tie10123",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10159,
+          "name": "tie10159",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10165,
+          "name": "tie10165",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10088,
+          "name": "tie10088",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10195,
+          "name": "tie10195",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10007,
+          "name": "tie10007",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10004,
+          "name": "tie10004",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10060,
+          "name": "tie10060",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10090,
+          "name": "tie10090",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10196,
+          "name": "tie10196",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10025,
+          "name": "tie10025",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10021,
+          "name": "tie10021",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10177,
+          "name": "tie10177",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10171,
+          "name": "tie10171",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10008,
+          "name": "tie10008",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10149,
+          "name": "tie10149",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10023,
+          "name": "tie10023",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10001,
+          "name": "tie10001",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10029,
+          "name": "tie10029",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10112,
+          "name": "tie10112",
+          "limit": 100,
+          "members": false
+        },
+        {
+          "id": 10199,
+          "name": "tie10199",
+          "limit": 100,
+          "members": false
+        }
+      ],
+      "one_hour": {
+        "10203": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10014": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10154": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10033": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10115": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10102": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10194": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10134": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10133": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10161": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10079": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10113": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10125": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10086": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10075": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10190": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10083": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10095": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10092": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10000": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10071": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10169": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10002": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10173": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10098": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10107": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10039": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10172": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10047": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10091": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10117": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10030": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10031": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10073": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10164": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10202": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10181": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10087": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10208": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10058": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10065": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10026": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10184": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10080": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10120": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10162": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10152": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10061": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10180": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10052": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10209": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10145": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10012": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10155": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10081": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10109": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10054": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10191": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10204": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10089": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10183": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10105": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10103": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10040": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10168": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10064": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10137": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10156": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10136": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10139": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10027": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10050": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10129": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10009": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10057": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10144": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10179": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10034": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10111": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10020": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10175": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10114": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10024": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10082": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10032": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10084": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10048": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10062": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10147": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10067": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10094": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10141": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10053": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10185": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10015": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10035": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10037": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10101": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10066": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10150": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10093": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10056": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10200": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10076": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10110": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10163": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10100": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10187": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10198": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10174": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10104": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10074": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10043": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10160": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10044": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10097": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10049": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10072": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10005": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10059": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10176": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10099": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10126": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10108": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10122": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10186": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10143": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10167": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10045": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10132": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10070": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10106": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10010": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10158": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10078": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10140": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10188": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10028": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10192": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10006": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10151": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10055": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10166": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10146": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10041": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10127": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10019": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10013": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10042": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10096": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10121": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10036": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10085": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10206": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10018": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10130": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10193": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10135": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10116": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10051": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10178": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10068": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10197": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10189": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10077": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10201": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10142": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10069": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10011": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10148": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10131": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10022": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10153": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10017": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10119": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10138": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10170": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10016": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10063": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10124": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10128": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10003": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10207": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10182": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10046": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10205": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10038": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10118": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10157": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10123": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10159": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10165": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10088": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10195": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10007": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10004": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10060": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10090": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10196": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10025": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10021": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10177": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10171": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10008": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10149": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10023": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10001": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10029": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10112": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        },
+        "10199": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        }
+      },
+      "now": 1787273002.0
+    },
+    "output": [
+      10203,
+      10014,
+      10154,
+      10033,
+      10115,
+      10102,
+      10194,
+      10134,
+      10133,
+      10161,
+      10079,
+      10113,
+      10125,
+      10086,
+      10075,
+      10190,
+      10083,
+      10095,
+      10092,
+      10000,
+      10071,
+      10169,
+      10002,
+      10173,
+      10098,
+      10107,
+      10039,
+      10172,
+      10047,
+      10091,
+      10117,
+      10030,
+      10031,
+      10073,
+      10164,
+      10202,
+      10181,
+      10087,
+      10208,
+      10058,
+      10065,
+      10026,
+      10184,
+      10080,
+      10120,
+      10162,
+      10152,
+      10061,
+      10180,
+      10052,
+      10209,
+      10145,
+      10012,
+      10155,
+      10081,
+      10109,
+      10054,
+      10191,
+      10204,
+      10089,
+      10183,
+      10105,
+      10103,
+      10040,
+      10168,
+      10064,
+      10137,
+      10156,
+      10136,
+      10139,
+      10027,
+      10050,
+      10129,
+      10009,
+      10057,
+      10144,
+      10179,
+      10034,
+      10111,
+      10020,
+      10175,
+      10114,
+      10024,
+      10082,
+      10032,
+      10084,
+      10048,
+      10062,
+      10147,
+      10067,
+      10094,
+      10141,
+      10053,
+      10185,
+      10015,
+      10035,
+      10037,
+      10101,
+      10066,
+      10150,
+      10093,
+      10056,
+      10200,
+      10076,
+      10110,
+      10163,
+      10100,
+      10187,
+      10198,
+      10174,
+      10104,
+      10074,
+      10043,
+      10160,
+      10044,
+      10097,
+      10049,
+      10072,
+      10005,
+      10059,
+      10176,
+      10099,
+      10126,
+      10108,
+      10122,
+      10186,
+      10143,
+      10167,
+      10045,
+      10132,
+      10070,
+      10106,
+      10010,
+      10158,
+      10078,
+      10140,
+      10188,
+      10028,
+      10192,
+      10006,
+      10151,
+      10055,
+      10166,
+      10146,
+      10041,
+      10127,
+      10019,
+      10013,
+      10042,
+      10096,
+      10121,
+      10036,
+      10085,
+      10206,
+      10018,
+      10130,
+      10193,
+      10135,
+      10116,
+      10051,
+      10178,
+      10068,
+      10197,
+      10189,
+      10077,
+      10201,
+      10142,
+      10069,
+      10011,
+      10148,
+      10131,
+      10022,
+      10153,
+      10017,
+      10119,
+      10138,
+      10170,
+      10016,
+      10063,
+      10124,
+      10128,
+      10003,
+      10207,
+      10182,
+      10046,
+      10205,
+      10038,
+      10118,
+      10157,
+      10123,
+      10159,
+      10165,
+      10088,
+      10195,
+      10007,
+      10004,
+      10060,
+      10090,
+      10196,
+      10025
+    ]
+  },
+  {
+    "name": "multi_hour_gate_selected_at_min_history",
+    "kind": "prefilter",
+    "input": {
+      "mapping": [
+        {
+          "id": 7,
+          "name": "Thick history",
+          "limit": 100,
+          "members": false
+        }
+      ],
+      "history_hours": 24,
+      "now": 1787273002.0
+    },
+    "output": [
+      {
+        "id": 7,
+        "prefilter_path": "multi"
+      }
+    ]
+  },
+  {
+    "name": "thin_history_falls_back_to_1h_gate",
+    "kind": "prefilter",
+    "input": {
+      "mapping": [
+        {
+          "id": 7,
+          "name": "Thick history",
+          "limit": 100,
+          "members": false
+        }
+      ],
+      "one_hour": {
+        "7": {
+          "avgHighPrice": 200,
+          "avgLowPrice": 100,
+          "highPriceVolume": 500,
+          "lowPriceVolume": 500
+        }
+      },
+      "history_hours": 23,
+      "now": 1787273002.0
+    },
+    "output": [
+      {
+        "id": 7,
+        "prefilter_path": "1h"
+      }
+    ]
+  }
+]

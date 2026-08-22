@@ -1,0 +1,51 @@
+{
+  "result": {
+    "imported_at": 999,
+    "live_offer_count": 2,
+    "offers_processed": 4
+  },
+  "rows": [
+    {
+      "completed_at_ms": 50,
+      "imported_at": 999,
+      "is_buy": 1,
+      "item_id": 100,
+      "item_name": "Dup item",
+      "posted_at_ms": null,
+      "price": 2,
+      "qty_filled": 1,
+      "qty_total": 1,
+      "slot": 0,
+      "state": "BOUGHT",
+      "uuid": "backup-only"
+    },
+    {
+      "completed_at_ms": 10,
+      "imported_at": 999,
+      "is_buy": 1,
+      "item_id": 100,
+      "item_name": "Dup item",
+      "posted_at_ms": 5,
+      "price": 10,
+      "qty_filled": 1,
+      "qty_total": 1,
+      "slot": 0,
+      "state": "BOUGHT",
+      "uuid": "dup1"
+    },
+    {
+      "completed_at_ms": 60,
+      "imported_at": 999,
+      "is_buy": 0,
+      "item_id": 100,
+      "item_name": "Dup item",
+      "posted_at_ms": null,
+      "price": 20,
+      "qty_filled": 1,
+      "qty_total": 1,
+      "slot": 1,
+      "state": "SOLD",
+      "uuid": "live-only"
+    }
+  ]
+}

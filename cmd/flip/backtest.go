@@ -1,0 +1,93 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+
+	"github.com/spf13/cobra"
+
+	"github.com/zachjustice/osrs-trader/internal/backtest"
+)
+
+func newBacktestCmd() *cobra.Command {
+	var configPath string
+	var gold int64
+	var topN int
+	var source string
+	var endTS int64
+	var trace bool
+
+	cmd := &cobra.Command{
+		Use:   "backtest",
+		Short: "Replay historical data, scored the same way `flip run` scores",
+	}
+	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
+	cmd.Flags().Int64Var(&gold, "gold", 0, "Available gold (overrides config)")
+	cmd.Flags().IntVar(&topN, "top-n", 75, "Most-liquid prefilter items to replay")
+	cmd.Flags().StringVar(&source, "source", "api", "Data source: 'api' (1h) or 'db' (5m)")
+	cmd.Flags().Int64Var(&endTS, "end-ts", 0, "Pin the replay to data at or before this epoch-second timestamp")
+	cmd.Flags().BoolVar(&trace, "trace", false, "Print a per-cycle trace line for every chosen candidate")
+
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if source != "api" && source != "db" {
+			fmt.Println("--source must be 'api' or 'db'.")
+			os.Exit(1)
+		}
+		cfg, err := resolveConfig(configPath, gold, cmd.Flags().Changed("gold"), 0, false, nil)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
+		var endTSPtr *int64
+		if cmd.Flags().Changed("end-ts") {
+			endTSPtr = &endTS
+		}
+
+		src := backtest.SourceAPI
+		if source == "db" {
+			src = backtest.SourceDB
+		}
+
+		res, err := backtest.Run(context.Background(), cfg, src, topN, endTSPtr, trace)
+		if err != nil {
+			if ide, ok := err.(*backtest.InsufficientDataError); ok {
+				fmt.Println(ide.Error())
+				return nil
+			}
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
+		if trace {
+			for _, tl := range res.Trace {
+				fmt.Printf("trace cycle=%d item=%d:%s buy=%d sell=%d bought=%d sold=%d pnl=%.0f\n",
+					tl.CycleTS, tl.ItemID, tl.ItemName, tl.Buy, tl.Sell, tl.Bought, tl.Sold, tl.PnL)
+			}
+		}
+
+		fmt.Printf("Cycles: %d   GP/cycle: %s   GP/hour: %s\n", res.Cycles, commaInt(int64(res.GPPerCycle)), commaInt(int64(res.GPPerHour)))
+		fmt.Printf("Profitable cycles: %.0f%%   Total: %s   Max drawdown: %s\n",
+			res.ProfitableFrac*100, commaInt(int64(res.Total)), commaInt(int64(res.MaxDrawdown)))
+		if res.HasBuyTouch {
+			extra := ""
+			if res.HasBuyFrac {
+				extra = fmt.Sprintf("   (mean qty filled: %.0f%%)", res.MeanBuyFrac*100)
+			}
+			fmt.Printf("Buy touch:  predicted %.0f%%  realized %.0f%%%s\n", res.PredBuyTouch*100, res.RealBuyTouch*100, extra)
+		}
+		if res.HasSellTouch {
+			extra := ""
+			if res.HasSellFrac {
+				extra = fmt.Sprintf("   (mean qty sold: %.0f%%)", res.MeanSellFrac*100)
+			}
+			fmt.Printf("Sell touch: predicted %.0f%%  realized %.0f%% given buy%s\n", res.PredSellTouch*100, res.RealSellTouch*100, extra)
+		}
+		fmt.Printf("Max window ts reached: %d\n", res.MaxWindowTS)
+		fmt.Println(res.Note)
+		return nil
+	}
+
+	return cmd
+}

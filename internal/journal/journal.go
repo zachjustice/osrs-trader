@@ -1,0 +1,468 @@
+// Package journal owns the irreplaceable operator record: data/journal.db.
+//
+// This is the counterpart to internal/store's re-derivable market cache, and
+// the two packages exist to enforce opposite durability guarantees. Nothing
+// in market.db has an author — every row can be re-fetched from the wiki API
+// given enough time, so that package is free to derive coverage on the fly
+// and never worries about losing a row. journal.db is the opposite: every
+// row here is a record of something this program itself did or observed —
+// a `flip run` invocation and the shortlist it produced, an imported GE
+// offer, an operator's manual reclassification of a trade — and none of it
+// can be reconstructed once lost. That distinction, not file layout, is why
+// runs/suggestions/ge_offers/flip_overrides live together in one file that
+// is never the target of a "just delete and rebuild" operation.
+//
+// Two tables carry the run/shortlist record: `runs` (one row per `flip run`
+// invocation, keyed by its unix-timestamp run ID, carrying the git SHA, a
+// semantics version, and the full resolved operator config as JSON) and
+// `suggestions` (that run's shortlist, foreign-keyed to runs.run_id).
+// Calibration queries must slice by runs.semantics, never by comparing run
+// timestamps against git history, so that suggestion rows whose column
+// *meaning* changed across a rewrite are never blended with newer ones.
+// `ge_offers`/`flip_overrides` (the imported GE offer history and the
+// operator's manual flip/not-flip reclassifications) live in this same file
+// for the same reason: they are operator-observed facts, not re-derivable
+// cache.
+//
+// A handful of invariants matter enough to restate here, because getting
+// any one of them wrong corrupts the record silently rather than loudly:
+//
+//   - runs rows are inserted with "ON CONFLICT(run_id) DO NOTHING" — a
+//     second `flip run` landing in the same wall-clock second as an earlier
+//     one reuses the existing row rather than erroring or silently
+//     overwriting a possibly-different config/semantics under the same ID.
+//   - Foreign keys must actually be enforced on every connection this
+//     package opens. SQLite defaults PRAGMA foreign_keys to OFF, and it is a
+//     per-connection setting, not a per-database one — a suggestions row
+//     naming a run_id that doesn't exist in runs must be rejected, not
+//     silently accepted as an orphan with no config, no git SHA, and no
+//     semantics to grade it under.
+//   - There are deliberately no secondary indexes anywhere in this schema.
+//     Row counts here are in the dozens; a full table scan is instant. Do
+//     not add one just because it "looks right" for a table with a foreign
+//     key.
+//   - Migrations are additive ALTER TABLE ... ADD COLUMN at connect,
+//     guarded by PRAGMA user_version: an old binary opening a journal.db
+//     written by a newer one (a downgrade) must fail loudly with
+//     ErrSchemaTooNew, rather than silently reading a partial or
+//     misinterpreted view of a schema it doesn't fully understand.
+package journal
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	_ "modernc.org/sqlite"
+)
+
+// SchemaVersion is bumped whenever this package adds a migration. PRAGMA
+// user_version on the database file is set to this value after every
+// connect. If the file's stored version is ever higher than SchemaVersion,
+// this code is older than the database it is opening (a downgrade) and
+// Open returns ErrSchemaTooNew rather than proceeding.
+const SchemaVersion = 1
+
+const schema = `
+CREATE TABLE IF NOT EXISTS runs (
+    run_id      INTEGER PRIMARY KEY,   -- unix ts of the run
+    git_sha     TEXT NOT NULL,
+    semantics   INTEGER NOT NULL,      -- see plans/rewrite.md Definitions
+    config_json TEXT NOT NULL          -- full resolved operator config
+);
+
+CREATE TABLE IF NOT EXISTS suggestions (
+    run_id        INTEGER NOT NULL REFERENCES runs(run_id),
+    item_id       INTEGER NOT NULL,
+    name          TEXT NOT NULL,
+    buy_price     INTEGER NOT NULL,
+    sell_price    INTEGER NOT NULL,
+    qty           INTEGER NOT NULL,
+    net_unit      REAL NOT NULL,
+    e_profit      REAL NOT NULL,
+    p_buy         REAL NOT NULL,        -- point estimate
+    p_sell        REAL NOT NULL,        -- point estimate
+    p_buy_lcb     REAL,
+    p_sell_lcb    REAL,
+    ess_buy       REAL,
+    ess_sell      REAL,
+    q             REAL NOT NULL,
+    horizon_hours REAL NOT NULL,
+    sell_window_hours REAL,
+    expected_hold_h   REAL,
+    PRIMARY KEY (run_id, item_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS ge_offers (
+    uuid              TEXT PRIMARY KEY,
+    item_id           INTEGER NOT NULL,
+    item_name         TEXT NOT NULL,
+    is_buy            INTEGER NOT NULL,
+    price             INTEGER NOT NULL,
+    qty_filled        INTEGER NOT NULL,
+    qty_total         INTEGER NOT NULL,
+    slot              INTEGER,
+    state             TEXT NOT NULL,
+    completed_at_ms   INTEGER,
+    posted_at_ms      INTEGER,
+    imported_at       INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS flip_overrides (
+    uuid        TEXT PRIMARY KEY,
+    override    TEXT NOT NULL CHECK (override IN ('not_flip', 'force_flip')),
+    updated_at  INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS notified_fills (
+    uuid          TEXT PRIMARY KEY,
+    notified_at   INTEGER NOT NULL
+) WITHOUT ROWID;
+`
+
+// SchemaVersionError is returned when journal.db's stored PRAGMA
+// user_version is newer than this code's SchemaVersion — i.e. this is an
+// old binary opening a database written by a newer one (a downgrade).
+// Failing loudly beats silently reading a partial or mismatched view.
+type SchemaVersionError struct {
+	JournalPath   string
+	StoredVersion int
+}
+
+func (e *SchemaVersionError) Error() string {
+	return fmt.Sprintf(
+		"%s was written by a newer schema (user_version=%d) than this code supports "+
+			"(SCHEMA_VERSION=%d). Refusing to open a journal.db that a downgrade could "+
+			"silently corrupt or misread -- upgrade this checkout before touching it.",
+		e.JournalPath, e.StoredVersion, SchemaVersion,
+	)
+}
+
+// Journal is the connection and schema owner for journal.db.
+//
+// database/sql hands out a *pool* of physical connections, and PRAGMA
+// foreign_keys is a per-connection setting SQLite defaults to OFF — a
+// pragma executed once against whichever connection happened to be checked
+// out would silently stop applying the moment the pool opened a second
+// physical connection. Rather than constrain the pool to a single
+// connection (which would serialize every query, including the read-heavy
+// tradelog web API that also opens this file), Open sets `_foreign_keys=on`
+// (and `_journal_mode=WAL`) in the DSN itself: modernc.org/sqlite applies
+// DSN pragmas at physical-connection-open time, so every connection the
+// pool ever creates gets foreign_keys ON before this package's code can
+// touch it, not just the first one.
+type Journal struct {
+	JournalPath string
+	db          *sql.DB
+}
+
+// Open opens (creating if absent) a journal.db at journalPath, applies this
+// package's schema, and runs the connect-time migration/version check. The
+// caller must Close it.
+func Open(journalPath string) (*Journal, error) {
+	if err := os.MkdirAll(filepath.Dir(journalPath), 0o755); err != nil {
+		return nil, fmt.Errorf("journal: mkdir %s: %w", filepath.Dir(journalPath), err)
+	}
+
+	// modernc.org/sqlite accepts the bare filesystem path (optionally
+	// prefixed "file:") followed by its own query-string pragmas; it does
+	// not URL-escape the path itself, so build the DSN by simple
+	// concatenation rather than through net/url (which would mangle a path
+	// containing "/").
+	// _busy_timeout matches Python's sqlite3.connect(timeout=5.0) default. It
+	// is not decoration: the tradelog web server keeps a second pool on this
+	// same file for ge_offers, so a run writing suggestions can genuinely
+	// collide with an offer import. Without a busy timeout SQLite returns
+	// SQLITE_BUSY on the first contended write instead of waiting.
+	dsn := journalPath + "?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000"
+
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
+	}
+
+	j := &Journal{JournalPath: journalPath, db: db}
+	if err := j.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return j, nil
+}
+
+func (j *Journal) migrate() error {
+	var stored int
+	if err := j.db.QueryRow("PRAGMA user_version").Scan(&stored); err != nil {
+		return fmt.Errorf("journal: read user_version: %w", err)
+	}
+	if stored > SchemaVersion {
+		return &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
+	}
+	if _, err := j.db.Exec(schema); err != nil {
+		return fmt.Errorf("journal: apply schema: %w", err)
+	}
+	// Additive ALTER TABLE ... ADD COLUMN migrations go here as
+	// SchemaVersion increments; none yet beyond the baseline schema.
+	if _, err := j.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
+		return fmt.Errorf("journal: set user_version: %w", err)
+	}
+	return nil
+}
+
+// Close closes the underlying connection pool.
+func (j *Journal) Close() error {
+	return j.db.Close()
+}
+
+// Run is one `runs` row.
+type Run struct {
+	RunID     int64
+	GitSHA    string
+	Semantics int64
+	Config    map[string]any
+}
+
+// Suggestion is one `suggestions` row. Pointer fields are the nullable
+// columns.
+type Suggestion struct {
+	RunID           int64
+	ItemID          int64
+	Name            string
+	BuyPrice        int64
+	SellPrice       int64
+	Qty             int64
+	NetUnit         float64
+	EProfit         float64
+	PBuy            float64
+	PSell           float64
+	PBuyLCB         *float64
+	PSellLCB        *float64
+	EssBuy          *float64
+	EssSell         *float64
+	Q               float64
+	HorizonHours    float64
+	SellWindowHours *float64
+	ExpectedHoldH   *float64
+}
+
+// suggestionColumns is the column set of `suggestions`, in insert order.
+var suggestionColumns = []string{
+	"run_id", "item_id", "name", "buy_price", "sell_price", "qty",
+	"net_unit", "e_profit", "p_buy", "p_sell", "p_buy_lcb", "p_sell_lcb",
+	"ess_buy", "ess_sell", "q", "horizon_hours", "sell_window_hours",
+	"expected_hold_h",
+}
+
+// InsertRun inserts one `runs` row. ON CONFLICT(run_id) DO NOTHING: a
+// re-run in the same second (same run_id) reuses the existing row rather
+// than erroring or overwriting a possibly-different config/semantics.
+// config is marshaled with sorted keys so the stored JSON is stable across
+// runs with an identical config (matches Python's json.dumps(sort_keys=True)).
+func (j *Journal) InsertRun(runID int64, gitSHA string, semantics int64, config map[string]any) error {
+	return j.insertRun(j.db, runID, gitSHA, semantics, config)
+}
+
+func (j *Journal) insertRun(exec execer, runID int64, gitSHA string, semantics int64, config map[string]any) error {
+	cfgJSON, err := marshalSorted(config)
+	if err != nil {
+		return fmt.Errorf("journal: marshal run config: %w", err)
+	}
+	_, err = exec.Exec(
+		`INSERT INTO runs (run_id, git_sha, semantics, config_json)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT(run_id) DO NOTHING`,
+		runID, gitSHA, semantics, cfgJSON,
+	)
+	if err != nil {
+		return fmt.Errorf("journal: insert run %d: %w", runID, err)
+	}
+	return nil
+}
+
+// GetRun loads one `runs` row by run_id, or (nil, nil) if it doesn't exist.
+func (j *Journal) GetRun(runID int64) (*Run, error) {
+	row := j.db.QueryRow(
+		"SELECT run_id, git_sha, semantics, config_json FROM runs WHERE run_id = ?",
+		runID,
+	)
+	var r Run
+	var cfgJSON string
+	if err := row.Scan(&r.RunID, &r.GitSHA, &r.Semantics, &cfgJSON); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("journal: get run %d: %w", runID, err)
+	}
+	if err := json.Unmarshal([]byte(cfgJSON), &r.Config); err != nil {
+		return nil, fmt.Errorf("journal: unmarshal run %d config_json: %w", runID, err)
+	}
+	return &r, nil
+}
+
+// AllRuns loads every `runs` row, ordered by run_id ascending.
+func (j *Journal) AllRuns() ([]Run, error) {
+	rows, err := j.db.Query("SELECT run_id, git_sha, semantics, config_json FROM runs ORDER BY run_id ASC")
+	if err != nil {
+		return nil, fmt.Errorf("journal: all_runs: %w", err)
+	}
+	defer rows.Close()
+
+	var out []Run
+	for rows.Next() {
+		var r Run
+		var cfgJSON string
+		if err := rows.Scan(&r.RunID, &r.GitSHA, &r.Semantics, &cfgJSON); err != nil {
+			return nil, fmt.Errorf("journal: scan run row: %w", err)
+		}
+		if err := json.Unmarshal([]byte(cfgJSON), &r.Config); err != nil {
+			return nil, fmt.Errorf("journal: unmarshal run %d config_json: %w", r.RunID, err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// InsertSuggestions journals one run's shortlist. run_id must already exist
+// in runs (insert the run row first) — PRAGMA foreign_keys=ON rejects an
+// orphan insert. All rows go through a single transaction with one reused
+// prepared statement.
+func (j *Journal) InsertSuggestions(runID int64, rows []Suggestion) error {
+	tx, err := j.db.Begin()
+	if err != nil {
+		return fmt.Errorf("journal: begin insert_suggestions tx: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+	if err := j.insertSuggestions(tx, runID, rows); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("journal: commit insert_suggestions tx: %w", err)
+	}
+	return nil
+}
+
+func (j *Journal) insertSuggestions(exec execer, runID int64, rows []Suggestion) error {
+	stmt, err := exec.Prepare(fmt.Sprintf(
+		`INSERT OR REPLACE INTO suggestions (%s) VALUES (%s)`,
+		joinColumns(suggestionColumns), placeholdersN(len(suggestionColumns)),
+	))
+	if err != nil {
+		return fmt.Errorf("journal: prepare insert_suggestions: %w", err)
+	}
+	defer stmt.Close()
+
+	for _, s := range rows {
+		s.RunID = runID
+		if _, err := stmt.Exec(
+			s.RunID, s.ItemID, s.Name, s.BuyPrice, s.SellPrice, s.Qty,
+			s.NetUnit, s.EProfit, s.PBuy, s.PSell, s.PBuyLCB, s.PSellLCB,
+			s.EssBuy, s.EssSell, s.Q, s.HorizonHours, s.SellWindowHours, s.ExpectedHoldH,
+		); err != nil {
+			return fmt.Errorf("journal: insert suggestion (run_id=%d item_id=%d): %w", s.RunID, s.ItemID, err)
+		}
+	}
+	return nil
+}
+
+// RecordRun inserts the run row and its suggestions in ONE transaction. A
+// failure while writing the suggestions rolls back the run too, so a `flip
+// run` invocation never leaves a runs row with no suggestions (atomic
+// journaling).
+func (j *Journal) RecordRun(runID int64, gitSHA string, semantics int64, config map[string]any, rows []Suggestion) error {
+	tx, err := j.db.Begin()
+	if err != nil {
+		return fmt.Errorf("journal: begin record_run tx: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+
+	if err := j.insertRun(tx, runID, gitSHA, semantics, config); err != nil {
+		return err
+	}
+	if err := j.insertSuggestions(tx, runID, rows); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("journal: commit record_run tx: %w", err)
+	}
+	return nil
+}
+
+// LoadSuggestions loads `suggestions` rows, optionally bounded by
+// [startRunID, endRunID] (either bound nil to omit it), ordered by run_id
+// ascending then e_profit descending.
+func (j *Journal) LoadSuggestions(startRunID, endRunID *int64) ([]Suggestion, error) {
+	query := "SELECT " + joinColumns(suggestionColumns) + " FROM suggestions WHERE 1=1"
+	var args []any
+	if startRunID != nil {
+		query += " AND run_id >= ?"
+		args = append(args, *startRunID)
+	}
+	if endRunID != nil {
+		query += " AND run_id <= ?"
+		args = append(args, *endRunID)
+	}
+	query += " ORDER BY run_id ASC, e_profit DESC"
+
+	rows, err := j.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("journal: load_suggestions: %w", err)
+	}
+	defer rows.Close()
+
+	var out []Suggestion
+	for rows.Next() {
+		var s Suggestion
+		if err := rows.Scan(
+			&s.RunID, &s.ItemID, &s.Name, &s.BuyPrice, &s.SellPrice, &s.Qty,
+			&s.NetUnit, &s.EProfit, &s.PBuy, &s.PSell, &s.PBuyLCB, &s.PSellLCB,
+			&s.EssBuy, &s.EssSell, &s.Q, &s.HorizonHours, &s.SellWindowHours, &s.ExpectedHoldH,
+		); err != nil {
+			return nil, fmt.Errorf("journal: scan suggestion row: %w", err)
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// execer is the subset of *sql.DB / *sql.Tx that insertRun/insertSuggestions
+// need, so they can run standalone (autocommit) or inside RecordRun's shared
+// transaction.
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Prepare(query string) (*sql.Stmt, error)
+}
+
+func joinColumns(cols []string) string {
+	out := ""
+	for i, c := range cols {
+		if i > 0 {
+			out += ", "
+		}
+		out += c
+	}
+	return out
+}
+
+func placeholdersN(n int) string {
+	out := ""
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			out += ", "
+		}
+		out += "?"
+	}
+	return out
+}
+
+// marshalSorted marshals v with map keys in sorted order, matching Python's
+// json.dumps(v, sort_keys=True) — Go's encoding/json already sorts map[string]any
+// keys when marshaling, so this is a thin, explicitly-named wrapper to keep
+// that behavioral requirement visible at the call site rather than implicit.
+func marshalSorted(v map[string]any) (string, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
