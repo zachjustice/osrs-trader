@@ -64,20 +64,26 @@ type pickWithEval = evaluate.Pick
 // insta_buy/insta_sell are the wiki's own last-trade prices
 // (Evaluation.LatestHigh/LatestLow), not the fitted buy/sell suggestion;
 // last_buy_price/last_sell_price are the operator's own most recent offers
-// for the item, pre-tax, from the offer ledger.
+// for the item, pre-tax, from the offer ledger. full_qty/remaining_buy_limit
+// mirror /api/quote's own fields of the same name: full_qty is the uncapped
+// quote size (Eval.Best.Qty, before budget/slot/buy-limit capping down to
+// Qty), remaining_buy_limit is the item's buy limit minus what's already
+// been bought in the trailing 4h window.
 type shortlistItem struct {
-	ItemID        int64   `json:"item_id"`
-	Name          string  `json:"name"`
-	Buy           int     `json:"buy"`
-	Sell          int     `json:"sell"`
-	Qty           int     `json:"qty"`
-	NetUnit       float64 `json:"net_unit"`
-	EProfit       float64 `json:"e_profit"`
-	Score         float64 `json:"score"`
-	InstaBuy      *int64  `json:"insta_buy"`
-	InstaSell     *int64  `json:"insta_sell"`
-	LastBuyPrice  *int64  `json:"last_buy_price"`
-	LastSellPrice *int64  `json:"last_sell_price"`
+	ItemID            int64   `json:"item_id"`
+	Name              string  `json:"name"`
+	Buy               int     `json:"buy"`
+	Sell              int     `json:"sell"`
+	Qty               int     `json:"qty"`
+	NetUnit           float64 `json:"net_unit"`
+	EProfit           float64 `json:"e_profit"`
+	Score             float64 `json:"score"`
+	InstaBuy          *int64  `json:"insta_buy"`
+	InstaSell         *int64  `json:"insta_sell"`
+	LastBuyPrice      *int64  `json:"last_buy_price"`
+	LastSellPrice     *int64  `json:"last_sell_price"`
+	FullQty           *int64  `json:"full_qty"`
+	RemainingBuyLimit int64   `json:"remaining_buy_limit"`
 }
 
 // liveShortlistState is GET /api/live-shortlist's full response shape.
@@ -129,7 +135,10 @@ func (s *Server) resolveRemainingGold(configRemainingGold int64) int64 {
 
 // serializeShortlist mirrors _serialize_shortlist: picks -> JSON-able
 // rows, with last_buy_price/last_sell_price pulled from the offer ledger.
-func serializeShortlist(picks []evaluate.Pick, store *offers.OfferStore) ([]shortlistItem, error) {
+// recentBuys is the same trailing-4h buy-limit map LiveRemaining/handleQuote
+// use, so remaining_buy_limit here matches /api/quote's own figure for the
+// same item.
+func serializeShortlist(picks []evaluate.Pick, store *offers.OfferStore, recentBuys map[int64]int64) ([]shortlistItem, error) {
 	out := make([]shortlistItem, 0, len(picks))
 	for _, p := range picks {
 		var lastBuy, lastSell *int64
@@ -144,12 +153,22 @@ func serializeShortlist(picks []evaluate.Pick, store *offers.OfferStore) ([]shor
 				return nil, err
 			}
 		}
+		var fullQty *int64
+		if p.Eval.Best != nil {
+			fq := int64(p.Eval.Best.Qty)
+			fullQty = &fq
+		}
+		remainingBuyLimit := p.Eval.Item.Limit - recentBuys[p.Eval.Item.ID]
+		if remainingBuyLimit < 0 {
+			remainingBuyLimit = 0
+		}
 		out = append(out, shortlistItem{
 			ItemID: p.Eval.Item.ID, Name: p.Eval.Item.Name,
 			Buy: p.Quote.Buy, Sell: p.Quote.Sell, Qty: p.Quote.Qty,
 			NetUnit: p.Quote.NetUnit, EProfit: p.Quote.EProfit(), Score: p.Quote.Score(),
 			InstaBuy: p.Eval.LatestHigh, InstaSell: p.Eval.LatestLow,
 			LastBuyPrice: lastBuy, LastSellPrice: lastSell,
+			FullQty: fullQty, RemainingBuyLimit: remainingBuyLimit,
 		})
 	}
 	return out, nil
@@ -223,7 +242,7 @@ func (s *Server) refreshLiveBudget() {
 		s.logger.Printf("flip web: open offer store during budget refresh: %v", err)
 		return
 	}
-	items, err := serializeShortlist(picks, store)
+	items, err := serializeShortlist(picks, store, summary.RecentBuys)
 	store.Close()
 	if err != nil {
 		s.logger.Printf("flip web: serialize shortlist during budget refresh: %v", err)
@@ -278,7 +297,7 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	items, err := serializeShortlist(picks, store)
+	items, err := serializeShortlist(picks, store, summary.RecentBuys)
 	store.Close()
 	if err != nil {
 		return err

@@ -797,6 +797,38 @@ func TestRunPipelineTickAndRefreshLiveBudget(t *testing.T) {
 	}
 }
 
+func TestLiveShortlistItemsCarryFullQtyAndBuyLimit(t *testing.T) {
+	ev := makeEval(561, "Nature rune", 18000, 145, 149, 11929)
+	hooks := &fakeHooks{
+		remainingGold:  50_000_000,
+		remainingSlots: 8,
+		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{561: 17990}, OpenOffers: 0},
+		pipelineEvals:  []evaluate.Evaluation{ev},
+		pipelinePicks:  []evaluate.Pick{{Eval: ev, Quote: *ev.Best}},
+	}
+	cfg := config.Default()
+	s := newTestServer(t, hooks, &cfg)
+
+	if err := s.RunPipelineTick(context.Background()); err != nil {
+		t.Fatalf("RunPipelineTick: %v", err)
+	}
+
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/live-shortlist", nil))
+	got := decode[map[string]any](t, rr.Body.Bytes())
+	items, _ := got["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 shortlist item, got %+v", got["items"])
+	}
+	item, _ := items[0].(map[string]any)
+	if item["full_qty"] != float64(11929) {
+		t.Errorf("full_qty = %v, want 11929 (uncapped Eval.Best.Qty)", item["full_qty"])
+	}
+	if item["remaining_buy_limit"] != float64(10) {
+		t.Errorf("remaining_buy_limit = %v, want 10 (18000 limit - 17990 recent buys)", item["remaining_buy_limit"])
+	}
+}
+
 // shortlistItemIDs reads the item ids currently published on
 // /api/live-shortlist.
 func shortlistItemIDs(t *testing.T, s *Server) []int64 {

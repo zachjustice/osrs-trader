@@ -19,7 +19,15 @@ import net.runelite.client.util.QuantityFormatter;
  *    Sidebar exactly as in the game overlays -- BID/ASK are the same values
  *    SellOfferHighlighter paints in-game, so a price reads the same whether
  *    the operator is looking at the panel or at the Offer Setup screen.
- *    Never colour a buy figure warm or a sell figure cool.
+ *    Never colour a buy figure warm or a sell figure cool. The trade card's
+ *    "Buy at" row extends this rather than breaking it: it is coloured
+ *    {@link #BID} when the trade is estimated profitable, {@link #EVEN} at
+ *    breakeven, {@link #LOSS} if unprofitable -- the same blue/gold/red
+ *    SellOfferHighlighter already paints in-game against break-even, just
+ *    applied to the buy price against the current recommended sell instead
+ *    of against the operator's own last buy. A profitable buy is the
+ *    overwhelmingly common case, so this rarely reads as anything but "this
+ *    is the buy side" in practice.
  * 2. Gold is money the operator is being asked to commit; green/red is money
  *    the model expects them to make or lose. Keep those two apart.
  *

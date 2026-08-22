@@ -22,12 +22,23 @@ public class PanelPreview
 		Gson gson = new Gson();
 		ShortlistItem item = gson.fromJson("{\"item_id\":561,\"name\":\"Nature rune\",\"buy\":158,\"sell\":167,"
 			+ "\"qty\":1232,\"net_unit\":7.2,\"e_profit\":8640,\"score\":21400,\"insta_buy\":167,"
-			+ "\"insta_sell\":156,\"last_buy_price\":155,\"last_sell_price\":null}", ShortlistItem.class);
+			+ "\"insta_sell\":156,\"last_buy_price\":155,\"last_sell_price\":null,"
+			+ "\"full_qty\":4800,\"remaining_buy_limit\":16768}", ShortlistItem.class);
 
 		com.flipcopilot.api.ItemQuote quote = gson.fromJson("{\"item_id\":1965,\"name\":\"Cabbage\","
 			+ "\"buy\":2,\"sell\":4,\"qty\":11000,\"net_unit\":1.8,\"e_profit\":19800,\"score\":4100,"
 			+ "\"rejected\":\"volume concentration\",\"insta_buy\":4,\"insta_sell\":2,"
-			+ "\"last_buy_price\":3,\"last_sell_price\":5}", com.flipcopilot.api.ItemQuote.class);
+			+ "\"last_buy_price\":3,\"last_sell_price\":5,"
+			+ "\"full_qty\":11000,\"remaining_buy_limit\":25000}", com.flipcopilot.api.ItemQuote.class);
+
+		// No fitted plan at all (buy/sell/qty/net_unit/e_profit/score all null)
+		// -- exercises the "unprofitable/no-history item still shows insta
+		// prices and the rejection reason" path in showViewingQuote.
+		com.flipcopilot.api.ItemQuote unpricedQuote = gson.fromJson("{\"item_id\":1953,\"name\":\"Cabbage seed\","
+			+ "\"buy\":null,\"sell\":null,\"qty\":null,\"net_unit\":null,\"e_profit\":null,\"score\":null,"
+			+ "\"rejected\":\"coverage\",\"insta_buy\":6,\"insta_sell\":3,"
+			+ "\"last_buy_price\":null,\"last_sell_price\":null,"
+			+ "\"full_qty\":null,\"remaining_buy_limit\":9000}", com.flipcopilot.api.ItemQuote.class);
 
 		com.flipcopilot.api.TaxConfigCache taxConfigCache = new com.flipcopilot.api.TaxConfigCache();
 		taxConfigCache.set(new com.flipcopilot.api.TaxConfig(0.02d, 5_000_000L, 50,
@@ -48,6 +59,10 @@ public class PanelPreview
 		if ("quote".equals(mode))
 		{
 			panel.showViewingQuote(quote);
+		}
+		else if ("quote-unpriced".equals(mode))
+		{
+			panel.showViewingQuote(unpricedQuote);
 		}
 		else if ("empty".equals(mode))
 		{

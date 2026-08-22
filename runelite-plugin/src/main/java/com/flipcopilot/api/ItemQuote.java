@@ -64,6 +64,19 @@ public class ItemQuote
 	@Nullable
 	private Integer lastSellPrice;
 
+	// Uncapped quote size (before budget/slot/buy-limit capping down to
+	// `qty`), and the item's buy limit minus what's already been bought in
+	// the trailing 4h window. Both null/absent-meaning is the same as
+	// buy/sell/qty above: no priced plan at all means no full_qty either,
+	// but remaining_buy_limit is always present since it doesn't depend on
+	// a priced plan existing.
+	@SerializedName("full_qty")
+	@Nullable
+	private Integer fullQty;
+
+	@SerializedName("remaining_buy_limit")
+	private int remainingBuyLimit;
+
 	public int getItemId()
 	{
 		return itemId;
@@ -138,6 +151,17 @@ public class ItemQuote
 	public Integer getLastSellPrice()
 	{
 		return lastSellPrice;
+	}
+
+	@Nullable
+	public Integer getFullQty()
+	{
+		return fullQty;
+	}
+
+	public int getRemainingBuyLimit()
+	{
+		return remainingBuyLimit;
 	}
 
 	/** True if this item has a priced buy/sell/qty plan at all (some items never do, e.g. too little price history). */

@@ -49,6 +49,19 @@ public class ShortlistItem
 	@Nullable
 	private Integer lastSellPrice;
 
+	// Same meaning as ItemQuote's own fields of the same names -- see that
+	// class's field comments. full_qty is null only when the item has no
+	// priced plan at all, which can't happen for a row already in the
+	// shortlist (every row here passed evaluate()), so this is realistically
+	// always non-null for a shortlist row -- kept nullable to mirror the
+	// wire contract exactly, not because it's expected to actually be null.
+	@SerializedName("full_qty")
+	@Nullable
+	private Integer fullQty;
+
+	@SerializedName("remaining_buy_limit")
+	private int remainingBuyLimit;
+
 	public int getItemId()
 	{
 		return itemId;
@@ -111,5 +124,16 @@ public class ShortlistItem
 	public Integer getLastSellPrice()
 	{
 		return lastSellPrice;
+	}
+
+	@Nullable
+	public Integer getFullQty()
+	{
+		return fullQty;
+	}
+
+	public int getRemainingBuyLimit()
+	{
+		return remainingBuyLimit;
 	}
 }

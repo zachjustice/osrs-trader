@@ -118,6 +118,8 @@ public class FlipCopilotPanel extends PluginPanel
 		"Type this price into your sell offer. You place this offer after the buy offer fills.");
 	private final StatRow quantity = StatRow.of("Quantity",
 		"Buy this many units. The buy limit caps this number. The buy limit is the most you can buy in 4 hours.");
+	private final StatRow maxBuyLimit = StatRow.of("Max buy limit",
+		"This is the most of this item you can still buy in the next 4 hours. It can be more than the quantity above.");
 	private final StatRow totalCost = StatRow.of("Total cost",
 		"This is the gold you spend. It is the buy price times the quantity.");
 
@@ -280,16 +282,17 @@ public class FlipCopilotPanel extends PluginPanel
 	 * `quote.getRejected()` non-null means the item itself fails one of the
 	 * shortlist's own filter checks -- shown as a caveat, not hidden, so the
 	 * operator knows this price is unvetted rather than mistaking it for a
-	 * vetted recommendation.
+	 * vetted recommendation. Some items have no fitted plan at all (no
+	 * `hasQuote()`) -- too little price history, or genuinely no profitable
+	 * spread. That is shown the same way, not as a separate blank-message
+	 * state: renderTrade skips the plan-dependent rows and still shows insta
+	 * prices, the operator's own last trades, and the rejection reason if
+	 * any, so the operator always sees something useful for the item they
+	 * actually have an offer open on.
 	 */
 	public void showViewingQuote(ItemQuote quote)
 	{
 		setConnected(true);
-		if (!quote.hasQuote())
-		{
-			showMessage(quote.getName(), "No suggested price. There is not enough recent price history for this item.");
-			return;
-		}
 		renderTrade(TradeView.of(quote), "Open offer", PanelTheme.GOLD,
 			"You have an offer screen open for this item. The item is not in the shortlist, so the tool priced it on demand.");
 	}
@@ -448,17 +451,81 @@ public class FlipCopilotPanel extends PluginPanel
 		}
 
 		Long breakEvenPrice = breakEvenPrice(view.itemId, view.lastBuyPrice);
-		spreadRail.setSpread(view.buy, view.sell, view.instaBuy, view.instaSell, breakEvenPrice);
+		if (view.buy != null && view.sell != null)
+		{
+			spreadRail.setSpread(view.buy, view.sell, view.instaBuy, view.instaSell, breakEvenPrice);
+		}
+		else
+		{
+			spreadRail.clear();
+		}
 
-		buyAt.set(PanelTheme.exact(view.buy) + " gp", PanelTheme.BID);
-		sellAt.set(PanelTheme.exact(view.sell) + " gp", PanelTheme.ASK);
-		quantity.set(PanelTheme.exact(view.qty), PanelTheme.TEXT);
-		totalCost.set(PanelTheme.compact((long) view.buy * view.qty) + " gp", PanelTheme.GOLD);
+		if (view.buy != null)
+		{
+			buyAt.set(PanelTheme.exact(view.buy) + " gp", buyRowColor(view.netUnit));
+		}
+		else
+		{
+			buyAt.set("—", PanelTheme.DIM);
+		}
+		if (view.sell != null)
+		{
+			sellAt.set(PanelTheme.exact(view.sell) + " gp", PanelTheme.ASK);
+		}
+		else
+		{
+			sellAt.set("—", PanelTheme.DIM);
+		}
+		if (view.qty != null)
+		{
+			quantity.set(PanelTheme.exact(view.qty), PanelTheme.TEXT);
+		}
+		else
+		{
+			quantity.set("—", PanelTheme.DIM);
+		}
+		maxBuyLimit.set(PanelTheme.exact(view.remainingBuyLimit), PanelTheme.TEXT);
+		if (view.buy != null && view.qty != null)
+		{
+			totalCost.set(PanelTheme.compact((long) view.buy * view.qty) + " gp", PanelTheme.GOLD);
+		}
+		else
+		{
+			totalCost.set("—", PanelTheme.DIM);
+		}
 
-		profitEach.set(PanelTheme.exact(Math.round(view.netUnit)) + " gp", PanelTheme.signColor(view.netUnit));
-		roi.set(view.buy > 0 ? PanelTheme.percent(view.netUnit / view.buy) : "—", PanelTheme.signColor(view.netUnit));
-		expectedProfit.set(PanelTheme.compact(Math.round(view.eProfit)) + " gp", PanelTheme.signColor(view.eProfit));
-		slotRate.set(PanelTheme.compact(Math.round(view.score)) + " gp", PanelTheme.TEXT);
+		if (view.netUnit != null)
+		{
+			profitEach.set(PanelTheme.exact(Math.round(view.netUnit)) + " gp", PanelTheme.signColor(view.netUnit));
+		}
+		else
+		{
+			profitEach.set("—", PanelTheme.DIM);
+		}
+		if (view.netUnit != null && view.buy != null && view.buy > 0)
+		{
+			roi.set(PanelTheme.percent(view.netUnit / view.buy), PanelTheme.signColor(view.netUnit));
+		}
+		else
+		{
+			roi.set("—", PanelTheme.DIM);
+		}
+		if (view.eProfit != null)
+		{
+			expectedProfit.set(PanelTheme.compact(Math.round(view.eProfit)) + " gp", PanelTheme.signColor(view.eProfit));
+		}
+		else
+		{
+			expectedProfit.set("—", PanelTheme.DIM);
+		}
+		if (view.score != null)
+		{
+			slotRate.set(PanelTheme.compact(Math.round(view.score)) + " gp", PanelTheme.TEXT);
+		}
+		else
+		{
+			slotRate.set("—", PanelTheme.DIM);
+		}
 
 		setPrice(instaBuy, view.instaBuy, PanelTheme.ASK);
 		setPrice(instaSell, view.instaSell, PanelTheme.BID);
@@ -467,6 +534,29 @@ public class FlipCopilotPanel extends PluginPanel
 		setPrice(breakEven, breakEvenPrice, PanelTheme.EVEN);
 
 		setBody(tradeCard);
+	}
+
+	/**
+	 * The buy row's colour: {@link PanelTheme#BID} if the trade is estimated
+	 * profitable at the current recommended sell price, {@link PanelTheme#EVEN}
+	 * at breakeven, {@link PanelTheme#LOSS} if unprofitable, dim if there is no
+	 * fitted plan to judge it against. netUnit is already after-tax and
+	 * effectively integer-valued (an integer sell/buy/tax difference), so
+	 * rounding before comparing to zero avoids flagging a breakeven trade as a
+	 * gain or loss on floating-point noise.
+	 */
+	private static Color buyRowColor(@Nullable Double netUnit)
+	{
+		if (netUnit == null)
+		{
+			return PanelTheme.DIM;
+		}
+		long rounded = Math.round(netUnit);
+		if (rounded > 0)
+		{
+			return PanelTheme.BID;
+		}
+		return rounded < 0 ? PanelTheme.LOSS : PanelTheme.EVEN;
 	}
 
 	/** A known price in its side's colour; an unknown one as a dim dash. */
@@ -590,7 +680,7 @@ public class FlipCopilotPanel extends PluginPanel
 			"The bar shows the gap you try to capture. You buy at the blue end. You sell at the orange end."));
 		card.add(row(spreadRail));
 		card.add(Box.createVerticalStrut(6));
-		card.add(statBlock(buyAt, sellAt, quantity, totalCost));
+		card.add(statBlock(buyAt, sellAt, quantity, maxBuyLimit, totalCost));
 		card.add(Box.createVerticalStrut(8));
 		card.add(sectionHeader("If it fills",
 			"These numbers apply only after both offers fill. They are estimates, not a promise."));

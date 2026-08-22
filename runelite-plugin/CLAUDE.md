@@ -66,11 +66,27 @@ before you add a widget.
 
 **Trade card.** The trade card is the Sidebar's main block. It shows the item
 icon, the item name, the Spread Rail, and then four groups of label/value
-rows: the order to place (buy at, sell at, quantity, total cost), what the
-model expects if it fills (profit each, ROI, expected profit, gp/slot-hr),
-the wiki's live prices, and the operator's own last trades. Every group
-shares one horizontal gutter (`GUTTER_PX`) so all values right-align to a
-single column. Put one value on one row. Do not put two values on one row.
+rows: the order to place (buy at, sell at, quantity, max buy limit, total
+cost), what the model expects if it fills (profit each, ROI, expected
+profit, gp/slot-hr), the wiki's live prices, and the operator's own last
+trades. Every group shares one horizontal gutter (`GUTTER_PX`) so all values
+right-align to a single column. Put one value on one row. Do not put two
+values on one row.
+
+The card also renders for an item with no fitted buy/sell plan at all (too
+little price history, or genuinely no profitable spread) -- the order-to-place
+and if-it-fills rows show a dim dash instead of hiding the whole card, so the
+operator viewing an unprofitable item's offer still sees its insta prices,
+their own last trades, and (if the item fails a shortlist check) the
+rejection reason. Max buy limit does not depend on a fitted plan and always
+shows a real number.
+
+The "Buy at" row's colour carries a second meaning beyond the buy/sell-side
+rule below: blue when the trade is estimated profitable, gold (`EVEN`) at
+breakeven, red (`LOSS`) when unprofitable -- the same colours
+`SellOfferHighlighter` already paints in-game against break-even, reused here
+against the current recommended sell price instead. See `ui/PanelTheme.java`'s
+rule 1 for why this doesn't conflict with "blue always means the buy side."
 
 **Stats card.** The Stats card is the last block in the Sidebar. It shows
 what the operator's finished flips made: profit, flips, and ROI. A picker at
