@@ -341,9 +341,9 @@ func TestFiveMinuteUnknownTimestampSynthesizesEmptyEnvelope(t *testing.T) {
 }
 
 // TestFiveMinuteBypassesCache: two live FiveMinute calls at the same
-// timestamp must both reach the fake server -- flip/api.py's five_minute
-// never reads or writes the disk cache. Contrast with TestLatestIsCached
-// below, which asserts the opposite for a cached endpoint.
+// timestamp must both reach the fake server -- FiveMinute never reads or
+// writes the disk cache. Contrast with TestLatestIsCached below, which
+// asserts the opposite for a cached endpoint.
 func TestFiveMinuteBypassesCache(t *testing.T) {
 	fw := newFakeWiki(t)
 	c := newTestClient(t, fw)

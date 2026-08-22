@@ -12,12 +12,13 @@
 //	SELECT ts, COUNT(*) FROM five_minute WHERE ts BETWEEN ? AND ?
 //	GROUP BY ts HAVING COUNT(*) >= :min_rows
 //
-// — because a bookkeeping table can drift from the data it describes (the
-// Python history here is exactly that: an old collected_windows table once
-// recorded three phantom ts rows with row_count=0, windows that were
-// "offered" but never actually got data, which the derived approach here
-// excludes by construction — a window with fewer than MinWindowRows rows in
-// five_minute simply is not present, no separate bit to fall out of sync).
+// — because a bookkeeping table can drift from the data it describes: a
+// separate collected_windows table, tracking which windows were collected
+// as its own bit rather than deriving it, can accumulate phantom rows for
+// windows that were "offered" but never actually got data. The derived
+// approach here excludes that failure mode by construction — a window with
+// fewer than MinWindowRows rows in five_minute simply is not present, no
+// separate bit to fall out of sync.
 //
 // Two tables that used to live alongside five_minute — collected_windows and
 // an old suggestions table — are gone from this schema entirely. Suggestions
@@ -78,9 +79,9 @@ func Open(dbPath string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		return nil, fmt.Errorf("store: mkdir %s: %w", filepath.Dir(dbPath), err)
 	}
-	// _busy_timeout matches Python's sqlite3.connect(timeout=5.0) default:
-	// `flip collect` can be writing a 5m window while `flip run` reads the
-	// prefilter's 168h history out of the same file.
+	// _busy_timeout=5000 makes a writer wait up to 5s for a lock instead of
+	// failing immediately: `flip collect` can be writing a 5m window while
+	// `flip run` reads the prefilter's 168h history out of the same file.
 	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=5000")
 	if err != nil {
 		return nil, fmt.Errorf("store: open %s: %w", dbPath, err)
@@ -183,8 +184,7 @@ func (s *Store) InsertWindow(ts int64, data map[int64]Row) (int, error) {
 }
 
 // LoadItemSeries loads one item's five_minute rows, ordered by ts ascending.
-// A nil startTS/endTS omits that bound, matching the Python's optional
-// start_ts/end_ts.
+// A nil startTS/endTS omits that bound.
 func (s *Store) LoadItemSeries(itemID int64, startTS, endTS *int64) ([]SeriesPoint, error) {
 	query := `SELECT ts, avg_high_price, avg_low_price, high_price_volume, low_price_volume
 		FROM five_minute WHERE item_id = ?`

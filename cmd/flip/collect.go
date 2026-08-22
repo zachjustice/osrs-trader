@@ -15,11 +15,12 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/wiki"
 )
 
-// collectBackfillHours mirrors flip/cli.py's COLLECT_BACKFILL_HOURS.
+// collectBackfillHours is how far back `flip collect --backfill-hours`
+// reaches by default.
 const collectBackfillHours = 24.0
 
-// latestCompletedWindow mirrors flip/cli.py's `latest_completed_window`: the
-// most recent fully-closed 5-minute bucket start.
+// latestCompletedWindow returns the most recent fully-closed 5-minute
+// bucket start.
 func latestCompletedWindow(now float64) int64 {
 	aligned := int64(now) / store.BucketSeconds * store.BucketSeconds
 	return aligned - store.BucketSeconds

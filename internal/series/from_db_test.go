@@ -13,7 +13,7 @@ type fromDBCase struct {
 	Output seriesFixture `json:"output"`
 }
 
-func TestFromDBParity(t *testing.T) {
+func TestFromDB(t *testing.T) {
 	var cases []fromDBCase
 	loadFixture(t, "from_db.json", &cases)
 	if len(cases) == 0 {

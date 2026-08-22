@@ -31,9 +31,9 @@ export function fmtDate(dateStr) {
 }
 
 // Formats a ratio (e.g. 0.47 -> "+47.0%") for ROI display. `null` (e.g. a
-// zero buy-cost item, see matching.py's rank_items) renders as '-', not 0%
-// or Infinity%, so it can't be misread as "no profit" or sorted as a real
-// number by mistake.
+// zero buy-cost item, see internal/tradelog/matching's RankItems) renders
+// as '-', not 0% or Infinity%, so it can't be misread as "no profit" or
+// sorted as a real number by mistake.
 export function fmtPercent(v) {
   if (v === null || v === undefined) return '-'
   const pct = v * 100

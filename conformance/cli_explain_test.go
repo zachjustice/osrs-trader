@@ -8,7 +8,7 @@ import (
 )
 
 // explainJSON mirrors the `explain --json` contract exactly (the plan's
-// "### CLI" case table / cli.py's `_evaluation_to_json`).
+// "### CLI" case table / explain.go's `evaluationToJSON`).
 type explainCheck struct {
 	Name   string `json:"name"`
 	Passed bool   `json:"passed"`
@@ -28,8 +28,9 @@ type explainJSON struct {
 }
 
 // TestExplainByIDAndByNameAgree: `explain` looks an item up by exact id or
-// by case-insensitive name (cli.py's `_evaluate_item`: `str(m["id"]) ==
-// item_key or m["name"].lower() == item_key.lower()`) and both paths run
+// by case-insensitive name (pipeline.go's `evaluateItem`:
+// `strconv.FormatInt(m.ID, 10) == itemKey || strings.EqualFold(m.Name,
+// itemKey)`) and both paths run
 // the SAME evaluate() call -- so the two lookups on the same item must
 // produce byte-identical JSON, not just "close" values, since they're
 // literally the same computation reached two ways. Both sides of the
@@ -50,8 +51,9 @@ func TestExplainByIDAndByNameAgree(t *testing.T) {
 }
 
 // TestExplainCheckOrder: the check names and their ORDER must match
-// evaluate()'s own declarative check table (flip/evaluate.py's `evaluate`
-// function, the sequence of `add(...)` calls) -- `flip explain`'s whole
+// Evaluate()'s own declarative check table (internal/evaluate's `Evaluate`
+// function in quote.go, the sequence of `checks = append(checks, Check{...})`
+// calls) -- `flip explain`'s whole
 // value is showing the operator the audit trail in the order the checks
 // actually ran, and `rejected` is defined as the FIRST failing check in
 // that sequence, so a reordering here would silently change what
@@ -60,9 +62,9 @@ func TestExplainByIDAndByNameAgree(t *testing.T) {
 // Fire rune (id 554) at the default config fails both `min_profit` (its
 // cycle profit doesn't clear the 50,000 default floor) and `divergence`
 // (the fixture's canned /latest sits right at its Q95 band edge) --
-// verified once against the real Python implementation and pinned here, so
-// this item exercises the full check list AND proves `rejected` picks the
-// first failure (min_profit), not the last (divergence).
+// verified once by hand and pinned here, so this item exercises the full
+// check list AND proves `rejected` picks the first failure (min_profit),
+// not the last (divergence).
 func TestExplainCheckOrder(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
@@ -103,11 +105,13 @@ func TestExplainCheckOrder(t *testing.T) {
 // leaves totally unpinned (review Change 2). Six of evaluate()'s eleven checks
 // -- coverage, staleness, volume_concentration, liquidity, min_qty, half_life
 // -- fail on ZERO items across the whole 52-item fixture, so nothing in this
-// suite currently notices if their thresholds move: MIN_COVERAGE could go
-// 0.10 -> 0.5, MAX_STALENESS_MIN 60 -> 30, MAX_BUCKET_VOLUME_FRAC 0.30 -> 0.05
-// (flip/evaluate.py's `# TRAP: config.py default X, yaml froze Y` constants,
-// the ones a reimplementer is most likely to copy wrong from the obvious
-// config.py default) and the whole suite would still pass.
+// suite currently notices if their thresholds move: MinCoverage could go
+// 0.10 -> 0.5, MaxStalenessMin 60 -> 30, MaxBucketVolumeFrac 0.30 -> 0.05
+// (internal/evaluate's constants.go, whose doc comments flag these as
+// "frozen at a value that differs from what config.Default() would
+// suggest" -- see evaluate.go's package doc -- the ones a reimplementer is
+// most likely to copy wrong from the obvious config default) and the whole
+// suite would still pass.
 //
 // `explain --json`'s `detail` strings literally embed three of these six
 // thresholds verbatim: coverage's "(min 0.1)" is MIN_COVERAGE, staleness's
@@ -198,8 +202,8 @@ func checkNames(cs []explainCheck) []string {
 // separately asserts `Rejected != nil`.
 
 // TestExplainUnknownItemExitsOne: an item that isn't in /mapping (by id or
-// name) must exit 1, with NOTHING on stdout in --json mode -- cli.py's
-// `explain` deliberately prints no JSON at all on a not-found (a caller
+// name) must exit 1, with NOTHING on stdout in --json mode -- explain.go's
+// `newExplainCmd` deliberately prints no JSON at all on a not-found (a caller
 // parsing JSON must never have to distinguish "empty object" from "not
 // found" by content; only the exit code signals it).
 func TestExplainUnknownItemExitsOne(t *testing.T) {

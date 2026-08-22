@@ -9,10 +9,10 @@ import (
 )
 
 // ApproxEqual fails the test unless |got-want| <= eps. Use this instead of
-// exact float equality for anything the Go rewrite computes independently
-// (quantile estimators, Wilson bounds, etc.) -- the conformance bar is
-// "ordering + tolerance," never byte-equality, since Python and Go floating
-// point implementations legitimately diverge in the last few bits.
+// exact float equality for anything computed via quantile estimators,
+// Wilson bounds, etc. against a golden -- the conformance bar is "ordering +
+// tolerance," never byte-equality, since floating point arithmetic can
+// legitimately diverge in the last few bits depending on evaluation order.
 func ApproxEqual(t *testing.T, got, want, eps float64, msgAndArgs ...string) {
 	t.Helper()
 	if math.IsNaN(got) && math.IsNaN(want) {

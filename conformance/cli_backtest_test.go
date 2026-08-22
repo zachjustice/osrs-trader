@@ -9,7 +9,7 @@ import (
 	"github.com/zachjustice/osrs-trader/conformance/harness"
 )
 
-// TestBacktestBogusSource: --source only accepts "api" or "db" -- cli.py's
+// TestBacktestBogusSource: --source only accepts "api" or "db" -- cmd/flip's
 // `backtest` command checks this BEFORE doing anything else (no config load,
 // no network), so this needs neither a workdir config nor a fake wiki.
 func TestBacktestBogusSource(t *testing.T) {
@@ -76,9 +76,9 @@ func parseGP(s string) int64 {
 // sell_window is narrowed to 4h so more of that span fits the "lookback +
 // horizon + sell_window" requirement) reproduces the same replay every time
 // FLIP_NOW and the seeded rows are held fixed: no live-clock, no random
-// sampling anywhere in backtest.py's replay loop. This baselines the
-// aggregate summary line AND several --trace lines against a real run of
-// the Python implementation (see the header comment on re-baselining).
+// sampling anywhere in internal/backtest's replay loop (replay.go). This baselines the
+// aggregate summary line AND several --trace lines against a known-good
+// run (see the header comment on re-baselining).
 //
 // Config: min_profit_per_slot lowered to 100 and sell_window_hours to 4h so
 // the replay actually clears its filters and chooses candidates within this
@@ -88,11 +88,11 @@ func parseGP(s string) int64 {
 //
 // Re-baselining: run
 //
-//	FLIP_BIN="uv run flip" go test ./... -run TestBacktestDBSeededAggregatesAndTrace -v
+//	FLIP_BIN=<path to a known-good flip binary> go test ./... -run TestBacktestDBSeededAggregatesAndTrace -v
 //
-// against a known-good Python `flip` and copy the printed Cycles/GP-cycle/
-// GP-hour/Profitable/Total/Max-drawdown figures and a couple of `trace`
-// lines into the `want*` values below.
+// and copy the printed Cycles/GP-cycle/GP-hour/Profitable/Total/
+// Max-drawdown figures and a couple of `trace` lines into the `want*`
+// values below.
 func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki") // only /mapping is used (names/limits)
@@ -116,12 +116,11 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	const wantGPCycle = 10082
 	const wantGPHour = 2521
 	if cycles != wantCycles {
-		t.Errorf("Cycles: got %d, want %d (baselined against Python)", cycles, wantCycles)
+		t.Errorf("Cycles: got %d, want %d (baselined)", cycles, wantCycles)
 	}
-	// GP/cycle and GP/hour are rounded (":,.0f") by the Rich printer already,
-	// so an integer tolerance of a few gp covers any last-bit float
-	// divergence between Python's and Go's arithmetic without masking a real
-	// regression.
+	// GP/cycle and GP/hour are rounded and comma-grouped by the CLI's own
+	// printer already, so an integer tolerance of a few gp covers any
+	// last-bit float divergence without masking a real regression.
 	harness.ApproxEqual(t, float64(gpCycle), wantGPCycle, 50, "GP/cycle")
 	harness.ApproxEqual(t, float64(gpHour), wantGPHour, 50, "GP/hour")
 
@@ -161,10 +160,10 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 			t.Errorf("trace line sold(%d) > bought(%d), can't sell more than was bought: %s", sold, bought, tl[0])
 		}
 	}
-	// Pin the very first trace line's item/cycle -- backtest.py iterates
-	// series.items() in a stable order (dict insertion, itself derived from
-	// store.top_items_by_volume's stable SQL ordering) and cycles start at a
-	// fixed `first_start`, so the first candidate chosen is fully
+	// Pin the very first trace line's item/cycle -- internal/backtest
+	// iterates items in a stable order (db.go sorts orderedIDs, itself
+	// derived from store.TopItemsByVolume's stable SQL ordering) and cycles
+	// start at a fixed `first_start`, so the first candidate chosen is fully
 	// deterministic given fixed seed data + FLIP_NOW.
 	first := traceLines[0]
 	if first[1] != "1787107500" || first[2] != "9731" {
@@ -180,7 +179,7 @@ var (
 
 // TestBacktestAPISourceReplays covers `--source api`, the DEFAULT invocation
 // of a documented command (CLAUDE.md's Commands list has plain
-// `uv run flip backtest`), which had no test: only `--source db` and the
+// `bin/flip backtest`), which had no test: only `--source db` and the
 // bogus-source case were covered.
 //
 // The fixture's 5m history spans only ~30.3h, and api mode walks the 5m

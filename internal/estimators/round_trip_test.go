@@ -20,7 +20,7 @@ type roundTripCase struct {
 	} `json:"output"`
 }
 
-func TestRoundTripParity(t *testing.T) {
+func TestRoundTrip(t *testing.T) {
 	var cases []roundTripCase
 	loadFixture(t, "round_trip.json", &cases)
 	if len(cases) == 0 {

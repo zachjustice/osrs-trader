@@ -16,19 +16,19 @@ constraint, so a fast modest flip can beat a slow fat one. The shortlist shows
 ## Setup
 
 ```sh
-uv sync
+go build -o bin/flip ./cmd/flip
 ```
 
 ## Usage
 
 ```sh
-uv run flip run                          # uses config.yaml automatically if present
-uv run flip run -c other.yaml            # or point at a different config
-uv run flip run --gold 120000000 --csv out.csv
-uv run flip explain "Nature rune"        # per-filter pass/fail audit for one item
-uv run flip explain 561
-uv run flip backtest                     # coarse calibration check (~2 weeks of 1h data)
-uv run flip backtest --source db         # fine 5m replay from your collected DB (offline)
+bin/flip run                          # uses config.yaml automatically if present
+bin/flip run -c other.yaml            # or point at a different config
+bin/flip run --gold 120000000 --csv out.csv
+bin/flip explain "Nature rune"        # per-filter pass/fail audit for one item
+bin/flip explain 561
+bin/flip backtest                     # coarse calibration check (~2 weeks of 1h data)
+bin/flip backtest --source db         # fine 5m replay from your collected DB (offline)
 ```
 
 Every command that takes `-c/--config` loads `config.yaml` from the current
@@ -46,9 +46,9 @@ you to snapshot and persist it yourself. `flip collect` grabs the full-market
 `/5m` window into a SQLite DB at `data/market.db` (gitignored).
 
 ```sh
-uv run flip collect                      # one-shot: current window + self-heal gaps
-uv run flip collect --status             # coverage summary, no fetching
-uv run flip collect --backfill-hours 720 # seed 30 days of history (~8.6k windows)
+bin/flip collect                      # one-shot: current window + self-heal gaps
+bin/flip collect --status             # coverage summary, no fetching
+bin/flip collect --backfill-hours 720 # seed 30 days of history (~8.6k windows)
 ```
 
 `collect` is idempotent (`INSERT OR REPLACE`) and gap-self-healing: each run
@@ -62,7 +62,7 @@ retention (5+ years), so `--backfill-hours 720` seeds ~30 days in one pass at
 A window that comes back empty or degraded (a transient 200-with-no-data
 hiccup) is *not* marked collected, so it keeps being re-offered for backfill
 instead of masking a permanent hole that `--status` would report as covered.
-The threshold is the `MIN_WINDOW_ROWS` code constant in `flip/store.py` (1,
+The threshold is the `MinWindowRows` code constant in `internal/store` (1,
 i.e. only fully empty windows); raise it there to also re-collect partially
 degraded windows — a healthy full-market window has thousands of rows.
 
@@ -78,9 +78,7 @@ fires missed runs on wake (cron does not); create `~/Library/LaunchAgents/dev.za
     <string>dev.zachjustice.flip-collect</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/opt/homebrew/bin/uv</string>
-        <string>run</string>
-        <string>flip</string>
+        <string>/Users/zach/Code/osrs-trader/bin/flip</string>
         <string>collect</string>
     </array>
     <key>WorkingDirectory</key>
@@ -104,7 +102,7 @@ launchctl load ~/Library/LaunchAgents/dev.zachjustice.flip-collect.plist
 On Linux, use cron (every 5 minutes):
 
 ```cron
-*/5 * * * * cd ~/Code/osrs-trader && uv run flip collect
+*/5 * * * * cd ~/Code/osrs-trader && bin/flip collect
 ```
 
 Once the DB spans at least `lookback_hours + 2×horizon_hours`, run
@@ -116,15 +114,13 @@ the cached `/mapping` call.
 Every `flip run` records a `runs` row (git sha, semantics version, resolved
 config snapshot) plus its shortlist into the operator journal
 `data/journal.db` — kept separate from the re-derivable market cache
-`data/market.db` so it survives a cache rebuild. (Upgrading from the old
-single-file layout? Run `flip migrate-journal` once — it copies the historical
-suggestions and ledgers into `journal.db`, idempotently.) Once a suggestion's
+`data/market.db` so it survives a cache rebuild. Once a suggestion's
 `horizon + sell_window` has elapsed — and `flip collect` has 5m coverage over
 it — grade it against what the market actually did:
 
 ```sh
-uv run flip grade                        # per-suggestion outcomes + calibration
-uv run flip grade --since-hours 168      # last week only
+bin/flip grade                        # per-suggestion outcomes + calibration
+bin/flip grade --since-hours 168      # last week only
 ```
 
 `grade` replays each suggestion: did the bid side touch the suggested buy within
@@ -144,10 +140,10 @@ To close the loop, use the `/tune` skill in Claude Code:
 
 `/tune` logs your feedback in `tuning/feedback.md`, gathers evidence
 (`flip grade`, `flip explain`, backtests), makes one targeted change — either
-an operator key in the 12-key `config.yaml`, or one of the named strategy
-constants that now live in `flip/` (participation, Hampel window, thresholds,
-tax rules, …) — validates it with tests and a backtest, and records it in
-`tuning/CHANGELOG.md`.
+an operator key in the 13-key `config.yaml`, or one of the named strategy
+constants that live in `internal/*` (participation, Hampel window,
+thresholds, tax rules, …) — validates it with tests and a backtest, and
+records it in `tuning/CHANGELOG.md`.
 
 ## Web UI
 
@@ -156,8 +152,8 @@ gitignored) alongside its API. Build the frontend once, then start the server:
 
 ```sh
 cd web && npm install && npm run build && cd ..
-uv run flip web                              # http://127.0.0.1:8000, config.yaml applied if present
-uv run flip web --journal-path data/other.db # explicit journal DB overrides config
+bin/flip web                              # http://127.0.0.1:8000, config.yaml applied if present
+bin/flip web --journal-path data/other.db # explicit journal DB overrides config
 ```
 
 On startup it imports the Flip Copilot RuneLite plugin's own offer-history
@@ -170,5 +166,7 @@ serving `/` returns a 500 telling you to run `npm run build`.
 ## Tests
 
 ```sh
-uv run pytest
+go test ./internal/...          # unit + parity tests
+go vet ./...                    # typecheck everything
+cd conformance && go test ./... # black-box acceptance suite
 ```

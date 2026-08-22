@@ -78,8 +78,8 @@ func newDelayedWiki(t *testing.T, fw *harness.FakeWiki, delay time.Duration) str
 }
 
 // TestShortlistBeforeFirstTick asserts the documented pre-tick shape:
-// run_id/generated_at null, items empty (flip/tradelog/web.py's
-// app.state.live_shortlist initial value).
+// run_id/generated_at null, items empty (internal/tradelog/web's
+// Server.liveShortlist initial value, shortlist.go).
 func TestShortlistBeforeFirstTick(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
@@ -149,7 +149,7 @@ func TestShortlistAfterTick(t *testing.T) {
 }
 
 // TestShortlistBudgetRefreshKeepsRunID exercises the specific reason
-// _refresh_live_budget exists (web.py's own docstring on it): POST
+// refreshLiveBudget exists (shortlist.go's own doc comment on it): POST
 // /api/gold and POST /api/offers must re-fit remaining_gold/remaining_slots
 // against the ALREADY-evaluated item set immediately, without waiting for
 // the next 300s scheduler tick, and crucially without changing run_id --

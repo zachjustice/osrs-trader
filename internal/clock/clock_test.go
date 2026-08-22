@@ -6,15 +6,13 @@ import (
 	"time"
 )
 
-// TestNowHonorsFlipNow mirrors flip/clock.py's contract directly (there is
-// no Python output to capture here -- the function reads a live clock -- so
-// this test exercises the seam's three branches against flip/clock.py's
-// documented semantics rather than a JSON parity fixture):
+// TestNowHonorsFlipNow exercises the FLIP_NOW seam's three branches
+// directly (there is no fixture to capture here -- the function reads a
+// live clock):
 //   - FLIP_NOW unset -> real clock.
 //   - FLIP_NOW set to a valid float -> that exact value, verbatim.
 //   - FLIP_NOW set to garbage -> falls back to the real clock, never panics
-//     or errors (flip/clock.py: "the seam must never be the reason a
-//     production run dies").
+//     or errors: the seam must never be the reason a production run dies.
 func TestNowHonorsFlipNow(t *testing.T) {
 	t.Run("unset uses real clock", func(t *testing.T) {
 		os.Unsetenv("FLIP_NOW")

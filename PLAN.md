@@ -218,7 +218,7 @@ A physical GE slot holds one offer at a time, but the plugin can leave a *stale*
 
 `evaluate.allocate_live(evals, cfg, remaining_gold, remaining_slots, recent_buys)` then does what `allocate` deliberately does not: a genuine joint walk. It ranks the same way as browse mode (per-item cap against the live `remaining_gold`/`recent_buys`, then by achievable `score`), then walks that ranking top-down, deducting each pick's capital and one slot from a running balance, re-capping or dropping a row that no longer fits what earlier picks left behind. Stops when slots or gold run out. `cfg`/`allocate`'s browse mode are never mutated by this — the two modes coexist.
 
-`/api/live-shortlist` (the RuneLite plugin's sidebar poller) always runs this mode — it's inherently a live session, not a browse leaderboard — returning `remaining_gold`/`remaining_slots`/`open_offers` alongside `items` in the response. The evaluate() pipeline behind `items`' scores/prices only reruns on the background scheduler's own cadence (`LIVE_SHORTLIST_INTERVAL_SECONDS`, throttled to `flip collect`'s cadence — see `flip/tradelog/web.py`), but `remaining_gold`/`remaining_slots`/`recent_buys` are cheap (no wiki fetch) and are re-resolved and reapplied to that same evaluated set immediately whenever the RuneLite plugin pushes or imports offers (`_refresh_live_budget`) — a completed trade must not wait on the next scheduler tick to be reflected.
+`/api/live-shortlist` (the RuneLite plugin's sidebar poller) always runs this mode — it's inherently a live session, not a browse leaderboard — returning `remaining_gold`/`remaining_slots`/`open_offers` alongside `items` in the response. The Evaluate() pipeline behind `items`' scores/prices only reruns on the background scheduler's own cadence (`LiveShortlistIntervalSeconds`, throttled to `flip collect`'s cadence — see `internal/tradelog/web`), but `remaining_gold`/`remaining_slots`/`recent_buys` are cheap (no wiki fetch) and are re-resolved and reapplied to that same evaluated set immediately whenever the RuneLite plugin pushes or imports offers (`refreshLiveBudget`) — a completed trade must not wait on the next scheduler tick to be reflected.
 
 ### 2.6.2 On-demand quote (`/api/quote/{item_id}`)
 
@@ -307,25 +307,27 @@ Without it, the parameters above are guesses.
 
 ## 8. Suggested stack
 
-Python 3.11+ · `httpx` (async fetch) · `numpy` · `scipy` (Theil–Sen via `scipy.stats.theilslopes`) · `rich` (table output) · `typer` (CLI).
+Go · standard library `net/http` (fetch + web server) · `modernc.org/sqlite` (pure Go, no cgo) · `gopkg.in/yaml.v3` · `github.com/spf13/cobra` (CLI). Numeric routines that would elsewhere come from numpy/scipy (Hampel filter, Theil–Sen, OU fit, weighted quantiles) are hand-written.
 
-Actual layout (post-rewrite, `plans/rewrite.md`):
+Actual layout (`plans/go-migration.md`):
 
 ```
-flip/
-  series.py      MarketSeries — dense NaN-filled 5m/1h grid + Hampel cleaning
-  estimators.py  simulate_flip (THE canonical event) + touch_within/round_trip
-                 (its vectorized equivalents) + pure stats (Wilson, ESS, OU, …)
-  evaluate.py    Evaluation/Quote/Check, the q-grid, sizing, allocate, hold advice
-  tax.py         all GE-tax data + arithmetic (one implementation)
-  api.py         wiki fetch + disk cache
-  store.py       market cache DB (five_minute only; coverage derived)
-  journal.py     journal DB: runs + suggestions (+ ge_offers/flip_overrides) + migration
-  grade.py       simulate_flip at run_ts + calibration (grouped by runs.semantics)
-  backtest.py    cycle loop over evaluate() + one simulate_flip(qty=…) per candidate
-  config.py      12-key operator YAML + code constants
-  cli.py         run / explain / collect / grade / backtest / migrate-journal / web
-  tradelog/      offers.py, matching.py (FIFO), web.py (POC) — open journal.db
+cmd/flip/
+  run.go, explain.go, collect.go, grade.go, backtest.go, web.go, pipeline.go, decode.go
+
+internal/
+  series/    MarketSeries — dense NaN-filled 5m/1h grid + Hampel cleaning
+  estimators/ SimulateFlip (THE canonical event) + TouchWithin/RoundTrip
+             (its vectorized equivalents) + pure stats (Wilson, ESS, OU, …)
+  evaluate/  Evaluation/Quote/Check, the q-grid, sizing, allocate, hold advice
+  taxes/     all GE-tax data + arithmetic (one implementation)
+  wiki/      wiki fetch + disk cache
+  store/     market cache DB (five_minute only; coverage derived)
+  journal/   journal DB: runs + suggestions (+ ge_offers/flip_overrides)
+  grade/     SimulateFlip at run_ts + calibration (grouped by runs.semantics)
+  backtest/  cycle loop over Evaluate() + one SimulateFlip(qty=…) per candidate
+  config/    13-key operator YAML + code constants
+  tradelog/  offers/, matching/ (FIFO), web/ — open journal.db
 ```
 
 The suggestion engine is built on ONE canonical flip event (`simulate_flip`);

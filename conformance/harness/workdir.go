@@ -1,9 +1,9 @@
 // Package harness provides the black-box conformance harness for the `flip`
 // CLI and `flip web` server: a fake wiki API, a per-test CWD sandbox, SQLite
 // seeders, subprocess execution, and fixture builders. Every helper here
-// treats both surfaces as black boxes -- exec + HTTP only, never a Python
-// import -- so the same suite runs unchanged against the Go rewrite by
-// pointing FLIP_BIN at the new binary.
+// treats both surfaces as black boxes -- exec + HTTP only, never a Go
+// import -- so the same suite runs unchanged against any binary by pointing
+// FLIP_BIN at it.
 package harness
 
 import (
@@ -15,7 +15,7 @@ import (
 	"testing"
 )
 
-// Holding mirrors flip/config.py's Holding dataclass: one operator-held
+// Holding mirrors internal/config's Holding struct: one operator-held
 // position the CLI advises on ("sell now?") alongside the shortlist.
 type Holding struct {
 	ID      int     `yaml:"id"`
@@ -23,10 +23,10 @@ type Holding struct {
 	AvgCost float64 `yaml:"avg_cost"`
 }
 
-// Config mirrors flip/config.py's OPERATOR_KEYS exactly -- the 13 keys a
+// Config mirrors internal/config's OPERATOR_KEYS exactly -- the 13 keys a
 // config.yaml may set. Do not add fields here that aren't in OPERATOR_KEYS;
-// every other strategy knob is a named code constant in its owning Python
-// module (root CLAUDE.md Rule 4) and has no YAML surface to test.
+// every other strategy knob is a named code constant in its owning Go
+// package (root CLAUDE.md Rule 4) and has no YAML surface to test.
 type Config struct {
 	AvailableGold    *int64    `yaml:"available_gold"`
 	NSlots           *int      `yaml:"n_slots"`
@@ -72,7 +72,7 @@ func (w *Workdir) DBPath() string { return w.Path("data", "market.db") }
 func (w *Workdir) JournalPath() string { return w.Path("data", "journal.db") }
 
 // CacheDir is the default location of the HTTP disk cache under this
-// workdir. cache_dir is NOT an operator config key (flip/config.py
+// workdir. cache_dir is NOT an operator config key (internal/config's
 // OPERATOR_KEYS), so the only way to isolate it between tests is CWD.
 func (w *Workdir) CacheDir() string { return w.Path(".cache") }
 

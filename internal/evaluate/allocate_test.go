@@ -48,8 +48,8 @@ func TestCapQuoteToBudgetRoundingBoundaries(t *testing.T) {
 	})
 
 	t.Run("budget_floors_toward_zero_not_away", func(t *testing.T) {
-		// budget=999, buy=100 -> Python's 999 // 100 == 9 (floor), and Go's
-		// int64 truncating division agrees here since both operands are
+		// budget=999, buy=100 -> floor(999/100) == 9, and Go's int64
+		// truncating division agrees here since both operands are
 		// non-negative (see CapQuoteToBudget's doc comment).
 		out := CapQuoteToBudget(ev, base, 999, cfg, nil)
 		if out == nil {

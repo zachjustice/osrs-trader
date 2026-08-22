@@ -1,12 +1,11 @@
 # conformance
 
-Black-box conformance suite for `flip` (the CLI) and `flip web` (the FastAPI
+Black-box acceptance suite for `flip` (the CLI) and `flip web` (its HTTP
 server). It execs a `flip` binary and speaks HTTP to a running server —
-never a Python import — so the same suite runs unchanged against the Go
-rewrite once one exists. It is the cross-language contract; `tests/` at the
-repo root stays the Python-only white-box suite and is not a rewrite gate.
+never a Go import — so it exercises the real binary a user would run,
+compiled fresh or prebuilt via `FLIP_BIN`.
 
-This is its own Go module, sibling to `flip/`. It has one dependency,
+This is its own Go module, sibling to `cmd/flip`. It has one dependency,
 `modernc.org/sqlite` (pure Go, no cgo), so `go test ./...` needs nothing
 beyond a Go toolchain.
 
@@ -14,23 +13,24 @@ beyond a Go toolchain.
 
 ```sh
 cd conformance
-go test ./...                       # FLIP_BIN defaults to "uv run flip"
-FLIP_BIN="./bin/flip" go test ./...  # point at the Go rewrite once it exists
+go test ./...                        # FLIP_BIN unset: builds cmd/flip to a temp binary once
+FLIP_BIN="../bin/flip" go test ./...  # point at a prebuilt binary instead
 go test ./... -count=1               # force re-run, no test cache
 go test ./... -run TestRunShortlist -count=5   # flake check
 ```
 
 `FLIP_BIN` is split on spaces, so a multi-word command works. When it is
-unset, `harness.flipBin()` doesn't just run `uv run flip` — every test
-execs the CLI with `cwd` set to a throwaway per-test `Workdir` (that
+unset, `harness.flipBin()` does NOT run `go run ./cmd/flip` per test --
+`go run <path>` resolves module context from the process's *current*
+working directory even when given an absolute package path, and every test
+here execs the CLI with `cwd` set to a throwaway per-test `Workdir` (that
 isolation, not shared with any other test, is what makes `./config.yaml`,
-`./data/*.db`, and `./.cache/` hermetic), and `uv run` alone only resolves a
-project from the *current* directory. So the default walks up from the test
-binary's own working directory to find the repo root (a directory
-containing both `pyproject.toml` and a `flip/` subdirectory) and runs
-`uv run --project <root> flip` — that flag makes `uv` resolve dependencies
-from the repo while leaving the subprocess's actual working directory
-exactly as set on `exec.Cmd.Dir`.
+`./data/*.db`, and `./.cache/` hermetic), so `go run` fails the moment cwd
+leaves the module. Instead, the first call to `flipBin()` walks up from the
+test binary's own working directory to find the repo root (a directory
+containing a `cmd/flip` subdirectory), runs `go build -o <tempfile>
+<root>/cmd/flip` once, and every test execs that same temp binary
+thereafter — memoized with `sync.OnceValue` for the whole test process.
 
 Every test gets a fresh temp CWD (`harness.NewWorkdir`), a fresh fake-wiki
 `httptest.Server` (`harness.NewFakeWiki`), and (via `Workdir.Env`) the
@@ -68,12 +68,11 @@ immediately as a wrong prefilter count and a blown golden.
   + trades.json), `FakeWiki` (httptest server serving `testdata/wiki/`, with
   fault-injection knobs), `Run`/`StartServer` (subprocess exec + HTTP
   client), `SeedMarket`/`SeedRuns`/`SeedSuggestions`/`SeedOffers`/
-  `SeedOverrides` (direct SQLite writes matching `flip/store.py` and
-  `flip/journal.py`'s DDL verbatim), `PluginOffer`/`PluginJSON`/`OfferRow`
-  (fixture builders ported from `tests/conftest.py`), and
-  `ApproxEqual`/`SameOrder`/`ParseCSV` (the parity assertions: ordering +
-  tolerance, never byte-equality — floating point differs legitimately
-  between Python and Go).
+  `SeedOverrides` (direct SQLite writes matching `internal/store` and
+  `internal/journal`'s DDL verbatim), `PluginOffer`/`PluginJSON`/`OfferRow`
+  (fixture builders), and `ApproxEqual`/`SameOrder`/`ParseCSV` (numeric
+  assertions with an epsilon rather than byte-equality, since quantile/
+  estimator arithmetic can legitimately differ in the last few bits).
 - `testdata/wiki/` — the recorded wiki-API corpus (`tools/capture`'s
   output). `mapping.json`, `latest.json`, `1h.json`,
   `timeseries/{id}-{5m,1h}.json`, `5m/{latest,<ts>}.json`, `meta.json`
@@ -86,12 +85,12 @@ immediately as a wrong prefilter count and a blown golden.
   `in_flight.json`, `malformed.json`, `partial_fill.json`) in the plugin's
   exact `{"trades":[{"id","name","h":{"sO":[...]}}]}` shape.
 - `testdata/golden/` — per-case expected shortlist/explain/grade JSON,
-  baselined against the Python implementation as each `*_test.go` file is
+  baselined against a known-good `flip` binary as each `*_test.go` file is
   written. Holds `run_shortlist.json` (unseeded market.db, exercising the
   prefilter's 1h single-snapshot fallback) and `run_shortlist_seeded.json`
   (market.db pre-loaded via `SeedMarket`, exercising the store-backed
   multi-hour persistence gate a real operator actually runs under); more get
-  added as cases are ported.
+  added as cases are written.
 - All `testdata/wiki/` JSON is stored **compact** (no indentation) — it is
   machine-captured and never hand-edited, and pretty-printing it cost ~1.9MB.
   `FakeWiki` serves these files as raw bytes, so formatting is invisible to
@@ -134,13 +133,14 @@ and body) rather than producing partial or fabricated fixture data.
 ## Re-baselining goldens
 
 Once `*_test.go` files exist and reference `testdata/golden/*.json`, baseline
-a golden by running the Python implementation (`FLIP_BIN="uv run flip"`,
-the default) and capturing its output for the case in question — e.g.:
+a golden by running the `flip` binary and capturing its output for the case
+in question — e.g.:
 
 ```sh
-uv run flip explain "Nature rune" --json > conformance/testdata/golden/explain_nature_rune.json
+go run ./cmd/flip explain "Nature rune" --json > conformance/testdata/golden/explain_nature_rune.json
 ```
 
 then commit the file. Numeric fields in a golden are compared with
-`harness.ApproxEqual` (an epsilon), never byte-equal, since the Go rewrite's
-quantile/estimator arithmetic will legitimately differ in the last few bits.
+`harness.ApproxEqual` (an epsilon), never byte-equal, since quantile/
+estimator arithmetic can legitimately differ in the last few bits between
+runs or platforms.

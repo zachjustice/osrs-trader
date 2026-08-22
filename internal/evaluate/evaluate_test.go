@@ -107,10 +107,10 @@ func (c evaluateFixtureCase) toConfig() *config.Config {
 }
 
 // TestEvaluateFullCheckTable runs Evaluate() over a spread of real-item and
-// synthetic-boundary scenarios (see gen_fixtures.py's gen_evaluate_cases for
-// how each was chosen: a real item that clears EVERY check, one that fails
-// min_profit at the real default floor, one whose /latest diverges from its
-// cleaned band, the no-snapshot/missing-snapshot/far-future staleness
+// synthetic-boundary scenarios (the fixture cases cover: a real item that
+// clears EVERY check, one that fails min_profit at the real default floor,
+// one whose /latest diverges from its cleaned band, the
+// no-snapshot/missing-snapshot/far-future staleness
 // states, a fully empty series, and a lenient-cfg flip of exactly one
 // check) and asserts the FULL check table -- every Check's name and
 // pass/fail, IN ORDER -- plus the underlying facts (half-life, drift,
@@ -145,7 +145,7 @@ func TestEvaluateFullCheckTable(t *testing.T) {
 			for i, ch := range got.Checks {
 				want := c.Output.Checks[i]
 				if ch.Name != want.Name {
-					t.Errorf("checks[%d].Name: got %q want %q (order must match Python exactly)", i, ch.Name, want.Name)
+					t.Errorf("checks[%d].Name: got %q want %q (check order must match the fixture exactly)", i, ch.Name, want.Name)
 				}
 				if ch.Passed != want.Passed {
 					t.Errorf("checks[%d] (%s).Passed: got %v want %v", i, ch.Name, ch.Passed, want.Passed)

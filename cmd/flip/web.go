@@ -20,7 +20,7 @@ import (
 // cliHooks implements tradelog/web.Hooks by closing over cmd/flip's own
 // fetch/evaluate pipeline -- see internal/tradelog/web's package doc
 // comment for why the dependency runs this direction (Hooks avoids an
-// import cycle the Python dodged with a function-local import).
+// import cycle).
 type cliHooks struct {
 	cfg         *config.Config
 	journalPath string

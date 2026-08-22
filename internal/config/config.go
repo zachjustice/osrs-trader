@@ -1,27 +1,25 @@
 // Package config is the operator configuration surface for the flip
 // engine.
 //
-// The Python rewrite (plans/rewrite.md, Phase 2) slimmed the operator
-// surface -- the set of keys a YAML file may set -- to a fixed list
-// (OperatorKeys). Rule 4 ("no new knobs", root CLAUDE.md "Config surface"):
-// every strategy value that used to be a tunable config key is now a named
-// code constant in its owning package (Hampel window/k in series, queue
-// share and the Wilson z in estimators, the q-grid and prefilter
-// thresholds in evaluate, the tax rate/cap/min-price in taxes, ...).
-// Changing any of them is a /tune action with a tuning/CHANGELOG.md entry,
-// not a config edit.
+// The operator surface -- the set of keys a YAML file may set -- is a
+// fixed list (OperatorKeys). Rule 4 ("no new knobs", root CLAUDE.md
+// "Config surface"): every strategy value is a named code constant in its
+// owning package (Hampel window/k in series, queue share and the Wilson z
+// in estimators, the q-grid and prefilter thresholds in evaluate, the tax
+// rate/cap/min-price in taxes, ...), never a tunable config key. Changing
+// any of them is a /tune action with a tuning/CHANGELOG.md entry, not a
+// config edit.
 //
 // LoadConfig, the operator entry point, enforces the slim surface: it
 // rejects unknown keys, AND it rejects known-REMOVED keys (RemovedKeys)
-// with a loud error naming where the value went, so a stale main-era
-// config.yaml (one still carrying `rho:` or `recency_half_life_hours:`)
-// fails fast instead of silently dropping operator intent.
+// with a loud error naming where the value went, so a stale config.yaml
+// (one still carrying `rho:` or `recency_half_life_hours:`) fails fast
+// instead of silently dropping operator intent.
 //
 // Config itself carries only the operator surface and infrastructure
-// plumbing (paths). The transitional compatibility fields the Python
-// module kept during its own multi-phase rewrite are gone: every one of
-// them is now a named constant in its owning package, or a value in
-// RemovedKeys pointing at where it went.
+// plumbing (paths). It carries no transitional compatibility fields: every
+// former config key is now either a named constant in its owning package,
+// or a value in RemovedKeys pointing at where it went.
 package config
 
 import (
@@ -34,7 +32,7 @@ import (
 )
 
 // Holding is one item the operator already holds, used by the SELL advice
-// table. It mirrors flip/config.py's Holding dataclass field-for-field.
+// table.
 type Holding struct {
 	ID      int     `yaml:"id"`
 	Qty     int     `yaml:"qty"`
@@ -71,36 +69,36 @@ var OperatorKeys = map[string]struct{}{
 // operator key that replaced it.
 var RemovedKeys = map[string]string{
 	"rho":                     "",
-	"recency_half_life_hours": "flip.evaluate.LEVEL_HALF_LIFE_H (levels only)",
-	"ou_sparse_min_mids":      "flip.evaluate.OU_SPARSE_MIN_MIDS",
-	"min_window_rows":         "flip.store (Phase 3 constant)",
+	"recency_half_life_hours": "internal/evaluate.LevelHalfLifeH (levels only)",
+	"ou_sparse_min_mids":      "internal/evaluate.OUSparseMinMids",
+	"min_window_rows":         "internal/store.MinWindowRows",
 	"max_position_frac":       "",
 	"cash_reserve_frac":       "",
-	"lookback_hours":          "flip.evaluate.LOOKBACK_HOURS",
-	"min_hourly_volume":       "flip.evaluate.MIN_HOURLY_VOLUME",
-	"min_hourly_edge_gp":      "flip.evaluate.MIN_HOURLY_EDGE_GP",
+	"lookback_hours":          "internal/evaluate.LookbackHours",
+	"min_hourly_volume":       "internal/evaluate.MinHourlyVolume",
+	"min_hourly_edge_gp":      "internal/evaluate.MinHourlyEdgeGP",
 	"min_edge":                "the operator key `min_net_margin` (net take-home margin, after tax)",
-	"participation":           "flip.estimators.QUEUE_SHARE (sizing) + REPLAY_FILL_RATE (replay)",
-	"impact_free_units":       "flip.evaluate.IMPACT_FREE_UNITS",
-	"q_grid":                  "flip.evaluate.Q_GRID",
-	"hampel_window":           "flip.series.HAMPEL_WINDOW",
-	"hampel_k":                "flip.series.HAMPEL_K",
-	"min_coverage":            "flip.evaluate.MIN_COVERAGE",
-	"max_staleness_min":       "flip.evaluate.MAX_STALENESS_MIN",
-	"max_bucket_volume_frac":  "flip.evaluate.MAX_BUCKET_VOLUME_FRAC",
-	"drift_guard_frac":        "flip.evaluate.DRIFT_GUARD_FRAC",
-	"drift_window_hours":      "flip.evaluate.DRIFT_WINDOW_HOURS",
+	"participation":           "internal/estimators.QueueShare (sizing) + ReplayFillRate (replay)",
+	"impact_free_units":       "internal/evaluate.ImpactFreeUnits",
+	"q_grid":                  "internal/evaluate.QGrid",
+	"hampel_window":           "internal/series.HampelWindow",
+	"hampel_k":                "internal/series.HampelK",
+	"min_coverage":            "internal/evaluate.MinCoverage",
+	"max_staleness_min":       "internal/evaluate.MaxStalenessMin",
+	"max_bucket_volume_frac":  "internal/evaluate.MaxBucketVolumeFrac",
+	"drift_guard_frac":        "internal/evaluate.DriftGuardFrac",
+	"drift_window_hours":      "internal/evaluate.DriftWindowHours",
 	"max_per_category":        "",
-	"tax_rate":                "flip.tax.TAX_RATE",
-	"tax_cap_per_item":        "flip.tax.TAX_CAP_PER_ITEM",
-	"tax_min_price":           "flip.tax.TAX_MIN_PRICE",
-	"tax_exempt_item_ids":     "flip.tax.DEFAULT_EXEMPT_IDS",
-	"max_prefilter_items":     "flip.evaluate.MAX_PREFILTER_ITEMS",
-	"backfill_hours":          "flip.store (Phase 3 constant)",
+	"tax_rate":                "internal/taxes.TaxRate",
+	"tax_cap_per_item":        "internal/taxes.TaxCapPerItem",
+	"tax_min_price":           "internal/taxes.TaxMinPrice",
+	"tax_exempt_item_ids":     "internal/taxes.DefaultExemptIDs",
+	"max_prefilter_items":     "internal/evaluate.MaxPrefilterItems",
+	"backfill_hours":          "cmd/flip's collectBackfillHours constant",
 }
 
 // Config is the operator configuration, resolved from YAML plus any CLI
-// overrides. Field defaults match flip/config.py's dataclass defaults.
+// overrides.
 type Config struct {
 	// -- operator surface (root CLAUDE.md "Config surface") -------------
 	AvailableGold    int64     `yaml:"available_gold"`
@@ -122,8 +120,8 @@ type Config struct {
 	Concurrency int    `yaml:"-"`
 }
 
-// Default returns a Config populated with the same defaults as
-// flip/config.py's Config dataclass.
+// Default returns a Config populated with this package's declared
+// defaults.
 func Default() Config {
 	return Config{
 		AvailableGold:    50_000_000,
@@ -146,8 +144,7 @@ func Default() Config {
 
 // Overrides are keyword overrides applied after YAML load, bypassing the
 // operator-surface check -- they are CLI plumbing (code), not operator
-// YAML, matching flip/config.py's load_config(**overrides) contract. A nil
-// field is left untouched, the same as a None keyword argument in Python.
+// YAML. A nil field is left untouched.
 type Overrides struct {
 	AvailableGold *int64
 	NSlots        *int
@@ -158,15 +155,13 @@ type Overrides struct {
 // applies non-nil overrides on top. It enforces the slim OperatorKeys
 // surface: an unknown key in the YAML fails, and a known-RemovedKeys key
 // fails with a message naming where the value went, so a stale
-// main-era config.yaml fails loudly rather than silently dropping intent.
+// config.yaml fails loudly rather than silently dropping intent.
 //
-// path == "" mirrors flip/config.py's `if path:` check (a falsy path skips
-// loading entirely and the defaults apply) -- callers that want "load
-// config.yaml if it exists, else defaults" must resolve that existence
-// check themselves and pass "" when there's nothing to load. An explicit
-// path that does not exist is a real error (os.ReadFile's error is
-// returned as-is), matching Python's Path(path).read_text() raising
-// FileNotFoundError.
+// path == "" skips loading entirely and the defaults apply -- callers that
+// want "load config.yaml if it exists, else defaults" must resolve that
+// existence check themselves and pass "" when there's nothing to load. An
+// explicit path that does not exist is a real error (os.ReadFile's error is
+// returned as-is).
 func LoadConfig(path string, overrides Overrides) (*Config, error) {
 	var raw map[string]yaml.Node
 	if path != "" {
@@ -221,15 +216,14 @@ func LoadConfig(path string, overrides Overrides) (*Config, error) {
 	}
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
-		return nil, fmt.Errorf("Unknown config keys: %s", pyListRepr(unknown))
+		return nil, fmt.Errorf("Unknown config keys: %s", quotedList(unknown))
 	}
 
 	cfg := Default()
 	if len(raw) > 0 {
 		// Re-marshal the validated node map and unmarshal it onto a
 		// pre-populated Config so keys absent from the YAML keep their
-		// defaults, exactly like flip/config.py's Config(**data) leaving
-		// unset dataclass fields at their declared defaults.
+		// declared defaults instead of zero-valuing them.
 		buf, err := yaml.Marshal(raw)
 		if err != nil {
 			return nil, fmt.Errorf("re-marshaling %s: %w", path, err)
@@ -252,10 +246,9 @@ func LoadConfig(path string, overrides Overrides) (*Config, error) {
 	return &cfg, nil
 }
 
-// pyListRepr formats a string slice the way Python's repr(sorted(x)) does
-// for a list of str, e.g. ["a", "b"] -> "['a', 'b']". Matches
-// flip/config.py's f"Unknown config keys: {sorted(unknown)}" formatting.
-func pyListRepr(items []string) string {
+// quotedList formats a string slice as a single-quoted, bracketed list,
+// e.g. ["a", "b"] -> "['a', 'b']", for the "Unknown config keys: ..." error.
+func quotedList(items []string) string {
 	quoted := make([]string, len(items))
 	for i, s := range items {
 		quoted[i] = "'" + s + "'"

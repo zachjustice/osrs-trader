@@ -41,9 +41,8 @@ func TestInsertWindowAndLoadItemSeries(t *testing.T) {
 }
 
 // TestInsertWindowReplacesStalePartialRow pins the "INSERT OR REPLACE, not
-// IGNORE" behavior the Python docstring calls out: a re-collect over an
-// existing (ts, item_id) heals a stale/partial row instead of keeping the
-// old truncated values.
+// IGNORE" behavior: a re-collect over an existing (ts, item_id) heals a
+// stale/partial row instead of keeping the old truncated values.
 func TestInsertWindowReplacesStalePartialRow(t *testing.T) {
 	s := newTestStore(t)
 
@@ -209,10 +208,10 @@ func TestDerivedCoverageSummaryEmpty(t *testing.T) {
 	}
 }
 
-// TestDerivedCoverageExcludesPhantomWindows pins divergence #8 from the
-// Python docstring: a window only counts as present if it has at least
-// MinWindowRows rows -- an empty/degenerate window must not inflate
-// window_count.
+// TestDerivedCoverageExcludesPhantomWindows pins the phantom-window
+// exclusion described in the package doc comment: a window only counts as
+// present if it has at least MinWindowRows rows -- an empty/degenerate
+// window must not inflate window_count.
 func TestDerivedCoverageSummary(t *testing.T) {
 	s := newTestStore(t)
 	// 3 consecutive buckets present (0, 300, 600); 3rd is skipped (900

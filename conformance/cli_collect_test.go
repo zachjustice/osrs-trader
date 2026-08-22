@@ -9,9 +9,9 @@ import (
 	"github.com/zachjustice/osrs-trader/conformance/harness"
 )
 
-// statusJSON mirrors cli.py's _status_to_json contract exactly (the plan's
-// "### CLI" case table): {first_ts,last_ts,windows,windows_expected,
-// coverage,rows,gaps_24h}.
+// statusJSON mirrors cmd/flip/collect.go's statusToJSON contract exactly
+// (the plan's "### CLI" case table): {first_ts,last_ts,windows,
+// windows_expected,coverage,rows,gaps_24h}.
 type statusJSON struct {
 	FirstTS         *int64  `json:"first_ts"`
 	LastTS          *int64  `json:"last_ts"`
@@ -24,8 +24,8 @@ type statusJSON struct {
 
 // TestCollectStatusEmptyDB: `collect --status --json` against a market.db
 // that has never been written to must report windows:0 with first_ts/
-// last_ts null, not error -- MarketStore.derived_coverage_summary()'s
-// documented empty-DB shape (flip/store.py). No network: --status never
+// last_ts null, not error -- Store.DerivedCoverageSummary()'s
+// documented empty-DB shape (internal/store). No network: --status never
 // fetches.
 func TestCollectStatusEmptyDB(t *testing.T) {
 	w := harness.NewWorkdir(t)
@@ -47,11 +47,11 @@ func TestCollectStatusEmptyDB(t *testing.T) {
 // TestCollectStatusSeededDB: seeding testdata/market/five_minute.jsonl
 // verbatim (73.8h of real captured 5m data, deliberately gap-y -- only
 // buckets with an actual trade were captured) must produce the exact
-// derived counts store.py computes: window_count/expected_window_count/
-// coverage/row_count/gaps_24h. These numbers were captured once against the
-// real Python implementation (see the comment on ApproxEqual below) and are
-// pinned here as the golden -- any change to derived_coverage_summary's
-// arithmetic should show up as a diff here.
+// derived counts internal/store computes: window_count/expected_window_count/
+// coverage/row_count/gaps_24h. These numbers were captured once against a
+// known-good run (see the comment on ApproxEqual below) and are pinned here
+// as the golden -- any change to DerivedCoverageSummary's arithmetic should
+// show up as a diff here.
 func TestCollectStatusSeededDB(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
@@ -60,8 +60,8 @@ func TestCollectStatusSeededDB(t *testing.T) {
 
 	// FLIP_NOW pinned to the fixture's capture instant (testdata/wiki/meta.json
 	// captured_at) so gaps_24h (a fixed last-24h-from-now window) lands on the
-	// same real numbers baselined against Python -- collect --status is
-	// otherwise now-independent except for that window.
+	// same baselined numbers -- collect --status is otherwise
+	// now-independent except for that window.
 	res := w.MustRun(t, "", 1787273002, "collect", "--status", "--json")
 	var got statusJSON
 	if err := json.Unmarshal([]byte(res.Stdout), &got); err != nil {
@@ -76,8 +76,8 @@ func TestCollectStatusSeededDB(t *testing.T) {
 	if got.Rows != int64(len(rows)) {
 		t.Errorf("rows: got %d, want %d (every seeded row, min_rows=1)", got.Rows, len(rows))
 	}
-	// window_count/coverage baselined against the real Python run at HEAD
-	// (see the comment atop this file on re-baselining).
+	// window_count/coverage baselined at HEAD (see the comment atop this
+	// file on re-baselining).
 	if got.Windows != 730 {
 		t.Errorf("windows: got %d, want 730 (baselined)", got.Windows)
 	}
@@ -126,8 +126,8 @@ func TestCollectStatusStrict(t *testing.T) {
 }
 
 // TestCollectStrictWithoutStatus: --strict is documented to only mean
-// anything alongside --status (cli.py's `collect` command checks
-// `if strict and summary["gaps_24h"] > 0` INSIDE the `if status:` branch --
+// anything alongside --status (cmd/flip/collect.go's `collect` command
+// checks `if strict && summary.Gaps24h > 0` INSIDE the status branch --
 // bare --strict never reaches that check at all). Passing it without
 // --status must be silently ignored, not an error and not a gate -- assert
 // this by using a fresh (gap-full) empty DB and a live collect, which would
@@ -143,8 +143,8 @@ func TestCollectStrictWithoutStatus(t *testing.T) {
 }
 
 // TestCollectInsertsLatestWindow: a live `collect` (no --status) against the
-// fake wiki inserts the bucket at now//300*300 - 300 (cli.py's
-// latest_completed_window -- ALWAYS the bucket before "now"'s own, since the
+// fake wiki inserts the bucket at now//300*300 - 300 (cmd/flip/collect.go's
+// latestCompletedWindow -- ALWAYS the bucket before "now"'s own, since the
 // wiki may not have finalized the current one yet), and is idempotent: a
 // second run with the same FLIP_NOW must not duplicate rows (insert_window
 // upserts by (ts,item_id) PK).
@@ -179,8 +179,8 @@ func TestCollectInsertsLatestWindow(t *testing.T) {
 
 // TestCollectBackfillsGaps: seeding a DB missing several windows just before
 // "now" and then running a live `collect` must fill those gaps -- the
-// derived_missing_windows scan cli.py's `_collect` runs before fetching the
-// latest window.
+// DerivedMissingWindows scan cmd/flip/collect.go's `runCollect` runs before
+// fetching the latest window.
 func TestCollectBackfillsGaps(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
@@ -225,10 +225,12 @@ func TestCollectBackfillsGaps(t *testing.T) {
 }
 
 // TestCollectDegradedWindowNotInserted: an empty/degraded /5m response (rows
-// below MIN_WINDOW_ROWS) must NOT be inserted -- store.py's divergence #8
-// leaves it for re-collection rather than freezing a phantom empty window.
-// We degrade the LATEST window (the one `_collect` always fetches
-// explicitly) since that's the simplest single-window path to exercise.
+// below MinWindowRows) must NOT be inserted -- internal/store's derived
+// coverage approach (no separate collected_windows bookkeeping table, see
+// store.go's package doc) leaves it for re-collection rather than freezing a
+// phantom empty window. We degrade the LATEST window (the one `runCollect`
+// always fetches explicitly) since that's the simplest single-window path to
+// exercise.
 func TestCollectDegradedWindowNotInserted(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
@@ -251,9 +253,9 @@ func TestCollectDegradedWindowNotInserted(t *testing.T) {
 }
 
 // TestCollectLatestFetchFails: a hard failure fetching the LATEST window
-// (after the 3x retry) must exit 1 -- cli.py's `_collect` re-raises
-// typer.Exit(1) on that specific fetch, unlike a GAP fetch failure (which is
-// swallowed with a yellow warning and the collect continues). This costs
+// (after the 3x retry) must exit 1 -- cmd/flip/collect.go's `runCollect`
+// returns errExitOne on that specific fetch, unlike a GAP fetch failure
+// (which is logged with a warning and the collect continues). This costs
 // ~4.5s of real wall-clock time (3 retries at 1.5s/3s) so it gets its own
 // test rather than sharing a fixture with the fast-path cases above.
 func TestCollectLatestFetchFails(t *testing.T) {
@@ -277,7 +279,7 @@ func TestCollectLatestFetchFails(t *testing.T) {
 	if !(strings.Contains(msg, "latest") && strings.Contains(msg, "window") && strings.Contains(msg, "fail")) {
 		t.Errorf("expected a 'latest window fetch failed' style message on stdout, got:\n%s", res.Stdout)
 	}
-	// Sanity: the retry cost actually happened (client.py retries 3x at
+	// Sanity: the retry cost actually happened (internal/wiki retries 3x at
 	// 1.5s/3s -- roughly 4.5s minimum). A near-instant failure here would mean
 	// the fake wiki's fault injection isn't being hit the way the real API's
 	// transient 500s are.

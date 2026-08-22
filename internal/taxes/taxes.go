@@ -1,11 +1,8 @@
 // Package taxes is the single source of truth for the Grand Exchange
 // sell-tax rule set, its arithmetic, and its exemptions.
 //
-// The Python rewrite (plans/rewrite.md, Phase 2) unified all tax data and
-// arithmetic into one module (flip/tax.py) so the suggestion engine
-// (`flip run`) and the web P/L (`flip web`) agree on all of it; this
-// package is that module's Go counterpart, and GeTax's arithmetic mirrors
-// flip/tax.py's ge_tax body exactly.
+// All tax data and arithmetic live in this one package so the suggestion
+// engine (`flip run`) and the web P/L (`flip web`) agree on all of it.
 //
 // GE tax rules (researched against the OSRS Wiki): as of 2025-05-29 the
 // Grand Exchange sell tax is 2%. The wiki states the tax "applies
@@ -26,12 +23,11 @@
 // price=49, qty=1000, per-unit flooring gives floor(49*0.02)=0 tax per unit
 // (49 is below the 50gp floor anyway, so genuinely 0), while flooring a lot
 // total would floor(49*1000*0.02)=980, a nonzero answer for a transaction
-// that should owe no tax at all. GeTax follows flip/tax.py exactly: it
-// multiplies price by the float rate, then truncates toward zero with a
-// plain int conversion (Go's int(float64) and Python's int() both truncate
-// toward zero, and prices/quantities here are never negative, so
-// truncation and floor agree) -- PER UNIT, before any multiplication by
-// qty. Callers must never floor a lot total directly.
+// that should owe no tax at all. GeTax multiplies price by the float rate,
+// then truncates toward zero with a plain int conversion (prices/quantities
+// here are never negative, so truncation and floor agree) -- PER UNIT,
+// before any multiplication by qty. Callers must never floor a lot total
+// directly.
 //
 // Exemptions: a handful of item types are fully tax-exempt (bonds, low-tier
 // arrows/darts, mind runes, cheap food, basic teleports/jewelry/tools). They
@@ -111,9 +107,9 @@ const (
 // down, capped, with exemptions applied by item id. exemptIDs may be nil,
 // in which case DefaultExemptIDs is used.
 //
-// Ported verbatim (arithmetically) from flip/tax.py's ge_tax: flooring and
-// the 5M cap are both PER UNIT, matching the wiki -- callers must multiply
-// this by qty themselves for a lot total, never floor a lot total directly.
+// Flooring and the 5M cap are both PER UNIT, matching the wiki -- callers
+// must multiply this by qty themselves for a lot total, never floor a lot
+// total directly.
 func GeTax(sellPrice, itemID int, taxRate float64, taxCap, taxMinPrice int, exemptIDs map[int]struct{}) int {
 	if exemptIDs == nil {
 		exemptIDs = DefaultExemptIDs

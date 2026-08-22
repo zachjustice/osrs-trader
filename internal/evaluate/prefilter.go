@@ -69,9 +69,9 @@ type hourGateResult struct {
 
 // hourGate evaluates one hour's VWAP levels against the prefilter gates.
 // high/low are the ask/bid VWAP for the hour (either may be nil, or zero,
-// when that side did not trade — matching the Python's falsy `not high`/
-// `not low` check, which treats 0.0 the same as None). A one-sided or
-// non-positive hour is untradeable and never passes. Identical to the
+// when that side did not trade -- a zero VWAP is treated the same as no
+// VWAP at all). A one-sided or non-positive hour is untradeable and never
+// passes. Identical to the
 // single-snapshot prefilter's own gate (volume >= MinHourlyVolume,
 // edge-flow >= MinHourlyEdgeGP, net margin >= cfg.MinNetMargin), factored
 // out so it can be applied per hour to measure persistence.
@@ -149,17 +149,16 @@ func multiHourGate(rows []store.HourlyMetric, cfg *config.Config, taxRate float6
 // one") for the multi-hour-vs-single-snapshot selection rule.
 //
 // hstore may be nil, in which case every item falls back to the
-// single-snapshot gate (matching the Python's store=None path — `flip
-// explain`, tests, a cold DB). now is unix seconds; pass clock.Now().
+// single-snapshot gate (`flip explain`, tests, a cold DB all take this
+// path). now is unix seconds; pass clock.Now().
 //
 // The returned slice is sorted by EdgeFlow descending and truncated to
 // MaxPrefilterItems, using a STABLE sort with no additional tie-break: on
-// an edge_flow tie, survivors keep their relative order from `mapping`,
-// exactly matching the Python reference's stable list.sort. Do not add an
-// item-ID tie-break here — the Python's own list.sort ties on input order,
-// which is NOT item-ID order (the wiki mapping is not id-sorted), so an
-// ID-based tie-break would silently diverge from the reference on any
-// input where mapping order and ID order disagree.
+// an edge_flow tie, survivors keep their relative order from `mapping`. Do
+// not add an item-ID tie-break here — ties break on input order, which is
+// NOT item-ID order (the wiki mapping is not id-sorted), so an ID-based
+// tie-break would silently change which items survive the truncation
+// whenever mapping order and ID order disagree.
 func Prefilter(mapping []MappingItem, oneHour map[int64]OneHourSnapshot, cfg *config.Config, hstore MarketStore, now float64) ([]PrefilterItem, error) {
 	blacklist := make(map[int64]struct{}, len(cfg.BlacklistIDs))
 	for _, id := range cfg.BlacklistIDs {

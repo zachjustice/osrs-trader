@@ -10,15 +10,15 @@ import (
 // TestQuote503WithoutConfig documents a case from the plan's API case table
 // that this suite CANNOT exercise as a black box, and why.
 //
-// flip/tradelog/web.py's `create_app(cfg=None)` does return 503 from
-// /api/quote (see tests/test_web_quote.py::test_quote_503_without_cfg), but
-// that code path is only reachable by calling create_app directly with
-// cfg=None -- a white-box Python call this suite must never make. The real
-// `flip web` CLI command (flip/cli.py's `web()`) ALWAYS resolves a Config
-// via `_config(config, None, None, None)` before calling create_app, and
-// `_config`/`load_config` either return a real Config or raise (crashing
-// the process with a nonzero exit, never starting a server) -- there is no
-// CLI flag or config state that leaves `cfg` None while still serving
+// internal/tradelog/web's `NewServer` with a nil Hooks does return 503 from
+// /api/quote (see the Hooks doc comment in shortlist.go), but that code path
+// is only reachable by constructing a Server directly with nil Hooks -- a
+// white-box Go call this suite must never make. The real `flip web` CLI
+// command (cmd/flip/web.go's `newWebCmd`) ALWAYS resolves a Config via
+// `resolveConfig` before constructing the Server/Hooks, and `resolveConfig`/
+// `config.LoadConfig` either return a real Config or fail (crashing the
+// process with a nonzero exit, never starting a server) -- there is no
+// CLI flag or config state that leaves `Hooks` nil while still serving
 // requests. So a real `flip web` subprocess can never produce this 503;
 // it is not a harness bug, just a case the CLI's own contract makes
 // unreachable from outside. Left as a documented skip rather than deleted,

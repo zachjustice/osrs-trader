@@ -12,8 +12,8 @@ import (
 
 const runNow = 1787273002.0 // testdata/wiki/meta.json captured_at
 
-// runJSONLive mirrors `run --json`'s "live" object (cli.py's
-// `_live_summary_to_json`) -- nil when --live wasn't passed.
+// runJSONLive mirrors `run --json`'s "live" object (run.go's
+// `liveSummaryToJSON`) -- nil when --live wasn't passed.
 type runJSONLive struct {
 	OpenOffers     int   `json:"open_offers"`
 	CommittedGold  int64 `json:"committed_gold"`
@@ -22,7 +22,7 @@ type runJSONLive struct {
 }
 
 // runJSONRow mirrors one entry of `run --json`'s "shortlist" array
-// (cli.py's `_shortlist_row_to_json`).
+// (run.go's `shortlistRowToJSON`).
 type runJSONRow struct {
 	ItemID    int      `json:"item_id"`
 	Name      string   `json:"name"`
@@ -39,11 +39,11 @@ type runJSONRow struct {
 	Q         float64  `json:"q"`
 }
 
-// runJSONOut mirrors the top-level object `run --json` prints (cli.py's
-// `_run_to_json`): evaluated/passed counts, the live budget summary (nil
+// runJSONOut mirrors the top-level object `run --json` prints (run.go's
+// `runToJSON`): evaluated/passed counts, the live budget summary (nil
 // outside --live), the shortlist rows, and the journaled run_id (nil when
 // --no-journal or nothing journaled).
-// runJSONHolding mirrors cli.py's _sell_advice_to_json contract -- the
+// runJSONHolding mirrors run.go's sellAdviceToJSON contract -- the
 // machine-readable twin of the "SELL — held positions" table.
 type runJSONHolding struct {
 	ItemID     int     `json:"item_id"`
@@ -82,8 +82,8 @@ func parseRunJSON(t *testing.T, stdout string) runJSONOut {
 // (50,000 min_profit_per_slot), `flip run` shows nothing here -- but NOT
 // because every item fails the `min_profit` check inside evaluate(): running
 // every fixture item through `flip explain --json` at the same defaults
-// (verified by hand against the real Python impl) shows only 35/52 reject
-// there as their FIRST failing check, 9/52 reject earlier on `positive_net`,
+// (verified by hand) shows only 35/52 reject there as their FIRST failing
+// check, 9/52 reject earlier on `positive_net`,
 // 3/52 on `mean_reversion`, 2/52 on `divergence`, and 3/52 pass every
 // evaluate() check outright. What actually empties `flip run`'s shortlist
 // at defaults is the PREFILTER (the cheap first check evaluate() never even
@@ -102,8 +102,8 @@ func runBaseCfg() harness.Config {
 	return harness.Config{MinProfitPerSlot: &minProfit, MinNetMargin: &minMargin}
 }
 
-// The 22 columns `flip run --csv` writes, exact names and order (cli.py's
-// `run` command, the `w.writerow([...])` header under `if csv_out:`).
+// The 22 columns `flip run --csv` writes, exact names and order
+// (run.go's `writeRunCSV` header).
 var wantRunCSVHeader = []string{
 	"item", "id", "buy", "sell", "qty", "full_flow", "capital", "net_unit",
 	"e_profit", "score", "hold_h", "slot_hours",
@@ -138,9 +138,10 @@ func TestRunCSVHeader(t *testing.T) {
 
 // TestRunShortlistInvariants: rows sorted descending by score, len bounded
 // by shortlist_size, and capital == buy*qty for every row -- structural
-// invariants the Go rewrite must hold regardless of its own quantile/
-// estimator internals (which will legitimately differ from Python's -- see
-// the golden test below for the ordering+tolerance parity bar instead).
+// invariants that must hold regardless of the quantile/estimator
+// internals' exact numeric output (which can legitimately differ in the
+// last few bits depending on evaluation order -- see the golden test below
+// for the ordering+tolerance bar instead).
 func TestRunShortlistInvariants(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
@@ -199,8 +200,8 @@ type runGolden struct {
 // quantile/Wilson-LCB arithmetic will legitimately diverge in the last few
 // digits. seedRows, if non-nil, is written into market.db via w.SeedMarket
 // BEFORE `flip run` executes -- this is what routes the prefilter onto
-// evaluate.py's store-backed multi-hour persistence gate (`_multi_hour_gate`)
-// instead of the thin single-snapshot fallback (`_one_hour_gate`); see
+// internal/evaluate's store-backed multi-hour persistence gate (`multiHourGate`)
+// instead of the thin single-snapshot fallback (`oneHourGate`); see
 // TestRunShortlistGolden vs TestRunShortlistGoldenSeeded below. wantPrefilter
 // is asserted verbatim against the "Prefilter: N items → M" status line --
 // the one line that proves WHICH gate ran, since a Go port implementing only
@@ -262,22 +263,23 @@ func runGoldenCase(t *testing.T, goldenPath string, cfg harness.Config, seedRows
 
 // TestRunShortlistGolden is the UNSEEDED golden case: no test workdir seeds
 // market.db, so every item's history in the store is empty and the
-// prefilter falls back to evaluate.py's single-snapshot `_one_hour_gate` for
+// prefilter falls back to internal/evaluate's single-snapshot `oneHourGate` for
 // all 52 items (see runBaseCfg's doc comment). This is NOT the gate a real
 // operator runs under -- see TestRunShortlistGoldenSeeded for that -- but it
 // stays as its own pinned case because `flip explain` and other one-shot
 // paths that never see a populated store hit exactly this fallback.
 //
 // HAZARD (review Change 8): all four golden rows have distinct scores and
-// none of the 200-item MAX_PREFILTER_ITEMS truncation is exercised by this
-// 52-item fixture, so Python's stable sort (`picked.sort(key=score,
-// reverse=True)`, itself breaking ties on the prefilter's own stable
-// `edge_flow` sort) is never actually observed here. Go's `sort.Slice` is
-// NOT stable and Go map iteration order is randomized, so a real market (the
+// none of the 200-item MaxPrefilterItems truncation is exercised by this
+// 52-item fixture, so the stable sort in internal/evaluate/allocate.go
+// (`sort.SliceStable(picked, ...)`, itself breaking ties on the prefilter's
+// own stable `edge_flow` sort in prefilter.go) is never actually observed
+// here. Go map iteration order is randomized, so a real market (the
 // prefilter routinely admits >200 candidates and cheap items tie at
-// identical rounded prices) could see the Go rewrite pick a different admit
-// set / order at a tie than Python does, with nothing in this suite to catch
-// it. Fixing this needs either fixture items that genuinely tie in score (not
+// identical rounded prices) could see a differently-ordered admit set /
+// pick at a tie if the stability were ever accidentally dropped, with
+// nothing in this suite to catch it. Fixing this needs either fixture items
+// that genuinely tie in score (not
 // achievable from the existing captured wiki fixture without hand-editing
 // prices in testdata/wiki, which risks invalidating every other golden that
 // shares that fixture) or new harness support for injecting a controlled
@@ -290,9 +292,9 @@ func TestRunShortlistGolden(t *testing.T) {
 
 // TestRunShortlistGoldenSeeded is the SEEDED golden case (review Change 1):
 // market.db is pre-loaded with the full testdata/market/five_minute.jsonl
-// corpus (~74h, well over PREFILTER_MIN_HISTORY_HOURS=24h) before `flip run`
-// executes, so the prefilter routes every item through evaluate.py's
-// store-backed multi-hour persistence gate (`_multi_hour_gate`) instead of
+// corpus (~74h, well over PrefilterMinHistoryHours=24h) before `flip run`
+// executes, so the prefilter routes every item through internal/evaluate's
+// store-backed multi-hour persistence gate (`multiHourGate`) instead of
 // the thin single-snapshot fallback the unseeded golden above exercises.
 // This is the gate a real operator actually runs under (they always have at
 // least a week of collected history) -- and it admits a 5th item (Mind rune,
@@ -305,7 +307,7 @@ func TestRunShortlistGoldenSeeded(t *testing.T) {
 }
 
 // TestRunPrefilterFallbackBelowHistoryFloor pins the multi-hour/1h fallback
-// BOUNDARY itself (evaluate.py's PREFILTER_MIN_HISTORY_HOURS=24): seeding
+// BOUNDARY itself (internal/evaluate's PrefilterMinHistoryHours=24): seeding
 // market.db with only the most recent 12h of the same corpus
 // TestRunShortlistGoldenSeeded seeds in full must NOT be enough history to
 // route onto the multi-hour gate, so the result must be indistinguishable
@@ -329,8 +331,8 @@ func TestRunPrefilterFallbackBelowHistoryFloor(t *testing.T) {
 }
 
 // TestRunMinNetMarginDropsThinMargin: min_net_margin (review Change 3) is an
-// operator-config prefilter input (`_hour_gate`'s `margin >= cfg.
-// min_net_margin` term, flip/evaluate.py) that every OTHER run-producing
+// operator-config prefilter input (`hourGate`'s `margin >= cfg.
+// MinNetMargin` term, internal/evaluate/prefilter.go) that every OTHER run-producing
 // test in this suite sets to 0, so nothing exercises it actually filtering
 // anything. Raising it to 0.01 (1% after-tax take-home per unit) drops
 // Zulrah's scales (12934, net_unit=2 on a buy price of 160 -> ~1.25% margin,
@@ -367,11 +369,11 @@ func TestRunMinNetMarginDropsThinMargin(t *testing.T) {
 
 // TestRunTimeseriesFailureDropsOnlyThatItem: the most likely real-world
 // upstream fault is the wiki flaking on ONE item, not the whole API going
-// down. flip/api.py's fetch_all_timeseries fetches "5m"+"1h" per item
-// concurrently and catches httpx.HTTPError PER ITEM (`one()`, api.py:120-127)
-// -- a failing item is simply dropped from the returned dict, never raised
-// up to fail the whole gather/run. A port that lets one item's error
-// propagate out of fetch_all_timeseries would kill `flip run` entirely
+// down. internal/wiki's FetchAllTimeseries fetches "5m"+"1h" per item
+// concurrently and catches a fetch error PER ITEM (its `worker` closure,
+// wiki.go) -- a failing item is simply dropped from the returned map, never
+// raised up to fail the whole gather/run. A port that lets one item's error
+// propagate out of FetchAllTimeseries would kill `flip run` entirely
 // whenever the API hiccups on a single item, which -- unlike a wholesale
 // API outage -- is the kind of fault an operator would hit routinely.
 //
@@ -490,8 +492,8 @@ func TestRunHugeMinProfitNoItemsPass(t *testing.T) {
 // TestRunJournaling: `flip run` (journal on by default) writes exactly one
 // `runs` row (git_sha, semantics, config_json) and journals only the top
 // `n_slots` suggestions -- FEWER than the printed shortlist table when
-// shortlist_size > n_slots (cli.py: `journaled = shortlist_pairs[:
-// cfg.n_slots]`), since the operator can only actually run n_slots trades at
+// shortlist_size > n_slots (run.go: `journaled := result.Picks[:
+// cfg.NSlots]`), since the operator can only actually run n_slots trades at
 // once even though the browse table shows more candidates. --no-journal
 // must write nothing at all.
 func TestRunJournaling(t *testing.T) {
@@ -544,18 +546,19 @@ func TestRunJournaling(t *testing.T) {
 	}
 }
 
-// TestRunJournalSuggestionsMatchCSV round-trips the writer (journal.py's
-// `insert_suggestions`, fed by cli.py's `run` command) against the reader
+// TestRunJournalSuggestionsMatchCSV round-trips the writer (internal/journal's
+// `InsertSuggestions`, fed by run.go's `run` command) against the reader
 // (a raw SELECT on `suggestions`) by cross-checking BOTH against a THIRD,
 // independent rendering of the exact same shortlist: `--csv`. Every other
 // test in this file either checks row COUNTS (TestRunJournaling) or checks
 // the CSV in isolation (TestRunCSVHeader) -- nothing compares a journaled
 // row's VALUES to anything, so a port that writes buy_price where
 // sell_price belongs (or any other column transposition among the row's 18
-// fields, flip/journal.py:57) would pass both today. `--csv` and
-// journaling both come from the SAME `shortlist_pairs` in the SAME `flip
-// run` invocation (cli.py: the csv writerow and the journaled-suggestion
-// dict are built from the same `(ev, q)` pairs), so this is a same-process,
+// fields, internal/journal/journal.go's `suggestions` table) would pass
+// both today. `--csv` and journaling both come from the SAME `result.Picks`
+// in the SAME `flip run` invocation (run.go: the csv writer and the
+// journaled-suggestion rows are built from the same `evaluate.Pick` values),
+// so this is a same-process,
 // same-data comparison, not two separate runs that could drift for
 // unrelated reasons.
 //
@@ -743,8 +746,8 @@ func TestRunLiveTerminalStatesNotOpen(t *testing.T) {
 
 // TestRunLiveStalePerSlotHistorySuperseded: a physical GE slot holds one
 // offer at a time, but a missed EMPTY transition can leave an OLD uuid's row
-// stuck at a non-terminal state forever in the offer history. cli.py's
-// `_live_remaining` keeps only the LATEST row per slot number (offers sorted
+// stuck at a non-terminal state forever in the offer history. pipeline.go's
+// `liveRemaining` keeps only the LATEST row per slot number (offers sorted
 // newest-first) and judges openness from that one row alone -- so a stale
 // BUYING row in slot 0, superseded by a later terminal SOLD row also in slot
 // 0, must NOT count as an open offer.
@@ -781,8 +784,8 @@ func TestRunLiveStalePerSlotHistorySuperseded(t *testing.T) {
 // produce "No GE slots free" and exit 0 (an expected outcome, not an
 // error) -- and critically, `run --live` must exit BEFORE spending time
 // fetching/scoring the market at all once it knows no slot is free
-// (cli.py's `run` command checks `remaining_slots == 0` right after
-// `_live_remaining` and exits before `_run_pipeline`).
+// (run.go's `run` command checks `rs == 0` right after
+// `liveRemaining` and exits before `runPipeline`).
 func TestRunLiveAllSlotsBusy(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
@@ -825,11 +828,11 @@ func TestRunLiveAllSlotsBusy(t *testing.T) {
 }
 
 // TestRunHoldingsAdvice pins the `holdings` operator key and the SELL-advice
-// path (evaluate.py's advise_holding), which had no coverage at all: a Go
-// port that ignored `holdings` entirely, or never emitted the "SELL — held
-// positions" table, passed the whole suite.
+// path (internal/evaluate's AdviseHolding), which had no coverage at all: a
+// Go port that ignored `holdings` entirely, or never emitted the "SELL —
+// held positions" table, passed the whole suite.
 //
-// The two positions are chosen so `underwater` DISCRIMINATES. advise_holding
+// The two positions are chosen so `underwater` DISCRIMINATES. AdviseHolding
 // sets underwater = net_unit < avg_cost, so the assertion is only meaningful
 // with one position on each side of that line:
 //   - 561 Nature rune at avg_cost 1gp: net_unit lands ~147, so 147 < 1 is

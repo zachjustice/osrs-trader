@@ -7,10 +7,11 @@ import (
 	"testing"
 )
 
-// epsilon is the relative tolerance used for all parity comparisons in this
-// package. series.py is plain arithmetic and medians, so Go is expected to
-// agree with Python to 1e-9 relative error throughout — no quantile or
-// slope math lives here (that starts in internal/estimators).
+// epsilon is the relative tolerance used for all fixture comparisons in
+// this package. This package is plain arithmetic and medians, so results
+// are expected to agree with the fixtures to 1e-9 relative error throughout
+// — no quantile or slope math lives here (that starts in
+// internal/estimators).
 const epsilon = 1e-9
 
 // nf is a nullable float64 that decodes a JSON `null` as math.NaN(), used
@@ -38,7 +39,7 @@ func toF64Slice(in []nf) []float64 {
 	return out
 }
 
-// seriesFixture mirrors gen_fixtures.py's series_to_dict output.
+// seriesFixture mirrors a MarketSeries's fields as JSON.
 type seriesFixture struct {
 	Start   int64 `json:"start"`
 	BucketS int64 `json:"bucket_s"`

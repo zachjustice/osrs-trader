@@ -98,8 +98,7 @@ type Result struct {
 	MaxDrawdown    float64
 
 	// HasBuyTouch is false when no cycle ever chose a candidate — the
-	// calibration fields below are meaningless in that case (mirrors the
-	// Python reference's `if real_b:` guard around this whole line).
+	// calibration fields below are meaningless in that case.
 	HasBuyTouch  bool
 	PredBuyTouch float64
 	RealBuyTouch float64
@@ -127,9 +126,8 @@ type Result struct {
 // InsufficientDataError reports a well-formed backtest request that simply
 // does not have enough historical data to run even one replay cycle — an
 // expected "not enough data yet" outcome, not a program error. A caller
-// (the future `flip backtest` command) should print Error() and exit
-// cleanly, matching the Python reference's console.print-and-return for
-// this path rather than its typer.Exit(1) error path.
+// should print Error() and exit cleanly (exit code 0), not treat this as a
+// failure.
 type InsufficientDataError struct{ msg string }
 
 func (e *InsufficientDataError) Error() string { return e.msg }
@@ -140,13 +138,11 @@ func (e *InsufficientDataError) Error() string { return e.msg }
 // fixed DB snapshot). trace additionally collects a TraceLine per chosen
 // candidate.
 //
-// Any Source value other than SourceDB replays via the API — matching
-// flip/backtest.py's run_backtest(source: str = "api"), which treats
-// source=="db" as the only branch and defaults every other value
-// (including an already-validated "api") to the API path. Validating that
-// a caller-supplied --source flag is actually "api" or "db" is the CLI
-// edge's job (flip/cli.py's own check, ported separately), not this
-// package's.
+// Any Source value other than SourceDB replays via the API -- source=="db"
+// is the only branch, and every other value (including an
+// already-validated "api") defaults to the API path. Validating that a
+// caller-supplied --source flag is actually "api" or "db" is the CLI
+// edge's job, not this package's.
 func Run(ctx context.Context, cfg *config.Config, source Source, topN int, endTS *int64, trace bool) (*Result, error) {
 	if source == SourceDB {
 		return runDB(ctx, cfg, topN, endTS, trace)

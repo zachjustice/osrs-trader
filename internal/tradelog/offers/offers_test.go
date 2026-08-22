@@ -201,8 +201,7 @@ func TestAlreadyNotifiedAndMarkNotified(t *testing.T) {
 	}
 }
 
-// TestUpsertOffersEmptyIsNoop pins upsert_offers([]) -> 0, no error, matching
-// Python's `if not offers: return 0` short-circuit.
+// TestUpsertOffersEmptyIsNoop pins UpsertOffers(nil) -> 0, no error.
 func TestUpsertOffersEmptyIsNoop(t *testing.T) {
 	store := newStore(t)
 	n, err := store.UpsertOffers(nil, 100)

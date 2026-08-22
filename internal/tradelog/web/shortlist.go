@@ -11,9 +11,9 @@ import (
 )
 
 // LiveRemainingSummary is the caller-visible half of cmd/flip's
-// _live_remaining (flip/cli.py): the trailing-4h buy-limit consumption per
-// item, plus the count of GE offers currently open. Server never needs
-// _live_remaining's committed_gold/remaining_gold/remaining_slots return
+// liveRemaining: the trailing-4h buy-limit consumption per item, plus the
+// count of GE offers currently open. Server never needs
+// liveRemaining's committed-gold/remaining-gold/remaining-slots return
 // values directly (Hooks.LiveRemaining returns those as its own first two
 // results instead), only what's needed to reproduce
 // /api/quote's/live-shortlist's own JSON shape.
@@ -27,8 +27,7 @@ type LiveRemainingSummary struct {
 // import cycle with cmd/flip, which is what implements this interface in
 // production). A nil Hooks is a legal, deliberately degraded mode: the
 // live-shortlist scheduler never starts, /api/live-shortlist forever
-// answers its pre-first-tick shape, and /api/quote always 503s -- the same
-// three consequences flip/tradelog/web.py's own `cfg=None` has.
+// answers its pre-first-tick shape, and /api/quote always 503s.
 type Hooks interface {
 	// RunPipeline runs the full fetch/prefilter/evaluate pass, sized in
 	// session mode against remainingGold/remainingSlots/recentBuys
@@ -61,12 +60,11 @@ type Hooks interface {
 // bookkeeping doesn't leak into this cache by accident.
 type pickWithEval = evaluate.Pick
 
-// shortlistItem is one row of GET /api/live-shortlist's "items" array,
-// mirroring flip/tradelog/web.py's _serialize_shortlist exactly: insta_buy/
-// insta_sell are the wiki's own last-trade prices (Evaluation.LatestHigh/
-// LatestLow), not the fitted buy/sell suggestion; last_buy_price/
-// last_sell_price are the operator's own most recent offers for the item,
-// pre-tax, from the offer ledger.
+// shortlistItem is one row of GET /api/live-shortlist's "items" array:
+// insta_buy/insta_sell are the wiki's own last-trade prices
+// (Evaluation.LatestHigh/LatestLow), not the fitted buy/sell suggestion;
+// last_buy_price/last_sell_price are the operator's own most recent offers
+// for the item, pre-tax, from the offer ledger.
 type shortlistItem struct {
 	ItemID        int64   `json:"item_id"`
 	Name          string  `json:"name"`
@@ -381,9 +379,8 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 const LiveShortlistIntervalSeconds = 300
 
 // StartScheduler launches the background live-shortlist refresh loop, if
-// Hooks is non-nil (a no-op otherwise, mirroring flip/tradelog/web.py's own
-// `if cfg is not None` guard). Returns a stop function the caller must
-// invoke on shutdown; calling StartScheduler more than once without
+// Hooks is non-nil (a no-op otherwise). Returns a stop function the caller
+// must invoke on shutdown; calling StartScheduler more than once without
 // stopping the previous loop leaks a goroutine.
 func (s *Server) StartScheduler(ctx context.Context) (stop func()) {
 	if s.hooks == nil {

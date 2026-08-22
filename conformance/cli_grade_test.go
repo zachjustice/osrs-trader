@@ -8,7 +8,7 @@ import (
 )
 
 // `flip grade` scores journaled suggestions against collected 5m data
-// (flip/grade.py). These tests seed market.db directly with SYNTHETIC
+// (internal/grade). These tests seed market.db directly with SYNTHETIC
 // (not fixture-derived) price series, rather than testdata/market's real
 // captured data -- the real fixture is naturally gap-y (only buckets with an
 // actual trade were captured), which makes it fragile to hit all four
@@ -22,7 +22,7 @@ const gradeNow = int64(1787273002)
 // genGradeRows builds a fully dense 5-minute grid for one item from `start`
 // to `end` inclusive, with the same bid/ask/volume on every bucket (or every
 // `skipEvery`-th bucket only, for the low-coverage case) -- just enough
-// shape for simulate_flip's touch logic (flip/estimators.py): bid<=buy_price
+// shape for SimulateFlip's touch logic (internal/estimators): bid<=buy_price
 // fills a buy, ask>=sell_price fills a sell, both require vol>=1.
 func genGradeRows(itemID int, start, end int64, bid, ask int64, skipEvery int) []harness.FiveMinuteRow {
 	var rows []harness.FiveMinuteRow
@@ -97,12 +97,12 @@ func TestGradeEmptyJournal(t *testing.T) {
 //   - buy_only: buy touches, sell price is never reached in the whole sell
 //     window -- graded status "buy_only", `realized_profit` marks the
 //     leftover position to the last observed raw bid (post-tax, via the
-//     REAL tax.py per grade.py's `_post_tax_exit`).
+//     REAL internal/taxes per internal/grade's `postTaxExit`).
 //   - no_fill:  bid never reaches the buy price at all -- "no_fill",
 //     realized_profit 0.
 //   - no_data:  buy/sell touch normally, but only 1-in-3 buckets are
-//     present (coverage ~0.33) -- grade_all's min_coverage=0.5 downgrade
-//     forces status "no_data" regardless of what simulate_flip found,
+//     present (coverage ~0.33) -- GradeAll's MinCoverage=0.5 downgrade
+//     forces status "no_data" regardless of what SimulateFlip found,
 //     since a suggestion can't be honestly graded on that many holes.
 //
 // All four suggestions share the same run_ts, 41h before FLIP_NOW so
@@ -168,8 +168,9 @@ func TestGradeStatuses(t *testing.T) {
 		t.Errorf("item 999: expected status=filled, got %+v", r)
 	} else {
 		// realized_profit for "filled" is sug.net_unit * sug.qty = 8*10 = 80,
-		// taken verbatim from the journaled row (grade.py never recomputes
-		// net_unit on a real fill -- the trade happened exactly as quoted).
+		// taken verbatim from the journaled row (internal/grade never
+		// recomputes net_unit on a real fill -- the trade happened exactly
+		// as quoted).
 		if r.RealizedProfit != 80 {
 			t.Errorf("item 999 (filled): expected realized_profit=80 (net_unit*qty), got %v", r.RealizedProfit)
 		}
@@ -197,8 +198,8 @@ func TestGradeStatuses(t *testing.T) {
 		t.Errorf("item 996: expected status=no_data (coverage below the 0.5 floor), got %+v", r)
 	}
 
-	// Calibration is stratified by runs.semantics (grade.py's
-	// calibration_by_semantics) -- everything here is semantics=6, so there
+	// Calibration is stratified by runs.semantics (internal/grade's
+	// CalibrationBySemantics) -- everything here is semantics=6, so there
 	// must be exactly one calibration bucket, scoring the 3 non-no_data rows
 	// (filled + buy_only + no_fill) and excluding the no_data one.
 	if len(out.Calibration) != 1 {
@@ -300,10 +301,9 @@ func TestGradeCalibrationStratifiedBySemantics(t *testing.T) {
 }
 
 // TestGradeCSVHeader: the --csv writer's 19 columns, exact names and order
-// (cli.py's `grade` command, the `w.writerow([...])` call under `if
-// csv_out:`) -- this is the machine contract external tooling (and this
-// conformance suite's own future consumers) can rely on staying stable
-// across the Go rewrite.
+// (cmd/flip/grade.go's `writeGradeCSV`) -- this is the machine contract
+// external tooling (and this conformance suite's own future consumers) can
+// rely on staying stable across the Go rewrite.
 func TestGradeCSVHeader(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
@@ -342,17 +342,17 @@ func TestGradeCSVHeader(t *testing.T) {
 
 // -- journal.db integrity: schema-version downgrade guard + FK enforcement --
 //
-// Both of these are currently only pinned as one-liner Python white-box
-// tests (tests/test_journal.py's test_user_version_downgrade_guard /
-// test_foreign_keys...) against a hand-seeded DB, never through the real
-// `flip` binary or against a black-box invariant. journal.db is the
+// This conformance suite is now the only coverage for either invariant
+// (schema-version downgrade guard / foreign-key enforcement), and it
+// exercises them against a hand-seeded DB, never through the real `flip`
+// binary or against a black-box invariant. journal.db is the
 // irreplaceable operator record (root CLAUDE.md, "Storage: two SQLite DBs")
 // -- a port that silently misreads a newer journal.db, or silently accepts
 // an orphan suggestion under a nonexistent run_id, corrupts that record
 // without any visible symptom until `flip grade`/`/tune` quietly builds on
 // bad data.
 
-// TestGradeJournalTooNewFails: journal.py's SCHEMA_VERSION=1 guard
+// TestGradeJournalTooNewFails: internal/journal's SchemaVersion=1 guard
 // (`PRAGMA user_version` on the DB file) must refuse to open a journal.db
 // stamped with a HIGHER user_version than the running code understands --
 // an old binary opening a database written by a newer one (a downgrade) --
@@ -388,13 +388,13 @@ func TestGradeJournalTooNewFails(t *testing.T) {
 	}
 }
 
-// TestJournalForeignKeyRejectsOrphanSuggestion: journal.py sets `PRAGMA
-// foreign_keys = ON` on every connect specifically because SQLite defaults
-// this OFF -- without it, a `suggestions` row referencing a nonexistent
-// `runs.run_id` would insert silently, leaving an orphan with no parent run
-// (no config, no git sha, no semantics to grade it under). This inserts
-// directly against a connection carrying journal.py's exact schema +
-// pragma (harness.OpenJournalDB, itself a verbatim DDL copy per
+// TestJournalForeignKeyRejectsOrphanSuggestion: internal/journal sets
+// `PRAGMA foreign_keys = ON` on every connect specifically because SQLite
+// defaults this OFF -- without it, a `suggestions` row referencing a
+// nonexistent `runs.run_id` would insert silently, leaving an orphan with no
+// parent run (no config, no git sha, no semantics to grade it under). This
+// inserts directly against a connection carrying internal/journal's exact
+// schema + pragma (harness.OpenJournalDB, itself a verbatim DDL copy per
 // harness/seed.go's doc comment) with a run_id that has no matching `runs`
 // row, and confirms SQLite actually rejects it. A Go port using the same
 // schema/pragma must reject it identically; one that opens the DB without

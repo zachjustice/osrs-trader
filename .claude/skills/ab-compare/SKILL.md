@@ -21,12 +21,13 @@ right tool" rule.
 ## Workflow
 
 1. **Baseline (current code).** Save to a scratch dir:
-   - `uv run flip run -c config.yaml` -> shortlist item ids + gp/slot-hr.
-   - `uv run flip backtest --source db -c config.yaml` (add `--source api` for a
+   - `bin/flip run -c config.yaml` -> shortlist item ids + gp/slot-hr.
+   - `bin/flip backtest --source db -c config.yaml` (add `--source api` for a
      prefilter change) -> fill-rate, expected/realized.
-   - `uv run flip explain "<item>" -c config.yaml` for each named earner and junk.
+   - `bin/flip explain "<item>" -c config.yaml` for each named earner and junk.
 2. **Apply the change.** Prefer a git worktree so baseline artifacts survive:
-   isolate the edit; keep `data/` shared and read-only.
+   isolate the edit; keep `data/` shared and read-only. Rebuild with
+   `go build -o bin/flip ./cmd/flip` before re-capturing.
 3. **Re-capture** the same commands on the changed code.
 4. **Diff and report:**
    - Shortlist: items added / dropped / re-ranked.

@@ -1,11 +1,9 @@
 package main
 
-// pipeline.go ports flip/cli.py's `_run_pipeline`, `_live_remaining`, and
-// `_evaluate_item` -- the fetch/prefilter/evaluate/allocate pipeline shared
-// by `flip run`, `flip explain`, and `flip web`'s Hooks implementation
+// pipeline.go is the fetch/prefilter/evaluate/allocate pipeline shared by
+// `flip run`, `flip explain`, and `flip web`'s Hooks implementation
 // (web.go). Keeping one copy here, instead of duplicating it per command,
-// is the same rule the Python module states explicitly: one fetch/evaluate
-// path, no parallel logic to drift.
+// means one fetch/evaluate path, no parallel logic to drift.
 
 import (
 	"context"
@@ -41,9 +39,8 @@ func buildLatest(latestMap map[int64]wikiLatestRow, itemID int64) evaluate.Lates
 }
 
 // seriesFromRaw builds the (s5m, s1h) pair evaluate.Evaluate/AdviseHolding
-// want from one item's fetched timeseries result, applying the same
-// to_1h() fallback flip/cli.py applies when the wiki's own /timeseries?
-// timestep=1h comes back empty.
+// want from one item's fetched timeseries result, falling back to
+// s5m.To1h() when the wiki's own /timeseries?timestep=1h comes back empty.
 func seriesFromRaw(r wiki.TimeseriesResult) (series.MarketSeries, series.MarketSeries, error) {
 	rows5m, err := decodeTimeseries(r["5m"])
 	if err != nil {
@@ -62,11 +59,11 @@ func seriesFromRaw(r wiki.TimeseriesResult) (series.MarketSeries, series.MarketS
 	return s5m, s1h, nil
 }
 
-// runPipeline ports flip/cli.py's `_run_pipeline`. logf, if non-nil, is
-// called with the prefilter progress line (no rich markup -- this is a
-// plain-text CLI, not flip's Rich console) instead of the pipeline writing
-// to stdout itself, so this function has no CLI-coupled side effects when
-// called from `flip web`'s background scheduler (see web.go's Hooks impl).
+// runPipeline runs the fetch/prefilter/evaluate/allocate pipeline. logf, if
+// non-nil, is called with the prefilter progress line (plain text, no rich
+// markup) instead of the pipeline writing to stdout itself, so this
+// function has no CLI-coupled side effects when called from `flip web`'s
+// background scheduler (see web.go's Hooks impl).
 //
 // remainingGold/remainingSlots, if both non-nil, switch the final ranking
 // from Allocate (the default browse leaderboard) to AllocateLive (a real
@@ -204,12 +201,11 @@ func runPipeline(ctx context.Context, cfg *config.Config, logf func(string),
 	return pipelineResult{Evaluated: evaluated, Picks: picks, Sells: sells}, nil
 }
 
-// evaluateItem ports flip/cli.py's `_evaluate_item`: resolve item by exact
-// id or case-insensitive name, fetch its data, and run the SAME Evaluate()
-// path the full pipeline uses. Returns (nil, nil) -- not an error -- when
-// the item isn't in /mapping or its timeseries fetch fails, matching the
-// Python's None return (the 404 case for /api/quote, exit-1 case for
-// `flip explain`).
+// evaluateItem resolves an item by exact id or case-insensitive name,
+// fetches its data, and runs the SAME Evaluate() path the full pipeline
+// uses. Returns (nil, nil) -- not an error -- when the item isn't in
+// /mapping or its timeseries fetch fails (the 404 case for /api/quote,
+// exit-1 case for `flip explain`).
 func evaluateItem(ctx context.Context, cfg *config.Config, itemKey string) (*evaluate.Evaluation, error) {
 	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
 	if err != nil {
@@ -281,14 +277,13 @@ type liveSummary struct {
 	RecentBuys     map[int64]int64
 }
 
-// openOfferStates mirrors cli.py's _OPEN_OFFER_STATES: offer states that
-// mean "still sitting in a GE slot right now".
+// openOfferStates are the offer states that mean "still sitting in a GE
+// slot right now".
 var openOfferStates = map[string]bool{"BUYING": true, "SELLING": true}
 
-// liveRemaining ports flip/cli.py's `_live_remaining`: resolves real
-// remaining gold/slots from GE offers currently open in the RuneLite
-// plugin's own offer history, re-importing that history first. journalPath
-// empty uses cfg.JournalPath.
+// liveRemaining resolves real remaining gold/slots from GE offers currently
+// open in the RuneLite plugin's own offer history, re-importing that
+// history first. journalPath empty uses cfg.JournalPath.
 func liveRemaining(cfg *config.Config, journalPath, livePath, backupPath string) (int64, int, liveSummary, error) {
 	jp := journalPath
 	if jp == "" {

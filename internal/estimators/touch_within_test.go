@@ -17,7 +17,7 @@ type touchWithinCase struct {
 	} `json:"output"`
 }
 
-func TestTouchWithinParity(t *testing.T) {
+func TestTouchWithin(t *testing.T) {
 	var cases []touchWithinCase
 	loadFixture(t, "touch_within.json", &cases)
 	if len(cases) == 0 {

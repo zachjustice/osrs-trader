@@ -5,10 +5,8 @@ import (
 	"strconv"
 )
 
-// Fixture builders ported verbatim (in shape) from tests/conftest.py's
-// plugin_offer / plugin_json / offer_row, so the Python white-box suite and
-// this black-box suite can't drift on the wire shape. Field names are
-// cross-checked against
+// Fixture builders for the plugin's Offer History File wire shape. Field
+// names are cross-checked against
 // runelite-plugin/src/main/java/com/flipcopilot/offers/OfferHistoryFile.java's
 // OfferRecord (the plugin's own writer of this exact file):
 //
@@ -98,7 +96,7 @@ type OfferRowOpts struct {
 }
 
 // OfferRow builds a normalized `ge_offers`-shaped dict (post-parse), as
-// match_offers / build_timeseries in flip/tradelog/matching.py consume
+// internal/tradelog/matching's MatchOffers / BuildTimeseries consume
 // directly -- and as the columns SeedOffers writes into journal.db's
 // ge_offers table.
 func OfferRow(uuid string, isBuy bool, price int64, qtyFilled int64, state string, completedAtMs *int64, opts OfferRowOpts) GEOffer {

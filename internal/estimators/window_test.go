@@ -11,11 +11,11 @@ type windowBucketsCase struct {
 	Output int `json:"output"`
 }
 
-// TestWindowBucketsParity pins _window_buckets, including the
-// banker's-rounding boundaries (1.5, 2.5, 3.5 buckets) where Python's
-// round() and Go's math.Round disagree. windowBuckets must use
-// math.RoundToEven, not math.Round, or these cases fail.
-func TestWindowBucketsParity(t *testing.T) {
+// TestWindowBuckets pins windowBuckets, including the banker's-rounding
+// boundaries (1.5, 2.5, 3.5 buckets) where math.RoundToEven and math.Round
+// disagree. windowBuckets must use math.RoundToEven, not math.Round, or
+// these cases fail.
+func TestWindowBuckets(t *testing.T) {
 	var cases []windowBucketsCase
 	loadFixture(t, "window_buckets.json", &cases)
 	if len(cases) == 0 {

@@ -2,9 +2,9 @@ package evaluate
 
 import "testing"
 
-// sizeQtyFixture mirrors gen_fixtures.py's gen_size_qty() output: a shared
-// per-item cleaned-series map (avoids repeating the same series JSON per
-// case) plus a list of cases referencing it by item_id.
+// sizeQtyFixture is a shared per-item cleaned-series map (avoids repeating
+// the same series JSON per case) plus a list of cases referencing it by
+// item_id.
 type sizeQtyFixture struct {
 	Series map[string]seriesFixture `json:"series"`
 	Cases  []struct {
@@ -24,12 +24,12 @@ type sizeQtyFixture struct {
 	} `json:"cases"`
 }
 
-// TestSizeQtyParity exercises SizeQty (the ONLY producer of Quote.Qty) on
-// real cleaned market series at several rounding boundaries: unlimited,
-// limit=1 (Python's int(min(limit, flow_qty)) truncation vs Go's), a large
-// limit that never binds, and an extreme price level with zero capturable
-// flow (qty must floor to exactly 0, not a small positive residue).
-func TestSizeQtyParity(t *testing.T) {
+// TestSizeQty exercises SizeQty (the ONLY producer of Quote.Qty) on real
+// cleaned market series at several rounding boundaries: unlimited, limit=1
+// (int(min(limit, flow_qty)) truncation), a large limit that never binds,
+// and an extreme price level with zero capturable flow (qty must floor to
+// exactly 0, not a small positive residue).
+func TestSizeQty(t *testing.T) {
 	var fx sizeQtyFixture
 	loadFixture(t, "size_qty.json", &fx)
 	if len(fx.Cases) == 0 {

@@ -192,8 +192,8 @@ func ExcludedFills(offers []OfferRow, excludedUUIDs map[string]struct{}) []Fill 
 // buy/sell quantity boundaries. Its derived money fields (BuyCost, Tax,
 // SellRevenueNet, Profit, StandingMs) are methods, not stored fields, so
 // they can never drift from the rule set the lot was matched with
-// (TaxRules); MarshalJSON flattens them into the same field set the
-// Python API returns.
+// (TaxRules); MarshalJSON flattens them into the field set the web API
+// returns.
 type MatchedLot struct {
 	ItemID            int
 	ItemName          string
@@ -413,11 +413,10 @@ func MatchOffers(offers []OfferRow, excludedUUIDs, forceFlipUUIDs map[string]str
 	}
 
 	// Iterate items in a deterministic (sorted) order. Go map iteration
-	// order is randomized; the Python original iterates a set, which has no
-	// documented order guarantee either, but nothing there actually depends
-	// on cross-item ordering — result.Lots/UnmatchedBuys/UnmatchedSells are
-	// always grouped or sorted downstream (Summarize sorts by profit,
-	// FilterLots doesn't care about order). Sorting here just removes the
+	// order is randomized, and nothing here actually depends on cross-item
+	// ordering — result.Lots/UnmatchedBuys/UnmatchedSells are always
+	// grouped or sorted downstream (Summarize sorts by profit, FilterLots
+	// doesn't care about order). Sorting here just removes the
 	// nondeterminism at the source instead of relying on every downstream
 	// consumer to mask it.
 	itemIDSet := make(map[int]struct{}, len(byItemBuys)+len(byItemSells))
@@ -599,8 +598,7 @@ type SummaryResult struct {
 
 // Summarize groups lots by item with per-item and grand totals, for the
 // API/UI. Items are ordered by total profit descending; ties preserve each
-// item's first-appearance order in lots (Go's sort.SliceStable, matching
-// Python's stable sorted()).
+// item's first-appearance order in lots (sort.SliceStable).
 func Summarize(lots []MatchedLot) SummaryResult {
 	byItem := map[int]*ItemSummary{}
 	order := make([]int, 0)
@@ -717,9 +715,7 @@ func dayKeyToMs(dayKey string) int64 {
 
 // daterangeKeys returns every local calendar day key from startMs's day to
 // endMs's day, inclusive. AddDate(0,0,1) advances the calendar-day field
-// directly, not a raw +24h, so this is correct across DST transitions —
-// matching Python's timedelta(days=1) on a naive (tz-less) datetime, which
-// has no DST concept to get wrong in the first place.
+// directly, not a raw +24h, so this is correct across DST transitions.
 func daterangeKeys(startMs, endMs int64) []string {
 	startDay := time.UnixMilli(startMs).Local()
 	startDay = time.Date(startDay.Year(), startDay.Month(), startDay.Day(), 0, 0, 0, 0, startDay.Location())

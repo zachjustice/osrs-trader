@@ -31,7 +31,7 @@ const userAgent = "osrs-trader-conformance-capture/1.0 (github.com/zachjustice/o
 // rank.
 var itemIDs = []int{
 	// -- special cases (each exercises a specific rule) --
-	554,   // Fire rune: dense/cheap, price < 50gp -> untaxed (tax.py TAX_MIN_PRICE)
+	554,   // Fire rune: dense/cheap, price < 50gp -> untaxed (internal/taxes TAX_MIN_PRICE)
 	561,   // Nature rune: dense/cheap, liquid mainstay
 	9731,  // Mind shield: thin/expensive
 	558,   // Mind rune: tax.DEFAULT_EXEMPT_IDS (tax-exempt)
@@ -245,7 +245,7 @@ func main() {
 }
 
 // marketRow is one line of testdata/market/five_minute.jsonl -- the exact
-// column set of flip/store.py's `five_minute` table, so harness.SeedMarket
+// column set of internal/store's `five_minute` table, so harness.SeedMarket
 // can insert these rows verbatim.
 type marketRow struct {
 	TS              int64  `json:"ts"`

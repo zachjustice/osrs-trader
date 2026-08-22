@@ -20,7 +20,7 @@ func mustMkdirAll(t *testing.T, dir string) {
 
 // -- market.db ---------------------------------------------------------
 //
-// Schema copied verbatim from flip/store.py's SCHEMA. market.db is the
+// Schema copied verbatim from internal/store's Schema. market.db is the
 // re-derivable cache: MarketStore's own docstring says coverage/missing-
 // window detection is DERIVED from `five_minute` directly, no bookkeeping
 // table, so this is the one table this file needs to seed.
@@ -48,7 +48,7 @@ type FiveMinuteRow struct {
 }
 
 // OpenMarketDB opens (creating if absent) a market.db at path with
-// store.py's schema applied. Caller must Close it.
+// internal/store's schema applied. Caller must Close it.
 func OpenMarketDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
 	mustMkdirAll(t, filepath.Dir(path))
@@ -106,7 +106,7 @@ func SeedMarketRows(t *testing.T, db *sql.DB, rows []FiveMinuteRow) {
 }
 
 // jsonlMarketRow mirrors tools/capture's marketRow -- the exact column set
-// of flip/store.py's five_minute table, one JSON object per line in
+// of internal/store's five_minute table, one JSON object per line in
 // testdata/market/five_minute.jsonl.
 type jsonlMarketRow struct {
 	TS              int64  `json:"ts"`
@@ -157,7 +157,7 @@ func LoadMarketJSONL(t *testing.T, path string) []FiveMinuteRow {
 
 // -- journal.db ----------------------------------------------------------
 //
-// Schema copied verbatim from flip/journal.py's RUNS_SCHEMA +
+// Schema copied verbatim from internal/journal's runsSchema +
 // SUGGESTIONS_SCHEMA + GE_OFFERS_SCHEMA + FLIP_OVERRIDES_SCHEMA, including
 // WITHOUT ROWID and PRAGMA user_version = 1 (Journal.SCHEMA_VERSION).
 
@@ -246,7 +246,7 @@ type Suggestion struct {
 }
 
 // GEOffer is one journal.db `ge_offers` row (post-parse offer shape --
-// matches fixtures.OfferRow's fields, same as flip/tradelog/offers.py's
+// matches fixtures.OfferRow's fields, same as internal/tradelog/offers's
 // parse_plugin_json output).
 type GEOffer struct {
 	UUID          string
@@ -271,7 +271,7 @@ type FlipOverride struct {
 }
 
 // OpenJournalDB opens (creating if absent) a journal.db at path with
-// journal.py's schema applied, foreign_keys ON (journal.py sets this on
+// internal/journal's schema applied, foreign_keys ON (internal/journal sets this on
 // every connect since SQLite defaults it OFF), and user_version set to
 // SCHEMA_VERSION (1). Caller must Close it.
 func OpenJournalDB(t *testing.T, path string) *sql.DB {
@@ -359,7 +359,7 @@ func SeedSuggestionsRows(t *testing.T, db *sql.DB, suggestions []Suggestion) {
 }
 
 // SeedOffers opens (or creates) journal.db at the workdir's default path and
-// upserts ge_offers rows (INSERT OR REPLACE by uuid, mirroring the Python
+// upserts ge_offers rows (INSERT OR REPLACE by uuid, mirroring the
 // importer's upsert-by-uuid behavior).
 func (w *Workdir) SeedOffers(t *testing.T, offers []GEOffer) {
 	t.Helper()

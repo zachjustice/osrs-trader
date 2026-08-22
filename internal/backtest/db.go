@@ -106,11 +106,10 @@ func toSeriesRows(pts []store.SeriesPoint) []series.Row {
 // network dependency except one /mapping fetch for names/buy limits.
 //
 // Item order: ascending item ID. store.LoadAllSeries's SQL orders by
-// item_id ASC regardless of the order top_items_by_volume selected the SET
-// in (volume descending) — matching flip/backtest.py's own
-// store.load_all_series, whose SQL does the identical ORDER BY item_id
-// ASC, ts ASC. The SELECTION uses volume; the ITERATION order that decides
-// who still gets a slot once a cycle's n_slots budget runs out does not.
+// item_id ASC regardless of the order TopItemsByVolume selected the set in
+// (volume descending) -- ORDER BY item_id ASC, ts ASC. The SELECTION uses
+// volume; the ITERATION order that decides who still gets a slot once a
+// cycle's n_slots budget runs out does not.
 func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trace bool) (*Result, error) {
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
@@ -180,10 +179,9 @@ func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trac
 	for _, id := range orderedIDs {
 		m, ok := mapByID[id]
 		// Missing from the mapping, or a falsy (nil or exactly zero) buy
-		// limit, drops the item -- matches the Python's `if not m or not
-		// m.get("limit"): continue`, which is falsy-on-zero-or-None, NOT a
-		// "<= 0" check: a negative limit (never seen in practice) would
-		// NOT be dropped here, same as the reference.
+		// limit, drops the item. This is a falsy-on-zero-or-nil check, NOT a
+		// "<= 0" check: a negative limit (never seen in practice) would NOT
+		// be dropped here.
 		if !ok || m.Limit == nil || *m.Limit == 0 {
 			continue
 		}

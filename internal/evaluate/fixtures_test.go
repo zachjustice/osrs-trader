@@ -19,8 +19,8 @@ const (
 )
 
 // nf is a nullable float64 that decodes JSON `null` as math.NaN(), for
-// fields the Python side can legitimately emit as NaN. A field that is
-// instead Optional[None] (never NaN) should decode into a *float64, not nf.
+// fields that can legitimately be NaN. A field that is instead a genuine
+// null (never NaN) should decode into a *float64, not nf.
 type nf float64
 
 func (f *nf) UnmarshalJSON(b []byte) error {
@@ -96,8 +96,8 @@ func assertOptFloat(t *testing.T, label string, got *float64, want *float64, eps
 	assertAlmostEqual(t, label, *got, *want, eps)
 }
 
-// seriesFixture mirrors gen_fixtures.py's series_to_dict output (same shape
-// as internal/series and internal/estimators's own fixtures, redefined here
+// seriesFixture mirrors a MarketSeries's fields as JSON (same shape as
+// internal/series and internal/estimators's own fixtures, redefined here
 // because the field is unexported there).
 type seriesFixture struct {
 	Start   int64 `json:"start"`

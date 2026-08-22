@@ -19,7 +19,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
 )
 
-// -- run --json contract (mirrors flip/cli.py's _run_to_json and friends) --
+// -- run --json contract --
 
 type jsonLive struct {
 	OpenOffers     int   `json:"open_offers"`

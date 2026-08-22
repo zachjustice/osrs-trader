@@ -13,12 +13,12 @@ import (
 )
 
 // FakeWiki is an httptest server that reproduces the OSRS Wiki real-time
-// prices API (flip/api.py) closely enough for the CLI to run against it
+// prices API (internal/wiki) closely enough for the CLI to run against it
 // hermetically. It serves canned JSON recorded by tools/capture into
 // testdata/wiki/, plus fault-injection knobs the client's retry/drop
 // behavior depends on.
 //
-// Reproduced client behaviors (flip/api.py:44-124):
+// Reproduced client behaviors (internal/wiki.go):
 //   - /5m responses are the FULL {"timestamp","data"} envelope, and the
 //     client never disk-caches this endpoint (ApiClient.five_minute bypasses
 //     _get entirely) -- so repeated /5m hits during one test always reach
@@ -194,7 +194,7 @@ func (fw *FakeWiki) handleFiveMinute(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		// No canned window for this exact aligned timestamp: synthesize an
 		// empty-but-valid envelope (real API behavior for a window with no
-		// data -- see api.py's five_minute docstring) rather than 404.
+		// data -- see wiki.go's five_minute doc comment) rather than 404.
 		tsInt, _ := strconv.ParseInt(ts, 10, 64)
 		writeJSON(w, json.RawMessage(fmt.Sprintf(`{"timestamp":%d,"data":{}}`, tsInt)))
 		return

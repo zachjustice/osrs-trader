@@ -8,7 +8,7 @@ type cleanCase struct {
 	Output seriesFixture `json:"output"`
 }
 
-func TestCleanParity(t *testing.T) {
+func TestClean(t *testing.T) {
 	var cases []cleanCase
 	loadFixture(t, "clean.json", &cases)
 	if len(cases) == 0 {

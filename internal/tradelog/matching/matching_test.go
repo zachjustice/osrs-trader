@@ -9,17 +9,16 @@ import (
 // localMsFull returns epoch ms for a LOCAL calendar datetime (mirrors
 // matching.go's own local-time bucketing, so tests aren't tied to a
 // specific TZ, only to whatever this process' local TZ is at test time —
-// the same non-negotiable "local means the machine running flip web"
-// contract the Python module documents).
+// see BuildTimeseries's doc comment for why "local" always means the
+// machine running flip web, non-negotiably).
 func localMsFull(y int, mo, d, h, mi, s int) int64 {
 	return time.Date(y, time.Month(mo), d, h, mi, s, 0, time.Local).UnixMilli()
 }
 
-// offerRow builds one OfferRow with the same defaults tests/conftest.py's
-// offer_row() uses, so scenarios read the same way the Python test suite's
-// do (tests/test_matching.py). completedAtMs == math.MinInt64 is this
-// helper's "nil" sentinel (Go can't express "nil default" for a required
-// positional int64 param the way Python's None does).
+// offerRow builds one OfferRow with sensible defaults, so test scenarios
+// stay terse. completedAtMs == math.MinInt64 is this helper's "nil"
+// sentinel, since Go has no way to express a default of "no value" for a
+// required positional int64 parameter.
 const noTime = math.MinInt64
 
 func offerRow(uuid string, isBuy bool, price, qtyFilled int64, state string, completedAtMs int64, opts ...func(*OfferRow)) OfferRow {
@@ -47,7 +46,7 @@ func withPosted(ms int64) func(*OfferRow) {
 
 func int64p(v int64) *int64 { return &v }
 
-// -- GE tax (mirrors tests/test_matching.py::TestSellTax) --------------
+// -- GE tax --------------------------------------------------------------
 
 func TestSellTaxPerUnit(t *testing.T) {
 	cases := []struct {

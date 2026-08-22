@@ -171,11 +171,11 @@ func Open(journalPath string) (*Journal, error) {
 	// not URL-escape the path itself, so build the DSN by simple
 	// concatenation rather than through net/url (which would mangle a path
 	// containing "/").
-	// _busy_timeout matches Python's sqlite3.connect(timeout=5.0) default. It
-	// is not decoration: the tradelog web server keeps a second pool on this
-	// same file for ge_offers, so a run writing suggestions can genuinely
-	// collide with an offer import. Without a busy timeout SQLite returns
-	// SQLITE_BUSY on the first contended write instead of waiting.
+	// _busy_timeout=5000 is not decoration: the tradelog web server keeps a
+	// second pool on this same file for ge_offers, so a run writing
+	// suggestions can genuinely collide with an offer import. Without a busy
+	// timeout SQLite returns SQLITE_BUSY on the first contended write
+	// instead of waiting.
 	dsn := journalPath + "?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000"
 
 	db, err := sql.Open("sqlite", dsn)
@@ -258,7 +258,7 @@ var suggestionColumns = []string{
 // re-run in the same second (same run_id) reuses the existing row rather
 // than erroring or overwriting a possibly-different config/semantics.
 // config is marshaled with sorted keys so the stored JSON is stable across
-// runs with an identical config (matches Python's json.dumps(sort_keys=True)).
+// runs with an identical config.
 func (j *Journal) InsertRun(runID int64, gitSHA string, semantics int64, config map[string]any) error {
 	return j.insertRun(j.db, runID, gitSHA, semantics, config)
 }
@@ -455,10 +455,10 @@ func placeholdersN(n int) string {
 	return out
 }
 
-// marshalSorted marshals v with map keys in sorted order, matching Python's
-// json.dumps(v, sort_keys=True) — Go's encoding/json already sorts map[string]any
-// keys when marshaling, so this is a thin, explicitly-named wrapper to keep
-// that behavioral requirement visible at the call site rather than implicit.
+// marshalSorted marshals v with map keys in sorted order — Go's
+// encoding/json already sorts map[string]any keys when marshaling, so this
+// is a thin, explicitly-named wrapper to keep that behavioral requirement
+// visible at the call site rather than implicit.
 func marshalSorted(v map[string]any) (string, error) {
 	b, err := json.Marshal(v)
 	if err != nil {

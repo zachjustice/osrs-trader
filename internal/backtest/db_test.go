@@ -30,9 +30,9 @@ func testCfg(t *testing.T, dbPath string) *config.Config {
 }
 
 // TestRunDBNoCollectedData: an empty (freshly created) market.db must bail
-// out with the "No collected data" message rather than an error, matching
-// flip/backtest.py's _run_db early return -- see the InsufficientDataError
-// doc comment for why this is a *InsufficientDataError, not a generic error.
+// out with the "No collected data" message rather than an error -- see the
+// InsufficientDataError doc comment for why this is a *InsufficientDataError,
+// not a generic error.
 func TestRunDBNoCollectedData(t *testing.T) {
 	_, path := newTestStore(t)
 	cfg := testCfg(t, path)

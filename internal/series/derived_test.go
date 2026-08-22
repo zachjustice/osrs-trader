@@ -23,7 +23,7 @@ type derivedCase struct {
 	} `json:"output"`
 }
 
-func TestDerivedParity(t *testing.T) {
+func TestDerived(t *testing.T) {
 	var cases []derivedCase
 	loadFixture(t, "derived.json", &cases)
 	if len(cases) == 0 {
@@ -66,7 +66,7 @@ func TestDerivedParity(t *testing.T) {
 
 			for name, want := range c.Output.RecencyW {
 				// Fixture names encode (half_life, now) — parse back out via
-				// the same params used by gen_fixtures.py's derived case.
+				// the same params the fixture's derived case used.
 				var halfLife, now float64
 				switch name {
 				case "half_life_24_now_end":

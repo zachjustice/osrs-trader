@@ -42,12 +42,12 @@ func dayByKey(t *testing.T, resp timeseriesResponse, key string) dayRow {
 	return dayRow{}
 }
 
-// TestTimeseriesZeroFillAndRangeBounds covers build_timeseries's zero-fill
+// TestTimeseriesZeroFillAndRangeBounds covers BuildTimeseries's zero-fill
 // rules under all four start/end bound combinations, plus the inverted-range
 // and item-param-ignored cases.
 //
 // FLIP_NOW is pinned, so "today" (the open-ended fill boundary,
-// flip/tradelog/matching.py's `_today_end_ms`, routed through clock.now())
+// matching.go's `todayEndMs`, routed through clock.now())
 // is deterministic: the local calendar day of FLIP_NOW, not the real wall
 // clock. Two matched lots are seeded, two days apart, with the pinned "now"
 // falling on a third, later, empty day -- this is what makes the
@@ -174,7 +174,7 @@ func TestTimeseriesZeroFillAndRangeBounds(t *testing.T) {
 
 // TestTimeseriesUnrecognizedIsAllTime covers the one deliberate
 // range-independence exception: fills with no completion timestamp at all
-// (matching.py's reason="unknown_completion") cannot be placed in any day
+// (matching.go's Reason="unknown_completion") cannot be placed in any day
 // bucket, so their value is reported as unrecognized_income/_spend and is
 // NEVER range-filtered, unlike everything else this endpoint returns.
 func TestTimeseriesUnrecognizedIsAllTime(t *testing.T) {

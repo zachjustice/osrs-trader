@@ -7,17 +7,17 @@ import (
 	"github.com/zachjustice/osrs-trader/conformance/harness"
 )
 
-// Config-loading behavior (flip/config.py's load_config). No network needed:
+// Config-loading behavior (internal/config's LoadConfig). No network needed:
 // config rejection happens before any HTTP call, so apiBase is left "" and
 // FLIP_NOW is irrelevant -- these cases never reach the pipeline.
 
 // TestConfigUnknownKey: an operator key that was never part of the surface
-// (flip/config.py OPERATOR_KEYS) must fail loudly rather than silently
-// no-op -- load_config raises ValueError("Unknown config keys: [...]"),
-// which typer lets propagate as an uncaught exception (exit 1, traceback on
-// stderr). We only assert the message text is present on stderr and the
-// process actually failed -- not the traceback shape, which is a Python
-// implementation detail the Go port won't reproduce.
+// (internal/config's OperatorKeys) must fail loudly rather than silently
+// no-op -- LoadConfig returns an error ("Unknown config keys: [...]"),
+// which cmd/flip lets propagate as a nonzero exit with the message on
+// stderr. We only assert the message text is present on stderr and the
+// process actually failed -- not the exact error formatting, which is an
+// implementation detail the Go port is free to phrase differently.
 func TestConfigUnknownKey(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteRawConfig(t, "not_a_real_key: 5\n")
@@ -34,12 +34,12 @@ func TestConfigUnknownKey(t *testing.T) {
 }
 
 // TestConfigRemovedKey: a key that existed on main but was relocated to a
-// code constant (flip/config.py REMOVED_KEYS) must fail with a message
+// code constant (internal/config's RemovedKeys) must fail with a message
 // pointing at WHERE the value went, not just "unknown" -- this is the
 // operator-facing contract that stops a stale config.yaml from silently
 // dropping intent (root CLAUDE.md Rule 4, "no new knobs"). Cover both a
 // deleted-with-no-replacement key (`rho`) and a relocated one
-// (`lookback_hours` -> flip.evaluate.LOOKBACK_HOURS) since the message body
+// (`lookback_hours` -> internal/evaluate.LookbackHours) since the message body
 // differs between the two.
 func TestConfigRemovedKey(t *testing.T) {
 	cases := []struct {
@@ -59,7 +59,7 @@ func TestConfigRemovedKey(t *testing.T) {
 				t.Fatalf("expected nonzero exit for removed config key %q, got 0\nstdout:%s\nstderr:%s",
 					tc.wantText, res.Stdout, res.Stderr)
 			}
-			// The relocation-pointer message: config.py's ValueError text
+			// The relocation-pointer message: internal/config's error text
 			// names both the removed key and "no longer operator knobs".
 			if !strings.Contains(res.Stderr, tc.wantText) {
 				t.Errorf("expected stderr to name %q; got:\n%s", tc.wantText, res.Stderr)
@@ -97,7 +97,7 @@ func TestConfigMissingFile(t *testing.T) {
 //
 // This is the suite's only "upstream down" coverage, and it was previously
 // under-asserting: it burned ~5s in the API client's real retry/backoff
-// (flip/api.py's `_get`: 3 attempts, sleeping 1.5s then 3s between them --
+// (internal/wiki's `get`: 3 attempts, sleeping 1.5s then 3s between them --
 // this is unavoidable here, since exercising the real failure path means
 // paying flip's own real backoff cost; there is no knob in conformance/ to
 // shorten it) but checked only the ABSENCE of two config-rejection strings,
@@ -124,11 +124,12 @@ func TestConfigEmptyFileDefaults(t *testing.T) {
 }
 
 // TestConfigCLIOverrides: --gold/--slots/--members override whatever the
-// YAML (or the dataclass default) says -- _config()'s override plumbing
-// bypasses the operator-surface check entirely (load_config's overrides
-// kwarg), so this must work even though gold/slots/members ARE also valid
-// YAML keys. We prove it via `run`'s own dim status line, which prints the
-// resolved gold figure ("gold 50.00M" style from cli.py's _fmt_gp), against
+// YAML (or the struct default) says -- resolveConfig's override plumbing
+// bypasses the operator-surface check entirely (LoadConfig's Overrides
+// parameter), so this must work even though gold/slots/members ARE also
+// valid YAML keys. We prove it via `run`'s own dim status line, which
+// prints the resolved gold figure ("gold 50.00M" style from common.go's
+// fmtGP), against
 // a config.yaml that sets a DIFFERENT gold value than the CLI flag -- if
 // the flag didn't win, the printed figure would match the YAML instead.
 func TestConfigCLIOverrides(t *testing.T) {
@@ -140,7 +141,7 @@ func TestConfigCLIOverrides(t *testing.T) {
 
 	// `run --live` with no plugin offer history file at all (no open offers)
 	// prints "-> {remaining_gold} / {slots} slots free" using cfg.available_gold
-	// verbatim (cli.py's _live_remaining: remaining_gold = available_gold -
+	// verbatim (pipeline.go's liveRemaining: remaining_gold = available_gold -
 	// committed_gold, and committed_gold is 0 with nothing open) -- a simpler,
 	// unconditional readout than the shortlist table, which only prints a gold
 	// figure when the "browse leaderboard" title line renders (and that line

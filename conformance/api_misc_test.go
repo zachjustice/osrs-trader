@@ -41,9 +41,10 @@ func TestTaxConfig(t *testing.T) {
 	}
 	cfg := decodeJSON[taxConfigResp](t, body)
 
-	// Exact values from flip/tax.py's constants -- the RuneLite plugin ports
-	// the break-even arithmetic into Java from these, so a drift here is a
-	// silent gameplay-affecting bug, not just a test nit.
+	// Exact values from internal/taxes's constants (TaxRate, TaxCapPerItem,
+	// TaxMinPrice) -- the RuneLite plugin ports the break-even arithmetic
+	// into Java from these, so a drift here is a silent gameplay-affecting
+	// bug, not just a test nit.
 	if cfg.TaxRate != 0.02 {
 		t.Errorf("tax_rate = %v, want 0.02", cfg.TaxRate)
 	}
@@ -56,9 +57,9 @@ func TestTaxConfig(t *testing.T) {
 	if !sort.IntsAreSorted(cfg.ExemptItemIDs) {
 		t.Errorf("exempt_item_ids must be sorted, got %v", cfg.ExemptItemIDs)
 	}
-	// Spot-check a couple of ids from flip/tax.py's EXEMPT_ITEMS map (Mind
+	// Spot-check a couple of ids from internal/taxes's EXEMPT_ITEMS map (Mind
 	// rune 558, Old school bond 13190) rather than asserting the full set,
-	// which would just duplicate tax.py's literal table here.
+	// which would just duplicate taxes.go's literal table here.
 	want := map[int]bool{558: true, 13190: true}
 	for _, id := range cfg.ExemptItemIDs {
 		delete(want, id)
@@ -155,7 +156,7 @@ func TestPushGold(t *testing.T) {
 		}
 	})
 
-	t.Run("400 on a bool (Python bool is an int subtype -- must be rejected explicitly)", func(t *testing.T) {
+	t.Run("400 on a bool (must be rejected explicitly, not silently coerced to 0 or 1)", func(t *testing.T) {
 		status, _, err := srv.PostJSON("/api/gold", map[string]any{"gold": true})
 		if err != nil || status != 400 {
 			t.Errorf("status=%d err=%v, want 400", status, err)
@@ -298,15 +299,16 @@ func findOfferByUUID(t *testing.T, offers []map[string]any, uuid string) map[str
 // -- GET / -------------------------------------------------------------
 
 func TestServeSPA(t *testing.T) {
-	// WEB_DIST resolves to the repo root's web/dist (flip/tradelog/web.py:45)
-	// -- a fixed path independent of the sandboxed Workdir, so this suite
-	// cannot isolate its presence/absence per test without mutating shared
-	// repo state that a concurrently-running test file (or CI worker) might
-	// also depend on. This checkout has web/dist built, so only the
-	// present-case (200, serves index.html) is exercised here; the
-	// absent-case (500, "Frontend build not found") is the well-understood
-	// mirror of this and is pinned structurally by web.py's own
-	// `if WEB_DIST.is_dir(): ... else: ...` branch, not re-asserted here.
+	// defaultWebDist resolves to the repo root's web/dist
+	// (internal/tradelog/web/web.go's defaultWebDist) -- a fixed path
+	// independent of the sandboxed Workdir, so this suite cannot isolate its
+	// presence/absence per test without mutating shared repo state that a
+	// concurrently-running test file (or CI worker) might also depend on.
+	// This checkout has web/dist built, so only the present-case (200,
+	// serves index.html) is exercised here; the absent-case (500, "Frontend
+	// build not found") is the well-understood mirror of this and is pinned
+	// structurally by web.go's own `if info, err := os.Stat(s.webDist); ...`
+	// branch, not re-asserted here.
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	srv := w.StartServer(t, fw.BaseURL(), 1787273002.0, "--plugin-file", w.Path("no-such-plugin.json"))

@@ -3,11 +3,12 @@
 //
 // There is exactly ONE fill walker in this package: SimulateFlip. Grade and
 // backtest (a later wave) call it directly to replay history; the predict
-// estimators (TouchWithin, RoundTrip) are a vectorized equivalent proven
-// equal to it by the Python reference's brute-force parity tests, not by a
-// shared code path. Do not add a second fill loop — every accounting
-// question about "did this order fill" routes through SimulateFlip or
-// through the two predict estimators that were checked against it.
+// estimators (TouchWithin, RoundTrip) are a vectorized equivalent, proven
+// equal to it by brute-force fixture tests (TestTouchWithin, TestRoundTrip),
+// not by a shared code path. Do not add a second fill loop — every
+// accounting question about "did this order fill" routes through
+// SimulateFlip or through the two predict estimators that were checked
+// against it.
 //
 // Touches are measured on RAW buckets with volume >= 1: a trade is a trade,
 // full stop. Cleaning (series.MarketSeries.Clean) exists only for
@@ -16,16 +17,11 @@
 // into a touch-based function would silently manufacture or erase touches
 // that the raw order book actually had.
 //
-// The predict estimators reproduce the Python reference's window/round-trip
-// touch fractions to within float precision: the dense grid this package
-// walks (series.MarketSeries) is built from an item's own first/last
-// observed timestamp, which is exactly the censor-safe grid the reference
-// implementation constructs on the fly, and both use the same
-// recency-half-life-equals-window-length weighting. The single O(n)
-// rolling-extreme pass here (nanRolling) stands in for what the reference
-// implementation computes with a per-start Python loop; the two agree
-// because they touch the same grid the same way, not because one calls the
-// other.
+// The predict estimators compute window/round-trip touch fractions over a
+// dense, censor-safe grid (series.MarketSeries), built from an item's own
+// first/last observed timestamp, with recency-half-life-equals-window-length
+// weighting. The single O(n) rolling-extreme pass here (nanRolling) is what
+// makes this vectorized instead of a per-start loop over that same grid.
 package estimators
 
 import (
@@ -71,7 +67,8 @@ const (
 
 // MADScale is series.MADScale re-exported so this package's callers (and a
 // later evaluate package) can reach it without importing series solely for
-// a constant. series.py is the single source; do not redeclare the value.
+// a constant. internal/series is the single source; do not redeclare the
+// value.
 const MADScale = series.MADScale
 
 // --- value types ------------------------------------------------------
@@ -96,8 +93,7 @@ type RoundTripResult struct {
 	Est Estimate
 	// HoldH is the recency-weighted median buy->sell hold time in hours
 	// among conditioning starts that sold within the window. nil when no
-	// conditioning start ever sold (mirrors the Python's hold_h: float |
-	// None).
+	// conditioning start ever sold.
 	HoldH         *float64
 	NConditioning int
 }
@@ -210,10 +206,11 @@ func VWQuantile(prices, weights []float64, q float64) float64 {
 // than reproduce SVD pseudo-inverse behaviour), or the fitted β is not in
 // the mean-reverting range (-1, 0).
 //
-// The reference implementation solves this two-column design matrix with
-// np.linalg.lstsq; here it is a closed-form OLS on two variables, which is
-// mathematically identical for a well-conditioned fit and verified to agree
-// with lstsq to ~1e-11 relative error on real data (see testdata/gen_fixtures.py).
+// This solves a two-column design matrix as a closed-form OLS on two
+// variables, mathematically identical to a general least-squares solve
+// (e.g. LAPACK's gelsd) for a well-conditioned fit, and verified to agree
+// with one to ~1e-11 relative error on real data (see the package's fixture
+// tests).
 func OUHalfLife(mid []float64, bucketHours float64) (float64, bool) {
 	if len(mid) < 12 {
 		return 0, false

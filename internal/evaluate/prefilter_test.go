@@ -57,8 +57,8 @@ func TestHourGateParity(t *testing.T) {
 	}
 }
 
-// OneHourSnapshotFixture mirrors the raw /1h endpoint shape the Python
-// fixture embeds (avgHighPrice/avgLowPrice/highPriceVolume/lowPriceVolume),
+// OneHourSnapshotFixture mirrors the raw /1h endpoint shape the fixture
+// embeds (avgHighPrice/avgLowPrice/highPriceVolume/lowPriceVolume),
 // distinct from OneHourSnapshot's Go field names.
 type OneHourSnapshotFixture struct {
 	AvgHighPrice    *float64 `json:"avgHighPrice"`
@@ -198,9 +198,9 @@ type prefilterFullFixtureCase struct {
 	Output json.RawMessage `json:"output"`
 }
 
-// fakeStore implements MarketStore by returning a fixed rows-per-item map
-// (mirroring gen_fixtures.py's FakeStore), for the multi-hour-gate-selection
-// cases which don't need a real SQLite store.
+// fakeStore implements MarketStore by returning a fixed rows-per-item map,
+// for the multi-hour-gate-selection cases which don't need a real SQLite
+// store.
 type fakeStore struct {
 	hourly map[int64][]store.HourlyMetric
 }
@@ -285,12 +285,12 @@ func idsOf(out []PrefilterItem) []int64 {
 }
 
 // TestPrefilterMaxItemsTruncation asserts the STABLE truncation: 210 items
-// tie on edge_flow, so Python's stable list.sort keeps exactly the first
-// 200 in mapping order. A Go port using sort.Slice (not SliceStable), or
-// one that adds an item-ID tie-break, would keep a different 200 and this
-// test would flake across `go test -count=N` (sort.Slice) or silently
-// diverge from Python whenever mapping order isn't ID order (an ID
-// tie-break) -- see Prefilter's doc comment.
+// tie on edge_flow, so a stable sort keeps exactly the first 200 in mapping
+// order. Using sort.Slice (not SliceStable), or adding an item-ID
+// tie-break, would keep a different 200 -- this test would flake across
+// `go test -count=N` (sort.Slice) or silently change which 200 survive
+// whenever mapping order isn't ID order (an ID tie-break) -- see
+// Prefilter's doc comment.
 func TestPrefilterMaxItemsTruncation(t *testing.T) {
 	var cases []prefilterFullFixtureCase
 	loadFixture(t, "prefilter_full.json", &cases)
@@ -333,7 +333,7 @@ func TestPrefilterMaxItemsTruncation(t *testing.T) {
 	}
 	for i, o := range out {
 		if o.ID != wantIDs[i] {
-			t.Errorf("[%d] id: got %d want %d (survivor order must match Python's stable sort)", i, o.ID, wantIDs[i])
+			t.Errorf("[%d] id: got %d want %d (survivor order must match the stable sort's expected output)", i, o.ID, wantIDs[i])
 		}
 	}
 }

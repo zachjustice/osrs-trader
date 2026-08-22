@@ -8,7 +8,7 @@ type to1hCase struct {
 	Output seriesFixture `json:"output"`
 }
 
-func TestTo1hParity(t *testing.T) {
+func TestTo1h(t *testing.T) {
 	var cases []to1hCase
 	loadFixture(t, "to_1h.json", &cases)
 	if len(cases) == 0 {

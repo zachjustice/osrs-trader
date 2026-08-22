@@ -2,7 +2,7 @@ package series
 
 import "testing"
 
-func TestConstantsParity(t *testing.T) {
+func TestConstants(t *testing.T) {
 	var want struct {
 		HampelWindow int     `json:"HAMPEL_WINDOW"`
 		HampelK      float64 `json:"HAMPEL_K"`

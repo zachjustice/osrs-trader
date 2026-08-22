@@ -11,11 +11,11 @@ item. Read-only.
 ## Quick start
 
 ```sh
-uv run python .claude/skills/profile/scripts/profile.py "Snakeskin bandana" --days 7
+go run ./cmd/profile "Snakeskin bandana" --days 7
 ```
 
 Accepts an item name or id. Needs `data/market.db` and the cached mapping (run
-`uv run flip run` once if `.cache` is empty).
+`bin/flip run` once if `.cache` is empty).
 
 ## What it reports
 
@@ -29,14 +29,16 @@ Accepts an item name or id. Needs `data/market.db` and the cached mapping (run
 ## Method
 
 - **Median** stats over the window (spike-resistant). `gp/hr` uses
-  `min(buy_limit, 10% of volume x 4h) x net_unit / 4h` — the sustainable ceiling
-  under the 4-hour buy limit, not a recycling illusion.
-- Thresholds and tax mirror `flip/evaluate.py` and `flip/tax.py`.
+  `min(buy_limit, QueueShare of volume x 4h) x net_unit / 4h` — the
+  sustainable ceiling under the 4-hour buy limit, not a recycling illusion.
+- Thresholds and tax are imported directly from `internal/evaluate`,
+  `internal/estimators`, `internal/config`, and `internal/taxes` — the same
+  code the live `flip` binary runs.
 
 ## Workflow
 
-1. Run the script to get the card.
-2. Run `uv run flip explain "<item>" -c config.yaml` (the script prints this line)
+1. Run the tool to get the card.
+2. Run `bin/flip explain "<item>" -c config.yaml` (the tool prints this line)
    for the per-check audit and the chosen price and quantity.
 3. Use the `misses` skill for the market-wide view.
 

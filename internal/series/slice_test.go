@@ -12,7 +12,7 @@ type sliceCase struct {
 	Output seriesFixture `json:"output"`
 }
 
-func TestSliceParity(t *testing.T) {
+func TestSlice(t *testing.T) {
 	var cases []sliceCase
 	loadFixture(t, "slice.json", &cases)
 	if len(cases) == 0 {

@@ -8,8 +8,8 @@ hand. The user wants a RuneLite plugin, modeled on Flipping Copilot, that
 surfaces this same strategy live in-client: color the sell-price box
 red/blue/neutral against break-even, show "best trade right now" in a
 sidebar, and let the user page through candidates and fill suggested
-price/qty via hotkey. The goal is to expose the *existing* Python strategy
-live, not reimplement it — `flip/tax.py` and `flip/evaluate.py` stay the
+price/qty via hotkey. The goal is to expose the *existing* strategy live,
+not reimplement it — `internal/taxes` and `internal/evaluate` stay the
 single source of truth per this repo's conventions (CLAUDE.md "Config
 surface", "every strategy computation must stay auditable").
 

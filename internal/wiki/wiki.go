@@ -17,39 +17,35 @@
 //
 // The /5m aggregate window endpoint is the one exception: Client.FiveMinute
 // bypasses the cache entirely, on both the read and the write side. The
-// collector (internal/store, porting flip/store.py) is the durable store for
-// that data, and reusing the on-disk JSON cache here would either serve
-// stale "current window" data on a live collect, or waste disk writing a
-// one-shot backfill fetch that is never read again.
+// collector (internal/store) is the durable store for that data, and
+// reusing the on-disk JSON cache here would either serve stale "current
+// window" data on a live collect, or waste disk writing a one-shot backfill
+// fetch that is never read again.
 //
-// # Cache key derivation — a deliberate divergence from Python
+// # Cache key derivation
 //
-// The Python implementation hashes the full request URL with SHA-256 and
-// keeps the first 24 hex characters as the cache filename. This port does
-// the same (see cachePath) so the derivation is easy to eyeball against the
-// Python source, but the two implementations' cache directories are never
-// meant to be shared or byte-compatible: this is a process-local scratch
-// cache, not an interchange format, so nothing here tries to match Python's
-// exact JSON serialization of a cached value (key order, whitespace) — only
-// the key derivation and the "read fresh, else fetch and overwrite" policy.
+// cachePath hashes the full request URL with SHA-256 and keeps the first 24
+// hex characters as the cache filename. This is a process-local scratch
+// cache, not an interchange format meant to be shared or read by anything
+// else — only the key derivation and the "read fresh, else fetch and
+// overwrite" policy matter, not the serialized JSON's key order or
+// whitespace.
 //
 // # Concurrency
 //
-// The Python client fans many per-item timeseries fetches out through
-// asyncio, bounded by an asyncio.Semaphore sized at the configured
-// concurrency (default 5). FetchAllTimeseries reproduces that with a fixed
-// worker pool of the same size reading off a channel of item IDs — bounded
-// on purpose, because the real wiki API is rate-limited and the conformance
-// suite's fake server is written expecting a bounded client.
+// FetchAllTimeseries fans many per-item timeseries fetches out through a
+// fixed worker pool sized at the configured concurrency (default 5), each
+// reading off a channel of item IDs — bounded on purpose, because the real
+// wiki API is rate-limited and the conformance suite's fake server is
+// written expecting a bounded client.
 //
 // # Retry behavior
 //
 // Every network call retries up to 3 attempts with a 1.5*(attempt+1) second
-// sleep between them (1.5s, then 3s), matching flip/api.py's `_get` and
-// `five_minute`. A failure on the 3rd attempt is returned as an error. In
-// FetchAllTimeseries, a per-item failure (after all retries) drops just that
-// item from the result, matching the Python's per-item try/except — it does
-// not fail the whole batch.
+// sleep between them (1.5s, then 3s). A failure on the 3rd attempt is
+// returned as an error. In FetchAllTimeseries, a per-item failure (after
+// all retries) drops just that item from the result; it does not fail the
+// whole batch.
 package wiki
 
 import (
@@ -137,9 +133,9 @@ func NewClient(cacheDir, userAgent string, concurrency int) (*Client, error) {
 	}, nil
 }
 
-// cachePath derives the on-disk cache file for a given request URL. Mirrors
-// flip/api.py's ApiClient._cache_path: sha256(url) hex, truncated to the
-// first 24 characters, plus a .json suffix.
+// cachePath derives the on-disk cache file for a given request URL:
+// sha256(url) hex, truncated to the first 24 characters, plus a .json
+// suffix.
 func (c *Client) cachePath(reqURL string) string {
 	sum := sha256.Sum256([]byte(reqURL))
 	return filepath.Join(c.cacheDir, hex.EncodeToString(sum[:])[:24]+".json")
@@ -147,8 +143,7 @@ func (c *Client) cachePath(reqURL string) string {
 
 // readCache returns the cached body for reqURL if a cache file exists and is
 // fresher than kind's TTL, else nil. A cache file that fails to parse as
-// JSON is treated as a miss, matching the Python's json.JSONDecodeError
-// handling in _read_cache.
+// JSON is treated as a miss.
 func (c *Client) readCache(reqURL, kind string) json.RawMessage {
 	p := c.cachePath(reqURL)
 	info, err := os.Stat(p)
@@ -170,15 +165,14 @@ func (c *Client) readCache(reqURL, kind string) json.RawMessage {
 
 func (c *Client) writeCache(reqURL string, body []byte) {
 	// Best-effort: a cache write failure should not fail the fetch that
-	// already succeeded. Mirrors the Python, which does not guard this
-	// write either but relies on the cache dir already existing (created in
-	// __init__) — same assumption here, made in NewClient.
+	// already succeeded. This relies on the cache dir already existing,
+	// which NewClient guarantees.
 	_ = os.WriteFile(c.cachePath(reqURL), body, 0o644)
 }
 
 // get performs a cached, retried GET against reqURL, returning the raw JSON
 // response body. kind selects the cache TTL. Retries 3 times with
-// 1.5*(attempt+1)s sleeps between attempts, matching flip/api.py's _get.
+// 1.5*(attempt+1)s sleeps between attempts.
 func (c *Client) get(ctx context.Context, reqURL, kind string) (json.RawMessage, error) {
 	if cached := c.readCache(reqURL, kind); cached != nil {
 		return cached, nil
@@ -346,9 +340,8 @@ type TimeseriesResult map[string]json.RawMessage
 
 // FetchAllTimeseries fetches timeseries for many items concurrently, bounded
 // by the client's configured concurrency. Items that error (after retries)
-// on any of their requested timesteps are dropped from the result entirely,
-// matching flip/api.py's fetch_all_timeseries: a per-item try/except around
-// asyncio.gather(*timesteps for that item), not a per-timestep drop.
+// on any of their requested timesteps are dropped from the result entirely
+// -- a per-item failure, not a per-timestep drop.
 func (c *Client) FetchAllTimeseries(ctx context.Context, itemIDs []int, timesteps []string) map[int]TimeseriesResult {
 	if timesteps == nil {
 		timesteps = []string{"5m", "1h"}

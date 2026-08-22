@@ -17,15 +17,14 @@
 // every few seconds -- a different thing from the CLI's own journaled
 // shortlist from `flip run`. Running the fetch/evaluate pipeline behind
 // that shortlist means talking to the live wiki API, which belongs to
-// cmd/flip (the Go port of flip/cli.py), not this package -- importing it
-// here would create the same import cycle the Python avoided with a
-// function-local `from ..cli import ...`. Server instead takes a Hooks
-// value: cmd/flip constructs one closing over its own pipeline/config and
-// hands it to NewServer, so this package depends on cmd/flip in neither
-// direction. A Server built with nil Hooks (a bare offer-ledger viewer,
-// used by tests that have no need to talk to the wiki) serves every
-// ledger-derived endpoint normally and answers /api/quote with 503 and
-// /api/live-shortlist with its permanent pre-first-tick shape.
+// cmd/flip, not this package -- importing it here would create an import
+// cycle. Server instead takes a Hooks value: cmd/flip constructs one
+// closing over its own pipeline/config and hands it to NewServer, so this
+// package depends on cmd/flip in neither direction. A Server built with nil
+// Hooks (a bare offer-ledger viewer, used by tests that have no need to
+// talk to the wiki) serves every ledger-derived endpoint normally and
+// answers /api/quote with 503 and /api/live-shortlist with its permanent
+// pre-first-tick shape.
 package web
 
 import (
@@ -63,9 +62,8 @@ type Config struct {
 
 // Server is one running (or not-yet-started) `flip web` instance. Every
 // exported method is safe for concurrent use: net/http serves each request
-// on its own goroutine (unlike the Python's single-threaded-by-default
-// ASGI loop), so any mutable field the request handlers touch -- the
-// cached live shortlist, the plugin's last-reported gold figure -- is
+// on its own goroutine, so any mutable field the request handlers touch --
+// the cached live shortlist, the plugin's last-reported gold figure -- is
 // guarded by mu.
 type Server struct {
 	journalPath string
@@ -85,8 +83,7 @@ type Server struct {
 	mux *http.ServeMux
 }
 
-// NewServer builds a Server and runs the startup offer import (mirroring
-// flip/tradelog/web.py's @app.on_event("startup") import). It does not
+// NewServer builds a Server and runs the startup offer import. It does not
 // start the live-shortlist scheduler -- call Start for that, once the
 // caller is ready to also own its shutdown.
 func NewServer(cfg Config) *Server {
@@ -164,16 +161,11 @@ func (s *Server) routes() {
 
 // defaultWebDist locates the built SPA beside the compiled binary:
 // <repo>/bin/flip -> <repo>/web/dist (see "Build with `go build -o
-// bin/flip ./cmd/flip`" in plans/go-migration.md). Python located WEB_DIST
-// relative to its own source file (flip/tradelog/web.py's own comment
-// records an earlier version that got that relative path wrong, and it
-// silently 500'd on every request to `/` until a black-box test caught
-// it) -- a compiled Go binary has no equivalent "relative to my own
-// source", so os.Executable() standing in for __file__ is the closest
-// analogue: both are "relative to where this code physically lives", not
-// relative to the caller's current working directory (which, under the
-// conformance harness, is a throwaway per-test sandbox that never contains
-// a web/ directory at all).
+// bin/flip ./cmd/flip`" in plans/go-migration.md). os.Executable() gives
+// the path to where this code physically lives, not the caller's current
+// working directory (which, under the conformance harness, is a throwaway
+// per-test sandbox that never contains a web/ directory at all) -- get this
+// relative path wrong and every request to `/` silently 500s.
 func defaultWebDist() string {
 	exe, err := os.Executable()
 	if err != nil {
@@ -197,9 +189,10 @@ func writeError(w http.ResponseWriter, status int, detail string) {
 
 // -- /api/tax-config -----------------------------------------------------
 
-// handleTaxConfig serves flip/tax.py's constants unmodified: the RuneLite
-// plugin ports the break-even arithmetic into Java from this response, so
-// a drift here is a silent gameplay-affecting bug, not just a test nit.
+// handleTaxConfig serves internal/taxes's constants unmodified: the
+// RuneLite plugin ports the break-even arithmetic into Java from this
+// response, so a drift here is a silent gameplay-affecting bug, not just a
+// test nit.
 func (s *Server) handleTaxConfig(w http.ResponseWriter, r *http.Request) {
 	ids := make([]int, 0, len(taxes.DefaultExemptIDs))
 	for id := range taxes.DefaultExemptIDs {
@@ -240,9 +233,8 @@ func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
 
 // importOffers imports the plugin's live+backup JSON into journal.db, then
 // re-fits the cached live shortlist to whatever gold/slots that leaves
-// right now (mirrors web.py's `_import`'s call to `_refresh_live_budget`:
-// a world hop, a manual Refresh, or the plugin catching up after a crash
-// can all change which offers are open).
+// right now: a world hop, a manual Refresh, or the plugin catching up
+// after a crash can all change which offers are open.
 func (s *Server) importOffers() (offers.ImportResult, error) {
 	store, err := offers.NewOfferStore(s.journalPath)
 	if err != nil {
@@ -272,11 +264,11 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 // -- POST /api/gold ---------------------------------------------------------
 
 // handlePushGold accepts the RuneLite plugin's real, currently-spendable
-// gold figure. A JSON body that isn't an object at all is a 422 (the shape
-// FastAPI's own Body(...) parsing would reject); a well-formed object with
-// a bad/missing/negative/boolean "gold" value is a 400 (the handler's own
-// business-rule rejection) -- same two-tier distinction web.py draws
-// between a malformed request and a validly-shaped one that fails a rule.
+// gold figure. A JSON body that isn't an object at all is a 422 (malformed
+// shape); a well-formed object with a bad/missing/negative/boolean "gold"
+// value is a 400 (the handler's own business-rule rejection) -- a
+// deliberate two-tier distinction between a malformed request and a
+// validly-shaped one that fails a rule.
 func (s *Server) handlePushGold(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(r.Body)
 	dec.UseNumber()
@@ -357,8 +349,7 @@ func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
 // -- GET /api/offers ----------------------------------------------------------
 
 // offerJSON is one GET /api/offers row: an OfferRow flattened with its
-// current override (nil if none), matching offers.py's raw-ledger + stamped
-// override shape.
+// current override (nil if none).
 type offerJSON struct {
 	UUID          string  `json:"uuid"`
 	ItemID        int64   `json:"item_id"`

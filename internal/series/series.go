@@ -1,14 +1,14 @@
-// Package series ports flip/series.py: a dense, regular-grid representation
-// of one Grand Exchange item's price history, plus Hampel outlier cleaning.
+// Package series provides a dense, regular-grid representation of one
+// Grand Exchange item's price history, plus Hampel outlier cleaning.
 //
-// The Python module's predecessor carried *sparse* per-side arrays (only
-// buckets that actually traded), and every windowed estimator re-derived a
-// regular grid from the observed min/max timestamp on the fly. This package
-// reifies that grid once: a MarketSeries is a dense slice where index i is
-// the bucket at start + i*bucketS, and NaN marks a bucket with no trades.
-// Censor safety then becomes plain index arithmetic on the dense grid, and
-// the rolling-window estimators built on top of this package can walk a
-// slice directly instead of re-deriving bucket boundaries per call.
+// A sparse per-side representation (only buckets that actually traded)
+// would force every windowed estimator to re-derive a regular grid from the
+// observed min/max timestamp on the fly. This package reifies that grid
+// once instead: a MarketSeries is a dense slice where index i is the bucket
+// at start + i*bucketS, and NaN marks a bucket with no trades. Censor
+// safety then becomes plain index arithmetic on the dense grid, and the
+// rolling-window estimators built on top of this package can walk a slice
+// directly instead of re-deriving bucket boundaries per call.
 //
 // The grid is per item, bounded by that item's own first/last observed
 // timestamp — never the global collection span. Most items are sparse; a
@@ -22,17 +22,16 @@
 // drop them, because downstream estimators rely on NaN to identify which
 // buckets to exclude from a window.
 //
-// Immutability: MarketSeries keeps its backing slices unexported. The
-// Python version enforces "the raw series is never mutated" by marking the
-// underlying numpy arrays read-only; Go slices have no such flag, so this
-// package upholds the same invariant a different way — New and the
-// From* constructors copy their input slices on the way in, and every
-// accessor (Bid, Ask, BidVol, AskVol, Ts, Mid) copies its result on the way
-// out. A caller can freely mutate what an accessor returns without
-// affecting the MarketSeries or any other slice derived from it. This costs
-// an allocation per accessor call; callers doing tight per-bucket loops
-// should call the accessor once and reuse the returned slice rather than
-// calling it inside the loop.
+// Immutability: MarketSeries keeps its backing slices unexported, and the
+// raw series must never be mutated. Go slices carry no read-only flag, so
+// this package upholds that invariant by copying: New and the From*
+// constructors copy their input slices on the way in, and every accessor
+// (Bid, Ask, BidVol, AskVol, Ts, Mid) copies its result on the way out. A
+// caller can freely mutate what an accessor returns without affecting the
+// MarketSeries or any other slice derived from it. This costs an allocation
+// per accessor call; callers doing tight per-bucket loops should call the
+// accessor once and reuse the returned slice rather than calling it inside
+// the loop.
 package series
 
 import (
@@ -58,8 +57,7 @@ func (s Side) valid() bool {
 
 // Hampel cleaning constants. These were operator knobs on an earlier
 // version of the tool's Config; per the project's "Config surface" rule
-// they are fixed code constants here, not YAML-tunable, and their values
-// must match the Python reference exactly so cleaned output agrees.
+// they are fixed code constants here, not YAML-tunable.
 const (
 	// HampelWindow is the window size, in buckets, for the rolling Hampel
 	// filter (12 buckets ~= 1h of 5m data).
@@ -69,9 +67,8 @@ const (
 	// MADScale is the normal-consistency scaling constant for MAD-based
 	// outlier detection (1.4826, the standard factor that makes MAD a
 	// consistent estimator of the standard deviation for normal data).
-	// Exported because estimators built on this package need the same
-	// single-source constant the Python's estimators.py imports from
-	// series.py.
+	// Exported so estimators built on this package share the same
+	// single-source constant rather than each defining their own copy.
 	MADScale = 1.4826
 )
 
@@ -120,9 +117,9 @@ func copyF64(a []float64) []float64 {
 
 // New builds a MarketSeries from caller-owned slices, copying them so the
 // MarketSeries is independent of what the caller does with its slices
-// afterward. All four slices must have equal length or New panics — this
-// mirrors the Python dataclass, which never receives mismatched arrays from
-// any constructor in this package.
+// afterward. All four slices must have equal length or New panics — no
+// constructor in this package may produce a MarketSeries with mismatched
+// arrays.
 func New(start, bucketS int64, bid, ask, bidVol, askVol []float64) MarketSeries {
 	n := len(bid)
 	if len(ask) != n || len(bidVol) != n || len(askVol) != n {
@@ -226,7 +223,7 @@ func (s MarketSeries) Len() int { return len(s.bid) }
 
 // End is the unix timestamp of the last bucket (equals Start for a
 // length-1 series). Meaningless for an empty series — callers must check
-// Len() first, same as the Python.
+// Len() first.
 func (s MarketSeries) End() int64 {
 	return s.Start + int64(s.Len()-1)*s.BucketS
 }
@@ -584,10 +581,10 @@ func median(vals []float64) float64 {
 
 // -- integer floor helpers -------------------------------------------------
 //
-// Python's // and % floor toward negative infinity; Go's / and % truncate
-// toward zero. All timestamps in this package are non-negative in practice,
-// where the two agree, but these helpers make the port correct regardless,
-// per the migration plan's warning about integer-division divergence.
+// Go's / and % truncate toward zero, not floor toward negative infinity.
+// All timestamps in this package are non-negative in practice, where
+// truncation and floor agree, but these helpers make bucket-index
+// arithmetic correct regardless.
 
 func floorDivInt64(a, b int64) int64 {
 	q := a / b

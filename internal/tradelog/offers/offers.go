@@ -124,9 +124,9 @@ func openJournalDB(dbPath string) (*sql.DB, error) {
 	if err := j.Close(); err != nil {
 		return nil, fmt.Errorf("offers: close schema-priming connection: %w", err)
 	}
-	// _busy_timeout matches Python's sqlite3.connect(timeout=5.0) default, and
-	// matters more here than anywhere: this pool shares journal.db with
-	// internal/journal's, so an offer import and a run write can contend.
+	// _busy_timeout=5000 matters more here than anywhere: this pool shares
+	// journal.db with internal/journal's, so an offer import and a run
+	// write can contend.
 	db, err := sql.Open("sqlite", dbPath+"?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000")
 	if err != nil {
 		return nil, fmt.Errorf("offers: open %s: %w", dbPath, err)
@@ -488,19 +488,17 @@ func boolToInt(b bool) int64 {
 // id (any JSON-decoded type, or nil), used only as a fallback when the
 // offer itself doesn't carry an "id".
 //
-// Go's encoding/json is strict where Python's json module is forgiving:
-// the plugin's own numeric fields (p, cQIT, tQIT, s, id) are read here as
-// `any` off a generic map, then coerced with the same tolerance Python's
-// int() call had -- a JSON number, numeric string, or bool all coerce; a
-// missing key falls back to its Python default (0, or nil for slot); an
-// explicit null or an uncoercible value (Python's TypeError/ValueError)
-// drops the whole record rather than erroring the batch, mirroring
-// flatten_offer_record's try/except. t and tradeStartedAt are NOT
-// validated this way -- Python passes them through raw with no int() cast
-// -- so a present-but-uncoercible value there is dropped to nil rather
-// than rejecting the record, a deliberate (and, on real plugin data,
-// unreachable) divergence to keep the ge_offers columns typed in Go's
-// stricter database/sql binding.
+// Go's encoding/json is strict about numeric types, but the plugin's own
+// JSON is not always strictly typed: the numeric fields (p, cQIT, tQIT, s,
+// id) are read here as `any` off a generic map, then coerced leniently -- a
+// JSON number, numeric string, or bool all coerce; a missing key falls back
+// to a default (0, or nil for slot); an explicit null or an uncoercible
+// value drops the whole record rather than erroring the batch. t and
+// tradeStartedAt are NOT validated this way -- they pass through raw with
+// no coercion attempted -- so a present-but-uncoercible value there is
+// dropped to nil rather than rejecting the record, a deliberate (and, on
+// real plugin data, unreachable) choice to keep the ge_offers columns typed
+// in Go's stricter database/sql binding.
 func FlattenOfferRecord(itemID any, itemName string, offer map[string]any) (*OfferRecord, bool) {
 	uuid, ok := offer["uuid"].(string)
 	if !ok || uuid == "" {
@@ -668,14 +666,12 @@ func ImportOffers(store *OfferStore, livePath, backupPath string, importedAt *in
 	return ImportResult{ImportedAt: ts, OffersProcessed: total, LiveOfferCount: len(liveOffers)}, nil
 }
 
-// -- value coercion, mirroring Python's dict.get(key, default) + int() ------
+// -- value coercion for lenient key lookups with a default -----------------
 
-// coerceToInt64 mirrors Python's int(x) for the JSON-decoded value shapes
-// this module can see: a float64 (JSON number, truncated toward zero like
-// Python's int(float)), a numeric string (ParseInt, matching int(str)'s
-// rejection of anything non-integer), or a bool (True/False -> 1/0). Any
-// other shape, including nil, returns ok=false -- the same TypeError/
-// ValueError Python's int() would raise there.
+// coerceToInt64 coerces the JSON-decoded value shapes this module can see
+// into an int64: a float64 (JSON number, truncated toward zero), a numeric
+// string (ParseInt, rejecting anything non-integer), or a bool (true/false
+// -> 1/0). Any other shape, including nil, returns ok=false.
 func coerceToInt64(v any) (int64, bool) {
 	switch t := v.(type) {
 	case float64:
@@ -700,10 +696,11 @@ func coerceToInt64(v any) (int64, bool) {
 	}
 }
 
-// getIntDefault mirrors `int(m.get(key, def))`: a missing key uses def
-// (already an int, no coercion needed); a present key -- including an
-// explicit null -- goes through coerceToInt64, so a present null fails
-// the same way Python's int(None) does.
+// getIntDefault reads m[key] and coerces it to int64, or returns def if the
+// key is missing: a missing key uses def (already an int, no coercion
+// needed); a present key -- including an explicit null -- goes through
+// coerceToInt64, so a present null fails coercion rather than silently
+// falling back to def.
 func getIntDefault(m map[string]any, key string, def int64) (int64, bool) {
 	v, present := m[key]
 	if !present {
@@ -712,10 +709,9 @@ func getIntDefault(m map[string]any, key string, def int64) (int64, bool) {
 	return coerceToInt64(v)
 }
 
-// getOptionalInt mirrors `slot = m.get(key); slot = int(slot) if slot is
-// not None else None`: a missing key or an explicit null both yield (nil,
-// true); a present non-null value must coerce or the whole record is
-// dropped.
+// getOptionalInt reads an optional, nullable int64 field: a missing key or
+// an explicit null both yield (nil, true); a present non-null value must
+// coerce or the whole record is dropped.
 func getOptionalInt(m map[string]any, key string) (*int64, bool) {
 	v, present := m[key]
 	if !present || v == nil {
@@ -728,11 +724,10 @@ func getOptionalInt(m map[string]any, key string) (*int64, bool) {
 	return &n, true
 }
 
-// getOptionalIntLenient reads a field Python passes through with no
-// int() cast at all (t, tradeStartedAt). A missing key, an explicit null,
-// or an uncoercible value all yield nil rather than dropping the record --
-// see FlattenOfferRecord's doc comment for why this one field's coercion
-// deliberately isn't strict.
+// getOptionalIntLenient reads a field that is never validated strictly (t,
+// tradeStartedAt). A missing key, an explicit null, or an uncoercible value
+// all yield nil rather than dropping the record -- see FlattenOfferRecord's
+// doc comment for why this one field's coercion deliberately isn't strict.
 func getOptionalIntLenient(m map[string]any, key string) *int64 {
 	v, present := m[key]
 	if !present || v == nil {
@@ -745,8 +740,8 @@ func getOptionalIntLenient(m map[string]any, key string) *int64 {
 	return &n
 }
 
-// truthy mirrors Python's bool(x) for the JSON-decoded value shapes the
-// "b" (is_buy) field can hold.
+// truthy converts the JSON-decoded value shapes the "b" (is_buy) field can
+// hold to a bool.
 func truthy(v any) bool {
 	switch t := v.(type) {
 	case nil:
@@ -762,8 +757,7 @@ func truthy(v any) bool {
 	}
 }
 
-// expandUser expands a leading "~" the same way Python's
-// pathlib.Path.expanduser() does.
+// expandUser expands a leading "~" to the current user's home directory.
 func expandUser(p string) string {
 	if p == "~" {
 		if home, err := os.UserHomeDir(); err == nil {

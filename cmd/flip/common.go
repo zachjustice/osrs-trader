@@ -14,19 +14,17 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 )
 
-// DefaultConfigPath mirrors flip/cli.py's DEFAULT_CONFIG_PATH: the implicit
-// config file `_config()` loads when --config isn't passed and the file
-// exists.
+// DefaultConfigPath is the implicit config file loaded when --config isn't
+// passed and the file exists.
 const DefaultConfigPath = "config.yaml"
 
-// cliSemantics mirrors flip/cli.py's SEMANTICS constant: bumped whenever a
-// journaled column's *meaning* changes. Kept in lockstep with the Python
-// value (6) so journal rows from either implementation grade under the same
-// calibration stratum.
+// cliSemantics is bumped whenever a journaled column's *meaning* changes,
+// so journal rows from before and after grade under different calibration
+// strata rather than being silently blended together.
 const cliSemantics = 6
 
 // commonFlags is the --config/--gold/--slots/--members(/--no-members)
-// quartet shared by `run` and `explain` (flip/cli.py's `_config` helper).
+// quartet shared by `run` and `explain`.
 type commonFlags struct {
 	configPath string
 	gold       int64
@@ -59,9 +57,9 @@ func (cf *commonFlags) resolve(cmd *cobra.Command) (*config.Config, error) {
 		cf.slots, cmd.Flags().Changed("slots"), membersOverride)
 }
 
-// resolveConfig mirrors flip/cli.py's `_config`: loads DefaultConfigPath if
-// --config wasn't given and the file exists, then applies any CLI
-// overrides (which bypass the operator-surface check entirely).
+// resolveConfig loads DefaultConfigPath if --config wasn't given and the
+// file exists, then applies any CLI overrides (which bypass the
+// operator-surface check entirely).
 func resolveConfig(configPath string, gold int64, goldSet bool, slots int, slotsSet bool, membersOverride *bool) (*config.Config, error) {
 	path := configPath
 	if path == "" {
@@ -80,8 +78,8 @@ func resolveConfig(configPath string, gold int64, goldSet bool, slots int, slots
 	return config.LoadConfig(path, ov)
 }
 
-// fmtGP mirrors flip/cli.py's `_fmt_gp`: 1.00M-style formatting above 1M,
-// 1.0k-style above 10k, comma-grouped integer below that.
+// fmtGP is 1.00M-style formatting above 1M, 1.0k-style above 10k,
+// comma-grouped integer below that.
 func fmtGP(v float64) string {
 	av := math.Abs(v)
 	if av >= 1_000_000 {
@@ -93,8 +91,7 @@ func fmtGP(v float64) string {
 	return commaInt(int64(math.Round(v)))
 }
 
-// commaInt formats n with thousands separators, matching Python's
-// f"{v:,.0f}" for an already-rounded value.
+// commaInt formats n with thousands separators (e.g. "1,234,567").
 func commaInt(n int64) string {
 	neg := n < 0
 	if neg {
@@ -118,11 +115,10 @@ func wikiURL(id int64) string {
 	return fmt.Sprintf("https://prices.runescape.wiki/osrs/item/%d", id)
 }
 
-// gitSHA mirrors flip/cli.py's `_git_sha`: the commit of the code actually
-// running, read via `git rev-parse HEAD` from the directory the compiled
-// binary lives in (the closest Go analogue to Python's
-// Path(__file__).resolve().parent.parent), falling back to "(unknown)" on
-// any failure -- git missing, not a repo, dirty worktree with no HEAD, etc.
+// gitSHA is the commit of the code actually running, read via
+// `git rev-parse HEAD` from the directory the compiled binary lives in,
+// falling back to "(unknown)" on any failure -- git missing, not a repo,
+// dirty worktree with no HEAD, etc.
 func gitSHA() string {
 	dir := "."
 	if exe, err := os.Executable(); err == nil {
@@ -137,9 +133,8 @@ func gitSHA() string {
 	return strings.TrimSpace(string(out))
 }
 
-// configToMap mirrors flip/cli.py's `_config_as_dict`: the FULL resolved
-// operator config (including infra plumbing fields), journaled verbatim as
-// `runs.config_json`.
+// configToMap is the FULL resolved operator config (including infra
+// plumbing fields), journaled verbatim as `runs.config_json`.
 func configToMap(cfg *config.Config) map[string]any {
 	blacklist := make([]int64, len(cfg.BlacklistIDs))
 	copy(blacklist, cfg.BlacklistIDs)
@@ -174,8 +169,7 @@ func round2(v float64) float64 { return math.Round(v*100) / 100 }
 func round3(v float64) float64 { return math.Round(v*1000) / 1000 }
 
 // formatFloat renders v with the minimal digits needed (no trailing
-// zeros/exponent surprises), matching what Python's csv writer prints for a
-// float.
+// zeros/exponent surprises), matching what --csv output needs for a float.
 func formatFloat(v float64) string {
 	return strconv.FormatFloat(v, 'f', -1, 64)
 }

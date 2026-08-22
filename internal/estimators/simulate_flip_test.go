@@ -38,7 +38,7 @@ func assertOptInt64(t *testing.T, label string, got, want *int64) {
 	}
 }
 
-func TestSimulateFlipParity(t *testing.T) {
+func TestSimulateFlip(t *testing.T) {
 	var cases []simulateFlipCase
 	loadFixture(t, "simulate_flip.json", &cases)
 	if len(cases) == 0 {

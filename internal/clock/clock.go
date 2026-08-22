@@ -29,8 +29,7 @@ import (
 //
 // A malformed FLIP_NOW (set but not parseable as a float) falls back to the
 // real clock rather than failing: the seam must never be the reason a
-// production run dies. This mirrors flip/clock.py exactly, including its
-// empty-string handling -- an empty FLIP_NOW is treated the same as unset.
+// production run dies. An empty FLIP_NOW is treated the same as unset.
 func Now() float64 {
 	override := os.Getenv("FLIP_NOW")
 	if override != "" {

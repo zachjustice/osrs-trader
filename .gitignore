@@ -1,7 +1,4 @@
 .cache/
-__pycache__/
-.venv/
-*.egg-info/
 config.yaml
 data/
 data/snapshots/
@@ -11,6 +8,6 @@ runelite-plugin/build/
 runelite-plugin/.gradle/
 logs.txt
 
-# Go build output (name collides with the flip/ Python package at repo root)
+# Go build output
 bin/
 /flip-go

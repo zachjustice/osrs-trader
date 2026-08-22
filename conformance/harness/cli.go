@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -23,44 +25,62 @@ type Result struct {
 
 // flipBin returns the command (as argv) to exec for the `flip` CLI, from
 // FLIP_BIN, split on spaces so a multi-word command works. Point FLIP_BIN at
-// the Go rewrite's binary to run this same suite as its acceptance gate.
+// a prebuilt binary (e.g. bin/flip) to skip the one-time compile below.
 //
-// When FLIP_BIN is unset, the default is effectively "uv run flip" -- but
-// `uv run` alone only resolves the project from the current directory, and
-// every test here runs the subprocess with cwd = a throwaway per-test
-// Workdir (that isolation is the whole point: config.yaml/data/.cache all
-// need to resolve relative to a sandbox, not the real repo). So the default
-// adds `--project <repo root>`, found by walking up from this test binary's
-// own working directory for the sibling `flip/` package + `pyproject.toml`
-// -- `uv run --project X` resolves dependencies from X while leaving the
-// subprocess's actual cwd (and therefore ./config.yaml, ./data/, ./.cache/)
-// exactly as passed via exec.Cmd.Dir.
+// When FLIP_BIN is unset, the default builds `cmd/flip` once into a temp
+// binary (buildDefaultBin, memoized for the whole test process) and execs
+// that. `go run` was tried first and rejected: `go run <path>` still
+// resolves module context from the process's *current* working directory,
+// not from the target path, and every test here runs the subprocess with
+// cwd = a throwaway per-test Workdir (that isolation is the whole point:
+// config.yaml/data/.cache all need to resolve relative to a sandbox, not the
+// real repo) -- so `go run` fails with "go.mod file not found" the moment
+// cwd is outside the module. Building once up front sidesteps the problem
+// entirely and is also faster than re-invoking the Go toolchain per test.
 func flipBin() []string {
 	raw := os.Getenv("FLIP_BIN")
 	if raw != "" {
 		return strings.Fields(raw)
 	}
+	return []string{buildDefaultBinOnce()}
+}
+
+var buildDefaultBinOnce = sync.OnceValue(buildDefaultBin)
+
+// buildDefaultBin compiles cmd/flip into a temp file and returns its path,
+// or calls log.Fatal-equivalent (os.Exit via panic recovery isn't available
+// this early, so it prints and exits) if the repo root can't be found or
+// the build fails -- there is no sane fallback once `go run` is off the
+// table, and failing fast beats every test in the suite independently
+// hitting the same build error.
+func buildDefaultBin() string {
 	root, err := findRepoRoot()
 	if err != nil {
-		// Fall back to a bare "uv run flip" -- will fail loudly with uv's
-		// own "no pyproject.toml found" error if the cwd truly can't be
-		// resolved, which is at least diagnosable.
-		return []string{"uv", "run", "flip"}
+		fmt.Fprintln(os.Stderr, "harness: could not find repo root (a directory containing cmd/flip) to build the default flip binary; set FLIP_BIN to a prebuilt binary instead")
+		os.Exit(1)
 	}
-	return []string{"uv", "run", "--project", root, "flip"}
+	out := filepath.Join(os.TempDir(), fmt.Sprintf("flip-conformance-%d", os.Getpid()))
+	cmd := exec.Command("go", "build", "-o", out, filepath.Join(root, "cmd", "flip"))
+	cmd.Dir = root
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "harness: go build ./cmd/flip failed: %v\n%s\n", err, stderr.String())
+		os.Exit(1)
+	}
+	return out
 }
 
 // findRepoRoot walks up from the current process's working directory
-// looking for a directory that contains both a `flip/` subdirectory and a
-// `pyproject.toml` -- the osrs-trader repo root, whose sibling is this
-// `conformance/` module.
+// looking for a directory that contains a `cmd/flip` subdirectory -- the
+// osrs-trader repo root, whose sibling is this `conformance/` module.
 func findRepoRoot() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		return "", err
 	}
 	for {
-		if fileExists(filepath.Join(dir, "pyproject.toml")) && dirExists(filepath.Join(dir, "flip")) {
+		if dirExists(filepath.Join(dir, "cmd", "flip")) {
 			return dir, nil
 		}
 		parent := filepath.Dir(dir)
@@ -69,11 +89,6 @@ func findRepoRoot() (string, error) {
 		}
 		dir = parent
 	}
-}
-
-func fileExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
 }
 
 func dirExists(path string) bool {
@@ -137,7 +152,8 @@ func formatNow(now float64) string {
 	return strconv.FormatFloat(now, 'f', -1, 64)
 }
 
-// Run execs the flip binary (FLIP_BIN, default "uv run flip") with args, cwd
+// Run execs the flip binary (FLIP_BIN, default a temp binary built from
+// ./cmd/flip -- see flipBin) with args, cwd
 // = this workdir, and env = Workdir.Env(apiBase, now). apiBase and now may
 // be "" / 0 if the case under test doesn't need the fake wiki or a frozen
 // clock (e.g. `flip run --help`); pass real values for anything that talks

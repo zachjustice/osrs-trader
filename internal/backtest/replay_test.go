@@ -71,7 +71,7 @@ type aggregate1hCase struct {
 	Output []fixtureRow `json:"output"`
 }
 
-func TestAggregate1HParity(t *testing.T) {
+func TestAggregate1H(t *testing.T) {
 	var cases []aggregate1hCase
 	loadFixture(t, "aggregate_1h_parity.json", &cases)
 	if len(cases) == 0 {
@@ -129,7 +129,7 @@ type applyPnLCase struct {
 	WantPnL float64  `json:"want_pnl"`
 }
 
-func TestApplyPnLParity(t *testing.T) {
+func TestApplyPnL(t *testing.T) {
 	var cases []applyPnLCase
 	loadFixture(t, "apply_pnl_parity.json", &cases)
 	if len(cases) == 0 {
@@ -209,7 +209,7 @@ type replayCoreCase struct {
 	Want  fixtureWant   `json:"want"`
 }
 
-func TestReplayCoreParity(t *testing.T) {
+func TestReplayCore(t *testing.T) {
 	var cases []replayCoreCase
 	loadFixture(t, "replay_core_parity.json", &cases)
 	if len(cases) == 0 {

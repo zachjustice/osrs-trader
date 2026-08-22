@@ -37,7 +37,7 @@ func TestFlipsFIFOAndFiltering(t *testing.T) {
 	})
 
 	// A second item, sold with a partial fill via CANCELLED_SELL: only
-	// qty_filled participates (per matching.py's _PARTICIPATING_STATES).
+	// qty_filled participates (per matching.go's participatingStates).
 	buy3Post := int64(500_000)
 	buy3 := harness.OfferRow("buy-3", true, 50, 20, "BOUGHT", int64ptr(600_000), harness.OfferRowOpts{
 		ItemID: 2, ItemName: "Nature rune", PostedAtMs: &buy3Post,
@@ -74,9 +74,9 @@ func TestFlipsFIFOAndFiltering(t *testing.T) {
 
 	// Item 6: a sell that COMPLETED before any buy on the same item
 	// completed (completed_at_ms 1000 < 2000, not just posted-at skew like
-	// buy-5/sell-5 above). matching.py's FIFO loop only admits a buy into
-	// open_buys when _sort_key(buy) <= _sort_key(sell) (matching.py:369) --
-	// you cannot sell stock you had not yet finished buying. A port that
+	// buy-5/sell-5 above). matching.go's FIFO loop only admits a buy into
+	// buys when keyOf(buy).le(sellKey) (matching.go:450) -- you cannot sell
+	// stock you had not yet finished buying. A port that
 	// sorts buys and sells independently and zips them without this time
 	// gate would fabricate a lot (and invented profit) out of what is
 	// really just an unmatched/loot sale. Expect zero lots for this item.
@@ -91,7 +91,7 @@ func TestFlipsFIFOAndFiltering(t *testing.T) {
 	// still in state "BUYING" (qty_filled=4, qty_total=10) that is given a
 	// completed_at_ms so it WOULD sort into the FIFO order if the state
 	// filter were missing -- this isolates the state check
-	// (_PARTICIPATING_STATES, matching.py:53) from the qty_filled>0 check,
+	// (participatingStates, matching.go:64) from the qty_filled>0 check,
 	// unlike api_quote_test.go's in-flight offers which all have
 	// qty_filled=0 and so pass for the wrong reason. A completely routine
 	// live state: an order sitting partially filled in a GE slot. Real GE
@@ -112,7 +112,7 @@ func TestFlipsFIFOAndFiltering(t *testing.T) {
 		ItemID: 7, ItemName: "Uncut sapphire",
 	})
 
-	// Item 558 (Mind rune): EXEMPT_ITEMS in flip/tax.py -- tax must be 0
+	// Item 558 (Mind rune): EXEMPT_ITEMS in internal/taxes -- tax must be 0
 	// regardless of price, distinct from the price-floor rule below. Sold
 	// well above the 50gp tax_min_price floor so the exemption is the ONLY
 	// thing that can be zeroing the tax here.
@@ -123,8 +123,8 @@ func TestFlipsFIFOAndFiltering(t *testing.T) {
 		ItemID: 558, ItemName: "Mind rune",
 	})
 
-	// Item 700 (not exempt): sell price 49 (< TAX_MIN_PRICE=50) but a large
-	// qty (1000). flip/tax.py's rule is PER-UNIT: tax_per_unit =
+	// Item 700 (not exempt): sell price 49 (< TaxMinPrice=50) but a large
+	// qty (1000). internal/taxes's rule is PER-UNIT: tax_per_unit =
 	// floor(49*0.02) = floor(0.98) = 0, then lot_tax = 0 * qty = 0. Note
 	// this is where the price-floor check and an unconditional
 	// min(floor(p*rate),cap) formula happen to AGREE for any single-unit
@@ -358,8 +358,8 @@ func TestFlipsFIFOAndFiltering(t *testing.T) {
 		}
 		lot := item.Lots[0]
 		// sell_price=1000 is well above tax_min_price=50, so a non-exempt
-		// item here would owe floor(1000*0.02)*5 = 100. EXEMPT_ITEMS (tax.py)
-		// must zero this regardless.
+		// item here would owe floor(1000*0.02)*5 = 100. EXEMPT_ITEMS
+		// (internal/taxes) must zero this regardless.
 		if lot.Tax != 0 {
 			t.Errorf("Mind rune (558) is in EXEMPT_ITEMS; expected tax=0 even at sell_price=1000, got tax=%d", lot.Tax)
 		}
@@ -410,7 +410,7 @@ func TestFlipsFIFOAndFiltering(t *testing.T) {
 		uncapped := int64(12_000_000) // floor(300_000_000*0.02)*2, what an uncapped port would give
 		if lot.Tax != wantTax {
 			if lot.Tax == uncapped {
-				t.Errorf("tax = %d: the 5,000,000-per-unit cap (tax.py TAX_CAP_PER_ITEM) was not applied", lot.Tax)
+				t.Errorf("tax = %d: the 5,000,000-per-unit cap (internal/taxes.TaxCapPerItem) was not applied", lot.Tax)
 			} else {
 				t.Errorf("tax = %d, want %d", lot.Tax, wantTax)
 			}
@@ -490,7 +490,7 @@ func findItem(t *testing.T, items []flipItem, itemID int) flipItem {
 
 func int64ptr(v int64) *int64 { return &v }
 
-// topItemJSON mirrors matching.py's rank_items output: summarize()'s
+// topItemJSON mirrors matching.go's RankItems output: summarize()'s
 // per-item group plus the two derived ratios.
 type topItemJSON struct {
 	ItemID        int      `json:"item_id"`

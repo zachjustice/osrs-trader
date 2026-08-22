@@ -3,16 +3,14 @@ package estimators
 import "math"
 
 // windowBuckets converts a window length in hours to a whole number of
-// buckets, matching the reference implementation's
-// max(1, int(round(window_hours * 3600 / bucket_seconds))).
+// buckets: max(1, round(window_hours * 3600 / bucket_seconds)).
 //
-// Python's round() is banker's rounding (half-to-even); Go's math.Round is
-// half-away-from-zero. They disagree exactly at a .5-bucket boundary (e.g.
-// a 1.5-bucket window), which is common enough with real horizon/bucket
-// combinations to matter. roundHalfToEven wraps math.RoundToEven, which
-// implements the same half-to-even rule as Python's round() for floats, so
-// this function agrees with the reference at every boundary, not just most
-// of them.
+// The rounding here MUST be half-to-even (banker's rounding), not Go's
+// math.Round (half-away-from-zero) -- they disagree exactly at a .5-bucket
+// boundary (e.g. a 1.5-bucket window), which is common enough with real
+// horizon/bucket combinations to matter. roundHalfToEven wraps
+// math.RoundToEven so every boundary rounds consistently, not just most of
+// them.
 func windowBuckets(windowH float64, bucketS int64) int {
 	raw := windowH * 3600.0 / float64(bucketS)
 	w := int(roundHalfToEven(raw))
@@ -22,8 +20,7 @@ func windowBuckets(windowH float64, bucketS int64) int {
 	return w
 }
 
-// roundHalfToEven rounds x to the nearest integer, ties toward even —
-// Python's round() semantics for floats.
+// roundHalfToEven rounds x to the nearest integer, ties toward even.
 func roundHalfToEven(x float64) float64 {
 	return math.RoundToEven(x)
 }

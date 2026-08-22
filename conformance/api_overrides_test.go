@@ -65,8 +65,8 @@ func TestOverridesValidation(t *testing.T) {
 
 	t.Run("body validation runs before the uuid existence check", func(t *testing.T) {
 		// An unknown uuid AND an invalid value together must fail on the
-		// value (422), not the uuid (404) -- web.py validates the body
-		// shape before it ever queries OfferStore.offer_exists.
+		// value (422), not the uuid (404) -- web.go validates the body
+		// shape before it ever queries store.OfferExists.
 		status, _, err := srv.PutJSON("/api/overrides/also-does-not-exist", map[string]any{"override": "bogus"})
 		if err != nil {
 			t.Fatalf("request error: %v", err)
@@ -82,9 +82,9 @@ func TestOverridesValidation(t *testing.T) {
 	// one uuid can hold exactly one override value, never both at once, so
 	// match_offers's not_flip/force_flip precedence (which matters only
 	// when a uuid appears in BOTH sets) is dead code from the API's
-	// perspective. Confirmed at the schema level (flip/journal.py's
-	// FLIP_OVERRIDES_SCHEMA / harness/seed.go's journalSchema, both enforce
-	// the same single-value CHECK). Not a harness bug -- just an
+	// perspective. Confirmed at the schema level (internal/journal's
+	// flip_overrides CREATE TABLE / harness/seed.go's journalSchema, both
+	// enforce the same single-value CHECK). Not a harness bug -- just an
 	// API-unreachable case; left undeleted so the reasoning is on record.
 	t.Run("not_flip beats force_flip -- unreachable via the API (see comment)", func(t *testing.T) {
 		t.Skip("flip_overrides.override is single-valued per uuid (CHECK constraint); " +

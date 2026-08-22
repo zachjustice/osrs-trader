@@ -55,8 +55,7 @@ func CapQuoteToBudget(ev Evaluation, quote Quote, budget int64, cfg *config.Conf
 		var newQty int64
 		if out.Buy > 0 {
 			// budget and out.Buy are both non-negative here, so Go's
-			// truncating integer division agrees with Python's floor
-			// division (//).
+			// truncating integer division is equivalent to floor division.
 			newQty = budget / int64(out.Buy)
 		}
 		if newQty < 1 {
@@ -93,10 +92,9 @@ func CapQuoteToBudget(ev Evaluation, quote Quote, budget int64, cfg *config.Conf
 // so each row's buy-limit cap reflects what's ACTUALLY still purchasable.
 //
 // The returned Picks are ordered by Quote.Score() descending, using a
-// STABLE sort: the Python reference's list.sort is stable and nothing in
-// this package's callers rely on tie order beyond "whatever the input
-// order was", so sort.SliceStable alone (no extra tie-break) reproduces
-// it exactly.
+// STABLE sort: nothing in this package's callers relies on tie order beyond
+// "whatever the input order was", so sort.SliceStable alone (no extra
+// tie-break) is correct.
 func Allocate(evals []Evaluation, cfg *config.Config, recentBuys map[int64]int64) []Pick {
 	budget := cfg.AvailableGold
 	var picked []Pick

@@ -50,9 +50,8 @@ import (
 // (vs. expected) 5-minute buckets across its searched span. Below this, a
 // suggestion is reported as "no_data" regardless of what SimulateFlip found
 // in the sparse data that is there — a touch computed from mostly-missing
-// buckets isn't an honest grade. This was never made an operator knob in
-// the Python reference (grade_all's min_coverage kwarg has exactly one
-// caller, with the default), so it stays a named constant here too.
+// buckets isn't an honest grade. This is a named constant, not an operator
+// knob (root CLAUDE.md, "Config surface").
 const MinCoverage = 0.5
 
 // Status is a graded suggestion's outcome.
@@ -76,7 +75,7 @@ const (
 // GradedSuggestion is one journaled suggestion's grading result.
 type GradedSuggestion struct {
 	// Sug is the journaled suggestion this result is for. Sug.RunID is
-	// the run's timestamp — journal.py/grade.py's "run_ts".
+	// the run's timestamp ("run_ts").
 	Sug journal.Suggestion
 	// Status is the outcome bucket (see the Status constants).
 	Status Status
@@ -96,9 +95,9 @@ type GradedSuggestion struct {
 }
 
 // sellWindowHoursOf returns the sell window a suggestion was scored under.
-// Pre-Phase-3 journal rows (Python's rewrite) have no stored
-// sell_window_hours; those fall back to horizon_hours, the semantics those
-// rows were journaled under.
+// Older journal rows, from before sell_window_hours was tracked, have no
+// stored value; those fall back to horizon_hours, the semantics those rows
+// were journaled under.
 func sellWindowHoursOf(sug journal.Suggestion) float64 {
 	if sug.SellWindowHours != nil {
 		return *sug.SellWindowHours

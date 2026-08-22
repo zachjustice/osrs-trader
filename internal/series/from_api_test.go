@@ -2,10 +2,10 @@ package series
 
 import "testing"
 
-// jsonRow mirrors the wiki API's timeseries row shape used by gen_fixtures.py
-// (and, going forward, by internal/wiki's own decoding). encoding/json
-// leaves a pointer nil on a JSON null or a missing key, which is exactly the
-// "no trade" / "or 0" semantics series.py's from_api and from_db apply.
+// jsonRow mirrors the wiki API's timeseries row shape, also used by
+// internal/wiki's own decoding. encoding/json leaves a pointer nil on a
+// JSON null or a missing key, which is exactly the "no trade" / "or 0"
+// semantics FromAPI and FromDB apply.
 type jsonRow struct {
 	Timestamp       int64    `json:"timestamp"`
 	AvgLowPrice     *float64 `json:"avgLowPrice"`
@@ -41,7 +41,7 @@ type fromAPICase struct {
 	Output seriesFixture `json:"output"`
 }
 
-func TestFromAPIParity(t *testing.T) {
+func TestFromAPI(t *testing.T) {
 	var cases []fromAPICase
 	loadFixture(t, "from_api.json", &cases)
 	if len(cases) == 0 {

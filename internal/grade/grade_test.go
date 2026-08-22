@@ -42,7 +42,7 @@ func mustReadJSON(t *testing.T, path string, v any) {
 	}
 }
 
-// -- fixture shapes mirroring testdata/gen_fixtures.py's JSON output --
+// -- fixture shapes mirroring testdata/*.json --
 
 type fixtureSug struct {
 	RunTS           int64    `json:"run_ts"`
@@ -115,9 +115,9 @@ func assertOptInt64Eq(t *testing.T, label string, got, want *int64) {
 	}
 }
 
-// -- 1. grade_suggestion parity ------------------------------------------
+// -- 1. grade_suggestion ------------------------------------------
 
-func TestGradeSuggestionParity(t *testing.T) {
+func TestGradeSuggestion(t *testing.T) {
 	var fixture struct {
 		BucketSeconds int64 `json:"bucket_seconds"`
 		Cases         []struct {
@@ -127,7 +127,7 @@ func TestGradeSuggestionParity(t *testing.T) {
 			Want       gradedWant   `json:"want"`
 		} `json:"cases"`
 	}
-	mustReadJSON(t, filepath.Join("testdata", "grade_suggestion_parity.json"), &fixture)
+	mustReadJSON(t, filepath.Join("testdata", "grade_suggestion.json"), &fixture)
 	if fixture.BucketSeconds != store.BucketSeconds {
 		t.Fatalf("fixture bucket_seconds=%d != store.BucketSeconds=%d", fixture.BucketSeconds, store.BucketSeconds)
 	}
@@ -154,7 +154,7 @@ func TestGradeSuggestionParity(t *testing.T) {
 	}
 }
 
-// -- 2. calibration_summary parity ----------------------------------------
+// -- 2. calibration_summary ----------------------------------------
 
 type summaryWant struct {
 	N              int      `json:"n"`
@@ -180,14 +180,14 @@ func assertOptFloatEq(t *testing.T, label string, got *float64, want *float64) {
 	}
 }
 
-func TestCalibrationSummarizeParity(t *testing.T) {
+func TestCalibrationSummarize(t *testing.T) {
 	var fixture struct {
 		Cases []struct {
 			Name string      `json:"name"`
 			Want summaryWant `json:"want"`
 		} `json:"cases"`
 	}
-	mustReadJSON(t, filepath.Join("testdata", "calibration_summary_parity.json"), &fixture)
+	mustReadJSON(t, filepath.Join("testdata", "calibration_summary.json"), &fixture)
 
 	buildMixed := func() []GradedSuggestion {
 		fh1, fh2 := 1.0, 2.0
@@ -269,9 +269,9 @@ func mkGraded(itemID int64, pBuy, pSell, eProfit float64, expectedHoldH *float64
 	}
 }
 
-// -- 3. grade_all / calibration_by_semantics end-to-end parity -----------
+// -- 3. grade_all / calibration_by_semantics end-to-end -----------
 
-func TestGradeAllAndCalibrationBySemanticsParity(t *testing.T) {
+func TestGradeAllAndCalibrationBySemantics(t *testing.T) {
 	var want struct {
 		Now          int64 `json:"now"`
 		PendingCount int   `json:"pending_count"`
@@ -283,15 +283,15 @@ func TestGradeAllAndCalibrationBySemanticsParity(t *testing.T) {
 		} `json:"graded"`
 		Calibration map[string]summaryWant `json:"calibration"`
 	}
-	mustReadJSON(t, filepath.Join("testdata", "grade_all_parity.json"), &want)
+	mustReadJSON(t, filepath.Join("testdata", "grade_all.json"), &want)
 
 	// Work on copies, never on the committed fixtures. journal.Open sets
 	// _journal_mode=WAL, and WAL is recorded in the SQLite file header — so
 	// merely opening a fixture rewrites it and leaves the tree dirty after a
 	// test run. Copying keeps `go test` idempotent and keeps a stray fixture
 	// edit out of the next commit.
-	journalPath := copyFixture(t, filepath.Join("testdata", "parity_journal.db"))
-	marketPath := copyFixture(t, filepath.Join("testdata", "parity_market.db"))
+	journalPath := copyFixture(t, filepath.Join("testdata", "journal_fixture.db"))
+	marketPath := copyFixture(t, filepath.Join("testdata", "market_fixture.db"))
 
 	cfg := &config.Config{JournalPath: journalPath, DBPath: marketPath}
 	graded, pending, err := GradeAll(cfg, nil, float64(want.Now))
@@ -308,8 +308,7 @@ func TestGradeAllAndCalibrationBySemanticsParity(t *testing.T) {
 	// Sort both sides by (run_ts, item_id) for a stable comparison —
 	// GradeAll's order follows LoadSuggestions (run_id ASC, e_profit DESC)
 	// composed with map iteration over items, which Go does not guarantee;
-	// the fixture itself was captured in Python dict/list order, so compare
-	// as sets keyed by (run_ts, item_id) rather than by position.
+	// compare as sets keyed by (run_ts, item_id) rather than by position.
 	type key struct {
 		runTS  int64
 		itemID int64
@@ -401,7 +400,7 @@ func copyFixture(t *testing.T, src string) string {
 	t.Helper()
 	data, err := os.ReadFile(src)
 	if err != nil {
-		t.Fatalf("missing fixture %s (regenerate with `uv run python internal/grade/testdata/gen_fixtures.py`): %v", src, err)
+		t.Fatalf("missing fixture %s: %v", src, err)
 	}
 	dst := filepath.Join(t.TempDir(), filepath.Base(src))
 	if err := os.WriteFile(dst, data, 0o644); err != nil {

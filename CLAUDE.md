@@ -42,7 +42,7 @@ sell order fills within this window.
 
 **Tax.** Tax is the Grand Exchange sale tax. The tool subtracts it from the
 sell price before it computes margin and profit. Tax rules live in
-`tax.py`.
+`internal/taxes`.
 
 **Shortlist.** The shortlist is the ranked list of items the tool prints
 after every rule passes. It holds up to `shortlist_size` items, sorted by
@@ -51,14 +51,14 @@ after every rule passes. It holds up to `shortlist_size` items, sorted by
 **Capturable volume / full_flow.** Capturable volume is the volume the tool
 thinks you could buy or sell at your price over the buy window. The code
 computes this as `full_flow`, a conservative estimate: a low quantile (about
-Q25 — see `_conservative_flow` in `evaluate.py`) of recency-weighted
-per-bucket volume, not a mean, so sizing stays consistent with the
-Wilson-LCB fill probabilities.
+Q25 — see `conservativeFlow` in `internal/evaluate/sizing.go`) of
+recency-weighted per-bucket volume, not a mean, so sizing stays consistent
+with the Wilson-LCB fill probabilities.
 
 **queue_share.** Queue-share is the share of the volume at your price that
-you win from other players. It is the `QUEUE_SHARE` constant in
-`estimators.py` (renamed from the old `PARTICIPATION` constant), read by
-`evaluate.size_qty` when sizing a live quote.
+you win from other players. It is the `QueueShare` constant in
+`internal/estimators/estimators.go`, read by `evaluate.SizeQty` when sizing
+a live quote.
 
 **Offer History File.** The Offer History File is the JSON file the Flip
 Copilot RuneLite plugin writes itself, at `~/.runelite/flipcopilot/trades.json`.
@@ -66,85 +66,86 @@ The plugin tracks every GE buy/sell offer it sees (`OfferTracker`,
 `runelite-plugin/.../offers/`) and records it here, in the same
 `trades[]`/`h.sO[]` shape the third-party Flipping Utilities plugin used —
 Flip Copilot fully replaces that plugin as the offer-history source, so
-`flip/tradelog/offers.py`'s parser needed no changes, only the default path.
+`internal/tradelog/offers`'s parser needed no changes, only the default path.
 `flip web` imports the Offer History File into `journal.db`'s `ge_offers`
 table on startup and on Refresh.
 
 ## Commands
 
 ```sh
-uv sync                                  # install deps
-uv run flip run                          # shortlist with defaults
-uv run flip run -c config.yaml           # with operator config
-uv run flip explain "Nature rune"        # per-filter audit for one item
-uv run flip backtest                     # coarse calibration check (~2wk of 1h data, API)
-uv run flip backtest --source db         # fine 5m replay from collected DB (offline)
-uv run flip collect                      # snapshot current 5m window into data/market.db
-uv run flip collect --status             # coverage summary, no fetching
-uv run flip grade                        # replay journaled suggestions vs what happened
-uv run flip web                          # trade-log SPA + API on data/journal.db
-
-uv run pytest                            # full test suite
-uv run pytest tests/test_evaluate.py     # single file
-uv run pytest tests/test_evaluate.py::test_name -q   # single test
-
-go build -o bin/flip ./cmd/flip          # build the Go implementation
-go test ./internal/...                   # Go unit + parity tests
+go build -o bin/flip ./cmd/flip          # build the binary
+go test ./internal/...                   # unit + parity tests
 go vet ./...                             # typecheck everything
 
-cd conformance && go test ./...                       # grade Python
-cd conformance && FLIP_BIN=$PWD/../bin/flip go test ./...   # grade Go
+cd conformance && go test ./...          # acceptance suite (builds cmd/flip to a temp binary once)
+cd conformance && FLIP_BIN=$PWD/../bin/flip go test ./...   # same suite against a prebuilt binary
+
+bin/flip run                             # shortlist with defaults
+bin/flip run -c config.yaml              # with operator config
+bin/flip explain "Nature rune"           # per-filter audit for one item
+bin/flip backtest                        # coarse calibration check (~2wk of 1h data, API)
+bin/flip backtest --source db            # fine 5m replay from collected DB (offline)
+bin/flip collect                         # snapshot current 5m window into data/market.db
+bin/flip collect --status                # coverage summary, no fetching
+bin/flip grade                           # replay journaled suggestions vs what happened
+bin/flip web                             # trade-log SPA + API on data/journal.db
 ```
 
 Do not run a bare `go build ./...` at the repo root: `cmd/flip` would write a
-binary named `flip` on top of the `flip/` Python package directory. Use
-`go vet ./...` to typecheck and `-o bin/flip` to build.
+binary named `flip` on top of the repo root directory. Use `go vet ./...` to
+typecheck and `-o bin/flip` to build.
 
-## Two test suites, two jobs
+## Test suites
 
-`tests/` is the **Python white-box suite**: it imports `flip.*`, monkeypatches
-internals, and drives the server with `fastapi.testclient.TestClient`. It is
-the day-to-day safety net for the Python implementation and dies with it.
+`internal/*_test.go` is the unit/parity suite: fast, in-process, one file
+per package, and includes the fixture-pinned tests (Hampel filter,
+Theil-Sen, the OU fit, weighted quantiles) whose expected values live in
+each package's `testdata/*.json`. These fixtures are frozen contracts, not
+derived values — if the underlying math needs to change, regenerate the
+affected fixture deliberately from the new behavior itself (or an
+independent reference), so the change shows up as a visible diff rather
+than a silent drift.
 
-`conformance/` is the **cross-language contract**, added for the Go rewrite. It
-is a separate Go module that execs a `flip` binary (`FLIP_BIN`, default
-`uv run flip`) and speaks HTTP to a real `flip web` subprocess — never a Python
-import. Point `FLIP_BIN` at the Go binary and the same suite is the rewrite's
-acceptance gate. Parity bar is **ordering + tolerance**, not byte-equality:
-item IDs and their order must match, numerics within an epsilon, because Go's
-quantile math will legitimately differ in the last bits.
+`conformance/` is the black-box acceptance suite. It is a separate Go
+module that execs a `flip` binary (`FLIP_BIN`; unset, it builds `cmd/flip`
+once into a temp binary at the start of the run) and speaks HTTP to a real
+`flip web` subprocess — never a Go import — so it exercises the actual
+compiled behavior a user would see. Point `FLIP_BIN` at a prebuilt binary
+(`bin/flip`) to skip that build step. Golden values
+in `conformance/testdata/golden/` are baselined against a known-good `flip`
+binary; re-baseline them (see `conformance/README.md`) if you intentionally
+change behavior.
+Parity assertions use **ordering + tolerance**, not byte-equality: item IDs
+and their order must match, numerics within an epsilon, since floating-point
+arithmetic can legitimately differ in the last bits depending on evaluation
+order.
 
-Three env seams exist ONLY to make that suite hermetic, and the Go port must
-honor them: `FLIP_API_BASE` (wiki base URL), `FLIP_NOW` (freezes
-`flip.clock.now()`), and `--json` on `run`/`explain`/`grade`/`collect --status`.
-They are deliberately environment/flag-level, not config keys — Rule 4 ("no
-new knobs") still holds. When you change CLI output, HTTP response shapes, or
-filter semantics, update `conformance/` in the same change: that is the file
-the rewrite is being graded against.
+Three env seams exist ONLY to make that suite hermetic: `FLIP_API_BASE`
+(wiki base URL), `FLIP_NOW` (freezes `clock.Now()`), and `--json` on
+`run`/`explain`/`grade`/`collect --status`. They are deliberately
+environment/flag-level, not config keys — Rule 4 ("no new knobs") still
+holds. When you change CLI output, HTTP response shapes, or filter
+semantics, update `conformance/` in the same change: that is the suite this
+codebase is graded against.
 
-## Two implementations, one contract
+## Implementation
 
-The repo root is also a Go module, `github.com/zachjustice/osrs-trader`. The Go
-port lives in `cmd/flip` + `internal/*`, one package per Python module, and it
-passes the same 65 conformance tests as the Python (same 2 skips) in 37s
-against Python's 4m28s. `plans/go-migration.md` is the migration's working
-contract: the package map, the pinned dependency set, the parity-fixture
-technique, and the portability hazards that actually produced bugs.
+The repo root is a Go module, `github.com/zachjustice/osrs-trader`. The CLI
+lives in `cmd/flip` + `internal/*`, one package per concern (config, series,
+estimators, evaluate, store, journal, grade, backtest, taxes, wiki,
+tradelog). `plans/go-migration.md` and `plans/rewrite.md` are historical
+design records — package map, pinned dependency set, parity-fixture
+technique, and the portability hazards that actually produced bugs; useful
+background, not a live contract.
 
-Both implementations are live. **A change to filter semantics, CLI output or an
-HTTP response shape has to land in both, plus `conformance/`** — that suite is
-the only thing keeping them honest, and it grades whichever binary `FLIP_BIN`
-points at.
+Go carries exactly three direct dependencies: `modernc.org/sqlite` (pure Go,
+no cgo), `gopkg.in/yaml.v3`, and `github.com/spf13/cobra`. Everything
+numeric that would otherwise come from numpy/scipy — the Hampel filter,
+Theil-Sen, the OU fit, weighted quantiles — is hand-written and pinned
+against the frozen fixtures described above. Do not add a Go dependency to
+avoid writing a median.
 
-Go carries exactly three direct dependencies: `modernc.org/sqlite` (pure Go, no
-cgo), `gopkg.in/yaml.v3`, and `github.com/spf13/cobra`. Everything numeric that
-Python gets from numpy/scipy — the Hampel filter, Theil-Sen, the OU fit,
-weighted quantiles — is hand-written and pinned against fixtures generated from
-the Python. Each package's `testdata/gen_fixtures.py` regenerates its own. Do
-not add a Go dependency to avoid writing a median.
-
-## Web frontend
-`flip web`)
+## Web frontend (`flip web`)
 ```
 cd web
 npm install
@@ -199,7 +200,7 @@ rules are:
   gold-amount floor on the profit for one full 4-hour buy-limit cycle, not on
   one flip's worth. The sort stays `gp/slot-hr` either way.
 - **Minimum margin.** The prefilter gates mainly on the sell rate: edge flowing
-  per hour (volume × after-tax margin) must clear `MIN_HOURLY_EDGE_GP`, so a
+  per hour (volume × after-tax margin) must clear `MinHourlyEdgeGP`, so a
   liquid item with a thin per-unit margin can still pass. `min_net_margin` is
   a smaller per-unit floor kept as a drift buffer — it blocks only margins too
   thin to survive noise before the sell window closes, not fast items with a
@@ -230,42 +231,45 @@ Last, the tool writes a record of this run to `data/journal.db`: the config
 used, the git commit, and the printed shortlist. `flip grade` reads this
 record later to check whether the predictions came true.
 
-### Config surface (`config.py`)
+### Config surface (`internal/config`)
 
-`Config`/`load_config` expose a **fixed, slim operator surface**
-(`OPERATOR_KEYS`) — the only keys a YAML file may set (gold, slots,
+`Config`/`LoadConfig` expose a **fixed, slim operator surface**
+(`OperatorKeys`) — the only keys a YAML file may set (gold, slots,
 horizons, profit/margin floors, blacklist, holdings, paths). Every strategy
 value that used to be a tunable knob (Hampel window/k, participation, Wilson
-z, q-grid, thresholds, tax constants, ...) is now a **named code constant in
-its owning module** (`series.py`, `estimators.py`, `evaluate.py`, `tax.py`).
-`REMOVED_KEYS` makes a stale config carrying an old knob (e.g. `rho:`,
-`recency_half_life_hours:`) fail loudly with a pointer to where the value
-went, instead of silently no-op'ing. When tuning the strategy, change the
-code constant in its owning module (or the operator key in `config.yaml`),
-never add a new knob to `Config` without strong justification.
+z, q-grid, thresholds, tax constants, ...) is a **named code constant in its
+owning package** (`internal/series`, `internal/estimators`,
+`internal/evaluate`, `internal/taxes`). `RemovedKeys` makes a stale config
+carrying an old knob (e.g. `rho:`, `recency_half_life_hours:`) fail loudly
+with a pointer to where the value went, instead of silently no-op'ing. When
+tuning the strategy, change the code constant in its owning package (or the
+operator key in `config.yaml`), never add a new knob to `Config` without
+strong justification.
 
 ### Storage: two SQLite DBs with different durability guarantees
 
-- **`data/market.db`** (`store.py`) — re-derivable market cache. Owns exactly
-  one table, `five_minute`. Coverage/missing-window detection is derived by
-  querying it directly (no separate bookkeeping table). Safe to delete and
-  rebuild via `flip collect --backfill-hours`.
-- **`data/journal.db`** (`journal.py`) — the **irreplaceable operator
+- **`data/market.db`** (`internal/store`) — re-derivable market cache. Owns
+  exactly one table, `five_minute`. Coverage/missing-window detection is
+  derived by querying it directly (no separate bookkeeping table). Safe to
+  delete and rebuild via `flip collect --backfill-hours`.
+- **`data/journal.db`** (`internal/journal`) — the **irreplaceable operator
   record**. `runs` (one row per `flip run`, keyed by unix-ts `run_id`,
   carrying git sha + a `semantics` version + the resolved config as JSON) and
   `suggestions` (that run's shortlist, FK'd to `run_id`). Also owns
   `ge_offers`/`flip_overrides` (imported from the Flip Copilot RuneLite
-  plugin's own offer history) — everything under `flip/tradelog/` reads/writes `journal_path`,
-  never `db_path`, so a market-cache rebuild can never lose operator data.
-  `runs` rows insert `ON CONFLICT(run_id) DO NOTHING`; no secondary indexes
-  (row counts are in the dozens — don't add any). Calibration queries
-  (`grade.py`) slice by `runs.semantics`, never by comparing timestamps to
-  git history, so suggestion rows whose column *meaning* changed across a
-  rewrite are never blended with newer ones.
+  plugin's own offer history) — everything under `internal/tradelog/`
+  reads/writes `journal_path`, never `db_path`, so a market-cache rebuild can
+  never lose operator data. `runs` rows insert `ON CONFLICT(run_id) DO
+  NOTHING`; no secondary indexes (row counts are in the dozens — don't add
+  any). Calibration queries (`internal/grade`) slice by `runs.semantics`,
+  never by comparing timestamps to git history, so suggestion rows whose
+  column *meaning* changed across a rewrite are never blended with newer
+  ones.
 
-### Web UI (`flip web`, `flip/tradelog/`)
+### Web UI (`flip web`, `internal/tradelog/`)
 
-FastAPI + a React SPA (`web/`) served over `journal.db`. On startup it
+A Go `net/http` server (`internal/tradelog/web`) + a React SPA (`web/`)
+served over `journal.db`. On startup it
 imports the Flip Copilot RuneLite plugin's own offer-history JSON
 (`~/.runelite/flipcopilot/trades.json` + `.backup.json`, the latter kept for
 shape-parity only — nothing writes it yet) into `ge_offers` and derives the
@@ -285,9 +289,10 @@ edits so changes stay evidenced and reversible.
 
 ## Conventions
 
-- Module docstrings in this codebase carry real design rationale (which
-  divergences from a prior implementation are intentional, which invariants
-  a table/module must uphold) — read them before editing a file, they are
+- Package/file doc comments in this codebase carry real design rationale
+  (which divergences from a prior design are intentional, which invariants a
+  table/package must uphold) — read them before editing a file, they are
   not boilerplate.
 - Every strategy/fill computation must stay auditable through `flip explain`
-  — don't add scoring logic that bypasses the `evaluate()` check table.
+  — don't add scoring logic that bypasses `internal/evaluate`'s `Evaluate`
+  check table.

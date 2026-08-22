@@ -21,9 +21,8 @@
 // Rule 4 "no new knobs"). Six of them are frozen at a value that differs
 // from what config.Default() would suggest, because an operator's
 // config.yaml once pinned that value before the knob was retired into code
-// — changing one of these without checking the Python reference's inline
-// "TRAP:" comment produces a shortlist that looks entirely plausible and is
-// wrong:
+// — changing one of these without checking its own inline "TRAP:" comment
+// produces a shortlist that looks entirely plausible and is wrong:
 //
 //	LevelHalfLifeH    = 1.0     (config default would suggest 8.0)
 //	MinHourlyEdgeGP   = 25,000  (config default would suggest 5,000)
@@ -31,9 +30,9 @@
 //	MaxStalenessMin   = 60.0    (config default would suggest 30.0)
 //	DriftWindowHours  = 12.0    (config default would suggest 48.0)
 //
-// A test in this package (TestConstantsPinnedAgainstPython) pins every one
-// of these against a fixture captured directly from the Python module, so a
-// wrong copy fails loudly instead of silently reshaping the shortlist.
+// A test in this package (TestConstantsPinned) pins every one of these
+// against a fixture, so a wrong copy fails loudly instead of silently
+// reshaping the shortlist.
 //
 // # Two prefilter gates, not one
 //
@@ -65,11 +64,11 @@
 // shortlist. Do not size on the raw buy limit; that was tried once and it
 // surfaced exactly that junk.
 //
-// # Named divergences from the pre-rewrite Python implementation
+// # Named divergences from an earlier iteration of this model
 //
-// This package reproduces flip/evaluate.py's own re-expression of an even
-// earlier pipeline, and inherits three deliberate, numbered divergences
-// from that earlier implementation that its own comments still reference:
+// This package carries three deliberate, numbered divergences from an
+// earlier iteration of the scoring model that its own comments still
+// reference:
 //
 //   - #1: fill probabilities (TouchWithin, RoundTrip) score RAW buckets
 //     (volume >= 1), never cleaned data. Price LEVELS are still estimated
@@ -87,9 +86,9 @@
 // # A truncation that fires on every run
 //
 // Prefilter caps its output at MaxPrefilterItems by sorting on edge_flow
-// descending and truncating. That sort MUST be stable (Python's list.sort
-// is; Go's sort.Slice is not) and ties MUST break the same way Python's
-// does — by original input order — because the conformance suite compares
-// surviving item IDs exactly, and this truncation is not a corner case: it
-// runs on every production `flip run`. See Prefilter's doc comment.
+// descending and truncating. That sort MUST use a stable sort (sort.Slice
+// is not one; sort.SliceStable is) and ties MUST break by original input
+// order, because the conformance suite compares surviving item IDs exactly,
+// and this truncation is not a corner case: it runs on every production
+// `flip run`. See Prefilter's doc comment.
 package evaluate

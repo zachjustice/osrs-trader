@@ -20,10 +20,9 @@ func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, q fl
 		return nil
 	}
 	// OSRS prices are integers; truncate the cleaned/VWAP float level to
-	// int. Truncation (not rounding) is INTENTIONAL, parity-gated
-	// behaviour matching flip/evaluate.py's int(buy_f)/int(sell_f) — both
-	// levels are always >= 0, so Go's truncating int() conversion and
-	// Python's int() (also truncating) agree here.
+	// int. Truncation (not rounding) is INTENTIONAL: both levels are
+	// always >= 0, so Go's truncating int() conversion is the right
+	// operation here.
 	buy := int(*buyF)
 	sell := int(*sellF)
 	tax := taxes.GeTaxDefault(sell, int(item.ID))
@@ -177,7 +176,7 @@ func Evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 	// -- data quality --
 	add("coverage",
 		covBid >= MinCoverage && covAsk >= MinCoverage,
-		fmt.Sprintf("bid=%.2f ask=%.2f (min %s)", covBid, covAsk, pyFloat(MinCoverage)))
+		fmt.Sprintf("bid=%.2f ask=%.2f (min %s)", covBid, covAsk, floatDetail(MinCoverage)))
 
 	if latest != nil {
 		var highTs, lowTs int64
@@ -202,7 +201,7 @@ func Evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 	} else {
 		add("mean_reversion", true, fmt.Sprintf("half-life %.2fh (%s fit)", *hl, ouSrc))
 		add("half_life", *hl <= cfg.SellWindowHours,
-			fmt.Sprintf("%.2fh vs sell window %sh", *hl, pyFloat(cfg.SellWindowHours)))
+			fmt.Sprintf("%.2fh vs sell window %sh", *hl, floatDetail(cfg.SellWindowHours)))
 	}
 
 	// -- has data / positive net --
@@ -221,7 +220,7 @@ func Evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 		// measurement), NOT on the capped qty — so a future sizing change
 		// can't silently drop this protection.
 		add("liquidity", best.FullFlow >= MinFillableFlow,
-			fmt.Sprintf("fillable %.1f/horizon (min %s)", best.FullFlow, pyFloat(MinFillableFlow)))
+			fmt.Sprintf("fillable %.1f/horizon (min %s)", best.FullFlow, floatDetail(MinFillableFlow)))
 		add("min_qty", best.Qty >= 1, fmt.Sprintf("qty=%d", best.Qty))
 
 		// Buy-limit-aware cycle gate: floors on the profit for one full
@@ -233,7 +232,7 @@ func Evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 		// -- adverse drift guard --
 		if drift == nil {
 			add("drift_guard", true,
-				fmt.Sprintf("insufficient 1h history in %sh window; skipped", pyFloatG(DriftWindowHours)))
+				fmt.Sprintf("insufficient 1h history in %sh window; skipped", floatDetailG(DriftWindowHours)))
 		} else {
 			threshold := -DriftGuardFrac * best.NetUnit
 			add("drift_guard", *drift >= threshold,
@@ -251,7 +250,7 @@ func Evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 			ok := loLo <= low && low <= loHi && hiLo <= high && high <= hiHi
 			add("divergence", ok,
 				fmt.Sprintf("latest low=%d in %s, high=%d in %s",
-					*latest.Low, pyTuple2(loLo, loHi), *latest.High, pyTuple2(hiLo, hiHi)))
+					*latest.Low, tupleDetail(loLo, loHi), *latest.High, tupleDetail(hiLo, hiHi)))
 		}
 	}
 

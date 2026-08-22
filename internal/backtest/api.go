@@ -103,10 +103,9 @@ func decodeTimeseries(raw json.RawMessage) ([]series.Row, error) {
 // Item order: evaluate.Prefilter's own output order (edge-flow descending,
 // truncated to MaxPrefilterItems), truncated again to topN, with any item
 // whose timeseries fetch failed after retries dropped but the relative
-// order of the rest preserved — matching flip/backtest.py's
-// fetch_all_timeseries, which fans requests out concurrently but returns
-// them in the SAME order asyncio.gather was given (item fetch order, not
-// completion order).
+// order of the rest preserved -- FetchAllTimeseries fans requests out
+// concurrently but returns them in the SAME order it was given (item fetch
+// order, not completion order).
 func runAPI(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trace bool) (*Result, error) {
 	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
 	if err != nil {
@@ -138,11 +137,10 @@ func runAPI(ctx context.Context, cfg *config.Config, topN int, endTS *int64, tra
 
 	// Prefilter reads real wall-clock time here, not a historical cycle
 	// timestamp: it picks TODAY's candidate universe against today's
-	// market.db, not a state to replay. flip/backtest.py's _run_api calls
-	// prefilter() without a `now` override (real time.time()); this port
-	// routes the same "live wall clock" read through internal/clock so
-	// FLIP_NOW still freezes it hermetically for tests, per the seam's own
-	// contract (root CLAUDE.md, "no stray time.Now()").
+	// market.db, not a state to replay. This routes that "live wall clock"
+	// read through internal/clock so FLIP_NOW still freezes it hermetically
+	// for tests, per the seam's own contract (root CLAUDE.md, "no stray
+	// time.Now()").
 	universe, err := evaluate.Prefilter(mapping, oneHour, cfg, st, clock.Now())
 	if err != nil {
 		return nil, err

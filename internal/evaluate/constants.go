@@ -3,12 +3,12 @@ package evaluate
 // --- code constants (were operator config knobs on an earlier version of
 // the tool; see the package doc comment, "Config surface") -----------------
 //
-// Every value below was copied from flip/evaluate.py's own constant, never
-// from config.py's dataclass default and never inferred. Six of them
-// (marked TRAP below, matching the Python's inline comment) are frozen at a
-// value that a reimplementer copying from config.py's default would get
-// wrong. TestConstantsPinnedAgainstPython pins all of them against a
-// fixture captured from the Python module.
+// Every value below is a deliberately chosen strategy constant, not an
+// inferred default. Six of them (marked TRAP below) are frozen at a value
+// that differs from the nearest operator-config default in Config, so a
+// reimplementer reaching for that default instead would get it wrong.
+// TestConstantsPinned pins all of them against a fixture, so a change to
+// any of them is a visible diff, never a silent drift.
 
 const (
 	// LookbackHours is the estimation window: how far back a MarketSeries is
@@ -17,8 +17,9 @@ const (
 
 	// LevelHalfLifeH weights the PRICE LEVELS only (the vw_quantile buy/sell
 	// price quantiles) with this recency half-life.
-	// TRAP: config.py's default for this knob was 8.0; this frozen value is
-	// 1.0, because an operator config.yaml once pinned it there.
+	// TRAP: the nearest config.Default() analog would suggest 8.0; this
+	// frozen value is 1.0, because an operator config.yaml once pinned it
+	// there.
 	LevelHalfLifeH = 1.0
 
 	// VolumeHalfLifeH is the recency half-life for the SIZING volume flow
@@ -49,8 +50,8 @@ const (
 
 	// MinHourlyEdgeGP is the per-hour edge-flow (volume * after-tax margin)
 	// floor both prefilter gates apply.
-	// TRAP: config.py's default for this knob was 5,000; this frozen value
-	// is 25,000.
+	// TRAP: the nearest config.Default() analog would suggest 5,000; this
+	// frozen value is 25,000.
 	MinHourlyEdgeGP = 25_000.0
 
 	// MaxPrefilterItems caps Prefilter's output after sorting by edge_flow
@@ -79,14 +80,14 @@ const (
 
 	// MinCoverage is the minimum fraction of lookback-window buckets that
 	// must have a trade on both sides.
-	// TRAP: config.py's default for this knob was 0.5; this frozen value is
-	// 0.10.
+	// TRAP: the nearest config.Default() analog would suggest 0.5; this
+	// frozen value is 0.10.
 	MinCoverage = 0.10
 
 	// MaxStalenessMin is the maximum age, in minutes, of the most recent
 	// /latest trade on either side.
-	// TRAP: config.py's default for this knob was 30.0; this frozen value
-	// is 60.0.
+	// TRAP: the nearest config.Default() analog would suggest 30.0; this
+	// frozen value is 60.0.
 	MaxStalenessMin = 60.0
 
 	// MaxBucketVolumeFrac is the maximum share of an item's cleaned window
@@ -100,8 +101,8 @@ const (
 
 	// DriftWindowHours is the lookback window (hours) the Theil-Sen drift
 	// slope is fit over.
-	// TRAP: config.py's default for this knob was 48.0; this frozen value
-	// is 12.0.
+	// TRAP: the nearest config.Default() analog would suggest 48.0; this
+	// frozen value is 12.0.
 	DriftWindowHours = 12.0
 
 	// MinFillableFlow is the liquidity gate's floor on Quote.FullFlow (the

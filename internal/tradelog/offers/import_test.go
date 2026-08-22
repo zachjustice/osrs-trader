@@ -8,15 +8,12 @@ import (
 	"testing"
 )
 
-// This file pins Go's import_offers/OfferStore/OverrideStore against JSON
-// fixtures captured from the *Python* flip.tradelog.offers implementation
-// (see testdata/gen_fixtures.py, regenerate with
-// `uv run python internal/tradelog/offers/testdata/gen_fixtures.py`).
-// Every scenario replays the exact plugin JSON bytes in
-// conformance/testdata/plugin/ (or, where a scenario needs two dump files
-// at once, hand-built JSON matching the same wire shape), so a Go/Python
-// disagreement here is a real behavioral drift, not a fixture-authoring
-// artifact.
+// This file pins ImportOffers/OfferStore/OverrideStore's behavior against
+// expected-output JSON fixtures in testdata/. Every scenario replays the
+// exact plugin JSON bytes in conformance/testdata/plugin/ (or, where a
+// scenario needs two dump files at once, hand-built JSON matching the same
+// wire shape), so a mismatch here is a real behavioral regression, not a
+// fixture-authoring artifact.
 
 const pluginDir = "../../../conformance/testdata/plugin"
 
@@ -107,12 +104,12 @@ func newStore(t *testing.T) *OfferStore {
 	return store
 }
 
-// TestParityCleanImport replays happy.json + malformed.json (as one
+// TestCleanImport replays happy.json + malformed.json (as one
 // import_offers call) and in_flight.json + partial_fill.json (as a
 // second), covering every offer state (BOUGHT/SOLD/BUYING/SELLING/
 // CANCELLED_BUY/CANCELLED_SELL) and malformed.json's dropped rows, against
 // testdata/clean_import.json.
-func TestParityCleanImport(t *testing.T) {
+func TestCleanImport(t *testing.T) {
 	var fixture struct {
 		ResultHappyMalformed  ImportResult `json:"result_happy_malformed"`
 		ResultInFlightPartial ImportResult `json:"result_in_flight_partial"`
@@ -144,10 +141,10 @@ func TestParityCleanImport(t *testing.T) {
 	assertRowsEqual(t, rowsFromStore(t, store), fixture.Rows)
 }
 
-// TestParityIdempotentReimport proves a re-import of the same live file
-// does not duplicate rows -- only imported_at (and any changed fields)
-// move, against testdata/idempotent_reimport.json.
-func TestParityIdempotentReimport(t *testing.T) {
+// TestIdempotentReimport proves a re-import of the same live file does not
+// duplicate rows -- only imported_at (and any changed fields) move, against
+// testdata/idempotent_reimport.json.
+func TestIdempotentReimport(t *testing.T) {
 	var fixture struct {
 		RowCountFirst  int          `json:"row_count_first"`
 		RowCountSecond int          `json:"row_count_second"`
@@ -182,9 +179,9 @@ func TestParityIdempotentReimport(t *testing.T) {
 	assertRowsEqual(t, secondRows, fixture.Rows)
 }
 
-// TestParityMissingFiles proves neither live nor backup existing is a
-// silent no-op (not an error), against testdata/missing_files.json.
-func TestParityMissingFiles(t *testing.T) {
+// TestMissingFiles proves neither live nor backup existing is a silent
+// no-op (not an error), against testdata/missing_files.json.
+func TestMissingFiles(t *testing.T) {
 	var fixture struct {
 		Result ImportResult `json:"result"`
 		Rows   []fixtureRow `json:"rows"`
@@ -204,11 +201,11 @@ func TestParityMissingFiles(t *testing.T) {
 	assertRowsEqual(t, rowsFromStore(t, store), fixture.Rows)
 }
 
-// TestParityBackupThenLiveWins hand-builds a backup+live pair sharing a
+// TestBackupThenLiveWins hand-builds a backup+live pair sharing a
 // conflicting uuid ("dup1") to prove backup imports first, live imports
 // second and wins the upsert, and the shared uuid is double-counted in
 // offers_processed -- against testdata/backup_then_live_wins.json.
-func TestParityBackupThenLiveWins(t *testing.T) {
+func TestBackupThenLiveWins(t *testing.T) {
 	var fixture struct {
 		Result ImportResult `json:"result"`
 		Rows   []fixtureRow `json:"rows"`
@@ -245,11 +242,11 @@ func TestParityBackupThenLiveWins(t *testing.T) {
 	assertRowsEqual(t, rowsFromStore(t, store), fixture.Rows)
 }
 
-// TestParityMalformedDropsBadRows replays malformed.json alone: a row
-// missing "uuid" and a row whose "p" is a non-numeric string are both
-// dropped without failing the batch; a well-formed row and a trade with an
-// empty sO[] are handled -- against testdata/malformed_truncated.json.
-func TestParityMalformedDropsBadRows(t *testing.T) {
+// TestMalformedDropsBadRows replays malformed.json alone: a row missing
+// "uuid" and a row whose "p" is a non-numeric string are both dropped
+// without failing the batch; a well-formed row and a trade with an empty
+// sO[] are handled -- against testdata/malformed_truncated.json.
+func TestMalformedDropsBadRows(t *testing.T) {
 	var fixture struct {
 		Result ImportResult `json:"result"`
 		Rows   []fixtureRow `json:"rows"`
@@ -268,12 +265,10 @@ func TestParityMalformedDropsBadRows(t *testing.T) {
 	assertRowsEqual(t, rowsFromStore(t, store), fixture.Rows)
 }
 
-// TestParityTruncatedJSONErrors proves a genuinely truncated/invalid JSON
-// file surfaces an *ImportError rather than crashing or silently importing
-// nothing -- against testdata/truncated_json_raises.json (which just pins
-// that Python's OfferImportError fires; this test checks the Go
-// equivalent).
-func TestParityTruncatedJSONErrors(t *testing.T) {
+// TestTruncatedJSONErrors proves a genuinely truncated/invalid JSON file
+// surfaces an *ImportError rather than crashing or silently importing
+// nothing.
+func TestTruncatedJSONErrors(t *testing.T) {
 	dir := t.TempDir()
 	truncatedPath := filepath.Join(dir, "trades.json")
 	if err := os.WriteFile(truncatedPath, []byte(`{"trades": [{"id": 1, "name": "X", "h": {"sO": [`), 0o644); err != nil {
@@ -291,10 +286,10 @@ func TestParityTruncatedJSONErrors(t *testing.T) {
 	}
 }
 
-// TestParityOverrideSurvivesReimport proves an override set on an offer's
-// uuid survives a re-import of that same offer -- against
+// TestOverrideSurvivesReimport proves an override set on an offer's uuid
+// survives a re-import of that same offer -- against
 // testdata/override_survives_reimport.json.
-func TestParityOverrideSurvivesReimport(t *testing.T) {
+func TestOverrideSurvivesReimport(t *testing.T) {
 	var fixture struct {
 		BeforeOverrides map[string]string `json:"before_overrides"`
 		AfterOverrides  map[string]string `json:"after_overrides"`
@@ -344,9 +339,9 @@ func TestParityOverrideSurvivesReimport(t *testing.T) {
 	assertRowsEqual(t, rowsFromStore(t, store), fixture.Rows)
 }
 
-// TestParityOverrideSetClearInvalid pins set/clear-via-nil/invalid-value
-// behavior for OverrideStore against testdata/override_set_clear_invalid.json.
-func TestParityOverrideSetClearInvalid(t *testing.T) {
+// TestOverrideSetClearInvalid pins set/clear-via-nil/invalid-value behavior
+// for OverrideStore against testdata/override_set_clear_invalid.json.
+func TestOverrideSetClearInvalid(t *testing.T) {
 	var fixture struct {
 		Mid           map[string]string `json:"mid"`
 		NotFlipUUIDs  []string          `json:"not_flip_uuids"`

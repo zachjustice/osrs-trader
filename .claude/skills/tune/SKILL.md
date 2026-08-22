@@ -16,27 +16,28 @@ smaller model, spawn a general-purpose agent with `model: "opus"` to do steps
 - If the user passed feedback text, append a dated entry to `tuning/feedback.md`
   (match the format shown there; name the item and reason). If the feedback
   references a specific suggestion, find it via
-  `sqlite3 data/market.db "SELECT * FROM suggestions ORDER BY run_ts DESC LIMIT 20"`.
+  `sqlite3 data/journal.db "SELECT * FROM suggestions ORDER BY run_ts DESC LIMIT 20"`.
 - Read the unaddressed entries in `tuning/feedback.md` (ones not yet cited by a
   `tuning/CHANGELOG.md` entry) and the last few changelog entries.
 
 ## 2. Gather evidence — never tune on one anecdote alone
 
-- `uv run flip grade` — predicted vs realized fill calibration and profit over
+- `bin/flip grade` — predicted vs realized fill calibration and profit over
   all journaled suggestions. This is the primary objective signal.
-- `uv run flip explain "<item>" -c config.yaml` for each item named in
+- `bin/flip explain "<item>" -c config.yaml` for each item named in
   feedback — shows every filter's pass/fail and the fitted levels, so you can
   see *which component* produced the bad suggestion.
-- If deeper history is needed: `uv run flip backtest --source db -c config.yaml`
+- If deeper history is needed: `bin/flip backtest --source db -c config.yaml`
   (offline 5m replay) or `--source api` (2 weeks of 1h data).
 - If `flip grade` reports mostly `no_data`, tell the user to run
-  `uv run flip collect` regularly (data coverage, not the algorithm, is the
+  `bin/flip collect` regularly (data coverage, not the algorithm, is the
   bottleneck) and stop.
 
 ## 3. Diagnose
 
 Map the failure to a component before touching anything (`PLAN.md` documents
-the model; `flip/model.py` and `flip/pipeline.py` implement it):
+the model; `cmd/flip` and `internal/*` implement it — `internal/evaluate`,
+`internal/series`, `internal/estimators` in particular):
 
 | Symptom | Likely component |
 |---|---|
@@ -49,12 +50,12 @@ the model; `flip/model.py` and `flip/pipeline.py` implement it):
 
 Decide the smallest effective change class:
 1. **Config tune** — edit `config.yaml` (operator's live values, first choice)
-   and/or defaults in `flip/config.py`.
+   and/or defaults in `internal/config`.
 2. **Parameter-shape change** — new config knob wired through the pipeline.
-3. **Strategy change** — alter estimators/filters in `flip/model.py` /
-   `flip/pipeline.py`, or add a new component. Only with strong evidence
-   (consistent calibration gap or repeated same-mode feedback), and update
-   `PLAN.md` to match.
+3. **Strategy change** — alter estimators/filters in `internal/evaluate` /
+   `internal/series` / `internal/estimators`, or add a new component. Only
+   with strong evidence (consistent calibration gap or repeated same-mode
+   feedback), and update `PLAN.md` to match.
 
 Check `tuning/CHANGELOG.md` for oscillation: if this change reverses a prior
 one, say so to the user and prefer a structural fix over re-flipping the knob.
@@ -68,7 +69,9 @@ reappear; the feedback may be telling you the filter is right.
 
 ## 5. Validate and record
 
-- `uv run pytest -q` — must pass; add/extend tests for any code change.
+- `go test ./internal/...` — must pass; add/extend tests for any code change.
+  Also run `cd conformance && go test ./...` if CLI output, HTTP response
+  shapes, or filter semantics changed.
 - Re-run the evidence command from step 2 (backtest and/or grade) and compare
   before/after numbers. If the change doesn't move the metric it targeted,
   revert it and say so rather than keeping a no-op.

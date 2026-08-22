@@ -2,12 +2,11 @@ package evaluate
 
 import "testing"
 
-// constantsFixture mirrors gen_fixtures.py's gen_constants() output: every
-// module constant, captured directly from flip/evaluate.py. This is the
-// cheapest test in the suite and the one that guards the six TRAP values
-// (constants.go's doc comment) from a silent copy-paste regression: each of
-// those six was deliberately frozen at a value that a reimplementer copying
-// from config.Default() would get wrong.
+// constantsFixture mirrors every module constant in constants.go. This is
+// the cheapest test in the suite and the one that guards the six TRAP
+// values (constants.go's doc comment) from a silent copy-paste regression:
+// each of those six was deliberately frozen at a value that a reimplementer
+// copying from config.Default() would get wrong.
 type constantsFixture struct {
 	LookbackHours            float64   `json:"LOOKBACK_HOURS"`
 	QGrid                    []float64 `json:"Q_GRID"`
@@ -35,7 +34,7 @@ type constantsFixture struct {
 	Bucket5mSeconds          int       `json:"BUCKET_5M_SECONDS"`
 }
 
-func TestConstantsPinnedAgainstPython(t *testing.T) {
+func TestConstantsPinned(t *testing.T) {
 	var want constantsFixture
 	loadFixture(t, "constants.json", &want)
 

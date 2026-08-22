@@ -11,11 +11,11 @@ journaled shortlist, and says which gate dropped each one. Read-only.
 ## Quick start
 
 ```sh
-uv run python .claude/skills/misses/scripts/misses.py --days 7 --top 30
+go run ./cmd/misses --days 7 --top 30
 ```
 
 Needs `data/market.db` (collected 5m data), `data/journal.db` (recommendations),
-and the cached item mapping (run `uv run flip run` once if `.cache` is empty).
+and the cached item mapping (run `bin/flip run` once if `.cache` is empty).
 
 ## What it reports
 
@@ -33,15 +33,17 @@ and the cached item mapping (run `uv run flip run` once if `.cache` is empty).
   manufacture a miss. Requires a positive spread on every covered day.
 - "Consistent" = positive spread in >=80% of windows, >=8 units/hr, positive every
   day, and clears the prefilter in >=50% of rolling 1-hour windows.
-- Tax and gate thresholds mirror `flip/evaluate.py` (`MIN_HOURLY_VOLUME`,
-  `MIN_HOURLY_EDGE_GP`) and `flip/tax.py`. If those constants change, update the
-  script's constants to match.
+- Tax and gate thresholds are imported directly from `internal/evaluate`
+  (`MinHourlyVolume`, `MinHourlyEdgeGP`), `internal/estimators`
+  (`QueueShare`), `internal/config` (`MinNetMargin` default), and
+  `internal/taxes` — the same code the live `flip` binary runs, so this tool
+  can never drift out of sync with the strategy.
 
 ## Workflow
 
-1. Run the script for the window you care about (`--days`).
+1. Run the tool for the window you care about (`--days`).
 2. For each interesting miss, confirm the gate with the `profile` skill and
-   `uv run flip explain "<item>" -c config.yaml`.
+   `bin/flip explain "<item>" -c config.yaml`.
 3. If one gate dominates the attribution, that gate is the tuning target — take it
    to `/tune`.
 

@@ -12,8 +12,8 @@ import (
 
 // observed is the sparse observed subsequence (non-NaN price AND vol >= 1)
 // of a dense per-side (price, vol, ts) triple — exactly the per-side arrays
-// the Python reference's clean_series carries. The three inputs must have
-// equal length.
+// MarketSeries.Clean's output carries. The three inputs must have equal
+// length.
 func observed(price, vol []float64, ts []int64) (op, ov []float64, ots []int64) {
 	for i := range price {
 		if !math.IsNaN(price[i]) && vol[i] >= 1 {
@@ -213,17 +213,15 @@ func median(vals []float64) float64 {
 	return (sorted[n/2-1] + sorted[n/2]) / 2.0
 }
 
-// --- Python-compatible detail-string formatting -----------------------
+// --- explain detail-string formatting -----------------------------------
 //
-// A handful of Check.Detail strings embed a bare code constant the way
-// Python's f"{X}" (no format spec) would render it via str(). Python's str
-// of a float always carries a decimal point (str(1.0) == "1.0"); Go's %g
-// does not. pyFloat bridges that gap for the small, simple constants this
-// package formats this way. It is not a general Python-repr port — only
-// good enough for the finite, low-precision values evaluate.go actually
-// formats with it.
+// A handful of Check.Detail strings embed a bare code constant. Those
+// strings must always carry a decimal point on a float value (1.0, never
+// just 1); Go's %g does not do this on its own. floatDetail renders a float
+// that way. It is not a general-purpose formatter — only good enough for
+// the finite, low-precision values evaluate.go actually formats with it.
 
-func pyFloat(v float64) string {
+func floatDetail(v float64) string {
 	s := strconv.FormatFloat(v, 'g', -1, 64)
 	if !strings.ContainsAny(s, ".eE") {
 		s += ".0"
@@ -231,20 +229,18 @@ func pyFloat(v float64) string {
 	return s
 }
 
-// pyFloatG mirrors Python's f"{x:g}" — shortest round-trip representation,
-// WITHOUT pyFloat's forced trailing ".0" for integer-valued floats (Python's
-// :g format spec strips it, unlike str()/repr()).
-func pyFloatG(v float64) string {
+// floatDetailG is the shortest round-trip representation of v, WITHOUT
+// floatDetail's forced trailing ".0" for integer-valued floats.
+func floatDetailG(v float64) string {
 	return strconv.FormatFloat(v, 'g', -1, 64)
 }
 
-// pyTuple2 mirrors Python's str((a, b)) for a 2-tuple of floats.
-func pyTuple2(a, b float64) string {
-	return "(" + pyFloat(a) + ", " + pyFloat(b) + ")"
+// tupleDetail renders a 2-tuple of floats as "(a, b)".
+func tupleDetail(a, b float64) string {
+	return "(" + floatDetail(a) + ", " + floatDetail(b) + ")"
 }
 
-// commaInt formats an int64 with thousands separators, matching Python's
-// f"{n:,}".
+// commaInt formats an int64 with thousands separators (e.g. "1,234,567").
 func commaInt(n int64) string {
 	neg := n < 0
 	if neg {
@@ -264,9 +260,8 @@ func commaInt(n int64) string {
 	return string(out)
 }
 
-// commaFloat0 formats a float rounded to the nearest integer (half-to-even,
-// matching Python's format-spec rounding) with thousands separators,
-// matching Python's f"{x:,.0f}".
+// commaFloat0 formats a float rounded to the nearest integer (half-to-even)
+// with thousands separators (e.g. "1,234,567").
 func commaFloat0(v float64) string {
 	return commaInt(int64(math.RoundToEven(v)))
 }
