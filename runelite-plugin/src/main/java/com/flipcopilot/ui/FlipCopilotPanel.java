@@ -249,6 +249,13 @@ public class FlipCopilotPanel extends PluginPanel
 		showMessage("Nothing worth a slot", "The latest shortlist came back empty. It refreshes every few minutes.");
 	}
 
+	/** Shown instead of {@link #showNoCandidates} when every GE slot already holds an open offer, so gold left over is not the blocker. */
+	public void showAllSlotsFilled()
+	{
+		setConnected(true);
+		showMessage("All slots filled", "Every Grand Exchange slot has an open offer. Wait for one to finish or cancel one to free a slot.");
+	}
+
 	/**
 	 * Shown instead of {@link #showCandidate} while the player has an Offer
 	 * Setup screen open for a shortlisted item -- lets them see that item's

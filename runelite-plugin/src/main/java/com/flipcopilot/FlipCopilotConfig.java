@@ -151,4 +151,26 @@ public interface FlipCopilotConfig extends Config
 	{
 		return StatsWindow.SESSION;
 	}
+
+	@ConfigItem(
+		keyName = "highlightShiftedOffers",
+		name = "Highlight shifted offers",
+		description = "Draw a yellow border around a GE slot when its offer's price has drifted from the model's current suggestion",
+		position = 12
+	)
+	default boolean highlightShiftedOffers()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "priceShiftThresholdPct",
+		name = "Price shift threshold (%)",
+		description = "How far an offer's price must drift from the model's current suggestion, as a percentage, before its GE slot is highlighted",
+		position = 13
+	)
+	default double priceShiftThresholdPct()
+	{
+		return 3.0;
+	}
 }

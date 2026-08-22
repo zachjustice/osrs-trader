@@ -23,6 +23,10 @@ public class LiveShortlist
 	@Nullable
 	private List<ShortlistItem> items;
 
+	@SerializedName("remaining_slots")
+	@Nullable
+	private Integer remainingSlots;
+
 	@Nullable
 	public Long getRunId()
 	{
@@ -38,5 +42,11 @@ public class LiveShortlist
 	public List<ShortlistItem> getItems()
 	{
 		return items != null ? items : Collections.emptyList();
+	}
+
+	/** Null (not yet resolved by the scheduler) reads as slots available, so callers don't show "all slots filled" prematurely. */
+	public int getRemainingSlots()
+	{
+		return remainingSlots != null ? remainingSlots : Integer.MAX_VALUE;
 	}
 }

@@ -109,7 +109,7 @@ It appears only when `flip web` is unreachable. A healthy connection shows
 no badge. A failed poll only shows this notice; it never blanks the trade
 card, because the operator may still be reading those numbers.
 
-Run `./gradlew panelPreview -Pout=<file>.png -Pmode=candidate|quote|empty|offline|stats`
+Run `./gradlew panelPreview -Pout=<file>.png -Pmode=candidate|quote|empty|slots-filled|offline|stats`
 to paint the Sidebar to a PNG and check a layout change without a game
 client.
 

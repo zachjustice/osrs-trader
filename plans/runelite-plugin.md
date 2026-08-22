@@ -45,9 +45,15 @@ in-game.
 - **No-cost-basis fallback:** if there's no recorded last-buy for an item,
   show no highlight (neutral), not a guessed color.
 - **Skip semantics:** session-only. Skip just advances a local pointer
-  through the current cached shortlist. When the scheduler produces a new
-  shortlist (new `run_id`), the pointer resets to #1 — nothing persists
-  across refreshes.
+  through the current cached shortlist — nothing persists across refreshes.
+  When the scheduler produces a new shortlist (new `run_id`), the displayed
+  candidate stays put if it's still somewhere in the fresh list (the pointer
+  follows it to its new position); it only resets to #1 when there's no
+  prior candidate (first poll) or that item has genuinely dropped out of the
+  shortlist. Revised from the original "always reset to #1 on a new run_id"
+  behavior: that made the operator's on-screen candidate change out from
+  under them mid-read, on every scheduler tick, with no action on their
+  part.
 - **Fill vs. submit:** hotkeys/buttons fill the price or quantity input box
   only. The user still clicks OSRS's own confirm. No auto-submit, since a
   misfire would place a real offer.
@@ -154,12 +160,16 @@ tick.
 ### Commit 6 — Skip to next candidate
 
 Plugin only: sidebar Skip button + configurable hotkey that advances a local
-index into the cached shortlist. On a new `run_id` from the poller, reset
-the index to 0 (session-only skip, per the grilling decision above).
+index into the cached shortlist. On a new `run_id` from the poller, the
+pointer follows the currently-displayed item to its new position if it's
+still in the fresh list, and only resets to 0 if that item has dropped out
+(session-only skip, per the grilling decision above, revised so a refresh
+never yanks the display away from what the operator is looking at).
 
 **Test in RuneLite:** click Skip (and the hotkey) to cycle through the
-cached candidates; wait for the next scheduler tick and confirm the pointer
-resets to #1 even if you'd skipped further down.
+cached candidates; wait for the next scheduler tick and confirm the
+displayed candidate is unchanged if it's still in the fresh shortlist, and
+only jumps to #1 if it dropped out.
 
 ### Commit 7 — Fill suggested price / quantity
 

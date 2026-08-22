@@ -225,6 +225,10 @@ public class FlipCopilotPlugin extends Plugin
 	private volatile List<ShortlistItem> currentItems = Collections.emptyList();
 	private Long currentRunId;
 	private volatile int candidateIndex;
+	// Same EDT-write discipline as currentItems above -- lets renderCurrentCandidate
+	// tell "no candidates because every slot is busy" from "no candidates, shortlist
+	// came back empty" without a client-thread reader, so plain volatile is enough.
+	private volatile int currentRemainingSlots = Integer.MAX_VALUE;
 
 	// Written only from the client thread (GameTick always fires there), but
 	// read from the EDT too: renderCurrentCandidate() (below) checks it on
@@ -551,6 +555,7 @@ public class FlipCopilotPlugin extends Plugin
 					Integer previousItemId = currentItems.isEmpty() ? null : currentItems.get(candidateIndex).getItemId();
 					currentRunId = runId;
 					currentItems = items;
+					currentRemainingSlots = liveShortlist.getRemainingSlots();
 					Integer preservedIndex = previousItemId != null ? indexOfItemId(items, previousItemId) : null;
 					candidateIndex = preservedIndex != null ? preservedIndex : 0;
 					panel.setShortlistAge(generatedAt);
@@ -1126,7 +1131,14 @@ public class FlipCopilotPlugin extends Plugin
 		}
 		if (currentItems.isEmpty())
 		{
-			panel.showNoCandidates();
+			if (currentRemainingSlots <= 0)
+			{
+				panel.showAllSlotsFilled();
+			}
+			else
+			{
+				panel.showNoCandidates();
+			}
 		}
 		else
 		{

@@ -370,6 +370,18 @@ public class OfferTracker
 			return;
 		}
 
+		if (isBuy(state) && offer.getQuantitySold() > 0 && lastBuyPriceCache != null)
+		{
+			// Updated on every tick a buy offer has bought at least one unit,
+			// not just on the terminal (BOUGHT/CANCELLED_BUY) event -- the
+			// operator can sell units from a still-partially-filled buy offer
+			// (e.g. bought 2 of 5), and the break-even highlight
+			// (SellOfferHighlighter) must reflect the price actually paid for
+			// those units immediately, not whichever price this cache last
+			// held from an unrelated, already-completed flip.
+			lastBuyPriceCache.set(offer.getItemId(), offer.getPrice());
+		}
+
 		boolean terminal = isTerminal(state);
 		TrackedOffer t = tracked.get(slot);
 		if (t == null)
@@ -416,16 +428,6 @@ public class OfferTracker
 		if (terminal)
 		{
 			record.completedAtMs = System.currentTimeMillis();
-		}
-
-		if (terminal && isBuy(state) && lastBuyPriceCache != null)
-		{
-			// The break-even highlight (SellOfferHighlighter) reads this cache
-			// and never re-fetches an item once it's been looked up once, so
-			// without this push the sell screen would keep coloring against
-			// whatever price (or lack of one) was cached before this trade
-			// completed, for the rest of the session.
-			lastBuyPriceCache.set(offer.getItemId(), offer.getPrice());
 		}
 
 		String itemName = resolveItemName(offer.getItemId());

@@ -128,6 +128,33 @@ public class OfferTrackerTest
 	}
 
 	@Test
+	public void partiallyFilledBuy_updatesLastBuyPriceCacheBeforeTheOfferCompletes()
+	{
+		// Regression test: an operator can sell units bought by an offer
+		// that has not yet fully filled (e.g. bought 2 of a 5-item buy
+		// order). Before this fix, LastBuyPriceCache was only pushed to on
+		// the terminal BOUGHT/CANCELLED_BUY event, so the break-even
+		// highlight kept coloring against whatever price was cached from an
+		// earlier, unrelated completed flip until this offer finished too.
+		LastBuyPriceCache cache = new LastBuyPriceCache(null, null);
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, null, cache);
+		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
+		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
+		tracker.writeExecutor = Runnable::run;
+
+		// An earlier, already-completed flip for the same item at a
+		// different price -- must not linger once the new buy starts filling.
+		cache.set(554, 200);
+
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 100, 0, 5), false);
+		assertEquals(Integer.valueOf(200), cache.get(554));
+
+		// Still BUYING (not terminal), but 2 of 5 have filled.
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 100, 2, 5), false);
+		assertEquals(Integer.valueOf(100), cache.get(554));
+	}
+
+	@Test
 	public void repeatedTerminalEvent_isNotPersistedASecondTime()
 	{
 		// Regression test: a slot can, in principle, report the same

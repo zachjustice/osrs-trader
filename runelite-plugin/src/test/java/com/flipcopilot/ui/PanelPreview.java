@@ -56,6 +56,10 @@ public class PanelPreview
 			// which must read as "no flip closed", not as "you made 0 gp".
 			panel.showStats(StatsWindow.SESSION, StatsLedger.empty().slice(0L));
 		}
+		else if ("slots-filled".equals(mode))
+		{
+			panel.showAllSlotsFilled();
+		}
 		else if ("offline".equals(mode))
 		{
 			panel.showShortlistUnreachable();
