@@ -4,6 +4,7 @@ import com.flipcopilot.FlipCopilotConfig;
 import com.flipcopilot.offers.OfferHistoryWal;
 import com.google.gson.Gson;
 import java.io.IOException;
+import java.util.Collections;
 import java.util.List;
 import javax.inject.Inject;
 import okhttp3.Call;
@@ -293,7 +294,55 @@ public class FlipApiClient
 		void onFailure(IOException e);
 	}
 
+	/**
+	 * Pushes the operator's real, currently-spendable gold (coins in the
+	 * inventory) so the server's live shortlist sizes against it instead of
+	 * the static `available_gold` config ceiling -- see
+	 * {@code FlipCopilotPlugin.reportGoldIfChanged} and the server-side
+	 * `POST /api/gold` doc comment (flip/tradelog/web.py) for why this
+	 * REPLACES rather than adjusts that ceiling.
+	 */
+	public void pushGold(int gold, PushGoldCallback callback)
+	{
+		RequestBody body = RequestBody.create(
+			MediaType.get("application/json; charset=utf-8"), gson.toJson(Collections.singletonMap("gold", gold)));
+		Request request = new Request.Builder()
+			.url(baseUrl() + "/api/gold")
+			.post(body)
+			.build();
+
+		httpClient.newCall(request).enqueue(new Callback()
+		{
+			@Override
+			public void onFailure(Call call, IOException e)
+			{
+				callback.onFailure(e);
+			}
+
+			@Override
+			public void onResponse(Call call, Response response)
+			{
+				try (Response r = response; ResponseBody ignored = r.body())
+				{
+					if (!r.isSuccessful())
+					{
+						callback.onFailure(new IOException("Unexpected response: " + r.code()));
+						return;
+					}
+					callback.onSuccess();
+				}
+			}
+		});
+	}
+
 	public interface PushOffersCallback
+	{
+		void onSuccess();
+
+		void onFailure(IOException e);
+	}
+
+	public interface PushGoldCallback
 	{
 		void onSuccess();
 

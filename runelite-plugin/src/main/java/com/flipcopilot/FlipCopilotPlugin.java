@@ -14,6 +14,7 @@ import com.flipcopilot.fill.OfferFiller;
 import com.flipcopilot.fill.OfferFocuser;
 import com.flipcopilot.highlight.GeOverviewHighlighter;
 import com.flipcopilot.highlight.SellOfferHighlighter;
+import com.flipcopilot.highlight.ShiftedOfferOverlay;
 import com.flipcopilot.offers.OfferTracker;
 import com.flipcopilot.ui.FlipCopilotPanel;
 import com.flipcopilot.ui.StatsLedger;
@@ -37,9 +38,12 @@ import net.runelite.api.Client;
 import net.runelite.api.GameState;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
+import net.runelite.api.InventoryID;
+import net.runelite.api.ItemContainer;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.GrandExchangeOfferChanged;
+import net.runelite.api.events.ItemContainerChanged;
 import net.runelite.api.events.VarClientIntChanged;
 import net.runelite.api.widgets.Widget;
 import net.runelite.client.config.ConfigManager;
@@ -53,6 +57,7 @@ import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
+import net.runelite.client.ui.overlay.OverlayManager;
 import net.runelite.client.util.ImageUtil;
 import net.runelite.client.util.LinkBrowser;
 
@@ -88,6 +93,12 @@ public class FlipCopilotPlugin extends Plugin
 	private static final String SELL_OFFER_LABEL = "Sell offer";
 	private static final int VARP_CURRENT_GE_ITEM = 1151;
 	private static final int NO_ITEM = -1;
+
+	// The "Coins" item id, stable across the game's whole item namespace.
+	// ItemContainer.count(int) sums every stack of this id in the inventory,
+	// which is what the server's remaining-gold math wants -- see
+	// FlipApiClient.pushGold and POST /api/gold (flip/tradelog/web.py).
+	private static final int COINS_ITEM_ID = 995;
 
 	// GE "Offer status" screen -- opens when the player clicks an
 	// already-placed offer's GE slot (InterfaceID.GeOffers.DETAILS), as
@@ -132,6 +143,12 @@ public class FlipCopilotPlugin extends Plugin
 
 	@Inject
 	private GeOverviewHighlighter geOverviewHighlighter;
+
+	@Inject
+	private ShiftedOfferOverlay shiftedOfferOverlay;
+
+	@Inject
+	private OverlayManager overlayManager;
 
 	@Inject
 	private OfferFiller offerFiller;
@@ -248,6 +265,14 @@ public class FlipCopilotPlugin extends Plugin
 	// thread, read from the EDT (ensureCandidateEligible, called from
 	// renderCurrentCandidate), volatile makes those writes visible there.
 	private volatile Set<Integer> standingBuyItemIds = Collections.emptySet();
+
+	// The last coin count actually POSTed to /api/gold, so onItemContainerChanged
+	// (client thread) can skip a push when the inventory event fired for some
+	// other reason (an unrelated item moved) and the coin count didn't
+	// actually change. -1 (impossible for a real count) until the first push.
+	// Client-thread-only: every read/write happens inside
+	// onItemContainerChanged, which RuneLite always fires there.
+	private int lastReportedGold = -1;
 
 	private final KeyListener hotkeyListener = new KeyListener()
 	{
@@ -384,6 +409,7 @@ public class FlipCopilotPlugin extends Plugin
 		clientToolbar.addNavigation(navButton);
 		sellOfferHighlighter.register(eventBus);
 		geOverviewHighlighter.register(eventBus);
+		overlayManager.add(shiftedOfferOverlay);
 		// Set before register(), which can replay a crashed session's WAL and
 		// push it straight away.
 		offerTracker.setOnOffersPushed(this::fetchFlipStats);
@@ -513,16 +539,20 @@ public class FlipCopilotPlugin extends Plugin
 				Double generatedAt = liveShortlist.getGeneratedAt();
 				List<ShortlistItem> items = liveShortlist.getItems();
 				SwingUtilities.invokeLater(() -> {
-					// A new run_id means the server produced a fresh
-					// shortlist -- the skip pointer resets to #1 even if the
-					// operator had skipped further down the old one (session-
-					// only skip, plans/runelite-plugin.md Commit 6).
-					if (runId != null && !runId.equals(currentRunId))
-					{
-						candidateIndex = 0;
-					}
+					// The operator may be reading the candidate currently on
+					// screen (or about to act on it) when a poll lands -- a
+					// refresh must never yank the display to a different item
+					// on its own. If that item is still somewhere in the
+					// fresh list (even under a new run_id, just re-ranked),
+					// follow it to its new position instead of resetting.
+					// Only fall back to #1 when there's no previous candidate
+					// to preserve (first poll) or it has genuinely dropped
+					// out of the shortlist.
+					Integer previousItemId = currentItems.isEmpty() ? null : currentItems.get(candidateIndex).getItemId();
 					currentRunId = runId;
 					currentItems = items;
+					Integer preservedIndex = previousItemId != null ? indexOfItemId(items, previousItemId) : null;
+					candidateIndex = preservedIndex != null ? preservedIndex : 0;
 					panel.setShortlistAge(generatedAt);
 					renderCurrentCandidate();
 				});
@@ -896,6 +926,65 @@ public class FlipCopilotPlugin extends Plugin
 		return null;
 	}
 
+	// EDT-only helper for fetchLiveShortlist's candidate-preservation logic
+	// above -- takes the freshly-fetched list as a parameter (rather than
+	// reading currentItems) since it's called before currentItems is
+	// reassigned to it.
+	private static Integer indexOfItemId(List<ShortlistItem> items, int itemId)
+	{
+		for (int i = 0; i < items.size(); i++)
+		{
+			if (items.get(i).getItemId() == itemId)
+			{
+				return i;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Reports the player's real inventory coin count to the server whenever it
+	 * changes, so `/api/live-shortlist` sizes trades against actual spendable
+	 * gold instead of the static `available_gold` config ceiling (see
+	 * `POST /api/gold`'s doc comment in flip/tradelog/web.py, which names this
+	 * method). Fires on every inventory change, not just coin pickups/spends
+	 * -- {@code ItemContainer.count(int)} is cheap (one linear scan of a
+	 * ~28-slot array) so re-checking on an unrelated item move is not worth
+	 * guarding against, and `lastReportedGold` already skips the network call
+	 * itself when the count didn't actually move.
+	 */
+	@Subscribe
+	public void onItemContainerChanged(ItemContainerChanged event)
+	{
+		if (event.getContainerId() != InventoryID.INVENTORY.getId())
+		{
+			return;
+		}
+		ItemContainer inventory = event.getItemContainer();
+		int gold = inventory.count(COINS_ITEM_ID);
+		if (gold == lastReportedGold)
+		{
+			return;
+		}
+		lastReportedGold = gold;
+		apiClient.pushGold(gold, new FlipApiClient.PushGoldCallback()
+		{
+			@Override
+			public void onSuccess()
+			{
+			}
+
+			@Override
+			public void onFailure(IOException e)
+			{
+				// No panel feedback -- the live-shortlist poller already
+				// reports "server unreachable" on its own cadence (same
+				// reasoning as fetchTaxConfig's onFailure above), and the
+				// next inventory change retries this push anyway.
+			}
+		});
+	}
+
 	/**
 	 * Auto-advances the sidebar once the player confirms a real buy offer
 	 * for the currently suggested candidate -- entering that offer is a
@@ -972,6 +1061,14 @@ public class FlipCopilotPlugin extends Plugin
 	private void openWiki()
 	{
 		SwingUtilities.invokeLater(() -> {
+			// isShowing() is false whenever the Sidebar tab isn't the one
+			// currently visible (another RuneLite panel is active, or the
+			// whole sidebar is collapsed) -- the hotkey must not fire then,
+			// since there's no on-screen item for it to act on.
+			if (!panel.isShowing())
+			{
+				return;
+			}
 			int itemId = displayedItemId();
 			if (itemId != NO_ITEM)
 			{
@@ -1054,6 +1151,7 @@ public class FlipCopilotPlugin extends Plugin
 		keyManager.unregisterKeyListener(hotkeyListener);
 		sellOfferHighlighter.unregister(eventBus);
 		geOverviewHighlighter.unregister(eventBus);
+		overlayManager.remove(shiftedOfferOverlay);
 		offerTracker.unregister(eventBus);
 		clientToolbar.removeNavigation(navButton);
 		currentItems = Collections.emptyList();
@@ -1063,6 +1161,7 @@ public class FlipCopilotPlugin extends Plugin
 		viewingItemQuote = null;
 		viewingItemQuoteFailed = false;
 		standingBuyItemIds = Collections.emptySet();
+		lastReportedGold = -1;
 		statsLedger = StatsLedger.empty();
 		lastGameState = null;
 		panel = null;
