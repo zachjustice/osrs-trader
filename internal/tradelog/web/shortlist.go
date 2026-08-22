@@ -153,18 +153,42 @@ func serializeShortlist(picks []evaluate.Pick, store *offers.OfferStore) ([]shor
 // refresh must not trigger that, since the item scores/prices are still
 // from the last full pipeline run and only qty/e_profit/score/remaining_*
 // can have changed.
+//
+// Ordering against a concurrent RunPipelineTick is guarded, not assumed.
+// A refresh reads the cached picks, then spends a LiveRemaining call and
+// a serialize pass outside any lock; a tick that starts in that window
+// republishes everything from a NEWER evaluated set. Without a guard the
+// refresh could land last and pair the tick's fresh run_id/generated_at
+// with items re-fitted from the PREVIOUS pipeline run -- and since the
+// plugin resets its skip pointer on a run_id change, it would reset onto
+// stale rows. The window is not narrow: RunPipeline does a full wiki
+// fetch inside a 300s tick, and the plugin pushes offers throughout.
+//
+// So the refresh captures tickGen up front and discards its own result if
+// a tick has started since. refreshMu serializes refreshes against each
+// other for the same reason, so the last one to run is the one whose
+// LiveRemaining answer was freshest.
 func (s *Server) refreshLiveBudget() {
 	if s.hooks == nil {
 		return
 	}
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+
 	s.mu.Lock()
 	passed := s.liveShortlistPicks
+	startGen := s.tickGen
 	s.mu.Unlock()
 	if len(passed) == 0 {
 		return
 	}
 
-	ctx := context.Background()
+	// Not the request context: a budget refresh is triggered by a write
+	// that has already landed, and must finish even if the client that
+	// triggered it hangs up. Bounded so a wedged Hooks call can't pin
+	// refreshMu forever.
+	ctx, cancel := context.WithTimeout(context.Background(), budgetRefreshTimeout)
+	defer cancel()
 	remainingGold, remainingSlots, summary, err := s.hooks.LiveRemaining(ctx)
 	if err != nil {
 		s.logger.Printf("flip web: live-remaining lookup failed during budget refresh: %v", err)
@@ -192,21 +216,37 @@ func (s *Server) refreshLiveBudget() {
 
 	openOffers := summary.OpenOffers
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tickGen != startGen {
+		// A full tick started while this refresh was computing; its state
+		// is strictly fresher than ours, so drop this result rather than
+		// half-overwrite it.
+		return
+	}
 	s.liveShortlist.Items = items
 	s.liveShortlist.RemainingGold = &remainingGold
 	s.liveShortlist.RemainingSlots = &remainingSlots
 	s.liveShortlist.OpenOffers = &openOffers
-	s.mu.Unlock()
 }
 
 // RunPipelineTick runs one full fetch/evaluate pass and republishes the
 // live shortlist -- the scheduler's own unit of work (see StartScheduler),
 // exported so a caller (cmd/flip, or a test) can drive a tick directly
 // without waiting on the interval timer.
+//
+// Claims a tickGen up front, which both invalidates any budget refresh
+// already in flight (see refreshLiveBudget) and lets this tick detect that
+// a LATER tick overtook it, in which case it discards its own result
+// rather than publishing an older evaluated set over a newer one.
 func (s *Server) RunPipelineTick(ctx context.Context) error {
 	if s.hooks == nil {
 		return nil
 	}
+	s.mu.Lock()
+	s.tickGen++
+	startGen := s.tickGen
+	s.mu.Unlock()
+
 	remainingGold, remainingSlots, summary, err := s.hooks.LiveRemaining(ctx)
 	if err != nil {
 		return err
@@ -240,12 +280,17 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 	openOffers := summary.OpenOffers
 
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tickGen != startGen {
+		// A newer tick started while this one was fetching; its evaluated
+		// set supersedes ours, so don't publish stale scores over it.
+		return nil
+	}
 	s.liveShortlistPicks = passed
 	s.liveShortlist = liveShortlistState{
 		RunID: &runID, GeneratedAt: &generatedAt, Items: items,
 		RemainingGold: &remainingGold, RemainingSlots: &remainingSlots, OpenOffers: &openOffers,
 	}
-	s.mu.Unlock()
 	return nil
 }
 
@@ -377,6 +422,15 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 // re-resolved and reapplied to the last evaluated item set immediately on
 // every offer push or import (RefreshLiveBudget), not just on this tick.
 const LiveShortlistIntervalSeconds = 300
+
+// budgetRefreshTimeout bounds one refreshLiveBudget pass. The work behind
+// it is meant to be cheap -- a LiveRemaining lookup and a re-fit of an
+// already-evaluated set, no wiki fetch -- so this is a stuck-call
+// backstop, not a deadline anything healthy should approach. It exists
+// because refreshLiveBudget holds refreshMu for its whole body: without a
+// bound, one wedged call would block every later offer push's refresh
+// behind it indefinitely.
+const budgetRefreshTimeout = 30 * time.Second
 
 // StartScheduler launches the background live-shortlist refresh loop, if
 // Hooks is non-nil (a no-op otherwise). Returns a stop function the caller

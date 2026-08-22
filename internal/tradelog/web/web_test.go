@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
@@ -491,14 +492,44 @@ type fakeHooks struct {
 	summary        LiveRemainingSummary
 	pipelineEvals  []evaluate.Evaluation
 	pipelinePicks  []evaluate.Pick
+
+	// mu guards the fields a test mutates between calls while another
+	// goroutine is parked inside LiveRemaining.
+	mu sync.Mutex
+	// onLiveRemaining, when set, is called at the top of every
+	// LiveRemaining with that call's 1-based sequence number, and is where
+	// a test parks one caller to force a deterministic interleaving.
+	// Called without mu held, so the callback may drive the Server.
+	onLiveRemaining func(call int)
+	liveRemainCalls int
 }
 
 func (f *fakeHooks) RunPipeline(ctx context.Context, remainingGold int64, remainingSlots int, recentBuys map[int64]int64) ([]evaluate.Evaluation, []evaluate.Pick, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.pipelineEvals, f.pipelinePicks, nil
 }
 
 func (f *fakeHooks) LiveRemaining(ctx context.Context) (int64, int, LiveRemainingSummary, error) {
+	f.mu.Lock()
+	f.liveRemainCalls++
+	call := f.liveRemainCalls
+	cb := f.onLiveRemaining
+	f.mu.Unlock()
+
+	if cb != nil {
+		cb(call)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.remainingGold, f.remainingSlots, f.summary, nil
+}
+
+func (f *fakeHooks) setPipeline(evals []evaluate.Evaluation, picks []evaluate.Pick) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pipelineEvals, f.pipelinePicks = evals, picks
 }
 
 func (f *fakeHooks) EvaluateItem(ctx context.Context, query string) (*evaluate.Evaluation, error) {
@@ -684,5 +715,91 @@ func TestRunPipelineTickAndRefreshLiveBudget(t *testing.T) {
 	}
 	if after["remaining_gold"] != float64(111) {
 		t.Errorf("remaining_gold = %v, want 111", after["remaining_gold"])
+	}
+}
+
+// shortlistItemIDs reads the item ids currently published on
+// /api/live-shortlist.
+func shortlistItemIDs(t *testing.T, s *Server) []int64 {
+	t.Helper()
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/live-shortlist", nil))
+	got := decode[map[string]any](t, rr.Body.Bytes())
+	items, _ := got["items"].([]any)
+	out := make([]int64, 0, len(items))
+	for _, it := range items {
+		m, _ := it.(map[string]any)
+		id, _ := m["item_id"].(float64)
+		out = append(out, int64(id))
+	}
+	return out
+}
+
+// TestRefreshLiveBudgetCannotPublishOverANewerTick pins the ordering guard
+// between the two publishers of the live shortlist. A budget refresh reads
+// the cached picks, then spends a LiveRemaining call and a serialize pass
+// outside any lock. If a full pipeline tick starts and finishes in that
+// window, the tick's evaluated set is strictly newer -- so the refresh has
+// to drop its own result rather than pair the tick's fresh
+// run_id/generated_at with items re-fitted from the previous run. The
+// plugin resets its skip pointer on a run_id change, so publishing that
+// pairing would reset the operator onto stale rows.
+func TestRefreshLiveBudgetCannotPublishOverANewerTick(t *testing.T) {
+	oldEval := makeEval(561, "Nature rune", 18000, 145, 149, 100)
+	newEval := makeEval(554, "Fire rune", 18000, 4, 6, 100)
+	hooks := &fakeHooks{
+		remainingGold:  50_000_000,
+		remainingSlots: 8,
+		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
+		pipelineEvals:  []evaluate.Evaluation{oldEval},
+		pipelinePicks:  []evaluate.Pick{{Eval: oldEval, Quote: *oldEval.Best}},
+	}
+	cfg := config.Default()
+	s := newTestServer(t, hooks, &cfg)
+
+	// Tick 1 publishes the old item and populates the pick cache the
+	// refresh below re-fits.
+	if err := s.RunPipelineTick(context.Background()); err != nil {
+		t.Fatalf("first tick: %v", err)
+	}
+	if ids := shortlistItemIDs(t, s); len(ids) != 1 || ids[0] != 561 {
+		t.Fatalf("after first tick: item ids = %v, want [561]", ids)
+	}
+
+	// Park the refresh inside LiveRemaining (call 2), run a full tick to
+	// completion from inside that pause, then let the refresh finish. The
+	// refresh's own re-fit can only ever produce the OLD item, since that
+	// is what the pick cache held when it started.
+	release := make(chan struct{})
+	tickDone := make(chan error, 1)
+	hooks.mu.Lock()
+	hooks.onLiveRemaining = func(call int) {
+		if call != 2 {
+			return
+		}
+		hooks.setPipeline(
+			[]evaluate.Evaluation{newEval},
+			[]evaluate.Pick{{Eval: newEval, Quote: *newEval.Best}},
+		)
+		tickDone <- s.RunPipelineTick(context.Background())
+		<-release
+	}
+	hooks.mu.Unlock()
+
+	refreshDone := make(chan struct{})
+	go func() {
+		defer close(refreshDone)
+		s.refreshLiveBudget()
+	}()
+
+	if err := <-tickDone; err != nil {
+		t.Fatalf("overtaking tick: %v", err)
+	}
+	close(release)
+	<-refreshDone
+
+	if ids := shortlistItemIDs(t, s); len(ids) != 1 || ids[0] != 554 {
+		t.Errorf("item ids = %v, want [554]: a budget refresh that started before "+
+			"the newer tick published the previous run's items over it", ids)
 	}
 }

@@ -79,6 +79,15 @@ type Server struct {
 	liveShortlist      liveShortlistState
 	liveGold           *int64
 	liveShortlistPicks []pickWithEval
+	// tickGen counts full pipeline ticks, incremented under mu when
+	// RunPipelineTick STARTS. Both publishers capture it before their slow
+	// work and re-check it before writing, so neither can publish over a
+	// newer tick's state -- see refreshLiveBudget's doc comment.
+	tickGen uint64
+
+	// refreshMu serializes refreshLiveBudget's body. It is never held
+	// while mu is, and mu is never held across a Hooks call.
+	refreshMu sync.Mutex
 
 	mux *http.ServeMux
 }
