@@ -285,13 +285,13 @@ func TestGradeAllAndCalibrationBySemanticsParity(t *testing.T) {
 	}
 	mustReadJSON(t, filepath.Join("testdata", "grade_all_parity.json"), &want)
 
-	journalPath := filepath.Join("testdata", "parity_journal.db")
-	marketPath := filepath.Join("testdata", "parity_market.db")
-	for _, p := range []string{journalPath, marketPath} {
-		if _, err := os.Stat(p); err != nil {
-			t.Fatalf("missing fixture %s (regenerate with `uv run python internal/grade/testdata/gen_fixtures.py`): %v", p, err)
-		}
-	}
+	// Work on copies, never on the committed fixtures. journal.Open sets
+	// _journal_mode=WAL, and WAL is recorded in the SQLite file header — so
+	// merely opening a fixture rewrites it and leaves the tree dirty after a
+	// test run. Copying keeps `go test` idempotent and keeps a stray fixture
+	// edit out of the next commit.
+	journalPath := copyFixture(t, filepath.Join("testdata", "parity_journal.db"))
+	marketPath := copyFixture(t, filepath.Join("testdata", "parity_market.db"))
 
 	cfg := &config.Config{JournalPath: journalPath, DBPath: marketPath}
 	graded, pending, err := GradeAll(cfg, nil, float64(want.Now))
@@ -391,4 +391,21 @@ func TestGradeAllAndCalibrationBySemanticsParity(t *testing.T) {
 		assertOptFloatEq(t, "pred_hold_h", summ.PredHoldH, w.PredHoldH)
 		assertOptFloatEq(t, "real_hold_h", summ.RealHoldH, w.RealHoldH)
 	}
+}
+
+// copyFixture copies a committed testdata database into the test's temp dir
+// and returns the copy's path. See the note at its call site: opening a
+// journal.db applies WAL mode, which SQLite records in the file header, so a
+// test that opens a fixture in place mutates a tracked file.
+func copyFixture(t *testing.T, src string) string {
+	t.Helper()
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("missing fixture %s (regenerate with `uv run python internal/grade/testdata/gen_fixtures.py`): %v", src, err)
+	}
+	dst := filepath.Join(t.TempDir(), filepath.Base(src))
+	if err := os.WriteFile(dst, data, 0o644); err != nil {
+		t.Fatalf("copy fixture %s: %v", src, err)
+	}
+	return dst
 }

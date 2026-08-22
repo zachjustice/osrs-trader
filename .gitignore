@@ -13,3 +13,4 @@ logs.txt
 
 # Go build output (name collides with the flip/ Python package at repo root)
 bin/
+/flip-go
