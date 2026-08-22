@@ -210,6 +210,167 @@ func TestUpsertOffersEmptyIsNoop(t *testing.T) {
 	}
 }
 
+// offer is a terse OfferRecord builder for the monotonicity table below:
+// only uuid/state/qty_filled/price actually participate in the upsert's
+// conflict resolution, so everything else is held constant.
+func offer(uuid, state string, qtyFilled, price int64) OfferRecord {
+	return OfferRecord{
+		UUID: uuid, ItemID: 561, ItemName: "Nature rune", IsBuy: true,
+		Price: price, QtyFilled: qtyFilled, QtyTotal: 100, State: state,
+	}
+}
+
+// TestUpsertOffersIsMonotonic pins the guard that keeps a stale
+// trades.json snapshot from reverting an offer the plugin already pushed:
+// a conflicting row wins only when it is at least as advanced as the
+// stored one, ordered by (still-open? 0 : 1, qty_filled).
+//
+// The regression this exists for is silent, not loud -- the stale row
+// reverts a finished flip to "still buying", and the ledger heals itself
+// at the plugin's next compaction -- so it is exactly the kind of bug that
+// reads as flakiness rather than as breakage.
+func TestUpsertOffersIsMonotonic(t *testing.T) {
+	cases := []struct {
+		name      string
+		stored    OfferRecord
+		incoming  OfferRecord
+		wantState string
+		wantQty   int64
+		wantPrice int64
+	}{
+		{
+			name:      "stale open snapshot cannot revert a pushed terminal offer",
+			stored:    offer("u1", "BOUGHT", 100, 100),
+			incoming:  offer("u1", "BUYING", 5, 100),
+			wantState: "BOUGHT", wantQty: 100, wantPrice: 100,
+		},
+		{
+			name:      "qty_filled never decreases within one state",
+			stored:    offer("u1", "BUYING", 40, 100),
+			incoming:  offer("u1", "BUYING", 5, 999),
+			wantState: "BUYING", wantQty: 40, wantPrice: 100,
+		},
+		{
+			name:      "a genuine fill still advances",
+			stored:    offer("u1", "BUYING", 5, 100),
+			incoming:  offer("u1", "BUYING", 40, 101),
+			wantState: "BUYING", wantQty: 40, wantPrice: 101,
+		},
+		{
+			name:      "open -> terminal applies even at equal qty_filled (a cancel)",
+			stored:    offer("u1", "BUYING", 5, 100),
+			incoming:  offer("u1", "CANCELLED_BUY", 5, 100),
+			wantState: "CANCELLED_BUY", wantQty: 5, wantPrice: 100,
+		},
+		{
+			name:      "same-progress re-observation still refreshes mutable columns",
+			stored:    offer("u1", "BOUGHT", 100, 100),
+			incoming:  offer("u1", "BOUGHT", 100, 999),
+			wantState: "BOUGHT", wantQty: 100, wantPrice: 999,
+		},
+		{
+			// A record with no "st" key at all flattens to state "",
+			// which openStateSQL counts as open -- so it must not
+			// outrank a terminal row either.
+			name:      "a stateless record ranks as open, not terminal",
+			stored:    offer("u1", "SOLD", 100, 100),
+			incoming:  offer("u1", "", 100, 999),
+			wantState: "SOLD", wantQty: 100, wantPrice: 100,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newStore(t)
+			if _, err := store.UpsertOffers([]OfferRecord{tc.stored}, 1000); err != nil {
+				t.Fatalf("seed upsert: %v", err)
+			}
+			// The return value counts records PROCESSED, so it stays at
+			// 1 whether or not the row actually moved.
+			n, err := store.UpsertOffers([]OfferRecord{tc.incoming}, 2000)
+			if err != nil {
+				t.Fatalf("conflicting upsert: %v", err)
+			}
+			if n != 1 {
+				t.Errorf("UpsertOffers = %d, want 1 (records processed, not rows written)", n)
+			}
+
+			rows, err := store.AllOffers()
+			if err != nil {
+				t.Fatalf("AllOffers: %v", err)
+			}
+			if len(rows) != 1 {
+				t.Fatalf("got %d rows, want exactly 1 (upsert must never duplicate a uuid)", len(rows))
+			}
+			got := rows[0]
+			if got.State != tc.wantState || got.QtyFilled != tc.wantQty || got.Price != tc.wantPrice {
+				t.Errorf("after upsert: state=%q qty_filled=%d price=%d, want state=%q qty_filled=%d price=%d",
+					got.State, got.QtyFilled, got.Price, tc.wantState, tc.wantQty, tc.wantPrice)
+			}
+		})
+	}
+}
+
+// TestUpsertOffersMonotonicAcrossImport is the end-to-end shape of the
+// same guard: the plugin pushes a terminal offer, then ImportOffers reads
+// a trades.json that the plugin has not compacted since the offer was
+// still open. The pushed row must survive.
+func TestUpsertOffersMonotonicAcrossImport(t *testing.T) {
+	dir := t.TempDir()
+	livePath := filepath.Join(dir, "trades.json")
+	writeFile(t, livePath, `{"trades":[{"id":561,"name":"Nature rune","h":{"sO":[
+		{"uuid":"u1","b":true,"p":100,"cQIT":5,"tQIT":100,"s":0,"st":"BUYING","t":1000}]}}]}`)
+
+	store := newStore(t)
+	if _, err := store.UpsertOffers([]OfferRecord{offer("u1", "BOUGHT", 100, 100)}, 2000); err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	if _, err := ImportOffers(store, livePath, "", nil); err != nil {
+		t.Fatalf("ImportOffers: %v", err)
+	}
+
+	rows, err := store.AllOffers()
+	if err != nil {
+		t.Fatalf("AllOffers: %v", err)
+	}
+	if rows[0].State != "BOUGHT" || rows[0].QtyFilled != 100 {
+		t.Errorf("stale snapshot reverted a pushed offer: state=%q qty_filled=%d, want BOUGHT/100",
+			rows[0].State, rows[0].QtyFilled)
+	}
+}
+
+// TestLastOfferPriceCountsStillOpenOffers pins the recency convention
+// lastOfferPrice shares with AllOffers: a still-open buy (no
+// completed_at_ms, only a posted_at_ms) is the operator's last buy price
+// once it is the most recent thing they placed. Ordering by a bare
+// completed_at_ms would sort it below every finished offer and hand the
+// plugin's break-even highlight an older price.
+func TestLastOfferPriceCountsStillOpenOffers(t *testing.T) {
+	store := newStore(t)
+	completed := int64(1000)
+	posted := int64(5000)
+	records := []OfferRecord{
+		{UUID: "done", ItemID: 561, ItemName: "Nature rune", IsBuy: true,
+			Price: 100, QtyFilled: 100, QtyTotal: 100, State: "BOUGHT",
+			CompletedAtMs: &completed, PostedAtMs: &completed},
+		// Placed later, still filling: no completion stamp yet.
+		{UUID: "open", ItemID: 561, ItemName: "Nature rune", IsBuy: true,
+			Price: 250, QtyFilled: 3, QtyTotal: 100, State: "BUYING",
+			PostedAtMs: &posted},
+	}
+	if _, err := store.UpsertOffers(records, 1); err != nil {
+		t.Fatalf("UpsertOffers: %v", err)
+	}
+
+	got, err := store.LastBuyPrice(561)
+	if err != nil {
+		t.Fatalf("LastBuyPrice: %v", err)
+	}
+	if got == nil || *got != 250 {
+		t.Errorf("LastBuyPrice = %v, want 250 (the still-open offer posted at 5000, not the one completed at 1000)", got)
+	}
+}
+
 func writeFile(t *testing.T, path, contents string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {

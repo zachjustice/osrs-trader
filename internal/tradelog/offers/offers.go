@@ -153,8 +153,40 @@ func NewOfferStore(dbPath string) (*OfferStore, error) {
 // Close closes the underlying connection.
 func (s *OfferStore) Close() error { return s.db.Close() }
 
+// openStateSQL is the SQL predicate for "this offer is still open" -- the
+// exact set cmd/flip's openOfferStates holds, plus '' for the state
+// FlattenOfferRecord defaults to when the plugin record carries no "st"
+// key at all. Kept as one string so the upsert's two halves can never
+// drift apart.
+const openStateSQL = `IN ('BUYING', 'SELLING', '')`
+
 // UpsertOffers upserts records by uuid, stamping every row with importedAt.
-// Returns the number of records processed.
+// Returns the number of records PROCESSED, not the number written: the
+// upsert below deliberately skips rows that would move an offer backwards,
+// and a caller reporting "accepted"/"offers_processed" means "I read and
+// considered this many", not "I changed this many".
+//
+// The upsert is MONOTONIC, and that is load-bearing rather than defensive.
+// Two writers feed ge_offers with the same uuids at different freshness:
+// the RuneLite plugin's OfferPusher POSTs an offer to /api/offers the
+// moment it reaches a terminal state, while ImportOffers re-reads the
+// plugin's trades.json snapshot -- which the plugin only rewrites every
+// OfferTracker.COMPACT_EVERY_N_EVENTS (20) events, and which is therefore
+// routinely BEHIND what was already pushed. An unconditional
+// "SET col = excluded.col" would let that stale snapshot revert a
+// completed offer to its last-compacted state: the flip would vanish from
+// /api/flips, its gold would stay counted as committed, and its units
+// would stop counting against the 4h buy limit, all silently until the
+// next compaction healed it.
+//
+// So a conflicting row only wins if it is at least as advanced as the row
+// already stored, ordered by (still-open? 0 : 1, qty_filled) as a row
+// value. qty_filled never decreases within one offer's lifecycle, and an
+// offer only ever moves open -> terminal, so that pair is monotonic by
+// construction. The comparison is >= rather than > so a same-progress
+// re-observation still refreshes the mutable columns (price, item_name,
+// imported_at) -- and so BUYING(5) -> CANCELLED_BUY(5), a real transition
+// that leaves qty_filled untouched, still applies.
 func (s *OfferStore) UpsertOffers(records []OfferRecord, importedAt int64) (int, error) {
 	if len(records) == 0 {
 		return 0, nil
@@ -180,7 +212,11 @@ func (s *OfferStore) UpsertOffers(records []OfferRecord, importedAt int64) (int,
 		  state = excluded.state,
 		  completed_at_ms = excluded.completed_at_ms,
 		  posted_at_ms = excluded.posted_at_ms,
-		  imported_at = excluded.imported_at`)
+		  imported_at = excluded.imported_at
+		WHERE (CASE WHEN excluded.state ` + openStateSQL + ` THEN 0 ELSE 1 END,
+		       excluded.qty_filled)
+		   >= (CASE WHEN ge_offers.state ` + openStateSQL + ` THEN 0 ELSE 1 END,
+		       ge_offers.qty_filled)`)
 	if err != nil {
 		return 0, fmt.Errorf("offers: prepare upsert: %w", err)
 	}
@@ -367,12 +403,21 @@ func (s *OfferStore) LastSellPrice(itemID int64) (*int64, error) {
 	return s.lastOfferPrice(itemID, false)
 }
 
+// lastOfferPrice orders by the same COALESCE(completed_at_ms,
+// posted_at_ms, 0) recency convention AllOffers uses, and that agreement
+// is deliberate: ordering by a bare completed_at_ms would rank every
+// still-open offer below every finished one (its completed_at_ms is NULL,
+// which SQLite sorts last under DESC), so a buy the operator placed
+// minutes ago and is halfway through filling could never be their "last
+// buy price". That row is exactly what the plugin's break-even highlight
+// means by "what did I last pay" -- the gold has already left the
+// inventory whether or not the offer has closed.
 func (s *OfferStore) lastOfferPrice(itemID int64, isBuy bool) (*int64, error) {
 	var price int64
 	err := s.db.QueryRow(
 		`SELECT price FROM ge_offers
 		 WHERE item_id = ? AND is_buy = ?
-		 ORDER BY completed_at_ms DESC
+		 ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC
 		 LIMIT 1`,
 		itemID, boolToInt(isBuy),
 	).Scan(&price)
