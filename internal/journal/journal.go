@@ -95,7 +95,9 @@ import (
 // old binary that doesn't know about `decisions` refuses to open a v3
 // database (SchemaVersionError) instead of silently running against a
 // schema it can't fully interpret.
-const SchemaVersion = 3
+// v4 added suggestions.expected_buy_wait_h (nullable) -- see migrate()'s
+// v3->v4 step.
+const SchemaVersion = 4
 
 const schema = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -289,6 +291,23 @@ func (j *Journal) migrate() error {
 	// branch is intentionally empty; it exists so the version history above
 	// stays legible and so a future ALTER-requiring change to `decisions`
 	// (e.g. a new column) has an obvious `stored < N` precedent to extend.
+	// v3 -> v4: suggestions.expected_buy_wait_h (nullable) -- the predicted
+	// BUY-leg time, the twin of the expected_hold_h column that has been
+	// here since v1. Both legs of the slot cost are per-item estimates now
+	// (internal/evaluate/quote.go), but only the sell leg's estimate was
+	// ever journaled, so `flip grade` could calibrate the hold and had
+	// nothing at all to calibrate the buy wait against. The REALIZED buy
+	// wait needs no column: internal/grade already dates the buy touch
+	// (Outcome.BuyTouchTS) and the run's own run_id is the start, so the
+	// two subtract. NULL for every row written before this migration --
+	// the value cannot be reconstructed after the fact, and grade skips a
+	// NULL rather than guessing. Purely additive, as journal.db (the
+	// irreplaceable operator record) requires.
+	if stored < 4 {
+		if _, err := j.db.Exec(`ALTER TABLE suggestions ADD COLUMN expected_buy_wait_h REAL`); err != nil {
+			return fmt.Errorf("journal: migrate to schema version 4 (add suggestions.expected_buy_wait_h): %w", err)
+		}
+	}
 	if _, err := j.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
 		return fmt.Errorf("journal: set user_version: %w", err)
 	}
@@ -329,6 +348,12 @@ type Suggestion struct {
 	HorizonHours    float64
 	SellWindowHours *float64
 	ExpectedHoldH   *float64
+	// ExpectedBuyWaitH is the predicted BUY-leg time in hours (evaluate's
+	// Quote.BuyWaitH): the recency-median wait until the buy offer is
+	// touched. nil when the item's history shows no touch at all, in which
+	// case the quote charged the full horizon instead. Added in schema v4;
+	// nil on every row journaled before it.
+	ExpectedBuyWaitH *float64
 }
 
 // suggestionColumns is the column set of `suggestions`, in insert order.
@@ -336,7 +361,7 @@ var suggestionColumns = []string{
 	"run_id", "item_id", "name", "buy_price", "sell_price", "qty",
 	"net_unit", "e_profit", "p_buy", "p_sell", "p_buy_lcb", "p_sell_lcb",
 	"ess_buy", "ess_sell", "q", "horizon_hours", "sell_window_hours",
-	"expected_hold_h",
+	"expected_hold_h", "expected_buy_wait_h",
 }
 
 // InsertRun inserts one `runs` row. ON CONFLICT(run_id) DO NOTHING: a
@@ -443,6 +468,7 @@ func (j *Journal) insertSuggestions(exec execer, runID int64, rows []Suggestion)
 			s.RunID, s.ItemID, s.Name, s.BuyPrice, s.SellPrice, s.Qty,
 			s.NetUnit, s.EProfit, s.PBuy, s.PSell, s.PBuyLCB, s.PSellLCB,
 			s.EssBuy, s.EssSell, s.Q, s.HorizonHours, s.SellWindowHours, s.ExpectedHoldH,
+			s.ExpectedBuyWaitH,
 		); err != nil {
 			return fmt.Errorf("journal: insert suggestion (run_id=%d item_id=%d): %w", s.RunID, s.ItemID, err)
 		}
@@ -502,6 +528,7 @@ func (j *Journal) LoadSuggestions(startRunID, endRunID *int64) ([]Suggestion, er
 			&s.RunID, &s.ItemID, &s.Name, &s.BuyPrice, &s.SellPrice, &s.Qty,
 			&s.NetUnit, &s.EProfit, &s.PBuy, &s.PSell, &s.PBuyLCB, &s.PSellLCB,
 			&s.EssBuy, &s.EssSell, &s.Q, &s.HorizonHours, &s.SellWindowHours, &s.ExpectedHoldH,
+			&s.ExpectedBuyWaitH,
 		); err != nil {
 			return nil, fmt.Errorf("journal: scan suggestion row: %w", err)
 		}

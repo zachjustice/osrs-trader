@@ -357,6 +357,7 @@ func newRunCmd() *cobra.Command {
 					EssBuy: &essBuy, EssSell: &essSell,
 					Q: p.Quote.Q, HorizonHours: cfg.HorizonHours,
 					SellWindowHours: &sw, ExpectedHoldH: p.Quote.RT.HoldH,
+					ExpectedBuyWaitH: p.Quote.BuyWaitH,
 				})
 			}
 			j, err := journal.Open(cfg.JournalPath)

@@ -267,7 +267,11 @@ strong justification.
   tick of the live web scheduler, which journals every
   `LiveShortlistIntervalSeconds` (300s) — keyed by unix-ts `run_id`, carrying
   git sha + a `semantics` version + the resolved config as JSON) and
-  `suggestions` (that run's shortlist, FK'd to `run_id`). `decisions` (v3)
+  `suggestions` (that run's shortlist, FK'd to `run_id`, carrying BOTH
+  per-leg time predictions the slot cost is built from: `expected_hold_h`
+  for the sell leg and `expected_buy_wait_h` (v4) for the buy leg — the
+  realized side of each is derived at grade time from the touch timestamps,
+  so neither has a stored counterpart). `decisions` (v3)
   records the operator's own half of the loop: one row per accept/skip
   choice made against a run's suggestions, FK'd to `run_id`, plus the
   buy/sell/qty/net_unit numbers that were actually on screen at the moment

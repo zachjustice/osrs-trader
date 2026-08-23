@@ -64,7 +64,9 @@
       "expected_profit": 80.0,
       "realized_profit": 80.0,
       "pred_hold_h": null,
-      "real_hold_h": 0.08333333333333333
+      "real_hold_h": 0.08333333333333333,
+      "pred_buy_wait_h": null,
+      "real_buy_wait_h": 0.08333333333333333
     },
     "6": {
       "n": 3,
@@ -76,7 +78,9 @@
       "expected_profit": 240.0,
       "realized_profit": -30.0,
       "pred_hold_h": null,
-      "real_hold_h": 0.08333333333333333
+      "real_hold_h": 0.08333333333333333,
+      "pred_buy_wait_h": null,
+      "real_buy_wait_h": 0.08333333333333333
     }
   }
 }

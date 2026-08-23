@@ -12,7 +12,9 @@
         "expected_profit": null,
         "realized_profit": null,
         "pred_hold_h": null,
-        "real_hold_h": null
+        "real_hold_h": null,
+        "pred_buy_wait_h": null,
+        "real_buy_wait_h": null
       }
     },
     {
@@ -27,7 +29,9 @@
         "expected_profit": 610.0,
         "realized_profit": 110.0,
         "pred_hold_h": 1.5,
-        "real_hold_h": 0.3333333333333333
+        "real_hold_h": 0.3333333333333333,
+        "pred_buy_wait_h": null,
+        "real_buy_wait_h": 0.0
       }
     },
     {
@@ -42,7 +46,9 @@
         "expected_profit": null,
         "realized_profit": null,
         "pred_hold_h": null,
-        "real_hold_h": null
+        "real_hold_h": null,
+        "pred_buy_wait_h": null,
+        "real_buy_wait_h": null
       }
     },
     {
@@ -57,7 +63,26 @@
         "expected_profit": 5.0,
         "realized_profit": 0.0,
         "pred_hold_h": null,
-        "real_hold_h": null
+        "real_hold_h": null,
+        "pred_buy_wait_h": null,
+        "real_buy_wait_h": null
+      }
+    },
+    {
+      "name": "buy_wait_calibration",
+      "want": {
+        "n": 4,
+        "no_data": 0,
+        "pred_p_buy": 0.5,
+        "real_p_buy": 0.75,
+        "pred_p_sell": 0.6,
+        "real_p_sell": 0.6666666666666666,
+        "expected_profit": 610.0,
+        "realized_profit": 110.0,
+        "pred_hold_h": 0.375,
+        "real_hold_h": 0.375,
+        "pred_buy_wait_h": 0.16665,
+        "real_buy_wait_h": 0.5
       }
     }
   ]

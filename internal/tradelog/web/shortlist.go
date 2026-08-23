@@ -371,6 +371,7 @@ func (s *Server) journalScoreRun(runID int64, passed []evaluate.Pick) {
 			EssBuy: &essBuy, EssSell: &essSell,
 			Q: b.Q, HorizonHours: s.cfg.HorizonHours,
 			SellWindowHours: &sw, ExpectedHoldH: b.RT.HoldH,
+			ExpectedBuyWaitH: b.BuyWaitH,
 		})
 	}
 	if len(rows) == 0 {

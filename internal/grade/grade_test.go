@@ -167,6 +167,8 @@ type summaryWant struct {
 	RealizedProfit *float64 `json:"realized_profit"`
 	PredHoldH      *float64 `json:"pred_hold_h"`
 	RealHoldH      *float64 `json:"real_hold_h"`
+	PredBuyWaitH   *float64 `json:"pred_buy_wait_h"`
+	RealBuyWaitH   *float64 `json:"real_buy_wait_h"`
 }
 
 func assertOptFloatEq(t *testing.T, label string, got *float64, want *float64) {
@@ -205,6 +207,34 @@ func TestCalibrationSummarize(t *testing.T) {
 	buildNoBuyFills := func() []GradedSuggestion {
 		return []GradedSuggestion{mkGraded(10, 0.5, 0.5, 5.0, nil, StatusNoFill, nil, nil, 0.0, 1.0)}
 	}
+	// buildBuyWaits exercises the buy-leg calibration specifically: every
+	// row shares run_id 1000, so the realized wait is just (buy_touch-1000)
+	// in hours. It pins the population rule -- a buy_only row DOES count
+	// (its buy was dated), a no_fill row does NOT (there is no wait to
+	// measure), so row 4's journaled 0.5h prediction must never reach the
+	// median -- and the pre-v4 NULL on row 3, which drops out of the
+	// predicted median while its realized wait still counts.
+	buildBuyWaits := func() []GradedSuggestion {
+		hA, hB := 0.25, 0.5
+		wA, wB, wD := 0.0833, 0.25, 0.5
+		mk := func(itemID int64, pBuy, pSell, eProfit float64, holdH *float64, status Status,
+			buyTS, sellTS *int64, realized, coverage float64, wait *float64) GradedSuggestion {
+			return GradedSuggestion{
+				Sug: journal.Suggestion{
+					RunID: 1000, ItemID: itemID, PBuy: pBuy, PSell: pSell, EProfit: eProfit,
+					ExpectedHoldH: holdH, ExpectedBuyWaitH: wait,
+				},
+				Status: status, BuyTouchTS: buyTS, SellTouchTS: sellTS,
+				RealizedProfit: realized, Coverage: coverage,
+			}
+		}
+		return []GradedSuggestion{
+			mk(1, 0.8, 0.8, 100.0, &hA, StatusFilled, ptr(int64(1300)), ptr(int64(2200)), 60.0, 1.0, &wA),
+			mk(2, 0.6, 0.6, 200.0, &hB, StatusFilled, ptr(int64(2800)), ptr(int64(4600)), 100.0, 1.0, &wB),
+			mk(3, 0.4, 0.4, 300.0, nil, StatusBuyOnly, ptr(int64(4600)), nil, -50.0, 0.9, nil),
+			mk(4, 0.2, 0.2, 10.0, nil, StatusNoFill, nil, nil, 0.0, 0.95, &wD),
+		}
+	}
 
 	for _, c := range fixture.Cases {
 		t.Run(c.Name, func(t *testing.T) {
@@ -218,6 +248,8 @@ func TestCalibrationSummarize(t *testing.T) {
 				rows = buildAllNoData()
 			case "no_buy_fills":
 				rows = buildNoBuyFills()
+			case "buy_wait_calibration":
+				rows = buildBuyWaits()
 			default:
 				t.Fatalf("unknown fixture case %q", c.Name)
 			}
@@ -248,6 +280,8 @@ func TestCalibrationSummarize(t *testing.T) {
 			}
 			assertOptFloatEq(t, "pred_hold_h", got.PredHoldH, c.Want.PredHoldH)
 			assertOptFloatEq(t, "real_hold_h", got.RealHoldH, c.Want.RealHoldH)
+			assertOptFloatEq(t, "pred_buy_wait_h", got.PredBuyWaitH, c.Want.PredBuyWaitH)
+			assertOptFloatEq(t, "real_buy_wait_h", got.RealBuyWaitH, c.Want.RealBuyWaitH)
 		})
 	}
 }
@@ -389,6 +423,8 @@ func TestGradeAllAndCalibrationBySemantics(t *testing.T) {
 		}
 		assertOptFloatEq(t, "pred_hold_h", summ.PredHoldH, w.PredHoldH)
 		assertOptFloatEq(t, "real_hold_h", summ.RealHoldH, w.RealHoldH)
+		assertOptFloatEq(t, "pred_buy_wait_h", summ.PredBuyWaitH, w.PredBuyWaitH)
+		assertOptFloatEq(t, "real_buy_wait_h", summ.RealBuyWaitH, w.RealBuyWaitH)
 	}
 }
 

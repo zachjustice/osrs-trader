@@ -300,7 +300,7 @@ func TestGradeCalibrationStratifiedBySemantics(t *testing.T) {
 	}
 }
 
-// TestGradeCSVHeader: the --csv writer's 19 columns, exact names and order
+// TestGradeCSVHeader: the --csv writer's 21 columns, exact names and order
 // (cmd/flip/grade.go's `writeGradeCSV`) -- this is the machine contract
 // external tooling (and this e2e suite's own future consumers) can
 // rely on staying stable across the Go rewrite.
@@ -329,9 +329,12 @@ func TestGradeCSVHeader(t *testing.T) {
 	want := []string{"run_ts", "item", "id", "buy", "sell", "qty", "status",
 		"p_buy", "p_sell", "p_buy_lcb", "p_sell_lcb",
 		"ess_buy", "ess_sell", "sell_window_hours", "expected_hold_h",
-		"realized_hold_h", "e_profit", "realized_profit", "coverage"}
-	if len(header) != 19 {
-		t.Fatalf("expected 19 columns, got %d: %v", len(header), header)
+		"realized_hold_h", "e_profit", "realized_profit", "coverage",
+		// Appended by schema v4, at the END on purpose: every column above
+		// keeps the index a consumer already reads it from.
+		"expected_buy_wait_h", "realized_buy_wait_h"}
+	if len(header) != 21 {
+		t.Fatalf("expected 21 columns, got %d: %v", len(header), header)
 	}
 	for i, col := range want {
 		if header[i] != col {
@@ -425,5 +428,91 @@ func TestJournalForeignKeyRejectsOrphanSuggestion(t *testing.T) {
 	}
 	if !contains(err.Error(), "FOREIGN KEY") {
 		t.Errorf("expected a foreign key constraint violation, got: %v", err)
+	}
+}
+
+// TestGradeBuyWaitCalibration pins the buy-leg calibration end to end, the
+// twin of the hold calibration `grade` has always reported: a journaled
+// expected_buy_wait_h (schema v4) comes back out as `buy_wait_pred`, and
+// the REALIZED wait is derived without any stored column at all -- it is
+// the gap between the run (when the buy window opens) and the buy touch.
+//
+// The seeded market puts the bid at the buy price only in the bucket 30
+// minutes after the run, so the realized wait is a known 0.5h against a
+// journaled prediction of 0.1h. That gap is the whole point of the column:
+// without it, an over-optimistic buy-leg time is invisible to `flip grade`,
+// and the per-item slot cost that ranks the shortlist rests on it.
+func TestGradeBuyWaitCalibration(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+
+	// Align the run to a 5m boundary. Collected buckets are stored on
+	// 300s boundaries, so an unaligned run start would report a realized
+	// wait short by the misalignment (the touch is dated at its bucket, not
+	// at the raw row timestamp) and make the arithmetic below unreadable.
+	runTS := (gradeNow - 41*3600) / 300 * 300
+	horizonS := int64(4 * 3600)
+	sellWinS := int64(36 * 3600)
+
+	// Flat market ABOVE the buy price, so no bucket touches it...
+	rows := genGradeRows(994, runTS, runTS+horizonS+sellWinS, 105, 115, 0)
+	// ...except the one 30 minutes in, which dips to the buy price and also
+	// clears the sell, so the row grades as `filled` and lands in the
+	// buy-filled population the wait median is taken over.
+	touchTS := runTS + 1800
+	for i := range rows {
+		if rows[i].TS == touchTS {
+			low, high := int64(100), int64(110)
+			rows[i].AvgLowPrice, rows[i].AvgHighPrice = &low, &high
+		}
+	}
+	w.SeedMarket(t, rows)
+	w.SeedRuns(t, []harness.Run{{RunID: runTS, GitSHA: "a", Semantics: 8, ConfigJSON: map[string]any{}}})
+	sw, wait := 36.0, 0.1
+	w.SeedSuggestions(t, []harness.Suggestion{{
+		RunID: runTS, ItemID: 994, Name: "Wait item", BuyPrice: 100, SellPrice: 110, Qty: 10,
+		NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4,
+		SellWindowHours: &sw, ExpectedBuyWaitH: &wait,
+	}})
+
+	res := w.MustRun(t, "", float64(gradeNow), "grade", "--json")
+	var out struct {
+		Rows []struct {
+			ID               int64    `json:"id"`
+			Status           string   `json:"status"`
+			ExpectedBuyWaitH *float64 `json:"expected_buy_wait_h"`
+			RealizedBuyWaitH *float64 `json:"realized_buy_wait_h"`
+		} `json:"rows"`
+		Calibration []struct {
+			Semantics   int64    `json:"semantics"`
+			BuyWaitPred *float64 `json:"buy_wait_pred"`
+			BuyWaitReal *float64 `json:"buy_wait_real"`
+		} `json:"calibration"`
+	}
+	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+		t.Fatalf("parse grade json: %v\n%s", err, res.Stdout)
+	}
+	if len(out.Rows) != 1 {
+		t.Fatalf("expected 1 graded row, got %d: %s", len(out.Rows), res.Stdout)
+	}
+	r := out.Rows[0]
+	if r.ExpectedBuyWaitH == nil || *r.ExpectedBuyWaitH != 0.1 {
+		t.Errorf("expected_buy_wait_h did not survive the journal round trip: %v", r.ExpectedBuyWaitH)
+	}
+	if r.RealizedBuyWaitH == nil {
+		t.Fatalf("expected a realized buy wait on a %s row", r.Status)
+	}
+	if *r.RealizedBuyWaitH != 0.5 {
+		t.Errorf("realized_buy_wait_h: got %v, want 0.5 (run -> the bucket 30 min later that touched the bid)", *r.RealizedBuyWaitH)
+	}
+	if len(out.Calibration) != 1 {
+		t.Fatalf("expected one calibration stratum, got %d", len(out.Calibration))
+	}
+	c := out.Calibration[0]
+	if c.BuyWaitPred == nil || *c.BuyWaitPred != 0.1 {
+		t.Errorf("buy_wait_pred: got %v, want 0.1", c.BuyWaitPred)
+	}
+	if c.BuyWaitReal == nil || *c.BuyWaitReal != 0.5 {
+		t.Errorf("buy_wait_real: got %v, want 0.5", c.BuyWaitReal)
 	}
 }

@@ -316,6 +316,15 @@ type CalibrationSummary struct {
 	// none of them carried a journaled expected_hold_h).
 	PredHoldH *float64
 	RealHoldH *float64
+	// PredBuyWaitH/RealBuyWaitH are the buy leg's twin of the two above:
+	// medians (hours) over BUY-FILLED rows only — predicted
+	// expected_buy_wait_h vs. the realized run-start->buy-touch gap. The
+	// population is buy-filled rather than round-trip because a buy_only
+	// row still dated its buy, and conditioning on the sell would bias the
+	// wait toward items that happened to sell. Both nil before schema v4
+	// (PredBuyWaitH) or with no buy fills at all (both).
+	PredBuyWaitH *float64
+	RealBuyWaitH *float64
 }
 
 func median(xs []float64) *float64 {
@@ -374,6 +383,20 @@ func CalibrationSummarize(graded []GradedSuggestion) CalibrationSummary {
 		}
 	}
 
+	// Realized buy wait (run start -> buy touch, hours) over rows whose buy
+	// filled at all, vs. the journaled prediction. The run_id IS the
+	// moment the buy window opens (gradeOne starts SimulateFlip at
+	// sug.RunID), so the two timestamps subtract directly.
+	var realizedWaits, predictedWaits []float64
+	for _, g := range buyFilled {
+		if g.BuyTouchTS != nil {
+			realizedWaits = append(realizedWaits, float64(*g.BuyTouchTS-g.Sug.RunID)/3600.0)
+		}
+		if g.Sug.ExpectedBuyWaitH != nil {
+			predictedWaits = append(predictedWaits, *g.Sug.ExpectedBuyWaitH)
+		}
+	}
+
 	sumPBuy := 0.0
 	sumEProfit := 0.0
 	sumRealizedProfit := 0.0
@@ -392,6 +415,8 @@ func CalibrationSummarize(graded []GradedSuggestion) CalibrationSummary {
 		RealizedProfit: sumRealizedProfit,
 		PredHoldH:      median(predictedHolds),
 		RealHoldH:      median(realizedHolds),
+		PredBuyWaitH:   median(predictedWaits),
+		RealBuyWaitH:   median(realizedWaits),
 	}
 	if len(buyFilled) > 0 {
 		sumPSell := 0.0

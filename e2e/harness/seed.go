@@ -159,11 +159,14 @@ func LoadMarketJSONL(t *testing.T, path string) []FiveMinuteRow {
 //
 // Schema copied verbatim from internal/journal's runsSchema +
 // SUGGESTIONS_SCHEMA + DECISIONS_SCHEMA + GE_OFFERS_SCHEMA +
-// FLIP_OVERRIDES_SCHEMA, including WITHOUT ROWID and PRAGMA user_version = 3
+// FLIP_OVERRIDES_SCHEMA, including WITHOUT ROWID and PRAGMA user_version = 4
 // (Journal.SchemaVersion). v2 added ge_offers.spent (nullable); v3 added the
-// decisions table (operator accept/skip choices, foreign-keyed to runs) --
-// see internal/journal's migrate() doc comment and package doc comment for
-// what each is.
+// decisions table (operator accept/skip choices, foreign-keyed to runs); v4
+// added suggestions.expected_buy_wait_h (nullable, the predicted buy-leg
+// time -- the twin of expected_hold_h) -- see internal/journal's migrate()
+// doc comment and package doc comment for what each is. Migrated columns
+// appear inline here: this seeds an already-current database, so it never
+// runs the gated ALTER path the real journal takes to reach the same shape.
 
 const journalSchema = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -192,6 +195,7 @@ CREATE TABLE IF NOT EXISTS suggestions (
     horizon_hours REAL NOT NULL,
     sell_window_hours REAL,
     expected_hold_h   REAL,
+    expected_buy_wait_h REAL,
     PRIMARY KEY (run_id, item_id)
 ) WITHOUT ROWID;
 
@@ -240,26 +244,27 @@ type Run struct {
 
 // Suggestion is one journal.db `suggestions` row. Pointer fields are the
 // nullable columns (p_buy_lcb, p_sell_lcb, ess_buy, ess_sell,
-// sell_window_hours, expected_hold_h).
+// sell_window_hours, expected_hold_h, expected_buy_wait_h).
 type Suggestion struct {
-	RunID           int64
-	ItemID          int
-	Name            string
-	BuyPrice        int64
-	SellPrice       int64
-	Qty             int64
-	NetUnit         float64
-	EProfit         float64
-	PBuy            float64
-	PSell           float64
-	PBuyLCB         *float64
-	PSellLCB        *float64
-	EssBuy          *float64
-	EssSell         *float64
-	Q               float64
-	HorizonHours    float64
-	SellWindowHours *float64
-	ExpectedHoldH   *float64
+	RunID            int64
+	ItemID           int
+	Name             string
+	BuyPrice         int64
+	SellPrice        int64
+	Qty              int64
+	NetUnit          float64
+	EProfit          float64
+	PBuy             float64
+	PSell            float64
+	PBuyLCB          *float64
+	PSellLCB         *float64
+	EssBuy           *float64
+	EssSell          *float64
+	Q                float64
+	HorizonHours     float64
+	SellWindowHours  *float64
+	ExpectedHoldH    *float64
+	ExpectedBuyWaitH *float64
 }
 
 // GEOffer is one journal.db `ge_offers` row (post-parse offer shape --
@@ -292,7 +297,7 @@ type FlipOverride struct {
 // OpenJournalDB opens (creating if absent) a journal.db at path with
 // internal/journal's schema applied, foreign_keys ON (internal/journal sets this on
 // every connect since SQLite defaults it OFF), and user_version set to
-// SchemaVersion (3). Caller must Close it.
+// SchemaVersion (4). Caller must Close it.
 func OpenJournalDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
 	mustMkdirAll(t, filepath.Dir(path))
@@ -309,7 +314,7 @@ func OpenJournalDB(t *testing.T, path string) *sql.DB {
 	if _, err := db.Exec(journalSchema); err != nil {
 		t.Fatalf("apply journal.db schema: %v", err)
 	}
-	if _, err := db.Exec("PRAGMA user_version = 3"); err != nil {
+	if _, err := db.Exec("PRAGMA user_version = 4"); err != nil {
 		t.Fatalf("set user_version on journal.db: %v", err)
 	}
 	return db
@@ -360,8 +365,8 @@ func SeedSuggestionsRows(t *testing.T, db *sql.DB, suggestions []Suggestion) {
 	stmt, err := db.Prepare(`INSERT OR REPLACE INTO suggestions
 		(run_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit,
 		 p_buy, p_sell, p_buy_lcb, p_sell_lcb, ess_buy, ess_sell, q,
-		 horizon_hours, sell_window_hours, expected_hold_h)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		 horizon_hours, sell_window_hours, expected_hold_h, expected_buy_wait_h)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		t.Fatalf("prepare suggestions insert: %v", err)
 	}
@@ -370,7 +375,7 @@ func SeedSuggestionsRows(t *testing.T, db *sql.DB, suggestions []Suggestion) {
 		if _, err := stmt.Exec(
 			s.RunID, s.ItemID, s.Name, s.BuyPrice, s.SellPrice, s.Qty, s.NetUnit, s.EProfit,
 			s.PBuy, s.PSell, s.PBuyLCB, s.PSellLCB, s.EssBuy, s.EssSell, s.Q,
-			s.HorizonHours, s.SellWindowHours, s.ExpectedHoldH,
+			s.HorizonHours, s.SellWindowHours, s.ExpectedHoldH, s.ExpectedBuyWaitH,
 		); err != nil {
 			t.Fatalf("insert suggestion %+v: %v", s, err)
 		}

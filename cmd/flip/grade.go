@@ -15,25 +15,27 @@ import (
 )
 
 type jsonGradedRow struct {
-	RunTS           int64    `json:"run_ts"`
-	Item            string   `json:"item"`
-	ID              int64    `json:"id"`
-	Buy             int64    `json:"buy"`
-	Sell            int64    `json:"sell"`
-	Qty             int64    `json:"qty"`
-	Status          string   `json:"status"`
-	PBuy            float64  `json:"p_buy"`
-	PSell           float64  `json:"p_sell"`
-	PBuyLCB         *float64 `json:"p_buy_lcb"`
-	PSellLCB        *float64 `json:"p_sell_lcb"`
-	EssBuy          *float64 `json:"ess_buy"`
-	EssSell         *float64 `json:"ess_sell"`
-	SellWindowHours *float64 `json:"sell_window_hours"`
-	ExpectedHoldH   *float64 `json:"expected_hold_h"`
-	RealizedHoldH   *float64 `json:"realized_hold_h"`
-	EProfit         float64  `json:"e_profit"`
-	RealizedProfit  float64  `json:"realized_profit"`
-	Coverage        float64  `json:"coverage"`
+	RunTS            int64    `json:"run_ts"`
+	Item             string   `json:"item"`
+	ID               int64    `json:"id"`
+	Buy              int64    `json:"buy"`
+	Sell             int64    `json:"sell"`
+	Qty              int64    `json:"qty"`
+	Status           string   `json:"status"`
+	PBuy             float64  `json:"p_buy"`
+	PSell            float64  `json:"p_sell"`
+	PBuyLCB          *float64 `json:"p_buy_lcb"`
+	PSellLCB         *float64 `json:"p_sell_lcb"`
+	EssBuy           *float64 `json:"ess_buy"`
+	EssSell          *float64 `json:"ess_sell"`
+	SellWindowHours  *float64 `json:"sell_window_hours"`
+	ExpectedHoldH    *float64 `json:"expected_hold_h"`
+	RealizedHoldH    *float64 `json:"realized_hold_h"`
+	ExpectedBuyWaitH *float64 `json:"expected_buy_wait_h"`
+	RealizedBuyWaitH *float64 `json:"realized_buy_wait_h"`
+	EProfit          float64  `json:"e_profit"`
+	RealizedProfit   float64  `json:"realized_profit"`
+	Coverage         float64  `json:"coverage"`
 }
 
 type jsonCalibration struct {
@@ -46,6 +48,8 @@ type jsonCalibration struct {
 	PSellReal      float64  `json:"p_sell_real"`
 	HoldPred       *float64 `json:"hold_pred"`
 	HoldReal       *float64 `json:"hold_real"`
+	BuyWaitPred    *float64 `json:"buy_wait_pred"`
+	BuyWaitReal    *float64 `json:"buy_wait_real"`
 	ProfitExpected float64  `json:"profit_expected"`
 	ProfitRealized float64  `json:"profit_realized"`
 }
@@ -64,13 +68,26 @@ func realizedHoldH(g grade.GradedSuggestion) *float64 {
 	return &v
 }
 
+// realizedBuyWaitH is the buy leg's twin of realizedHoldH: hours from the
+// run (when the buy window opens) to the buy touch. nil when the buy never
+// touched.
+func realizedBuyWaitH(g grade.GradedSuggestion) *float64 {
+	if g.BuyTouchTS == nil {
+		return nil
+	}
+	v := round2(float64(*g.BuyTouchTS-g.Sug.RunID) / 3600.0)
+	return &v
+}
+
 func gradedRowToJSON(g grade.GradedSuggestion) jsonGradedRow {
 	s := g.Sug
 	return jsonGradedRow{
 		RunTS: s.RunID, Item: s.Name, ID: s.ItemID, Buy: s.BuyPrice, Sell: s.SellPrice, Qty: s.Qty,
 		Status: string(g.Status), PBuy: s.PBuy, PSell: s.PSell, PBuyLCB: s.PBuyLCB, PSellLCB: s.PSellLCB,
 		EssBuy: s.EssBuy, EssSell: s.EssSell, SellWindowHours: s.SellWindowHours, ExpectedHoldH: s.ExpectedHoldH,
-		RealizedHoldH: realizedHoldH(g), EProfit: round0(s.EProfit), RealizedProfit: round0(g.RealizedProfit),
+		RealizedHoldH: realizedHoldH(g), ExpectedBuyWaitH: s.ExpectedBuyWaitH,
+		RealizedBuyWaitH: realizedBuyWaitH(g),
+		EProfit:          round0(s.EProfit), RealizedProfit: round0(g.RealizedProfit),
 		Coverage: round3(g.Coverage),
 	}
 }
@@ -81,6 +98,7 @@ func calibrationToJSON(sem int64, summ grade.CalibrationSummary) jsonCalibration
 		PBuyPred: summ.PredPBuy, PBuyReal: summ.RealPBuy,
 		PSellPred: summ.PredPSell, PSellReal: summ.RealPSell,
 		HoldPred: summ.PredHoldH, HoldReal: summ.RealHoldH,
+		BuyWaitPred: summ.PredBuyWaitH, BuyWaitReal: summ.RealBuyWaitH,
 		ProfitExpected: summ.ExpectedProfit, ProfitRealized: summ.RealizedProfit,
 	}
 }
@@ -195,6 +213,14 @@ func newGradeCmd() *cobra.Command {
 			fmt.Printf("Calibration (semantics %d) over %d scored suggestions (%d lacked data):\n", sem, summ.N, summ.NoData)
 			fmt.Printf("  P(buy):  predicted %.0f%%  realized %.0f%%\n", summ.PredPBuy*100, summ.RealPBuy*100)
 			fmt.Printf("  P(sell|buy): predicted %.0f%%  realized %.0f%%\n", summ.PredPSell*100, summ.RealPSell*100)
+			waitPred, waitReal := "-", "-"
+			if summ.PredBuyWaitH != nil {
+				waitPred = fmt.Sprintf("%.2fh", *summ.PredBuyWaitH)
+			}
+			if summ.RealBuyWaitH != nil {
+				waitReal = fmt.Sprintf("%.2fh", *summ.RealBuyWaitH)
+			}
+			fmt.Printf("  Buy wait: predicted %s  realized %s (median over buy-filled rows; predicted is blank before schema v4)\n", waitPred, waitReal)
 			fmt.Printf("  Hold: predicted %s  realized %s (median over filled round trips)\n", holdPred, holdReal)
 			fmt.Printf("  Profit: expected %s  realized %s (buy_only rows use an end-of-horizon exit mark)\n",
 				fmtGP(summ.ExpectedProfit), fmtGP(summ.RealizedProfit))
@@ -226,7 +252,12 @@ func realizedStr(g grade.GradedSuggestion) string {
 var gradeCSVHeader = []string{"run_ts", "item", "id", "buy", "sell", "qty", "status",
 	"p_buy", "p_sell", "p_buy_lcb", "p_sell_lcb",
 	"ess_buy", "ess_sell", "sell_window_hours", "expected_hold_h",
-	"realized_hold_h", "e_profit", "realized_profit", "coverage"}
+	"realized_hold_h", "e_profit", "realized_profit", "coverage",
+	// Appended (schema v4), deliberately at the END rather than beside the
+	// hold columns they mirror: this header is a machine contract, and
+	// appending keeps every existing column at the index a consumer
+	// already reads it from.
+	"expected_buy_wait_h", "realized_buy_wait_h"}
 
 func writeGradeCSV(path string, graded []grade.GradedSuggestion) error {
 	f, err := os.Create(path)
@@ -262,6 +293,7 @@ func writeGradeCSV(path string, graded []grade.GradedSuggestion) error {
 			realized,
 			formatFloat(round0(s.EProfit)), formatFloat(round0(g.RealizedProfit)),
 			formatFloat(round3(g.Coverage)),
+			optF(s.ExpectedBuyWaitH), optF(realizedBuyWaitH(g)),
 		}
 		if err := w.Write(row); err != nil {
 			return err

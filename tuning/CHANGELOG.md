@@ -1103,6 +1103,42 @@ oldest run needs `horizon + sell_window` = 2.5h and lands at 17:49 UTC today,
 and only ~22 runs from a single 2h window exist. Grade it once it has a day or
 two behind it, before reading stratum 8 against stratum 6.
 
+Follow-up, same day — **the predicted buy wait is now journaled**
+(journal schema v3 -> v4). `suggestions` gained a nullable
+`expected_buy_wait_h` column, written by both journaling paths (`flip run`
+and the live web scheduler). Without it `flip grade` could calibrate the
+sell leg (`expected_hold_h`, journaled since v1) and had nothing at all to
+check the buy leg against — the one term this change introduced. The
+REALIZED wait needed no column: `internal/grade` already dates the buy touch
+and the run_id is the moment the buy window opens, so the two subtract.
+`grade` now prints `Buy wait: predicted X realized Y` beside the hold line,
+and carries `buy_wait_pred`/`buy_wait_real` in `--json` plus
+`expected_buy_wait_h`/`realized_buy_wait_h` in `--csv` (appended at the END
+of the header, so every existing column keeps its index). Migration is
+additive `ALTER TABLE ... ADD COLUMN` gated on `PRAGMA user_version`, the
+same path v2 took; every row journaled before it reads back NULL and grade
+skips it rather than guessing. Coverage: `TestMigrationV3ToV4AddsBuyWait
+ColumnWithoutDataLoss` (a hand-built v3 database migrates with its rows
+intact and a NULL prediction), a `buy_wait_calibration` case pinning the
+population rule (a `buy_only` row counts, a `no_fill` row does not), and
+e2e `TestGradeBuyWaitCalibration` (a seeded market that touches the bid 30
+minutes into a 4h horizon grades as a 0.5h realized wait against a 0.1h
+prediction).
+
+First live read, before any of this was journaled — four semantics-8
+suggestions the operator actually placed: Steel cannonball buy filled in
+**2.6 min against a ~5 min prediction** (the model was right); Blood rune
+buy @335 sat **60+ min unfilled** at p_buy 1.00 (`market.db` shows its bid
+never below 337 after 16:50 — the level had drifted up, but the
+recency-weighted history still scored 335 as certain); Air rune sell @6 sat
+60+ min at the ask behind a 50,000-unit queue. Two failure modes worth
+naming, neither introduced by this change but both now feeding a term that
+ranks the shortlist: a quote can be stale relative to the current level, and
+a touch is not a fill for an order at the back of the queue. Note also that
+`buy_wait_h` bottoms out at exactly one 5m bucket (0.0833h) for every liquid
+item — the finest the data resolves — so the term separates fast from slow
+but not fast from fast.
+
 Watch: (1) items whose history shows NO buy touch fall back to a full-horizon
 buy leg, which is now a heavier charge than the old flat horizon/2 — intended,
 but it means an item with sparse history is demoted rather than treated as

@@ -700,3 +700,135 @@ func TestBackfillDecisionOfferUUID(t *testing.T) {
 		t.Error("expected the third backfill call to find nothing left to match for item 554")
 	}
 }
+
+// TestMigrationV3ToV4AddsBuyWaitColumnWithoutDataLoss pins the v3->v4
+// migration the same way TestMigrationV1ToV2 pins v1->v2: an existing
+// journal.db written before expected_buy_wait_h existed (user_version=3)
+// must open cleanly, gain the nullable column, and keep every suggestion
+// row exactly as written -- journal.db is the irreplaceable operator
+// record, so this is purely additive. A pre-migration row must read back
+// with a NULL prediction, never a fabricated one: the buy wait cannot be
+// reconstructed after the fact, and grade skips a NULL rather than guessing.
+func TestMigrationV3ToV4AddsBuyWaitColumnWithoutDataLoss(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "journal.db")
+
+	seed, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open for seeding: %v", err)
+	}
+	// The v3-shaped suggestions table: everything through
+	// expected_hold_h, no expected_buy_wait_h.
+	const oldSuggestions = `
+	CREATE TABLE runs (
+	    run_id      INTEGER PRIMARY KEY,
+	    git_sha     TEXT NOT NULL,
+	    semantics   INTEGER NOT NULL,
+	    config_json TEXT NOT NULL
+	);
+	CREATE TABLE suggestions (
+	    run_id        INTEGER NOT NULL REFERENCES runs(run_id),
+	    item_id       INTEGER NOT NULL,
+	    name          TEXT NOT NULL,
+	    buy_price     INTEGER NOT NULL,
+	    sell_price    INTEGER NOT NULL,
+	    qty           INTEGER NOT NULL,
+	    net_unit      REAL NOT NULL,
+	    e_profit      REAL NOT NULL,
+	    p_buy         REAL NOT NULL,
+	    p_sell        REAL NOT NULL,
+	    p_buy_lcb     REAL,
+	    p_sell_lcb    REAL,
+	    ess_buy       REAL,
+	    ess_sell      REAL,
+	    q             REAL NOT NULL,
+	    horizon_hours REAL NOT NULL,
+	    sell_window_hours REAL,
+	    expected_hold_h   REAL,
+	    PRIMARY KEY (run_id, item_id)
+	) WITHOUT ROWID;`
+	if _, err := seed.Exec(oldSuggestions); err != nil {
+		t.Fatalf("create v3 suggestions: %v", err)
+	}
+	if _, err := seed.Exec(
+		`INSERT INTO runs (run_id, git_sha, semantics, config_json) VALUES (100, 'abc', 7, '{}')`,
+	); err != nil {
+		t.Fatalf("seed v3 run: %v", err)
+	}
+	if _, err := seed.Exec(
+		`INSERT INTO suggestions
+		 (run_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit,
+		  p_buy, p_sell, q, horizon_hours, sell_window_hours, expected_hold_h)
+		 VALUES (100, 565, 'Blood rune', 335, 347, 25000, 4.0, 79964.0, 1.0, 1.0, 0.1, 1.5, 1.0, 0.167)`,
+	); err != nil {
+		t.Fatalf("seed v3 suggestion: %v", err)
+	}
+	if _, err := seed.Exec("PRAGMA user_version = 3"); err != nil {
+		t.Fatalf("stamp user_version=3: %v", err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatalf("close seeding connection: %v", err)
+	}
+
+	j, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open on a v3 journal.db must migrate cleanly, got: %v", err)
+	}
+	defer j.Close()
+
+	var version int
+	if err := j.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatalf("read user_version: %v", err)
+	}
+	if version != SchemaVersion {
+		t.Errorf("expected user_version=%d after migration, got %d", SchemaVersion, version)
+	}
+
+	got, err := j.LoadSuggestions(nil, nil)
+	if err != nil {
+		t.Fatalf("LoadSuggestions after migration: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("expected the pre-migration row to survive, got %d rows", len(got))
+	}
+	s := got[0]
+	if s.ItemID != 565 || s.Name != "Blood rune" || s.BuyPrice != 335 || s.Qty != 25000 {
+		t.Errorf("existing row data was lost/altered: %+v", s)
+	}
+	if s.ExpectedHoldH == nil || *s.ExpectedHoldH != 0.167 {
+		t.Errorf("expected_hold_h was lost: %v", s.ExpectedHoldH)
+	}
+	if s.ExpectedBuyWaitH != nil {
+		t.Errorf("expected a NULL buy wait on a pre-migration row, got %v", *s.ExpectedBuyWaitH)
+	}
+
+	// A row written AFTER the migration round-trips the new value.
+	wait := 0.0833
+	if err := j.RecordRun(200, "def", 8, map[string]any{}, []Suggestion{{
+		ItemID: 2, Name: "Cannonball", BuyPrice: 240, SellPrice: 249, Qty: 10307,
+		NetUnit: 4, EProfit: 43919, PBuy: 0.99, PSell: 1.0, Q: 0.1,
+		HorizonHours: 1.5, ExpectedBuyWaitH: &wait,
+	}}); err != nil {
+		t.Fatalf("RecordRun after migration: %v", err)
+	}
+	newRun := int64(200)
+	after, err := j.LoadSuggestions(&newRun, nil)
+	if err != nil {
+		t.Fatalf("LoadSuggestions for the new run: %v", err)
+	}
+	if len(after) != 1 {
+		t.Fatalf("expected 1 new row, got %d", len(after))
+	}
+	if after[0].ExpectedBuyWaitH == nil || *after[0].ExpectedBuyWaitH != wait {
+		t.Errorf("expected_buy_wait_h did not round-trip: %v", after[0].ExpectedBuyWaitH)
+	}
+
+	// Re-opening an already-migrated (v4) database must not error trying to
+	// ADD COLUMN a second time.
+	j2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("re-opening an already-migrated journal.db must not error: %v", err)
+	}
+	if err := j2.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+}
