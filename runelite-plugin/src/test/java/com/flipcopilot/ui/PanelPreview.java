@@ -52,7 +52,7 @@ public class PanelPreview
 			+ "{\"sell_completed_at_ms\":" + (now - 7_200_000L) + ",\"profit\":-1200,\"buy_cost\":80000}"
 			+ "]}]}", FlipStats.class);
 
-		FlipCopilotPanel panel = new FlipCopilotPanel(() -> {}, window -> {}, null, taxConfigCache);
+		FlipCopilotPanel panel = new FlipCopilotPanel(() -> {}, window -> {}, () -> {}, null, taxConfigCache);
 		panel.setHotkeys("Tab", "E");
 		String mode = args.length > 1 ? args[1] : "candidate";
 		panel.showStats(StatsWindow.H24, StatsLedger.of(stats).slice(0L));
@@ -84,6 +84,23 @@ public class PanelPreview
 			panel.showCandidate(item);
 			panel.showStats(StatsWindow.H1,
 				StatsLedger.of(stats).slice(StatsWindow.H1.startMs(now, now)));
+		}
+		else if ("stale".equals(mode))
+		{
+			// Change 4 of plans/recommendation-query-layer.md: the "STALE"
+			// badge next to the eyebrow, shown once the last response's
+			// generated_at is more than FlipCopilotPlugin.STALE_AFTER_SECONDS
+			// old -- the numbers themselves are untouched.
+			panel.showCandidate(item);
+			panel.setStale(true);
+		}
+		else if ("candidate-dropped".equals(mode))
+		{
+			// Change 4: the pinned candidate has dropped out of the live
+			// response (a filter it now fails) -- the card stays up, priced
+			// from an on-demand quote instead, with the rejection reason
+			// shown as the caveat.
+			panel.showCandidateFromQuote(quote);
 		}
 		else
 		{

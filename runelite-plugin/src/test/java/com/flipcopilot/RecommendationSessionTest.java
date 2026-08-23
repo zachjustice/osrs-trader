@@ -1,0 +1,230 @@
+package com.flipcopilot;
+
+import com.flipcopilot.api.ItemQuote;
+import com.flipcopilot.api.ShortlistItem;
+import com.google.gson.Gson;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import org.junit.Test;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Covers the skip-set and pin rules from plans/recommendation-query-layer.md
+ * Changes 3 and 4. Deliberately no FlipCopilotPlugin, no RuneLite Client --
+ * RecommendationSession is Swing/RuneLite-free by design (see its own class
+ * comment) so this stays a plain unit test, same style as
+ * ui/StatsLedgerTest.java and highlight/BreakEvenTest.java.
+ */
+public class RecommendationSessionTest
+{
+	private static final Gson GSON = new Gson();
+
+	private static ShortlistItem item(int itemId)
+	{
+		return GSON.fromJson("{\"item_id\":" + itemId + ",\"name\":\"Item " + itemId + "\",\"buy\":100,\"sell\":110,"
+			+ "\"qty\":50,\"net_unit\":8.5,\"e_profit\":425,\"score\":1000,\"insta_buy\":110,\"insta_sell\":98,"
+			+ "\"last_buy_price\":null,\"last_sell_price\":null,\"full_qty\":200,\"remaining_buy_limit\":1000}",
+			ShortlistItem.class);
+	}
+
+	private static ItemQuote quote(int itemId, String rejected)
+	{
+		return GSON.fromJson("{\"item_id\":" + itemId + ",\"name\":\"Item " + itemId + "\",\"buy\":90,\"sell\":95,"
+			+ "\"qty\":10,\"net_unit\":4.0,\"e_profit\":40,\"score\":300,\"rejected\":" + gsonString(rejected) + ","
+			+ "\"insta_buy\":95,\"insta_sell\":88,\"last_buy_price\":null,\"last_sell_price\":null,"
+			+ "\"full_qty\":10,\"remaining_buy_limit\":500}", ItemQuote.class);
+	}
+
+	private static String gsonString(String s)
+	{
+		return s == null ? "null" : "\"" + s + "\"";
+	}
+
+	// -- applyResponse: adopting the first item when nothing is pinned --
+
+	@Test
+	public void firstResponseAdoptsTheFirstItemAsThePin()
+	{
+		RecommendationSession session = new RecommendationSession();
+		ShortlistItem first = item(1);
+		ShortlistItem second = item(2);
+
+		RecommendationSession.Outcome outcome = session.applyResponse(Arrays.asList(first, second));
+
+		assertEquals(RecommendationSession.Outcome.NEW_PIN, outcome);
+		assertEquals(1, session.pinnedItemId());
+		assertSame(first, session.pinnedItem());
+	}
+
+	@Test
+	public void anEmptyFirstResponseLeavesNothingPinned()
+	{
+		RecommendationSession session = new RecommendationSession();
+
+		RecommendationSession.Outcome outcome = session.applyResponse(Collections.emptyList());
+
+		assertEquals(RecommendationSession.Outcome.EMPTY, outcome);
+		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
+	}
+
+	// -- applyResponse: refreshing the pin in place --
+
+	@Test
+	public void aResponseThatStillHasThePinnedItemUpdatesItInPlace()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(1)));
+
+		ShortlistItem refreshed = item(1); // same id, a fresh object -- as a second poll would deserialize
+		RecommendationSession.Outcome outcome = session.applyResponse(Arrays.asList(refreshed, item(2)));
+
+		assertEquals(RecommendationSession.Outcome.UPDATED_IN_PLACE, outcome);
+		assertEquals(1, session.pinnedItemId());
+		assertSame(refreshed, session.pinnedItem());
+	}
+
+	// -- applyResponse: Change 4, the item on screen survives a response
+	// that no longer contains it --
+
+	@Test
+	public void theItemOnScreenSurvivesAResponseThatNoLongerContainsIt()
+	{
+		RecommendationSession session = new RecommendationSession();
+		ShortlistItem pinned = item(1);
+		session.applyResponse(Collections.singletonList(pinned));
+
+		// A fresh score run no longer includes item 1 at all.
+		RecommendationSession.Outcome outcome = session.applyResponse(Collections.singletonList(item(2)));
+
+		assertEquals(RecommendationSession.Outcome.DROPPED, outcome);
+		// The pin itself, and its last known numbers, are untouched -- the
+		// card must not go blank or jump to item 2 on its own.
+		assertEquals(1, session.pinnedItemId());
+		assertSame(pinned, session.pinnedItem());
+	}
+
+	@Test
+	public void aDroppedItemsNumbersAndReasonComeFromTheOnDemandQuoteOnceItLands()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(1)));
+		session.applyResponse(Collections.singletonList(item(2))); // item 1 drops out
+
+		ItemQuote freshQuote = quote(1, "min_net_margin");
+		session.applyPinQuote(1, freshQuote);
+
+		assertSame(freshQuote, session.pinnedItemQuote());
+		assertEquals("min_net_margin", session.pinnedItemQuote().getRejected());
+		assertEquals(1, session.pinnedItemId());
+	}
+
+	@Test
+	public void anOnDemandQuoteForAnItemThatIsNoLongerPinnedIsDropped()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(1)));
+		session.skip(); // pin moves on (to nothing, here) before the quote for item 1 lands
+
+		session.applyPinQuote(1, quote(1, "coverage"));
+
+		assertNull(session.pinnedItemQuote());
+	}
+
+	// -- skip: Change 3, "A skip adds an ID to the skip set... re-queries." --
+
+	@Test
+	public void skipAddsThePinnedItemToTheSkipSet()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(561)));
+
+		session.skip();
+
+		assertTrue(session.skipIds().contains(561));
+	}
+
+	@Test
+	public void skipClearsThePinSoTheNextResponseAdoptsItsFirstItem()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Arrays.asList(item(1), item(2)));
+
+		session.skip();
+		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
+
+		// The next request would carry skip=1, so a real server response
+		// would no longer include item 1 -- simulated here directly.
+		RecommendationSession.Outcome outcome = session.applyResponse(Collections.singletonList(item(2)));
+
+		assertEquals(RecommendationSession.Outcome.NEW_PIN, outcome);
+		assertEquals(2, session.pinnedItemId());
+	}
+
+	@Test
+	public void skippingWithNothingPinnedDoesNotAddToTheSkipSet()
+	{
+		RecommendationSession session = new RecommendationSession();
+
+		session.skip();
+
+		assertTrue(session.skipIds().isEmpty());
+	}
+
+	@Test
+	public void theSkipSetAccumulatesAcrossMultipleSkips()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Arrays.asList(item(1), item(2), item(3)));
+
+		session.skip(); // skips 1, pin -> nothing yet
+		session.applyResponse(Arrays.asList(item(2), item(3))); // pin adopts 2
+		session.skip(); // skips 2
+
+		List<Integer> skipped = new java.util.ArrayList<>(session.skipIds());
+		Collections.sort(skipped);
+		assertEquals(Arrays.asList(1, 2), skipped);
+	}
+
+	// -- startNewSession: Change 3, "Clear [the skip set] at login... A
+	// world hop must NOT clear the skip list." (the world-hop half of this
+	// rule is FlipCopilotPlugin.isNewLogin, covered in
+	// FlipCopilotPluginTest -- this covers what a real login DOES do to the
+	// session once FlipCopilotPlugin decides to call it) --
+
+	@Test
+	public void startNewSessionClearsTheSkipSetAndThePin()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(1)));
+		session.skip(); // skip set now holds {1}
+		session.applyResponse(Collections.singletonList(item(2))); // pin -> 2
+
+		session.startNewSession();
+
+		assertTrue(session.skipIds().isEmpty());
+		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
+		assertNull(session.pinnedItem());
+	}
+
+	// -- clearPin: the auto-advance-on-buy-confirmed case, distinct from
+	// skip() in that it must NOT touch the skip set (the item isn't being
+	// rejected, the operator is buying it) --
+
+	@Test
+	public void clearPinDoesNotTouchTheSkipSet()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(1)));
+
+		session.clearPin();
+
+		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
+		assertFalse(session.skipIds().contains(1));
+	}
+}

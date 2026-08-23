@@ -1,0 +1,187 @@
+package com.flipcopilot;
+
+import com.flipcopilot.api.ItemQuote;
+import com.flipcopilot.api.ShortlistItem;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import javax.annotation.Nullable;
+
+/**
+ * The plugin's own recommendations session: the skip set, and the item
+ * currently pinned to the Sidebar's trade card. Implements the two rules
+ * from plans/recommendation-query-layer.md: Change 3 (the skip set --
+ * session-only, cleared at login, NOT on a world hop) and Change 4 (the pin
+ * -- a passing GET /api/recommendations response never removes the item on
+ * screen; it either refreshes it in place or, if the item dropped out,
+ * leaves it exactly as it was pending an on-demand quote).
+ *
+ * EDT-only, matching the discipline currentItems/candidateIndex used to
+ * carry in FlipCopilotPlugin (see that class's own field comments): every
+ * mutating method here (skip(), startNewSession(), clearPin(),
+ * applyResponse(), applyPinQuote()) must only ever be called from the Swing
+ * EDT. Callers on the client thread or a background timer hop there first --
+ * see FlipCopilotPlugin.fetchRecommendations, whose own doc comment states
+ * this as its precondition. pinnedItemId/pinnedItem/pinnedItemQuote are
+ * still `volatile`, not because more than one thread ever WRITES them, but
+ * because FlipCopilotPlugin's onGameTick (client thread) reads the
+ * currently pinned item directly, without hopping to the EDT first --
+ * mirroring viewingItemId's own cross-thread rule in that file. skipIds has
+ * no such reader, so it stays a plain (non-volatile, non-thread-safe)
+ * HashSet -- safe only because every access to it, read or write, is
+ * already confined to the EDT.
+ *
+ * Deliberately holds no reference to the server, the config, or Swing --
+ * pure state plus the merge rule, so it is directly unit-testable (see
+ * FlipCopilotPluginTest) without a live RuneLite client.
+ */
+class RecommendationSession
+{
+	static final int NO_ITEM = -1;
+
+	/**
+	 * What {@link #applyResponse} did, so the caller (FlipCopilotPlugin)
+	 * knows whether to play the "updated in place" animation, go fetch an
+	 * on-demand quote for a dropped item, or just render.
+	 */
+	enum Outcome
+	{
+		/** Nothing was pinned, and the response has nothing to pin either. */
+		EMPTY,
+		/** Nothing was pinned; the response's first item was adopted as the new pin. */
+		NEW_PIN,
+		/** The pinned item is still in the response; its numbers were refreshed in place. */
+		UPDATED_IN_PLACE,
+		/** The pinned item is no longer in the response. It stays pinned (Change 4: never removed) -- the caller should fetch an on-demand quote for its reason. */
+		DROPPED,
+	}
+
+	private final Set<Integer> skipIds = new HashSet<>();
+	private volatile int pinnedItemId = NO_ITEM;
+	private volatile ShortlistItem pinnedItem;
+	private volatile ItemQuote pinnedItemQuote;
+
+	/** A read-only snapshot of the skip set, for building the next request's `skip` query parameter. */
+	Set<Integer> skipIds()
+	{
+		return Collections.unmodifiableSet(skipIds);
+	}
+
+	int pinnedItemId()
+	{
+		return pinnedItemId;
+	}
+
+	@Nullable
+	ShortlistItem pinnedItem()
+	{
+		return pinnedItem;
+	}
+
+	/** Non-null only once the pinned item has dropped out of a response and an on-demand quote was fetched for it -- see {@link Outcome#DROPPED}. */
+	@Nullable
+	ItemQuote pinnedItemQuote()
+	{
+		return pinnedItemQuote;
+	}
+
+	/**
+	 * The operator skipped the pinned item: add it to the skip set (so the
+	 * next request excludes it) and clear the pin, so the next
+	 * {@link #applyResponse} adopts that response's first item -- "The
+	 * plugin shows the FIRST item the server returns. A skip adds an ID to
+	 * the skip set and re-queries." (Change 3). A no-op on the skip set
+	 * itself if nothing is currently pinned.
+	 */
+	void skip()
+	{
+		if (pinnedItemId != NO_ITEM)
+		{
+			skipIds.add(pinnedItemId);
+		}
+		clearPin();
+	}
+
+	/**
+	 * Starts a fresh session: clears the skip set and the pin. Call this
+	 * ONLY on a real login (FlipCopilotPlugin.isNewLogin) -- never on a
+	 * world hop, which must leave the skip set untouched.
+	 */
+	void startNewSession()
+	{
+		skipIds.clear();
+		clearPin();
+	}
+
+	/**
+	 * Unpins without touching the skip set -- used when the pinned item
+	 * enters a state that makes it stop being useful to keep showing (e.g. a
+	 * buy offer just placed for it) without the operator having pressed
+	 * Skip.
+	 */
+	void clearPin()
+	{
+		pinnedItemId = NO_ITEM;
+		pinnedItem = null;
+		pinnedItemQuote = null;
+	}
+
+	/**
+	 * Merges a new GET /api/recommendations response against the current
+	 * pin, per Change 4: the pin is never removed by a passing response, it
+	 * is only ever updated in place or, if the item dropped out, left alone
+	 * (its last known numbers stay on screen) pending an on-demand quote.
+	 */
+	Outcome applyResponse(List<ShortlistItem> items)
+	{
+		if (pinnedItemId == NO_ITEM)
+		{
+			if (items.isEmpty())
+			{
+				return Outcome.EMPTY;
+			}
+			ShortlistItem first = items.get(0);
+			pinnedItemId = first.getItemId();
+			pinnedItem = first;
+			pinnedItemQuote = null;
+			return Outcome.NEW_PIN;
+		}
+		ShortlistItem match = findItemInList(items, pinnedItemId);
+		if (match != null)
+		{
+			pinnedItem = match;
+			pinnedItemQuote = null;
+			return Outcome.UPDATED_IN_PLACE;
+		}
+		return Outcome.DROPPED;
+	}
+
+	/**
+	 * Applies an on-demand GET /api/quote/{item_id} fetched for the pinned
+	 * item after it dropped out of a response ({@link Outcome#DROPPED}) --
+	 * supplies fresh numbers and, if set, the reason it stopped qualifying.
+	 * Dropped silently if the pin already moved on to a different item
+	 * before this landed (a skip, or a fresher response, arrived first).
+	 */
+	void applyPinQuote(int itemId, ItemQuote quote)
+	{
+		if (pinnedItemId == itemId)
+		{
+			pinnedItemQuote = quote;
+		}
+	}
+
+	@Nullable
+	static ShortlistItem findItemInList(List<ShortlistItem> items, int itemId)
+	{
+		for (ShortlistItem item : items)
+		{
+			if (item.getItemId() == itemId)
+			{
+				return item;
+			}
+		}
+		return null;
+	}
+}

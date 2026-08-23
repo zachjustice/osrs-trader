@@ -26,6 +26,7 @@ import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JPanel;
 import javax.swing.SwingConstants;
+import javax.swing.Timer;
 import javax.swing.plaf.basic.BasicArrowButton;
 import javax.swing.plaf.basic.BasicComboBoxUI;
 import net.runelite.client.game.ItemManager;
@@ -112,6 +113,18 @@ public class FlipCopilotPanel extends PluginPanel
 	private final JLabel caveat = new JLabel();
 	private final SpreadRail spreadRail = new SpreadRail();
 
+	/**
+	 * Shown next to the eyebrow once the last GET /api/recommendations
+	 * response's `generated_at` is older than
+	 * {@code FlipCopilotPlugin.STALE_AFTER_SECONDS} -- a display fact only,
+	 * per Change 4 of plans/recommendation-query-layer.md: it never dims or
+	 * hides the numbers themselves, it just tells the operator the score run
+	 * behind them is old. {@link #setStale} toggles it; the plugin recomputes
+	 * the age on a timer (see FlipCopilotPlugin.renderStaleness) so the badge
+	 * can appear even between responses, not only when a fresh one lands.
+	 */
+	private final JLabel staleBadge = new JLabel("STALE");
+
 	private final StatRow buyAt = StatRow.of("Buy at",
 		"Type this price into your buy offer. The tool picks a price that fills in the buy window.");
 	private final StatRow sellAt = StatRow.of("Sell at",
@@ -173,9 +186,11 @@ public class FlipCopilotPanel extends PluginPanel
 	/** Item id currently drawn in the trade card, so a repaint of the same item does not reload its sprite. */
 	private int shownItemId = NO_ITEM;
 
+	private final Runnable onPanelOpened;
+
 	public FlipCopilotPanel(Runnable onSkip, Consumer<StatsWindow> onWindowChanged)
 	{
-		this(onSkip, onWindowChanged, null, null);
+		this(onSkip, onWindowChanged, () -> { }, null, null);
 	}
 
 	/**
@@ -183,6 +198,10 @@ public class FlipCopilotPanel extends PluginPanel
 	 *                       card. The panel holds no flip data of its own, so
 	 *                       the plugin answers by slicing its ledger and
 	 *                       calling {@link #showStats} back.
+	 * @param onPanelOpened  fired from {@link #onActivate()} -- "the operator
+	 *                       opens the panel", one of the events Change 3 of
+	 *                       plans/recommendation-query-layer.md names as a
+	 *                       reason to ask the server for fresh recommendations.
 	 * @param itemManager    resolves item sprites; null degrades to a card with
 	 *                       no icon rather than failing (the dev launcher and
 	 *                       any headless construction pass null).
@@ -190,12 +209,13 @@ public class FlipCopilotPanel extends PluginPanel
 	 *                       startup fetch has not filled yet, renders that one
 	 *                       row as unknown.
 	 */
-	public FlipCopilotPanel(Runnable onSkip, Consumer<StatsWindow> onWindowChanged,
+	public FlipCopilotPanel(Runnable onSkip, Consumer<StatsWindow> onWindowChanged, Runnable onPanelOpened,
 		@Nullable ItemManager itemManager, @Nullable TaxConfigCache taxConfigCache)
 	{
 		super();
 		this.itemManager = itemManager;
 		this.taxConfigCache = taxConfigCache;
+		this.onPanelOpened = onPanelOpened;
 
 		setLayout(new BorderLayout());
 		setBackground(PanelTheme.INK);
@@ -209,7 +229,8 @@ public class FlipCopilotPanel extends PluginPanel
 
 		skipButton = flatButton("Skip");
 		skipButton.setToolTipText(PanelTheme.tooltip(
-			"Show the next item in the shortlist. The plugin goes back to the first item when a new shortlist arrives."));
+			"Do not trade this item right now. The tool will not suggest it again this session, "
+				+ "and shows you the next best item instead."));
 		skipButton.addActionListener(e -> onSkip.run());
 
 		JPanel column = new JPanel();
@@ -233,16 +254,46 @@ public class FlipCopilotPanel extends PluginPanel
 		showMessage("Waiting for a shortlist", "Start `flip web`, then open the Grand Exchange.");
 	}
 
+	/**
+	 * RuneLite calls this (via {@link net.runelite.client.ui.Activatable})
+	 * when the operator switches to this plugin's Sidebar tab -- "the
+	 * operator opens the panel", one of the events Change 3 of
+	 * plans/recommendation-query-layer.md names as a reason to ask the
+	 * server for fresh recommendations.
+	 */
+	@Override
+	public void onActivate()
+	{
+		onPanelOpened.run();
+	}
+
 	// ------------------------------------------------------------------
 	// Public API -- one method per state FlipCopilotPlugin can be in.
 	// ------------------------------------------------------------------
 
-	/** The candidate the skip pointer is currently on. */
+	/** The item currently pinned to the trade card (see FlipCopilotPlugin's RecommendationSession). */
 	public void showCandidate(ShortlistItem item)
 	{
 		setConnected(true);
 		renderTrade(TradeView.of(item), "Recommended buy", PanelTheme.BID,
 			"The tool ranks this item first of the ones you have not skipped. Open a buy offer for it.");
+	}
+
+	/**
+	 * Shown for the pinned candidate once it has dropped out of the live
+	 * GET /api/recommendations response -- Change 4 of
+	 * plans/recommendation-query-layer.md requires the card to stay on
+	 * screen even then, so FlipCopilotPlugin fetches an on-demand
+	 * GET /api/quote/{item_id} for it instead (the same mechanism
+	 * {@link #showViewingQuote} uses), which also carries the item's
+	 * `rejected` reason if it now fails a filter -- shown as the caveat, not
+	 * a reason to hide the card.
+	 */
+	public void showCandidateFromQuote(ItemQuote quote)
+	{
+		setConnected(true);
+		renderTrade(TradeView.of(quote), "Recommended buy", PanelTheme.BID,
+			"The tool ranked this item first. Its price or a filter has since moved, so these numbers are a fresh, on-demand quote.");
 	}
 
 	public void showNoCandidates()
@@ -413,12 +464,49 @@ public class FlipCopilotPanel extends PluginPanel
 			: "Press " + fillKey + " to fill an open price or quantity box."));
 	}
 
-	/** Shows how old the server's shortlist is, from GET /api/live-shortlist's `generated_at`. */
+	/** Shows how old the server's shortlist is, from GET /api/recommendations' `generated_at`. */
 	public void setShortlistAge(@Nullable Double generatedAtEpochSeconds)
 	{
 		itemName.setToolTipText(PanelTheme.tooltip(generatedAtEpochSeconds == null
 			? "The server has not made a shortlist yet."
 			: "The server made this shortlist " + PanelTheme.age(generatedAtEpochSeconds) + "."));
+	}
+
+	/**
+	 * Toggles the "STALE" badge next to the eyebrow -- see
+	 * {@link #staleBadge}'s field comment. Purely a display fact: it never
+	 * touches the numbers or removes the card, only marks them as coming
+	 * from an old score run.
+	 */
+	public void setStale(boolean stale)
+	{
+		staleBadge.setVisible(stale);
+	}
+
+	/**
+	 * A brief highlight on the trade card, played when the pinned
+	 * candidate's numbers refresh in place from a new response (Change 4 of
+	 * plans/recommendation-query-layer.md: "use a small animation") -- tells
+	 * the operator something moved without redrawing the whole card or
+	 * moving their eye. A no-op if the trade card is not the one currently
+	 * showing (e.g. an offer screen is open, or there is nothing to trade).
+	 * One-shot; the {@link Timer} needs no field of its own since nothing
+	 * else ever needs to cancel it early.
+	 */
+	public void flashUpdated()
+	{
+		if (body.getComponentCount() == 0 || body.getComponent(0) != tradeCard)
+		{
+			return;
+		}
+		// Hardcoded to PanelTheme.CARD (buildTradeCard's own background)
+		// rather than read back from the component -- reading it would
+		// capture PanelTheme.RAISED instead if a previous flash's timer
+		// hasn't fired yet, leaving the card stuck highlighted.
+		tradeCard.setBackground(PanelTheme.RAISED);
+		Timer timer = new Timer(300, e -> tradeCard.setBackground(PanelTheme.CARD));
+		timer.setRepeats(false);
+		timer.start();
 	}
 
 	// ------------------------------------------------------------------
@@ -651,10 +739,22 @@ public class FlipCopilotPanel extends PluginPanel
 		eyebrow.setFont(PanelTheme.EYEBROW);
 		itemName.setFont(PanelTheme.HERO);
 		itemName.setForeground(PanelTheme.TEXT);
+
+		staleBadge.setFont(PanelTheme.EYEBROW);
+		staleBadge.setForeground(PanelTheme.LOSS);
+		staleBadge.setToolTipText(PanelTheme.tooltip(
+			"The server has not made a new shortlist in a while. These prices are older than usual."));
+		staleBadge.setVisible(false);
+
+		JPanel eyebrowRow = new JPanel(new BorderLayout());
+		eyebrowRow.setOpaque(false);
+		eyebrowRow.add(eyebrow, BorderLayout.WEST);
+		eyebrowRow.add(staleBadge, BorderLayout.EAST);
+
 		JPanel headings = new JPanel();
 		headings.setLayout(new BoxLayout(headings, BoxLayout.Y_AXIS));
 		headings.setOpaque(false);
-		headings.add(row(eyebrow));
+		headings.add(row(eyebrowRow));
 		headings.add(row(itemName));
 
 		JPanel hero = new JPanel(new BorderLayout(8, 0));

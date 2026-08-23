@@ -69,11 +69,22 @@ import net.runelite.client.util.LinkBrowser;
 )
 public class FlipCopilotPlugin extends Plugin
 {
-	// Polls /api/live-shortlist. The server's own scheduler only refreshes
-	// its cache every 5 minutes (flip/tradelog/web.py's
-	// LIVE_SHORTLIST_INTERVAL_SECONDS), so this just needs to be fast enough
-	// to feel live without hammering the local server.
-	private static final int SHORTLIST_POLL_SECONDS = 12;
+	// Polls GET /api/recommendations. Recommendations are also fetched on
+	// every event plans/recommendation-query-layer.md's Change 3 names --
+	// the panel opening, a skip, an offer placed/filled/cancelled, and
+	// login (see every fetchRecommendations() call site below) -- so this
+	// interval only has to be a catch-all: it makes sure a new server-side
+	// score run (RunPipelineTick, every LiveShortlistIntervalSeconds in
+	// internal/tradelog/web/shortlist.go) is noticed even while the
+	// operator does nothing at all.
+	private static final int RECOMMENDATIONS_IDLE_POLL_SECONDS = 600;
+
+	// A recommendations response's numbers are marked stale once its
+	// generated_at is older than this. Matches LiveShortlistIntervalSeconds
+	// (internal/tradelog/web/shortlist.go) -- past this age, more than one
+	// scheduler tick has been missed, so the prices on screen are
+	// guaranteed to be at least one whole tick old.
+	static final int STALE_AFTER_SECONDS = 300;
 
 	// Redraws the Stats card so its rolling ranges (1hr and up) keep moving
 	// as time passes. Purely local -- it re-slices the ledger already in
@@ -192,7 +203,7 @@ public class FlipCopilotPlugin extends Plugin
 
 	private FlipCopilotPanel panel;
 	private NavigationButton navButton;
-	private ScheduledFuture<?> shortlistPollTask;
+	private ScheduledFuture<?> recommendationsPollTask;
 	private ScheduledFuture<?> statsRedrawTask;
 
 	// The Stats card's data, all owned here so the panel stays a renderer.
@@ -211,34 +222,49 @@ public class FlipCopilotPlugin extends Plugin
 	// under the operator mid-flip. Client thread only.
 	private GameState lastGameState;
 
-	// Session-only skip pointer into the latest cached shortlist. WRITES
-	// happen ONLY on the Swing EDT (every write below is inside a Runnable
-	// passed to SwingUtilities.invokeLater), same discipline as
-	// LastBuyPriceCache's client-thread-only rule, so button clicks, hotkey
-	// presses, and poll results never race each other. `volatile` because
-	// onGameTick (below) also READS currentItems/candidateIndex, but from
-	// the client thread -- matching a shortlisted item against whatever
-	// offer screen is open can't itself hop to the EDT and back without
-	// the whole GameTick handler turning into a multi-tick state machine,
-	// so this makes the EDT's writes visible to that one other reader
-	// instead. currentRunId has no cross-thread reader, so it stays plain.
+	// The most recent GET /api/recommendations response's raw items, used
+	// ONLY to look up whatever item the "Set up offer"/"Offer status"
+	// screen has open (findCandidateByItemId, viewingItemId's whole
+	// mechanism) -- NOT the pin FlipCopilotPlugin shows as the main
+	// candidate, which is session's job (see below). WRITES happen ONLY on
+	// the Swing EDT (every write below is inside a Runnable passed to
+	// SwingUtilities.invokeLater), same discipline as LastBuyPriceCache's
+	// client-thread-only rule, so button clicks, hotkey presses, and poll
+	// results never race each other. `volatile` because onGameTick (below)
+	// also READS currentItems, but from the client thread -- matching a
+	// shortlisted item against whatever offer screen is open can't itself
+	// hop to the EDT and back without the whole GameTick handler turning
+	// into a multi-tick state machine, so this makes the EDT's writes
+	// visible to that one other reader instead. currentRunId has no
+	// cross-thread reader, so it stays plain.
 	private volatile List<ShortlistItem> currentItems = Collections.emptyList();
 	private Long currentRunId;
-	private volatile int candidateIndex;
 	// Same EDT-write discipline as currentItems above -- lets renderCurrentCandidate
 	// tell "no candidates because every slot is busy" from "no candidates, shortlist
 	// came back empty" without a client-thread reader, so plain volatile is enough.
 	private volatile int currentRemainingSlots = Integer.MAX_VALUE;
 
+	// The plugin's own skip set and pinned candidate (plans/recommendation-
+	// query-layer.md Changes 3 and 4). EDT-only, like currentItems above --
+	// see RecommendationSession's own class doc comment for the full
+	// threading rule.
+	private final RecommendationSession session = new RecommendationSession();
+
+	// generated_at (unix seconds) of the last GET /api/recommendations
+	// response, so the stale badge's age can be recomputed on a timer (see
+	// renderStaleness) and not just when a fresh response lands. Null until
+	// the first response. EDT-only write, same discipline as currentItems.
+	private volatile Double lastGeneratedAt;
+
 	// Written only from the client thread (GameTick always fires there), but
 	// read from the EDT too: renderCurrentCandidate() (below) checks it on
-	// every shortlist poll so a poll landing while a "Set up offer" screen
-	// is open doesn't clobber the "Viewing" display back to the
-	// recommendations view -- a sell offer typed by hand routinely stays
-	// open longer than SHORTLIST_POLL_SECONDS, which is what made this
-	// visible. volatile makes the client thread's writes visible to that
-	// EDT reader. Distinct from candidateIndex/currentItems: opening an
-	// offer screen must never move the skip pointer, it only changes what
+	// every recommendations response so a response landing while a "Set up
+	// offer" screen is open doesn't clobber the "Viewing" display back to
+	// the recommendations view -- a sell offer typed by hand routinely stays
+	// open longer than it takes for the next response to land, which is
+	// what made this visible. volatile makes the client thread's writes
+	// visible to that EDT reader. Distinct from session's pin/currentItems:
+	// opening an offer screen must never move the pin, it only changes what
 	// the sidebar displays and which item's numbers the fill hotkey/prompt
 	// suggestion label use.
 	private volatile int viewingItemId = NO_ITEM;
@@ -251,7 +277,7 @@ public class FlipCopilotPlugin extends Plugin
 	// time viewingItemId changes (onGameTick), so a stale quote from a
 	// previously viewed item can never linger into a new one. Written only on
 	// the EDT (the fetch callback hops there before touching either field,
-	// same discipline as currentItems/candidateIndex), read from the client
+	// same discipline as currentItems/session's state), read from the client
 	// thread by onGameTick to label the price/quantity prompt -- volatile
 	// makes those EDT writes visible there, mirroring viewingItemId's own
 	// comment but in the opposite write/read direction.
@@ -259,15 +285,15 @@ public class FlipCopilotPlugin extends Plugin
 	private volatile boolean viewingItemQuoteFailed;
 
 	// Item ids with a standing (state == BUYING, i.e. posted but not yet
-	// fully filled) buy offer in any of the 8 GE slots right now -- a
-	// shortlist candidate matching one of these gets skipped by
-	// ensureCandidateEligible() below, since a second buy suggestion for an
-	// item the operator is already mid-buying on is not useful. Recomputed
-	// every GameTick (collectStandingBuyItemIds(), client thread, cheap: 8
-	// slots) and only ever written when it actually changed, mirroring
-	// viewingItemId's cross-thread discipline -- written on the client
-	// thread, read from the EDT (ensureCandidateEligible, called from
-	// renderCurrentCandidate), volatile makes those writes visible there.
+	// fully filled) buy offer in any of the 8 GE slots right now -- sent as
+	// the `holding` query parameter on every /api/recommendations request
+	// (fetchRecommendations), so the SERVER excludes them from the
+	// portfolio (Change 3 of plans/recommendation-query-layer.md: "The
+	// server must not suggest them at all", replacing the old client-side
+	// ensureCandidateEligible). Recomputed every GameTick
+	// (collectStandingBuyItemIds(), client thread, cheap: 8 slots) and
+	// written unconditionally there; volatile so fetchRecommendations (EDT)
+	// can read it safely, same cross-thread discipline as viewingItemId.
 	private volatile Set<Integer> standingBuyItemIds = Collections.emptySet();
 
 	// The last coin count actually POSTed to /api/gold, so onItemContainerChanged
@@ -275,8 +301,21 @@ public class FlipCopilotPlugin extends Plugin
 	// other reason (an unrelated item moved) and the coin count didn't
 	// actually change. -1 (impossible for a real count) until the first push.
 	// Client-thread-only: every read/write happens inside
-	// onItemContainerChanged, which RuneLite always fires there.
+	// onItemContainerChanged, which RuneLite always fires there. Kept
+	// alongside currentGoldCount below (not replaced by it) until Change 8
+	// of plans/recommendation-query-layer.md removes POST /api/gold
+	// altogether -- this plugin no longer DEPENDS on the push for
+	// recommendations, but still makes it.
 	private int lastReportedGold = -1;
+
+	// The operator's live inventory coin count, read from the same place
+	// onItemContainerChanged already reads it (see below), sent on EVERY
+	// GET /api/recommendations request -- unlike lastReportedGold above,
+	// never suppressed when unchanged (Change 3: "Send it unconditionally").
+	// 0 until the first inventory read lands. Client-thread-only write
+	// (onItemContainerChanged), volatile so fetchRecommendations (confined
+	// to the EDT -- see its own doc comment) can read it safely.
+	private volatile long currentGoldCount;
 
 	private final KeyListener hotkeyListener = new KeyListener()
 	{
@@ -399,7 +438,7 @@ public class FlipCopilotPlugin extends Plugin
 		// the case where that fallback itself is bypassed.
 		StatsWindow saved = config.statsWindow();
 		statsWindow = saved != null ? saved : StatsWindow.SESSION;
-		panel = new FlipCopilotPanel(this::skip, this::selectStatsWindow, itemManager, taxConfigCache);
+		panel = new FlipCopilotPanel(this::skip, this::selectStatsWindow, this::onPanelOpened, itemManager, taxConfigCache);
 		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(config.fillHotkey()));
 		panel.setStatsRange(statsWindow);
 
@@ -422,10 +461,19 @@ public class FlipCopilotPlugin extends Plugin
 
 		fetchTaxConfig();
 		fetchFlipStats();
-		shortlistPollTask = executor.scheduleWithFixedDelay(
-			this::fetchLiveShortlist, 0, SHORTLIST_POLL_SECONDS, TimeUnit.SECONDS);
-		statsRedrawTask = executor.scheduleWithFixedDelay(
-			this::renderStats, STATS_REDRAW_SECONDS, STATS_REDRAW_SECONDS, TimeUnit.SECONDS);
+		// Covers the case where the plugin is (re)enabled while already
+		// logged in -- no GameStateChanged transition into LOGGED_IN will
+		// fire in that case, so onGameStateChanged's own login-triggered
+		// fetch (see isNewLogin) never runs. Runs on the EDT, like every
+		// other call to fetchRecommendations.
+		SwingUtilities.invokeLater(this::fetchRecommendations);
+		recommendationsPollTask = executor.scheduleWithFixedDelay(
+			() -> SwingUtilities.invokeLater(this::fetchRecommendations),
+			RECOMMENDATIONS_IDLE_POLL_SECONDS, RECOMMENDATIONS_IDLE_POLL_SECONDS, TimeUnit.SECONDS);
+		statsRedrawTask = executor.scheduleWithFixedDelay(() -> {
+			renderStats();
+			SwingUtilities.invokeLater(this::renderStaleness);
+		}, STATS_REDRAW_SECONDS, STATS_REDRAW_SECONDS, TimeUnit.SECONDS);
 	}
 
 	/**
@@ -493,9 +541,13 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * Starts the "Session" range at each login. A world hop passes through
-	 * LOGGED_IN too, so only a transition out of the login screen counts --
-	 * hopping worlds mid-session must not zero the operator's numbers.
+	 * Starts the "Session" range at each login, and (Change 3 of
+	 * plans/recommendation-query-layer.md) starts a fresh recommendations
+	 * session: the skip set is cleared and the pin reset. A world hop passes
+	 * through LOGGED_IN too, so only a transition out of the login screen
+	 * counts for either -- hopping worlds mid-session must not zero the
+	 * operator's stats, and must NOT clear the skip set either. See
+	 * isNewLogin for the shared test both use.
 	 */
 	@Subscribe
 	public void onGameStateChanged(GameStateChanged event)
@@ -503,12 +555,43 @@ public class FlipCopilotPlugin extends Plugin
 		GameState previous = lastGameState;
 		GameState current = event.getGameState();
 		lastGameState = current;
-		if (current == GameState.LOGGED_IN
-			&& (previous == GameState.LOGIN_SCREEN || previous == GameState.LOGGING_IN))
+		if (isNewLogin(previous, current))
 		{
 			sessionStartMs = System.currentTimeMillis();
 			renderStats();
+			SwingUtilities.invokeLater(this::handleLogin);
 		}
+	}
+
+	/**
+	 * True for a real login transition (login screen -> logged in), false
+	 * for a world hop (LOGGED_IN -> HOPPING -> LOADING -> LOGGED_IN, whose
+	 * final leg's `previous` is LOADING, matching neither branch here).
+	 * Static and RuneLite-Client-free on purpose so it is directly
+	 * unit-testable (see FlipCopilotPluginTest) -- it only compares two
+	 * GameState values, it never reads Client. Shared by onGameStateChanged
+	 * above for both the Stats card's session start and the recommendations
+	 * session reset, per plans/recommendation-query-layer.md Change 3: "Use
+	 * the same login test the Stats card uses ... reuse it, do not write a
+	 * second one."
+	 */
+	static boolean isNewLogin(GameState previous, GameState current)
+	{
+		return current == GameState.LOGGED_IN
+			&& (previous == GameState.LOGIN_SCREEN || previous == GameState.LOGGING_IN);
+	}
+
+	/**
+	 * Starts a fresh recommendations session at login (never at a world
+	 * hop -- see isNewLogin): clears the skip set and the pin, then asks the
+	 * server for a first recommendation under the new session. EDT-only,
+	 * like every other write of session's state.
+	 */
+	private void handleLogin()
+	{
+		session.startNewSession();
+		currentItems = Collections.emptyList();
+		fetchRecommendations();
 	}
 
 	private void fetchTaxConfig()
@@ -524,7 +607,7 @@ public class FlipCopilotPlugin extends Plugin
 			@Override
 			public void onFailure(IOException e)
 			{
-				// No panel feedback here -- the live-shortlist poller (also
+				// No panel feedback here -- the recommendations fetch (also
 				// started at startup) reports "server unreachable" on its
 				// own cadence, so a second copy of that message would just
 				// be redundant.
@@ -532,35 +615,31 @@ public class FlipCopilotPlugin extends Plugin
 		});
 	}
 
-	private void fetchLiveShortlist()
+	/**
+	 * Fetches GET /api/recommendations with the plugin's own session state
+	 * -- live gold, the skip set, and the items already being bought -- and
+	 * applies the result on the EDT. Called on every event Change 3 of
+	 * plans/recommendation-query-layer.md names as a reason to ask again
+	 * (the panel opening, a skip, an offer placed/filled/cancelled, login)
+	 * plus, as a catch-all, every RECOMMENDATIONS_IDLE_POLL_SECONDS.
+	 *
+	 * EDT-only: it reads session's skip set and pin (see that class's own
+	 * threading rule) and currentGoldCount/standingBuyItemIds (client-thread
+	 * writers, read here via their `volatile`). Every call site above hops
+	 * to the EDT via SwingUtilities.invokeLater before calling this, even
+	 * ones already running there, matching the file's existing style.
+	 */
+	private void fetchRecommendations()
 	{
-		apiClient.fetchLiveShortlist(new FlipApiClient.LiveShortlistCallback()
+		long gold = currentGoldCount;
+		Set<Integer> skip = session.skipIds();
+		Set<Integer> holding = standingBuyItemIds;
+		apiClient.fetchRecommendations(gold, skip, holding, new FlipApiClient.RecommendationsCallback()
 		{
 			@Override
-			public void onSuccess(LiveShortlist liveShortlist)
+			public void onSuccess(LiveShortlist recommendations)
 			{
-				Long runId = liveShortlist.getRunId();
-				Double generatedAt = liveShortlist.getGeneratedAt();
-				List<ShortlistItem> items = liveShortlist.getItems();
-				SwingUtilities.invokeLater(() -> {
-					// The operator may be reading the candidate currently on
-					// screen (or about to act on it) when a poll lands -- a
-					// refresh must never yank the display to a different item
-					// on its own. If that item is still somewhere in the
-					// fresh list (even under a new run_id, just re-ranked),
-					// follow it to its new position instead of resetting.
-					// Only fall back to #1 when there's no previous candidate
-					// to preserve (first poll) or it has genuinely dropped
-					// out of the shortlist.
-					Integer previousItemId = currentItems.isEmpty() ? null : currentItems.get(candidateIndex).getItemId();
-					currentRunId = runId;
-					currentItems = items;
-					currentRemainingSlots = liveShortlist.getRemainingSlots();
-					Integer preservedIndex = previousItemId != null ? indexOfItemId(items, previousItemId) : null;
-					candidateIndex = preservedIndex != null ? preservedIndex : 0;
-					panel.setShortlistAge(generatedAt);
-					renderCurrentCandidate();
-				});
+				SwingUtilities.invokeLater(() -> applyRecommendations(recommendations));
 			}
 
 			@Override
@@ -571,46 +650,145 @@ public class FlipCopilotPlugin extends Plugin
 		});
 	}
 
-	private void skip()
+	/**
+	 * Merges a GET /api/recommendations response into session (see
+	 * RecommendationSession.applyResponse for the merge rule -- Change 4:
+	 * the pinned item is never removed by a passing response) and renders
+	 * the result. EDT-only, like every other write of session's state.
+	 */
+	private void applyRecommendations(LiveShortlist response)
 	{
-		SwingUtilities.invokeLater(this::advanceCandidate);
-	}
+		List<ShortlistItem> items = response.getItems();
+		currentItems = items;
+		currentRunId = response.getRunId();
+		currentRemainingSlots = response.getRemainingSlots();
+		lastGeneratedAt = response.getGeneratedAt();
 
-	// EDT-only, like every other read/write of currentItems/candidateIndex
-	// (see the field comment above) -- callers hop over via
-	// SwingUtilities.invokeLater before calling this.
-	private void advanceCandidate()
-	{
-		if (!currentItems.isEmpty())
+		RecommendationSession.Outcome outcome = session.applyResponse(items);
+		if (outcome == RecommendationSession.Outcome.DROPPED)
 		{
-			candidateIndex = (candidateIndex + 1) % currentItems.size();
-			renderCurrentCandidate();
-			showSuggestedSearchItem();
+			// Change 4: never remove the card. Its last known numbers stay
+			// on screen (session.pinnedItem() is untouched by a DROPPED
+			// outcome) while a fresh, on-demand quote is fetched for a
+			// reason -- /api/recommendations only ever returns allocated
+			// items, so it can't itself say why one stopped qualifying.
+			fetchPinnedItemQuote(session.pinnedItemId());
+		}
+
+		panel.setShortlistAge(lastGeneratedAt);
+		renderCurrentCandidate();
+		showSuggestedSearchItem();
+		renderStaleness();
+		if (outcome == RecommendationSession.Outcome.UPDATED_IN_PLACE)
+		{
+			panel.flashUpdated();
 		}
 	}
 
 	/**
+	 * Refreshes the pinned item's numbers (and rejection reason, if any)
+	 * once it has dropped out of a recommendations response -- mirrors
+	 * fetchViewingItemQuote below, using the same GET /api/quote/{item_id}
+	 * mechanism.
+	 */
+	private void fetchPinnedItemQuote(int itemId)
+	{
+		apiClient.fetchQuote(itemId, new FlipApiClient.ItemQuoteCallback()
+		{
+			@Override
+			public void onSuccess(ItemQuote quote)
+			{
+				SwingUtilities.invokeLater(() -> {
+					session.applyPinQuote(itemId, quote);
+					renderCurrentCandidate();
+				});
+			}
+
+			@Override
+			public void onFailure(IOException e)
+			{
+				// Keep the pin's last known numbers on screen -- a failed
+				// lookup for the reason is not a reason to blank a card
+				// that already has something to show (same rule as
+				// fetchViewingItemQuote's onFailure below).
+			}
+		});
+	}
+
+	/**
+	 * "The operator opens the panel" -- fired by FlipCopilotPanel.onActivate.
+	 * Runs on the EDT already (Swing's own tab-switch callback), but hops
+	 * via invokeLater anyway to match every other fetchRecommendations call
+	 * site's style.
+	 */
+	private void onPanelOpened()
+	{
+		SwingUtilities.invokeLater(this::fetchRecommendations);
+	}
+
+	/** Recomputes the stale badge from lastGeneratedAt -- called after every response, and on STATS_REDRAW_SECONDS so it can also appear between responses. EDT-only, like every other panel.* call. */
+	private void renderStaleness()
+	{
+		panel.setStale(isStale(lastGeneratedAt, System.currentTimeMillis()));
+	}
+
+	/**
+	 * True once a recommendations response's generated_at is more than
+	 * STALE_AFTER_SECONDS old. Static and Swing-free so it is directly
+	 * unit-testable (see FlipCopilotPluginTest).
+	 */
+	static boolean isStale(@Nullable Double generatedAtEpochSeconds, long nowEpochMillis)
+	{
+		if (generatedAtEpochSeconds == null)
+		{
+			return false;
+		}
+		long ageSeconds = (nowEpochMillis / 1000L) - generatedAtEpochSeconds.longValue();
+		return ageSeconds > STALE_AFTER_SECONDS;
+	}
+
+	private void skip()
+	{
+		SwingUtilities.invokeLater(this::doSkip);
+	}
+
+	/**
+	 * EDT-only, like every other write of session's state. Adds the pinned
+	 * item to the skip set and clears the pin (RecommendationSession.skip),
+	 * then re-queries -- "The plugin shows the FIRST item the server
+	 * returns. A skip adds an ID to the skip set and re-queries." (Change 3
+	 * of plans/recommendation-query-layer.md).
+	 */
+	private void doSkip()
+	{
+		session.skip();
+		fetchRecommendations();
+	}
+
+	/**
 	 * Repaints the Item Search screen's search-suggestion row with the
-	 * current candidate -- a no-op (via GeSearchSuggestion's own check) if
-	 * that screen isn't open right now. Reads currentItems/candidateIndex
-	 * directly rather than hopping to the EDT: safe from either thread, see
-	 * the field comment on currentItems above.
+	 * pinned candidate -- a no-op (via GeSearchSuggestion's own check) if
+	 * that screen isn't open right now. Reads session.pinnedItem() directly
+	 * rather than hopping to the EDT: safe from either thread, since
+	 * pinnedItem is `volatile` with a single (EDT) writer -- see
+	 * RecommendationSession's class comment.
 	 */
 	private void showSuggestedSearchItem()
 	{
-		if (!currentItems.isEmpty())
+		ShortlistItem pinned = session.pinnedItem();
+		if (pinned != null)
 		{
-			geSearchSuggestion.show(currentItems.get(candidateIndex));
+			geSearchSuggestion.show(pinned);
 		}
 	}
 
 	/**
 	 * Fires the moment the Item Search screen opens (among other varc-5
-	 * transitions) -- (re)paints its search-suggestion row with the current
+	 * transitions) -- (re)paints its search-suggestion row with the pinned
 	 * candidate so it shows our recommendation instead of whatever the
 	 * player last actually searched for. Fires on the client thread, same
-	 * as onGameTick, so reading currentItems/candidateIndex directly here
-	 * is safe for the same reason.
+	 * as onGameTick, so reading session.pinnedItem() directly here is safe
+	 * for the same reason (see RecommendationSession's class comment).
 	 */
 	@Subscribe
 	public void onVarClientIntChanged(VarClientIntChanged event)
@@ -627,18 +805,18 @@ public class FlipCopilotPlugin extends Plugin
 	 * Tracks the GE "Set up offer" screen and the GE "Offer status" screen
 	 * (an already-placed offer, opened by clicking an active GE slot) so the
 	 * sidebar can show whichever item is actually open instead of the
-	 * recommended candidate, and so the "Set up offer" screen's open
+	 * pinned candidate, and so the "Set up offer" screen's open
 	 * price/quantity prompt gets a suggestion line for a shortlisted item
 	 * (see OfferFiller's class doc comment for why that's a separate widget
 	 * below the native title, not a title overwrite). Client-thread-only
-	 * (GameTick always fires there), reading currentItems/candidateIndex
-	 * directly rather than hopping to the EDT and back -- see the field
-	 * comment on currentItems for why that's safe here.
+	 * (GameTick always fires there), reading currentItems directly rather
+	 * than hopping to the EDT and back -- see the field comment on
+	 * currentItems for why that's safe here.
 	 *
-	 * Deliberately does NOT touch candidateIndex: opening either screen
-	 * is a look, not a skip, so the pointer the operator was working
-	 * through stays put and resumes right where they left off once they
-	 * close the screen (handled by the "neither screen open" branch below).
+	 * Deliberately does NOT touch the pin: opening either screen is a look,
+	 * not a skip, so the item the operator was being shown stays pinned and
+	 * resumes right where it left off once they close the screen (handled by
+	 * the "neither screen open" branch below).
 	 *
 	 * Every tick starts by clearing any existing suggestion line
 	 * (OfferFiller.clearSuggestion), then, only if the "Set up offer" screen
@@ -653,16 +831,14 @@ public class FlipCopilotPlugin extends Plugin
 	@Subscribe
 	public void onGameTick(GameTick event)
 	{
-		Set<Integer> newStandingBuyItemIds = collectStandingBuyItemIds();
-		if (!newStandingBuyItemIds.equals(standingBuyItemIds))
-		{
-			standingBuyItemIds = newStandingBuyItemIds;
-			// The item now (or no longer) standing might be the current
-			// skip-pointer candidate -- let renderCurrentCandidate's
-			// ensureCandidateEligible() re-check it. EDT hop: candidateIndex
-			// is EDT-only-write, same as every other reader/writer of it.
-			SwingUtilities.invokeLater(this::renderCurrentCandidate);
-		}
+		// Recomputed every tick purely to keep the `holding` query parameter
+		// fetchRecommendations sends accurate -- the server excludes held
+		// items itself now (Change 3 of plans/recommendation-query-layer.md
+		// removed the old client-side ensureCandidateEligible), so unlike
+		// the old code this set changing no longer needs to trigger a
+		// re-render or a re-query on its own: onGrandExchangeOfferChanged
+		// already re-queries for every state transition that can change it.
+		standingBuyItemIds = collectStandingBuyItemIds();
 
 		// Unconditional, not gated on either screen-open check below:
 		// guarantees a stale suggestion from a previous prompt/candidate
@@ -796,42 +972,11 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * Moves candidateIndex forward (wrapping, bounded to one full pass) past
-	 * any candidate whose item id is in standingBuyItemIds -- a standing buy
-	 * offer means the operator is already mid-buying that item, so
-	 * suggesting it again isn't useful. Called at the top of
-	 * renderCurrentCandidate() so every display path (poll, skip, an offer
-	 * screen closing, a standing offer appearing/disappearing) self-heals
-	 * through the same check. If every candidate has a standing offer,
-	 * candidateIndex is left where it is -- showing one is still better than
-	 * showing nothing. EDT-only, like every other read/write of
-	 * currentItems/candidateIndex.
-	 */
-	private void ensureCandidateEligible()
-	{
-		Set<Integer> standing = standingBuyItemIds;
-		if (currentItems.isEmpty() || standing.isEmpty())
-		{
-			return;
-		}
-		int size = currentItems.size();
-		for (int i = 0; i < size; i++)
-		{
-			int idx = (candidateIndex + i) % size;
-			if (!standing.contains(currentItems.get(idx).getItemId()))
-			{
-				candidateIndex = idx;
-				return;
-			}
-		}
-	}
-
-	/**
 	 * Fetches an on-demand quote for `itemId` (a "Set up offer" screen open
 	 * for an item that isn't a current shortlist candidate) and stores it in
 	 * viewingItemQuote once it lands. Safe to call from the client thread
 	 * (onGameTick does) -- FlipApiClient.fetchQuote is fire-and-forget over
-	 * OkHttp's own dispatcher, same as fetchLiveShortlist.
+	 * OkHttp's own dispatcher, same as fetchRecommendations.
 	 */
 	private void fetchViewingItemQuote(int itemId)
 	{
@@ -931,32 +1076,19 @@ public class FlipCopilotPlugin extends Plugin
 		return null;
 	}
 
-	// EDT-only helper for fetchLiveShortlist's candidate-preservation logic
-	// above -- takes the freshly-fetched list as a parameter (rather than
-	// reading currentItems) since it's called before currentItems is
-	// reassigned to it.
-	private static Integer indexOfItemId(List<ShortlistItem> items, int itemId)
-	{
-		for (int i = 0; i < items.size(); i++)
-		{
-			if (items.get(i).getItemId() == itemId)
-			{
-				return i;
-			}
-		}
-		return null;
-	}
-
 	/**
-	 * Reports the player's real inventory coin count to the server whenever it
-	 * changes, so `/api/live-shortlist` sizes trades against actual spendable
-	 * gold instead of the static `available_gold` config ceiling (see
-	 * `POST /api/gold`'s doc comment in flip/tradelog/web.py, which names this
-	 * method). Fires on every inventory change, not just coin pickups/spends
-	 * -- {@code ItemContainer.count(int)} is cheap (one linear scan of a
-	 * ~28-slot array) so re-checking on an unrelated item move is not worth
-	 * guarding against, and `lastReportedGold` already skips the network call
-	 * itself when the count didn't actually move.
+	 * Reports the player's real inventory coin count to the server whenever
+	 * it changes -- kept for POST /api/gold, which Change 8 of
+	 * plans/recommendation-query-layer.md removes, not this change. Also
+	 * updates currentGoldCount UNCONDITIONALLY (Change 3: "Send it
+	 * unconditionally; do not suppress the request when the count is
+	 * unchanged"), the figure every /api/recommendations request now sizes
+	 * against instead. Fires on every inventory change, not just coin
+	 * pickups/spends -- {@code ItemContainer.count(int)} is cheap (one
+	 * linear scan of a ~28-slot array) so re-checking on an unrelated item
+	 * move is not worth guarding against, and `lastReportedGold` already
+	 * skips the /api/gold network call itself when the count didn't
+	 * actually move.
 	 */
 	@Subscribe
 	public void onItemContainerChanged(ItemContainerChanged event)
@@ -967,6 +1099,7 @@ public class FlipCopilotPlugin extends Plugin
 		}
 		ItemContainer inventory = event.getItemContainer();
 		int gold = inventory.count(COINS_ITEM_ID);
+		currentGoldCount = gold;
 		if (gold == lastReportedGold)
 		{
 			return;
@@ -982,7 +1115,7 @@ public class FlipCopilotPlugin extends Plugin
 			@Override
 			public void onFailure(IOException e)
 			{
-				// No panel feedback -- the live-shortlist poller already
+				// No panel feedback -- the recommendations poller already
 				// reports "server unreachable" on its own cadence (same
 				// reasoning as fetchTaxConfig's onFailure above), and the
 				// next inventory change retries this push anyway.
@@ -991,51 +1124,39 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * Auto-advances the sidebar once the player confirms a real buy offer
-	 * for the currently suggested candidate -- entering that offer is a
-	 * clearer "I'm done with this one" signal than remembering to press
-	 * Skip. Fires on every GE offer state change; only offers newly
-	 * entering BUYING matter here (a no-op filters out the repeat events a
-	 * single buy throws off as it partially fills, since BOUGHT/etc. never
-	 * match), and it only acts if the bought item is still the one on
-	 * screen -- if the player already skipped past it themselves before the
-	 * offer filled, this doesn't skip a second time.
+	 * Re-queries on every GE offer state change -- "the operator places an
+	 * offer" and "an offer fills or the operator cancels it", two of the
+	 * events Change 3 of plans/recommendation-query-layer.md names. Also
+	 * unpins if the offer that just entered BUYING is the pinned candidate:
+	 * placing a buy for the item on screen is a clearer "I'm done with this
+	 * one" signal than remembering to press Skip (preserves the old
+	 * auto-advance behaviour), and the item is about to be excluded from the
+	 * next response anyway (it will be sent back as `holding`), so unpinning
+	 * here means the next response's first item is shown immediately instead
+	 * of a stale card sitting on an item the operator is already buying.
 	 */
 	@Subscribe
 	public void onGrandExchangeOfferChanged(GrandExchangeOfferChanged event)
 	{
 		GrandExchangeOffer offer = event.getOffer();
-		log.warn("GE offer changed: slot={} state={} itemId={}", event.getSlot(), offer.getState(), offer.getItemId());
-		if (offer.getState() != GrandExchangeOfferState.BUYING)
-		{
-			return;
-		}
-		int boughtItemId = offer.getItemId();
+		GrandExchangeOfferState state = offer.getState();
+		int itemId = offer.getItemId();
+		log.warn("GE offer changed: slot={} state={} itemId={}", event.getSlot(), state, itemId);
 		SwingUtilities.invokeLater(() -> {
-			if (currentItems.isEmpty())
+			if (state == GrandExchangeOfferState.BUYING && session.pinnedItemId() == itemId)
 			{
-				log.warn("GE offer changed: itemId={} entered BUYING but the sidebar has no cached candidates", boughtItemId);
-				return;
+				log.warn("GE offer changed: itemId={} matches the pinned candidate -- unpinning", itemId);
+				session.clearPin();
 			}
-			int currentCandidateItemId = currentItems.get(candidateIndex).getItemId();
-			if (currentCandidateItemId == boughtItemId)
-			{
-				log.warn("GE offer changed: itemId={} matches the current candidate -- auto-advancing", boughtItemId);
-				advanceCandidate();
-			}
-			else
-			{
-				log.warn("GE offer changed: itemId={} entered BUYING but current candidate is itemId={} -- not advancing",
-					boughtItemId, currentCandidateItemId);
-			}
+			fetchRecommendations();
 		});
 	}
 
 	// Fills only the numeric prompt the player already has open (see
 	// OfferFiller's doc comment), using the open offer's own item -- not the
-	// skip-pointer candidate, which can point at a different item than
-	// what's actually on screen. Reads viewingItemId/currentItems, so like
-	// skip() they're funneled through the EDT even though button clicks and
+	// pinned candidate, which can point at a different item than what's
+	// actually on screen. Reads viewingItemId/currentItems, so like skip()
+	// they're funneled through the EDT even though button clicks and
 	// hotkey presses already arrive there.
 	private void fillPrice()
 	{
@@ -1085,10 +1206,10 @@ public class FlipCopilotPlugin extends Plugin
 	/**
 	 * The item id of whatever the sidebar is actually showing right now --
 	 * mirrors renderCurrentCandidate()'s own precedence (an open "Set up
-	 * offer" screen's item wins over the skip-pointer candidate, matched
-	 * shortlist item or not) so hotkeys that act on "the displayed item"
-	 * (openWiki) never disagree with what's on screen. EDT-only, like every
-	 * other read of viewingItemId/currentItems/candidateIndex.
+	 * offer" screen's item wins over the pinned candidate) so hotkeys that
+	 * act on "the displayed item" (openWiki) never disagree with what's on
+	 * screen. EDT-only, like every other read of viewingItemId/session's
+	 * state.
 	 */
 	private int displayedItemId()
 	{
@@ -1096,18 +1217,17 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			return viewingItemId;
 		}
-		return currentItems.isEmpty() ? NO_ITEM : currentItems.get(candidateIndex).getItemId();
+		return session.pinnedItemId();
 	}
 
 	// The single render path for the sidebar's main label -- called after
-	// every event that could change what it should show (shortlist poll,
-	// skip, offer screen opened/closed). Checking viewingItemId first keeps
-	// a shortlist poll landing mid-"Set up offer" from clobbering the
-	// "Viewing" display back to the recommendations view (see the field
-	// comment on viewingItemId above).
+	// every event that could change what it should show (a recommendations
+	// response, skip, offer screen opened/closed). Checking viewingItemId
+	// first keeps a recommendations response landing mid-"Set up offer" from
+	// clobbering the "Viewing" display back to the recommendations view (see
+	// the field comment on viewingItemId above).
 	private void renderCurrentCandidate()
 	{
-		ensureCandidateEligible();
 		if (viewingItemId != NO_ITEM)
 		{
 			ShortlistItem matched = findCandidateByItemId(viewingItemId);
@@ -1129,7 +1249,7 @@ public class FlipCopilotPlugin extends Plugin
 			}
 			return;
 		}
-		if (currentItems.isEmpty())
+		if (session.pinnedItemId() == RecommendationSession.NO_ITEM)
 		{
 			if (currentRemainingSlots <= 0)
 			{
@@ -1139,20 +1259,31 @@ public class FlipCopilotPlugin extends Plugin
 			{
 				panel.showNoCandidates();
 			}
+			return;
 		}
-		else
+		// Change 4 of plans/recommendation-query-layer.md: once the pinned
+		// item has dropped out of a response, session carries an on-demand
+		// quote for it (fetchPinnedItemQuote) -- prefer that over the last
+		// known ShortlistItem so the numbers (and rejection reason) stay as
+		// fresh as possible without ever blanking the card.
+		ItemQuote pinnedQuote = session.pinnedItemQuote();
+		if (pinnedQuote != null)
 		{
-			panel.showCandidate(currentItems.get(candidateIndex));
+			panel.showCandidateFromQuote(pinnedQuote);
+		}
+		else if (session.pinnedItem() != null)
+		{
+			panel.showCandidate(session.pinnedItem());
 		}
 	}
 
 	@Override
 	protected void shutDown()
 	{
-		if (shortlistPollTask != null)
+		if (recommendationsPollTask != null)
 		{
-			shortlistPollTask.cancel(true);
-			shortlistPollTask = null;
+			recommendationsPollTask.cancel(true);
+			recommendationsPollTask = null;
 		}
 		if (statsRedrawTask != null)
 		{
@@ -1168,12 +1299,14 @@ public class FlipCopilotPlugin extends Plugin
 		clientToolbar.removeNavigation(navButton);
 		currentItems = Collections.emptyList();
 		currentRunId = null;
-		candidateIndex = 0;
+		session.startNewSession();
+		lastGeneratedAt = null;
 		viewingItemId = NO_ITEM;
 		viewingItemQuote = null;
 		viewingItemQuoteFailed = false;
 		standingBuyItemIds = Collections.emptySet();
 		lastReportedGold = -1;
+		currentGoldCount = 0;
 		statsLedger = StatsLedger.empty();
 		lastGameState = null;
 		panel = null;
