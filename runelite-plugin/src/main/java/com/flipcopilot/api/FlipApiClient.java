@@ -3,6 +3,7 @@ package com.flipcopilot.api;
 import com.flipcopilot.FlipCopilotConfig;
 import com.flipcopilot.offers.OfferHistoryWal;
 import com.google.gson.Gson;
+import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
@@ -432,5 +433,83 @@ public class FlipApiClient
 		void onSuccess();
 
 		void onFailure(IOException e);
+	}
+
+	/**
+	 * Posts one operator decision (accept/skip) to POST /api/decisions --
+	 * Change 7 of plans/recommendation-query-layer.md, "Record what the
+	 * operator does". buy/sell/qty/netUnit must be the numbers that were
+	 * actually on screen at the moment of the choice (see
+	 * RecommendationSession.PendingDecision, which resolves them), not
+	 * numbers re-fetched afterward -- the whole point of this endpoint is to
+	 * record what the operator actually saw. Fire-and-forget like every
+	 * other call in this class: the caller (DecisionReporter) only ever logs
+	 * a failure, it never blocks or retries, so a server hiccup here can
+	 * never stall the recommendations panel.
+	 */
+	public void postDecision(long runId, int itemId, String action, int buy, int sell, int qty, double netUnit, PostDecisionCallback callback)
+	{
+		RequestBody body = RequestBody.create(
+			MediaType.get("application/json; charset=utf-8"), gson.toJson(new DecisionRequest(runId, itemId, action, buy, sell, qty, netUnit)));
+		Request request = new Request.Builder()
+			.url(baseUrl() + "/api/decisions")
+			.post(body)
+			.build();
+
+		httpClient.newCall(request).enqueue(new Callback()
+		{
+			@Override
+			public void onFailure(Call call, IOException e)
+			{
+				callback.onFailure(e);
+			}
+
+			@Override
+			public void onResponse(Call call, Response response)
+			{
+				try (Response r = response; ResponseBody ignored = r.body())
+				{
+					if (!r.isSuccessful())
+					{
+						callback.onFailure(new IOException("Unexpected response: " + r.code()));
+						return;
+					}
+					callback.onSuccess();
+				}
+			}
+		});
+	}
+
+	public interface PostDecisionCallback
+	{
+		void onSuccess();
+
+		void onFailure(IOException e);
+	}
+
+	/** The Gson-serialized body shape POST /api/decisions expects (internal/tradelog/web/decisions.go's handleDecisions). */
+	private static final class DecisionRequest
+	{
+		@SerializedName("run_id")
+		final long runId;
+		@SerializedName("item_id")
+		final int itemId;
+		final String action;
+		final int buy;
+		final int sell;
+		final int qty;
+		@SerializedName("net_unit")
+		final double netUnit;
+
+		DecisionRequest(long runId, int itemId, String action, int buy, int sell, int qty, double netUnit)
+		{
+			this.runId = runId;
+			this.itemId = itemId;
+			this.action = action;
+			this.buy = buy;
+			this.sell = sell;
+			this.qty = qty;
+			this.netUnit = netUnit;
+		}
 	}
 }

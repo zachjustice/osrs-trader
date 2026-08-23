@@ -40,6 +40,7 @@ import (
 
 	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/taxes"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
@@ -191,6 +192,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/import", s.handleImport)
 	s.mux.HandleFunc("POST /api/gold", s.handlePushGold)
 	s.mux.HandleFunc("POST /api/offers", s.handlePushOffers)
+	s.mux.HandleFunc("POST /api/decisions", s.handleDecisions)
 	s.mux.HandleFunc("GET /api/offers", s.handleGetOffers)
 	s.mux.HandleFunc("GET /api/flips", s.handleFlips)
 	s.mux.HandleFunc("GET /api/timeseries", s.handleTimeseries)
@@ -420,7 +422,51 @@ func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
 	if accepted > 0 {
 		s.refreshLiveBudget()
 	}
+	s.backfillDecisionOfferUUIDs(records)
 	writeJSON(w, http.StatusOK, map[string]any{"accepted": accepted})
+}
+
+// backfillDecisionOfferUUIDs is Change 7's second step
+// (plans/recommendation-query-layer.md): the plugin doesn't know an offer's
+// uuid at the moment of the operator's accept click, only once OfferTracker
+// assigns one and the offer is pushed here -- so every BUY record in this
+// push is a candidate to fill journal.Decision.OfferUUID for the accept
+// that produced it. See journal.Journal.BackfillDecisionOfferUUID's doc
+// comment for the exact match rule (newest unmatched accept row for that
+// item_id).
+//
+// Restricted to IsBuy records: an "accept" decision always names placing a
+// BUY offer for the recommended item, so matching against a SELL record in
+// the same batch (e.g. the operator offloading unrelated stock of the same
+// item) could otherwise consume the accept row's placeholder with the wrong
+// offer's uuid.
+//
+// Best-effort and non-fatal, same as journalScoreRun: a failure here is
+// logged and never turns a successful offer push into a failed response --
+// the operator's offer is already recorded in ge_offers by the time this
+// runs, and losing one decision's uuid link costs the improvement loop a
+// join, never the ledger itself.
+func (s *Server) backfillDecisionOfferUUIDs(records []offers.OfferRecord) {
+	var buys []offers.OfferRecord
+	for _, rec := range records {
+		if rec.IsBuy {
+			buys = append(buys, rec)
+		}
+	}
+	if len(buys) == 0 {
+		return
+	}
+	j, err := journal.Open(s.journalPath)
+	if err != nil {
+		s.logger.Printf("flip web: open journal for decision offer_uuid backfill: %v", err)
+		return
+	}
+	defer j.Close()
+	for _, rec := range buys {
+		if _, err := j.BackfillDecisionOfferUUID(rec.ItemID, rec.UUID); err != nil {
+			s.logger.Printf("flip web: backfill decision offer_uuid item_id=%d uuid=%s: %v", rec.ItemID, rec.UUID, err)
+		}
+	}
 }
 
 // -- GET /api/offers ----------------------------------------------------------

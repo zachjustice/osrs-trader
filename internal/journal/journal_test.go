@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -364,5 +365,338 @@ func TestForeignKeysEnforcedAcrossPooledConnections(t *testing.T) {
 		t.Fatal("expected an orphan suggestion insert on a second pooled connection to be rejected")
 	} else if !strings.Contains(strings.ToUpper(err.Error()), "FOREIGN KEY") {
 		t.Errorf("expected a foreign key error, got: %v", err)
+	}
+}
+
+// -- decisions (Change 7, plans/recommendation-query-layer.md) -------------
+
+func mkDecision(runID, itemID int64, action string) Decision {
+	return Decision{
+		DecidedAtMs: 1_700_000_000_000,
+		RunID:       runID,
+		ItemID:      itemID,
+		Action:      action,
+		Buy:         100,
+		Sell:        110,
+		Qty:         10,
+		NetUnit:     8,
+	}
+}
+
+// TestMigrationV2ToV3AddsDecisionsTableWithoutDataLoss pins the v2->v3
+// migration: an existing journal.db written by the pre-v3 code
+// (user_version=2, no decisions table) must open cleanly under the current
+// code, gain an empty `decisions` table, and keep every existing row in
+// every other table untouched -- journal.db is the irreplaceable operator
+// record, so this migration must be purely additive.
+func TestMigrationV2ToV3AddsDecisionsTableWithoutDataLoss(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "journal.db")
+
+	// Hand-build a v2-shaped database: runs/suggestions as today, no
+	// decisions table, stamped user_version=2 -- exactly what a journal.db
+	// written before this migration existed looks like.
+	seed, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open for seeding: %v", err)
+	}
+	const v2Schema = `
+	CREATE TABLE runs (
+	    run_id      INTEGER PRIMARY KEY,
+	    git_sha     TEXT NOT NULL,
+	    semantics   INTEGER NOT NULL,
+	    config_json TEXT NOT NULL
+	);
+	CREATE TABLE suggestions (
+	    run_id        INTEGER NOT NULL REFERENCES runs(run_id),
+	    item_id       INTEGER NOT NULL,
+	    name          TEXT NOT NULL,
+	    buy_price     INTEGER NOT NULL,
+	    sell_price    INTEGER NOT NULL,
+	    qty           INTEGER NOT NULL,
+	    net_unit      REAL NOT NULL,
+	    e_profit      REAL NOT NULL,
+	    p_buy         REAL NOT NULL,
+	    p_sell        REAL NOT NULL,
+	    p_buy_lcb     REAL,
+	    p_sell_lcb    REAL,
+	    ess_buy       REAL,
+	    ess_sell      REAL,
+	    q             REAL NOT NULL,
+	    horizon_hours REAL NOT NULL,
+	    sell_window_hours REAL,
+	    expected_hold_h   REAL,
+	    PRIMARY KEY (run_id, item_id)
+	) WITHOUT ROWID;`
+	if _, err := seed.Exec(v2Schema); err != nil {
+		t.Fatalf("create v2 schema: %v", err)
+	}
+	if _, err := seed.Exec(`INSERT INTO runs (run_id, git_sha, semantics, config_json) VALUES (1000, 'v2-sha', 6, '{}')`); err != nil {
+		t.Fatalf("seed v2 runs row: %v", err)
+	}
+	if _, err := seed.Exec(
+		`INSERT INTO suggestions (run_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit, p_buy, p_sell, q, horizon_hours)
+		 VALUES (1000, 554, 'Fire rune', 4, 5, 1000, 0.9, 900, 0.9, 0.9, 0.1, 4)`,
+	); err != nil {
+		t.Fatalf("seed v2 suggestions row: %v", err)
+	}
+	if _, err := seed.Exec("PRAGMA user_version = 2"); err != nil {
+		t.Fatalf("stamp user_version=2: %v", err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatalf("close seeding connection: %v", err)
+	}
+
+	j, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open on a v2 journal.db must migrate cleanly, got: %v", err)
+	}
+	defer j.Close()
+
+	var version int
+	if err := j.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatalf("read user_version: %v", err)
+	}
+	if version != SchemaVersion {
+		t.Errorf("expected user_version=%d after migration, got %d", SchemaVersion, version)
+	}
+
+	// The pre-existing rows must be untouched.
+	run, err := j.GetRun(1000)
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if run == nil || run.GitSHA != "v2-sha" {
+		t.Errorf("existing runs row was lost/altered: %+v", run)
+	}
+	sugs, err := j.LoadSuggestions(nil, nil)
+	if err != nil {
+		t.Fatalf("LoadSuggestions: %v", err)
+	}
+	if len(sugs) != 1 || sugs[0].ItemID != 554 {
+		t.Errorf("existing suggestions row was lost/altered: %+v", sugs)
+	}
+
+	// The decisions table must exist (queryable) and start empty.
+	decisions, err := j.AllDecisions()
+	if err != nil {
+		t.Fatalf("AllDecisions on a freshly migrated v2->v3 database must not error: %v", err)
+	}
+	if len(decisions) != 0 {
+		t.Errorf("expected an empty decisions table right after migration, got %+v", decisions)
+	}
+
+	// A migrated database must now accept a decisions insert against the
+	// pre-existing run.
+	if err := j.InsertDecision(mkDecision(1000, 554, "skip")); err != nil {
+		t.Errorf("InsertDecision against a migrated database's pre-existing run failed: %v", err)
+	}
+
+	// Re-opening an already-migrated (v3) database must not error trying to
+	// CREATE TABLE a second time.
+	j2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("re-opening an already-migrated journal.db must not error: %v", err)
+	}
+	if err := j2.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+}
+
+// TestInsertDecisionAndAllDecisions is the basic round trip: insert one
+// accept and one skip against the same run, then read them back via
+// AllDecisions in decided_at order, with offer_uuid still NULL for both.
+func TestInsertDecisionAndAllDecisions(t *testing.T) {
+	j := newTestJournal(t)
+	if err := j.InsertRun(1000, "sha", 6, map[string]any{}); err != nil {
+		t.Fatalf("InsertRun: %v", err)
+	}
+
+	skip := mkDecision(1000, 554, "skip")
+	skip.DecidedAtMs = 1_700_000_000_000
+	accept := mkDecision(1000, 561, "accept")
+	accept.DecidedAtMs = 1_700_000_000_500
+	accept.Buy, accept.Sell, accept.Qty, accept.NetUnit = 200, 210, 5, 9.5
+
+	if err := j.InsertDecision(skip); err != nil {
+		t.Fatalf("InsertDecision skip: %v", err)
+	}
+	if err := j.InsertDecision(accept); err != nil {
+		t.Fatalf("InsertDecision accept: %v", err)
+	}
+
+	got, err := j.AllDecisions()
+	if err != nil {
+		t.Fatalf("AllDecisions: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 decisions, got %d: %+v", len(got), got)
+	}
+	if got[0].Action != "skip" || got[0].ItemID != 554 {
+		t.Errorf("decisions[0] = %+v, want the skip row (earlier decided_at)", got[0])
+	}
+	if got[1].Action != "accept" || got[1].ItemID != 561 || got[1].Buy != 200 || got[1].NetUnit != 9.5 {
+		t.Errorf("decisions[1] = %+v, want the accept row with its on-screen numbers", got[1])
+	}
+	if got[0].OfferUUID != nil || got[1].OfferUUID != nil {
+		t.Errorf("expected offer_uuid to be NULL for both rows before any backfill, got %+v / %+v", got[0].OfferUUID, got[1].OfferUUID)
+	}
+}
+
+// TestInsertDecisionWaitsOutTheNarrowRunPublishRace pins the hazard Change 7
+// calls out explicitly: RunPipelineTick publishes the shortlist (and the
+// run_id the plugin will echo back) before it journals that tick's `runs`
+// row. A decision naming that run_id can therefore arrive at InsertDecision
+// before the runs row exists yet -- this must not be treated as a
+// permanent, unrecoverable orphan; InsertDecision must wait for it to
+// appear and then succeed.
+func TestInsertDecisionWaitsOutTheNarrowRunPublishRace(t *testing.T) {
+	j := newTestJournal(t)
+
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		if err := j.InsertRun(2000, "sha", 6, map[string]any{}); err != nil {
+			t.Errorf("background InsertRun: %v", err)
+		}
+	}()
+
+	start := time.Now()
+	if err := j.InsertDecision(mkDecision(2000, 554, "accept")); err != nil {
+		t.Fatalf("InsertDecision should have waited for the racing InsertRun to land, got: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 20*time.Millisecond {
+		t.Errorf("InsertDecision returned in %v without ever waiting; the run row was seeded 30ms late on purpose", elapsed)
+	}
+}
+
+// TestInsertDecisionGivesUpWhenRunNeverAppears pins the other side of the
+// same hazard: if run_id never gains a `runs` row at all (journalScoreRun's
+// own write failed outright, which it already treats as non-fatal and
+// swallowed), InsertDecision must give up with ErrRunNotFound rather than
+// waiting forever or silently inserting an orphan.
+func TestInsertDecisionGivesUpWhenRunNeverAppears(t *testing.T) {
+	j := newTestJournal(t)
+
+	err := j.InsertDecision(mkDecision(999999, 554, "skip"))
+	if !errors.Is(err, ErrRunNotFound) {
+		t.Fatalf("expected ErrRunNotFound for a run_id that never appears, got: %v", err)
+	}
+
+	decisions, allErr := j.AllDecisions()
+	if allErr != nil {
+		t.Fatalf("AllDecisions: %v", allErr)
+	}
+	if len(decisions) != 0 {
+		t.Errorf("expected no decisions row to have been written, got %+v", decisions)
+	}
+}
+
+// TestBackfillDecisionOfferUUID exercises the precision the plan calls for:
+// the newest unmatched accept row for the given item gains the uuid; a
+// different item's accept row, an already-filled accept row, and a skip row
+// must all be left untouched.
+func TestBackfillDecisionOfferUUID(t *testing.T) {
+	j := newTestJournal(t)
+	if err := j.InsertRun(1000, "sha", 6, map[string]any{}); err != nil {
+		t.Fatalf("InsertRun: %v", err)
+	}
+
+	otherItemAccept := mkDecision(1000, 999, "accept")
+	otherItemAccept.DecidedAtMs = 1_700_000_000_100
+	alreadyFilled := mkDecision(1000, 554, "accept")
+	alreadyFilled.DecidedAtMs = 1_700_000_000_200
+	existingUUID := "already-filled-uuid"
+	alreadyFilled.OfferUUID = &existingUUID
+	skipRow := mkDecision(1000, 554, "skip")
+	skipRow.DecidedAtMs = 1_700_000_000_300
+	olderAccept := mkDecision(1000, 554, "accept")
+	olderAccept.DecidedAtMs = 1_700_000_000_400
+	newestAccept := mkDecision(1000, 554, "accept")
+	newestAccept.DecidedAtMs = 1_700_000_000_500
+
+	for _, d := range []Decision{otherItemAccept, alreadyFilled, skipRow, olderAccept, newestAccept} {
+		if err := j.InsertDecision(d); err != nil {
+			t.Fatalf("InsertDecision %+v: %v", d, err)
+		}
+	}
+
+	updated, err := j.BackfillDecisionOfferUUID(554, "fresh-uuid")
+	if err != nil {
+		t.Fatalf("BackfillDecisionOfferUUID: %v", err)
+	}
+	if !updated {
+		t.Fatal("expected BackfillDecisionOfferUUID to report a row updated")
+	}
+
+	got, err := j.AllDecisions()
+	if err != nil {
+		t.Fatalf("AllDecisions: %v", err)
+	}
+	if len(got) != 5 {
+		t.Fatalf("expected 5 decisions, got %d", len(got))
+	}
+
+	var filledCount int
+	for _, d := range got {
+		switch {
+		case d.ItemID == 999:
+			if d.OfferUUID != nil {
+				t.Errorf("a different item's accept row must never be touched, got offer_uuid=%v", *d.OfferUUID)
+			}
+		case d.Action == "skip":
+			if d.OfferUUID != nil {
+				t.Errorf("a skip row must never gain an offer_uuid, got %v", *d.OfferUUID)
+			}
+		case d.DecidedAtMs == alreadyFilled.DecidedAtMs:
+			if d.OfferUUID == nil || *d.OfferUUID != existingUUID {
+				t.Errorf("an already-filled accept row must not be overwritten, got %v", d.OfferUUID)
+			}
+		case d.DecidedAtMs == olderAccept.DecidedAtMs:
+			if d.OfferUUID != nil {
+				t.Errorf("the OLDER unmatched accept row must not be filled while a newer one is available, got %v", *d.OfferUUID)
+			}
+		case d.DecidedAtMs == newestAccept.DecidedAtMs:
+			if d.OfferUUID == nil || *d.OfferUUID != "fresh-uuid" {
+				t.Errorf("expected the newest unmatched accept row to gain offer_uuid=fresh-uuid, got %v", d.OfferUUID)
+			}
+			filledCount++
+		}
+	}
+	if filledCount != 1 {
+		t.Errorf("expected exactly 1 row freshly filled by this backfill call, got %d", filledCount)
+	}
+
+	// A second backfill call for the same item must match the next-newest
+	// remaining unmatched row (olderAccept), not report "nothing to do" and
+	// not re-touch newestAccept.
+	updated2, err := j.BackfillDecisionOfferUUID(554, "second-uuid")
+	if err != nil {
+		t.Fatalf("second BackfillDecisionOfferUUID: %v", err)
+	}
+	if !updated2 {
+		t.Fatal("expected the second backfill call to match olderAccept")
+	}
+	got2, err := j.AllDecisions()
+	if err != nil {
+		t.Fatalf("AllDecisions: %v", err)
+	}
+	for _, d := range got2 {
+		if d.DecidedAtMs == olderAccept.DecidedAtMs {
+			if d.OfferUUID == nil || *d.OfferUUID != "second-uuid" {
+				t.Errorf("expected olderAccept to gain offer_uuid=second-uuid on the second call, got %v", d.OfferUUID)
+			}
+		}
+		if d.DecidedAtMs == newestAccept.DecidedAtMs && (d.OfferUUID == nil || *d.OfferUUID != "fresh-uuid") {
+			t.Errorf("the second backfill call must not re-touch the already-filled newestAccept row, got %v", d.OfferUUID)
+		}
+	}
+
+	// No unmatched accept rows remain for item 554 now -- a third call must
+	// report no update.
+	updated3, err := j.BackfillDecisionOfferUUID(554, "third-uuid")
+	if err != nil {
+		t.Fatalf("third BackfillDecisionOfferUUID: %v", err)
+	}
+	if updated3 {
+		t.Error("expected the third backfill call to find nothing left to match for item 554")
 	}
 }

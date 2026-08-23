@@ -210,6 +210,215 @@ func TestPushAndGetOffers(t *testing.T) {
 	}
 }
 
+// -- POST /api/decisions ------------------------------------------------
+
+// decisionBody builds a well-formed POST /api/decisions payload.
+func decisionBody(runID, itemID int64, action string, buy, sell, qty int64, netUnit float64) map[string]any {
+	return map[string]any{
+		"run_id": runID, "item_id": itemID, "action": action,
+		"buy": buy, "sell": sell, "qty": qty, "net_unit": netUnit,
+	}
+}
+
+// TestDecisionsWritesRowWithOnScreenNumbers pins Change 7's core promise:
+// POST /api/decisions writes one `decisions` row carrying exactly the
+// numbers the request sent (the numbers that were on screen at the moment
+// of the operator's choice), foreign-keyed to a `runs` row that must
+// already exist.
+func TestDecisionsWritesRowWithOnScreenNumbers(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	j := openJournal(t, s.journalPath)
+	if err := j.InsertRun(1000, "sha", 6, map[string]any{}); err != nil {
+		t.Fatalf("seed InsertRun: %v", err)
+	}
+
+	body, _ := json.Marshal(decisionBody(1000, 561, "accept", 145, 149, 1000, 3.5))
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/decisions", newBodyReader(body)))
+	if rr.Code != 200 {
+		t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
+	}
+
+	decisions, err := j.AllDecisions()
+	if err != nil {
+		t.Fatalf("AllDecisions: %v", err)
+	}
+	if len(decisions) != 1 {
+		t.Fatalf("expected 1 decision row, got %d: %+v", len(decisions), decisions)
+	}
+	d := decisions[0]
+	if d.RunID != 1000 || d.ItemID != 561 || d.Action != "accept" {
+		t.Errorf("decision identity = %+v, want run_id=1000 item_id=561 action=accept", d)
+	}
+	if d.Buy != 145 || d.Sell != 149 || d.Qty != 1000 || d.NetUnit != 3.5 {
+		t.Errorf("decision numbers = %+v, want the exact on-screen numbers sent (145/149/1000/3.5)", d)
+	}
+	if d.OfferUUID != nil {
+		t.Errorf("expected offer_uuid to start NULL, got %v", *d.OfferUUID)
+	}
+	if d.DecidedAtMs <= 0 {
+		t.Errorf("expected decided_at to be stamped by the server, got %d", d.DecidedAtMs)
+	}
+
+	// A skip decision round-trips the same way.
+	skipBody, _ := json.Marshal(decisionBody(1000, 554, "skip", 4, 5, 2000, 0.4))
+	rr = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/decisions", newBodyReader(skipBody)))
+	if rr.Code != 200 {
+		t.Fatalf("skip status = %d, body=%s", rr.Code, rr.Body.String())
+	}
+	decisions, err = j.AllDecisions()
+	if err != nil {
+		t.Fatalf("AllDecisions: %v", err)
+	}
+	if len(decisions) != 2 {
+		t.Fatalf("expected 2 decision rows after a skip, got %d", len(decisions))
+	}
+}
+
+// TestDecisionsMalformedBodyRejected covers the shape checks: a non-object
+// body, a missing required field, and an invalid action value must all 422
+// rather than write a partial/garbage row.
+func TestDecisionsMalformedBodyRejected(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	j := openJournal(t, s.journalPath)
+	if err := j.InsertRun(1000, "sha", 6, map[string]any{}); err != nil {
+		t.Fatalf("seed InsertRun: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		body any
+	}{
+		{"non-object body", []int{1, 2, 3}},
+		{"missing run_id", map[string]any{"item_id": 561, "action": "accept", "buy": 1, "sell": 2, "qty": 1, "net_unit": 0.1}},
+		{"missing item_id", map[string]any{"run_id": 1000, "action": "accept", "buy": 1, "sell": 2, "qty": 1, "net_unit": 0.1}},
+		{"invalid action", map[string]any{"run_id": 1000, "item_id": 561, "action": "maybe", "buy": 1, "sell": 2, "qty": 1, "net_unit": 0.1}},
+		{"missing action", map[string]any{"run_id": 1000, "item_id": 561, "buy": 1, "sell": 2, "qty": 1, "net_unit": 0.1}},
+		{"missing buy", map[string]any{"run_id": 1000, "item_id": 561, "action": "accept", "sell": 2, "qty": 1, "net_unit": 0.1}},
+		{"missing sell", map[string]any{"run_id": 1000, "item_id": 561, "action": "accept", "buy": 1, "qty": 1, "net_unit": 0.1}},
+		{"missing qty", map[string]any{"run_id": 1000, "item_id": 561, "action": "accept", "buy": 1, "sell": 2, "net_unit": 0.1}},
+		{"missing net_unit", map[string]any{"run_id": 1000, "item_id": 561, "action": "accept", "buy": 1, "sell": 2, "qty": 1}},
+		{"bool for run_id", map[string]any{"run_id": true, "item_id": 561, "action": "accept", "buy": 1, "sell": 2, "qty": 1, "net_unit": 0.1}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body, _ := json.Marshal(tc.body)
+			rr := httptest.NewRecorder()
+			s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/decisions", newBodyReader(body)))
+			if rr.Code != 422 {
+				t.Errorf("status = %d, want 422, body=%s", rr.Code, rr.Body.String())
+			}
+		})
+	}
+
+	decisions, err := j.AllDecisions()
+	if err != nil {
+		t.Fatalf("AllDecisions: %v", err)
+	}
+	if len(decisions) != 0 {
+		t.Errorf("expected no rows written from any malformed request, got %d: %+v", len(decisions), decisions)
+	}
+}
+
+// TestDecisionsUnknownRunIDIsNonFatal pins the missing-runs-row hazard's
+// web-layer behavior: a run_id that never appears must not panic or hang
+// the handler -- it 500s (nothing was recorded) rather than silently
+// pretending success or blocking indefinitely.
+func TestDecisionsUnknownRunIDIsNonFatal(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	body, _ := json.Marshal(decisionBody(999999, 561, "skip", 1, 2, 1, 0.1))
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/decisions", newBodyReader(body)))
+	if rr.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500 for a run_id that never appears", rr.Code)
+	}
+
+	j := openJournal(t, s.journalPath)
+	decisions, err := j.AllDecisions()
+	if err != nil {
+		t.Fatalf("AllDecisions: %v", err)
+	}
+	if len(decisions) != 0 {
+		t.Errorf("expected no decision row written, got %+v", decisions)
+	}
+}
+
+// -- POST /api/offers backfills accept decisions' offer_uuid --------------
+
+// TestPushOffersBackfillsAcceptDecisionOfferUUID exercises Change 7's third
+// step end-to-end through the real HTTP handler: after an accept decision
+// is recorded, pushing the resulting BUY offer must fill its offer_uuid;
+// a SELL push for the same item must not.
+func TestPushOffersBackfillsAcceptDecisionOfferUUID(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	j := openJournal(t, s.journalPath)
+	if err := j.InsertRun(1000, "sha", 6, map[string]any{}); err != nil {
+		t.Fatalf("seed InsertRun: %v", err)
+	}
+	acceptBody, _ := json.Marshal(decisionBody(1000, 561, "accept", 145, 149, 1000, 3.5))
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/decisions", newBodyReader(acceptBody)))
+	if rr.Code != 200 {
+		t.Fatalf("seed decision status = %d, body=%s", rr.Code, rr.Body.String())
+	}
+
+	// A SELL offer for the same item must never backfill an accept row --
+	// accept always means a BUY was placed.
+	sellPush := []any{map[string]any{"id": float64(561), "name": "Nature rune", "offer": map[string]any{
+		"uuid": "sell-not-a-match", "b": false, "p": float64(149), "cQIT": float64(1000), "tQIT": float64(1000),
+		"st": "SOLD", "t": float64(1_000_000),
+	}}}
+	body, _ := json.Marshal(sellPush)
+	rr = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/offers", newBodyReader(body)))
+	if rr.Code != 200 {
+		t.Fatalf("sell push status = %d", rr.Code)
+	}
+	decisions, err := j.AllDecisions()
+	if err != nil {
+		t.Fatalf("AllDecisions: %v", err)
+	}
+	if decisions[0].OfferUUID != nil {
+		t.Fatalf("a SELL offer push must not backfill the accept row, got offer_uuid=%v", *decisions[0].OfferUUID)
+	}
+
+	// The matching BUY offer fills it.
+	buyPush := []any{map[string]any{"id": float64(561), "name": "Nature rune", "offer": map[string]any{
+		"uuid": "buy-1", "b": true, "p": float64(145), "cQIT": float64(1000), "tQIT": float64(1000),
+		"st": "BOUGHT", "t": float64(1_000_001),
+	}}}
+	body, _ = json.Marshal(buyPush)
+	rr = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/offers", newBodyReader(body)))
+	if rr.Code != 200 {
+		t.Fatalf("buy push status = %d", rr.Code)
+	}
+	decisions, err = j.AllDecisions()
+	if err != nil {
+		t.Fatalf("AllDecisions: %v", err)
+	}
+	if decisions[0].OfferUUID == nil || *decisions[0].OfferUUID != "buy-1" {
+		t.Errorf("expected the accept row's offer_uuid to be filled with buy-1, got %v", decisions[0].OfferUUID)
+	}
+
+	// GET /api/offers's row for buy-1 exists -- confirms the plan's own
+	// acceptance check ("the join must return one row") holds through the
+	// real HTTP surface.
+	rr = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/offers", nil))
+	offerRows := decode[[]map[string]any](t, rr.Body.Bytes())
+	found := false
+	for _, o := range offerRows {
+		if o["uuid"] == "buy-1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("expected GET /api/offers to include uuid=buy-1: %+v", offerRows)
+	}
+}
+
 // -- POST /api/import -------------------------------------------------------
 
 func TestImportMissingPluginFileIsOK(t *testing.T) {
@@ -313,6 +522,7 @@ func TestWriteEndpointsCapBodySize(t *testing.T) {
 		{http.MethodPost, "/api/offers"},
 		{http.MethodPost, "/api/gold"},
 		{http.MethodPut, "/api/overrides/some-uuid"},
+		{http.MethodPost, "/api/decisions"},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			rr := httptest.NewRecorder()

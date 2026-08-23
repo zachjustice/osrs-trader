@@ -158,10 +158,12 @@ func LoadMarketJSONL(t *testing.T, path string) []FiveMinuteRow {
 // -- journal.db ----------------------------------------------------------
 //
 // Schema copied verbatim from internal/journal's runsSchema +
-// SUGGESTIONS_SCHEMA + GE_OFFERS_SCHEMA + FLIP_OVERRIDES_SCHEMA, including
-// WITHOUT ROWID and PRAGMA user_version = 2 (Journal.SchemaVersion). v2
-// added ge_offers.spent (nullable) -- see internal/journal's migrate()
-// doc comment for what that column is.
+// SUGGESTIONS_SCHEMA + DECISIONS_SCHEMA + GE_OFFERS_SCHEMA +
+// FLIP_OVERRIDES_SCHEMA, including WITHOUT ROWID and PRAGMA user_version = 3
+// (Journal.SchemaVersion). v2 added ge_offers.spent (nullable); v3 added the
+// decisions table (operator accept/skip choices, foreign-keyed to runs) --
+// see internal/journal's migrate() doc comment and package doc comment for
+// what each is.
 
 const journalSchema = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -192,6 +194,18 @@ CREATE TABLE IF NOT EXISTS suggestions (
     expected_hold_h   REAL,
     PRIMARY KEY (run_id, item_id)
 ) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS decisions (
+    decided_at  INTEGER NOT NULL,
+    run_id      INTEGER NOT NULL REFERENCES runs(run_id),
+    item_id     INTEGER NOT NULL,
+    action      TEXT NOT NULL CHECK (action IN ('accept', 'skip')),
+    buy         INTEGER NOT NULL,
+    sell        INTEGER NOT NULL,
+    qty         INTEGER NOT NULL,
+    net_unit    REAL NOT NULL,
+    offer_uuid  TEXT
+);
 
 CREATE TABLE IF NOT EXISTS ge_offers (
     uuid              TEXT PRIMARY KEY,
@@ -278,7 +292,7 @@ type FlipOverride struct {
 // OpenJournalDB opens (creating if absent) a journal.db at path with
 // internal/journal's schema applied, foreign_keys ON (internal/journal sets this on
 // every connect since SQLite defaults it OFF), and user_version set to
-// SchemaVersion (2). Caller must Close it.
+// SchemaVersion (3). Caller must Close it.
 func OpenJournalDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
 	mustMkdirAll(t, filepath.Dir(path))
@@ -295,7 +309,7 @@ func OpenJournalDB(t *testing.T, path string) *sql.DB {
 	if _, err := db.Exec(journalSchema); err != nil {
 		t.Fatalf("apply journal.db schema: %v", err)
 	}
-	if _, err := db.Exec("PRAGMA user_version = 2"); err != nil {
+	if _, err := db.Exec("PRAGMA user_version = 3"); err != nil {
 		t.Fatalf("set user_version on journal.db: %v", err)
 	}
 	return db

@@ -34,7 +34,13 @@ import javax.annotation.Nullable;
  *
  * Deliberately holds no reference to the server, the config, or Swing --
  * pure state plus the merge rule, so it is directly unit-testable (see
- * FlipCopilotPluginTest) without a live RuneLite client.
+ * FlipCopilotPluginTest) without a live RuneLite client. {@link
+ * #pendingDecision()} extends that same rule to Change 7
+ * (plans/recommendation-query-layer.md, "Record what the operator does"):
+ * the numbers a POST /api/decisions call should carry are read from
+ * whatever is actually driving the card right now, resolved here rather
+ * than in FlipCopilotPlugin, so the resolution itself stays directly
+ * unit-testable too.
  */
 class RecommendationSession
 {
@@ -169,6 +175,73 @@ class RecommendationSession
 		if (pinnedItemId == itemId)
 		{
 			pinnedItemQuote = quote;
+		}
+	}
+
+	/**
+	 * The numbers a POST /api/decisions call for the currently pinned item
+	 * should carry -- Change 7's "the numbers that were on screen at that
+	 * moment", not numbers re-fetched afterward. Callers (FlipCopilotPlugin's
+	 * skip and accept paths) must resolve this BEFORE calling {@link #skip()}
+	 * or {@link #clearPin()}, since both blank the pin this reads from.
+	 *
+	 * Resolves from whichever source is actually driving the card right now,
+	 * mirroring FlipCopilotPlugin.renderCurrentCandidate's own precedence:
+	 * the on-demand {@link #pinnedItemQuote()} if one has been fetched (only
+	 * possible once the pin has dropped out of a response -- Change 4 --
+	 * since applyResponse() clears it on every NEW_PIN/UPDATED_IN_PLACE),
+	 * else the live {@link #pinnedItem()} (the common case, and also the
+	 * dropped-but-not-yet-requoted case). Once a quote has landed it is
+	 * authoritative and pinnedItem's now-stale numbers are never used again
+	 * for this pin, even though pinnedItem itself is left untouched (Change
+	 * 4: the card must never blank). Returns null if nothing is pinned, or
+	 * if the only thing known about the pin is a quote missing any of
+	 * buy/sell/qty ({@link ItemQuote#hasQuote()} false) or net_unit (checked
+	 * separately -- hasQuote() doesn't cover it) -- callers must not post a
+	 * decision with fabricated or stale numbers, so no pending decision
+	 * beats a wrong one.
+	 */
+	@Nullable
+	PendingDecision pendingDecision()
+	{
+		if (pinnedItemId == NO_ITEM)
+		{
+			return null;
+		}
+		ItemQuote quote = pinnedItemQuote;
+		if (quote != null)
+		{
+			if (quote.hasQuote() && quote.getNetUnit() != null)
+			{
+				return new PendingDecision(pinnedItemId, quote.getBuy(), quote.getSell(),
+					quote.getQty(), quote.getNetUnit());
+			}
+			return null;
+		}
+		if (pinnedItem != null)
+		{
+			return new PendingDecision(pinnedItemId, pinnedItem.getBuy(), pinnedItem.getSell(),
+				pinnedItem.getQty(), pinnedItem.getNetUnit());
+		}
+		return null;
+	}
+
+	/** See {@link #pendingDecision()}. Immutable snapshot -- safe to hold across the skip()/clearPin() call that follows resolving it. */
+	static final class PendingDecision
+	{
+		final int itemId;
+		final int buy;
+		final int sell;
+		final int qty;
+		final double netUnit;
+
+		PendingDecision(int itemId, int buy, int sell, int qty, double netUnit)
+		{
+			this.itemId = itemId;
+			this.buy = buy;
+			this.sell = sell;
+			this.qty = qty;
+			this.netUnit = netUnit;
 		}
 	}
 

@@ -180,6 +180,9 @@ public class FlipCopilotPlugin extends Plugin
 	private OfferTracker offerTracker;
 
 	@Inject
+	private DecisionReporter decisionReporter;
+
+	@Inject
 	private EventBus eventBus;
 
 	@Inject
@@ -758,11 +761,35 @@ public class FlipCopilotPlugin extends Plugin
 	 * then re-queries -- "The plugin shows the FIRST item the server
 	 * returns. A skip adds an ID to the skip set and re-queries." (Change 3
 	 * of plans/recommendation-query-layer.md).
+	 *
+	 * Resolves pendingDecision() BEFORE session.skip() runs -- skip() clears
+	 * the pin, and RecommendationSession.pendingDecision()'s own doc comment
+	 * requires reading it first (Change 7: "Send skip when the operator
+	 * skips", with the numbers that were actually on screen).
 	 */
 	private void doSkip()
 	{
+		RecommendationSession.PendingDecision pending = session.pendingDecision();
 		session.skip();
+		reportDecision(pending, "skip");
 		fetchRecommendations();
+	}
+
+	/**
+	 * Fire-and-forget, per DecisionReporter's own doc comment -- never
+	 * awaited, never allowed to affect the recommendations flow. A no-op if
+	 * there is nothing to report (pending null) or no run_id is known yet
+	 * (currentRunId null, e.g. before the first recommendations response
+	 * ever lands).
+	 */
+	private void reportDecision(@Nullable RecommendationSession.PendingDecision pending, String action)
+	{
+		Long runId = currentRunId;
+		if (pending == null || runId == null)
+		{
+			return;
+		}
+		decisionReporter.report(runId, pending, action);
 	}
 
 	/**
@@ -1134,6 +1161,12 @@ public class FlipCopilotPlugin extends Plugin
 	 * next response anyway (it will be sent back as `holding`), so unpinning
 	 * here means the next response's first item is shown immediately instead
 	 * of a stale card sitting on an item the operator is already buying.
+	 *
+	 * This same branch is also Change 7's "accept" signal: a buy offer
+	 * reaching BUYING for the pinned candidate IS the operator placing an
+	 * offer for the item on screen. pendingDecision() is resolved before
+	 * clearPin() runs, for the same reason doSkip() resolves it before
+	 * session.skip() -- clearPin() blanks the pin this reads from.
 	 */
 	@Subscribe
 	public void onGrandExchangeOfferChanged(GrandExchangeOfferChanged event)
@@ -1146,7 +1179,9 @@ public class FlipCopilotPlugin extends Plugin
 			if (state == GrandExchangeOfferState.BUYING && session.pinnedItemId() == itemId)
 			{
 				log.warn("GE offer changed: itemId={} matches the pinned candidate -- unpinning", itemId);
+				RecommendationSession.PendingDecision pending = session.pendingDecision();
 				session.clearPin();
+				reportDecision(pending, "accept");
 			}
 			fetchRecommendations();
 		});

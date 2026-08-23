@@ -24,6 +24,24 @@
 // for the same reason: they are operator-observed facts, not re-derivable
 // cache.
 //
+// `decisions` (v3) is the operator's own half of the record: one row per
+// accept/skip choice the RuneLite plugin's panel produced, foreign-keyed to
+// runs.run_id like suggestions, plus the buy/sell/qty/net_unit numbers that
+// were actually on screen at the moment of the choice -- not re-derived
+// from suggestions afterward, because the operator's gold/skip state means
+// a live GET /api/recommendations response can size the same item
+// differently than what `suggestions` journaled for that run_id (see
+// journalScoreRun's own doc comment in internal/tradelog/web/shortlist.go
+// for why suggestions journals the SCORE, not any one caller's SIZE).
+// offer_uuid starts NULL and is filled in later by
+// BackfillDecisionOfferUUID once the accepted offer reaches a GE slot and
+// is pushed to POST /api/offers -- see that function's doc comment for the
+// exact match rule. A decisions row naming a run_id this database never
+// gained is refused the same way an orphan suggestions row is (see the FK
+// invariant below); InsertDecision's own doc comment explains the bounded
+// wait that exists because the row it's waiting on can genuinely still be
+// in flight when the decision arrives.
+//
 // A handful of invariants matter enough to restate here, because getting
 // any one of them wrong corrupts the record silently rather than loudly:
 //
@@ -33,10 +51,10 @@
 //     overwriting a possibly-different config/semantics under the same ID.
 //   - Foreign keys must actually be enforced on every connection this
 //     package opens. SQLite defaults PRAGMA foreign_keys to OFF, and it is a
-//     per-connection setting, not a per-database one — a suggestions row
-//     naming a run_id that doesn't exist in runs must be rejected, not
-//     silently accepted as an orphan with no config, no git SHA, and no
-//     semantics to grade it under.
+//     per-connection setting, not a per-database one — a suggestions (or
+//     decisions) row naming a run_id that doesn't exist in runs must be
+//     rejected, not silently accepted as an orphan with no config, no git
+//     SHA, and no semantics to grade it under.
 //   - There are deliberately no secondary indexes anywhere in this schema.
 //     Row counts here are in the dozens; a full table scan is instant. Do
 //     not add one just because it "looks right" for a table with a foreign
@@ -51,9 +69,11 @@ package journal
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -65,7 +85,17 @@ import (
 // Open returns ErrSchemaTooNew rather than proceeding.
 //
 // v2 added ge_offers.spent (nullable) -- see migrate()'s v1->v2 step.
-const SchemaVersion = 2
+// v3 added the decisions table (see the package doc comment and
+// InsertDecision) -- purely a new CREATE TABLE, so unlike v2 it needs no
+// gated ALTER TABLE step in migrate(): `schema` below applies
+// unconditionally, via CREATE TABLE IF NOT EXISTS, on every Open call
+// regardless of the database's prior stored version, so a v1 or v2 database
+// picks up `decisions` for free the same way a brand-new database does.
+// SchemaVersion is still bumped to 3 so PRAGMA user_version stamps it and an
+// old binary that doesn't know about `decisions` refuses to open a v3
+// database (SchemaVersionError) instead of silently running against a
+// schema it can't fully interpret.
+const SchemaVersion = 3
 
 const schema = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -96,6 +126,26 @@ CREATE TABLE IF NOT EXISTS suggestions (
     expected_hold_h   REAL,
     PRIMARY KEY (run_id, item_id)
 ) WITHOUT ROWID;
+
+-- Added in v3 (see SchemaVersion). One row per operator accept/skip choice
+-- (see the package doc comment and InsertDecision). Deliberately NOT
+-- WITHOUT ROWID, unlike suggestions/ge_offers/flip_overrides above/below:
+-- those all have a natural covering key (run_id+item_id, uuid), but a
+-- decision has none -- the same item can legitimately be skipped more than
+-- once across responses within one run_id, or skipped and later accepted --
+-- so this table relies on its ordinary rowid, which
+-- BackfillDecisionOfferUUID's subquery uses to pick exactly one row.
+CREATE TABLE IF NOT EXISTS decisions (
+    decided_at  INTEGER NOT NULL,   -- unix ms
+    run_id      INTEGER NOT NULL REFERENCES runs(run_id),
+    item_id     INTEGER NOT NULL,
+    action      TEXT NOT NULL CHECK (action IN ('accept', 'skip')),
+    buy         INTEGER NOT NULL,   -- on-screen numbers at the moment of the choice
+    sell        INTEGER NOT NULL,
+    qty         INTEGER NOT NULL,
+    net_unit    REAL NOT NULL,
+    offer_uuid  TEXT                -- filled in later; see BackfillDecisionOfferUUID
+);
 
 -- This is the v1 (baseline) shape deliberately, not v2: ge_offers.spent is
 -- added by migrate()'s v1->v2 ALTER TABLE, never by editing this literal so
@@ -231,6 +281,14 @@ func (j *Journal) migrate() error {
 			return fmt.Errorf("journal: migrate to schema version 2 (add ge_offers.spent): %w", err)
 		}
 	}
+	// v2 -> v3: no ALTER TABLE step. `decisions` is a whole new table (see
+	// schema above), and CREATE TABLE IF NOT EXISTS -- unlike ADD COLUMN --
+	// never errors against something that already exists, so the
+	// unconditional j.db.Exec(schema) call above already created it on a v1
+	// or v2 database exactly the way it would on a brand-new one. This
+	// branch is intentionally empty; it exists so the version history above
+	// stays legible and so a future ALTER-requiring change to `decisions`
+	// (e.g. a new column) has an obvious `stored < N` precedent to extend.
 	if _, err := j.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
 		return fmt.Errorf("journal: set user_version: %w", err)
 	}
@@ -450,6 +508,178 @@ func (j *Journal) LoadSuggestions(startRunID, endRunID *int64) ([]Suggestion, er
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+// -- decisions ---------------------------------------------------------------
+
+// Decision is one `decisions` row: the operator's accept/skip choice for one
+// item shown on one score run, with the numbers that were actually on
+// screen at that moment. OfferUUID is the nullable column, filled in later
+// by BackfillDecisionOfferUUID.
+type Decision struct {
+	DecidedAtMs int64
+	RunID       int64
+	ItemID      int64
+	Action      string // "accept" or "skip"
+	Buy         int64
+	Sell        int64
+	Qty         int64
+	NetUnit     float64
+	OfferUUID   *string
+}
+
+// decisionRunWaitAttempts/decisionRunWaitInterval bound how long
+// InsertDecision waits for run_id's `runs` row to exist before giving up.
+// Total worst case: (decisionRunWaitAttempts-1) * decisionRunWaitInterval =
+// 80ms -- see InsertDecision's doc comment for why this wait exists and why
+// giving up after it is the right call, not a compromise.
+const (
+	decisionRunWaitAttempts = 5
+	decisionRunWaitInterval = 20 * time.Millisecond
+)
+
+// ErrRunNotFound is InsertDecision's error when run_id never appeared in
+// `runs` within decisionRunWaitAttempts retries. Callers (internal/
+// tradelog/web's POST /api/decisions handler) should log this distinctly
+// from a genuine write failure -- see InsertDecision's doc comment.
+var ErrRunNotFound = errors.New("journal: run_id not found for decision")
+
+// InsertDecision inserts one `decisions` row, first waiting briefly for
+// run_id's `runs` row to exist.
+//
+// That wait is not defensive padding; it closes a real ordering race.
+// internal/tradelog/web's RunPipelineTick publishes the live shortlist --
+// and with it, the run_id the plugin will send back on this very call --
+// BEFORE it journals that tick's `runs` row (see journalScoreRun's own doc
+// comment in shortlist.go for why: the journal write happens with the
+// server's lock already released, so a slow or failing write can never hold
+// up or lose the shortlist itself). The gap between those two moments is
+// normally a fraction of a millisecond, but it is real, and an operator
+// decision -- or a test -- fast enough can land inside it. A hard INSERT
+// with no wait would reject that decision purely on timing, even though the
+// run_id it names is about to exist.
+//
+// If the row never appears at all, decisionRunWaitAttempts is not "try a
+// little harder" -- it is the signal that journalScoreRun's own write
+// failed outright, a case that function already treats as logged and
+// swallowed rather than fatal (RunPipelineTick has no way to surface it,
+// and by design must not: the operator's shortlist must never be held up by
+// a journal problem). In that case there is nothing for a decision to
+// correlate with anyway -- that run's suggestions never landed either, so a
+// decisions row naming it would be exactly the "orphan with no config, no
+// git SHA, no semantics to grade it under" the foreign key exists to
+// prevent (see the package doc comment). Returning ErrRunNotFound and
+// dropping the decision matches a loss already accepted for the run it
+// belongs to, rather than inventing a worse failure mode -- silently
+// dropping the FK, or leaving a dangling reference. The caller logs this
+// distinctly so the loss is visible, exactly like journalScoreRun's own
+// swallowed failures are.
+func (j *Journal) InsertDecision(d Decision) error {
+	for attempt := 0; ; attempt++ {
+		var one int
+		err := j.db.QueryRow("SELECT 1 FROM runs WHERE run_id = ?", d.RunID).Scan(&one)
+		if err == nil {
+			break // run_id exists; proceed to the insert below.
+		}
+		if err != sql.ErrNoRows {
+			return fmt.Errorf("journal: check run_id %d exists before insert_decision: %w", d.RunID, err)
+		}
+		if attempt >= decisionRunWaitAttempts-1 {
+			return ErrRunNotFound
+		}
+		time.Sleep(decisionRunWaitInterval)
+	}
+
+	_, err := j.db.Exec(
+		`INSERT INTO decisions (decided_at, run_id, item_id, action, buy, sell, qty, net_unit, offer_uuid)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		d.DecidedAtMs, d.RunID, d.ItemID, d.Action, d.Buy, d.Sell, d.Qty, d.NetUnit, d.OfferUUID,
+	)
+	if err != nil {
+		return fmt.Errorf("journal: insert decision (run_id=%d item_id=%d): %w", d.RunID, d.ItemID, err)
+	}
+	return nil
+}
+
+// decisionColumns is the column set of `decisions`, in select order for
+// AllDecisions.
+var decisionColumns = []string{
+	"decided_at", "run_id", "item_id", "action", "buy", "sell", "qty", "net_unit", "offer_uuid",
+}
+
+// AllDecisions loads every `decisions` row, ordered by decided_at ascending
+// then rowid ascending (insertion order) -- test/debugging use, mirroring
+// AllRuns/LoadSuggestions.
+func (j *Journal) AllDecisions() ([]Decision, error) {
+	rows, err := j.db.Query(
+		"SELECT " + joinColumns(decisionColumns) + " FROM decisions ORDER BY decided_at ASC, rowid ASC",
+	)
+	if err != nil {
+		return nil, fmt.Errorf("journal: all_decisions: %w", err)
+	}
+	defer rows.Close()
+
+	var out []Decision
+	for rows.Next() {
+		var d Decision
+		if err := rows.Scan(
+			&d.DecidedAtMs, &d.RunID, &d.ItemID, &d.Action, &d.Buy, &d.Sell, &d.Qty, &d.NetUnit, &d.OfferUUID,
+		); err != nil {
+			return nil, fmt.Errorf("journal: scan decision row: %w", err)
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// BackfillDecisionOfferUUID fills offer_uuid on the newest `accept` decision
+// for itemID that doesn't have one yet.
+//
+// This two-step fill exists because the plugin doesn't know an offer's uuid
+// at the moment of the operator's click -- OfferTracker only assigns one
+// once the offer actually appears in a GE slot. So the plugin's next offer
+// push (POST /api/offers) after an accept carries the uuid, and this method
+// is the server-side match: called once per BUY offer record in that push
+// (see internal/tradelog/web's handlePushOffers).
+//
+// The match is precise on purpose, per all three of its WHERE clauses:
+// item_id must equal, so this can never steal a row belonging to a
+// different item; action must be 'accept', so a skip row is never touched;
+// offer_uuid must still be NULL, so an already-filled row is never
+// overwritten. Among rows that still satisfy all three, the subquery picks
+// exactly one -- the newest by decided_at, rowid as a tiebreak for two
+// decisions landing in the same millisecond -- and the outer UPDATE matches
+// that one row by rowid. Matching by a subquery-selected rowid, rather than
+// an UPDATE ... ORDER BY ... LIMIT 1, is what makes this portable: SQLite
+// only supports the latter when compiled with an extension modernc.org/
+// sqlite does not enable, while every SQLite build supports a scalar
+// subquery in a WHERE clause.
+//
+// Returns whether a row was actually updated. False is not an error -- it
+// just means there was no unmatched accept decision for this item right
+// now (a sell offer, an offer for an item the operator bought without ever
+// seeing a recommendation for it, or an accept whose uuid was already
+// filled by an earlier push).
+func (j *Journal) BackfillDecisionOfferUUID(itemID int64, offerUUID string) (bool, error) {
+	res, err := j.db.Exec(
+		`UPDATE decisions
+		 SET offer_uuid = ?
+		 WHERE rowid = (
+		     SELECT rowid FROM decisions
+		     WHERE item_id = ? AND action = 'accept' AND offer_uuid IS NULL
+		     ORDER BY decided_at DESC, rowid DESC
+		     LIMIT 1
+		 )`,
+		offerUUID, itemID,
+	)
+	if err != nil {
+		return false, fmt.Errorf("journal: backfill decision offer_uuid item_id=%d: %w", itemID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("journal: backfill decision offer_uuid rows_affected item_id=%d: %w", itemID, err)
+	}
+	return n > 0, nil
 }
 
 // execer is the subset of *sql.DB / *sql.Tx that insertRun/insertSuggestions

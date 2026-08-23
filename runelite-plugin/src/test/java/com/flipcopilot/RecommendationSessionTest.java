@@ -227,4 +227,101 @@ public class RecommendationSessionTest
 		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
 		assertFalse(session.skipIds().contains(1));
 	}
+
+	// -- pendingDecision: Change 7, plans/recommendation-query-layer.md
+	// ("Record what the operator does") -- the numbers a POST
+	// /api/decisions call should carry, resolved from whatever is actually
+	// driving the card right now --
+
+	private static ItemQuote quoteWithNoPlan(int itemId)
+	{
+		return GSON.fromJson("{\"item_id\":" + itemId + ",\"name\":\"Item " + itemId + "\",\"buy\":null,\"sell\":null,"
+			+ "\"qty\":null,\"net_unit\":null,\"e_profit\":null,\"score\":null,\"rejected\":\"coverage\","
+			+ "\"insta_buy\":null,\"insta_sell\":null,\"last_buy_price\":null,\"last_sell_price\":null,"
+			+ "\"full_qty\":null,\"remaining_buy_limit\":0}", ItemQuote.class);
+	}
+
+	@Test
+	public void pendingDecisionIsNullWhenNothingIsPinned()
+	{
+		RecommendationSession session = new RecommendationSession();
+
+		assertNull(session.pendingDecision());
+	}
+
+	@Test
+	public void pendingDecisionResolvesFromThePinnedShortlistItem()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(561)));
+
+		RecommendationSession.PendingDecision pending = session.pendingDecision();
+
+		assertEquals(561, pending.itemId);
+		assertEquals(100, pending.buy);
+		assertEquals(110, pending.sell);
+		assertEquals(50, pending.qty);
+		assertEquals(8.5, pending.netUnit, 0.0001);
+	}
+
+	@Test
+	public void pendingDecisionResolvesFromTheOnDemandQuoteAfterTheItemDrops()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(1)));
+		session.applyResponse(Collections.singletonList(item(2))); // item 1 drops out
+		session.applyPinQuote(1, quote(1, "min_net_margin"));
+
+		RecommendationSession.PendingDecision pending = session.pendingDecision();
+
+		assertEquals(1, pending.itemId);
+		assertEquals(90, pending.buy);
+		assertEquals(95, pending.sell);
+		assertEquals(10, pending.qty);
+		assertEquals(4.0, pending.netUnit, 0.0001);
+	}
+
+	@Test
+	public void pendingDecisionIsNullWhenTheDroppedItemsOnDemandQuoteHasNoPlan()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(1)));
+		session.applyResponse(Collections.singletonList(item(2))); // item 1 drops out
+		session.applyPinQuote(1, quoteWithNoPlan(1));
+
+		// Never post fabricated numbers -- no pending decision beats a wrong one.
+		assertNull(session.pendingDecision());
+	}
+
+	@Test
+	public void pendingDecisionMustBeResolvedBeforeSkipClearsThePin()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(561)));
+
+		// Resolved BEFORE skip(), as doSkip() in FlipCopilotPlugin must do.
+		RecommendationSession.PendingDecision pending = session.pendingDecision();
+		assertEquals(561, pending.itemId);
+
+		session.skip();
+
+		// Resolving it AFTER skip() would silently lose the numbers -- this
+		// documents exactly why the caller must capture it first.
+		assertNull(session.pendingDecision());
+	}
+
+	@Test
+	public void pendingDecisionMustBeResolvedBeforeClearPinRunsForAnAccept()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Collections.singletonList(item(561)));
+
+		RecommendationSession.PendingDecision pending = session.pendingDecision();
+		assertEquals(561, pending.itemId);
+		assertEquals(100, pending.buy);
+
+		session.clearPin(); // the auto-advance-on-buy-confirmed path
+
+		assertNull(session.pendingDecision());
+	}
 }
