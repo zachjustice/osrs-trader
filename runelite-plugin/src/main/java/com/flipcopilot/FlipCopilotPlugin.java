@@ -430,7 +430,7 @@ public class FlipCopilotPlugin extends Plugin
 		// the case where that fallback itself is bypassed.
 		StatsWindow saved = config.statsWindow();
 		statsWindow = saved != null ? saved : StatsWindow.SESSION;
-		panel = new FlipCopilotPanel(this::skip, this::selectStatsWindow, this::onPanelOpened, itemManager, taxConfigCache);
+		panel = new FlipCopilotPanel(this::skip, this::refresh, this::selectStatsWindow, this::onPanelOpened, itemManager, taxConfigCache);
 		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(config.fillHotkey()));
 		panel.setStatsRange(statsWindow);
 
@@ -714,6 +714,19 @@ public class FlipCopilotPlugin extends Plugin
 	 * site's style.
 	 */
 	private void onPanelOpened()
+	{
+		SwingUtilities.invokeLater(this::fetchRecommendations);
+	}
+
+	/**
+	 * "The operator clicks Refresh" -- fired by the Sidebar's Refresh button.
+	 * Same request as {@link #onPanelOpened()}; a separate method only so a
+	 * future divergence (e.g. distinct telemetry) doesn't have to retrofit a
+	 * shared one. Button clicks already arrive on the EDT, but hops via
+	 * invokeLater anyway to match every other fetchRecommendations call
+	 * site's style.
+	 */
+	private void refresh()
 	{
 		SwingUtilities.invokeLater(this::fetchRecommendations);
 	}

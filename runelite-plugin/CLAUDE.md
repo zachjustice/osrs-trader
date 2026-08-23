@@ -55,10 +55,12 @@ instead.
 
 **Sidebar.** The Sidebar is the plugin's own panel, shown in RuneLite's side
 panel area (RuneLite's generic term for this kind of panel is "Plugin
-Panel"). The Sidebar shows an offline notice, one trade card, the Skip
-button, and a Stats card. Skip is the only button. Filling a price or a
-quantity is hotkey-only: a button that writes into a live Grand Exchange box
-is one stray click from a real offer. Do not add a fill button. `ui/PanelTheme.java` holds the
+Panel"). The Sidebar shows an offline notice, one trade card, the Skip and
+Refresh buttons, and a Stats card. Skip and Refresh are the only buttons,
+because both only ask the server for a fresh shortlist -- neither writes to
+a live Grand Exchange box. Filling a price or a quantity stays hotkey-only:
+a button that writes into a live Grand Exchange box is one stray click from
+a real offer. Do not add a fill button. `ui/PanelTheme.java` holds the
 Sidebar's colours and fonts and states the two rules every widget follows:
 blue always marks the low side of a spread and orange the high side, and
 gold always marks money the operator is being asked to commit. Read it

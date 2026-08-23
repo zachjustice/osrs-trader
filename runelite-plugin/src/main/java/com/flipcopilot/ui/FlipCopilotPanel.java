@@ -182,6 +182,7 @@ public class FlipCopilotPanel extends PluginPanel
 
 	private final JLabel fillHint = new JLabel();
 	private final JButton skipButton;
+	private final JButton refreshButton;
 
 	/** Item id currently drawn in the trade card, so a repaint of the same item does not reload its sprite. */
 	private int shownItemId = NO_ITEM;
@@ -190,10 +191,15 @@ public class FlipCopilotPanel extends PluginPanel
 
 	public FlipCopilotPanel(Runnable onSkip, Consumer<StatsWindow> onWindowChanged)
 	{
-		this(onSkip, onWindowChanged, () -> { }, null, null);
+		this(onSkip, () -> { }, onWindowChanged, () -> { }, null, null);
 	}
 
 	/**
+	 * @param onRefresh      fired when the operator clicks Refresh -- asks the
+	 *                       server for a fresh shortlist on demand, the same
+	 *                       request {@link #onPanelOpened} triggers, for an
+	 *                       operator who wants a new one without leaving and
+	 *                       reopening the tab or waiting for the idle poll.
 	 * @param onWindowChanged fired when the operator picks a range in the Stats
 	 *                       card. The panel holds no flip data of its own, so
 	 *                       the plugin answers by slicing its ledger and
@@ -209,8 +215,8 @@ public class FlipCopilotPanel extends PluginPanel
 	 *                       startup fetch has not filled yet, renders that one
 	 *                       row as unknown.
 	 */
-	public FlipCopilotPanel(Runnable onSkip, Consumer<StatsWindow> onWindowChanged, Runnable onPanelOpened,
-		@Nullable ItemManager itemManager, @Nullable TaxConfigCache taxConfigCache)
+	public FlipCopilotPanel(Runnable onSkip, Runnable onRefresh, Consumer<StatsWindow> onWindowChanged,
+		Runnable onPanelOpened, @Nullable ItemManager itemManager, @Nullable TaxConfigCache taxConfigCache)
 	{
 		super();
 		this.itemManager = itemManager;
@@ -232,6 +238,11 @@ public class FlipCopilotPanel extends PluginPanel
 			"Do not trade this item right now. The tool will not suggest it again this session, "
 				+ "and shows you the next best item instead."));
 		skipButton.addActionListener(e -> onSkip.run());
+
+		refreshButton = flatButton("Refresh");
+		refreshButton.setToolTipText(PanelTheme.tooltip(
+			"Ask the server for a fresh shortlist now, instead of waiting for the next automatic check."));
+		refreshButton.addActionListener(e -> onRefresh.run());
 
 		JPanel column = new JPanel();
 		column.setLayout(new BoxLayout(column, BoxLayout.Y_AXIS));
@@ -826,7 +837,8 @@ public class FlipCopilotPanel extends PluginPanel
 	}
 
 	/**
-	 * Skip is the panel's only button. Filling a price or a quantity is
+	 * Skip and Refresh are the panel's only buttons -- both read-only requests
+	 * to the server, never a write. Filling a price or a quantity stays
 	 * hotkey-only on purpose: a button that writes into a live Grand Exchange
 	 * box is one stray click away from a real offer, and the hotkey already
 	 * requires the operator to have opened the box first.
@@ -836,11 +848,18 @@ public class FlipCopilotPanel extends PluginPanel
 		fillHint.setFont(PanelTheme.SMALL);
 		fillHint.setForeground(PanelTheme.DIM);
 
+		JPanel buttonRow = new JPanel();
+		buttonRow.setLayout(new BoxLayout(buttonRow, BoxLayout.X_AXIS));
+		buttonRow.setOpaque(false);
+		buttonRow.add(skipButton);
+		buttonRow.add(Box.createHorizontalStrut(6));
+		buttonRow.add(refreshButton);
+
 		JPanel actions = new JPanel();
 		actions.setLayout(new BoxLayout(actions, BoxLayout.Y_AXIS));
 		actions.setOpaque(false);
 		actions.setAlignmentX(Component.LEFT_ALIGNMENT);
-		actions.add(row(skipButton));
+		actions.add(row(buttonRow));
 		actions.add(row(fillHint));
 		return actions;
 	}

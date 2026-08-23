@@ -52,7 +52,7 @@ public class PanelPreview
 			+ "{\"sell_completed_at_ms\":" + (now - 7_200_000L) + ",\"profit\":-1200,\"buy_cost\":80000}"
 			+ "]}]}", FlipStats.class);
 
-		FlipCopilotPanel panel = new FlipCopilotPanel(() -> {}, window -> {}, () -> {}, null, taxConfigCache);
+		FlipCopilotPanel panel = new FlipCopilotPanel(() -> {}, () -> {}, window -> {}, () -> {}, null, taxConfigCache);
 		panel.setHotkeys("Tab", "E");
 		String mode = args.length > 1 ? args[1] : "candidate";
 		panel.showStats(StatsWindow.H24, StatsLedger.of(stats).slice(0L));
