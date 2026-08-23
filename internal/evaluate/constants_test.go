@@ -21,6 +21,7 @@ type constantsFixture struct {
 	PrefilterWindowHours     float64   `json:"PREFILTER_WINDOW_HOURS"`
 	PrefilterPassFraction    float64   `json:"PREFILTER_PASS_FRACTION"`
 	PrefilterMinHistoryHours int       `json:"PREFILTER_MIN_HISTORY_HOURS"`
+	PrefilterBidQuantile     float64   `json:"PREFILTER_BID_QUANTILE"`
 	DefaultBuyLimit          int       `json:"DEFAULT_BUY_LIMIT"`
 	MinCoverage              float64   `json:"MIN_COVERAGE"`
 	MaxStalenessMin          float64   `json:"MAX_STALENESS_MIN"`
@@ -56,6 +57,7 @@ func TestConstantsPinned(t *testing.T) {
 	if PrefilterMinHistoryHours != want.PrefilterMinHistoryHours {
 		t.Errorf("PrefilterMinHistoryHours: got %d want %d", PrefilterMinHistoryHours, want.PrefilterMinHistoryHours)
 	}
+	assertAlmostEqual(t, "PrefilterBidQuantile", PrefilterBidQuantile, want.PrefilterBidQuantile, epsArith)
 	if DefaultBuyLimit != want.DefaultBuyLimit {
 		t.Errorf("DefaultBuyLimit: got %d want %d", DefaultBuyLimit, want.DefaultBuyLimit)
 	}

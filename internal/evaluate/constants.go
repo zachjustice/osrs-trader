@@ -72,6 +72,21 @@ const (
 	// this, Prefilter falls back to the single-snapshot gate.
 	PrefilterMinHistoryHours = 24
 
+	// PrefilterBidQuantile is the volume-weighted bid quantile the
+	// multi-hour prefilter gate prices an hour at; the ask side prices at
+	// 1-PrefilterBidQuantile. This makes the gate ask the same question
+	// quoteAt/cleanLevel answers when it prices a live quote: a limit
+	// order sits and waits, so the tradeable level within an hour is a
+	// quantile of the hour's bid/ask buckets, not their volume-weighted
+	// average. Averaging collapses the intra-hour price dispersion the
+	// quoter actually harvests, and for high-volume items (runes, ores)
+	// the averaged hourly spread goes negative after tax even when a real
+	// quantile edge exists throughout the hour — see the package doc
+	// comment on hourGate/multiHourGate. 0.30 is the midpoint of QGrid,
+	// the same buy-side quantile grid the quoter's own q sweep centers
+	// on.
+	PrefilterBidQuantile = 0.30
+
 	// DefaultBuyLimit is the safe stand-in buy limit for an item whose
 	// mapping entry carries no `limit` field at all (~11% of items, mostly
 	// rare teleport scrolls/tablets) — a missing limit means "unknown", not

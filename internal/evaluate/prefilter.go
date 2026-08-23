@@ -52,11 +52,12 @@ type PrefilterItem struct {
 }
 
 // MarketStore is the subset of internal/store.Store's read surface
-// Prefilter needs: per-item, per-hour rolled-up (ask VWAP, bid VWAP,
-// volume) over a window, for the multi-hour persistence gate. *store.Store
-// satisfies this directly; tests can pass a fake.
+// Prefilter needs: per-item, per-hour rolled-up (ask VWAP, bid VWAP, ask
+// quantile, bid quantile, volume) over a window, for the multi-hour
+// persistence gate. *store.Store satisfies this directly; tests can pass a
+// fake.
 type MarketStore interface {
-	HourlyMetrics(startTS, endTS int64, itemIDs []int64) (map[int64][]store.HourlyMetric, error)
+	HourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float64) (map[int64][]store.HourlyMetric, error)
 }
 
 // hourGateResult is _hour_gate's return value: the hour's spread fraction,
@@ -67,14 +68,18 @@ type hourGateResult struct {
 	passes   bool
 }
 
-// hourGate evaluates one hour's VWAP levels against the prefilter gates.
-// high/low are the ask/bid VWAP for the hour (either may be nil, or zero,
-// when that side did not trade -- a zero VWAP is treated the same as no
-// VWAP at all). A one-sided or non-positive hour is untradeable and never
-// passes. Identical to the
-// single-snapshot prefilter's own gate (volume >= MinHourlyVolume,
-// edge-flow >= MinHourlyEdgeGP, net margin >= cfg.MinNetMargin), factored
-// out so it can be applied per hour to measure persistence.
+// hourGate evaluates one hour's ALREADY-PRICED levels against the
+// prefilter gates. high/low are whatever price each caller chose for that
+// hour's ask/bid — oneHourGate passes the wiki /1h VWAP, multiHourGate
+// passes a volume-weighted intra-hour quantile (see multiHourGate's doc
+// comment for why they differ) — hourGate itself is agnostic to which
+// statistic produced them. Either may be nil, or zero, when that side did
+// not trade (a zero price is treated the same as no price at all). A
+// one-sided or non-positive hour is untradeable and never passes. The gate
+// is: volume >= MinHourlyVolume, edge-flow >= MinHourlyEdgeGP, net margin
+// >= cfg.MinNetMargin — identical for both callers, and identical to the
+// single-snapshot prefilter's own gate, factored out so it can be applied
+// per hour to measure persistence.
 func hourGate(high, low *float64, vol float64, cfg *config.Config, taxRate float64) hourGateResult {
 	if high == nil || *high == 0 || low == nil || *low <= 0 {
 		return hourGateResult{0, 0, false}
@@ -95,8 +100,14 @@ type prefilterExtras struct {
 }
 
 // oneHourGate is the original single-snapshot gate: the live path (no
-// market store) and the thin-history fallback. ok is false if the item is
-// absent from oneHour or fails the gate.
+// market store) and the thin-history fallback. It prices the hour at the
+// wiki /1h endpoint's own avgHighPrice/avgLowPrice — an hourly VWAP, not a
+// quantile — because that endpoint reports only one average per side and
+// carries no intra-hour buckets to take a quantile of. This is a
+// deliberately weaker question than multiHourGate asks (see its doc
+// comment): oneHourGate exists for the case where there simply isn't
+// enough stored history to ask the stronger one. ok is false if the item
+// is absent from oneHour or fails the gate.
 func oneHourGate(itemID int64, oneHour map[int64]OneHourSnapshot, cfg *config.Config, taxRate float64) (prefilterExtras, bool) {
 	h, present := oneHour[itemID]
 	if !present {
@@ -113,19 +124,28 @@ func oneHourGate(itemID int64, oneHour map[int64]OneHourSnapshot, cfg *config.Co
 // multiHourGate is the persistence gate over a window of hourly rows read
 // from the market store. It keeps the item if it cleared the per-hour
 // gates in at least PrefilterPassFraction of the hours it has data for.
-// The returned extras (spread/vol/edge_flow) are medians over only the
-// PASSING hours, so MaxPrefilterItems's truncation ranks by representative
-// edge rather than being dragged toward the 0.0 values of failing hours;
-// the pass-fraction denominator still covers ALL rows. Callers only reach
-// this once len(rows) >= PrefilterMinHistoryHours, so rows is never empty;
-// and since PrefilterPassFraction > 0, this never returns ok=true with
-// zero passing hours, so the medians are never taken over an empty slice.
+// Each hour is priced at its AskQ/BidQ — the volume-weighted intra-hour
+// quantile at PrefilterBidQuantile/1-PrefilterBidQuantile, the same
+// statistic evaluate's own quoter (cleanLevel) takes off the cleaned 5m
+// series — rather than AskVWAP/BidVWAP. A limit order sits and waits
+// within the hour, so the tradeable edge is a quantile of the hour's
+// dispersion, not its volume-weighted average: averaging collapses that
+// dispersion, and for high-volume items (runes, ores) the averaged spread
+// goes negative after tax even in hours where a real quantile edge existed
+// throughout. The returned extras (spread/vol/edge_flow) are medians over
+// only the PASSING hours, so MaxPrefilterItems's truncation ranks by
+// representative edge rather than being dragged toward the 0.0 values of
+// failing hours; the pass-fraction denominator still covers ALL rows.
+// Callers only reach this once len(rows) >= PrefilterMinHistoryHours, so
+// rows is never empty; and since PrefilterPassFraction > 0, this never
+// returns ok=true with zero passing hours, so the medians are never taken
+// over an empty slice.
 func multiHourGate(rows []store.HourlyMetric, cfg *config.Config, taxRate float64) (prefilterExtras, bool) {
 	var passingEdgeFlows, passingVols, passingSpreads []float64
 	passes := 0
 	for _, r := range rows {
 		vol := float64(r.Volume)
-		res := hourGate(r.AskVWAP, r.BidVWAP, vol, cfg, taxRate)
+		res := hourGate(r.AskQ, r.BidQ, vol, cfg, taxRate)
 		if res.passes {
 			passingEdgeFlows = append(passingEdgeFlows, res.edgeFlow)
 			passingVols = append(passingVols, vol)
@@ -168,7 +188,7 @@ func Prefilter(mapping []MappingItem, oneHour map[int64]OneHourSnapshot, cfg *co
 	var hourly map[int64][]store.HourlyMetric
 	if hstore != nil {
 		start := int64(now) - int64(PrefilterWindowHours*3600)
-		h, err := hstore.HourlyMetrics(start, int64(now), nil)
+		h, err := hstore.HourlyMetrics(start, int64(now), nil, PrefilterBidQuantile)
 		if err != nil {
 			return nil, err
 		}

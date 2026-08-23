@@ -53,7 +53,14 @@ func waitForRunsRow(t *testing.T, journalPath string) {
 func TestWebSchedulerJournalsLiveTick(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
-	w.WriteRawConfig(t, "min_profit_per_slot: 0\nmin_net_margin: 0\n")
+	// n_slots is raised well above the fixture's gate-passing item count
+	// (the multi-hour quantile-spread prefilter now admits more items per
+	// CLAUDE.md's Change 1, so the default 8 slots would truncate
+	// /api/recommendations via AllocateLive's slot walk -- internal/
+	// evaluate/allocate.go -- before every gate-passing item got a slot,
+	// breaking the sugCount == len(items) equality below for a reason
+	// unrelated to what this test actually checks).
+	w.WriteRawConfig(t, "min_profit_per_slot: 0\nmin_net_margin: 0\nn_slots: 100\n")
 	w.SeedMarket(t, harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl"))
 	srv := w.StartServer(t, fw.BaseURL(), 1787273002.0, "--plugin-file", w.Path("no-such-plugin.json"))
 

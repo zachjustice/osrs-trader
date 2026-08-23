@@ -297,13 +297,19 @@ func TestRunShortlistGolden(t *testing.T) {
 // store-backed multi-hour persistence gate (`multiHourGate`) instead of
 // the thin single-snapshot fallback the unseeded golden above exercises.
 // This is the gate a real operator actually runs under (they always have at
-// least a week of collected history) -- and it admits a 5th item (Mind rune,
-// 558) that the fallback gate drops, changing the observable shortlist. A Go
+// least a week of collected history) -- and, since the intra-hour
+// quantile-spread prefilter pricing change (each hour priced by
+// volume-weighted AskQ/BidQ at PrefilterBidQuantile=0.30/0.70, matching
+// evaluate's cleanLevel quoter, instead of the hourly VWAP spread that
+// collapsed intra-hour dispersion), it admits many more high-volume
+// thin-margin items (runes, logs, scales, arrows) than the 1h fallback
+// gate, changing the observable shortlist from 4 items to 10 (the
+// shortlist_size cap; 12 items actually clear evaluate()'s filters). A Go
 // port that implements only the 1h gate passes TestRunShortlistGolden above
 // but fails here.
 func TestRunShortlistGoldenSeeded(t *testing.T) {
 	rows := harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl")
-	runGoldenCase(t, "testdata/golden/run_shortlist_seeded.json", runBaseCfg(), rows, "Prefilter: 52 items → 12")
+	runGoldenCase(t, "testdata/golden/run_shortlist_seeded.json", runBaseCfg(), rows, "Prefilter: 52 items → 29")
 }
 
 // TestRunPrefilterFallbackBelowHistoryFloor pins the multi-hour/1h fallback

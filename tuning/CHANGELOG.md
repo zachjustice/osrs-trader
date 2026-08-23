@@ -912,3 +912,97 @@ if `flip grade` later shows this cohort's fill rate diverging from the
 already-limited cohort, revisit `DEFAULT_BUY_LIMIT` (it only matters for items whose
 real, unknown limit is below their conservative flow — currently untestable since
 the true limit is unknown by definition).
+
+---
+
+## 2026-08-23 — Prefilter prices each hour at an intra-hour quantile spread, not the hourly VWAP spread (semantics 6 → 7)
+
+Trigger: operator question — would trading many low-margin, high-volume goods
+(revenant ether, 1gp-margin 10k-volume items) in fast ~10min cycles beat the
+current shortlist? Investigation showed the ranking metric was never the
+problem (`gp/slot-hr` is already a throughput metric, and Revenant ether
+already ranked #5), but that the prefilter and the quoter were asking two
+different questions, and the prefilter runs first.
+
+Root cause: `hourGate` priced each hour as `AskVWAP - BidVWAP - tax` — one
+volume-weighted average per side per hour. The quoter (`quoteAt` →
+`cleanLevel`) does not average: it takes a volume-weighted QUANTILE of the 5m
+bid prices and the complementary quantile of ask prices, because a limit order
+sits and waits inside the hour. Averaging collapses exactly the intra-hour
+dispersion the operator harvests. For high-volume items the averaged spread
+goes NEGATIVE after the 2% tax even when a real quantile edge exists all hour.
+Worked example, Death rune (560) at 2026-08-16 08:00 — VWAP: ask 197.25, bid
+194.63 → edge −1.33 (fails); quantile: ask(q=0.70) 198, bid(q=0.30) 193 → edge
++1.04 (passes). Across Death rune's 146 stored hours, 70 (48%) flip sign
+between the two measures.
+
+Change: `internal/store` — `HourlyMetric` gains `AskQ`/`BidQ` (volume-weighted
+intra-hour quantile per side, nil on a side with no volume, same nil rule the
+VWAP fields already followed). `HourlyMetrics` gains a trailing `bidQ`
+parameter. A volume-weighted quantile needs the individual 5m buckets, not
+their sums, so it cannot come from the old `GROUP BY item_id, hour` aggregate:
+the method now scans raw `five_minute` rows `ORDER BY item_id, ts` and rolls up
+to hours in Go via a new `hourAccum`, buffering at most one (item, hour)
+group's ≤12 buckets and flushing at each group boundary — the window is
+~3710 items × 168h × 12 buckets, so materializing it would be hundreds of MB.
+VWAP/Volume nil-semantics are reproduced exactly. The quantile reuses
+`estimators.VWQuantile` — the SAME function `cleanLevel` calls, which is the
+whole point; no second implementation. `internal/evaluate` — new
+`PrefilterBidQuantile = 0.30` (ask side 1−q = 0.70, the midpoint of `QGrid`);
+`multiHourGate` passes `r.AskQ`/`r.BidQ`. `oneHourGate` deliberately KEEPS
+VWAP: the wiki `/1h` endpoint reports one average per side and carries no
+intra-hour buckets to quantile, so the thin-history fallback necessarily asks
+the weaker question — documented in place rather than hidden. `hourGate`
+itself is unchanged arithmetic, now documented as agnostic to which statistic
+priced the hour. No threshold moved: `MinHourlyEdgeGP` (25,000),
+`PrefilterPassFraction` (0.5), `MaxPrefilterItems` (200) all held at their
+current values so this change is readable in isolation. No new config key
+(Rule 4).
+
+Semantics 6 → 7: no journaled column changed meaning, but the candidate
+population behind those columns did, substantially (see below), so pre/post
+rows grade in separate strata rather than blending the exact comparison this
+change exists to enable.
+
+Validation: `go vet ./...` clean; `go test ./internal/...` all packages pass
+(+ new `store` assertions on `AskQ`/`BidQ` hand-derived from VWQuantile's
+cumulative-weight rule; `PREFILTER_BID_QUANTILE` pinned in
+`testdata/constants.json`). No unit fixture's EXPECTED outcome changed — every
+fixture edit was a mechanical field/signature consequence. `e2e/` re-baselined
+deliberately: seeded golden `Prefilter: 52 items → 12` becomes `→ 29`, its
+shortlist 4 rows → 10 (Law rune, Soul rune, Yew logs, Nature rune, Zulrah's
+scales et al. admitted — exactly the thin/fast class); unseeded golden
+`run_shortlist.json` byte-identical (unseeded runs take the 1h fallback, which
+this change does not touch). `TestWebSchedulerJournalsLiveTick` needed
+`n_slots: 100`: its `sugCount == len(items)` equality compares journaled
+gate-passing rows against slot-capped `/api/recommendations`, and held only by
+the coincidence that gate-passing count never exceeded the default 8 — the
+assertion is unchanged, the confound removed.
+
+Market-wide effect on the real `market.db` (168h window, `min_net_margin: 0`):
+multi-hour gate admits **492 → 760** items; per-item pass fractions Death rune
+0.345→0.855, Nature rune 0.317→0.772, Blood rune 0.372→0.828, Chaos rune
+0.455→0.690, Adamant arrow 0.324→0.834, Coal 0.145→**0.503** (marginal), Rev
+ether 0.600→0.945. Live `flip run`: `passed` 98 → 106; Death rune enters at
+**#2 (80,607 gp/slot-hr)**, Chaos rune #18, Zulrah's scales #15.
+
+Supporting outcome evidence (`flip grade`, 414 suggestions / 49 runs, pre-change
+semantics 6, bucketed by price as a proxy for the thin/fast class): cheap
+(<500gp) n=45, fill 67%, realized/expected **1.32**, **69,027 gp/slot-hr**; mid
+n=50, 42%, 0.21, 56,446; expensive n=231, 35%, 0.37, 19,225. The cheap/fast
+tier is the only one that beats its own forecast and it carries ~3.6× the
+expensive tier's realized throughput — but n=45 is thin and price tier is a
+rough proxy, so this motivates the change without sizing its payoff.
+
+Watch: (1) `MaxPrefilterItems` = 200 is now much more binding — 760 items pass
+the gate and the rank-200 `edge_flow` cutoff rose 219,355 → **703,334** (3.2×).
+Truncation, not the gate, is now the real selector, and it ranks by
+`volume × margin`, which structurally favors high-volume items. Ten previously
+shortlisted gear items dropped out of the top 20; the two live runs are ~30min
+apart so market drift and truncation crowding cannot be fully separated from
+this pair alone — re-check with a controlled single-fetch comparison before
+concluding. (2) Coal at 0.503 sits a hair above `PrefilterPassFraction`; it
+will oscillate in and out. (3) Once semantics-7 rows age past
+`horizon + sell_window`, grade per semantics 7 to confirm the newly-admitted
+thin/fast cohort actually fills at the rate the cheap-tier evidence implies —
+that is the real test of this change, and it is not yet run.

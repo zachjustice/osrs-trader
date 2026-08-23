@@ -120,7 +120,7 @@ func TestHourlyMetrics(t *testing.T) {
 		t.Fatalf("InsertWindow: %v", err)
 	}
 
-	metrics, err := s.HourlyMetrics(3600, 3900, nil)
+	metrics, err := s.HourlyMetrics(3600, 3900, nil, 0.3)
 	if err != nil {
 		t.Fatalf("HourlyMetrics: %v", err)
 	}
@@ -141,6 +141,16 @@ func TestHourlyMetrics(t *testing.T) {
 	if h.Volume != 7 {
 		t.Errorf("expected Volume=7 (both sides summed), got %d", h.Volume)
 	}
+	// ask_q at 1-0.3=0.7: cumulative weight over sorted [100(w2), 110(w3)]
+	// is [0.4, 1.0]; first bucket >= 0.7 is the 110 bucket.
+	if h.AskQ == nil || *h.AskQ != 110 {
+		t.Errorf("expected AskQ=110, got %v", h.AskQ)
+	}
+	// bid_q at 0.3: only one observed bucket (90, w2), so any quantile
+	// resolves to it.
+	if h.BidQ == nil || *h.BidQ != 90 {
+		t.Errorf("expected BidQ=90, got %v", h.BidQ)
+	}
 }
 
 func TestHourlyMetricsNilSideWhenNoTrades(t *testing.T) {
@@ -150,13 +160,16 @@ func TestHourlyMetricsNilSideWhenNoTrades(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("InsertWindow: %v", err)
 	}
-	metrics, err := s.HourlyMetrics(3600, 3600, nil)
+	metrics, err := s.HourlyMetrics(3600, 3600, nil, 0.3)
 	if err != nil {
 		t.Fatalf("HourlyMetrics: %v", err)
 	}
 	h := metrics[2][0]
 	if h.BidVWAP != nil {
 		t.Errorf("expected a nil BidVWAP (no sell-side trades that hour), got %v", *h.BidVWAP)
+	}
+	if h.BidQ != nil {
+		t.Errorf("expected a nil BidQ (no sell-side trades that hour), got %v", *h.BidQ)
 	}
 }
 

@@ -21,7 +21,17 @@ const DefaultConfigPath = "config.yaml"
 // cliSemantics is bumped whenever a journaled column's *meaning* changes,
 // so journal rows from before and after grade under different calibration
 // strata rather than being silently blended together.
-const cliSemantics = 6
+//
+// 6 -> 7: the multi-hour prefilter gate now prices each hour at a
+// volume-weighted intra-hour quantile spread (AskQ/BidQ at
+// PrefilterBidQuantile) instead of the hourly VWAP spread. No journaled
+// column changed meaning, but the CANDIDATE POPULATION behind those columns
+// did, and substantially: the gate admits ~55% more items, skewed toward
+// high-volume thin-margin commodities the VWAP spread scored as edgeless.
+// Grading the newly-admitted items against pre-change rows would blend two
+// different populations in exactly the stratum we most need to read
+// cleanly, so they get their own.
+const cliSemantics = 7
 
 // commonFlags is the --config/--gold/--slots/--members(/--no-members)
 // quartet shared by `run` and `explain`.

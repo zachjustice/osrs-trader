@@ -36,6 +36,8 @@ import (
 	"path/filepath"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/zachjustice/osrs-trader/internal/estimators"
 )
 
 // BucketSeconds is the width of one five_minute row's time bucket.
@@ -126,10 +128,18 @@ type SeriesPoint struct {
 }
 
 // HourlyMetric is one item's one hour of rolled-up (ask_vwap, bid_vwap,
-// volume). A nil side means that side had no trades that hour.
+// ask_q, bid_q, volume). A nil side means that side had no trades that
+// hour.
+//
+// AskQ/BidQ are the volume-weighted intra-hour quantile prices (see
+// HourlyMetrics), the same statistic evaluate.cleanLevel takes off the
+// cleaned 5m series when it prices a live quote. AskVWAP/BidVWAP remain the
+// plain volume-weighted average for that side over the hour, unchanged.
 type HourlyMetric struct {
 	AskVWAP *float64
 	BidVWAP *float64
+	AskQ    *float64
+	BidQ    *float64
 	Volume  int64
 }
 
@@ -262,18 +272,27 @@ func (s *Store) LoadAllSeries(itemIDs []int64, startTS, endTS *int64) (map[int64
 // persistence over a window of recent hours instead of one live 1h wiki
 // snapshot. The VWAP per side is Σ(price·vol)/Σ(vol) over the hour's
 // buckets (a side with no trades that hour yields a nil AskVWAP/BidVWAP);
-// Volume is both sides summed. The 5m -> 1h aggregation runs in SQL so the
-// whole market's window is one grouped scan, not thousands of per-item
-// rollups in Go. Only hours that actually have data appear — the caller
-// counts them as the item's history depth and falls back to the live 1h
-// gate below its own minimum-history floor.
-func (s *Store) HourlyMetrics(startTS, endTS int64, itemIDs []int64) (map[int64][]HourlyMetric, error) {
-	query := `SELECT item_id,
-			ts - (ts % 3600) AS hour,
-			SUM(high_price_volume) AS hv,
-			SUM(low_price_volume) AS lv,
-			SUM(avg_high_price * high_price_volume) AS hp_wsum,
-			SUM(avg_low_price * low_price_volume) AS lp_wsum
+// Volume is both sides summed. AskQ/BidQ are the volume-weighted intra-hour
+// quantile at bidQ (bid side) / 1-bidQ (ask side) — see the HourlyMetric
+// doc comment for why the prefilter gate wants this alongside the VWAP.
+//
+// The aggregation used to run entirely in SQL (one GROUP BY item_id, hour
+// scan). A volume-weighted quantile needs the individual 5-minute buckets,
+// not just their sum and weighted sum, so it cannot be produced by that
+// GROUP BY at all — this method now selects the raw five_minute rows for
+// the window, ordered by (item_id, ts), and rolls them up to hours itself
+// while streaming. The window here is large (~3710 items x 168 hours x 12
+// buckets), so the rollup buffers at most one (item, hour) group's buckets
+// (at most 12) at a time and emits a completed HourlyMetric as soon as the
+// group closes, rather than materializing the whole result set — holding
+// it all in memory at once would be hundreds of MB. Only hours that
+// actually have data appear — the caller counts them as the item's history
+// depth and falls back to the live 1h gate below its own minimum-history
+// floor.
+func (s *Store) HourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float64) (map[int64][]HourlyMetric, error) {
+	askQ := 1 - bidQ
+
+	query := `SELECT item_id, ts, avg_high_price, avg_low_price, high_price_volume, low_price_volume
 		FROM five_minute
 		WHERE ts BETWEEN ? AND ?`
 	args := []any{startTS, endTS}
@@ -283,7 +302,7 @@ func (s *Store) HourlyMetrics(startTS, endTS int64, itemIDs []int64) (map[int64]
 			args = append(args, id)
 		}
 	}
-	query += " GROUP BY item_id, hour ORDER BY item_id ASC, hour ASC"
+	query += " ORDER BY item_id ASC, ts ASC"
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
@@ -292,27 +311,94 @@ func (s *Store) HourlyMetrics(startTS, endTS int64, itemIDs []int64) (map[int64]
 	defer rows.Close()
 
 	out := make(map[int64][]HourlyMetric)
+
+	var acc hourAccum
+	var curItem, curHour int64
+	haveGroup := false
+
+	flush := func() {
+		if !haveGroup {
+			return
+		}
+		out[curItem] = append(out[curItem], acc.metric(askQ, bidQ))
+	}
+
 	for rows.Next() {
-		var itemID, hour int64
-		var hv, lv sql.NullInt64
-		var hpWSum, lpWSum sql.NullFloat64
-		if err := rows.Scan(&itemID, &hour, &hv, &lv, &hpWSum, &lpWSum); err != nil {
+		var itemID, ts int64
+		var avgHigh, avgLow sql.NullInt64
+		var hv, lv int64
+		if err := rows.Scan(&itemID, &ts, &avgHigh, &avgLow, &hv, &lv); err != nil {
 			return nil, fmt.Errorf("store: scan hourly_metrics row: %w", err)
 		}
-		hvVal := hv.Int64
-		lvVal := lv.Int64
-		var high, low *float64
-		if hvVal != 0 && hpWSum.Valid {
-			v := hpWSum.Float64 / float64(hvVal)
-			high = &v
+		hour := ts - (ts % 3600)
+		if !haveGroup || itemID != curItem || hour != curHour {
+			flush()
+			curItem, curHour = itemID, hour
+			haveGroup = true
+			acc = hourAccum{}
 		}
-		if lvVal != 0 && lpWSum.Valid {
-			v := lpWSum.Float64 / float64(lvVal)
-			low = &v
-		}
-		out[itemID] = append(out[itemID], HourlyMetric{AskVWAP: high, BidVWAP: low, Volume: hvVal + lvVal})
+		acc.add(avgHigh, avgLow, hv, lv)
 	}
+	flush()
 	return out, rows.Err()
+}
+
+// hourAccum accumulates one (item, hour) group's five_minute buckets for
+// HourlyMetrics' streaming rollup: enough to reproduce the VWAP the old SQL
+// GROUP BY computed, plus the observed (price present, volume >= 1)
+// price/weight pairs a volume-weighted quantile needs.
+type hourAccum struct {
+	askVolTotal, bidVolTotal int64
+	askWSum, bidWSum         float64
+	askAnyPrice, bidAnyPrice bool
+	askPrices, askWeights    []float64
+	bidPrices, bidWeights    []float64
+}
+
+func (a *hourAccum) add(avgHigh, avgLow sql.NullInt64, hv, lv int64) {
+	a.askVolTotal += hv
+	a.bidVolTotal += lv
+	if avgHigh.Valid {
+		a.askAnyPrice = true
+		a.askWSum += float64(avgHigh.Int64) * float64(hv)
+		if hv >= 1 {
+			a.askPrices = append(a.askPrices, float64(avgHigh.Int64))
+			a.askWeights = append(a.askWeights, float64(hv))
+		}
+	}
+	if avgLow.Valid {
+		a.bidAnyPrice = true
+		a.bidWSum += float64(avgLow.Int64) * float64(lv)
+		if lv >= 1 {
+			a.bidPrices = append(a.bidPrices, float64(avgLow.Int64))
+			a.bidWeights = append(a.bidWeights, float64(lv))
+		}
+	}
+}
+
+func (a *hourAccum) metric(askQ, bidQ float64) HourlyMetric {
+	var high, low, highQ, lowQ *float64
+	if a.askVolTotal != 0 && a.askAnyPrice {
+		v := a.askWSum / float64(a.askVolTotal)
+		high = &v
+	}
+	if a.bidVolTotal != 0 && a.bidAnyPrice {
+		v := a.bidWSum / float64(a.bidVolTotal)
+		low = &v
+	}
+	if len(a.askPrices) > 0 {
+		v := estimators.VWQuantile(a.askPrices, a.askWeights, askQ)
+		highQ = &v
+	}
+	if len(a.bidPrices) > 0 {
+		v := estimators.VWQuantile(a.bidPrices, a.bidWeights, bidQ)
+		lowQ = &v
+	}
+	return HourlyMetric{
+		AskVWAP: high, BidVWAP: low,
+		AskQ: highQ, BidQ: lowQ,
+		Volume: a.askVolTotal + a.bidVolTotal,
+	}
 }
 
 // TopItemsByVolume returns the n item IDs with the highest summed volume

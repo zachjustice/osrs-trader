@@ -142,7 +142,16 @@ func TestGateSelectionParity(t *testing.T) {
 			case "multi_hour":
 				rows := make([]store.HourlyMetric, len(c.Input.Rows))
 				for i, r := range c.Input.Rows {
-					rows[i] = store.HourlyMetric{AskVWAP: r[0], BidVWAP: r[1], Volume: int64(*r[2])}
+					// multiHourGate reads AskQ/BidQ, not AskVWAP/BidVWAP;
+					// the fixture's [high, low, vol] triples feed straight
+					// into hourGate's high/low regardless of which
+					// HourlyMetric field they arrive in, so the same
+					// values populate both here.
+					rows[i] = store.HourlyMetric{
+						AskVWAP: r[0], BidVWAP: r[1],
+						AskQ: r[0], BidQ: r[1],
+						Volume: int64(*r[2]),
+					}
 				}
 				extras, ok := multiHourGate(rows, cfg, taxes.TaxRate)
 				assertGateResult(t, ok, extras, c.Output)
@@ -205,7 +214,7 @@ type fakeStore struct {
 	hourly map[int64][]store.HourlyMetric
 }
 
-func (f fakeStore) HourlyMetrics(startTS, endTS int64, itemIDs []int64) (map[int64][]store.HourlyMetric, error) {
+func (f fakeStore) HourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float64) (map[int64][]store.HourlyMetric, error) {
 	return f.hourly, nil
 }
 
@@ -241,7 +250,11 @@ func TestPrefilterFullParity(t *testing.T) {
 					rows := make([]store.HourlyMetric, *c.Input.HistoryHours)
 					for i := range rows {
 						high, low := 200.0, 100.0
-						rows[i] = store.HourlyMetric{AskVWAP: &high, BidVWAP: &low, Volume: 1000}
+						// multiHourGate reads AskQ/BidQ; set them alongside
+						// AskVWAP/BidVWAP so this synthetic history clears
+						// the gate the same way real quantile-priced rows
+						// would.
+						rows[i] = store.HourlyMetric{AskVWAP: &high, BidVWAP: &low, AskQ: &high, BidQ: &low, Volume: 1000}
 					}
 					hourly[m.ID] = rows
 				}
