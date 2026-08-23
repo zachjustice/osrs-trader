@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -912,5 +913,315 @@ func TestRefreshLiveBudgetCannotPublishOverANewerTick(t *testing.T) {
 	if ids := shortlistItemIDs(t, s); len(ids) != 1 || ids[0] != 554 {
 		t.Errorf("item ids = %v, want [554]: a budget refresh that started before "+
 			"the newer tick published the previous run's items over it", ids)
+	}
+}
+
+// -- GET /api/recommendations ------------------------------------------------
+
+// pickFor builds a minimal pickWithEval for a given item id, for testing
+// filterEvaluated directly without going through a full evaluate.Evaluation.
+func pickFor(itemID int64) pickWithEval {
+	return evaluate.Pick{Eval: evaluate.Evaluation{Item: evaluate.ItemMeta{ID: itemID}}}
+}
+
+func TestFilterEvaluatedRemovesExcludedItems(t *testing.T) {
+	passed := []pickWithEval{pickFor(1), pickFor(2), pickFor(3)}
+	got := filterEvaluated(passed, map[int64]bool{2: true})
+	if len(got) != 2 || got[0].Item.ID != 1 || got[1].Item.ID != 3 {
+		t.Fatalf("filterEvaluated = %+v, want items [1, 3]", got)
+	}
+}
+
+func TestFilterEvaluatedNoExclusionsReturnsEverything(t *testing.T) {
+	passed := []pickWithEval{pickFor(1), pickFor(2)}
+	got := filterEvaluated(passed, map[int64]bool{})
+	if len(got) != 2 {
+		t.Fatalf("filterEvaluated = %+v, want both items unfiltered", got)
+	}
+}
+
+// TestFilterEvaluatedEmptyGuardKeepsFullSet pins Change 2's guard: if
+// skip+holding would remove every evaluated item, the filter is ignored
+// entirely rather than returning an empty portfolio -- an empty panel is
+// worse than a repeated suggestion.
+func TestFilterEvaluatedEmptyGuardKeepsFullSet(t *testing.T) {
+	passed := []pickWithEval{pickFor(1), pickFor(2)}
+	got := filterEvaluated(passed, map[int64]bool{1: true, 2: true})
+	if len(got) != 2 {
+		t.Fatalf("filterEvaluated with every item excluded = %+v, want the full unfiltered set", got)
+	}
+}
+
+func TestFilterEvaluatedEmptyGuardIsNoOpOnAlreadyEmptyInput(t *testing.T) {
+	got := filterEvaluated(nil, map[int64]bool{1: true})
+	if len(got) != 0 {
+		t.Fatalf("filterEvaluated(nil, ...) = %+v, want empty (nothing to fall back to)", got)
+	}
+}
+
+func TestRecommendationsWithoutHooksIs503(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/recommendations?gold=1000", nil))
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503, body=%s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestRecommendationsRequiresGold(t *testing.T) {
+	ev := makeEval(561, "Nature rune", 18000, 145, 149, 100)
+	hooks := &fakeHooks{
+		remainingGold:  50_000_000,
+		remainingSlots: 8,
+		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
+		pipelineEvals:  []evaluate.Evaluation{ev},
+		pipelinePicks:  []evaluate.Pick{{Eval: ev, Quote: *ev.Best}},
+	}
+	cfg := config.Default()
+	s := newTestServer(t, hooks, &cfg)
+	if err := s.RunPipelineTick(context.Background()); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+
+	for _, query := range []string{"/api/recommendations", "/api/recommendations?gold=not-a-number", "/api/recommendations?gold=-5"} {
+		rr := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, query, nil))
+		if rr.Code != http.StatusUnprocessableEntity {
+			t.Errorf("GET %s: status = %d, want 422 (gold missing/invalid must never be guessed), body=%s",
+				query, rr.Code, rr.Body.String())
+		}
+	}
+}
+
+// getRecommendations issues a GET against /api/recommendations+query and
+// decodes the response body as a liveShortlistState-shaped map.
+func getRecommendations(t *testing.T, s *Server, query string) map[string]any {
+	t.Helper()
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/recommendations"+query, nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/recommendations%s: status=%d body=%s", query, rr.Code, rr.Body.String())
+	}
+	return decode[map[string]any](t, rr.Body.Bytes())
+}
+
+func recommendationItems(t *testing.T, s *Server, query string) []map[string]any {
+	t.Helper()
+	got := getRecommendations(t, s, query)
+	rawItems, ok := got["items"].([]any)
+	if !ok {
+		t.Fatalf("items is not an array (or is null): %+v", got)
+	}
+	out := make([]map[string]any, len(rawItems))
+	for i, it := range rawItems {
+		out[i] = it.(map[string]any)
+	}
+	return out
+}
+
+// twoItemPipeline builds a two-item evaluated set where item 561 (Nature
+// rune) scores far above item 554 (Fire rune), so item 561 ranks first by
+// default. Both items pass every evaluate() gate.
+func twoItemPipeline() (evaluate.Evaluation, evaluate.Evaluation) {
+	ev1 := makeEval(561, "Nature rune", 18000, 145, 149, 11929)
+	ev2 := makeEval(554, "Fire rune", 25000, 4, 5, 5319)
+	return ev1, ev2
+}
+
+func TestRecommendationsGoldGrowthIncreasesQty(t *testing.T) {
+	ev, _ := twoItemPipeline()
+	hooks := &fakeHooks{
+		remainingGold:  50_000_000,
+		remainingSlots: 8,
+		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
+		pipelineEvals:  []evaluate.Evaluation{ev},
+		pipelinePicks:  []evaluate.Pick{{Eval: ev, Quote: *ev.Best}},
+	}
+	cfg := config.Default()
+	cfg.MinProfitPerSlot = 0
+	s := newTestServer(t, hooks, &cfg)
+	if err := s.RunPipelineTick(context.Background()); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+
+	small := recommendationItems(t, s, "?gold=10000")
+	large := recommendationItems(t, s, "?gold=5000000")
+	if len(small) != 1 || len(large) != 1 {
+		t.Fatalf("expected 1 item back in both responses, got small=%+v large=%+v", small, large)
+	}
+	smallQty, _ := small[0]["qty"].(float64)
+	largeQty, _ := large[0]["qty"].(float64)
+	if !(largeQty > smallQty) {
+		t.Errorf("qty did not grow with gold: small-gold qty=%v, large-gold qty=%v", smallQty, largeQty)
+	}
+}
+
+// TestRecommendationsSkipMovesNextItemUp exercises Change 2's core promise:
+// removing the top-ranked item from the evaluated set before allocation
+// lets the next item claim the freed gold, so its size can only grow, not
+// shrink.
+func TestRecommendationsSkipMovesNextItemUp(t *testing.T) {
+	ev1, ev2 := twoItemPipeline()
+	// Gold covers item 561 in full (145*11929=1,729,705) plus a small
+	// remainder -- not enough to also cover item 554 in full
+	// (4*5319=21,276) unless 561 is skipped and frees the whole budget.
+	const gold = 1_739_705
+	hooks := &fakeHooks{
+		remainingGold:  50_000_000,
+		remainingSlots: 8,
+		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
+		pipelineEvals:  []evaluate.Evaluation{ev1, ev2},
+		pipelinePicks:  []evaluate.Pick{{Eval: ev1, Quote: *ev1.Best}, {Eval: ev2, Quote: *ev2.Best}},
+	}
+	cfg := config.Default()
+	cfg.MinProfitPerSlot = 0
+	s := newTestServer(t, hooks, &cfg)
+	if err := s.RunPipelineTick(context.Background()); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+
+	before := recommendationItems(t, s, fmt.Sprintf("?gold=%d", gold))
+	if len(before) != 2 {
+		t.Fatalf("expected both items back before any skip, got %+v", before)
+	}
+	if id, _ := before[0]["item_id"].(float64); int64(id) != 561 {
+		t.Fatalf("expected item 561 ranked first, got %+v", before[0])
+	}
+	if id, _ := before[1]["item_id"].(float64); int64(id) != 554 {
+		t.Fatalf("expected item 554 ranked second, got %+v", before[1])
+	}
+	secondQtyBefore, _ := before[1]["qty"].(float64)
+
+	after := recommendationItems(t, s, fmt.Sprintf("?gold=%d&skip=561", gold))
+	if len(after) != 1 {
+		t.Fatalf("expected only item 554 back once 561 is skipped, got %+v", after)
+	}
+	if id, _ := after[0]["item_id"].(float64); int64(id) != 554 {
+		t.Fatalf("expected item 554 to move to the front, got %+v", after[0])
+	}
+	afterQty, _ := after[0]["qty"].(float64)
+	if afterQty < secondQtyBefore {
+		t.Errorf("item 554's qty shrank after freeing 561's budget: before=%v, after=%v", secondQtyBefore, afterQty)
+	}
+}
+
+// TestRecommendationsEmptyGuardWhenAllSkipped exercises the same guard as
+// TestFilterEvaluatedEmptyGuardKeepsFullSet, but end-to-end through the
+// HTTP handler: skipping every returned item must not produce an empty
+// response.
+func TestRecommendationsEmptyGuardWhenAllSkipped(t *testing.T) {
+	ev1, ev2 := twoItemPipeline()
+	hooks := &fakeHooks{
+		remainingGold:  50_000_000,
+		remainingSlots: 8,
+		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
+		pipelineEvals:  []evaluate.Evaluation{ev1, ev2},
+		pipelinePicks:  []evaluate.Pick{{Eval: ev1, Quote: *ev1.Best}, {Eval: ev2, Quote: *ev2.Best}},
+	}
+	cfg := config.Default()
+	cfg.MinProfitPerSlot = 0
+	s := newTestServer(t, hooks, &cfg)
+	if err := s.RunPipelineTick(context.Background()); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+
+	items := recommendationItems(t, s, "?gold=5000000&skip=561,554")
+	if len(items) == 0 {
+		t.Fatal("response was empty after skipping every returned item; the empty-panel guard must fall back to the full set")
+	}
+}
+
+// TestRecommendationsHoldingExcludesLikeSkip pins that `holding` behaves
+// exactly like `skip` for filtering purposes -- the plugin sends
+// already-buying items there instead of hiding them client-side.
+func TestRecommendationsHoldingExcludesLikeSkip(t *testing.T) {
+	ev1, ev2 := twoItemPipeline()
+	hooks := &fakeHooks{
+		remainingGold:  50_000_000,
+		remainingSlots: 8,
+		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
+		pipelineEvals:  []evaluate.Evaluation{ev1, ev2},
+		pipelinePicks:  []evaluate.Pick{{Eval: ev1, Quote: *ev1.Best}, {Eval: ev2, Quote: *ev2.Best}},
+	}
+	cfg := config.Default()
+	cfg.MinProfitPerSlot = 0
+	s := newTestServer(t, hooks, &cfg)
+	if err := s.RunPipelineTick(context.Background()); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+
+	items := recommendationItems(t, s, "?gold=5000000&holding=561")
+	if len(items) != 1 {
+		t.Fatalf("expected only item 554 back once 561 is held, got %+v", items)
+	}
+	if id, _ := items[0]["item_id"].(float64); int64(id) != 554 {
+		t.Fatalf("expected item 554, got %+v", items[0])
+	}
+}
+
+// TestRecommendationsDefaultSlotsFromLiveRemaining pins that an absent
+// `slots` query param falls back to the slot count Hooks.LiveRemaining
+// derives from open offers, not a guessed or hardcoded value.
+func TestRecommendationsDefaultSlotsFromLiveRemaining(t *testing.T) {
+	ev, _ := twoItemPipeline()
+	hooks := &fakeHooks{
+		remainingGold:  50_000_000,
+		remainingSlots: 0, // no free slots
+		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 8},
+		pipelineEvals:  []evaluate.Evaluation{ev},
+		pipelinePicks:  []evaluate.Pick{{Eval: ev, Quote: *ev.Best}},
+	}
+	cfg := config.Default()
+	cfg.MinProfitPerSlot = 0
+	s := newTestServer(t, hooks, &cfg)
+	if err := s.RunPipelineTick(context.Background()); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+
+	items := recommendationItems(t, s, "?gold=5000000")
+	if len(items) != 0 {
+		t.Fatalf("expected no items with 0 free slots (the LiveRemaining default), got %+v", items)
+	}
+
+	items = recommendationItems(t, s, "?gold=5000000&slots=1")
+	if len(items) != 1 {
+		t.Fatalf("expected 1 item once slots=1 overrides the default, got %+v", items)
+	}
+}
+
+// TestRecommendationsRunIDMatchesCachedTick pins that run_id/generated_at
+// come from the cached tick state (the last scheduler tick), not something
+// derived fresh per request -- so the caller can see how old the scores
+// are, per the endpoint's own doc comment.
+func TestRecommendationsRunIDMatchesCachedTick(t *testing.T) {
+	ev, _ := twoItemPipeline()
+	hooks := &fakeHooks{
+		remainingGold:  50_000_000,
+		remainingSlots: 8,
+		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
+		pipelineEvals:  []evaluate.Evaluation{ev},
+		pipelinePicks:  []evaluate.Pick{{Eval: ev, Quote: *ev.Best}},
+	}
+	cfg := config.Default()
+	cfg.MinProfitPerSlot = 0
+	s := newTestServer(t, hooks, &cfg)
+	if err := s.RunPipelineTick(context.Background()); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+
+	shortlist := decode[map[string]any](t, func() []byte {
+		rr := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/live-shortlist", nil))
+		return rr.Body.Bytes()
+	}())
+	recs := getRecommendations(t, s, "?gold=5000000")
+	if recs["run_id"] == nil {
+		t.Fatal("expected run_id to be populated after a tick")
+	}
+	if recs["run_id"] != shortlist["run_id"] {
+		t.Errorf("run_id = %v, want the cached tick's run_id %v", recs["run_id"], shortlist["run_id"])
+	}
+	if recs["generated_at"] != shortlist["generated_at"] {
+		t.Errorf("generated_at = %v, want the cached tick's generated_at %v", recs["generated_at"], shortlist["generated_at"])
 	}
 }

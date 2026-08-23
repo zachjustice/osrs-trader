@@ -149,6 +149,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/tax-config", s.handleTaxConfig)
 	s.mux.HandleFunc("GET /api/last-buy/{item_id}", s.handleLastBuy)
 	s.mux.HandleFunc("GET /api/live-shortlist", s.handleLiveShortlist)
+	s.mux.HandleFunc("GET /api/recommendations", s.handleRecommendations)
 	s.mux.HandleFunc("GET /api/quote/{item_id}", s.handleQuote)
 	s.mux.HandleFunc("POST /api/import", s.handleImport)
 	s.mux.HandleFunc("POST /api/gold", s.handlePushGold)
