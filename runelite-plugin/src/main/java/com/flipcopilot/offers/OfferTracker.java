@@ -420,6 +420,10 @@ public class OfferTracker
 		record.id = offer.getItemId();
 		record.buy = isBuy(state);
 		record.price = offer.getPrice();
+		// The gold actually moved so far, as opposed to `price` (what the
+		// operator typed) -- the GE can fill a buy below the typed price and
+		// refund the difference. See OfferRecord.spent's doc comment.
+		record.spent = offer.getSpent();
 		record.qtyFilled = offer.getQuantitySold();
 		record.qtyTotal = offer.getTotalQuantity();
 		record.slot = slot;

@@ -50,7 +50,7 @@ func (s *Server) loadOffersAndOverrides() ([]matching.OfferRow, map[string]struc
 		out = append(out, matching.OfferRow{
 			UUID: o.UUID, ItemID: int(o.ItemID), ItemName: o.ItemName, IsBuy: o.IsBuy,
 			Price: o.Price, QtyFilled: o.QtyFilled, State: o.State,
-			CompletedAtMs: o.CompletedAtMs, PostedAtMs: o.PostedAtMs,
+			CompletedAtMs: o.CompletedAtMs, PostedAtMs: o.PostedAtMs, Spent: o.Spent,
 		})
 	}
 	return out, notFlip, forceFlip, nil

@@ -14,8 +14,8 @@ import org.junit.rules.TemporaryFolder;
 
 /**
  * Verifies OfferHistoryFile's JSON round-trips into the exact
- * trades[]/h.sO[] shape flip/tradelog/offers.py:parse_plugin_json expects
- * (abbreviated keys b/p/t/cQIT/tQIT/s/st/tradeStartedAt), and that writes
+ * trades[]/h.sO[] shape internal/tradelog/offers's Go parser expects
+ * (abbreviated keys b/p/sp/t/cQIT/tQIT/s/st/tradeStartedAt), and that writes
  * are readable back losslessly. No live RuneLite client needed.
  */
 public class OfferHistoryFileTest
@@ -120,6 +120,7 @@ public class OfferHistoryFileTest
 		record.id = 554;
 		record.buy = true;
 		record.price = 5;
+		record.spent = 3;
 		record.qtyFilled = 100;
 		record.qtyTotal = 1000;
 		record.slot = 0;
@@ -133,6 +134,7 @@ public class OfferHistoryFileTest
 		assertTrue("expected abbreviated key \"b\" in JSON: " + raw, raw.contains("\"b\":"));
 		assertTrue("expected abbreviated key \"cQIT\" in JSON: " + raw, raw.contains("\"cQIT\":"));
 		assertTrue("expected abbreviated key \"sO\" in JSON: " + raw, raw.contains("\"sO\":"));
+		assertTrue("expected abbreviated key \"sp\" in JSON: " + raw, raw.contains("\"sp\":"));
 
 		OfferHistoryFile.PluginJson reloaded = file.load(path);
 		assertEquals(1, reloaded.trades.size());
@@ -142,11 +144,36 @@ public class OfferHistoryFileTest
 		assertEquals("abc-123", reloadedRecord.uuid);
 		assertEquals(true, reloadedRecord.buy);
 		assertEquals(5, reloadedRecord.price);
+		assertEquals(3, reloadedRecord.spent);
 		assertEquals(100, reloadedRecord.qtyFilled);
 		assertEquals(1000, reloadedRecord.qtyTotal);
 		assertEquals("BUYING", reloadedRecord.state);
 		assertEquals(Long.valueOf(1000L), reloadedRecord.tradeStartedAt);
 		assertNull(reloadedRecord.completedAtMs);
+	}
+
+	@Test
+	public void loadFileWithNoSpentKeyDefaultsToZero() throws IOException
+	{
+		// Pins backward compatibility: a trades.json written by a plugin
+		// build before "sp" existed has no such key at all. Gson must not
+		// fail to parse it, and the field should read as the Java default
+		// (0) -- it's the Go-side parser (internal/tradelog/offers), not
+		// this file, that is responsible for distinguishing "no sp key" from
+		// "sp is genuinely 0".
+		OfferHistoryFile file = new OfferHistoryFile();
+		Path path = tmp.getRoot().toPath().resolve("trades.json");
+		String withoutSpent = "{\"trades\":[{\"id\":554,\"name\":\"Fire rune\",\"h\":{\"sO\":["
+			+ "{\"uuid\":\"abc-123\",\"id\":554,\"b\":true,\"p\":5,\"cQIT\":100,\"tQIT\":1000,\"s\":0,\"st\":\"BUYING\",\"tradeStartedAt\":1000}"
+			+ "]}}]}";
+		Files.write(path, withoutSpent.getBytes(StandardCharsets.UTF_8));
+
+		OfferHistoryFile.PluginJson model = file.load(path);
+
+		assertEquals(1, model.trades.size());
+		OfferHistoryFile.OfferRecord record = model.trades.get(0).h.offers.get(0);
+		assertEquals("abc-123", record.uuid);
+		assertEquals(0, record.spent);
 	}
 
 	@Test

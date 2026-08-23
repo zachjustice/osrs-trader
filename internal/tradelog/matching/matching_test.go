@@ -44,6 +44,10 @@ func withPosted(ms int64) func(*OfferRow) {
 	return func(o *OfferRow) { v := ms; o.PostedAtMs = &v }
 }
 
+func withSpent(v int64) func(*OfferRow) {
+	return func(o *OfferRow) { o.Spent = int64p(v) }
+}
+
 func int64p(v int64) *int64 { return &v }
 
 // -- GE tax --------------------------------------------------------------
@@ -922,5 +926,73 @@ func TestBuildTimeseriesUnknownCompletionExcludedButReported(t *testing.T) {
 	}
 	if want := int64(200*3) - SellTaxPerUnit(200, 2)*3; ts.UnrecognizedIncome != want {
 		t.Errorf("unrecognized_income = %d, want %d", ts.UnrecognizedIncome, want)
+	}
+}
+
+// -- fill price (Change 6: spent vs. offer price) -------------------------
+
+// TestFillPriceUsedOverOfferPriceWhenSpentPresent pins Change 6: the GE
+// fills a buy at the offer price or below and refunds the difference, so
+// the real cost (Spent) can differ from the typed offer Price. A lot whose
+// buy fill carries Spent must compute BuyPrice -- and therefore Profit --
+// from Spent/QtyFilled, not from the raw offer Price. SellPrice is
+// unchanged (no Spent on the sell side) so this isolates the buy side.
+func TestFillPriceUsedOverOfferPriceWhenSpentPresent(t *testing.T) {
+	withoutSpent := []OfferRow{
+		offerRow("b1", true, 100, 10, "BOUGHT", 1000),
+		offerRow("s1", false, 150, 10, "SOLD", 2000),
+	}
+	rWithout := MatchOffers(withoutSpent, nil, nil, DefaultTaxRules)
+	if len(rWithout.Lots) != 1 {
+		t.Fatalf("len(lots) = %d, want 1", len(rWithout.Lots))
+	}
+	lotWithout := rWithout.Lots[0]
+	if lotWithout.BuyPrice != 100 {
+		t.Fatalf("buy_price without spent = %d, want 100 (offer price)", lotWithout.BuyPrice)
+	}
+
+	// The buy filled at an average of 80/unit (spent=800 for qty=10), well
+	// below the typed offer price of 100 -- the GE refunded the difference.
+	withSpentOffers := []OfferRow{
+		offerRow("b2", true, 100, 10, "BOUGHT", 1000, withSpent(800)),
+		offerRow("s2", false, 150, 10, "SOLD", 2000),
+	}
+	rWith := MatchOffers(withSpentOffers, nil, nil, DefaultTaxRules)
+	if len(rWith.Lots) != 1 {
+		t.Fatalf("len(lots) = %d, want 1", len(rWith.Lots))
+	}
+	lotWith := rWith.Lots[0]
+	if lotWith.BuyPrice != 80 {
+		t.Fatalf("buy_price with spent=800 qty_filled=10 = %d, want 80 (spent/qty_filled)", lotWith.BuyPrice)
+	}
+	if lotWith.BuyCost() != 800 {
+		t.Errorf("buy_cost = %d, want 800", lotWith.BuyCost())
+	}
+	if lotWith.Profit() <= lotWithout.Profit() {
+		t.Errorf("a cheaper real fill price should raise profit: with_spent=%d without_spent=%d",
+			lotWith.Profit(), lotWithout.Profit())
+	}
+}
+
+// TestFillPriceFallsBackToPriceWhenSpentAbsent pins the "old row" /
+// not-yet-filled case: a row imported before Spent existed (or an offer
+// with a zero fill) must behave exactly as it did before this field was
+// added.
+func TestFillPriceFallsBackToPriceWhenSpentAbsent(t *testing.T) {
+	o := offerRow("b1", true, 100, 10, "BOUGHT", 1000)
+	if got := o.FillPrice(); got != 100 {
+		t.Errorf("FillPrice() with no Spent = %v, want 100 (Price)", got)
+	}
+}
+
+// TestFillPriceGuardsZeroQtyFilled pins the divide-by-zero guard: a Spent
+// value paired with QtyFilled==0 must fall back to Price rather than divide
+// by zero. Exercised directly against OfferRow.FillPrice() -- not reachable
+// through MatchOffers itself, since isParticipating already drops every
+// QtyFilled==0 row before a Fill is ever built.
+func TestFillPriceGuardsZeroQtyFilled(t *testing.T) {
+	o := offerRow("b1", true, 100, 0, "CANCELLED_BUY", 1000, withSpent(0))
+	if got := o.FillPrice(); got != 100 {
+		t.Errorf("FillPrice() with qty_filled=0 = %v, want 100 (fall back to Price)", got)
 	}
 }

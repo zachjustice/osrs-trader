@@ -27,6 +27,14 @@
 // of journal.Open does) before opening its own connection to run its own
 // queries against those tables.
 //
+// "sp" (Spent) is an optional/nullable addition to that key alphabet: the
+// gold GrandExchangeOffer.getSpent() reports as actually moved, distinct
+// from "p" (Price, the operator's typed offer price) -- the GE fills a buy
+// at Price or below and refunds the difference, so the real cost can be
+// lower. A record with no "sp" key (every record written before the
+// plugin started sending it) parses with Spent == nil; FlattenOfferRecord
+// never rejects a record for lacking it.
+//
 // A missing offer-history file is not an error: a fresh RuneLite install,
 // or an operator who just added the plugin, has neither trades.json nor
 // trades.backup.json yet, and the server must still start and serve an
@@ -88,6 +96,11 @@ func (e *ImportError) Error() string { return e.msg }
 
 // OfferRecord is one flattened ge_offers row, prior to being assigned an
 // imported_at stamp by UpsertOffers.
+//
+// Spent mirrors ge_offers.spent: the gold GrandExchangeOffer.getSpent()
+// reports as actually moved, nil for a record with no "sp" key (every
+// record written before the plugin started sending it, or an offer with no
+// fill yet). See matching.OfferRow.FillPrice for how it's used downstream.
 type OfferRecord struct {
 	UUID          string
 	ItemID        int64
@@ -100,6 +113,7 @@ type OfferRecord struct {
 	State         string
 	CompletedAtMs *int64
 	PostedAtMs    *int64
+	Spent         *int64
 }
 
 // OfferRow is one ge_offers row as read back from the database: an
@@ -199,8 +213,8 @@ func (s *OfferStore) UpsertOffers(records []OfferRecord, importedAt int64) (int,
 
 	stmt, err := tx.Prepare(`INSERT INTO ge_offers
 		(uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,
-		 slot, state, completed_at_ms, posted_at_ms, imported_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 slot, state, completed_at_ms, posted_at_ms, imported_at, spent)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(uuid) DO UPDATE SET
 		  item_id = excluded.item_id,
 		  item_name = excluded.item_name,
@@ -212,7 +226,8 @@ func (s *OfferStore) UpsertOffers(records []OfferRecord, importedAt int64) (int,
 		  state = excluded.state,
 		  completed_at_ms = excluded.completed_at_ms,
 		  posted_at_ms = excluded.posted_at_ms,
-		  imported_at = excluded.imported_at
+		  imported_at = excluded.imported_at,
+		  spent = excluded.spent
 		WHERE (CASE WHEN excluded.state ` + openStateSQL + ` THEN 0 ELSE 1 END,
 		       excluded.qty_filled)
 		   >= (CASE WHEN ge_offers.state ` + openStateSQL + ` THEN 0 ELSE 1 END,
@@ -225,7 +240,7 @@ func (s *OfferStore) UpsertOffers(records []OfferRecord, importedAt int64) (int,
 	for _, o := range records {
 		if _, err := stmt.Exec(
 			o.UUID, o.ItemID, o.ItemName, boolToInt(o.IsBuy), o.Price, o.QtyFilled,
-			o.QtyTotal, o.Slot, o.State, o.CompletedAtMs, o.PostedAtMs, importedAt,
+			o.QtyTotal, o.Slot, o.State, o.CompletedAtMs, o.PostedAtMs, importedAt, o.Spent,
 		); err != nil {
 			return 0, fmt.Errorf("offers: upsert uuid=%s: %w", o.UUID, err)
 		}
@@ -237,14 +252,14 @@ func (s *OfferStore) UpsertOffers(records []OfferRecord, importedAt int64) (int,
 }
 
 const offerColumns = `uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,
-                      slot, state, completed_at_ms, posted_at_ms, imported_at`
+                      slot, state, completed_at_ms, posted_at_ms, imported_at, spent`
 
 func scanOfferRow(rows *sql.Rows) (OfferRow, error) {
 	var o OfferRow
 	var isBuy int64
 	if err := rows.Scan(
 		&o.UUID, &o.ItemID, &o.ItemName, &isBuy, &o.Price, &o.QtyFilled, &o.QtyTotal,
-		&o.Slot, &o.State, &o.CompletedAtMs, &o.PostedAtMs, &o.ImportedAt,
+		&o.Slot, &o.State, &o.CompletedAtMs, &o.PostedAtMs, &o.ImportedAt, &o.Spent,
 	); err != nil {
 		return OfferRow{}, err
 	}
@@ -529,21 +544,28 @@ func boolToInt(b bool) int64 {
 // offer uses the plugin's compact key names: uuid (stable id), b (bool,
 // true=buy), p (price), t (completion/last-update ms), cQIT (qty filled in
 // this transaction), tQIT (total qty for the trade), s (slot), st (state),
-// tradeStartedAt (posted ms; sometimes absent). itemID is the trade-level
-// id (any JSON-decoded type, or nil), used only as a fallback when the
-// offer itself doesn't carry an "id".
+// tradeStartedAt (posted ms; sometimes absent), sp (spent; optional --
+// absent on every record written before this field existed). itemID is the
+// trade-level id (any JSON-decoded type, or nil), used only as a fallback
+// when the offer itself doesn't carry an "id".
 //
 // Go's encoding/json is strict about numeric types, but the plugin's own
 // JSON is not always strictly typed: the numeric fields (p, cQIT, tQIT, s,
 // id) are read here as `any` off a generic map, then coerced leniently -- a
 // JSON number, numeric string, or bool all coerce; a missing key falls back
 // to a default (0, or nil for slot); an explicit null or an uncoercible
-// value drops the whole record rather than erroring the batch. t and
-// tradeStartedAt are NOT validated this way -- they pass through raw with
-// no coercion attempted -- so a present-but-uncoercible value there is
-// dropped to nil rather than rejecting the record, a deliberate (and, on
-// real plugin data, unreachable) choice to keep the ge_offers columns typed
-// in Go's stricter database/sql binding.
+// value drops the whole record rather than erroring the batch. sp (spent)
+// follows the same optional/strict rule as s (slot): a missing key or an
+// explicit null both yield nil, but a present, uncoercible value drops the
+// whole record -- unlike t/tradeStartedAt below, spent feeds directly into
+// profit math (matching.OfferRow.FillPrice), so a garbled value must never
+// silently become nil and fall back to the offer price without at least
+// dropping the record that carried it. t and tradeStartedAt are NOT
+// validated this way -- they pass through raw with no coercion attempted --
+// so a present-but-uncoercible value there is dropped to nil rather than
+// rejecting the record, a deliberate (and, on real plugin data,
+// unreachable) choice to keep the ge_offers columns typed in Go's stricter
+// database/sql binding.
 func FlattenOfferRecord(itemID any, itemName string, offer map[string]any) (*OfferRecord, bool) {
 	uuid, ok := offer["uuid"].(string)
 	if !ok || uuid == "" {
@@ -586,6 +608,10 @@ func FlattenOfferRecord(itemID any, itemName string, offer map[string]any) (*Off
 	if !ok {
 		return nil, false
 	}
+	spent, ok := getOptionalInt(offer, "sp")
+	if !ok {
+		return nil, false
+	}
 
 	state, _ := offer["st"].(string) // default "" when missing or non-string
 
@@ -601,6 +627,7 @@ func FlattenOfferRecord(itemID any, itemName string, offer map[string]any) (*Off
 		State:         state,
 		CompletedAtMs: getOptionalIntLenient(offer, "t"),
 		PostedAtMs:    getOptionalIntLenient(offer, "tradeStartedAt"),
+		Spent:         spent,
 	}, true
 }
 

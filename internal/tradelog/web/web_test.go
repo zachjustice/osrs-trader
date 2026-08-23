@@ -411,6 +411,56 @@ func TestFlipsFIFOAndTax(t *testing.T) {
 	}
 }
 
+func TestFlipsReflectsRealFillPrice(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	// buy-spent: offer price=100, actual spent=800 => fill price=80/unit
+	// sell-spent: offer price=300, actual spent=3000 => fill price=300/unit
+	// profit = (300*10 - tax) - (80*10) = (3000 - 60) - 800 = 2140
+	buy := offerRecord("buy-spent", true, 100, 10, "BOUGHT", i64(1_000_000), 1, "Fire rune")
+	buySpent := int64(800)
+	buy.Spent = &buySpent
+	sell := offerRecord("sell-spent", false, 300, 10, "SOLD", i64(2_000_000), 1, "Fire rune")
+	sellSpent := int64(3000)
+	sell.Spent = &sellSpent
+	seedOffers(t, s, buy, sell)
+
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/flips", nil))
+	if rr.Code != 200 {
+		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	got := decode[struct {
+		Items []struct {
+			ItemID int `json:"item_id"`
+			Lots   []struct {
+				BuyPrice  int64 `json:"buy_price"`
+				SellPrice int64 `json:"sell_price"`
+				Tax       int64 `json:"tax"`
+				Profit    int64 `json:"profit"`
+			} `json:"lots"`
+		} `json:"items"`
+	}](t, rr.Body.Bytes())
+	if len(got.Items) != 1 || len(got.Items[0].Lots) != 1 {
+		t.Fatalf("expected 1 item with 1 lot, got %+v", got)
+	}
+	lot := got.Items[0].Lots[0]
+	// BuyPrice and SellPrice should be rounded fill prices, not offer prices
+	if lot.BuyPrice != 80 {
+		t.Errorf("BuyPrice = %d, want 80 (spent 800 / qty 10)", lot.BuyPrice)
+	}
+	if lot.SellPrice != 300 {
+		t.Errorf("SellPrice = %d, want 300 (spent 3000 / qty 10)", lot.SellPrice)
+	}
+	// tax = floor(300*0.02) = 6/unit * 10 = 60
+	// profit = (300*10 - 60) - (80*10) = 2940 - 800 = 2140
+	if lot.Tax != 60 {
+		t.Errorf("Tax = %d, want 60", lot.Tax)
+	}
+	if lot.Profit != 2140 {
+		t.Errorf("Profit = %d, want 2140 (calculated from fill prices, not offer prices)", lot.Profit)
+	}
+}
+
 func TestTimeseriesUnrecognizedAllTime(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 	seedOffers(t, s, offerRecord("unk-sell", false, 500, 3, "SOLD", nil, 9, "Weird item"))

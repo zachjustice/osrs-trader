@@ -47,6 +47,7 @@ package matching
 
 import (
 	"encoding/json"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -106,6 +107,12 @@ func SellTaxPerUnit(price int64, itemID int) int64 {
 // normalized, post-parse shape of a `ge_offers` record. Callers own
 // sourcing this (journal.db in production, in-memory fixtures in tests);
 // this package only reads it.
+//
+// Spent is the gold GrandExchangeOffer.getSpent() reports as actually
+// moved, distinct from Price (the operator's typed offer price): the GE
+// fills a buy at Price or below and refunds the difference, so the real
+// cost can be lower than Price*QtyFilled. Nil for a row imported before
+// this field existed, or for an offer with no fill yet — see FillPrice.
 type OfferRow struct {
 	UUID          string `json:"uuid"`
 	ItemID        int    `json:"item_id"`
@@ -116,6 +123,27 @@ type OfferRow struct {
 	State         string `json:"state"`
 	CompletedAtMs *int64 `json:"completed_at_ms"`
 	PostedAtMs    *int64 `json:"posted_at_ms"`
+	Spent         *int64 `json:"spent"`
+}
+
+// perUnitFillPrice computes the effective per-unit fill price: spent / qty
+// when spent is known and qty is nonzero, or price otherwise. Shared by
+// OfferRow.FillPrice() and Fill.FillPrice() so the two stay in lockstep.
+func perUnitFillPrice(price, qty int64, spent *int64) float64 {
+	if spent != nil && qty != 0 {
+		return float64(*spent) / float64(qty)
+	}
+	return float64(price)
+}
+
+// FillPrice returns the price per unit actually paid or received for this
+// offer row: Spent / QtyFilled when Spent is known and QtyFilled is
+// nonzero, or Price (the operator's typed offer price) otherwise. Kept
+// distinct from Price rather than replacing it at the storage layer: the
+// gap between the two is itself a signal that the operator's offer price
+// was higher than the market needed.
+func (o OfferRow) FillPrice() float64 {
+	return perUnitFillPrice(o.Price, o.QtyFilled, o.Spent)
 }
 
 // Fill is a completed (or partially-completed) participating fill,
@@ -130,6 +158,13 @@ type Fill struct {
 	Qty           int64
 	CompletedAtMs *int64
 	PostedAtMs    *int64
+	Spent         *int64
+}
+
+// FillPrice mirrors OfferRow.FillPrice() for a normalized Fill: Spent / Qty
+// when Spent is known and Qty is nonzero, or Price otherwise.
+func (f Fill) FillPrice() float64 {
+	return perUnitFillPrice(f.Price, f.Qty, f.Spent)
 }
 
 func isParticipating(o OfferRow) bool {
@@ -149,6 +184,7 @@ func toFill(o OfferRow) Fill {
 		Qty:           o.QtyFilled,
 		CompletedAtMs: o.CompletedAtMs,
 		PostedAtMs:    o.PostedAtMs,
+		Spent:         o.Spent,
 	}
 }
 
@@ -194,6 +230,16 @@ func ExcludedFills(offers []OfferRow, excludedUUIDs map[string]struct{}) []Fill 
 // they can never drift from the rule set the lot was matched with
 // (TaxRules); MarshalJSON flattens them into the field set the web API
 // returns.
+//
+// BuyPrice/SellPrice are populated from each fill's FillPrice() (rounded to
+// the nearest whole gp), not its raw offer Price -- the GE fills an offer
+// at its set price or better and refunds the difference, so the price
+// actually realized can differ from what the operator typed. Rounding is
+// needed because one Fill's constant per-unit FillPrice (Spent/Qty) can be
+// split, unchanged, across several MatchedLot sub-lots by FIFO, and GE gold
+// only ever moves in whole gp. ge_offers.price (the raw offer price) is
+// never deleted from the underlying ledger -- see OfferRow.FillPrice's doc
+// comment -- only this derived, read-time view prefers the fill price.
 type MatchedLot struct {
 	ItemID            int
 	ItemName          string
@@ -467,8 +513,8 @@ func MatchOffers(offers []OfferRow, excludedUUIDs, forceFlipUUIDs map[string]str
 					ItemID:            itemID,
 					ItemName:          itemName,
 					Qty:               take,
-					BuyPrice:          head.fill.Price,
-					SellPrice:         sell.Price,
+					BuyPrice:          int64(math.Round(head.fill.FillPrice())),
+					SellPrice:         int64(math.Round(sell.FillPrice())),
 					BuyPostedAtMs:     head.fill.PostedAtMs,
 					BuyCompletedAtMs:  head.fill.CompletedAtMs,
 					SellCompletedAtMs: *sell.CompletedAtMs,

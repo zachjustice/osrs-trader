@@ -377,3 +377,86 @@ func writeFile(t *testing.T, path, contents string) {
 		t.Fatalf("write %s: %v", path, err)
 	}
 }
+
+// TestFlattenOfferRecordSpentPresentAndAbsent pins Change 6's parsing rule
+// for "sp" (spent): present and coercible -> a non-nil OfferRecord.Spent;
+// absent (every record written by a plugin build before this field
+// existed) -> nil, not a dropped record and not a zero value that would be
+// mistaken for a real 0-gp fill.
+func TestFlattenOfferRecordSpentPresentAndAbsent(t *testing.T) {
+	withSpent := map[string]any{
+		"uuid": "u1", "id": float64(554), "b": true, "p": float64(100),
+		"cQIT": float64(10), "tQIT": float64(10), "s": float64(0), "st": "BOUGHT",
+		"sp": float64(800),
+	}
+	rec, ok := FlattenOfferRecord(nil, "Fire rune", withSpent)
+	if !ok {
+		t.Fatal("expected FlattenOfferRecord to accept a record with a numeric sp")
+	}
+	if rec.Spent == nil || *rec.Spent != 800 {
+		t.Errorf("Spent = %v, want 800", rec.Spent)
+	}
+
+	withoutSpent := map[string]any{
+		"uuid": "u2", "id": float64(554), "b": true, "p": float64(100),
+		"cQIT": float64(10), "tQIT": float64(10), "s": float64(0), "st": "BOUGHT",
+	}
+	rec2, ok := FlattenOfferRecord(nil, "Fire rune", withoutSpent)
+	if !ok {
+		t.Fatal("expected FlattenOfferRecord to accept a record with no sp key")
+	}
+	if rec2.Spent != nil {
+		t.Errorf("Spent = %v, want nil for a record with no sp key", *rec2.Spent)
+	}
+
+	explicitNull := map[string]any{
+		"uuid": "u3", "id": float64(554), "b": true, "p": float64(100),
+		"cQIT": float64(10), "tQIT": float64(10), "s": float64(0), "st": "BOUGHT",
+		"sp": nil,
+	}
+	rec3, ok := FlattenOfferRecord(nil, "Fire rune", explicitNull)
+	if !ok {
+		t.Fatal("expected FlattenOfferRecord to accept a record with an explicit null sp")
+	}
+	if rec3.Spent != nil {
+		t.Errorf("Spent = %v, want nil for an explicit null sp", *rec3.Spent)
+	}
+
+	uncoercible := map[string]any{
+		"uuid": "u4", "id": float64(554), "b": true, "p": float64(100),
+		"cQIT": float64(10), "tQIT": float64(10), "s": float64(0), "st": "BOUGHT",
+		"sp": "not-a-number",
+	}
+	if _, ok := FlattenOfferRecord(nil, "Fire rune", uncoercible); ok {
+		t.Error("expected FlattenOfferRecord to drop a record with an uncoercible sp")
+	}
+}
+
+// TestSpentRoundTripsThroughUpsertAndAllOffers pins the nullable ge_offers.spent
+// column end to end: a record with Spent set and one without both survive
+// UpsertOffers -> AllOffers unchanged.
+func TestSpentRoundTripsThroughUpsertAndAllOffers(t *testing.T) {
+	store := newStore(t)
+	spent := int64(800)
+	records := []OfferRecord{
+		{UUID: "u1", ItemID: 554, ItemName: "Fire rune", IsBuy: true, Price: 100, QtyFilled: 10, QtyTotal: 10, State: "BOUGHT", Spent: &spent},
+		{UUID: "u2", ItemID: 554, ItemName: "Fire rune", IsBuy: true, Price: 100, QtyFilled: 10, QtyTotal: 10, State: "BOUGHT"},
+	}
+	if _, err := store.UpsertOffers(records, 1000); err != nil {
+		t.Fatalf("UpsertOffers: %v", err)
+	}
+	all, err := store.AllOffers()
+	if err != nil {
+		t.Fatalf("AllOffers: %v", err)
+	}
+	byUUID := map[string]OfferRow{}
+	for _, o := range all {
+		byUUID[o.UUID] = o
+	}
+	if got := byUUID["u1"].Spent; got == nil || *got != 800 {
+		t.Errorf("u1.Spent = %v, want 800", got)
+	}
+	if got := byUUID["u2"].Spent; got != nil {
+		t.Errorf("u2.Spent = %v, want nil", *got)
+	}
+}

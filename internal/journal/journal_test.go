@@ -251,6 +251,94 @@ func TestSchemaVersionTooNewFails(t *testing.T) {
 	}
 }
 
+// TestMigrationV1ToV2AddsSpentColumnWithoutDataLoss pins the v1->v2
+// migration: an existing journal.db written by the pre-migration code
+// (user_version=1, ge_offers with no spent column) must open cleanly under
+// the current code, gain the nullable spent column, and keep every
+// existing row untouched -- journal.db is the irreplaceable operator
+// record, so this migration must be purely additive, never a rewrite.
+func TestMigrationV1ToV2AddsSpentColumnWithoutDataLoss(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "journal.db")
+
+	// Hand-build a v1-shaped database: the pre-migration ge_offers table
+	// (no spent column), one seeded row, stamped user_version=1 -- exactly
+	// what a journal.db written before this migration existed looks like.
+	seed, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open for seeding: %v", err)
+	}
+	const oldGeOffers = `
+	CREATE TABLE ge_offers (
+	    uuid              TEXT PRIMARY KEY,
+	    item_id           INTEGER NOT NULL,
+	    item_name         TEXT NOT NULL,
+	    is_buy            INTEGER NOT NULL,
+	    price             INTEGER NOT NULL,
+	    qty_filled        INTEGER NOT NULL,
+	    qty_total         INTEGER NOT NULL,
+	    slot              INTEGER,
+	    state             TEXT NOT NULL,
+	    completed_at_ms   INTEGER,
+	    posted_at_ms      INTEGER,
+	    imported_at       INTEGER NOT NULL
+	) WITHOUT ROWID;`
+	if _, err := seed.Exec(oldGeOffers); err != nil {
+		t.Fatalf("create v1 ge_offers: %v", err)
+	}
+	if _, err := seed.Exec(
+		`INSERT INTO ge_offers
+		 (uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, slot, state, completed_at_ms, posted_at_ms, imported_at)
+		 VALUES ('u1', 554, 'Fire rune', 1, 5, 1000, 1000, 0, 'BOUGHT', 1000, 900, 2000)`,
+	); err != nil {
+		t.Fatalf("seed v1 row: %v", err)
+	}
+	if _, err := seed.Exec("PRAGMA user_version = 1"); err != nil {
+		t.Fatalf("stamp user_version=1: %v", err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatalf("close seeding connection: %v", err)
+	}
+
+	j, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open on a v1 journal.db must migrate cleanly, got: %v", err)
+	}
+	defer j.Close()
+
+	var version int
+	if err := j.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatalf("read user_version: %v", err)
+	}
+	if version != SchemaVersion {
+		t.Errorf("expected user_version=%d after migration, got %d", SchemaVersion, version)
+	}
+
+	var uuid, itemName string
+	var qtyFilled int64
+	var spent sql.NullInt64
+	if err := j.db.QueryRow(
+		"SELECT uuid, item_name, qty_filled, spent FROM ge_offers WHERE uuid = 'u1'",
+	).Scan(&uuid, &itemName, &qtyFilled, &spent); err != nil {
+		t.Fatalf("select migrated row: %v", err)
+	}
+	if uuid != "u1" || itemName != "Fire rune" || qtyFilled != 1000 {
+		t.Errorf("existing row data was lost/altered: uuid=%s item_name=%s qty_filled=%d", uuid, itemName, qtyFilled)
+	}
+	if spent.Valid {
+		t.Errorf("expected spent to be NULL for a pre-migration row, got %v", spent.Int64)
+	}
+
+	// Re-opening an already-migrated (v2) database must not error trying to
+	// ADD COLUMN a second time.
+	j2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("re-opening an already-migrated journal.db must not error: %v", err)
+	}
+	if err := j2.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+}
+
 // TestForeignKeysEnforcedAcrossPooledConnections guards the exact footgun
 // the package doc comment calls out: PRAGMA foreign_keys is per-connection,
 // and database/sql hands out a pool, so a naive implementation that only

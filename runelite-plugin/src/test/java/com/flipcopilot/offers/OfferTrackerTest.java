@@ -57,6 +57,14 @@ public class OfferTrackerTest
 		return new FakeOffer(state, itemId, price, qtySold, qtyTotal);
 	}
 
+	// Builds an offer whose getSpent() diverges from price * qtySold, so a
+	// test can prove OfferTracker.persist() reads getSpent() directly
+	// rather than deriving it from price and quantity itself.
+	private static FakeOffer offerWithSpent(GrandExchangeOfferState state, int itemId, int price, int qtySold, int qtyTotal, int spent)
+	{
+		return new FakeOffer(state, itemId, price, qtySold, qtyTotal, spent);
+	}
+
 	@Test
 	public void firstSeenBuyingOffer_getsAssignedUuidAndPersistedAsPosted()
 	{
@@ -101,6 +109,21 @@ public class OfferTrackerTest
 		assertEquals("BOUGHT", record.state);
 		assertEquals(1000, record.qtyFilled);
 		assertTrue(record.completedAtMs != null);
+	}
+
+	@Test
+	public void persistedRecord_readsSpentFromOfferNotDerivedFromPriceTimesQty()
+	{
+		// Regression test for Change 6: the GE can fill a buy below the
+		// operator's typed price and refund the difference, so getSpent()
+		// (900) can legitimately differ from price * quantitySold (5 * 1000
+		// = 5000). persist() must read getSpent() directly rather than
+		// deriving it.
+		tracker.handleOfferChange(0, offerWithSpent(GrandExchangeOfferState.BOUGHT, 554, 5, 1000, 1000, 900), false);
+
+		OfferHistoryFile.OfferRecord record = onlyRecord();
+		assertEquals(5, record.price);
+		assertEquals(900, record.spent);
 	}
 
 	@Test
@@ -553,14 +576,21 @@ public class OfferTrackerTest
 		private final int price;
 		private final int qtySold;
 		private final int qtyTotal;
+		private final int spent;
 
 		FakeOffer(GrandExchangeOfferState state, int itemId, int price, int qtySold, int qtyTotal)
+		{
+			this(state, itemId, price, qtySold, qtyTotal, price * qtySold);
+		}
+
+		FakeOffer(GrandExchangeOfferState state, int itemId, int price, int qtySold, int qtyTotal, int spent)
 		{
 			this.state = state;
 			this.itemId = itemId;
 			this.price = price;
 			this.qtySold = qtySold;
 			this.qtyTotal = qtyTotal;
+			this.spent = spent;
 		}
 
 		@Override
@@ -590,7 +620,7 @@ public class OfferTrackerTest
 		@Override
 		public int getSpent()
 		{
-			return price * qtySold;
+			return spent;
 		}
 
 		@Override

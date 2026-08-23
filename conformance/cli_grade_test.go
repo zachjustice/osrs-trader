@@ -352,7 +352,7 @@ func TestGradeCSVHeader(t *testing.T) {
 // without any visible symptom until `flip grade`/`/tune` quietly builds on
 // bad data.
 
-// TestGradeJournalTooNewFails: internal/journal's SchemaVersion=1 guard
+// TestGradeJournalTooNewFails: internal/journal's SchemaVersion guard
 // (`PRAGMA user_version` on the DB file) must refuse to open a journal.db
 // stamped with a HIGHER user_version than the running code understands --
 // an old binary opening a database written by a newer one (a downgrade) --
@@ -365,7 +365,7 @@ func TestGradeJournalTooNewFails(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 
-	db := harness.OpenJournalDB(t, w.JournalPath()) // creates schema, sets user_version=1
+	db := harness.OpenJournalDB(t, w.JournalPath()) // creates schema, sets user_version=SchemaVersion
 	if _, err := db.Exec("PRAGMA user_version = 999"); err != nil {
 		t.Fatalf("stamp user_version=999: %v", err)
 	}
@@ -375,7 +375,7 @@ func TestGradeJournalTooNewFails(t *testing.T) {
 
 	res := w.Run(t, "", float64(gradeNow), "grade")
 	if res.ExitCode == 0 {
-		t.Fatalf("expected a nonzero exit when journal.db's user_version(999) exceeds SCHEMA_VERSION(1), got 0\nstdout:%s\nstderr:%s",
+		t.Fatalf("expected a nonzero exit when journal.db's user_version(999) exceeds SchemaVersion, got 0\nstdout:%s\nstderr:%s",
 			res.Stdout, res.Stderr)
 	}
 	if !contains(res.Stdout, "No journaled suggestions found") && !contains(res.Stderr, "999") {

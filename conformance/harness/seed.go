@@ -159,7 +159,9 @@ func LoadMarketJSONL(t *testing.T, path string) []FiveMinuteRow {
 //
 // Schema copied verbatim from internal/journal's runsSchema +
 // SUGGESTIONS_SCHEMA + GE_OFFERS_SCHEMA + FLIP_OVERRIDES_SCHEMA, including
-// WITHOUT ROWID and PRAGMA user_version = 1 (Journal.SCHEMA_VERSION).
+// WITHOUT ROWID and PRAGMA user_version = 2 (Journal.SchemaVersion). v2
+// added ge_offers.spent (nullable) -- see internal/journal's migrate()
+// doc comment for what that column is.
 
 const journalSchema = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -203,7 +205,8 @@ CREATE TABLE IF NOT EXISTS ge_offers (
     state             TEXT NOT NULL,
     completed_at_ms   INTEGER,
     posted_at_ms      INTEGER,
-    imported_at       INTEGER NOT NULL
+    imported_at       INTEGER NOT NULL,
+    spent             INTEGER
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS flip_overrides (
@@ -247,7 +250,8 @@ type Suggestion struct {
 
 // GEOffer is one journal.db `ge_offers` row (post-parse offer shape --
 // matches fixtures.OfferRow's fields, same as internal/tradelog/offers's
-// parse_plugin_json output).
+// parse_plugin_json output). Spent is nil unless a test explicitly sets it
+// (matching a pre-v2 row, or a v2 row the plugin never sent "sp" for).
 type GEOffer struct {
 	UUID          string
 	ItemID        int
@@ -261,6 +265,7 @@ type GEOffer struct {
 	CompletedAtMs *int64
 	PostedAtMs    *int64
 	ImportedAt    int64
+	Spent         *int64
 }
 
 // FlipOverride is one journal.db `flip_overrides` row.
@@ -273,7 +278,7 @@ type FlipOverride struct {
 // OpenJournalDB opens (creating if absent) a journal.db at path with
 // internal/journal's schema applied, foreign_keys ON (internal/journal sets this on
 // every connect since SQLite defaults it OFF), and user_version set to
-// SCHEMA_VERSION (1). Caller must Close it.
+// SchemaVersion (2). Caller must Close it.
 func OpenJournalDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
 	mustMkdirAll(t, filepath.Dir(path))
@@ -290,7 +295,7 @@ func OpenJournalDB(t *testing.T, path string) *sql.DB {
 	if _, err := db.Exec(journalSchema); err != nil {
 		t.Fatalf("apply journal.db schema: %v", err)
 	}
-	if _, err := db.Exec("PRAGMA user_version = 1"); err != nil {
+	if _, err := db.Exec("PRAGMA user_version = 2"); err != nil {
 		t.Fatalf("set user_version on journal.db: %v", err)
 	}
 	return db
@@ -372,8 +377,8 @@ func SeedOffersRows(t *testing.T, db *sql.DB, offers []GEOffer) {
 	t.Helper()
 	stmt, err := db.Prepare(`INSERT OR REPLACE INTO ge_offers
 		(uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, slot,
-		 state, completed_at_ms, posted_at_ms, imported_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		 state, completed_at_ms, posted_at_ms, imported_at, spent)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		t.Fatalf("prepare ge_offers insert: %v", err)
 	}
@@ -385,7 +390,7 @@ func SeedOffersRows(t *testing.T, db *sql.DB, offers []GEOffer) {
 		}
 		if _, err := stmt.Exec(
 			o.UUID, o.ItemID, o.ItemName, isBuy, o.Price, o.QtyFilled, o.QtyTotal, o.Slot,
-			o.State, o.CompletedAtMs, o.PostedAtMs, o.ImportedAt,
+			o.State, o.CompletedAtMs, o.PostedAtMs, o.ImportedAt, o.Spent,
 		); err != nil {
 			t.Fatalf("insert ge_offer %+v: %v", o, err)
 		}

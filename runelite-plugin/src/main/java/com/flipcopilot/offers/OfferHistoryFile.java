@@ -279,6 +279,14 @@ public class OfferHistoryFile
 		public boolean buy;
 		@SerializedName("p")
 		public int price;
+		// The gold GrandExchangeOffer.getSpent() reports as actually moved,
+		// distinct from `price` (the operator's typed offer price) -- the GE
+		// fills a buy at `price` or below and refunds the difference, so the
+		// real cost can be lower. internal/tradelog/offers's Go parser treats
+		// this key as optional/nullable, since every record written before
+		// this field existed has no "sp" key at all.
+		@SerializedName("sp")
+		public int spent;
 		@SerializedName("t")
 		public Long completedAtMs;
 		@SerializedName("cQIT")

@@ -63,7 +63,9 @@ import (
 // connect. If the file's stored version is ever higher than SchemaVersion,
 // this code is older than the database it is opening (a downgrade) and
 // Open returns ErrSchemaTooNew rather than proceeding.
-const SchemaVersion = 1
+//
+// v2 added ge_offers.spent (nullable) -- see migrate()'s v1->v2 step.
+const SchemaVersion = 2
 
 const schema = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -95,6 +97,10 @@ CREATE TABLE IF NOT EXISTS suggestions (
     PRIMARY KEY (run_id, item_id)
 ) WITHOUT ROWID;
 
+-- This is the v1 (baseline) shape deliberately, not v2: ge_offers.spent is
+-- added by migrate()'s v1->v2 ALTER TABLE, never by editing this literal so
+-- a fresh database and a migrated old one take the exact same code path to
+-- gain the column (see migrate()'s comment).
 CREATE TABLE IF NOT EXISTS ge_offers (
     uuid              TEXT PRIMARY KEY,
     item_id           INTEGER NOT NULL,
@@ -203,7 +209,28 @@ func (j *Journal) migrate() error {
 		return fmt.Errorf("journal: apply schema: %w", err)
 	}
 	// Additive ALTER TABLE ... ADD COLUMN migrations go here as
-	// SchemaVersion increments; none yet beyond the baseline schema.
+	// SchemaVersion increments, each gated on `stored` so it runs exactly
+	// once. `schema` above is always the v1 baseline shape, never edited to
+	// add a column directly -- SQLite errors on ADD COLUMN against a column
+	// that already exists, so if a later column were folded into `schema`
+	// itself, a brand-new database (which gets that column for free from
+	// CREATE TABLE) would hit that error the first time its gated ALTER ran.
+	// Keeping `schema` frozen means a fresh database and a migrated old one
+	// both reach the current shape via the exact same gated ALTER calls.
+	//
+	// v1 -> v2: ge_offers.spent (nullable) -- the gold
+	// GrandExchangeOffer.getSpent() reports as actually moved, distinct
+	// from ge_offers.price (the operator's typed offer price); see
+	// internal/tradelog/offers and internal/tradelog/matching's
+	// FillPrice(). NULL for every row written before this migration, since
+	// the plugin cannot reconstruct a real value for those. Purely
+	// additive, as journal.db (the irreplaceable operator record) requires:
+	// no existing column or row is rewritten or dropped.
+	if stored < 2 {
+		if _, err := j.db.Exec(`ALTER TABLE ge_offers ADD COLUMN spent INTEGER`); err != nil {
+			return fmt.Errorf("journal: migrate to schema version 2 (add ge_offers.spent): %w", err)
+		}
+	}
 	if _, err := j.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
 		return fmt.Errorf("journal: set user_version: %w", err)
 	}
