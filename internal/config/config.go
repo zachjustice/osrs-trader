@@ -142,6 +142,41 @@ func Default() Config {
 	}
 }
 
+// ToJSONMap is the FULL resolved operator config (including infra plumbing
+// fields), in the shape `runs.config_json` stores. Both journaled writers --
+// the CLI's `flip run` (cmd/flip/run.go) and the live web scheduler
+// (internal/tradelog/web's RunPipelineTick) -- call this SAME function
+// rather than each keeping their own serialization, so runs.config_json
+// means the same thing no matter which path wrote a given row.
+func ToJSONMap(cfg *Config) map[string]any {
+	blacklist := make([]int64, len(cfg.BlacklistIDs))
+	copy(blacklist, cfg.BlacklistIDs)
+	if blacklist == nil {
+		blacklist = []int64{}
+	}
+	holdings := make([]map[string]any, 0, len(cfg.Holdings))
+	for _, h := range cfg.Holdings {
+		holdings = append(holdings, map[string]any{"id": h.ID, "qty": h.Qty, "avg_cost": h.AvgCost})
+	}
+	return map[string]any{
+		"available_gold":      cfg.AvailableGold,
+		"n_slots":             cfg.NSlots,
+		"members":             cfg.Members,
+		"horizon_hours":       cfg.HorizonHours,
+		"sell_window_hours":   cfg.SellWindowHours,
+		"min_profit_per_slot": cfg.MinProfitPerSlot,
+		"min_net_margin":      cfg.MinNetMargin,
+		"shortlist_size":      cfg.ShortlistSize,
+		"blacklist_ids":       blacklist,
+		"holdings":            holdings,
+		"user_agent":          cfg.UserAgent,
+		"db_path":             cfg.DBPath,
+		"journal_path":        cfg.JournalPath,
+		"cache_dir":           cfg.CacheDir,
+		"concurrency":         cfg.Concurrency,
+	}
+}
+
 // Overrides are keyword overrides applied after YAML load, bypassing the
 // operator-surface check -- they are CLI plumbing (code), not operator
 // YAML. A nil field is left untouched.

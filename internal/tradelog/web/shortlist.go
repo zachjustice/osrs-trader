@@ -6,7 +6,9 @@ import (
 	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/clock"
+	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
 )
 
@@ -315,10 +317,13 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 	openOffers := summary.OpenOffers
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.tickGen != startGen {
 		// A newer tick started while this one was fetching; its evaluated
-		// set supersedes ours, so don't publish stale scores over it.
+		// set supersedes ours, so don't publish stale scores over it -- and,
+		// by the same logic, don't journal it either: journalScoreRun below
+		// only ever runs for a tick that actually reaches publication, so a
+		// superseded tick's evaluated set never reaches journal.db at all.
+		s.mu.Unlock()
 		return nil
 	}
 	s.liveShortlistPicks = passed
@@ -326,7 +331,87 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 		RunID: &runID, GeneratedAt: &generatedAt, Items: items,
 		RemainingGold: &remainingGold, RemainingSlots: &remainingSlots, OpenOffers: &openOffers,
 	}
+	s.mu.Unlock()
+
+	// Journal AFTER publishing and with mu already released: RecordRun is a
+	// SQLite write, and mu must never guard a slow call (see the Server doc
+	// comment). Publishing first means the operator's shortlist is never
+	// held up by, or lost to, a journal failure -- see journalScoreRun's own
+	// doc comment for why a failure here is logged and swallowed rather than
+	// surfaced.
+	s.journalScoreRun(runID, passed)
 	return nil
+}
+
+// journalScoreRun records this tick's SCORE -- not the size any particular
+// caller's allocation would give it -- as one journal.db `runs` row (keyed
+// by runID, the SAME id RunPipelineTick just published as
+// s.liveShortlist.RunID) plus one `suggestions` row per item in passed
+// (every item that cleared every evaluate() gate this tick).
+//
+// This deliberately runs BEFORE allocation ever touches the evaluated set.
+// evaluate.AllocateLive sizes qty against ONE caller's remaining gold/slots,
+// and since GET /api/recommendations exists, the SAME score run now answers
+// many requests, each from a different plugin poll with its own gold
+// figure -- there is no single "the size" a tick could journal, only a
+// score. So every row here is built from p.Eval.Best: the buy-limit-bound
+// but budget-UNCAPPED best Quote evaluate() itself picked for the item --
+// the same quantity /api/quote calls "full_qty" before CapQuoteToBudget
+// ever touches it -- never from an allocated Pick.Quote. This mirrors what
+// `flip run` journals (journal.Suggestion, cmd/flip/run.go) field for
+// field; only the source Quote differs, because `flip run`'s own picks are
+// already sized against ITS one gold figure with nothing else to reconcile
+// against.
+//
+// Callers must invoke this with mu already released -- journal.Open +
+// RecordRun is a SQLite write, and mu never guards a slow call in this
+// package. A failure here is logged and swallowed: by the time this runs,
+// RunPipelineTick has already published the shortlist the operator trades
+// from, so a lost journal row costs the improvement loop one data point,
+// never the operator's own advice.
+func (s *Server) journalScoreRun(runID int64, passed []evaluate.Pick) {
+	if len(passed) == 0 {
+		return
+	}
+	rows := make([]journal.Suggestion, 0, len(passed))
+	for _, p := range passed {
+		b := p.Eval.Best
+		if b == nil {
+			// Every item in passed cleared every evaluate() check,
+			// including positive_net's own "best != nil" requirement, so
+			// this is unreachable in practice. Skip defensively rather than
+			// journal a nonsensical zero-value row.
+			continue
+		}
+		sw := s.cfg.SellWindowHours
+		pBuyLCB := b.PBuy.LCB()
+		pSellLCB := b.RT.Est.LCB()
+		essBuy := b.PBuy.NEff
+		essSell := b.RT.Est.NEff
+		rows = append(rows, journal.Suggestion{
+			ItemID: p.Eval.Item.ID, Name: p.Eval.Item.Name,
+			BuyPrice: int64(b.Buy), SellPrice: int64(b.Sell), Qty: int64(b.Qty),
+			NetUnit: b.NetUnit, EProfit: b.EProfit(),
+			PBuy: b.PBuy.P, PSell: b.RT.Est.P,
+			PBuyLCB: &pBuyLCB, PSellLCB: &pSellLCB,
+			EssBuy: &essBuy, EssSell: &essSell,
+			Q: b.Q, HorizonHours: s.cfg.HorizonHours,
+			SellWindowHours: &sw, ExpectedHoldH: b.RT.HoldH,
+		})
+	}
+	if len(rows) == 0 {
+		return
+	}
+
+	j, err := journal.Open(s.journalPath)
+	if err != nil {
+		s.logger.Printf("flip web: open journal for live-shortlist tick run_id=%d: %v", runID, err)
+		return
+	}
+	defer j.Close()
+	if err := j.RecordRun(runID, s.gitSHA, s.semantics, config.ToJSONMap(s.cfg), rows); err != nil {
+		s.logger.Printf("flip web: journal live-shortlist tick run_id=%d: %v", runID, err)
+	}
 }
 
 // -- GET /api/live-shortlist -----------------------------------------------

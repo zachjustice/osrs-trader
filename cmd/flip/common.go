@@ -133,37 +133,6 @@ func gitSHA() string {
 	return strings.TrimSpace(string(out))
 }
 
-// configToMap is the FULL resolved operator config (including infra
-// plumbing fields), journaled verbatim as `runs.config_json`.
-func configToMap(cfg *config.Config) map[string]any {
-	blacklist := make([]int64, len(cfg.BlacklistIDs))
-	copy(blacklist, cfg.BlacklistIDs)
-	if blacklist == nil {
-		blacklist = []int64{}
-	}
-	holdings := make([]map[string]any, 0, len(cfg.Holdings))
-	for _, h := range cfg.Holdings {
-		holdings = append(holdings, map[string]any{"id": h.ID, "qty": h.Qty, "avg_cost": h.AvgCost})
-	}
-	return map[string]any{
-		"available_gold":      cfg.AvailableGold,
-		"n_slots":             cfg.NSlots,
-		"members":             cfg.Members,
-		"horizon_hours":       cfg.HorizonHours,
-		"sell_window_hours":   cfg.SellWindowHours,
-		"min_profit_per_slot": cfg.MinProfitPerSlot,
-		"min_net_margin":      cfg.MinNetMargin,
-		"shortlist_size":      cfg.ShortlistSize,
-		"blacklist_ids":       blacklist,
-		"holdings":            holdings,
-		"user_agent":          cfg.UserAgent,
-		"db_path":             cfg.DBPath,
-		"journal_path":        cfg.JournalPath,
-		"cache_dir":           cfg.CacheDir,
-		"concurrency":         cfg.Concurrency,
-	}
-}
-
 func round1(v float64) float64 { return math.Round(v*10) / 10 }
 func round2(v float64) float64 { return math.Round(v*100) / 100 }
 func round3(v float64) float64 { return math.Round(v*1000) / 1000 }

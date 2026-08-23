@@ -1225,3 +1225,238 @@ func TestRecommendationsRunIDMatchesCachedTick(t *testing.T) {
 		t.Errorf("generated_at = %v, want the cached tick's generated_at %v", recs["generated_at"], shortlist["generated_at"])
 	}
 }
+
+// -- RunPipelineTick journals the live path (Change 5) ----------------------
+
+// newJournalingTestServer is like newTestServer but also sets GitSHA/
+// Semantics, since journalScoreRun (shortlist.go) stamps every `runs` row
+// it writes with both, and newTestServer's many other callers don't care
+// about either.
+func newJournalingTestServer(t *testing.T, hooks Hooks, cfg *config.Config) *Server {
+	t.Helper()
+	dir := t.TempDir()
+	journalPath := filepath.Join(dir, "journal.db")
+	return NewServer(Config{
+		JournalPath: journalPath,
+		LivePath:    filepath.Join(dir, "no-such-plugin.json"),
+		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
+		WebDist:     filepath.Join(dir, "no-such-dist"),
+		Cfg:         cfg,
+		Hooks:       hooks,
+		Logger:      log.New(io.Discard, "", 0),
+		GitSHA:      "test-sha-123",
+		Semantics:   6,
+	})
+}
+
+// openJournal opens journalPath read/write for assertions and registers a
+// cleanup Close.
+func openJournal(t *testing.T, journalPath string) *journal.Journal {
+	t.Helper()
+	j, err := journal.Open(journalPath)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	return j
+}
+
+// TestRunPipelineTickJournalsScoreNotSize pins Change 5's core promise: a
+// tick journals ONE `runs` row plus one `suggestions` row per item that
+// cleared every evaluate() gate (the SAME set RunPipelineTick calls
+// `passed`), stamped with the run_id it just published as
+// s.liveShortlist.RunID. A rejected item must never appear in
+// `suggestions`.
+//
+// Critically, the journaled qty/buy/sell come from Evaluation.Best -- the
+// buy-limit-bound but budget-UNCAPPED quote evaluate() itself picked (the
+// SCORE) -- never from this tick's own allocated Pick.Quote (the SIZE,
+// capped to whatever gold/slots this one tick happened to resolve). The
+// test forces these to diverge (a Best.Qty of 11929 vs an allocated qty of
+// 50) so a regression that journals the allocated pick instead would be
+// caught, not accidentally pass because the two numbers happened to match.
+func TestRunPipelineTickJournalsScoreNotSize(t *testing.T) {
+	passEval := makeEval(561, "Nature rune", 18000, 145, 149, 11929)
+	rejectEval := makeEval(554, "Fire rune", 25000, 4, 5, 5319)
+	rejectEval.Checks = []evaluate.Check{{Name: "min_profit", Passed: false, Detail: "too low"}}
+
+	cappedQuote := *passEval.Best
+	cappedQuote.Qty = 50 // this tick's own allocation-capped size
+	hooks := &fakeHooks{
+		remainingGold:  50_000_000,
+		remainingSlots: 8,
+		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
+		pipelineEvals:  []evaluate.Evaluation{passEval, rejectEval},
+		pipelinePicks:  []evaluate.Pick{{Eval: passEval, Quote: cappedQuote}},
+	}
+	cfg := config.Default()
+	s := newJournalingTestServer(t, hooks, &cfg)
+
+	if err := s.RunPipelineTick(context.Background()); err != nil {
+		t.Fatalf("RunPipelineTick: %v", err)
+	}
+
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/live-shortlist", nil))
+	shortlist := decode[map[string]any](t, rr.Body.Bytes())
+	publishedRunID, ok := shortlist["run_id"].(float64)
+	if !ok {
+		t.Fatalf("expected a populated run_id after a tick, got %+v", shortlist)
+	}
+
+	j := openJournal(t, s.journalPath)
+	runs, err := j.AllRuns()
+	if err != nil {
+		t.Fatalf("AllRuns: %v", err)
+	}
+	if len(runs) != 1 {
+		t.Fatalf("expected exactly 1 runs row, got %d: %+v", len(runs), runs)
+	}
+	run := runs[0]
+	if run.RunID != int64(publishedRunID) {
+		t.Errorf("runs.run_id = %d, want the published shortlist's run_id %v", run.RunID, publishedRunID)
+	}
+	if run.GitSHA != "test-sha-123" {
+		t.Errorf("runs.git_sha = %q, want %q", run.GitSHA, "test-sha-123")
+	}
+	if run.Semantics != 6 {
+		t.Errorf("runs.semantics = %d, want 6", run.Semantics)
+	}
+	if _, ok := run.Config["available_gold"]; !ok {
+		t.Errorf("runs.config_json missing available_gold (expected the full resolved operator config): %+v", run.Config)
+	}
+
+	sugs, err := j.LoadSuggestions(nil, nil)
+	if err != nil {
+		t.Fatalf("LoadSuggestions: %v", err)
+	}
+	if len(sugs) != 1 {
+		t.Fatalf("expected exactly 1 suggestion row (only the item that PASSED), got %d: %+v", len(sugs), sugs)
+	}
+	sug := sugs[0]
+	if sug.ItemID != 561 {
+		t.Errorf("suggestions.item_id = %d, want 561 (the passing item); the rejected item 554 must be absent", sug.ItemID)
+	}
+	if sug.Qty != 11929 {
+		t.Errorf("suggestions.qty = %d, want 11929 (Evaluation.Best's uncapped qty -- the SCORE), "+
+			"not %d (this tick's own allocation-capped qty -- the SIZE)", sug.Qty, cappedQuote.Qty)
+	}
+	if sug.BuyPrice != 145 || sug.SellPrice != 149 {
+		t.Errorf("suggestions buy/sell = %d/%d, want 145/149", sug.BuyPrice, sug.SellPrice)
+	}
+}
+
+// TestJournalScoreRunSwallowsFailure pins the contract RunPipelineTick
+// depends on structurally: journalScoreRun must never propagate a journal
+// write failure back to its caller -- it has no error return value for
+// RunPipelineTick to even inspect, so a failure inside it can only ever be
+// logged and swallowed. This calls journalScoreRun directly against a
+// journalPath that can never be opened (its parent path component is a
+// plain file, so os.MkdirAll inside journal.Open fails deterministically),
+// rather than going through RunPipelineTick: RunPipelineTick's own offer
+// store lookup (shortlist.go's earlier, pre-existing offers.NewOfferStore
+// call) shares the same journalPath and would fail for that unrelated
+// reason first, which would test something else entirely.
+func TestJournalScoreRunSwallowsFailure(t *testing.T) {
+	ev := makeEval(561, "Nature rune", 18000, 145, 149, 100)
+	cfg := config.Default()
+	s := newJournalingTestServer(t, &fakeHooks{}, &cfg)
+
+	var logBuf bytes.Buffer
+	s.logger = log.New(&logBuf, "", 0)
+
+	blockerFile := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blockerFile, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write blocker file: %v", err)
+	}
+	s.journalPath = filepath.Join(blockerFile, "journal.db")
+
+	// Must not panic, and must not do anything a caller could observe as an
+	// error -- journalScoreRun's signature is void.
+	s.journalScoreRun(12345, []evaluate.Pick{{Eval: ev}})
+
+	if !bytes.Contains(logBuf.Bytes(), []byte("flip web:")) {
+		t.Errorf("expected the journal write failure to be logged, got: %q", logBuf.String())
+	}
+}
+
+// TestRunPipelineTickSupersededDoesNotJournal pins the ordering decision
+// against the SAME tickGen staleness guard RefreshLiveBudget already uses
+// (see TestRefreshLiveBudgetCannotPublishOverANewerTick): journalScoreRun
+// is only ever called AFTER RunPipelineTick's tickGen check has confirmed
+// this tick is the one being published, so a tick a newer one overtakes
+// must never write a `runs` row for its own (by-then-discarded) evaluated
+// set, even though it started first.
+//
+// FLIP_NOW pins tick 1 and tick 2 to distinct, known run_ids (rather than
+// relying on real-clock timestamps, which two ticks executed microseconds
+// apart in a unit test could plausibly share) so the assertion below -- at
+// most 1 runs row, and it must be tick 2's -- is deterministic rather than
+// a coin flip on whether the two ticks' unix-second timestamps collided.
+func TestRunPipelineTickSupersededDoesNotJournal(t *testing.T) {
+	oldEval := makeEval(561, "Nature rune", 18000, 145, 149, 100)
+	newEval := makeEval(554, "Fire rune", 18000, 4, 6, 100)
+	hooks := &fakeHooks{
+		remainingGold:  50_000_000,
+		remainingSlots: 8,
+		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
+		pipelineEvals:  []evaluate.Evaluation{oldEval},
+		pipelinePicks:  []evaluate.Pick{{Eval: oldEval, Quote: *oldEval.Best}},
+	}
+	cfg := config.Default()
+	s := newJournalingTestServer(t, hooks, &cfg)
+	defer os.Unsetenv("FLIP_NOW")
+
+	// Park tick 1 inside its own first LiveRemaining call. From inside that
+	// pause, run tick 2 to completion under FLIP_NOW=2000000000, then set
+	// FLIP_NOW=1000000000 before releasing tick 1 -- so by the time tick 1
+	// resumes and computes ITS OWN run_id, it lands on a value strictly
+	// distinct from tick 2's.
+	release := make(chan struct{})
+	tick2Done := make(chan error, 1)
+	hooks.mu.Lock()
+	hooks.onLiveRemaining = func(call int) {
+		if call != 1 {
+			return
+		}
+		hooks.setPipeline(
+			[]evaluate.Evaluation{newEval},
+			[]evaluate.Pick{{Eval: newEval, Quote: *newEval.Best}},
+		)
+		os.Setenv("FLIP_NOW", "2000000000")
+		tick2Done <- s.RunPipelineTick(context.Background())
+		os.Setenv("FLIP_NOW", "1000000000")
+		<-release
+	}
+	hooks.mu.Unlock()
+
+	tick1Done := make(chan error, 1)
+	go func() {
+		tick1Done <- s.RunPipelineTick(context.Background())
+	}()
+
+	if err := <-tick2Done; err != nil {
+		t.Fatalf("tick 2 (the overtaking tick): %v", err)
+	}
+	close(release)
+	if err := <-tick1Done; err != nil {
+		t.Fatalf("tick 1 (the superseded tick): %v", err)
+	}
+
+	if ids := shortlistItemIDs(t, s); len(ids) != 1 || ids[0] != 554 {
+		t.Fatalf("published shortlist item ids = %v, want [554]: tick 2 must win publication", ids)
+	}
+
+	j := openJournal(t, s.journalPath)
+	runs, err := j.AllRuns()
+	if err != nil {
+		t.Fatalf("AllRuns: %v", err)
+	}
+	if len(runs) != 1 {
+		t.Fatalf("expected exactly 1 runs row (the superseded tick 1 must not journal at all), got %d: %+v", len(runs), runs)
+	}
+	if runs[0].RunID != 2000000000 {
+		t.Errorf("runs[0].RunID = %d, want 2000000000 (tick 2's run_id); "+
+			"the superseded tick 1's run_id (1000000000) must never appear", runs[0].RunID)
+	}
+}

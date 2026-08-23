@@ -59,6 +59,31 @@ type Config struct {
 	Cfg         *config.Config
 	Hooks       Hooks
 	Logger      *log.Logger
+
+	// GitSHA is the commit of the running binary -- cmd/flip's own gitSHA()
+	// helper (common.go), called once by the `flip web` command and handed
+	// in here rather than recomputed by this package. This package cannot
+	// import cmd/flip to call that helper itself (see the package doc
+	// comment on the import-cycle constraint Hooks exists to avoid), and the
+	// value can't change for the life of a `flip web` process anyway, so
+	// resolving it once at construction costs nothing. RunPipelineTick
+	// stamps every `runs` row it journals with this value. Left "" by
+	// callers that never journal from a tick (most tests, and any Server
+	// built with nil Hooks); NewServer falls back to "(unknown)", matching
+	// gitSHA()'s own fallback for a missing/unreadable git repo.
+	GitSHA string
+
+	// Semantics is the journal.Suggestion column-meaning version
+	// RunPipelineTick stamps on every `runs` row it journals -- the SAME
+	// value cmd/flip's `cliSemantics` constant gives `flip run`'s own
+	// RecordRun call, threaded in here at construction so both paths stamp
+	// identical rows with identical meaning under one semantics stratum
+	// (see internal/grade's package doc comment on why grading must never
+	// blend two different semantics versions). Zero is not a valid "unset,
+	// use a sane default" state here -- there's no default this package
+	// could safely guess -- so a caller that wants the live scheduler to
+	// journal must set this explicitly.
+	Semantics int64
 }
 
 // Server is one running (or not-yet-started) `flip web` instance. Every
@@ -75,6 +100,12 @@ type Server struct {
 	hooks       Hooks
 	logger      *log.Logger
 	taxRules    matching.TaxRules
+	// gitSHA/semantics are what RunPipelineTick stamps on every `runs` row
+	// it journals -- see Config.GitSHA/Config.Semantics for where they come
+	// from and why they're resolved once at construction rather than per
+	// tick.
+	gitSHA    string
+	semantics int64
 
 	mu                 sync.Mutex
 	liveShortlist      liveShortlistState
@@ -117,6 +148,10 @@ func NewServer(cfg Config) *Server {
 	if logger == nil {
 		logger = log.Default()
 	}
+	gitSHA := cfg.GitSHA
+	if gitSHA == "" {
+		gitSHA = "(unknown)"
+	}
 
 	s := &Server{
 		journalPath: journalPath,
@@ -127,6 +162,8 @@ func NewServer(cfg Config) *Server {
 		hooks:       cfg.Hooks,
 		logger:      logger,
 		taxRules:    matching.DefaultTaxRules,
+		gitSHA:      gitSHA,
+		semantics:   cfg.Semantics,
 		liveShortlist: liveShortlistState{
 			Items: []shortlistItem{},
 		},

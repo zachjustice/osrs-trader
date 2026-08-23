@@ -364,7 +364,7 @@ func newRunCmd() *cobra.Command {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
-			err = j.RecordRun(rid, gitSHA(), int64(cliSemantics), configToMap(cfg), rows)
+			err = j.RecordRun(rid, gitSHA(), int64(cliSemantics), config.ToJSONMap(cfg), rows)
 			j.Close()
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)

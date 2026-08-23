@@ -95,6 +95,7 @@ func newWebCmd() *cobra.Command {
 		hooks := &cliHooks{cfg: cfg, journalPath: db, livePath: live, backupPath: backup, gate: &importGate{}}
 		srv := tlweb.NewServer(tlweb.Config{
 			JournalPath: db, LivePath: live, BackupPath: backup, Cfg: cfg, Hooks: hooks,
+			GitSHA: gitSHA(), Semantics: cliSemantics,
 		})
 
 		ctx, cancel := context.WithCancel(context.Background())
