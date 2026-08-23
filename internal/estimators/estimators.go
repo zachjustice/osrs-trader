@@ -98,6 +98,21 @@ type RoundTripResult struct {
 	NConditioning int
 }
 
+// TouchResult is TouchStats' return value: the touch estimate, plus the
+// recency-weighted median WAIT until that touch. It is the buy leg's twin
+// of RoundTripResult — Est answers "does a passive offer here fill inside
+// the window", WaitH answers "and how long does it sit there first".
+type TouchResult struct {
+	Est Estimate
+	// WaitH is the recency-weighted median hours from a censor-safe start
+	// to its FIRST touch, over the starts that touched inside windowH. nil
+	// when no start touched. Being conditional on a touch, it is bounded
+	// above by windowH and says nothing about the starts that never
+	// filled; a slot-cost model must price those separately (see
+	// evaluate.quoteAt).
+	WaitH *float64
+}
+
 // Outcome is SimulateFlip's result: the canonical fill event, reified.
 type Outcome struct {
 	// BuyTouchTS/SellTouchTS are unix-second timestamps, nil when that side

@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
@@ -222,5 +223,88 @@ func TestExplainUnknownItemExitsOne(t *testing.T) {
 	resProse := w.Run(t, fw.BaseURL(), runNow, "explain", "NoSuchItemAtAll12345")
 	if resProse.ExitCode != 1 {
 		t.Errorf("expected exit 1 (prose mode) for an unknown item, got %d", resProse.ExitCode)
+	}
+}
+
+// withinEps is the local float comparison this file's slot-cost
+// reproduction uses; harness.ApproxEqual reports, this one branches.
+func withinEps(a, b, eps float64) bool { return math.Abs(a-b) <= eps }
+
+// explainBest mirrors `explain --json`'s "best" object, the per-item slot
+// arithmetic in particular.
+type explainBest struct {
+	SlotHours float64  `json:"slot_hours"`
+	BuyWaitH  *float64 `json:"buy_wait_h"`
+	HoldH     *float64 `json:"hold_h"`
+	PBuy      struct {
+		LCB float64 `json:"lcb"`
+	} `json:"p_buy"`
+	PSell struct {
+		LCB float64 `json:"lcb"`
+	} `json:"p_sell"`
+}
+
+// TestExplainSlotHoursIsPerItem pins the slot-cost contract from OUTSIDE
+// the binary: `slot_hours` must be reproducible from the same JSON's own
+// published fields, one term per leg --
+//
+//	p_buy.lcb*buy_wait_h + (1-p_buy.lcb)*horizon_hours +
+//	p_sell.lcb*hold_h    + (1-p_sell.lcb)*sell_window_hours
+//
+// with a null buy_wait_h/hold_h meaning "that leg is charged its full
+// window". This is the check that would have failed under the old model,
+// where the buy term was the constant horizon/2 for every item regardless
+// of how fast it actually fills -- so it also asserts that two items with
+// very different speeds (Water rune, a 5-minute commodity; Dragon claws, a
+// multi-hour big-ticket item) do NOT get charged the same buy-leg time.
+func TestExplainSlotHoursIsPerItem(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	w.WriteConfig(t, harness.Config{}) // defaults: horizon 4h, sell window 36h
+	const horizonH, sellWindowH = 4.0, 36.0
+
+	buyLegOf := func(t *testing.T, item string) (float64, explainBest) {
+		t.Helper()
+		res := w.MustRun(t, fw.BaseURL(), runNow, "explain", item, "--json")
+		var out struct {
+			Best *explainBest `json:"best"`
+		}
+		if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+			t.Fatalf("%s: parse explain json: %v\n%s", item, err, res.Stdout)
+		}
+		if out.Best == nil {
+			t.Fatalf("%s: expected a priced best quote, got null", item)
+		}
+		b := *out.Best
+		if b.BuyWaitH == nil {
+			t.Fatalf("%s: expected a per-item buy_wait_h, got null", item)
+		}
+		if *b.BuyWaitH <= 0 || *b.BuyWaitH > horizonH {
+			t.Errorf("%s: buy_wait_h %v outside (0, %v] -- a wait is measured inside the buy window",
+				item, *b.BuyWaitH, horizonH)
+		}
+		buyLeg := b.PBuy.LCB*(*b.BuyWaitH) + (1-b.PBuy.LCB)*horizonH
+		hold := sellWindowH
+		if b.HoldH != nil {
+			hold = *b.HoldH
+		}
+		sellLeg := b.PSell.LCB*hold + (1-b.PSell.LCB)*sellWindowH
+		if got, want := b.SlotHours, buyLeg+sellLeg; !withinEps(got, want, 1e-6) {
+			t.Errorf("%s: slot_hours %v does not reproduce from its own published legs (%v buy + %v sell = %v)",
+				item, got, buyLeg, sellLeg, want)
+		}
+		return buyLeg, b
+	}
+
+	fastLeg, fast := buyLegOf(t, "555")   // Water rune
+	slowLeg, slow := buyLegOf(t, "13652") // Dragon claws
+	if withinEps(fastLeg, slowLeg, 1e-9) {
+		t.Errorf("Water rune and Dragon claws were charged the same buy-leg slot time (%v) -- "+
+			"slot cost must be per item, not a flat horizon/2", fastLeg)
+	}
+	if fastLeg >= slowLeg {
+		t.Errorf("expected the fast commodity to be charged less buy-leg slot time than the big-ticket item: "+
+			"Water rune %v (wait %v, p_buy_lcb %v) vs Dragon claws %v (wait %v, p_buy_lcb %v)",
+			fastLeg, *fast.BuyWaitH, fast.PBuy.LCB, slowLeg, *slow.BuyWaitH, slow.PBuy.LCB)
 	}
 }

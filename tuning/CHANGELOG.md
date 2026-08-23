@@ -1006,3 +1006,107 @@ will oscillate in and out. (3) Once semantics-7 rows age past
 `horizon + sell_window`, grade per semantics 7 to confirm the newly-admitted
 thin/fast cohort actually fills at the rate the cheap-tier evidence implies —
 that is the real test of this change, and it is not yet run.
+
+---
+
+## 2026-08-23 — Slot time is measured per item, not charged as a flat horizon/2 (semantics 7 → 8)
+
+Trigger: `flip grade` over semantics 6 (13,501 scored rows, `no_data` dropped,
+grouped BY ITEM first — the web scheduler re-suggests the same item every tick,
+so 13,501 rows come from only 188 items and the rows are not independent):
+
+| tier | items | median fill | median stuck (`buy_only`) | median realized/expected |
+|---|---|---|---|---|
+| cheap, <500gp | 36 | 71% | 13% | 0.86 |
+| mid, <50k | 37 | 44% | 28% | 0.40 |
+| expensive | 115 | 36% | 33% | −0.23 |
+
+115 of the 188 items the tool recommends are in the tier that completes both
+legs least often and gets stuck holding inventory most often. (The −0.23 is
+harsh as a P&L number — the grader marks a `buy_only` position to the last bid
+it saw, i.e. an instant dump at the worst price, and the operator still holds
+the item — but it is a fair reading of risk.) These items are not
+mis-prefiltered: they pass every check in `Evaluate`. What was wrong was the
+time in the rate.
+
+Change: `internal/estimators` gains `TouchStats`, which returns
+`TouchWithin`'s estimate **plus** `WaitH`, the recency-weighted median hours
+from a censor-safe start to the FIRST bucket that touches the level, over that
+same start population (`TouchWithin` is now a thin wrapper on it, so the wait
+can never be derived from a different population than the probability; no
+second fill walker — the rolling extreme still decides the hit, a `nextTouch`
+backward pass only dates it). `internal/evaluate`'s `quoteAt` uses it to price
+both legs the same way:
+
+```
+slot_hours = p_buy_lcb  × buy_wait_h + (1 − p_buy_lcb)  × horizon_hours
+           + p_sell_lcb × hold_h     + (1 − p_sell_lcb) × sell_window_hours
+```
+
+The buy term was `horizon_hours / 2` for every item. `horizon_hours` is an
+operator *deadline*, not an estimate of an item's speed, so `gp/slot-hr` was a
+rate over a constant: a rune that fills in five minutes was charged the same
+0.75 slot-hours as gear that sits for ninety, and the ranking between them was
+off by the ratio of their true fill times — under-rating fast items and
+over-rating slow ones, in opposite directions. Both legs now charge their
+median completion time when they complete and their full window when they do
+not, with the same LCB in the slot cost as in the numerator. No new config key
+(Rule 4) and no new constant: the fallback when history shows no touch at all
+is the existing `horizon_hours`. `Quote.BuyWaitH` is published through
+`flip explain` (`buy_wait_h`, JSON + table) so the new term stays auditable.
+Deliberately NOT changed: the sell leg is still charged unconditionally rather
+than scaled by `p_buy`. A slot whose buy never fills is really freed at the
+horizon, so this over-charges low-`p_buy` items — the conservative direction,
+and a separate change from measuring the buy leg's time.
+
+Validation:
+
+- **Unit + parity suite green.** Two frozen fixtures deliberately regenerated,
+  both surgical diffs: `internal/evaluate/testdata/evaluate_cases.json` (only
+  `slot_hours`/`score` moved, plus the new `buy_wait_h` field now pinned per
+  case) and `internal/backtest/testdata/replay_core_parity.json`. Law rune
+  slot-hours **10.07 → 8.88** (buy wait 0.17h, `p_buy` 1.0) with score
+  2547 → 2888; Dragon claws **25.94 → 27.43** (buy wait 1.33h, `p_buy` 0.37)
+  with score 1648 → 1558. Three new `TestTouchStats*` cases pin the dating
+  (uniform-wait series, the nil-when-no-touch contract, and a brute-force
+  cross-check against a naive per-start rescan).
+- **`e2e/` green**, goldens re-baselined with the reason in `_comment`: on both
+  golden cases only the `score` column moved — **ids and order unchanged** —
+  with Water rune 3141 → 3874 and Dragon claws 824 → 779. New
+  `TestExplainSlotHoursIsPerItem` reproduces `slot_hours` from `explain
+  --json`'s own published fields and asserts the fast commodity is charged
+  less buy-leg time than the big-ticket item, which is exactly what the old
+  flat model could not satisfy.
+- **Live `flip run` A/B** (two runs a minute apart, same 200 evaluated / 114
+  passed both sides, `--no-journal`): top-20 tier mix goes from 4 cheap / 16
+  expensive to **9 cheap / 11 expensive**. Revenant ether #8 → **#3**, Chaos
+  rune #12 → #10; Nature rune, Rune arrow, Gold ore, Air rune and Ancient
+  essence enter, while Soulflame horn, Dragon harpoon, Amulet of fury, Arcane
+  prayer scroll and Blood moon chestplate leave. That is the graded evidence's
+  own recommendation applied to the shortlist.
+- **`flip backtest --source db`** (608 cycles both sides): GP/cycle
+  10,494 → 9,928 (−5.4%), total 6.38M → 6.04M, max drawdown flat
+  (237,562 → 238,356); buy-touch realized 87% → **88%** (mean qty filled
+  83% → **84%**), sell-touch realized 82% → **83%** (mean qty sold
+  77% → **78%**). Read the P&L line with care and do not treat it as a
+  regression: this replay advances one cycle per `horizon_hours` for every
+  item and selects in fixed item order, so it gives **no credit whatsoever for
+  a slot freed early** — the change cannot show its benefit here by
+  construction. What it does reach is the q-grid: `Score()` picks the quote on
+  the grid, so pricing time per item makes a tighter, faster spread beat a
+  wider, slower one (fixture trace: Nature rune 145/151 → 146/149). Raw GP per
+  fixed-length cycle falls slightly; the share of intended flips that actually
+  complete rises on all four fill measures.
+
+Open: semantics 7 (the prefilter quantile change) has no graded rows yet — the
+oldest run needs `horizon + sell_window` = 2.5h and lands at 17:49 UTC today,
+and only ~22 runs from a single 2h window exist. Grade it once it has a day or
+two behind it, before reading stratum 8 against stratum 6.
+
+Watch: (1) items whose history shows NO buy touch fall back to a full-horizon
+buy leg, which is now a heavier charge than the old flat horizon/2 — intended,
+but it means an item with sparse history is demoted rather than treated as
+average. (2) The sell leg's unconditional charge (above) means a low-`p_buy`
+item is penalised in both legs; if stratum 8 shows fast items now filling but
+under-profiting, folding `p_buy` into the sell leg is the next lever, not a
+re-tune of this one.

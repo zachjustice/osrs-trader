@@ -31,10 +31,12 @@ func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, q fl
 		return nil
 	}
 
-	// Buy fill: P(bid touches buy within the buy window), RAW (divergence
-	// #1). side is always series.Bid here, a value TouchWithin always
-	// accepts, so the error return is unreachable.
-	pBuy, _ := estimators.TouchWithin(s5mRaw, series.Bid, float64(buy), cfg.HorizonHours, now)
+	// Buy fill: P(bid touches buy within the buy window) plus the median
+	// wait until it does, RAW (divergence #1). side is always series.Bid
+	// here, a value TouchStats always accepts, so the error return is
+	// unreachable.
+	buyTouch, _ := estimators.TouchStats(s5mRaw, series.Bid, float64(buy), cfg.HorizonHours, now)
+	pBuy := buyTouch.Est
 
 	// Round-trip (sell | buy) series policy: sell_window_h > LongSellWindowH
 	// -> cleaned 1h series; otherwise 5m raw, refit on cleaned 1h if the 5m
@@ -56,21 +58,44 @@ func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, q fl
 	sizing := SizeQty(s5mClean, buy, sell, cfg.HorizonHours, now, &limit)
 	qty := sizing.Qty
 
-	// Expected slot occupancy: half the buy window while the buy fills,
-	// then the (recency-median) hold on a successful sell, or the FULL
-	// sell window on a failed sell. Same p_sell_lcb in the slot cost and
-	// the numerator. Missing hold estimate -> conservatively the sell
-	// window.
+	// Expected slot occupancy, both legs priced the same way: the
+	// (recency-median) time the leg actually takes when it completes, or
+	// the FULL window it burns when it does not. The same p_*_lcb appears
+	// in the slot cost and in the numerator (EProfit), so a leg is never
+	// charged at one probability and paid at another. A missing median ->
+	// conservatively the whole window.
+	//
+	// The buy leg used to be a flat horizon/2 for every item. That made
+	// gp/slot-hr a rate over a constant, which is not a rate: a rune that
+	// fills in five minutes was charged the same slot time as a piece of
+	// gear that sits for an hour, so fast items were under-ranked and slow
+	// ones over-ranked by exactly the ratio of their true fill times. The
+	// buy window is an operator DEADLINE, not an estimate of how long the
+	// item takes -- TouchStats.WaitH is the estimate.
+	//
+	// Known asymmetry, deliberate: the sell leg is charged unconditionally,
+	// not scaled by p_buy. A slot whose buy never fills is really freed at
+	// the horizon, so this over-charges low-p_buy items. That is the
+	// conservative direction (they are exactly the items that get stuck),
+	// and folding p_buy into the sell leg is a separate change from
+	// measuring the buy leg's time.
+	pBuyLCB := pBuy.LCB()
+	effWait := cfg.HorizonHours
+	if buyTouch.WaitH != nil {
+		effWait = *buyTouch.WaitH
+	}
 	pSellLCB := rt.Est.LCB()
 	effHold := sellWindowH
 	if rt.HoldH != nil {
 		effHold = *rt.HoldH
 	}
-	slotHours := cfg.HorizonHours/2.0 + pSellLCB*effHold + (1-pSellLCB)*sellWindowH
+	buyLegH := pBuyLCB*effWait + (1-pBuyLCB)*cfg.HorizonHours
+	slotHours := buyLegH + pSellLCB*effHold + (1-pSellLCB)*sellWindowH
 
 	return &Quote{
 		Q: q, Buy: buy, Sell: sell, NetUnit: float64(net), Qty: qty,
-		PBuy: pBuy, RT: rt, SlotHours: slotHours, FullFlow: sizing.FullFlow,
+		PBuy: pBuy, BuyWaitH: buyTouch.WaitH, RT: rt, SlotHours: slotHours,
+		FullFlow: sizing.FullFlow,
 	}
 }
 

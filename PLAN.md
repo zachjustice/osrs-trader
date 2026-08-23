@@ -166,13 +166,18 @@ Start points are recency-weighted with a half-life equal to their own window len
 net_unit  = sell_price × (1 - tax_rate) - buy_price      # see §3 for tax rules
 E[profit] = net_unit × qty × P_buy_lcb × P_sell_lcb      # LCB values
 
-expected_slot_hours = horizon_hours / 2
+expected_slot_hours = P_buy_lcb  × expected_buy_wait_h
+                    + (1 − P_buy_lcb)  × horizon_hours
                     + P_sell_lcb × expected_hold_h
                     + (1 − P_sell_lcb) × sell_window_hours
 score = E[profit] / expected_slot_hours                  # gp per slot-hour
 ```
 
 `expected_hold_h` is the recency-weighted median buy→sell hold among successful round trips. A failed sell occupies the slot for the full sell window (same `P_sell_lcb` as the numerator), so a slow or shaky seller is penalised in the denominator instead of inflating the score.
+
+**Per-item buy-leg time (Change 1, 2026-08-23).** `expected_buy_wait_h` is the buy leg's twin of `expected_hold_h`: the recency-weighted median time from a censor-safe start to the first bucket that touches the buy level, among starts that touched it inside the horizon (`estimators.TouchStats`, `WaitH`). The buy leg used to be the constant `horizon_hours / 2`, which made `score` a rate over a number that had nothing to do with the item: `horizon_hours` is an operator *deadline*, so a rune that fills in five minutes and a piece of gear that sits for ninety were charged the same slot time, and the ranking between them was wrong by the ratio of their true fill times. Both legs are now priced the same way — the median time the leg takes when it completes, the full window when it does not — with the same LCB in the slot cost as in the numerator. When history shows no touch at all, `expected_buy_wait_h` is undefined and the leg is charged the full `horizon_hours`.
+
+The sell leg stays unconditional on `P_buy_lcb`, though a slot whose buy never fills is really released at the horizon. That over-charges low-`P_buy` items, which is the conservative direction (they are the ones that get stuck holding inventory) and is a separate change from measuring the buy leg's time.
 
 **Minimum profit: a per-cycle floor, not a per-shard one (Change 2, 2026-08-15).** Reject if `net_unit ≤ 0`. Otherwise reject if the profit for one full buy-limit cycle falls below `min_profit_per_slot`:
 

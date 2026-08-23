@@ -48,9 +48,17 @@ type Quote struct {
 	NetUnit float64
 	Qty     int
 	PBuy    estimators.Estimate
-	RT      estimators.RoundTripResult
-	// SlotHours is the expected slot occupancy: horizon/2 while the buy
-	// fills, then p_sell_lcb*hold + (1-p_sell_lcb)*sell_window.
+	// BuyWaitH is the recency-median hours the buy offer waits before it
+	// is touched, among the historical starts where it was touched at all
+	// (estimators.TouchResult.WaitH). nil when no start ever touched. It
+	// is what makes SlotHours per-item rather than a constant.
+	BuyWaitH *float64
+	RT       estimators.RoundTripResult
+	// SlotHours is the expected slot occupancy, one term per leg:
+	// p_buy_lcb*buy_wait + (1-p_buy_lcb)*horizon, then
+	// p_sell_lcb*hold + (1-p_sell_lcb)*sell_window — each leg charged its
+	// median completion time when it completes and its full window when it
+	// does not. See quoteAt for why the buy term is not a flat horizon/2.
 	SlotHours float64
 	// FullFlow is the conservative (Q25) fillable units over the buy
 	// window on the thinner side, BEFORE the queue-share/impact-free/

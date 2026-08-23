@@ -1,0 +1,156 @@
+package web
+
+// This file defines documentation-only response shapes for swaggo/swag to
+// reflect on. They exist because several handlers serialize a
+// map[string]any built ad hoc (no Go struct backs the wire shape) or a type
+// with a custom MarshalJSON that diverges from its own struct tags
+// (matching.MatchedLot) -- swag's struct-tag reflection can't see either of
+// those, so each type here mirrors the actual JSON a handler writes.
+// Nothing in the runtime path constructs or returns these types; keep them
+// in sync with the handler that documents against them, not the other way
+// around.
+
+// ErrorDetail is the shape of every non-2xx response body (mirrors
+// FastAPI's HTTPException).
+type ErrorDetail struct {
+	Detail string `json:"detail"`
+}
+
+// TaxConfigDoc documents GET /api/tax-config's response.
+type TaxConfigDoc struct {
+	TaxRate       float64 `json:"tax_rate"`
+	TaxCapPerItem float64 `json:"tax_cap_per_item"`
+	TaxMinPrice   float64 `json:"tax_min_price"`
+	ExemptItemIDs []int   `json:"exempt_item_ids"`
+}
+
+// LastBuyDoc documents GET /api/last-buy/{item_id}'s response.
+type LastBuyDoc struct {
+	ItemID       int64  `json:"item_id"`
+	LastBuyPrice *int64 `json:"last_buy_price"`
+}
+
+// QuoteDoc documents GET /api/quote/{item_id}'s response.
+type QuoteDoc struct {
+	ItemID            int64    `json:"item_id"`
+	Name              string   `json:"name"`
+	Buy               *int64   `json:"buy"`
+	Sell              *int64   `json:"sell"`
+	Qty               *int64   `json:"qty"`
+	NetUnit           *float64 `json:"net_unit"`
+	EProfit           *float64 `json:"e_profit"`
+	Score             *float64 `json:"score"`
+	FullQty           *int64   `json:"full_qty"`
+	LiveCapped        bool     `json:"live_capped"`
+	Rejected          *string  `json:"rejected"`
+	InstaBuy          *int64   `json:"insta_buy"`
+	InstaSell         *int64   `json:"insta_sell"`
+	LastBuyPrice      *int64   `json:"last_buy_price"`
+	LastSellPrice     *int64   `json:"last_sell_price"`
+	RemainingGold     int64    `json:"remaining_gold"`
+	RemainingSlots    int      `json:"remaining_slots"`
+	OpenOffers        int      `json:"open_offers"`
+	RemainingBuyLimit int64    `json:"remaining_buy_limit"`
+}
+
+// PushOffersResultDoc documents POST /api/offers's response.
+type PushOffersResultDoc struct {
+	Accepted int `json:"accepted"`
+}
+
+// DecisionRequestDoc documents POST /api/decisions's request body.
+// decided_at is stamped server-side and offer_uuid is never accepted here.
+type DecisionRequestDoc struct {
+	RunID   int64   `json:"run_id"`
+	ItemID  int64   `json:"item_id"`
+	Action  string  `json:"action" example:"accept"`
+	Buy     int64   `json:"buy"`
+	Sell    int64   `json:"sell"`
+	Qty     int64   `json:"qty"`
+	NetUnit float64 `json:"net_unit"`
+}
+
+// DecisionResultDoc documents POST /api/decisions's response.
+type DecisionResultDoc struct {
+	Recorded bool `json:"recorded"`
+}
+
+// SetOverrideRequestDoc documents PUT /api/overrides/{uuid}'s request body.
+type SetOverrideRequestDoc struct {
+	Override *string `json:"override" example:"not_flip"`
+}
+
+// SetOverrideResultDoc documents PUT /api/overrides/{uuid}'s response.
+type SetOverrideResultDoc struct {
+	UUID     string  `json:"uuid"`
+	Override *string `json:"override"`
+}
+
+// MatchedLotDoc mirrors matching.MatchedLot's actual wire shape (its
+// MarshalJSON flattens stored fields plus derived money fields), which
+// diverges from matching.MatchedLot's own struct tags.
+type MatchedLotDoc struct {
+	ItemID            int    `json:"item_id"`
+	ItemName          string `json:"item_name"`
+	Qty               int64  `json:"qty"`
+	BuyPrice          int64  `json:"buy_price"`
+	SellPrice         int64  `json:"sell_price"`
+	BuyPostedAtMs     *int64 `json:"buy_posted_at_ms"`
+	BuyCompletedAtMs  *int64 `json:"buy_completed_at_ms"`
+	SellCompletedAtMs int64  `json:"sell_completed_at_ms"`
+	BuyUUID           string `json:"buy_uuid"`
+	SellUUID          string `json:"sell_uuid"`
+	BuyCost           int64  `json:"buy_cost"`
+	Tax               int64  `json:"tax"`
+	SellRevenueNet    int64  `json:"sell_revenue_net"`
+	Profit            int64  `json:"profit"`
+	StandingMs        *int64 `json:"standing_ms"`
+}
+
+// ItemSummaryDoc mirrors matching.ItemSummary, with Lots pointed at
+// MatchedLotDoc instead of matching.MatchedLot so its nested shape is
+// accurate too.
+type ItemSummaryDoc struct {
+	ItemID   int             `json:"item_id"`
+	ItemName string          `json:"item_name"`
+	Qty      int64           `json:"qty"`
+	Profit   int64           `json:"profit"`
+	BuyCost  int64           `json:"buy_cost"`
+	Tax      int64           `json:"tax"`
+	Lots     []MatchedLotDoc `json:"lots"`
+	LotCount int             `json:"lot_count"`
+}
+
+// TotalsDoc mirrors matching.Totals.
+type TotalsDoc struct {
+	Qty      int64 `json:"qty"`
+	Profit   int64 `json:"profit"`
+	BuyCost  int64 `json:"buy_cost"`
+	Tax      int64 `json:"tax"`
+	LotCount int   `json:"lot_count"`
+}
+
+// SummaryResultDoc mirrors matching.SummaryResult, GET /api/flips's
+// response, with the corrected nested MatchedLot shape.
+type SummaryResultDoc struct {
+	Items  []ItemSummaryDoc `json:"items"`
+	Totals TotalsDoc        `json:"totals"`
+}
+
+// TopItemsDoc documents GET /api/top-items's response.
+type TopItemsDoc struct {
+	Items []TopItemDoc `json:"items"`
+}
+
+// TopItemDoc mirrors matching.TopItem.
+type TopItemDoc struct {
+	ItemID        int      `json:"item_id"`
+	ItemName      string   `json:"item_name"`
+	Qty           int64    `json:"qty"`
+	Profit        int64    `json:"profit"`
+	BuyCost       int64    `json:"buy_cost"`
+	Tax           int64    `json:"tax"`
+	LotCount      int      `json:"lot_count"`
+	ROI           *float64 `json:"roi"`
+	ProfitPerUnit *float64 `json:"profit_per_unit"`
+}

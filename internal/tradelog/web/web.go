@@ -37,12 +37,15 @@ import (
 	"sort"
 	"sync"
 
+	httpSwagger "github.com/swaggo/http-swagger"
+
 	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/taxes"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
+	_ "github.com/zachjustice/osrs-trader/internal/tradelog/web/docs"
 )
 
 // Config is everything NewServer needs to build a Server. JournalPath
@@ -195,6 +198,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/top-items", s.handleTopItems)
 	s.mux.HandleFunc("PUT /api/overrides/{uuid}", s.handleSetOverride)
 
+	// GET /swagger/index.html renders the OpenAPI spec (generated from the
+	// @-annotations above each handler by `swag init`, see
+	// internal/tradelog/web/docs) as a browsable UI on this same process/
+	// port -- no separate viewer or hand-maintained spec file to drift.
+	s.mux.HandleFunc("GET /swagger/", httpSwagger.WrapHandler)
+
 	if info, err := os.Stat(s.webDist); err == nil && info.IsDir() {
 		s.mux.Handle("/", http.FileServer(http.Dir(s.webDist)))
 	} else {
@@ -254,6 +263,12 @@ func limitBody(w http.ResponseWriter, r *http.Request) {
 // RuneLite plugin ports the break-even arithmetic into Java from this
 // response, so a drift here is a silent gameplay-affecting bug, not just a
 // test nit.
+//
+// @Summary      Get GE tax configuration
+// @Tags         config
+// @Produce      json
+// @Success      200  {object}  TaxConfigDoc
+// @Router       /api/tax-config [get]
 func (s *Server) handleTaxConfig(w http.ResponseWriter, r *http.Request) {
 	ids := make([]int, 0, len(taxes.DefaultExemptIDs))
 	for id := range taxes.DefaultExemptIDs {
@@ -270,6 +285,14 @@ func (s *Server) handleTaxConfig(w http.ResponseWriter, r *http.Request) {
 
 // -- /api/last-buy/{item_id} ----------------------------------------------
 
+// @Summary      Get the last recorded buy price for an item
+// @Tags         offers
+// @Produce      json
+// @Param        item_id  path      int  true  "Item id"
+// @Success      200      {object}  LastBuyDoc
+// @Failure      422      {object}  ErrorDetail
+// @Failure      500      {object}  ErrorDetail
+// @Router       /api/last-buy/{item_id} [get]
 func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
 	itemID, ok := parseIntPathParam(r, "item_id")
 	if !ok {
@@ -320,6 +343,15 @@ func (s *Server) importOffers() (offers.ImportResult, error) {
 // an unwritable journal.db, or a *journal.SchemaVersionError from a
 // journal stamped by a newer binary. Reporting those as 400 tells the
 // operator to go fix a plugin file that is perfectly fine.
+//
+// @Summary      Re-import the Flip Copilot plugin's offer-history file
+// @Description  Backs the Refresh button. Re-runs the plugin offer-history import (live + backup JSON) into journal.db. No request body.
+// @Tags         offers
+// @Produce      json
+// @Success      200  {object}  offers.ImportResult
+// @Failure      400  {object}  ErrorDetail  "plugin file missing, unreadable, or not JSON"
+// @Failure      500  {object}  ErrorDetail
+// @Router       /api/import [post]
 func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	result, err := s.importOffers()
 	if err != nil {
@@ -336,6 +368,16 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 
 // -- POST /api/offers ---------------------------------------------------------
 
+// @Summary      Upsert raw GE offer records
+// @Description  Malformed array entries (not an object, missing an "offer" object, or a flatten failure) are silently dropped rather than failing the whole request.
+// @Tags         offers
+// @Accept       json
+// @Produce      json
+// @Param        body  body      []map[string]interface{}  true  "Array of {id, name, offer} records"
+// @Success      200   {object}  PushOffersResultDoc
+// @Failure      422   {object}  ErrorDetail  "body must be a JSON array"
+// @Failure      500   {object}  ErrorDetail
+// @Router       /api/offers [post]
 func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
 	limitBody(w, r)
 	var payload []any
@@ -442,6 +484,12 @@ type offerJSON struct {
 	Override      *string `json:"override"`
 }
 
+// @Summary      List all imported GE offers
+// @Tags         offers
+// @Produce      json
+// @Success      200  {array}   offerJSON
+// @Failure      500  {object}  ErrorDetail
+// @Router       /api/offers [get]
 func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
 	store, err := offers.NewOfferStore(s.journalPath)
 	if err != nil {
@@ -484,6 +532,17 @@ func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
 
 // -- PUT /api/overrides/{uuid} ------------------------------------------------
 
+// @Summary      Set or clear a manual flip-classification override on an offer
+// @Tags         offers
+// @Accept       json
+// @Produce      json
+// @Param        uuid  path      string                  true  "Offer uuid"
+// @Param        body  body      SetOverrideRequestDoc    true  "override: \"not_flip\" | \"force_flip\" | null"
+// @Success      200   {object}  SetOverrideResultDoc
+// @Failure      404   {object}  ErrorDetail  "unknown offer uuid"
+// @Failure      422   {object}  ErrorDetail  "missing/invalid override field"
+// @Failure      500   {object}  ErrorDetail
+// @Router       /api/overrides/{uuid} [put]
 func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 	uuid := r.PathValue("uuid")
 	limitBody(w, r)

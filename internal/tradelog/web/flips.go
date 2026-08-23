@@ -88,6 +88,15 @@ func stringParam(r *http.Request, name string) *string {
 
 // -- GET /api/flips -----------------------------------------------------
 
+// @Summary      Get the FIFO-matched flip log, optionally filtered
+// @Tags         flips
+// @Produce      json
+// @Param        item   query     string  false  "Exact item-name filter"
+// @Param        start  query     int     false  "Range start, unix epoch seconds"
+// @Param        end    query     int     false  "Range end, unix epoch seconds"
+// @Success      200  {object}  SummaryResultDoc
+// @Failure      500  {object}  ErrorDetail
+// @Router       /api/flips [get]
 func (s *Server) handleFlips(w http.ResponseWriter, r *http.Request) {
 	rows, notFlip, forceFlip, err := s.loadOffersAndOverrides()
 	if err != nil {
@@ -104,6 +113,14 @@ func (s *Server) handleFlips(w http.ResponseWriter, r *http.Request) {
 
 // -- GET /api/timeseries -------------------------------------------------
 
+// @Summary      Get daily flip profit / non-flip cashflow series
+// @Tags         flips
+// @Produce      json
+// @Param        start  query     int  false  "Range start, unix epoch seconds"
+// @Param        end    query     int  false  "Range end, unix epoch seconds"
+// @Success      200  {object}  matching.Timeseries
+// @Failure      500  {object}  ErrorDetail
+// @Router       /api/timeseries [get]
 func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
 	rows, notFlip, forceFlip, err := s.loadOffersAndOverrides()
 	if err != nil {
@@ -119,6 +136,14 @@ func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
 
 // -- GET /api/top-items ---------------------------------------------------
 
+// @Summary      Get per-item flip metrics
+// @Tags         flips
+// @Produce      json
+// @Param        start  query     int  false  "Range start, unix epoch seconds"
+// @Param        end    query     int  false  "Range end, unix epoch seconds"
+// @Success      200  {object}  TopItemsDoc
+// @Failure      500  {object}  ErrorDetail
+// @Router       /api/top-items [get]
 func (s *Server) handleTopItems(w http.ResponseWriter, r *http.Request) {
 	rows, notFlip, forceFlip, err := s.loadOffersAndOverrides()
 	if err != nil {

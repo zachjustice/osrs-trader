@@ -37,6 +37,16 @@ import (
 // failed write here -- a malformed body, or run_id never showing up in
 // `runs` within InsertDecision's bounded wait -- only ever costs the
 // improvement loop one data point, never the operator's own advice.
+// @Summary      Record an operator accept/skip decision against a run's suggestion
+// @Description  decided_at is stamped server-side at request receipt; offer_uuid is never set here.
+// @Tags         decisions
+// @Accept       json
+// @Produce      json
+// @Param        body  body      DecisionRequestDoc  true  "Decision"
+// @Success      200   {object}  DecisionResultDoc
+// @Failure      422   {object}  ErrorDetail  "missing/invalid field"
+// @Failure      500   {object}  ErrorDetail  "could not record decision"
+// @Router       /api/decisions [post]
 func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 	limitBody(w, r)
 	dec := json.NewDecoder(r.Body)

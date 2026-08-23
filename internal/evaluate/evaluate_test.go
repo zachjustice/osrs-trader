@@ -19,6 +19,7 @@ type quoteFixture struct {
 	Qty              int      `json:"qty"`
 	FullFlow         float64  `json:"full_flow"`
 	SlotHours        float64  `json:"slot_hours"`
+	BuyWaitH         *float64 `json:"buy_wait_h"`
 	PBuyP            float64  `json:"p_buy_p"`
 	PBuyNEff         float64  `json:"p_buy_n_eff"`
 	RTP              float64  `json:"rt_p"`
@@ -196,6 +197,7 @@ func TestEvaluateFullCheckTable(t *testing.T) {
 			}
 			assertAlmostEqual(t, "Best.FullFlow", b.FullFlow, wantQ.FullFlow, epsSlope)
 			assertAlmostEqual(t, "Best.SlotHours", b.SlotHours, wantQ.SlotHours, epsSlope)
+			assertOptFloat(t, "Best.BuyWaitH", b.BuyWaitH, wantQ.BuyWaitH, epsSlope)
 			assertAlmostEqual(t, "Best.PBuy.P", b.PBuy.P, wantQ.PBuyP, epsSlope)
 			assertAlmostEqual(t, "Best.PBuy.NEff", b.PBuy.NEff, wantQ.PBuyNEff, epsSlope)
 			assertAlmostEqual(t, "Best.RT.Est.P", b.RT.Est.P, wantQ.RTP, epsSlope)

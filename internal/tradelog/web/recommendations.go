@@ -33,6 +33,20 @@ import (
 // generated_at, by contrast, DO come from that cache (s.liveShortlist) --
 // they name which scored evaluated set this response was allocated from,
 // so the caller can tell how old the underlying scores are.
+//
+// @Summary      Get the current live shortlist, sized against the caller's gold/slots
+// @Description  Never re-fetches or re-scores on its own -- only the scheduler's periodic tick does that. Drops items the caller reports as skipped/held and re-sizes the rest against the caller's own gold/slot numbers.
+// @Tags         shortlist
+// @Produce      json
+// @Param        gold     query     int     true   "Caller's current gold, non-negative"
+// @Param        slots    query     int     false  "Override for remaining GE slots (defaults to live-computed value)"
+// @Param        skip     query     string  false  "Comma-separated item ids to exclude"
+// @Param        holding  query     string  false  "Comma-separated item ids to exclude (merged with skip)"
+// @Success      200  {object}  liveShortlistState
+// @Failure      422  {object}  ErrorDetail
+// @Failure      500  {object}  ErrorDetail
+// @Failure      503  {object}  ErrorDetail  "no evaluate() pipeline available"
+// @Router       /api/recommendations [get]
 func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	if s.hooks == nil {
 		writeError(w, http.StatusServiceUnavailable, "Server started without a config; no evaluate() pipeline available")

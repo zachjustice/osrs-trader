@@ -19,11 +19,30 @@ import (
 // placed: series.Bid means a buy offer, touched when a bucket's bid <=
 // level; series.Ask means a sell offer, touched when a bucket's ask >=
 // level. Any other side is an error.
+//
+// This is the probability-only face of TouchStats, kept because most
+// callers (and the brute-force fixture test) want exactly that; the two
+// share one body, so the wait estimate can never be derived from a
+// different start population than the probability.
 func TouchWithin(s series.MarketSeries, side series.Side, level, windowH, now float64) (Estimate, error) {
+	r, err := TouchStats(s, side, level, windowH, now)
+	return r.Est, err
+}
+
+// TouchStats is TouchWithin plus the recency-weighted median wait until the
+// touch, over that same censor-safe start population — see TouchResult.
+//
+// The wait is read off the FIRST touching bucket in each start's forward
+// window, using the identical touch predicate the probability uses (a raw
+// bucket with volume >= 1 whose price crosses level), so a start counted as
+// a hit always has a wait and vice versa. No second fill walker is
+// introduced (package doc): the rolling extreme still decides the hit; the
+// forward scan only dates it.
+func TouchStats(s series.MarketSeries, side series.Side, level, windowH, now float64) (TouchResult, error) {
 	w := windowBuckets(windowH, s.BucketS)
 	n := s.Len()
 	if n <= w {
-		return Estimate{0, 0}, nil
+		return TouchResult{Est: Estimate{0, 0}}, nil
 	}
 
 	var prices []float64
@@ -52,7 +71,7 @@ func TouchWithin(s series.MarketSeries, side series.Side, level, windowH, now fl
 		}
 		kind = "max"
 	default:
-		return Estimate{}, unknownSideErr(side)
+		return TouchResult{}, unknownSideErr(side)
 	}
 
 	ext := nanRolling(prices, w, kind)
@@ -72,15 +91,33 @@ func TouchWithin(s series.MarketSeries, side series.Side, level, windowH, now fl
 		}
 	}
 	if firstObs == -1 {
-		return Estimate{0, 0}, nil
+		return TouchResult{Est: Estimate{0, 0}}, nil
 	}
 	lo, hi := firstObs, lastObs-w
 	if hi < lo {
-		return Estimate{0, 0}, nil
+		return TouchResult{Est: Estimate{0, 0}}, nil
+	}
+
+	// nextTouch[i] is the first index >= i whose bucket touches level, or n
+	// when none does. One backward pass, so dating a start's touch is O(1)
+	// below instead of a rescan of its window.
+	nextTouch := make([]int, n+1)
+	nextTouch[n] = n
+	for i := n - 1; i >= 0; i-- {
+		touched := prices[i] <= level // NaN comparisons are false either way
+		if side == series.Ask {
+			touched = prices[i] >= level
+		}
+		if touched {
+			nextTouch[i] = i
+		} else {
+			nextTouch[i] = nextTouch[i+1]
+		}
 	}
 
 	outcomes := make([]float64, hi-lo+1)
 	startTs := make([]float64, hi-lo+1)
+	waits := make([]float64, hi-lo+1)
 	for k := lo; k <= hi; k++ {
 		v := ext[k]
 		var hit bool
@@ -91,6 +128,9 @@ func TouchWithin(s series.MarketSeries, side series.Side, level, windowH, now fl
 		}
 		if hit {
 			outcomes[k-lo] = 1.0
+			// ext[k] covers raw indices k+1..k+w, so the first touch is
+			// nextTouch[k+1] and is guaranteed to land inside the window.
+			waits[k-lo] = float64(nextTouch[k+1]-k) * float64(s.BucketS) / 3600.0
 		}
 		startTs[k-lo] = float64(s.Start + int64(k)*s.BucketS)
 	}
@@ -112,7 +152,20 @@ func TouchWithin(s series.MarketSeries, side series.Side, level, windowH, now fl
 	}
 	spanH := spanHoursOf(startTs)
 	nEff := overlapCapped(wStarts, spanH, windowH)
-	return Estimate{p, nEff}, nil
+
+	var hitWaits, hitW []float64
+	for i := range outcomes {
+		if outcomes[i] == 1.0 {
+			hitWaits = append(hitWaits, waits[i])
+			hitW = append(hitW, wStarts[i])
+		}
+	}
+	var waitH *float64
+	if len(hitWaits) > 0 {
+		v := weightedMedian(hitWaits, hitW)
+		waitH = &v
+	}
+	return TouchResult{Est: Estimate{p, nEff}, WaitH: waitH}, nil
 }
 
 // RoundTrip estimates P(ask touches sell within the sell window | bid

@@ -30,17 +30,22 @@ type jsonEstimate struct {
 }
 
 type jsonBest struct {
-	Q         float64      `json:"q"`
-	Buy       int          `json:"buy"`
-	Sell      int          `json:"sell"`
-	Qty       int          `json:"qty"`
-	NetUnit   float64      `json:"net_unit"`
-	EProfit   float64      `json:"e_profit"`
-	Score     float64      `json:"score"`
-	SlotHours float64      `json:"slot_hours"`
-	HoldH     *float64     `json:"hold_h"`
-	PBuy      jsonEstimate `json:"p_buy"`
-	PSell     jsonEstimate `json:"p_sell"`
+	Q         float64 `json:"q"`
+	Buy       int     `json:"buy"`
+	Sell      int     `json:"sell"`
+	Qty       int     `json:"qty"`
+	NetUnit   float64 `json:"net_unit"`
+	EProfit   float64 `json:"e_profit"`
+	Score     float64 `json:"score"`
+	SlotHours float64 `json:"slot_hours"`
+	// BuyWaitH/HoldH are the two per-item leg times SlotHours is built
+	// from: the median wait before the buy fills, and the median hold
+	// before the sell fills. Either is null when history shows no such
+	// fill, in which case that leg is charged its full window.
+	BuyWaitH *float64     `json:"buy_wait_h"`
+	HoldH    *float64     `json:"hold_h"`
+	PBuy     jsonEstimate `json:"p_buy"`
+	PSell    jsonEstimate `json:"p_sell"`
 }
 
 type jsonExplainOut struct {
@@ -60,7 +65,8 @@ func evaluationToJSON(ev evaluate.Evaluation) jsonExplainOut {
 		b := ev.Best
 		best = &jsonBest{
 			Q: b.Q, Buy: b.Buy, Sell: b.Sell, Qty: b.Qty, NetUnit: b.NetUnit,
-			EProfit: b.EProfit(), Score: b.Score(), SlotHours: b.SlotHours, HoldH: b.RT.HoldH,
+			EProfit: b.EProfit(), Score: b.Score(), SlotHours: b.SlotHours,
+			BuyWaitH: b.BuyWaitH, HoldH: b.RT.HoldH,
 			PBuy:  jsonEstimate{P: b.PBuy.P, LCB: b.PBuy.LCB(), NEff: b.PBuy.NEff},
 			PSell: jsonEstimate{P: b.RT.Est.P, LCB: b.RT.Est.LCB(), NEff: b.RT.Est.NEff},
 		}
@@ -128,11 +134,15 @@ func newExplainCmd() *cobra.Command {
 			if b.RT.HoldH != nil {
 				holdStr = fmt.Sprintf("%.1fh", *b.RT.HoldH)
 			}
+			waitStr := "-"
+			if b.BuyWaitH != nil {
+				waitStr = fmt.Sprintf("%.1fh", *b.BuyWaitH)
+			}
 			fmt.Printf("Chosen q=%.2f: buy %d → sell %d, net/unit %.0f, qty %d\n", b.Q, b.Buy, b.Sell, b.NetUnit, b.Qty)
 			fmt.Printf("  P(buy):      p_hat %.0f%%  LCB %.0f%%  n_eff %.1f\n", b.PBuy.P*100, b.PBuy.LCB()*100, b.PBuy.NEff)
 			fmt.Printf("  P(sell|buy): p_hat %.0f%%  LCB %.0f%%  n_eff %.1f\n", b.RT.Est.P*100, b.RT.Est.LCB()*100, b.RT.Est.NEff)
-			fmt.Printf("  E[profit] (LCB): %s  hold %s  slot-hours %.1fh  gp/slot-hr %s\n",
-				fmtGP(b.EProfit()), holdStr, b.SlotHours, fmtGP(b.Score()))
+			fmt.Printf("  E[profit] (LCB): %s  buy-wait %s  hold %s  slot-hours %.1fh  gp/slot-hr %s\n",
+				fmtGP(b.EProfit()), waitStr, holdStr, b.SlotHours, fmtGP(b.Score()))
 		}
 		if ev.DriftPerHorizon != nil {
 			fmt.Printf("  drift_per_horizon: %+.1f gp/horizon\n", *ev.DriftPerHorizon)

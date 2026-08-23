@@ -145,12 +145,15 @@ design records — package map, pinned dependency set, parity-fixture
 technique, and the portability hazards that actually produced bugs; useful
 background, not a live contract.
 
-Go carries exactly three direct dependencies: `modernc.org/sqlite` (pure Go,
-no cgo), `gopkg.in/yaml.v3`, and `github.com/spf13/cobra`. Everything
-numeric that would otherwise come from numpy/scipy — the Hampel filter,
-Theil-Sen, the OU fit, weighted quantiles — is hand-written and pinned
-against the frozen fixtures described above. Do not add a Go dependency to
-avoid writing a median.
+Go carries five direct dependencies: `modernc.org/sqlite` (pure Go, no cgo),
+`gopkg.in/yaml.v3`, `github.com/spf13/cobra`, and `github.com/swaggo/swag` +
+`github.com/swaggo/http-swagger` (OpenAPI generation/serving for `flip
+web`'s API, see below). Everything numeric that would otherwise come from
+numpy/scipy — the Hampel filter, Theil-Sen, the OU fit, weighted quantiles —
+is hand-written and pinned against the frozen fixtures described above. Do
+not add a Go dependency to avoid writing a median; swaggo was a deliberate,
+scoped exception for spec generation, not a precedent for pulling in
+libraries generally.
 
 ## Web frontend (`flip web`)
 ```
@@ -296,6 +299,21 @@ imports the Flip Copilot RuneLite plugin's own offer-history JSON
 (`~/.runelite/flipcopilot/trades.json` + `.backup.json`, the latter kept for
 shape-parity only — nothing writes it yet) into `ge_offers` and derives the
 FIFO flip log at read time; the Refresh button re-imports.
+
+**API docs.** Every handler in `internal/tradelog/web` carries a
+swaggo/swag `@Summary`/`@Router`/... comment block. `GET /swagger/index.html`
+serves a browsable OpenAPI UI on the same host/port as the API itself (e.g.
+`http://127.0.0.1:8000/swagger/index.html`); `GET /swagger/doc.json` serves
+the raw spec. The generated spec lives in `internal/tradelog/web/docs/`
+(`docs.go`, `swagger.json`, `swagger.yaml`) and is checked in like any other
+generated Go source, since `web.go` imports it for its side effect of
+registering the spec. When you add, remove, or change a handler's
+path/params/request/response shape, update its `@`-annotations (and, for a
+response shaped by a `map[string]any` or by a type with a custom
+`MarshalJSON` — see `internal/tradelog/matching`'s `MatchedLot` — the
+matching doc-only struct in `internal/tradelog/web/docs_types.go`), then
+regenerate with `go generate ./cmd/flip` (wraps `swag init`; requires the
+`swag` CLI — `go install github.com/swaggo/swag/cmd/swag@latest`).
 
 ## Improvement loop
 

@@ -31,7 +31,16 @@ const DefaultConfigPath = "config.yaml"
 // Grading the newly-admitted items against pre-change rows would blend two
 // different populations in exactly the stratum we most need to read
 // cleanly, so they get their own.
-const cliSemantics = 7
+//
+// 7 -> 8: expected slot occupancy is now per item. The buy leg of
+// `slot_hours` was a flat horizon/2 for every item; it is now
+// p_buy_lcb * (median wait until the buy is touched) + (1-p_buy_lcb) *
+// horizon, off estimators.TouchStats. `slot_hours` and `score`
+// (gp/slot-hr, the sort key) therefore MEAN something different than they
+// did in stratum 7, and the shortlist reorders: fast cheap items rise,
+// slow expensive ones fall. Both the columns and the candidate population
+// changed, so these rows grade on their own.
+const cliSemantics = 8
 
 // commonFlags is the --config/--gold/--slots/--members(/--no-members)
 // quartet shared by `run` and `explain`.

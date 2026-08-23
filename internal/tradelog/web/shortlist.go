@@ -390,6 +390,17 @@ func (s *Server) journalScoreRun(runID int64, passed []evaluate.Pick) {
 
 // -- GET /api/quote/{item_id} -----------------------------------------------
 
+// @Summary      Evaluate a single item on demand
+// @Description  item_id must be numeric per the handler's own pre-check, but is resolved downstream as a general name-or-id query by EvaluateItem.
+// @Tags         shortlist
+// @Produce      json
+// @Param        item_id  path      int  true  "Item id"
+// @Success      200  {object}  QuoteDoc
+// @Failure      404  {object}  ErrorDetail  "unknown item id"
+// @Failure      422  {object}  ErrorDetail
+// @Failure      500  {object}  ErrorDetail
+// @Failure      503  {object}  ErrorDetail  "no evaluate() pipeline available"
+// @Router       /api/quote/{item_id} [get]
 func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	if s.hooks == nil {
 		writeError(w, http.StatusServiceUnavailable, "Server started without a config; no evaluate() pipeline available")

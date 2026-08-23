@@ -1,0 +1,677 @@
+basePath: /
+definitions:
+  matching.Day:
+    properties:
+      date:
+        type: string
+      flip_profit:
+        type: integer
+      non_flip_income:
+        type: integer
+      non_flip_spend:
+        type: integer
+    type: object
+  matching.Timeseries:
+    properties:
+      days:
+        items:
+          $ref: '#/definitions/matching.Day'
+        type: array
+      unrecognized_income:
+        description: |-
+          UnrecognizedIncome/UnrecognizedSpend are unmatched sells/buys with no
+          completion timestamp: they can't be placed in any day bucket, so they
+          are NOT range-filtered — all-time totals regardless of startMs/endMs.
+          In practice every observed record carries a completion time, so this
+          is a defensive edge, not a common case.
+        type: integer
+      unrecognized_spend:
+        type: integer
+    type: object
+  offers.ImportResult:
+    properties:
+      imported_at:
+        type: integer
+      live_offer_count:
+        type: integer
+      offers_processed:
+        type: integer
+    type: object
+  web.DecisionRequestDoc:
+    properties:
+      action:
+        example: accept
+        type: string
+      buy:
+        type: integer
+      item_id:
+        type: integer
+      net_unit:
+        type: number
+      qty:
+        type: integer
+      run_id:
+        type: integer
+      sell:
+        type: integer
+    type: object
+  web.DecisionResultDoc:
+    properties:
+      recorded:
+        type: boolean
+    type: object
+  web.ErrorDetail:
+    properties:
+      detail:
+        type: string
+    type: object
+  web.ItemSummaryDoc:
+    properties:
+      buy_cost:
+        type: integer
+      item_id:
+        type: integer
+      item_name:
+        type: string
+      lot_count:
+        type: integer
+      lots:
+        items:
+          $ref: '#/definitions/web.MatchedLotDoc'
+        type: array
+      profit:
+        type: integer
+      qty:
+        type: integer
+      tax:
+        type: integer
+    type: object
+  web.LastBuyDoc:
+    properties:
+      item_id:
+        type: integer
+      last_buy_price:
+        type: integer
+    type: object
+  web.MatchedLotDoc:
+    properties:
+      buy_completed_at_ms:
+        type: integer
+      buy_cost:
+        type: integer
+      buy_posted_at_ms:
+        type: integer
+      buy_price:
+        type: integer
+      buy_uuid:
+        type: string
+      item_id:
+        type: integer
+      item_name:
+        type: string
+      profit:
+        type: integer
+      qty:
+        type: integer
+      sell_completed_at_ms:
+        type: integer
+      sell_price:
+        type: integer
+      sell_revenue_net:
+        type: integer
+      sell_uuid:
+        type: string
+      standing_ms:
+        type: integer
+      tax:
+        type: integer
+    type: object
+  web.PushOffersResultDoc:
+    properties:
+      accepted:
+        type: integer
+    type: object
+  web.QuoteDoc:
+    properties:
+      buy:
+        type: integer
+      e_profit:
+        type: number
+      full_qty:
+        type: integer
+      insta_buy:
+        type: integer
+      insta_sell:
+        type: integer
+      item_id:
+        type: integer
+      last_buy_price:
+        type: integer
+      last_sell_price:
+        type: integer
+      live_capped:
+        type: boolean
+      name:
+        type: string
+      net_unit:
+        type: number
+      open_offers:
+        type: integer
+      qty:
+        type: integer
+      rejected:
+        type: string
+      remaining_buy_limit:
+        type: integer
+      remaining_gold:
+        type: integer
+      remaining_slots:
+        type: integer
+      score:
+        type: number
+      sell:
+        type: integer
+    type: object
+  web.SetOverrideRequestDoc:
+    properties:
+      override:
+        example: not_flip
+        type: string
+    type: object
+  web.SetOverrideResultDoc:
+    properties:
+      override:
+        type: string
+      uuid:
+        type: string
+    type: object
+  web.SummaryResultDoc:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/web.ItemSummaryDoc'
+        type: array
+      totals:
+        $ref: '#/definitions/web.TotalsDoc'
+    type: object
+  web.TaxConfigDoc:
+    properties:
+      exempt_item_ids:
+        items:
+          type: integer
+        type: array
+      tax_cap_per_item:
+        type: number
+      tax_min_price:
+        type: number
+      tax_rate:
+        type: number
+    type: object
+  web.TopItemDoc:
+    properties:
+      buy_cost:
+        type: integer
+      item_id:
+        type: integer
+      item_name:
+        type: string
+      lot_count:
+        type: integer
+      profit:
+        type: integer
+      profit_per_unit:
+        type: number
+      qty:
+        type: integer
+      roi:
+        type: number
+      tax:
+        type: integer
+    type: object
+  web.TopItemsDoc:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/web.TopItemDoc'
+        type: array
+    type: object
+  web.TotalsDoc:
+    properties:
+      buy_cost:
+        type: integer
+      lot_count:
+        type: integer
+      profit:
+        type: integer
+      qty:
+        type: integer
+      tax:
+        type: integer
+    type: object
+  web.liveShortlistState:
+    properties:
+      generated_at:
+        type: number
+      items:
+        items:
+          $ref: '#/definitions/web.shortlistItem'
+        type: array
+      open_offers:
+        type: integer
+      remaining_gold:
+        type: integer
+      remaining_slots:
+        type: integer
+      run_id:
+        type: integer
+    type: object
+  web.offerJSON:
+    properties:
+      completed_at_ms:
+        type: integer
+      imported_at:
+        type: integer
+      is_buy:
+        type: boolean
+      item_id:
+        type: integer
+      item_name:
+        type: string
+      override:
+        type: string
+      posted_at_ms:
+        type: integer
+      price:
+        type: integer
+      qty_filled:
+        type: integer
+      qty_total:
+        type: integer
+      slot:
+        type: integer
+      state:
+        type: string
+      uuid:
+        type: string
+    type: object
+  web.shortlistItem:
+    properties:
+      buy:
+        type: integer
+      e_profit:
+        type: number
+      full_qty:
+        type: integer
+      insta_buy:
+        type: integer
+      insta_sell:
+        type: integer
+      item_id:
+        type: integer
+      last_buy_price:
+        type: integer
+      last_sell_price:
+        type: integer
+      name:
+        type: string
+      net_unit:
+        type: number
+      qty:
+        type: integer
+      remaining_buy_limit:
+        type: integer
+      score:
+        type: number
+      sell:
+        type: integer
+    type: object
+info:
+  contact: {}
+  description: JSON API served by `flip web` (internal/tradelog/web), backing the
+    trade-log SPA and the RuneLite plugin's recommendation polling. Reads/writes data/journal.db;
+    GET /api/recommendations and GET /api/quote/{item_id} additionally drive the live
+    evaluate() pipeline via internal/evaluate.
+  title: flip web API
+  version: "1.0"
+paths:
+  /api/decisions:
+    post:
+      consumes:
+      - application/json
+      description: decided_at is stamped server-side at request receipt; offer_uuid
+        is never set here.
+      parameters:
+      - description: Decision
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.DecisionRequestDoc'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.DecisionResultDoc'
+        "422":
+          description: missing/invalid field
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+        "500":
+          description: could not record decision
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+      summary: Record an operator accept/skip decision against a run's suggestion
+      tags:
+      - decisions
+  /api/flips:
+    get:
+      parameters:
+      - description: Exact item-name filter
+        in: query
+        name: item
+        type: string
+      - description: Range start, unix epoch seconds
+        in: query
+        name: start
+        type: integer
+      - description: Range end, unix epoch seconds
+        in: query
+        name: end
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.SummaryResultDoc'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+      summary: Get the FIFO-matched flip log, optionally filtered
+      tags:
+      - flips
+  /api/import:
+    post:
+      description: Backs the Refresh button. Re-runs the plugin offer-history import
+        (live + backup JSON) into journal.db. No request body.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/offers.ImportResult'
+        "400":
+          description: plugin file missing, unreadable, or not JSON
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+      summary: Re-import the Flip Copilot plugin's offer-history file
+      tags:
+      - offers
+  /api/last-buy/{item_id}:
+    get:
+      parameters:
+      - description: Item id
+        in: path
+        name: item_id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.LastBuyDoc'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+      summary: Get the last recorded buy price for an item
+      tags:
+      - offers
+  /api/offers:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/web.offerJSON'
+            type: array
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+      summary: List all imported GE offers
+      tags:
+      - offers
+    post:
+      consumes:
+      - application/json
+      description: Malformed array entries (not an object, missing an "offer" object,
+        or a flatten failure) are silently dropped rather than failing the whole request.
+      parameters:
+      - description: Array of {id, name, offer} records
+        in: body
+        name: body
+        required: true
+        schema:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.PushOffersResultDoc'
+        "422":
+          description: body must be a JSON array
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+      summary: Upsert raw GE offer records
+      tags:
+      - offers
+  /api/overrides/{uuid}:
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: Offer uuid
+        in: path
+        name: uuid
+        required: true
+        type: string
+      - description: 'override: \'
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.SetOverrideRequestDoc'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.SetOverrideResultDoc'
+        "404":
+          description: unknown offer uuid
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+        "422":
+          description: missing/invalid override field
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+      summary: Set or clear a manual flip-classification override on an offer
+      tags:
+      - offers
+  /api/quote/{item_id}:
+    get:
+      description: item_id must be numeric per the handler's own pre-check, but is
+        resolved downstream as a general name-or-id query by EvaluateItem.
+      parameters:
+      - description: Item id
+        in: path
+        name: item_id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.QuoteDoc'
+        "404":
+          description: unknown item id
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+        "503":
+          description: no evaluate() pipeline available
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+      summary: Evaluate a single item on demand
+      tags:
+      - shortlist
+  /api/recommendations:
+    get:
+      description: Never re-fetches or re-scores on its own -- only the scheduler's
+        periodic tick does that. Drops items the caller reports as skipped/held and
+        re-sizes the rest against the caller's own gold/slot numbers.
+      parameters:
+      - description: Caller's current gold, non-negative
+        in: query
+        name: gold
+        required: true
+        type: integer
+      - description: Override for remaining GE slots (defaults to live-computed value)
+        in: query
+        name: slots
+        type: integer
+      - description: Comma-separated item ids to exclude
+        in: query
+        name: skip
+        type: string
+      - description: Comma-separated item ids to exclude (merged with skip)
+        in: query
+        name: holding
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.liveShortlistState'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+        "503":
+          description: no evaluate() pipeline available
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+      summary: Get the current live shortlist, sized against the caller's gold/slots
+      tags:
+      - shortlist
+  /api/tax-config:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.TaxConfigDoc'
+      summary: Get GE tax configuration
+      tags:
+      - config
+  /api/timeseries:
+    get:
+      parameters:
+      - description: Range start, unix epoch seconds
+        in: query
+        name: start
+        type: integer
+      - description: Range end, unix epoch seconds
+        in: query
+        name: end
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/matching.Timeseries'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+      summary: Get daily flip profit / non-flip cashflow series
+      tags:
+      - flips
+  /api/top-items:
+    get:
+      parameters:
+      - description: Range start, unix epoch seconds
+        in: query
+        name: start
+        type: integer
+      - description: Range end, unix epoch seconds
+        in: query
+        name: end
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.TopItemsDoc'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+      summary: Get per-item flip metrics
+      tags:
+      - flips
+swagger: "2.0"
