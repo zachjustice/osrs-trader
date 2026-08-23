@@ -59,7 +59,7 @@ func buildDefaultBin() string {
 		fmt.Fprintln(os.Stderr, "harness: could not find repo root (a directory containing cmd/flip) to build the default flip binary; set FLIP_BIN to a prebuilt binary instead")
 		os.Exit(1)
 	}
-	out := filepath.Join(os.TempDir(), fmt.Sprintf("flip-conformance-%d", os.Getpid()))
+	out := filepath.Join(os.TempDir(), fmt.Sprintf("flip-e2e-%d", os.Getpid()))
 	cmd := exec.Command("go", "build", "-o", out, filepath.Join(root, "cmd", "flip"))
 	cmd.Dir = root
 	var stderr bytes.Buffer
@@ -73,7 +73,7 @@ func buildDefaultBin() string {
 
 // findRepoRoot walks up from the current process's working directory
 // looking for a directory that contains a `cmd/flip` subdirectory -- the
-// osrs-trader repo root, whose sibling is this `conformance/` module.
+// osrs-trader repo root, whose sibling is this `e2e/` module.
 func findRepoRoot() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {

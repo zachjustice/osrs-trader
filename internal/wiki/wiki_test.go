@@ -15,11 +15,11 @@ import (
 	"time"
 )
 
-// fakeWiki is a minimal local stand-in for conformance/harness.FakeWiki,
+// fakeWiki is a minimal local stand-in for e2e/harness.FakeWiki,
 // built from a copy of the same recorded fixtures
-// (conformance/testdata/wiki/ -> internal/wiki/testdata/wiki/). It is not
-// the conformance harness itself -- this package must not import across the
-// conformance module boundary -- but it serves the same shapes and supports
+// (e2e/testdata/wiki/ -> internal/wiki/testdata/wiki/). It is not
+// the e2e harness itself -- this package must not import across the
+// e2e module boundary -- but it serves the same shapes and supports
 // the same fault-injection knobs this client's retry logic needs to be
 // tested against.
 type fakeWiki struct {

@@ -1,4 +1,4 @@
-package conformance
+package e2e
 
 import (
 	"regexp"
@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/conformance/harness"
+	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
 // TestBacktestBogusSource: --source only accepts "api" or "db" -- cmd/flip's

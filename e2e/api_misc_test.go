@@ -1,4 +1,4 @@
-package conformance
+package e2e
 
 import (
 	"encoding/json"
@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/conformance/harness"
+	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
 // decodeJSON is a small generic decode-or-fail helper shared by every
@@ -322,7 +322,7 @@ func TestServeSPA(t *testing.T) {
 // declares a PRIMITIVE (int/double) rather than a boxed/@Nullable type --
 // a null there silently becomes 0 in the game client instead of erroring.
 // Field lists below are transcribed from ShortlistItem.java, FlipStats.java,
-// and ItemQuote.java (see conformance task notes); a change to either side
+// and ItemQuote.java (see e2e task notes); a change to either side
 // without updating the other should fail this test.
 
 func TestPluginContractFields(t *testing.T) {

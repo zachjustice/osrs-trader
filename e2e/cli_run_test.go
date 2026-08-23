@@ -1,4 +1,4 @@
-package conformance
+package e2e
 
 import (
 	"database/sql"
@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/conformance/harness"
+	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
 const runNow = 1787273002.0 // testdata/wiki/meta.json captured_at
@@ -112,7 +112,7 @@ var wantRunCSVHeader = []string{
 }
 
 // TestRunCSVHeader: the --csv header is a machine contract (this
-// conformance suite and any operator tooling depend on the column set/order
+// e2e suite and any operator tooling depend on the column set/order
 // staying stable across the rewrite).
 func TestRunCSVHeader(t *testing.T) {
 	w := harness.NewWorkdir(t)

@@ -1,4 +1,4 @@
-# conformance
+# e2e
 
 Black-box acceptance suite for `flip` (the CLI) and `flip web` (its HTTP
 server). It execs a `flip` binary and speaks HTTP to a running server —
@@ -12,7 +12,7 @@ beyond a Go toolchain.
 ## Running
 
 ```sh
-cd conformance
+cd e2e
 go test ./...                        # FLIP_BIN unset: builds cmd/flip to a temp binary once
 FLIP_BIN="../bin/flip" go test ./...  # point at a prebuilt binary instead
 go test ./... -count=1               # force re-run, no test cache
@@ -108,7 +108,7 @@ when the fixture set needs refreshing (e.g. an item's mapping data changed,
 or more history is needed):
 
 ```sh
-cd conformance
+cd e2e
 go run ./tools/capture
 ```
 
@@ -137,7 +137,7 @@ a golden by running the `flip` binary and capturing its output for the case
 in question — e.g.:
 
 ```sh
-go run ./cmd/flip explain "Nature rune" --json > conformance/testdata/golden/explain_nature_rune.json
+go run ./cmd/flip explain "Nature rune" --json > e2e/testdata/golden/explain_nature_rune.json
 ```
 
 then commit the file. Numeric fields in a golden are compared with

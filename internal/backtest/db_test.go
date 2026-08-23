@@ -52,7 +52,7 @@ func TestRunDBNoCollectedData(t *testing.T) {
 
 // TestRunDBCoverageTooShort: seeding far less than
 // LookbackHours+horizon+sell_window of span must produce the "DB coverage
-// too short" message -- the same boundary conformance/cli_backtest_test.go
+// too short" message -- the same boundary e2e/cli_backtest_test.go
 // pins at the CLI layer (TestBacktestDBCoverageTooShort), exercised here
 // directly against this package's own runDB.
 func TestRunDBCoverageTooShort(t *testing.T) {

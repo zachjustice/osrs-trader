@@ -720,7 +720,7 @@ func TestOverrides(t *testing.T) {
 // The pre-tick/nil-Hooks shape of GET /api/recommendations itself is
 // covered by TestRecommendationsWithoutHooksIs503 (recommendations.go
 // checks s.hooks == nil before ever touching the cached liveShortlistState)
-// and TestRecommendationsBeforeFirstTick's conformance-level counterpart
+// and TestRecommendationsBeforeFirstTick's e2e-level counterpart
 // (nil Hooks never happens against a real `flip web` binary, since cmd/flip
 // always builds a real cliHooks -- see the package doc comment).
 

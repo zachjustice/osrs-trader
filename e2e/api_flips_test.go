@@ -1,9 +1,9 @@
-package conformance
+package e2e
 
 import (
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/conformance/harness"
+	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
 // TestFlips exercises GET /api/flips: FIFO cost basis, lot splitting, partial

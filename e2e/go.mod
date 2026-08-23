@@ -1,4 +1,4 @@
-module github.com/zachjustice/osrs-trader/conformance
+module github.com/zachjustice/osrs-trader/e2e
 
 go 1.25.0
 

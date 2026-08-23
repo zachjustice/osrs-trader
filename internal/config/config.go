@@ -151,9 +151,6 @@ func Default() Config {
 func ToJSONMap(cfg *Config) map[string]any {
 	blacklist := make([]int64, len(cfg.BlacklistIDs))
 	copy(blacklist, cfg.BlacklistIDs)
-	if blacklist == nil {
-		blacklist = []int64{}
-	}
 	holdings := make([]map[string]any, 0, len(cfg.Holdings))
 	for _, h := range cfg.Holdings {
 		holdings = append(holdings, map[string]any{"id": h.ID, "qty": h.Qty, "avg_cost": h.AvgCost})

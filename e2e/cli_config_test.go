@@ -1,10 +1,10 @@
-package conformance
+package e2e
 
 import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/conformance/harness"
+	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
 // Config-loading behavior (internal/config's LoadConfig). No network needed:
@@ -99,7 +99,7 @@ func TestConfigMissingFile(t *testing.T) {
 // under-asserting: it burned ~5s in the API client's real retry/backoff
 // (internal/wiki's `get`: 3 attempts, sleeping 1.5s then 3s between them --
 // this is unavoidable here, since exercising the real failure path means
-// paying flip's own real backoff cost; there is no knob in conformance/ to
+// paying flip's own real backoff cost; there is no knob in e2e/ to
 // shorten it) but checked only the ABSENCE of two config-rejection strings,
 // never the exit code or that a real failure actually happened. A Go port
 // that silently swallowed the network error and printed an empty shortlist

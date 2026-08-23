@@ -2,7 +2,7 @@
 //
 // Every "what time is it now" read is meant to go through Now(). Setting
 // FLIP_NOW to a unix timestamp freezes it, which is what lets the black-box
-// conformance suite (conformance/, the cross-language contract this port is
+// e2e suite (e2e/, the cross-language contract this port is
 // graded against) assert on run_id, 5-minute bucket alignment, staleness
 // gates, and imported_at at all -- none of those are stable against a live
 // clock.

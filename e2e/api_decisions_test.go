@@ -1,10 +1,10 @@
-package conformance
+package e2e
 
 import (
 	"database/sql"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/conformance/harness"
+	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
 // startDecisionsServer starts a bare `flip web` (no market seeding, no

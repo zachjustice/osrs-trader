@@ -268,7 +268,7 @@ func TestSellOnlyMatchesEarlierBuys(t *testing.T) {
 }
 
 // TestSellStrictlyBeforeAnyBuyYieldsZeroLots is the "sell at 1000, buy at
-// 2000" case the conformance suite and the parent task both call out
+// 2000" case the e2e suite and the parent task both call out
 // explicitly: the time gate must produce ZERO lots, not silently zip
 // independently-sorted buy/sell lists together.
 func TestSellStrictlyBeforeAnyBuyYieldsZeroLots(t *testing.T) {

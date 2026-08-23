@@ -367,3 +367,30 @@ func TestLoadConfig_TaxKeysRemoved(t *testing.T) {
 		}
 	}
 }
+
+// TestToJSONMap_EmptyBlacklistMarshalsAsEmptyArray pins that a Config with a
+// nil BlacklistIDs (Default()'s own value) still round-trips through
+// ToJSONMap and encoding/json as `[]`, never `null` -- runs.config_json is
+// read back by internal/grade and by the tradelog web UI, both of which
+// would need to special-case a null blacklist_ids if this ever regressed.
+func TestToJSONMap_EmptyBlacklistMarshalsAsEmptyArray(t *testing.T) {
+	cfg := Default()
+	if cfg.BlacklistIDs != nil {
+		t.Fatalf("test assumes Default().BlacklistIDs is nil, got %v", cfg.BlacklistIDs)
+	}
+
+	m := ToJSONMap(&cfg)
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+
+	var round map[string]json.RawMessage
+	if err := json.Unmarshal(b, &round); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	got := string(round["blacklist_ids"])
+	if got != "[]" {
+		t.Errorf(`blacklist_ids marshaled as %s, want "[]" (not null)`, got)
+	}
+}

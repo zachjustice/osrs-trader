@@ -1,9 +1,9 @@
-package conformance
+package e2e
 
 import (
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/conformance/harness"
+	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
 func TestOverridesValidation(t *testing.T) {

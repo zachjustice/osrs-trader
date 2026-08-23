@@ -209,7 +209,7 @@ func (s *Server) routes() {
 // <repo>/bin/flip -> <repo>/web/dist (see "Build with `go build -o
 // bin/flip ./cmd/flip`" in plans/go-migration.md). os.Executable() gives
 // the path to where this code physically lives, not the caller's current
-// working directory (which, under the conformance harness, is a throwaway
+// working directory (which, under the e2e harness, is a throwaway
 // per-test sandbox that never contains a web/ directory at all) -- get this
 // relative path wrong and every request to `/` silently 500s.
 func defaultWebDist() string {

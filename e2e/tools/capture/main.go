@@ -1,9 +1,9 @@
 // Command capture is a one-shot recorder: it hits the REAL OSRS Wiki prices
-// API and writes conformance/testdata/wiki/, the corpus the fake wiki
+// API and writes e2e/testdata/wiki/, the corpus the fake wiki
 // (harness/wiki.go) serves back during tests. Run it by hand when the
 // fixture set needs refreshing; it is not run in CI.
 //
-//	cd conformance && go run ./tools/capture
+//	cd e2e && go run ./tools/capture
 //
 // It is deliberately polite: one item at a time, a short sleep between
 // requests, and a descriptive User-Agent naming this project and a contact,
@@ -22,7 +22,7 @@ import (
 )
 
 const baseURL = "https://prices.runescape.wiki/api/v1/osrs"
-const userAgent = "osrs-trader-conformance-capture/1.0 (github.com/zachjustice/osrs-trader; contact: claude@zachjustice.dev)"
+const userAgent = "osrs-trader-e2e-capture/1.0 (github.com/zachjustice/osrs-trader; contact: claude@zachjustice.dev)"
 
 // The ~60 hand-picked item ids, each chosen to exercise one interesting
 // evaluate()/tax()/prefilter path per the plan (i-want-to-re-write-cozy-
@@ -126,7 +126,7 @@ func main() {
 	ids := uniqueIDs(itemIDs)
 	fmt.Printf("capturing %d unique item ids\n", len(ids))
 
-	// Run this from the conformance/ module root: `go run ./tools/capture`.
+	// Run this from the e2e/ module root: `go run ./tools/capture`.
 	outDir := "testdata/wiki"
 	mustMkdir(filepath.Join(outDir, "timeseries"))
 	mustMkdir(filepath.Join(outDir, "5m"))

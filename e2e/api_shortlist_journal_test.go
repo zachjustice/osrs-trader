@@ -1,11 +1,11 @@
-package conformance
+package e2e
 
 import (
 	"database/sql"
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/conformance/harness"
+	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
 // waitForRunsRow polls journal.db until at least one `runs` row exists, or

@@ -1,10 +1,10 @@
-package conformance
+package e2e
 
 import (
 	"encoding/json"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/conformance/harness"
+	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
 // `flip grade` scores journaled suggestions against collected 5m data
@@ -302,7 +302,7 @@ func TestGradeCalibrationStratifiedBySemantics(t *testing.T) {
 
 // TestGradeCSVHeader: the --csv writer's 19 columns, exact names and order
 // (cmd/flip/grade.go's `writeGradeCSV`) -- this is the machine contract
-// external tooling (and this conformance suite's own future consumers) can
+// external tooling (and this e2e suite's own future consumers) can
 // rely on staying stable across the Go rewrite.
 func TestGradeCSVHeader(t *testing.T) {
 	w := harness.NewWorkdir(t)
@@ -342,7 +342,7 @@ func TestGradeCSVHeader(t *testing.T) {
 
 // -- journal.db integrity: schema-version downgrade guard + FK enforcement --
 //
-// This conformance suite is now the only coverage for either invariant
+// This e2e suite is now the only coverage for either invariant
 // (schema-version downgrade guard / foreign-key enforcement), and it
 // exercises them against a hand-seeded DB, never through the real `flip`
 // binary or against a black-box invariant. journal.db is the

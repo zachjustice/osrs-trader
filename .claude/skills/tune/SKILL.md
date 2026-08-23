@@ -70,7 +70,7 @@ reappear; the feedback may be telling you the filter is right.
 ## 5. Validate and record
 
 - `go test ./internal/...` — must pass; add/extend tests for any code change.
-  Also run `cd conformance && go test ./...` if CLI output, HTTP response
+  Also run `cd e2e && go test ./...` if CLI output, HTTP response
   shapes, or filter semantics changed.
 - Re-run the evidence command from step 2 (backtest and/or grade) and compare
   before/after numbers. If the change doesn't move the metric it targeted,

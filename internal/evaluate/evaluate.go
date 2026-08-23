@@ -88,7 +88,7 @@
 // Prefilter caps its output at MaxPrefilterItems by sorting on edge_flow
 // descending and truncating. That sort MUST use a stable sort (sort.Slice
 // is not one; sort.SliceStable is) and ties MUST break by original input
-// order, because the conformance suite compares surviving item IDs exactly,
+// order, because the e2e suite compares surviving item IDs exactly,
 // and this truncation is not a corner case: it runs on every production
 // `flip run`. See Prefilter's doc comment.
 package evaluate

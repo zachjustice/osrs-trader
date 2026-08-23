@@ -70,6 +70,13 @@ Flip Copilot fully replaces that plugin as the offer-history source, so
 `flip web` imports the Offer History File into `journal.db`'s `ge_offers`
 table on startup and on Refresh.
 
+**Recommendations.** `GET /api/recommendations` is what the RuneLite plugin
+polls for its next trade. The plugin sends its own gold, slot count, and the
+item ids it has skipped or is already holding this session; the server
+drops those items from the last scheduler tick's scored set and re-sizes
+the rest against the caller's numbers. It never re-fetches or re-scores on
+its own — only the scheduler's tick does that.
+
 ## Commands
 
 ```sh
@@ -77,8 +84,8 @@ go build -o bin/flip ./cmd/flip          # build the binary
 go test ./internal/...                   # unit + parity tests
 go vet ./...                             # typecheck everything
 
-cd conformance && go test ./...          # acceptance suite (builds cmd/flip to a temp binary once)
-cd conformance && FLIP_BIN=$PWD/../bin/flip go test ./...   # same suite against a prebuilt binary
+cd e2e && go test ./...                  # acceptance suite (builds cmd/flip to a temp binary once)
+cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...   # same suite against a prebuilt binary
 
 bin/flip run                             # shortlist with defaults
 bin/flip run -c config.yaml              # with operator config
@@ -106,14 +113,14 @@ affected fixture deliberately from the new behavior itself (or an
 independent reference), so the change shows up as a visible diff rather
 than a silent drift.
 
-`conformance/` is the black-box acceptance suite. It is a separate Go
+`e2e/` is the black-box acceptance suite. It is a separate Go
 module that execs a `flip` binary (`FLIP_BIN`; unset, it builds `cmd/flip`
 once into a temp binary at the start of the run) and speaks HTTP to a real
 `flip web` subprocess — never a Go import — so it exercises the actual
 compiled behavior a user would see. Point `FLIP_BIN` at a prebuilt binary
 (`bin/flip`) to skip that build step. Golden values
-in `conformance/testdata/golden/` are baselined against a known-good `flip`
-binary; re-baseline them (see `conformance/README.md`) if you intentionally
+in `e2e/testdata/golden/` are baselined against a known-good `flip`
+binary; re-baseline them (see `e2e/README.md`) if you intentionally
 change behavior.
 Parity assertions use **ordering + tolerance**, not byte-equality: item IDs
 and their order must match, numerics within an epsilon, since floating-point
@@ -125,7 +132,7 @@ Three env seams exist ONLY to make that suite hermetic: `FLIP_API_BASE`
 `run`/`explain`/`grade`/`collect --status`. They are deliberately
 environment/flag-level, not config keys — Rule 4 ("no new knobs") still
 holds. When you change CLI output, HTTP response shapes, or filter
-semantics, update `conformance/` in the same change: that is the suite this
+semantics, update `e2e/` in the same change: that is the suite this
 codebase is graded against.
 
 ## Implementation
@@ -253,18 +260,33 @@ strong justification.
   derived by querying it directly (no separate bookkeeping table). Safe to
   delete and rebuild via `flip collect --backfill-hours`.
 - **`data/journal.db`** (`internal/journal`) — the **irreplaceable operator
-  record**. `runs` (one row per `flip run`, keyed by unix-ts `run_id`,
-  carrying git sha + a `semantics` version + the resolved config as JSON) and
-  `suggestions` (that run's shortlist, FK'd to `run_id`). Also owns
-  `ge_offers`/`flip_overrides` (imported from the Flip Copilot RuneLite
-  plugin's own offer history) — everything under `internal/tradelog/`
-  reads/writes `journal_path`, never `db_path`, so a market-cache rebuild can
-  never lose operator data. `runs` rows insert `ON CONFLICT(run_id) DO
-  NOTHING`; no secondary indexes (row counts are in the dozens — don't add
-  any). Calibration queries (`internal/grade`) slice by `runs.semantics`,
-  never by comparing timestamps to git history, so suggestion rows whose
-  column *meaning* changed across a rewrite are never blended with newer
-  ones.
+  record**. `runs` (one row per score run — a `flip run` invocation, or one
+  tick of the live web scheduler, which journals every
+  `LiveShortlistIntervalSeconds` (300s) — keyed by unix-ts `run_id`, carrying
+  git sha + a `semantics` version + the resolved config as JSON) and
+  `suggestions` (that run's shortlist, FK'd to `run_id`). `decisions` (v3)
+  records the operator's own half of the loop: one row per accept/skip
+  choice made against a run's suggestions, FK'd to `run_id`, plus the
+  buy/sell/qty/net_unit numbers that were actually on screen at the moment
+  of the choice — so `/tune` can see systematic skips and join a prediction
+  to its outcome. Also owns `ge_offers`/`flip_overrides` (imported from the
+  Flip Copilot RuneLite plugin's own offer history) — everything under
+  `internal/tradelog/` reads/writes `journal_path`, never `db_path`, so a
+  market-cache rebuild can never lose operator data. `ge_offers` carries a
+  nullable `spent` column, the gold `GrandExchangeOffer.getSpent()` reports
+  as actually moved; `internal/tradelog/matching`'s `FillPrice()` helpers
+  prefer it over the typed offer price when present, since the gap between
+  the two is a real signal — the operator's order filled at a worse price
+  than the market needed. `runs` rows insert `ON CONFLICT(run_id) DO
+  NOTHING`; no secondary indexes — `runs`' rowid-aliasing `INTEGER PRIMARY
+  KEY` and `suggestions`' `(run_id, item_id)` `WITHOUT ROWID` key already
+  cluster both tables by `run_id`, the only column `internal/grade` ever
+  ranges over (`AllRuns`, `LoadSuggestions`), so a secondary index would
+  only duplicate ordering the primary key already gives a range scan for
+  free; don't add one. Calibration queries (`internal/grade`) slice by
+  `runs.semantics`, never by comparing timestamps to git history, so
+  suggestion rows whose column *meaning* changed across a rewrite are never
+  blended with newer ones.
 
 ### Web UI (`flip web`, `internal/tradelog/`)
 
@@ -277,9 +299,11 @@ FIFO flip log at read time; the Refresh button re-imports.
 
 ## Improvement loop
 
-`flip run` journals its shortlist; once a suggestion's
-`horizon + sell_window` has elapsed and `flip collect` has 5m coverage over
-it, `flip grade` scores it against what actually happened. Use the `/tune`
+`flip run` and the live web scheduler's periodic tick both journal a
+shortlist — the scheduler is the path the operator actually trades from, so
+grading it is the point — and once a suggestion's `horizon + sell_window`
+has elapsed and `flip collect` has 5m coverage over it, `flip grade` scores
+it against what actually happened. Use the `/tune`
 skill (`.claude/skills/tune/`) to close the loop: it ingests operator
 feedback (`tuning/feedback.md`), gathers evidence (`flip grade`, `flip
 explain`, backtests), makes one targeted change (an operator key or a named

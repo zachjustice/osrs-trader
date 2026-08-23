@@ -168,5 +168,5 @@ serving `/` returns a 500 telling you to run `npm run build`.
 ```sh
 go test ./internal/...          # unit + parity tests
 go vet ./...                    # typecheck everything
-cd conformance && go test ./... # black-box acceptance suite
+cd e2e && go test ./...         # black-box acceptance suite
 ```

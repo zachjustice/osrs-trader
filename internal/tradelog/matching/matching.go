@@ -745,7 +745,7 @@ func localDayKey(ms int64) string {
 
 // todayEndMs is epoch ms for the current server-local moment, routed
 // through clock.Now() (not time.Now()) so FLIP_NOW freezes it for the
-// conformance suite.
+// e2e suite.
 func todayEndMs() int64 {
 	return int64(clock.Now() * 1000)
 }

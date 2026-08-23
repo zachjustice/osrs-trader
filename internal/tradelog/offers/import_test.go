@@ -10,12 +10,12 @@ import (
 
 // This file pins ImportOffers/OfferStore/OverrideStore's behavior against
 // expected-output JSON fixtures in testdata/. Every scenario replays the
-// exact plugin JSON bytes in conformance/testdata/plugin/ (or, where a
+// exact plugin JSON bytes in e2e/testdata/plugin/ (or, where a
 // scenario needs two dump files at once, hand-built JSON matching the same
 // wire shape), so a mismatch here is a real behavioral regression, not a
 // fixture-authoring artifact.
 
-const pluginDir = "../../../conformance/testdata/plugin"
+const pluginDir = "../../../e2e/testdata/plugin"
 
 // row is the JSON shape one fixture's "rows" entries decode into --
 // matches OfferStore.all_offers()'s column set exactly, including SQLite's

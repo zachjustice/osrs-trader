@@ -1,4 +1,4 @@
-package conformance
+package e2e
 
 import (
 	"encoding/json"
@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/conformance/harness"
+	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
 // statusJSON mirrors cmd/flip/collect.go's statusToJSON contract exactly

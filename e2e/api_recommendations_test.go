@@ -1,4 +1,4 @@
-package conformance
+package e2e
 
 import (
 	"fmt"
@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/conformance/harness"
+	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
 // waitForRecommendationItems polls /api/recommendations?gold=<gold> until

@@ -1,6 +1,6 @@
 package main
 
-// cmd/flip is otherwise covered black-box by conformance/, which execs the
+// cmd/flip is otherwise covered black-box by e2e/, which execs the
 // built binary. importGate is the exception worth a unit test: its whole
 // job is to SKIP work, so every way it can go wrong is a silent
 // non-observation -- a gate that never fires costs only speed, but a gate

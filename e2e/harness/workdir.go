@@ -1,4 +1,4 @@
-// Package harness provides the black-box conformance harness for the `flip`
+// Package harness provides the black-box e2e harness for the `flip`
 // CLI and `flip web` server: a fake wiki API, a per-test CWD sandbox, SQLite
 // seeders, subprocess execution, and fixture builders. Every helper here
 // treats both surfaces as black boxes -- exec + HTTP only, never a Go

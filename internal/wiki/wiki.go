@@ -36,7 +36,7 @@
 // FetchAllTimeseries fans many per-item timeseries fetches out through a
 // fixed worker pool sized at the configured concurrency (default 5), each
 // reading off a channel of item IDs — bounded on purpose, because the real
-// wiki API is rate-limited and the conformance suite's fake server is
+// wiki API is rate-limited and the e2e suite's fake server is
 // written expecting a bounded client.
 //
 // # Retry behavior
@@ -64,7 +64,7 @@ import (
 )
 
 // defaultBase is the real wiki API base URL, used unless FLIP_API_BASE
-// overrides it. FLIP_API_BASE is a test seam: the black-box conformance
+// overrides it. FLIP_API_BASE is a test seam: the black-box e2e
 // suite points this at an httptest fake wiki so tests run hermetically,
 // without hitting the real network.
 const defaultBase = "https://prices.runescape.wiki/api/v1/osrs"
