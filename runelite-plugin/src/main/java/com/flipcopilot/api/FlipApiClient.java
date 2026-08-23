@@ -5,7 +5,6 @@ import com.flipcopilot.offers.OfferHistoryWal;
 import com.google.gson.Gson;
 import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
-import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import javax.inject.Inject;
@@ -112,58 +111,18 @@ public class FlipApiClient
 		});
 	}
 
-	public void fetchLiveShortlist(LiveShortlistCallback callback)
-	{
-		Request request = new Request.Builder()
-			.url(baseUrl() + "/api/live-shortlist")
-			.build();
-
-		httpClient.newCall(request).enqueue(new Callback()
-		{
-			@Override
-			public void onFailure(Call call, IOException e)
-			{
-				callback.onFailure(e);
-			}
-
-			@Override
-			public void onResponse(Call call, Response response)
-			{
-				try (Response r = response; ResponseBody body = r.body())
-				{
-					if (!r.isSuccessful() || body == null)
-					{
-						callback.onFailure(new IOException("Unexpected response: " + r.code()));
-						return;
-					}
-					callback.onSuccess(gson.fromJson(body.string(), LiveShortlist.class));
-				}
-				catch (IOException e)
-				{
-					callback.onFailure(e);
-				}
-			}
-		});
-	}
-
 	/**
 	 * Fetches GET /api/recommendations -- the operator's whole re-sized
 	 * portfolio, re-run fresh against the plugin's OWN session state on
 	 * every call: its live coin count, its skip set, and the items it is
-	 * already holding (a standing buy offer). Replaces fetchLiveShortlist as
-	 * the plugin's regular poll (plans/recommendation-query-layer.md, Change
-	 * 3): unlike GET /api/live-shortlist, this endpoint sizes against the
-	 * CALLER's numbers instead of the server's own liveGold (which never
-	 * expires -- see resolveRemainingGold's doc comment in
-	 * internal/tradelog/web/shortlist.go), and the server drops skipped/held
-	 * items itself instead of the plugin hiding them after the fact.
+	 * already holding (a standing buy offer). The server sizes against the
+	 * CALLER's numbers on every request rather than caching a figure of its
+	 * own, and drops skipped/held items itself instead of the plugin hiding
+	 * them after the fact.
 	 *
 	 * skip/holding are only added to the URL when non-empty -- an absent
 	 * query parameter and an empty one mean the same thing server-side
 	 * (parseIDSet), so there is no need to send "skip=" on every request.
-	 * The response is the same shape LiveShortlist already models (both
-	 * endpoints share _serialize_shortlist's column set server-side), so no
-	 * separate DTO is needed.
 	 */
 	public void fetchRecommendations(long gold, Set<Integer> skip, Set<Integer> holding, RecommendationsCallback callback)
 	{
@@ -352,13 +311,6 @@ public class FlipApiClient
 		void onFailure(IOException e);
 	}
 
-	public interface LiveShortlistCallback
-	{
-		void onSuccess(LiveShortlist liveShortlist);
-
-		void onFailure(IOException e);
-	}
-
 	public interface RecommendationsCallback
 	{
 		void onSuccess(LiveShortlist recommendations);
@@ -380,55 +332,7 @@ public class FlipApiClient
 		void onFailure(IOException e);
 	}
 
-	/**
-	 * Pushes the operator's real, currently-spendable gold (coins in the
-	 * inventory) so the server's live shortlist sizes against it instead of
-	 * the static `available_gold` config ceiling -- see
-	 * {@code FlipCopilotPlugin.reportGoldIfChanged} and the server-side
-	 * `POST /api/gold` doc comment (flip/tradelog/web.py) for why this
-	 * REPLACES rather than adjusts that ceiling.
-	 */
-	public void pushGold(int gold, PushGoldCallback callback)
-	{
-		RequestBody body = RequestBody.create(
-			MediaType.get("application/json; charset=utf-8"), gson.toJson(Collections.singletonMap("gold", gold)));
-		Request request = new Request.Builder()
-			.url(baseUrl() + "/api/gold")
-			.post(body)
-			.build();
-
-		httpClient.newCall(request).enqueue(new Callback()
-		{
-			@Override
-			public void onFailure(Call call, IOException e)
-			{
-				callback.onFailure(e);
-			}
-
-			@Override
-			public void onResponse(Call call, Response response)
-			{
-				try (Response r = response; ResponseBody ignored = r.body())
-				{
-					if (!r.isSuccessful())
-					{
-						callback.onFailure(new IOException("Unexpected response: " + r.code()));
-						return;
-					}
-					callback.onSuccess();
-				}
-			}
-		});
-	}
-
 	public interface PushOffersCallback
-	{
-		void onSuccess();
-
-		void onFailure(IOException e);
-	}
-
-	public interface PushGoldCallback
 	{
 		void onSuccess();
 

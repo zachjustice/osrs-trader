@@ -12,29 +12,27 @@ import (
 // -- GET /api/recommendations ------------------------------------------------
 //
 // handleRecommendations answers the RuneLite plugin's real question --
-// "given what I actually have right now, what should I trade next?" --
-// without paying the pipeline's cost to answer it. /api/live-shortlist
-// answers a DIFFERENT question: what did the last scheduler tick score
-// against ITS OWN idea of remaining gold/slots (resolveRemainingGold /
-// Hooks.LiveRemaining at tick time). Allocation is a running walk that
-// deducts each pick's cost from a shared balance (AllocateLive's own doc
-// comment), so item 3's size depends on whether items 1 and 2 got bought --
-// something only the plugin's own session state (its skip list, its
-// already-holding list, its live inventory count) knows. The server can't
-// see any of that from a cached tick alone, so a caller that wants a
-// portfolio sized to what's ACTUALLY still available must re-run
-// allocation with its own numbers.
+// "given what I actually have right now, what should I trade next?" -- by
+// re-running allocation fresh on every request against the CALLER's own
+// gold (required, never guessed -- see parseGoldQuery) and skip/holding
+// sets, instead of against whatever the server itself last thought was
+// available. Allocation is a running walk that deducts each pick's cost
+// from a shared balance (AllocateLive's own doc comment), so item 3's size
+// depends on whether items 1 and 2 got bought -- something only the
+// plugin's own session state (its skip list, its already-holding list, its
+// live inventory count) knows. The server can't derive that on its own, so
+// a caller that wants a portfolio sized to what's ACTUALLY still available
+// must supply its own numbers on every call.
 //
 // It deliberately does not re-fetch or re-score: RunPipelineTick already
 // paid for the wiki fetch and the evaluate() pass and cached the passing
 // subset as s.liveShortlistPicks. This handler only re-runs the cheap
-// walk over that cache -- the same re-fit refreshLiveBudget performs after
-// every offer push, just parameterised by the CALLER's gold/slots instead
-// of the server's own liveGold/LiveRemaining figures. Do not read
-// s.liveGold or call s.resolveRemainingGold here: liveGold is a
-// known-stale, never-expiring number (see resolveRemainingGold's doc
-// comment) that this endpoint exists specifically to stop depending on --
-// the plugin now sends its live coin count on every request instead.
+// allocation walk over that cache -- the same re-fit refreshLiveBudget
+// performs after every offer push, just parameterised by the CALLER's
+// gold/slots instead of a value the server cached itself. run_id/
+// generated_at, by contrast, DO come from that cache (s.liveShortlist) --
+// they name which scored evaluated set this response was allocated from,
+// so the caller can tell how old the underlying scores are.
 func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	if s.hooks == nil {
 		writeError(w, http.StatusServiceUnavailable, "Server started without a config; no evaluate() pipeline available")

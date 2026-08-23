@@ -6,13 +6,13 @@ import java.util.List;
 import javax.annotation.Nullable;
 
 /**
- * Mirrors GET /api/live-shortlist's response shape in
- * internal/tradelog/web/shortlist.go (`liveShortlistState`) -- the
- * background scheduler's latest cached shortlist. GET /api/recommendations
- * (FlipApiClient.fetchRecommendations) returns the identical shape, re-fit
- * against the caller's own gold/skip/holding instead of the server's
- * liveGold, so this same class deserializes both. `runId`/`generatedAt` are
- * null and `items` is empty until the server's first scheduler tick lands.
+ * Mirrors GET /api/recommendations's response shape in
+ * internal/tradelog/web/shortlist.go (`liveShortlistState`) --
+ * FlipApiClient.fetchRecommendations decodes into this class. `items` is
+ * sized fresh against the caller's own gold/skip/holding on every request;
+ * `runId`/`generatedAt` name which background-scheduler tick produced the
+ * underlying scores, and are null (with `items` empty) until the server's
+ * first scheduler tick lands.
  */
 public class LiveShortlist
 {

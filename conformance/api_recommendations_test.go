@@ -2,39 +2,183 @@ package conformance
 
 import (
 	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/zachjustice/osrs-trader/conformance/harness"
 )
 
 // waitForRecommendationItems polls /api/recommendations?gold=<gold> until
 // its "items" array holds at least min entries, or fails the test after a
-// generous timeout -- the recommendations endpoint re-fits the cached
-// evaluated set (Change 1/2's own doc comment), which only exists once the
-// background scheduler's first tick has landed, so this races the same
-// tick waitForLiveShortlistItems waits on.
+// generous timeout. This doubles as "wait for the background scheduler's
+// first tick to land": before that tick, s.liveShortlistPicks is empty, so
+// /api/recommendations answers 200 with an empty items array rather than
+// erroring -- the poll below just keeps retrying until enough items show up.
 func waitForRecommendationItems(t *testing.T, srv *harness.Server, gold int64, min int) []map[string]any {
 	t.Helper()
-	// Reuse the live-shortlist poll to know the first tick has landed at
-	// all, then read /api/recommendations directly -- avoids duplicating
-	// the whole retry loop for a condition (>=1 item) the shortlist poll
-	// already guarantees; recommendations re-fits the SAME cached set, so
-	// once one is non-empty the other is immediately queryable.
-	waitForLiveShortlistItems(t, srv)
-	status, body, err := srv.GetJSON(fmt.Sprintf("/api/recommendations?gold=%d", gold))
+	deadline := time.Now().Add(15 * time.Second)
+	var lastBody []byte
+	for time.Now().Before(deadline) {
+		status, body, err := srv.GetJSON(fmt.Sprintf("/api/recommendations?gold=%d", gold))
+		if err == nil && status == 200 {
+			resp := decodeJSON[map[string]any](t, body)
+			if items, ok := resp["items"].([]any); ok && len(items) >= min {
+				out := make([]map[string]any, len(items))
+				for i, it := range items {
+					out[i] = it.(map[string]any)
+				}
+				return out
+			}
+			lastBody = body
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("recommendations never reached %d items within 15s; last body: %s", min, lastBody)
+	return nil
+}
+
+// newDelayedWiki wraps a FakeWiki behind a reverse proxy that stalls the
+// FIRST /mapping request for `delay`, then forwards everything (including
+// later /mapping requests) straight through. This exists to make the
+// "nulls before the first scheduler tick" case deterministic: without an
+// artificial stall, the tick (a handful of localhost HTTP calls) can
+// complete before the test's very first poll, making that race untestable.
+func newDelayedWiki(t *testing.T, fw *harness.FakeWiki, delay time.Duration) string {
+	t.Helper()
+	target, err := url.Parse(fw.BaseURL())
+	if err != nil {
+		t.Fatalf("parse fake wiki URL: %v", err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	// The delayed /mapping request often outlives the test (the server
+	// subprocess gets killed by t.Cleanup mid-sleep), which logs a noisy
+	// "context canceled" to the default logger -- silence it, it's expected.
+	proxy.ErrorLog = log.New(io.Discard, "", 0)
+	var once sync.Once
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mapping", func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { time.Sleep(delay) })
+		proxy.ServeHTTP(w, r)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		proxy.ServeHTTP(w, r)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// TestRecommendationsBeforeFirstTick asserts the documented pre-tick shape:
+// run_id/generated_at null, items empty (internal/tradelog/web's
+// Server.liveShortlist initial value, shortlist.go, which /api/recommendations
+// reads run_id/generated_at from -- see handleRecommendations's own doc
+// comment).
+func TestRecommendationsBeforeFirstTick(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	delayedBase := newDelayedWiki(t, fw, 3*time.Second)
+
+	srv := w.StartServer(t, delayedBase, 1787273002.0, "--plugin-file", w.Path("no-such-plugin.json"))
+	// StartServer only waits on /api/tax-config, which has no dependency on
+	// the scheduler's first pipeline run -- so this request should race
+	// ahead of the (deliberately stalled) first tick.
+	status, body, err := srv.GetJSON("/api/recommendations?gold=1000000")
 	if err != nil || status != 200 {
-		t.Fatalf("GET /api/recommendations?gold=%d: status=%d err=%v body=%s", gold, status, err, body)
+		t.Fatalf("GET /api/recommendations: status=%d err=%v", status, err)
 	}
 	resp := decodeJSON[map[string]any](t, body)
+	if resp["run_id"] != nil {
+		t.Errorf("run_id should be null before the first scheduler tick, got %v", resp["run_id"])
+	}
+	if resp["generated_at"] != nil {
+		t.Errorf("generated_at should be null before the first scheduler tick, got %v", resp["generated_at"])
+	}
 	items, ok := resp["items"].([]any)
-	if !ok || len(items) < min {
-		t.Fatalf("expected at least %d recommendation items, got %d: %s", min, len(items), body)
+	if !ok || len(items) != 0 {
+		t.Errorf("items should be an empty array before the first scheduler tick, got %v", resp["items"])
 	}
-	out := make([]map[string]any, len(items))
-	for i, it := range items {
-		out[i] = it.(map[string]any)
+}
+
+// TestRecommendationsItemFields asserts the full populated shape once the
+// scheduler's first tick lands: run_id/generated_at set, and every item
+// carries every field _serialize_shortlist emits.
+func TestRecommendationsItemFields(t *testing.T) {
+	srv := startRecommendationsServer(t)
+
+	items := waitForRecommendationItems(t, srv, 100_000_000, 1)
+
+	status, body, err := srv.GetJSON("/api/recommendations?gold=100000000")
+	if err != nil || status != 200 {
+		t.Fatalf("GET /api/recommendations: status=%d err=%v", status, err)
 	}
-	return out
+	resp := decodeJSON[map[string]any](t, body)
+	if resp["run_id"] == nil {
+		t.Error("run_id should be populated after the first scheduler tick")
+	}
+	if resp["generated_at"] == nil {
+		t.Error("generated_at should be populated after the first scheduler tick")
+	}
+
+	wantFields := []string{
+		"item_id", "name", "buy", "sell", "qty", "net_unit", "e_profit", "score",
+		"insta_buy", "insta_sell", "last_buy_price", "last_sell_price",
+	}
+	for _, it := range items {
+		for _, f := range wantFields {
+			if _, ok := it[f]; !ok {
+				t.Errorf("recommendation item missing field %q: %+v", f, it)
+			}
+		}
+	}
+}
+
+// TestRecommendationsRunIDStableAcrossOfferPush pins that run_id/generated_at
+// only ever move on a new scheduler tick, never on an offer push -- the
+// RuneLite plugin resets its skip pointer whenever run_id changes, and a
+// budget-only refresh (refreshLiveBudget, triggered by POST /api/offers)
+// must not trigger that, since the item scores/prices it reads run_id/
+// generated_at from are unchanged; only the allocated qty/e_profit/score in
+// the response body can move with the caller's own gold.
+func TestRecommendationsRunIDStableAcrossOfferPush(t *testing.T) {
+	srv := startRecommendationsServer(t)
+
+	waitForRecommendationItems(t, srv, 100_000_000, 1)
+	before := decodeJSON[map[string]any](t, func() []byte {
+		_, body, err := srv.GetJSON("/api/recommendations?gold=100000000")
+		if err != nil {
+			t.Fatalf("GET /api/recommendations: %v", err)
+		}
+		return body
+	}())
+
+	status, _, err := srv.PostJSON("/api/offers", []map[string]any{
+		{"id": 554, "name": "Fire rune", "offer": harness.PluginOffer(
+			"pushed-1", true, 4, 10, "BOUGHT", int64ptr(1787273000000), harness.PluginOfferOpts{},
+		)},
+	})
+	if err != nil || status != 200 {
+		t.Fatalf("POST /api/offers: status=%d err=%v", status, err)
+	}
+
+	_, body, err := srv.GetJSON("/api/recommendations?gold=100000000")
+	if err != nil {
+		t.Fatalf("GET /api/recommendations: %v", err)
+	}
+	after := decodeJSON[map[string]any](t, body)
+	if after["run_id"] != before["run_id"] {
+		t.Errorf("run_id changed after POST /api/offers (%v -> %v); an offer push must not change it "+
+			"(the RuneLite plugin resets its skip pointer on run_id change)", before["run_id"], after["run_id"])
+	}
+	if after["generated_at"] != before["generated_at"] {
+		t.Errorf("generated_at changed after POST /api/offers (%v -> %v)", before["generated_at"], after["generated_at"])
+	}
 }
 
 func startRecommendationsServer(t *testing.T) *harness.Server {
@@ -51,10 +195,10 @@ func startRecommendationsServer(t *testing.T) *harness.Server {
 
 // TestRecommendationsMissingGoldIsError pins Change 1's "do not guess" rule:
 // gold is required, and an absent value must fail the request rather than
-// silently falling back to liveGold or the config figure.
+// silently falling back to some server-resolved figure.
 func TestRecommendationsMissingGoldIsError(t *testing.T) {
 	srv := startRecommendationsServer(t)
-	waitForLiveShortlistItems(t, srv)
+	waitForRecommendationItems(t, srv, 100_000_000, 1)
 
 	status, body, err := srv.GetJSON("/api/recommendations")
 	if err != nil {

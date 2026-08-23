@@ -13,18 +13,17 @@
 // (likely empty) and the operator can fix the path and hit Refresh, which
 // surfaces the same failure as a 400 instead.
 //
-// This package also serves the live shortlist the RuneLite plugin polls
-// every few seconds -- a different thing from the CLI's own journaled
-// shortlist from `flip run`. Running the fetch/evaluate pipeline behind
-// that shortlist means talking to the live wiki API, which belongs to
-// cmd/flip, not this package -- importing it here would create an import
-// cycle. Server instead takes a Hooks value: cmd/flip constructs one
-// closing over its own pipeline/config and hands it to NewServer, so this
-// package depends on cmd/flip in neither direction. A Server built with nil
-// Hooks (a bare offer-ledger viewer, used by tests that have no need to
-// talk to the wiki) serves every ledger-derived endpoint normally and
-// answers /api/quote with 503 and /api/live-shortlist with its permanent
-// pre-first-tick shape.
+// This package also serves the recommendations the RuneLite plugin polls
+// (GET /api/recommendations) -- a different thing from the CLI's own
+// journaled shortlist from `flip run`. Running the fetch/evaluate pipeline
+// behind those recommendations means talking to the live wiki API, which
+// belongs to cmd/flip, not this package -- importing it here would create
+// an import cycle. Server instead takes a Hooks value: cmd/flip constructs
+// one closing over its own pipeline/config and hands it to NewServer, so
+// this package depends on cmd/flip in neither direction. A Server built
+// with nil Hooks (a bare offer-ledger viewer, used by tests that have no
+// need to talk to the wiki) serves every ledger-derived endpoint normally
+// and answers /api/quote and /api/recommendations both with 503.
 package web
 
 import (
@@ -110,7 +109,6 @@ type Server struct {
 
 	mu                 sync.Mutex
 	liveShortlist      liveShortlistState
-	liveGold           *int64
 	liveShortlistPicks []pickWithEval
 	// tickGen counts full pipeline ticks, incremented under mu when
 	// RunPipelineTick STARTS. Both publishers capture it before their slow
@@ -126,8 +124,8 @@ type Server struct {
 }
 
 // NewServer builds a Server and runs the startup offer import. It does not
-// start the live-shortlist scheduler -- call Start for that, once the
-// caller is ready to also own its shutdown.
+// start the background evaluated-set scheduler -- call Start for that, once
+// the caller is ready to also own its shutdown.
 func NewServer(cfg Config) *Server {
 	journalPath := cfg.JournalPath
 	if journalPath == "" {
@@ -186,11 +184,9 @@ func (s *Server) Handler() http.Handler { return s.mux }
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/tax-config", s.handleTaxConfig)
 	s.mux.HandleFunc("GET /api/last-buy/{item_id}", s.handleLastBuy)
-	s.mux.HandleFunc("GET /api/live-shortlist", s.handleLiveShortlist)
 	s.mux.HandleFunc("GET /api/recommendations", s.handleRecommendations)
 	s.mux.HandleFunc("GET /api/quote/{item_id}", s.handleQuote)
 	s.mux.HandleFunc("POST /api/import", s.handleImport)
-	s.mux.HandleFunc("POST /api/gold", s.handlePushGold)
 	s.mux.HandleFunc("POST /api/offers", s.handlePushOffers)
 	s.mux.HandleFunc("POST /api/decisions", s.handleDecisions)
 	s.mux.HandleFunc("GET /api/offers", s.handleGetOffers)
@@ -336,49 +332,6 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
-}
-
-// -- POST /api/gold ---------------------------------------------------------
-
-// handlePushGold accepts the RuneLite plugin's real, currently-spendable
-// gold figure. A JSON body that isn't an object at all is a 422 (malformed
-// shape); a well-formed object with a bad/missing/negative/boolean "gold"
-// value is a 400 (the handler's own business-rule rejection) -- a
-// deliberate two-tier distinction between a malformed request and a
-// validly-shaped one that fails a rule.
-func (s *Server) handlePushGold(w http.ResponseWriter, r *http.Request) {
-	limitBody(w, r)
-	dec := json.NewDecoder(r.Body)
-	dec.UseNumber()
-	var payload map[string]any
-	if err := dec.Decode(&payload); err != nil {
-		writeError(w, http.StatusUnprocessableEntity, "body must be a JSON object")
-		return
-	}
-	raw, present := payload["gold"]
-	if !present {
-		writeError(w, http.StatusBadRequest, "gold must be a non-negative integer")
-		return
-	}
-	if _, isBool := raw.(bool); isBool {
-		writeError(w, http.StatusBadRequest, "gold must be a non-negative integer")
-		return
-	}
-	num, ok := raw.(json.Number)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "gold must be a non-negative integer")
-		return
-	}
-	gold, err := num.Int64()
-	if err != nil || gold < 0 {
-		writeError(w, http.StatusBadRequest, "gold must be a non-negative integer")
-		return
-	}
-	s.mu.Lock()
-	s.liveGold = &gold
-	s.mu.Unlock()
-	s.refreshLiveBudget()
-	writeJSON(w, http.StatusOK, map[string]any{"gold": gold})
 }
 
 // -- POST /api/offers ---------------------------------------------------------

@@ -10,12 +10,12 @@ import (
 
 // waitForRunsRow polls journal.db until at least one `runs` row exists, or
 // fails the test after a generous timeout. RunPipelineTick (internal/
-// tradelog/web/shortlist.go) journals AFTER publishing the shortlist and
+// tradelog/web/shortlist.go) journals AFTER publishing the evaluated set and
 // with its own lock already released (see journalScoreRun's doc comment),
-// so a caller that already observed a populated /api/live-shortlist can
+// so a caller that already observed populated /api/recommendations items can
 // still race ahead of the journal write actually landing on disk -- this
-// closes that window the same way TestShortlistAfterTick's own
-// waitForLiveShortlistItems closes the scheduler's first-tick window.
+// closes that window the same way waitForRecommendationItems closes the
+// scheduler's first-tick window.
 func waitForRunsRow(t *testing.T, journalPath string) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
@@ -46,9 +46,10 @@ func waitForRunsRow(t *testing.T, journalPath string) {
 // actually trades from, per the root CLAUDE.md's "Improvement loop"
 // section.
 //
-// A permissive config + a seeded market.db (mirrors TestShortlistAfterTick)
-// so at least one fixture item clears every evaluate() gate and the tick
-// journals a non-empty suggestion set, not just an empty runs row.
+// A permissive config + a seeded market.db (mirrors
+// TestRecommendationsItemFields) so at least one fixture item clears every
+// evaluate() gate and the tick journals a non-empty suggestion set, not
+// just an empty runs row.
 func TestWebSchedulerJournalsLiveTick(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
@@ -56,18 +57,15 @@ func TestWebSchedulerJournalsLiveTick(t *testing.T) {
 	w.SeedMarket(t, harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl"))
 	srv := w.StartServer(t, fw.BaseURL(), 1787273002.0, "--plugin-file", w.Path("no-such-plugin.json"))
 
-	items := waitForLiveShortlistItems(t, srv)
-	if len(items) == 0 {
-		t.Fatal("expected at least one shortlist item for this test's permissive config")
-	}
-	_, body, err := srv.GetJSON("/api/live-shortlist")
+	items := waitForRecommendationItems(t, srv, 100_000_000, 1)
+	_, body, err := srv.GetJSON("/api/recommendations?gold=100000000")
 	if err != nil {
-		t.Fatalf("GET /api/live-shortlist: %v", err)
+		t.Fatalf("GET /api/recommendations: %v", err)
 	}
-	shortlist := decodeJSON[map[string]any](t, body)
-	publishedRunID, ok := shortlist["run_id"].(float64)
+	recs := decodeJSON[map[string]any](t, body)
+	publishedRunID, ok := recs["run_id"].(float64)
 	if !ok {
-		t.Fatalf("expected a populated run_id after the first tick, got %+v", shortlist)
+		t.Fatalf("expected a populated run_id after the first tick, got %+v", recs)
 	}
 
 	waitForRunsRow(t, w.JournalPath())

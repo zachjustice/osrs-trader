@@ -120,9 +120,8 @@ func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 
 // requiredInt64 reads a required integer field off a json.Number-decoded
 // payload (see handleDecisions's dec.UseNumber()). Rejects a bool
-// masquerading as a number, the same guard handlePushGold's "gold" parsing
-// uses, and rejects a non-integer number (e.g. 1.5) rather than truncating
-// it silently.
+// masquerading as a number, and rejects a non-integer number (e.g. 1.5)
+// rather than truncating it silently.
 func requiredInt64(payload map[string]any, key string) (int64, bool) {
 	raw, present := payload[key]
 	if !present {

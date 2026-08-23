@@ -12,10 +12,11 @@ import (
 // The server is a real `flip web` subprocess (@app.on_event("startup") only
 // fires under a real ASGI server -- a bare TestClient does not run it), but
 // none of these subtests exercise the wiki-backed pipeline directly. The
-// background live-shortlist scheduler still starts unconditionally though
-// (cfg is never nil when launched via the real CLI -- see api_shortlist_test.go's
-// note on the unreachable 503 case), so every server still needs a reachable
-// FLIP_API_BASE to stay hermetic (no real network calls) even here.
+// background evaluated-set scheduler still starts unconditionally though
+// (cfg is never nil when launched via the real CLI, so /api/quote and
+// /api/recommendations never hit their nil-Hooks 503 case), so every server
+// still needs a reachable FLIP_API_BASE to stay hermetic (no real network
+// calls) even here.
 func TestFlipsFIFOAndFiltering(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")

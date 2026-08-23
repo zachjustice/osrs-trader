@@ -18,7 +18,7 @@ import (
 // liveRemaining's committed-gold/remaining-gold/remaining-slots return
 // values directly (Hooks.LiveRemaining returns those as its own first two
 // results instead), only what's needed to reproduce
-// /api/quote's/live-shortlist's own JSON shape.
+// /api/quote's/recommendations's own JSON shape.
 type LiveRemainingSummary struct {
 	RecentBuys map[int64]int64
 	OpenOffers int
@@ -28,8 +28,8 @@ type LiveRemainingSummary struct {
 // import directly -- see the package doc comment for why (avoiding an
 // import cycle with cmd/flip, which is what implements this interface in
 // production). A nil Hooks is a legal, deliberately degraded mode: the
-// live-shortlist scheduler never starts, /api/live-shortlist forever
-// answers its pre-first-tick shape, and /api/quote always 503s.
+// background scheduler never starts, and /api/recommendations and
+// /api/quote both always 503.
 type Hooks interface {
 	// RunPipeline runs the full fetch/prefilter/evaluate pass, sized in
 	// session mode against remainingGold/remainingSlots/recentBuys
@@ -62,7 +62,7 @@ type Hooks interface {
 // bookkeeping doesn't leak into this cache by accident.
 type pickWithEval = evaluate.Pick
 
-// shortlistItem is one row of GET /api/live-shortlist's "items" array:
+// shortlistItem is one row of GET /api/recommendations's "items" array:
 // insta_buy/insta_sell are the wiki's own last-trade prices
 // (Evaluation.LatestHigh/LatestLow), not the fitted buy/sell suggestion;
 // last_buy_price/last_sell_price are the operator's own most recent offers
@@ -88,11 +88,20 @@ type shortlistItem struct {
 	RemainingBuyLimit int64   `json:"remaining_buy_limit"`
 }
 
-// liveShortlistState is GET /api/live-shortlist's full response shape.
-// RunID/GeneratedAt/RemainingGold/RemainingSlots/OpenOffers are all null
-// until the scheduler's first tick lands (or forever, for a Server built
-// with nil Hooks) -- Items is always a non-nil (possibly empty) slice so
-// the SPA/RuneLite plugin never sees a JSON null there.
+// liveShortlistState is GET /api/recommendations's response shape, and also
+// what Server.liveShortlist caches between scheduler ticks (RunPipelineTick/
+// refreshLiveBudget). Of the cache's fields, /api/recommendations only ever
+// reuses RunID/GeneratedAt -- so the caller can see how old the last full
+// pipeline run is -- since Items/RemainingGold/RemainingSlots/OpenOffers on
+// the response are always recomputed fresh per request against the
+// caller's own gold/skip/holding (see handleRecommendations); the same
+// fields on the CACHE are still maintained by every tick/refresh for
+// internal consistency even though nothing currently reads them back out.
+// RunID/GeneratedAt are null until the scheduler's first tick lands (or
+// forever, for a Server built with nil Hooks, though that case 503s before
+// this shape is ever serialized -- see Hooks's own doc comment) -- Items is
+// always a non-nil (possibly empty) slice so a caller never sees a JSON
+// null there.
 type liveShortlistState struct {
 	RunID          *int64          `json:"run_id"`
 	GeneratedAt    *float64        `json:"generated_at"`
@@ -100,39 +109,6 @@ type liveShortlistState struct {
 	RemainingGold  *int64          `json:"remaining_gold"`
 	RemainingSlots *int            `json:"remaining_slots"`
 	OpenOffers     *int            `json:"open_offers"`
-}
-
-// resolveRemainingGold is the live/web path's remaining_gold: the plugin's
-// last-reported REAL inventory coin count if one has ever landed (POST
-// /api/gold), else the config-derived figure Hooks.LiveRemaining computed.
-// The live figure REPLACES rather than further reduces the config-derived
-// one -- an open buy offer already deducts its cost from the inventory the
-// instant it's placed, so double-subtracting committed gold on top of the
-// plugin's own report would double-count it.
-//
-// KNOWN LIMITATION: liveGold has no expiry, so once any report has landed
-// the config figure never comes back for the life of the process. Log out,
-// close RuneLite, or crash the plugin and the server keeps sizing every
-// quote against a frozen number.
-//
-// This is left as-is deliberately, because no server-side fix is safe on
-// its own. The plugin reports gold only from onItemContainerChanged, and
-// only when the count actually moved (FlipCopilotPlugin.lastReportedGold),
-// so there is no heartbeat: an operator who is logged in but not trading
-// legitimately sends nothing for hours, and any TTL short enough to catch
-// a logout would also discard their still-correct figure. Worse,
-// lastReportedGold is not reset on logout, so even a re-login does not
-// re-push if the count is unchanged. Fixing this properly means giving the
-// plugin a gold heartbeat (or a logout signal) FIRST; a TTL added here
-// before that lands would trade a stale number for a wrong one.
-func (s *Server) resolveRemainingGold(configRemainingGold int64) int64 {
-	s.mu.Lock()
-	live := s.liveGold
-	s.mu.Unlock()
-	if live != nil {
-		return *live
-	}
-	return configRemainingGold
 }
 
 // serializeShortlist mirrors _serialize_shortlist: picks -> JSON-able
@@ -179,9 +155,9 @@ func serializeShortlist(picks []evaluate.Pick, store *offers.OfferStore, recentB
 // RefreshLiveBudget re-fits the last full pipeline's passing items against
 // a FRESH remaining_gold/remaining_slots/recent_buys, without re-fetching
 // or re-evaluating anything -- cheap enough to call the instant an offer
-// is pushed or imported (POST /api/offers, POST /api/gold, POST
-// /api/import), instead of waiting for the next scheduler tick to notice a
-// trade completed or the operator's gold moved.
+// is pushed or imported (POST /api/offers, POST /api/import), instead of
+// waiting for the next scheduler tick to notice a trade completed or an
+// open offer committed more of the config-derived gold ceiling.
 //
 // A no-op before the scheduler's first tick has populated the cached
 // passing set, and always a no-op when Server was built with nil Hooks.
@@ -231,7 +207,6 @@ func (s *Server) refreshLiveBudget() {
 		s.logger.Printf("flip web: live-remaining lookup failed during budget refresh: %v", err)
 		return
 	}
-	remainingGold = s.resolveRemainingGold(remainingGold)
 
 	evals := make([]evaluate.Evaluation, len(passed))
 	for i, p := range passed {
@@ -288,7 +263,6 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	remainingGold = s.resolveRemainingGold(remainingGold)
 
 	evaluated, picks, err := s.hooks.RunPipeline(ctx, remainingGold, remainingSlots, summary.RecentBuys)
 	if err != nil {
@@ -405,22 +379,13 @@ func (s *Server) journalScoreRun(runID int64, passed []evaluate.Pick) {
 
 	j, err := journal.Open(s.journalPath)
 	if err != nil {
-		s.logger.Printf("flip web: open journal for live-shortlist tick run_id=%d: %v", runID, err)
+		s.logger.Printf("flip web: open journal for scheduler tick run_id=%d: %v", runID, err)
 		return
 	}
 	defer j.Close()
 	if err := j.RecordRun(runID, s.gitSHA, s.semantics, config.ToJSONMap(s.cfg), rows); err != nil {
-		s.logger.Printf("flip web: journal live-shortlist tick run_id=%d: %v", runID, err)
+		s.logger.Printf("flip web: journal scheduler tick run_id=%d: %v", runID, err)
 	}
-}
-
-// -- GET /api/live-shortlist -----------------------------------------------
-
-func (s *Server) handleLiveShortlist(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	state := s.liveShortlist
-	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, state)
 }
 
 // -- GET /api/quote/{item_id} -----------------------------------------------
@@ -450,7 +415,6 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	remainingGold = s.resolveRemainingGold(remainingGold)
 	remainingBuyLimit := ev.Item.Limit - summary.RecentBuys[ev.Item.ID]
 	if remainingBuyLimit < 0 {
 		remainingBuyLimit = 0
@@ -534,7 +498,7 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 // -- background scheduler ---------------------------------------------------
 
 // LiveShortlistIntervalSeconds is how often the background scheduler
-// reruns the full fetch/evaluate pipeline to refresh /api/live-shortlist.
+// reruns the full fetch/evaluate pipeline that backs GET /api/recommendations.
 // `flip collect`'s own cadence is the freshness ceiling for market.db, so
 // matching it here means the shortlist's ITEM SCORES never refresh faster
 // than their own data can move. This does NOT throttle remaining_gold/
@@ -552,7 +516,7 @@ const LiveShortlistIntervalSeconds = 300
 // behind it indefinitely.
 const budgetRefreshTimeout = 30 * time.Second
 
-// StartScheduler launches the background live-shortlist refresh loop, if
+// StartScheduler launches the background evaluated-set refresh loop, if
 // Hooks is non-nil (a no-op otherwise). Returns a stop function the caller
 // must invoke on shutdown; calling StartScheduler more than once without
 // stopping the previous loop leaks a goroutine.

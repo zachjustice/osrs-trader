@@ -520,7 +520,6 @@ func TestWriteEndpointsCapBodySize(t *testing.T) {
 
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodPost, "/api/offers"},
-		{http.MethodPost, "/api/gold"},
 		{http.MethodPut, "/api/overrides/some-uuid"},
 		{http.MethodPost, "/api/decisions"},
 	} {
@@ -532,51 +531,6 @@ func TestWriteEndpointsCapBodySize(t *testing.T) {
 				t.Errorf("status = %d, want 422 for a body over the cap", rr.Code)
 			}
 		})
-	}
-}
-
-// -- POST /api/gold -----------------------------------------------------
-
-func TestPushGold(t *testing.T) {
-	s := newTestServer(t, nil, nil)
-
-	cases := []struct {
-		name string
-		body any
-		want int
-	}{
-		{"valid", map[string]any{"gold": 123456}, 200},
-		{"negative", map[string]any{"gold": -1}, 400},
-		{"bool", map[string]any{"gold": true}, 400},
-		{"missing", map[string]any{}, 400},
-		{"string", map[string]any{"gold": "lots"}, 400},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			body, _ := json.Marshal(tc.body)
-			rr := httptest.NewRecorder()
-			s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/gold", newBodyReader(body)))
-			if rr.Code != tc.want {
-				t.Errorf("status = %d, want %d, body=%s", rr.Code, tc.want, rr.Body.String())
-			}
-		})
-	}
-
-	// 422 on a non-object body.
-	rr := httptest.NewRecorder()
-	arr, _ := json.Marshal([]int{1, 2, 3})
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/gold", newBodyReader(arr)))
-	if rr.Code != 422 {
-		t.Errorf("status = %d, want 422 for a non-object body", rr.Code)
-	}
-
-	// valid gold echoed back
-	rr = httptest.NewRecorder()
-	body, _ := json.Marshal(map[string]any{"gold": 42})
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/gold", newBodyReader(body)))
-	got := decode[map[string]any](t, rr.Body.Bytes())
-	if got["gold"] != float64(42) {
-		t.Errorf("gold = %v, want 42", got["gold"])
 	}
 }
 
@@ -761,21 +715,14 @@ func TestOverrides(t *testing.T) {
 	}
 }
 
-// -- live-shortlist / quote with nil Hooks ---------------------------------
-
-func TestLiveShortlistPreTickShapeWithNilHooks(t *testing.T) {
-	s := newTestServer(t, nil, nil)
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/live-shortlist", nil))
-	got := decode[map[string]any](t, rr.Body.Bytes())
-	if got["run_id"] != nil || got["generated_at"] != nil {
-		t.Errorf("expected null run_id/generated_at with no Hooks, got %+v", got)
-	}
-	items, ok := got["items"].([]any)
-	if !ok || len(items) != 0 {
-		t.Errorf("expected empty items array, got %v", got["items"])
-	}
-}
+// -- quote with nil Hooks ---------------------------------------------------
+//
+// The pre-tick/nil-Hooks shape of GET /api/recommendations itself is
+// covered by TestRecommendationsWithoutHooksIs503 (recommendations.go
+// checks s.hooks == nil before ever touching the cached liveShortlistState)
+// and TestRecommendationsBeforeFirstTick's conformance-level counterpart
+// (nil Hooks never happens against a real `flip web` binary, since cmd/flip
+// always builds a real cliHooks -- see the package doc comment).
 
 func TestQuote503WithoutHooks(t *testing.T) {
 	s := newTestServer(t, nil, nil)
@@ -1010,6 +957,16 @@ func TestQuoteRejectedItemStillPriced(t *testing.T) {
 
 // -- scheduler / RunPipelineTick / RefreshLiveBudget ------------------------
 
+// TestRunPipelineTickAndRefreshLiveBudget pins RunPipelineTick's publish and
+// refreshLiveBudget's later re-fit of the SAME cached state
+// (Server.liveShortlist) -- read directly here (this is an in-package,
+// white-box test) since nothing outside this package observes that cache's
+// Items/RemainingGold fields anymore: /api/recommendations (the only
+// surviving HTTP window onto any of this) recomputes items/remaining_gold
+// fresh per request from the CALLER's own gold and only ever reuses the
+// cache's RunID/GeneratedAt (see handleRecommendations's doc comment).
+// refreshLiveBudget itself is triggered here by calling it directly, the
+// same way an offer push (POST /api/offers) or import would in production.
 func TestRunPipelineTickAndRefreshLiveBudget(t *testing.T) {
 	ev := makeEval(561, "Nature rune", 18000, 145, 149, 100)
 	hooks := &fakeHooks{
@@ -1026,39 +983,35 @@ func TestRunPipelineTickAndRefreshLiveBudget(t *testing.T) {
 		t.Fatalf("RunPipelineTick: %v", err)
 	}
 
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/live-shortlist", nil))
-	got := decode[map[string]any](t, rr.Body.Bytes())
-	if got["run_id"] == nil {
+	s.mu.Lock()
+	beforeRunID := s.liveShortlist.RunID
+	beforeItems := s.liveShortlist.Items
+	s.mu.Unlock()
+	if beforeRunID == nil {
 		t.Fatal("expected run_id to be populated after a tick")
 	}
-	items, _ := got["items"].([]any)
-	if len(items) != 1 {
-		t.Fatalf("expected 1 shortlist item, got %+v", got["items"])
+	if len(beforeItems) != 1 {
+		t.Fatalf("expected 1 cached shortlist item, got %+v", beforeItems)
 	}
-	beforeRunID := got["run_id"]
 
-	// A gold push must re-fit remaining_gold WITHOUT changing run_id.
+	// A budget-only refresh (e.g. triggered by an offer push) must re-fit
+	// remaining_gold WITHOUT changing run_id.
 	hooks.remainingGold = 111
-	body, _ := json.Marshal(map[string]any{"gold": 111})
-	rr = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/gold", newBodyReader(body)))
-	if rr.Code != 200 {
-		t.Fatalf("POST /api/gold: %d", rr.Code)
-	}
+	s.refreshLiveBudget()
 
-	rr = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/live-shortlist", nil))
-	after := decode[map[string]any](t, rr.Body.Bytes())
-	if after["run_id"] != beforeRunID {
-		t.Errorf("run_id changed after a budget-only refresh: %v -> %v", beforeRunID, after["run_id"])
+	s.mu.Lock()
+	afterRunID := s.liveShortlist.RunID
+	afterGold := s.liveShortlist.RemainingGold
+	s.mu.Unlock()
+	if afterRunID == nil || *afterRunID != *beforeRunID {
+		t.Errorf("run_id changed after a budget-only refresh: %v -> %v", beforeRunID, afterRunID)
 	}
-	if after["remaining_gold"] != float64(111) {
-		t.Errorf("remaining_gold = %v, want 111", after["remaining_gold"])
+	if afterGold == nil || *afterGold != 111 {
+		t.Errorf("remaining_gold = %v, want 111", afterGold)
 	}
 }
 
-func TestLiveShortlistItemsCarryFullQtyAndBuyLimit(t *testing.T) {
+func TestRecommendationsItemsCarryFullQtyAndBuyLimit(t *testing.T) {
 	ev := makeEval(561, "Nature rune", 18000, 145, 149, 11929)
 	hooks := &fakeHooks{
 		remainingGold:  50_000_000,
@@ -1068,20 +1021,18 @@ func TestLiveShortlistItemsCarryFullQtyAndBuyLimit(t *testing.T) {
 		pipelinePicks:  []evaluate.Pick{{Eval: ev, Quote: *ev.Best}},
 	}
 	cfg := config.Default()
+	cfg.MinProfitPerSlot = 0
 	s := newTestServer(t, hooks, &cfg)
 
 	if err := s.RunPipelineTick(context.Background()); err != nil {
 		t.Fatalf("RunPipelineTick: %v", err)
 	}
 
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/live-shortlist", nil))
-	got := decode[map[string]any](t, rr.Body.Bytes())
-	items, _ := got["items"].([]any)
+	items := recommendationItems(t, s, "?gold=50000000")
 	if len(items) != 1 {
-		t.Fatalf("expected 1 shortlist item, got %+v", got["items"])
+		t.Fatalf("expected 1 recommendation item, got %+v", items)
 	}
-	item, _ := items[0].(map[string]any)
+	item := items[0]
 	if item["full_qty"] != float64(11929) {
 		t.Errorf("full_qty = %v, want 11929 (uncapped Eval.Best.Qty)", item["full_qty"])
 	}
@@ -1090,19 +1041,21 @@ func TestLiveShortlistItemsCarryFullQtyAndBuyLimit(t *testing.T) {
 	}
 }
 
-// shortlistItemIDs reads the item ids currently published on
-// /api/live-shortlist.
-func shortlistItemIDs(t *testing.T, s *Server) []int64 {
-	t.Helper()
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/live-shortlist", nil))
-	got := decode[map[string]any](t, rr.Body.Bytes())
-	items, _ := got["items"].([]any)
+// cachedShortlistItemIDs reads the item ids RunPipelineTick/refreshLiveBudget
+// last published to the internal Server.liveShortlist cache. White-box (same
+// package) on purpose: nothing outside this package can observe that cache
+// directly anymore -- /api/recommendations recomputes its own items fresh
+// per request from s.liveShortlistPicks instead of reading this cache (see
+// handleRecommendations's doc comment) -- but the ordering guard this cache
+// exists to protect (see TestRefreshLiveBudgetCannotPublishOverANewerTick)
+// is still worth pinning directly.
+func cachedShortlistItemIDs(s *Server) []int64 {
+	s.mu.Lock()
+	items := s.liveShortlist.Items
+	s.mu.Unlock()
 	out := make([]int64, 0, len(items))
 	for _, it := range items {
-		m, _ := it.(map[string]any)
-		id, _ := m["item_id"].(float64)
-		out = append(out, int64(id))
+		out = append(out, it.ItemID)
 	}
 	return out
 }
@@ -1134,7 +1087,7 @@ func TestRefreshLiveBudgetCannotPublishOverANewerTick(t *testing.T) {
 	if err := s.RunPipelineTick(context.Background()); err != nil {
 		t.Fatalf("first tick: %v", err)
 	}
-	if ids := shortlistItemIDs(t, s); len(ids) != 1 || ids[0] != 561 {
+	if ids := cachedShortlistItemIDs(s); len(ids) != 1 || ids[0] != 561 {
 		t.Fatalf("after first tick: item ids = %v, want [561]", ids)
 	}
 
@@ -1170,7 +1123,7 @@ func TestRefreshLiveBudgetCannotPublishOverANewerTick(t *testing.T) {
 	close(release)
 	<-refreshDone
 
-	if ids := shortlistItemIDs(t, s); len(ids) != 1 || ids[0] != 554 {
+	if ids := cachedShortlistItemIDs(s); len(ids) != 1 || ids[0] != 554 {
 		t.Errorf("item ids = %v, want [554]: a budget refresh that started before "+
 			"the newer tick published the previous run's items over it", ids)
 	}
@@ -1469,20 +1422,20 @@ func TestRecommendationsRunIDMatchesCachedTick(t *testing.T) {
 		t.Fatalf("tick: %v", err)
 	}
 
-	shortlist := decode[map[string]any](t, func() []byte {
-		rr := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/live-shortlist", nil))
-		return rr.Body.Bytes()
-	}())
+	s.mu.Lock()
+	wantRunID := s.liveShortlist.RunID
+	wantGeneratedAt := s.liveShortlist.GeneratedAt
+	s.mu.Unlock()
+
 	recs := getRecommendations(t, s, "?gold=5000000")
 	if recs["run_id"] == nil {
 		t.Fatal("expected run_id to be populated after a tick")
 	}
-	if recs["run_id"] != shortlist["run_id"] {
-		t.Errorf("run_id = %v, want the cached tick's run_id %v", recs["run_id"], shortlist["run_id"])
+	if wantRunID == nil || recs["run_id"] != float64(*wantRunID) {
+		t.Errorf("run_id = %v, want the cached tick's run_id %v", recs["run_id"], wantRunID)
 	}
-	if recs["generated_at"] != shortlist["generated_at"] {
-		t.Errorf("generated_at = %v, want the cached tick's generated_at %v", recs["generated_at"], shortlist["generated_at"])
+	if wantGeneratedAt == nil || recs["generated_at"] != *wantGeneratedAt {
+		t.Errorf("generated_at = %v, want the cached tick's generated_at %v", recs["generated_at"], wantGeneratedAt)
 	}
 }
 
@@ -1556,13 +1509,13 @@ func TestRunPipelineTickJournalsScoreNotSize(t *testing.T) {
 		t.Fatalf("RunPipelineTick: %v", err)
 	}
 
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/live-shortlist", nil))
-	shortlist := decode[map[string]any](t, rr.Body.Bytes())
-	publishedRunID, ok := shortlist["run_id"].(float64)
-	if !ok {
-		t.Fatalf("expected a populated run_id after a tick, got %+v", shortlist)
+	s.mu.Lock()
+	publishedRunIDPtr := s.liveShortlist.RunID
+	s.mu.Unlock()
+	if publishedRunIDPtr == nil {
+		t.Fatal("expected a populated run_id after a tick")
 	}
+	publishedRunID := *publishedRunIDPtr
 
 	j := openJournal(t, s.journalPath)
 	runs, err := j.AllRuns()
@@ -1703,7 +1656,7 @@ func TestRunPipelineTickSupersededDoesNotJournal(t *testing.T) {
 		t.Fatalf("tick 1 (the superseded tick): %v", err)
 	}
 
-	if ids := shortlistItemIDs(t, s); len(ids) != 1 || ids[0] != 554 {
+	if ids := cachedShortlistItemIDs(s); len(ids) != 1 || ids[0] != 554 {
 		t.Fatalf("published shortlist item ids = %v, want [554]: tick 2 must win publication", ids)
 	}
 

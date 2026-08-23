@@ -152,66 +152,6 @@ func TestLastBuy(t *testing.T) {
 	})
 }
 
-// -- POST /api/gold --------------------------------------------------------
-//
-// The plugin does NOT call this endpoint (see FlipApiClient.java -- it has
-// no pushGold method); covered here as a server contract only.
-
-func TestPushGold(t *testing.T) {
-	w := harness.NewWorkdir(t)
-	fw := harness.NewFakeWiki(t, "testdata/wiki")
-	srv := w.StartServer(t, fw.BaseURL(), 1787273002.0, "--plugin-file", w.Path("no-such-plugin.json"))
-
-	t.Run("200 with the accepted value echoed back", func(t *testing.T) {
-		status, body, err := srv.PostJSON("/api/gold", map[string]any{"gold": 123456})
-		if err != nil || status != 200 {
-			t.Fatalf("status=%d err=%v body=%s", status, err, body)
-		}
-		got := decodeJSON[map[string]any](t, body)
-		if got["gold"] != float64(123456) {
-			t.Errorf("gold = %v, want 123456", got["gold"])
-		}
-	})
-
-	t.Run("400 on a negative value", func(t *testing.T) {
-		status, _, err := srv.PostJSON("/api/gold", map[string]any{"gold": -1})
-		if err != nil || status != 400 {
-			t.Errorf("status=%d err=%v, want 400", status, err)
-		}
-	})
-
-	t.Run("400 on a bool (must be rejected explicitly, not silently coerced to 0 or 1)", func(t *testing.T) {
-		status, _, err := srv.PostJSON("/api/gold", map[string]any{"gold": true})
-		if err != nil || status != 400 {
-			t.Errorf("status=%d err=%v, want 400", status, err)
-		}
-	})
-
-	t.Run("400 on a missing key", func(t *testing.T) {
-		status, _, err := srv.PostJSON("/api/gold", map[string]any{})
-		if err != nil || status != 400 {
-			t.Errorf("status=%d err=%v, want 400", status, err)
-		}
-	})
-
-	t.Run("400 on a non-integer value", func(t *testing.T) {
-		status, _, err := srv.PostJSON("/api/gold", map[string]any{"gold": "lots"})
-		if err != nil || status != 400 {
-			t.Errorf("status=%d err=%v, want 400", status, err)
-		}
-	})
-
-	t.Run("422 on a non-object body", func(t *testing.T) {
-		status, _, err := srv.PostJSON("/api/gold", []int{1, 2, 3})
-		if err != nil {
-			t.Fatalf("request error: %v", err)
-		}
-		if status != 422 {
-			t.Errorf("status = %d, want 422 (FastAPI's own body-shape validation)", status)
-		}
-	})
-}
-
 // -- POST /api/import -------------------------------------------------------
 
 func TestImport(t *testing.T) {
@@ -389,16 +329,13 @@ func TestPluginContractFields(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	// A generous config so at least one item clears every evaluate() gate
-	// and shows up in the live shortlist -- the guard needs a real
-	// populated row to check for accidental nulls on int/double fields.
+	// and shows up in the recommendations response -- the guard needs a
+	// real populated row to check for accidental nulls on int/double fields.
 	w.WriteRawConfig(t, "min_profit_per_slot: 0\nmin_net_margin: 0\n")
 	w.SeedMarket(t, harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl"))
 	srv := w.StartServer(t, fw.BaseURL(), 1787273002.0, "--plugin-file", w.Path("no-such-plugin.json"))
 
-	items := waitForLiveShortlistItems(t, srv)
-	if len(items) == 0 {
-		t.Fatal("expected at least one live-shortlist item to check plugin-contract fields against")
-	}
+	items := waitForRecommendationItems(t, srv, 100_000_000, 1)
 	for _, it := range items {
 		requireFields(t, it, "item_id", "name", "buy", "sell", "qty", "net_unit", "e_profit", "score")
 		// ShortlistItem.buy/sell/qty are Java `int`, net_unit/e_profit/score

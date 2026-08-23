@@ -107,8 +107,8 @@ public class FlipCopilotPlugin extends Plugin
 
 	// The "Coins" item id, stable across the game's whole item namespace.
 	// ItemContainer.count(int) sums every stack of this id in the inventory,
-	// which is what the server's remaining-gold math wants -- see
-	// FlipApiClient.pushGold and POST /api/gold (flip/tradelog/web.py).
+	// which is what currentGoldCount below (and every /api/recommendations
+	// request's `gold` parameter) reports.
 	private static final int COINS_ITEM_ID = 995;
 
 	// GE "Offer status" screen -- opens when the player clicks an
@@ -299,25 +299,14 @@ public class FlipCopilotPlugin extends Plugin
 	// can read it safely, same cross-thread discipline as viewingItemId.
 	private volatile Set<Integer> standingBuyItemIds = Collections.emptySet();
 
-	// The last coin count actually POSTed to /api/gold, so onItemContainerChanged
-	// (client thread) can skip a push when the inventory event fired for some
-	// other reason (an unrelated item moved) and the coin count didn't
-	// actually change. -1 (impossible for a real count) until the first push.
-	// Client-thread-only: every read/write happens inside
-	// onItemContainerChanged, which RuneLite always fires there. Kept
-	// alongside currentGoldCount below (not replaced by it) until Change 8
-	// of plans/recommendation-query-layer.md removes POST /api/gold
-	// altogether -- this plugin no longer DEPENDS on the push for
-	// recommendations, but still makes it.
-	private int lastReportedGold = -1;
-
 	// The operator's live inventory coin count, read from the same place
 	// onItemContainerChanged already reads it (see below), sent on EVERY
-	// GET /api/recommendations request -- unlike lastReportedGold above,
-	// never suppressed when unchanged (Change 3: "Send it unconditionally").
-	// 0 until the first inventory read lands. Client-thread-only write
-	// (onItemContainerChanged), volatile so fetchRecommendations (confined
-	// to the EDT -- see its own doc comment) can read it safely.
+	// GET /api/recommendations request, never suppressed when unchanged
+	// (Change 3 of plans/recommendation-query-layer.md: "Send it
+	// unconditionally"). 0 until the first inventory read lands.
+	// Client-thread-only write (onItemContainerChanged), volatile so
+	// fetchRecommendations (confined to the EDT -- see its own doc comment)
+	// can read it safely.
 	private volatile long currentGoldCount;
 
 	private final KeyListener hotkeyListener = new KeyListener()
@@ -1104,18 +1093,15 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
-	 * Reports the player's real inventory coin count to the server whenever
-	 * it changes -- kept for POST /api/gold, which Change 8 of
-	 * plans/recommendation-query-layer.md removes, not this change. Also
-	 * updates currentGoldCount UNCONDITIONALLY (Change 3: "Send it
-	 * unconditionally; do not suppress the request when the count is
-	 * unchanged"), the figure every /api/recommendations request now sizes
-	 * against instead. Fires on every inventory change, not just coin
+	 * Updates currentGoldCount from the player's real inventory coin count
+	 * whenever it changes -- the figure every /api/recommendations request
+	 * sizes against (Change 3 of plans/recommendation-query-layer.md: "Send
+	 * it unconditionally; do not suppress the request when the count is
+	 * unchanged" -- there is no separate push to suppress here, only this
+	 * local field write). Fires on every inventory change, not just coin
 	 * pickups/spends -- {@code ItemContainer.count(int)} is cheap (one
 	 * linear scan of a ~28-slot array) so re-checking on an unrelated item
-	 * move is not worth guarding against, and `lastReportedGold` already
-	 * skips the /api/gold network call itself when the count didn't
-	 * actually move.
+	 * move is not worth guarding against.
 	 */
 	@Subscribe
 	public void onItemContainerChanged(ItemContainerChanged event)
@@ -1125,29 +1111,7 @@ public class FlipCopilotPlugin extends Plugin
 			return;
 		}
 		ItemContainer inventory = event.getItemContainer();
-		int gold = inventory.count(COINS_ITEM_ID);
-		currentGoldCount = gold;
-		if (gold == lastReportedGold)
-		{
-			return;
-		}
-		lastReportedGold = gold;
-		apiClient.pushGold(gold, new FlipApiClient.PushGoldCallback()
-		{
-			@Override
-			public void onSuccess()
-			{
-			}
-
-			@Override
-			public void onFailure(IOException e)
-			{
-				// No panel feedback -- the recommendations poller already
-				// reports "server unreachable" on its own cadence (same
-				// reasoning as fetchTaxConfig's onFailure above), and the
-				// next inventory change retries this push anyway.
-			}
-		});
+		currentGoldCount = inventory.count(COINS_ITEM_ID);
 	}
 
 	/**
@@ -1340,7 +1304,6 @@ public class FlipCopilotPlugin extends Plugin
 		viewingItemQuote = null;
 		viewingItemQuoteFailed = false;
 		standingBuyItemIds = Collections.emptySet();
-		lastReportedGold = -1;
 		currentGoldCount = 0;
 		statsLedger = StatsLedger.empty();
 		lastGameState = null;
