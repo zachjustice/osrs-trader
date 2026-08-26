@@ -4,8 +4,10 @@ import com.flipcopilot.highlight.LastBuyPriceCache;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
@@ -48,6 +50,25 @@ import net.runelite.client.game.ItemManager;
  * active in a slot before this tracker started watching it, with an unknown
  * (null) posted time -- the same tolerance flip/tradelog/matching.py already
  * documents for Flipping Utilities' own ~15% missing tradeStartedAt case.
+ *
+ * Two rules keep that adoption honest, because "did I watch this offer get
+ * placed" cannot be answered by which callback happened to see it first:
+ *
+ * 1. A slot earns a real posted time only once this tracker has SEEN it
+ *    empty ({@code slotsSeenEmpty}). Login delivers
+ *    GrandExchangeOfferChanged for offers that were already on the book,
+ *    and that callback is the "I watched this" path -- so without this rule
+ *    an hour-old offer gets stamped with the login time whenever its event
+ *    beats {@link #adoptActiveOffers()} to the slot. Which one wins is a
+ *    race, so roughly 9% of recorded offers historically carried a
+ *    fabricated posted time.
+ *
+ * 2. An offer already on the book keeps the uuid a previous session gave
+ *    it, recovered from the loaded history by {@link #reattach}. The uuid
+ *    otherwise lives only in {@code tracked}, which a client restart wipes
+ *    -- so one real order became two rows, and the pre-restart row froze at
+ *    whatever partial state it last held, forever claiming to be an open
+ *    offer with 0 filled.
  *
  * Thread-confinement: like every other RuneLite event-driven collaborator in
  * this plugin, `startUp()`/`shutDown()` and all {@code @Subscribe} callbacks
@@ -128,6 +149,9 @@ public class OfferTracker
 	private ScheduledFuture<?> pushPollTask;
 
 	private final Map<Integer, TrackedOffer> tracked = new HashMap<>();
+	// Slots this tracker has observed EMPTY during THIS session. Only a slot
+	// in here can produce a live posted time -- see the class doc, rule 1.
+	private final Set<Integer> slotsSeenEmpty = new HashSet<>();
 	private int appendsSinceCompaction;
 
 	@Inject
@@ -161,6 +185,7 @@ public class OfferTracker
 	{
 		loadModel();
 		tracked.clear();
+		slotsSeenEmpty.clear();
 		eventBus.register(this);
 		adoptActiveOffers();
 		if (pushPollTask != null)
@@ -350,7 +375,16 @@ public class OfferTracker
 		for (int slot = 0; slot < offers.length; slot++)
 		{
 			GrandExchangeOffer offer = offers[slot];
-			if (offer == null || offer.getState() == GrandExchangeOfferState.EMPTY || tracked.containsKey(slot))
+			if (offer != null && offer.getState() == GrandExchangeOfferState.EMPTY)
+			{
+				// A slot that is empty right now is a slot whose next offer
+				// this tracker will genuinely watch being placed. A null
+				// offer is NOT the same thing -- it means the client has no
+				// answer for that slot yet, so claim nothing.
+				slotsSeenEmpty.add(slot);
+				continue;
+			}
+			if (offer == null || tracked.containsKey(slot))
 			{
 				continue;
 			}
@@ -367,6 +401,7 @@ public class OfferTracker
 		if (state == GrandExchangeOfferState.EMPTY)
 		{
 			tracked.remove(slot);
+			slotsSeenEmpty.add(slot);
 			return;
 		}
 
@@ -386,8 +421,24 @@ public class OfferTracker
 		TrackedOffer t = tracked.get(slot);
 		if (t == null)
 		{
-			Long postedAtMs = adopted ? null : System.currentTimeMillis();
-			t = new TrackedOffer(UUID.randomUUID().toString(), postedAtMs);
+			// `adopted` alone is not enough: the live-event path also
+			// reaches offers that were on the book before this session
+			// (class doc, rule 1). Only a slot this tracker watched go
+			// empty can produce a posted time.
+			//
+			// Deliberately NOT also requiring getQuantitySold() == 0 here.
+			// An offer the operator really did just place can arrive with
+			// units already filled -- the GE can fill it inside the same
+			// tick -- and that placement was genuinely observed. Nulling it
+			// would throw away a true timestamp to catch a case rule 1
+			// already covers.
+			boolean watchedPlacement = !adopted && slotsSeenEmpty.contains(slot);
+			t = reattach(slot, offer, state);
+			if (t == null)
+			{
+				t = new TrackedOffer(UUID.randomUUID().toString(),
+					watchedPlacement ? System.currentTimeMillis() : null);
+			}
 			tracked.put(slot, t);
 		}
 		else if (terminal && t.terminalPersisted)
@@ -410,6 +461,70 @@ public class OfferTracker
 		if (terminal)
 		{
 			t.terminalPersisted = true;
+		}
+	}
+
+	/**
+	 * Recovers the uuid (and original posted time) a previous session gave an
+	 * offer that is still on the book -- see the class doc, rule 2. Returns
+	 * null when the loaded history holds no such offer, which is the normal
+	 * case for a genuinely new one.
+	 *
+	 * The match is deliberately strict: same slot, same item, same side, same
+	 * price, same total quantity, and a record still in a non-terminal state.
+	 * A completed offer must never lend its uuid to a later one that happens
+	 * to look identical, and re-attaching the WRONG uuid would overwrite a
+	 * real historical row via {@link OfferHistoryFile.PluginJson#upsert}.
+	 * When in doubt this returns null: a duplicate row costs an analysis a
+	 * ghost, an overwrite costs the operator a record they cannot rebuild.
+	 *
+	 * Quantity FILLED is deliberately not part of the match -- it is exactly
+	 * what changed while the tracker was not watching.
+	 */
+	private TrackedOffer reattach(int slot, GrandExchangeOffer offer, GrandExchangeOfferState state)
+	{
+		boolean buy = isBuy(state);
+		for (OfferHistoryFile.TradeEntry entry : model.trades)
+		{
+			if (entry.id != offer.getItemId())
+			{
+				continue;
+			}
+			for (OfferHistoryFile.OfferRecord record : entry.h.offers)
+			{
+				if (record.slot == slot
+					&& record.buy == buy
+					&& record.price == offer.getPrice()
+					&& record.qtyTotal == offer.getTotalQuantity()
+					&& !isTerminalState(record.state)
+					&& record.uuid != null
+					&& !record.uuid.isEmpty())
+				{
+					return new TrackedOffer(record.uuid, record.tradeStartedAt);
+				}
+			}
+		}
+		return null;
+	}
+
+	// The persisted `state` string is GrandExchangeOfferState.name(); an
+	// unknown or absent value counts as non-terminal, so a record this code
+	// cannot interpret is never treated as a finished offer.
+	private static boolean isTerminalState(String state)
+	{
+		if (state == null)
+		{
+			return false;
+		}
+		switch (state)
+		{
+			case "BOUGHT":
+			case "SOLD":
+			case "CANCELLED_BUY":
+			case "CANCELLED_SELL":
+				return true;
+			default:
+				return false;
 		}
 	}
 

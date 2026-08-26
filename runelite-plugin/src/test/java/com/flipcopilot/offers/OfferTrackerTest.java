@@ -65,8 +65,15 @@ public class OfferTrackerTest
 		return new FakeOffer(state, itemId, price, qtySold, qtyTotal, spent);
 	}
 
+	// This test used to assert a non-null tradeStartedAt here, on the
+	// assumption that a live GrandExchangeOfferChanged for an untracked slot
+	// means "the operator just placed this". That assumption was the bug
+	// (OfferTracker class doc, rule 1): login replays the same event for
+	// offers that were already on the book, so the tracker was stamping
+	// hour-old orders with the login time. The offer is still recorded in
+	// full -- only the claim about WHEN it was placed is withdrawn.
 	@Test
-	public void firstSeenBuyingOffer_getsAssignedUuidAndPersistedAsPosted()
+	public void firstSeenBuyingOffer_onSlotNeverSeenEmpty_recordsUnknownPostedTime()
 	{
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 1000), false);
 
@@ -75,7 +82,48 @@ public class OfferTrackerTest
 		assertEquals(true, record.buy);
 		assertEquals("BUYING", record.state);
 		assertNull(record.completedAtMs);
+		assertNull(record.tradeStartedAt);
+	}
+
+	// The other half of rule 1: once the tracker has watched a slot go
+	// empty, an offer appearing there IS one it saw placed, and the posted
+	// time is real. Without this case the fix above would look like "never
+	// record a posted time", which would be its own bug.
+	@Test
+	public void buyingOfferOnSlotSeenEmpty_recordsPostedTime()
+	{
+		long before = System.currentTimeMillis();
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 554, 0, 0, 0), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 1000), false);
+
+		OfferHistoryFile.OfferRecord record = onlyRecord();
 		assertTrue(record.tradeStartedAt != null);
+		assertTrue(record.tradeStartedAt >= before);
+	}
+
+	// A slot reported EMPTY by adoptOffers at login counts as observed too,
+	// which is the common real path: the operator logs in with some slots
+	// free and places an offer into one of them a minute later.
+	@Test
+	public void slotSeenEmptyDuringAdoption_laterOfferRecordsPostedTime()
+	{
+		tracker.adoptOffers(new GrandExchangeOffer[]{offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0)});
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 1000), false);
+
+		assertTrue(onlyRecord().tradeStartedAt != null);
+	}
+
+	// Rule 1 must not fire on a genuinely observed placement that fills
+	// inside the same tick. The tracker saw the slot empty, so the posted
+	// time is real even though units are already sold -- see the comment in
+	// handleOfferChange for why quantity is deliberately not a signal here.
+	@Test
+	public void offerFilledOnTheTickItAppears_stillRecordsPostedTime()
+	{
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 554, 0, 0, 0), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 1000, 1000), false);
+
+		assertTrue(onlyRecord().tradeStartedAt != null);
 	}
 
 	@Test
@@ -517,6 +565,91 @@ public class OfferTrackerTest
 		// Slot 0 is already tracked -- adoptOffers must not touch it.
 		assertEquals(1, tracker.model.trades.size());
 		assertEquals(uuidBeforeAdopt, onlyRecord().uuid);
+	}
+
+	// Builds the history a previous session left behind for an offer still
+	// on the book: one non-terminal record in the given slot.
+	private void seedOpenRecord(String uuid, int slot, int itemId, boolean buy, int price, int qtyFilled, int qtyTotal, Long postedAtMs, String state)
+	{
+		OfferHistoryFile.OfferRecord record = new OfferHistoryFile.OfferRecord();
+		record.uuid = uuid;
+		record.id = itemId;
+		record.buy = buy;
+		record.price = price;
+		record.qtyFilled = qtyFilled;
+		record.qtyTotal = qtyTotal;
+		record.slot = slot;
+		record.state = state;
+		record.tradeStartedAt = postedAtMs;
+		tracker.model.upsert(itemId, "Seeded", record);
+	}
+
+	private List<OfferHistoryFile.OfferRecord> recordsFor(int itemId)
+	{
+		for (OfferHistoryFile.TradeEntry entry : tracker.model.trades)
+		{
+			if (entry.id == itemId)
+			{
+				return entry.h.offers;
+			}
+		}
+		return java.util.Collections.emptyList();
+	}
+
+	// The ghost-row case, end to end (OfferTracker class doc, rule 2). A
+	// previous session recorded a buy at 16:55 and then the client
+	// restarted mid-fill. The offer coming back must reuse that row, not
+	// start a second one -- otherwise the first row is orphaned in a
+	// non-terminal state forever, and every consumer reading "open offers"
+	// sees a phantom order stuck at its pre-restart fill count.
+	@Test
+	public void offerStillOnTheBookAfterRestart_reusesItsPreviousRowAndPostedTime()
+	{
+		seedOpenRecord("ghost-uuid", 3, 565, true, 335, 0, 22544, 1000L, "BUYING");
+
+		// Same offer, seen fresh (no tracked state), now 18,117 filled.
+		tracker.adoptOffers(new GrandExchangeOffer[]{null, null, null,
+			offer(GrandExchangeOfferState.BUYING, 565, 335, 18117, 22544)});
+		tracker.handleOfferChange(3, offer(GrandExchangeOfferState.CANCELLED_BUY, 565, 335, 18117, 22544), false);
+
+		List<OfferHistoryFile.OfferRecord> records = recordsFor(565);
+		assertEquals("one real order must stay one row", 1, records.size());
+		OfferHistoryFile.OfferRecord record = records.get(0);
+		assertEquals("ghost-uuid", record.uuid);
+		assertEquals(Long.valueOf(1000L), record.tradeStartedAt);
+		assertEquals("CANCELLED_BUY", record.state);
+		assertEquals(18117, record.qtyFilled);
+	}
+
+	// A FINISHED offer must never lend its uuid to a later one that happens
+	// to match on item, price and quantity -- re-attaching there would
+	// overwrite a real historical row via PluginJson.upsert. A duplicate row
+	// costs an analysis a ghost; an overwrite costs the operator a record
+	// they cannot rebuild.
+	@Test
+	public void completedOfferDoesNotLendItsUuidToAnIdenticalLaterOffer()
+	{
+		seedOpenRecord("finished-uuid", 3, 565, true, 335, 22544, 22544, 1000L, "BOUGHT");
+
+		tracker.handleOfferChange(3, offer(GrandExchangeOfferState.BUYING, 565, 335, 0, 22544), false);
+
+		List<OfferHistoryFile.OfferRecord> records = recordsFor(565);
+		assertEquals(2, records.size());
+		assertFalse("finished-uuid".equals(records.get(1).uuid));
+	}
+
+	// Re-attach is keyed on the offer's identity, not on how far it has
+	// filled -- the fill count is exactly what moved while nobody watched.
+	// But a DIFFERENT offer in the same slot (here, a different price) must
+	// not match.
+	@Test
+	public void offerWithADifferentPriceDoesNotReuseTheOpenRow()
+	{
+		seedOpenRecord("ghost-uuid", 3, 565, true, 335, 0, 22544, 1000L, "BUYING");
+
+		tracker.handleOfferChange(3, offer(GrandExchangeOfferState.BUYING, 565, 340, 0, 22544), false);
+
+		assertEquals(2, recordsFor(565).size());
 	}
 
 	private OfferHistoryFile.OfferRecord onlyRecord()
