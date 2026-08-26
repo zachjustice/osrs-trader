@@ -161,11 +161,21 @@ parentheses when the user has not set a fill hotkey.
 **Break-even price.** The break-even price is the sell price at which a
 sell offer makes no profit and no loss, after tax, against the item's last
 buy price. The plugin colors game text blue above this price, red below it,
-and gold at this price.
+and gold at this price. `SellOfferHighlighter` and `GeOverviewHighlighter`
+paint this on the Offer Setup screen and the GE Overview's 8 slots.
+
+On the buy side there is no cost basis yet, so the same colors mark a
+different price: `BuyOfferHighlighter` colors the buy price on the Offer
+Setup screen against the after-tax proceeds of the algorithm's current
+recommended sell price for that item (`GET /api/quote/{item_id}`, cached by
+`QuoteCache`) -- blue below that price, red above, gold at it, no color if
+the algorithm has no live quote for the item. Lower is the profitable
+direction for a buy price, so the color rule is the mirror image of the
+sell side's.
 
 **Last buy price.** The last buy price is the most recent price the plugin
 saw the user pay for one unit of an item. The plugin uses the last buy
-price to compute the break-even price.
+price to compute the sell-side break-even price.
 
 **Live shortlist.** The live shortlist is the shortlist the plugin polls
 from the `flip web` server every 12 seconds. The live shortlist differs

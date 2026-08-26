@@ -136,7 +136,7 @@ public class SellOfferHighlighter
 
 		if (!isSellOfferOpen())
 		{
-			// Buy-side highlighting is out of scope for this pass.
+			// Buy-side highlighting is BuyOfferHighlighter's job.
 			return;
 		}
 

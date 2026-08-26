@@ -12,6 +12,7 @@ import com.flipcopilot.fill.GeOfferTypeClicker;
 import com.flipcopilot.fill.GeSearchSuggestion;
 import com.flipcopilot.fill.OfferFiller;
 import com.flipcopilot.fill.OfferFocuser;
+import com.flipcopilot.highlight.BuyOfferHighlighter;
 import com.flipcopilot.highlight.GeOverviewHighlighter;
 import com.flipcopilot.highlight.SellOfferHighlighter;
 import com.flipcopilot.highlight.ShiftedOfferOverlay;
@@ -95,8 +96,8 @@ public class FlipCopilotPlugin extends Plugin
 	// fetchTaxConfig()'s startup call can lose a race against `flip web`
 	// itself starting (e.g. the operator opens the client before running
 	// `flip web`), in which case taxConfigCache stays permanently null and
-	// both break-even highlighters (SellOfferHighlighter, GeOverviewHighlighter)
-	// silently stop coloring anything for the rest of the session -- see
+	// all three break-even highlighters (SellOfferHighlighter, BuyOfferHighlighter,
+	// GeOverviewHighlighter) silently stop coloring anything for the rest of the session -- see
 	// TaxConfigCache's own doc comment, which already promises this "periodic
 	// refresh" retry. Short interval since, until the first fetch lands,
 	// there is no highlighting at all.
@@ -161,6 +162,9 @@ public class FlipCopilotPlugin extends Plugin
 
 	@Inject
 	private SellOfferHighlighter sellOfferHighlighter;
+
+	@Inject
+	private BuyOfferHighlighter buyOfferHighlighter;
 
 	@Inject
 	private GeOverviewHighlighter geOverviewHighlighter;
@@ -454,6 +458,7 @@ public class FlipCopilotPlugin extends Plugin
 
 		clientToolbar.addNavigation(navButton);
 		sellOfferHighlighter.register(eventBus);
+		buyOfferHighlighter.register(eventBus);
 		geOverviewHighlighter.register(eventBus);
 		overlayManager.add(shiftedOfferOverlay);
 		// Set before register(), which can replay a crashed session's WAL and
@@ -1329,6 +1334,7 @@ public class FlipCopilotPlugin extends Plugin
 		offerTracker.setOnOffersPushed(null);
 		keyManager.unregisterKeyListener(hotkeyListener);
 		sellOfferHighlighter.unregister(eventBus);
+		buyOfferHighlighter.unregister(eventBus);
 		geOverviewHighlighter.unregister(eventBus);
 		overlayManager.remove(shiftedOfferOverlay);
 		offerTracker.unregister(eventBus);
