@@ -55,35 +55,36 @@ func applyPnL(itemID int64, buyPrice, sellPrice int, outcome estimators.Outcome)
 
 // sliceLoIncHiExc returns the rows with lo <= Timestamp < hi.
 func sliceLoIncHiExc(rows []series.Row, lo, hi int64) []series.Row {
-	var out []series.Row
-	for _, r := range rows {
-		if r.Timestamp >= lo && r.Timestamp < hi {
-			out = append(out, r)
-		}
-	}
-	return out
+	start := sort.Search(len(rows), func(i int) bool { return rows[i].Timestamp >= lo })
+	end := sort.Search(len(rows), func(i int) bool { return rows[i].Timestamp >= hi })
+	return rows[start:end]
 }
 
-// sliceHiExc returns the rows with Timestamp < hi.
-func sliceHiExc(rows []series.Row, hi int64) []series.Row {
-	var out []series.Row
-	for _, r := range rows {
-		if r.Timestamp < hi {
-			out = append(out, r)
-		}
-	}
-	return out
+// sliceCompletedHours returns the hourly rows that had FULLY ELAPSED by t0,
+// i.e. Timestamp + 3600 <= t0.
+//
+// The obvious rule, Timestamp < t0, is wrong here and was a real lookahead
+// bug. An hourly bucket is a rollup of the 5m buckets across its whole
+// hour, so the bucket that CONTAINS t0 summarises data from both sides of
+// it. Cycle starts advance by horizon_hours from a 5m-aligned origin and
+// are therefore routinely not hour-aligned, so that straddling bucket was
+// routinely admitted: with a price that jumps at 10:35, the 10:00 bucket
+// was visible to a decision made at 10:30, carrying a VWAP the evaluator
+// could not have known. It reached ouHalfLife and RoundTrip's starved-5m
+// fallback, flattering mean-reversion and sell-side estimates.
+//
+// This only ever affected REPLAY. Live, the bucket containing "now" holds
+// only data up to now, so there is nothing to leak.
+func sliceCompletedHours(rows []series.Row, t0 int64) []series.Row {
+	end := sort.Search(len(rows), func(i int) bool { return rows[i].Timestamp+bucketSeconds1h > t0 })
+	return rows[:end]
 }
 
 // sliceInclusive returns the rows with lo <= Timestamp <= hi.
 func sliceInclusive(rows []series.Row, lo, hi int64) []series.Row {
-	var out []series.Row
-	for _, r := range rows {
-		if r.Timestamp >= lo && r.Timestamp <= hi {
-			out = append(out, r)
-		}
-	}
-	return out
+	start := sort.Search(len(rows), func(i int) bool { return rows[i].Timestamp >= lo })
+	end := sort.Search(len(rows), func(i int) bool { return rows[i].Timestamp > hi })
+	return rows[start:end]
 }
 
 func meanF(xs []float64) float64 {
@@ -185,7 +186,7 @@ func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, no
 			if len(hist) < 1 || len(buyWin) == 0 {
 				continue
 			}
-			hist1h := sliceHiExc(it.Buckets1h, t0)
+			hist1h := sliceCompletedHours(it.Buckets1h, t0)
 
 			s5m := series.FromDB(hist, hist[0].Timestamp, hist[len(hist)-1].Timestamp, bucketSeconds5m)
 			var s1h series.MarketSeries

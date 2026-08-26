@@ -316,3 +316,52 @@ func TestReplayCore(t *testing.T) {
 		})
 	}
 }
+
+// TestSliceCompletedHoursExcludesStraddlingBucket pins the lookahead fix.
+// The straddling bucket is the one that contains t0: because an hourly row
+// is a rollup across its whole hour, admitting it hands the evaluator a
+// price it could not have observed yet. The regression this guards against
+// is silent — the replay still runs and still produces plausible numbers,
+// it just grades the strategy against partial knowledge of its own future.
+func TestSliceCompletedHoursExcludesStraddlingBucket(t *testing.T) {
+	hour := func(ts int64, price float64) series.Row {
+		p := price
+		v := 10.0
+		return series.Row{Timestamp: ts, AvgLowPrice: &p, AvgHighPrice: &p, LowPriceVolume: &v, HighPriceVolume: &v}
+	}
+	const base int64 = 1787515200 // hour-aligned
+	rows := []series.Row{
+		hour(base-3600, 100), // 09:00-10:00, fully past at 10:30
+		hour(base, 474),      // 10:00-11:00, straddles a 10:30 decision
+		hour(base+3600, 999), // 11:00-12:00, entirely future
+	}
+
+	t.Run("t0 mid-hour drops the straddling bucket", func(t *testing.T) {
+		got := sliceCompletedHours(rows, base+1800) // 10:30
+		if len(got) != 1 {
+			t.Fatalf("got %d rows, want 1", len(got))
+		}
+		if got[0].Timestamp != base-3600 {
+			t.Errorf("kept bucket %d, want %d", got[0].Timestamp, base-3600)
+		}
+	})
+
+	t.Run("t0 on the hour keeps the hour that just closed", func(t *testing.T) {
+		got := sliceCompletedHours(rows, base+3600) // 11:00 sharp
+		if len(got) != 2 {
+			t.Fatalf("got %d rows, want 2", len(got))
+		}
+		// The 10:00 bucket covers [10:00, 11:00) and is fully elapsed at
+		// 11:00 sharp: excluding it here would discard real history, which
+		// is the opposite error.
+		if got[1].Timestamp != base {
+			t.Errorf("kept bucket %d, want %d", got[1].Timestamp, base)
+		}
+	})
+
+	t.Run("no history yet", func(t *testing.T) {
+		if got := sliceCompletedHours(rows, base-3600); len(got) != 0 {
+			t.Errorf("got %d rows, want 0", len(got))
+		}
+	})
+}
