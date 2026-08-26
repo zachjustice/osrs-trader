@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -17,6 +19,9 @@ func newBacktestCmd() *cobra.Command {
 	var source string
 	var endTS int64
 	var trace bool
+	var relativeTouch bool
+	var itemIDs string
+	var ranked bool
 
 	cmd := &cobra.Command{
 		Use:   "backtest",
@@ -28,6 +33,9 @@ func newBacktestCmd() *cobra.Command {
 	cmd.Flags().StringVar(&source, "source", "api", "Data source: 'api' (1h) or 'db' (5m)")
 	cmd.Flags().Int64Var(&endTS, "end-ts", 0, "Pin the replay to data at or before this epoch-second timestamp")
 	cmd.Flags().BoolVar(&trace, "trace", false, "Print a per-cycle trace line for every chosen candidate")
+	cmd.Flags().BoolVar(&relativeTouch, "relative-touch", false, "Experiment: re-centre buy-touch probability on each historical spot price")
+	cmd.Flags().StringVar(&itemIDs, "item-ids", "", "Experiment: comma-separated DB item IDs to replay instead of the volume-selected universe")
+	cmd.Flags().BoolVar(&ranked, "ranked", false, "Experiment: select each cycle's top gp/slot-hr candidates before applying slots and gold")
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if source != "api" && source != "db" {
@@ -50,7 +58,29 @@ func newBacktestCmd() *cobra.Command {
 			src = backtest.SourceDB
 		}
 
-		res, err := backtest.Run(context.Background(), cfg, src, topN, endTSPtr, trace)
+		var res *backtest.Result
+		if itemIDs != "" {
+			var ids []int64
+			for _, raw := range strings.Split(itemIDs, ",") {
+				id, parseErr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+				if parseErr != nil || id <= 0 {
+					fmt.Fprintln(os.Stderr, "--item-ids must contain positive comma-separated integer IDs")
+					os.Exit(1)
+				}
+				ids = append(ids, id)
+			}
+			res, err = backtest.RunDBItems(context.Background(), cfg, ids, endTSPtr, trace, relativeTouch, ranked)
+		} else if ranked {
+			if src != backtest.SourceDB {
+				fmt.Fprintln(os.Stderr, "--ranked currently requires --source db")
+				os.Exit(1)
+			}
+			res, err = backtest.RunDBRanked(context.Background(), cfg, topN, endTSPtr, trace, relativeTouch)
+		} else if relativeTouch {
+			res, err = backtest.RunRelativeTouch(context.Background(), cfg, src, topN, endTSPtr, trace)
+		} else {
+			res, err = backtest.Run(context.Background(), cfg, src, topN, endTSPtr, trace)
+		}
 		if err != nil {
 			if ide, ok := err.(*backtest.InsufficientDataError); ok {
 				fmt.Println(ide.Error())
@@ -62,8 +92,9 @@ func newBacktestCmd() *cobra.Command {
 
 		if trace {
 			for _, tl := range res.Trace {
-				fmt.Printf("trace cycle=%d item=%d:%s buy=%d sell=%d bought=%d sold=%d pnl=%.0f\n",
-					tl.CycleTS, tl.ItemID, tl.ItemName, tl.Buy, tl.Sell, tl.Bought, tl.Sold, tl.PnL)
+				fmt.Printf("trace cycle=%d item=%d:%s buy=%d sell=%d bought=%d sold=%d pnl=%.0f net=%.0f flow=%.1f score=%.0f\n",
+					tl.CycleTS, tl.ItemID, tl.ItemName, tl.Buy, tl.Sell, tl.Bought, tl.Sold, tl.PnL,
+					tl.NetUnit, tl.FullFlow, tl.Score)
 			}
 		}
 

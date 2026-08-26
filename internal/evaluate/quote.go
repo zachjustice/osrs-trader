@@ -13,7 +13,7 @@ import (
 // quoteAt prices one plan at q. Levels are computed on CLEANED data; fill
 // probabilities on RAW data (divergence #1, package doc comment). Returns
 // nil if either side has no cleaned level, or if net_unit <= 0 after tax.
-func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, q float64, cfg *config.Config, now float64) *Quote {
+func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, q float64, cfg *config.Config, now float64, relativeTouch bool) *Quote {
 	buyF := cleanLevel(s5mClean, now, q, series.Bid)
 	sellF := cleanLevel(s5mClean, now, 1-q, series.Ask)
 	if buyF == nil || sellF == nil {
@@ -36,6 +36,9 @@ func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, q fl
 	// here, a value TouchStats always accepts, so the error return is
 	// unreachable.
 	buyTouch, _ := estimators.TouchStats(s5mRaw, series.Bid, float64(buy), cfg.HorizonHours, now)
+	if relativeTouch {
+		buyTouch, _ = estimators.RelativeTouchStats(s5mRaw, series.Bid, float64(buy), cfg.HorizonHours, now)
+	}
 	pBuy := buyTouch.Est
 
 	// Round-trip (sell | buy) series policy: sell_window_h > LongSellWindowH
@@ -162,6 +165,18 @@ func driftPerHorizon(s1hRaw series.MarketSeries, cfg *config.Config, now float64
 // (staleness runs, and FAILS for LatestMissing()). now is unix seconds;
 // pass clock.Now().
 func Evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64) Evaluation {
+	return evaluate(item, s5m, s1h, latest, cfg, now, false)
+}
+
+// EvaluateRelativeTouch runs the normal evaluation pipeline but estimates
+// the buy touch probability from movements relative to each historical
+// starting price. It is an experiment-only entry point: callers can replay
+// its ranking against Evaluate without changing the live strategy.
+func EvaluateRelativeTouch(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64) Evaluation {
+	return evaluate(item, s5m, s1h, latest, cfg, now, true)
+}
+
+func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64, relativeTouch bool) Evaluation {
 	// Lookback-slice the 5m series to the estimation window (matches the
 	// reference's clean_series windowing: buckets with ts >= now -
 	// lookback*3600).
@@ -184,7 +199,7 @@ func Evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 	// 0).
 	var best *Quote
 	for _, q := range QGrid {
-		quote := quoteAt(item, s5mWin, s5mClean, s1hClean, q, cfg, now)
+		quote := quoteAt(item, s5mWin, s5mClean, s1hClean, q, cfg, now, relativeTouch)
 		if quote == nil {
 			continue
 		}

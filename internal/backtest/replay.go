@@ -118,7 +118,7 @@ func meanBool(xs []bool) float64 {
 // iteration order determines which candidates still get a slot once a
 // cycle's n_slots/budget is exhausted, so it is a load-bearing input, not
 // an implementation detail.
-func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, note string) (*Result, error) {
+func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, note string, relativeTouch, rankByScore bool) (*Result, error) {
 	horizonS := int64(cfg.HorizonHours * 3600)
 	lookbackS := int64(evaluate.LookbackHours * 3600)
 	sellWindowS := int64(cfg.SellWindowHours * 3600)
@@ -197,10 +197,19 @@ func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, no
 			}
 
 			ev := evaluate.Evaluate(it.Meta, s5m, s1h, nil, cfg, float64(t0))
+			if relativeTouch {
+				ev = evaluate.EvaluateRelativeTouch(it.Meta, s5m, s1h, nil, cfg, float64(t0))
+			}
 			if ev.Rejected() != nil || ev.Best == nil {
 				continue
 			}
 			plans = append(plans, plan{ev: ev, it: it})
+		}
+
+		if rankByScore {
+			sort.SliceStable(plans, func(i, j int) bool {
+				return plans[i].ev.Best.Score() > plans[j].ev.Best.Score()
+			})
 		}
 
 		// Per-cycle selection: a real joint deployment against a shared
@@ -248,6 +257,7 @@ func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, no
 					CycleTS: t0, ItemID: c.it.Meta.ID, ItemName: c.it.Meta.Name,
 					Buy: c.quote.Buy, Sell: c.quote.Sell,
 					Bought: outcome.Bought, Sold: outcome.Sold, PnL: rPnl,
+					NetUnit: c.quote.NetUnit, FullFlow: c.quote.FullFlow, Score: c.quote.Score(),
 				})
 			}
 

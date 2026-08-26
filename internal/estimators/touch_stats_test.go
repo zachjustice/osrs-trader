@@ -113,3 +113,28 @@ func TestTouchStatsWaitBruteForce(t *testing.T) {
 		t.Errorf("TouchWithin %v != TouchStats %v", est, got.Est)
 	}
 }
+
+func TestRelativeTouchStatsRecentresOnSpot(t *testing.T) {
+	// The fixed level 100 occurred early, so the absolute estimator calls it
+	// fillable. The latest bid is 110: a 100 bid now needs a 9% fall. No
+	// historical one-hour forward move of that size occurred, so the relative
+	// estimator must not inherit the early regime's apparent certainty.
+	s := flatSeries(0, []float64{100, 100, 100, 110, 110, 110})
+	abs, err := TouchStats(s, series.Bid, 100, 1, float64(5*3600))
+	if err != nil {
+		t.Fatalf("absolute estimator: %v", err)
+	}
+	rel, err := RelativeTouchStats(s, series.Bid, 100, 1, float64(5*3600))
+	if err != nil {
+		t.Fatalf("relative estimator: %v", err)
+	}
+	if abs.Est.P <= 0 {
+		t.Fatalf("absolute p: got %v, want early 100-price touches", abs.Est.P)
+	}
+	if rel.Est.P != 0 {
+		t.Errorf("relative p: got %v, want 0 for an unobserved 9%% fall", rel.Est.P)
+	}
+	if rel.WaitH != nil {
+		t.Errorf("relative wait: got %v, want nil", *rel.WaitH)
+	}
+}

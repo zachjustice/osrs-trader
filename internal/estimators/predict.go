@@ -168,6 +168,123 @@ func TouchStats(s series.MarketSeries, side series.Side, level, windowH, now flo
 	return TouchResult{Est: Estimate{p, nEff}, WaitH: waitH}, nil
 }
 
+// RelativeTouchStats estimates a touch after expressing level as a ratio of
+// the latest observed price on its side. Each historical start is then
+// re-centred on its own observed price before its forward window is scored.
+// This answers the forward question a passive order needs: from the market
+// now, how often does it move far enough to reach this relative level?
+//
+// As with TouchStats, touches use raw buckets with volume >= 1. Starts with
+// no observed price on the relevant side have no usable centre and are
+// excluded rather than treated as a zero-price market.
+func RelativeTouchStats(s series.MarketSeries, side series.Side, level, windowH, now float64) (TouchResult, error) {
+	w := windowBuckets(windowH, s.BucketS)
+	n := s.Len()
+	if n <= w {
+		return TouchResult{Est: Estimate{0, 0}}, nil
+	}
+
+	var prices []float64
+	switch side {
+	case series.Bid:
+		prices = append([]float64(nil), s.Bid()...)
+		for i, v := range s.BidVol() {
+			if v < 1 {
+				prices[i] = math.NaN()
+			}
+		}
+	case series.Ask:
+		prices = append([]float64(nil), s.Ask()...)
+		for i, v := range s.AskVol() {
+			if v < 1 {
+				prices[i] = math.NaN()
+			}
+		}
+	default:
+		return TouchResult{}, unknownSideErr(side)
+	}
+
+	spot := math.NaN()
+	for i := n - 1; i >= 0; i-- {
+		if !math.IsNaN(prices[i]) && prices[i] > 0 {
+			spot = prices[i]
+			break
+		}
+	}
+	if math.IsNaN(spot) || spot <= 0 {
+		return TouchResult{Est: Estimate{0, 0}}, nil
+	}
+	ratio := level / spot
+
+	firstObs, lastObs := -1, -1
+	for i, v := range prices {
+		if !math.IsNaN(v) && v > 0 {
+			if firstObs == -1 {
+				firstObs = i
+			}
+			lastObs = i
+		}
+	}
+	if firstObs == -1 {
+		return TouchResult{Est: Estimate{0, 0}}, nil
+	}
+	lo, hi := firstObs, lastObs-w
+	if hi < lo {
+		return TouchResult{Est: Estimate{0, 0}}, nil
+	}
+
+	var outcomes, startTs, waits, hitWaits, hitW []float64
+	for k := lo; k <= hi; k++ {
+		if math.IsNaN(prices[k]) || prices[k] <= 0 {
+			continue
+		}
+		startTs = append(startTs, float64(s.Start+int64(k)*s.BucketS))
+		threshold := prices[k] * ratio
+		for j := k + 1; j <= k+w; j++ {
+			if math.IsNaN(prices[j]) {
+				continue
+			}
+			hit := prices[j] <= threshold
+			if side == series.Ask {
+				hit = prices[j] >= threshold
+			}
+			if hit {
+				outcomes = append(outcomes, 1)
+				waits = append(waits, float64(j-k)*float64(s.BucketS)/3600.0)
+				break
+			}
+		}
+		if len(outcomes) < len(startTs) {
+			outcomes = append(outcomes, 0)
+			waits = append(waits, 0)
+		}
+	}
+	if len(startTs) == 0 {
+		return TouchResult{Est: Estimate{0, 0}}, nil
+	}
+	wStarts := decay(startTs, now, windowH)
+	var denom, num float64
+	for i, weight := range wStarts {
+		denom += weight
+		num += outcomes[i] * weight
+		if outcomes[i] == 1 {
+			hitWaits = append(hitWaits, waits[i])
+			hitW = append(hitW, weight)
+		}
+	}
+	p := 0.0
+	if denom > 0 {
+		p = num / denom
+	}
+	nEff := overlapCapped(wStarts, spanHoursOf(startTs), windowH)
+	var waitH *float64
+	if len(hitWaits) > 0 {
+		v := weightedMedian(hitWaits, hitW)
+		waitH = &v
+	}
+	return TouchResult{Est: Estimate{p, nEff}, WaitH: waitH}, nil
+}
+
 // RoundTrip estimates P(ask touches sell within the sell window | bid
 // touched buy) — the canonical sequential event — plus the recency-weighted
 // median hold time.

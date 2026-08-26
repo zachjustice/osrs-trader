@@ -37,7 +37,7 @@ func TestRunDBNoCollectedData(t *testing.T) {
 	_, path := newTestStore(t)
 	cfg := testCfg(t, path)
 
-	_, err := runDB(context.Background(), cfg, 75, nil, false)
+	_, err := runDB(context.Background(), cfg, 75, nil, false, false, nil, false)
 	if err == nil {
 		t.Fatal("expected an error for an empty market.db")
 	}
@@ -70,7 +70,7 @@ func TestRunDBCoverageTooShort(t *testing.T) {
 	st.Close()
 
 	cfg := testCfg(t, path)
-	_, err := runDB(context.Background(), cfg, 75, nil, false)
+	_, err := runDB(context.Background(), cfg, 75, nil, false, false, nil, false)
 	if err == nil {
 		t.Fatal("expected an error for a too-short DB span")
 	}

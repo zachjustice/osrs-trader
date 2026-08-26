@@ -72,7 +72,7 @@ func TestRegenReplayCoreFixture(t *testing.T) {
 				Buckets1h: b1,
 			}
 		}
-		res, err := replay(items, cfg, c.EndTS, c.Trace, "")
+		res, err := replay(items, cfg, c.EndTS, c.Trace, "", false, false)
 		if err != nil {
 			t.Fatalf("%s: %v", c.Name, err)
 		}

@@ -110,7 +110,7 @@ func toSeriesRows(pts []store.SeriesPoint) []series.Row {
 // (volume descending) -- ORDER BY item_id ASC, ts ASC. The SELECTION uses
 // volume; the ITERATION order that decides who still gets a slot once a
 // cycle's n_slots budget runs out does not.
-func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trace bool) (*Result, error) {
+func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trace bool, relativeTouch bool, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return nil, err
@@ -138,9 +138,12 @@ func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trac
 			spanHours, neededHours)}
 	}
 
-	itemIDs, err := st.TopItemsByVolume(firstTS, lastTS, topN)
-	if err != nil {
-		return nil, err
+	itemIDs := itemIDsOverride
+	if itemIDs == nil {
+		itemIDs, err = st.TopItemsByVolume(firstTS, lastTS, topN)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(itemIDs) == 0 {
 		return nil, &InsufficientDataError{"No items with volume in the collected range."}
@@ -196,5 +199,9 @@ func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trac
 		return nil, &InsufficientDataError{"None of the top DB items are flippable (no buy limit)."}
 	}
 
-	return replay(items, cfg, endTS, trace, dbNote)
+	note := dbNote
+	if relativeTouch {
+		note = "Experiment: relative buy-touch estimator. " + dbNote
+	}
+	return replay(items, cfg, endTS, trace, note, relativeTouch, rankByScore)
 }
