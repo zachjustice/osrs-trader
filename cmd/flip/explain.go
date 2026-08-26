@@ -46,6 +46,15 @@ type jsonBest struct {
 	HoldH    *float64     `json:"hold_h"`
 	PBuy     jsonEstimate `json:"p_buy"`
 	PSell    jsonEstimate `json:"p_sell"`
+	// EProfitCompleted/EProfitStuck are the two branches e_profit is the
+	// sum of: the round trip that completes and pays net_unit, and the one
+	// whose buy fills but whose sell does not and is charged
+	// stuck_markout_frac of the buy price. EProfitStuck is <= 0, so
+	// e_profit itself can be negative.
+	EProfitCompleted float64 `json:"e_profit_completed"`
+	EProfitStuck     float64 `json:"e_profit_stuck"`
+	StuckMarkoutFrac float64 `json:"stuck_markout_frac"`
+	MarkPerUnit      float64 `json:"mark_per_unit"`
 }
 
 type jsonExplainOut struct {
@@ -67,9 +76,11 @@ func evaluationToJSON(ev evaluate.Evaluation) jsonExplainOut {
 			Q: b.Q, Buy: b.Buy, Sell: b.Sell, Qty: b.Qty, NetUnit: b.NetUnit,
 			EProfit: b.EProfit(), Score: b.Score(), SlotHours: b.SlotHours,
 			BuyWaitH: b.BuyWaitH, HoldH: b.RT.HoldH,
-			PBuy:  jsonEstimate{P: b.PBuy.P, LCB: b.PBuy.LCB(), NEff: b.PBuy.NEff},
-			PSell: jsonEstimate{P: b.RT.Est.P, LCB: b.RT.Est.LCB(), NEff: b.RT.Est.NEff},
+			PBuy:             jsonEstimate{P: b.PBuy.P, LCB: b.PBuy.LCB(), NEff: b.PBuy.NEff},
+			PSell:            jsonEstimate{P: b.RT.Est.P, LCB: b.RT.Est.LCB(), NEff: b.RT.Est.NEff},
+			StuckMarkoutFrac: evaluate.StuckMarkoutFrac, MarkPerUnit: b.MarkPerUnit(),
 		}
+		best.EProfitCompleted, best.EProfitStuck = b.ProfitBranches()
 	}
 	checks := make([]jsonCheck, 0, len(ev.Checks))
 	for _, c := range ev.Checks {
@@ -141,6 +152,11 @@ func newExplainCmd() *cobra.Command {
 			fmt.Printf("Chosen q=%.2f: buy %d → sell %d, net/unit %.0f, qty %d\n", b.Q, b.Buy, b.Sell, b.NetUnit, b.Qty)
 			fmt.Printf("  P(buy):      p_hat %.0f%%  LCB %.0f%%  n_eff %.1f\n", b.PBuy.P*100, b.PBuy.LCB()*100, b.PBuy.NEff)
 			fmt.Printf("  P(sell|buy): p_hat %.0f%%  LCB %.0f%%  n_eff %.1f\n", b.RT.Est.P*100, b.RT.Est.LCB()*100, b.RT.Est.NEff)
+			completed, stuck := b.ProfitBranches()
+			fmt.Printf("  completed:   %s  (sell fills: %.0f%% x net %s)\n",
+				fmtGP(completed), b.RT.Est.LCB()*100, fmtGP(b.NetUnit))
+			fmt.Printf("  stuck:       %s  (sell does not: %.0f%% x mark-out %s/unit, %.2f%% of buy)\n",
+				fmtGP(stuck), (1-b.RT.Est.LCB())*100, fmtGP(b.MarkPerUnit()), evaluate.StuckMarkoutFrac*100)
 			fmt.Printf("  E[profit] (LCB): %s  buy-wait %s  hold %s  slot-hours %.1fh  gp/slot-hr %s\n",
 				fmtGP(b.EProfit()), waitStr, holdStr, b.SlotHours, fmtGP(b.Score()))
 		}

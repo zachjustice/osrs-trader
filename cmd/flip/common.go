@@ -40,7 +40,19 @@ const DefaultConfigPath = "config.yaml"
 // did in stratum 7, and the shortlist reorders: fast cheap items rise,
 // slow expensive ones fall. Both the columns and the candidate population
 // changed, so these rows grade on their own.
-const cliSemantics = 8
+//
+// 8 -> 9: the stuck branch is priced. `e_profit` was net * qty * p_buy_lcb
+// * p_sell_lcb, which scored a filled buy whose sell never fills at
+// exactly zero; it is now qty * p_buy_lcb * [ p_sell_lcb * net_unit +
+// (1-p_sell_lcb) * evaluate.StuckMarkoutFrac * buy ], charging the median
+// realized mark-out (-2.45% of the buy price) against that branch.
+// `e_profit` and `score` therefore MEAN something different than they did
+// in stratum 8 -- and can now be negative, which they could not be before.
+// The candidate population changed too: the same charge applies to
+// CycleProfit, so the `min_profit` gate is strictly tighter and admits
+// fewer items. Two reasons, either one sufficient: these rows grade on
+// their own.
+const cliSemantics = 9
 
 // commonFlags is the --config/--gold/--slots/--members(/--no-members)
 // quartet shared by `run` and `explain`.

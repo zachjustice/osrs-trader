@@ -1,6 +1,6 @@
 [
   {
-    "name": "fully_passing_dragon_claws",
+    "name": "dragon_claws_thin_margin_fails_min_profit",
     "input": {
       "item": {
         "id": 13652,
@@ -3122,9 +3122,9 @@
         "rt_n_eff": 3.138888888888889,
         "rt_hold_h": 17.0,
         "rt_n_conditioning": 28,
-        "e_profit": 42736.40682802088,
-        "score": 1558.224567211668,
-        "cycle_profit_at_100": 63263.19287077415
+        "e_profit": -86912.58572178739,
+        "score": -3168.9450827387413,
+        "cycle_profit_at_100": -128657.69683309046
       },
       "checks": [
         {
@@ -3161,7 +3161,7 @@
         },
         {
           "name": "min_profit",
-          "passed": true
+          "passed": false
         },
         {
           "name": "drift_guard",
@@ -3172,7 +3172,7 @@
           "passed": true
         }
       ],
-      "rejected": null,
+      "rejected": "min_profit",
       "latest_high": 38500000,
       "latest_low": 37999112
     }
@@ -6176,9 +6176,9 @@
         "rt_n_eff": 9.083333333333334,
         "rt_hold_h": 5.0,
         "rt_n_conditioning": 59,
-        "e_profit": 25658.6365370167,
-        "score": 2888.053948508229,
-        "cycle_profit_at_100": 149.92775819222098
+        "e_profit": 21402.36307622955,
+        "score": 2408.9814398570606,
+        "cycle_profit_at_100": 125.05763162457372
       },
       "checks": [
         {
@@ -9230,9 +9230,9 @@
         "rt_n_eff": 1.2222222222222223,
         "rt_hold_h": 17.0,
         "rt_n_conditioning": 44,
-        "e_profit": 7196.364229254915,
-        "score": 229.86058104074525,
-        "cycle_profit_at_100": 19409.069359909474
+        "e_profit": -32348.505859803798,
+        "score": -1033.250418663747,
+        "cycle_profit_at_100": -87246.05563598267
       },
       "checks": [
         {
@@ -12280,9 +12280,9 @@
         "rt_n_eff": 9.083333333333334,
         "rt_hold_h": 5.0,
         "rt_n_conditioning": 59,
-        "e_profit": 25658.6365370167,
-        "score": 2888.053948508229,
-        "cycle_profit_at_100": 149.92775819222098
+        "e_profit": 21402.36307622955,
+        "score": 2408.9814398570606,
+        "cycle_profit_at_100": 125.05763162457372
       },
       "checks": [
         {
@@ -15322,9 +15322,9 @@
         "rt_n_eff": 9.083333333333334,
         "rt_hold_h": 5.0,
         "rt_n_conditioning": 59,
-        "e_profit": 25658.6365370167,
-        "score": 2888.053948508229,
-        "cycle_profit_at_100": 149.92775819222098
+        "e_profit": 21402.36307622955,
+        "score": 2408.9814398570606,
+        "cycle_profit_at_100": 125.05763162457372
       },
       "checks": [
         {
@@ -21472,9 +21472,9 @@
         "rt_n_eff": 9.083333333333334,
         "rt_hold_h": 5.0,
         "rt_n_conditioning": 59,
-        "e_profit": 25658.6365370167,
-        "score": 2888.053948508229,
-        "cycle_profit_at_100": 149.92775819222098
+        "e_profit": 21402.36307622955,
+        "score": 2408.9814398570606,
+        "cycle_profit_at_100": 125.05763162457372
       },
       "checks": [
         {

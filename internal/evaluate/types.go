@@ -67,21 +67,81 @@ type Quote struct {
 	FullFlow float64
 }
 
-// EProfit is the LCB-based expected profit: net * qty * P(buy).LCB *
-// P(sell|buy).LCB.
-func (q Quote) EProfit() float64 {
-	return q.NetUnit * float64(q.Qty) * q.PBuy.LCB() * q.RT.Est.LCB()
+// markPerUnit is the mark-out charged, in gp per unit, against the branch
+// where the buy fills and the sell does not — StuckMarkoutFrac of the buy
+// price, and so negative. It exists so EProfit and CycleProfit can never
+// drift apart on what a stuck position costs: the min_profit gate must
+// judge the same charged profit the ranking then spends, or a leg would be
+// charged at one price and paid at another (see quoteAt's doc comment on
+// that defect for the probabilities).
+func (q Quote) markPerUnit() float64 {
+	return StuckMarkoutFrac * float64(q.Buy)
 }
 
+// perUnitValue is the expected gp per bought unit across BOTH branches of
+// the sell leg: p_sell_lcb of the time the round trip completes and pays
+// net_unit; the rest of the time the position is stuck and marks out at
+// markPerUnit. Both EProfit and CycleProfit are this value times a unit
+// count times P(buy).LCB, differing only in which unit count they use.
+//
+// The stuck branch used to score at exactly zero, which priced a stuck
+// position as merely a missed opportunity rather than the loss it is.
+func (q Quote) perUnitValue() float64 {
+	pSell := q.RT.Est.LCB()
+	return pSell*q.NetUnit + (1-pSell)*q.markPerUnit()
+}
+
+// EProfit is the LCB-based expected profit: qty * P(buy).LCB * [
+// P(sell|buy).LCB * net_unit + (1-P(sell|buy).LCB) * mark_per_unit ].
+//
+// It CAN be negative — a thin-margin item with weak sell evidence is a
+// losing trade, and now scores as one. Score() and the min_profit gate
+// only ever compare this value, so nothing depends on its sign.
+//
+// SlotHours is deliberately NOT adjusted alongside this: the stuck branch
+// already pays for its time there (it burns the full sell window), and the
+// mark-out adds the money that branch was missing, not a re-timing of the
+// leg.
+//
+// Linearity, which Allocate/CapQuoteToBudget rely on when they scale Qty
+// down to a budget: both branch terms carry the same float64(q.Qty)
+// factor, so EProfit stays exactly linear in Qty, and SlotHours remains
+// Qty-independent. Scaling Qty therefore still scales Score()
+// proportionally.
+func (q Quote) EProfit() float64 {
+	return float64(q.Qty) * q.PBuy.LCB() * q.perUnitValue()
+}
+
+// ProfitBranches splits EProfit into its two branches for auditing: the
+// completed round trip (buy fills, sell fills, pays net_unit) and the
+// stuck position (buy fills, sell does not, marks out at markPerUnit and
+// so is <= 0). They sum to EProfit exactly — `flip explain` prints both so
+// the charge stays visible rather than folded into one number.
+func (q Quote) ProfitBranches() (completed, stuck float64) {
+	units := float64(q.Qty) * q.PBuy.LCB()
+	pSell := q.RT.Est.LCB()
+	return units * pSell * q.NetUnit, units * (1 - pSell) * q.markPerUnit()
+}
+
+// MarkPerUnit is markPerUnit, exported for display only. Nothing in the
+// scoring path should call it — EProfit and CycleProfit share the
+// unexported helper precisely so they cannot disagree.
+func (q Quote) MarkPerUnit() float64 { return q.markPerUnit() }
+
 // CycleProfit is the LCB-based expected profit for one full buy-limit
-// cycle: min(limit, FullFlow) * net_unit * P(buy).LCB * P(sell|buy).LCB.
-// Used by the min_profit gate instead of EProfit, which scales with the
-// queue-share-capped Qty — a single, often-thin shard of one cycle, not
-// the full cycle the gate should judge. limit and FullFlow are both counts
-// of units for one 4-hour cycle, so taking their min is unit-consistent.
+// cycle: min(limit, FullFlow) * P(buy).LCB * the same per-unit value
+// EProfit uses (completed branch plus charged stuck branch). Used by the
+// min_profit gate instead of EProfit, which scales with the queue-share-
+// capped Qty — a single, often-thin shard of one cycle, not the full cycle
+// the gate should judge. limit and FullFlow are both counts of units for
+// one 4-hour cycle, so taking their min is unit-consistent.
+//
+// Because the stuck branch is now charged, this gate is strictly tighter
+// than it was: items whose uncharged cycle profit cleared MinProfitPerSlot
+// only on the strength of a weak sell leg no longer do.
 func (q Quote) CycleProfit(limit int64) float64 {
 	units := math.Min(float64(limit), q.FullFlow)
-	return q.NetUnit * units * q.PBuy.LCB() * q.RT.Est.LCB()
+	return units * q.PBuy.LCB() * q.perUnitValue()
 }
 
 // Score is gp per slot-hour — the ranking objective.

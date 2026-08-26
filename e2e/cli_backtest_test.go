@@ -113,8 +113,8 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	gpCycle, gpHour := parseGP(m[2]), parseGP(m[3])
 
 	const wantCycles = 11
-	const wantGPCycle = 10082
-	const wantGPHour = 2521
+	const wantGPCycle = 28646
+	const wantGPHour = 7161
 	if cycles != wantCycles {
 		t.Errorf("Cycles: got %d, want %d (baselined)", cycles, wantCycles)
 	}
@@ -130,9 +130,9 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	}
 	profitablePct, _ := strconv.Atoi(tm[1])
 	total, drawdown := parseGP(tm[2]), parseGP(tm[3])
-	const wantProfitablePct = 27
-	const wantTotal = 110906
-	const wantDrawdown = 54143
+	const wantProfitablePct = 36
+	const wantTotal = 315112
+	const wantDrawdown = 11535
 	if profitablePct != wantProfitablePct {
 		t.Errorf("Profitable cycles: got %d%%, want %d%%", profitablePct, wantProfitablePct)
 	}

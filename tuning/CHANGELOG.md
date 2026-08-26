@@ -19,6 +19,120 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-08-25 — SHIPPED: mark-out charge on the stuck branch (semantics 8 → 9)
+
+Trigger: the integration of the experiment that passed earlier the same day
+(entry below, which stays as the accurate record of the pre-ship state).
+Plan: `plans/markout-charge-ship.md`.
+
+Change: `evaluate.StuckMarkoutFrac = -0.0245`, a named code constant.
+`Quote.EProfit` and `Quote.CycleProfit` both become
+
+    units * p_buy_lcb * [ p_sell_lcb * net_unit
+                        + (1 - p_sell_lcb) * StuckMarkoutFrac * buy ]
+
+sharing an unexported `markPerUnit()` so the `min_profit` gate can never
+judge an uncharged profit the ranking then spends. `SlotHours` is
+untouched — the stuck branch already paid for its time there; this adds the
+money it was missing. `EProfit`/`Score` can now be negative; both are only
+ever compared, and the display paths render negatives correctly.
+`flip explain` prints the two branches and the charge. `cliSemantics` 8 →
+9, for two independent reasons: `e_profit`/`score` mean something different,
+AND the candidate population changed.
+
+The experiment's arm A (flat fraction) shipped alone; arm B
+(per-liquidity-quintile) lost in all three windows, so no fitting machinery
+ships. Experiment 1 (state correction) is deliberately NOT part of this —
+see "Why not both" in the ship plan; the two interact through the very
+`(1 - p_sell_lcb)` term this charge is weighted by.
+
+### Validation
+
+`go vet` clean; `go test ./internal/...` and `cd e2e && go test ./...` pass.
+Fixtures re-baselined deliberately (`internal/evaluate/testdata/
+evaluate_cases.json`, `internal/backtest/testdata/replay_core_parity.json`,
+`e2e/testdata/golden/run_shortlist{,_seeded}.json`, the inline backtest
+constants in `e2e/cli_backtest_test.go`).
+
+`flip backtest --source db` on the full collected `market.db`, 647 cycles,
+same config both sides:
+
+| | before | after |
+| --- | --- | --- |
+| GP/cycle | 10,926 | **16,073** (+47%) |
+| Total | 7,069,422 | **10,399,801** (+47%) |
+| Max drawdown | 238,356 | **172,645** (−28%, better) |
+| Profitable cycles | 48% | 51% |
+| Sell touch realized | 84% | **88%** |
+| Sell touch predicted | 90% | 97% |
+
+The realized sell-touch rise is the mechanism working: fewer stuck
+positions. But note the predicted/realized gap WIDENED, 6pts → 9pts. The
+charge makes the model select better without making it better calibrated,
+which is exactly caveat 2 below.
+
+### The two population effects the experiment could not test
+
+The panel scored one already-chosen quote per candidate. Live, the charge
+also feeds best-`q` selection, the `min_profit` gate, and the post-budget
+re-check. Both were measured on a live `flip run` (200 evaluated) plus
+`flip explain --json` over the union of the two shortlists (30 items):
+
+- **Admit set: 101 → 54 items pass.** The tightened gate roughly halves the
+  passing population. Larger than "conservative in direction" suggested.
+- **Selected `q` changed on 9 of 30 items (30%).** This is NOT small; the
+  live change does more than the experiment measured, and the ship plan
+  pre-registered saying so if it was large. The direction also corrects the
+  plan's guess: the charge pushes the grid search toward WIDER spreads
+  (q 0.50 → 0.10 on six items) chasing `net_unit`, not toward safer quotes.
+  Mean `p_sell_lcb` of the chosen quote FELL, 0.753 → 0.677. Two items
+  (Master wand, Rune pouch note) now pick a quote at `p_sell_lcb` ≈ 0.03 /
+  0.00; both are then rejected at `min_profit`/`liquidity`, so nothing
+  reaches the shortlist, but the quoter reaching for them is worth watching.
+- The gate is not monotone per item, either: Blood moon chestplate went
+  from `drift_guard`-rejected to passing, because `drift_guard`'s threshold
+  scales with `net_unit` and the wider spread raised it.
+
+### Shortlist
+
+Live top-20, same 5m window both sides. 7 of 20 rows replaced. Every
+surviving row's score fell (−3% to −65%), most where margin is thin
+relative to price: Zombie axe −65%, Brimstone ring −60%, Abyssal dagger −45%.
+Cheap thick-margin runes barely moved (Rune arrow −3%). Promoted in their
+place: Law rune, Air rune, Coal, Chaos rune, Blood moon chestplate, Dragon
+harpoon, Regen bracelet. Guardrails hold: Topaz ring still rejected
+(volume_concentration), Wizard boots still passes, Verac's helm unchanged
+(divergence).
+
+### Caveats — read these before trusting the size of the effect
+
+1. **Three windows is three observations, not 31,292.** Every paired
+   bootstrap CI in the experiment includes zero: [−144, +2652], [−577,
+   +8346], [−1768, +4369]. The direction is consistent in all three; the
+   magnitude is not established. Total out-of-sample time is ~21 hours, all
+   of it 2026-08-23/24. The +47% backtest above is one more simulated
+   replay, not independent live evidence.
+2. **The charge is under-sized at its own measured value and must NOT be
+   inflated to compensate.** `markout-calibration.txt`: charged P(stuck)
+   0.118 against an actual 0.151 (1.27×); charged mark loss 1.14× short.
+   The gap is in `p_sell_lcb` being overconfident, not in the fraction. The
+   sensitivity sweep scores larger charges (−10%, −20%) better still — that
+   is the tempting wrong move, patching the wrong term with a number
+   nothing measured. −0.0245 is the value that was measured.
+3. Window 3's drawdown got 2.4× worse (267k → 638k) while its P&L rose. The
+   pre-registered criterion allowed it (drawdown no worse in 2 of 3). It is
+   the one number to watch.
+
+Watch: once semantics-9 runs accumulate and `flip collect` covers their
+outcome windows, `flip grade` answers what 21 hours of simulated fills
+cannot — does the stuck share actually fall in live trading, and does
+realized gp/slot-hr actually rise.
+
+Rollback: `StuckMarkoutFrac = 0` reproduces the old expression exactly
+(pinned by `TestMarkoutZeroReproducesOldEProfit`). A real revert should also
+drop the semantics stratum back, so bad semantics-9 rows are not graded as
+if they meant something.
+
 ## 2026-08-25 — mark-out charge: PASSED, ready to integrate (not yet shipped)
 
 Trigger: the state-correction post-mortem attributed the strategy's losses.

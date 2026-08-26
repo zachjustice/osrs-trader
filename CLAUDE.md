@@ -208,7 +208,13 @@ rules are:
 
 - **Minimum profit.** The item must clear `min_profit_per_slot`. This is a
   gold-amount floor on the profit for one full 4-hour buy-limit cycle, not on
-  one flip's worth. The sort stays `gp/slot-hr` either way.
+  one flip's worth. That cycle profit is CHARGED: the branch where the buy
+  fills and the sell does not no longer scores at zero but at
+  `evaluate.StuckMarkoutFrac` (−2.45%) of the buy price, the median realized
+  mark-out on a stuck position. So an item whose margin is thin relative to
+  its price can fail this gate on a negative cycle profit, and the same
+  charge is in the `gp/slot-hr` the sort then uses — the gate and the
+  ranking judge the same number. The sort stays `gp/slot-hr` either way.
 - **Minimum margin.** The prefilter gates mainly on the sell rate: edge flowing
   per hour (volume × after-tax margin) must clear `MinHourlyEdgeGP`, so a
   liquid item with a thin per-unit margin can still pass. `min_net_margin` is

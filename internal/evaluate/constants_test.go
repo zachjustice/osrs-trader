@@ -33,6 +33,7 @@ type constantsFixture struct {
 	RTMinConditioning        int       `json:"RT_MIN_CONDITIONING"`
 	Bucket5mHours            float64   `json:"BUCKET_5M_HOURS"`
 	Bucket5mSeconds          int       `json:"BUCKET_5M_SECONDS"`
+	StuckMarkoutFrac         float64   `json:"STUCK_MARKOUT_FRAC"`
 }
 
 func TestConstantsPinned(t *testing.T) {
@@ -75,6 +76,8 @@ func TestConstantsPinned(t *testing.T) {
 	if Bucket5mSeconds != want.Bucket5mSeconds {
 		t.Errorf("Bucket5mSeconds: got %d want %d", Bucket5mSeconds, want.Bucket5mSeconds)
 	}
+
+	assertAlmostEqual(t, "StuckMarkoutFrac", StuckMarkoutFrac, want.StuckMarkoutFrac, epsArith)
 
 	if len(QGrid) != len(want.QGrid) {
 		t.Fatalf("QGrid length: got %d want %d", len(QGrid), len(want.QGrid))

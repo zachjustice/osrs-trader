@@ -93,9 +93,12 @@ func parseRunJSON(t *testing.T, stdout string) runJSONOut {
 // before most of them ever reach evaluate() at all. Every test below that
 // wants a real shortlist lowers `min_profit_per_slot` and `min_net_margin`
 // (both prefilter inputs, not just evaluate() inputs) far enough that this
-// fixture's four best items clear the fallback check too. The resulting
-// passing set (Water rune 555, Rune arrow 892, Earth rune 557, Zulrah's
-// scales 12934) is what testdata/golden/run_shortlist.json pins.
+// fixture's best items clear the fallback check too. The resulting passing
+// set (Water rune 555, Rune arrow 892, Earth rune 557) is what
+// testdata/golden/run_shortlist.json pins. Zulrah's scales (12934) was a
+// fourth member until the stuck-position mark-out charge shipped
+// (evaluate.StuckMarkoutFrac); at a ~1.25% margin it no longer clears
+// min_profit once a stuck position is priced.
 func runBaseCfg() harness.Config {
 	minProfit := int64(1000)
 	minMargin := 0.0
@@ -303,10 +306,16 @@ func TestRunShortlistGolden(t *testing.T) {
 // evaluate's cleanLevel quoter, instead of the hourly VWAP spread that
 // collapsed intra-hour dispersion), it admits many more high-volume
 // thin-margin items (runes, logs, scales, arrows) than the 1h fallback
-// gate, changing the observable shortlist from 4 items to 10 (the
-// shortlist_size cap; 12 items actually clear evaluate()'s filters). A Go
-// port that implements only the 1h gate passes TestRunShortlistGolden above
-// but fails here.
+// gate, changing the observable shortlist from 3 items to 9. A Go port
+// that implements only the 1h gate passes TestRunShortlistGolden above but
+// fails here.
+//
+// This case used to fill the 10-item shortlist_size cap. The mark-out
+// charge (evaluate.StuckMarkoutFrac) tightened min_profit enough that only
+// 9 items clear it -- Dragon claws (13652) and Zulrah's scales (12934)
+// dropped out on thin margins relative to the charge, and Mind rune (558)
+// rose in behind them. The list is no longer cap-bound, so a future change
+// that admits more items will show up here as a longer list.
 func TestRunShortlistGoldenSeeded(t *testing.T) {
 	rows := harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl")
 	runGoldenCase(t, "testdata/golden/run_shortlist_seeded.json", runBaseCfg(), rows, "Prefilter: 52 items → 29")
@@ -317,7 +326,7 @@ func TestRunShortlistGoldenSeeded(t *testing.T) {
 // market.db with only the most recent 12h of the same corpus
 // TestRunShortlistGoldenSeeded seeds in full must NOT be enough history to
 // route onto the multi-hour gate, so the result must be indistinguishable
-// from the fully-unseeded case -- same "→ 9" prefilter count, same 4-item
+// from the fully-unseeded case -- same "→ 9" prefilter count, same 3-item
 // admit set, Mind rune (558) still absent. A Go port that mis-implements the
 // >= 24h threshold (e.g. treats "some history" as "enough history") would
 // wrongly admit 558 here.
@@ -342,10 +351,17 @@ func TestRunPrefilterFallbackBelowHistoryFloor(t *testing.T) {
 // test in this suite sets to 0, so nothing exercises it actually filtering
 // anything. Raising it to 0.01 (1% after-tax take-home per unit) drops
 // Zulrah's scales (12934, net_unit=2 on a buy price of 160 -> ~1.25% margin,
-// right at the edge) from the unseeded golden's 4-item passing set while
-// leaving the thicker-margin items (555 Water rune, 892 Rune arrow, 557
-// Earth rune) untouched -- a Go port that never reads this key would keep
-// 12934 on the shortlist and silently drop the operator's drift buffer.
+// right at the edge) at the PREFILTER, while leaving the thicker-margin
+// items (555 Water rune, 892 Rune arrow, 557 Earth rune) untouched -- a Go
+// port that never reads this key would silently drop the operator's drift
+// buffer.
+//
+// The load-bearing assertion here is the "Prefilter: 52 items → 5" line,
+// not 12934's absence from the shortlist. Since the stuck-position mark-out
+// charge shipped (evaluate.StuckMarkoutFrac), 12934 fails min_profit inside
+// evaluate() anyway, so the shortlist check alone would now pass even for a
+// port that ignored min_net_margin entirely. The prefilter count still
+// distinguishes them: it reads 9 at min_net_margin=0 and 5 at 0.01.
 func TestRunMinNetMarginDropsThinMargin(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
@@ -388,9 +404,17 @@ func TestRunMinNetMarginDropsThinMargin(t *testing.T) {
 // per-item catch gives up and drops it -- this is the one test that pays
 // that real cost, deliberately, using the harness's existing knob rather
 // than a new one). Water rune (555) is the #1 golden row (runBaseCfg's doc
-// comment); the rest of the passing set (892, 557, 12934) must still
-// appear, and the run must still exit 0, proving the failure is isolated to
-// the one item rather than aborting the run.
+// comment); the rest of the passing set (892, 557) must still appear, and
+// the run must still exit 0, proving the failure is isolated to the one
+// item rather than aborting the run.
+//
+// Zulrah's scales (12934) used to be in that list. It left the passing set
+// when the stuck-position mark-out charge shipped (evaluate.
+// StuckMarkoutFrac): net_unit 2 on a buy of ~160 is a ~1.25% margin, well
+// under the 2.45% the charge prices a stuck position at, so its cycle
+// profit now goes negative and min_profit rejects it. That is the change
+// working, not a regression in fault isolation -- which is what the two
+// remaining ids still assert.
 func TestRunTimeseriesFailureDropsOnlyThatItem(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
@@ -417,7 +441,7 @@ func TestRunTimeseriesFailureDropsOnlyThatItem(t *testing.T) {
 	if got["555"] {
 		t.Errorf("item 555 (Water rune), whose timeseries fetch was made to fail, must be dropped from the shortlist, got rows: %v", rows)
 	}
-	for _, want := range []string{"892", "557", "12934"} {
+	for _, want := range []string{"892", "557"} {
 		if !got[want] {
 			t.Errorf("expected unaffected item %s to still pass despite 555's failure; got rows: %v", want, rows)
 		}
@@ -506,7 +530,7 @@ func TestRunJournaling(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	cfg := runBaseCfg()
-	slots := 2 // < the 4-item passing set, so this also proves the "≤ n_slots" bound
+	slots := 2 // < the 3-item passing set, so this also proves the "≤ n_slots" bound
 	cfg.NSlots = &slots
 	w.WriteConfig(t, cfg)
 	w.MustRun(t, fw.BaseURL(), runNow, "run") // journal on by default

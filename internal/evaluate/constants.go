@@ -140,6 +140,34 @@ const (
 
 	// Bucket5mSeconds is 5 minutes expressed in seconds.
 	Bucket5mSeconds = 300
+
+	// StuckMarkoutFrac is the mark-out charged, as a fraction of the buy
+	// price, against the branch where the buy fills and the sell does not.
+	// Negative: a stuck position is worth less than what was paid for it.
+	//
+	// It is the median realized mark-out on stuck positions, measured on
+	// the three training splits of the 2026-08 fill-model experiment
+	// (plans/markout-charge.md). The three splits produced -0.0245 /
+	// -0.0248 / -0.0246 independently, so the single constant is not a
+	// simplification of a varying quantity -- the quantity is flat. A
+	// per-liquidity-quintile variant was validated too and lost to this
+	// flat one in all three windows, so no fitting machinery ships with
+	// it.
+	//
+	// The distribution is one-sided, which is what motivates charging it
+	// at all: the median is -2.33% while the p90 is exactly +0.00%. A
+	// stuck position essentially never marks UP -- being stuck IS the
+	// adverse selection, not noise around zero.
+	//
+	// It is deliberately weighted by (1 - p_sell_lcb), the LOWER bound,
+	// not by (1 - p_sell). That makes the charge larger exactly when the
+	// evidence for the sell leg is thin, which is the conservative
+	// direction and matches how the slot cost already charges the same
+	// leg.
+	//
+	// Rollback is this constant to 0, which reproduces the pre-charge
+	// expression exactly (pinned by TestMarkoutZeroReproducesOldEProfit).
+	StuckMarkoutFrac = -0.0245
 )
 
 // QGrid is the grid of buy-side quantiles a Quote is priced at; the sell
