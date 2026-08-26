@@ -92,6 +92,16 @@ public class FlipCopilotPlugin extends Plugin
 	// short enough that a stale figure is never worth noticing.
 	private static final int STATS_REDRAW_SECONDS = 30;
 
+	// fetchTaxConfig()'s startup call can lose a race against `flip web`
+	// itself starting (e.g. the operator opens the client before running
+	// `flip web`), in which case taxConfigCache stays permanently null and
+	// both break-even highlighters (SellOfferHighlighter, GeOverviewHighlighter)
+	// silently stop coloring anything for the rest of the session -- see
+	// TaxConfigCache's own doc comment, which already promises this "periodic
+	// refresh" retry. Short interval since, until the first fetch lands,
+	// there is no highlighting at all.
+	private static final int TAX_CONFIG_POLL_SECONDS = 60;
+
 	private static final String WIKI_ITEM_URL_PREFIX = "https://prices.runescape.wiki/osrs/item/";
 
 	// GE "Set up offer" screen -- same ids OfferFiller/SellOfferHighlighter
@@ -208,6 +218,7 @@ public class FlipCopilotPlugin extends Plugin
 	private NavigationButton navButton;
 	private ScheduledFuture<?> recommendationsPollTask;
 	private ScheduledFuture<?> statsRedrawTask;
+	private ScheduledFuture<?> taxConfigPollTask;
 
 	// The Stats card's data, all owned here so the panel stays a renderer.
 	// The ledger is swapped whole on each fetch (built off-thread, in the
@@ -452,6 +463,8 @@ public class FlipCopilotPlugin extends Plugin
 		keyManager.registerKeyListener(hotkeyListener);
 
 		fetchTaxConfig();
+		taxConfigPollTask = executor.scheduleWithFixedDelay(this::fetchTaxConfig,
+			TAX_CONFIG_POLL_SECONDS, TAX_CONFIG_POLL_SECONDS, TimeUnit.SECONDS);
 		fetchFlipStats();
 		// Covers the case where the plugin is (re)enabled while already
 		// logged in -- no GameStateChanged transition into LOGGED_IN will
@@ -1301,6 +1314,11 @@ public class FlipCopilotPlugin extends Plugin
 		{
 			statsRedrawTask.cancel(true);
 			statsRedrawTask = null;
+		}
+		if (taxConfigPollTask != null)
+		{
+			taxConfigPollTask.cancel(true);
+			taxConfigPollTask = null;
 		}
 		offerTracker.setOnOffersPushed(null);
 		keyManager.unregisterKeyListener(hotkeyListener);
