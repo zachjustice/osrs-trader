@@ -19,6 +19,144 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-08-25 — mark-out charge: PASSED, ready to integrate (not yet shipped)
+
+Trigger: the state-correction post-mortem attributed the strategy's losses.
+`buy_only` rows are 15.1% of trades and -9.26M gp, all of it
+mark-to-market, and the mark-out is ONE-SIDED: median -2.33% with p90
+exactly +0.00%. A stuck position is essentially never marked above cost.
+
+Defect: `Quote.EProfit` is `net*qty*p_buy_lcb*p_sell_lcb`. The
+`(1-p_sell_lcb)` branch — buy filled, sell did not — contributes ZERO.
+`SlotHours` charges that branch for its time; nothing charges it for money.
+
+Change: **none yet.** The experiment passed; integration is a separate,
+semantics-bumping change and has not been made. `internal/evaluate` is
+untouched.
+
+Pre-registered in `plans/markout-charge.md` before any arm ran; result in
+`plans/markout-charge-log.md`. Harness: `internal/experiment/markout/`,
+built on the shared `internal/experiment/panel/`.
+
+Arm tested: add `(1 - p_sell_lcb) * mark_per_unit` to the expected-profit
+expression, with `mark_per_unit` estimated on each window's TRAINING split.
+
+Result — all five criteria pass, on the same pinned panel, the same three
+disjoint windows and the same embargo as the rejected state-correction
+experiment:
+
+- gp/slot-hr up in 3/3 windows: +910, +3,977, +1,332 absolute
+  (+7.6%, +21.6%, +78.1%).
+- Mean absolute +2,073, and +2,444 EXCLUDING window-3 — larger without the
+  small-denominator window, the opposite of the pattern that sank the last
+  experiment.
+- Drawdown no worse in 2/3 (window-3 worse: 267k -> 638k).
+- Mechanism holds: stuck share falls in 3/3 (6.6->4.1%, 9.6->7.2%,
+  24.5->20.1%); rank shift is monotone in liquidity, thin quintiles down
+  12-27 places, thick up 24-34.
+- Beats the blunt thin-exclusion control arm (+2,073 vs -248), which was
+  the falsification check: if "just avoid thin items" did as well, the
+  mark-out framing would have earned nothing.
+
+The flat single-fraction arm beats the per-liquidity-quintile arm. Fitted
+values are -0.023 to -0.031 across quintiles and ~-0.0245 in every window,
+so one named constant is enough. Ship the simple one.
+
+Sensitivity: sweeping a FIXED fraction gives a positive mean and 3/3 wins
+everywhere from -0.01 to -0.20. Not a knife-edge parameter. The apparent
+peak at -0.10 is one window's artifact and should not be chased.
+
+Charge size check: over the control's own selections the term predicts
+-10.66M against an actual -12.19M, a ratio of 1.14x. It is slightly SMALL,
+and the reason is the known `p_sell` overconfidence (predicted 81%,
+realized 59%), not the mark-out fraction. Do NOT raise the fraction to
+compensate — that patches the wrong term.
+
+Useful rule that falls out: a flip needs `p_sell > m/(n+m)` for mark-out m
+and margin n. At 2.45%, a 1% margin needs P(sell) above 71%; a 5% margin
+needs 33%. The current model never asks this.
+
+Integration plan (see the log): `MarkOutFrac = -0.0245` as a named constant
+in `internal/evaluate`, extend `EProfit` and `CycleProfit`, split the two
+branches in `flip explain`, bump semantics 8 -> 9, re-baseline e2e goldens.
+
+Watch: window-3's drawdown, and whether the stuck share stays down once the
+change is live and the operator is trading it rather than a replay.
+
+## 2026-08-24 — state-conditional probability correction: REJECTED (no change shipped)
+
+Trigger: a request to test whether a conditional correction on top of the
+existing VWAP-level model — keeping `cleanLevel` and the q-grid, adding a
+probability adjustment based on market state at quote time — beats the
+control. `flip grade` at semantics 8 showed the headroom: P(sell|buy)
+predicted 81% against a realized 56%.
+
+Change: **none.** The correction failed 4 of 5 pre-registered criteria and
+was not integrated. `internal/evaluate` is untouched.
+
+Design and criteria were frozen in `plans/state-correction.md` BEFORE any
+model was fit; the result is in `plans/state-correction-log.md`. Harness:
+`internal/experiment/statecorr/` — imported by nothing, drivers gated on
+`STATECORR_OUT`, numerics unit-tested in the ordinary suite.
+
+Evidence: panel pinned at `end_ts=1787625000` — 415 ticks (08-16..08-25),
+31,292 tradable labelled candidates, three DISJOINT out-of-sample windows,
+2.5h embargo between splits, control probabilities recomputed at every tick
+rather than read from journal.db (semantics 1–8 columns do not share a
+meaning).
+
+Result:
+
+- gp/slot-hr −8.7% / −3.1% / +137.5%. FAIL (met in 1 of 3).
+- Drawdown worse in 2 of 3. FAIL.
+- Calibration improved everywhere: buy ECE 0.137–0.154 → 0.053–0.066, sell
+  ECE 0.233–0.327 → 0.062–0.129, Brier better on both sides in all three
+  windows. PASS, and the only reproducible effect here.
+- Low-volume/high-margin segment lost 50.8% and 2.1% against a 2% tolerance.
+  FAIL.
+
+The paired block bootstrap (resampled by ITEM, because one item recurs
+across hundreds of overlapping 2.5h windows) contains zero in all three
+windows. Window-3 carries the entire apparent gain, and it is a regime, not
+an effect: the control's own gp/slot-hr is 11,926 / 18,408 / **1,705**
+across the three windows, and every intervention tested — the correction,
+the ablation, an unrelated thin-segment exclusion — looks excellent in
+window-3 and bad elsewhere.
+
+Ablation worth keeping: isotonic recalibration alone captures most of the
+ECE gain but gives +3.3% / −10.4% / −107.3% on gp/slot-hr and a
+consistently worse Brier than the full model. So recalibration cannot ship
+as a standalone tweak either.
+
+METHOD NOTE, applies to all future A/Bs: `market.db` and `journal.db` are
+LIVE — a collector appends 5m buckets and the web scheduler journals runs
+while an analysis is running. An unpinned panel is not reproducible; two
+builds an hour apart moved a control result 9% and flipped the primary
+metric's sign in two of three windows. Pin an explicit `end_ts` and compare
+only numbers built from the same one. An earlier unpinned run of this very
+experiment reported +25.4/+7.0/+85.4 and was wrong.
+
+Attribution of where the money actually goes (whole panel, control,
+unrestricted selection: 2,877 trades, +11.83M, 5,791 gp/slot-hr):
+
+- `buy_only` is 15.1% of trades and −9.26M, ALL of it mark-to-market, versus
+  filled rows at +21.09M. The mark-out is one-sided: exit-vs-buy median
+  −2.33% with p90 exactly +0.00%. A stuck position is essentially never
+  marked above cost — the signature of adverse selection.
+- Among filled rows, mean `bought/qty` is 0.940 overall but **0.324** in the
+  low-volume/high-margin segment: `full_flow` overestimates fillable
+  quantity ~3x for thin items.
+- That segment is 12.2% of trades at −4,957 gp/slot-hr, but EXCLUDING it
+  out-of-sample gives −8.5% / −3.5% / +53.0% — same window-3-only pattern,
+  CIs straddling zero. It loses money and dropping it does not reliably
+  help.
+
+Watch: (1) nothing charges for the mark-out — a leg that fails to sell is
+priced as time in `SlotHours`, not as loss, and that is the largest single
+loss channel. (2) `full_flow` for thin items is a self-contained sizing bug
+with an obvious test: predicted vs realized `bought/qty` by flow decile.
+(3) Regime dominates; a nine-day panel cannot settle a 5% ranking question.
+
 ## 2026-08-15 — Buy-limit-aware profit gate; gp/slot-hr stays the sole ranking (semantics 6)
 
 Trigger: feedback 2026-08-15 (min_profit_per_slot removes fast, thin-margin flips
