@@ -733,15 +733,21 @@ public class FlipCopilotPlugin extends Plugin
 
 	/**
 	 * "The operator clicks Refresh" -- fired by the Sidebar's Refresh button.
-	 * Same request as {@link #onPanelOpened()}; a separate method only so a
-	 * future divergence (e.g. distinct telemetry) doesn't have to retrofit a
-	 * shared one. Button clicks already arrive on the EDT, but hops via
+	 * Unlike {@link #onPanelOpened()}'s plain re-poll, this clears the pin
+	 * first: the operator asking for a full refresh wants to see the
+	 * server's current top item, not have Change 4's "never remove the pin"
+	 * rule hold the same item on screen through a request they explicitly
+	 * triggered. The skip set is left untouched -- Refresh is not a way to
+	 * un-skip items. Button clicks already arrive on the EDT, but hops via
 	 * invokeLater anyway to match every other fetchRecommendations call
 	 * site's style.
 	 */
 	private void refresh()
 	{
-		SwingUtilities.invokeLater(this::fetchRecommendations);
+		SwingUtilities.invokeLater(() -> {
+			session.clearPin();
+			fetchRecommendations();
+		});
 	}
 
 	/** Recomputes the stale badge from lastGeneratedAt -- called after every response, and on STATS_REDRAW_SECONDS so it can also appear between responses. EDT-only, like every other panel.* call. */

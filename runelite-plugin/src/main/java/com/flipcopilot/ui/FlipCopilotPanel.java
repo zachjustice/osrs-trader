@@ -196,10 +196,14 @@ public class FlipCopilotPanel extends PluginPanel
 
 	/**
 	 * @param onRefresh      fired when the operator clicks Refresh -- asks the
-	 *                       server for a fresh shortlist on demand, the same
-	 *                       request {@link #onPanelOpened} triggers, for an
+	 *                       server for a fresh shortlist on demand, for an
 	 *                       operator who wants a new one without leaving and
 	 *                       reopening the tab or waiting for the idle poll.
+	 *                       Unlike {@link #onPanelOpened}'s plain re-poll,
+	 *                       the plugin also drops the pinned item first, so
+	 *                       the card jumps back to the server's current top
+	 *                       item instead of holding the one already on
+	 *                       screen.
 	 * @param onWindowChanged fired when the operator picks a range in the Stats
 	 *                       card. The panel holds no flip data of its own, so
 	 *                       the plugin answers by slicing its ledger and
