@@ -38,134 +38,18 @@ func TouchWithin(s series.MarketSeries, side series.Side, level, windowH, now fl
 // a hit always has a wait and vice versa. No second fill walker is
 // introduced (package doc): the rolling extreme still decides the hit; the
 // forward scan only dates it.
+//
+// Both are read off startGrid, the population FillCurve also reads (see
+// fill.go). Sharing it is what lets "how often does this fill", "how long
+// until the first unit" and "how long until the LAST unit" be answers
+// about the same set of historical moments rather than three estimates
+// that happen to be near each other.
 func TouchStats(s series.MarketSeries, side series.Side, level, windowH, now float64) (TouchResult, error) {
-	w := windowBuckets(windowH, s.BucketS)
-	n := s.Len()
-	if n <= w {
-		return TouchResult{Est: Estimate{0, 0}}, nil
+	g, err := newStartGrid(s, side, level, windowH, now)
+	if err != nil {
+		return TouchResult{}, err
 	}
-
-	var prices []float64
-	var kind string
-	switch side {
-	case series.Bid:
-		bid, bidVol := s.Bid(), s.BidVol()
-		prices = make([]float64, n)
-		for i := 0; i < n; i++ {
-			if bidVol[i] >= 1 {
-				prices[i] = bid[i]
-			} else {
-				prices[i] = math.NaN()
-			}
-		}
-		kind = "min"
-	case series.Ask:
-		ask, askVol := s.Ask(), s.AskVol()
-		prices = make([]float64, n)
-		for i := 0; i < n; i++ {
-			if askVol[i] >= 1 {
-				prices[i] = ask[i]
-			} else {
-				prices[i] = math.NaN()
-			}
-		}
-		kind = "max"
-	default:
-		return TouchResult{}, unknownSideErr(side)
-	}
-
-	ext := nanRolling(prices, w, kind)
-
-	// Censor-safe start population, bounded by THIS side's own observed
-	// span. The dense grid may start before the side's first trade and end
-	// after its last; the reference lays the grid on the side's own
-	// extent, so starts outside [first_obs, last_obs-w] don't exist.
-	// ext[k] covers raw indices k+1..k+w.
-	firstObs, lastObs := -1, -1
-	for i, v := range prices {
-		if !math.IsNaN(v) {
-			if firstObs == -1 {
-				firstObs = i
-			}
-			lastObs = i
-		}
-	}
-	if firstObs == -1 {
-		return TouchResult{Est: Estimate{0, 0}}, nil
-	}
-	lo, hi := firstObs, lastObs-w
-	if hi < lo {
-		return TouchResult{Est: Estimate{0, 0}}, nil
-	}
-
-	// nextTouch[i] is the first index >= i whose bucket touches level, or n
-	// when none does. One backward pass, so dating a start's touch is O(1)
-	// below instead of a rescan of its window.
-	nextTouch := make([]int, n+1)
-	nextTouch[n] = n
-	for i := n - 1; i >= 0; i-- {
-		touched := prices[i] <= level // NaN comparisons are false either way
-		if side == series.Ask {
-			touched = prices[i] >= level
-		}
-		if touched {
-			nextTouch[i] = i
-		} else {
-			nextTouch[i] = nextTouch[i+1]
-		}
-	}
-
-	outcomes := make([]float64, hi-lo+1)
-	startTs := make([]float64, hi-lo+1)
-	waits := make([]float64, hi-lo+1)
-	for k := lo; k <= hi; k++ {
-		v := ext[k]
-		var hit bool
-		if side == series.Bid {
-			hit = v <= level // NaN <= level is false: no fabricated touch.
-		} else {
-			hit = v >= level
-		}
-		if hit {
-			outcomes[k-lo] = 1.0
-			// ext[k] covers raw indices k+1..k+w, so the first touch is
-			// nextTouch[k+1] and is guaranteed to land inside the window.
-			waits[k-lo] = float64(nextTouch[k+1]-k) * float64(s.BucketS) / 3600.0
-		}
-		startTs[k-lo] = float64(s.Start + int64(k)*s.BucketS)
-	}
-
-	// Recency half-life = window length (internal; matches the reference's
-	// start-grid weighting).
-	wStarts := decay(startTs, now, windowH)
-	var denom float64
-	for _, v := range wStarts {
-		denom += v
-	}
-	var p float64
-	if denom > 0 {
-		var num float64
-		for i := range outcomes {
-			num += outcomes[i] * wStarts[i]
-		}
-		p = num / denom
-	}
-	spanH := spanHoursOf(startTs)
-	nEff := overlapCapped(wStarts, spanH, windowH)
-
-	var hitWaits, hitW []float64
-	for i := range outcomes {
-		if outcomes[i] == 1.0 {
-			hitWaits = append(hitWaits, waits[i])
-			hitW = append(hitW, wStarts[i])
-		}
-	}
-	var waitH *float64
-	if len(hitWaits) > 0 {
-		v := weightedMedian(hitWaits, hitW)
-		waitH = &v
-	}
-	return TouchResult{Est: Estimate{p, nEff}, WaitH: waitH}, nil
+	return g.touchResult(), nil
 }
 
 // RelativeTouchStats estimates a touch after expressing level as a ratio of
@@ -299,60 +183,28 @@ func RelativeTouchStats(s series.MarketSeries, side series.Side, level, windowH,
 func RoundTrip(s series.MarketSeries, buy, sell int, buyWindowH, sellWindowH, now float64) RoundTripResult {
 	_ = buyWindowH // symmetry with SimulateFlip; unused (matches the reference)
 
-	w := windowBuckets(sellWindowH, s.BucketS)
+	// The conditioning population is built by newSellConditioning (fill.go),
+	// the SAME builder SellFillCurve reads. That sharing is the point: this
+	// function answers p_sell and hold_h, the curve answers E[sold] and
+	// t_sell, and all four have to be statements about one set of
+	// historical moments rather than four estimates that happen to be near
+	// each other. TestSellFillCurveSharesRoundTripConditioning pins it, and
+	// testdata/round_trip.json staying green across the extraction is the
+	// proof that pulling the builder out moved no number here.
+	c := newSellConditioning(s, buy, sellWindowH, now)
+	if c.empty {
+		return RoundTripResult{Estimate{0, 0}, nil, 0}
+	}
 	n := s.Len()
-	if n == 0 {
-		return RoundTripResult{Estimate{0, 0}, nil, 0}
-	}
-
-	bidP, bidVol := s.Bid(), s.BidVol()
-	askP, askVol := s.Ask(), s.AskVol()
-	bid := make([]float64, n)
-	ask := make([]float64, n)
-	for i := 0; i < n; i++ {
-		if bidVol[i] >= 1 {
-			bid[i] = bidP[i]
-		} else {
-			bid[i] = math.NaN()
-		}
-		if askVol[i] >= 1 {
-			ask[i] = askP[i]
-		} else {
-			ask[i] = math.NaN()
-		}
-	}
-
-	askSpanEnd := lastValidTs(s, ask)
-	if askSpanEnd == nil {
-		return RoundTripResult{Estimate{0, 0}, nil, 0}
-	}
-
+	w := c.w
+	ask := c.ask
 	horizonS := float64(w) * float64(s.BucketS)
 	gridTs := s.Ts()
-	buyF := float64(buy)
 	sellF := float64(sell)
 
-	var condIdx []int
-	for i := 0; i < n; i++ {
-		if bid[i] <= buyF { // NaN <= buyF is false
-			condIdx = append(condIdx, i)
-		}
-	}
-	condTs := make([]float64, 0, len(condIdx))
-	safeIdx := make([]int, 0, len(condIdx))
-	for _, i := range condIdx {
-		t := float64(gridTs[i])
-		if t+horizonS <= *askSpanEnd+1e-6 {
-			safeIdx = append(safeIdx, i)
-			condTs = append(condTs, t)
-		}
-	}
-	nCond := len(safeIdx)
-	if nCond == 0 {
-		return RoundTripResult{Estimate{0, 0}, nil, 0}
-	}
-
-	condW := decay(condTs, now, sellWindowH)
+	condTs := c.ts
+	condW := c.weights
+	nCond := len(c.idx)
 
 	var sellHitTs []float64
 	for i := 0; i < n; i++ {

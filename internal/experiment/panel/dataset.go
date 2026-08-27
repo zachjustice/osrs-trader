@@ -43,16 +43,16 @@ type Sample struct {
 	Limit  int64
 
 	// --- control quote (recomputed, never read from journal.db) ---
-	Buy       int
-	Sell      int
-	Qty       int
-	NetUnit   float64
-	FullFlow  float64
-	SlotHours float64
-	PBuy      float64
-	PBuyLCB   float64
-	PSell     float64
-	PSellLCB  float64
+	//
+	// The WHOLE quote is carried, not a flattened copy of the numbers that
+	// happened to be needed when this struct was written. Flattening is
+	// what let the harness's objective drift away from the shipped one:
+	// loose Qty/NetUnit/PBuyLCB/SlotHours fields still exist and still
+	// multiply together after evaluate changes what they mean, so the
+	// compiler has nothing to complain about and the arithmetic quietly
+	// starts meaning something else. Every consumer reads the Quote (or an
+	// accessor below that reads it) so there is exactly one objective.
+	Quote evaluate.Quote
 	// Reject is the name of the first failed check, or "" when the control
 	// admits the candidate. Rows with a non-empty Reject are carried
 	// through the dataset (they are still informative for fitting) but are
@@ -84,6 +84,40 @@ type Sample struct {
 	BuyFrac  float64 // NaN when Qty == 0
 	SellFrac float64 // NaN when Bought == 0
 }
+
+// --- quote accessors -----------------------------------------------------
+//
+// Plain numbers off the carried Quote, for the places that genuinely need
+// one (a gold cost, a segment cut, a CSV column). They DERIVE from the
+// Quote rather than being stored beside it, so there is no second copy to
+// fall out of date. Anything that wants the OBJECTIVE calls Quote.Score()
+// via BaselineScore instead of rebuilding it from these.
+
+// Buy is the control's buy price.
+func (s Sample) Buy() int { return s.Quote.Buy }
+
+// Sell is the control's sell price.
+func (s Sample) Sell() int { return s.Quote.Sell }
+
+// Qty is the control's sized quantity.
+func (s Sample) Qty() int { return s.Quote.Qty }
+
+// NetUnit is the control's after-tax margin per unit.
+func (s Sample) NetUnit() float64 { return s.Quote.NetUnit }
+
+// FullFlow is the control's conservative fillable flow over the buy
+// window, the segment variable every experiment so far has cut on.
+func (s Sample) FullFlow() float64 { return s.Quote.FullFlow }
+
+// SlotHours is the control's expected slot occupancy.
+func (s Sample) SlotHours() float64 { return s.Quote.SlotHours() }
+
+// PBuy/PBuyLCB and PSell/PSellLCB are the two probability heads, point
+// estimate and Wilson lower bound.
+func (s Sample) PBuy() float64     { return s.Quote.PBuy.P }
+func (s Sample) PBuyLCB() float64  { return s.Quote.PBuy.LCB() }
+func (s Sample) PSell() float64    { return s.Quote.RT.Est.P }
+func (s Sample) PSellLCB() float64 { return s.Quote.RT.Est.LCB() }
 
 // realizedPnL turns one Outcome into gp, taxing the sold units and marking
 // any leftover to the exit bid. Same arithmetic as backtest.applyPnL,
@@ -129,7 +163,7 @@ func loadMapping(ctx context.Context, cfg *config.Config) (map[int64]wikiMapping
 	}
 	var rows []wikiMappingRow
 	if err := json.Unmarshal(raw, &rows); err != nil {
-		return nil, fmt.Errorf("statecorr: decode mapping: %w", err)
+		return nil, fmt.Errorf("panel: decode mapping: %w", err)
 	}
 	out := make(map[int64]wikiMappingRow, len(rows))
 	for _, r := range rows {
@@ -345,10 +379,7 @@ func buildTick(tick Tick, items map[int64]*itemData, cfg *config.Config, lookbac
 
 		s := Sample{
 			RunTS: t0, ItemID: id, Name: it.meta.Name, Limit: it.meta.Limit,
-			Buy: q.Buy, Sell: q.Sell, Qty: q.Qty,
-			NetUnit: q.NetUnit, FullFlow: q.FullFlow, SlotHours: q.SlotHours,
-			PBuy: q.PBuy.P, PBuyLCB: q.PBuy.LCB(),
-			PSell: q.RT.Est.P, PSellLCB: q.RT.Est.LCB(),
+			Quote: *q,
 			TBuyH: math.NaN(), HoldH: math.NaN(),
 			BuyFrac: math.NaN(), SellFrac: math.NaN(),
 		}
@@ -371,8 +402,8 @@ func labelSample(s *Sample, it *itemData, t0, horizonS, sellWindowS int64, cfg *
 	if span.Len() == 0 {
 		return
 	}
-	qty := s.Qty
-	o := estimators.SimulateFlip(span, s.Buy, s.Sell, float64(t0),
+	qty := s.Qty()
+	o := estimators.SimulateFlip(span, s.Buy(), s.Sell(), float64(t0),
 		cfg.HorizonHours, cfg.SellWindowHours, &qty, estimators.ReplayFillRate)
 
 	if o.NExpected > 0 {
@@ -391,11 +422,11 @@ func labelSample(s *Sample, it *itemData, t0, horizonS, sellWindowS int64, cfg *
 			s.HoldH = *o.HoldH
 		}
 	}
-	s.SoldPnL, s.MarkPnL = realizedPnL(s.ItemID, s.Buy, s.Sell, o)
+	s.SoldPnL, s.MarkPnL = realizedPnL(s.ItemID, s.Buy(), s.Sell(), o)
 	s.PnL = s.SoldPnL + s.MarkPnL
 	s.Bought, s.Sold = o.Bought, o.Sold
-	if s.Qty > 0 {
-		s.BuyFrac = float64(o.Bought) / float64(s.Qty)
+	if s.Qty() > 0 {
+		s.BuyFrac = float64(o.Bought) / float64(s.Qty())
 	}
 	if o.Bought > 0 {
 		s.SellFrac = float64(o.Sold) / float64(o.Bought)

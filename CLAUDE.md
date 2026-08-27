@@ -53,12 +53,70 @@ thinks you could buy or sell at your price over the buy window. The code
 computes this as `full_flow`, a conservative estimate: a low quantile (about
 Q25 — see `conservativeFlow` in `internal/evaluate/sizing.go`) of
 recency-weighted per-bucket volume, not a mean, so sizing stays consistent
-with the Wilson-LCB fill probabilities.
+with the Wilson-LCB fill probabilities. It is a market MEASUREMENT: the
+liquidity gate reads it, the shortlist shows it, and it bounds the sizing
+search — but it is no longer what the order size is computed from.
 
 **queue_share.** Queue-share is the share of the volume at your price that
 you win from other players. It is the `QueueShare` constant in
-`internal/estimators/estimators.go`, read by `evaluate.SizeQty` when sizing
-a live quote.
+`internal/estimators/estimators.go`. It is now the capture rate the fill
+model uses on BOTH legs (`estimators.NewFillCurve` and
+`estimators.NewSellFillCurve`), not a fraction the sizing formula
+multiplies by — there is no sizing formula any more.
+
+**Fill model / fill ladder.** There is one fill model per leg, and each
+answers two questions about a trade of a given size: how many units it
+would trade inside its window, and how long the whole of it would take.
+`estimators.FillCurve` does the buy leg, `estimators.SellFillCurve` the
+sell leg. Each is pinned against `SimulateFlip`, and each reads the same
+population as its leg's touch probability — the buy leg shares `startGrid`
+with `TouchStats`, the sell leg shares `newSellConditioning` with
+`RoundTrip`. A quote carries a compact summary of each,
+`estimators.FillLadder`, because the trade size is not fixed once the quote
+exists.
+
+The tool used to assume every unit it ordered was bought INSIDE THE BUY
+WINDOW, and that every unit it bought was then sold inside the sell window
+as soon as the ask price traded at all. Neither is true, and both get less
+true as the size grows.
+
+On the buy side, measured on the operator's own terminal buy orders
+(2026-08, n=468): 65% filled completely, but only 52% inside a 1.5h window,
+and the ones that did not fill were barely filled at all (median 17% of the
+order).
+
+On the sell side (2026-08, n=626): 30% of sell orders end incomplete. Below
+a thousand units those have sold NOTHING — median filled fraction 0.00,
+which is a price failure and is what a touch probability already models
+right. At ten thousand units and above they have sold 43% of the position,
+which is a depth failure the model had no term for.
+
+So `e_profit` is paid on `Quote.Units()`, the units expected inside the buy
+window, of which only the units the sell ladder says will clear are paid
+`net_unit`; the rest are charged a mark-out. The buy leg of `slot_hours` is
+charged the time to fill the WHOLE order rather than the time to its first
+trade. The sell leg is NOT — that half was built and measured and did not
+survive validation; `Quote.sellLegHours` carries the evidence, and
+`Quote.SellH` reports the measurement without charging it.
+`plans/order-size-time.md` and `plans/sell-leg-fill.md` are the designs,
+with a `-log.md` beside each carrying the evidence.
+
+**Order size.** The order size is CHOSEN, not computed: `evaluate.SizeQty`
+searches a geometric grid of candidate quantities and takes the one with
+the best `gp/slot-hr`, using the same `Quote.Score()` the shortlist is
+ranked by.
+
+Inside the GE buy limit the objective has a sharp interior maximum for any
+item whose sell side is thinner than its buy side — which is most of them,
+67% of candidates on the experiment panel. Law rune peaks near 3,600 units
+and scores MINUS 8,466 gp/slot-hr at its full 18,000 limit, because the
+last two thirds of a limit-sized order is inventory bought into a market
+that will not take it back inside the sell window. Where the sell side is
+the deeper one nothing binds and the score climbs to the limit; Nature rune
+still orders its full 18,000. A larger size must beat the incumbent by
+`SizeSearchMinGain` to displace it, and the search will not settle on a
+size that expects less than one whole unit while a fillable size is on the
+grid.
 
 **Offer History File.** The Offer History File is the JSON file the Flip
 Copilot RuneLite plugin writes itself, at `~/.runelite/flipcopilot/trades.json`.
@@ -196,9 +254,20 @@ step does two things for each item:
 2. It estimates the chance that a buy order will fill within the buy
    window, and the chance that a sell order will then fill within the sell
    window.
+3. It chooses how many units to order. It tries a grid of candidate sizes
+   and keeps the one with the best profit per slot-hour. For each size it
+   asks the buy fill model how many units it would really get inside the
+   buy window and how long the whole order would take to fill, and it asks
+   the sell fill model how many of those units the market would really take
+   back inside the sell window. All three matter. A bigger order gets fewer
+   of the units it asks for, sells a smaller share of what it gets, and
+   holds the slot longer.
 
 From these estimates, the tool computes the expected profit and the
-expected profit per slot-hour. A GE slot is a trade slot. The user has a
+expected profit per slot-hour. Expected profit is paid on the units the
+order is expected to ACQUIRE, not on the units it asks for — and of those,
+only the units the sell side is expected to absorb are paid the margin. The
+rest are charged a mark-out. A GE slot is a trade slot. The user has a
 fixed number of slots. The tool ranks items by profit per slot-hour, not by
 raw profit, because slots limit how many trades the user can run at once.
 
@@ -215,6 +284,16 @@ rules are:
   its price can fail this gate on a negative cycle profit, and the same
   charge is in the `gp/slot-hr` the sort then uses — the gate and the
   ranking judge the same number. The sort stays `gp/slot-hr` either way.
+  The unit count that profit is multiplied by is what the cycle would
+  ACQUIRE, not what it would ask for — see **Expected fill** below.
+- **Expected fill.** The order must expect to acquire at least one whole
+  unit, given the buy price is touched at all. A game item is indivisible,
+  so an order that expects 0.2 units is one that essentially never
+  completes, whatever its margin. This is a separate rule from minimum
+  profit because it is a different failure with a different fix — the
+  market is too thin at this price, not the trade is unprofitable — and
+  because with a `min_profit_per_slot` of zero an item that expects no fill
+  has a cycle profit of exactly zero, which would otherwise CLEAR the gate.
 - **Minimum margin.** The prefilter gates mainly on the sell rate: edge flowing
   per hour (volume × after-tax margin) must clear `MinHourlyEdgeGP`, so a
   liquid item with a thin per-unit margin can still pass. `min_net_margin` is

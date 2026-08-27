@@ -1,6 +1,6 @@
 [
   {
-    "name": "dragon_claws_thin_margin_fails_min_profit",
+    "name": "dragon_claws_thin_market_fails_expected_fill",
     "input": {
       "item": {
         "id": 13652,
@@ -3112,9 +3112,9 @@
         "buy": 37731204,
         "sell": 38680093,
         "net_unit": 175288.0,
-        "qty": 2,
+        "qty": 1,
         "full_flow": 2.9606229239326,
-        "slot_hours": 27.426346450495668,
+        "slot_hours": 27.93842198432534,
         "buy_wait_h": 1.3333333333333333,
         "p_buy_p": 0.3689222244566422,
         "p_buy_n_eff": 4.958333333333333,
@@ -3122,9 +3122,12 @@
         "rt_n_eff": 3.138888888888889,
         "rt_hold_h": 17.0,
         "rt_n_conditioning": 28,
-        "e_profit": -86912.58572178739,
-        "score": -3168.9450827387413,
-        "cycle_profit_at_100": -128657.69683309046
+        "e_profit": -6584.2867971051055,
+        "score": -235.6713919203874,
+        "cycle_profit_at_100": -10483.004882956331,
+        "e_bought": 0.15151515151515152,
+        "fill_h": 4,
+        "fill_complete": 0.15944458093162692
       },
       "checks": [
         {
@@ -3160,6 +3163,10 @@
           "passed": true
         },
         {
+          "name": "expected_fill",
+          "passed": false
+        },
+        {
           "name": "min_profit",
           "passed": false
         },
@@ -3172,7 +3179,7 @@
           "passed": true
         }
       ],
-      "rejected": "min_profit",
+      "rejected": "expected_fill",
       "latest_high": 38500000,
       "latest_low": 37999112
     }
@@ -6166,9 +6173,9 @@
         "buy": 123,
         "sell": 127,
         "net_unit": 2.0,
-        "qty": 17114,
+        "qty": 18000,
         "full_flow": 114095.84327786916,
-        "slot_hours": 8.88440347531257,
+        "slot_hours": 9.508529349438444,
         "buy_wait_h": 0.16666666666666666,
         "p_buy_p": 1.0,
         "p_buy_n_eff": 4.958333333333333,
@@ -6176,9 +6183,12 @@
         "rt_n_eff": 9.083333333333334,
         "rt_hold_h": 5.0,
         "rt_n_conditioning": 59,
-        "e_profit": 21402.36307622955,
-        "score": 2408.9814398570606,
-        "cycle_profit_at_100": 125.05763162457372
+        "e_profit": 22310.05410431191,
+        "score": 2346.320159976106,
+        "cycle_profit_at_100": 125.05763162457372,
+        "e_bought": 17839.81818181818,
+        "fill_h": 0.9166666666666666,
+        "fill_complete": 0.9600911547165787
       },
       "checks": [
         {
@@ -6211,6 +6221,10 @@
         },
         {
           "name": "min_qty",
+          "passed": true
+        },
+        {
+          "name": "expected_fill",
           "passed": true
         },
         {
@@ -9220,9 +9234,9 @@
         "buy": 774331,
         "sell": 795799,
         "net_unit": 5553.0,
-        "qty": 8,
+        "qty": 1,
         "full_flow": 21.57652808178556,
-        "slot_hours": 31.307517786093484,
+        "slot_hours": 31.34273049657043,
         "buy_wait_h": 0.6666666666666666,
         "p_buy_p": 0.6443868444244664,
         "p_buy_n_eff": 4.958333333333333,
@@ -9230,9 +9244,12 @@
         "rt_n_eff": 1.2222222222222223,
         "rt_hold_h": 17.0,
         "rt_n_conditioning": 44,
-        "e_profit": -32348.505859803798,
-        "score": -1033.250418663747,
-        "cycle_profit_at_100": -87246.05563598267
+        "e_profit": -4043.5632324754747,
+        "score": -129.011198718565,
+        "cycle_profit_at_100": -74583.35445888888,
+        "e_bought": 1,
+        "fill_h": 0.75,
+        "fill_complete": 0.990881479470847
       },
       "checks": [
         {
@@ -9265,6 +9282,10 @@
         },
         {
           "name": "min_qty",
+          "passed": true
+        },
+        {
+          "name": "expected_fill",
           "passed": true
         },
         {
@@ -12270,9 +12291,9 @@
         "buy": 123,
         "sell": 127,
         "net_unit": 2.0,
-        "qty": 17114,
+        "qty": 18000,
         "full_flow": 114095.84327786916,
-        "slot_hours": 8.88440347531257,
+        "slot_hours": 9.508529349438444,
         "buy_wait_h": 0.16666666666666666,
         "p_buy_p": 1.0,
         "p_buy_n_eff": 4.958333333333333,
@@ -12280,9 +12301,12 @@
         "rt_n_eff": 9.083333333333334,
         "rt_hold_h": 5.0,
         "rt_n_conditioning": 59,
-        "e_profit": 21402.36307622955,
-        "score": 2408.9814398570606,
-        "cycle_profit_at_100": 125.05763162457372
+        "e_profit": 22310.05410431191,
+        "score": 2346.320159976106,
+        "cycle_profit_at_100": 125.05763162457372,
+        "e_bought": 17839.81818181818,
+        "fill_h": 0.9166666666666666,
+        "fill_complete": 0.9600911547165787
       },
       "checks": [
         {
@@ -12311,6 +12335,10 @@
         },
         {
           "name": "min_qty",
+          "passed": true
+        },
+        {
+          "name": "expected_fill",
           "passed": true
         },
         {
@@ -15312,9 +15340,9 @@
         "buy": 123,
         "sell": 127,
         "net_unit": 2.0,
-        "qty": 17114,
+        "qty": 18000,
         "full_flow": 114095.84327786916,
-        "slot_hours": 8.88440347531257,
+        "slot_hours": 9.508529349438444,
         "buy_wait_h": 0.16666666666666666,
         "p_buy_p": 1.0,
         "p_buy_n_eff": 4.958333333333333,
@@ -15322,9 +15350,12 @@
         "rt_n_eff": 9.083333333333334,
         "rt_hold_h": 5.0,
         "rt_n_conditioning": 59,
-        "e_profit": 21402.36307622955,
-        "score": 2408.9814398570606,
-        "cycle_profit_at_100": 125.05763162457372
+        "e_profit": 22310.05410431191,
+        "score": 2346.320159976106,
+        "cycle_profit_at_100": 125.05763162457372,
+        "e_bought": 17839.81818181818,
+        "fill_h": 0.9166666666666666,
+        "fill_complete": 0.9600911547165787
       },
       "checks": [
         {
@@ -15357,6 +15388,10 @@
         },
         {
           "name": "min_qty",
+          "passed": true
+        },
+        {
+          "name": "expected_fill",
           "passed": true
         },
         {
@@ -21462,9 +21497,9 @@
         "buy": 123,
         "sell": 127,
         "net_unit": 2.0,
-        "qty": 17114,
+        "qty": 18000,
         "full_flow": 114095.84327786916,
-        "slot_hours": 8.88440347531257,
+        "slot_hours": 9.508529349438444,
         "buy_wait_h": 0.16666666666666666,
         "p_buy_p": 1.0,
         "p_buy_n_eff": 4.958333333333333,
@@ -21472,9 +21507,12 @@
         "rt_n_eff": 9.083333333333334,
         "rt_hold_h": 5.0,
         "rt_n_conditioning": 59,
-        "e_profit": 21402.36307622955,
-        "score": 2408.9814398570606,
-        "cycle_profit_at_100": 125.05763162457372
+        "e_profit": 22310.05410431191,
+        "score": 2346.320159976106,
+        "cycle_profit_at_100": 125.05763162457372,
+        "e_bought": 17839.81818181818,
+        "fill_h": 0.9166666666666666,
+        "fill_complete": 0.9600911547165787
       },
       "checks": [
         {
@@ -21507,6 +21545,10 @@
         },
         {
           "name": "min_qty",
+          "passed": true
+        },
+        {
+          "name": "expected_fill",
           "passed": true
         },
         {

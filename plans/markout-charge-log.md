@@ -50,6 +50,35 @@ state correction was negative. It is **larger excluding window-3**
 the previous result untrustworthy. No single small-denominator window is
 carrying this.
 
+## Re-run after the harness change (2026-08-26)
+
+`plans/order-size-time.md` phase 1 made `panel.BaselineScore` call
+`evaluate.Quote.Score()` instead of re-implementing it. The control
+therefore MOVED — it now carries the mark-out charge that shipped out of
+this very experiment. Re-run at the same `end_ts=1787625000`:
+
+| window | control | arm A (flat) | arm B (by liquidity) | arm C (thin-excl) |
+| --- | --- | --- | --- | --- |
+| 1 | 12,918 | 12,918 (+0) | 13,435 (+517) | 13,212 (+294) |
+| 2 | 22,335 | 22,335 (+0) | 22,087 (−247) | 22,024 (−311) |
+| 3 | 2,991 | 2,991 (+0) | 2,679 (−312) | 3,093 (+101) |
+
+Arm A is now the control EXACTLY, in all three windows, on gp/slot-hr and
+on P&L alike: the flat fraction it re-fits per split (−0.0241 / −0.0245 /
+−0.0248) is the shipped `evaluate.StuckMarkoutFrac` to within a rounding,
+and `Charge.Score` states its arm as a delta against the shipped charge, so
+a matching fit is a zero delta. That identity is the point of the re-run —
+it is the harness demonstrating that what shipped is what it measured.
+
+The control's own level rose in every window (11,926 → 12,918; 18,408 →
+22,335; 1,705 → 2,991), which is the +910 / +3,977 / +1,332 this experiment
+reported, now sitting in the baseline where it belongs.
+
+**The conclusion is unchanged.** Arm B still does not beat the flat charge
+(mean absolute −14 against arm A's 0, winning 1 of 3 windows), so the flat
+constant remains the right one to have shipped. The numbers above are the
+new control levels; the verdict above them stands as reported.
+
 ## The mechanism holds
 
 This is what separates the result from a lucky re-ranking.

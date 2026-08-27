@@ -19,6 +19,216 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-08-26 — SHIPPED: the sell side saturates (semantics 10 → 11)
+
+Trigger: `plans/order-size-time.md` fixed the buy leg and named this as
+next. Two loose ends from that change land here — the objective had no peak
+because the sell leg did not depend on the position size, and the stuck
+share ROSE in two of three validation windows because the tool was sizing
+up into a sell side that never charged it for doing so.
+
+Plan: `plans/sell-leg-fill.md`. Evidence log: `plans/sell-leg-fill-log.md`.
+
+Evidence (phase 0): the operator's own terminal sell orders in `ge_offers`,
+2026-08-06..26, login-stamped batches dropped, 626 rows scored against
+`market.db`. 30% end incomplete. Below a thousand units those sold NOTHING
+(median filled fraction 0.00) — a price failure, which a touch probability
+already models correctly. At ten thousand units and above they sold 43% of
+the position — a depth failure the model had no term for. The sell-leg TIME
+charge is 1.5x too small at 10k+ and 1.5-2x too LARGE below 1k, the
+signature of a charge that does not depend on size at all.
+
+Change:
+- `estimators.SellFillCurve`, over the conditioning population `RoundTrip`
+  already builds (builder extracted, not duplicated — `round_trip.json`
+  staying green is the proof nothing moved).
+- `Quote.value(units)` splits sold/stuck PER UNIT over that ladder, instead
+  of all-or-nothing at `p_sell_lcb`. Reduces to the old expression exactly
+  where the sell side absorbs the whole position.
+- New `evaluate.PartialMarkoutFrac` (-1.27%): leftover inventory in the
+  branch where the ask WAS reached marks out at half the fully-stuck rate.
+  Measured, training ticks only: -0.0127 (n=1,493) against -0.0224
+  (n=4,233) for positions that sold nothing.
+- `SizeQty` will not settle on a size expecting less than one whole unit
+  while a fillable size is on the grid — the check table's own
+  `expected_fill` rule, applied where the size is chosen.
+- `panel.realizedSlotHours`' sell leg corrected to charge the full window
+  unless the position sold completely, matching the buy-leg correction from
+  the previous entry. Every number below is on that stick, and the
+  pre-change baseline was re-measured on it.
+
+NOT changed: `slot_hours`. The sell leg's time is still charged to the first
+sell touch. That half was built, measured and rejected — see below.
+
+Validation: panel at `end_ts=1787625000`, 410 ticks, three disjoint
+windows, 2.5h embargo. Control 13,122 / 17,911 / 8,931 gp/slot-hr.
+
+| arm | w1 | w2 | w3 | mean |
+| --- | --- | --- | --- | --- |
+| money only (SHIPPED) | +1,845 | -1,708 | +181 | **+106** |
+| time only | -827 | +707 | -854 | -325 |
+| both | -1,436 | -1,280 | -2,467 | -1,728 |
+
+Pre-registered read was "stuck share falls without gp/slot-hr falling". The
+shipped arm passes it, marginally: stuck share 10.6→8.3%, 9.7→9.7%,
+13.6→13.5%; gp/slot-hr flat on average but DOWN 10% in window 2. The
+mechanism evidence is the stronger part — realized sell fraction up in all
+three windows (0.773→0.795, 0.704→0.731, 0.636→0.722) and drawdown down in
+two of three (0→8.8k, 44k→14k, 115k→93k).
+
+The time arm was rejected on the 2x2: negative alone and much worse in
+combination, since both charges penalise size and compound. `SellH` is
+still computed and printed by `flip explain`, because the defect it
+addresses is real and the harness may be unable to see the benefit — its
+realized sell leg is nearly a constant, so a position that clears faster
+earns almost no credit there.
+
+Where it lands: the sell side is the thinner of the two for 67% of panel
+candidates. Law rune goes from its full 18,000 buy limit to 2,712 units;
+ordering the limit now scores -8,466 gp/slot-hr. Nature rune, whose sell
+side is deeper than its buy side, still orders the full 18,000.
+
+Tests: `go test ./internal/...`, `go vet ./...`, `cd e2e && go test ./...`
+all green. Fixtures re-baselined deliberately: `size_qty.json`,
+`constants.json`, `replay_core_parity.json`, both `run_shortlist` goldens.
+`round_trip.json` unchanged, by design.
+
+---
+
+## 2026-08-26 — SHIPPED: the order size is chosen, and both money and time depend on it (semantics 9 → 10)
+
+Trigger: `plans/order-size-time.md`, itself the design step
+`plans/time-to-fill.md` asked for. The tool sized an order to consume the
+entire buy window, then charged it a few minutes of slot time.
+
+Plan: `plans/order-size-time.md`. Evidence log:
+`plans/order-size-time-log.md`.
+
+Evidence (phase 0, measure-before-you-change): the operator's own filled
+buy orders in `ge_offers`, terminal rows only, joined to `market.db` over
+2026-08-06..26 (443 rows after dropping login-stamped `posted_at_ms`
+batches). Realized buy-leg hours, capped at the horizon, over the hours the
+model charged:
+
+| population | n | under-charge |
+| --- | --- | --- |
+| all terminal buys | 440 | 1.6x |
+| `qty_total` < 1,000 | 309 | 1.5x |
+| `qty_total` 1k–10k | 56 | 1.0x |
+| `qty_total` >= 10k | 75 | **3.0x** |
+
+Change, in four shipped parts:
+
+1. `estimators.FillCurve` / `FillLadder` — E[units acquired | touched] and
+   the median time to fill the WHOLE order, over the same censor-safe start
+   population `TouchStats` builds, pinned against `SimulateFlip` start by
+   start (`TestFillCurveMatchesSimulateFlip`).
+2. `Quote.Units()` reads the fill ladder instead of `Qty`, so profit is
+   paid on what the market supplies. `CycleProfit` runs its cycle-sized
+   order through the same model. New `expected_fill` check: the order must
+   expect at least one whole unit.
+3. The buy leg of `Quote.SlotHours()` reads the whole-order fill time
+   instead of the first-touch wait. `BuyWaitH` stays published; it is still
+   the right answer to "is this price competitive", it is simply not the
+   slot cost.
+4. `SizeQty` searches a geometric grid of candidate sizes for the best
+   `Quote.Score()` instead of computing
+   `min(limit, max(QueueShare*full_flow, min(full_flow, 8)))`.
+   `ImpactFreeUnits` deleted. New constants `SizeSearchRatio` (1.25),
+   `SizeSearchOvershoot` (2.0), `SizeSearchMinGain` (0.02).
+
+`SizeSearchMinGain` exists because the plan's premise was wrong about the
+shape. The plan expected a flattening numerator over a rising denominator
+to give the score an interior peak. Measured, it does not: the slot cost
+saturates too (the buy leg cannot exceed the horizon — the operator frees
+the slot at their deadline either way), and it is stepped, because the fill
+time is a median that moves in whole 5-minute buckets. So gp/slot-hour
+rises overall, dips at each step, and goes exactly flat — Nature rune, buy
+limit 18,000, reads 3,778 gp/slot-hr at 16k units, 7,891 at 131k, and 7,891
+at 262k and every size beyond. There is no single maximum to find.
+
+The rule is therefore "take the smallest size that reaches the flat top,
+within the model's resolution", where 2% sits just under the fill ladder's
+own 33-band resolution. **It rarely binds.** For any item whose GE buy
+limit is reached before the curve flattens — most of them — the limit is
+the answer and the rule never fires. Sizing a liquid item to its full buy
+limit is the correct call under this model and is what the tool now does.
+
+The reason the curve flattens instead of turning over is a known gap, not a
+fact about markets: the SELL leg of `slot_hours` does not depend on the
+order size at all. Nothing yet says a large position is harder to unload
+than a small one. That is the next document, and it may give the objective
+a real maximum.
+
+Validation: `internal/experiment/panel` pinned at `end_ts=1787625000`, 415
+ticks, three disjoint windows, 2.5h embargo.
+
+FIRST, a correction to the measuring stick. `panel.realizedSlotHours`
+charged the buy leg at the FIRST TOUCH — the same defect under repair, in
+the direction that flatters the fix. It now charges the full horizon to any
+order that did not fully fill. The pre-change baseline was re-measured on
+the corrected stick, so this is like for like:
+
+| window | before | after | absolute | percent |
+| --- | --- | --- | --- | --- |
+| 1 | 7,284 | 15,176 | **+7,892** | +108% |
+| 2 | 4,933 | 23,731 | **+18,798** | +381% |
+| 3 | 3,967 | 10,802 | **+6,835** | +172% |
+
+Mean absolute +11,175 gp/slot-hr; mean excluding window-3 +13,345 — up in
+all three and LARGER without window-3, the opposite of the
+small-denominator pattern that sank the state-correction result. Drawdown
+improved in both windows that had any (358k → 44k, 208k → 115k).
+
+Against it: the stuck share ROSE in two of three windows (5.0% → 10.1%,
+8.0% → 9.4%), falling only in the third. Larger orders end the window
+half-filled more often. gp/slot-hr is up despite the mark-out charge
+already pricing that branch, but it is the honest cost of sizing up, and it
+is where the sell-leg work should expect to find something.
+
+Where it lands: sizing moves in BOTH directions. Liquid commodities size up
+toward their buy limit (Law rune 17,114 → 18,000; Water rune 28,033 →
+49,355 in the e2e corpus); thin expensive items collapse (Abyssal whip 8 →
+1, Dragon claws 2 → 1 and then rejected at `expected_fill`). The tradable
+candidate pool shrank 17,912 → 14,343.
+
+Also: `go test ./internal/...` and the full `e2e/` suite pass. Goldens
+re-baselined in `e2e/testdata/golden/`, `internal/evaluate/testdata/
+evaluate_cases.json`, `size_qty.json`, `constants.json`, and
+`internal/backtest/testdata/replay_core_parity.json`.
+
+Caveat that has not changed: `flip grade`'s buy-wait calibration compares a
+predicted first touch against a realized first touch. It will go on looking
+correct while the slot sits busy. Do not read it as evidence about the slot
+cost.
+
+## 2026-08-26 — harness: one objective, in one place (no behaviour change)
+
+Trigger: `plans/order-size-time.md` phase 1. `internal/experiment/panel`'s
+`BaselineScore` was a hand-written copy of `evaluate.Quote.Score()` and had
+drifted — it was the objective as it stood BEFORE the mark-out charge, so
+the control arm of every comparison run through the harness was a strategy
+the tool no longer shipped. There were four copies in total.
+
+Change: `panel.Sample` carries the whole `evaluate.Quote`; `BaselineScore`
+is `s.Quote.Score()`. Arms perturb inputs rather than re-implementing the
+objective, and an arm whose formula a Quote cannot express gets one named
+seam, `panel.ScoreWithPerUnitDelta`. `markout` was rewritten onto it.
+`internal/experiment/statecorr` deleted (a closed, rejected experiment
+carrying a hardcoded inversion of `quoteAt`'s slot-hours expression that
+the order-size work invalidates — its WRITING is kept and annotated).
+Shared env vars renamed `STATECORR_*` → `PANEL_*`.
+
+Validation: `TestBaselineScoreIsShippedScore` pins the control to the
+shipped strategy across a spread of quotes including negative-profit ones.
+The `markout` driver re-run at the same pin reproduces its conclusion: arm
+A (flat charge) is now the control EXACTLY in all three windows, because
+the fraction it fits IS the shipped constant and the seam makes that a zero
+delta; arm B still fails to beat it. Full table in
+`plans/markout-charge-log.md`.
+
+No shipped behaviour change.
+
 ## 2026-08-25 — SHIPPED: mark-out charge on the stuck branch (semantics 8 → 9)
 
 Trigger: the integration of the experiment that passed earlier the same day
@@ -212,6 +422,13 @@ Design and criteria were frozen in `plans/state-correction.md` BEFORE any
 model was fit; the result is in `plans/state-correction-log.md`. Harness:
 `internal/experiment/statecorr/` — imported by nothing, drivers gated on
 `STATECORR_OUT`, numerics unit-tested in the ordinary suite.
+
+*Appended 2026-08-26:* the harness package was deleted (see
+`plans/order-size-time.md` phase 1 and the note in
+`plans/state-correction-log.md`); it carried a hardcoded inversion of
+`quoteAt`'s slot-hours expression that the order-size work invalidates. The
+shared env vars are now `PANEL_OUT` / `PANEL_END_TS`. The result reported
+above is unchanged.
 
 Evidence: panel pinned at `end_ts=1787625000` — 415 ticks (08-16..08-25),
 31,292 tradable labelled candidates, three DISJOINT out-of-sample windows,
@@ -1262,6 +1479,29 @@ that is the real test of this change, and it is not yet run.
 ---
 
 ## 2026-08-23 — Slot time is measured per item, not charged as a flat horizon/2 (semantics 7 → 8)
+
+> **Qualified 2026-08-26** (`plans/order-size-time.md` asked this question
+> explicitly, and the answer is not the flattering one). This entry reads as
+> an unqualified improvement. It was an improvement on average and a
+> REGRESSION for large orders, because the first-touch estimate that
+> replaced the flat `horizon/2` times the first unit of an order, not the
+> last. Measured on the operator's own filled buy orders over 2026-08 (443
+> terminal rows, realized buy-leg hours capped at the horizon —
+> `plans/order-size-time-log.md` phase 0):
+>
+> | order size | flat `horizon/2` | first touch |
+> | --- | --- | --- |
+> | all (n=440) | 1.9x over-charged | **1.6x under-charged** |
+> | < 1,000 units (n=309) | 2.1x over | **1.5x under** |
+> | 1k–10k (n=56) | 3.2x over | **1.0x — right** |
+> | >= 10k (n=75) | **1.2x over** | 3.0x under |
+>
+> So for orders of ten thousand units or more, the constant this entry
+> removed was CLOSER to the truth than the estimate that replaced it. The
+> per-item estimate is still the right shape — it is right on the nose in
+> the 1k–10k band and it is what makes the metric a rate at all — but the
+> quantity it estimated was the wrong one for a large order. Fixed in
+> semantics 9 → 10, which charges the time to fill the WHOLE order.
 
 Trigger: `flip grade` over semantics 6 (13,501 scored rows, `no_data` dropped,
 grouped BY ITEM first — the web scheduler re-suggests the same item every tick,

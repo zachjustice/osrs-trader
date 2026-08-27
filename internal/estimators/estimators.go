@@ -3,12 +3,32 @@
 //
 // There is exactly ONE fill walker in this package: SimulateFlip. Grade and
 // backtest (a later wave) call it directly to replay history; the predict
-// estimators (TouchWithin, RoundTrip) are a vectorized equivalent, proven
-// equal to it by brute-force fixture tests (TestTouchWithin, TestRoundTrip),
-// not by a shared code path. Do not add a second fill loop — every
-// accounting question about "did this order fill" routes through
-// SimulateFlip or through the two predict estimators that were checked
-// against it.
+// estimators (TouchWithin, RoundTrip, FillCurve, SellFillCurve) are a
+// vectorized equivalent, proven equal to it by brute-force tests
+// (TestTouchWithin, TestRoundTrip, TestFillCurveMatchesSimulateFlip,
+// TestSellFillCurveMatchesSimulateFlip), not by a shared code path. Do not
+// add a second fill loop — every accounting question about "did this order
+// fill" routes through SimulateFlip or through the predict estimators that
+// were checked against it.
+//
+// FillCurve and SellFillCurve are the newest of those and answer the
+// QUANTITY question the others do not: how much of an order of a given size
+// trades inside the window, and when it finishes — one per leg. Neither
+// walks buckets on its own terms. Each states SimulateFlip's accumulation
+// in closed form over exact-integer volume prefix sums, and its parity test
+// holds the two together start by start, to within the one unit that
+// separates a left-to-right sum of rounded products from a single rounded
+// product of an exact sum.
+//
+// Each leg reads ONE population, and both do so by sharing a builder rather
+// than by resembling one. On the buy leg TouchWithin, TouchStats and
+// FillCurve share startGrid; on the sell leg RoundTrip and SellFillCurve
+// share newSellConditioning (both in fill.go). So "how often does this
+// fill", "how long until the first unit" and "how long until the LAST unit"
+// are answers about the same historical moments on either side. The two
+// legs deliberately do NOT share a population with each other: the buy leg
+// lays its starts on the bid side's own observed span, the sell leg on the
+// bid touches that condition it.
 //
 // Touches are measured on RAW buckets with volume >= 1: a trade is a trade,
 // full stop. Cleaning (series.MarketSeries.Clean) exists only for

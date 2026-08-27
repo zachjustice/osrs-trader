@@ -44,10 +44,10 @@ func TestThinExclusion(t *testing.T) {
 			drop func(panel.Sample) bool
 		}{
 			{"drop low-flow & high-margin", func(s panel.Sample) bool {
-				return s.FullFlow < flowMed && panel.Margin(s) >= marginMed
+				return s.FullFlow() < flowMed && panel.Margin(s) >= marginMed
 			}},
 			{"drop all low-flow", func(s panel.Sample) bool {
-				return s.FullFlow < flowMed
+				return s.FullFlow() < flowMed
 			}},
 		}
 

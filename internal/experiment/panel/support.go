@@ -12,17 +12,22 @@ import (
 
 // Env vars the experiment drivers read. They are env vars, not flags,
 // because the drivers are tests: `go test ./internal/...` must stay fast
-// and hermetic, so a driver with no STATECORR_OUT set simply skips.
+// and hermetic, so a driver with no PANEL_OUT set simply skips.
+//
+// They were STATECORR_OUT / STATECORR_END_TS until 2026-08-26, named after
+// the first experiment that used them. They are the SHARED harness's
+// variables and outlived that experiment, which has since been deleted
+// (see the note in plans/state-correction-log.md).
 const (
 	// EnvOut names the directory experiment artefacts are written to.
-	EnvOut = "STATECORR_OUT"
+	EnvOut = "PANEL_OUT"
 	// EnvEndTS pins the panel (see the package doc comment).
-	EnvEndTS = "STATECORR_END_TS"
+	EnvEndTS = "PANEL_END_TS"
 )
 
 // ErrNotConfigured means the experiment env vars are absent, i.e. this is
 // an ordinary test run and the driver should skip.
-var ErrNotConfigured = errors.New("panel: set STATECORR_OUT and STATECORR_END_TS to run experiments")
+var ErrNotConfigured = errors.New("panel: set PANEL_OUT and PANEL_END_TS to run experiments")
 
 // Settings is one experiment run's environment: where to write artefacts
 // and where the panel is pinned.
@@ -88,7 +93,7 @@ func (s Settings) Write(name, body string) error {
 // can trade what the strategy itself would refuse), and sized to at least
 // one unit.
 func Tradable(s Sample) bool {
-	return s.Labelled && s.Reject == "" && s.Qty >= 1
+	return s.Labelled && s.Reject == "" && s.Qty() >= 1
 }
 
 // ByTick groups tradable samples by scoring moment and returns the ordered
@@ -136,10 +141,10 @@ func FilterTicks(byTick map[int64][]Sample, keep func(Sample) bool) map[int64][]
 
 // Margin is a candidate's after-tax take-home as a fraction of buy price.
 func Margin(s Sample) float64 {
-	if s.Buy <= 0 {
+	if s.Buy() <= 0 {
 		return 0
 	}
-	return s.NetUnit / float64(s.Buy)
+	return s.NetUnit() / float64(s.Buy())
 }
 
 // Medians returns the median full_flow and margin over rows. Callers pass
@@ -152,7 +157,7 @@ func Medians(rows []Sample) (flow, marg float64) {
 	f := make([]float64, 0, len(rows))
 	m := make([]float64, 0, len(rows))
 	for _, s := range rows {
-		f = append(f, s.FullFlow)
+		f = append(f, s.FullFlow())
 		m = append(m, Margin(s))
 	}
 	sort.Float64s(f)

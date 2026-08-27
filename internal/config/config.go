@@ -79,7 +79,7 @@ var RemovedKeys = map[string]string{
 	"min_hourly_edge_gp":      "internal/evaluate.MinHourlyEdgeGP",
 	"min_edge":                "the operator key `min_net_margin` (net take-home margin, after tax)",
 	"participation":           "internal/estimators.QueueShare (sizing) + ReplayFillRate (replay)",
-	"impact_free_units":       "internal/evaluate.ImpactFreeUnits",
+	"impact_free_units":       "deleted; internal/evaluate.SizeQty now searches for the order size instead of hand-correcting a formula",
 	"q_grid":                  "internal/evaluate.QGrid",
 	"hampel_window":           "internal/series.HampelWindow",
 	"hampel_k":                "internal/series.HampelK",

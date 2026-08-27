@@ -14,11 +14,24 @@ type Pick struct {
 	Quote Quote
 }
 
-// CapQuoteToBudget scales quote down to fit budget gold AND limit units if
+// CapQuoteToBudget caps quote down to fit budget gold AND limit units if
 // needed, re-checking the per-cycle min_profit_per_slot floor
-// (Quote.CycleProfit, evaluated against limit) after any scale-down — that
-// floor judges the item's cycle capacity, not the scaled qty, so it must
-// be re-derived from the scaled copy, not the input.
+// (Quote.CycleProfit, evaluated against limit) after any cap — that floor
+// judges the item's cycle capacity, not the capped qty, so it must be
+// re-derived from the capped copy, not the input.
+//
+// "Caps" and not "scales": the capped copy's Score() is RE-DERIVED from
+// the new Qty, not scaled from the old one. It used to be safe to think of
+// this as scaling, because expected profit was exactly linear in Qty and
+// the slot cost did not depend on Qty at all, so halving Qty halved the
+// score. Neither holds now. A smaller order buys a LARGER fraction of what
+// it asked for (Quote.Units reads the fill ladder, which saturates) and
+// fills FASTER (Quote.SlotHours reads the fill time at that size), so a
+// capped quote's gp/slot-hour is generally HIGHER than a proportional
+// scaling would predict. Nothing here has to do the re-derivation by hand
+// — Units() and SlotHours() are methods over the stored inputs, and the
+// only requirement is that no caller cache a score across a Qty change.
+// TestCapQuoteToBudgetRederivesScore pins that.
 //
 // limit nil means "use ev.Item.Limit" (the item's full static buy limit) —
 // a no-op for existing callers, since quote.Qty is already <=
@@ -103,9 +116,9 @@ func Allocate(evals []Evaluation, cfg *config.Config, recentBuys map[int64]int64
 	// ordered by the gp/slot-hour actually realizable with the available
 	// gold, not by the (larger) full-buy-limit score. An expensive item
 	// only partly affordable is correctly demoted below a cheaper one that
-	// can be fully deployed into. EProfit and Score scale linearly with
-	// Qty; SlotHours is Qty-independent, so scaling Qty scales the score
-	// proportionally.
+	// can be fully deployed into. The capped quote's Score() is recomputed
+	// from its own Qty rather than scaled from the uncapped one — see
+	// CapQuoteToBudget on why that distinction now matters.
 	for _, ev := range evals {
 		if ev.Rejected() != nil || ev.Best == nil {
 			continue

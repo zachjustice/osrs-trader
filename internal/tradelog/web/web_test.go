@@ -826,10 +826,11 @@ func (f *fakeHooks) EvaluateItem(ctx context.Context, query string) (*evaluate.E
 func makeEval(itemID int64, name string, limit int64, buy, sell, qty int) evaluate.Evaluation {
 	q := evaluate.Quote{
 		Buy: buy, Sell: sell, NetUnit: float64(sell - buy), Qty: qty,
-		PBuy:      estimators.Estimate{P: 0.95, NEff: 100},
-		RT:        estimators.RoundTripResult{Est: estimators.Estimate{P: 0.9, NEff: 100}},
-		SlotHours: 4.0,
-		FullFlow:  float64(qty),
+		PBuy:        estimators.Estimate{P: 0.95, NEff: 100},
+		RT:          estimators.RoundTripResult{Est: estimators.Estimate{P: 0.9, NEff: 100}},
+		HorizonH:    2.0,
+		SellWindowH: 2.0,
+		FullFlow:    float64(qty),
 	}
 	return evaluate.Evaluation{
 		Item:   evaluate.ItemMeta{ID: itemID, Name: name, Limit: limit},

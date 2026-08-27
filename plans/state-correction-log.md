@@ -124,12 +124,28 @@ here argues against it. The evidence points elsewhere:
 
 ## Retained artefacts
 
-`internal/experiment/statecorr/` stays in the tree as the evidence,
+`internal/experiment/statecorr/` stayed in the tree as the evidence,
 deliberately importable by nothing. Its numerics (Cholesky solve, PAV
-isotonic, IRLS logistic, ridge, quantile bucketing) carry hermetic unit
-tests that run in the ordinary `go test ./internal/...` suite; the drivers
-that touch the operator's real databases are gated on `STATECORR_OUT` and
-require an explicit `STATECORR_END_TS`.
+isotonic, IRLS logistic, ridge, quantile bucketing) carried hermetic unit
+tests that ran in the ordinary `go test ./internal/...` suite; the drivers
+that touch the operator's real databases were gated on `STATECORR_OUT` and
+required an explicit `STATECORR_END_TS`.
+
+**Deleted 2026-08-26** (`plans/order-size-time.md`, phase 1). The package
+recovered the control's effective hold time by inverting `evaluate.quoteAt`'s
+slot-hours expression algebraically, hardcoded to that expression's exact
+shape. Phase 4 of the order-size work changes that shape, and the inversion
+would have kept compiling while returning nonsense. Rewriting it against
+`evaluate.Quote` is real work for a result nobody will revisit, so the CODE
+went and this WRITING stayed — nothing above is edited, and the findings
+below stand as reported.
+
+Two things moved with it. `panel.WaitOrHorizon` was deleted (statecorr was
+its only caller). The shared harness's env vars, named after this
+experiment but belonging to `panel`, were renamed `STATECORR_OUT` ->
+`PANEL_OUT` and `STATECORR_END_TS` -> `PANEL_END_TS`; the drivers read them
+through `panel.Env()`, so any re-run of a surviving experiment needs the
+new names.
 
 ## Incidental finding, FIXED: lookahead in `flip backtest --source db`
 

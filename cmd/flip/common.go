@@ -52,7 +52,63 @@ const DefaultConfigPath = "config.yaml"
 // CycleProfit, so the `min_profit` gate is strictly tighter and admits
 // fewer items. Two reasons, either one sufficient: these rows grade on
 // their own.
-const cliSemantics = 9
+// 9 -> 10: the order size is now CHOSEN, and both the money and the time
+// depend on it (plans/order-size-time.md).
+//
+// Three things moved together, and each one alone changes what a
+// suggestion row means.
+//
+// `e_profit` is paid on the units the order is expected to ACQUIRE, not on
+// the units it asks for, where "acquired" means INSIDE THE BUY WINDOW. The
+// live path used to assume every ordered unit was bought; past some size it
+// is ordering units the market will not supply inside that window. Most
+// orders do eventually fill -- 65% of the operator's own terminal buy
+// orders filled completely -- but only 52% did so inside a 1.5h window.
+//
+// The buy leg of `slot_hours` is now the median time to fill the WHOLE
+// order, not the median time until the first trade at the price. Measured
+// against the operator's own filled orders over 2026-08, the first-touch
+// charge understated the realized buy-leg occupancy by 1.6x overall and
+// 3.0x for orders of ten thousand units or more.
+//
+// `qty` is the best gp/slot-hour over a searched grid of candidate sizes,
+// not min(limit, max(QueueShare*full_flow, min(full_flow, 8))). It moves
+// substantially in BOTH directions: liquid items size up toward their buy
+// limit, thin ones collapse to a unit or two.
+//
+// `e_profit`, `score`, `slot_hours` and `qty` therefore all MEAN something
+// different than they did in stratum 9, and the candidate population
+// changed as well -- a new `expected_fill` check rejects orders the market
+// is not expected to supply one whole unit of. These rows grade on their
+// own.
+// 10 -> 11: the sell side saturates. Stratum 10 fixed the buy leg
+// (plans/order-size-time.md); this is its money-side twin
+// (plans/sell-leg-fill.md).
+//
+// `e_profit` split all-or-nothing at p_sell_lcb: the whole position sold,
+// or none of it did and all of it marked out. p_sell is a TOUCH
+// probability, so a large position was paid net_unit in full the moment the
+// ask price traded at all. The split is now per unit, over a sell-side fill
+// ladder that saturates with the position size, and the leftover is charged
+// evaluate.PartialMarkoutFrac (-1.27%) rather than the fully-stuck
+// StuckMarkoutFrac (-2.45%) — two measured rates for two different events.
+//
+// The candidate population changes with it. The same split applies to
+// CycleProfit, so `min_profit` is strictly tighter: an item whose buy side
+// can supply a whole cycle into a market that cannot take it back no longer
+// clears the gate on the strength of the buy side alone. And the sizing
+// search now sees a real maximum where before it saw a plateau, so it sizes
+// DOWN into thin sell sides — Law rune from its full 18,000 buy limit to
+// about 2,700 units, where ordering the limit scored -8,466 gp/slot-hr. The
+// search also now refuses a size that expects less than one whole unit,
+// which stops a thin item being discarded for a size the search itself
+// picked.
+//
+// `slot_hours` is UNCHANGED. The sell leg's time is still charged to the
+// first sell touch, not to the last unit. That half was built, measured and
+// deliberately not shipped — see evaluate.Quote.sellLegHours for the
+// evidence. `expected_hold_h` is unchanged for the same reason.
+const cliSemantics = 11
 
 // commonFlags is the --config/--gold/--slots/--members(/--no-members)
 // quartet shared by `run` and `explain`.

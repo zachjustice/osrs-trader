@@ -29,6 +29,16 @@ type quoteFixture struct {
 	EProfit          float64  `json:"e_profit"`
 	Score            float64  `json:"score"`
 	CycleProfitAt100 float64  `json:"cycle_profit_at_100"`
+	// EBought/FillH/FillComplete are the order-size-aware fill model
+	// (plans/order-size-time.md). EBought is Units() — the units the sized
+	// order is expected to ACQUIRE, which is <= Qty and is what EProfit is
+	// paid for. Pinned here because the gap between them is the whole
+	// point of that work: a fixture that only pinned Qty would go on
+	// passing while the tool silently returned to paying for units the
+	// market never supplies.
+	EBought      float64  `json:"e_bought"`
+	FillH        *float64 `json:"fill_h"`
+	FillComplete float64  `json:"fill_complete"`
 }
 
 type evalOutputFixture struct {
@@ -196,7 +206,7 @@ func TestEvaluateFullCheckTable(t *testing.T) {
 				t.Errorf("Best.Qty: got %d want %d", b.Qty, wantQ.Qty)
 			}
 			assertAlmostEqual(t, "Best.FullFlow", b.FullFlow, wantQ.FullFlow, epsSlope)
-			assertAlmostEqual(t, "Best.SlotHours", b.SlotHours, wantQ.SlotHours, epsSlope)
+			assertAlmostEqual(t, "Best.SlotHours", b.SlotHours(), wantQ.SlotHours, epsSlope)
 			assertOptFloat(t, "Best.BuyWaitH", b.BuyWaitH, wantQ.BuyWaitH, epsSlope)
 			assertAlmostEqual(t, "Best.PBuy.P", b.PBuy.P, wantQ.PBuyP, epsSlope)
 			assertAlmostEqual(t, "Best.PBuy.NEff", b.PBuy.NEff, wantQ.PBuyNEff, epsSlope)
@@ -209,6 +219,9 @@ func TestEvaluateFullCheckTable(t *testing.T) {
 			assertAlmostEqual(t, "Best.EProfit", b.EProfit(), wantQ.EProfit, epsSlope)
 			assertAlmostEqual(t, "Best.Score", b.Score(), wantQ.Score, epsSlope)
 			assertAlmostEqual(t, "Best.CycleProfit(100)", b.CycleProfit(100), wantQ.CycleProfitAt100, epsSlope)
+			assertAlmostEqual(t, "Best.Units", b.Units(), wantQ.EBought, epsSlope)
+			assertOptFloat(t, "Best.FillH", b.FillH, wantQ.FillH, epsSlope)
+			assertAlmostEqual(t, "Best.FillComplete", b.FillComplete, wantQ.FillComplete, epsSlope)
 		})
 	}
 }

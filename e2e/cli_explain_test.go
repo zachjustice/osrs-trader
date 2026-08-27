@@ -60,6 +60,11 @@ func TestExplainByIDAndByNameAgree(t *testing.T) {
 // that sequence, so a reordering here would silently change what
 // "rejected at X" means for items that fail more than one check.
 //
+// `expected_fill` sits between `min_qty` and `min_profit`: an order the
+// market will not supply is a thinner-market failure than an unprofitable
+// one, and naming it first is what tells the operator which problem they
+// actually have (plans/order-size-time.md, phase 3).
+//
 // Fire rune (id 554) at the default config fails both `min_profit` (its
 // cycle profit doesn't clear the 50,000 default floor) and `divergence`
 // (the fixture's canned /latest sits right at its Q95 band edge) --
@@ -80,7 +85,7 @@ func TestExplainCheckOrder(t *testing.T) {
 	wantOrder := []string{
 		"coverage", "staleness", "volume_concentration",
 		"mean_reversion", "half_life",
-		"positive_net", "liquidity", "min_qty", "min_profit", "drift_guard", "divergence",
+		"positive_net", "liquidity", "min_qty", "expected_fill", "min_profit", "drift_guard", "divergence",
 	}
 	if len(ev.Checks) != len(wantOrder) {
 		t.Fatalf("expected %d checks, got %d: %+v", len(wantOrder), len(ev.Checks), ev.Checks)
@@ -166,7 +171,7 @@ func TestExplainThresholds(t *testing.T) {
 	// all -- still pins the measured value against a wrong computation.
 	wantExact := map[string]string{
 		"volume_concentration": "max bucket = 2% of window volume",
-		"min_qty":              "qty=5319",
+		"min_qty":              "qty=49355",
 		"half_life":            "0.21h vs sell window 36.0h",
 	}
 	for name, want := range wantExact {
@@ -235,7 +240,9 @@ func withinEps(a, b, eps float64) bool { return math.Abs(a-b) <= eps }
 type explainBest struct {
 	SlotHours float64  `json:"slot_hours"`
 	BuyWaitH  *float64 `json:"buy_wait_h"`
+	FillH     *float64 `json:"fill_h"`
 	HoldH     *float64 `json:"hold_h"`
+	SellH     *float64 `json:"sell_h"`
 	PBuy      struct {
 		LCB float64 `json:"lcb"`
 	} `json:"p_buy"`
@@ -248,15 +255,23 @@ type explainBest struct {
 // the binary: `slot_hours` must be reproducible from the same JSON's own
 // published fields, one term per leg --
 //
-//	p_buy.lcb*buy_wait_h + (1-p_buy.lcb)*horizon_hours +
-//	p_sell.lcb*hold_h    + (1-p_sell.lcb)*sell_window_hours
+//	p_buy.lcb*fill_h  + (1-p_buy.lcb)*horizon_hours +
+//	p_sell.lcb*hold_h + (1-p_sell.lcb)*sell_window_hours
 //
-// with a null buy_wait_h/hold_h meaning "that leg is charged its full
-// window". This is the check that would have failed under the old model,
-// where the buy term was the constant horizon/2 for every item regardless
-// of how fast it actually fills -- so it also asserts that two items with
-// very different speeds (Water rune, a 5-minute commodity; Dragon claws, a
+// with a null fill_h/hold_h meaning "that leg is charged its full window".
+// This is the check that would have failed under the old model, where the
+// buy term was the constant horizon/2 for every item regardless of how
+// fast it actually fills -- so it also asserts that two items with very
+// different speeds (Water rune, a 5-minute commodity; Dragon claws, a
 // multi-hour big-ticket item) do NOT get charged the same buy-leg time.
+//
+// The buy term reads `fill_h`, the time to fill the WHOLE order, not
+// `buy_wait_h`, the time to its first unit. Both are published and the
+// distinction is the point: an order sized against a window of flow holds
+// its slot long after the first trade at its price, and charging the first
+// touch understated the realized buy leg by 1.6x overall and 3.0x on large
+// orders (plans/order-size-time.md). The assertion below that fill_h is at
+// least buy_wait_h is what keeps the two from being quietly swapped back.
 func TestExplainSlotHoursIsPerItem(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
@@ -283,7 +298,30 @@ func TestExplainSlotHoursIsPerItem(t *testing.T) {
 			t.Errorf("%s: buy_wait_h %v outside (0, %v] -- a wait is measured inside the buy window",
 				item, *b.BuyWaitH, horizonH)
 		}
-		buyLeg := b.PBuy.LCB*(*b.BuyWaitH) + (1-b.PBuy.LCB)*horizonH
+		if b.FillH == nil {
+			t.Fatalf("%s: expected a per-item fill_h, got null", item)
+		}
+		if *b.FillH <= 0 || *b.FillH > horizonH {
+			t.Errorf("%s: fill_h %v outside (0, %v] -- a fill is measured inside the buy window",
+				item, *b.FillH, horizonH)
+		}
+		if *b.FillH < *b.BuyWaitH {
+			t.Errorf("%s: fill_h %v is below buy_wait_h %v -- the whole order cannot finish before its first unit trades",
+				item, *b.FillH, *b.BuyWaitH)
+		}
+		if b.SellH != nil && b.HoldH != nil && *b.SellH < *b.HoldH {
+			t.Errorf("%s: sell_h %v is below hold_h %v -- the whole position cannot clear before its first unit sells",
+				item, *b.SellH, *b.HoldH)
+		}
+		buyLeg := b.PBuy.LCB*(*b.FillH) + (1-b.PBuy.LCB)*horizonH
+		// The BUY leg is built from fill_h, the time to fill the whole
+		// order. The SELL leg is deliberately built from hold_h, the time to
+		// the first sell trade, and NOT from the published sell_h -- the
+		// whole-position sell time is measured and reported but not charged
+		// (evaluate.Quote.sellLegHours, plans/sell-leg-fill-log.md). If that
+		// decision is ever revisited this line is one of the places that has
+		// to change, which is why the asymmetry is spelled out rather than
+		// left to look like an oversight.
 		hold := sellWindowH
 		if b.HoldH != nil {
 			hold = *b.HoldH
@@ -304,7 +342,7 @@ func TestExplainSlotHoursIsPerItem(t *testing.T) {
 	}
 	if fastLeg >= slowLeg {
 		t.Errorf("expected the fast commodity to be charged less buy-leg slot time than the big-ticket item: "+
-			"Water rune %v (wait %v, p_buy_lcb %v) vs Dragon claws %v (wait %v, p_buy_lcb %v)",
-			fastLeg, *fast.BuyWaitH, fast.PBuy.LCB, slowLeg, *slow.BuyWaitH, slow.PBuy.LCB)
+			"Water rune %v (fill %v, p_buy_lcb %v) vs Dragon claws %v (fill %v, p_buy_lcb %v)",
+			fastLeg, *fast.FillH, fast.PBuy.LCB, slowLeg, *slow.FillH, slow.PBuy.LCB)
 	}
 }

@@ -18,6 +18,16 @@
 //     calling evaluate.Evaluate at each historical tick, never read from
 //     journal.db's stored p_buy/p_sell. Those columns span semantics 1
 //     through 8 and do not mean the same thing across that range.
+//   - One objective. Sample carries the whole evaluate.Quote, and
+//     BaselineScore is a call to its Score() method — the harness's control
+//     IS the shipped strategy rather than resembling it. An arm perturbs
+//     the inputs and calls Score() on the perturbed Quote; an arm whose
+//     formula a Quote cannot express gets exactly one seam,
+//     ScoreWithPerUnitDelta, defined as the shipped score plus an explicit
+//     delta. No arm gets a free-hand copy of the arithmetic. This rule is
+//     not fastidiousness: the harness once carried four copies of the
+//     objective and they had already drifted apart, so every comparison run
+//     through it was against a strategy that no longer existed.
 //   - Labels from the canonical simulator. Outcomes come from
 //     estimators.SimulateFlip, the same fill event evaluate, backtest and
 //     grade all use, so "what we predicted" and "what we check it against"

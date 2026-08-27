@@ -46,15 +46,46 @@ type jsonBest struct {
 	HoldH    *float64     `json:"hold_h"`
 	PBuy     jsonEstimate `json:"p_buy"`
 	PSell    jsonEstimate `json:"p_sell"`
+	// EBought is what the order is expected to ACQUIRE, given the buy
+	// price is touched: qty is what it asks for. e_profit is paid on
+	// e_bought, not on qty. FillH is the median time to fill the WHOLE
+	// order (buy_wait_h times only the first unit), null when no history
+	// shows a touch; FillComplete is the share of touched history where
+	// the order finished inside the buy window. FillCapacity is the
+	// ceiling: the units an unbounded order would expect to capture, so
+	// anything ordered past it buys slot time and nothing else.
+	EBought      float64  `json:"e_bought"`
+	FillH        *float64 `json:"fill_h"`
+	FillComplete float64  `json:"fill_complete"`
+	FillCapacity float64  `json:"fill_capacity"`
+	// ESold is what the position is expected to SELL inside the sell
+	// window: e_profit pays net_unit on this and charges
+	// stuck_markout_frac on e_bought minus it. SellH is the median time to
+	// sell the WHOLE position (hold_h times only the first unit), null when
+	// no history shows a sell touch; SellComplete is the share of touched
+	// history where the position cleared inside the sell window.
+	// SellCapacity is the ceiling: the units an unbounded position would
+	// expect to shed. When it sits BELOW fill_capacity the sell side is the
+	// binding one, and that is the case the sizing search sizes down for.
+	ESold        float64  `json:"e_sold"`
+	SellH        *float64 `json:"sell_h"`
+	SellComplete float64  `json:"sell_complete"`
+	SellCapacity float64  `json:"sell_capacity"`
+	// SizesConsidered is how many candidate order sizes the sizing search
+	// priced before choosing qty. It is what makes "why this size"
+	// auditable: the size is the best gp/slot-hour among these, not the
+	// output of a formula.
+	SizesConsidered int `json:"sizes_considered"`
 	// EProfitCompleted/EProfitStuck are the two branches e_profit is the
 	// sum of: the round trip that completes and pays net_unit, and the one
 	// whose buy fills but whose sell does not and is charged
 	// stuck_markout_frac of the buy price. EProfitStuck is <= 0, so
 	// e_profit itself can be negative.
-	EProfitCompleted float64 `json:"e_profit_completed"`
-	EProfitStuck     float64 `json:"e_profit_stuck"`
-	StuckMarkoutFrac float64 `json:"stuck_markout_frac"`
-	MarkPerUnit      float64 `json:"mark_per_unit"`
+	EProfitCompleted   float64 `json:"e_profit_completed"`
+	EProfitStuck       float64 `json:"e_profit_stuck"`
+	StuckMarkoutFrac   float64 `json:"stuck_markout_frac"`
+	PartialMarkoutFrac float64 `json:"partial_markout_frac"`
+	MarkPerUnit        float64 `json:"mark_per_unit"`
 }
 
 type jsonExplainOut struct {
@@ -74,11 +105,16 @@ func evaluationToJSON(ev evaluate.Evaluation) jsonExplainOut {
 		b := ev.Best
 		best = &jsonBest{
 			Q: b.Q, Buy: b.Buy, Sell: b.Sell, Qty: b.Qty, NetUnit: b.NetUnit,
-			EProfit: b.EProfit(), Score: b.Score(), SlotHours: b.SlotHours,
+			EProfit: b.EProfit(), Score: b.Score(), SlotHours: b.SlotHours(),
 			BuyWaitH: b.BuyWaitH, HoldH: b.RT.HoldH,
 			PBuy:             jsonEstimate{P: b.PBuy.P, LCB: b.PBuy.LCB(), NEff: b.PBuy.NEff},
 			PSell:            jsonEstimate{P: b.RT.Est.P, LCB: b.RT.Est.LCB(), NEff: b.RT.Est.NEff},
 			StuckMarkoutFrac: evaluate.StuckMarkoutFrac, MarkPerUnit: b.MarkPerUnit(),
+			PartialMarkoutFrac: evaluate.PartialMarkoutFrac,
+			EBought:            b.Units(), FillH: b.FillH, SizesConsidered: b.SizesConsidered,
+			FillComplete: b.FillComplete, FillCapacity: b.Fill.Capacity(),
+			ESold: b.SoldUnits(), SellH: b.SellH,
+			SellComplete: b.SellComplete, SellCapacity: b.SellFill.Capacity(),
 		}
 		best.EProfitCompleted, best.EProfitStuck = b.ProfitBranches()
 	}
@@ -149,16 +185,31 @@ func newExplainCmd() *cobra.Command {
 			if b.BuyWaitH != nil {
 				waitStr = fmt.Sprintf("%.1fh", *b.BuyWaitH)
 			}
+			fillStr := "-"
+			if b.FillH != nil {
+				fillStr = fmt.Sprintf("%.1fh", *b.FillH)
+			}
+			sellStr := "-"
+			if b.SellH != nil {
+				sellStr = fmt.Sprintf("%.1fh", *b.SellH)
+			}
 			fmt.Printf("Chosen q=%.2f: buy %d → sell %d, net/unit %.0f, qty %d\n", b.Q, b.Buy, b.Sell, b.NetUnit, b.Qty)
+			fmt.Printf("  size:        qty %d, the best gp/slot-hr of %d candidate sizes\n", b.Qty, b.SizesConsidered)
+			fmt.Printf("  fill:        expect %.1f of %d units  (capacity %.1f, finishes %.0f%% of the time, full fill %s)\n",
+				b.Units(), b.Qty, b.Fill.Capacity(), b.FillComplete*100, fillStr)
+			fmt.Printf("  sell:        expect %.1f of %.1f bought units  (capacity %.1f, clears %.0f%% of the time, full sale %s)\n",
+				b.SoldUnits(), b.Units(), b.SellFill.Capacity(), b.SellComplete*100, sellStr)
 			fmt.Printf("  P(buy):      p_hat %.0f%%  LCB %.0f%%  n_eff %.1f\n", b.PBuy.P*100, b.PBuy.LCB()*100, b.PBuy.NEff)
 			fmt.Printf("  P(sell|buy): p_hat %.0f%%  LCB %.0f%%  n_eff %.1f\n", b.RT.Est.P*100, b.RT.Est.LCB()*100, b.RT.Est.NEff)
 			completed, stuck := b.ProfitBranches()
 			fmt.Printf("  completed:   %s  (sell fills: %.0f%% x net %s)\n",
 				fmtGP(completed), b.RT.Est.LCB()*100, fmtGP(b.NetUnit))
-			fmt.Printf("  stuck:       %s  (sell does not: %.0f%% x mark-out %s/unit, %.2f%% of buy)\n",
-				fmtGP(stuck), (1-b.RT.Est.LCB())*100, fmtGP(b.MarkPerUnit()), evaluate.StuckMarkoutFrac*100)
+			fmt.Printf("  stuck:       %s  (%.1f units unsold; mark-out %s/unit at %.2f%% of buy when the ask is never reached, %s at %.2f%% when it is)\n",
+				fmtGP(stuck), b.StuckUnits(),
+				fmtGP(b.MarkPerUnit()), evaluate.StuckMarkoutFrac*100,
+				fmtGP(b.PartialMarkPerUnit()), evaluate.PartialMarkoutFrac*100)
 			fmt.Printf("  E[profit] (LCB): %s  buy-wait %s  hold %s  slot-hours %.1fh  gp/slot-hr %s\n",
-				fmtGP(b.EProfit()), waitStr, holdStr, b.SlotHours, fmtGP(b.Score()))
+				fmtGP(b.EProfit()), waitStr, holdStr, b.SlotHours(), fmtGP(b.Score()))
 		}
 		if ev.DriftPerHorizon != nil {
 			fmt.Printf("  drift_per_horizon: %+.1f gp/horizon\n", *ev.DriftPerHorizon)
