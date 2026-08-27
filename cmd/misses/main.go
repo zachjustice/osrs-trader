@@ -268,7 +268,9 @@ func main() {
 			limit = *m.Limit
 		}
 		cap := float64(limit)
-		if volCap := estimators.QueueShare * volHr * 4; volCap < cap {
+		// BuyQueueShare: this caps acquirable units against the buy limit
+		// (a 4h window), a buy-side quantity.
+		if volCap := estimators.BuyQueueShare * volHr * 4; volCap < cap {
 			cap = volCap
 		}
 

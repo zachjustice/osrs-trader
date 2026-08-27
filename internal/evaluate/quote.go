@@ -37,7 +37,7 @@ func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, q fl
 	// (below, once the size is known) how much of the order actually fills
 	// and when it finishes. side is always series.Bid here, a value the
 	// curve always accepts, so the error return is unreachable.
-	curve, _ := estimators.NewFillCurve(s5mRaw, series.Bid, float64(buy), cfg.HorizonHours, now, estimators.QueueShare)
+	curve, _ := estimators.NewFillCurve(s5mRaw, series.Bid, float64(buy), cfg.HorizonHours, now, estimators.BuyQueueShare)
 	buyTouch := curve.Touch()
 	if relativeTouch {
 		buyTouch, _ = estimators.RelativeTouchStats(s5mRaw, series.Bid, float64(buy), cfg.HorizonHours, now)
@@ -81,7 +81,7 @@ func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, q fl
 	// leg, which is always raw 5m (Rule 3), and it is forced rather than
 	// chosen: the two must share a population, and RoundTrip's series
 	// policy is what decides which population exists.
-	sellCurve := estimators.NewSellFillCurve(sellSeries, buy, sell, sellWindowH, now, estimators.QueueShare)
+	sellCurve := estimators.NewSellFillCurve(sellSeries, buy, sell, sellWindowH, now, estimators.SellQueueShare)
 
 	// Sizing on the CLEANED, lookback-sliced 5m series for the flow
 	// measurement, and on the RAW curves for the size choice (GE buy-limit

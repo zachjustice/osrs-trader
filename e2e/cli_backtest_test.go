@@ -113,8 +113,13 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	gpCycle, gpHour := parseGP(m[2]), parseGP(m[3])
 
 	const wantCycles = 11
-	const wantGPCycle = 78826
-	const wantGPHour = 19706
+	// Re-baselined for stratum 12 (estimators.SellQueueShare 0.15 -> 0.22):
+	// a deeper sell ladder changes both the sized quantity and, through the
+	// shared objective, which price quantile scores best. The drift here is
+	// ~0.4% on each aggregate -- small because most of this seeded corpus's
+	// items are buy-side-bound, where the sell constant does not bind.
+	const wantGPCycle = 78520
+	const wantGPHour = 19630
 	if cycles != wantCycles {
 		t.Errorf("Cycles: got %d, want %d (baselined)", cycles, wantCycles)
 	}
@@ -131,7 +136,7 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	profitablePct, _ := strconv.Atoi(tm[1])
 	total, drawdown := parseGP(tm[2]), parseGP(tm[3])
 	const wantProfitablePct = 36
-	const wantTotal = 867096
+	const wantTotal = 863727
 	const wantDrawdown = 7690
 	if profitablePct != wantProfitablePct {
 		t.Errorf("Profitable cycles: got %d%%, want %d%%", profitablePct, wantProfitablePct)

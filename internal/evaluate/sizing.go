@@ -59,11 +59,11 @@ func conservativeFlow(prices, vols, weights []float64, level float64, side serie
 //
 // The size used to be a formula:
 //
-//	qty = min(limit, max(QueueShare*FullFlow, min(FullFlow, ImpactFreeUnits)))
+//	qty = min(limit, max(BuyQueueShare*FullFlow, min(FullFlow, ImpactFreeUnits)))
 //
 // That formula could not have been right, and not because its constants
-// were mistuned. QueueShare is the share of the flow you win; asking for
-// QueueShare of a whole window of flow is, by construction, asking for an
+// were mistuned. BuyQueueShare is the share of the flow you win; asking for
+// BuyQueueShare of a whole window of flow is, by construction, asking for an
 // order that takes the whole window to fill. ImpactFreeUnits was a hand
 // correction pasted on top for the case where that came out too small to
 // be worth placing. Neither was choosing anything: there was no quantity

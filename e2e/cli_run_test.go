@@ -310,6 +310,16 @@ func TestRunShortlistGolden(t *testing.T) {
 // that implements only the 1h gate passes TestRunShortlistGolden above but
 // fails here.
 //
+// Stratum 12 (the per-leg queue-share split, estimators.SellQueueShare
+// 0.15 -> 0.22) moved Dragonfire shield's numbers here, and moved them in
+// a way worth understanding: `qty` is UNCHANGED at 8, but the chosen PRICE
+// widened -- buy 3,221,191 -> 3,211,857 and sell 3,314,574 -> 3,322,990,
+// so net_unit rose 27,092 -> 44,674. A deeper sell ladder means a higher
+// ask still clears inside the sell window, so the objective's argmax moves
+// to a wider spread. Size and price are chosen by ONE objective
+// (evaluate.SizeQty searches both), which is why a capture-rate change on
+// one leg shows up as a price change on this row rather than a size change.
+//
 // This case used to fill the 10-item shortlist_size cap. The mark-out
 // charge (evaluate.StuckMarkoutFrac) tightened min_profit enough that only
 // 9 items clear it -- Dragon claws (13652) and Zulrah's scales (12934)

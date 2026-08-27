@@ -9,7 +9,8 @@
 //   - `flip backtest --source db` grades a replay against
 //     estimators.ReplayFillRate, a flat 10% scalar the replay always fills
 //     touched volume at. A change to the model's own capture rate (the
-//     QueueShare constant FillCurve/SellFillCurve actually use) does not
+//     BuyQueueShare/SellQueueShare constants FillCurve/SellFillCurve
+//     actually use) does not
 //     touch that scalar at all, so the backtest's grade cannot move in
 //     response to the change it's supposed to be judging. Not a biased
 //     ruler -- not a ruler.

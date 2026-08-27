@@ -19,6 +19,100 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-08-27 — SHIPPED: build the ruler, then split the queue share (semantics 11 → 12)
+
+Trigger: operator asked to make `QueueShare` price-sensitive — "with a
+competitive offer, a bid should jump to the head of the queue". Built that
+(a per-bucket priority-depth ramp), measured it, and REJECTED it. The
+investigation found the more important problem underneath.
+
+Plan: `~/.claude/plans/` (fill-calibration). Rejected work preserved on
+branch `queue-priority-ramp` @ 27465ea — do not merge, do not retune.
+
+### What was wrong, in order of importance
+
+1. **This repo had no valid instrument for a fill-model change.** `flip
+   backtest --source db` grades the replay with `estimators.ReplayFillRate`
+   (0.10), a flat scalar a capture change does not touch: raise the model's
+   capture and it orders bigger while the grader still fills 10% of touched
+   flow, so the grade falls BY CONSTRUCTION. Not a biased ruler — not a
+   ruler. It showed −2.2% GP/cycle on a change that was fine.
+2. The ad-hoc instrument used instead was confounded. Realized capture was
+   `F/V`, and every regressor tested co-varied with `V` —
+   `Spearman(F/V, qty_total/V) = +1.000` on completed offers, purely from
+   the shared denominator. It also conditioned on offers ending INCOMPLETE,
+   which selects capture upward ~3x (median 0.53 incomplete vs 0.18
+   completed). Two null/negative results from it were artifacts.
+3. The ramp itself was degenerate, not merely mistuned. `priorityScale` is
+   MAD over bucket-average prices, which on integer prices takes only the
+   values `1.4826 × {0, ½, 1, 2, ...}`: **31 of 120 sides measured were
+   exactly 0**, where the mechanism silently no-ops. Law rune has bid scale
+   0 and ask scale 1.4826, so its buy ladder was untouched while its sell
+   ladder inflated 2.6x on an integer coin-flip — that, not queue priority,
+   was the entire cause of it running to its 18,000 buy limit at 23%
+   completion.
+
+### Change
+
+- **New `flip calibrate-fill` (`internal/calibrate`)** — the ruler. Scores
+  predicted vs realized fill fraction over a FIXED window from each offer's
+  post time. Three properties make it valid: `pred` and `real` share no
+  denominator, nothing conditions on the offer failing, and the window is
+  exogenous so duration cannot leak into both sides.
+- **`QueueShare` (0.15) → `BuyQueueShare` (0.15) + `SellQueueShare` (0.22).**
+  One constant was serving two legs that calibrate ~1.3x apart.
+- `.claude/skills/ab-compare/SKILL.md` — fill/capture changes carved out of
+  the `--source db` rule, with an explicit "never couple `ReplayFillRate` to
+  model capture" warning (the package doc split them deliberately).
+
+### Evidence
+
+`flip calibrate-fill`, zero-bias crossing, stable across three data windows:
+
+    leg    n     zero-bias rate
+    buy    383   0.172 / 0.178 / 0.183
+    sell   491   0.221 / 0.220 / 0.246
+
+**Select on zero-bias, NEVER on the MAE minimum.** The same sweep's MAE is
+minimised near 0.40 (buy) and does not turn over at all on the sell leg —
+still falling at c=1.00, where bias is +0.125. That is an artifact: 69% of
+scored buy offers and 79% of sell offers completed outright and sit at
+exactly 1.0, and `pred` is clamped at `min(1,...)`, so over-predicting is
+free on that majority while the partial-fill tail accumulates bias. The
+command prints the endpoint-mass fractions and marks the crossing so the
+next reader cannot fall into it.
+
+Buy left at 0.15 despite reading ~0.175, deliberately: it keeps this
+stratum attributable to one leg, and under-capture sizes orders smaller.
+Recorded follow-up, not an oversight.
+
+### Validation
+
+Both guardrails PASS.
+- **Law rune** (the case the rejected ramp broke): qty 4,238 → 6,623, NOT
+  the 18,000 buy limit. Sell capacity 6,163.7 → 9,040.4 = exactly 1.467x,
+  the 0.22/0.15 ratio. Buy capacity byte-identical. Still finishes 97% of
+  the time. The interior maximum `plans/sell-leg-fill.md` exists to create
+  survives.
+- **Thin items**: zero shortlist rows at qty ≤ 2. Shortlist passed 28 → 27.
+
+Unexpected and worth noting: **the chosen PRICE moved on 10 of 14 common
+shortlist items** (median q 0.15 → 0.20), in mixed directions. Size and
+price are chosen by one objective, so a deeper sell ladder relocates the
+argmax in price as well as size. The rejected ramp — built specifically to
+move price selection — moved 1 item of 18. A single constant on one leg did
+what the whole mechanism could not.
+
+Tests: `go vet ./...`, `go test ./internal/...`, and the full `e2e/` suite
+all green. Fixtures re-baselined as reviewed diffs (3 lines across
+`size_qty.json` + `replay_core_parity.json`; `full_flow` deliberately
+unmoved), plus the two e2e goldens with rationale notes.
+
+Rollback: `SellQueueShare` → 0.15, which restores single-rate behavior
+exactly. `flip calibrate-fill` is additive and can stay.
+
+---
+
 ## 2026-08-26 — SHIPPED: the sell side saturates (semantics 10 → 11)
 
 Trigger: `plans/order-size-time.md` fixed the buy leg and named this as

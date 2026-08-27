@@ -235,7 +235,8 @@ func main() {
 		passRate = float64(passCount) / float64(len(byHour))
 	}
 
-	volCap := estimators.QueueShare * volHr * 4
+	// BuyQueueShare: compared against the buy limit below, a buy-side cap.
+	volCap := estimators.BuyQueueShare * volHr * 4
 	cap := volCap
 	binds := "volume"
 	if limit > 0 {

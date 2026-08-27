@@ -64,12 +64,51 @@ import (
 // code constants, not YAML-tunable knobs.
 
 const (
-	// QueueShare is the share of the volume at your price you win from
-	// other players when sizing a live quote (~0.10-0.20). It belongs to
+	// BuyQueueShare is the share of the volume at your price you win from
+	// other players when sizing the BUY leg of a live quote. It belongs to
 	// the sizing calculation a later wave (evaluate) performs; SimulateFlip
 	// must NOT use it — reusing it inside the replay would couple the
 	// sizing calibration to the replay's fill accounting.
-	QueueShare = 0.15
+	//
+	// Until this constant was split (see SellQueueShare), one rate served
+	// both legs. `flip calibrate-fill` (internal/calibrate), which scores
+	// predicted vs. realized fill fraction against the operator's own
+	// ge_offers history and reports the capture rate at which mean bias
+	// crosses zero, puts the buy leg's zero-bias point at ~0.175 (0.172 /
+	// 0.178 / 0.183 across three data windows) — a bit above this 0.15.
+	// BuyQueueShare is deliberately being LEFT at 0.15 rather than moved to
+	// match, for two reasons: it keeps this change's effect attributable to
+	// one leg (see SellQueueShare), and under-capture is the conservative
+	// direction here — it sizes buy orders smaller, not larger, than
+	// calibration suggests. Raising it to ~0.175 is a known, recorded
+	// follow-up, not an oversight.
+	//
+	// Do NOT pick a rate off calibrate-fill's MAE-minimizing column instead
+	// of its zero-bias crossing — see calibrate.LegResult.FracAtOne for why
+	// that column is an artifact of the realized-fraction distribution's
+	// mass at 1.0, not a better estimate of the true rate.
+	BuyQueueShare = 0.15
+
+	// SellQueueShare is the share of the volume at your price you win from
+	// other players when sizing the SELL leg of a live quote. It was folded
+	// into the single QueueShare constant until this change; `flip
+	// calibrate-fill` (internal/calibrate) showed the sell leg's zero-bias
+	// capture rate sitting consistently ~1.3x above the buy leg's — 0.221 /
+	// 0.220 / 0.246 across three data windows, vs. 0.172-0.183 on the buy
+	// leg — so one rate was quietly wrong for one of the two legs it fed.
+	// SellQueueShare = 0.22 is that measurement, rounded; BuyQueueShare
+	// stays at 0.15 (see its own doc comment for why only one leg moved).
+	//
+	// Do NOT pick a rate off calibrate-fill's MAE-minimizing column instead
+	// of its zero-bias crossing: MAE keeps falling all the way to c = 1.0
+	// on the sell leg, which is a real but misleading signal — see
+	// calibrate.LegResult.FracAtOne for the full explanation of why MAE is
+	// minimized by systematic over-prediction on data massed at the
+	// endpoints, and why the zero-bias crossing is the number to use
+	// instead.
+	//
+	// Rollback: 0.15 restores the pre-split single-rate behavior exactly.
+	SellQueueShare = 0.22
 
 	// ReplayFillRate is the per-bucket fill fraction SimulateFlip grants
 	// during backtest/grade replay. Held at the original single knob's

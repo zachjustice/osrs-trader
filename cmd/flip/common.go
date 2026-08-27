@@ -108,7 +108,40 @@ const DefaultConfigPath = "config.yaml"
 // first sell touch, not to the last unit. That half was built, measured and
 // deliberately not shipped — see evaluate.Quote.sellLegHours for the
 // evidence. `expected_hold_h` is unchanged for the same reason.
-const cliSemantics = 11
+// 11 -> 12: the queue share splits. Stratum 11 shared one constant,
+// estimators.QueueShare (0.15), between both fill ladders. Stratum 12
+// replaces it with two per-leg constants: BuyQueueShare (0.15,
+// unchanged) and SellQueueShare (0.22). The sell ladder therefore
+// deepens by about 1.47x; the buy ladder is untouched.
+//
+// Why: a new in-repo instrument, `flip calibrate-fill`, scores
+// predicted against realized fill fraction over the operator's own
+// offer history on a fixed window, and reports the rate at which
+// mean bias crosses zero. It reads ~0.17-0.18 on the buy leg and
+// ~0.22-0.25 on the sell leg, stable across three data windows. One
+// constant was serving two legs that calibrate about 1.3x apart.
+//
+// The buy leg is deliberately LEFT at 0.15 even though the
+// instrument reads ~0.175 there, so that this stratum's change is
+// attributable to the sell leg alone, and because under-capture is
+// the conservative direction. That is recorded as a known follow-up,
+// not an oversight.
+//
+// The sell ladder reports more units clearing inside the sell window
+// at any given position size, so `qty`, `e_profit`, `slot_hours` and
+// `score` all mean something different. The chosen `qty` moves up
+// materially — measured at about +58% on one fixture item.
+//
+// It also moves PRICE selection, not just size: because the size
+// search and the price-quantile search share one objective, a deeper
+// sell ladder can change which `q` scores best. Measured on the
+// backtest fixture, one item's chosen sell price moved about 11%.
+//
+// `qty`, `e_profit`, `slot_hours` and `score` therefore all MEAN
+// something different than they did in stratum 11, and the candidate
+// population changed as well. Rows from stratum 11 and 12 therefore
+// grade on their own and must not be blended.
+const cliSemantics = 12
 
 // commonFlags is the --config/--gold/--slots/--members(/--no-members)
 // quartet shared by `run` and `explain`.

@@ -258,7 +258,7 @@ type FillResult struct {
 // rolling forward extreme) does not depend on the quantity at all.
 //
 // captureRate is the share of the volume at your price you win from other
-// players. Callers on the live path pass QueueShare. SimulateFlip's
+// players. Callers on the live path pass BuyQueueShare. SimulateFlip's
 // ReplayFillRate is a different number for a different job (package doc);
 // passing it here is only correct in a parity test that is deliberately
 // comparing the two.
@@ -631,7 +631,10 @@ func (c *sellConditioning) windowH() float64 { return float64(c.w) * c.bucketH }
 // See plans/sell-leg-fill.md and plans/sell-leg-fill-log.md.
 //
 // captureRate is the share of the volume at your price you win from other
-// players. Live callers pass QueueShare, the same rate the buy side uses.
+// players. Live callers pass SellQueueShare, a DIFFERENT rate than the buy
+// side's BuyQueueShare — `flip calibrate-fill` (internal/calibrate) found
+// the sell leg's zero-bias capture rate sits consistently ~1.3x above the
+// buy leg's, so one shared rate was quietly wrong for one of the two legs.
 // SimulateFlip's ReplayFillRate is a different number for a different job
 // (package doc); passing it here is only correct in a parity test that is
 // deliberately comparing the two.
