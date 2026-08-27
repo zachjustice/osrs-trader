@@ -70,8 +70,13 @@ func seriesFromRaw(r wiki.TimeseriesResult) (series.MarketSeries, series.MarketS
 // remainingGold/remainingSlots, if both non-nil, switch the final ranking
 // from Allocate (the default browse leaderboard) to AllocateLive (a real
 // joint shopping list). recentBuys rides along the same way.
+//
+// wideGrid selects evaluate.EvaluateWideGrid over evaluate.Evaluate for
+// every item — the same experiment seam explain.go exposes via
+// --wide-grid, threaded here so `flip run --wide-grid` scores the whole
+// shortlist against it too. Default false keeps output bit-identical.
 func runPipeline(ctx context.Context, cfg *config.Config, logf func(string),
-	remainingGold *int64, remainingSlots *int, recentBuys map[int64]int64) (pipelineResult, error) {
+	remainingGold *int64, remainingSlots *int, recentBuys map[int64]int64, wideGrid bool) (pipelineResult, error) {
 	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
 	if err != nil {
 		return pipelineResult{}, err
@@ -154,7 +159,12 @@ func runPipeline(ctx context.Context, cfg *config.Config, logf func(string),
 		}
 		meta := evaluate.ItemMeta{ID: item.ID, Name: item.Name, Limit: item.Limit, Members: item.Members}
 		live := buildLatest(latestMap, item.ID)
-		ev := evaluate.Evaluate(meta, s5m, s1h, &live, cfg, now)
+		var ev evaluate.Evaluation
+		if wideGrid {
+			ev = evaluate.EvaluateWideGrid(meta, s5m, s1h, &live, cfg, now)
+		} else {
+			ev = evaluate.Evaluate(meta, s5m, s1h, &live, cfg, now)
+		}
 		evaluated = append(evaluated, ev)
 	}
 
@@ -208,7 +218,10 @@ func runPipeline(ctx context.Context, cfg *config.Config, logf func(string),
 // uses. Returns (nil, nil) -- not an error -- when the item isn't in
 // /mapping or its timeseries fetch fails (the 404 case for /api/quote,
 // exit-1 case for `flip explain`).
-func evaluateItem(ctx context.Context, cfg *config.Config, itemKey string) (*evaluate.Evaluation, error) {
+//
+// wideGrid selects evaluate.EvaluateWideGrid over evaluate.Evaluate — see
+// runPipeline's doc comment. Default false keeps output bit-identical.
+func evaluateItem(ctx context.Context, cfg *config.Config, itemKey string, wideGrid bool) (*evaluate.Evaluation, error) {
 	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
 	if err != nil {
 		return nil, err
@@ -266,7 +279,12 @@ func evaluateItem(ctx context.Context, cfg *config.Config, itemKey string) (*eva
 	meta := evaluate.ItemMeta{ID: match.ID, Name: match.Name, Limit: limit, Members: match.Members}
 	live := buildLatest(latestMap, match.ID)
 	now := clock.Now()
-	ev := evaluate.Evaluate(meta, s5m, s1h, &live, cfg, now)
+	var ev evaluate.Evaluation
+	if wideGrid {
+		ev = evaluate.EvaluateWideGrid(meta, s5m, s1h, &live, cfg, now)
+	} else {
+		ev = evaluate.Evaluate(meta, s5m, s1h, &live, cfg, now)
+	}
 	return &ev, nil
 }
 

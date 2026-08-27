@@ -242,7 +242,7 @@ func TestReplayCore(t *testing.T) {
 				}
 			}
 
-			res, err := replay(items, cfg, c.EndTS, c.Trace, "", false, false)
+			res, err := replay(items, cfg, c.EndTS, c.Trace, "", false, false, false)
 
 			if len(c.Want.ErrorLines) > 0 {
 				if err == nil {

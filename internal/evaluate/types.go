@@ -40,14 +40,62 @@ func LatestMissing() Latest {
 	return Latest{}
 }
 
-// Quote is one priced plan at one q on the grid.
+// PlanSource records how a Quote's (Buy, Sell) integers were derived:
+// PlanQuantile off QGrid's own diagonal quantile plans (buy_k paired with
+// sell_k, what every Quote from Evaluate/EvaluateRelativeTouch carries), or
+// PlanSpread for anything candidatePlans' wide-grid cross product added
+// (EvaluateWideGrid only — see candidatePlans and the SpreadAlphas doc
+// comment). It is its own field rather than folded into Q because the two
+// provenances are not interchangeable: Q is a quantile of the trade-price
+// distribution and a crossed plan simply has no such quantile — most
+// PlanSpread plans have no single alpha either, since their buy and sell
+// levels can come from different q's, different alphas, or one of each; see
+// SpreadAlpha below.
+type PlanSource int
+
+const (
+	// PlanQuantile is the default provenance: Buy/Sell came from cleanLevel
+	// at the SAME QGrid quantile k (buy_k, sell_k), carried in Q.
+	PlanQuantile PlanSource = iota
+	// PlanSpread is the wide-grid provenance: Buy/Sell came from
+	// candidatePlans' cross product of QGrid's and SpreadAlphas' union of
+	// price levels — not necessarily from a single SpreadAlphas fraction.
+	// SpreadAlpha carries that fraction only for the minority of PlanSpread
+	// plans that happen to reproduce one of spreadPlans' own diagonal
+	// pairs; it is left at zero for every other crossed pair, which is most
+	// of them.
+	PlanSpread
+)
+
+// Quote is one priced plan: a (Buy, Sell) integer pair and everything the
+// fill model and scoring derive from it. Source records where the pair
+// came from — see PlanSource.
 type Quote struct {
-	Q       float64
-	Buy     int
-	Sell    int
-	NetUnit float64
-	Qty     int
-	PBuy    estimators.Estimate
+	// Q is the QGrid quantile this Quote was priced at, meaningful only
+	// when Source == PlanQuantile. It is left at its zero value (0.0, which
+	// happens to coincide with QGrid's own smallest quantile never being
+	// exactly 0) for a PlanSpread Quote — read SpreadAlpha instead.
+	Q float64
+	// Source is how Buy/Sell were derived — see PlanSource. Every Quote
+	// Evaluate/EvaluateRelativeTouch produces is PlanQuantile, the zero
+	// value, so nothing that constructs a Quote without setting Source
+	// changes behavior.
+	Source PlanSource
+	// SpreadAlpha is the SpreadAlphas fraction Buy/Sell were anchored at.
+	// Meaningful ONLY for the minority of Source == PlanSpread Quotes whose
+	// (Buy, Sell) pair happens to reproduce one of spreadPlans' own diagonal
+	// (buy_k, sell_k) pairs — every other PlanSpread Quote came from
+	// candidatePlans' cross product, whose Buy and Sell can come from
+	// different q's, different alphas, or one of each, and so has no single
+	// fraction to report; it is left at zero there too, indistinguishable
+	// from the true zero-alpha case. Always zero and not meaningful on a
+	// PlanQuantile Quote — Q is that Quote's provenance field instead.
+	SpreadAlpha float64
+	Buy         int
+	Sell        int
+	NetUnit     float64
+	Qty         int
+	PBuy        estimators.Estimate
 	// BuyWaitH is the recency-median hours the buy offer waits before it
 	// is touched, among the historical starts where it was touched at all
 	// (estimators.TouchResult.WaitH). nil when no start ever touched. It

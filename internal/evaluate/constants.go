@@ -262,3 +262,73 @@ const (
 // side prices at 1-q. Not a code constant slice (Go has no const slice) but
 // never mutated by anything in this package.
 var QGrid = []float64{0.10, 0.20, 0.30, 0.40, 0.50}
+
+// SpreadAlphas is the widened price grid's offsets, as fractions of the
+// bid-ask spread: spreadPlans' diagonal candidates are
+// buy_k = round(bidRef + a_k*spread) and sell_k = round(askRef - a_k*spread),
+// where bidRef/askRef are cleanLevel at q=0.50 on each side. Used ONLY when
+// the wide-grid experiment seam is on (evaluate.EvaluateWideGrid); the
+// default path prices QGrid alone.
+//
+// It exists because QGrid samples the wrong axis. Its levels are quantiles
+// of the item's OWN traded-price series, and that series is the 5-minute
+// avgLowPrice/avgHighPrice — a volume-weighted CENTROID over hundreds of
+// trades per bucket, whose dispersion is far smaller than the spread. So
+// the grid samples where trades happened, not where you could quote.
+// Measured over 396 items with real activity in 24h of market.db, the five
+// q points produce a median price-search span of 1gp, which is 31% of the
+// median spread, and for 34% of items they collapse to a SINGLE integer —
+// no price search at all. Law rune's five q points are all 124; the grid
+// cannot express "bid 125", and on a 124gp item carrying a 2gp margin that
+// one gp is the entire decision.
+//
+// Anchored on the SPREAD rather than on the price distribution because the
+// spread is the quantity that scales correctly across the universe: one gp
+// is 20% of a Fire rune and 0.00003% of a Dragonfire shield, while "15% of
+// the spread" means the same thing to both.
+//
+// A capped alpha does NOT guarantee buy_k < sell_k, and does not even
+// guarantee the two stay distinct after rounding: spreadPlans' DIAGONAL
+// pairing (buy_k with sell_k, same k) spends the same fraction of the
+// spread on both legs at once, so its margin is spread*(1-2*a) — at a=0.45
+// that is 10% of the spread, and the levels collapse onto each other
+// entirely whenever spread < 1/(1-2a) (10gp at a=0.45), which is most
+// liquid items. Law rune (bidRef 124, askRef 126, spread 2) collapses at
+// every alpha above 0: a=0.30 and a=0.45 both round to buy=125, sell=125,
+// net -2 after tax — the diagonal grid's own flagship example produces
+// nothing tradable. What actually removes a bad plan is candidatePlans'
+// net > 0 screen (quoteAt's `net <= 0` check, applied early as crossScreen)
+// — not the alpha cap, which guarantees nothing on its own.
+//
+// candidatePlans does NOT price the diagonal plans directly. It collects
+// spreadPlans' buy_k and sell_k levels into the SAME union it builds from
+// QGrid's own quantile levels, then prices the CROSS PRODUCT of that union
+// — every (buy, sell) combination, not just same-k pairs. This is the
+// point of the wide grid: a diagonal pairing cannot express "bid up one gp
+// but keep the greedy ask", and that is exactly the trade an operator
+// wants on a thin-margin item. Law rune's (125, 128) — a spread-derived buy
+// crossed with a QGrid-derived sell — is net +1 and is reachable only this
+// way; diagonally it does not exist at any alpha. Measured on 214 items
+// with a positive spread, counting plans that survive the net > 0 screen:
+// 1.94 tradable plans/item diagonally, 5.55 by cross product.
+//
+// Plans are DEDUPLICATED on the integer (buy, sell) pair, and that is what
+// makes this free where it should be: at a 2gp spread every alpha rounds
+// onto the same one or two integers, so a thin item gains no new LEVELS
+// (though it can still gain new cross-product PAIRS from its existing
+// levels) and a 47gp-spread item gains about four levels it has never
+// priced. The a=0 entry reproduces QGrid's own q=0.50 point exactly and is
+// therefore always deduplicated away as a LEVEL — it is kept in SpreadAlphas
+// so the ladder reads as a complete fraction-of-spread sweep rather than
+// starting at an arbitrary offset.
+//
+// A naive cross product is |buy levels| x |sell levels|, up to 9x9=81
+// candidates. candidatePlans screens each pair with crossScreen (pure
+// integer arithmetic, no series or estimator) before pricing it, which
+// changes no outcome — a screened-out pair was always going to be
+// discarded by quoteAt — and brings the measured cost down to a median of
+// about 14 priced plans/item, versus 5 with the (buggy) diagonal grid.
+//
+// Rollback: an empty slice, which makes the wide-grid seam identical to the
+// default path.
+var SpreadAlphas = []float64{0, 0.15, 0.30, 0.45}

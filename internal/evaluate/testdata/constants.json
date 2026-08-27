@@ -7,6 +7,12 @@
     0.4,
     0.5
   ],
+  "SPREAD_ALPHAS": [
+    0,
+    0.15,
+    0.3,
+    0.45
+  ],
   "LEVEL_HALF_LIFE_H": 1.0,
   "VOLUME_HALF_LIFE_H": 4.0,
   "VOLUME_QUANTILE": 0.25,

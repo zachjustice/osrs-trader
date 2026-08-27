@@ -38,6 +38,12 @@ type jsonBest struct {
 	EProfit   float64 `json:"e_profit"`
 	Score     float64 `json:"score"`
 	SlotHours float64 `json:"slot_hours"`
+	// Source/SpreadAlpha are the chosen plan's provenance (evaluate.PlanSource):
+	// "quantile" (QGrid, Q meaningful) or "spread" (--wide-grid only,
+	// SpreadAlpha meaningful instead of Q). Always "quantile"/0 without
+	// --wide-grid.
+	Source      string  `json:"source"`
+	SpreadAlpha float64 `json:"spread_alpha"`
 	// BuyWaitH/HoldH are the two per-item leg times SlotHours is built
 	// from: the median wait before the buy fills, and the median hold
 	// before the sell fills. Either is null when history shows no such
@@ -115,6 +121,7 @@ func evaluationToJSON(ev evaluate.Evaluation) jsonExplainOut {
 			FillComplete: b.FillComplete, FillCapacity: b.Fill.Capacity(),
 			ESold: b.SoldUnits(), SellH: b.SellH,
 			SellComplete: b.SellComplete, SellCapacity: b.SellFill.Capacity(),
+			Source: planSourceJSON(b.Source), SpreadAlpha: b.SpreadAlpha,
 		}
 		best.EProfitCompleted, best.EProfitStuck = b.ProfitBranches()
 	}
@@ -131,6 +138,7 @@ func evaluationToJSON(ev evaluate.Evaluation) jsonExplainOut {
 
 func newExplainCmd() *cobra.Command {
 	var jsonOutput bool
+	var wideGrid bool
 
 	cmd := &cobra.Command{
 		Use:   "explain <item>",
@@ -139,6 +147,7 @@ func newExplainCmd() *cobra.Command {
 	}
 	cf := addCommonConfigFlags(cmd)
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON object instead of the report")
+	cmd.Flags().BoolVar(&wideGrid, "wide-grid", false, "Experiment: price this item over the wide spread-anchored grid (QGrid unioned with spread-anchored plans), not QGrid alone")
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		cfg, err := cf.resolve(cmd)
@@ -147,7 +156,7 @@ func newExplainCmd() *cobra.Command {
 			os.Exit(1)
 		}
 
-		ev, err := evaluateItem(context.Background(), cfg, args[0])
+		ev, err := evaluateItem(context.Background(), cfg, args[0], wideGrid)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -193,7 +202,11 @@ func newExplainCmd() *cobra.Command {
 			if b.SellH != nil {
 				sellStr = fmt.Sprintf("%.1fh", *b.SellH)
 			}
-			fmt.Printf("Chosen q=%.2f: buy %d → sell %d, net/unit %.0f, qty %d\n", b.Q, b.Buy, b.Sell, b.NetUnit, b.Qty)
+			planStr := fmt.Sprintf("q=%.2f", b.Q)
+			if b.Source == evaluate.PlanSpread {
+				planStr = fmt.Sprintf("spread alpha=%.3f", b.SpreadAlpha)
+			}
+			fmt.Printf("Chosen %s: buy %d → sell %d, net/unit %.0f, qty %d\n", planStr, b.Buy, b.Sell, b.NetUnit, b.Qty)
 			fmt.Printf("  size:        qty %d, the best gp/slot-hr of %d candidate sizes\n", b.Qty, b.SizesConsidered)
 			fmt.Printf("  fill:        expect %.1f of %d units  (capacity %.1f, finishes %.0f%% of the time, full fill %s)\n",
 				b.Units(), b.Qty, b.Fill.Capacity(), b.FillComplete*100, fillStr)

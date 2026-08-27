@@ -110,7 +110,7 @@ func toSeriesRows(pts []store.SeriesPoint) []series.Row {
 // (volume descending) -- ORDER BY item_id ASC, ts ASC. The SELECTION uses
 // volume; the ITERATION order that decides who still gets a slot once a
 // cycle's n_slots budget runs out does not.
-func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trace bool, relativeTouch bool, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
+func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trace bool, relativeTouch, wideGrid bool, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return nil, err
@@ -202,6 +202,8 @@ func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trac
 	note := dbNote
 	if relativeTouch {
 		note = "Experiment: relative buy-touch estimator. " + dbNote
+	} else if wideGrid {
+		note = "Experiment: wide spread-anchored price grid. " + dbNote
 	}
-	return replay(items, cfg, endTS, trace, note, relativeTouch, rankByScore)
+	return replay(items, cfg, endTS, trace, note, relativeTouch, wideGrid, rankByScore)
 }

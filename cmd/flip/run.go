@@ -42,6 +42,12 @@ type jsonShortlistRow struct {
 	HoldH     *float64 `json:"hold_h"`
 	HalfLifeH *float64 `json:"half_life_h"`
 	Q         float64  `json:"q"`
+	// Source/SpreadAlpha are the chosen plan's provenance (evaluate.PlanSource):
+	// "quantile" (QGrid, the default) or "spread" (--wide-grid only, a
+	// SpreadAlphas-anchored level; SpreadAlpha carries which fraction).
+	// Always "quantile"/0 when --wide-grid is not set.
+	Source      string  `json:"source"`
+	SpreadAlpha float64 `json:"spread_alpha"`
 }
 
 type jsonHolding struct {
@@ -65,11 +71,22 @@ type jsonRunOut struct {
 	RunID     *int64             `json:"run_id"`
 }
 
+// planSourceJSON renders evaluate.PlanSource the way the CLI's JSON/prose
+// outputs spell a Quote's provenance: "quantile" for the default QGrid
+// plans, "spread" for --wide-grid's SpreadAlphas-anchored plans.
+func planSourceJSON(s evaluate.PlanSource) string {
+	if s == evaluate.PlanSpread {
+		return "spread"
+	}
+	return "quantile"
+}
+
 func shortlistRowToJSON(ev evaluate.Evaluation, q evaluate.Quote) jsonShortlistRow {
 	return jsonShortlistRow{
 		ItemID: ev.Item.ID, Name: ev.Item.Name, Buy: q.Buy, Sell: q.Sell, Qty: q.Qty,
 		FullFlow: q.FullFlow, Capital: int64(q.Buy) * int64(q.Qty), NetUnit: q.NetUnit,
 		EProfit: q.EProfit(), Score: q.Score(), HoldH: q.RT.HoldH, HalfLifeH: ev.HalfLifeH, Q: q.Q,
+		Source: planSourceJSON(q.Source), SpreadAlpha: q.SpreadAlpha,
 	}
 }
 
@@ -265,6 +282,7 @@ func newRunCmd() *cobra.Command {
 	var noJournal bool
 	var live bool
 	var jsonOutput bool
+	var wideGrid bool
 
 	cmd := &cobra.Command{
 		Use:   "run",
@@ -275,6 +293,7 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&noJournal, "no-journal", false, "Do not journal the shortlist to journal.db")
 	cmd.Flags().BoolVar(&live, "live", false, "Session mode: size a real shopping list against gold/slots still free")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON object instead of the report")
+	cmd.Flags().BoolVar(&wideGrid, "wide-grid", false, "Experiment: price each item over the wide spread-anchored grid (QGrid unioned with spread-anchored plans), not QGrid alone")
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		cfg, err := cf.resolve(cmd)
@@ -317,7 +336,7 @@ func newRunCmd() *cobra.Command {
 		if ls != nil {
 			recentBuys = ls.RecentBuys
 		}
-		result, err := runPipeline(context.Background(), cfg, logf, remainingGold, remainingSlots, recentBuys)
+		result, err := runPipeline(context.Background(), cfg, logf, remainingGold, remainingSlots, recentBuys, wideGrid)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

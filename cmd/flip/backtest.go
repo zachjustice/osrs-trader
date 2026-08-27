@@ -20,6 +20,7 @@ func newBacktestCmd() *cobra.Command {
 	var endTS int64
 	var trace bool
 	var relativeTouch bool
+	var wideGrid bool
 	var itemIDs string
 	var ranked bool
 
@@ -34,12 +35,21 @@ func newBacktestCmd() *cobra.Command {
 	cmd.Flags().Int64Var(&endTS, "end-ts", 0, "Pin the replay to data at or before this epoch-second timestamp")
 	cmd.Flags().BoolVar(&trace, "trace", false, "Print a per-cycle trace line for every chosen candidate")
 	cmd.Flags().BoolVar(&relativeTouch, "relative-touch", false, "Experiment: re-centre buy-touch probability on each historical spot price")
+	cmd.Flags().BoolVar(&wideGrid, "wide-grid", false, "Experiment: price each item over the wide spread-anchored grid (QGrid unioned with spread-anchored plans), not QGrid alone. Mutually exclusive with --relative-touch: they are separate seams into evaluate, and combining them is an error.")
 	cmd.Flags().StringVar(&itemIDs, "item-ids", "", "Experiment: comma-separated DB item IDs to replay instead of the volume-selected universe")
 	cmd.Flags().BoolVar(&ranked, "ranked", false, "Experiment: select each cycle's top gp/slot-hr candidates before applying slots and gold")
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if source != "api" && source != "db" {
 			fmt.Println("--source must be 'api' or 'db'.")
+			os.Exit(1)
+		}
+		if relativeTouch && wideGrid {
+			// --relative-touch and --wide-grid are two independent experiment
+			// seams into evaluate (EvaluateRelativeTouch / EvaluateWideGrid).
+			// Nothing composes them, so pick one rather than silently
+			// preferring one over the other.
+			fmt.Fprintln(os.Stderr, "--relative-touch and --wide-grid are separate experiments; pass at most one.")
 			os.Exit(1)
 		}
 		cfg, err := resolveConfig(configPath, gold, cmd.Flags().Changed("gold"), 0, false, nil)
@@ -69,15 +79,17 @@ func newBacktestCmd() *cobra.Command {
 				}
 				ids = append(ids, id)
 			}
-			res, err = backtest.RunDBItems(context.Background(), cfg, ids, endTSPtr, trace, relativeTouch, ranked)
+			res, err = backtest.RunDBItems(context.Background(), cfg, ids, endTSPtr, trace, relativeTouch, wideGrid, ranked)
 		} else if ranked {
 			if src != backtest.SourceDB {
 				fmt.Fprintln(os.Stderr, "--ranked currently requires --source db")
 				os.Exit(1)
 			}
-			res, err = backtest.RunDBRanked(context.Background(), cfg, topN, endTSPtr, trace, relativeTouch)
+			res, err = backtest.RunDBRanked(context.Background(), cfg, topN, endTSPtr, trace, relativeTouch, wideGrid)
 		} else if relativeTouch {
 			res, err = backtest.RunRelativeTouch(context.Background(), cfg, src, topN, endTSPtr, trace)
+		} else if wideGrid {
+			res, err = backtest.RunWideGrid(context.Background(), cfg, src, topN, endTSPtr, trace)
 		} else {
 			res, err = backtest.Run(context.Background(), cfg, src, topN, endTSPtr, trace)
 		}

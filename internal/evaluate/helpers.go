@@ -213,6 +213,49 @@ func median(vals []float64) float64 {
 	return (sorted[n/2-1] + sorted[n/2]) / 2.0
 }
 
+// spreadPlan is one integer (buy, sell) candidate spreadPlans derived from
+// a single SpreadAlphas fraction.
+type spreadPlan struct {
+	Buy, Sell int
+	Alpha     float64
+}
+
+// spreadPlans derives SpreadAlphas' price levels around the item's own
+// bid-ask spread. bidRef and askRef are the median (q=0.5) cleaned bid/ask
+// levels — cleanLevel is reused for BOTH anchors rather than re-derived,
+// so the wide grid is priced by the same quoter QGrid uses, anchored
+// differently, not a second quoting mechanism.
+//
+// Returns no plans when either anchor is missing (the side has no cleaned
+// buckets at all — cleanLevel returns nil) or when the spread is <= 0 (a
+// crossed or zero-width book has nothing to search around). A returned
+// plan's Buy < Sell is NOT guaranteed — see the SpreadAlphas doc comment
+// for why the levels can round onto each other or cross, and for why the
+// net > 0 screen, not the alpha cap, is what actually removes a bad one.
+// These diagonal plans are also not priced directly; candidatePlans folds
+// their Buy/Sell into a level union it crosses with QGrid's own levels —
+// see candidatePlans.
+func spreadPlans(sClean series.MarketSeries, now float64) []spreadPlan {
+	bidRef := cleanLevel(sClean, now, 0.5, series.Bid)
+	askRef := cleanLevel(sClean, now, 0.5, series.Ask)
+	if bidRef == nil || askRef == nil {
+		return nil
+	}
+	spread := *askRef - *bidRef
+	if spread <= 0 {
+		return nil
+	}
+	plans := make([]spreadPlan, 0, len(SpreadAlphas))
+	for _, a := range SpreadAlphas {
+		plans = append(plans, spreadPlan{
+			Buy:   int(math.Round(*bidRef + a*spread)),
+			Sell:  int(math.Round(*askRef - a*spread)),
+			Alpha: a,
+		})
+	}
+	return plans
+}
+
 // --- explain detail-string formatting -----------------------------------
 //
 // A handful of Check.Detail strings embed a bare code constant. Those

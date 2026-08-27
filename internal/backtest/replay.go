@@ -118,7 +118,12 @@ func meanBool(xs []bool) float64 {
 // iteration order determines which candidates still get a slot once a
 // cycle's n_slots/budget is exhausted, so it is a load-bearing input, not
 // an implementation detail.
-func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, note string, relativeTouch, rankByScore bool) (*Result, error) {
+//
+// relativeTouch and wideGrid are two independent experiment seams into
+// evaluate (EvaluateRelativeTouch / EvaluateWideGrid); callers are expected
+// to enforce that at most one is set (see cmd/flip/backtest.go) since this
+// function itself just checks relativeTouch first.
+func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, note string, relativeTouch, wideGrid, rankByScore bool) (*Result, error) {
 	horizonS := int64(cfg.HorizonHours * 3600)
 	lookbackS := int64(evaluate.LookbackHours * 3600)
 	sellWindowS := int64(cfg.SellWindowHours * 3600)
@@ -199,6 +204,8 @@ func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, no
 			ev := evaluate.Evaluate(it.Meta, s5m, s1h, nil, cfg, float64(t0))
 			if relativeTouch {
 				ev = evaluate.EvaluateRelativeTouch(it.Meta, s5m, s1h, nil, cfg, float64(t0))
+			} else if wideGrid {
+				ev = evaluate.EvaluateWideGrid(it.Meta, s5m, s1h, nil, cfg, float64(t0))
 			}
 			if ev.Rejected() != nil || ev.Best == nil {
 				continue

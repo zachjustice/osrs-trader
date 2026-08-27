@@ -148,7 +148,7 @@ func (e *InsufficientDataError) Error() string { return e.msg }
 // edge's job, not this package's.
 func Run(ctx context.Context, cfg *config.Config, source Source, topN int, endTS *int64, trace bool) (*Result, error) {
 	if source == SourceDB {
-		return runDB(ctx, cfg, topN, endTS, trace, false, nil, false)
+		return runDB(ctx, cfg, topN, endTS, trace, false, false, nil, false)
 	}
 	return runAPI(ctx, cfg, topN, endTS, trace)
 }
@@ -159,20 +159,31 @@ func Run(ctx context.Context, cfg *config.Config, source Source, topN int, endTS
 // Run until replay evidence justifies a semantic change.
 func RunRelativeTouch(ctx context.Context, cfg *config.Config, source Source, topN int, endTS *int64, trace bool) (*Result, error) {
 	if source == SourceDB {
-		return runDB(ctx, cfg, topN, endTS, trace, true, nil, false)
+		return runDB(ctx, cfg, topN, endTS, trace, true, false, nil, false)
 	}
 	return nil, &InsufficientDataError{"Relative-touch replay currently requires --source db."}
+}
+
+// RunWideGrid is Run's controlled experiment variant for the wide,
+// spread-anchored price grid (see evaluate.EvaluateWideGrid). It is a
+// separate seam from RunRelativeTouch into the same evaluate package, not
+// composable with it -- see cmd/flip/backtest.go's --wide-grid handling.
+func RunWideGrid(ctx context.Context, cfg *config.Config, source Source, topN int, endTS *int64, trace bool) (*Result, error) {
+	if source == SourceDB {
+		return runDB(ctx, cfg, topN, endTS, trace, false, true, nil, false)
+	}
+	return nil, &InsufficientDataError{"Wide-grid replay currently requires --source db."}
 }
 
 // RunDBItems replays a supplied DB item universe instead of selecting the
 // most-liquid rows. It exists for controlled, stratified experiments; normal
 // backtests should use Run so their universe remains volume-selected.
-func RunDBItems(ctx context.Context, cfg *config.Config, itemIDs []int64, endTS *int64, trace, relativeTouch, rankByScore bool) (*Result, error) {
-	return runDB(ctx, cfg, len(itemIDs), endTS, trace, relativeTouch, itemIDs, rankByScore)
+func RunDBItems(ctx context.Context, cfg *config.Config, itemIDs []int64, endTS *int64, trace, relativeTouch, wideGrid, rankByScore bool) (*Result, error) {
+	return runDB(ctx, cfg, len(itemIDs), endTS, trace, relativeTouch, wideGrid, itemIDs, rankByScore)
 }
 
 // RunDBRanked runs the controlled experiment with each cycle's candidates
 // sorted by the strategy's gp/slot-hr score before slots and gold are spent.
-func RunDBRanked(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trace, relativeTouch bool) (*Result, error) {
-	return runDB(ctx, cfg, topN, endTS, trace, relativeTouch, nil, true)
+func RunDBRanked(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trace, relativeTouch, wideGrid bool) (*Result, error) {
+	return runDB(ctx, cfg, topN, endTS, trace, relativeTouch, wideGrid, nil, true)
 }

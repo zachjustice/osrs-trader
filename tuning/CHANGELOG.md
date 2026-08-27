@@ -19,6 +19,71 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-08-27 — NOT SHIPPED: wider price grid (`--wide-grid`, default off)
+
+Read this before attempting price-level work again. Nothing in the default
+path changed; this entry exists so the negative result is not re-discovered.
+
+Design: `plans/price-grid.md`. Evidence and outcome: `plans/price-grid-log.md`.
+Reproduce in one command: `flip backtest --source db --wide-grid`.
+
+Trigger: `QGrid`'s five quantiles are taken from an item's own traded-price
+series, which is a 5-minute volume-weighted CENTROID whose dispersion is far
+smaller than the bid-ask spread. So the price search explores a small minority
+of the spread, and for a large share of items it collapses to ONE integer —
+no price search at all. Law rune's five q points are all 124; the grid cannot
+express "bid 125", and on a 124gp item with a 2gp margin that is the whole
+decision.
+
+Built: spread-anchored levels (`SpreadAlphas`) unioned with `QGrid`, paired by
+CROSS PRODUCT over the union of both grids' levels, behind
+`evaluate.EvaluateWideGrid` and `--wide-grid`, default off.
+
+(The first cut paired levels diagonally and was nearly inert: that spends the
+same fraction of the spread on both legs at once, leaving margin
+`spread*(1-2a)`, which after rounding and tax is almost always <= 0. Law rune
+produced nothing tradable. Three independent checks found it. The cross product
+is the fix and it works — Demon tear moved buy 267 -> 269 with the sell
+unchanged, which the diagonal could not express.)
+
+Result: **the mechanism works and loses money.** 3 of 20 chosen shortlist plans
+came from the new levels, so the "grid widens but is never used" failure did
+NOT occur. But `backtest --source db` — a VALID instrument here, price
+selection with a grader exogenous to it, unlike a capture change — is negative
+and stable across three windows:
+
+    end-ts        GP/cycle off -> on       delta
+    1787799000    84,557 -> 72,528        -14.2%
+    1787600000    86,118 -> 74,782        -13.2%
+    1787400000    96,910 -> 81,497        -15.9%
+
+Profitable cycles 90% -> 85%; max drawdown 16% worse.
+
+The widened shortlist's summed score ROSE +7.1%. That is not evidence: an
+argmax over a superset can only be >= the argmax over the subset, so a score
+gain is guaranteed by construction. It measures the search, not the market.
+Do not accept a score improvement as validation of a search-space change.
+
+Why it loses: touch and fill did not degrade (predicted buy touch 94% -> 95%,
+realized 90% -> 91%, qty filled flat at 65%). The model is right about whether
+the aggressive prices fill and wrong about what they are worth — it buys
+higher, fills as well, and gives up more margin than it gains in volume. The
+volume gradient it optimises against comes from `avg_low <= L` counting a WHOLE
+bucket, so one gp flips entire buckets from zero to full: an artifact of where
+the 5m centroid falls, not real accessible depth.
+
+Do not retune `SpreadAlphas`. The alphas are not the defect; the volume term
+they are optimised against is.
+
+Standing finding: two independent changes have now failed on the same wall —
+the rejected capture ramp (`queue-priority-ramp` @ 27465ea) tried to grade
+WITHIN a price level, this tried to search ACROSS price levels. Both were
+defeated by the 5m centroid feed not carrying sub-bucket price structure. The
+next attempt in this area should target the MEASUREMENT, not the search and not
+the scoring.
+
+---
+
 ## 2026-08-27 — SHIPPED: build the ruler, then split the queue share (semantics 11 → 12)
 
 Trigger: operator asked to make `QueueShare` price-sensitive — "with a

@@ -10,21 +10,163 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/taxes"
 )
 
-// quoteAt prices one plan at q. Levels are computed on CLEANED data; fill
-// probabilities on RAW data (divergence #1, package doc comment). Returns
-// nil if either side has no cleaned level, or if net_unit <= 0 after tax.
-func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, q float64, cfg *config.Config, now float64, relativeTouch bool) *Quote {
-	buyF := cleanLevel(s5mClean, now, q, series.Bid)
-	sellF := cleanLevel(s5mClean, now, 1-q, series.Ask)
-	if buyF == nil || sellF == nil {
-		return nil
+// crossScreen is candidatePlans' pre-estimator affordability check for a
+// crossed (buy, sell) pair: the same net_unit > 0 condition quoteAt applies
+// after tax (see quoteAt's `net <= 0` early return), evaluated here in pure
+// integer arithmetic so a pair that was always going to be discarded never
+// reaches a series/estimator call. Reuses taxes.GeTaxDefault rather than
+// reimplementing the tax rule — see the SpreadAlphas doc comment for the
+// measured effect of running this before the cross product.
+func crossScreen(buy, sell int, itemID int64) bool {
+	tax := taxes.GeTaxDefault(sell, int(itemID))
+	return sell-tax-buy > 0
+}
+
+// pricePlan is one integer (Buy, Sell) candidate for quoteAt to price,
+// carrying the provenance (candidatePlans's dedup decision) that becomes
+// the priced Quote's Q/Source/SpreadAlpha. quoteAt no longer derives Buy/
+// Sell itself — a spread-anchored plan's levels come from spreadPlans, not
+// from cleanLevel at a q — so candidatePlans is the one place that does.
+type pricePlan struct {
+	Buy, Sell   int
+	Q           float64
+	Source      PlanSource
+	SpreadAlpha float64
+}
+
+// candidatePlans builds the set of integer (Buy, Sell) plans evaluate
+// prices, in a fixed, deterministic order: QGrid's quantile plans first, in
+// QGrid order (unchanged — this is the default-off invariant), then — only
+// when wideGrid is set — the CROSS PRODUCT of the union of both grids'
+// price LEVELS, over every (buy, sell) combination not already produced.
+//
+// It is a cross product, not a diagonal pairing (buy_k with sell_k, same
+// k), because a diagonal pairing cannot express "aggressive on one leg,
+// passive on the other" — and that trade is the entire point of a wider
+// grid. Diagonal pairing spends the same fraction of the spread on BOTH
+// legs at once, so its margin is spread*(1-2*a): at SpreadAlphas' widest
+// alpha (0.45) that is 10% of the spread, which after integer rounding and
+// GE tax is negative or zero for most items, so the aggressive end of the
+// old diagonal grid discarded itself. Measured on 214 items with a positive
+// spread, counting plans that survive the net>0 screen below: 1.94
+// tradable plans/item diagonally, 5.55 by cross product.
+//
+// The two legs are already priced independently everywhere else in this
+// package — separate fill models over separate conditioning populations
+// (estimators.FillCurve on the buy leg's startGrid, estimators.
+// SellFillCurve on RoundTrip's conditioning set), whose measured depth
+// differs by a median factor of ~0.61. Pairing the legs diagonally was the
+// anomaly, not the cross product.
+//
+// The union, not two independent grids, is what keeps this affordable: a
+// spread level that happens to equal a quantile level (the common case on
+// a thin item — see SpreadAlphas) contributes exactly one entry to the
+// level set, not two, so the cross product does not double-count it.
+//
+// Before pricing any pair, crossScreen applies the SAME net_unit > 0
+// condition quoteAt applies after tax, in pure integer arithmetic. This
+// changes no outcome — a pair that fails it would have been discarded by
+// quoteAt regardless — it only avoids paying for the estimator work on
+// plans that were always going to be discarded. Measured on the same
+// panel: median ~14 priced plans/item after the screen, versus a naive
+// (unscreened) cross product's up to 81 (9 levels x 9 levels).
+//
+// A quantile plan's levels truncate the cleaned/VWAP float level to int
+// (truncation, not rounding, is INTENTIONAL: both levels are always >= 0,
+// so Go's truncating int() conversion is the right operation here). A
+// spread plan's levels round instead — see spreadPlans.
+//
+// Dedup is on the integer (Buy, Sell) pair, not on Q/alpha: a crossed pair
+// that lands on a pair a quantile plan already produced is priced ONCE and
+// keeps the quantile provenance, since the quantile plan is the incumbent
+// — that is what makes the wide grid free on the items that don't need it
+// (see SpreadAlphas). Quantile plans are never deduped against EACH OTHER,
+// even when two q's collapse to the same integers: pricing both is exactly
+// what the pre-wide-grid code did, so with wideGrid false this returns
+// EXACTLY QGrid's plans, in QGrid's order — the default-off invariant this
+// change must never move.
+//
+// A crossed plan that happens to reproduce one of spreadPlans' own diagonal
+// pairs keeps that pair's alpha (Source PlanSpread, SpreadAlpha set); every
+// other crossed pair is genuinely off-diagonal, has no single fraction-of-
+// spread that describes it (its buy and sell levels can come from different
+// q's, different alphas, or one of each), and is tagged Source PlanSpread
+// with SpreadAlpha left at its uninformative zero value — PlanSource still
+// distinguishes only "QGrid's own diagonal plans" from "everything the
+// wide-grid experiment added", which is the distinction PlanSource's own
+// doc comment already draws.
+func candidatePlans(sClean series.MarketSeries, now float64, itemID int64, wideGrid bool) []pricePlan {
+	var plans []pricePlan
+	seen := make(map[[2]int]bool, len(QGrid))
+	var buyLevels, sellLevels []int
+	buySeen := make(map[int]bool, len(QGrid)+len(SpreadAlphas))
+	sellSeen := make(map[int]bool, len(QGrid)+len(SpreadAlphas))
+	addBuyLevel := func(v int) {
+		if !buySeen[v] {
+			buySeen[v] = true
+			buyLevels = append(buyLevels, v)
+		}
 	}
-	// OSRS prices are integers; truncate the cleaned/VWAP float level to
-	// int. Truncation (not rounding) is INTENTIONAL: both levels are
-	// always >= 0, so Go's truncating int() conversion is the right
-	// operation here.
-	buy := int(*buyF)
-	sell := int(*sellF)
+	addSellLevel := func(v int) {
+		if !sellSeen[v] {
+			sellSeen[v] = true
+			sellLevels = append(sellLevels, v)
+		}
+	}
+	for _, q := range QGrid {
+		buyF := cleanLevel(sClean, now, q, series.Bid)
+		sellF := cleanLevel(sClean, now, 1-q, series.Ask)
+		if buyF == nil || sellF == nil {
+			continue
+		}
+		buy, sell := int(*buyF), int(*sellF)
+		seen[[2]int{buy, sell}] = true
+		plans = append(plans, pricePlan{Buy: buy, Sell: sell, Q: q, Source: PlanQuantile})
+		if wideGrid {
+			addBuyLevel(buy)
+			addSellLevel(sell)
+		}
+	}
+	if !wideGrid {
+		return plans
+	}
+
+	// alphaAt records the SpreadAlphas fraction of any pair that exactly
+	// reproduces one of spreadPlans' own diagonal (buy_k, sell_k) plans, so
+	// that specific, meaningful pair keeps its alpha once it is crossed back
+	// in below — everything else the cross product adds has no single
+	// fraction to report.
+	alphaAt := make(map[[2]int]float64)
+	for _, sp := range spreadPlans(sClean, now) {
+		addBuyLevel(sp.Buy)
+		addSellLevel(sp.Sell)
+		alphaAt[[2]int{sp.Buy, sp.Sell}] = sp.Alpha
+	}
+
+	for _, buy := range buyLevels {
+		for _, sell := range sellLevels {
+			key := [2]int{buy, sell}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if !crossScreen(buy, sell, itemID) {
+				continue
+			}
+			alpha := alphaAt[key]
+			plans = append(plans, pricePlan{Buy: buy, Sell: sell, Source: PlanSpread, SpreadAlpha: alpha})
+		}
+	}
+	return plans
+}
+
+// quoteAt prices one plan. Levels come from the plan (already cleaned
+// integers, see candidatePlans); fill probabilities from RAW data
+// (divergence #1, package doc comment). Returns nil if net_unit <= 0 after
+// tax.
+func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, p pricePlan, cfg *config.Config, now float64, relativeTouch bool) *Quote {
+	buy := p.Buy
+	sell := p.Sell
 	tax := taxes.GeTaxDefault(sell, int(item.ID))
 	net := sell - tax - buy
 	if net <= 0 {
@@ -89,7 +231,8 @@ func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, q fl
 	// size, so the search scores candidate sizes with the shipped
 	// Quote.Score() rather than a formula standing in for it.
 	base := Quote{
-		Q: q, Buy: buy, Sell: sell, NetUnit: float64(net),
+		Q: p.Q, Source: p.Source, SpreadAlpha: p.SpreadAlpha,
+		Buy: buy, Sell: sell, NetUnit: float64(net),
 		PBuy: pBuy, BuyWaitH: buyTouch.WaitH, RT: rt,
 		HorizonH: cfg.HorizonHours, SellWindowH: sellWindowH,
 		Fill: curve.Ladder(), SellFill: sellCurve.Ladder(),
@@ -195,7 +338,7 @@ func driftPerHorizon(s1hRaw series.MarketSeries, cfg *config.Config, now float64
 // (staleness runs, and FAILS for LatestMissing()). now is unix seconds;
 // pass clock.Now().
 func Evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64) Evaluation {
-	return evaluate(item, s5m, s1h, latest, cfg, now, false)
+	return evaluate(item, s5m, s1h, latest, cfg, now, false, false)
 }
 
 // EvaluateRelativeTouch runs the normal evaluation pipeline but estimates
@@ -203,10 +346,20 @@ func Evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 // starting price. It is an experiment-only entry point: callers can replay
 // its ranking against Evaluate without changing the live strategy.
 func EvaluateRelativeTouch(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64) Evaluation {
-	return evaluate(item, s5m, s1h, latest, cfg, now, true)
+	return evaluate(item, s5m, s1h, latest, cfg, now, true, false)
 }
 
-func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64, relativeTouch bool) Evaluation {
+// EvaluateWideGrid runs the normal evaluation pipeline but prices each item
+// over the wide plan grid — QGrid unioned with SpreadAlphas, deduplicated
+// on the integer (Buy, Sell) pair (candidatePlans) — instead of QGrid
+// alone. It is an experiment-only entry point, mirroring
+// EvaluateRelativeTouch's seam exactly: callers can replay its ranking
+// against Evaluate without changing the live strategy.
+func EvaluateWideGrid(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64) Evaluation {
+	return evaluate(item, s5m, s1h, latest, cfg, now, false, true)
+}
+
+func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64, relativeTouch, wideGrid bool) Evaluation {
 	// Lookback-slice the 5m series to the estimation window (matches the
 	// reference's clean_series windowing: buckets with ts >= now -
 	// lookback*3600).
@@ -225,11 +378,12 @@ func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 	hl, ouSrc := ouHalfLife(s5mClean, s1hClean)
 	drift := driftPerHorizon(s1h, cfg, now)
 
-	// Price the q grid (best = argmax score over q that yields net_unit >
-	// 0).
+	// Price the plan grid (best = argmax score over plans that yield
+	// net_unit > 0). candidatePlans returns exactly QGrid's plans, in
+	// QGrid's order, when wideGrid is false.
 	var best *Quote
-	for _, q := range QGrid {
-		quote := quoteAt(item, s5mWin, s5mClean, s1hClean, q, cfg, now, relativeTouch)
+	for _, p := range candidatePlans(s5mClean, now, item.ID, wideGrid) {
+		quote := quoteAt(item, s5mWin, s5mClean, s1hClean, p, cfg, now, relativeTouch)
 		if quote == nil {
 			continue
 		}

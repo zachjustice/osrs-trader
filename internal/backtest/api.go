@@ -180,5 +180,5 @@ func runAPI(ctx context.Context, cfg *config.Config, topN int, endTS *int64, tra
 		})
 	}
 
-	return replay(items, cfg, endTS, trace, apiNote, false, false)
+	return replay(items, cfg, endTS, trace, apiNote, false, false, false)
 }

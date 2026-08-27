@@ -34,7 +34,7 @@ type cliHooks struct {
 }
 
 func (h *cliHooks) RunPipeline(ctx context.Context, remainingGold int64, remainingSlots int, recentBuys map[int64]int64) ([]evaluate.Evaluation, []evaluate.Pick, error) {
-	res, err := runPipeline(ctx, h.cfg, nil, &remainingGold, &remainingSlots, recentBuys)
+	res, err := runPipeline(ctx, h.cfg, nil, &remainingGold, &remainingSlots, recentBuys, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -50,7 +50,7 @@ func (h *cliHooks) LiveRemaining(ctx context.Context) (int64, int, tlweb.LiveRem
 }
 
 func (h *cliHooks) EvaluateItem(ctx context.Context, query string) (*evaluate.Evaluation, error) {
-	return evaluateItem(ctx, h.cfg, query)
+	return evaluateItem(ctx, h.cfg, query, false)
 }
 
 func newWebCmd() *cobra.Command {

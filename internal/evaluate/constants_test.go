@@ -10,6 +10,7 @@ import "testing"
 type constantsFixture struct {
 	LookbackHours            float64   `json:"LOOKBACK_HOURS"`
 	QGrid                    []float64 `json:"Q_GRID"`
+	SpreadAlphas             []float64 `json:"SPREAD_ALPHAS"`
 	LevelHalfLifeH           float64   `json:"LEVEL_HALF_LIFE_H"`
 	VolumeHalfLifeH          float64   `json:"VOLUME_HALF_LIFE_H"`
 	VolumeQuantile           float64   `json:"VOLUME_QUANTILE"`
@@ -90,5 +91,15 @@ func TestConstantsPinned(t *testing.T) {
 	}
 	for i := range QGrid {
 		assertAlmostEqual(t, "QGrid[%d]", QGrid[i], want.QGrid[i], epsArith)
+	}
+
+	// SpreadAlphas is pinned for exactly the reason QGrid is: it decides
+	// which prices get scored at all, so a silent drift in it would quietly
+	// reshape every ranking. See its doc comment for the measurement.
+	if len(SpreadAlphas) != len(want.SpreadAlphas) {
+		t.Fatalf("SpreadAlphas length: got %d want %d", len(SpreadAlphas), len(want.SpreadAlphas))
+	}
+	for i := range SpreadAlphas {
+		assertAlmostEqual(t, "SpreadAlphas[%d]", SpreadAlphas[i], want.SpreadAlphas[i], epsArith)
 	}
 }
