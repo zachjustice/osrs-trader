@@ -1,0 +1,333 @@
+package calibrate
+
+import (
+	"math"
+	"testing"
+
+	"github.com/zachjustice/osrs-trader/internal/store"
+	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
+)
+
+func almostEqual(a, b, eps float64) bool {
+	return math.Abs(a-b) <= eps
+}
+
+// -- Spearman -----------------------------------------------------------
+
+// TestSpearmanHandComputed pins the rank-correlation implementation against
+// a hand-worked example with a tie, computed independently of the code
+// under test: x has a genuine tie at rank (2,3), and the expected value
+// below was derived by the textbook formula (average ranks, then Pearson on
+// the ranks) rather than by running this function and copying its output --
+// a fixture pinned against itself would validate nothing.
+//
+// x = [1, 2, 2, 4]  -> ranks [1, 2.5, 2.5, 4]
+// y = [1, 3, 2, 4]  -> ranks [1, 3,   2,   4]
+// Pearson on those two rank vectors: mean_rx=2.5, mean_ry=2.5
+//
+//	dx = [-1.5, 0, 0, 1.5], dy = [-1.5, 0.5, -0.5, 1.5]
+//	cov = 1.5*1.5 + 0 + 0 + 1.5*1.5 = 4.5
+//	var(rx) = 1.5^2*2 = 4.5, var(ry) = 1.5^2+0.5^2+0.5^2+1.5^2 = 5.0
+//	r = 4.5 / sqrt(4.5*5.0) = 4.5 / sqrt(22.5) = 4.5 / 4.7434... = 0.94868...
+func TestSpearmanHandComputed(t *testing.T) {
+	x := []float64{1, 2, 2, 4}
+	y := []float64{1, 3, 2, 4}
+	want := 4.5 / math.Sqrt(4.5*5.0)
+	got := Spearman(x, y)
+	if !almostEqual(got, want, 1e-9) {
+		t.Errorf("Spearman = %v, want %v", got, want)
+	}
+}
+
+func TestSpearmanPerfectMonotone(t *testing.T) {
+	x := []float64{1, 2, 3, 4, 5}
+	y := []float64{10, 20, 30, 40, 50}
+	if got := Spearman(x, y); !almostEqual(got, 1.0, 1e-9) {
+		t.Errorf("Spearman = %v, want 1.0", got)
+	}
+	// Reversing y should give perfect negative correlation.
+	yRev := []float64{50, 40, 30, 20, 10}
+	if got := Spearman(x, yRev); !almostEqual(got, -1.0, 1e-9) {
+		t.Errorf("Spearman(reversed) = %v, want -1.0", got)
+	}
+}
+
+func TestSpearmanDegenerateInputs(t *testing.T) {
+	if got := Spearman([]float64{1}, []float64{1}); got != 0 {
+		t.Errorf("single point: got %v, want 0", got)
+	}
+	if got := Spearman([]float64{1, 2}, []float64{1}); got != 0 {
+		t.Errorf("mismatched lengths: got %v, want 0", got)
+	}
+	if got := Spearman([]float64{5, 5, 5}, []float64{1, 2, 3}); got != 0 {
+		t.Errorf("zero-variance x: got %v, want 0", got)
+	}
+}
+
+// -- floorToBucket / window flooring -------------------------------------
+
+// TestFloorToBucketFloorsDownNotNearest confirms flooring, not rounding --
+// a window endpoint mid-bucket must fall back to the START of its own
+// bucket, never forward into the next one, or touchedVolume would silently
+// exclude the bucket a same-bucket offer actually posted/closed in. This is
+// exactly the bug the task called out: a literal BETWEEN posted AND
+// completed with no flooring misses the containing bucket when an offer
+// opens and closes inside one 5-minute window.
+func TestFloorToBucketFloorsDownNotNearest(t *testing.T) {
+	cases := []struct {
+		ts   int64
+		want int64
+	}{
+		{1785972300, 1785972300}, // already on the grid
+		{1785972301, 1785972300}, // 1s past a boundary floors back to it
+		{1785972599, 1785972300}, // 1s before the next boundary still floors back
+		{1785972600, 1785972600}, // exactly the next boundary
+	}
+	for _, c := range cases {
+		if got := floorToBucket(c.ts); got != c.want {
+			t.Errorf("floorToBucket(%d) = %d, want %d", c.ts, got, c.want)
+		}
+	}
+}
+
+// TestSameBucketOfferIsCounted is the concrete regression this flooring
+// guards: an offer posted and closed inside a single 5-minute bucket (the
+// common case for a terminal-sized order) must still see that bucket's
+// volume in touchedVolume, using the window this package actually builds
+// (floorToBucket on both ends), not a naive BETWEEN.
+func TestSameBucketOfferIsCounted(t *testing.T) {
+	bucketStart := int64(1785972300) // on the grid
+	posted := bucketStart + 90       // mid-bucket
+	horizonSeconds := int64(60)      // window closes before the NEXT bucket, still same 5m bucket as posted
+
+	windowStart := floorToBucket(posted)
+	windowEnd := floorToBucket(posted + horizonSeconds)
+	if windowEnd <= windowStart {
+		windowEnd = windowStart + store.BucketSeconds
+	}
+	if windowStart != bucketStart {
+		t.Fatalf("windowStart = %d, want %d", windowStart, bucketStart)
+	}
+
+	price := 100.0
+	pts := []store.SeriesPoint{
+		{Timestamp: bucketStart, AvgLowPrice: ptrI(95), LowPriceVolume: 500},
+	}
+	v := touchedVolume(pts, windowStart, windowEnd, price, true)
+	if v != 500 {
+		t.Errorf("touchedVolume = %v, want 500 (same-bucket offer must see its own bucket)", v)
+	}
+}
+
+func ptrI(v int64) *int64 { return &v }
+
+// -- classifyOffer: clean vs. censored split -----------------------------
+
+func mkOffer(itemID int64, isBuy bool, price, qtyFilled, qtyTotal int64, postedS int64, completedS *int64) offers.OfferRow {
+	postedMs := postedS * 1000
+	rec := offers.OfferRecord{
+		ItemID: itemID, IsBuy: isBuy, Price: price,
+		QtyFilled: qtyFilled, QtyTotal: qtyTotal, PostedAtMs: &postedMs,
+	}
+	if completedS != nil {
+		cMs := *completedS * 1000
+		rec.CompletedAtMs = &cMs
+	}
+	return offers.OfferRow{OfferRecord: rec}
+}
+
+func seriesFullyPresent(start, end int64, low, high int64, lowVol, highVol int64) []store.SeriesPoint {
+	var out []store.SeriesPoint
+	for ts := start; ts < end; ts += store.BucketSeconds {
+		out = append(out, store.SeriesPoint{
+			Timestamp: ts, AvgLowPrice: ptrI(low), AvgHighPrice: ptrI(high),
+			LowPriceVolume: lowVol, HighPriceVolume: highVol,
+		})
+	}
+	return out
+}
+
+func TestClassifyOfferCleanVsCensored(t *testing.T) {
+	const horizonSeconds = 3600 // 1h window
+	posted := int64(1785972300)
+	pts := seriesFullyPresent(posted-3600, posted+2*horizonSeconds, 90, 110, 1000, 1000)
+
+	t.Run("clean: completed inside the window", func(t *testing.T) {
+		completed := posted + 1800 // 30m in, inside the 1h window
+		o := mkOffer(1, true, 100, 50, 100, posted, &completed)
+		c := classifyOffer(o, pts, horizonSeconds, nil)
+		if c.reason != "" {
+			t.Fatalf("unexpected discard reason %q", c.reason)
+		}
+		if c.censored {
+			t.Errorf("expected clean, got censored")
+		}
+	})
+
+	t.Run("censored: lifetime exceeds the window", func(t *testing.T) {
+		completed := posted + 2*horizonSeconds // 2h, outran the 1h window
+		o := mkOffer(1, true, 100, 50, 100, posted, &completed)
+		c := classifyOffer(o, pts, horizonSeconds, nil)
+		if c.reason != "" {
+			t.Fatalf("unexpected discard reason %q", c.reason)
+		}
+		if !c.censored {
+			t.Errorf("expected censored (lifetime > window)")
+		}
+		if !c.hasLifetime {
+			t.Errorf("expected hasLifetime true when CompletedAtMs is present")
+		}
+	})
+
+	t.Run("censored: still open, no completed timestamp", func(t *testing.T) {
+		o := mkOffer(1, true, 100, 50, 100, posted, nil)
+		c := classifyOffer(o, pts, horizonSeconds, nil)
+		if c.reason != "" {
+			t.Fatalf("unexpected discard reason %q", c.reason)
+		}
+		if !c.censored {
+			t.Errorf("expected censored (still open)")
+		}
+		if c.hasLifetime {
+			t.Errorf("expected hasLifetime false with no CompletedAtMs -- no time info to project from")
+		}
+	})
+}
+
+// TestZeroTouchedVolumeDiscarded pins the property the task explicitly
+// calls out: an offer whose window never crosses the offer's own price
+// (V == 0) must be DISCARDED, not scored as pred=0. Scoring it as zero
+// would silently fold a touch-probability failure (the price was never hit
+// at all) into a capture-rate measurement, which is a different question
+// this instrument isn't answering.
+func TestZeroTouchedVolumeDiscarded(t *testing.T) {
+	const horizonSeconds = 3600
+	posted := int64(1785972300)
+	completed := posted + 100
+	// Every bucket's avg_low_price sits ABOVE the buy offer's price, so it
+	// never crosses -- V must come out to 0.
+	pts := seriesFullyPresent(posted, posted+horizonSeconds, 500, 500, 1000, 1000)
+	o := mkOffer(1, true, 100, 10, 100, posted, &completed)
+
+	c := classifyOffer(o, pts, horizonSeconds, nil)
+	if c.reason != ReasonZeroTouchedVolume {
+		t.Fatalf("reason = %q, want %q", c.reason, ReasonZeroTouchedVolume)
+	}
+}
+
+func TestClassifyOfferDiscardReasons(t *testing.T) {
+	const horizonSeconds = 3600
+	posted := int64(1785972300)
+	completed := posted + 100
+	fullPts := seriesFullyPresent(posted-3600, posted+2*horizonSeconds, 90, 110, 1000, 1000)
+
+	t.Run("missing posted_at", func(t *testing.T) {
+		o := mkOffer(1, true, 100, 10, 100, posted, &completed)
+		o.PostedAtMs = nil
+		c := classifyOffer(o, fullPts, horizonSeconds, nil)
+		if c.reason != ReasonMissingPostedAt {
+			t.Errorf("reason = %q, want %q", c.reason, ReasonMissingPostedAt)
+		}
+	})
+
+	t.Run("invalid qty_total", func(t *testing.T) {
+		o := mkOffer(1, true, 100, 10, 0, posted, &completed)
+		c := classifyOffer(o, fullPts, horizonSeconds, nil)
+		if c.reason != ReasonInvalidQty {
+			t.Errorf("reason = %q, want %q", c.reason, ReasonInvalidQty)
+		}
+	})
+
+	t.Run("no market data at all", func(t *testing.T) {
+		o := mkOffer(1, true, 100, 10, 100, posted, &completed)
+		c := classifyOffer(o, nil, horizonSeconds, nil)
+		if c.reason != ReasonNoMarketData {
+			t.Errorf("reason = %q, want %q", c.reason, ReasonNoMarketData)
+		}
+	})
+
+	t.Run("posted outside coverage", func(t *testing.T) {
+		o := mkOffer(1, true, 100, 10, 100, posted, &completed)
+		// Series only covers a range well before the offer was posted.
+		farPts := seriesFullyPresent(posted-100000, posted-90000, 90, 110, 1000, 1000)
+		c := classifyOffer(o, farPts, horizonSeconds, nil)
+		if c.reason != ReasonOutsideCoverage {
+			t.Errorf("reason = %q, want %q", c.reason, ReasonOutsideCoverage)
+		}
+	})
+
+	t.Run("insufficient bucket coverage inside the window", func(t *testing.T) {
+		o := mkOffer(1, true, 100, 10, 100, posted, &completed)
+		// Series brackets the offer (posted is within [min,max]) but has
+		// almost no rows actually inside the offer's own window.
+		sparse := []store.SeriesPoint{
+			{Timestamp: posted - 3600, AvgLowPrice: ptrI(90), LowPriceVolume: 1000},
+			{Timestamp: posted + 2*horizonSeconds, AvgLowPrice: ptrI(90), LowPriceVolume: 1000},
+		}
+		c := classifyOffer(o, sparse, horizonSeconds, nil)
+		if c.reason != ReasonInsufficientCoverage {
+			t.Errorf("reason = %q, want %q", c.reason, ReasonInsufficientCoverage)
+		}
+	})
+
+	t.Run("window exceeds end-ts bound", func(t *testing.T) {
+		o := mkOffer(1, true, 100, 10, 100, posted, &completed)
+		endTS := posted + 10 // far before the window would even close
+		c := classifyOffer(o, fullPts, horizonSeconds, &endTS)
+		if c.reason != ReasonAfterEndTS {
+			t.Errorf("reason = %q, want %q", c.reason, ReasonAfterEndTS)
+		}
+	})
+}
+
+// -- sweepLeg / buildLegResult sanity ------------------------------------
+
+func TestSweepLegMAEAndBiasAtExactCapture(t *testing.T) {
+	// Construct an observation where real is exactly c0*V/qty_total for a
+	// known c0; at c=c0 MAE and Bias should both be ~0, and bias should
+	// flip sign on either side of it for this single-point case.
+	obs := []observation{
+		{itemID: 1, touchedV: 1000, qtyTotal: 200, qtyFilled: 100}, // real=0.5, V/qty=5 -> pred=c*5
+	}
+	sweep, _ := sweepLeg(obs)
+	// c=0.10 -> pred = 0.5 exactly (5*0.10=0.5) -> zero MAE/bias.
+	var at010 *SweepPoint
+	for i := range sweep {
+		if almostEqual(sweep[i].C, 0.10, 1e-9) {
+			at010 = &sweep[i]
+		}
+	}
+	if at010 == nil {
+		t.Fatalf("expected c=0.10 in CandidateRates sweep")
+	}
+	if !almostEqual(at010.MAE, 0, 1e-9) || !almostEqual(at010.Bias, 0, 1e-9) {
+		t.Errorf("at exact-capture c: MAE=%v bias=%v, want both 0", at010.MAE, at010.Bias)
+	}
+	// A larger c should over-predict (positive bias).
+	var at050 *SweepPoint
+	for i := range sweep {
+		if almostEqual(sweep[i].C, 0.50, 1e-9) {
+			at050 = &sweep[i]
+		}
+	}
+	if at050 == nil {
+		t.Fatalf("expected c=0.50 in CandidateRates sweep")
+	}
+	if at050.Bias <= 0 {
+		t.Errorf("expected positive bias at c=0.50 (over-predicts), got %v", at050.Bias)
+	}
+}
+
+func TestSweepLegPredClampedAtOne(t *testing.T) {
+	// touchedV huge relative to qtyTotal, so even a modest c blows pred past
+	// 1 -- MAE must reflect the clamp, not runaway values > 1.
+	obs := []observation{
+		{itemID: 1, touchedV: 100000, qtyTotal: 10, qtyFilled: 10}, // real = 1.0
+	}
+	sweep, _ := sweepLeg(obs)
+	for _, s := range sweep {
+		if s.MAE > 1 || s.MAE < 0 {
+			t.Errorf("c=%v: MAE=%v out of [0,1] -- pred must be clamped to 1", s.C, s.MAE)
+		}
+	}
+}

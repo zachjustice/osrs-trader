@@ -28,6 +28,7 @@ func main() {
 		newExplainCmd(),
 		newCollectCmd(),
 		newGradeCmd(),
+		newCalibrateFillCmd(),
 		newBacktestCmd(),
 		newWebCmd(),
 	)

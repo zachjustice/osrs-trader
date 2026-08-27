@@ -15,8 +15,15 @@ right tool" rule.
   margin gate): the `--source db` backtest **cannot see them** — it bypasses the
   prefilter and drops limit-less items. Use `flip backtest --source api` **and** a
   prefilter admit-set diff.
-- **Sizing / scoring changes** (quantity, floors, ranking): `flip backtest
-  --source db` before/after is valid; compare fill-rate and expected/realized.
+- **Sizing / scoring changes** (quantity, floors, ranking; not fill/capture models):
+  `flip backtest --source db` before/after is valid; compare fill-rate and expected/realized.
+- **Fill / capture model changes** (`QueueShare`, `BuyQueueShare`/`SellQueueShare`,
+  `FillCurve`/`SellFillCurve`): `flip backtest --source db` is **not valid** — replay
+  uses flat `estimators.ReplayFillRate` (0.10) unchanged by capture, so raising capture
+  increases size while fills stay at 10%, causing grades to fall. Use `flip calibrate-fill`
+  to score predicted vs realized fill against operator `ge_offers` history. **Never couple
+  `ReplayFillRate` to model capture**; `internal/estimators` split them deliberately to
+  prevent sizing changes from silently altering backtest results.
 
 ## Workflow
 
