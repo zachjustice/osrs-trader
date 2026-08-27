@@ -13,6 +13,25 @@ import (
 // with simple round numbers instead of fighting Wilson-bound arithmetic.
 var nearCertain = estimators.Estimate{P: 1.0, NEff: 1e12}
 
+// abundantFill is a fill ladder deep enough to supply any order these
+// tests place, so Units() is exactly Qty and CycleProfit is exactly
+// min(limit, FullFlow). The saturation the ladder exists to model is
+// tested against the canonical simulator in internal/estimators; here it
+// would only obscure the allocation arithmetic under test.
+//
+// A Quote needs one of these on BOTH legs. Leaving SellFill zero does not
+// mean "assume it sells" — it means "no conditioning start ever sold", so
+// the whole position marks out and every quote prices as a loss. That is
+// the intended conservative reading of no evidence, and it is why these
+// tests set both ladders explicitly rather than relying on a zero value.
+func abundantFill() estimators.FillLadder {
+	c := make([]float64, estimators.FillLadderPoints)
+	for i := range c {
+		c[i] = 1e9
+	}
+	return estimators.FillLadder{Captured: c}
+}
+
 func passingEval(id, limit int64, best Quote) Evaluation {
 	return Evaluation{
 		Item:   ItemMeta{ID: id, Name: "test item", Limit: limit},
@@ -33,7 +52,7 @@ func TestCapQuoteToBudgetRoundingBoundaries(t *testing.T) {
 	cfg := &config.Config{MinProfitPerSlot: 0}
 	base := Quote{
 		Buy: 100, Sell: 110, NetUnit: 10, Qty: 20, FullFlow: 1000,
-		PBuy: nearCertain, RT: estimators.RoundTripResult{Est: nearCertain}, SlotHours: 1,
+		Fill: abundantFill(), SellFill: abundantFill(), PBuy: nearCertain, RT: estimators.RoundTripResult{Est: nearCertain}, HorizonH: 0.5, SellWindowH: 0.5,
 	}
 	ev := passingEval(1, 1000, base)
 
@@ -122,16 +141,16 @@ func TestAllocateOrdersByScoreAndAppliesGoldCapFirst(t *testing.T) {
 	// the shared budget -- demoted below B once the gold cap applies.
 	evA := passingEval(1, 1_000_000, Quote{
 		Buy: 500, Sell: 600, NetUnit: 100, Qty: 1_000_000, FullFlow: 1_000_000,
-		PBuy: nearCertain, RT: estimators.RoundTripResult{Est: nearCertain}, SlotHours: 1,
+		Fill: abundantFill(), SellFill: abundantFill(), PBuy: nearCertain, RT: estimators.RoundTripResult{Est: nearCertain}, HorizonH: 0.5, SellWindowH: 0.5,
 	})
 	// Item B: cheap and fully affordable within the budget.
 	evB := passingEval(2, 1_000_000, Quote{
 		Buy: 10, Sell: 20, NetUnit: 10, Qty: 1_000_000, FullFlow: 1_000_000,
-		PBuy: nearCertain, RT: estimators.RoundTripResult{Est: nearCertain}, SlotHours: 1,
+		Fill: abundantFill(), SellFill: abundantFill(), PBuy: nearCertain, RT: estimators.RoundTripResult{Est: nearCertain}, HorizonH: 0.5, SellWindowH: 0.5,
 	})
 	// Item C fails its own checks -> must never appear in the output.
 	evC := rejectedEval(3, 100, Quote{Buy: 1, Sell: 2, NetUnit: 1, Qty: 100, FullFlow: 100,
-		PBuy: nearCertain, RT: estimators.RoundTripResult{Est: nearCertain}, SlotHours: 1})
+		Fill: abundantFill(), SellFill: abundantFill(), PBuy: nearCertain, RT: estimators.RoundTripResult{Est: nearCertain}, HorizonH: 0.5, SellWindowH: 0.5})
 	// Item D has no Best at all (evaluate() never found a positive-net quote).
 	evD := Evaluation{Item: ItemMeta{ID: 4, Limit: 100}, Checks: []Check{{Name: "positive_net", Passed: false}}}
 
@@ -140,8 +159,8 @@ func TestAllocateOrdersByScoreAndAppliesGoldCapFirst(t *testing.T) {
 	if len(picks) != 2 {
 		t.Fatalf("got %d picks, want 2 (rejected/no-Best items must be excluded): %+v", len(picks), picks)
 	}
-	// B: budget=1000, buy=10 -> qty=100, EProfit ~ 10*100 = 1000, SlotHours=1 -> Score ~1000.
-	// A: budget=1000, buy=500 -> qty=2,  EProfit ~ 100*2 = 200,  SlotHours=1 -> Score ~200.
+	// B: budget=1000, buy=10 -> qty=100, EProfit ~ 10*100 = 1000, slot hours=1 -> Score ~1000.
+	// A: budget=1000, buy=500 -> qty=2,  EProfit ~ 100*2 = 200,  slot hours=1 -> Score ~200.
 	if picks[0].Eval.Item.ID != 2 {
 		t.Errorf("picks[0]: got item %d, want item 2 (B ranks above A once gold-capped)", picks[0].Eval.Item.ID)
 	}
@@ -157,7 +176,7 @@ func TestAllocateLiveZeroGoldAndZeroSlots(t *testing.T) {
 	cfg := &config.Config{AvailableGold: 50_000_000, MinProfitPerSlot: 0}
 	ev := passingEval(1, 1000, Quote{
 		Buy: 100, Sell: 110, NetUnit: 10, Qty: 100, FullFlow: 1000,
-		PBuy: nearCertain, RT: estimators.RoundTripResult{Est: nearCertain}, SlotHours: 1,
+		Fill: abundantFill(), SellFill: abundantFill(), PBuy: nearCertain, RT: estimators.RoundTripResult{Est: nearCertain}, HorizonH: 0.5, SellWindowH: 0.5,
 	})
 
 	t.Run("zero_remaining_gold_picks_nothing", func(t *testing.T) {
@@ -177,7 +196,7 @@ func TestAllocateLiveZeroGoldAndZeroSlots(t *testing.T) {
 	t.Run("stops_once_slots_exhausted_even_with_gold_left", func(t *testing.T) {
 		ev2 := passingEval(2, 1000, Quote{
 			Buy: 100, Sell: 110, NetUnit: 10, Qty: 100, FullFlow: 1000,
-			PBuy: nearCertain, RT: estimators.RoundTripResult{Est: nearCertain}, SlotHours: 1,
+			Fill: abundantFill(), SellFill: abundantFill(), PBuy: nearCertain, RT: estimators.RoundTripResult{Est: nearCertain}, HorizonH: 0.5, SellWindowH: 0.5,
 		})
 		picks := AllocateLive([]Evaluation{ev, ev2}, cfg, 1_000_000, 1, nil)
 		if len(picks) != 1 {
@@ -200,4 +219,81 @@ func TestAllocateLiveZeroGoldAndZeroSlots(t *testing.T) {
 			t.Errorf("cfg.AvailableGold mutated: got %d want %d", cfg.AvailableGold, before)
 		}
 	})
+}
+
+// TestCapQuoteToBudgetRederivesScore pins the invariant the order-sizing
+// work broke on purpose (plans/order-size-time.md, "The invariant this
+// breaks").
+//
+// EProfit was exactly linear in Qty and SlotHours was Qty-independent, so
+// a budget-capped quote's Score could be reasoned about as the uncapped
+// one scaled down. It cannot any more: a smaller order buys a larger
+// FRACTION of what it asked for and fills faster. This asserts the capped
+// quote's score is what its own fields say it is, and that it is strictly
+// better than the proportional scaling the old invariant would predict.
+func TestCapQuoteToBudgetRederivesScore(t *testing.T) {
+	cfg := &config.Config{MinProfitPerSlot: 0}
+
+	// A fill ladder with real spread, so Units() saturates rather than
+	// tracking Qty one-for-one: half the historical starts supply 200
+	// units, half supply 20.
+	captured := make([]float64, estimators.FillLadderPoints)
+	for i := range captured {
+		if i < len(captured)/2 {
+			captured[i] = 20
+		} else {
+			captured[i] = 200
+		}
+	}
+	fast, slow := 0.25, 1.5
+	base := Quote{
+		Buy: 100, Sell: 130, NetUnit: 25, Qty: 200,
+		Fill: estimators.FillLadder{Captured: captured},
+		// The BUY side is the saturating one under test here; the sell side
+		// is deliberately abundant so it cannot be the binding constraint.
+		SellFill: abundantFill(),
+		PBuy:     nearCertain, RT: estimators.RoundTripResult{Est: nearCertain},
+		HorizonH: 2, SellWindowH: 1,
+		FillH: &slow,
+	}
+	ev := passingEval(1, 1000, base)
+
+	// Budget for 20 units only.
+	out := CapQuoteToBudget(ev, base, 2_000, cfg, nil)
+	if out == nil {
+		t.Fatal("got nil, want a capped quote")
+	}
+	if out.Qty != 20 {
+		t.Fatalf("Qty: got %d want 20", out.Qty)
+	}
+
+	// The capped quote's Score is its own fields' arithmetic, not a cached
+	// or scaled number.
+	if got, want := out.Score(), out.EProfit()/out.SlotHours(); got != want {
+		t.Errorf("Score %v is not EProfit/SlotHours %v", got, want)
+	}
+	// Units saturate: the full order expects less than its 200 units,
+	// while the capped one expects all 20.
+	if base.Units() >= float64(base.Qty) {
+		t.Errorf("fixture is not saturating: 200 units expects %v", base.Units())
+	}
+	if out.Units() != 20 {
+		t.Errorf("capped order expects %v of 20 units, want all of them", out.Units())
+	}
+	// And so the capped score beats the proportional scaling the old
+	// invariant would have predicted.
+	scaled := base.Score() * float64(out.Qty) / float64(base.Qty)
+	if out.Score() <= scaled {
+		t.Errorf("capped score %v did not beat the proportionally scaled %v — "+
+			"the saturation the cap escapes is not showing up", out.Score(), scaled)
+	}
+
+	// The fill TIME is deliberately carried over unchanged from the larger
+	// order, which over-charges the capped one's slot. Pin the direction
+	// so a future change that starts re-deriving it is a visible decision
+	// rather than a silent one.
+	if out.FillH == nil || *out.FillH != slow {
+		t.Errorf("capped quote's FillH = %v, want the original order's %v (conservative)", out.FillH, slow)
+	}
+	_ = fast
 }

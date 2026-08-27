@@ -13,7 +13,9 @@ type constantsFixture struct {
 	LevelHalfLifeH           float64   `json:"LEVEL_HALF_LIFE_H"`
 	VolumeHalfLifeH          float64   `json:"VOLUME_HALF_LIFE_H"`
 	VolumeQuantile           float64   `json:"VOLUME_QUANTILE"`
-	ImpactFreeUnits          float64   `json:"IMPACT_FREE_UNITS"`
+	SizeSearchRatio          float64   `json:"SIZE_SEARCH_RATIO"`
+	SizeSearchMinGain        float64   `json:"SIZE_SEARCH_MIN_GAIN"`
+	SizeSearchOvershoot      float64   `json:"SIZE_SEARCH_OVERSHOOT"`
 	OUSparseMinMids          int       `json:"OU_SPARSE_MIN_MIDS"`
 	MinHourlyVolume          float64   `json:"MIN_HOURLY_VOLUME"`
 	MinHourlyEdgeGP          float64   `json:"MIN_HOURLY_EDGE_GP"`
@@ -34,6 +36,7 @@ type constantsFixture struct {
 	Bucket5mHours            float64   `json:"BUCKET_5M_HOURS"`
 	Bucket5mSeconds          int       `json:"BUCKET_5M_SECONDS"`
 	StuckMarkoutFrac         float64   `json:"STUCK_MARKOUT_FRAC"`
+	PartialMarkoutFrac       float64   `json:"PARTIAL_MARKOUT_FRAC"`
 }
 
 func TestConstantsPinned(t *testing.T) {
@@ -44,7 +47,9 @@ func TestConstantsPinned(t *testing.T) {
 	assertAlmostEqual(t, "LevelHalfLifeH (TRAP)", LevelHalfLifeH, want.LevelHalfLifeH, epsArith)
 	assertAlmostEqual(t, "VolumeHalfLifeH", VolumeHalfLifeH, want.VolumeHalfLifeH, epsArith)
 	assertAlmostEqual(t, "VolumeQuantile", VolumeQuantile, want.VolumeQuantile, epsArith)
-	assertAlmostEqual(t, "ImpactFreeUnits", ImpactFreeUnits, want.ImpactFreeUnits, epsArith)
+	assertAlmostEqual(t, "SizeSearchRatio", SizeSearchRatio, want.SizeSearchRatio, epsArith)
+	assertAlmostEqual(t, "SizeSearchMinGain", SizeSearchMinGain, want.SizeSearchMinGain, epsArith)
+	assertAlmostEqual(t, "SizeSearchOvershoot", SizeSearchOvershoot, want.SizeSearchOvershoot, epsArith)
 	if OUSparseMinMids != want.OUSparseMinMids {
 		t.Errorf("OUSparseMinMids: got %d want %d", OUSparseMinMids, want.OUSparseMinMids)
 	}
@@ -78,6 +83,7 @@ func TestConstantsPinned(t *testing.T) {
 	}
 
 	assertAlmostEqual(t, "StuckMarkoutFrac", StuckMarkoutFrac, want.StuckMarkoutFrac, epsArith)
+	assertAlmostEqual(t, "PartialMarkoutFrac", PartialMarkoutFrac, want.PartialMarkoutFrac, epsArith)
 
 	if len(QGrid) != len(want.QGrid) {
 		t.Fatalf("QGrid length: got %d want %d", len(QGrid), len(want.QGrid))

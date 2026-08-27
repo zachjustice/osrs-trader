@@ -239,7 +239,7 @@ func writeRunCSV(path string, picks []evaluate.Pick) error {
 			formatFloat(math.Round(q.EProfit())),
 			formatFloat(math.Round(q.Score())),
 			holdH,
-			formatFloat(round2(q.SlotHours)),
+			formatFloat(round2(q.SlotHours())),
 			formatFloat(round3(q.PBuy.P)),
 			formatFloat(round3(q.RT.Est.P)),
 			formatFloat(round3(q.PBuy.LCB())),

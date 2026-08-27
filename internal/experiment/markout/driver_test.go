@@ -267,11 +267,11 @@ func TestChargeCalibration(t *testing.T) {
 				continue
 			}
 			n++
-			predStuck += 1 - s.PSellLCB
+			predStuck += 1 - s.PSellLCB()
 			if panel.Status(s) == "buy_only" {
 				realStuck++
 			}
-			predLoss += (1 - s.PSellLCB) * charge.PerUnit(s, false) * float64(s.Qty) * s.PBuyLCB
+			predLoss += (1 - s.PSellLCB()) * charge.PerUnit(s, false) * float64(s.Qty()) * s.PBuyLCB()
 			realLoss += s.MarkPnL
 		}
 	}

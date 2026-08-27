@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
 )
 
 // Split is one fold's three time-ordered, embargoed tick ranges.
@@ -80,17 +81,41 @@ func embargoed(next, prev []Tick, embargoS int64) []Tick {
 }
 
 // realizedSlotHours is how long a selected candidate actually tied up a
-// slot: the buy leg until it filled (or the whole horizon if it never did),
-// then the sell leg until it filled (or the whole sell window if it never
-// did). This is a measurement of what happened, not a prediction, so both
-// arms are charged for their slots on identical terms.
+// slot: the buy leg until the ORDER filled (or the whole horizon if it did
+// not), then the sell leg until the POSITION sold (or the whole sell window
+// if it did not). This is a measurement of what happened, not a prediction,
+// so both arms are charged for their slots on identical terms.
+//
+// Each leg used to be charged at its FIRST trade — TBuyH on the buy side,
+// HoldH on the sell side. That is not when the slot is freed; it is when
+// the slot starts working. The gap is the whole subject of
+// plans/order-size-time.md (buy) and plans/sell-leg-fill.md (sell).
+// Charging it made this harness carry the very defect it was being used to
+// measure, and in the direction that flatters the fix: an arm that traded
+// MORE units would have been credited with the same slot time as one that
+// traded fewer, so any change that sizes up would have looked better than
+// it is.
+//
+// The labels do not carry a completion timestamp — estimators.SimulateFlip
+// reports the first touch and the quantity, not the moment the quantity was
+// reached — so the correction is the coarse one the labels DO support: a
+// leg that did not fully complete held its slot to the operator's deadline
+// and is charged the whole window. A leg that did complete is still charged
+// at its first touch, which under-charges it, so this remains a lower bound
+// on realized occupancy. It is a much tighter one.
+//
+// Both legs are corrected the same way and for the same reason, but they
+// were corrected in DIFFERENT changes, and the ordering matters: a baseline
+// measured on the half-corrected stick is not comparable to one measured on
+// this. Every number in plans/sell-leg-fill-log.md is on this version, and
+// the pre-change baseline there was re-measured on it.
 func realizedSlotHours(s Sample, horizonH, sellWindowH float64) float64 {
 	buyLeg := horizonH
-	if s.YBuy && !math.IsNaN(s.TBuyH) {
+	if s.YBuy && !math.IsNaN(s.TBuyH) && !math.IsNaN(s.BuyFrac) && s.BuyFrac >= 1 {
 		buyLeg = s.TBuyH
 	}
 	sellLeg := sellWindowH
-	if s.YSell && !math.IsNaN(s.HoldH) {
+	if s.YSell && !math.IsNaN(s.HoldH) && !math.IsNaN(s.SellFrac) && s.SellFrac >= 1 {
 		sellLeg = s.HoldH
 	}
 	if !s.YBuy {
@@ -162,7 +187,7 @@ func simulate(byTick map[int64][]Sample, ticks []Tick, rank scorer, nSlots int, 
 			if picked >= nSlots {
 				break
 			}
-			cost := int64(s.Buy) * int64(s.Qty)
+			cost := int64(s.Buy()) * int64(s.Qty())
 			if cost > budget {
 				continue
 			}
@@ -403,26 +428,39 @@ func Simulate(byTick map[int64][]Sample, ticks []Tick, rank func(Sample) float64
 	return simulate(byTick, ticks, rank, cfg.NSlots, cfg.AvailableGold, cfg.HorizonHours, cfg.SellWindowHours)
 }
 
-// WaitOrHorizon is the control's effective buy wait: its measured median,
-// or the whole horizon when it never measured one.
-func WaitOrHorizon(s Sample, horizonH float64) float64 {
-	if !math.IsNaN(s.Feat.WaitH) {
-		return s.Feat.WaitH
-	}
-	return horizonH
+// BaselineScore is the control's gp/slot-hr for a sample. It is the
+// SHIPPED objective, by construction and not by resemblance: it calls
+// evaluate.Quote.Score() on the carried quote and does nothing else.
+//
+// It used to be a hand-written copy of that expression. It drifted, and it
+// could not have done anything else — evaluate changed, the loose fields
+// the copy multiplied together still existed and still had the same names,
+// and nothing failed. The control arm of every comparison run through this
+// harness was then a strategy the tool no longer shipped.
+// TestBaselineScoreIsShippedScore pins the two together.
+func BaselineScore(s Sample) float64 {
+	return s.Quote.Score()
 }
 
-// BaselineScore is the control's own gp/slot-hr for a sample: exactly
-// evaluate.Quote.Score() rebuilt from the recomputed quote, i.e.
-// net * qty * p_buy_lcb * p_sell_lcb / slot_hours.
+// ScoreWithPerUnitDelta is the ONE seam for an arm whose formula the Quote
+// itself cannot express: the shipped objective PLUS an explicit delta in
+// gp per bought unit.
 //
-// Note what this expression does NOT contain: any cost for the case where
-// the buy fills and the sell then does not. That branch contributes zero
-// to the numerator, not a loss — which is the thing internal/experiment/
-// markout exists to test.
-func BaselineScore(s Sample) float64 {
-	if s.SlotHours <= 0 {
+// The rule this enforces is that an arm perturbs the INPUTS, it does not
+// re-implement the objective. An arm that wants different probabilities
+// builds a Quote with different probabilities and calls Score() on it. An
+// arm that wants a per-unit value the Quote has no field for — a different
+// mark-out charge, say — states the difference here as a delta, so a
+// change to the base objective is inherited rather than missed. What no
+// arm gets is a free-hand copy of the arithmetic.
+//
+// delta is applied to the same expected unit count and the same P(buy)
+// lower bound Quote.EProfit uses, over the same slot hours, so the sum is
+// a gp/slot-hr on the control's own terms.
+func ScoreWithPerUnitDelta(q evaluate.Quote, delta float64) float64 {
+	sh := q.SlotHours()
+	if sh <= 0 {
 		return 0
 	}
-	return s.NetUnit * float64(s.Qty) * s.PBuyLCB * s.PSellLCB / s.SlotHours
+	return q.Score() + delta*q.Units()*q.PBuy.LCB()/sh
 }

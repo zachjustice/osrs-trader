@@ -23,7 +23,7 @@ func (b *bucketStat) add(s panel.Sample, slotH float64) {
 	b.sold += s.SoldPnL
 	b.mrk += s.MarkPnL
 	b.slots += slotH
-	b.qty += float64(s.Qty)
+	b.qty += float64(s.Qty())
 	b.bought += float64(s.Bought)
 }
 
@@ -42,7 +42,7 @@ func TestSegmentDiagnosis(t *testing.T) {
 	var flows, margins []float64
 	for _, rows := range byTick {
 		for _, s := range rows {
-			flows = append(flows, s.FullFlow)
+			flows = append(flows, s.FullFlow())
 			margins = append(margins, panel.Margin(s))
 		}
 	}
@@ -55,10 +55,10 @@ func TestSegmentDiagnosis(t *testing.T) {
 		keep func(panel.Sample) bool
 	}{
 		{"high-volume / low-margin", func(s panel.Sample) bool {
-			return s.FullFlow >= flowMed && panel.Margin(s) < marginMed
+			return s.FullFlow() >= flowMed && panel.Margin(s) < marginMed
 		}},
 		{"low-volume / high-margin", func(s panel.Sample) bool {
-			return s.FullFlow < flowMed && panel.Margin(s) >= marginMed
+			return s.FullFlow() < flowMed && panel.Margin(s) >= marginMed
 		}},
 		{"all candidates", func(panel.Sample) bool { return true }},
 	}
@@ -105,7 +105,7 @@ func TestSegmentDiagnosis(t *testing.T) {
 				}
 				stats[st].add(s, slotH)
 				if st == "buy_only" && s.Bought > 0 {
-					adverse = append(adverse, s.MarkPnL/float64(s.Bought)/float64(s.Buy))
+					adverse = append(adverse, s.MarkPnL/float64(s.Bought)/float64(s.Buy()))
 				}
 			}
 		}

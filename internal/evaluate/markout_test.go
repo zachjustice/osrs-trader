@@ -13,9 +13,12 @@ import (
 func markoutQuote() Quote {
 	return Quote{
 		Q: 0.30, Buy: 1000, Sell: 1100, NetUnit: 60, Qty: 50, FullFlow: 400,
-		PBuy:      estimators.Estimate{P: 0.9, NEff: 40},
-		RT:        estimators.RoundTripResult{Est: estimators.Estimate{P: 0.8, NEff: 25}},
-		SlotHours: 2,
+		Fill:        abundantFill(),
+		SellFill:    abundantFill(),
+		PBuy:        estimators.Estimate{P: 0.9, NEff: 40},
+		RT:          estimators.RoundTripResult{Est: estimators.Estimate{P: 0.8, NEff: 25}},
+		HorizonH:    1,
+		SellWindowH: 1,
 	}
 }
 
@@ -131,5 +134,40 @@ func TestMarkoutEProfitCanGoNegative(t *testing.T) {
 	}
 	if got := q.Score(); got >= 0 {
 		t.Errorf("Score: got %v, want negative", got)
+	}
+}
+
+// TestSellValueReducesToTheOldSplit pins the property that makes the
+// sell-leg fill model attributable to DEPTH alone.
+//
+// The sold/stuck split used to be all-or-nothing at p_sell_lcb: the whole
+// position sold, or none of it did. It is now per-unit, over a sell-side
+// fill ladder that saturates. Where that ladder absorbs the whole position
+// the two must agree term for term — so anything the change moves, it moves
+// because the market could not take the position, and not because the
+// arithmetic was reshaped.
+func TestSellValueReducesToTheOldSplit(t *testing.T) {
+	q := markoutQuote() // SellFill is abundantFill(): absorbs any position
+	pSell := q.RT.Est.LCB()
+
+	for _, units := range []float64{1, 7, 50, 400} {
+		old := units * (pSell*q.NetUnit + (1-pSell)*q.MarkPerUnit())
+		if got := q.value(units); math.Abs(got-old) > 1e-9 {
+			t.Errorf("units %.0f: value %v != the old per-unit split %v", units, got, old)
+		}
+	}
+
+	// And where it does NOT absorb the position, the new split must charge
+	// MORE of it to the mark-out — that is the whole point.
+	thin := q
+	thin.SellFill = estimators.FillLadder{Captured: make([]float64, estimators.FillLadderPoints)}
+	for i := range thin.SellFill.Captured {
+		thin.SellFill.Captured[i] = 10 // the market takes 10 units, no more
+	}
+	if got, deep := thin.value(400), q.value(400); got >= deep {
+		t.Errorf("a position the market cannot absorb valued %v, not below the abundant %v", got, deep)
+	}
+	if got := thin.StuckUnits(); got <= 0 {
+		t.Errorf("StuckUnits = %v on a position the market cannot absorb", got)
 	}
 }

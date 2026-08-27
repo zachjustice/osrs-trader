@@ -73,9 +73,9 @@ func TestExportCSV(t *testing.T) {
 	for _, s := range samples {
 		row := []string{
 			fmt.Sprint(s.RunTS), fmt.Sprint(s.ItemID), s.Name, fmt.Sprint(s.Limit),
-			fmt.Sprint(s.Buy), fmt.Sprint(s.Sell), fmt.Sprint(s.Qty),
-			num(s.NetUnit), num(s.FullFlow), num(s.SlotHours),
-			num(s.PBuy), num(s.PBuyLCB), num(s.PSell), num(s.PSellLCB), s.Reject,
+			fmt.Sprint(s.Buy()), fmt.Sprint(s.Sell()), fmt.Sprint(s.Qty()),
+			num(s.NetUnit()), num(s.FullFlow()), num(s.SlotHours()),
+			num(s.PBuy()), num(s.PBuyLCB()), num(s.PSell()), num(s.PSellLCB()), s.Reject,
 		}
 		for _, v := range s.Feat.Values() {
 			row = append(row, num(v))

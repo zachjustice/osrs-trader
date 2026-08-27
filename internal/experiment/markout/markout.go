@@ -6,13 +6,21 @@
 // nothing here may be imported by internal/evaluate unless the experiment
 // passes its pre-registered criteria.
 //
-// The defect it targets is an omitted term, not a bad estimate.
-// evaluate.Quote.EProfit is net*qty*p_buy_lcb*p_sell_lcb: with probability
-// (1 - p_sell_lcb) the flip is stuck and the expression contributes ZERO.
-// SlotHours charges that branch for its time; nothing charges it for
-// money. Over the measured panel that branch is 15.1% of trades and
-// -9.26M gp, and the mark-out is one-sided -- median -2.33% against a p90
-// of exactly +0.00%, the signature of adverse selection rather than noise.
+// The defect it targets was an omitted term, not a bad estimate. When this
+// experiment ran, evaluate.Quote.EProfit was net*qty*p_buy_lcb*p_sell_lcb:
+// with probability (1 - p_sell_lcb) the flip is stuck and the expression
+// contributed ZERO. SlotHours charged that branch for its time; nothing
+// charged it for money. Over the measured panel that branch is 15.1% of
+// trades and -9.26M gp, and the mark-out is one-sided -- median -2.33%
+// against a p90 of exactly +0.00%, the signature of adverse selection
+// rather than noise.
+//
+// The experiment passed and the FLAT charge shipped, as
+// evaluate.StuckMarkoutFrac. So the control this arm is now measured
+// against already carries a mark-out; what remains under test is whether a
+// per-full_flow-quintile estimate beats that flat constant. Charge.Score
+// states its arm as a delta against the shipped charge for exactly that
+// reason -- see its comment.
 package markout
 
 import (
@@ -52,10 +60,10 @@ type Charge struct {
 // stuckFrac is one buy_only row's realized mark-out as a fraction of buy
 // price. Returns false when the row is not a usable observation.
 func stuckFrac(s panel.Sample) (float64, bool) {
-	if panel.Status(s) != "buy_only" || s.Bought <= 0 || s.Buy <= 0 {
+	if panel.Status(s) != "buy_only" || s.Bought <= 0 || s.Buy() <= 0 {
 		return 0, false
 	}
-	return s.MarkPnL / float64(s.Bought) / float64(s.Buy), true
+	return s.MarkPnL / float64(s.Bought) / float64(s.Buy()), true
 }
 
 func medianOf(xs []float64) float64 {
@@ -80,7 +88,7 @@ func medianOf(xs []float64) float64 {
 func FitCharge(train []panel.Sample) Charge {
 	var flows []float64
 	for _, s := range train {
-		flows = append(flows, s.FullFlow)
+		flows = append(flows, s.FullFlow())
 	}
 	sort.Float64s(flows)
 	c := Charge{
@@ -108,7 +116,7 @@ func FitCharge(train []panel.Sample) Charge {
 			continue
 		}
 		all = append(all, f)
-		q := c.quintile(s.FullFlow)
+		q := c.quintile(s.FullFlow())
 		buckets[q] = append(buckets[q], f)
 	}
 	c.Flat = medianOf(all)
@@ -141,24 +149,39 @@ func (c Charge) quintile(flow float64) int {
 func (c Charge) PerUnit(s panel.Sample, byFlow bool) float64 {
 	frac := c.Flat
 	if byFlow {
-		frac = c.ByFlow[c.quintile(s.FullFlow)]
+		frac = c.ByFlow[c.quintile(s.FullFlow())]
 	}
-	return frac * float64(s.Buy)
+	return frac * float64(s.Buy())
 }
 
-// Score is the candidate's gp/slot-hr with the stuck branch charged.
+// Score is the candidate's gp/slot-hr with THIS arm's mark-out charged in
+// place of the shipped one.
 //
-// The completed branch is unchanged from evaluate.Quote.EProfit; the
-// second term is the one the shipped model omits. SlotHours is NOT
-// touched: the stuck branch already pays for its time there, and this
-// experiment tests adding the missing MONEY, not re-timing the leg.
+// It goes through panel.ScoreWithPerUnitDelta — the harness's single seam
+// — rather than rebuilding the objective. The delta is the difference
+// between the fraction this arm fitted and the constant the shipped Quote
+// already charges, weighted by the share of the position that is actually
+// stuck. When the two agree, the delta is zero and this arm IS the control,
+// which is the property a re-implemented copy could never guarantee.
+//
+// The weight is (1 - p_sell_lcb), and since plans/sell-leg-fill.md that
+// means something narrower than it used to. The shipped Quote now charges
+// TWO mark-out rates: StuckMarkoutFrac against a position whose sell price
+// was never reached, and the cheaper PartialMarkoutFrac against inventory
+// left over when it was reached and the depth ran out. This arm fits its
+// fraction on rows that sold NOTHING (see FitCharge/stuck rows), so the
+// population it speaks for is exactly the never-reached branch, and
+// (1 - p_sell_lcb) is exactly that branch's weight. Widening the weight to
+// the whole unsold quantity would apply a fully-stuck estimate to partial
+// leftovers, which is the mistake the second rate exists to correct.
+//
+// Slot hours are NOT touched: the stuck branch already pays for its time
+// there, and this experiment tests the missing MONEY, not a re-timing of
+// the leg. (The re-timings are plans/order-size-time.md phase 4 and
+// plans/sell-leg-fill.md phase 4.)
 func (c Charge) Score(s panel.Sample, byFlow bool) float64 {
-	if s.SlotHours <= 0 {
-		return 0
-	}
-	completed := s.PSellLCB * s.NetUnit
-	stuck := (1 - s.PSellLCB) * c.PerUnit(s, byFlow)
-	return float64(s.Qty) * s.PBuyLCB * (completed + stuck) / s.SlotHours
+	delta := (1 - s.PSellLCB()) * (c.PerUnit(s, byFlow) - s.Quote.MarkPerUnit())
+	return panel.ScoreWithPerUnitDelta(s.Quote, delta)
 }
 
 // Scorer returns the ranking function for one arm.
@@ -211,7 +234,7 @@ func Measure(byTick map[int64][]panel.Sample, arm panel.ArmResult) Mechanism {
 // tested and did not reliably help.
 func ThinExclusion(byTick map[int64][]panel.Sample, flowMed, marginMed float64) map[int64][]panel.Sample {
 	return panel.FilterTicks(byTick, func(s panel.Sample) bool {
-		return !(s.FullFlow < flowMed && panel.Margin(s) >= marginMed)
+		return !(s.FullFlow() < flowMed && panel.Margin(s) >= marginMed)
 	})
 }
 
@@ -240,7 +263,7 @@ func RankShiftByCharge(byTick map[int64][]panel.Sample, ticks []panel.Tick, c Ch
 			pos[s.ItemID] = i
 		}
 		for i, s := range base {
-			q := c.quintile(s.FullFlow)
+			q := c.quintile(s.FullFlow())
 			// Positive means the arm moved it UP the ranking.
 			sums[q] += float64(i - pos[s.ItemID])
 			counts[q]++
