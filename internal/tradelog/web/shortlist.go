@@ -413,8 +413,23 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 	// held up by, or lost to, a journal failure -- see journalScoreRun's own
 	// doc comment for why a failure here is logged and swallowed rather than
 	// surfaced.
-	for _, tier := range tiers {
-		s.journalScoreRun(runIDByTier[tier], tier, passedByTier[tier])
+	//
+	// One journal handle serves every tier: journal.Open runs migrate() on
+	// each call, and a four-tier tick would otherwise pay four
+	// open/migrate/close cycles and, on a connection failure, log four
+	// near-identical lines for one root cause. RecordRun still wraps each
+	// tier's rows in its own transaction, so per-tier atomicity and
+	// per-tier error reporting are unchanged.
+	if len(tiers) > 0 {
+		j, err := journal.Open(s.journalPath)
+		if err != nil {
+			s.logger.Printf("flip web: open journal for scheduler tick: %v", err)
+			return nil
+		}
+		defer j.Close()
+		for _, tier := range tiers {
+			s.journalScoreRun(j, runIDByTier[tier], tier, passedByTier[tier])
+		}
 	}
 	return nil
 }
@@ -445,7 +460,7 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 // RunPipelineTick has already published the shortlist the operator trades
 // from, so a lost journal row costs the improvement loop one data point,
 // never the operator's own advice.
-func (s *Server) journalScoreRun(runID int64, tier int, passed []evaluate.Pick) {
+func (s *Server) journalScoreRun(j *journal.Journal, runID int64, tier int, passed []evaluate.Pick) {
 	if len(passed) == 0 {
 		return
 	}
@@ -490,12 +505,6 @@ func (s *Server) journalScoreRun(runID int64, tier int, passed []evaluate.Pick) 
 		return
 	}
 
-	j, err := journal.Open(s.journalPath)
-	if err != nil {
-		s.logger.Printf("flip web: open journal for scheduler tick run_id=%d: %v", runID, err)
-		return
-	}
-	defer j.Close()
 	if err := j.RecordRun(runID, s.gitSHA, s.semantics, config.ToJSONMap(tierCfg), rows); err != nil {
 		s.logger.Printf("flip web: journal scheduler tick run_id=%d: %v", runID, err)
 	}

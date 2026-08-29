@@ -4,10 +4,13 @@ OSRS Grand Exchange flip research CLI. Outputs a short, ranked shortlist of
 items to flip this cycle with concrete buy/sell prices and quantities.
 Research only — you place every offer by hand. See `PLAN.md` for the model.
 
-The model splits the trade into two windows: a **buy window** (`horizon_hours`,
-default 4 — how long a buy offer sits before you revisit) and a longer **sell
-window** (`sell_window_hours`, default 36 — how long the sell may take after the
-buy fills). It measures the sequential round-trip fill directly (P(buy), then
+The model splits the trade into two windows: a **buy window** (how long a buy
+offer sits before you revisit) and a **sell window** (how long the sell may
+take after the buy fills). Both are derived from a **trade-horizon tier** —
+`trade_horizon_minutes` lists round-trip deadlines in minutes, each covering
+BOTH legs and split 50/50, so the 240 tier is a 2h buy window and a 2h sell
+window. Pick one per request with `--horizon` on the CLI or `?horizon=` on the
+API; the shipped list is `[30, 60, 240, 480]` defaulting to 30. It measures the sequential round-trip fill directly (P(buy), then
 P(sell|buy) within the sell window), haircuts both to a lower confidence bound,
 and ranks by expected **gp per slot-hour** — GE slots are the binding
 constraint, so a fast modest flip can beat a slow fat one. The shortlist shows
@@ -105,7 +108,8 @@ On Linux, use cron (every 5 minutes):
 */5 * * * * cd ~/Code/osrs-trader && bin/flip collect
 ```
 
-Once the DB spans at least `lookback_hours + 2×horizon_hours`, run
+Once the DB spans at least `lookback_hours` plus one full round trip (the
+selected tier), run
 `flip backtest --source db` for a 5m-granularity replay — fully offline except
 the cached `/mapping` call.
 

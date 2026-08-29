@@ -11,8 +11,15 @@
 available_gold: 8_500_000
 n_slots: 8
 members: true
-horizon_hours: 4          # buy window: how long a buy offer sits before the next GE visit
-sell_window_hours: 12     # how long the sell may take after the buy fills (operator hold p75)
+# Round-trip deadline TIERS, in minutes. Each tier covers BOTH legs and is
+# split 50/50: the 480 tier is a 4h buy window and a 4h sell window.
+#
+# This is the "slow" profile, so it defaults to the longest tier. NOTE the
+# pre-tier version of this file set horizon_hours 4 / sell_window_hours 12 --
+# an ASYMMETRIC 4h/12h split that no 50/50 tier can express. The 480 tier
+# preserves the 4h buy horizon; the sell window is shorter than it was.
+trade_horizon_minutes: [30, 60, 240, 480]
+default_trade_horizon_minutes: 480
 min_profit_per_slot: 10_000
 shortlist_size: 20
 blacklist_ids: []              # known-manipulated items to always skip

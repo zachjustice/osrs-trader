@@ -1609,13 +1609,16 @@ func TestRunPipelineTickJournalsScoreNotSize(t *testing.T) {
 // depends on structurally: journalScoreRun must never propagate a journal
 // write failure back to its caller -- it has no error return value for
 // RunPipelineTick to even inspect, so a failure inside it can only ever be
-// logged and swallowed. This calls journalScoreRun directly against a
-// journalPath that can never be opened (its parent path component is a
-// plain file, so os.MkdirAll inside journal.Open fails deterministically),
-// rather than going through RunPipelineTick: RunPipelineTick's own offer
-// store lookup (shortlist.go's earlier, pre-existing offers.NewOfferStore
-// call) shares the same journalPath and would fail for that unrelated
-// reason first, which would test something else entirely.
+// logged and swallowed.
+//
+// The handle is now OPENED BY RunPipelineTick and passed in (one open per
+// tick rather than one per tier), so the failure this test can inject
+// changed with it: it hands journalScoreRun an already-closed *Journal,
+// which makes RecordRun fail deterministically. The open failure itself now
+// belongs to RunPipelineTick and cannot be isolated here -- that path
+// shares journalPath with RunPipelineTick's earlier, pre-existing
+// offers.NewOfferStore lookup, which would fail first for an unrelated
+// reason and test something else entirely.
 func TestJournalScoreRunSwallowsFailure(t *testing.T) {
 	ev := makeEval(561, "Nature rune", 18000, 145, 149, 100)
 	cfg := config.Default()
@@ -1624,15 +1627,17 @@ func TestJournalScoreRunSwallowsFailure(t *testing.T) {
 	var logBuf bytes.Buffer
 	s.logger = log.New(&logBuf, "", 0)
 
-	blockerFile := filepath.Join(t.TempDir(), "not-a-directory")
-	if err := os.WriteFile(blockerFile, []byte("x"), 0o644); err != nil {
-		t.Fatalf("write blocker file: %v", err)
+	j, err := journal.Open(filepath.Join(t.TempDir(), "journal.db"))
+	if err != nil {
+		t.Fatalf("open journal: %v", err)
 	}
-	s.journalPath = filepath.Join(blockerFile, "journal.db")
+	if err := j.Close(); err != nil {
+		t.Fatalf("close journal: %v", err)
+	}
 
 	// Must not panic, and must not do anything a caller could observe as an
 	// error -- journalScoreRun's signature is void.
-	s.journalScoreRun(12345, cfg.DefaultTradeHorizonMinutes, []evaluate.Pick{{Eval: ev}})
+	s.journalScoreRun(j, 12345, cfg.DefaultTradeHorizonMinutes, []evaluate.Pick{{Eval: ev}})
 
 	if !bytes.Contains(logBuf.Bytes(), []byte("flip web:")) {
 		t.Errorf("expected the journal write failure to be logged, got: %q", logBuf.String())

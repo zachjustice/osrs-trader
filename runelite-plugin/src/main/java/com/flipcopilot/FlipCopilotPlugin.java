@@ -1135,12 +1135,24 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void fetchViewingItemQuote(int itemId)
 	{
+		// The generation guard is NOT redundant with the viewingItemId
+		// check below. A trade-horizon switch clears viewingItemQuote but
+		// deliberately KEEPS viewingItemId -- the operator is still looking
+		// at the same offer screen -- so an old-tier reply in flight would
+		// pass the id check and write its numbers under the new tier's
+		// label. trackViewingItem short-circuits on an unchanged id, so
+		// nothing would refetch and the wrong quote would stay on screen.
+		final long requested = session.generation();
 		apiClient.fetchQuote(itemId, tradeHorizonTier.minutes(), new FlipApiClient.ItemQuoteCallback()
 		{
 			@Override
 			public void onSuccess(ItemQuote quote)
 			{
 				SwingUtilities.invokeLater(() -> {
+					if (requested != session.generation())
+					{
+						return;
+					}
 					if (viewingItemId != itemId)
 					{
 						// The player already moved on to a different item
@@ -1157,6 +1169,10 @@ public class FlipCopilotPlugin extends Plugin
 			public void onFailure(IOException e)
 			{
 				SwingUtilities.invokeLater(() -> {
+					if (requested != session.generation())
+					{
+						return;
+					}
 					if (viewingItemId != itemId)
 					{
 						return;

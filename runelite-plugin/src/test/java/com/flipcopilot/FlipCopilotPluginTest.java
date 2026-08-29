@@ -7,8 +7,10 @@ import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.client.RuneLite;
 import net.runelite.client.externalplugins.ExternalPluginManager;
 import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.ItemQuote;
 import com.flipcopilot.api.ShortlistItem;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.Set;
 import javax.swing.SwingUtilities;
@@ -16,6 +18,8 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -148,6 +152,43 @@ public class FlipCopilotPluginTest
 		assertEquals(2, api.decisionCount);
 	}
 
+	/**
+	 * A trade-horizon switch clears the viewing item's quote but deliberately
+	 * KEEPS viewingItemId -- the operator is still on the same offer screen.
+	 * So the `viewingItemId != itemId` check cannot catch an old-tier reply
+	 * still in flight, and trackViewingItem short-circuits on an unchanged
+	 * id, meaning nothing would refetch and the stale numbers would sit on
+	 * screen under the new tier's label. Only the session-generation guard
+	 * rejects it.
+	 */
+	@Test
+	public void viewingItemQuoteFromThePreviousTierIsDropped() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		RecordingApiClient api = new RecordingApiClient();
+		setField(plugin, "apiClient", api);
+		setField(plugin, "viewingItemId", Integer.valueOf(554));
+
+		RecommendationSession session = (RecommendationSession) getField(plugin, "session");
+
+		Method fetch = FlipCopilotPlugin.class.getDeclaredMethod("fetchViewingItemQuote", int.class);
+		fetch.setAccessible(true);
+		fetch.invoke(plugin, 554);
+		assertNotNull("expected the quote request to be issued", api.capturedQuoteCallback);
+
+		// The operator switches tier: a new session, hence a new generation.
+		session.startNewSession();
+
+		ItemQuote stale = new com.google.gson.Gson().fromJson(
+			"{\"item_id\":554,\"name\":\"Fire rune\",\"buy\":100,\"sell\":110,\"qty\":10,\"net_unit\":8}",
+			ItemQuote.class);
+		api.capturedQuoteCallback.onSuccess(stale);
+		SwingUtilities.invokeAndWait(() -> { });
+
+		assertNull("an old-tier quote must not be written after a tier switch",
+			getField(plugin, "viewingItemQuote"));
+	}
+
 	private static void deliver(FlipCopilotPlugin plugin, int slot, GrandExchangeOffer offer) throws Exception
 	{
 		GrandExchangeOfferChanged event = new GrandExchangeOfferChanged();
@@ -198,6 +239,17 @@ public class FlipCopilotPluginTest
 	private static final class RecordingApiClient extends FlipApiClient
 	{
 		private int decisionCount;
+		private ItemQuoteCallback capturedQuoteCallback;
+		private int capturedQuoteHorizon;
+
+		@Override
+		public void fetchQuote(int itemId, int horizonMinutes, ItemQuoteCallback callback)
+		{
+			// Capture instead of dispatching, so a test can land the reply
+			// at a chosen moment -- specifically, after a tier switch.
+			this.capturedQuoteCallback = callback;
+			this.capturedQuoteHorizon = horizonMinutes;
+		}
 
 		private RecordingApiClient()
 		{

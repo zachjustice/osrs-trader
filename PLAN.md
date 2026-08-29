@@ -134,7 +134,7 @@ half_life = -ln(2) / ln(1 + β)        (in bucket units → convert to hours)
 ```
 
 - `β ≥ 0` → no mean reversion (trending or random walk). **Reject the item.**
-- `half_life > sell_window_hours` (default 36) → too slow to revert within a full round trip. **Reject.** (The gate is the sell window, not the buy window: a position may take the whole sell window to revert, so it is only rejected when it reverts slower than that.)
+- `half_life > sell_window_hours` (the selected tier's sell leg) → too slow to revert within a full round trip. **Reject.** (The gate is the sell window, not the buy window: a position may take the whole sell window to revert, so it is only rejected when it reverts slower than that.)
 - Otherwise, `half_life` becomes a scoring input: faster reversion = more reliable round-trip.
 
 This is the standard pairs-trading mean-reversion estimator, and it directly answers the operator's real question ("will this come back within a couple of hours?") in *time units* rather than a vague volatility number.
@@ -147,7 +147,9 @@ For each item, grid-search q over {0.10, 0.20, 0.30, 0.40, 0.50} and pick the q 
 
 ### 2.4 Fill probability and expected profit
 
-**Two windows: a buy window and a longer sell window.** `horizon_hours` (default **4**) is the buy window — how long a buy offer sits before the operator revisits and reprices. `sell_window_hours` (default **36**) is how long the sell may take *after* the buy fills. Operator hold history (fill-to-fill p75 ≈ 33h) motivates the default; it is a starting point validated by `flip grade`, not a fitted constant.
+**Two windows, derived from a trade-horizon TIER.** `horizon_hours` is the buy window — how long a buy offer sits before the operator revisits and reprices. `sell_window_hours` is how long the sell may take *after* the buy fills. Neither is an operator key any more (both are in `config.RemovedKeys`): the operator sets `trade_horizon_minutes`, a list of round-trip deadlines in minutes, each covering BOTH legs and split 50/50 — the 240 tier is a 2h buy window and a 2h sell window. One tier is selected per request (`--horizon`, `?horizon=`), and the live scheduler scores every configured tier on each tick. The two window fields survive on `Config` as DERIVED values, so every formula below still reads as written; what changed is where the number comes from.
+
+Note that a window doubles as the recency half-life inside the fill estimators, so the short tiers are data-starved by construction: a 15-minute leg has an effective sample of roughly 9 starts and its probabilities are heavily shrunk by the Wilson lower bound. A short or empty 30-tier shortlist is a measurement, not a defect. Decoupling the half-life from the window is a documented follow-up, not shipped.
 
 **Windowed fill estimators (non-parametric, sequential).** Rather than compounding two independent per-bucket touch probabilities, the model measures the *canonical round-trip event* directly on a sliding, censor-safe grid:
 
@@ -252,7 +254,7 @@ The RuneLite plugin's "viewing item" panel wants a suggestion for one item, poss
 
 ### 2.6.3 Live buy-limit awareness
 
-`size_qty`/`cycle_profit` already cap `qty` to an item's full STATIC buy limit (§2.4) — but that ignores units the operator has ALREADY bought recently, which OSRS's own rolling buy limit (`BUY_LIMIT_WINDOW_HOURS = 4.0`, a fixed game mechanic — distinct from `cfg.horizon_hours`, the tool's own buy-fill window) would refuse to let them buy again. The live modes (`run --live`, `/api/recommendations`, `/api/quote/{item_id}`) close that gap; the default browse leaderboard (`flip run`, no `--live`) deliberately does not — same reasoning as why it ignores current gold/slots (§2.6): a hypothetical "if this were your only trade" view.
+`size_qty`/`cycle_profit` already cap `qty` to an item's full STATIC buy limit (§2.4) — but that ignores units the operator has ALREADY bought recently, which OSRS's own rolling buy limit (`BUY_LIMIT_WINDOW_HOURS = 4.0`, a fixed game mechanic — distinct from the tool's own buy-fill window, the selected tier's buy leg) would refuse to let them buy again. The live modes (`run --live`, `/api/recommendations`, `/api/quote/{item_id}`) close that gap; the default browse leaderboard (`flip run`, no `--live`) deliberately does not — same reasoning as why it ignores current gold/slots (§2.6): a hypothetical "if this were your only trade" view.
 
 `OfferStore.recent_buy_qty_by_item(since_ms)` sums `qty_filled` per item across every buy offer with a nonzero fill in the trailing window — including an in-flight `BUYING` offer's already-filled portion, since those units are genuinely already bought even though the offer itself hasn't completed. `_live_remaining()` computes this alongside gold/slots and returns it as `summary["recent_buys"]` (`{item_id: qty}`). Callers derive `remaining_buy_limit = max(0, item.limit - recent_buys.get(item.id, 0))` and pass it as `cap_quote_to_budget`'s `limit` parameter (default `None` → the item's full static limit, a no-op for browse mode); `allocate`/`allocate_live` thread `recent_buys` straight through so the RANKING pass also demotes items whose remaining capacity is nearly exhausted, not just the final qty.
 
@@ -279,14 +281,10 @@ CLI flags or a YAML config:
 available_gold: 50_000_000
 n_slots: 8
 members: true
-horizon_hours: 4            # how long offers sit before the next GE visit
-lookback_hours: 24
-min_hourly_volume: 50
-min_edge: 0.02              # required margin above tax
-participation: 0.10
-max_position_frac: 0.35
-cash_reserve_frac: 0.15
+trade_horizon_minutes: [30, 60, 240, 480]   # round-trip tiers; each covers
+default_trade_horizon_minutes: 30           # BOTH legs, split 50/50
 min_profit_per_slot: 50_000
+min_net_margin: 0.01
 shortlist_size: 10
 holdings:                   # optional: items already owned, for sell-side pricing
   - {id: 561, qty: 5000, avg_cost: 132}
