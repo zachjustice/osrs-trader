@@ -36,6 +36,7 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 
 	var buyTouchIdx *int
 	bought := 0
+	var buyFills []BuyFill
 	if qty == nil {
 		for i := buyLo; i <= buyHi; i++ {
 			if i >= 0 && i < n && bidVol[i] >= 1 && !math.IsNaN(bidP[i]) && bidP[i] <= float64(buy) {
@@ -46,6 +47,7 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 		}
 	} else {
 		acc := 0.0
+		lastBought := 0
 		for i := buyLo; i <= buyHi; i++ {
 			if i >= 0 && i < n && bidVol[i] >= 1 && !math.IsNaN(bidP[i]) && bidP[i] <= float64(buy) {
 				if buyTouchIdx == nil {
@@ -53,6 +55,14 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 					buyTouchIdx = &idx
 				}
 				acc += participation * bidVol[i]
+				newBought := int(acc)
+				if newBought > *qty {
+					newBought = *qty
+				}
+				if newBought > lastBought {
+					buyFills = append(buyFills, BuyFill{Timestamp: s.Start + int64(i)*s.BucketS, Quantity: newBought - lastBought})
+					lastBought = newBought
+				}
 				if acc >= float64(*qty) {
 					break
 				}
@@ -75,7 +85,7 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 		nExpected := bw
 		present := presentCount(s, buyLo, buyHi)
 		censored := buyHi >= n
-		return Outcome{nil, nil, nil, censored, present, nExpected, 0, 0, nil}
+		return Outcome{Censored: censored, NPresent: present, NExpected: nExpected}
 	}
 
 	// Sell window opens at the FIRST buy touch: (buyTouch, buyTouch+sell].
@@ -136,7 +146,8 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 	censored := sellHi >= n || buyHi >= n
 
 	buyTouchTsCopy := buyTouchTs
-	return Outcome{&buyTouchTsCopy, sellTouchTs, holdH, censored, present, nExpected, bought, sold, exitBid}
+	return Outcome{BuyTouchTS: &buyTouchTsCopy, SellTouchTS: sellTouchTs, HoldH: holdH, Censored: censored,
+		NPresent: present, NExpected: nExpected, Bought: bought, Sold: sold, ExitBid: exitBid, BuyFills: buyFills}
 }
 
 // -- span/presence accounting ------------------------------------------

@@ -11,6 +11,9 @@ package evaluate
 // any of them is a visible diff, never a silent drift.
 
 const (
+	// BuyLimitWindowHours is the fixed GE rolling purchase-limit window.
+	BuyLimitWindowHours = 4.0
+
 	// LookbackHours is the estimation window: how far back a MarketSeries is
 	// sliced before cleaning and scoring.
 	LookbackHours = 24.0

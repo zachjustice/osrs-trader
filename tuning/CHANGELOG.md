@@ -19,6 +19,70 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-08-27 — SHIPPED: repair the queue-share audit; strategy unchanged
+
+Trigger: skeptical review of the 15% buy / 22% sell queue-share split. The
+review found that the evidence recorded in the entry below was stronger than
+the instrument justified.
+
+What was wrong with the old report:
+
+- it accepted windows with only 50% of their expected 5-minute buckets but did
+  not scale touched volume for the missing half, mechanically pushing inferred
+  capture upward;
+- its headline cohort excluded every offer that outlived the horizon, selecting
+  for fast completions while presenting the result as a calibration answer;
+- it used the buy horizon on both legs and interpolated a sparse display grid
+  without reporting sampling uncertainty.
+
+Change: `flip calibrate-fill` now requires complete market windows, uses the
+configured buy and sell horizons independently, reports completed-within,
+cancelled-within, completed-after, and still-open cohorts, and labels the
+completed cohort as a selection-biased diagnostic. Offers that outlive the
+horizon are included through assumption-free bias bounds: one endpoint assumes
+their final/current filled fraction was already present at the horizon, and the
+other assumes zero. The old linear-in-time projection remains only as an
+explicit sensitivity check. The diagnostic grid extends below 10%, the
+completed-cohort root is solved directly, and its item-day clustered bootstrap
+is deterministic.
+
+Evidence, from the existing ledger and market cache (no new data collection):
+
+    /private/tmp/flip-calibrate-audit calibrate-fill -c config.yaml \
+      --end-ts 1787866800 --json
+
+Both configured windows are currently 1.5h. Among fully covered, nonzero-touch
+offers, the buy cohorts were 162 completed within / 51 cancelled within / 33
+completed after / 8 cancelled after / 28 still open; sell was 288 / 40 / 22 /
+4 / 45. The
+completed-within diagnostic did not reach zero bias even at c=1 on either leg,
+which demonstrates how strongly that cohort selects easy fills rather than
+identifying a population capture rate.
+
+The eligible-offer bounds tell the useful part of the story. Buy zero bias can lie
+between the upper-bound crossing at c=0.02..0.05 and the lower-bound crossing at
+c=0.125..0.15. Sell can lie between c=0.05..0.075 and c=0.10..0.125. Those
+ranges overlap substantially, so this sample does not establish separate buy
+and sell rates. At the live constants, buy c=0.15 has bias bounds
+**+0.0088..+0.1716** and sell c=0.22 has **+0.0596..+0.1302**: both overpredict
+filled fraction even at the favorable endpoint of the censoring bounds. The
+linear-time sensitivity is more pessimistic still and is not treated as a
+measurement. Coverage is itself a limitation: 397 buy and 585 sell offers were
+discarded for incomplete market windows, so these bounds describe the auditable
+subset, not every operator offer.
+
+Decision: keep `BuyQueueShare=0.15` and `SellQueueShare=0.22` temporarily, per
+operator preference; there is no hard promotion/rollback gate. This is an audit
+and reporting repair only: recommendation behavior and journal semantics remain
+unchanged at 12. The direction of the split remains plausible, but 22% is not
+validated by the current offer history. Revisit after more fully covered offers
+accumulate, using the reported bounds rather than the completed-only point.
+
+Validation: `go test ./internal/...`, `go vet ./...`, and the full `e2e/` suite
+all pass.
+
+---
+
 ## 2026-08-27 — NOT SHIPPED: wider price grid (`--wide-grid`, default off)
 
 Read this before attempting price-level work again. Nothing in the default
@@ -85,6 +149,10 @@ the scoring.
 ---
 
 ## 2026-08-27 — SHIPPED: build the ruler, then split the queue share (semantics 11 → 12)
+
+Historical note: the calibration claims in this entry are superseded by the
+audit above. The implementation history remains useful; the old point estimates
+do not.
 
 Trigger: operator asked to make `QueueShare` price-sensitive — "with a
 competitive offer, a bid should jump to the head of the queue". Built that
@@ -1797,3 +1865,11 @@ average. (2) The sell leg's unconditional charge (above) means a low-`p_buy`
 item is penalised in both legs; if stratum 8 shows fast items now filling but
 under-profiting, folding `p_buy` into the sell leg is the next lever, not a
 re-tune of this one.
+# 2026-08-28 — measurement/replay integrity
+
+- Journal decisions now accept bounded opaque IDs and make identified
+  retries idempotent; legacy accepts receive a two-second duplicate guard.
+- Offer UUID backfills refuse to reuse a UUID, and replay exposes canonical
+  timestamped buy fills, rolling four-hour limit accounting, ranked resource
+  allocation, period bounds, and deterministic per-item P&L in JSON.
+- The RuneLite API client stamps each decision request with a UUID.

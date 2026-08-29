@@ -18,6 +18,8 @@ func newBacktestCmd() *cobra.Command {
 	var topN int
 	var source string
 	var endTS int64
+	var startTS int64
+	var jsonOutput bool
 	var trace bool
 	var relativeTouch bool
 	var wideGrid bool
@@ -33,11 +35,13 @@ func newBacktestCmd() *cobra.Command {
 	cmd.Flags().IntVar(&topN, "top-n", 75, "Most-liquid prefilter items to replay")
 	cmd.Flags().StringVar(&source, "source", "api", "Data source: 'api' (1h) or 'db' (5m)")
 	cmd.Flags().Int64Var(&endTS, "end-ts", 0, "Pin the replay to data at or before this epoch-second timestamp")
+	cmd.Flags().Int64Var(&startTS, "start-ts", 0, "Report decisions at or after this epoch-second timestamp (history before it is lookback only)")
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON replay report")
 	cmd.Flags().BoolVar(&trace, "trace", false, "Print a per-cycle trace line for every chosen candidate")
 	cmd.Flags().BoolVar(&relativeTouch, "relative-touch", false, "Experiment: re-centre buy-touch probability on each historical spot price")
 	cmd.Flags().BoolVar(&wideGrid, "wide-grid", false, "Experiment: price each item over the wide spread-anchored grid (QGrid unioned with spread-anchored plans), not QGrid alone. Mutually exclusive with --relative-touch: they are separate seams into evaluate, and combining them is an error.")
 	cmd.Flags().StringVar(&itemIDs, "item-ids", "", "Experiment: comma-separated DB item IDs to replay instead of the volume-selected universe")
-	cmd.Flags().BoolVar(&ranked, "ranked", false, "Experiment: select each cycle's top gp/slot-hr candidates before applying slots and gold")
+	cmd.Flags().BoolVar(&ranked, "ranked", false, "Deprecated compatibility flag; score-ranked allocation is always enabled")
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if source != "api" && source != "db" {
@@ -62,6 +66,10 @@ func newBacktestCmd() *cobra.Command {
 		if cmd.Flags().Changed("end-ts") {
 			endTSPtr = &endTS
 		}
+		var startTSPtr *int64
+		if cmd.Flags().Changed("start-ts") {
+			startTSPtr = &startTS
+		}
 
 		src := backtest.SourceAPI
 		if source == "db" {
@@ -79,13 +87,13 @@ func newBacktestCmd() *cobra.Command {
 				}
 				ids = append(ids, id)
 			}
-			res, err = backtest.RunDBItems(context.Background(), cfg, ids, endTSPtr, trace, relativeTouch, wideGrid, ranked)
-		} else if ranked {
-			if src != backtest.SourceDB {
-				fmt.Fprintln(os.Stderr, "--ranked currently requires --source db")
-				os.Exit(1)
+			res, err = backtest.RunDBItemsPeriod(context.Background(), cfg, ids, startTSPtr, endTSPtr, trace, relativeTouch, wideGrid)
+		} else if ranked || startTSPtr != nil {
+			if src == backtest.SourceDB {
+				res, err = backtest.RunDBPeriod(context.Background(), cfg, topN, startTSPtr, endTSPtr, trace)
+			} else {
+				res, err = backtest.Run(context.Background(), cfg, src, topN, endTSPtr, trace)
 			}
-			res, err = backtest.RunDBRanked(context.Background(), cfg, topN, endTSPtr, trace, relativeTouch, wideGrid)
 		} else if relativeTouch {
 			res, err = backtest.RunRelativeTouch(context.Background(), cfg, src, topN, endTSPtr, trace)
 		} else if wideGrid {
@@ -100,6 +108,10 @@ func newBacktestCmd() *cobra.Command {
 			}
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
+		}
+		if jsonOutput {
+			printJSON(res)
+			return nil
 		}
 
 		if trace {
@@ -128,6 +140,15 @@ func newBacktestCmd() *cobra.Command {
 			fmt.Printf("Sell touch: predicted %.0f%%  realized %.0f%% given buy%s\n", res.PredSellTouch*100, res.RealSellTouch*100, extra)
 		}
 		fmt.Printf("Max window ts reached: %d\n", res.MaxWindowTS)
+		if len(res.Items) > 0 {
+			fmt.Println("Top items by realized P&L")
+			for i, item := range res.Items {
+				if i == 20 {
+					break
+				}
+				fmt.Printf("  %d:%s selections=%d ordered=%d bought=%d sold=%d pnl=%s\n", item.ItemID, item.ItemName, item.Selections, item.Ordered, item.Bought, item.Sold, fmtGP(item.PnL))
+			}
+		}
 		fmt.Println(res.Note)
 		return nil
 	}

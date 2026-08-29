@@ -111,6 +111,26 @@ func meanBool(xs []bool) float64 {
 	return float64(c) / float64(len(xs))
 }
 
+// remainingBuyLimit returns the units still purchasable at decisionTS under
+// the GE's rolling limit. Fills exactly at the four-hour boundary are
+// expired; fills at the decision timestamp are still counted. Keeping this
+// boundary in one helper makes the replay ledger auditable and prevents an
+// order from being capped by its own future fill.
+func remainingBuyLimit(limit int64, fills []estimators.BuyFill, decisionTS int64) int64 {
+	used := int64(0)
+	cutoff := decisionTS - int64(evaluate.BuyLimitWindowHours*3600)
+	for _, f := range fills {
+		if f.Timestamp > cutoff && f.Timestamp <= decisionTS {
+			used += int64(f.Quantity)
+		}
+	}
+	remaining := limit - used
+	if remaining < 0 {
+		return 0
+	}
+	return remaining
+}
+
 // replay runs the shared cycle-by-cycle loop over an ordered item universe.
 //
 // items MUST be in the exact order the caller's data source produced them
@@ -124,6 +144,10 @@ func meanBool(xs []bool) float64 {
 // to enforce that at most one is set (see cmd/flip/backtest.go) since this
 // function itself just checks relativeTouch first.
 func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, note string, relativeTouch, wideGrid, rankByScore bool) (*Result, error) {
+	return replayWithStart(items, cfg, nil, endTS, trace, note, relativeTouch, wideGrid, rankByScore)
+}
+
+func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS *int64, trace bool, note string, relativeTouch, wideGrid, rankByScore bool) (*Result, error) {
 	horizonS := int64(cfg.HorizonHours * 3600)
 	lookbackS := int64(evaluate.LookbackHours * 3600)
 	sellWindowS := int64(cfg.SellWindowHours * 3600)
@@ -160,6 +184,9 @@ func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, no
 
 	var cycleStarts []int64
 	for t := firstStart; t <= lastStart; t += horizonS {
+		if startTS != nil && t < *startTS {
+			continue
+		}
 		cycleStarts = append(cycleStarts, t)
 	}
 	if len(cycleStarts) == 0 {
@@ -174,6 +201,10 @@ func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, no
 		quote evaluate.Quote
 		it    *itemSeries
 	}
+	// buys is the replay's trailing per-item GE-limit ledger. It records
+	// actual simulated fills, rather than orders, and is intentionally kept
+	// separate from the fresh cash/slot model.
+	buys := make(map[int64][]estimators.BuyFill)
 
 	var cyclePnls []float64
 	var predPB, predPS []float64
@@ -181,6 +212,7 @@ func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, no
 	var buyFracs, sellFracs []float64
 	var maxWindowTS int64
 	var traceLines []TraceLine
+	itemResults := make(map[int64]*ItemResult)
 
 	for _, t0 := range cycleStarts {
 		var plans []plan
@@ -226,7 +258,33 @@ func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, no
 		// for why this is not evaluate.Allocate.
 		budget := cfg.AvailableGold
 		var chosen []chosenPlan
+		if rankByScore {
+			// Re-cap against each item's remaining rolling limit before
+			// ranking. This is the same cap-then-rank principle as the live
+			// allocator, with the replay's deliberately fresh budget/slots.
+			for i := range plans {
+				remaining := remainingBuyLimit(plans[i].it.Meta.Limit, buys[plans[i].it.Meta.ID], t0)
+				q := evaluate.CapQuoteToBudget(plans[i].ev, *plans[i].ev.Best, budget, cfg, &remaining)
+				if q != nil {
+					plans[i].ev.Best = q
+				} else {
+					plans[i].ev.Best = nil
+				}
+			}
+			sort.SliceStable(plans, func(i, j int) bool {
+				if plans[i].ev.Best == nil {
+					return false
+				}
+				if plans[j].ev.Best == nil {
+					return true
+				}
+				return plans[i].ev.Best.Score() > plans[j].ev.Best.Score()
+			})
+		}
 		for _, p := range plans {
+			if p.ev.Best == nil {
+				continue
+			}
 			if len(chosen) >= cfg.NSlots {
 				break
 			}
@@ -269,6 +327,19 @@ func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, no
 			}
 
 			pnl += rPnl
+			ir := itemResults[c.it.Meta.ID]
+			if ir == nil {
+				ir = &ItemResult{ItemID: c.it.Meta.ID, ItemName: c.it.Meta.Name}
+				itemResults[c.it.Meta.ID] = ir
+			}
+			ir.Selections++
+			ir.Ordered += c.quote.Qty
+			ir.Bought += outcome.Bought
+			ir.Sold += outcome.Sold
+			ir.PnL += rPnl
+			if len(outcome.BuyFills) > 0 {
+				buys[c.it.Meta.ID] = append(buys[c.it.Meta.ID], outcome.BuyFills...)
+			}
 			if last := spanRows[len(spanRows)-1].Timestamp; last > maxWindowTS {
 				maxWindowTS = last
 			}
@@ -318,7 +389,18 @@ func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, no
 		}
 	}
 
+	itemsResult := make([]ItemResult, 0, len(itemResults))
+	for _, v := range itemResults {
+		itemsResult = append(itemsResult, *v)
+	}
+	sort.Slice(itemsResult, func(i, j int) bool {
+		if itemsResult[i].PnL == itemsResult[j].PnL {
+			return itemsResult[i].ItemID < itemsResult[j].ItemID
+		}
+		return itemsResult[i].PnL > itemsResult[j].PnL
+	})
 	res := &Result{
+		StartTS: cycleStarts[0], EndTS: cycleStarts[len(cycleStarts)-1],
 		Cycles:         len(cyclePnls),
 		GPPerCycle:     mean,
 		GPPerHour:      mean / cfg.HorizonHours,
@@ -328,6 +410,7 @@ func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, no
 		MaxWindowTS:    maxWindowTS,
 		Note:           note,
 		Trace:          traceLines,
+		Items:          itemsResult,
 	}
 	if len(realB) > 0 {
 		res.HasBuyTouch = true

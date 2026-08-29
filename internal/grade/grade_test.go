@@ -428,6 +428,82 @@ func TestGradeAllAndCalibrationBySemantics(t *testing.T) {
 	}
 }
 
+func TestDecisionCalibrationDedupCoverageAndConditionalTouches(t *testing.T) {
+	jPath := filepath.Join(t.TempDir(), "journal.db")
+	dbPath := filepath.Join(t.TempDir(), "market.db")
+	j, err := journal.Open(jPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if err := j.InsertRun(1000, "sha", 7, map[string]any{"horizon_hours": 10.0 / 60, "sell_window_hours": 10.0 / 60}); err != nil {
+		t.Fatal(err)
+	}
+	pBuy, pSell := 0.8, 0.6
+	if err := j.InsertSuggestions(1000, []journal.Suggestion{{RunID: 1000, ItemID: 42, Name: "test", BuyPrice: 100, SellPrice: 110, PBuy: .9, PSell: .7, PBuyLCB: &pBuy, PSellLCB: &pSell, HorizonHours: 10.0 / 60}}); err != nil {
+		t.Fatal(err)
+	}
+	offer := "offer-1"
+	decisionID := "skip-1"
+	for _, d := range []journal.Decision{
+		{DecidedAtMs: 1000000, RunID: 1000, ItemID: 42, Action: "accept", Buy: 100, Sell: 110, OfferUUID: &offer},
+		{DecidedAtMs: 1000001, RunID: 1000, ItemID: 42, Action: "accept", Buy: 100, Sell: 110, OfferUUID: &offer},
+		{DecidedAtMs: 1000002, RunID: 1000, ItemID: 42, Action: "skip", Buy: 100, Sell: 110, DecisionID: &decisionID},
+		{DecidedAtMs: 1000003, RunID: 1000, ItemID: 42, Action: "skip", Buy: 100, Sell: 110, DecisionID: &decisionID},
+	} {
+		if err := j.InsertDecision(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	low, high := int64(100), int64(110)
+	if _, err := st.InsertWindow(1200, map[int64]store.Row{42: {AvgLowPrice: &low, LowPriceVolume: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.InsertWindow(1500, map[int64]store.Row{42: {}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.InsertWindow(1800, map[int64]store.Row{42: {AvgHighPrice: &high, HighPriceVolume: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.InsertWindow(2100, map[int64]store.Row{42: {}}); err != nil {
+		t.Fatal(err)
+	}
+	// The decision is at t=1000, so the expected grid is 1200,1500 for buy
+	// and 1800,2100 for sell. The 1200 buy and 1500 sell touches are real.
+	got, err := DecisionCalibration(&config.Config{JournalPath: jPath, DBPath: dbPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("cohorts = %d, want 2", len(got))
+	}
+	for _, action := range []string{"accept", "skip"} {
+		s := got[DecisionCalibrationKey{Semantics: 7, Action: action}]
+		if s.N != 1 || s.NoData != 0 || s.BuyN != 1 || s.SellN != 1 {
+			t.Errorf("%s summary = %+v", action, s)
+		}
+		if !almostEqual(s.BuyRealized, 1, eps) || !almostEqual(s.SellRealized, 1, eps) {
+			t.Errorf("%s rates = %+v", action, s)
+		}
+	}
+}
+
+func TestWilsonIntervalEmptyAndBounds(t *testing.T) {
+	lo, hi := WilsonInterval(0, 0, CalibrationWilsonZ)
+	if lo != 0 || hi != 0 {
+		t.Fatalf("empty interval = %v,%v", lo, hi)
+	}
+	lo, hi = WilsonInterval(1, 1, CalibrationWilsonZ)
+	if lo <= 0 || hi != 1 {
+		t.Fatalf("one-success interval = %v,%v", lo, hi)
+	}
+}
+
 // copyFixture copies a committed testdata database into the test's temp dir
 // and returns the copy's path. See the note at its call site: opening a
 // journal.db applies WAL mode, which SQLite records in the file header, so a

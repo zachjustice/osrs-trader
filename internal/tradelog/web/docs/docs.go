@@ -588,6 +588,9 @@ const docTemplate = `{
                 "buy": {
                     "type": "integer"
                 },
+                "decision_id": {
+                    "type": "string"
+                },
                 "item_id": {
                     "type": "integer"
                 },

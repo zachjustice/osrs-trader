@@ -33,8 +33,8 @@ const calibrateBase = int64(1_700_001_600)
 // every bucket the same crossing/non-crossing price but concentrating
 // volume in one bucket (or spreading a non-crossing volume across all of
 // them) is what lets a single scored observation carry an exact, hand-
-// computed touched volume V while satisfying calibrate's own
-// MinBucketCoverage=0.5 floor (all 12 present here, well above it).
+// computed touched volume V while satisfying calibrate's complete-coverage
+// requirement (all 12 expected buckets are present).
 func calibWindowRows(itemID int, base int64, lowPrice, highPrice int64, lowVolAt, highVolAt map[int]int64) []harness.FiveMinuteRow {
 	rows := make([]harness.FiveMinuteRow, 0, 12)
 	for i := 0; i < 12; i++ {
@@ -84,31 +84,24 @@ type calibLegJSON struct {
 	Sweep     []calibSweepPointJSON `json:"sweep"`
 	NCensored int                   `json:"n_censored"`
 	Discards  map[string]int        `json:"discards"`
+	Cohorts   struct {
+		CompletedWithin int `json:"completed_within_window"`
+		CancelledWithin int `json:"cancelled_before_horizon"`
+		CompletedAfter  int `json:"completed_after_horizon"`
+		CancelledAfter  int `json:"cancelled_after_horizon"`
+		StillOpen       int `json:"still_open"`
+	} `json:"cohorts"`
+	BoundsN  int      `json:"bias_bounds_n"`
+	ZeroBias *float64 `json:"completed_cohort_zero_bias_rate"`
+	Warning  string   `json:"warning"`
 }
 
 type calibOutJSON struct {
-	HorizonHours float64      `json:"horizon_hours"`
-	Buy          calibLegJSON `json:"buy"`
-	Sell         calibLegJSON `json:"sell"`
-}
-
-// zeroBiasFromSweep finds the two adjacent sweep points bracketing bias=0
-// and linearly interpolates C between them -- the same formula
-// internal/calibrate's LegResult.ZeroBiasRate uses, reimplemented here
-// (rather than imported) because it operates on this test's own JSON-shaped
-// copy of the sweep.
-func zeroBiasFromSweep(sweep []calibSweepPointJSON) (rate float64, ok bool) {
-	for i := 1; i < len(sweep); i++ {
-		lo, hi := sweep[i-1], sweep[i]
-		if (lo.Bias <= 0 && hi.Bias >= 0) || (lo.Bias >= 0 && hi.Bias <= 0) {
-			span := hi.Bias - lo.Bias
-			if span == 0 {
-				return lo.C, true
-			}
-			return lo.C + (hi.C-lo.C)*(-lo.Bias/span), true
-		}
-	}
-	return 0, false
+	HorizonHours     float64      `json:"horizon_hours"`
+	BuyHorizonHours  float64      `json:"buy_horizon_hours"`
+	SellHorizonHours float64      `json:"sell_horizon_hours"`
+	Buy              calibLegJSON `json:"buy"`
+	Sell             calibLegJSON `json:"sell"`
 }
 
 // seedCalibrateFixture seeds market.db and journal.db with 8 offers, 4 per
@@ -143,7 +136,7 @@ func seedCalibrateFixture(t *testing.T, w *harness.Workdir) {
 	// only bucket 0 carries volume), qty_total 1000, qty_filled 700 ->
 	// real=0.7, R=V/qty_total=2 -> pred_c=min(1,2c) crosses real between
 	// c=0.30 (pred .60, bias -.10) and c=0.40 (pred .80, bias +.10):
-	// zero-bias interpolates to exactly 0.35.
+	// the exact zero-bias solution is 0.35.
 	rows = append(rows, calibWindowRows(2001, base, 100, 200, map[int]int64{0: 2000}, nil)...)
 	// Outside coverage: item 2002's only seeded row is ~116 days after the
 	// offer's posted_at, so posted_at falls before the item's earliest row.
@@ -165,7 +158,7 @@ func seedCalibrateFixture(t *testing.T, w *harness.Workdir) {
 	// Clean: sell price 110, V = 1000 (bucket 0 only), qty_total 1000,
 	// qty_filled 700 -> real=0.7, R=1 -> pred_c=min(1,c) crosses real
 	// between c=0.60 (pred .60, bias -.10) and c=0.80 (pred .80, bias
-	// +.10): zero-bias interpolates to exactly 0.70 -- different from the
+	// +.10): the exact zero-bias solution is 0.70 -- different from the
 	// buy leg's 0.35 on purpose.
 	rows = append(rows, calibWindowRows(3001, base, 50, 110, nil, map[int]int64{0: 1000})...)
 	// Outside coverage, same technique as item 2002.
@@ -230,6 +223,9 @@ func TestCalibrateFillJSONAccounting(t *testing.T) {
 	if out.HorizonHours != 1 {
 		t.Errorf("horizon_hours: got %v, want 1 (the --horizon flag)", out.HorizonHours)
 	}
+	if out.BuyHorizonHours != 1 || out.SellHorizonHours != 1 {
+		t.Errorf("per-leg horizons: buy=%v sell=%v, want 1/1 from compatibility --horizon", out.BuyHorizonHours, out.SellHorizonHours)
+	}
 
 	for _, leg := range []struct {
 		name string
@@ -240,6 +236,19 @@ func TestCalibrateFillJSONAccounting(t *testing.T) {
 		}
 		if leg.l.NItems != 1 {
 			t.Errorf("%s.n_items: got %d, want 1", leg.name, leg.l.NItems)
+		}
+		if leg.l.Cohorts.CompletedWithin != 1 || leg.l.Cohorts.CancelledWithin != 0 ||
+			leg.l.Cohorts.CompletedAfter != 0 || leg.l.Cohorts.CancelledAfter != 0 || leg.l.Cohorts.StillOpen != 0 {
+			t.Errorf("%s.cohorts: unexpected counts: %+v", leg.name, leg.l.Cohorts)
+		}
+		if leg.l.BoundsN != 1 {
+			t.Errorf("%s.bias_bounds_n: got %d want 1", leg.name, leg.l.BoundsN)
+		}
+		if leg.l.ZeroBias == nil {
+			t.Errorf("%s.completed_cohort_zero_bias_rate: missing", leg.name)
+		}
+		if leg.l.Warning == "" {
+			t.Errorf("%s.warning: expected selection warning", leg.name)
 		}
 		if len(leg.l.Sweep) == 0 {
 			t.Fatalf("%s.sweep: expected a nonempty candidate-rate sweep, got none", leg.name)
@@ -257,17 +266,17 @@ func TestCalibrateFillJSONAccounting(t *testing.T) {
 		}
 
 		// The accounting identity: every one of the 4 offers seeded for
-		// this leg is EITHER scored (N), censored (NCensored), or counted
-		// under exactly one discard reason -- nothing may be silently
-		// dropped or double counted.
+		// this leg is EITHER in a named cohort or counted under exactly one
+		// discard reason -- nothing may be silently dropped or double counted.
 		discardTotal := 0
 		for _, n := range leg.l.Discards {
 			discardTotal += n
 		}
-		total := leg.l.N + leg.l.NCensored + discardTotal
+		total := leg.l.Cohorts.CompletedWithin + leg.l.Cohorts.CancelledWithin +
+			leg.l.Cohorts.CompletedAfter + leg.l.Cohorts.CancelledAfter + leg.l.Cohorts.StillOpen + discardTotal
 		if total != 4 {
-			t.Errorf("%s: accounting identity broken -- n(%d) + n_censored(%d) + sum(discards)(%d) = %d, want 4 (offers seeded for this leg): discards=%+v",
-				leg.name, leg.l.N, leg.l.NCensored, discardTotal, total, leg.l.Discards)
+			t.Errorf("%s: accounting identity broken -- cohorts(%+v) + sum(discards)(%d) = %d, want 4 (offers seeded for this leg): discards=%+v",
+				leg.name, leg.l.Cohorts, discardTotal, total, leg.l.Discards)
 		}
 		if leg.l.NCensored != 0 {
 			t.Errorf("%s.n_censored: got %d, want 0 (every seeded offer completes 10min after posting, well inside the 1h window)", leg.name, leg.l.NCensored)
@@ -285,18 +294,12 @@ func TestCalibrateFillJSONAccounting(t *testing.T) {
 
 	// Zero-bias crossing: bracketed on both legs, and at the two DIFFERENT
 	// rates the fixture was deliberately sized to produce.
-	buyRate, buyOK := zeroBiasFromSweep(out.Buy.Sweep)
-	if !buyOK {
-		t.Fatalf("buy leg: bias never crosses zero within the swept range: %+v", out.Buy.Sweep)
-	}
+	buyRate := *out.Buy.ZeroBias
 	if diff := absF(buyRate - 0.35); diff > 0.01 {
 		t.Errorf("buy leg zero-bias rate: got %.4f, want ~0.35 (bracketed by c=0.30/0.40)", buyRate)
 	}
 
-	sellRate, sellOK := zeroBiasFromSweep(out.Sell.Sweep)
-	if !sellOK {
-		t.Fatalf("sell leg: bias never crosses zero within the swept range: %+v", out.Sell.Sweep)
-	}
+	sellRate := *out.Sell.ZeroBias
 	if diff := absF(sellRate - 0.70); diff > 0.01 {
 		t.Errorf("sell leg zero-bias rate: got %.4f, want ~0.70 (bracketed by c=0.60/0.80)", sellRate)
 	}
@@ -306,13 +309,21 @@ func TestCalibrateFillJSONAccounting(t *testing.T) {
 			"genuinely different calibration answers (that's the reason calibrate-fill reports them separately)",
 			buyRate, sellRate)
 	}
+
+	// Per-leg flags override the compatibility alias independently.
+	res = w.MustRun(t, "", 0, "calibrate-fill", "--horizon", "1", "--buy-horizon", "0.5", "--sell-horizon", "0.75", "--json")
+	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+		t.Fatalf("per-leg calibrate-fill JSON did not parse: %v", err)
+	}
+	if out.HorizonHours != 0.5 || out.BuyHorizonHours != 0.5 || out.SellHorizonHours != 0.75 {
+		t.Errorf("flag precedence horizons: alias=%v buy=%v sell=%v, want 0.5/0.5/0.75", out.HorizonHours, out.BuyHorizonHours, out.SellHorizonHours)
+	}
 }
 
 // TestCalibrateFillTextOutput checks the human-readable report (no --json):
 // it must mention both legs by their exact report labels and must print an
-// interpolated zero-bias rate for a leg whose sweep actually brackets zero,
-// consistent (within the report's own %.3f rounding) with what the --json
-// sweep implies via the same interpolation.
+// exact zero-bias diagnostic for each leg, consistent within the report's
+// own %.3f rounding with the JSON result.
 func TestCalibrateFillTextOutput(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
@@ -326,10 +337,16 @@ func TestCalibrateFillTextOutput(t *testing.T) {
 		t.Errorf("expected the report to mention the sell leg (\"SELL leg\"), got:\n%s", res.Stdout)
 	}
 
-	re := regexp.MustCompile(`zero-bias rate \(interpolated\): c = ([0-9.]+)`)
+	if !contains(res.Stdout, "diagnostic, not population calibration") {
+		t.Errorf("expected selection warning in text report, got:\n%s", res.Stdout)
+	}
+	if !contains(res.Stdout, "assumption-free eligible-offer bias bounds") {
+		t.Errorf("expected censored bounds section in text report, got:\n%s", res.Stdout)
+	}
+	re := regexp.MustCompile(`completed-cohort zero-bias diagnostic \(exact\): c = ([0-9.]+)`)
 	matches := re.FindAllStringSubmatch(res.Stdout, -1)
 	if len(matches) != 2 {
-		t.Fatalf("expected exactly 2 interpolated zero-bias lines (one per leg), got %d:\n%s", len(matches), res.Stdout)
+		t.Fatalf("expected exactly 2 exact zero-bias lines (one per leg), got %d:\n%s", len(matches), res.Stdout)
 	}
 	var rates []float64
 	for _, m := range matches {

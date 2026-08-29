@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"unicode/utf8"
 
 	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/journal"
@@ -92,6 +93,15 @@ func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "net_unit must be a number")
 		return
 	}
+	var decisionID *string
+	if raw, present := payload["decision_id"]; present {
+		v, ok := raw.(string)
+		if !ok || len([]byte(v)) == 0 || len([]byte(v)) > 128 || !utf8.ValidString(v) {
+			writeError(w, http.StatusUnprocessableEntity, "decision_id must be a nonblank UTF-8 string of at most 128 bytes")
+			return
+		}
+		decisionID = &v
+	}
 
 	j, err := journal.Open(s.journalPath)
 	if err != nil {
@@ -109,8 +119,10 @@ func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 		Sell:        sell,
 		Qty:         qty,
 		NetUnit:     netUnit,
+		DecisionID:  decisionID,
 	}
-	if err := j.InsertDecision(d); err != nil {
+	recorded, err := j.InsertDecisionRecorded(d)
+	if err != nil {
 		if errors.Is(err, journal.ErrRunNotFound) {
 			// See InsertDecision's doc comment: this run_id never gained a
 			// `runs` row within the bounded wait, which only happens when
@@ -125,7 +137,7 @@ func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not record decision")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"recorded": true})
+	writeJSON(w, http.StatusOK, map[string]any{"recorded": recorded})
 }
 
 // requiredInt64 reads a required integer field off a json.Number-decoded

@@ -1,0 +1,86 @@
+package web
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	webdocs "github.com/zachjustice/osrs-trader/internal/tradelog/web/docs"
+	"gopkg.in/yaml.v3"
+)
+
+// TestSwaggerArtifactsAreValidAndAligned protects the checked-in generated
+// files from drifting apart. docs.go is what the running server registers;
+// swagger.json and swagger.yaml are the reviewable/downloadable artifacts.
+// Keep this test limited to documentation contracts so it does not couple
+// API behavior tests to the generated source format.
+func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	docsDir := filepath.Join(filepath.Dir(thisFile), "docs")
+
+	jsonBytes, err := os.ReadFile(filepath.Join(docsDir, "swagger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var checkedIn any
+	if err := json.Unmarshal(jsonBytes, &checkedIn); err != nil {
+		t.Fatalf("swagger.json is not valid JSON: %v", err)
+	}
+
+	var embedded any
+	if err := json.Unmarshal([]byte(webdocs.SwaggerInfo.ReadDoc()), &embedded); err != nil {
+		t.Fatalf("docs.go embedded template is not valid JSON: %v", err)
+	}
+	// swag omits an empty host from the checked-in JSON artifact, while the
+	// runtime Spec includes the empty Host field in its template. Both forms
+	// mean the same thing for this host-relative API.
+	embeddedMap := embedded.(map[string]any)
+	for _, key := range []string{"host", "schemes"} {
+		value, present := embeddedMap[key]
+		empty := value == ""
+		if list, ok := value.([]any); ok {
+			empty = len(list) == 0
+		}
+		if present && empty {
+			delete(embeddedMap, key)
+		}
+	}
+	checkedInCanonical, err := json.Marshal(checkedIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	embeddedCanonical, err := json.Marshal(embedded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(checkedInCanonical) != string(embeddedCanonical) {
+		t.Fatalf("swagger.json differs from the spec embedded in docs.go (checked-in %d bytes, embedded %d bytes); regenerate with go generate ./cmd/flip", len(checkedInCanonical), len(embeddedCanonical))
+	}
+
+	yamlBytes, err := os.ReadFile(filepath.Join(docsDir, "swagger.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var yamlDoc yaml.Node
+	if err := yaml.Unmarshal(yamlBytes, &yamlDoc); err != nil {
+		t.Fatalf("swagger.yaml is not valid YAML: %v", err)
+	}
+	if len(yamlDoc.Content) == 0 {
+		t.Fatal("swagger.yaml is empty")
+	}
+
+	paths, ok := checkedIn.(map[string]any)["paths"].(map[string]any)
+	if !ok || len(paths) == 0 {
+		t.Fatal("swagger.json has no documented paths")
+	}
+	decisionSchema := checkedIn.(map[string]any)["definitions"].(map[string]any)["web.DecisionRequestDoc"].(map[string]any)
+	properties := decisionSchema["properties"].(map[string]any)
+	if _, ok := properties["decision_id"]; !ok {
+		t.Fatal("DecisionRequestDoc is missing decision_id")
+	}
+}

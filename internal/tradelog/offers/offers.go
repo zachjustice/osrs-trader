@@ -53,6 +53,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/zachjustice/osrs-trader/internal/clock"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
@@ -85,7 +86,7 @@ func isValidOverride(v string) bool {
 // game mechanic, NOT the tool's own buy-fill horizon setting (which can be
 // a different length). Units bought roll back off the limit 4h after
 // purchase.
-const BuyLimitWindowHours = 4.0
+const BuyLimitWindowHours = evaluate.BuyLimitWindowHours
 
 // ImportError is returned when the plugin JSON can't be read or parsed.
 type ImportError struct {
@@ -168,7 +169,7 @@ func NewOfferStore(dbPath string) (*OfferStore, error) {
 func (s *OfferStore) Close() error { return s.db.Close() }
 
 // openStateSQL is the SQL predicate for "this offer is still open" -- the
-// exact set cmd/flip's openOfferStates holds, plus '' for the state
+// exact set cmd/flip's openOfferStates holds, plus ” for the state
 // FlattenOfferRecord defaults to when the plugin record carries no "st"
 // key at all. Kept as one string so the upsert's two halves can never
 // drift apart.

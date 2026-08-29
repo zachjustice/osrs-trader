@@ -36,6 +36,7 @@
 package grade
 
 import (
+	"math"
 	"sort"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
@@ -45,6 +46,67 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/store"
 	"github.com/zachjustice/osrs-trader/internal/taxes"
 )
+
+// CalibrationWilsonZ is the confidence multiplier used for decision-level
+// calibration intervals. It is deliberately separate from the strategy's
+// WilsonZ: calibration reports a conventional 95% interval and must not
+// change scoring semantics.
+const CalibrationWilsonZ = 1.96
+
+// DecisionTouch is the raw-market result for one operator decision. It is
+// intentionally independent of SimulateFlip's participation/fill-rate
+// assumptions: a decision calibration asks only whether the exact price on
+// screen was touched in the collected market data.
+type DecisionTouch struct {
+	Decision    journal.Decision
+	Semantics   int64
+	Action      string
+	BuyTouchTS  *int64
+	SellTouchTS *int64
+	Complete    bool
+	Coverage    float64
+}
+
+// DecisionCalibrationSummary is one semantics/action cohort. Buy rates use
+// every complete-coverage decision; sell rates are conditional on a buy
+// touch. Predicted values are the journaled LCBs for the matching suggestion.
+type DecisionCalibrationSummary struct {
+	Semantics      int64
+	Action         string
+	N              int
+	NoData         int
+	Linked         int
+	Unlinked       int
+	BuyN           int
+	SellN          int
+	BuyPredLCB     float64
+	BuyRealized    float64
+	BuyGap         float64
+	BuyWilsonLow   float64
+	BuyWilsonHigh  float64
+	SellPredLCB    float64
+	SellRealized   float64
+	SellGap        float64
+	SellWilsonLow  float64
+	SellWilsonHigh float64
+	buyPredN       int
+	sellPredN      int
+}
+
+// WilsonInterval returns the inclusive Wilson score interval for successes /
+// trials. Empty samples return zero bounds.
+func WilsonInterval(successes, trials int, z float64) (float64, float64) {
+	if trials <= 0 {
+		return 0, 0
+	}
+	n := float64(trials)
+	p := float64(successes) / n
+	z2 := z * z
+	denom := 1 + z2/n
+	center := (p + z2/(2*n)) / denom
+	half := z * math.Sqrt(p*(1-p)/n+z2/(4*n*n)) / denom
+	return math.Max(0, center-half), math.Min(1, center+half)
+}
 
 // MinCoverage is the floor on a graded suggestion's fraction of present
 // (vs. expected) 5-minute buckets across its searched span. Below this, a
@@ -464,4 +526,230 @@ func CalibrationBySemantics(cfg *config.Config, graded []GradedSuggestion) (map[
 		out[sem] = CalibrationSummarize(rows)
 	}
 	return out, nil
+}
+
+type DecisionCalibrationKey struct {
+	Semantics int64
+	Action    string
+}
+
+// DecisionCalibration evaluates independent operator decisions against raw
+// five-minute touches. Decisions with incomplete coverage are retained in
+// NoData but excluded from both rate denominators. Accepts are deduplicated
+// by offer UUID, then decision ID; legacy rows with neither identifier remain
+// independent. Skips are deduplicated only by decision ID, as legacy skips
+// have no safe heuristic identity.
+func DecisionCalibration(cfg *config.Config) (map[DecisionCalibrationKey]DecisionCalibrationSummary, error) {
+	j, err := journal.Open(cfg.JournalPath)
+	if err != nil {
+		return nil, err
+	}
+	defer j.Close()
+
+	decisions, err := j.AllDecisions()
+	if err != nil {
+		return nil, err
+	}
+	runs, err := j.AllRuns()
+	if err != nil {
+		return nil, err
+	}
+	runByID := make(map[int64]journal.Run, len(runs))
+	for _, r := range runs {
+		runByID[r.RunID] = r
+	}
+	suggestions, err := j.LoadSuggestions(nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	sugByKey := make(map[[2]int64]journal.Suggestion, len(suggestions))
+	for _, s := range suggestions {
+		sugByKey[[2]int64{s.RunID, s.ItemID}] = s
+	}
+
+	unique := make([]journal.Decision, 0, len(decisions))
+	seenAccept := map[string]bool{}
+	seenSkip := map[string]bool{}
+	for i, d := range decisions {
+		var key string
+		if d.Action == "accept" {
+			if d.OfferUUID != nil {
+				key = "offer:" + *d.OfferUUID
+			} else if d.DecisionID != nil {
+				key = "decision:" + *d.DecisionID
+			}
+			if key != "" && seenAccept[key] {
+				continue
+			}
+			if key != "" {
+				seenAccept[key] = true
+			}
+		} else if d.Action == "skip" && d.DecisionID != nil {
+			key = *d.DecisionID
+			if seenSkip[key] {
+				continue
+			}
+			seenSkip[key] = true
+		}
+		_ = i // preserves legacy rows with no identity as independent samples.
+		unique = append(unique, d)
+	}
+
+	st, err := store.Open(cfg.DBPath)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	ids := map[int64]bool{}
+	for _, d := range unique {
+		ids[d.ItemID] = true
+	}
+	itemIDs := make([]int64, 0, len(ids))
+	for id := range ids {
+		itemIDs = append(itemIDs, id)
+	}
+	sort.Slice(itemIDs, func(i, j int) bool { return itemIDs[i] < itemIDs[j] })
+	seriesByItem, err := st.LoadAllSeries(itemIDs, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	out := map[DecisionCalibrationKey]DecisionCalibrationSummary{}
+	for _, d := range unique {
+		r, ok := runByID[d.RunID]
+		if !ok {
+			continue
+		}
+		horizon := configNumber(r.Config, "horizon_hours", 0)
+		sellWindow := configNumber(r.Config, "sell_window_hours", horizon)
+		if horizon <= 0 {
+			if s, ok := sugByKey[[2]int64{d.RunID, d.ItemID}]; ok {
+				horizon = s.HorizonHours
+			}
+		}
+		if sellWindow <= 0 {
+			if s, ok := sugByKey[[2]int64{d.RunID, d.ItemID}]; ok {
+				sellWindow = sellWindowHoursOf(s)
+			}
+		}
+		g := rawDecisionTouch(d, horizon, sellWindow, seriesByItem[d.ItemID])
+		key := DecisionCalibrationKey{r.Semantics, d.Action}
+		s := out[key]
+		s.Semantics, s.Action = r.Semantics, d.Action
+		s.N++
+		if _, ok := sugByKey[[2]int64{d.RunID, d.ItemID}]; ok {
+			s.Linked++
+		} else {
+			s.Unlinked++
+		}
+		if !g.Complete {
+			s.NoData++
+			out[key] = s
+			continue
+		}
+		s.BuyN++
+		if g.BuyTouchTS != nil {
+			s.SellN++
+		}
+		if sug, ok := sugByKey[[2]int64{d.RunID, d.ItemID}]; ok {
+			if sug.PBuyLCB != nil {
+				s.BuyPredLCB += *sug.PBuyLCB
+			} else {
+				s.BuyPredLCB += sug.PBuy
+			}
+			s.buyPredN++
+			if g.BuyTouchTS != nil {
+				if sug.PSellLCB != nil {
+					s.SellPredLCB += *sug.PSellLCB
+				} else {
+					s.SellPredLCB += sug.PSell
+				}
+				s.sellPredN++
+			}
+		}
+		if g.BuyTouchTS != nil {
+			s.BuyRealized++
+		}
+		if g.BuyTouchTS != nil && g.SellTouchTS != nil {
+			s.SellRealized++
+		}
+		out[key] = s
+	}
+	for key, s := range out {
+		if s.buyPredN > 0 {
+			s.BuyPredLCB /= float64(s.buyPredN)
+			s.BuyRealized /= float64(s.BuyN)
+			s.BuyGap = s.BuyRealized - s.BuyPredLCB
+		}
+		if s.sellPredN > 0 {
+			s.SellPredLCB /= float64(s.sellPredN)
+			s.SellRealized /= float64(s.SellN)
+			s.SellGap = s.SellRealized - s.SellPredLCB
+		}
+		buySuccess := int(math.Round(s.BuyRealized * float64(s.BuyN)))
+		s.BuyWilsonLow, s.BuyWilsonHigh = WilsonInterval(buySuccess, s.BuyN, CalibrationWilsonZ)
+		sellSuccess := int(math.Round(s.SellRealized * float64(s.SellN)))
+		s.SellWilsonLow, s.SellWilsonHigh = WilsonInterval(sellSuccess, s.SellN, CalibrationWilsonZ)
+		out[key] = s
+	}
+	return out, nil
+}
+
+func configNumber(cfg map[string]any, key string, fallback float64) float64 {
+	if v, ok := cfg[key].(float64); ok {
+		return v
+	}
+	if v, ok := cfg[key].(int); ok {
+		return float64(v)
+	}
+	return fallback
+}
+
+// rawDecisionTouch uses the collector's five-minute grid. A row with zero
+// volume is present coverage and therefore a valid non-touch; a missing row
+// is the only reason a sample is incomplete.
+func rawDecisionTouch(d journal.Decision, buyWindowH, sellWindowH float64, rows []store.SeriesPoint) DecisionTouch {
+	t0 := d.DecidedAtMs / 1000
+	gridStart := (t0/store.BucketSeconds + 1) * store.BucketSeconds
+	buyN := int(math.Floor(buyWindowH * 3600 / float64(store.BucketSeconds)))
+	if buyN < 1 {
+		buyN = 1
+	}
+	byTS := make(map[int64]store.SeriesPoint, len(rows))
+	for _, p := range rows {
+		byTS[p.Timestamp] = p
+	}
+	result := DecisionTouch{Decision: d, Action: d.Action}
+	for i := 0; i < buyN; i++ {
+		p, ok := byTS[gridStart+int64(i)*store.BucketSeconds]
+		if !ok {
+			return result
+		}
+		if p.LowPriceVolume >= 1 && p.AvgLowPrice != nil && *p.AvgLowPrice <= d.Buy && result.BuyTouchTS == nil {
+			ts := p.Timestamp
+			result.BuyTouchTS = &ts
+		}
+	}
+	if result.BuyTouchTS == nil {
+		result.Complete = true
+		result.Coverage = 1
+		return result
+	}
+	sellN := int(math.Floor(sellWindowH * 3600 / float64(store.BucketSeconds)))
+	if sellN < 1 {
+		sellN = 1
+	}
+	firstSell := *result.BuyTouchTS + store.BucketSeconds
+	for i := 0; i < sellN; i++ {
+		p, ok := byTS[firstSell+int64(i)*store.BucketSeconds]
+		if !ok {
+			return result
+		}
+		if p.HighPriceVolume >= 1 && p.AvgHighPrice != nil && *p.AvgHighPrice >= d.Sell && result.SellTouchTS == nil {
+			ts := p.Timestamp
+			result.SellTouchTS = &ts
+		}
+	}
+	result.Complete, result.Coverage = true, 1
+	return result
 }

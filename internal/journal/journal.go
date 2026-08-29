@@ -74,6 +74,7 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
 )
@@ -97,7 +98,7 @@ import (
 // schema it can't fully interpret.
 // v4 added suggestions.expected_buy_wait_h (nullable) -- see migrate()'s
 // v3->v4 step.
-const SchemaVersion = 4
+const SchemaVersion = 5
 
 const schema = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -306,6 +307,20 @@ func (j *Journal) migrate() error {
 	if stored < 4 {
 		if _, err := j.db.Exec(`ALTER TABLE suggestions ADD COLUMN expected_buy_wait_h REAL`); err != nil {
 			return fmt.Errorf("journal: migrate to schema version 4 (add suggestions.expected_buy_wait_h): %w", err)
+		}
+	}
+	if stored < 5 {
+		// Some hermetic clients seed a v4-shaped database with the current
+		// table literal inline. Accept that equivalent shape and only ALTER
+		// genuinely old files.
+		var present int
+		if err := j.db.QueryRow(`SELECT count(*) FROM pragma_table_info('decisions') WHERE name='decision_id'`).Scan(&present); err != nil {
+			return fmt.Errorf("journal: inspect schema version 5 column: %w", err)
+		}
+		if present == 0 {
+			if _, err := j.db.Exec(`ALTER TABLE decisions ADD COLUMN decision_id TEXT`); err != nil {
+				return fmt.Errorf("journal: migrate to schema version 5 (add decisions.decision_id): %w", err)
+			}
 		}
 	}
 	if _, err := j.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
@@ -553,6 +568,7 @@ type Decision struct {
 	Qty         int64
 	NetUnit     float64
 	OfferUUID   *string
+	DecisionID  *string
 }
 
 // decisionRunWaitAttempts/decisionRunWaitInterval bound how long
@@ -602,6 +618,22 @@ var ErrRunNotFound = errors.New("journal: run_id not found for decision")
 // distinctly so the loss is visible, exactly like journalScoreRun's own
 // swallowed failures are.
 func (j *Journal) InsertDecision(d Decision) error {
+	_, err := j.insertDecision(d, false)
+	return err
+}
+
+// InsertDecisionRecorded inserts a decision and reports whether a row was written.
+func (j *Journal) InsertDecisionRecorded(d Decision) (bool, error) {
+	return j.insertDecision(d, true)
+}
+
+func (j *Journal) insertDecision(d Decision, dedupeLegacy bool) (bool, error) {
+	if d.DecisionID != nil {
+		b := []byte(*d.DecisionID)
+		if len(b) == 0 || len(b) > 128 || !utf8.Valid(b) {
+			return false, fmt.Errorf("journal: decision_id must be 1..128 UTF-8 bytes")
+		}
+	}
 	for attempt := 0; ; attempt++ {
 		var one int
 		err := j.db.QueryRow("SELECT 1 FROM runs WHERE run_id = ?", d.RunID).Scan(&one)
@@ -609,29 +641,48 @@ func (j *Journal) InsertDecision(d Decision) error {
 			break // run_id exists; proceed to the insert below.
 		}
 		if err != sql.ErrNoRows {
-			return fmt.Errorf("journal: check run_id %d exists before insert_decision: %w", d.RunID, err)
+			return false, fmt.Errorf("journal: check run_id %d exists before insert_decision: %w", d.RunID, err)
 		}
 		if attempt >= decisionRunWaitAttempts-1 {
-			return ErrRunNotFound
+			return false, ErrRunNotFound
 		}
 		time.Sleep(decisionRunWaitInterval)
 	}
+	if d.DecisionID != nil {
+		var one int
+		err := j.db.QueryRow("SELECT 1 FROM decisions WHERE decision_id = ? LIMIT 1", *d.DecisionID).Scan(&one)
+		if err == nil {
+			return false, nil
+		}
+		if err != sql.ErrNoRows {
+			return false, fmt.Errorf("journal: check decision_id: %w", err)
+		}
+	} else if dedupeLegacy && d.Action == "accept" {
+		var one int
+		err := j.db.QueryRow(`SELECT 1 FROM decisions WHERE run_id=? AND item_id=? AND action='accept' AND buy=? AND sell=? AND qty=? AND net_unit=? AND decided_at BETWEEN ? AND ? LIMIT 1`, d.RunID, d.ItemID, d.Buy, d.Sell, d.Qty, d.NetUnit, d.DecidedAtMs-2000, d.DecidedAtMs+2000).Scan(&one)
+		if err == nil {
+			return false, nil
+		}
+		if err != sql.ErrNoRows {
+			return false, fmt.Errorf("journal: check legacy accept duplicate: %w", err)
+		}
+	}
 
 	_, err := j.db.Exec(
-		`INSERT INTO decisions (decided_at, run_id, item_id, action, buy, sell, qty, net_unit, offer_uuid)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		d.DecidedAtMs, d.RunID, d.ItemID, d.Action, d.Buy, d.Sell, d.Qty, d.NetUnit, d.OfferUUID,
+		`INSERT INTO decisions (decided_at, run_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		d.DecidedAtMs, d.RunID, d.ItemID, d.Action, d.Buy, d.Sell, d.Qty, d.NetUnit, d.OfferUUID, d.DecisionID,
 	)
 	if err != nil {
-		return fmt.Errorf("journal: insert decision (run_id=%d item_id=%d): %w", d.RunID, d.ItemID, err)
+		return false, fmt.Errorf("journal: insert decision (run_id=%d item_id=%d): %w", d.RunID, d.ItemID, err)
 	}
-	return nil
+	return true, nil
 }
 
 // decisionColumns is the column set of `decisions`, in select order for
 // AllDecisions.
 var decisionColumns = []string{
-	"decided_at", "run_id", "item_id", "action", "buy", "sell", "qty", "net_unit", "offer_uuid",
+	"decided_at", "run_id", "item_id", "action", "buy", "sell", "qty", "net_unit", "offer_uuid", "decision_id",
 }
 
 // AllDecisions loads every `decisions` row, ordered by decided_at ascending
@@ -650,7 +701,7 @@ func (j *Journal) AllDecisions() ([]Decision, error) {
 	for rows.Next() {
 		var d Decision
 		if err := rows.Scan(
-			&d.DecidedAtMs, &d.RunID, &d.ItemID, &d.Action, &d.Buy, &d.Sell, &d.Qty, &d.NetUnit, &d.OfferUUID,
+			&d.DecidedAtMs, &d.RunID, &d.ItemID, &d.Action, &d.Buy, &d.Sell, &d.Qty, &d.NetUnit, &d.OfferUUID, &d.DecisionID,
 		); err != nil {
 			return nil, fmt.Errorf("journal: scan decision row: %w", err)
 		}
@@ -694,10 +745,11 @@ func (j *Journal) BackfillDecisionOfferUUID(itemID int64, offerUUID string) (boo
 		 WHERE rowid = (
 		     SELECT rowid FROM decisions
 		     WHERE item_id = ? AND action = 'accept' AND offer_uuid IS NULL
+		       AND NOT EXISTS (SELECT 1 FROM decisions used WHERE used.offer_uuid = ?)
 		     ORDER BY decided_at DESC, rowid DESC
 		     LIMIT 1
 		 )`,
-		offerUUID, itemID,
+		offerUUID, itemID, offerUUID,
 	)
 	if err != nil {
 		return false, fmt.Errorf("journal: backfill decision offer_uuid item_id=%d: %w", itemID, err)

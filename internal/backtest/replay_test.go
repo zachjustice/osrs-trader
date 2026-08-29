@@ -31,6 +31,19 @@ func approxEqual(t *testing.T, got, want, tol float64, msg string) {
 	}
 }
 
+func TestRemainingBuyLimitUsesStrictFourHourWindow(t *testing.T) {
+	const decision = int64(100000)
+	fills := []estimators.BuyFill{
+		{Timestamp: decision - int64(evaluate.BuyLimitWindowHours*3600), Quantity: 7}, // expired
+		{Timestamp: decision - int64(evaluate.BuyLimitWindowHours*3600) + 1, Quantity: 11},
+		{Timestamp: decision, Quantity: 13},
+		{Timestamp: decision + 1, Quantity: 17}, // future: not yet counted
+	}
+	if got := remainingBuyLimit(50, fills, decision); got != 26 {
+		t.Fatalf("remaining limit: got %d, want 26", got)
+	}
+}
+
 // -- aggregate1h parity ----------------------------------------------------
 
 type fixtureRow struct {

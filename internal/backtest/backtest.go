@@ -85,8 +85,22 @@ type TraceLine struct {
 	Score    float64
 }
 
+// ItemResult is the deterministic per-item reconciliation behind the
+// aggregate replay totals.
+type ItemResult struct {
+	ItemID     int64   `json:"item_id"`
+	ItemName   string  `json:"item_name"`
+	Selections int     `json:"selections"`
+	Ordered    int     `json:"ordered"`
+	Bought     int     `json:"bought"`
+	Sold       int     `json:"sold"`
+	PnL        float64 `json:"pnl"`
+}
+
 // Result is one replay's aggregate calibration report.
 type Result struct {
+	StartTS int64 `json:"start_ts"`
+	EndTS   int64 `json:"end_ts"`
 	// Cycles is the number of cycles the replay grid produced (whether or
 	// not a cycle chose any candidate).
 	Cycles int
@@ -124,6 +138,7 @@ type Result struct {
 	Note string
 	// Trace is nil unless the caller asked for a per-candidate trace.
 	Trace []TraceLine
+	Items []ItemResult
 }
 
 // InsufficientDataError reports a well-formed backtest request that simply
@@ -148,7 +163,7 @@ func (e *InsufficientDataError) Error() string { return e.msg }
 // edge's job, not this package's.
 func Run(ctx context.Context, cfg *config.Config, source Source, topN int, endTS *int64, trace bool) (*Result, error) {
 	if source == SourceDB {
-		return runDB(ctx, cfg, topN, endTS, trace, false, false, nil, false)
+		return runDB(ctx, cfg, topN, endTS, trace, false, false, nil, true)
 	}
 	return runAPI(ctx, cfg, topN, endTS, trace)
 }
@@ -159,7 +174,7 @@ func Run(ctx context.Context, cfg *config.Config, source Source, topN int, endTS
 // Run until replay evidence justifies a semantic change.
 func RunRelativeTouch(ctx context.Context, cfg *config.Config, source Source, topN int, endTS *int64, trace bool) (*Result, error) {
 	if source == SourceDB {
-		return runDB(ctx, cfg, topN, endTS, trace, true, false, nil, false)
+		return runDB(ctx, cfg, topN, endTS, trace, true, false, nil, true)
 	}
 	return nil, &InsufficientDataError{"Relative-touch replay currently requires --source db."}
 }
@@ -170,7 +185,7 @@ func RunRelativeTouch(ctx context.Context, cfg *config.Config, source Source, to
 // composable with it -- see cmd/flip/backtest.go's --wide-grid handling.
 func RunWideGrid(ctx context.Context, cfg *config.Config, source Source, topN int, endTS *int64, trace bool) (*Result, error) {
 	if source == SourceDB {
-		return runDB(ctx, cfg, topN, endTS, trace, false, true, nil, false)
+		return runDB(ctx, cfg, topN, endTS, trace, false, true, nil, true)
 	}
 	return nil, &InsufficientDataError{"Wide-grid replay currently requires --source db."}
 }
@@ -186,4 +201,13 @@ func RunDBItems(ctx context.Context, cfg *config.Config, itemIDs []int64, endTS 
 // sorted by the strategy's gp/slot-hr score before slots and gold are spent.
 func RunDBRanked(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trace, relativeTouch, wideGrid bool) (*Result, error) {
 	return runDB(ctx, cfg, topN, endTS, trace, relativeTouch, wideGrid, nil, true)
+}
+
+// RunDBItemsPeriod is the period-aware DB replay entry point used by the CLI.
+func RunDBItemsPeriod(ctx context.Context, cfg *config.Config, itemIDs []int64, startTS, endTS *int64, trace, relativeTouch, wideGrid bool) (*Result, error) {
+	return runDBWithStart(ctx, cfg, len(itemIDs), startTS, endTS, trace, relativeTouch, wideGrid, itemIDs, true)
+}
+
+func RunDBPeriod(ctx context.Context, cfg *config.Config, topN int, startTS, endTS *int64, trace bool) (*Result, error) {
+	return runDBWithStart(ctx, cfg, topN, startTS, endTS, trace, false, false, nil, true)
 }

@@ -58,11 +58,15 @@ liquidity gate reads it, the shortlist shows it, and it bounds the sizing
 search — but it is no longer what the order size is computed from.
 
 **queue_share.** Queue-share is the share of the volume at your price that
-you win from other players. It is the `QueueShare` constant in
-`internal/estimators/estimators.go`. It is now the capture rate the fill
-model uses on BOTH legs (`estimators.NewFillCurve` and
-`estimators.NewSellFillCurve`), not a fraction the sizing formula
-multiplies by — there is no sizing formula any more.
+you win from other players. The fill model has separate code constants in
+`internal/estimators/estimators.go`: `BuyQueueShare` (15%) for
+`estimators.NewFillCurve` and `SellQueueShare` (22%) for
+`estimators.NewSellFillCurve`. They are capture rates, not fractions a sizing
+formula multiplies by — there is no sizing formula any more. The split's
+direction is plausible, but 22% is provisional: the first calibration selected
+offers that completed inside the window and tolerated partial market coverage.
+Use `flip calibrate-fill` as an audit, not proof that either percentage is a
+population estimate.
 
 **Fill model / fill ladder.** There is one fill model per leg, and each
 answers two questions about a trade of a given size: how many units it

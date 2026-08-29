@@ -7,6 +7,7 @@ import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import javax.inject.Inject;
 import okhttp3.Call;
 import okhttp3.Callback;
@@ -354,7 +355,7 @@ public class FlipApiClient
 	public void postDecision(long runId, int itemId, String action, int buy, int sell, int qty, double netUnit, PostDecisionCallback callback)
 	{
 		RequestBody body = RequestBody.create(
-			MediaType.get("application/json; charset=utf-8"), gson.toJson(new DecisionRequest(runId, itemId, action, buy, sell, qty, netUnit)));
+			MediaType.get("application/json; charset=utf-8"), gson.toJson(new DecisionRequest(runId, itemId, action, buy, sell, qty, netUnit, UUID.randomUUID().toString())));
 		Request request = new Request.Builder()
 			.url(baseUrl() + "/api/decisions")
 			.post(body)
@@ -404,8 +405,10 @@ public class FlipApiClient
 		final int qty;
 		@SerializedName("net_unit")
 		final double netUnit;
+		@SerializedName("decision_id")
+		final String decisionId;
 
-		DecisionRequest(long runId, int itemId, String action, int buy, int sell, int qty, double netUnit)
+		DecisionRequest(long runId, int itemId, String action, int buy, int sell, int qty, double netUnit, String decisionId)
 		{
 			this.runId = runId;
 			this.itemId = itemId;
@@ -414,6 +417,7 @@ public class FlipApiClient
 			this.sell = sell;
 			this.qty = qty;
 			this.netUnit = netUnit;
+			this.decisionId = decisionId;
 		}
 	}
 }

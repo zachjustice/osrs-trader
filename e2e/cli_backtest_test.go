@@ -1,6 +1,8 @@
 package e2e
 
 import (
+	"encoding/json"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -113,13 +115,12 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	gpCycle, gpHour := parseGP(m[2]), parseGP(m[3])
 
 	const wantCycles = 11
-	// Re-baselined for stratum 12 (estimators.SellQueueShare 0.15 -> 0.22):
-	// a deeper sell ladder changes both the sized quantity and, through the
-	// shared objective, which price quantile scores best. The drift here is
-	// ~0.4% on each aggregate -- small because most of this seeded corpus's
-	// items are buy-side-bound, where the sell constant does not bind.
-	const wantGPCycle = 78520
-	const wantGPHour = 19630
+	// Re-baselined for score-ranked replay allocation: candidates are capped
+	// by their current rolling buy limit, re-scored, and then selected against
+	// the shared slot/gold budget. This intentionally differs from the former
+	// input-order allocation and changes both the aggregate P&L and drawdown.
+	const wantGPCycle = 166857
+	const wantGPHour = 41714
 	if cycles != wantCycles {
 		t.Errorf("Cycles: got %d, want %d (baselined)", cycles, wantCycles)
 	}
@@ -135,9 +136,9 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	}
 	profitablePct, _ := strconv.Atoi(tm[1])
 	total, drawdown := parseGP(tm[2]), parseGP(tm[3])
-	const wantProfitablePct = 36
-	const wantTotal = 863727
-	const wantDrawdown = 7690
+	const wantProfitablePct = 27
+	const wantTotal = 1835429
+	const wantDrawdown = 165403
 	if profitablePct != wantProfitablePct {
 		t.Errorf("Profitable cycles: got %d%%, want %d%%", profitablePct, wantProfitablePct)
 	}
@@ -242,5 +243,71 @@ func TestBacktestAPISourceReplays(t *testing.T) {
 		if v < 0 || v > 100 {
 			t.Errorf("buy touch %s must be a percentage in [0,100], got %d", label, v)
 		}
+	}
+}
+
+type backtestJSONTrace struct {
+	CycleTS int64   `json:"CycleTS"`
+	ItemID  int64   `json:"ItemID"`
+	Bought  int     `json:"Bought"`
+	Sold    int     `json:"Sold"`
+	PnL     float64 `json:"PnL"`
+}
+
+type backtestJSONItem struct {
+	ItemID     int64   `json:"item_id"`
+	Selections int     `json:"selections"`
+	Ordered    int     `json:"ordered"`
+	Bought     int     `json:"bought"`
+	Sold       int     `json:"sold"`
+	PnL        float64 `json:"pnl"`
+}
+
+type backtestJSONResult struct {
+	StartTS int64               `json:"start_ts"`
+	EndTS   int64               `json:"end_ts"`
+	Cycles  int                 `json:"Cycles"`
+	Total   float64             `json:"Total"`
+	Trace   []backtestJSONTrace `json:"Trace"`
+	Items   []backtestJSONItem  `json:"Items"`
+}
+
+// TestBacktestJSONPeriodAndReconciliation covers the machine-readable replay
+// contract and the period seam together. History before --start-ts remains
+// available to the evaluator, while reported cycles, traces, and item totals
+// are restricted to the requested period and reconcile to the aggregate P&L.
+func TestBacktestJSONPeriodAndReconciliation(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	minProfit := int64(100)
+	minMargin := 0.0
+	horizon := 1.0
+	sellWindow := 4.0
+	w.WriteConfig(t, harness.Config{MinProfitPerSlot: &minProfit, MinNetMargin: &minMargin, HorizonHours: &horizon, SellWindowHours: &sellWindow})
+	w.SeedMarket(t, harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl"))
+
+	const startTS int64 = 1787193900
+	res := w.MustRun(t, fw.BaseURL(), runNow, "backtest", "--source", "db", "--item-ids", "555", "--start-ts", strconv.FormatInt(startTS, 10), "--trace", "--json")
+	var got backtestJSONResult
+	if err := json.Unmarshal([]byte(res.Stdout), &got); err != nil {
+		t.Fatalf("backtest --json: invalid JSON: %v\n%s", err, res.Stdout)
+	}
+	if got.StartTS < startTS {
+		t.Errorf("reported start_ts=%d precedes requested start=%d", got.StartTS, startTS)
+	}
+	if got.EndTS < got.StartTS || got.Cycles == 0 {
+		t.Fatalf("invalid period metadata: start=%d end=%d cycles=%d", got.StartTS, got.EndTS, got.Cycles)
+	}
+	for _, line := range got.Trace {
+		if line.CycleTS < startTS {
+			t.Errorf("trace contains pre-period cycle %d", line.CycleTS)
+		}
+	}
+	var itemPnL float64
+	for _, item := range got.Items {
+		itemPnL += item.PnL
+	}
+	if math.Abs(itemPnL-got.Total) > 0.01 {
+		t.Errorf("item P&L %.2f does not reconcile to total %.2f", itemPnL, got.Total)
 	}
 }

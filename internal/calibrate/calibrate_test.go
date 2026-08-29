@@ -164,6 +164,16 @@ func TestClassifyOfferCleanVsCensored(t *testing.T) {
 		}
 	})
 
+	t.Run("separate: cancelled before the horizon", func(t *testing.T) {
+		completed := posted + 1800
+		o := mkOffer(1, true, 100, 50, 100, posted, &completed)
+		o.State = "CANCELLED_BUY"
+		c := classifyOffer(o, pts, horizonSeconds, nil)
+		if c.reason != "" || c.kind != cohortCancelledWithin || c.censored {
+			t.Fatalf("got reason=%q kind=%v censored=%v, want early-cancel cohort", c.reason, c.kind, c.censored)
+		}
+	})
+
 	t.Run("censored: lifetime exceeds the window", func(t *testing.T) {
 		completed := posted + 2*horizonSeconds // 2h, outran the 1h window
 		o := mkOffer(1, true, 100, 50, 100, posted, &completed)
@@ -176,6 +186,16 @@ func TestClassifyOfferCleanVsCensored(t *testing.T) {
 		}
 		if !c.hasLifetime {
 			t.Errorf("expected hasLifetime true when CompletedAtMs is present")
+		}
+	})
+
+	t.Run("censored: cancellation after the window stays distinct", func(t *testing.T) {
+		completed := posted + 2*horizonSeconds
+		o := mkOffer(1, true, 100, 50, 100, posted, &completed)
+		o.State = "CANCELLED_BUY"
+		c := classifyOffer(o, pts, horizonSeconds, nil)
+		if c.reason != "" || c.kind != cohortCancelledAfter || !c.censored {
+			t.Fatalf("got reason=%q kind=%v censored=%v, want late-cancel cohort", c.reason, c.kind, c.censored)
 		}
 	})
 
@@ -270,6 +290,20 @@ func TestClassifyOfferDiscardReasons(t *testing.T) {
 		}
 	})
 
+	t.Run("half coverage is still incomplete", func(t *testing.T) {
+		o := mkOffer(1, true, 100, 10, 100, posted, &completed)
+		var half []store.SeriesPoint
+		for ts := posted; ts < posted+horizonSeconds/2; ts += store.BucketSeconds {
+			half = append(half, store.SeriesPoint{Timestamp: ts, AvgLowPrice: ptrI(90), LowPriceVolume: 1000})
+		}
+		// Bracket posted_at so this reaches the in-window completeness check.
+		half = append(half, store.SeriesPoint{Timestamp: posted + 2*horizonSeconds, AvgLowPrice: ptrI(90), LowPriceVolume: 1000})
+		c := classifyOffer(o, half, horizonSeconds, nil)
+		if c.reason != ReasonInsufficientCoverage {
+			t.Errorf("reason = %q, want %q (calibration requires every bucket)", c.reason, ReasonInsufficientCoverage)
+		}
+	})
+
 	t.Run("window exceeds end-ts bound", func(t *testing.T) {
 		o := mkOffer(1, true, 100, 10, 100, posted, &completed)
 		endTS := posted + 10 // far before the window would even close
@@ -329,5 +363,44 @@ func TestSweepLegPredClampedAtOne(t *testing.T) {
 		if s.MAE > 1 || s.MAE < 0 {
 			t.Errorf("c=%v: MAE=%v out of [0,1] -- pred must be clamped to 1", s.C, s.MAE)
 		}
+	}
+}
+
+func TestZeroBiasRateUsesActualClampBreakpoints(t *testing.T) {
+	obs := []observation{
+		{itemID: 1, day: 1, touchedV: 1000, qtyTotal: 200, qtyFilled: 100},
+		{itemID: 2, day: 1, touchedV: 100, qtyTotal: 100, qtyFilled: 25},
+	}
+	rate, ok := zeroBiasRate(obs)
+	if !ok {
+		t.Fatal("zeroBiasRate did not bracket a root")
+	}
+	if got := biasAt(obs, rate); math.Abs(got) > 1e-12 {
+		t.Fatalf("bias at exact root = %v, want 0", got)
+	}
+	// The deterministic item-day bootstrap must reproduce byte-for-byte.
+	a, b := bootstrapCI(obs), bootstrapCI(obs)
+	if a == nil || b == nil || *a != *b {
+		t.Fatalf("bootstrap CI not deterministic: a=%v b=%v", a, b)
+	}
+}
+
+func TestBiasBoundsContainEveryCensoredHorizonOutcome(t *testing.T) {
+	completed := []observation{{itemID: 1, touchedV: 100, qtyTotal: 100, qtyFilled: 100}}
+	censored := []observation{{itemID: 2, touchedV: 100, qtyTotal: 100, qtyFilled: 60}}
+	bounds := biasBounds(completed, censored)
+	var at020 *BiasBoundPoint
+	for i := range bounds {
+		if almostEqual(bounds[i].C, 0.20, 1e-9) {
+			at020 = &bounds[i]
+		}
+	}
+	if at020 == nil {
+		t.Fatal("missing c=0.20 bound")
+	}
+	// Exact completed diff=-0.8. Censored diff ranges from -0.4
+	// (all latest fill happened by horizon) to +0.2 (nothing had).
+	if !almostEqual(at020.Low, -0.6, 1e-9) || !almostEqual(at020.High, -0.3, 1e-9) {
+		t.Fatalf("bounds = [%v,%v], want [-0.6,-0.3]", at020.Low, at020.High)
 	}
 }
