@@ -61,14 +61,16 @@ type PushOffersResultDoc struct {
 // DecisionRequestDoc documents POST /api/decisions's request body.
 // decided_at is stamped server-side and offer_uuid is never accepted here.
 type DecisionRequestDoc struct {
-	RunID      int64   `json:"run_id"`
-	ItemID     int64   `json:"item_id"`
-	Action     string  `json:"action" example:"accept"`
-	Buy        int64   `json:"buy"`
-	Sell       int64   `json:"sell"`
-	Qty        int64   `json:"qty"`
-	NetUnit    float64 `json:"net_unit"`
-	DecisionID *string `json:"decision_id,omitempty"`
+	RunID   int64   `json:"run_id"`
+	ItemID  int64   `json:"item_id"`
+	Action  string  `json:"action" example:"accept"`
+	Buy     int64   `json:"buy"`
+	Sell    int64   `json:"sell"`
+	Qty     int64   `json:"qty"`
+	NetUnit float64 `json:"net_unit"`
+	// DecisionID is optional, but when supplied must contain non-whitespace
+	// valid UTF-8 and be at most 128 UTF-8 bytes.
+	DecisionID *string `json:"decision_id,omitempty" example:"operator-click-uuid"`
 }
 
 // DecisionResultDoc documents POST /api/decisions's response.

@@ -55,24 +55,26 @@ type jsonCalibration struct {
 }
 
 type jsonDecisionCalibration struct {
-	Semantics      int64   `json:"semantics"`
-	Action         string  `json:"action"`
-	Samples        int     `json:"samples"`
-	NoData         int     `json:"no_data"`
-	Linked         int     `json:"linked"`
-	Unlinked       int     `json:"unlinked"`
-	BuySamples     int     `json:"buy_samples"`
-	SellSamples    int     `json:"sell_samples"`
-	BuyPredLCB     float64 `json:"buy_pred_lcb"`
-	BuyRealized    float64 `json:"buy_realized"`
-	BuyGap         float64 `json:"buy_gap"`
-	BuyWilsonLow   float64 `json:"buy_wilson_low"`
-	BuyWilsonHigh  float64 `json:"buy_wilson_high"`
-	SellPredLCB    float64 `json:"sell_pred_lcb"`
-	SellRealized   float64 `json:"sell_realized"`
-	SellGap        float64 `json:"sell_gap"`
-	SellWilsonLow  float64 `json:"sell_wilson_low"`
-	SellWilsonHigh float64 `json:"sell_wilson_high"`
+	Semantics       int64    `json:"semantics"`
+	Action          string   `json:"action"`
+	Samples         int      `json:"samples"`
+	NoData          int      `json:"no_data"`
+	Linked          int      `json:"linked"`
+	Unlinked        int      `json:"unlinked"`
+	BuySamples      int      `json:"buy_samples"`
+	SellSamples     int      `json:"sell_samples"`
+	BuyPredSamples  int      `json:"buy_pred_samples"`
+	SellPredSamples int      `json:"sell_pred_samples"`
+	BuyPredLCB      *float64 `json:"buy_pred_lcb"`
+	BuyRealized     *float64 `json:"buy_realized"`
+	BuyGap          *float64 `json:"buy_gap"`
+	BuyWilsonLow    float64  `json:"buy_wilson_low"`
+	BuyWilsonHigh   float64  `json:"buy_wilson_high"`
+	SellPredLCB     *float64 `json:"sell_pred_lcb"`
+	SellRealized    *float64 `json:"sell_realized"`
+	SellGap         *float64 `json:"sell_gap"`
+	SellWilsonLow   float64  `json:"sell_wilson_low"`
+	SellWilsonHigh  float64  `json:"sell_wilson_high"`
 }
 
 type jsonGradeOut struct {
@@ -126,10 +128,17 @@ func calibrationToJSON(sem int64, summ grade.CalibrationSummary) jsonCalibration
 }
 
 func decisionCalibrationToJSON(k grade.DecisionCalibrationKey, s grade.DecisionCalibrationSummary) jsonDecisionCalibration {
+	var bp, br, bg, sp, sr, sg *float64
+	if s.BuyPredN() > 0 {
+		bp, br, bg = &s.BuyPredLCB, &s.BuyRealized, &s.BuyGap
+	}
+	if s.SellPredN() > 0 {
+		sp, sr, sg = &s.SellPredLCB, &s.SellRealized, &s.SellGap
+	}
 	return jsonDecisionCalibration{Semantics: k.Semantics, Action: k.Action, Samples: s.N, NoData: s.NoData, Linked: s.Linked, Unlinked: s.Unlinked,
-		BuySamples: s.BuyN, SellSamples: s.SellN, BuyPredLCB: s.BuyPredLCB, BuyRealized: s.BuyRealized,
-		BuyGap: s.BuyGap, BuyWilsonLow: s.BuyWilsonLow, BuyWilsonHigh: s.BuyWilsonHigh,
-		SellPredLCB: s.SellPredLCB, SellRealized: s.SellRealized, SellGap: s.SellGap,
+		BuySamples: s.BuyN, SellSamples: s.SellN, BuyPredSamples: s.BuyPredN(), SellPredSamples: s.SellPredN(), BuyPredLCB: bp, BuyRealized: br,
+		BuyGap: bg, BuyWilsonLow: s.BuyWilsonLow, BuyWilsonHigh: s.BuyWilsonHigh,
+		SellPredLCB: sp, SellRealized: sr, SellGap: sg,
 		SellWilsonLow: s.SellWilsonLow, SellWilsonHigh: s.SellWilsonHigh}
 }
 
@@ -192,7 +201,7 @@ func newGradeCmd() *cobra.Command {
 			os.Exit(1)
 		}
 
-		decisionByGroup, err := grade.DecisionCalibration(cfg)
+		decisionByGroup, err := grade.DecisionCalibration(cfg, sinceHours, clock.Now())
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -283,8 +292,8 @@ func newGradeCmd() *cobra.Command {
 		groups := sortedDecisionCalibration(decisionByGroup)
 		for _, g := range groups {
 			fmt.Printf("Decision calibration (semantics %d, %s; %d samples, %d incomplete, %d linked, %d unlinked):\n", g.Semantics, g.Action, g.Samples, g.NoData, g.Linked, g.Unlinked)
-			fmt.Printf("  Buy touch: predicted LCB %.0f%%  realized %.0f%%  gap %+.0f%%  Wilson %.0f–%.0f%%\n", g.BuyPredLCB*100, g.BuyRealized*100, g.BuyGap*100, g.BuyWilsonLow*100, g.BuyWilsonHigh*100)
-			fmt.Printf("  Sell touch | buy: predicted LCB %.0f%%  realized %.0f%%  gap %+.0f%%  Wilson %.0f–%.0f%%\n", g.SellPredLCB*100, g.SellRealized*100, g.SellGap*100, g.SellWilsonLow*100, g.SellWilsonHigh*100)
+			fmt.Printf("  Buy touch: predicted LCB %s  realized %.0f%%  gap %s  Wilson %.0f–%.0f%%\n", pctOrUnavailable(g.BuyPredSamples, g.BuyPredLCB), valueOrZero(g.BuyRealized)*100, signedPctOrUnavailable(g.BuyPredSamples, g.BuyGap), g.BuyWilsonLow*100, g.BuyWilsonHigh*100)
+			fmt.Printf("  Sell touch | buy: predicted LCB %s  realized %.0f%%  gap %s  Wilson %.0f–%.0f%%\n", pctOrUnavailable(g.SellPredSamples, g.SellPredLCB), valueOrZero(g.SellRealized)*100, signedPctOrUnavailable(g.SellPredSamples, g.SellGap), g.SellWilsonLow*100, g.SellWilsonHigh*100)
 		}
 		if len(pending) > 0 {
 			fmt.Printf("%d suggestions still inside their horizon; re-run later to grade them.\n", len(pending))
@@ -301,6 +310,25 @@ func newGradeCmd() *cobra.Command {
 	}
 
 	return cmd
+}
+
+func pctOrUnavailable(n int, v *float64) string {
+	if n == 0 || v == nil {
+		return "-"
+	}
+	return fmt.Sprintf("%.0f%%", *v*100)
+}
+func signedPctOrUnavailable(n int, v *float64) string {
+	if n == 0 || v == nil {
+		return "-"
+	}
+	return fmt.Sprintf("%+.0f%%", *v*100)
+}
+func valueOrZero(v *float64) float64 {
+	if v == nil {
+		return 0
+	}
+	return *v
 }
 
 func realizedStr(g grade.GradedSuggestion) string {

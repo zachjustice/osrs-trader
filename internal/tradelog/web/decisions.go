@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/zachjustice/osrs-trader/internal/clock"
@@ -96,7 +97,7 @@ func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 	var decisionID *string
 	if raw, present := payload["decision_id"]; present {
 		v, ok := raw.(string)
-		if !ok || len([]byte(v)) == 0 || len([]byte(v)) > 128 || !utf8.ValidString(v) {
+		if !ok || len([]byte(v)) == 0 || len([]byte(v)) > 128 || !utf8.ValidString(v) || strings.TrimSpace(v) == "" {
 			writeError(w, http.StatusUnprocessableEntity, "decision_id must be a nonblank UTF-8 string of at most 128 bytes")
 			return
 		}

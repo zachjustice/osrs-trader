@@ -67,12 +67,14 @@
 package journal
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -630,7 +632,7 @@ func (j *Journal) InsertDecisionRecorded(d Decision) (bool, error) {
 func (j *Journal) insertDecision(d Decision, dedupeLegacy bool) (bool, error) {
 	if d.DecisionID != nil {
 		b := []byte(*d.DecisionID)
-		if len(b) == 0 || len(b) > 128 || !utf8.Valid(b) {
+		if len(b) == 0 || len(b) > 128 || !utf8.Valid(b) || strings.TrimSpace(*d.DecisionID) == "" {
 			return false, fmt.Errorf("journal: decision_id must be 1..128 UTF-8 bytes")
 		}
 	}
@@ -649,15 +651,44 @@ func (j *Journal) insertDecision(d Decision, dedupeLegacy bool) (bool, error) {
 		time.Sleep(decisionRunWaitInterval)
 	}
 	if d.DecisionID != nil {
+		// The duplicate check and insert must share the same write lock.
+		// A process-local mutex would not protect concurrent web requests in
+		// separate Journal instances, while BEGIN IMMEDIATE does.
+		conn, err := j.db.Conn(context.Background())
+		if err != nil {
+			return false, fmt.Errorf("journal: decision connection: %w", err)
+		}
+		defer conn.Close()
+		if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+			return false, fmt.Errorf("journal: begin decision tx: %w", err)
+		}
+		committed := false
+		defer func() {
+			if !committed {
+				_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+			}
+		}()
 		var one int
-		err := j.db.QueryRow("SELECT 1 FROM decisions WHERE decision_id = ? LIMIT 1", *d.DecisionID).Scan(&one)
+		err = conn.QueryRowContext(context.Background(), "SELECT 1 FROM decisions WHERE decision_id = ? LIMIT 1", *d.DecisionID).Scan(&one)
 		if err == nil {
+			_, _ = conn.ExecContext(context.Background(), "COMMIT")
+			committed = true
 			return false, nil
 		}
 		if err != sql.ErrNoRows {
 			return false, fmt.Errorf("journal: check decision_id: %w", err)
 		}
-	} else if dedupeLegacy && d.Action == "accept" {
+		_, err = conn.ExecContext(context.Background(), `INSERT INTO decisions (decided_at, run_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, d.DecidedAtMs, d.RunID, d.ItemID, d.Action, d.Buy, d.Sell, d.Qty, d.NetUnit, d.OfferUUID, d.DecisionID)
+		if err != nil {
+			return false, fmt.Errorf("journal: insert decision (run_id=%d item_id=%d): %w", d.RunID, d.ItemID, err)
+		}
+		if _, err = conn.ExecContext(context.Background(), "COMMIT"); err != nil {
+			return false, fmt.Errorf("journal: commit decision tx: %w", err)
+		}
+		committed = true
+		return true, nil
+	}
+	if dedupeLegacy && d.Action == "accept" {
 		var one int
 		err := j.db.QueryRow(`SELECT 1 FROM decisions WHERE run_id=? AND item_id=? AND action='accept' AND buy=? AND sell=? AND qty=? AND net_unit=? AND decided_at BETWEEN ? AND ? LIMIT 1`, d.RunID, d.ItemID, d.Buy, d.Sell, d.Qty, d.NetUnit, d.DecidedAtMs-2000, d.DecidedAtMs+2000).Scan(&one)
 		if err == nil {
@@ -739,17 +770,38 @@ func (j *Journal) AllDecisions() ([]Decision, error) {
 // seeing a recommendation for it, or an accept whose uuid was already
 // filled by an earlier push).
 func (j *Journal) BackfillDecisionOfferUUID(itemID int64, offerUUID string) (bool, error) {
-	res, err := j.db.Exec(
+	conn, err := j.db.Conn(context.Background())
+	if err != nil {
+		return false, fmt.Errorf("journal: backfill decision connection: %w", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		return false, fmt.Errorf("journal: begin backfill decision tx: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+		}
+	}()
+	var exists int
+	if err := conn.QueryRowContext(context.Background(), "SELECT 1 FROM decisions WHERE offer_uuid = ? LIMIT 1", offerUUID).Scan(&exists); err == nil {
+		_, _ = conn.ExecContext(context.Background(), "COMMIT")
+		committed = true
+		return false, nil
+	} else if err != sql.ErrNoRows {
+		return false, fmt.Errorf("journal: check offer uuid: %w", err)
+	}
+	res, err := conn.ExecContext(context.Background(),
 		`UPDATE decisions
 		 SET offer_uuid = ?
 		 WHERE rowid = (
 		     SELECT rowid FROM decisions
 		     WHERE item_id = ? AND action = 'accept' AND offer_uuid IS NULL
-		       AND NOT EXISTS (SELECT 1 FROM decisions used WHERE used.offer_uuid = ?)
 		     ORDER BY decided_at DESC, rowid DESC
 		     LIMIT 1
 		 )`,
-		offerUUID, itemID, offerUUID,
+		offerUUID, itemID,
 	)
 	if err != nil {
 		return false, fmt.Errorf("journal: backfill decision offer_uuid item_id=%d: %w", itemID, err)
@@ -758,6 +810,10 @@ func (j *Journal) BackfillDecisionOfferUUID(itemID int64, offerUUID string) (boo
 	if err != nil {
 		return false, fmt.Errorf("journal: backfill decision offer_uuid rows_affected item_id=%d: %w", itemID, err)
 	}
+	if _, err := conn.ExecContext(context.Background(), "COMMIT"); err != nil {
+		return false, fmt.Errorf("journal: commit backfill decision tx: %w", err)
+	}
+	committed = true
 	return n > 0, nil
 }
 

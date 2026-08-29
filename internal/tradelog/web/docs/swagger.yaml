@@ -45,6 +45,10 @@ definitions:
       buy:
         type: integer
       decision_id:
+        description: |-
+          DecisionID is optional, but when supplied must contain non-whitespace
+          valid UTF-8 and be at most 128 UTF-8 bytes.
+        example: operator-click-uuid
         type: string
       item_id:
         type: integer

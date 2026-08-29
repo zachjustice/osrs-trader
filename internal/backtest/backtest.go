@@ -165,7 +165,14 @@ func Run(ctx context.Context, cfg *config.Config, source Source, topN int, endTS
 	if source == SourceDB {
 		return runDB(ctx, cfg, topN, endTS, trace, false, false, nil, true)
 	}
-	return runAPI(ctx, cfg, topN, endTS, trace)
+	return runAPI(ctx, cfg, topN, nil, endTS, trace)
+}
+
+// RunPeriod is the period-aware API replay entry point. History before
+// startTS remains available to evaluation as lookback, while reported cycles
+// begin at or after startTS.
+func RunPeriod(ctx context.Context, cfg *config.Config, topN int, startTS, endTS *int64, trace bool) (*Result, error) {
+	return runAPI(ctx, cfg, topN, startTS, endTS, trace)
 }
 
 // RunRelativeTouch is Run's controlled experiment variant. It changes only
@@ -210,4 +217,12 @@ func RunDBItemsPeriod(ctx context.Context, cfg *config.Config, itemIDs []int64, 
 
 func RunDBPeriod(ctx context.Context, cfg *config.Config, topN int, startTS, endTS *int64, trace bool) (*Result, error) {
 	return runDBWithStart(ctx, cfg, topN, startTS, endTS, trace, false, false, nil, true)
+}
+
+func RunRelativeTouchPeriod(ctx context.Context, cfg *config.Config, topN int, startTS, endTS *int64, trace bool) (*Result, error) {
+	return runDBWithStart(ctx, cfg, topN, startTS, endTS, trace, true, false, nil, true)
+}
+
+func RunWideGridPeriod(ctx context.Context, cfg *config.Config, topN int, startTS, endTS *int64, trace bool) (*Result, error) {
+	return runDBWithStart(ctx, cfg, topN, startTS, endTS, trace, false, true, nil, true)
 }

@@ -20,6 +20,11 @@ func windowBuckets(windowH float64, bucketS int64) int {
 	return w
 }
 
+// WindowBuckets is the canonical conversion used by all fill/touch windows.
+// Exported for consumers that must inspect the same collector grid without
+// reimplementing the rounding policy.
+func WindowBuckets(windowH float64, bucketS int64) int { return windowBuckets(windowH, bucketS) }
+
 // roundHalfToEven rounds x to the nearest integer, ties toward even.
 func roundHalfToEven(x float64) float64 {
 	return math.RoundToEven(x)

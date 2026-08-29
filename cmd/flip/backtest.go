@@ -56,6 +56,9 @@ func newBacktestCmd() *cobra.Command {
 			fmt.Fprintln(os.Stderr, "--relative-touch and --wide-grid are separate experiments; pass at most one.")
 			os.Exit(1)
 		}
+		if cmd.Flags().Changed("start-ts") && source == "api" && (relativeTouch || wideGrid) {
+			return fmt.Errorf("--start-ts is not supported with --relative-touch or --wide-grid for --source api")
+		}
 		cfg, err := resolveConfig(configPath, gold, cmd.Flags().Changed("gold"), 0, false, nil)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -90,9 +93,16 @@ func newBacktestCmd() *cobra.Command {
 			res, err = backtest.RunDBItemsPeriod(context.Background(), cfg, ids, startTSPtr, endTSPtr, trace, relativeTouch, wideGrid)
 		} else if ranked || startTSPtr != nil {
 			if src == backtest.SourceDB {
-				res, err = backtest.RunDBPeriod(context.Background(), cfg, topN, startTSPtr, endTSPtr, trace)
+				switch {
+				case relativeTouch:
+					res, err = backtest.RunRelativeTouchPeriod(context.Background(), cfg, topN, startTSPtr, endTSPtr, trace)
+				case wideGrid:
+					res, err = backtest.RunWideGridPeriod(context.Background(), cfg, topN, startTSPtr, endTSPtr, trace)
+				default:
+					res, err = backtest.RunDBPeriod(context.Background(), cfg, topN, startTSPtr, endTSPtr, trace)
+				}
 			} else {
-				res, err = backtest.Run(context.Background(), cfg, src, topN, endTSPtr, trace)
+				res, err = backtest.RunPeriod(context.Background(), cfg, topN, startTSPtr, endTSPtr, trace)
 			}
 		} else if relativeTouch {
 			res, err = backtest.RunRelativeTouch(context.Background(), cfg, src, topN, endTSPtr, trace)

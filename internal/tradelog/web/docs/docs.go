@@ -589,7 +589,9 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "decision_id": {
-                    "type": "string"
+                    "description": "DecisionID is optional, but when supplied must contain non-whitespace\nvalid UTF-8 and be at most 128 UTF-8 bytes.",
+                    "type": "string",
+                    "example": "operator-click-uuid"
                 },
                 "item_id": {
                     "type": "integer"

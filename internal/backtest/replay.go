@@ -256,45 +256,48 @@ func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS *int
 		// order), capped at n_slots, skipping any candidate whose full
 		// cost exceeds the REMAINING budget. See the package doc comment
 		// for why this is not evaluate.Allocate.
-		budget := cfg.AvailableGold
 		var chosen []chosenPlan
-		if rankByScore {
-			// Re-cap against each item's remaining rolling limit before
-			// ranking. This is the same cap-then-rank principle as the live
-			// allocator, with the replay's deliberately fresh budget/slots.
-			for i := range plans {
-				remaining := remainingBuyLimit(plans[i].it.Meta.Limit, buys[plans[i].it.Meta.ID], t0)
-				q := evaluate.CapQuoteToBudget(plans[i].ev, *plans[i].ev.Best, budget, cfg, &remaining)
-				if q != nil {
-					plans[i].ev.Best = q
-				} else {
-					plans[i].ev.Best = nil
-				}
-			}
-			sort.SliceStable(plans, func(i, j int) bool {
-				if plans[i].ev.Best == nil {
-					return false
-				}
-				if plans[j].ev.Best == nil {
-					return true
-				}
-				return plans[i].ev.Best.Score() > plans[j].ev.Best.Score()
-			})
-		}
+		// Replay intentionally has no persistent cash or open-slot model, but
+		// its per-tick resource behavior must be identical to the live API:
+		// fresh configured gold/slots, and actual prior four-hour fills as the
+		// buy-limit ledger. AllocateLive performs the cap->rank walk and
+		// re-caps each later candidate after earlier picks spend resources.
+		recentBuys := make(map[int64]int64, len(plans))
 		for _, p := range plans {
-			if p.ev.Best == nil {
-				continue
+			for _, f := range buys[p.it.Meta.ID] {
+				if f.Timestamp > t0-int64(evaluate.BuyLimitWindowHours*3600) && f.Timestamp <= t0 {
+					recentBuys[p.it.Meta.ID] += int64(f.Quantity)
+				}
 			}
-			if len(chosen) >= cfg.NSlots {
-				break
+		}
+		if rankByScore {
+			evals := make([]evaluate.Evaluation, len(plans))
+			byID := make(map[int64]*itemSeries, len(plans))
+			for i, p := range plans {
+				evals[i] = p.ev
+				byID[p.ev.Item.ID] = p.it
 			}
-			quote := *p.ev.Best
-			cost := int64(quote.Buy) * int64(quote.Qty)
-			if cost > budget {
-				continue
+			picks := evaluate.AllocateLive(evals, cfg, cfg.AvailableGold, cfg.NSlots, recentBuys)
+			for _, p := range picks {
+				if it := byID[p.Eval.Item.ID]; it != nil {
+					chosen = append(chosen, chosenPlan{quote: p.Quote, it: it})
+				}
 			}
-			chosen = append(chosen, chosenPlan{quote: quote, it: p.it})
-			budget -= cost
+		} else {
+			// Kept for package-level parity fixtures that explicitly exercise
+			// the legacy input-order walk. CLI replay always passes true.
+			budget := cfg.AvailableGold
+			for _, p := range plans {
+				if len(chosen) >= cfg.NSlots || p.ev.Best == nil {
+					break
+				}
+				q := evaluate.CapQuoteToBudget(p.ev, *p.ev.Best, budget, cfg, nil)
+				if q == nil {
+					continue
+				}
+				chosen = append(chosen, chosenPlan{quote: *q, it: p.it})
+				budget -= int64(q.Buy) * int64(q.Qty)
+			}
 		}
 
 		pnl := 0.0

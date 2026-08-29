@@ -323,6 +323,10 @@ public class FlipCopilotPlugin extends Plugin
 	// fetchRecommendations (confined to the EDT -- see its own doc comment)
 	// can read it safely.
 	private volatile long currentGoldCount;
+	// A recommendation accept is valid only for a slot we have observed
+	// transition EMPTY -> BUYING in this session. Active slots are therefore
+	// disarmed at startup and repeated BUYING callbacks cannot duplicate it.
+	private final boolean[] acceptArmed = new boolean[8];
 
 	private final KeyListener hotkeyListener = new KeyListener()
 	{
@@ -464,6 +468,7 @@ public class FlipCopilotPlugin extends Plugin
 		// Set before register(), which can replay a crashed session's WAL and
 		// push it straight away.
 		offerTracker.setOnOffersPushed(this::fetchFlipStats);
+		armAcceptSlotsFromCurrentOffers();
 		offerTracker.register(eventBus);
 		keyManager.registerKeyListener(hotkeyListener);
 
@@ -484,6 +489,16 @@ public class FlipCopilotPlugin extends Plugin
 			renderStats();
 			SwingUtilities.invokeLater(this::renderStaleness);
 		}, STATS_REDRAW_SECONDS, STATS_REDRAW_SECONDS, TimeUnit.SECONDS);
+	}
+
+	private void armAcceptSlotsFromCurrentOffers()
+	{
+		GrandExchangeOffer[] offers = client.getGrandExchangeOffers();
+		for (int i = 0; i < acceptArmed.length; i++)
+		{
+			acceptArmed[i] = offers != null && i < offers.length && offers[i] != null
+				&& offers[i].getState() == GrandExchangeOfferState.EMPTY;
+		}
 	}
 
 	/**
@@ -1177,7 +1192,18 @@ public class FlipCopilotPlugin extends Plugin
 		int itemId = offer.getItemId();
 		log.warn("GE offer changed: slot={} state={} itemId={}", event.getSlot(), state, itemId);
 		SwingUtilities.invokeLater(() -> {
-			if (state == GrandExchangeOfferState.BUYING && session.pinnedItemId() == itemId)
+			int slot = event.getSlot();
+			if (state == GrandExchangeOfferState.EMPTY && slot >= 0 && slot < acceptArmed.length)
+			{
+				acceptArmed[slot] = true;
+			}
+			boolean genuineBuying = state == GrandExchangeOfferState.BUYING
+				&& slot >= 0 && slot < acceptArmed.length && acceptArmed[slot];
+			if (genuineBuying)
+			{
+				acceptArmed[slot] = false;
+			}
+			if (genuineBuying && session.pinnedItemId() == itemId)
 			{
 				log.warn("GE offer changed: itemId={} matches the pinned candidate -- unpinning", itemId);
 				RecommendationSession.PendingDecision pending = session.pendingDecision();

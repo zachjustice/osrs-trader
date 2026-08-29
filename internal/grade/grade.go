@@ -93,6 +93,11 @@ type DecisionCalibrationSummary struct {
 	sellPredN      int
 }
 
+// BuyPredN and SellPredN expose whether a predicted population exists without
+// making the bookkeeping counters part of the public report shape.
+func (s DecisionCalibrationSummary) BuyPredN() int  { return s.buyPredN }
+func (s DecisionCalibrationSummary) SellPredN() int { return s.sellPredN }
+
 // WilsonInterval returns the inclusive Wilson score interval for successes /
 // trials. Empty samples return zero bounds.
 func WilsonInterval(successes, trials int, z float64) (float64, float64) {
@@ -539,7 +544,7 @@ type DecisionCalibrationKey struct {
 // by offer UUID, then decision ID; legacy rows with neither identifier remain
 // independent. Skips are deduplicated only by decision ID, as legacy skips
 // have no safe heuristic identity.
-func DecisionCalibration(cfg *config.Config) (map[DecisionCalibrationKey]DecisionCalibrationSummary, error) {
+func DecisionCalibration(cfg *config.Config, period ...float64) (map[DecisionCalibrationKey]DecisionCalibrationSummary, error) {
 	j, err := journal.Open(cfg.JournalPath)
 	if err != nil {
 		return nil, err
@@ -568,6 +573,16 @@ func DecisionCalibration(cfg *config.Config) (map[DecisionCalibrationKey]Decisio
 	}
 
 	unique := make([]journal.Decision, 0, len(decisions))
+	if len(period) >= 2 && period[0] > 0 {
+		cutoff := int64(period[1]-period[0]*3600) * 1000
+		filtered := decisions[:0]
+		for _, d := range decisions {
+			if d.DecidedAtMs >= cutoff {
+				filtered = append(filtered, d)
+			}
+		}
+		decisions = filtered
+	}
 	seenAccept := map[string]bool{}
 	seenSkip := map[string]bool{}
 	for i, d := range decisions {
@@ -711,10 +726,7 @@ func configNumber(cfg map[string]any, key string, fallback float64) float64 {
 func rawDecisionTouch(d journal.Decision, buyWindowH, sellWindowH float64, rows []store.SeriesPoint) DecisionTouch {
 	t0 := d.DecidedAtMs / 1000
 	gridStart := (t0/store.BucketSeconds + 1) * store.BucketSeconds
-	buyN := int(math.Floor(buyWindowH * 3600 / float64(store.BucketSeconds)))
-	if buyN < 1 {
-		buyN = 1
-	}
+	buyN := estimators.WindowBuckets(buyWindowH, store.BucketSeconds)
 	byTS := make(map[int64]store.SeriesPoint, len(rows))
 	for _, p := range rows {
 		byTS[p.Timestamp] = p
@@ -735,10 +747,7 @@ func rawDecisionTouch(d journal.Decision, buyWindowH, sellWindowH float64, rows 
 		result.Coverage = 1
 		return result
 	}
-	sellN := int(math.Floor(sellWindowH * 3600 / float64(store.BucketSeconds)))
-	if sellN < 1 {
-		sellN = 1
-	}
+	sellN := estimators.WindowBuckets(sellWindowH, store.BucketSeconds)
 	firstSell := *result.BuyTouchTS + store.BucketSeconds
 	for i := 0; i < sellN; i++ {
 		p, ok := byTS[firstSell+int64(i)*store.BucketSeconds]

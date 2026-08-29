@@ -119,8 +119,8 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	// by their current rolling buy limit, re-scored, and then selected against
 	// the shared slot/gold budget. This intentionally differs from the former
 	// input-order allocation and changes both the aggregate P&L and drawdown.
-	const wantGPCycle = 166857
-	const wantGPHour = 41714
+	const wantGPCycle = 166595
+	const wantGPHour = 41648
 	if cycles != wantCycles {
 		t.Errorf("Cycles: got %d, want %d (baselined)", cycles, wantCycles)
 	}
@@ -137,7 +137,7 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	profitablePct, _ := strconv.Atoi(tm[1])
 	total, drawdown := parseGP(tm[2]), parseGP(tm[3])
 	const wantProfitablePct = 27
-	const wantTotal = 1835429
+	const wantTotal = 1832546
 	const wantDrawdown = 165403
 	if profitablePct != wantProfitablePct {
 		t.Errorf("Profitable cycles: got %d%%, want %d%%", profitablePct, wantProfitablePct)
