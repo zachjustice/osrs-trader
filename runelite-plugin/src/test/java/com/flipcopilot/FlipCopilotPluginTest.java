@@ -205,7 +205,8 @@ public class FlipCopilotPluginTest
 		}
 
 		@Override
-		public void fetchRecommendations(long gold, Set<Integer> skip, Set<Integer> holding, RecommendationsCallback callback)
+		public void fetchRecommendations(long gold, int horizonMinutes, Set<Integer> skip, Set<Integer> holding,
+			RecommendationsCallback callback)
 		{
 			// The event handler's recommendation refresh is intentionally a
 			// no-op in this client-free test.

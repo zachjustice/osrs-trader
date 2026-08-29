@@ -1,6 +1,7 @@
 package com.flipcopilot;
 
 import com.flipcopilot.ui.StatsWindow;
+import com.flipcopilot.ui.TradeHorizonTier;
 import java.awt.event.KeyEvent;
 import net.runelite.client.config.Config;
 import net.runelite.client.config.ConfigGroup;
@@ -172,5 +173,24 @@ public interface FlipCopilotConfig extends Config
 	default double priceShiftThresholdPct()
 	{
 		return 3.0;
+	}
+
+	/**
+	 * The Sidebar's last picked trade-horizon tier, so it survives a client
+	 * restart. Hidden for the same reason as {@link #statsWindow()}: the
+	 * picker in the Sidebar is where this is chosen, and a second control for
+	 * it in the settings panel would be one more place to disagree with the
+	 * card the operator is looking at.
+	 */
+	@ConfigItem(
+		keyName = "tradeHorizonTier",
+		name = "Trade horizon",
+		description = "How long the whole trade may take, buy and then sell",
+		hidden = true,
+		position = 14
+	)
+	default TradeHorizonTier tradeHorizonTier()
+	{
+		return TradeHorizonTier.M30;
 	}
 }

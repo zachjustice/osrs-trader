@@ -14,6 +14,7 @@ import com.flipcopilot.fill.OfferFiller;
 import com.flipcopilot.fill.OfferFocuser;
 import com.flipcopilot.highlight.BuyOfferHighlighter;
 import com.flipcopilot.highlight.GeOverviewHighlighter;
+import com.flipcopilot.highlight.QuoteCache;
 import com.flipcopilot.highlight.SellOfferHighlighter;
 import com.flipcopilot.highlight.ShiftedOfferOverlay;
 import com.flipcopilot.offers.OfferTracker;
@@ -21,6 +22,7 @@ import com.flipcopilot.ui.FlipCopilotPanel;
 import com.flipcopilot.ui.StatsLedger;
 import com.flipcopilot.ui.StatsView;
 import com.flipcopilot.ui.StatsWindow;
+import com.flipcopilot.ui.TradeHorizonTier;
 import com.google.inject.Provides;
 import java.awt.event.KeyEvent;
 import java.io.IOException;
@@ -172,6 +174,11 @@ public class FlipCopilotPlugin extends Plugin
 	@Inject
 	private ShiftedOfferOverlay shiftedOfferOverlay;
 
+	// Injected here only so a trade-horizon change can empty it -- the
+	// highlighters are its real users. @Singleton, so this is their instance.
+	@Inject
+	private QuoteCache quoteCache;
+
 	@Inject
 	private OverlayManager overlayManager;
 
@@ -233,6 +240,14 @@ public class FlipCopilotPlugin extends Plugin
 	// reason as currentItems below: several threads, one writer each.
 	private volatile StatsLedger statsLedger = StatsLedger.empty();
 	private volatile StatsWindow statsWindow = StatsWindow.SESSION;
+
+	// The round trip every request is priced under, in minutes. Written on
+	// the EDT (the picker, and startUp's restore of the saved pick) and read
+	// by fetchRecommendations and the two quote fetches; volatile for the
+	// same one-writer-many-readers reason as statsWindow above. QuoteCache
+	// reads the same value through `config` instead, which is why the picker
+	// writes config BEFORE anything re-fetches.
+	private volatile TradeHorizonTier tradeHorizonTier = TradeHorizonTier.M30;
 	private volatile long sessionStartMs;
 
 	// Previous GameState, so a world hop (LOGGED_IN -> HOPPING -> LOADING ->
@@ -449,9 +464,16 @@ public class FlipCopilotPlugin extends Plugin
 		// the case where that fallback itself is bypassed.
 		StatsWindow saved = config.statsWindow();
 		statsWindow = saved != null ? saved : StatsWindow.SESSION;
-		panel = new FlipCopilotPanel(this::skip, this::refresh, this::selectStatsWindow, this::onPanelOpened, itemManager, taxConfigCache);
+		// Same fallback rule as the stats range above: a tier dropped in a
+		// later build resolves back to the interface default rather than
+		// breaking startup.
+		TradeHorizonTier savedTier = config.tradeHorizonTier();
+		tradeHorizonTier = savedTier != null ? savedTier : TradeHorizonTier.M30;
+		panel = new FlipCopilotPanel(this::skip, this::refresh, this::selectStatsWindow,
+			this::selectTradeHorizonTier, this::onPanelOpened, itemManager, taxConfigCache);
 		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(config.fillHotkey()));
 		panel.setStatsRange(statsWindow);
+		panel.setTier(tradeHorizonTier);
 
 		navButton = NavigationButton.builder()
 			.tooltip("Flip Copilot")
@@ -544,6 +566,52 @@ public class FlipCopilotPlugin extends Plugin
 		statsWindow = window;
 		configManager.setConfiguration(FlipCopilotConfig.GROUP, "statsWindow", window);
 		renderStats();
+	}
+
+	/**
+	 * Picker callback, and unlike {@link #selectStatsWindow} this costs a
+	 * request: a tier is the round trip the server prices under, so every
+	 * number on screen was computed for the previous one and none of it
+	 * carries over. The whole showing session is therefore dropped before
+	 * asking again -- the skip set and the pin (a skip is an answer to "not
+	 * this item, at this deadline", which a new deadline re-opens), the
+	 * shortlist itself, the viewing item's quote, the search-suggestion row,
+	 * and QuoteCache's in-game quotes.
+	 *
+	 * currentRunId matters most of all: a decision posted after the switch
+	 * would otherwise be filed against the previous tier's run, which is a
+	 * silently wrong row in the journal rather than a visibly missing one.
+	 *
+	 * session.startNewSession() also bumps the session generation, which is
+	 * what makes an /api/recommendations response already in flight under the
+	 * previous tier get dropped instead of overwriting the new tier's state
+	 * (see applyRecommendations).
+	 *
+	 * The config write comes first, because QuoteCache reads the tier from
+	 * config rather than from here.
+	 *
+	 * EDT-only, like every other write of session's state -- Swing delivers
+	 * the picker's event there already.
+	 */
+	private void selectTradeHorizonTier(TradeHorizonTier tier)
+	{
+		tradeHorizonTier = tier;
+		configManager.setConfiguration(FlipCopilotConfig.GROUP, "tradeHorizonTier", tier);
+
+		session.startNewSession();
+		currentItems = Collections.emptyList();
+		currentRunId = null;
+		currentRemainingSlots = Integer.MAX_VALUE;
+		lastGeneratedAt = null;
+		viewingItemQuote = null;
+		viewingItemQuoteFailed = false;
+		quoteCache.clear();
+
+		renderCurrentCandidate();
+		showSuggestedSearchItem();
+		panel.setShortlistAge(lastGeneratedAt);
+		renderStaleness();
+		fetchRecommendations();
 	}
 
 	/**
@@ -659,12 +727,16 @@ public class FlipCopilotPlugin extends Plugin
 		long gold = currentGoldCount;
 		Set<Integer> skip = session.skipIds();
 		Set<Integer> holding = standingBuyItemIds;
-		apiClient.fetchRecommendations(gold, skip, holding, new FlipApiClient.RecommendationsCallback()
+		// Captured here, checked in applyRecommendations: a response is only
+		// applied to the session that asked for it.
+		final long requested = session.generation();
+		apiClient.fetchRecommendations(gold, tradeHorizonTier.minutes(), skip, holding,
+			new FlipApiClient.RecommendationsCallback()
 		{
 			@Override
 			public void onSuccess(LiveShortlist recommendations)
 			{
-				SwingUtilities.invokeLater(() -> applyRecommendations(recommendations));
+				SwingUtilities.invokeLater(() -> applyRecommendations(requested, recommendations));
 			}
 
 			@Override
@@ -681,8 +753,16 @@ public class FlipCopilotPlugin extends Plugin
 	 * the pinned item is never removed by a passing response) and renders
 	 * the result. EDT-only, like every other write of session's state.
 	 */
-	private void applyRecommendations(LiveShortlist response)
+	private void applyRecommendations(long requestedGeneration, LiveShortlist response)
 	{
+		if (requestedGeneration != session.generation())
+		{
+			// The session was restarted (a login, or a trade-horizon change)
+			// while this request was out. The response describes the previous
+			// tier's shortlist, so applying it would put the wrong numbers,
+			// and the wrong run id, under the new tier's label.
+			return;
+		}
 		List<ShortlistItem> items = response.getItems();
 		currentItems = items;
 		currentRunId = response.getRunId();
@@ -718,12 +798,19 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void fetchPinnedItemQuote(int itemId)
 	{
-		apiClient.fetchQuote(itemId, new FlipApiClient.ItemQuoteCallback()
+		final long requested = session.generation();
+		apiClient.fetchQuote(itemId, tradeHorizonTier.minutes(), new FlipApiClient.ItemQuoteCallback()
 		{
 			@Override
 			public void onSuccess(ItemQuote quote)
 			{
 				SwingUtilities.invokeLater(() -> {
+					if (requested != session.generation())
+					{
+						// Priced under a tier the operator has left; the pin
+						// it described is gone with the session anyway.
+						return;
+					}
 					session.applyPinQuote(itemId, quote);
 					renderCurrentCandidate();
 				});
@@ -1048,7 +1135,7 @@ public class FlipCopilotPlugin extends Plugin
 	 */
 	private void fetchViewingItemQuote(int itemId)
 	{
-		apiClient.fetchQuote(itemId, new FlipApiClient.ItemQuoteCallback()
+		apiClient.fetchQuote(itemId, tradeHorizonTier.minutes(), new FlipApiClient.ItemQuoteCallback()
 		{
 			@Override
 			public void onSuccess(ItemQuote quote)

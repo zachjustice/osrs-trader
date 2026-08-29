@@ -56,7 +56,7 @@ instead.
 **Sidebar.** The Sidebar is the plugin's own panel, shown in RuneLite's side
 panel area (RuneLite's generic term for this kind of panel is "Plugin
 Panel"). The Sidebar shows an offline notice, one trade card, the Skip and
-Refresh buttons, and a Stats card. Skip and Refresh are the only buttons,
+Refresh buttons, the trade-horizon picker, and a Stats card. Skip and Refresh are the only buttons,
 because both only ask the server for a fresh shortlist -- neither writes to
 a live Grand Exchange box. Filling a price or a quantity stays hotkey-only:
 a button that writes into a live Grand Exchange box is one stray click from
@@ -132,6 +132,25 @@ to paint the Sidebar to a PNG and check a layout change without a game
 client.
 
 ## Behavior terms
+
+**Trade horizon.** The trade horizon is the time for the whole trade: the
+buy and then the sell. The server prices every item for one horizon. The
+horizon is stated in minutes and covers both legs. The tiers are 30, 60,
+240, and 480 minutes (`ui/TradeHorizonTier.java`). The picker sits in the
+actions row, next to Refresh, because the pick changes what the trade card
+shows. It is not in the Stats card header: the Stats range only changes how
+you read what already happened.
+
+The plugin holds the tier list as constants. The server has no endpoint that
+lists its tiers. A tier the server does not have gets a 422. This is on
+purpose. Do not make the plugin pick a near tier instead.
+
+A tier change is a new question, so the plugin drops the whole showing
+session before it asks again: the skip set, the pin, the shortlist, the run
+id, the viewing item's quote, and the quote cache. The plugin also bumps the
+session generation (`RecommendationSession.generation()`). A reply that was
+already in flight under the old tier is then dropped when it lands, instead
+of writing the old tier's numbers under the new tier's label.
 
 **Candidate.** A candidate is one item from the live shortlist.
 

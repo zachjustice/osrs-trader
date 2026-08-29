@@ -60,7 +60,10 @@ func TestWebSchedulerJournalsLiveTick(t *testing.T) {
 	// evaluate/allocate.go -- before every gate-passing item got a slot,
 	// breaking the sugCount == len(items) equality below for a reason
 	// unrelated to what this test actually checks).
-	w.WriteRawConfig(t, "min_profit_per_slot: 0\nmin_net_margin: 0\nn_slots: 100\n")
+	// ONE tier, so this test still sees exactly one `runs` row per tick.
+	// The per-tier journalling contract has its own case below.
+	w.WriteRawConfig(t, "min_profit_per_slot: 0\nmin_net_margin: 0\nn_slots: 100\n"+
+		"trade_horizon_minutes:\n  - 480\ndefault_trade_horizon_minutes: 480\n")
 	w.SeedMarket(t, harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl"))
 	srv := w.StartServer(t, fw.BaseURL(), 1787273002.0, "--plugin-file", w.Path("no-such-plugin.json"))
 
@@ -115,5 +118,79 @@ func TestWebSchedulerJournalsLiveTick(t *testing.T) {
 	}
 	if sugCount == 0 {
 		t.Fatal("expected at least one journaled suggestion")
+	}
+}
+
+// TestWebSchedulerJournalsOneRunRowPerTier pins the journalling half of the
+// trade-horizon tier work (plans/trade-horizon-tiers.md, section 4). One
+// scheduler tick scores every configured tier off ONE market fetch, and
+// each tier gets its OWN `runs` row -- `suggestions` is PRIMARY KEY
+// (run_id, item_id) WITHOUT ROWID, so several tiers sharing a run_id would
+// collide on the primary key and silently lose all but one tier's rows.
+// The ids are tickTs + tier index, so they are distinct and adjacent.
+//
+// The per-row window is the real assertion: `flip grade` reads
+// horizon_hours/sell_window_hours off each SUGGESTION row and never asks
+// anything about tiers, so a tick that journalled four tiers under one
+// window would pool four different measurements without any signal.
+func TestWebSchedulerJournalsOneRunRowPerTier(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	w.WriteRawConfig(t, "min_profit_per_slot: 0\nmin_net_margin: 0\nn_slots: 100\n"+
+		"trade_horizon_minutes:\n  - 60\n  - 480\ndefault_trade_horizon_minutes: 480\n")
+	w.SeedMarket(t, harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl"))
+	srv := w.StartServer(t, fw.BaseURL(), 1787273002.0, "--plugin-file", w.Path("no-such-plugin.json"))
+
+	waitForRecommendationItems(t, srv, 100_000_000, 1)
+	waitForRunsRow(t, w.JournalPath())
+
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	defer db.Close()
+
+	// The scheduler ticks every 300s and the suite never runs that long, so
+	// exactly one tick has landed by here.
+	rows, err := db.Query("SELECT run_id FROM runs ORDER BY run_id ASC")
+	if err != nil {
+		t.Fatalf("select runs: %v", err)
+	}
+	var runIDs []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatalf("scan run_id: %v", err)
+		}
+		runIDs = append(runIDs, id)
+	}
+	rows.Close()
+	if len(runIDs) != 2 {
+		t.Fatalf("expected one runs row per configured tier (2), got %d: %v", len(runIDs), runIDs)
+	}
+	if runIDs[0] == runIDs[1] {
+		t.Fatalf("tier runs rows must have DISTINCT run_ids, got %v", runIDs)
+	}
+	if runIDs[1]-runIDs[0] != 1 {
+		t.Errorf("tier run_ids are tickTs + tier index, so they must be adjacent; got %v", runIDs)
+	}
+
+	windows := map[int64]float64{}
+	for _, id := range runIDs {
+		var h, sw float64
+		err := db.QueryRow("SELECT horizon_hours, sell_window_hours FROM suggestions WHERE run_id = ? LIMIT 1", id).Scan(&h, &sw)
+		if err != nil {
+			t.Fatalf("read suggestion window for run_id %d: %v", id, err)
+		}
+		if h != sw {
+			t.Errorf("run_id %d: a tier splits 50/50, so horizon_hours(%v) must equal sell_window_hours(%v)", id, h, sw)
+		}
+		windows[id] = h
+	}
+	if windows[runIDs[0]] == windows[runIDs[1]] {
+		t.Errorf("each tier's suggestions must carry its OWN window; both runs read %v", windows)
+	}
+	want := map[float64]bool{0.5: true, 4: true} // 60 and 480 minutes
+	for id, h := range windows {
+		if !want[h] {
+			t.Errorf("run_id %d has horizon_hours %v, want one of 0.5 (60m) or 4 (480m)", id, h)
+		}
 	}
 }

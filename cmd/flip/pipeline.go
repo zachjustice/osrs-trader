@@ -61,25 +61,59 @@ func seriesFromRaw(r wiki.TimeseriesResult) (series.MarketSeries, series.MarketS
 	return s5m, s1h, nil
 }
 
-// runPipeline runs the fetch/prefilter/evaluate/allocate pipeline. logf, if
-// non-nil, is called with the prefilter progress line (plain text, no rich
-// markup) instead of the pipeline writing to stdout itself, so this
-// function has no CLI-coupled side effects when called from `flip web`'s
-// background scheduler (see web.go's Hooks impl).
+// fetched is everything one market snapshot yields that every trade-horizon
+// tier shares. The split exists because the expensive half of the pipeline
+// -- ~400 HTTP GETs and a multi-hour prefilter scan over market.db -- is
+// horizon-INDEPENDENT, while scoring is not: evaluate.Prefilter's gates are
+// all per-hour-normalised and its lookback is the fixed
+// evaluate.PrefilterWindowHours constant, so one prefilter pass genuinely
+// serves every tier (plans/trade-horizon-tiers.md, section 2). The web
+// scheduler pays for the fetch once per tick and scores all configured
+// tiers off it.
 //
-// remainingGold/remainingSlots, if both non-nil, switch the final ranking
-// from Allocate (the default browse leaderboard) to AllocateLive (a real
-// joint shopping list). recentBuys rides along the same way.
+// Series are stored CLEANED-at-source only in the sense that seriesFromRaw
+// has already decoded and assembled them; evaluate.Evaluate does its own
+// windowing and Clean(), so a tier that prices a shorter window still sees
+// the full raw series it needs.
+type fetched struct {
+	// Candidates are the prefilter survivors, in prefilter order.
+	Candidates []evaluate.PrefilterItem
+	// Series holds the (5m, 1h) pair per item id, for candidates AND for
+	// cfg.Holdings (which bypass the prefilter entirely).
+	Series map[int64]seriesPair
+	// Latest is one evaluate.Latest per candidate/holding item id, already
+	// resolved through buildLatest so an absent /latest row is expressed as
+	// LatestMissing rather than as a missing map entry.
+	Latest map[int64]evaluate.Latest
+	// MapByID is /mapping keyed by item id, for holdings naming.
+	MapByID map[int64]evaluate.MappingItem
+	// Now is the clock reading the fetch was taken at. Every tier scores
+	// against the SAME instant, so two tiers off one snapshot differ only
+	// by their windows.
+	Now float64
+}
+
+type seriesPair struct {
+	S5m series.MarketSeries
+	S1h series.MarketSeries
+}
+
+// fetchStage does the horizon-independent half of the pipeline: the three
+// concurrent bulk fetches (/mapping, /latest, /1h), evaluate.Prefilter
+// against market.db, the per-item timeseries fetch, and series
+// construction. logf, if non-nil, receives the prefilter progress line
+// (plain text, no rich markup) instead of this function writing to stdout,
+// so it has no CLI-coupled side effects when called from `flip web`'s
+// background scheduler.
 //
-// wideGrid selects evaluate.EvaluateWideGrid over evaluate.Evaluate for
-// every item — the same experiment seam explain.go exposes via
-// --wide-grid, threaded here so `flip run --wide-grid` scores the whole
-// shortlist against it too. Default false keeps output bit-identical.
-func runPipeline(ctx context.Context, cfg *config.Config, logf func(string),
-	remainingGold *int64, remainingSlots *int, recentBuys map[int64]int64, wideGrid bool) (pipelineResult, error) {
+// cfg is read only for horizon-INDEPENDENT keys here (paths, user agent,
+// concurrency, members, blacklist, margin floors, holdings). Passing a tier
+// config would be harmless but meaningless -- that is the point of the
+// split.
+func fetchStage(ctx context.Context, cfg *config.Config, logf func(string)) (*fetched, error) {
 	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
 	if err != nil {
-		return pipelineResult{}, err
+		return nil, err
 	}
 
 	var mappingRaw, latestRaw, oneHourRaw []byte
@@ -91,37 +125,37 @@ func runPipeline(ctx context.Context, cfg *config.Config, logf func(string),
 	go func() { defer wg.Done(); oneHourRaw, errOneHour = wc.OneHour(ctx) }()
 	wg.Wait()
 	if errMapping != nil {
-		return pipelineResult{}, errMapping
+		return nil, errMapping
 	}
 	if errLatest != nil {
-		return pipelineResult{}, errLatest
+		return nil, errLatest
 	}
 	if errOneHour != nil {
-		return pipelineResult{}, errOneHour
+		return nil, errOneHour
 	}
 
 	mapping, err := decodeMapping(mappingRaw)
 	if err != nil {
-		return pipelineResult{}, err
+		return nil, err
 	}
 	latestMap, err := decodeLatest(latestRaw)
 	if err != nil {
-		return pipelineResult{}, err
+		return nil, err
 	}
 	oneHour, err := decodeOneHour(oneHourRaw)
 	if err != nil {
-		return pipelineResult{}, err
+		return nil, err
 	}
 
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
-		return pipelineResult{}, err
+		return nil, err
 	}
 	defer st.Close()
 
 	candidates, err := evaluate.Prefilter(mapping, oneHour, cfg, st, clock.Now())
 	if err != nil {
-		return pipelineResult{}, err
+		return nil, err
 	}
 	if logf != nil {
 		logf(fmt.Sprintf("Prefilter: %d items → %d; fetching timeseries…", len(mapping), len(candidates)))
@@ -141,29 +175,58 @@ func runPipeline(ctx context.Context, cfg *config.Config, logf func(string),
 
 	seriesMap := wc.FetchAllTimeseries(ctx, fetchIDs, []string{"5m", "1h"})
 
-	now := clock.Now()
-	mapByID := make(map[int64]evaluate.MappingItem, len(mapping))
-	for _, m := range mapping {
-		mapByID[m.ID] = m
+	f := &fetched{
+		Candidates: candidates,
+		Series:     make(map[int64]seriesPair, len(seriesMap)),
+		Latest:     make(map[int64]evaluate.Latest, len(seriesMap)),
+		MapByID:    make(map[int64]evaluate.MappingItem, len(mapping)),
+		Now:        clock.Now(),
 	}
-
-	evaluated := make([]evaluate.Evaluation, 0, len(candidates))
-	for _, item := range candidates {
-		r, ok := seriesMap[int(item.ID)]
+	for _, m := range mapping {
+		f.MapByID[m.ID] = m
+	}
+	for id := range idSet {
+		r, ok := seriesMap[int(id)]
 		if !ok {
 			continue
 		}
 		s5m, s1h, err := seriesFromRaw(r)
 		if err != nil {
-			return pipelineResult{}, err
+			return nil, err
+		}
+		f.Series[id] = seriesPair{S5m: s5m, S1h: s1h}
+		f.Latest[id] = buildLatest(latestMap, id)
+	}
+	return f, nil
+}
+
+// scoreStage is the per-tier half: evaluate.Evaluate over the already
+// fetched series, then allocation. tierCfg must be a *config.Config priced
+// at ONE tier (config.Config.TierConfig) -- every window-reading value in
+// the result is that tier's.
+//
+// remainingGold/remainingSlots, if both non-nil, switch the final ranking
+// from Allocate (the default browse leaderboard) to AllocateLive (a real
+// joint shopping list). recentBuys rides along the same way.
+//
+// wideGrid selects evaluate.EvaluateWideGrid over evaluate.Evaluate for
+// every item -- the same experiment seam explain.go exposes via
+// --wide-grid. Default false keeps output bit-identical.
+func scoreStage(f *fetched, tierCfg *config.Config, remainingGold *int64, remainingSlots *int,
+	recentBuys map[int64]int64, wideGrid bool) pipelineResult {
+	evaluated := make([]evaluate.Evaluation, 0, len(f.Candidates))
+	for _, item := range f.Candidates {
+		sp, ok := f.Series[item.ID]
+		if !ok {
+			continue
 		}
 		meta := evaluate.ItemMeta{ID: item.ID, Name: item.Name, Limit: item.Limit, Members: item.Members}
-		live := buildLatest(latestMap, item.ID)
+		live := f.Latest[item.ID]
 		var ev evaluate.Evaluation
 		if wideGrid {
-			ev = evaluate.EvaluateWideGrid(meta, s5m, s1h, &live, cfg, now)
+			ev = evaluate.EvaluateWideGrid(meta, sp.S5m, sp.S1h, &live, tierCfg, f.Now)
 		} else {
-			ev = evaluate.Evaluate(meta, s5m, s1h, &live, cfg, now)
+			ev = evaluate.Evaluate(meta, sp.S5m, sp.S1h, &live, tierCfg, f.Now)
 		}
 		evaluated = append(evaluated, ev)
 	}
@@ -177,25 +240,21 @@ func runPipeline(ctx context.Context, cfg *config.Config, logf func(string),
 
 	var picks []evaluate.Pick
 	if remainingGold != nil && remainingSlots != nil {
-		picks = evaluate.AllocateLive(passed, cfg, *remainingGold, *remainingSlots, recentBuys)
+		picks = evaluate.AllocateLive(passed, tierCfg, *remainingGold, *remainingSlots, recentBuys)
 	} else {
-		picks = evaluate.Allocate(passed, cfg, nil)
-		if len(picks) > cfg.ShortlistSize {
-			picks = picks[:cfg.ShortlistSize]
+		picks = evaluate.Allocate(passed, tierCfg, nil)
+		if len(picks) > tierCfg.ShortlistSize {
+			picks = picks[:tierCfg.ShortlistSize]
 		}
 	}
 
-	sells := make([]evaluate.SellAdvice, 0, len(cfg.Holdings))
-	for _, h := range cfg.Holdings {
-		r, ok := seriesMap[h.ID]
+	sells := make([]evaluate.SellAdvice, 0, len(tierCfg.Holdings))
+	for _, h := range tierCfg.Holdings {
+		sp, ok := f.Series[int64(h.ID)]
 		if !ok {
 			continue
 		}
-		s5m, s1h, err := seriesFromRaw(r)
-		if err != nil {
-			return pipelineResult{}, err
-		}
-		mi, hasMi := mapByID[int64(h.ID)]
+		mi, hasMi := f.MapByID[int64(h.ID)]
 		name := strconv.Itoa(h.ID)
 		var limit int64
 		var members bool
@@ -207,10 +266,24 @@ func runPipeline(ctx context.Context, cfg *config.Config, logf func(string),
 			}
 		}
 		meta := evaluate.ItemMeta{ID: int64(h.ID), Name: name, Limit: limit, Members: members}
-		sells = append(sells, evaluate.AdviseHolding(meta, s5m, s1h, h, cfg, now))
+		// The BUY horizon, deliberately -- see AdviseHolding's doc comment
+		// for the known, unfixed leg mix-up this preserves.
+		sells = append(sells, evaluate.AdviseHolding(meta, sp.S5m, sp.S1h, h, tierCfg, tierCfg.HorizonHours, f.Now))
 	}
 
-	return pipelineResult{Evaluated: evaluated, Picks: picks, Sells: sells}, nil
+	return pipelineResult{Evaluated: evaluated, Picks: picks, Sells: sells}
+}
+
+// runPipeline is fetchStage followed by exactly one scoreStage at the tier
+// cfg is already priced at -- the shape every one-shot CLI invocation
+// wants. See fetchStage/scoreStage for the parameters.
+func runPipeline(ctx context.Context, cfg *config.Config, logf func(string),
+	remainingGold *int64, remainingSlots *int, recentBuys map[int64]int64, wideGrid bool) (pipelineResult, error) {
+	f, err := fetchStage(ctx, cfg, logf)
+	if err != nil {
+		return pipelineResult{}, err
+	}
+	return scoreStage(f, cfg, remainingGold, remainingSlots, recentBuys, wideGrid), nil
 }
 
 // evaluateItem resolves an item by exact id or case-insensitive name,

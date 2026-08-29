@@ -159,7 +159,7 @@ func TestPushedOfferSurvivesAStaleSnapshotImport(t *testing.T) {
 	}
 
 	// Force a LiveRemaining, which re-reads the now-lagging trades.json.
-	status, body, err = srv.GetJSON("/api/quote/561")
+	status, body, err = srv.GetJSON("/api/quote/561" + defaultHorizonQuery)
 	if err != nil || status != 200 {
 		t.Fatalf("GET /api/quote/561: status=%d err=%v body=%s", status, err, body)
 	}

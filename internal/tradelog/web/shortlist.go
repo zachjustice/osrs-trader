@@ -2,7 +2,9 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/clock"
@@ -31,14 +33,20 @@ type LiveRemainingSummary struct {
 // background scheduler never starts, and /api/recommendations and
 // /api/quote both always 503.
 type Hooks interface {
-	// RunPipeline runs the full fetch/prefilter/evaluate pass, sized in
+	// RunPipelineTiers runs ONE full fetch/prefilter pass and scores it at
+	// every tier in tiers (trade-horizon deadlines in minutes), sized in
 	// session mode against remainingGold/remainingSlots/recentBuys
-	// (evaluate.AllocateLive) -- the same pipeline `flip run --live` and
-	// this package's background scheduler both use. Returns every
-	// evaluated item (evaluate()-cleared or not -- kept so RefreshLiveBudget
-	// can re-rank/re-size the passing subset later without re-fetching) and
-	// the ranked (Evaluation, Quote) picks that survived allocation.
-	RunPipeline(ctx context.Context, remainingGold int64, remainingSlots int, recentBuys map[int64]int64) (evaluated []evaluate.Evaluation, picks []evaluate.Pick, err error)
+	// (evaluate.AllocateLive) -- the same pipeline `flip run --live` uses,
+	// with the horizon-independent fetch half shared across the tiers (see
+	// cmd/flip's fetchStage/scoreStage and plans/trade-horizon-tiers.md).
+	//
+	// The result is keyed by tier and must contain an entry for every
+	// requested tier. Each entry carries every evaluated item
+	// (evaluate()-cleared or not -- kept so RefreshLiveBudget can
+	// re-rank/re-size the passing subset later without re-fetching) and the
+	// ranked (Evaluation, Quote) picks that survived allocation AT THAT
+	// TIER.
+	RunPipelineTiers(ctx context.Context, remainingGold int64, remainingSlots int, recentBuys map[int64]int64, tiers []int) (map[int]TierScored, error)
 
 	// LiveRemaining resolves the operator's real, current remaining
 	// gold/slots from GE offers currently open (per the RuneLite plugin's
@@ -48,10 +56,48 @@ type Hooks interface {
 
 	// EvaluateItem resolves an item by name-or-id query string and runs
 	// the SAME Evaluate() path `flip explain`/`flip run` use, so
-	// /api/quote's numbers always match what the CLI would say. Returns
-	// (nil, nil) for a query that doesn't resolve to a known item -- the
-	// 404 case, not an error.
-	EvaluateItem(ctx context.Context, query string) (*evaluate.Evaluation, error)
+	// /api/quote's numbers always match what the CLI would say, priced at
+	// the horizonMinutes tier. Returns (nil, nil) for a query that doesn't
+	// resolve to a known item -- the 404 case, not an error.
+	EvaluateItem(ctx context.Context, query string, horizonMinutes int) (*evaluate.Evaluation, error)
+}
+
+// TierScored is one trade-horizon tier's share of a single scored market
+// snapshot: the whole evaluated set plus the picks that survived
+// allocation, both priced at that tier's window.
+type TierScored struct {
+	Evaluated []evaluate.Evaluation
+	Picks     []evaluate.Pick
+}
+
+// parseHorizonQuery resolves the `horizon` query parameter to a configured
+// trade-horizon tier in minutes. allowEmpty=true makes an absent parameter
+// mean the config's default tier (what /api/recommendations wants); with
+// allowEmpty=false an absent parameter is a failure (what /api/quote
+// wants). A value that is not a configured tier ALWAYS fails -- it is never
+// snapped to the nearest one, because the caller would then silently
+// receive data priced under a window it did not ask for. This mirrors
+// parseGoldQuery, which likewise never guesses.
+func (s *Server) parseHorizonQuery(raw string, allowEmpty bool) (int, bool) {
+	if raw == "" {
+		if !allowEmpty {
+			return 0, false
+		}
+		return s.cfg.DefaultTradeHorizonMinutes, true
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || !s.cfg.HasTier(n) {
+		return 0, false
+	}
+	return n, true
+}
+
+// horizonErrorMessage is the single 422 body both handlers use for a bad
+// `horizon`, naming the tiers this server actually has -- drift between the
+// plugin's compiled-in constants and the operator's config surfaces here
+// rather than as a silently mispriced quote.
+func (s *Server) horizonErrorMessage() string {
+	return "horizon must be one of " + config.FormatTiers(s.cfg.TradeHorizonMinutes) + " (minutes)"
 }
 
 // pickWithEval is what Server keeps between scheduler ticks to support a
@@ -189,10 +235,15 @@ func (s *Server) refreshLiveBudget() {
 	defer s.refreshMu.Unlock()
 
 	s.mu.Lock()
-	passed := s.liveShortlistPicks
+	passedByTier := make(map[int][]pickWithEval, len(s.liveShortlistPicks))
+	total := 0
+	for tier, p := range s.liveShortlistPicks {
+		passedByTier[tier] = p
+		total += len(p)
+	}
 	startGen := s.tickGen
 	s.mu.Unlock()
-	if len(passed) == 0 {
+	if total == 0 {
 		return
 	}
 
@@ -208,22 +259,35 @@ func (s *Server) refreshLiveBudget() {
 		return
 	}
 
-	evals := make([]evaluate.Evaluation, len(passed))
-	for i, p := range passed {
-		evals[i] = p.Eval
-	}
-	picks := evaluate.AllocateLive(evals, s.cfg, remainingGold, remainingSlots, summary.RecentBuys)
-
 	store, err := offers.NewOfferStore(s.journalPath)
 	if err != nil {
 		s.logger.Printf("flip web: open offer store during budget refresh: %v", err)
 		return
 	}
-	items, err := serializeShortlist(picks, store, summary.RecentBuys)
-	store.Close()
-	if err != nil {
-		s.logger.Printf("flip web: serialize shortlist during budget refresh: %v", err)
-		return
+	defer store.Close()
+
+	// EVERY tier is re-allocated, not just the default one: each tier has
+	// its own cached passing set and its own answer to "what fits in what
+	// is left", and a plugin polling a non-default tier must not be served
+	// sizes computed against a budget two offers ago.
+	itemsByTier := make(map[int][]shortlistItem, len(passedByTier))
+	for tier, passed := range passedByTier {
+		tierCfg, err := s.cfg.TierConfig(tier)
+		if err != nil {
+			s.logger.Printf("flip web: budget refresh for tier %d: %v", tier, err)
+			return
+		}
+		evals := make([]evaluate.Evaluation, len(passed))
+		for i, p := range passed {
+			evals[i] = p.Eval
+		}
+		picks := evaluate.AllocateLive(evals, tierCfg, remainingGold, remainingSlots, summary.RecentBuys)
+		items, err := serializeShortlist(picks, store, summary.RecentBuys)
+		if err != nil {
+			s.logger.Printf("flip web: serialize shortlist during budget refresh: %v", err)
+			return
+		}
+		itemsByTier[tier] = items
 	}
 
 	openOffers := summary.OpenOffers
@@ -235,10 +299,14 @@ func (s *Server) refreshLiveBudget() {
 		// half-overwrite it.
 		return
 	}
-	s.liveShortlist.Items = items
-	s.liveShortlist.RemainingGold = &remainingGold
-	s.liveShortlist.RemainingSlots = &remainingSlots
-	s.liveShortlist.OpenOffers = &openOffers
+	for tier, items := range itemsByTier {
+		st := s.liveShortlists[tier]
+		st.Items = items
+		st.RemainingGold = &remainingGold
+		st.RemainingSlots = &remainingSlots
+		st.OpenOffers = &openOffers
+		s.liveShortlists[tier] = st
+	}
 }
 
 // RunPipelineTick runs one full fetch/evaluate pass and republishes the
@@ -264,7 +332,8 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 		return err
 	}
 
-	evaluated, picks, err := s.hooks.RunPipeline(ctx, remainingGold, remainingSlots, summary.RecentBuys)
+	tiers := s.cfg.TradeHorizonMinutes
+	scored, err := s.hooks.RunPipelineTiers(ctx, remainingGold, remainingSlots, summary.RecentBuys, tiers)
 	if err != nil {
 		return err
 	}
@@ -273,22 +342,47 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	items, err := serializeShortlist(picks, store, summary.RecentBuys)
-	store.Close()
-	if err != nil {
-		return err
-	}
-
-	var passed []evaluate.Pick
-	for _, e := range evaluated {
-		if e.Rejected() == nil {
-			passed = append(passed, evaluate.Pick{Eval: e})
+	itemsByTier := make(map[int][]shortlistItem, len(tiers))
+	passedByTier := make(map[int][]pickWithEval, len(tiers))
+	for _, tier := range tiers {
+		ts, ok := scored[tier]
+		if !ok {
+			store.Close()
+			return fmt.Errorf("pipeline returned no result for trade-horizon tier %d", tier)
 		}
+		items, err := serializeShortlist(ts.Picks, store, summary.RecentBuys)
+		if err != nil {
+			store.Close()
+			return err
+		}
+		itemsByTier[tier] = items
+		var passed []evaluate.Pick
+		for _, e := range ts.Evaluated {
+			if e.Rejected() == nil {
+				passed = append(passed, evaluate.Pick{Eval: e})
+			}
+		}
+		passedByTier[tier] = passed
 	}
+	store.Close()
 
-	runID := int64(clock.Now())
+	tickTS := int64(clock.Now())
 	generatedAt := clock.Now()
 	openOffers := summary.OpenOffers
+
+	// One `runs` row per tier, at run_id = tickTS + tierIndex. `suggestions`
+	// is PRIMARY KEY (run_id, item_id) WITHOUT ROWID, so several tiers under
+	// one run_id would COLLIDE on the primary key -- and SQLite cannot alter
+	// a primary key, while internal/journal's stated migration invariant is
+	// additive ADD COLUMN only. Nudging the id by the tier's index costs at
+	// most a few seconds against hour-scale grading readiness and needs no
+	// schema change at all; `grade` reads horizon_hours/sell_window_hours
+	// per SUGGESTION row, so it separates the tiers without ever being told
+	// about them. See plans/trade-horizon-tiers.md, section 4.
+	runIDByTier := make(map[int]int64, len(tiers))
+	for i, tier := range tiers {
+		runIDByTier[tier] = tickTS + int64(i)
+	}
 
 	s.mu.Lock()
 	if s.tickGen != startGen {
@@ -300,10 +394,16 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 		s.mu.Unlock()
 		return nil
 	}
-	s.liveShortlistPicks = passed
-	s.liveShortlist = liveShortlistState{
-		RunID: &runID, GeneratedAt: &generatedAt, Items: items,
-		RemainingGold: &remainingGold, RemainingSlots: &remainingSlots, OpenOffers: &openOffers,
+	// Every tier is published under the one lock, so a request can never
+	// read one tier from this tick and another from the last.
+	s.liveShortlistPicks = passedByTier
+	s.liveShortlists = make(map[int]liveShortlistState, len(tiers))
+	for _, tier := range tiers {
+		runID := runIDByTier[tier]
+		s.liveShortlists[tier] = liveShortlistState{
+			RunID: &runID, GeneratedAt: &generatedAt, Items: itemsByTier[tier],
+			RemainingGold: &remainingGold, RemainingSlots: &remainingSlots, OpenOffers: &openOffers,
+		}
 	}
 	s.mu.Unlock()
 
@@ -313,7 +413,9 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 	// held up by, or lost to, a journal failure -- see journalScoreRun's own
 	// doc comment for why a failure here is logged and swallowed rather than
 	// surfaced.
-	s.journalScoreRun(runID, passed)
+	for _, tier := range tiers {
+		s.journalScoreRun(runIDByTier[tier], tier, passedByTier[tier])
+	}
 	return nil
 }
 
@@ -343,8 +445,18 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 // RunPipelineTick has already published the shortlist the operator trades
 // from, so a lost journal row costs the improvement loop one data point,
 // never the operator's own advice.
-func (s *Server) journalScoreRun(runID int64, passed []evaluate.Pick) {
+func (s *Server) journalScoreRun(runID int64, tier int, passed []evaluate.Pick) {
 	if len(passed) == 0 {
+		return
+	}
+	// The run's config_json must record the tier these rows were priced
+	// under, not the server's default tier -- `flip grade` reads
+	// horizon_hours out of config_json for decision calibration, and a
+	// four-tier tick would otherwise stamp four different scorings with one
+	// window.
+	tierCfg, err := s.cfg.TierConfig(tier)
+	if err != nil {
+		s.logger.Printf("flip web: journal scheduler tick run_id=%d: %v", runID, err)
 		return
 	}
 	rows := make([]journal.Suggestion, 0, len(passed))
@@ -357,7 +469,7 @@ func (s *Server) journalScoreRun(runID int64, passed []evaluate.Pick) {
 			// journal a nonsensical zero-value row.
 			continue
 		}
-		sw := s.cfg.SellWindowHours
+		sw := tierCfg.SellWindowHours
 		pBuyLCB := b.PBuy.LCB()
 		pSellLCB := b.RT.Est.LCB()
 		essBuy := b.PBuy.NEff
@@ -369,7 +481,7 @@ func (s *Server) journalScoreRun(runID int64, passed []evaluate.Pick) {
 			PBuy: b.PBuy.P, PSell: b.RT.Est.P,
 			PBuyLCB: &pBuyLCB, PSellLCB: &pSellLCB,
 			EssBuy: &essBuy, EssSell: &essSell,
-			Q: b.Q, HorizonHours: s.cfg.HorizonHours,
+			Q: b.Q, HorizonHours: tierCfg.HorizonHours,
 			SellWindowHours: &sw, ExpectedHoldH: b.RT.HoldH,
 			ExpectedBuyWaitH: b.BuyWaitH,
 		})
@@ -384,7 +496,7 @@ func (s *Server) journalScoreRun(runID int64, passed []evaluate.Pick) {
 		return
 	}
 	defer j.Close()
-	if err := j.RecordRun(runID, s.gitSHA, s.semantics, config.ToJSONMap(s.cfg), rows); err != nil {
+	if err := j.RecordRun(runID, s.gitSHA, s.semantics, config.ToJSONMap(tierCfg), rows); err != nil {
 		s.logger.Printf("flip web: journal scheduler tick run_id=%d: %v", runID, err)
 	}
 }
@@ -395,7 +507,8 @@ func (s *Server) journalScoreRun(runID int64, passed []evaluate.Pick) {
 // @Description  item_id must be numeric per the handler's own pre-check, but is resolved downstream as a general name-or-id query by EvaluateItem.
 // @Tags         shortlist
 // @Produce      json
-// @Param        item_id  path      int  true  "Item id"
+// @Param        item_id  path      int  true   "Item id"
+// @Param        horizon  query     int  true   "Trade-horizon tier in minutes, covering both legs (config's trade_horizon_minutes; shipped list 30, 60, 240, 480). Required -- never defaulted, so a caller can never receive numbers priced under a window it did not ask for." Enums(30, 60, 240, 480)
 // @Success      200  {object}  QuoteDoc
 // @Failure      404  {object}  ErrorDetail  "unknown item id"
 // @Failure      422  {object}  ErrorDetail
@@ -411,8 +524,16 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "item_id must be an integer")
 		return
 	}
+	// REQUIRED here, unlike /api/recommendations: this endpoint prices a
+	// single item on demand, and a quote priced under an unasked-for window
+	// is indistinguishable from a correct one at the call site.
+	tier, ok := s.parseHorizonQuery(r.URL.Query().Get("horizon"), false)
+	if !ok {
+		writeError(w, http.StatusUnprocessableEntity, s.horizonErrorMessage())
+		return
+	}
 	ctx := r.Context()
-	ev, err := s.hooks.EvaluateItem(ctx, r.PathValue("item_id"))
+	ev, err := s.hooks.EvaluateItem(ctx, r.PathValue("item_id"), tier)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -450,7 +571,12 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	} else {
 		fq := int64(b.Qty)
 		fullQty = &fq
-		capped := evaluate.CapQuoteToBudget(*ev, *b, remainingGold, s.cfg, &remainingBuyLimit)
+		tierCfg, err := s.cfg.TierConfig(tier)
+		if err != nil {
+			writeError(w, http.StatusUnprocessableEntity, s.horizonErrorMessage())
+			return
+		}
+		capped := evaluate.CapQuoteToBudget(*ev, *b, remainingGold, tierCfg, &remainingBuyLimit)
 		if capped == nil {
 			zero64, zeroF := int64(0), 0.0
 			qty, eProfit, score = &zero64, &zeroF, &zeroF

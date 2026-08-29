@@ -30,7 +30,7 @@ import (
 // allocation walk over that cache -- the same re-fit refreshLiveBudget
 // performs after every offer push, just parameterised by the CALLER's
 // gold/slots instead of a value the server cached itself. run_id/
-// generated_at, by contrast, DO come from that cache (s.liveShortlist) --
+// generated_at, by contrast, DO come from that cache (s.liveShortlists) --
 // they name which scored evaluated set this response was allocated from,
 // so the caller can tell how old the underlying scores are.
 //
@@ -42,6 +42,7 @@ import (
 // @Param        slots    query     int     false  "Override for remaining GE slots (defaults to live-computed value)"
 // @Param        skip     query     string  false  "Comma-separated item ids to exclude"
 // @Param        holding  query     string  false  "Comma-separated item ids to exclude (merged with skip)"
+// @Param        horizon  query     int     false  "Trade-horizon tier in minutes, covering both legs (config's trade_horizon_minutes; shipped list 30, 60, 240, 480). Absent means the configured default tier; a value that is not a configured tier is a 422, never snapped to the nearest." Enums(30, 60, 240, 480)
 // @Success      200  {object}  liveShortlistState
 // @Failure      422  {object}  ErrorDetail
 // @Failure      500  {object}  ErrorDetail
@@ -61,6 +62,15 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Optional here, unlike /api/quote: the plugin's no-param case is a
+	// legitimate "whatever you normally recommend", and the default tier is
+	// a deliberate operator choice rather than a guess.
+	tier, ok := s.parseHorizonQuery(q.Get("horizon"), true)
+	if !ok {
+		writeError(w, http.StatusUnprocessableEntity, s.horizonErrorMessage())
+		return
+	}
+
 	var slotsOverride *int
 	if raw := q.Get("slots"); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -77,9 +87,10 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
-	passed := s.liveShortlistPicks
-	runID := s.liveShortlist.RunID
-	generatedAt := s.liveShortlist.GeneratedAt
+	passed := s.liveShortlistPicks[tier]
+	cached := s.liveShortlists[tier]
+	runID := cached.RunID
+	generatedAt := cached.GeneratedAt
 	s.mu.Unlock()
 
 	ctx := r.Context()
@@ -95,7 +106,12 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 
 	evals := filterEvaluated(passed, exclude)
 
-	picks := evaluate.AllocateLive(evals, s.cfg, gold, slots, summary.RecentBuys)
+	tierCfg, err := s.cfg.TierConfig(tier)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, s.horizonErrorMessage())
+		return
+	}
+	picks := evaluate.AllocateLive(evals, tierCfg, gold, slots, summary.RecentBuys)
 
 	store, err := offers.NewOfferStore(s.journalPath)
 	if err != nil {

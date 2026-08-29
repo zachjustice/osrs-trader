@@ -61,7 +61,7 @@ func TestAdviseHoldingParity(t *testing.T) {
 			s5m := c.Input.S5m.toSeries()
 			s1h := c.Input.S1h.toSeries()
 
-			got := AdviseHolding(item, s5m, s1h, holding, cfg, c.Input.Now)
+			got := AdviseHolding(item, s5m, s1h, holding, cfg, cfg.HorizonHours, c.Input.Now)
 
 			if got.NoData != c.Output.NoData {
 				t.Fatalf("NoData: got %v want %v", got.NoData, c.Output.NoData)

@@ -14,6 +14,7 @@ import (
 
 func newBacktestCmd() *cobra.Command {
 	var configPath string
+	var horizon int
 	var gold int64
 	var topN int
 	var source string
@@ -42,6 +43,7 @@ func newBacktestCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&wideGrid, "wide-grid", false, "Experiment: price each item over the wide spread-anchored grid (QGrid unioned with spread-anchored plans), not QGrid alone. Mutually exclusive with --relative-touch: they are separate seams into evaluate, and combining them is an error.")
 	cmd.Flags().StringVar(&itemIDs, "item-ids", "", "Experiment: comma-separated DB item IDs to replay instead of the volume-selected universe")
 	cmd.Flags().BoolVar(&ranked, "ranked", false, "Deprecated compatibility flag; score-ranked allocation is always enabled")
+	addHorizonFlag(cmd, &horizon)
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if source != "api" && source != "db" {
@@ -60,6 +62,9 @@ func newBacktestCmd() *cobra.Command {
 			return fmt.Errorf("--start-ts is not supported with --relative-touch or --wide-grid for --source api")
 		}
 		cfg, err := resolveConfig(configPath, gold, cmd.Flags().Changed("gold"), 0, false, nil)
+		if err == nil {
+			cfg, err = resolveTier(cfg, horizon)
+		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

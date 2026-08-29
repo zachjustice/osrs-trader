@@ -68,6 +68,17 @@ class RecommendationSession
 	private volatile ShortlistItem pinnedItem;
 	private volatile ItemQuote pinnedItemQuote;
 
+	/**
+	 * Bumped by {@link #startNewSession()}. A request captures it and its
+	 * response is dropped if it no longer matches, so a reply the server was
+	 * already preparing when the session was thrown away cannot repopulate
+	 * the card the operator has just moved on from. This matters most for a
+	 * trade-horizon change: an /api/recommendations response requested under
+	 * the previous tier would otherwise land under the new tier's label, and
+	 * a decision posted against it would carry the previous tier's run id.
+	 */
+	private volatile long generation;
+
 	/** A read-only snapshot of the skip set, for building the next request's `skip` query parameter. */
 	Set<Integer> skipIds()
 	{
@@ -110,14 +121,29 @@ class RecommendationSession
 	}
 
 	/**
-	 * Starts a fresh session: clears the skip set and the pin. Call this
-	 * ONLY on a real login (FlipCopilotPlugin.isNewLogin) -- never on a
-	 * world hop, which must leave the skip set untouched.
+	 * Starts a fresh session: clears the skip set and the pin, and invalidates
+	 * every request already in flight (see {@link #generation()}). Call this
+	 * on a real login (FlipCopilotPlugin.isNewLogin) -- never on a world hop,
+	 * which must leave the skip set untouched -- and when the operator picks a
+	 * different trade horizon, which reprices every candidate and so makes the
+	 * previous tier's skips answers to a question no longer being asked.
 	 */
 	void startNewSession()
 	{
 		skipIds.clear();
 		clearPin();
+		generation++;
+	}
+
+	/**
+	 * The current session generation. Read it before firing a request, and
+	 * compare it again in the callback: a mismatch means the session was
+	 * restarted while the request was out, and the response describes a state
+	 * that no longer exists.
+	 */
+	long generation()
+	{
+		return generation;
 	}
 
 	/**

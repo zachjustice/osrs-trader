@@ -36,7 +36,7 @@ func TestQuote404UnknownItem(t *testing.T) {
 	// ever consulted, so a fully-seeded market.db adds nothing to this case.
 	srv := w.StartServer(t, fw.BaseURL(), 1787273002.0, "--plugin-file", w.Path("no-such-plugin.json"))
 
-	status, _, err := srv.GetJSON("/api/quote/999999999")
+	status, _, err := srv.GetJSON("/api/quote/999999999" + defaultHorizonQuery)
 	if err != nil {
 		t.Fatalf("request error: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestQuoteRejectedItemStillPriced(t *testing.T) {
 	// loosened, so Fire rune fails min_profit while still getting priced.
 	srv := w.StartServer(t, fw.BaseURL(), 1787273002.0, "--plugin-file", w.Path("no-such-plugin.json"))
 
-	status, body, err := srv.GetJSON("/api/quote/554")
+	status, body, err := srv.GetJSON("/api/quote/554" + defaultHorizonQuery)
 	if err != nil || status != 200 {
 		t.Fatalf("GET /api/quote/554: status=%d err=%v body=%s", status, err, body)
 	}
@@ -94,7 +94,7 @@ func TestQuoteLiveCappingAndBuyLimit(t *testing.T) {
 		w.WriteRawConfig(t, "min_profit_per_slot: 0\nmin_net_margin: 0\navailable_gold: 100000\n")
 		srv := w.StartServer(t, fw.BaseURL(), 1787273002.0, "--plugin-file", w.Path("no-such-plugin.json"))
 
-		status, body, err := srv.GetJSON("/api/quote/561")
+		status, body, err := srv.GetJSON("/api/quote/561" + defaultHorizonQuery)
 		if err != nil || status != 200 {
 			t.Fatalf("status=%d err=%v body=%s", status, err, body)
 		}
@@ -132,7 +132,7 @@ func TestQuoteLiveCappingAndBuyLimit(t *testing.T) {
 		w.SeedOffers(t, offers)
 		srv := w.StartServer(t, fw.BaseURL(), 1787273002.0, "--plugin-file", w.Path("no-such-plugin.json"))
 
-		status, body, err := srv.GetJSON("/api/quote/561")
+		status, body, err := srv.GetJSON("/api/quote/561" + defaultHorizonQuery)
 		if err != nil || status != 200 {
 			t.Fatalf("status=%d err=%v body=%s", status, err, body)
 		}
@@ -167,7 +167,7 @@ func TestQuoteLiveCappingAndBuyLimit(t *testing.T) {
 		})
 		srv := w.StartServer(t, fw.BaseURL(), 1787273002.0, "--plugin-file", w.Path("no-such-plugin.json"))
 
-		status, body, err := srv.GetJSON("/api/quote/561")
+		status, body, err := srv.GetJSON("/api/quote/561" + defaultHorizonQuery)
 		if err != nil || status != 200 {
 			t.Fatalf("status=%d err=%v body=%s", status, err, body)
 		}

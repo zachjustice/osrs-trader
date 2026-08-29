@@ -360,7 +360,7 @@ func TestPluginContractFields(t *testing.T) {
 	// only checks presence + the two never-null fields.
 	firstID := items[0]["item_id"]
 	idFloat, _ := firstID.(float64)
-	status, body, err = srv.GetJSON("/api/quote/" + strconv.Itoa(int(idFloat)))
+	status, body, err = srv.GetJSON("/api/quote/" + strconv.Itoa(int(idFloat)) + defaultHorizonQuery)
 	if err != nil || status != 200 {
 		t.Fatalf("GET /api/quote: status=%d err=%v", status, err)
 	}

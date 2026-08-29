@@ -54,9 +54,10 @@ type gradedRowJSON struct {
 }
 
 type calibrationJSON struct {
-	Semantics int `json:"semantics"`
-	Scored    int `json:"scored"`
-	NoData    int `json:"no_data"`
+	Semantics   int `json:"semantics"`
+	TierMinutes int `json:"tier_minutes"`
+	Scored      int `json:"scored"`
+	NoData      int `json:"no_data"`
 }
 
 type gradeJSONOut struct {
@@ -300,7 +301,7 @@ func TestGradeCalibrationStratifiedBySemantics(t *testing.T) {
 	}
 }
 
-// TestGradeCSVHeader: the --csv writer's 21 columns, exact names and order
+// TestGradeCSVHeader: the --csv writer's 22 columns, exact names and order
 // (cmd/flip/grade.go's `writeGradeCSV`) -- this is the machine contract
 // external tooling (and this e2e suite's own future consumers) can
 // rely on staying stable across the Go rewrite.
@@ -332,14 +333,29 @@ func TestGradeCSVHeader(t *testing.T) {
 		"realized_hold_h", "e_profit", "realized_profit", "coverage",
 		// Appended by schema v4, at the END on purpose: every column above
 		// keeps the index a consumer already reads it from.
-		"expected_buy_wait_h", "realized_buy_wait_h"}
-	if len(header) != 21 {
-		t.Fatalf("expected 21 columns, got %d: %v", len(header), header)
+		"expected_buy_wait_h", "realized_buy_wait_h",
+		// The tier a row was scored under. Rows from different tiers are
+		// different measurements; without this column a consumer cannot
+		// separate them and will silently pool them.
+		"tier_minutes"}
+	if len(header) != 22 {
+		t.Fatalf("expected 22 columns, got %d: %v", len(header), header)
 	}
 	for i, col := range want {
 		if header[i] != col {
 			t.Errorf("column %d: got %q, want %q (full header: %v)", i, header[i], col, header)
 		}
+	}
+
+	// The column has to carry the tier, not just exist: horizon_hours = 4
+	// is a 480-minute round-trip deadline (a tier splits 50/50, so the tier
+	// is the buy window * 120).
+	rows := harness.ParseCSV(t, string(b))
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 CSV data row, got %d", len(rows))
+	}
+	if got := rows[0]["tier_minutes"]; got != "480" {
+		t.Errorf("tier_minutes: got %q, want \"480\" (horizon_hours=4 -> a 480m tier)", got)
 	}
 }
 
@@ -514,5 +530,79 @@ func TestGradeBuyWaitCalibration(t *testing.T) {
 	}
 	if c.BuyWaitReal == nil || *c.BuyWaitReal != 0.5 {
 		t.Errorf("buy_wait_real: got %v, want 0.5", c.BuyWaitReal)
+	}
+}
+
+// TestGradeCalibrationStratifiedByTier: two suggestions journaled under the
+// SAME runs.semantics but different trade-horizon tiers must never be
+// blended into one calibration summary. A tier is a round-trip deadline
+// covering both legs, split 50/50, so the tier is a row's stored
+// horizon_hours * 120 -- the live web scheduler journals one run per
+// configured tier on every tick, so a journal routinely holds several
+// interleaved. A 30-minute fill rate and an 8-hour fill rate are different
+// measurements of the market; pooled, they describe no tier.
+//
+// The 480-minute row also uses the pre-tier-style 4h/36h window, i.e. a
+// tier (480) whose sell window does NOT match a 50/50 split -- historical
+// rows must still be reported under their own derived tier rather than
+// dropped or snapped to a configured one.
+func TestGradeCalibrationStratifiedByTier(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+
+	runTS := gradeNow - 41*3600
+
+	// Short tier: 0.25h buy + 0.25h sell = a 30-minute round trip.
+	shortSpan := int64(0.5 * 3600)
+	w.SeedMarket(t, genGradeRows(981, runTS, runTS+shortSpan, 95, 115, 0))
+	// Long tier: 4h buy (-> tier 480) + 36h sell.
+	longSpan := int64(40 * 3600)
+	w.SeedMarket(t, genGradeRows(982, runTS, runTS+longSpan, 95, 115, 0))
+
+	w.SeedRuns(t, []harness.Run{{RunID: runTS, GitSHA: "a", Semantics: 6, ConfigJSON: map[string]any{}}})
+	shortSell, longSell := 0.25, 36.0
+	w.SeedSuggestions(t, []harness.Suggestion{
+		{RunID: runTS, ItemID: 981, Name: "Tier30", BuyPrice: 100, SellPrice: 110, Qty: 10,
+			NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 0.25, SellWindowHours: &shortSell},
+		{RunID: runTS, ItemID: 982, Name: "Tier480", BuyPrice: 100, SellPrice: 110, Qty: 10,
+			NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &longSell},
+	})
+
+	res := w.MustRun(t, "", float64(gradeNow), "grade", "--json")
+	var out struct {
+		Rows []struct {
+			ID          int `json:"id"`
+			TierMinutes int `json:"tier_minutes"`
+		} `json:"rows"`
+		Calibration []calibrationJSON `json:"calibration"`
+	}
+	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+		t.Fatalf("parse grade --json: %v\nstdout: %s", err, res.Stdout)
+	}
+	wantTier := map[int]int{981: 30, 982: 480}
+	for _, r := range out.Rows {
+		if want, ok := wantTier[r.ID]; ok && r.TierMinutes != want {
+			t.Errorf("item %d: tier_minutes = %d, want %d", r.ID, r.TierMinutes, want)
+		}
+	}
+	if len(out.Calibration) != 2 {
+		t.Fatalf("expected 2 calibration strata (tiers 30 and 480 never blended under one semantics), got %d: %+v",
+			len(out.Calibration), out.Calibration)
+	}
+	got := map[int]calibrationJSON{}
+	for _, c := range out.Calibration {
+		got[c.TierMinutes] = c
+	}
+	for _, tier := range []int{30, 480} {
+		c, ok := got[tier]
+		if !ok {
+			t.Fatalf("missing the %d-minute stratum: %+v", tier, out.Calibration)
+		}
+		if c.Semantics != 6 {
+			t.Errorf("tier %d: semantics = %d, want 6 (semantics slicing must survive the tier axis)", tier, c.Semantics)
+		}
+		if c.Scored != 1 {
+			t.Errorf("tier %d: scored = %d, want 1 (its own row only)", tier, c.Scored)
+		}
 	}
 }

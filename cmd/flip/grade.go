@@ -15,12 +15,17 @@ import (
 )
 
 type jsonGradedRow struct {
-	RunTS            int64    `json:"run_ts"`
-	Item             string   `json:"item"`
-	ID               int64    `json:"id"`
-	Buy              int64    `json:"buy"`
-	Sell             int64    `json:"sell"`
-	Qty              int64    `json:"qty"`
+	RunTS int64  `json:"run_ts"`
+	Item  string `json:"item"`
+	ID    int64  `json:"id"`
+	Buy   int64  `json:"buy"`
+	Sell  int64  `json:"sell"`
+	Qty   int64  `json:"qty"`
+	// TierMinutes is the round-trip deadline this suggestion was scored
+	// under (grade.TierMinutesOf), derived from its own stored
+	// horizon_hours -- so a journal spanning several tiers stays readable
+	// row by row, not only in the aggregate.
+	TierMinutes      int      `json:"tier_minutes"`
 	Status           string   `json:"status"`
 	PBuy             float64  `json:"p_buy"`
 	PSell            float64  `json:"p_sell"`
@@ -38,8 +43,12 @@ type jsonGradedRow struct {
 	Coverage         float64  `json:"coverage"`
 }
 
+// jsonCalibration is one (semantics, tier) stratum. Both keys are emitted:
+// a consumer that groups on semantics alone would blend a 30-minute fill
+// rate with an 8-hour one (see internal/grade's package doc).
 type jsonCalibration struct {
 	Semantics      int64    `json:"semantics"`
+	TierMinutes    int      `json:"tier_minutes"`
 	Scored         int      `json:"scored"`
 	NoData         int      `json:"no_data"`
 	PBuyPred       float64  `json:"p_buy_pred"`
@@ -56,6 +65,7 @@ type jsonCalibration struct {
 
 type jsonDecisionCalibration struct {
 	Semantics       int64    `json:"semantics"`
+	TierMinutes     int      `json:"tier_minutes"`
 	Action          string   `json:"action"`
 	Samples         int      `json:"samples"`
 	NoData          int      `json:"no_data"`
@@ -107,7 +117,8 @@ func gradedRowToJSON(g grade.GradedSuggestion) jsonGradedRow {
 	s := g.Sug
 	return jsonGradedRow{
 		RunTS: s.RunID, Item: s.Name, ID: s.ItemID, Buy: s.BuyPrice, Sell: s.SellPrice, Qty: s.Qty,
-		Status: string(g.Status), PBuy: s.PBuy, PSell: s.PSell, PBuyLCB: s.PBuyLCB, PSellLCB: s.PSellLCB,
+		TierMinutes: grade.TierMinutesOf(s),
+		Status:      string(g.Status), PBuy: s.PBuy, PSell: s.PSell, PBuyLCB: s.PBuyLCB, PSellLCB: s.PSellLCB,
 		EssBuy: s.EssBuy, EssSell: s.EssSell, SellWindowHours: s.SellWindowHours, ExpectedHoldH: s.ExpectedHoldH,
 		RealizedHoldH: realizedHoldH(g), ExpectedBuyWaitH: s.ExpectedBuyWaitH,
 		RealizedBuyWaitH: realizedBuyWaitH(g),
@@ -116,9 +127,9 @@ func gradedRowToJSON(g grade.GradedSuggestion) jsonGradedRow {
 	}
 }
 
-func calibrationToJSON(sem int64, summ grade.CalibrationSummary) jsonCalibration {
+func calibrationToJSON(k grade.CalibrationKey, summ grade.CalibrationSummary) jsonCalibration {
 	return jsonCalibration{
-		Semantics: sem, Scored: summ.N, NoData: summ.NoData,
+		Semantics: k.Semantics, TierMinutes: k.TierMinutes, Scored: summ.N, NoData: summ.NoData,
 		PBuyPred: summ.PredPBuy, PBuyReal: summ.RealPBuy,
 		PSellPred: summ.PredPSell, PSellReal: summ.RealPSell,
 		HoldPred: summ.PredHoldH, HoldReal: summ.RealHoldH,
@@ -135,7 +146,7 @@ func decisionCalibrationToJSON(k grade.DecisionCalibrationKey, s grade.DecisionC
 	if s.SellPredN() > 0 {
 		sp, sr, sg = &s.SellPredLCB, &s.SellRealized, &s.SellGap
 	}
-	return jsonDecisionCalibration{Semantics: k.Semantics, Action: k.Action, Samples: s.N, NoData: s.NoData, Linked: s.Linked, Unlinked: s.Unlinked,
+	return jsonDecisionCalibration{Semantics: k.Semantics, TierMinutes: k.TierMinutes, Action: k.Action, Samples: s.N, NoData: s.NoData, Linked: s.Linked, Unlinked: s.Unlinked,
 		BuySamples: s.BuyN, SellSamples: s.SellN, BuyPredSamples: s.BuyPredN(), SellPredSamples: s.SellPredN(), BuyPredLCB: bp, BuyRealized: br,
 		BuyGap: bg, BuyWilsonLow: s.BuyWilsonLow, BuyWilsonHigh: s.BuyWilsonHigh,
 		SellPredLCB: sp, SellRealized: sr, SellGap: sg,
@@ -158,6 +169,9 @@ func sortedDecisionCalibration(groups map[grade.DecisionCalibrationKey]grade.Dec
 	sort.Slice(keys, func(i, j int) bool {
 		if keys[i].Semantics != keys[j].Semantics {
 			return keys[i].Semantics < keys[j].Semantics
+		}
+		if keys[i].TierMinutes != keys[j].TierMinutes {
+			return keys[i].TierMinutes < keys[j].TierMinutes
 		}
 		return keys[i].Action < keys[j].Action
 	})
@@ -217,21 +231,21 @@ func newGradeCmd() *cobra.Command {
 		}
 
 		if jsonOutput {
-			bySem, err := grade.CalibrationBySemantics(cfg, graded)
+			byStratum, err := grade.CalibrationByStratum(cfg, graded)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
-			sems := make([]int64, 0, len(bySem))
-			for sem, summ := range bySem {
+			keys := make([]grade.CalibrationKey, 0, len(byStratum))
+			for k, summ := range byStratum {
 				if summ.N > 0 {
-					sems = append(sems, sem)
+					keys = append(keys, k)
 				}
 			}
-			sort.Slice(sems, func(i, j int) bool { return sems[i] < sems[j] })
-			cal := make([]jsonCalibration, 0, len(sems))
-			for _, sem := range sems {
-				cal = append(cal, calibrationToJSON(sem, bySem[sem]))
+			sortCalibrationKeys(keys)
+			cal := make([]jsonCalibration, 0, len(keys))
+			for _, k := range keys {
+				cal = append(cal, calibrationToJSON(k, byStratum[k]))
 			}
 			rows := make([]jsonGradedRow, 0, len(graded))
 			for _, g := range graded {
@@ -242,27 +256,34 @@ func newGradeCmd() *cobra.Command {
 			return nil
 		}
 
-		fmt.Println("Suggestion grades (oldest first)")
-		for _, g := range graded {
-			s := g.Sug
-			dt := time.Unix(s.RunID, 0).UTC().Format("01-02 15:04")
-			fmt.Printf("%s\t%s\t%d\t%d\t%d\t%s\t%.0f%%\t%.0f%%\t%s\t%s\t%.0f%%\n",
-				dt, s.Name, s.BuyPrice, s.SellPrice, s.Qty, g.Status, s.PBuy*100, s.PSell*100,
-				fmtGP(s.EProfit), realizedStr(g), g.Coverage*100)
+		// Grouped by trade-horizon tier, ascending: a 30-minute round trip
+		// and an 8-hour one are different measurements, so reading them
+		// interleaved by timestamp invites exactly the pooling
+		// internal/grade refuses to do in its aggregates.
+		byTier, tiers := groupGradedByTier(graded)
+		for _, tier := range tiers {
+			fmt.Printf("Suggestion grades, %s tier (oldest first)\n", tierLabel(tier))
+			for _, g := range byTier[tier] {
+				s := g.Sug
+				dt := time.Unix(s.RunID, 0).UTC().Format("01-02 15:04")
+				fmt.Printf("%s\t%s\t%d\t%d\t%d\t%s\t%.0f%%\t%.0f%%\t%s\t%s\t%.0f%%\n",
+					dt, s.Name, s.BuyPrice, s.SellPrice, s.Qty, g.Status, s.PBuy*100, s.PSell*100,
+					fmtGP(s.EProfit), realizedStr(g), g.Coverage*100)
+			}
 		}
 
-		bySem, err := grade.CalibrationBySemantics(cfg, graded)
+		byStratum, err := grade.CalibrationByStratum(cfg, graded)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		sems := make([]int64, 0, len(bySem))
-		for sem := range bySem {
-			sems = append(sems, sem)
+		keys := make([]grade.CalibrationKey, 0, len(byStratum))
+		for k := range byStratum {
+			keys = append(keys, k)
 		}
-		sort.Slice(sems, func(i, j int) bool { return sems[i] < sems[j] })
-		for _, sem := range sems {
-			summ := bySem[sem]
+		sortCalibrationKeys(keys)
+		for _, k := range keys {
+			summ := byStratum[k]
 			if summ.N == 0 {
 				continue
 			}
@@ -274,7 +295,8 @@ func newGradeCmd() *cobra.Command {
 			if summ.RealHoldH != nil {
 				holdReal = fmt.Sprintf("%.1fh", *summ.RealHoldH)
 			}
-			fmt.Printf("Calibration (semantics %d) over %d scored suggestions (%d lacked data):\n", sem, summ.N, summ.NoData)
+			fmt.Printf("Calibration (semantics %d, %s tier) over %d scored suggestions (%d lacked data):\n",
+				k.Semantics, tierLabel(k.TierMinutes), summ.N, summ.NoData)
 			fmt.Printf("  P(buy):  predicted %.0f%%  realized %.0f%%\n", summ.PredPBuy*100, summ.RealPBuy*100)
 			fmt.Printf("  P(sell|buy): predicted %.0f%%  realized %.0f%%\n", summ.PredPSell*100, summ.RealPSell*100)
 			waitPred, waitReal := "-", "-"
@@ -291,7 +313,8 @@ func newGradeCmd() *cobra.Command {
 		}
 		groups := sortedDecisionCalibration(decisionByGroup)
 		for _, g := range groups {
-			fmt.Printf("Decision calibration (semantics %d, %s; %d samples, %d incomplete, %d linked, %d unlinked):\n", g.Semantics, g.Action, g.Samples, g.NoData, g.Linked, g.Unlinked)
+			fmt.Printf("Decision calibration (semantics %d, %s tier, %s; %d samples, %d incomplete, %d linked, %d unlinked):\n",
+				g.Semantics, tierLabel(g.TierMinutes), g.Action, g.Samples, g.NoData, g.Linked, g.Unlinked)
 			fmt.Printf("  Buy touch: predicted LCB %s  realized %.0f%%  gap %s  Wilson %.0f–%.0f%%\n", pctOrUnavailable(g.BuyPredSamples, g.BuyPredLCB), valueOrZero(g.BuyRealized)*100, signedPctOrUnavailable(g.BuyPredSamples, g.BuyGap), g.BuyWilsonLow*100, g.BuyWilsonHigh*100)
 			fmt.Printf("  Sell touch | buy: predicted LCB %s  realized %.0f%%  gap %s  Wilson %.0f–%.0f%%\n", pctOrUnavailable(g.SellPredSamples, g.SellPredLCB), valueOrZero(g.SellRealized)*100, signedPctOrUnavailable(g.SellPredSamples, g.SellGap), g.SellWilsonLow*100, g.SellWilsonHigh*100)
 		}
@@ -346,7 +369,14 @@ var gradeCSVHeader = []string{"run_ts", "item", "id", "buy", "sell", "qty", "sta
 	// hold columns they mirror: this header is a machine contract, and
 	// appending keeps every existing column at the index a consumer
 	// already reads it from.
-	"expected_buy_wait_h", "realized_buy_wait_h"}
+	"expected_buy_wait_h", "realized_buy_wait_h",
+	// tier_minutes exists so a consumer can SEPARATE rows by the
+	// round-trip deadline they were scored under: rows from different
+	// tiers are different measurements, and a CSV without this column is
+	// exactly the artifact that lets an analysis pool them and never
+	// notice. Appended at the end for the same index-stability reason as
+	// the v4 columns above.
+	"tier_minutes"}
 
 func writeGradeCSV(path string, graded []grade.GradedSuggestion) error {
 	f, err := os.Create(path)
@@ -383,10 +413,52 @@ func writeGradeCSV(path string, graded []grade.GradedSuggestion) error {
 			formatFloat(round0(s.EProfit)), formatFloat(round0(g.RealizedProfit)),
 			formatFloat(round3(g.Coverage)),
 			optF(s.ExpectedBuyWaitH), optF(realizedBuyWaitH(g)),
+			strconv.Itoa(grade.TierMinutesOf(s)),
 		}
 		if err := w.Write(row); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// tierLabel renders a tier for the report. Tier 0 is the "unknown" bucket:
+// a run whose config_json carried no readable horizon_hours, which can only
+// come from a malformed or pre-tier journal row. It is printed rather than
+// hidden — an unreadable stratum is a fact about the journal.
+func tierLabel(minutes int) string {
+	if minutes <= 0 {
+		return "unknown"
+	}
+	return fmt.Sprintf("%dm", minutes)
+}
+
+// sortCalibrationKeys orders strata semantics-major, tier-minor, so the
+// report reads as one block per code generation and, inside it, tiers
+// ascending from the quickest round trip to the longest.
+func sortCalibrationKeys(keys []grade.CalibrationKey) {
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].Semantics != keys[j].Semantics {
+			return keys[i].Semantics < keys[j].Semantics
+		}
+		return keys[i].TierMinutes < keys[j].TierMinutes
+	})
+}
+
+// groupGradedByTier buckets graded suggestions by their own stored tier,
+// preserving the input order (oldest first) inside each bucket, and returns
+// the tiers ascending. Rows whose tier matches nothing currently configured
+// keep their own bucket rather than being snapped to a neighbour.
+func groupGradedByTier(graded []grade.GradedSuggestion) (map[int][]grade.GradedSuggestion, []int) {
+	byTier := map[int][]grade.GradedSuggestion{}
+	for _, g := range graded {
+		t := grade.TierMinutesOf(g.Sug)
+		byTier[t] = append(byTier[t], g)
+	}
+	tiers := make([]int, 0, len(byTier))
+	for t := range byTier {
+		tiers = append(tiers, t)
+	}
+	sort.Ints(tiers)
+	return byTier, tiers
 }

@@ -110,9 +110,16 @@ type Server struct {
 	gitSHA    string
 	semantics int64
 
-	mu                 sync.Mutex
-	liveShortlist      liveShortlistState
-	liveShortlistPicks []pickWithEval
+	mu sync.Mutex
+	// liveShortlists/liveShortlistPicks are keyed by trade-horizon tier
+	// (minutes). One scheduler tick fetches once and scores every
+	// configured tier off that snapshot, publishing all of them under one
+	// acquisition of mu, so a request can never read one tier from this
+	// tick and another from the last. A tier absent from the map has simply
+	// not been ticked yet -- handlers serve the zero liveShortlistState for
+	// it, exactly as they served the pre-first-tick zero value before.
+	liveShortlists     map[int]liveShortlistState
+	liveShortlistPicks map[int][]pickWithEval
 	// tickGen counts full pipeline ticks, incremented under mu when
 	// RunPipelineTick STARTS. Both publishers capture it before their slow
 	// work and re-check it before writing, so neither can publish over a
@@ -156,19 +163,18 @@ func NewServer(cfg Config) *Server {
 	}
 
 	s := &Server{
-		journalPath: journalPath,
-		livePath:    livePath,
-		backupPath:  backupPath,
-		webDist:     webDist,
-		cfg:         cfg.Cfg,
-		hooks:       cfg.Hooks,
-		logger:      logger,
-		taxRules:    matching.DefaultTaxRules,
-		gitSHA:      gitSHA,
-		semantics:   cfg.Semantics,
-		liveShortlist: liveShortlistState{
-			Items: []shortlistItem{},
-		},
+		journalPath:        journalPath,
+		livePath:           livePath,
+		backupPath:         backupPath,
+		webDist:            webDist,
+		cfg:                cfg.Cfg,
+		hooks:              cfg.Hooks,
+		logger:             logger,
+		taxRules:           matching.DefaultTaxRules,
+		gitSHA:             gitSHA,
+		semantics:          cfg.Semantics,
+		liveShortlists:     map[int]liveShortlistState{},
+		liveShortlistPicks: map[int][]pickWithEval{},
 	}
 
 	if _, err := s.importOffers(); err != nil {

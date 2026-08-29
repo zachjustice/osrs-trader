@@ -171,11 +171,22 @@ public class FlipCopilotPanel extends PluginPanel
 	private final JComboBox<StatsWindow> statsPicker = new JComboBox<>(StatsWindow.values());
 
 	/**
+	 * The round trip the shortlist is asked for. It sits in the actions row
+	 * beside Refresh, not in the Stats card's header, because it changes what
+	 * the trade card is showing -- it is part of the ask, not a way of reading
+	 * back what already happened.
+	 */
+	private final JComboBox<TradeHorizonTier> tierPicker = new JComboBox<>(TradeHorizonTier.values());
+
+	/**
 	 * True while {@link #showStats} is setting the picker's selection, so the
 	 * plugin's own render does not bounce back through the listener as if the
 	 * operator had chosen the range.
 	 */
 	private boolean settingWindow;
+
+	/** {@link #settingWindow}'s counterpart for {@link #tierPicker}. */
+	private boolean settingTier;
 
 	private final JLabel messageTitle = new JLabel("", SwingConstants.CENTER);
 	private final JLabel messageBody = new JLabel("", SwingConstants.CENTER);
@@ -189,9 +200,10 @@ public class FlipCopilotPanel extends PluginPanel
 
 	private final Runnable onPanelOpened;
 
-	public FlipCopilotPanel(Runnable onSkip, Consumer<StatsWindow> onWindowChanged)
+	public FlipCopilotPanel(Runnable onSkip, Consumer<StatsWindow> onWindowChanged,
+		Consumer<TradeHorizonTier> onTierChanged)
 	{
-		this(onSkip, () -> { }, onWindowChanged, () -> { }, null, null);
+		this(onSkip, () -> { }, onWindowChanged, onTierChanged, () -> { }, null, null);
 	}
 
 	/**
@@ -208,6 +220,11 @@ public class FlipCopilotPanel extends PluginPanel
 	 *                       card. The panel holds no flip data of its own, so
 	 *                       the plugin answers by slicing its ledger and
 	 *                       calling {@link #showStats} back.
+	 * @param onTierChanged  fired when the operator picks a trade horizon in
+	 *                       the actions row. Unlike the Stats range this costs
+	 *                       a request: the shortlist is priced per tier, so
+	 *                       the plugin drops the session it was showing and
+	 *                       asks the server again under the new one.
 	 * @param onPanelOpened  fired from {@link #onActivate()} -- "the operator
 	 *                       opens the panel", one of the events Change 3 of
 	 *                       plans/recommendation-query-layer.md names as a
@@ -220,7 +237,8 @@ public class FlipCopilotPanel extends PluginPanel
 	 *                       row as unknown.
 	 */
 	public FlipCopilotPanel(Runnable onSkip, Runnable onRefresh, Consumer<StatsWindow> onWindowChanged,
-		Runnable onPanelOpened, @Nullable ItemManager itemManager, @Nullable TaxConfigCache taxConfigCache)
+		Consumer<TradeHorizonTier> onTierChanged, Runnable onPanelOpened,
+		@Nullable ItemManager itemManager, @Nullable TaxConfigCache taxConfigCache)
 	{
 		super();
 		this.itemManager = itemManager;
@@ -254,7 +272,7 @@ public class FlipCopilotPanel extends PluginPanel
 		column.add(buildOfflineNotice());
 		column.add(row(body));
 		column.add(Box.createVerticalStrut(6));
-		column.add(buildActions());
+		column.add(buildActions(onTierChanged));
 		column.add(Box.createVerticalStrut(6));
 		column.add(buildStatsCard(onWindowChanged));
 
@@ -444,6 +462,25 @@ public class FlipCopilotPanel extends PluginPanel
 		finally
 		{
 			settingWindow = false;
+		}
+	}
+
+	/**
+	 * Moves the tier picker without firing the operator's own callback -- the
+	 * same rule as {@link #setStatsRange}, so restoring the remembered tier at
+	 * startup does not read as a fresh pick and throw away the session the
+	 * plugin has only just started.
+	 */
+	public void setTier(TradeHorizonTier tier)
+	{
+		settingTier = true;
+		try
+		{
+			tierPicker.setSelectedItem(tier);
+		}
+		finally
+		{
+			settingTier = false;
 		}
 	}
 
@@ -847,10 +884,27 @@ public class FlipCopilotPanel extends PluginPanel
 	 * box is one stray click away from a real offer, and the hotkey already
 	 * requires the operator to have opened the box first.
 	 */
-	private JPanel buildActions()
+	private JPanel buildActions(Consumer<TradeHorizonTier> onTierChanged)
 	{
 		fillHint.setFont(PanelTheme.SMALL);
 		fillHint.setForeground(PanelTheme.DIM);
+
+		stylePicker(tierPicker, TradeHorizonTier.M30.help());
+		// The plugin calls setTier() with the remembered tier straight after
+		// construction; this only keeps the control from opening on whichever
+		// tier happens to be first in the enum before that lands.
+		tierPicker.setSelectedItem(TradeHorizonTier.M30);
+		tierPicker.addActionListener(e -> {
+			if (settingTier)
+			{
+				return;
+			}
+			Object picked = tierPicker.getSelectedItem();
+			if (picked instanceof TradeHorizonTier)
+			{
+				onTierChanged.accept((TradeHorizonTier) picked);
+			}
+		});
 
 		JPanel buttonRow = new JPanel();
 		buttonRow.setLayout(new BoxLayout(buttonRow, BoxLayout.X_AXIS));
@@ -858,6 +912,8 @@ public class FlipCopilotPanel extends PluginPanel
 		buttonRow.add(skipButton);
 		buttonRow.add(Box.createHorizontalStrut(6));
 		buttonRow.add(refreshButton);
+		buttonRow.add(Box.createHorizontalGlue());
+		buttonRow.add(tierPicker);
 
 		JPanel actions = new JPanel();
 		actions.setLayout(new BoxLayout(actions, BoxLayout.Y_AXIS));
@@ -884,7 +940,8 @@ public class FlipCopilotPanel extends PluginPanel
 		statsNote.setForeground(PanelTheme.TBD);
 		statsNote.setText(wrapped("Reading your flip log."));
 
-		stylePicker(statsPicker);
+		stylePicker(statsPicker,
+			"Pick the time range for the numbers above. Session means since you logged in.");
 		// The plugin calls setStatsRange() with the remembered range straight
 		// after construction; this only keeps the control from opening on
 		// whichever range happens to be first in the enum before that lands.
@@ -939,7 +996,7 @@ public class FlipCopilotPanel extends PluginPanel
 	 * picker the Skip button's treatment instead -- raised fill, edge border,
 	 * gold on the row under the cursor.
 	 */
-	private static void stylePicker(JComboBox<StatsWindow> picker)
+	private static void stylePicker(JComboBox<?> picker, String help)
 	{
 		picker.setUI(new BasicComboBoxUI()
 		{
@@ -975,8 +1032,7 @@ public class FlipCopilotPanel extends PluginPanel
 			PanelTheme.pad(1, 4, 1, 2)));
 		picker.setFocusable(false);
 		picker.setCursor(new Cursor(Cursor.HAND_CURSOR));
-		picker.setToolTipText(PanelTheme.tooltip(
-			"Pick the time range for the numbers above. Session means since you logged in."));
+		picker.setToolTipText(PanelTheme.tooltip(help));
 		picker.setRenderer(new DefaultListCellRenderer()
 		{
 			@Override

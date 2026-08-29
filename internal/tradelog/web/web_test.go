@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -42,6 +43,15 @@ func newTestServer(t *testing.T, hooks Hooks, cfg *config.Config) *Server {
 		Cfg:         cfg,
 		Hooks:       hooks,
 	})
+}
+
+// defaultShortlist is the cached liveShortlistState for the server's
+// DEFAULT trade-horizon tier -- what these white-box tests used to read as
+// the single s.liveShortlist field before the cache became tier-keyed. It
+// does NOT take mu, exactly like the field read it replaces: every call
+// site already holds it.
+func (s *Server) defaultShortlist() liveShortlistState {
+	return s.liveShortlists[s.cfg.DefaultTradeHorizonMinutes]
 }
 
 func seedOffers(t *testing.T, s *Server, records ...offers.OfferRecord) {
@@ -727,6 +737,8 @@ func TestOverrides(t *testing.T) {
 func TestQuote503WithoutHooks(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 	rr := httptest.NewRecorder()
+	// No horizon param: the nil-Hooks 503 is decided before the handler
+	// ever looks at the query string, which is the point of this case.
 	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/561", nil))
 	if rr.Code != 503 {
 		t.Errorf("status = %d, want 503 with no Hooks", rr.Code)
@@ -791,10 +803,21 @@ type fakeHooks struct {
 	liveRemainCalls int
 }
 
-func (f *fakeHooks) RunPipeline(ctx context.Context, remainingGold int64, remainingSlots int, recentBuys map[int64]int64) ([]evaluate.Evaluation, []evaluate.Pick, error) {
+// RunPipelineTiers returns the SAME evaluated set for every requested
+// tier. These tests exercise the server's tier bookkeeping (per-tier
+// publish, per-tier journal rows, per-tier re-allocation), not the
+// estimator's response to a different window -- that belongs to
+// internal/evaluate's own fixtures and to the e2e suite, which runs a real
+// pipeline.
+func (f *fakeHooks) RunPipelineTiers(ctx context.Context, remainingGold int64, remainingSlots int,
+	recentBuys map[int64]int64, tiers []int) (map[int]TierScored, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.pipelineEvals, f.pipelinePicks, nil
+	out := make(map[int]TierScored, len(tiers))
+	for _, tier := range tiers {
+		out[tier] = TierScored{Evaluated: f.pipelineEvals, Picks: f.pipelinePicks}
+	}
+	return out, nil
 }
 
 func (f *fakeHooks) LiveRemaining(ctx context.Context) (int64, int, LiveRemainingSummary, error) {
@@ -819,7 +842,7 @@ func (f *fakeHooks) setPipeline(evals []evaluate.Evaluation, picks []evaluate.Pi
 	f.pipelineEvals, f.pipelinePicks = evals, picks
 }
 
-func (f *fakeHooks) EvaluateItem(ctx context.Context, query string) (*evaluate.Evaluation, error) {
+func (f *fakeHooks) EvaluateItem(ctx context.Context, query string, horizonMinutes int) (*evaluate.Evaluation, error) {
 	return f.evals[query], nil
 }
 
@@ -844,7 +867,7 @@ func TestQuote404UnknownItem(t *testing.T) {
 	cfg := config.Default()
 	s := newTestServer(t, hooks, &cfg)
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/999999999", nil))
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/999999999?horizon="+strconv.Itoa(cfg.DefaultTradeHorizonMinutes), nil))
 	if rr.Code != 404 {
 		t.Errorf("status = %d, want 404, body=%s", rr.Code, rr.Body.String())
 	}
@@ -863,7 +886,7 @@ func TestQuoteHappyPathAndCapping(t *testing.T) {
 	s := newTestServer(t, hooks, &cfg)
 
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/561", nil))
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/561?horizon="+strconv.Itoa(cfg.DefaultTradeHorizonMinutes), nil))
 	if rr.Code != 200 {
 		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
 	}
@@ -893,7 +916,7 @@ func TestQuoteNoFreeSlotsForcesZero(t *testing.T) {
 	s := newTestServer(t, hooks, &cfg)
 
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/561", nil))
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/561?horizon="+strconv.Itoa(cfg.DefaultTradeHorizonMinutes), nil))
 	got := decode[map[string]any](t, rr.Body.Bytes())
 	if got["qty"] != float64(0) || got["e_profit"] != float64(0) || got["score"] != float64(0) {
 		t.Errorf("expected qty/e_profit/score all 0 with no free slots, got %+v", got)
@@ -919,7 +942,7 @@ func TestQuoteBuyLimitCapping(t *testing.T) {
 	s := newTestServer(t, hooks, &cfg)
 
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/561", nil))
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/561?horizon="+strconv.Itoa(cfg.DefaultTradeHorizonMinutes), nil))
 	got := decode[map[string]any](t, rr.Body.Bytes())
 	if got["remaining_buy_limit"] != float64(10) {
 		t.Fatalf("remaining_buy_limit = %v, want 10", got["remaining_buy_limit"])
@@ -946,7 +969,7 @@ func TestQuoteRejectedItemStillPriced(t *testing.T) {
 	s := newTestServer(t, hooks, &cfg)
 
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/554", nil))
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/554?horizon="+strconv.Itoa(cfg.DefaultTradeHorizonMinutes), nil))
 	got := decode[map[string]any](t, rr.Body.Bytes())
 	if got["rejected"] == nil {
 		t.Fatalf("expected rejected to be set, got %+v", got)
@@ -985,8 +1008,8 @@ func TestRunPipelineTickAndRefreshLiveBudget(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	beforeRunID := s.liveShortlist.RunID
-	beforeItems := s.liveShortlist.Items
+	beforeRunID := s.defaultShortlist().RunID
+	beforeItems := s.defaultShortlist().Items
 	s.mu.Unlock()
 	if beforeRunID == nil {
 		t.Fatal("expected run_id to be populated after a tick")
@@ -1001,8 +1024,8 @@ func TestRunPipelineTickAndRefreshLiveBudget(t *testing.T) {
 	s.refreshLiveBudget()
 
 	s.mu.Lock()
-	afterRunID := s.liveShortlist.RunID
-	afterGold := s.liveShortlist.RemainingGold
+	afterRunID := s.defaultShortlist().RunID
+	afterGold := s.defaultShortlist().RemainingGold
 	s.mu.Unlock()
 	if afterRunID == nil || *afterRunID != *beforeRunID {
 		t.Errorf("run_id changed after a budget-only refresh: %v -> %v", beforeRunID, afterRunID)
@@ -1052,7 +1075,7 @@ func TestRecommendationsItemsCarryFullQtyAndBuyLimit(t *testing.T) {
 // is still worth pinning directly.
 func cachedShortlistItemIDs(s *Server) []int64 {
 	s.mu.Lock()
-	items := s.liveShortlist.Items
+	items := s.defaultShortlist().Items
 	s.mu.Unlock()
 	out := make([]int64, 0, len(items))
 	for _, it := range items {
@@ -1424,8 +1447,8 @@ func TestRecommendationsRunIDMatchesCachedTick(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	wantRunID := s.liveShortlist.RunID
-	wantGeneratedAt := s.liveShortlist.GeneratedAt
+	wantRunID := s.defaultShortlist().RunID
+	wantGeneratedAt := s.defaultShortlist().GeneratedAt
 	s.mu.Unlock()
 
 	recs := getRecommendations(t, s, "?gold=5000000")
@@ -1479,7 +1502,7 @@ func openJournal(t *testing.T, journalPath string) *journal.Journal {
 // tick journals ONE `runs` row plus one `suggestions` row per item that
 // cleared every evaluate() gate (the SAME set RunPipelineTick calls
 // `passed`), stamped with the run_id it just published as
-// s.liveShortlist.RunID. A rejected item must never appear in
+// s.defaultShortlist().RunID. A rejected item must never appear in
 // `suggestions`.
 //
 // Critically, the journaled qty/buy/sell come from Evaluation.Best -- the
@@ -1511,7 +1534,7 @@ func TestRunPipelineTickJournalsScoreNotSize(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	publishedRunIDPtr := s.liveShortlist.RunID
+	publishedRunIDPtr := s.defaultShortlist().RunID
 	s.mu.Unlock()
 	if publishedRunIDPtr == nil {
 		t.Fatal("expected a populated run_id after a tick")
@@ -1523,12 +1546,34 @@ func TestRunPipelineTickJournalsScoreNotSize(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AllRuns: %v", err)
 	}
-	if len(runs) != 1 {
-		t.Fatalf("expected exactly 1 runs row, got %d: %+v", len(runs), runs)
+	// One `runs` row PER TIER, at run_id = tickTS + tier index, because
+	// `suggestions` is keyed (run_id, item_id) and four tiers under one
+	// run_id would collide (see RunPipelineTick).
+	if len(runs) != len(cfg.TradeHorizonMinutes) {
+		t.Fatalf("expected exactly %d runs rows (one per configured tier), got %d: %+v",
+			len(cfg.TradeHorizonMinutes), len(runs), runs)
 	}
-	run := runs[0]
+	seenRunIDs := map[int64]bool{}
+	seenWindows := map[float64]bool{}
+	for _, r := range runs {
+		if seenRunIDs[r.RunID] {
+			t.Errorf("duplicate run_id %d across tiers", r.RunID)
+		}
+		seenRunIDs[r.RunID] = true
+		h, _ := r.Config["horizon_hours"].(float64)
+		seenWindows[h] = true
+	}
+	if len(seenWindows) != len(cfg.TradeHorizonMinutes) {
+		t.Errorf("each tier's runs row must record its OWN horizon_hours in config_json, got %v", seenWindows)
+	}
+	var run journal.Run
+	for _, r := range runs {
+		if r.RunID == int64(publishedRunID) {
+			run = r
+		}
+	}
 	if run.RunID != int64(publishedRunID) {
-		t.Errorf("runs.run_id = %d, want the published shortlist's run_id %v", run.RunID, publishedRunID)
+		t.Errorf("no runs row carries the published shortlist's run_id %v; got %+v", publishedRunID, runs)
 	}
 	if run.GitSHA != "test-sha-123" {
 		t.Errorf("runs.git_sha = %q, want %q", run.GitSHA, "test-sha-123")
@@ -1544,8 +1589,8 @@ func TestRunPipelineTickJournalsScoreNotSize(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSuggestions: %v", err)
 	}
-	if len(sugs) != 1 {
-		t.Fatalf("expected exactly 1 suggestion row (only the item that PASSED), got %d: %+v", len(sugs), sugs)
+	if len(sugs) != len(cfg.TradeHorizonMinutes) {
+		t.Fatalf("expected one suggestion row per tier (only the item that PASSED), got %d: %+v", len(sugs), sugs)
 	}
 	sug := sugs[0]
 	if sug.ItemID != 561 {
@@ -1587,7 +1632,7 @@ func TestJournalScoreRunSwallowsFailure(t *testing.T) {
 
 	// Must not panic, and must not do anything a caller could observe as an
 	// error -- journalScoreRun's signature is void.
-	s.journalScoreRun(12345, []evaluate.Pick{{Eval: ev}})
+	s.journalScoreRun(12345, cfg.DefaultTradeHorizonMinutes, []evaluate.Pick{{Eval: ev}})
 
 	if !bytes.Contains(logBuf.Bytes(), []byte("flip web:")) {
 		t.Errorf("expected the journal write failure to be logged, got: %q", logBuf.String())
@@ -1666,8 +1711,9 @@ func TestRunPipelineTickSupersededDoesNotJournal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AllRuns: %v", err)
 	}
-	if len(runs) != 1 {
-		t.Fatalf("expected exactly 1 runs row (the superseded tick 1 must not journal at all), got %d: %+v", len(runs), runs)
+	if len(runs) != len(cfg.TradeHorizonMinutes) {
+		t.Fatalf("expected exactly %d runs rows -- one per tier for the WINNING tick only; the superseded tick 1 must not journal at all -- got %d: %+v",
+			len(cfg.TradeHorizonMinutes), len(runs), runs)
 	}
 	if runs[0].RunID != 2000000000 {
 		t.Errorf("runs[0].RunID = %d, want 2000000000 (tick 2's run_id); "+

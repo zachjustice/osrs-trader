@@ -10,6 +10,7 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -210,6 +211,81 @@ public class RecommendationSessionTest
 		assertTrue(session.skipIds().isEmpty());
 		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
 		assertNull(session.pinnedItem());
+	}
+
+	// -- The trade-horizon tier switch (plans/trade-horizon-tiers.md section
+	// 6). FlipCopilotPlugin.selectTradeHorizonTier drops the whole showing
+	// session by calling startNewSession(), so what a tier switch does to the
+	// skip set and the pin is exactly what these cover. Written as its own
+	// test rather than leaning on the login one above because the two are
+	// separate product decisions that happen to share a call: a login clears
+	// the skips because it is a new sitting, a tier switch clears them
+	// because a skip answered "not this item, at the old deadline". --
+
+	@Test
+	public void switchingTradeHorizonTierClearsTheSkipSetAndThePin()
+	{
+		RecommendationSession session = new RecommendationSession();
+		session.applyResponse(Arrays.asList(item(1), item(2)));
+		session.skip(); // skip set now holds {1}; skip() also unpins
+		session.applyResponse(Collections.singletonList(item(2))); // pin -> 2
+		assertTrue(session.skipIds().contains(1));
+		assertEquals(2, session.pinnedItemId());
+
+		// What selectTradeHorizonTier does to the session.
+		session.startNewSession();
+
+		assertTrue(session.skipIds().isEmpty());
+		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
+		assertNull(session.pinnedItem());
+	}
+
+	// -- The request-generation guard. A response requested under the
+	// previous tier must not be applied to the new one: it carries the wrong
+	// numbers and, worse, the wrong run id for a decision post. --
+
+	@Test
+	public void startNewSessionInvalidatesAnInFlightRequest()
+	{
+		RecommendationSession session = new RecommendationSession();
+		long requested = session.generation();
+
+		session.startNewSession();
+
+		assertNotEquals(requested, session.generation());
+	}
+
+	@Test
+	public void generationIsStableAcrossEverythingButANewSession()
+	{
+		RecommendationSession session = new RecommendationSession();
+		long requested = session.generation();
+
+		session.applyResponse(Arrays.asList(item(1), item(2)));
+		session.skip();
+		session.clearPin();
+		session.applyResponse(Collections.singletonList(item(2)));
+
+		// A skip, a refresh, and a plain poll all leave the session in place,
+		// so their responses must still be applied -- only a session restart
+		// invalidates one.
+		assertEquals(requested, session.generation());
+	}
+
+	@Test
+	public void everyNewSessionGetsItsOwnGeneration()
+	{
+		RecommendationSession session = new RecommendationSession();
+		long first = session.generation();
+		session.startNewSession();
+		long second = session.generation();
+		session.startNewSession();
+
+		// Two switches in a row must not land back on a generation a response
+		// still in flight was captured under.
+		assertNotEquals(first, second);
+		assertNotEquals(first, session.generation());
+		assertNotEquals(second, session.generation());
 	}
 
 	// -- clearPin: the auto-advance-on-buy-confirmed case, distinct from

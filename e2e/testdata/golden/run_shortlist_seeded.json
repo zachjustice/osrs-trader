@@ -7,7 +7,7 @@
       "sell": 6,
       "qty": 49355,
       "net_unit": 1,
-      "score": 6168
+      "score": 16949
     },
     {
       "id": 557,
@@ -16,7 +16,25 @@
       "sell": 6,
       "qty": 49355,
       "net_unit": 1,
-      "score": 3656
+      "score": 14408
+    },
+    {
+      "id": 892,
+      "item": "Rune arrow",
+      "buy": 42,
+      "sell": 45,
+      "qty": 11000,
+      "net_unit": 3,
+      "score": 11211
+    },
+    {
+      "id": 12934,
+      "item": "Zulrah's scales",
+      "buy": 160,
+      "sell": 165,
+      "qty": 30000,
+      "net_unit": 2,
+      "score": 10451
     },
     {
       "id": 563,
@@ -25,16 +43,16 @@
       "sell": 127,
       "qty": 18000,
       "net_unit": 2,
-      "score": 2346
+      "score": 7408
     },
     {
-      "id": 1515,
-      "item": "Yew logs",
-      "buy": 109,
-      "sell": 113,
-      "qty": 12000,
-      "net_unit": 2,
-      "score": 2332
+      "id": 561,
+      "item": "Nature rune",
+      "buy": 144,
+      "sell": 150,
+      "qty": 18000,
+      "net_unit": 3,
+      "score": 4950
     },
     {
       "id": 558,
@@ -43,43 +61,25 @@
       "sell": 3,
       "qty": 18000,
       "net_unit": 1,
-      "score": 2045
-    },
-    {
-      "id": 11284,
-      "item": "Dragonfire shield",
-      "buy": 3211857,
-      "sell": 3322990,
-      "qty": 8,
-      "net_unit": 44674,
-      "score": 2001
-    },
-    {
-      "id": 892,
-      "item": "Rune arrow",
-      "buy": 42,
-      "sell": 44,
-      "qty": 11000,
-      "net_unit": 2,
-      "score": 1176
-    },
-    {
-      "id": 561,
-      "item": "Nature rune",
-      "buy": 145,
-      "sell": 149,
-      "qty": 18000,
-      "net_unit": 2,
-      "score": 267
+      "score": 4569
     },
     {
       "id": 566,
       "item": "Soul rune",
       "buy": 379,
-      "sell": 388,
+      "sell": 389,
       "qty": 25000,
+      "net_unit": 3,
+      "score": 3854
+    },
+    {
+      "id": 1515,
+      "item": "Yew logs",
+      "buy": 109,
+      "sell": 113,
+      "qty": 5298,
       "net_unit": 2,
-      "score": 72
+      "score": 1631
     }
   ]
 }

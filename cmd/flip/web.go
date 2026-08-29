@@ -33,12 +33,28 @@ type cliHooks struct {
 	gate *importGate
 }
 
-func (h *cliHooks) RunPipeline(ctx context.Context, remainingGold int64, remainingSlots int, recentBuys map[int64]int64) ([]evaluate.Evaluation, []evaluate.Pick, error) {
-	res, err := runPipeline(ctx, h.cfg, nil, &remainingGold, &remainingSlots, recentBuys, false)
+// RunPipelineTiers pays for the horizon-independent fetch ONCE and scores
+// it at every requested tier -- the whole reason cmd/flip's pipeline is
+// split into fetchStage/scoreStage (plans/trade-horizon-tiers.md). The
+// dominant per-tick cost (~400 HTTP GETs plus the prefilter scan over
+// market.db) is therefore paid once no matter how many tiers the operator
+// configures.
+func (h *cliHooks) RunPipelineTiers(ctx context.Context, remainingGold int64, remainingSlots int,
+	recentBuys map[int64]int64, tiers []int) (map[int]tlweb.TierScored, error) {
+	f, err := fetchStage(ctx, h.cfg, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return res.Evaluated, res.Picks, nil
+	out := make(map[int]tlweb.TierScored, len(tiers))
+	for _, minutes := range tiers {
+		tierCfg, err := h.cfg.TierConfig(minutes)
+		if err != nil {
+			return nil, err
+		}
+		res := scoreStage(f, tierCfg, &remainingGold, &remainingSlots, recentBuys, false)
+		out[minutes] = tlweb.TierScored{Evaluated: res.Evaluated, Picks: res.Picks}
+	}
+	return out, nil
 }
 
 func (h *cliHooks) LiveRemaining(ctx context.Context) (int64, int, tlweb.LiveRemainingSummary, error) {
@@ -49,8 +65,12 @@ func (h *cliHooks) LiveRemaining(ctx context.Context) (int64, int, tlweb.LiveRem
 	return rg, rs, tlweb.LiveRemainingSummary{RecentBuys: summ.RecentBuys, OpenOffers: summ.OpenOffers}, nil
 }
 
-func (h *cliHooks) EvaluateItem(ctx context.Context, query string) (*evaluate.Evaluation, error) {
-	return evaluateItem(ctx, h.cfg, query, false)
+func (h *cliHooks) EvaluateItem(ctx context.Context, query string, horizonMinutes int) (*evaluate.Evaluation, error) {
+	tierCfg, err := h.cfg.TierConfig(horizonMinutes)
+	if err != nil {
+		return nil, err
+	}
+	return evaluateItem(ctx, tierCfg, query, false)
 }
 
 func newWebCmd() *cobra.Command {

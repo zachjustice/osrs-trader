@@ -33,6 +33,17 @@
 // /tune depends on to decide whether a change actually helped. Every
 // grouping function in this package takes that grouping as seriously as the
 // fill simulation itself.
+//
+// The same argument applies a second time, on a second axis: the
+// trade-horizon TIER a suggestion was scored under. A 30-minute round trip
+// and an 8-hour round trip are asking the market different questions, and
+// their fill rates are different measurements — pooling them yields a
+// number that describes no tier. Since the web scheduler journals one runs
+// row per configured tier on every tick, journal.db holds four tiers
+// interleaved in time, so this is not a hypothetical. Grouping is therefore
+// by the (semantics, tier) pair: semantics for what a row's columns MEAN,
+// tier for what deadline they were measured against. Neither dimension
+// substitutes for the other.
 package grade
 
 import (
@@ -72,6 +83,7 @@ type DecisionTouch struct {
 // touch. Predicted values are the journaled LCBs for the matching suggestion.
 type DecisionCalibrationSummary struct {
 	Semantics      int64
+	TierMinutes    int
 	Action         string
 	N              int
 	NoData         int
@@ -170,6 +182,37 @@ func sellWindowHoursOf(sug journal.Suggestion) float64 {
 		return *sug.SellWindowHours
 	}
 	return sug.HorizonHours
+}
+
+// TierMinutesOf derives the trade-horizon tier a suggestion was scored
+// under, in minutes covering BOTH legs, from the window stored on the row
+// itself. A tier splits 50/50 (config.tierWindows), so the tier is
+// horizon_hours * 120.
+//
+// It reads horizon_hours rather than the configured tier list on purpose:
+// journal.db is an operator record that outlives any one config. Rows
+// journaled before tiers existed carry 1.5h/1.5h — a 180-minute tier that
+// may match nothing currently configured — and rows survive a config edit
+// that drops a tier entirely. Such rows are reported under their OWN
+// derived tier: never dropped, and never snapped to the nearest configured
+// tier, which would silently file a measurement under a deadline it was not
+// taken at. The rounding to whole minutes only absorbs float noise in the
+// stored hours (2.0000000001h is still 240), not a genuinely different
+// window.
+func TierMinutesOf(sug journal.Suggestion) int {
+	return tierMinutesFromHours(sug.HorizonHours)
+}
+
+// tierMinutesFromHours is TierMinutesOf's arithmetic, shared with the
+// decision path, which reads its horizon out of a run's config_json rather
+// than off a suggestion row. A non-positive horizon (an unreadable or
+// pre-tier run config) yields 0, the "unknown tier" bucket, rather than a
+// nonsense negative stratum.
+func tierMinutesFromHours(horizonH float64) int {
+	if horizonH <= 0 {
+		return 0
+	}
+	return int(math.Round(horizonH * 120.0))
 }
 
 // postTaxExit is the per-unit P&L of exiting a stuck buy_only position at
@@ -496,12 +539,26 @@ func CalibrationSummarize(graded []GradedSuggestion) CalibrationSummary {
 	return summ
 }
 
-// CalibrationBySemantics groups graded suggestions by runs.semantics
-// (reading it from cfg.JournalPath, keyed by run_ts/run_id) and returns one
-// CalibrationSummarize per stratum. A graded suggestion whose run_ts has no
-// matching runs row (shouldn't normally happen) is silently excluded rather
-// than crashing or falling into a wrong bucket.
-func CalibrationBySemantics(cfg *config.Config, graded []GradedSuggestion) (map[int64]CalibrationSummary, error) {
+// CalibrationKey is one calibration stratum: a (semantics, tier) pair.
+// Both dimensions are load-bearing — see the package doc comment. Rows are
+// never pooled across either.
+type CalibrationKey struct {
+	Semantics int64
+	// TierMinutes is the round-trip deadline the suggestion was scored
+	// under, covering both legs (see TierMinutesOf). Historical rows whose
+	// window matches no configured tier get their own stratum.
+	TierMinutes int
+}
+
+// CalibrationByStratum groups graded suggestions by (runs.semantics,
+// trade-horizon tier) and returns one CalibrationSummarize per stratum.
+// semantics is read from cfg.JournalPath keyed by run_ts/run_id; the tier
+// is derived from each suggestion's own stored horizon_hours, so a run
+// carrying several tiers (or a journal spanning a config change) still
+// strata cleanly. A graded suggestion whose run_ts has no matching runs row
+// (shouldn't normally happen) is silently excluded rather than crashing or
+// falling into a wrong bucket.
+func CalibrationByStratum(cfg *config.Config, graded []GradedSuggestion) (map[CalibrationKey]CalibrationSummary, error) {
 	j, err := journal.Open(cfg.JournalPath)
 	if err != nil {
 		return nil, err
@@ -517,25 +574,31 @@ func CalibrationBySemantics(cfg *config.Config, graded []GradedSuggestion) (map[
 		runSemantics[r.RunID] = r.Semantics
 	}
 
-	bySem := map[int64][]GradedSuggestion{}
+	byKey := map[CalibrationKey][]GradedSuggestion{}
 	for _, g := range graded {
 		sem, ok := runSemantics[g.Sug.RunID]
 		if !ok {
 			continue
 		}
-		bySem[sem] = append(bySem[sem], g)
+		k := CalibrationKey{Semantics: sem, TierMinutes: TierMinutesOf(g.Sug)}
+		byKey[k] = append(byKey[k], g)
 	}
 
-	out := make(map[int64]CalibrationSummary, len(bySem))
-	for sem, rows := range bySem {
-		out[sem] = CalibrationSummarize(rows)
+	out := make(map[CalibrationKey]CalibrationSummary, len(byKey))
+	for k, rows := range byKey {
+		out[k] = CalibrationSummarize(rows)
 	}
 	return out, nil
 }
 
+// DecisionCalibrationKey is one decision cohort. Like CalibrationKey it
+// carries the trade-horizon tier alongside semantics: a skip rate under a
+// 30-minute deadline and one under an 8-hour deadline are different
+// measurements of the operator, not two samples of one.
 type DecisionCalibrationKey struct {
-	Semantics int64
-	Action    string
+	Semantics   int64
+	TierMinutes int
+	Action      string
 }
 
 // DecisionCalibration evaluates independent operator decisions against raw
@@ -648,9 +711,10 @@ func DecisionCalibration(cfg *config.Config, period ...float64) (map[DecisionCal
 			}
 		}
 		g := rawDecisionTouch(d, horizon, sellWindow, seriesByItem[d.ItemID])
-		key := DecisionCalibrationKey{r.Semantics, d.Action}
+		tier := tierMinutesFromHours(horizon)
+		key := DecisionCalibrationKey{Semantics: r.Semantics, TierMinutes: tier, Action: d.Action}
 		s := out[key]
-		s.Semantics, s.Action = r.Semantics, d.Action
+		s.Semantics, s.TierMinutes, s.Action = r.Semantics, tier, d.Action
 		s.N++
 		if _, ok := sugByKey[[2]int64{d.RunID, d.ItemID}]; ok {
 			s.Linked++

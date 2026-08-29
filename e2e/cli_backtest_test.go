@@ -34,8 +34,8 @@ func TestBacktestBogusSource(t *testing.T) {
 var sourceValidationRe = regexp.MustCompile(`(?i)--?source\b.*\bapi\b.*\bdb\b`)
 
 // TestBacktestDBCoverageTooShort: --source db needs
-// LOOKBACK_HOURS(24h) + horizon_hours(4h default) + sell_window_hours(36h
-// default) = 64h of collected span; seeding only the OLDEST 100 rows of the
+// LOOKBACK_HOURS(24h) + horizon + sell window = 32h of collected span at
+// the suite's 480-minute tier (4h + 4h); seeding only the OLDEST 100 rows of the
 // fixture (well under an hour) must produce the exact "DB coverage too
 // short" message and exit 0 -- this is a normal/expected outcome ("not
 // enough data yet"), not a CLI error, so the process must not fail.
@@ -82,10 +82,10 @@ func parseGP(s string) int64 {
 // aggregate summary line AND several --trace lines against a known-good
 // run (see the header comment on re-baselining).
 //
-// Config: min_profit_per_slot lowered to 100 and sell_window_hours to 4h so
-// the replay actually clears its filters and chooses candidates within this
-// small 52-item fixture -- at the operator defaults (50,000 min profit /
-// slot, 36h sell window) every cycle in this dataset comes back empty
+// Config: min_profit_per_slot lowered to 100 so the replay actually clears
+// its filters and chooses candidates within this small 52-item fixture --
+// at the operator default (50,000 min profit / slot) every cycle in this
+// dataset comes back empty
 // (verified separately), which would make this test assert nothing useful.
 //
 // Re-baselining: run
@@ -100,8 +100,7 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	fw := harness.NewFakeWiki(t, "testdata/wiki") // only /mapping is used (names/limits)
 	minProfit := int64(100)
 	minMargin := 0.0
-	sellWindow := 4.0
-	w.WriteConfig(t, harness.Config{MinProfitPerSlot: &minProfit, MinNetMargin: &minMargin, SellWindowHours: &sellWindow})
+	w.WriteConfig(t, harness.Config{MinProfitPerSlot: &minProfit, MinNetMargin: &minMargin})
 	rows := harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl")
 	w.SeedMarket(t, rows)
 
@@ -190,10 +189,11 @@ var (
 //
 // The fixture's 5m history spans only ~30.3h, and api mode walks the 5m
 // series for its cycle grid while requiring
-// LOOKBACK_HOURS(24) + horizon + sell_window of span. At the operator
-// defaults (4h + 36h = 64h) that gate always trips, so this test shortens
-// BOTH windows via their operator keys -- 24 + 1 + 4 = 29h, just inside the
-// fixture -- to exercise the actual replay rather than the bail-out branch.
+// LOOKBACK_HOURS(24) + horizon + sell_window of span. At the suite's
+// default 480-minute tier (4h + 4h = 32h) that gate trips, so this test
+// names a shorter tier -- 120 minutes, i.e. 24 + 1 + 1 = 26h, comfortably
+// inside the fixture -- to exercise the actual replay rather than the
+// bail-out branch.
 // (The 1h series is 364h deep and is NOT the cycle grid; api mode uses it
 // per-cycle for the round-trip/OU fallback, which is what earns that
 // fixture depth its place.)
@@ -207,9 +207,10 @@ func TestBacktestAPISourceReplays(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	cfg := runBaseCfg()
-	horizon, sellWindow := 1.0, 4.0
-	cfg.HorizonHours = &horizon
-	cfg.SellWindowHours = &sellWindow
+	// 120 minutes = 1h buy / 1h sell. The old config wrote 1h buy / 4h
+	// sell, which a 50/50 tier cannot express; the cycle grid steps by the
+	// BUY horizon, which is what this test's cycle count pins.
+	cfg.TradeHorizonMinutes = []int{120}
 	w.WriteConfig(t, cfg)
 
 	res := w.MustRun(t, fw.BaseURL(), runNow, "backtest", "--source", "api")
@@ -218,8 +219,8 @@ func TestBacktestAPISourceReplays(t *testing.T) {
 	if m == nil {
 		t.Fatalf("expected a cycle count in the api-mode report, got:\n%s", res.Stdout)
 	}
-	if got := strings.ReplaceAll(m[1], ",", ""); got != "2" {
-		t.Errorf("api replay over the fixture's 5m span must produce exactly 2 cycles, got %s\n%s",
+	if got := strings.ReplaceAll(m[1], ",", ""); got != "5" {
+		t.Errorf("api replay over the fixture's 5m span must produce exactly 5 cycles, got %s\n%s",
 			got, res.Stdout)
 	}
 
@@ -230,8 +231,8 @@ func TestBacktestAPISourceReplays(t *testing.T) {
 	if mw == nil {
 		t.Fatalf("expected a 'max window ts reached' line, got:\n%s", res.Stdout)
 	}
-	if mw[1] != "1787270400" {
-		t.Errorf("max window ts: got %s, want 1787270400 (5m-aligned end of the replay grid)", mw[1])
+	if mw[1] != "1787263200" {
+		t.Errorf("max window ts: got %s, want 1787263200 (5m-aligned end of the replay grid)", mw[1])
 	}
 
 	bt := backtestBuyTouchRe.FindStringSubmatch(res.Stdout)
@@ -281,9 +282,8 @@ func TestBacktestJSONPeriodAndReconciliation(t *testing.T) {
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	minProfit := int64(100)
 	minMargin := 0.0
-	horizon := 1.0
-	sellWindow := 4.0
-	w.WriteConfig(t, harness.Config{MinProfitPerSlot: &minProfit, MinNetMargin: &minMargin, HorizonHours: &horizon, SellWindowHours: &sellWindow})
+	w.WriteConfig(t, harness.Config{MinProfitPerSlot: &minProfit, MinNetMargin: &minMargin,
+		TradeHorizonMinutes: []int{120}})
 	w.SeedMarket(t, harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl"))
 
 	const startTS int64 = 1787193900

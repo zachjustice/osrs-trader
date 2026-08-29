@@ -303,9 +303,14 @@ func mkGraded(itemID int64, pBuy, pSell, eProfit float64, expectedHoldH *float64
 	}
 }
 
-// -- 3. grade_all / calibration_by_semantics end-to-end -----------
+// -- 3. grade_all / calibration strata end-to-end -----------
 
-func TestGradeAllAndCalibrationBySemantics(t *testing.T) {
+// The fixture journal carries a single window (4h/4h... in fact 4h buy /
+// 36h sell), so every row derives the SAME tier and the semantics strata
+// keep exactly the aggregate values the frozen fixture pins. That is the
+// point: adding the tier axis must not move a single number for a journal
+// that only ever ran one tier.
+func TestGradeAllAndCalibrationByStratum(t *testing.T) {
 	var want struct {
 		Now          int64 `json:"now"`
 		PendingCount int   `json:"pending_count"`
@@ -381,21 +386,22 @@ func TestGradeAllAndCalibrationBySemantics(t *testing.T) {
 		}
 	}
 
-	bySem, err := CalibrationBySemantics(cfg, graded)
+	byStratum, err := CalibrationByStratum(cfg, graded)
 	if err != nil {
-		t.Fatalf("CalibrationBySemantics: %v", err)
+		t.Fatalf("CalibrationByStratum: %v", err)
 	}
-	if len(bySem) != len(want.Calibration) {
-		t.Fatalf("calibration strata: got %d want %d", len(bySem), len(want.Calibration))
+	if len(byStratum) != len(want.Calibration) {
+		t.Fatalf("calibration strata: got %d want %d", len(byStratum), len(want.Calibration))
 	}
 	for semStr, w := range want.Calibration {
 		sem, err := strconv.ParseInt(semStr, 10, 64)
 		if err != nil {
 			t.Fatalf("parse semantics key %q: %v", semStr, err)
 		}
-		summ, ok := bySem[sem]
+		// horizon_hours = 4 on every fixture row -> tier 480.
+		summ, ok := byStratum[CalibrationKey{Semantics: sem, TierMinutes: 480}]
 		if !ok {
-			t.Fatalf("missing calibration stratum for semantics=%d", sem)
+			t.Fatalf("missing calibration stratum for semantics=%d tier=480 (have %v)", sem, byStratum)
 		}
 		if summ.N != w.N {
 			t.Errorf("semantics %d: n got %d want %d", sem, summ.N, w.N)
@@ -483,7 +489,10 @@ func TestDecisionCalibrationDedupCoverageAndConditionalTouches(t *testing.T) {
 		t.Fatalf("cohorts = %d, want 2", len(got))
 	}
 	for _, action := range []string{"accept", "skip"} {
-		s := got[DecisionCalibrationKey{Semantics: 7, Action: action}]
+		// The run's config_json carries horizon_hours = 10/60 -> a 20-minute
+		// tier, which is not a configured tier anywhere: a decision cohort
+		// is keyed by the window it was actually taken under, never snapped.
+		s := got[DecisionCalibrationKey{Semantics: 7, TierMinutes: 20, Action: action}]
 		if s.N != 1 || s.NoData != 0 || s.BuyN != 1 || s.SellN != 1 {
 			t.Errorf("%s summary = %+v", action, s)
 		}
@@ -563,7 +572,7 @@ func TestDecisionCalibrationPeriodCoverageAndLinkedPopulations(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	accept := got[DecisionCalibrationKey{Semantics: 7, Action: "accept"}]
+	accept := got[DecisionCalibrationKey{Semantics: 7, TierMinutes: 20, Action: "accept"}]
 	if accept.N != 2 || accept.Linked != 1 || accept.Unlinked != 1 || accept.NoData != 1 {
 		t.Errorf("accept population = %+v, want 2 total/1 linked/1 unlinked/1 incomplete", accept)
 	}
@@ -574,7 +583,7 @@ func TestDecisionCalibrationPeriodCoverageAndLinkedPopulations(t *testing.T) {
 		t.Errorf("accept predictions = %+v, want buy %.2f/sell %.2f from linked row", accept, pBuy, pSell)
 	}
 
-	skip := got[DecisionCalibrationKey{Semantics: 7, Action: "skip"}]
+	skip := got[DecisionCalibrationKey{Semantics: 7, TierMinutes: 20, Action: "skip"}]
 	if skip.N != 1 || skip.Linked != 0 || skip.Unlinked != 1 || skip.NoData != 0 {
 		t.Errorf("skip population = %+v, want one deduplicated unlinked complete decision", skip)
 	}
@@ -616,4 +625,166 @@ func copyFixture(t *testing.T, src string) string {
 		t.Fatalf("copy fixture %s: %v", src, err)
 	}
 	return dst
+}
+
+// -- 4. trade-horizon tiers ----------------------------------------
+
+// TestTierMinutesOf pins the tier arithmetic: a tier is a round-trip
+// deadline in minutes split 50/50 across the legs, so the tier is the
+// stored buy window * 120. Historical windows that match no configured
+// tier (1.5h -> 180) must still name a tier of their own, and float noise
+// in the stored hours must not invent one.
+func TestTierMinutesOf(t *testing.T) {
+	cases := []struct {
+		horizonH float64
+		want     int
+	}{
+		{0.25, 30},
+		{0.5, 60},
+		{2.0, 240},
+		{4.0, 480},
+		{1.5, 180},          // the pre-tier operating point: its own stratum
+		{2.0000000001, 240}, // float noise absorbed, not a new tier
+		{10.0 / 60.0, 20},   // an arbitrary window still names a tier
+		{0, 0},              // unknown, never negative
+		{-1, 0},
+	}
+	for _, c := range cases {
+		got := TierMinutesOf(journal.Suggestion{HorizonHours: c.horizonH})
+		if got != c.want {
+			t.Errorf("TierMinutesOf(horizon=%v) = %d, want %d", c.horizonH, got, c.want)
+		}
+	}
+}
+
+// TestCalibrationByStratumSplitsTiers is the whole point of the tier axis:
+// rows sharing a semantics AND a run must still land in separate strata
+// when they were scored under different deadlines. Pooling them would
+// report a fill rate that describes neither tier. The 180-minute row
+// (today's pre-tier 1.5h window) proves a tier matching nothing in config
+// is reported under its own derived tier rather than dropped or snapped to
+// a neighbour.
+func TestCalibrationByStratumSplitsTiers(t *testing.T) {
+	jPath := filepath.Join(t.TempDir(), "journal.db")
+	j, err := journal.Open(jPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.InsertRun(1000, "sha", 7, map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.InsertRun(2000, "sha", 9, map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	mk := func(runID int64, itemID int64, horizonH float64, status Status) GradedSuggestion {
+		buy, sell := runID+300, runID+600
+		g := GradedSuggestion{
+			Sug: journal.Suggestion{
+				RunID: runID, ItemID: itemID, BuyPrice: 100, SellPrice: 110,
+				Qty: 10, NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9,
+				HorizonHours: horizonH,
+			},
+			Status: status, Coverage: 1,
+		}
+		if status == StatusFilled || status == StatusBuyOnly {
+			g.BuyTouchTS = &buy
+		}
+		if status == StatusFilled {
+			g.SellTouchTS = &sell
+			g.RealizedProfit = 80
+		}
+		return g
+	}
+
+	graded := []GradedSuggestion{
+		mk(1000, 41, 0.25, StatusFilled), // tier 30
+		mk(1000, 42, 0.25, StatusNoFill), // tier 30, same run
+		mk(1000, 43, 4.0, StatusFilled),  // tier 480, same run and semantics
+		mk(1000, 44, 1.5, StatusFilled),  // tier 180: configured nowhere
+		mk(2000, 45, 0.25, StatusFilled), // tier 30 under a DIFFERENT semantics
+	}
+
+	cfg := &config.Config{JournalPath: jPath}
+	got, err := CalibrationByStratum(cfg, graded)
+	if err != nil {
+		t.Fatalf("CalibrationByStratum: %v", err)
+	}
+	want := map[CalibrationKey]int{
+		{Semantics: 7, TierMinutes: 30}:  2,
+		{Semantics: 7, TierMinutes: 480}: 1,
+		{Semantics: 7, TierMinutes: 180}: 1,
+		{Semantics: 9, TierMinutes: 30}:  1,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("strata: got %d (%v), want %d (%v)", len(got), got, len(want), want)
+	}
+	for k, n := range want {
+		summ, ok := got[k]
+		if !ok {
+			t.Fatalf("missing stratum %+v; have %v", k, got)
+		}
+		if summ.N != n {
+			t.Errorf("stratum %+v: N = %d, want %d", k, summ.N, n)
+		}
+	}
+	// The 30-minute stratum holds one fill and one miss: a realized P(buy)
+	// of 0.5. Blended with the 480 and 180 strata (both filled) it would
+	// read 0.75 -- a number true of no tier.
+	if s := got[CalibrationKey{Semantics: 7, TierMinutes: 30}]; !almostEqual(s.RealPBuy, 0.5, eps) {
+		t.Errorf("30m stratum RealPBuy = %v, want 0.5 (not pooled with the longer tiers)", s.RealPBuy)
+	}
+}
+
+// TestDecisionCalibrationSplitsTiers is the decision-side twin: two runs at
+// the same semantics but different windows must produce separate accept
+// cohorts, keyed by the tier recorded in each run's own config_json.
+func TestDecisionCalibrationSplitsTiers(t *testing.T) {
+	jPath := filepath.Join(t.TempDir(), "journal.db")
+	dbPath := filepath.Join(t.TempDir(), "market.db")
+	j, err := journal.Open(jPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	// Run 1000 is a 20-minute tier, run 2000 a 40-minute one.
+	if err := j.InsertRun(1000, "sha", 7, map[string]any{"horizon_hours": 10.0 / 60, "sell_window_hours": 10.0 / 60}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.InsertRun(2000, "sha", 7, map[string]any{"horizon_hours": 20.0 / 60, "sell_window_hours": 20.0 / 60}); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []journal.Decision{
+		{DecidedAtMs: 1_000_000, RunID: 1000, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
+		{DecidedAtMs: 2_000_000, RunID: 2000, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
+	} {
+		if err := j.InsertDecision(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	got, err := DecisionCalibration(&config.Config{JournalPath: jPath, DBPath: dbPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("cohorts = %d (%v), want 2 -- one per tier, never pooled by semantics alone", len(got), got)
+	}
+	for _, tier := range []int{20, 40} {
+		s, ok := got[DecisionCalibrationKey{Semantics: 7, TierMinutes: tier, Action: "accept"}]
+		if !ok {
+			t.Fatalf("missing accept cohort for tier %d; have %v", tier, got)
+		}
+		if s.N != 1 {
+			t.Errorf("tier %d: N = %d, want 1", tier, s.N)
+		}
+	}
 }

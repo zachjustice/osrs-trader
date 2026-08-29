@@ -329,6 +329,19 @@ const docTemplate = `{
                         "name": "item_id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "enum": [
+                            30,
+                            60,
+                            240,
+                            480
+                        ],
+                        "type": "integer",
+                        "description": "Trade-horizon tier in minutes, covering both legs (config's trade_horizon_minutes; shipped list 30, 60, 240, 480). Required -- never defaulted, so a caller can never receive numbers priced under a window it did not ask for.",
+                        "name": "horizon",
+                        "in": "query",
+                        "required": true
                     }
                 ],
                 "responses": {
@@ -399,6 +412,18 @@ const docTemplate = `{
                         "type": "string",
                         "description": "Comma-separated item ids to exclude (merged with skip)",
                         "name": "holding",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            30,
+                            60,
+                            240,
+                            480
+                        ],
+                        "type": "integer",
+                        "description": "Trade-horizon tier in minutes, covering both legs (config's trade_horizon_minutes; shipped list 30, 60, 240, 480). Absent means the configured default tier; a value that is not a configured tier is a 422, never snapped to the nearest.",
+                        "name": "horizon",
                         "in": "query"
                     }
                 ],

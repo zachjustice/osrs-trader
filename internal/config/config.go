@@ -16,6 +16,17 @@
 // (one still carrying `rho:` or `recency_half_life_hours:`) fails fast
 // instead of silently dropping operator intent.
 //
+// The one place this package computes rather than merely validates is the
+// trade-horizon TIER. `trade_horizon_minutes` lists round-trip deadlines in
+// minutes, each covering BOTH legs of a flip; a tier of T minutes is split
+// 50/50 into a T/120-hour buy window and a T/120-hour sell window. The
+// former `horizon_hours` / `sell_window_hours` keys are gone from the
+// operator surface (they are in RemovedKeys) and survive only as DERIVED
+// fields on Config, resolved from the default tier by LoadConfig and
+// re-derived for any other tier by TierConfig. A *Config therefore always
+// answers "which tier am I priced under", which is what lets one fetched
+// market snapshot be scored at several tiers in one pass.
+//
 // Config itself carries only the operator surface and infrastructure
 // plumbing (paths). It carries no transitional compatibility fields: every
 // former config key is now either a named constant in its owning package,
@@ -26,6 +37,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -44,19 +56,19 @@ type Holding struct {
 // on Config is infrastructure plumbing (paths), not something a config.yaml
 // may name.
 var OperatorKeys = map[string]struct{}{
-	"available_gold":      {},
-	"n_slots":             {},
-	"members":             {},
-	"horizon_hours":       {},
-	"sell_window_hours":   {},
-	"min_profit_per_slot": {},
-	"min_net_margin":      {},
-	"shortlist_size":      {},
-	"blacklist_ids":       {},
-	"holdings":            {},
-	"user_agent":          {},
-	"db_path":             {},
-	"journal_path":        {},
+	"available_gold":                {},
+	"n_slots":                       {},
+	"members":                       {},
+	"trade_horizon_minutes":         {},
+	"default_trade_horizon_minutes": {},
+	"min_profit_per_slot":           {},
+	"min_net_margin":                {},
+	"shortlist_size":                {},
+	"blacklist_ids":                 {},
+	"holdings":                      {},
+	"user_agent":                    {},
+	"db_path":                       {},
+	"journal_path":                  {},
 }
 
 // RemovedKeys are config keys that existed on main but have been removed
@@ -95,6 +107,8 @@ var RemovedKeys = map[string]string{
 	"tax_exempt_item_ids":     "internal/taxes.DefaultExemptIDs",
 	"max_prefilter_items":     "internal/evaluate.MaxPrefilterItems",
 	"backfill_hours":          "cmd/flip's collectBackfillHours constant",
+	"horizon_hours":           "the operator key `trade_horizon_minutes` (a tier covers BOTH legs; the buy window is tier/2)",
+	"sell_window_hours":       "the operator key `trade_horizon_minutes` (a tier covers BOTH legs; the sell window is tier/2)",
 }
 
 // Config is the operator configuration, resolved from YAML plus any CLI
@@ -104,13 +118,33 @@ type Config struct {
 	AvailableGold    int64     `yaml:"available_gold"`
 	NSlots           int       `yaml:"n_slots"`
 	Members          bool      `yaml:"members"`
-	HorizonHours     float64   `yaml:"horizon_hours"`
-	SellWindowHours  float64   `yaml:"sell_window_hours"`
 	MinProfitPerSlot int64     `yaml:"min_profit_per_slot"`
 	MinNetMargin     float64   `yaml:"min_net_margin"`
 	ShortlistSize    int       `yaml:"shortlist_size"`
 	BlacklistIDs     []int64   `yaml:"blacklist_ids"`
 	Holdings         []Holding `yaml:"holdings"`
+
+	// TradeHorizonMinutes is the configured set of round-trip deadline
+	// TIERS, in minutes, each covering BOTH legs of a flip. A tier of T
+	// minutes is split 50/50: HorizonHours == SellWindowHours == T/120.
+	// The list is validated non-empty, strictly positive, deduped and
+	// sorted ascending by LoadConfig.
+	TradeHorizonMinutes []int `yaml:"trade_horizon_minutes"`
+	// DefaultTradeHorizonMinutes is the tier used when a caller names
+	// none: the HTTP API's no-param case and a bare CLI invocation. It
+	// must be a member of TradeHorizonMinutes.
+	DefaultTradeHorizonMinutes int `yaml:"default_trade_horizon_minutes"`
+
+	// HorizonHours and SellWindowHours are DERIVED from a tier, never set
+	// from YAML -- they carry no yaml tag on purpose, and both former keys
+	// are in RemovedKeys. LoadConfig resolves them from
+	// DefaultTradeHorizonMinutes; TierConfig re-derives them for any other
+	// tier. They stay on Config because every downstream reader
+	// (evaluate.Evaluate, evaluate.SizeQty, backtest, the estimators)
+	// takes its window from the *Config it is handed, so "which tier am I
+	// priced under" is answered by which Config you hold.
+	HorizonHours    float64 `yaml:"-"`
+	SellWindowHours float64 `yaml:"-"`
 
 	// -- plumbing (paths / infra the code needs; not strategy knobs) ----
 	UserAgent   string `yaml:"user_agent"`
@@ -127,18 +161,22 @@ func Default() Config {
 		AvailableGold:    50_000_000,
 		NSlots:           8,
 		Members:          true,
-		HorizonHours:     4.0,
-		SellWindowHours:  36.0,
 		MinProfitPerSlot: 50_000,
 		MinNetMargin:     0.01,
 		ShortlistSize:    10,
 		BlacklistIDs:     nil,
 		Holdings:         nil,
-		UserAgent:        "flip-research/1.0 - contact: claude@zachjustice.dev",
-		DBPath:           "data/market.db",
-		JournalPath:      "data/journal.db",
-		CacheDir:         ".cache",
-		Concurrency:      5,
+
+		TradeHorizonMinutes:        []int{30, 60, 240, 480},
+		DefaultTradeHorizonMinutes: 30,
+		HorizonHours:               0.25,
+		SellWindowHours:            0.25,
+
+		UserAgent:   "flip-research/1.0 - contact: claude@zachjustice.dev",
+		DBPath:      "data/market.db",
+		JournalPath: "data/journal.db",
+		CacheDir:    ".cache",
+		Concurrency: 5,
 	}
 }
 
@@ -151,26 +189,34 @@ func Default() Config {
 func ToJSONMap(cfg *Config) map[string]any {
 	blacklist := make([]int64, len(cfg.BlacklistIDs))
 	copy(blacklist, cfg.BlacklistIDs)
+	tiers := make([]int, len(cfg.TradeHorizonMinutes))
+	copy(tiers, cfg.TradeHorizonMinutes)
 	holdings := make([]map[string]any, 0, len(cfg.Holdings))
 	for _, h := range cfg.Holdings {
 		holdings = append(holdings, map[string]any{"id": h.ID, "qty": h.Qty, "avg_cost": h.AvgCost})
 	}
 	return map[string]any{
-		"available_gold":      cfg.AvailableGold,
-		"n_slots":             cfg.NSlots,
-		"members":             cfg.Members,
-		"horizon_hours":       cfg.HorizonHours,
-		"sell_window_hours":   cfg.SellWindowHours,
-		"min_profit_per_slot": cfg.MinProfitPerSlot,
-		"min_net_margin":      cfg.MinNetMargin,
-		"shortlist_size":      cfg.ShortlistSize,
-		"blacklist_ids":       blacklist,
-		"holdings":            holdings,
-		"user_agent":          cfg.UserAgent,
-		"db_path":             cfg.DBPath,
-		"journal_path":        cfg.JournalPath,
-		"cache_dir":           cfg.CacheDir,
-		"concurrency":         cfg.Concurrency,
+		"available_gold": cfg.AvailableGold,
+		"n_slots":        cfg.NSlots,
+		"members":        cfg.Members,
+		// horizon_hours / sell_window_hours are no longer operator keys but
+		// are still emitted: they record the RESOLVED window this run was
+		// priced under, and internal/grade's decision calibration reads
+		// config_json["horizon_hours"] directly (grade.go configNumber).
+		"horizon_hours":                 cfg.HorizonHours,
+		"sell_window_hours":             cfg.SellWindowHours,
+		"trade_horizon_minutes":         tiers,
+		"default_trade_horizon_minutes": cfg.DefaultTradeHorizonMinutes,
+		"min_profit_per_slot":           cfg.MinProfitPerSlot,
+		"min_net_margin":                cfg.MinNetMargin,
+		"shortlist_size":                cfg.ShortlistSize,
+		"blacklist_ids":                 blacklist,
+		"holdings":                      holdings,
+		"user_agent":                    cfg.UserAgent,
+		"db_path":                       cfg.DBPath,
+		"journal_path":                  cfg.JournalPath,
+		"cache_dir":                     cfg.CacheDir,
+		"concurrency":                   cfg.Concurrency,
 	}
 }
 
@@ -275,7 +321,105 @@ func LoadConfig(path string, overrides Overrides) (*Config, error) {
 		cfg.Members = *overrides.Members
 	}
 
+	// Whether the operator NAMED a default tier, as opposed to inheriting
+	// Default()'s -- an inherited one is meaningless against a custom tier
+	// list, so normalizeTiers falls back to the shortest configured tier.
+	_, defaultTierNamed := raw["default_trade_horizon_minutes"]
+	if err := normalizeTiers(&cfg, defaultTierNamed); err != nil {
+		return nil, err
+	}
+
 	return &cfg, nil
+}
+
+// normalizeTiers validates the trade-horizon tier surface and resolves the
+// default tier onto cfg.HorizonHours/SellWindowHours.
+//
+// This is the only numeric validation LoadConfig performs, and it is here
+// because these two values are the only ones a bad number makes UNSOUND
+// rather than merely aggressive: a zero or negative window reaches
+// estimators.windowBuckets (which would produce an empty or inverted
+// forward grid) and divides in backtest/replay.go's GPPerHour. Every other
+// operator key degrades gracefully at any value.
+func normalizeTiers(cfg *Config, defaultTierNamed bool) error {
+	if len(cfg.TradeHorizonMinutes) == 0 {
+		return fmt.Errorf("trade_horizon_minutes must list at least one tier (minutes per round trip, e.g. [30, 60, 240, 480])")
+	}
+	seen := make(map[int]struct{}, len(cfg.TradeHorizonMinutes))
+	tiers := make([]int, 0, len(cfg.TradeHorizonMinutes))
+	for _, m := range cfg.TradeHorizonMinutes {
+		if m <= 0 {
+			return fmt.Errorf("trade_horizon_minutes: tier %d is not positive; every tier is a round-trip deadline in minutes", m)
+		}
+		if _, dup := seen[m]; dup {
+			continue
+		}
+		seen[m] = struct{}{}
+		tiers = append(tiers, m)
+	}
+	sort.Ints(tiers)
+	cfg.TradeHorizonMinutes = tiers
+
+	// An unnamed default tier resolves to the SHORTEST configured tier
+	// rather than to Default()'s value: Default()'s default belongs to
+	// Default()'s tier list, and carrying it onto an operator's own list
+	// would either name a tier they did not configure or silently pick a
+	// window they never asked for.
+	if !defaultTierNamed || cfg.DefaultTradeHorizonMinutes == 0 {
+		cfg.DefaultTradeHorizonMinutes = tiers[0]
+	}
+	if _, ok := seen[cfg.DefaultTradeHorizonMinutes]; !ok {
+		return fmt.Errorf(
+			"default_trade_horizon_minutes: %d is not one of the configured tiers %s",
+			cfg.DefaultTradeHorizonMinutes, FormatTiers(tiers))
+	}
+
+	cfg.HorizonHours, cfg.SellWindowHours = tierWindows(cfg.DefaultTradeHorizonMinutes)
+	return nil
+}
+
+// tierWindows splits a tier (minutes, covering BOTH legs) 50/50 into the
+// buy window and the sell window, in hours. This is the single definition
+// of what a tier MEANS; nothing else may derive a window from a tier.
+func tierWindows(minutes int) (horizonH, sellWindowH float64) {
+	h := float64(minutes) / 120.0
+	return h, h
+}
+
+// TierConfig returns a copy of c priced at the given tier, or an error
+// naming the configured tiers if minutes is not one of them.
+//
+// Callers hold the returned *Config for the whole of one scoring pass, so
+// every window-reading callee downstream (Evaluate, SizeQty, the fill
+// curves) is automatically consistent with the tier the caller selected.
+// Never mutate HorizonHours/SellWindowHours in place instead of calling
+// this: the receiver is shared across tiers on the web scheduler's path.
+func (c *Config) TierConfig(minutes int) (*Config, error) {
+	if !c.HasTier(minutes) {
+		return nil, fmt.Errorf("horizon must be one of %s", FormatTiers(c.TradeHorizonMinutes))
+	}
+	tier := *c
+	tier.HorizonHours, tier.SellWindowHours = tierWindows(minutes)
+	return &tier, nil
+}
+
+// HasTier reports whether minutes is a configured tier.
+func (c *Config) HasTier(minutes int) bool {
+	for _, m := range c.TradeHorizonMinutes {
+		if m == minutes {
+			return true
+		}
+	}
+	return false
+}
+
+// FormatTiers renders a tier list for an error message, e.g. "30, 60, 240, 480".
+func FormatTiers(tiers []int) string {
+	parts := make([]string, len(tiers))
+	for i, m := range tiers {
+		parts[i] = strconv.Itoa(m)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // quotedList formats a string slice as a single-quoted, bracketed list,

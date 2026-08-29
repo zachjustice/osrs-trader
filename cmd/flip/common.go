@@ -141,7 +141,36 @@ const DefaultConfigPath = "config.yaml"
 // something different than they did in stratum 11, and the candidate
 // population changed as well. Rows from stratum 11 and 12 therefore
 // grade on their own and must not be blended.
-const cliSemantics = 12
+//
+// 13: trade-horizon TIERS replace the single global window
+// (plans/trade-horizon-tiers.md).
+//
+// The operator surface changed: `horizon_hours` and `sell_window_hours`
+// are gone, replaced by `trade_horizon_minutes` -- a list of round-trip
+// deadlines in minutes, each covering BOTH legs and split 50/50. The
+// windows themselves are unchanged in MEANING; what changed is that a
+// run now names which tier it was priced under, and that several tiers
+// are scored from one market snapshot per scheduler tick.
+//
+// Two things make stratum 12 rows non-comparable with stratum 13 rows.
+//
+// First, the default operating point moved. Stratum 12 priced every run
+// at 1.5h/1.5h (a 180 tier); the shipped tier list is
+// [30, 60, 240, 480] defaulting to 30, i.e. 0.25h/0.25h. That is a 6x
+// shorter round trip, so `p_buy`, `p_sell`, `qty`, `e_profit`,
+// `slot_hours` and `score` all describe a different trade.
+//
+// Second, and less obviously, the window doubles as the recency
+// half-life inside the fill estimators (estimators/fill.go's startGrid
+// and sellConditioning). A 0.25h window is therefore also a 0.25h
+// half-life, which collapses the effective sample to roughly 9 starts
+// and makes the Wilson lower bound shrink every probability hard. The
+// short tiers are expected to admit few items for that reason. No
+// estimator math changed in this stratum -- that coupling is a measured,
+// documented follow-up -- but it means a 30-tier fill rate and a
+// 480-tier fill rate are not the same measurement either, which is why
+// `flip grade` now groups by tier as well as by semantics.
+const cliSemantics = 13
 
 // commonFlags is the --config/--gold/--slots/--members(/--no-members)
 // quartet shared by `run` and `explain`.
@@ -151,6 +180,9 @@ type commonFlags struct {
 	slots      int
 	members    bool
 	noMembers  bool
+	// horizon is the trade-horizon tier in minutes (--horizon). Zero means
+	// "the config's default tier" -- see resolveTier.
+	horizon int
 }
 
 func addCommonConfigFlags(cmd *cobra.Command) *commonFlags {
@@ -160,6 +192,7 @@ func addCommonConfigFlags(cmd *cobra.Command) *commonFlags {
 	cmd.Flags().IntVar(&cf.slots, "slots", 0, "GE slots (overrides config)")
 	cmd.Flags().BoolVar(&cf.members, "members", false, "Members account (overrides config)")
 	cmd.Flags().BoolVar(&cf.noMembers, "no-members", false, "Members account (overrides config)")
+	addHorizonFlag(cmd, &cf.horizon)
 	return cf
 }
 
@@ -173,8 +206,33 @@ func (cf *commonFlags) resolve(cmd *cobra.Command) (*config.Config, error) {
 		v := false
 		membersOverride = &v
 	}
-	return resolveConfig(cf.configPath, cf.gold, cmd.Flags().Changed("gold"),
+	cfg, err := resolveConfig(cf.configPath, cf.gold, cmd.Flags().Changed("gold"),
 		cf.slots, cmd.Flags().Changed("slots"), membersOverride)
+	if err != nil {
+		return nil, err
+	}
+	return resolveTier(cfg, cf.horizon)
+}
+
+// horizonFlagHelp is the shared --horizon flag description. The valid
+// values are not listed here because they are the OPERATOR's tier list, not
+// a compiled-in set; naming a wrong one prints the configured list.
+const horizonFlagHelp = "Trade-horizon tier in minutes, covering both legs (default: config's default_trade_horizon_minutes)"
+
+func addHorizonFlag(cmd *cobra.Command, target *int) {
+	cmd.Flags().IntVar(target, "horizon", 0, horizonFlagHelp)
+}
+
+// resolveTier prices cfg at the tier the caller named, or leaves it at the
+// config's own default tier when minutes is zero (the flag's unset value).
+// A tier the config does not list is a hard error naming the ones it does
+// -- never snapped to the nearest, since the caller would then silently
+// receive numbers priced under a window they did not ask for.
+func resolveTier(cfg *config.Config, minutes int) (*config.Config, error) {
+	if minutes == 0 {
+		minutes = cfg.DefaultTradeHorizonMinutes
+	}
+	return cfg.TierConfig(minutes)
 }
 
 // resolveConfig loads DefaultConfigPath if --config wasn't given and the

@@ -129,7 +129,8 @@ func TestExplainCheckOrder(t *testing.T) {
 // measured value, not MAX_BUCKET_VOLUME_FRAC or the implicit qty>=1 floor;
 // half_life compares against cfg.sell_window_hours, an operator config value
 // rather than a code constant, and the fixture's runes have half-lives of
-// minutes against a 36h sell window, nowhere near that boundary). For those
+// minutes against the suite tier's 4h sell window, nowhere near that
+// boundary). For those
 // three this test pins the exact detail string instead -- still falsifiable
 // against a reimplementation that computes max_frac, qty, or the OU half-life
 // wrong, just not against a moved threshold constant specifically. Item 554
@@ -172,7 +173,7 @@ func TestExplainThresholds(t *testing.T) {
 	wantExact := map[string]string{
 		"volume_concentration": "max bucket = 2% of window volume",
 		"min_qty":              "qty=49355",
-		"half_life":            "0.21h vs sell window 36.0h",
+		"half_life":            "0.21h vs sell window 4.0h",
 	}
 	for name, want := range wantExact {
 		c, ok := byName[name]
@@ -275,8 +276,11 @@ type explainBest struct {
 func TestExplainSlotHoursIsPerItem(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
-	w.WriteConfig(t, harness.Config{}) // defaults: horizon 4h, sell window 36h
-	const horizonH, sellWindowH = 4.0, 36.0
+	// harness.SuiteTradeHorizonMinutes (480) = 4h buy / 4h sell -- a tier
+	// covers BOTH legs and splits 50/50, so the suite's windows are equal
+	// now (plans/trade-horizon-tiers.md).
+	w.WriteConfig(t, harness.Config{})
+	const horizonH, sellWindowH = 4.0, 4.0
 
 	buyLegOf := func(t *testing.T, item string) (float64, explainBest) {
 		t.Helper()

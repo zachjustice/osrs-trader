@@ -124,11 +124,20 @@ public class FlipApiClient
 	 * skip/holding are only added to the URL when non-empty -- an absent
 	 * query parameter and an empty one mean the same thing server-side
 	 * (parseIDSet), so there is no need to send "skip=" on every request.
+	 *
+	 * `horizon` is the round trip the shortlist is priced under, in minutes
+	 * ({@link com.flipcopilot.ui.TradeHorizonTier}). It is optional on this
+	 * endpoint -- absent means the server's own default tier -- but the plugin
+	 * always sends it, so what the operator picked in the Sidebar and what the
+	 * card shows can never disagree. A tier the server does not have
+	 * configured comes back 422; the plugin does not guess a nearer one.
 	 */
-	public void fetchRecommendations(long gold, Set<Integer> skip, Set<Integer> holding, RecommendationsCallback callback)
+	public void fetchRecommendations(long gold, int horizonMinutes, Set<Integer> skip, Set<Integer> holding,
+		RecommendationsCallback callback)
 	{
 		HttpUrl.Builder urlBuilder = HttpUrl.parse(baseUrl() + "/api/recommendations").newBuilder()
-			.addQueryParameter("gold", Long.toString(gold));
+			.addQueryParameter("gold", Long.toString(gold))
+			.addQueryParameter("horizon", Integer.toString(horizonMinutes));
 		if (!skip.isEmpty())
 		{
 			urlBuilder.addQueryParameter("skip", joinIds(skip));
@@ -222,11 +231,22 @@ public class FlipApiClient
 		});
 	}
 
-	/** No callback for a 404 (unknown item id) or 503 (server has no config loaded) -- both surface as onFailure. */
-	public void fetchQuote(int itemId, ItemQuoteCallback callback)
+	/**
+	 * No callback for a 404 (unknown item id) or 503 (server has no config
+	 * loaded) -- both surface as onFailure.
+	 *
+	 * `horizon` is REQUIRED here, unlike on /api/recommendations: a quote with
+	 * no stated round trip would be priced under whichever window the server
+	 * happened to default to, and the caller would never know. Omit it and the
+	 * server answers 422, which also surfaces as onFailure.
+	 */
+	public void fetchQuote(int itemId, int horizonMinutes, ItemQuoteCallback callback)
 	{
+		HttpUrl url = HttpUrl.parse(baseUrl() + "/api/quote/" + itemId).newBuilder()
+			.addQueryParameter("horizon", Integer.toString(horizonMinutes))
+			.build();
 		Request request = new Request.Builder()
-			.url(baseUrl() + "/api/quote/" + itemId)
+			.url(url)
 			.build();
 
 		httpClient.newCall(request).enqueue(new Callback()

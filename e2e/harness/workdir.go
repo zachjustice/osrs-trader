@@ -23,25 +23,36 @@ type Holding struct {
 	AvgCost float64 `yaml:"avg_cost"`
 }
 
-// Config mirrors internal/config's OPERATOR_KEYS exactly -- the 13 keys a
+// Config mirrors internal/config's OPERATOR_KEYS exactly -- the keys a
 // config.yaml may set. Do not add fields here that aren't in OPERATOR_KEYS;
 // every other strategy knob is a named code constant in its owning Go
 // package (root CLAUDE.md Rule 4) and has no YAML surface to test.
 type Config struct {
-	AvailableGold    *int64    `yaml:"available_gold"`
-	NSlots           *int      `yaml:"n_slots"`
-	Members          *bool     `yaml:"members"`
-	HorizonHours     *float64  `yaml:"horizon_hours"`
-	SellWindowHours  *float64  `yaml:"sell_window_hours"`
-	MinProfitPerSlot *int64    `yaml:"min_profit_per_slot"`
-	MinNetMargin     *float64  `yaml:"min_net_margin"`
-	ShortlistSize    *int      `yaml:"shortlist_size"`
-	BlacklistIDs     []int     `yaml:"blacklist_ids"`
-	Holdings         []Holding `yaml:"holdings"`
-	UserAgent        *string   `yaml:"user_agent"`
-	DBPath           *string   `yaml:"db_path"`
-	JournalPath      *string   `yaml:"journal_path"`
+	AvailableGold *int64 `yaml:"available_gold"`
+	NSlots        *int   `yaml:"n_slots"`
+	Members       *bool  `yaml:"members"`
+	// TradeHorizonMinutes / DefaultTradeHorizonMinutes replace the old
+	// horizon_hours / sell_window_hours pair: a tier is ONE number of
+	// minutes covering both legs, split 50/50 (horizon_hours ==
+	// sell_window_hours == minutes/120). See plans/trade-horizon-tiers.md.
+	TradeHorizonMinutes        []int     `yaml:"trade_horizon_minutes"`
+	DefaultTradeHorizonMinutes *int      `yaml:"default_trade_horizon_minutes"`
+	MinProfitPerSlot           *int64    `yaml:"min_profit_per_slot"`
+	MinNetMargin               *float64  `yaml:"min_net_margin"`
+	ShortlistSize              *int      `yaml:"shortlist_size"`
+	BlacklistIDs               []int     `yaml:"blacklist_ids"`
+	Holdings                   []Holding `yaml:"holdings"`
+	UserAgent                  *string   `yaml:"user_agent"`
+	DBPath                     *string   `yaml:"db_path"`
+	JournalPath                *string   `yaml:"journal_path"`
 }
+
+// SuiteTradeHorizonMinutes is the trade-horizon tier every acceptance test
+// runs under unless it names its own. 480 minutes is 4h/4h, which keeps the
+// suite's BUY window at the 4h the goldens were originally baselined under;
+// the 50/50 tier split means the old 36h sell window is no longer
+// expressible at all (see plans/trade-horizon-tiers.md).
+const SuiteTradeHorizonMinutes = 480
 
 // Workdir is a sandboxed CWD for one test: config.yaml, data/, .cache/, and
 // (via HOME) ~/.runelite/flipcopilot/trades.json all live under it. The CLI
@@ -104,12 +115,24 @@ func (w *Workdir) WriteConfig(t *testing.T, cfg Config) {
 	if cfg.Members != nil {
 		fmt.Fprintf(&b, "members: %s\n", strconv.FormatBool(*cfg.Members))
 	}
-	if cfg.HorizonHours != nil {
-		fmt.Fprintf(&b, "horizon_hours: %s\n", trimFloat(*cfg.HorizonHours))
+	// The suite pins its OWN operating point rather than inheriting
+	// internal/config's shipped tier list: the goldens are a function of
+	// the window, so a change to the shipped default (which is a strategy
+	// decision, made via /tune) must not silently re-mean every acceptance
+	// expectation. SuiteTradeHorizonMinutes is that pin.
+	tiers := cfg.TradeHorizonMinutes
+	if tiers == nil {
+		tiers = []int{SuiteTradeHorizonMinutes}
 	}
-	if cfg.SellWindowHours != nil {
-		fmt.Fprintf(&b, "sell_window_hours: %s\n", trimFloat(*cfg.SellWindowHours))
+	fmt.Fprintf(&b, "trade_horizon_minutes:\n")
+	for _, m := range tiers {
+		fmt.Fprintf(&b, "  - %d\n", m)
 	}
+	def := tiers[0]
+	if cfg.DefaultTradeHorizonMinutes != nil {
+		def = *cfg.DefaultTradeHorizonMinutes
+	}
+	fmt.Fprintf(&b, "default_trade_horizon_minutes: %d\n", def)
 	if cfg.MinProfitPerSlot != nil {
 		fmt.Fprintf(&b, "min_profit_per_slot: %d\n", *cfg.MinProfitPerSlot)
 	}

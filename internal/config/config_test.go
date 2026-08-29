@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -81,19 +82,23 @@ func TestDefault(t *testing.T) {
 	cfg := Default()
 
 	checks := map[string]any{
-		"available_gold":      cfg.AvailableGold,
-		"n_slots":             cfg.NSlots,
-		"members":             cfg.Members,
-		"horizon_hours":       cfg.HorizonHours,
-		"sell_window_hours":   cfg.SellWindowHours,
-		"min_profit_per_slot": cfg.MinProfitPerSlot,
-		"min_net_margin":      cfg.MinNetMargin,
-		"shortlist_size":      cfg.ShortlistSize,
-		"user_agent":          cfg.UserAgent,
-		"db_path":             cfg.DBPath,
-		"journal_path":        cfg.JournalPath,
-		"cache_dir":           cfg.CacheDir,
-		"concurrency":         cfg.Concurrency,
+		"available_gold":    cfg.AvailableGold,
+		"n_slots":           cfg.NSlots,
+		"members":           cfg.Members,
+		"horizon_hours":     cfg.HorizonHours,
+		"sell_window_hours": cfg.SellWindowHours,
+		// Derived from the default tier, not settable; pinned so a change
+		// to the 50/50 tier split shows up as a fixture diff.
+		"trade_horizon_minutes":         cfg.TradeHorizonMinutes,
+		"default_trade_horizon_minutes": cfg.DefaultTradeHorizonMinutes,
+		"min_profit_per_slot":           cfg.MinProfitPerSlot,
+		"min_net_margin":                cfg.MinNetMargin,
+		"shortlist_size":                cfg.ShortlistSize,
+		"user_agent":                    cfg.UserAgent,
+		"db_path":                       cfg.DBPath,
+		"journal_path":                  cfg.JournalPath,
+		"cache_dir":                     cfg.CacheDir,
+		"concurrency":                   cfg.Concurrency,
 	}
 	for k, want := range p.Defaults {
 		got, ok := checks[k]
@@ -109,7 +114,9 @@ func TestDefault(t *testing.T) {
 			}
 			continue
 		}
-		if got != want {
+		// Fixture JSON decodes a list as []any, so compare rendered
+		// forms rather than requiring the Go and JSON types to match.
+		if fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Errorf("Default().%s = %v, want %v", k, got, want)
 		}
 	}
@@ -143,8 +150,8 @@ func TestLoadConfig_OperatorYAMLLoads(t *testing.T) {
 available_gold: 8500000
 n_slots: 8
 members: true
-horizon_hours: 4
-sell_window_hours: 36
+trade_horizon_minutes: [30, 60, 240, 480]
+default_trade_horizon_minutes: 240
 min_profit_per_slot: 5000
 shortlist_size: 20
 blacklist_ids: []
@@ -160,8 +167,12 @@ journal_path: data/journal.db
 	if cfg.AvailableGold != 8_500_000 {
 		t.Errorf("AvailableGold = %d, want 8500000", cfg.AvailableGold)
 	}
-	if cfg.SellWindowHours != 36 {
-		t.Errorf("SellWindowHours = %v, want 36", cfg.SellWindowHours)
+	// 240-minute tier, split 50/50 -> 2h per leg.
+	if cfg.HorizonHours != 2 {
+		t.Errorf("HorizonHours = %v, want 2", cfg.HorizonHours)
+	}
+	if cfg.SellWindowHours != 2 {
+		t.Errorf("SellWindowHours = %v, want 2", cfg.SellWindowHours)
 	}
 	if cfg.JournalPath != "data/journal.db" {
 		t.Errorf("JournalPath = %q, want data/journal.db", cfg.JournalPath)
@@ -392,5 +403,141 @@ func TestToJSONMap_EmptyBlacklistMarshalsAsEmptyArray(t *testing.T) {
 	got := string(round["blacklist_ids"])
 	if got != "[]" {
 		t.Errorf(`blacklist_ids marshaled as %s, want "[]" (not null)`, got)
+	}
+}
+
+// --- trade-horizon tiers ------------------------------------------------
+//
+// A tier is the only value in this package that is COMPUTED rather than
+// merely validated, and the only one whose bad values are unsound rather
+// than merely aggressive (a non-positive window reaches
+// estimators.windowBuckets and divides in backtest's GPPerHour). These
+// tests pin both the arithmetic and the guards.
+
+func TestLoadConfig_TierSplit5050(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		tier  int
+		wantH float64
+	}{
+		{30, 0.25}, {60, 0.5}, {180, 1.5}, {240, 2}, {480, 4},
+	} {
+		path := writeConfig(t, dir, fmt.Sprintf(
+			"trade_horizon_minutes: [%d]\ndefault_trade_horizon_minutes: %d\n", tc.tier, tc.tier))
+		cfg, err := LoadConfig(path, Overrides{})
+		if err != nil {
+			t.Fatalf("tier %d: LoadConfig: %v", tc.tier, err)
+		}
+		if cfg.HorizonHours != tc.wantH || cfg.SellWindowHours != tc.wantH {
+			t.Errorf("tier %d -> buy %v / sell %v, want %v / %v",
+				tc.tier, cfg.HorizonHours, cfg.SellWindowHours, tc.wantH, tc.wantH)
+		}
+	}
+}
+
+func TestLoadConfig_TiersSortedAndDeduped(t *testing.T) {
+	dir := t.TempDir()
+	path := writeConfig(t, dir, "trade_horizon_minutes: [480, 30, 240, 30, 60]\ndefault_trade_horizon_minutes: 60\n")
+	cfg, err := LoadConfig(path, Overrides{})
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	want := []int{30, 60, 240, 480}
+	if !reflect.DeepEqual(cfg.TradeHorizonMinutes, want) {
+		t.Errorf("TradeHorizonMinutes = %v, want %v", cfg.TradeHorizonMinutes, want)
+	}
+}
+
+func TestLoadConfig_DefaultTierDefaultsToShortest(t *testing.T) {
+	dir := t.TempDir()
+	path := writeConfig(t, dir, "trade_horizon_minutes: [240, 60]\n")
+	cfg, err := LoadConfig(path, Overrides{})
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.DefaultTradeHorizonMinutes != 60 {
+		t.Errorf("DefaultTradeHorizonMinutes = %d, want 60", cfg.DefaultTradeHorizonMinutes)
+	}
+	if cfg.HorizonHours != 0.5 {
+		t.Errorf("HorizonHours = %v, want 0.5", cfg.HorizonHours)
+	}
+}
+
+func TestLoadConfig_TierValidationRejects(t *testing.T) {
+	dir := t.TempDir()
+	for name, tc := range map[string]struct{ body, wantSubstr string }{
+		"empty list":     {"trade_horizon_minutes: []\n", "at least one tier"},
+		"zero tier":      {"trade_horizon_minutes: [0, 60]\n", "not positive"},
+		"negative tier":  {"trade_horizon_minutes: [-30]\n", "not positive"},
+		"default not in": {"trade_horizon_minutes: [30, 60]\ndefault_trade_horizon_minutes: 90\n", "not one of the configured tiers"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeConfig(t, dir, tc.body)
+			_, err := LoadConfig(path, Overrides{})
+			if err == nil {
+				t.Fatalf("LoadConfig accepted %q, want an error", tc.body)
+			}
+			if !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Errorf("error = %v, want it to mention %q", err, tc.wantSubstr)
+			}
+		})
+	}
+}
+
+func TestLoadConfig_RemovedWindowKeysFailLoudly(t *testing.T) {
+	dir := t.TempDir()
+	for _, key := range []string{"horizon_hours: 1.5", "sell_window_hours: 1.5"} {
+		path := writeConfig(t, dir, key+"\n")
+		_, err := LoadConfig(path, Overrides{})
+		if err == nil {
+			t.Fatalf("LoadConfig accepted removed key %q", key)
+		}
+		if !strings.Contains(err.Error(), "trade_horizon_minutes") {
+			t.Errorf("error for %q = %v, want it to point at trade_horizon_minutes", key, err)
+		}
+	}
+}
+
+func TestTierConfig(t *testing.T) {
+	cfg := Default()
+	cfg.TradeHorizonMinutes = []int{30, 240}
+	cfg.DefaultTradeHorizonMinutes = 30
+	cfg.HorizonHours, cfg.SellWindowHours = 0.25, 0.25
+
+	tier, err := cfg.TierConfig(240)
+	if err != nil {
+		t.Fatalf("TierConfig(240): %v", err)
+	}
+	if tier.HorizonHours != 2 || tier.SellWindowHours != 2 {
+		t.Errorf("TierConfig(240) = %v / %v, want 2 / 2", tier.HorizonHours, tier.SellWindowHours)
+	}
+	// The receiver must not be mutated: the web scheduler holds one *Config
+	// and derives every tier from it within a single tick.
+	if cfg.HorizonHours != 0.25 {
+		t.Errorf("TierConfig mutated the receiver: HorizonHours = %v, want 0.25", cfg.HorizonHours)
+	}
+
+	_, err = cfg.TierConfig(90)
+	if err == nil {
+		t.Fatal("TierConfig(90) succeeded, want an error naming the valid tiers")
+	}
+	if !strings.Contains(err.Error(), "30, 240") {
+		t.Errorf("error = %v, want it to list the configured tiers", err)
+	}
+}
+
+func TestToJSONMapCarriesResolvedWindowAndTiers(t *testing.T) {
+	cfg := Default()
+	m := ToJSONMap(&cfg)
+	// grade's decision calibration reads config_json["horizon_hours"]
+	// directly, so the resolved window must survive the tier rewrite.
+	if m["horizon_hours"] != 0.25 || m["sell_window_hours"] != 0.25 {
+		t.Errorf("ToJSONMap windows = %v / %v, want 0.25 / 0.25", m["horizon_hours"], m["sell_window_hours"])
+	}
+	if m["default_trade_horizon_minutes"] != 30 {
+		t.Errorf("ToJSONMap default tier = %v, want 30", m["default_trade_horizon_minutes"])
+	}
+	if !reflect.DeepEqual(m["trade_horizon_minutes"], []int{30, 60, 240, 480}) {
+		t.Errorf("ToJSONMap tiers = %v", m["trade_horizon_minutes"])
 	}
 }
