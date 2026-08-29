@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -542,6 +543,83 @@ func TestInsertDecisionAndAllDecisions(t *testing.T) {
 	}
 }
 
+func TestInsertDecisionRecordedSerializesDuplicateDecisionIDs(t *testing.T) {
+	j := newTestJournal(t)
+	if err := j.InsertRun(1000, "sha", 6, map[string]any{}); err != nil {
+		t.Fatalf("InsertRun: %v", err)
+	}
+	id := "same-decision"
+	const workers = 16
+	results := make(chan struct {
+		recorded bool
+		err      error
+	}, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			recorded, err := j.InsertDecisionRecorded(Decision{
+				DecidedAtMs: 1_700_000_000_000, RunID: 1000, ItemID: 554,
+				Action: "accept", Buy: 100, Sell: 110, Qty: 10, NetUnit: 8,
+				DecisionID: &id,
+			})
+			results <- struct {
+				recorded bool
+				err      error
+			}{recorded, err}
+		}()
+	}
+	wg.Wait()
+	close(results)
+
+	recorded := 0
+	for result := range results {
+		if result.err != nil {
+			t.Fatalf("concurrent InsertDecisionRecorded: %v", result.err)
+		}
+		if result.recorded {
+			recorded++
+		}
+	}
+	if recorded != 1 {
+		t.Fatalf("recorded=%d, want exactly one successful insertion", recorded)
+	}
+	decisions, err := j.AllDecisions()
+	if err != nil {
+		t.Fatalf("AllDecisions: %v", err)
+	}
+	if len(decisions) != 1 {
+		t.Fatalf("decisions=%d, want one row: %+v", len(decisions), decisions)
+	}
+}
+
+func TestInsertDecisionRejectsInvalidDecisionIDs(t *testing.T) {
+	j := newTestJournal(t)
+	if err := j.InsertRun(1000, "sha", 6, map[string]any{}); err != nil {
+		t.Fatalf("InsertRun: %v", err)
+	}
+	cases := []struct {
+		name string
+		id   string
+	}{
+		{name: "empty", id: ""},
+		{name: "unicode whitespace", id: "\u2003\u00a0\n"},
+		{name: "invalid utf8", id: string([]byte{0xff, 0xfe})},
+		{name: "over 128 bytes", id: strings.Repeat("x", 129)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id := tc.id
+			d := mkDecision(1000, 554, "skip")
+			d.DecisionID = &id
+			if _, err := j.InsertDecisionRecorded(d); err == nil {
+				t.Fatal("accepted invalid decision ID")
+			}
+		})
+	}
+}
+
 // TestInsertDecisionWaitsOutTheNarrowRunPublishRace pins the hazard Change 7
 // calls out explicitly: RunPipelineTick publishes the shortlist (and the
 // run_id the plugin will echo back) before it journals that tick's `runs`
@@ -617,6 +695,11 @@ func TestBackfillDecisionOfferUUID(t *testing.T) {
 		if err := j.InsertDecision(d); err != nil {
 			t.Fatalf("InsertDecision %+v: %v", d, err)
 		}
+	}
+	if updated, err := j.BackfillDecisionOfferUUID(554, existingUUID); err != nil {
+		t.Fatalf("BackfillDecisionOfferUUID duplicate UUID: %v", err)
+	} else if updated {
+		t.Fatal("reused offer UUID should not attach to another decision")
 	}
 
 	updated, err := j.BackfillDecisionOfferUUID(554, "fresh-uuid")

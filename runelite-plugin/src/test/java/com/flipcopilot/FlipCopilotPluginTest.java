@@ -1,10 +1,20 @@
 package com.flipcopilot;
 
 import net.runelite.api.GameState;
+import net.runelite.api.GrandExchangeOffer;
+import net.runelite.api.GrandExchangeOfferState;
+import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.client.RuneLite;
 import net.runelite.client.externalplugins.ExternalPluginManager;
+import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.ShortlistItem;
+import java.lang.reflect.Field;
+import java.util.Collections;
+import java.util.Set;
+import javax.swing.SwingUtilities;
 import org.junit.Test;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -98,5 +108,114 @@ public class FlipCopilotPluginTest
 	public void noResponseYetIsNotStale()
 	{
 		assertFalse(FlipCopilotPlugin.isStale(null, System.currentTimeMillis()));
+	}
+
+	@Test
+	public void offerAcceptRequiresEmptyThenBuyingAndIgnoresRepeatedBuying() throws Exception
+	{
+		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
+		RecordingApiClient api = new RecordingApiClient();
+		setField(plugin, "apiClient", api);
+		setField(plugin, "decisionReporter", new DecisionReporter(api));
+		setField(plugin, "currentRunId", Long.valueOf(1234));
+
+		RecommendationSession session = (RecommendationSession) getField(plugin, "session");
+		ShortlistItem pinned = new com.google.gson.Gson().fromJson(
+			"{\"item_id\":554,\"name\":\"Fire rune\",\"buy\":100,\"sell\":110,\"qty\":10,\"net_unit\":8}",
+			ShortlistItem.class);
+		session.applyResponse(Collections.singletonList(pinned));
+
+		// A slot already active when the plugin starts is disarmed. A BUYING
+		// callback alone must not manufacture an accept decision.
+	deliver(plugin, 0, offer(GrandExchangeOfferState.BUYING, 554));
+		assertEquals(0, api.decisionCount);
+
+		// Only an observed EMPTY callback arms the slot for the next genuine
+		// EMPTY -> BUYING transition.
+		deliver(plugin, 0, offer(GrandExchangeOfferState.EMPTY, 554));
+		deliver(plugin, 0, offer(GrandExchangeOfferState.BUYING, 554));
+		assertEquals(1, api.decisionCount);
+
+		// RuneLite may report the same active offer repeatedly. It is not a
+		// second operator action until the slot has become EMPTY again.
+		deliver(plugin, 0, offer(GrandExchangeOfferState.BUYING, 554));
+		assertEquals(1, api.decisionCount);
+
+		// Re-arming after EMPTY permits exactly one new transition.
+		session.applyResponse(Collections.singletonList(pinned));
+		deliver(plugin, 0, offer(GrandExchangeOfferState.EMPTY, 554));
+		deliver(plugin, 0, offer(GrandExchangeOfferState.BUYING, 554));
+		assertEquals(2, api.decisionCount);
+	}
+
+	private static void deliver(FlipCopilotPlugin plugin, int slot, GrandExchangeOffer offer) throws Exception
+	{
+		GrandExchangeOfferChanged event = new GrandExchangeOfferChanged();
+		event.setSlot(slot);
+		event.setOffer(offer);
+		plugin.onGrandExchangeOfferChanged(event);
+		SwingUtilities.invokeAndWait(() -> { });
+	}
+
+	private static Object getField(Object target, String name) throws Exception
+	{
+		Field field = target.getClass().getDeclaredField(name);
+		field.setAccessible(true);
+		return field.get(target);
+	}
+
+	private static void setField(Object target, String name, Object value) throws Exception
+	{
+		Field field = target.getClass().getDeclaredField(name);
+		field.setAccessible(true);
+		field.set(target, value);
+	}
+
+	private static FakeOffer offer(GrandExchangeOfferState state, int itemId)
+	{
+		return new FakeOffer(state, itemId);
+	}
+
+	private static final class FakeOffer implements GrandExchangeOffer
+	{
+		private final GrandExchangeOfferState state;
+		private final int itemId;
+
+		private FakeOffer(GrandExchangeOfferState state, int itemId)
+		{
+			this.state = state;
+			this.itemId = itemId;
+		}
+
+		@Override public int getQuantitySold() { return 0; }
+		@Override public int getItemId() { return itemId; }
+		@Override public int getTotalQuantity() { return 10; }
+		@Override public int getPrice() { return 100; }
+		@Override public int getSpent() { return 0; }
+		@Override public GrandExchangeOfferState getState() { return state; }
+	}
+
+	private static final class RecordingApiClient extends FlipApiClient
+	{
+		private int decisionCount;
+
+		private RecordingApiClient()
+		{
+			super(null, null, null);
+		}
+
+		@Override
+		public void fetchRecommendations(long gold, Set<Integer> skip, Set<Integer> holding, RecommendationsCallback callback)
+		{
+			// The event handler's recommendation refresh is intentionally a
+			// no-op in this client-free test.
+		}
+
+		@Override
+		public void postDecision(long runId, int itemId, String action, int buy, int sell, int qty, double netUnit, PostDecisionCallback callback)
+		{
+			decisionCount++;
+			callback.onSuccess();
+		}
 	}
 }

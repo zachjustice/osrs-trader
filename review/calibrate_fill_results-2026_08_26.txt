@@ -1,0 +1,128 @@
+BUY leg (1.50h): completed-within diagnostic n=183 (71 items), Spearman=0.100
+  cohorts: completed_within=183 cancelled_before_horizon=58 completed_after=45 cancelled_after=8 still_open=31
+  WARNING: completed-within is selected on fast completion; it is diagnostic, not population calibration.
+  realized fill fraction is exactly 1.0 for 99% and 0.0 for 0% of this cohort.
+  c               MAE       bias
+  0.020        0.4427    -0.4427
+  0.050        0.2215    -0.2215
+  0.075        0.1528    -0.1528
+  0.100        0.1168    -0.1168
+  0.125        0.0973    -0.0972
+  0.150        0.0859    -0.0847
+  0.175        0.0768    -0.0743
+  0.200        0.0679    -0.0642
+  0.220        0.0622    -0.0576
+  0.250        0.0559    -0.0508
+  0.300        0.0469    -0.0419
+  0.400        0.0348    -0.0297
+  0.500        0.0255    -0.0205
+  0.600        0.0198    -0.0147
+  0.800        0.0146    -0.0095
+  1.000        0.0121    -0.0071
+  completed-cohort zero-bias diagnostic: not identified in [0,1]
+  assumption-free eligible-offer bias bounds (n=267; excludes early cancellations):
+  c          bias low  bias high
+  0.020       -0.3663    -0.1805
+  0.050       -0.1429     0.0429
+  0.075       -0.0695     0.1163
+  0.100       -0.0302     0.1556
+  0.125       -0.0060     0.1798
+  0.150        0.0111     0.1969
+  0.175        0.0234     0.2092
+  0.200        0.0354     0.2211
+  0.220        0.0440     0.2298
+  0.250        0.0542     0.2400
+  0.300        0.0678     0.2536
+  0.400        0.0858     0.2716
+  0.500        0.0983     0.2841
+  0.600        0.1064     0.2922
+  0.800        0.1141     0.2999
+  1.000        0.1190     0.3048
+  -- assumption-dependent sensitivity only: linear fill in time, n=53, Spearman=-0.103 --
+  c               MAE       bias
+  0.020        0.3206     0.1653
+  0.050        0.5074     0.3822
+  0.075        0.5774     0.4621
+  0.100        0.6159     0.5094
+  0.125        0.6351     0.5375
+  0.150        0.6518     0.5630
+  0.175        0.6635     0.5835
+  0.200        0.6746     0.6034
+  0.220        0.6838     0.6193
+  0.250        0.6956     0.6410
+  0.300        0.7083     0.6697
+  0.400        0.7352     0.7142
+  0.500        0.7532     0.7423
+  0.600        0.7635     0.7602
+  0.800        0.7801     0.7801
+  1.000        0.7967     0.7967
+  discards:
+    missing_posted_at                110
+    posted_outside_market_coverage   551
+    insufficient_bucket_coverage     383
+    zero_touched_volume              45
+
+SELL leg (1.50h): completed-within diagnostic n=343 (91 items), Spearman=-0.016
+  cohorts: completed_within=343 cancelled_before_horizon=60 completed_after=27 cancelled_after=4 still_open=47
+  WARNING: completed-within is selected on fast completion; it is diagnostic, not population calibration.
+  realized fill fraction is exactly 1.0 for 100% and 0.0 for 0% of this cohort.
+  c               MAE       bias
+  0.020        0.3290    -0.3286
+  0.050        0.1810    -0.1806
+  0.075        0.1358    -0.1354
+  0.100        0.1086    -0.1082
+  0.125        0.0901    -0.0897
+  0.150        0.0757    -0.0753
+  0.175        0.0655    -0.0650
+  0.200        0.0582    -0.0577
+  0.220        0.0537    -0.0532
+  0.250        0.0479    -0.0474
+  0.300        0.0400    -0.0396
+  0.400        0.0322    -0.0318
+  0.500        0.0262    -0.0258
+  0.600        0.0215    -0.0211
+  0.800        0.0156    -0.0151
+  1.000        0.0117    -0.0113
+  completed-cohort zero-bias diagnostic: not identified in [0,1]
+  assumption-free eligible-offer bias bounds (n=421; excludes early cancellations):
+  c          bias low  bias high
+  0.020       -0.2521    -0.1813
+  0.050       -0.0919    -0.0211
+  0.075       -0.0430     0.0279
+  0.100       -0.0151     0.0558
+  0.125        0.0046     0.0754
+  0.150        0.0203     0.0911
+  0.175        0.0317     0.1025
+  0.200        0.0402     0.1111
+  0.220        0.0458     0.1166
+  0.250        0.0527     0.1236
+  0.300        0.0623     0.1331
+  0.400        0.0740     0.1449
+  0.500        0.0824     0.1532
+  0.600        0.0870     0.1579
+  0.800        0.0932     0.1640
+  1.000        0.0972     0.1680
+  -- assumption-dependent sensitivity only: linear fill in time, n=31, Spearman=-0.172 --
+  c               MAE       bias
+  0.020        0.3546     0.1447
+  0.050        0.4389     0.2927
+  0.075        0.4746     0.3620
+  0.100        0.5192     0.4135
+  0.125        0.5539     0.4506
+  0.150        0.5861     0.4852
+  0.175        0.6103     0.5116
+  0.200        0.6283     0.5320
+  0.220        0.6410     0.5465
+  0.250        0.6578     0.5662
+  0.300        0.6820     0.5950
+  0.400        0.7251     0.6473
+  0.500        0.7495     0.6809
+  0.600        0.7489     0.6882
+  0.800        0.7509     0.6974
+  1.000        0.7568     0.7039
+  discards:
+    missing_posted_at                141
+    posted_outside_market_coverage   702
+    insufficient_bucket_coverage     539
+    zero_touched_volume              85
+

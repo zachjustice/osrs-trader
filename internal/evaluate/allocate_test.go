@@ -221,6 +221,34 @@ func TestAllocateLiveZeroGoldAndZeroSlots(t *testing.T) {
 	})
 }
 
+func TestAllocateLiveFallsThroughToARecappedLaterCandidate(t *testing.T) {
+	cfg := &config.Config{AvailableGold: 1_500, MinProfitPerSlot: 0}
+	first := passingEval(1, 1_000, Quote{
+		Buy: 10, Sell: 21, NetUnit: 10, Qty: 100, FullFlow: 1_000,
+		Fill: abundantFill(), SellFill: abundantFill(), PBuy: nearCertain,
+		RT: estimators.RoundTripResult{Est: nearCertain}, HorizonH: 0.5, SellWindowH: 0.5,
+	})
+	later := passingEval(2, 1_000, Quote{
+		Buy: 100, Sell: 102, NetUnit: 1, Qty: 100, FullFlow: 1_000,
+		Fill: abundantFill(), SellFill: abundantFill(), PBuy: nearCertain,
+		RT: estimators.RoundTripResult{Est: nearCertain}, HorizonH: 0.5, SellWindowH: 0.5,
+	})
+
+	picks := AllocateLive([]Evaluation{first, later}, cfg, 1_500, 2, nil)
+	if len(picks) != 2 {
+		t.Fatalf("got %d picks, want both candidates after fallthrough: %+v", len(picks), picks)
+	}
+	if picks[0].Eval.Item.ID != 1 || picks[0].Quote.Qty != 100 {
+		t.Errorf("first pick = item %d qty %d, want item 1 qty 100", picks[0].Eval.Item.ID, picks[0].Quote.Qty)
+	}
+	if picks[1].Eval.Item.ID != 2 || picks[1].Quote.Qty != 5 {
+		t.Errorf("later pick = item %d qty %d, want item 2 recapped to qty 5", picks[1].Eval.Item.ID, picks[1].Quote.Qty)
+	}
+	if spent := int64(picks[0].Quote.Buy*picks[0].Quote.Qty + picks[1].Quote.Buy*picks[1].Quote.Qty); spent != 1_500 {
+		t.Errorf("selected capital=%d, want 1500", spent)
+	}
+}
+
 // TestCapQuoteToBudgetRederivesScore pins the invariant the order-sizing
 // work broke on purpose (plans/order-size-time.md, "The invariant this
 // breaks").

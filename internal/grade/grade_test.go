@@ -493,6 +493,103 @@ func TestDecisionCalibrationDedupCoverageAndConditionalTouches(t *testing.T) {
 	}
 }
 
+func TestDecisionCalibrationPeriodCoverageAndLinkedPopulations(t *testing.T) {
+	jPath := filepath.Join(t.TempDir(), "journal.db")
+	dbPath := filepath.Join(t.TempDir(), "market.db")
+	j, err := journal.Open(jPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	windowH := 10.0 / 60.0
+	for _, runID := range []int64{1000, 2000} {
+		if err := j.InsertRun(runID, "sha", 7, map[string]any{
+			"horizon_hours": windowH, "sell_window_hours": windowH,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pBuy, pSell := 0.8, 0.6
+	if err := j.InsertSuggestions(2000, []journal.Suggestion{{
+		RunID: 2000, ItemID: 42, Name: "linked", BuyPrice: 100, SellPrice: 110,
+		Qty: 10, NetUnit: 8, PBuy: .9, PSell: .7, PBuyLCB: &pBuy, PSellLCB: &pSell,
+		HorizonHours: windowH,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	offer := "unlinked-offer"
+	skipID := "one-skip"
+	decisions := []journal.Decision{
+		// This old row must be removed by the explicit period window.
+		{DecidedAtMs: 1_000_000, RunID: 1000, ItemID: 43, Action: "skip", Buy: 100, Sell: 110},
+		{DecidedAtMs: 2_000_000, RunID: 2000, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
+		// No suggestion exists for item 43, so this is an unlinked market
+		// observation. The repeated decision ID must still count once.
+		{DecidedAtMs: 2_000_001, RunID: 2000, ItemID: 43, Action: "skip", Buy: 100, Sell: 110, DecisionID: &skipID},
+		{DecidedAtMs: 2_000_002, RunID: 2000, ItemID: 43, Action: "skip", Buy: 100, Sell: 110, DecisionID: &skipID},
+		// This accept is unlinked and deliberately has incomplete market
+		// coverage: its first buy bucket exists, but the next expected
+		// bucket is absent.
+		{DecidedAtMs: 2_000_003, RunID: 2000, ItemID: 44, Action: "accept", Buy: 100, Sell: 110, OfferUUID: &offer},
+	}
+	for _, d := range decisions {
+		if err := j.InsertDecision(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	low, high := int64(100), int64(110)
+	completeRow := func() store.Row {
+		return store.Row{AvgLowPrice: &low, AvgHighPrice: &high, LowPriceVolume: 1, HighPriceVolume: 1}
+	}
+	for _, ts := range []int64{2100, 2400, 2700} {
+		if _, err := st.InsertWindow(ts, map[int64]store.Row{42: completeRow(), 43: completeRow()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.InsertWindow(2100, map[int64]store.Row{44: completeRow()}); err != nil {
+		t.Fatal(err)
+	}
+
+	// now=2000 and since=0.25h gives a cutoff of 1100s, excluding the
+	// 1000s decision while retaining all three current decisions.
+	got, err := DecisionCalibration(&config.Config{JournalPath: jPath, DBPath: dbPath}, 0.25, 2000)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	accept := got[DecisionCalibrationKey{Semantics: 7, Action: "accept"}]
+	if accept.N != 2 || accept.Linked != 1 || accept.Unlinked != 1 || accept.NoData != 1 {
+		t.Errorf("accept population = %+v, want 2 total/1 linked/1 unlinked/1 incomplete", accept)
+	}
+	if accept.BuyN != 1 || accept.SellN != 1 || accept.BuyPredN() != 1 || accept.SellPredN() != 1 {
+		t.Errorf("accept denominators = %+v, want one complete linked prediction on each leg", accept)
+	}
+	if !almostEqual(accept.BuyPredLCB, pBuy, eps) || !almostEqual(accept.SellPredLCB, pSell, eps) {
+		t.Errorf("accept predictions = %+v, want buy %.2f/sell %.2f from linked row", accept, pBuy, pSell)
+	}
+
+	skip := got[DecisionCalibrationKey{Semantics: 7, Action: "skip"}]
+	if skip.N != 1 || skip.Linked != 0 || skip.Unlinked != 1 || skip.NoData != 0 {
+		t.Errorf("skip population = %+v, want one deduplicated unlinked complete decision", skip)
+	}
+	if skip.BuyN != 1 || skip.SellN != 1 || skip.BuyPredN() != 0 || skip.SellPredN() != 0 {
+		t.Errorf("skip prediction/sample counts = %+v, want realized-only rates", skip)
+	}
+	if skip.BuyRealized != 1 || skip.SellRealized != 1 || skip.BuyGap != 0 || skip.SellGap != 0 {
+		t.Errorf("skip realized-only calibration = %+v, want no prediction/gap", skip)
+	}
+	wantLow, wantHigh := WilsonInterval(1, 1, CalibrationWilsonZ)
+	if skip.BuyWilsonLow != wantLow || skip.BuyWilsonHigh != wantHigh || skip.SellWilsonLow != wantLow || skip.SellWilsonHigh != wantHigh {
+		t.Errorf("skip Wilson intervals = buy %.12f-%.12f sell %.12f-%.12f, want %.12f-%.12f", skip.BuyWilsonLow, skip.BuyWilsonHigh, skip.SellWilsonLow, skip.SellWilsonHigh, wantLow, wantHigh)
+	}
+}
+
 func TestWilsonIntervalEmptyAndBounds(t *testing.T) {
 	lo, hi := WilsonInterval(0, 0, CalibrationWilsonZ)
 	if lo != 0 || hi != 0 {
