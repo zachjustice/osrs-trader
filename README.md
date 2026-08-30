@@ -35,8 +35,9 @@ bin/flip backtest --source db         # fine 5m replay from your collected DB (o
 ```
 
 Every command that takes `-c/--config` loads `config.yaml` from the current
-directory by default when it exists; pass `-c` to use a different file (e.g.
-`config-slow.yaml`) or run without one to fall back to code defaults.
+directory by default when it exists; pass `-c` to use a different file, or run
+without one to fall back to code defaults. A separate config per trading speed
+is no longer needed — one file lists every tier and `--horizon` picks one.
 
 First run fetches ~150–200 timeseries (a minute or so); responses are cached
 under `.cache/` so re-runs are fast. Set your own contact in `user_agent` if
