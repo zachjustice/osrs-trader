@@ -19,6 +19,68 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-08-29 — SHIPPED: trade-horizon tiers; default operating point moves 180 → 30
+
+Trigger: feature request, not a calibration finding. The tool priced every
+flip under one global round-trip deadline, so answering "what can I flip
+before I log out in half an hour?" and "what should I park for eight hours?"
+meant editing config and restarting.
+
+Change: `horizon_hours` / `sell_window_hours` are removed from the operator
+surface (now in `config.RemovedKeys`) and replaced by
+`trade_horizon_minutes: [30, 60, 240, 480]` — round-trip deadlines in
+minutes, each covering BOTH legs and split 50/50, so the 240 tier is a 2h
+buy window and a 2h sell window. One tier is selected per request
+(`--horizon`, `?horizon=`); the live scheduler scores every tier per tick
+from one fetch. Semantics 12 → 13.
+
+**No estimator math changed.** This is a plumbing and surface change.
+
+### The part that IS a strategy change, and the risk in it
+
+`default_trade_horizon_minutes` is 30, i.e. 0.25h/0.25h. The previous
+configured point was 1.5h/1.5h — the 180-tier equivalent — which the
+`config.yaml` comment records as locally maximizing gp/slot-hr in a live
+grid sweep on 2026-08-16. **That point is not in the shipped tier list and
+was abandoned deliberately, at the operator's explicit direction, not
+because new evidence displaced it.** Read this before concluding the sweep
+was wrong; it was not re-run.
+
+Two reasons to expect the 30 tier to be thin, both structural:
+
+1. A window doubles as the recency half-life in the fill estimators
+   (`estimators/fill.go`'s `startGrid` and `sellConditioning`). A 0.25h
+   window is therefore a 0.25h half-life, collapsing the effective sample to
+   roughly 9 starts, so the Wilson lower bound shrinks every probability
+   hard.
+2. A 15-minute leg is 3 five-minute buckets of forward window.
+
+A short or empty 30-tier shortlist is therefore a MEASUREMENT of the market
+under that deadline, not a defect to fix by loosening a gate.
+
+Validation: `go vet ./...`, `go test ./internal/...`, `e2e` (33s), and the
+plugin suite (101 tests) all pass. The e2e `run` goldens moved: they never
+set the windows and inherited `Default()`'s 4h/36h, which no 50/50 tier can
+express. The refactor was verified NOT to be the cause — the new goldens
+pass unchanged against pre-refactor code at 4h/4h in a `HEAD` worktree, so
+the fetch/score split is scoring-neutral. No live A/B was run; the default
+tier change ships unmeasured.
+
+### Follow-ups this entry is the evidence trail for
+
+- `flip grade` now strata by `(semantics, tier)` and the CSV carries
+  `tier_minutes`. After a few days of ticks, read the per-tier calibration
+  before deciding whether the short tiers are usable at all.
+- If they are not, the first thing to try is decoupling the recency
+  half-life from the window (a floor, e.g. `max(windowH, 1.5)`), which is a
+  no-op at 180+ and so is testable against an unchanged 180 shortlist. This
+  was designed and deliberately NOT shipped here, to keep this change free
+  of estimator math.
+- Reconsider whether 30 should be the default at all, or whether 180 belongs
+  back in the tier list as the known-swept point.
+
+---
+
 ## 2026-08-27 — SHIPPED: repair the queue-share audit; strategy unchanged
 
 Trigger: skeptical review of the 15% buy / 22% sell queue-share split. The
