@@ -9,7 +9,6 @@ import javax.inject.Inject;
 import javax.inject.Singleton;
 import net.runelite.api.Client;
 import net.runelite.api.events.GameTick;
-import net.runelite.api.events.VarClientIntChanged;
 import net.runelite.api.widgets.Widget;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
@@ -83,54 +82,54 @@ public class BuyOfferHighlighter
 	}
 
 	@Subscribe
-	public void onVarClientIntChanged(VarClientIntChanged event)
+	public void onGameTick(GameTick event)
 	{
-		if (event.getIndex() != VARC_CHATBOX_STATE_INDEX)
-		{
-			return;
-		}
+		recolorPriceField();
 
+		// Re-derived fresh every tick, deliberately not latched off
+		// VarClientIntChanged: that event can fire on the same tick the
+		// chatbox title widget's text is still the PREVIOUS prompt's (the
+		// title repaint and the varc flip aren't ordered against each
+		// other), so a one-time read at the transition can wrongly latch
+		// "price prompt open" onto what is actually the quantity prompt --
+		// and once latched it stayed wrong until the box closed, painting
+		// break-even colors into the quantity digits for the whole prompt.
+		// A GameTick always lands after a tick's widget updates settle, so
+		// checking here instead is race-free.
+		boolean open = isPriceChatboxOpenNow();
+		if (open)
+		{
+			recolorChatboxInput();
+		}
+		else if (chatboxPriceEntryOpen)
+		{
+			restoreChatboxColor();
+			resetChatboxState();
+		}
+		chatboxPriceEntryOpen = open;
+	}
+
+	/** True only while the OPEN chatbox is the buy-side price prompt -- never the quantity prompt or an unrelated (bank/shop) numeric prompt. */
+	private boolean isPriceChatboxOpenNow()
+	{
 		if (client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX) != VARC_CHATBOX_STATE_NUMERIC_PROMPT)
 		{
-			if (chatboxPriceEntryOpen)
-			{
-				restoreChatboxColor();
-			}
-			resetChatboxState();
-			return;
+			return false;
 		}
-
 		if (client.getWidget(GE_GROUP, GE_OFFER_TEXT_CHILD) == null)
 		{
 			// A numeric prompt is open, but not one belonging to the GE
 			// offer flow (e.g. bank "Enter quantity") -- ignore it.
-			return;
+			return false;
 		}
-
 		Widget chatboxTitle = client.getWidget(CHATBOX_GROUP, CHATBOX_TITLE_CHILD);
 		if (chatboxTitle == null || !PRICE_PROMPT_TITLE.equals(chatboxTitle.getText()))
 		{
 			// The quantity prompt, not the price prompt -- out of scope.
-			return;
+			return false;
 		}
-
-		if (!isBuyOfferOpen())
-		{
-			// Sell-side highlighting is SellOfferHighlighter's job.
-			return;
-		}
-
-		chatboxPriceEntryOpen = true;
-	}
-
-	@Subscribe
-	public void onGameTick(GameTick event)
-	{
-		recolorPriceField();
-		if (chatboxPriceEntryOpen)
-		{
-			recolorChatboxInput();
-		}
+		// Sell-side highlighting is SellOfferHighlighter's job.
+		return isBuyOfferOpen();
 	}
 
 	/** True while the offer container is showing a buy offer's setup screen. */

@@ -122,6 +122,8 @@ public class FlipCopilotPluginTest
 		setField(plugin, "apiClient", api);
 		setField(plugin, "decisionReporter", new DecisionReporter(api));
 		setField(plugin, "currentRunId", Long.valueOf(1234));
+		FakeClient client = new FakeClient();
+		setField(plugin, "client", client.asClient());
 
 		RecommendationSession session = (RecommendationSession) getField(plugin, "session");
 		ShortlistItem pinned = new com.google.gson.Gson().fromJson(
@@ -131,24 +133,24 @@ public class FlipCopilotPluginTest
 
 		// A slot already active when the plugin starts is disarmed. A BUYING
 		// callback alone must not manufacture an accept decision.
-	deliver(plugin, 0, offer(GrandExchangeOfferState.BUYING, 554));
+	deliver(plugin, client, 0, offer(GrandExchangeOfferState.BUYING, 554));
 		assertEquals(0, api.decisionCount);
 
 		// Only an observed EMPTY callback arms the slot for the next genuine
 		// EMPTY -> BUYING transition.
-		deliver(plugin, 0, offer(GrandExchangeOfferState.EMPTY, 554));
-		deliver(plugin, 0, offer(GrandExchangeOfferState.BUYING, 554));
+		deliver(plugin, client, 0, offer(GrandExchangeOfferState.EMPTY, 554));
+		deliver(plugin, client, 0, offer(GrandExchangeOfferState.BUYING, 554));
 		assertEquals(1, api.decisionCount);
 
 		// RuneLite may report the same active offer repeatedly. It is not a
 		// second operator action until the slot has become EMPTY again.
-		deliver(plugin, 0, offer(GrandExchangeOfferState.BUYING, 554));
+		deliver(plugin, client, 0, offer(GrandExchangeOfferState.BUYING, 554));
 		assertEquals(1, api.decisionCount);
 
 		// Re-arming after EMPTY permits exactly one new transition.
 		session.applyResponse(Collections.singletonList(pinned));
-		deliver(plugin, 0, offer(GrandExchangeOfferState.EMPTY, 554));
-		deliver(plugin, 0, offer(GrandExchangeOfferState.BUYING, 554));
+		deliver(plugin, client, 0, offer(GrandExchangeOfferState.EMPTY, 554));
+		deliver(plugin, client, 0, offer(GrandExchangeOfferState.BUYING, 554));
 		assertEquals(2, api.decisionCount);
 	}
 
@@ -189,13 +191,60 @@ public class FlipCopilotPluginTest
 			getField(plugin, "viewingItemQuote"));
 	}
 
-	private static void deliver(FlipCopilotPlugin plugin, int slot, GrandExchangeOffer offer) throws Exception
+	// Keeps the fake client's own offers array in sync with what's being
+	// delivered -- onGrandExchangeOfferChanged now reads getGrandExchangeOffers()
+	// synchronously (see FlipCopilotPlugin's own comment on standingBuyItemIds),
+	// so the fake must reflect the slot's new state before the event fires,
+	// same as the real client would.
+	private static void deliver(FlipCopilotPlugin plugin, FakeClient client, int slot, GrandExchangeOffer offer) throws Exception
 	{
+		client.place(slot, offer);
 		GrandExchangeOfferChanged event = new GrandExchangeOfferChanged();
 		event.setSlot(slot);
 		event.setOffer(offer);
 		plugin.onGrandExchangeOfferChanged(event);
 		SwingUtilities.invokeAndWait(() -> { });
+	}
+
+	/**
+	 * A minimal {@link net.runelite.api.Client} double for tests that don't
+	 * run inside a real client: a dynamic proxy so this doesn't have to
+	 * implement Client's full, huge surface -- every method besides
+	 * getGrandExchangeOffers() returns a zero/false/null default. Backs
+	 * FlipCopilotPlugin.collectStandingBuyItemIds(), the only Client method
+	 * these tests exercise.
+	 */
+	private static final class FakeClient
+	{
+		private final net.runelite.api.GrandExchangeOffer[] offers = new net.runelite.api.GrandExchangeOffer[8];
+
+		void place(int slot, net.runelite.api.GrandExchangeOffer offer)
+		{
+			offers[slot] = offer;
+		}
+
+		net.runelite.api.Client asClient()
+		{
+			return (net.runelite.api.Client) java.lang.reflect.Proxy.newProxyInstance(
+				FlipCopilotPluginTest.class.getClassLoader(),
+				new Class<?>[] { net.runelite.api.Client.class },
+				(proxy, method, args) -> {
+					if ("getGrandExchangeOffers".equals(method.getName()))
+					{
+						return offers;
+					}
+					Class<?> returnType = method.getReturnType();
+					if (returnType == boolean.class)
+					{
+						return false;
+					}
+					if (returnType.isPrimitive())
+					{
+						return 0;
+					}
+					return null;
+				});
+		}
 	}
 
 	private static Object getField(Object target, String name) throws Exception

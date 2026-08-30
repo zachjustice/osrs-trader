@@ -325,8 +325,18 @@ public class FlipCopilotPlugin extends Plugin
 	// server must not suggest them at all", replacing the old client-side
 	// ensureCandidateEligible). Recomputed every GameTick
 	// (collectStandingBuyItemIds(), client thread, cheap: 8 slots) and
-	// written unconditionally there; volatile so fetchRecommendations (EDT)
-	// can read it safely, same cross-thread discipline as viewingItemId.
+	// written unconditionally there, AND ALSO recomputed synchronously at
+	// the top of onGrandExchangeOfferChanged (also client thread) -- that
+	// handler's own fetchRecommendations() call, moments later on the EDT,
+	// must see a `holding` set that already reflects the state change that
+	// just fired it, or the server has no way to know to exclude the item
+	// that just started buying and can hand it straight back as the
+	// response's first item, which gets re-pinned (RecommendationSession
+	// adopts a fresh response's first item whenever nothing is pinned) --
+	// the sidebar then looks like it "didn't advance" after a real accept.
+	// Waiting for the next GameTick's copy was too late for that call.
+	// volatile so fetchRecommendations (EDT) can read it safely, same
+	// cross-thread discipline as viewingItemId.
 	private volatile Set<Integer> standingBuyItemIds = Collections.emptySet();
 
 	// The operator's live inventory coin count, read from the same place
@@ -1107,7 +1117,7 @@ public class FlipCopilotPlugin extends Plugin
 		}
 	}
 
-	/** All item ids with a state == BUYING offer in any GE slot right now. Client-thread-only (reads Client), called from onGameTick. */
+	/** All item ids with a state == BUYING offer in any GE slot right now. Client-thread-only (reads Client) -- called from onGameTick and, for a same-tick-fresh read, from onGrandExchangeOfferChanged. */
 	private Set<Integer> collectStandingBuyItemIds()
 	{
 		GrandExchangeOffer[] offers = client.getGrandExchangeOffers();
@@ -1294,6 +1304,16 @@ public class FlipCopilotPlugin extends Plugin
 		GrandExchangeOfferState state = offer.getState();
 		int itemId = offer.getItemId();
 		log.warn("GE offer changed: slot={} state={} itemId={}", event.getSlot(), state, itemId);
+		// Recomputed here, synchronously, on the client thread this event
+		// subscriber already runs on -- NOT left for the next GameTick.
+		// fetchRecommendations() below fires within moments on the EDT and
+		// must send a `holding` set that already reflects THIS transition,
+		// or the item that just started buying goes out un-excluded, the
+		// server can hand it straight back as the response's first item,
+		// and applyResponse() re-pins it (nothing is pinned right after
+		// clearPin() below) -- the sidebar then looks like it never
+		// advanced past a genuinely accepted suggestion.
+		standingBuyItemIds = collectStandingBuyItemIds();
 		SwingUtilities.invokeLater(() -> {
 			int slot = event.getSlot();
 			if (state == GrandExchangeOfferState.EMPTY && slot >= 0 && slot < acceptArmed.length)
