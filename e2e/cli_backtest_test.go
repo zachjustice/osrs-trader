@@ -265,12 +265,21 @@ type backtestJSONItem struct {
 }
 
 type backtestJSONResult struct {
-	StartTS int64               `json:"start_ts"`
-	EndTS   int64               `json:"end_ts"`
-	Cycles  int                 `json:"Cycles"`
-	Total   float64             `json:"Total"`
-	Trace   []backtestJSONTrace `json:"Trace"`
-	Items   []backtestJSONItem  `json:"Items"`
+	StartTS int64 `json:"start_ts"`
+	EndTS   int64 `json:"end_ts"`
+	// The decision-grid fields: StepHours is the grid spacing (the buy
+	// horizon), LastDecisionTS the CAP on the last cycle start (the caller's
+	// --last-decision-ts if given, else the derived data limit), and
+	// UniverseSize the count of items offered to the selection loop. A sweep
+	// driver reads these to prove two arms were scored over the same period;
+	// EndTS is only the last grid POINT and moves with the step.
+	StepHours      float64             `json:"step_hours"`
+	LastDecisionTS int64               `json:"last_decision_ts"`
+	UniverseSize   int                 `json:"universe_size"`
+	Cycles         int                 `json:"Cycles"`
+	Total          float64             `json:"Total"`
+	Trace          []backtestJSONTrace `json:"Trace"`
+	Items          []backtestJSONItem  `json:"Items"`
 }
 
 // TestBacktestJSONPeriodAndReconciliation covers the machine-readable replay
@@ -310,4 +319,75 @@ func TestBacktestJSONPeriodAndReconciliation(t *testing.T) {
 	if math.Abs(itemPnL-got.Total) > 0.01 {
 		t.Errorf("item P&L %.2f does not reconcile to total %.2f", itemPnL, got.Total)
 	}
+
+	// The decision-grid fields the report now carries. This run pins no
+	// --last-decision-ts, so LastDecisionTS is the DERIVED cap, which EndTS
+	// (the last grid point) must sit at or below by less than one step.
+	if got.StepHours != 1 {
+		t.Errorf("step_hours: got %v, want 1 (the 120-minute tier's buy horizon)", got.StepHours)
+	}
+	if got.LastDecisionTS < got.EndTS {
+		t.Errorf("last_decision_ts=%d must be >= the last cycle start end_ts=%d", got.LastDecisionTS, got.EndTS)
+	}
+	if gap := float64(got.LastDecisionTS - got.EndTS); gap >= got.StepHours*3600 {
+		t.Errorf("end_ts=%d is more than one step (%.0fs) below the cap %d", got.EndTS, got.StepHours*3600, got.LastDecisionTS)
+	}
+	// --item-ids 555 states the universe outright, so it is exactly one item.
+	if got.UniverseSize != 1 {
+		t.Errorf("universe_size: got %d, want 1 (--item-ids named a single item)", got.UniverseSize)
+	}
 }
+
+// TestBacktestLastDecisionOverRunRefuses: --last-decision-ts pins the right
+// edge of the decision grid, and a cap the collected data cannot cover is a
+// REFUSAL rather than a quietly shorter replay -- the silent truncation is
+// exactly what makes a horizon sweep believe two arms were compared when
+// they were not. The fixture's 5m data ends at 1787272500; asking to decide
+// three hours before that, at the suite's default 480-minute tier (4h buy +
+// 4h sell), needs 5 more hours than exist -- while the 120-minute tier
+// (1h + 1h) covers the same cap, which is what makes the refusal per-arm.
+//
+// Like every other InsufficientDataError path this is an expected outcome,
+// not a CLI error: exit 0, message on stdout, and no report at all.
+func TestBacktestLastDecisionOverRunRefuses(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	minProfit := int64(100)
+	minMargin := 0.0
+	// Two tiers, defaulting to the suite's 480: the second run below names
+	// 120 to show the SAME cap is coverable by a narrower outcome window,
+	// and --horizon only accepts a configured tier.
+	defaultTier := harness.SuiteTradeHorizonMinutes
+	w.WriteConfig(t, harness.Config{MinProfitPerSlot: &minProfit, MinNetMargin: &minMargin,
+		TradeHorizonMinutes:        []int{120, harness.SuiteTradeHorizonMinutes},
+		DefaultTradeHorizonMinutes: &defaultTier})
+	w.SeedMarket(t, harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl"))
+
+	res := w.Run(t, fw.BaseURL(), 1787273002, "backtest", "--source", "db",
+		"--last-decision-ts", "1787261700")
+
+	if res.ExitCode != 0 {
+		t.Fatalf("an uncoverable --last-decision-ts is an expected outcome, not an error -- want exit 0, got %d"+
+			"\nstdout:%s\nstderr:%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if !lastDecisionOverRunRe.MatchString(res.Stdout) {
+		t.Errorf("expected a refusal naming --last-decision-ts and the shortfall, got:\n%s", res.Stdout)
+	}
+	// No report: a truncated-but-plausible answer is the failure mode this
+	// flag exists to prevent, so nothing summary-shaped may be printed.
+	if backtestCyclesRe.MatchString(res.Stdout) {
+		t.Errorf("a refused replay must print no report, got:\n%s", res.Stdout)
+	}
+	// The same pinned cap is fine for a tier whose outcome window fits: the
+	// refusal is per-arm, which is what tells a sweep operator WHICH arm
+	// could not honour the pinned triple.
+	ok := w.MustRun(t, fw.BaseURL(), 1787273002, "backtest", "--source", "db",
+		"--horizon", "120", "--last-decision-ts", "1787261700")
+	if !backtestCyclesRe.MatchString(ok.Stdout) {
+		t.Errorf("the 120-minute tier covers this cap and must produce a report, got:\n%s", ok.Stdout)
+	}
+}
+
+// Matches the refusal without pinning its exact phrasing: the flag name and
+// a stated shortfall in hours are the load-bearing parts.
+var lastDecisionOverRunRe = regexp.MustCompile(`(?i)--last-decision-ts\b.*\bshort by [0-9.]+h`)

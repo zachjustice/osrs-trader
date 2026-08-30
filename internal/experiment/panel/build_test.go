@@ -14,7 +14,7 @@ import (
 func TestBuildPanel(t *testing.T) {
 	env, cfg := setup(t)
 
-	ticks, err := panel.LoadTicks(cfg, 6, 8, env.EndTS)
+	ticks, err := panel.LoadTicks(cfg, 6, 8, cfg.HorizonHours+cfg.SellWindowHours, env.EndTS)
 	if err != nil {
 		t.Fatal(err)
 	}

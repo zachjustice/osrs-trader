@@ -20,6 +20,7 @@ func newBacktestCmd() *cobra.Command {
 	var source string
 	var endTS int64
 	var startTS int64
+	var lastDecisionTS int64
 	var jsonOutput bool
 	var trace bool
 	var relativeTouch bool
@@ -37,6 +38,7 @@ func newBacktestCmd() *cobra.Command {
 	cmd.Flags().StringVar(&source, "source", "api", "Data source: 'api' (1h) or 'db' (5m)")
 	cmd.Flags().Int64Var(&endTS, "end-ts", 0, "Pin the replay to data at or before this epoch-second timestamp")
 	cmd.Flags().Int64Var(&startTS, "start-ts", 0, "Report decisions at or after this epoch-second timestamp (history before it is lookback only)")
+	cmd.Flags().Int64Var(&lastDecisionTS, "last-decision-ts", 0, "Do not start a cycle after this epoch-second timestamp (default: as late as the data allows)")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON replay report")
 	cmd.Flags().BoolVar(&trace, "trace", false, "Print a per-cycle trace line for every chosen candidate")
 	cmd.Flags().BoolVar(&relativeTouch, "relative-touch", false, "Experiment: re-centre buy-touch probability on each historical spot price")
@@ -78,15 +80,23 @@ func newBacktestCmd() *cobra.Command {
 		if cmd.Flags().Changed("start-ts") {
 			startTSPtr = &startTS
 		}
+		// Left nil, the last cycle start is DERIVED from horizon +
+		// sell_window, so two horizons are never scored over the same period.
+		// Passing it pins the decision grid's right edge; an arm whose data
+		// cannot cover it refuses (InsufficientDataError, printed below at
+		// exit 0) rather than silently reporting a shorter period.
+		var lastDecisionTSPtr *int64
+		if cmd.Flags().Changed("last-decision-ts") {
+			lastDecisionTSPtr = &lastDecisionTS
+		}
 
 		src := backtest.SourceAPI
 		if source == "db" {
 			src = backtest.SourceDB
 		}
 
-		var res *backtest.Result
+		var ids []int64
 		if itemIDs != "" {
-			var ids []int64
 			for _, raw := range strings.Split(itemIDs, ",") {
 				id, parseErr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
 				if parseErr != nil || id <= 0 {
@@ -95,27 +105,25 @@ func newBacktestCmd() *cobra.Command {
 				}
 				ids = append(ids, id)
 			}
-			res, err = backtest.RunDBItemsPeriod(context.Background(), cfg, ids, startTSPtr, endTSPtr, trace, relativeTouch, wideGrid)
-		} else if ranked || startTSPtr != nil {
-			if src == backtest.SourceDB {
-				switch {
-				case relativeTouch:
-					res, err = backtest.RunRelativeTouchPeriod(context.Background(), cfg, topN, startTSPtr, endTSPtr, trace)
-				case wideGrid:
-					res, err = backtest.RunWideGridPeriod(context.Background(), cfg, topN, startTSPtr, endTSPtr, trace)
-				default:
-					res, err = backtest.RunDBPeriod(context.Background(), cfg, topN, startTSPtr, endTSPtr, trace)
-				}
-			} else {
-				res, err = backtest.RunPeriod(context.Background(), cfg, topN, startTSPtr, endTSPtr, trace)
-			}
-		} else if relativeTouch {
-			res, err = backtest.RunRelativeTouch(context.Background(), cfg, src, topN, endTSPtr, trace)
-		} else if wideGrid {
-			res, err = backtest.RunWideGrid(context.Background(), cfg, src, topN, endTSPtr, trace)
-		} else {
-			res, err = backtest.Run(context.Background(), cfg, src, topN, endTSPtr, trace)
 		}
+
+		// RankByScore is unconditionally true, and --ranked is a deprecated
+		// no-op flag: score-ranked allocation is always enabled, which is what
+		// every reachable path through the old dispatch ladder already did.
+		// A non-empty ids forces the DB replay whatever --source says -- an
+		// explicit item universe is a DB concept (see backtest.Options.ItemIDs).
+		res, err := backtest.Run(context.Background(), cfg, backtest.Options{
+			Source:         src,
+			TopN:           topN,
+			ItemIDs:        ids,
+			StartTS:        startTSPtr,
+			EndTS:          endTSPtr,
+			LastDecisionTS: lastDecisionTSPtr,
+			Trace:          trace,
+			RelativeTouch:  relativeTouch,
+			WideGrid:       wideGrid,
+			RankByScore:    true,
+		})
 		if err != nil {
 			if ide, ok := err.(*backtest.InsufficientDataError); ok {
 				fmt.Println(ide.Error())

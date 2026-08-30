@@ -185,20 +185,25 @@ type Tick struct {
 //
 // The journal supplies ONLY the (run, item) pairs. Its stored p_buy/p_sell
 // columns are deliberately not read — see the package doc comment.
-// endTS caps the panel: only ticks whose ENTIRE outcome window
-// (runTS + horizon + sell_window) closed at or before endTS are returned.
-// Pass 0 for "no cap".
 //
-// The cap exists because market.db and journal.db are live: a collector is
-// appending 5m buckets and the web scheduler is journaling runs while an
-// experiment is being analysed. Without pinning, two builds of "the same"
-// panel differ at the recent end — newly arrived buckets flip
-// still-uncovered candidates from unlabelled to labelled and shift the
-// newest evaluation window. That is not a small effect: it moved a
-// window-3 control result by 9% between two builds an hour apart. Any
-// number meant to be compared against another must come from a panel built
-// with the same cap.
-func LoadTicks(cfg *config.Config, minSemantics int64, minCandidates int, endTS int64) ([]Tick, error) {
+// outcomeSpanH is the outcome window width in hours (typically
+// cfg.HorizonHours + cfg.SellWindowHours). endTS caps the panel: only ticks
+// whose ENTIRE outcome window (runTS + outcomeSpanH) closed at or before
+// endTS are returned. Pass endTS=0 for "no cap".
+//
+// outcomeSpanH is a fact about the COMPARISON, not about the configuration
+// being compared: a parameter sweep passes the widest arm's span for every
+// arm, so all arms share one tick set; a single-configuration caller passes
+// its own and nothing changes. The cap exists because market.db and
+// journal.db are live: a collector is appending 5m buckets and the web
+// scheduler is journaling runs while an experiment is being analysed.
+// Without pinning, two builds of "the same" panel differ at the recent end —
+// newly arrived buckets flip still-uncovered candidates from unlabelled to
+// labelled and shift the newest evaluation window. That is not a small
+// effect: it moved a window-3 control result by 9% between two builds an
+// hour apart. Any number meant to be compared against another must come from
+// a panel built with the same cap.
+func LoadTicks(cfg *config.Config, minSemantics int64, minCandidates int, outcomeSpanH float64, endTS int64) ([]Tick, error) {
 	j, err := journal.Open(cfg.JournalPath)
 	if err != nil {
 		return nil, err
@@ -220,7 +225,7 @@ func LoadTicks(cfg *config.Config, minSemantics int64, minCandidates int, endTS 
 	}
 	cutoff := int64(math.MaxInt64)
 	if endTS > 0 {
-		cutoff = endTS - int64((cfg.HorizonHours+cfg.SellWindowHours)*3600)
+		cutoff = endTS - int64(outcomeSpanH*3600)
 	}
 	byRun := map[int64][]int64{}
 	for _, s := range sugs {
@@ -253,8 +258,10 @@ func LoadTicks(cfg *config.Config, minSemantics int64, minCandidates int, endTS 
 // (ts + 3600 <= tick). The hour bucket a tick falls inside is a rollup of
 // 5m buckets on both sides of the tick, so admitting it would feed the
 // evaluator data from after the moment it is supposed to be deciding at.
-// endTS must match the value passed to LoadTicks: it bounds the market
-// data loaded, so a rebuild sees exactly the buckets the first build saw.
+// endTS and the ticks (from LoadTicks) must be consistent: endTS bounds the
+// market data loaded, and the outcomeSpanH passed to LoadTicks determines
+// which ticks are included. Both must match the comparison's pinned outcome
+// boundary, so a rebuild sees exactly the buckets the first build saw.
 func Build(ctx context.Context, cfg *config.Config, ticks []Tick, endTS int64, progress func(done, total int)) ([]Sample, error) {
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {

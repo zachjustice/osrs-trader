@@ -98,9 +98,40 @@ type ItemResult struct {
 }
 
 // Result is one replay's aggregate calibration report.
+//
+// Its period fields describe the DECISION GRID -- the cycle starts the
+// replay actually scored -- not the span of data that was read. A sweep
+// comparing two horizons must assert on StartTS, LastDecisionTS and
+// UniverseSize, which are inputs it can pin; EndTS, Cycles and Items all
+// legitimately differ between arms (see the field comments).
 type Result struct {
+	// StartTS is the FIRST CYCLE START of the decision grid, not the first
+	// timestamp of the underlying data: history before it was still read as
+	// lookback. It is safe to assert equal across arms, since the grid is
+	// anchored at `first bucket + LookbackHours` (or --start-ts) and every
+	// arm's first grid point lands there.
 	StartTS int64 `json:"start_ts"`
-	EndTS   int64 `json:"end_ts"`
+	// EndTS is the LAST CYCLE START of the decision grid. It is NOT the cap:
+	// the grid steps by StepHours from StartTS, so where its final step lands
+	// depends on the step size. Two arms sharing a pinned LastDecisionTS
+	// still land on different EndTS values -- each within its own StepHours
+	// of the cap -- so EndTS cannot be asserted equal across arms.
+	EndTS int64 `json:"end_ts"`
+	// StepHours is the spacing of the decision grid, which is the BUY
+	// window. Two arms with different horizons therefore have different
+	// cycle counts over an identical span; that is intended -- the
+	// operator re-decides when a slot frees -- but it means Cycles is not
+	// a sample size that can be compared across arms.
+	StepHours float64 `json:"step_hours"`
+	// LastDecisionTS is the CAP on the last cycle start: the caller's
+	// --last-decision-ts if given, else the derived data limit. Unlike
+	// EndTS it does not depend on where the grid's steps happen to land,
+	// so it is the field two arms must agree on.
+	LastDecisionTS int64 `json:"last_decision_ts"`
+	// UniverseSize is how many items were offered to the selection loop,
+	// as opposed to len(Items), which counts only the ones some cycle
+	// CHOSE.
+	UniverseSize int `json:"universe_size"`
 	// Cycles is the number of cycles the replay grid produced (whether or
 	// not a cycle chose any candidate).
 	Cycles int
@@ -150,79 +181,101 @@ type InsufficientDataError struct{ msg string }
 
 func (e *InsufficientDataError) Error() string { return e.msg }
 
-// Run replays cfg's strategy over topN candidate items from source, and
-// reports the calibration Result. endTS, if non-nil, pins the replay to
-// data at or before that unix timestamp (e.g. to reproduce a run against a
-// fixed DB snapshot). trace additionally collects a TraceLine per chosen
-// candidate.
+// Options is the full request for one replay. It is the single seam into
+// this package: every combination of source, universe, period and
+// experiment flag that used to have its own exported Run* wrapper is now a
+// field here, so a caller that needs one more axis adds a field rather than
+// an eleventh function, and no axis can be silently pinned by whichever
+// wrapper the dispatch happened to land on.
 //
-// Any Source value other than SourceDB replays via the API -- source=="db"
-// is the only branch, and every other value (including an
-// already-validated "api") defaults to the API path. Validating that a
-// caller-supplied --source flag is actually "api" or "db" is the CLI
-// edge's job, not this package's.
-func Run(ctx context.Context, cfg *config.Config, source Source, topN int, endTS *int64, trace bool) (*Result, error) {
-	if source == SourceDB {
-		return runDB(ctx, cfg, topN, endTS, trace, false, false, nil, true)
+// The zero value is a plain API replay of no items; a useful request sets
+// at least Source and TopN (or ItemIDs).
+type Options struct {
+	// Source selects the historical data source. Any value other than
+	// SourceDB replays via the API -- SourceDB is the only branch, and
+	// every other value (including an already-validated "api") defaults to
+	// the API path. Validating that a caller-supplied --source flag is
+	// actually "api" or "db" is the CLI edge's job, not this package's.
+	Source Source
+	// TopN is how many of the most-liquid prefilter items to replay. It is
+	// ignored when ItemIDs is non-empty, where the universe is stated
+	// outright and its size is len(ItemIDs).
+	TopN int
+	// ItemIDs replays a supplied item universe instead of selecting the
+	// most-liquid rows. It exists for controlled, stratified experiments;
+	// normal backtests leave it nil so their universe stays
+	// volume-selected.
+	//
+	// A non-empty ItemIDs forces the DB path REGARDLESS of Source. An
+	// explicit item universe is a DB concept: SourceDB selects its universe
+	// with store.TopItemsByVolume, which ItemIDs overrides, whereas the API
+	// path selects its universe through Prefilter and has nothing for
+	// ItemIDs to override. Rather than silently ignore the field on an
+	// API-sourced request, the request is read as what it unambiguously
+	// means -- replay exactly these items -- which only the DB path can do.
+	ItemIDs []int64
+	// StartTS, if non-nil, is the period start: history before it remains
+	// available to evaluation as lookback, while REPORTED cycles begin at
+	// or after it. It filters the decision grid from the left only.
+	StartTS *int64
+	// EndTS, if non-nil, pins the replay to data at or before that unix
+	// timestamp (e.g. to reproduce a run against a fixed DB snapshot).
+	EndTS *int64
+	// LastDecisionTS, if non-nil, caps the last cycle start directly. Left
+	// nil, that cap is DERIVED as `last bucket - horizon - sell_window`, so
+	// it moves with the horizon -- two arms of a sweep given identical
+	// StartTS and EndTS are still scored over different periods, and the
+	// shorter-horizon arm silently gets the more recent data
+	// (plans/sweep-pinned-span.md). Supplying it makes the decision grid an
+	// input the caller states rather than an output nobody reads, and an
+	// arm whose data cannot cover the requested cap fails with an
+	// *InsufficientDataError instead of answering about a shorter period.
+	LastDecisionTS *int64
+	// Trace additionally collects a TraceLine per chosen candidate.
+	Trace bool
+	// RelativeTouch is the controlled experiment that changes only the
+	// buy-touch estimator: each historical start is re-centred on its own
+	// bid before scoring the quoted relative move. The live strategy still
+	// uses the plain estimator until replay evidence justifies a semantic
+	// change. DB-only.
+	RelativeTouch bool
+	// WideGrid is the controlled experiment for the wide, spread-anchored
+	// price grid (see evaluate.EvaluateWideGrid). It is a separate seam
+	// into the same evaluate package, NOT composable with RelativeTouch;
+	// rejecting the combination is the CLI edge's job. DB-only.
+	WideGrid bool
+	// RankByScore sorts each cycle's candidates by the strategy's
+	// gp/slot-hr score before slots and gold are spent. Every reachable
+	// caller passes true (the legacy source-order allocation survives only
+	// in this package's own fixture tests, which call replay directly), but
+	// it stays a field rather than a hardcoded true: Options is the shared
+	// seam for the parameter sweeps, and a strategy axis pinned invisibly
+	// inside Run is exactly the failure those sweeps exist to detect.
+	RankByScore bool
+}
+
+// Run replays cfg's strategy over the universe opts describes and reports
+// the calibration Result.
+//
+// RelativeTouch and WideGrid are DB-only experiments: asking for either
+// against the API returns an *InsufficientDataError naming the constraint,
+// never a plain replay with the flag quietly dropped.
+func Run(ctx context.Context, cfg *config.Config, opts Options) (*Result, error) {
+	// An explicit universe is a DB request whatever Source says -- see
+	// Options.ItemIDs. topN is len(ItemIDs) there: the universe is the list.
+	if len(opts.ItemIDs) > 0 {
+		return runDBWithStart(ctx, cfg, len(opts.ItemIDs), opts.StartTS, opts.EndTS, opts.LastDecisionTS,
+			opts.Trace, opts.RelativeTouch, opts.WideGrid, opts.ItemIDs, opts.RankByScore)
 	}
-	return runAPI(ctx, cfg, topN, nil, endTS, trace)
-}
-
-// RunPeriod is the period-aware API replay entry point. History before
-// startTS remains available to evaluation as lookback, while reported cycles
-// begin at or after startTS.
-func RunPeriod(ctx context.Context, cfg *config.Config, topN int, startTS, endTS *int64, trace bool) (*Result, error) {
-	return runAPI(ctx, cfg, topN, startTS, endTS, trace)
-}
-
-// RunRelativeTouch is Run's controlled experiment variant. It changes only
-// the buy-touch estimator: each historical start is re-centred on its own
-// bid before scoring the quoted relative move. The live strategy still uses
-// Run until replay evidence justifies a semantic change.
-func RunRelativeTouch(ctx context.Context, cfg *config.Config, source Source, topN int, endTS *int64, trace bool) (*Result, error) {
-	if source == SourceDB {
-		return runDB(ctx, cfg, topN, endTS, trace, true, false, nil, true)
+	if opts.Source == SourceDB {
+		return runDBWithStart(ctx, cfg, opts.TopN, opts.StartTS, opts.EndTS, opts.LastDecisionTS,
+			opts.Trace, opts.RelativeTouch, opts.WideGrid, nil, opts.RankByScore)
 	}
-	return nil, &InsufficientDataError{"Relative-touch replay currently requires --source db."}
-}
-
-// RunWideGrid is Run's controlled experiment variant for the wide,
-// spread-anchored price grid (see evaluate.EvaluateWideGrid). It is a
-// separate seam from RunRelativeTouch into the same evaluate package, not
-// composable with it -- see cmd/flip/backtest.go's --wide-grid handling.
-func RunWideGrid(ctx context.Context, cfg *config.Config, source Source, topN int, endTS *int64, trace bool) (*Result, error) {
-	if source == SourceDB {
-		return runDB(ctx, cfg, topN, endTS, trace, false, true, nil, true)
+	if opts.RelativeTouch {
+		return nil, &InsufficientDataError{"Relative-touch replay currently requires --source db."}
 	}
-	return nil, &InsufficientDataError{"Wide-grid replay currently requires --source db."}
-}
-
-// RunDBItems replays a supplied DB item universe instead of selecting the
-// most-liquid rows. It exists for controlled, stratified experiments; normal
-// backtests should use Run so their universe remains volume-selected.
-func RunDBItems(ctx context.Context, cfg *config.Config, itemIDs []int64, endTS *int64, trace, relativeTouch, wideGrid, rankByScore bool) (*Result, error) {
-	return runDB(ctx, cfg, len(itemIDs), endTS, trace, relativeTouch, wideGrid, itemIDs, rankByScore)
-}
-
-// RunDBRanked runs the controlled experiment with each cycle's candidates
-// sorted by the strategy's gp/slot-hr score before slots and gold are spent.
-func RunDBRanked(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trace, relativeTouch, wideGrid bool) (*Result, error) {
-	return runDB(ctx, cfg, topN, endTS, trace, relativeTouch, wideGrid, nil, true)
-}
-
-// RunDBItemsPeriod is the period-aware DB replay entry point used by the CLI.
-func RunDBItemsPeriod(ctx context.Context, cfg *config.Config, itemIDs []int64, startTS, endTS *int64, trace, relativeTouch, wideGrid bool) (*Result, error) {
-	return runDBWithStart(ctx, cfg, len(itemIDs), startTS, endTS, trace, relativeTouch, wideGrid, itemIDs, true)
-}
-
-func RunDBPeriod(ctx context.Context, cfg *config.Config, topN int, startTS, endTS *int64, trace bool) (*Result, error) {
-	return runDBWithStart(ctx, cfg, topN, startTS, endTS, trace, false, false, nil, true)
-}
-
-func RunRelativeTouchPeriod(ctx context.Context, cfg *config.Config, topN int, startTS, endTS *int64, trace bool) (*Result, error) {
-	return runDBWithStart(ctx, cfg, topN, startTS, endTS, trace, true, false, nil, true)
-}
-
-func RunWideGridPeriod(ctx context.Context, cfg *config.Config, topN int, startTS, endTS *int64, trace bool) (*Result, error) {
-	return runDBWithStart(ctx, cfg, topN, startTS, endTS, trace, false, true, nil, true)
+	if opts.WideGrid {
+		return nil, &InsufficientDataError{"Wide-grid replay currently requires --source db."}
+	}
+	return runAPI(ctx, cfg, opts.TopN, opts.StartTS, opts.EndTS, opts.LastDecisionTS, opts.Trace)
 }

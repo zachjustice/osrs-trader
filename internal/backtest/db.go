@@ -111,10 +111,14 @@ func toSeriesRows(pts []store.SeriesPoint) []series.Row {
 // volume; the ITERATION order that decides who still gets a slot once a
 // cycle's n_slots budget runs out does not.
 func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trace bool, relativeTouch, wideGrid bool, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
-	return runDBWithStart(ctx, cfg, topN, nil, endTS, trace, relativeTouch, wideGrid, itemIDsOverride, rankByScore)
+	return runDBWithStart(ctx, cfg, topN, nil, endTS, nil, trace, relativeTouch, wideGrid, itemIDsOverride, rankByScore)
 }
 
-func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, endTS *int64, trace bool, relativeTouch, wideGrid bool, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
+// lastDecisionTS caps the decision grid's right edge; see replayWithStart,
+// which owns the semantics and the refusal when the data cannot cover it.
+// It is deliberately NOT folded into the coverage check above: that gate is
+// about the DATA span, this one is about the grid the caller asked for.
+func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, endTS, lastDecisionTS *int64, trace bool, relativeTouch, wideGrid bool, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return nil, err
@@ -209,5 +213,5 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 	} else if wideGrid {
 		note = "Experiment: wide spread-anchored price grid. " + dbNote
 	}
-	return replayWithStart(items, cfg, startTS, endTS, trace, note, relativeTouch, wideGrid, rankByScore)
+	return replayWithStart(items, cfg, startTS, endTS, lastDecisionTS, trace, note, relativeTouch, wideGrid, rankByScore)
 }

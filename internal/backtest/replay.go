@@ -144,10 +144,25 @@ func remainingBuyLimit(limit int64, fills []estimators.BuyFill, decisionTS int64
 // to enforce that at most one is set (see cmd/flip/backtest.go) since this
 // function itself just checks relativeTouch first.
 func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, note string, relativeTouch, wideGrid, rankByScore bool) (*Result, error) {
-	return replayWithStart(items, cfg, nil, endTS, trace, note, relativeTouch, wideGrid, rankByScore)
+	return replayWithStart(items, cfg, nil, endTS, nil, trace, note, relativeTouch, wideGrid, rankByScore)
 }
 
-func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS *int64, trace bool, note string, relativeTouch, wideGrid, rankByScore bool) (*Result, error) {
+// replayWithStart bounds the decision grid on three axes, which are NOT
+// interchangeable:
+//
+//   - startTS filters cycle starts from the left. History before it stays
+//     available to the evaluator as lookback.
+//   - endTS pins the DATA: buckets after it are discarded before anything is
+//     derived, so the grid's derived right edge moves with it.
+//   - lastDecisionTS pins the GRID's right edge directly. Without it that
+//     edge is derived as `last bucket - horizon - sell_window`, so it moves
+//     with the very parameters a horizon sweep varies and two arms are
+//     silently scored over different periods (plans/sweep-pinned-span.md).
+//     When it is supplied and the data cannot cover it, this returns an
+//     *InsufficientDataError rather than quietly scoring the shorter period
+//     the data does support: a sweep with a mis-set span must produce a
+//     refusal from its long arms, not a plausible answer.
+func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS, lastDecisionTS *int64, trace bool, note string, relativeTouch, wideGrid, rankByScore bool) (*Result, error) {
 	horizonS := int64(cfg.HorizonHours * 3600)
 	lookbackS := int64(evaluate.LookbackHours * 3600)
 	sellWindowS := int64(cfg.SellWindowHours * 3600)
@@ -174,12 +189,40 @@ func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS *int
 
 	// Need a full lookback, then a buy window, then a full sell window.
 	neededS := lookbackS + horizonS + sellWindowS
+	lastTS := allTS[len(allTS)-1]
 	firstStart := allTS[0] + lookbackS
-	lastStart := allTS[len(allTS)-1] - horizonS - sellWindowS
+	// derivedLast is the latest cycle start the DATA can score: it shrinks
+	// from the right as horizon + sell_window grows, which is exactly why a
+	// caller comparing two horizons must be able to state the cap instead of
+	// inheriting it.
+	derivedLast := lastTS - horizonS - sellWindowS
+	lastStart := derivedLast
+	if lastDecisionTS != nil {
+		if *lastDecisionTS > derivedLast {
+			// The requested cap is LATER than the data can score. Truncating
+			// to derivedLast here would answer a different question than the
+			// caller asked, and would do it silently, so refuse instead.
+			return nil, &InsufficientDataError{fmt.Sprintf(
+				"--last-decision-ts %d over-runs the data: a cycle starting then needs data through %d (horizon %.1fh + sell_window %.1fh), but the data ends at %d; short by %.1fh. Pass --last-decision-ts %d or earlier, or collect more data.",
+				*lastDecisionTS, *lastDecisionTS+horizonS+sellWindowS,
+				cfg.HorizonHours, cfg.SellWindowHours, lastTS,
+				float64(*lastDecisionTS-derivedLast)/3600.0, derivedLast)}
+		}
+		lastStart = *lastDecisionTS
+	}
 	if lastStart < firstStart {
+		// Two ways to get here, with different fixes, so they get different
+		// messages: either the caller's own cap lands before the first
+		// scoreable start, or the data itself is too short to hold one cycle.
+		if lastDecisionTS != nil {
+			return nil, &InsufficientDataError{fmt.Sprintf(
+				"--last-decision-ts %d precedes the earliest cycle start the data supports (%d): a cycle needs %.1fh of lookback behind it and the data starts at %d; short by %.1fh.",
+				*lastDecisionTS, firstStart, evaluate.LookbackHours, allTS[0],
+				float64(firstStart-*lastDecisionTS)/3600.0)}
+		}
 		return nil, &InsufficientDataError{fmt.Sprintf(
 			"Not enough history to backtest: have %.1fh, need >= %.1fh (lookback + horizon + sell_window).",
-			float64(allTS[len(allTS)-1]-allTS[0])/3600.0, float64(neededS)/3600.0)}
+			float64(lastTS-allTS[0])/3600.0, float64(neededS)/3600.0)}
 	}
 
 	var cycleStarts []int64
@@ -402,8 +445,16 @@ func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS *int
 		}
 		return itemsResult[i].PnL > itemsResult[j].PnL
 	})
+	// UniverseSize is len(items) as this function received them, NOT
+	// len(itemsResult): itemResults is populated inside the selection loop
+	// above, so it holds only the candidates some cycle CHOSE. Two arms of a
+	// sweep choosing different items is the thing being measured, not a
+	// setup error -- the UNIVERSE is what has to match between them.
 	res := &Result{
 		StartTS: cycleStarts[0], EndTS: cycleStarts[len(cycleStarts)-1],
+		StepHours:      cfg.HorizonHours,
+		LastDecisionTS: lastStart,
+		UniverseSize:   len(items),
 		Cycles:         len(cyclePnls),
 		GPPerCycle:     mean,
 		GPPerHour:      mean / cfg.HorizonHours,
