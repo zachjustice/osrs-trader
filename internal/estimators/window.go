@@ -2,6 +2,24 @@ package estimators
 
 import "math"
 
+// Window is a fill/touch window and the recency half-life the start
+// population inside it is weighted by. They are two different
+// statements -- the window is the operator's deadline, the half-life is
+// how fast this market goes stale -- and they were one variable until
+// a horizon sweep needed to hold one fixed while varying the other.
+//
+// NewWindow sets both to h, which is the shipped coupling. The
+// independence cap keeps reading the window and only the window: how
+// many non-overlapping windows fit in the span is a fact about the
+// window, not about the weighting.
+type Window struct{ H, HalfLifeH float64 }
+
+// NewWindow is the coupled constructor every shipped caller uses: the
+// deadline is also the half-life, which is the behaviour every frozen
+// fixture in testdata/ was measured under. A caller that wants them apart
+// builds the struct literally, and by doing so says so.
+func NewWindow(h float64) Window { return Window{H: h, HalfLifeH: h} }
+
 // windowBuckets converts a window length in hours to a whole number of
 // buckets: max(1, round(window_hours * 3600 / bucket_seconds)).
 //

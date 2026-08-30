@@ -145,6 +145,15 @@ type Result struct {
 	Total          float64
 	MaxDrawdown    float64
 
+	// SlotHours is the realized slot occupancy summed over every trade the
+	// replay deployed, and GPPerSlotH is Total/SlotHours -- the only
+	// aggregate in this struct that is comparable ACROSS trade horizons.
+	// GPPerCycle is denominated in cycles, which are horizon-length; and
+	// GPPerHour divides by the BUY window only, so it does not charge the
+	// sell window at all and rises mechanically with it.
+	SlotHours  float64 `json:"slot_hours"`
+	GPPerSlotH float64 `json:"gp_per_slot_h"`
+
 	// HasBuyTouch is false when no cycle ever chose a candidate — the
 	// calibration fields below are meaningless in that case.
 	HasBuyTouch  bool

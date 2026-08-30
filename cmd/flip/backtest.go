@@ -145,7 +145,7 @@ func newBacktestCmd() *cobra.Command {
 			}
 		}
 
-		fmt.Printf("Cycles: %d   GP/cycle: %s   GP/hour: %s\n", res.Cycles, commaInt(int64(res.GPPerCycle)), commaInt(int64(res.GPPerHour)))
+		fmt.Printf("Cycles: %d   GP/cycle: %s   GP/hour: %s   gp/slot-hr: %s\n", res.Cycles, commaInt(int64(res.GPPerCycle)), commaInt(int64(res.GPPerHour)), commaInt(int64(res.GPPerSlotH)))
 		fmt.Printf("Profitable cycles: %.0f%%   Total: %s   Max drawdown: %s\n",
 			res.ProfitableFrac*100, commaInt(int64(res.Total)), commaInt(int64(res.MaxDrawdown)))
 		if res.HasBuyTouch {

@@ -58,7 +58,7 @@ func AdviseHolding(item ItemMeta, s5m, s1h series.MarketSeries, holding config.H
 		net := float64(sell - taxes.GeTaxDefault(sell, holding.ID))
 		// side is always series.Ask here, a value TouchWithin always
 		// accepts, so the error return is unreachable.
-		est, _ := estimators.TouchWithin(s5mWin, series.Ask, float64(sell), windowH, now)
+		est, _ := estimators.TouchWithin(s5mWin, series.Ask, float64(sell), estimators.NewWindow(windowH), now)
 		pSell := est.P
 		ev := net * pSell
 		if !haveBest || ev > bestEV {

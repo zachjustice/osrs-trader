@@ -150,6 +150,89 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 		NPresent: present, NExpected: nExpected, Bought: bought, Sold: sold, ExitBid: exitBid, BuyFills: buyFills}
 }
 
+// RealizedSlotHours is how long a trade actually tied up a slot: the buy
+// leg until the ORDER filled (or the whole horizon if it did not), then the
+// sell leg until the POSITION sold (or the whole sell window if it did
+// not). It is a MEASUREMENT of what happened, never a prediction — nothing
+// here is the modelled Quote.SlotHours, and the two must not be swapped.
+// The evidence for charging the deadline rather than the first trade is
+// written up once, on panel.realizedSlotHours
+// (internal/experiment/panel/validate.go:84); do not re-derive it here.
+//
+// buyTouched is carried separately from buyComplete because the two rows
+// differ in whether a sell leg is charged AT ALL: a buy that never touched
+// frees its slot at the horizon and has no position to sell, while a buy
+// that touched but did not complete still holds its slot through the sell
+// window for the partial position it did acquire. Collapsing the two into
+// one flag drops the sell leg for exactly the depth failure
+// plans/sell-leg-fill.md exists to price. See the table in
+// plans/sweep-slot-accounting.md.
+//
+// "Complete" means the filled fraction reached 1, not that the price was
+// touched. SimulateFlip reports a first touch and a quantity, not the
+// moment that quantity was reached, so a completed leg is still charged at
+// its FIRST touch and this stays a LOWER bound on true occupancy. The one
+// row that over-charges is the middle one: a touched-but-incomplete buy
+// pays horizonH + sellWindowH, while SimulateFlip's own clock closes that
+// trade's sell window at buyTouch + sellWindowH. The excess is
+// horizonH - tBuyH — additive per trade and independent of the sell window,
+// so it cannot manufacture a sell-window-monotonic penalty. Both biases are
+// the same in every arm, which is what a sweep needs; read the result as a
+// comparison between arms on one stick, not as a level.
+//
+// The two legs abut with no gap and no overlap because SimulateFlip opens
+// the sell window at the first buy touch (see the sellLo/sellHi comment
+// above), so buyLeg + sellLeg is one contiguous charge measured from t0.
+func RealizedSlotHours(buyTouched, buyComplete bool, tBuyH float64,
+	sellComplete bool, holdH float64, horizonH, sellWindowH float64) float64 {
+	buyLeg := horizonH
+	if buyTouched && buyComplete {
+		buyLeg = tBuyH
+	}
+	if !buyTouched {
+		// A buy that never fills frees its slot at the horizon; there is
+		// no sell leg to charge for at all.
+		return buyLeg
+	}
+	sellLeg := sellWindowH
+	if sellComplete {
+		sellLeg = holdH
+	}
+	return buyLeg + sellLeg
+}
+
+// RealizedSlotHours derives the facts RealizedSlotHours needs from a
+// simulated outcome and the order it was simulated for. qty is the ordered
+// quantity — SimulateFlip reads *qty but never writes it, so the caller's
+// value is still the right denominator after the call.
+//
+// The completion tests are deliberately guarded on a positive denominator:
+// with qty == 0 the buy fill FRACTION is undefined and the leg is charged
+// the whole horizon, and with Bought == 0 the sell fill fraction is
+// undefined and the leg is charged the whole sell window. That is the same
+// undefined-is-not-complete handling panel gets from its NaN fractions, and
+// keeping it identical is what lets panel.realizedSlotHours become a
+// pass-through over this function without moving a number.
+func (o Outcome) RealizedSlotHours(t0 float64, qty int,
+	horizonH, sellWindowH float64) float64 {
+	buyTouched := o.BuyTouchTS != nil
+	tBuyH := math.NaN()
+	if buyTouched {
+		tBuyH = float64(*o.BuyTouchTS-int64(t0)) / 3600.0
+	}
+	buyComplete := qty > 0 && o.Bought >= qty
+	// HoldH is nil unless both sides touched; Bought > 0 && Sold >= Bought
+	// already implies Sold > 0 and so a sell touch, but check it anyway so
+	// a hand-built Outcome can never leak a NaN hold into the sum.
+	sellComplete := o.HoldH != nil && o.Bought > 0 && o.Sold >= o.Bought
+	holdH := math.NaN()
+	if sellComplete {
+		holdH = *o.HoldH
+	}
+	return RealizedSlotHours(buyTouched, buyComplete, tBuyH, sellComplete, holdH,
+		horizonH, sellWindowH)
+}
+
 // -- span/presence accounting ------------------------------------------
 
 // presentCount counts buckets in [lo, hi] (clamped to the grid) with any

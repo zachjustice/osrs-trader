@@ -27,7 +27,7 @@ func flatSeries(start int64, bids []float64) series.MarketSeries {
 // bucket, so every start that hits does so exactly one bucket later.
 func TestTouchStatsWaitUniform(t *testing.T) {
 	s := flatSeries(0, []float64{10, 5, 10, 5, 10, 5, 10, 5})
-	got, err := TouchStats(s, series.Bid, 5, 1.0, float64(7*3600))
+	got, err := TouchStats(s, series.Bid, 5, NewWindow(1.0), float64(7*3600))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -44,7 +44,7 @@ func TestTouchStatsWaitUniform(t *testing.T) {
 // start touches, so there is no wait to report and P is 0.
 func TestTouchStatsWaitNilWhenNoTouch(t *testing.T) {
 	s := flatSeries(0, []float64{10, 10, 10, 10, 10, 10})
-	got, err := TouchStats(s, series.Bid, 5, 2.0, float64(5*3600))
+	got, err := TouchStats(s, series.Bid, 5, NewWindow(2.0), float64(5*3600))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestTouchStatsWaitBruteForce(t *testing.T) {
 	s := flatSeries(0, bids)
 	now := float64(int64(len(bids)-1) * 3600)
 
-	got, err := TouchStats(s, series.Bid, 5, windowH, now)
+	got, err := TouchStats(s, series.Bid, 5, NewWindow(windowH), now)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -105,7 +105,7 @@ func TestTouchStatsWaitBruteForce(t *testing.T) {
 
 	// TouchWithin must see exactly the same estimate: one body, one start
 	// population.
-	est, err := TouchWithin(s, series.Bid, 5, windowH, now)
+	est, err := TouchWithin(s, series.Bid, 5, NewWindow(windowH), now)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -120,11 +120,11 @@ func TestRelativeTouchStatsRecentresOnSpot(t *testing.T) {
 	// historical one-hour forward move of that size occurred, so the relative
 	// estimator must not inherit the early regime's apparent certainty.
 	s := flatSeries(0, []float64{100, 100, 100, 110, 110, 110})
-	abs, err := TouchStats(s, series.Bid, 100, 1, float64(5*3600))
+	abs, err := TouchStats(s, series.Bid, 100, NewWindow(1), float64(5*3600))
 	if err != nil {
 		t.Fatalf("absolute estimator: %v", err)
 	}
-	rel, err := RelativeTouchStats(s, series.Bid, 100, 1, float64(5*3600))
+	rel, err := RelativeTouchStats(s, series.Bid, 100, NewWindow(1), float64(5*3600))
 	if err != nil {
 		t.Fatalf("relative estimator: %v", err)
 	}

@@ -29,7 +29,7 @@ func TestRoundTrip(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
 			s := c.Input.Series.toSeries()
-			got := RoundTrip(s, c.Input.Buy, c.Input.Sell, c.Input.BuyWindowH, c.Input.SellWindowH, c.Input.Now)
+			got := RoundTrip(s, c.Input.Buy, c.Input.Sell, NewWindow(c.Input.BuyWindowH), NewWindow(c.Input.SellWindowH), c.Input.Now)
 			assertAlmostEqual(t, c.Name+".p", got.Est.P, c.Output.P, epsSlope)
 			assertAlmostEqual(t, c.Name+".n_eff", got.Est.NEff, c.Output.NEff, epsSlope)
 			assertOptFloat(t, c.Name+".hold_h", got.HoldH, c.Output.HoldH, epsSlope)

@@ -93,7 +93,7 @@ func TestFillCurveMatchesSimulateFlip(t *testing.T) {
 		level := 90.0 + rng.Float64()*30
 		buy := int(level)
 		for _, qty := range []int{1, 5, 50, 500, 5000} {
-			curve, err := NewFillCurve(s, series.Bid, float64(buy), windowH, float64(s.End()), rate)
+			curve, err := NewFillCurve(s, series.Bid, float64(buy), NewWindow(windowH), float64(s.End()), rate)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -170,7 +170,7 @@ func TestFillCurveDegradesToTouchStats(t *testing.T) {
 		buy := int(90 + rng.Float64()*30)
 		// A capture rate of 1.0 with an order of one unit fills in any
 		// bucket that trades at all, so the fill IS the touch.
-		curve, err := NewFillCurve(s, series.Bid, float64(buy), 2.0, float64(s.End()), 1.0)
+		curve, err := NewFillCurve(s, series.Bid, float64(buy), NewWindow(2.0), float64(s.End()), 1.0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -203,7 +203,7 @@ func TestFillCurveDegradesToTouchStats(t *testing.T) {
 func TestFillCurveSaturates(t *testing.T) {
 	rng := rand.New(rand.NewSource(3))
 	s := randomSeries(rng, 200)
-	curve, err := NewFillCurve(s, series.Bid, 100, 2.0, float64(s.End()), 0.15)
+	curve, err := NewFillCurve(s, series.Bid, 100, NewWindow(2.0), float64(s.End()), 0.15)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestLadderTracksTheCurve(t *testing.T) {
 	for trial := 0; trial < 15; trial++ {
 		s := randomSeries(rng, 250)
 		buy := int(90 + rng.Float64()*30)
-		curve, err := NewFillCurve(s, series.Bid, float64(buy), 2.0, float64(s.End()), 0.15)
+		curve, err := NewFillCurve(s, series.Bid, float64(buy), NewWindow(2.0), float64(s.End()), 0.15)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -280,7 +280,7 @@ func TestLadderTracksTheCurve(t *testing.T) {
 func TestLadderIsConcave(t *testing.T) {
 	rng := rand.New(rand.NewSource(29))
 	s := randomSeries(rng, 250)
-	curve, err := NewFillCurve(s, series.Bid, 100, 2.0, float64(s.End()), 0.15)
+	curve, err := NewFillCurve(s, series.Bid, 100, NewWindow(2.0), float64(s.End()), 0.15)
 	if err != nil {
 		t.Fatal(err)
 	}

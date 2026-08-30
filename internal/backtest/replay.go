@@ -254,6 +254,7 @@ func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS, las
 	var realB, realS []bool
 	var buyFracs, sellFracs []float64
 	var maxWindowTS int64
+	var totalSlotH float64
 	var traceLines []TraceLine
 	itemResults := make(map[int64]*ItemResult)
 
@@ -363,6 +364,9 @@ func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS, las
 			buyTouched := outcome.BuyTouchTS != nil
 			sellTouched := outcome.SellTouchTS != nil
 
+			slotH := outcome.RealizedSlotHours(float64(t0), qty, cfg.HorizonHours, cfg.SellWindowHours)
+			totalSlotH += slotH
+
 			if trace {
 				traceLines = append(traceLines, TraceLine{
 					CycleTS: t0, ItemID: c.it.Meta.ID, ItemName: c.it.Meta.Name,
@@ -461,10 +465,14 @@ func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS, las
 		ProfitableFrac: float64(profitable) / n,
 		Total:          sum,
 		MaxDrawdown:    maxDD,
+		SlotHours:      totalSlotH,
 		MaxWindowTS:    maxWindowTS,
 		Note:           note,
 		Trace:          traceLines,
 		Items:          itemsResult,
+	}
+	if res.SlotHours > 0 {
+		res.GPPerSlotH = res.Total / res.SlotHours
 	}
 	if len(realB) > 0 {
 		res.HasBuyTouch = true

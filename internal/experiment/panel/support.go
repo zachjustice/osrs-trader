@@ -3,6 +3,7 @@ package panel
 import (
 	"encoding/gob"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -23,6 +24,19 @@ const (
 	EnvOut = "PANEL_OUT"
 	// EnvEndTS pins the panel (see the package doc comment).
 	EnvEndTS = "PANEL_END_TS"
+	// EnvBuyRecencyHalfLifeH and EnvSellRecencyHalfLifeH decouple each
+	// leg's RECENCY half-life, in hours, from that leg's fill window.
+	// Absent means coupled, which is the shipped control. They set only
+	// the weighting; the windows themselves stay cfg.HorizonHours and
+	// cfg.SellWindowHours, because a quote scored over one window whose
+	// label was simulated over another measures nothing (see BuildOptions).
+	//
+	// A value that is present but unparseable is a hard error, not a skip
+	// and not a silent fallback: the failure mode this guards against is a
+	// cell that reports itself as a decoupled arm while having quietly run
+	// the coupled control.
+	EnvBuyRecencyHalfLifeH  = "PANEL_BUY_RECENCY_HALF_LIFE_H"
+	EnvSellRecencyHalfLifeH = "PANEL_SELL_RECENCY_HALF_LIFE_H"
 )
 
 // ErrNotConfigured means the experiment env vars are absent, i.e. this is
@@ -37,6 +51,46 @@ type Settings struct {
 	// Root is the repo root, relative to a package directory two or three
 	// levels down. Config paths are resolved against it.
 	Root string
+	// Build is the arm this run's panel is built under. Its zero value is
+	// the shipped coupled control, so a driver that ignores it behaves
+	// exactly as it did before this field existed.
+	Build BuildOptions
+}
+
+// ArmLabel names the arm Build selects, for logging and for writing beside
+// the gob. PanelPath is a fixed OutDir/panel.gob that downstream drivers
+// read blindly, so two cells sharing one PANEL_OUT overwrite each other
+// silently; the label is what makes a stale panel detectable.
+func (s Settings) ArmLabel() string {
+	b, sl := s.Build.BuyRecencyHalfLifeH, s.Build.SellRecencyHalfLifeH
+	if b == nil && sl == nil {
+		return "coupled"
+	}
+	f := func(p *float64) string {
+		if p == nil {
+			return "cfg"
+		}
+		return strconv.FormatFloat(*p, 'g', -1, 64)
+	}
+	return fmt.Sprintf("recency_half_life buy=%s sell=%s", f(b), f(sl))
+}
+
+// envHalfLife reads one optional half-life override. Absent (or empty) is
+// nil, i.e. coupled. Non-positive is ALLOWED and means no recency weighting
+// at all -- a legitimate arm, not a mistake to reject.
+func envHalfLife(name string) (*float64, error) {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return nil, nil
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return nil, fmt.Errorf("panel: %s=%q is not a number: %w", name, raw, err)
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return nil, fmt.Errorf("panel: %s=%q is not finite", name, raw)
+	}
+	return &v, nil
 }
 
 // Env reads the experiment settings, or returns ErrNotConfigured.
@@ -52,7 +106,18 @@ func Env() (Settings, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return Settings{}, err
 	}
-	return Settings{OutDir: dir, EndTS: endTS, Root: filepath.Join("..", "..", "..")}, nil
+	buyHL, err := envHalfLife(EnvBuyRecencyHalfLifeH)
+	if err != nil {
+		return Settings{}, err
+	}
+	sellHL, err := envHalfLife(EnvSellRecencyHalfLifeH)
+	if err != nil {
+		return Settings{}, err
+	}
+	return Settings{
+		OutDir: dir, EndTS: endTS, Root: filepath.Join("..", "..", ".."),
+		Build: BuildOptions{BuyRecencyHalfLifeH: buyHL, SellRecencyHalfLifeH: sellHL},
+	}, nil
 }
 
 // PanelPath is where Save writes and Load reads the built panel.

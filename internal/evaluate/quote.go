@@ -164,7 +164,16 @@ func candidatePlans(sClean series.MarketSeries, now float64, itemID int64, wideG
 // integers, see candidatePlans); fill probabilities from RAW data
 // (divergence #1, package doc comment). Returns nil if net_unit <= 0 after
 // tax.
-func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, p pricePlan, cfg *config.Config, now float64, relativeTouch bool) *Quote {
+func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, p pricePlan, now float64, o evalOpts) *Quote {
+	// buyWin and sellWin are the two (deadline, recency half-life) pairs
+	// this quote is priced under, and the ONLY windows anything below is
+	// allowed to build. On every shipped path they come from defaultOpts,
+	// i.e. NewWindow(cfg.HorizonHours) and NewWindow(cfg.SellWindowHours),
+	// so H == HalfLifeH throughout. cfg is not a parameter here at all any
+	// more: once the windows arrive in o, nothing in this function read it,
+	// and a *config.Config in the signature would advertise a configurability
+	// that no longer exists.
+	buyWin, sellWin := o.buyWin, o.sellWin
 	buy := p.Buy
 	sell := p.Sell
 	tax := taxes.GeTaxDefault(sell, int(item.ID))
@@ -179,17 +188,26 @@ func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, p pr
 	// (below, once the size is known) how much of the order actually fills
 	// and when it finishes. side is always series.Bid here, a value the
 	// curve always accepts, so the error return is unreachable.
-	curve, _ := estimators.NewFillCurve(s5mRaw, series.Bid, float64(buy), cfg.HorizonHours, now, estimators.BuyQueueShare)
+	curve, _ := estimators.NewFillCurve(s5mRaw, series.Bid, float64(buy), buyWin, now, estimators.BuyQueueShare)
 	buyTouch := curve.Touch()
-	if relativeTouch {
-		buyTouch, _ = estimators.RelativeTouchStats(s5mRaw, series.Bid, float64(buy), cfg.HorizonHours, now)
+	if o.relativeTouch {
+		buyTouch, _ = estimators.RelativeTouchStats(s5mRaw, series.Bid, float64(buy), buyWin, now)
 	}
 	pBuy := buyTouch.Est
 
 	// Round-trip (sell | buy) series policy: sell_window_h > LongSellWindowH
 	// -> cleaned 1h series; otherwise 5m raw, refit on cleaned 1h if the 5m
 	// result is starved (n_conditioning < RTMinConditioning).
-	sellWindowH := cfg.SellWindowHours
+	//
+	// sellWindowH is the sell DEADLINE and nothing else. Both branches
+	// below key off it -- the LongSellWindowH series policy and the
+	// starvation refit -- and both are questions about how long the
+	// operator will wait, never about how the population is weighted.
+	// Deriving it from sellWin.HalfLifeH instead would fail silently: a
+	// 24h half-life would trip LongSellWindowH, move the whole sell-side
+	// population onto the cleaned 1h rollup and starve RoundTrip to
+	// {0,0}, which reads as a catastrophic finding rather than a bug.
+	sellWindowH := sellWin.H
 	var rt estimators.RoundTripResult
 	// sellSeries is the series the round trip was actually fitted on. The
 	// sell fill curve MUST be built on the same one: the two read the same
@@ -201,12 +219,12 @@ func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, p pr
 	sellSeries := s5mRaw
 	if sellWindowH > LongSellWindowH {
 		sellSeries = s1hClean
-		rt = estimators.RoundTrip(s1hClean, buy, sell, cfg.HorizonHours, sellWindowH, now)
+		rt = estimators.RoundTrip(s1hClean, buy, sell, buyWin, sellWin, now)
 	} else {
-		rt = estimators.RoundTrip(s5mRaw, buy, sell, cfg.HorizonHours, sellWindowH, now)
+		rt = estimators.RoundTrip(s5mRaw, buy, sell, buyWin, sellWin, now)
 		if rt.NConditioning < RTMinConditioning && s1hClean.Len() > 0 {
 			sellSeries = s1hClean
-			rt = estimators.RoundTrip(s1hClean, buy, sell, cfg.HorizonHours, sellWindowH, now)
+			rt = estimators.RoundTrip(s1hClean, buy, sell, buyWin, sellWin, now)
 		}
 	}
 
@@ -223,7 +241,7 @@ func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, p pr
 	// leg, which is always raw 5m (Rule 3), and it is forced rather than
 	// chosen: the two must share a population, and RoundTrip's series
 	// policy is what decides which population exists.
-	sellCurve := estimators.NewSellFillCurve(sellSeries, buy, sell, sellWindowH, now, estimators.SellQueueShare)
+	sellCurve := estimators.NewSellFillCurve(sellSeries, buy, sell, sellWin, now, estimators.SellQueueShare)
 
 	// Sizing on the CLEANED, lookback-sliced 5m series for the flow
 	// measurement, and on the RAW curves for the size choice (GE buy-limit
@@ -234,11 +252,11 @@ func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, p pr
 		Q: p.Q, Source: p.Source, SpreadAlpha: p.SpreadAlpha,
 		Buy: buy, Sell: sell, NetUnit: float64(net),
 		PBuy: pBuy, BuyWaitH: buyTouch.WaitH, RT: rt,
-		HorizonH: cfg.HorizonHours, SellWindowH: sellWindowH,
+		HorizonH: buyWin.H, SellWindowH: sellWin.H,
 		Fill: curve.Ladder(), SellFill: sellCurve.Ladder(),
 	}
 	limit := item.Limit
-	sizing := SizeQty(s5mClean, curve, sellCurve, base, cfg.HorizonHours, now, &limit)
+	sizing := SizeQty(s5mClean, curve, sellCurve, base, buyWin.H, now, &limit)
 
 	// Expected slot occupancy is Quote.SlotHours(), computed on demand
 	// from the fields set below rather than stored here: both legs priced
@@ -325,6 +343,37 @@ func driftPerHorizon(s1hRaw series.MarketSeries, cfg *config.Config, now float64
 	return &v
 }
 
+// evalOpts is the private knob set the evaluation pipeline is run under:
+// which experimental seam is active, and the (deadline, recency half-life)
+// pair each leg is priced with. It is unexported and travels by value from
+// exactly four exported entry points, so nothing outside this package can
+// assemble one.
+//
+// THERE IS NO USABLE ZERO VALUE, and this is not a style preference. A
+// zero estimators.Window means H == 0, which estimators.windowBuckets
+// floors to a ONE-BUCKET window, and HalfLifeH == 0, which estimators.decay
+// treats as uniform weighting. Both of those compile, neither errors, and
+// both return entirely plausible-looking numbers. Always start from
+// defaultOpts and set only the field the entry point is named for.
+type evalOpts struct {
+	relativeTouch   bool
+	wideGrid        bool
+	buyWin, sellWin estimators.Window
+}
+
+// defaultOpts is the shipped configuration: no experimental seam, and both
+// windows coupled to their operator deadline via estimators.NewWindow, so
+// the recency half-life equals the window on each leg. Every exported entry
+// point starts here and changes exactly the one field it is named for,
+// which is what makes it impossible for a seam to move a window by
+// accident.
+func defaultOpts(cfg *config.Config) evalOpts {
+	return evalOpts{
+		buyWin:  estimators.NewWindow(cfg.HorizonHours),
+		sellWin: estimators.NewWindow(cfg.SellWindowHours),
+	}
+}
+
 // Evaluate computes ALL facts about item unconditionally, prices a Quote
 // per q on QGrid, then runs the declarative check table. See the package
 // doc comment ("Compute everything, then check") for why the two phases
@@ -338,7 +387,7 @@ func driftPerHorizon(s1hRaw series.MarketSeries, cfg *config.Config, now float64
 // (staleness runs, and FAILS for LatestMissing()). now is unix seconds;
 // pass clock.Now().
 func Evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64) Evaluation {
-	return evaluate(item, s5m, s1h, latest, cfg, now, false, false)
+	return evaluate(item, s5m, s1h, latest, cfg, now, defaultOpts(cfg))
 }
 
 // EvaluateRelativeTouch runs the normal evaluation pipeline but estimates
@@ -346,7 +395,9 @@ func Evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 // starting price. It is an experiment-only entry point: callers can replay
 // its ranking against Evaluate without changing the live strategy.
 func EvaluateRelativeTouch(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64) Evaluation {
-	return evaluate(item, s5m, s1h, latest, cfg, now, true, false)
+	o := defaultOpts(cfg)
+	o.relativeTouch = true
+	return evaluate(item, s5m, s1h, latest, cfg, now, o)
 }
 
 // EvaluateWideGrid runs the normal evaluation pipeline but prices each item
@@ -356,10 +407,41 @@ func EvaluateRelativeTouch(item ItemMeta, s5m, s1h series.MarketSeries, latest *
 // EvaluateRelativeTouch's seam exactly: callers can replay its ranking
 // against Evaluate without changing the live strategy.
 func EvaluateWideGrid(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64) Evaluation {
-	return evaluate(item, s5m, s1h, latest, cfg, now, false, true)
+	o := defaultOpts(cfg)
+	o.wideGrid = true
+	return evaluate(item, s5m, s1h, latest, cfg, now, o)
 }
 
-func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64, relativeTouch, wideGrid bool) Evaluation {
+// EvaluateRecencyHalfLife runs the normal evaluation pipeline but weights
+// each leg's start population by the given RECENCY half-life instead of by
+// that leg's window. The two windows themselves are untouched, and stay
+// cfg.HorizonHours and cfg.SellWindowHours: this seam decouples "how fast
+// does this market's fill behaviour go stale" from "how long will the
+// operator wait", which were one number until a horizon sweep needed to
+// hold one fixed while varying the other. It is an experiment-only entry
+// point, mirroring EvaluateRelativeTouch's and EvaluateWideGrid's seam.
+//
+// Passing cfg.HorizonHours and cfg.SellWindowHours reproduces Evaluate
+// EXACTLY -- that identity is the seam's no-op proof, and the panel's
+// TestBuildPanelSeamNoOp asserts it.
+//
+// The name is RecencyHalfLife, not HalfLife, because Evaluation.HalfLifeH
+// and the "half_life" check in this same package already mean the OU
+// MEAN-REVERSION half-life, an unrelated quantity.
+//
+// The half-lives are plain float64 hours, not estimators.Window values, on
+// purpose: a caller cannot move a window by accident, and the experiment
+// harness never has to name estimators.Window at all. A half-life <= 0
+// means no recency weighting whatsoever (estimators.decay returns a flat
+// weight), which is a legitimate arm of the sweep and is NOT rejected here.
+func EvaluateRecencyHalfLife(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64, buyHalfLifeH, sellHalfLifeH float64) Evaluation {
+	o := defaultOpts(cfg)
+	o.buyWin.HalfLifeH = buyHalfLifeH
+	o.sellWin.HalfLifeH = sellHalfLifeH
+	return evaluate(item, s5m, s1h, latest, cfg, now, o)
+}
+
+func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64, o evalOpts) Evaluation {
 	// Lookback-slice the 5m series to the estimation window (matches the
 	// reference's clean_series windowing: buckets with ts >= now -
 	// lookback*3600).
@@ -382,8 +464,8 @@ func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 	// net_unit > 0). candidatePlans returns exactly QGrid's plans, in
 	// QGrid's order, when wideGrid is false.
 	var best *Quote
-	for _, p := range candidatePlans(s5mClean, now, item.ID, wideGrid) {
-		quote := quoteAt(item, s5mWin, s5mClean, s1hClean, p, cfg, now, relativeTouch)
+	for _, p := range candidatePlans(s5mClean, now, item.ID, o.wideGrid) {
+		quote := quoteAt(item, s5mWin, s5mClean, s1hClean, p, now, o)
 		if quote == nil {
 			continue
 		}
