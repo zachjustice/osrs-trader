@@ -6,6 +6,16 @@ buy/sell-horizon parameter sweep trustworthy; the others are
 `plans/sweep-slot-accounting.md`, `plans/sweep-pinned-span.md` and
 `plans/sweep-admission.md`.
 
+**MEASURED, NOT SHIPPED 2026-09-01.** Phase 1/1b and the full Phase 2
+measurement are complete. The experiment rebuilt a 2x5 matrix over both
+short operator windows and evaluated every cell on three disjoint temporal
+folds. A 1.5h floor improved pooled gp/slot-hr at both short tiers, but lost
+one 0.5h fold and the journal-derived panel did not contain the named thin-item
+guardrails. The Phase 3 decision is therefore to keep the shipped coupling for
+now. Evidence and the exact driver are in
+`plans/sweep-recency-half-life-log.md` and
+`internal/experiment/panel/recency_sweep_test.go`.
+
 **Corrected 2026-08-30, before implementation.** The diagnosis below was
 re-verified and stands. Five things in the prescription did not survive a
 read of the code they describe, and are corrected inline where they occur,

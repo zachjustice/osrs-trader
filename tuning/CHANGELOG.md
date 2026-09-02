@@ -19,6 +19,31 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-09-01 — NOT SHIPPED: recency half-life floor measured, evidence mixed
+
+Trigger: `plans/sweep-recency-half-life.md`. The short trade tiers also used
+their 0.25h/0.5h fill windows as the estimators' recency half-lives, so a
+horizon comparison could not distinguish a bad deadline from Wilson shrinkage
+caused by a tiny effective sample.
+
+Change: no strategy change. The experiment-only `Window`/panel seam already
+landed in `61f3d27`; this entry adds a reproducible 2x5 panel driver and records
+the measurement over three disjoint temporal folds.
+
+Validation: at the 0.25h window, a 1.5h recency half-life improved pooled
+gp/slot-hr 5,454 -> 7,626 (+2,173, +39.8%) and was positive in all three folds.
+At the 0.5h window it improved 12,995 -> 13,888 (+894, +6.9%), but the fold
+deltas were -185 / +186 / +2,010 gp/slot-hr. A 24h half-life won all three
+0.5h folds but lost one 0.25h fold, so no single value behaved like a measured
+market constant. Topaz ring and Wizard boots were absent from the journal
+candidate panel; one Verac's row was rejected in every arm.
+
+Decision: keep the shipped coupling. The 1.5h floor remains the only serious
+candidate, but it did not clear the plan's strict cross-fold and guardrail gate.
+Full method and tables: `plans/sweep-recency-half-life-log.md`.
+
+---
+
 ## 2026-08-29 — SHIPPED: trade-horizon tiers; default operating point moves 180 → 30
 
 Trigger: feature request, not a calibration finding. The tool priced every
@@ -2020,4 +2045,3 @@ Three of the four arms are configurations no operator can run. That is not
 a case for re-opening the operator surface, but it is why the driver exists.
 
 Evidence: `plans/sweep-slot-accounting-log.md`.
-
