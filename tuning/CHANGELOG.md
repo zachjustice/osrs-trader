@@ -19,6 +19,36 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-09-01 — NOT SHIPPED: causal horizon sweep leaves the default unchanged
+
+Trigger: the four horizon-sweep prerequisites are complete: pinned decision
+spans, realized slot-hour accounting, causal historical admission, and the
+recency-half-life audit with coupling retained.
+
+Change: no strategy change. All shipped tiers (30 / 60 / 240 / 480 minutes)
+were replayed with `--source db --universe prefilter --top-n 200` over two
+equal 228-hour decision spans separated by the widest arm's full eight-hour
+outcome span. Within each span every arm shared the same start, end, decision
+cap, 229-epoch admission schedule, schedule hash, and union (260 / 265 items).
+
+Validation: causal gp/slot-hr was 1,584 / 4,714 / 16,437 / 18,837 in span 1
+and 2,258 / 5,190 / 17,923 / 16,633 in span 2. The tier order therefore moved
+from `480 > 240 > 60 > 30` to `240 > 480 > 60 > 30`. Pooled P&L divided by
+pooled realized slot-hours was 1,940 / 4,961 / 17,188 / 17,719, restoring
+`480 > 240 > 60 > 30` but leaving only a 3.1% gap between the top two.
+Matched top-volume controls ranked `480 > 240 > 60 > 30` in both spans, so
+causal admission changed the top-tier ranking in span 2 even though it did
+not change the pooled order.
+
+Decision: keep the 30-minute default. This is not evidence that 30 is best—it
+finished last in both causal spans. The two independent periods split the
+240/480 winner 1-1, so replacing the default would require choosing a long
+tier from unstable evidence. The replay's measured over-deployment limitation
+remains documented and is not treated as a blocker. Full commands, hashes,
+tables, and caveats: `plans/sweep-horizon-log.md`.
+
+---
+
 ## 2026-09-01 — NOT SHIPPED: recency half-life floor measured, evidence mixed
 
 Trigger: `plans/sweep-recency-half-life.md`. The short trade tiers also used
