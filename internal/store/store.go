@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 
 	_ "modernc.org/sqlite"
 
@@ -136,11 +137,15 @@ type SeriesPoint struct {
 // cleaned 5m series when it prices a live quote. AskVWAP/BidVWAP remain the
 // plain volume-weighted average for that side over the hour, unchanged.
 type HourlyMetric struct {
+	TS      int64
 	AskVWAP *float64
 	BidVWAP *float64
 	AskQ    *float64
 	BidQ    *float64
-	Volume  int64
+
+	AskVolume int64
+	BidVolume int64
+	Volume    int64
 }
 
 // CoverageSummary is the derived coverage report over the full five_minute
@@ -320,7 +325,7 @@ func (s *Store) HourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float6
 		if !haveGroup {
 			return
 		}
-		out[curItem] = append(out[curItem], acc.metric(askQ, bidQ))
+		out[curItem] = append(out[curItem], acc.metric(curHour, askQ, bidQ))
 	}
 
 	for rows.Next() {
@@ -376,7 +381,7 @@ func (a *hourAccum) add(avgHigh, avgLow sql.NullInt64, hv, lv int64) {
 	}
 }
 
-func (a *hourAccum) metric(askQ, bidQ float64) HourlyMetric {
+func (a *hourAccum) metric(ts int64, askQ, bidQ float64) HourlyMetric {
 	var high, low, highQ, lowQ *float64
 	if a.askVolTotal != 0 && a.askAnyPrice {
 		v := a.askWSum / float64(a.askVolTotal)
@@ -395,10 +400,139 @@ func (a *hourAccum) metric(askQ, bidQ float64) HourlyMetric {
 		lowQ = &v
 	}
 	return HourlyMetric{
-		AskVWAP: high, BidVWAP: low,
+		TS: ts, AskVWAP: high, BidVWAP: low,
 		AskQ: highQ, BidQ: lowQ,
-		Volume: a.askVolTotal + a.bidVolTotal,
+		AskVolume: a.askVolTotal,
+		BidVolume: a.bidVolTotal,
+		Volume:    a.askVolTotal + a.bidVolTotal,
 	}
+}
+
+// HourlyCache holds one rolled-up metric per observed item and complete hour.
+// Its bounds and quantile are fixed at load time. Unlike HourlyMetrics, its
+// range contract is aligned and half-open so historical callers cannot admit
+// a row from the decision hour by accidentally using an inclusive end bound.
+type HourlyCache struct {
+	startHour int64
+	endHour   int64
+	bidQ      float64
+	metrics   map[int64][]HourlyMetric
+}
+
+// LoadHourlyCache reads aligned, complete hours in [startHour, endHour).
+// It scans the raw five-minute rows once and retains only their hourly
+// rollups, ordered by timestamp within each item.
+func (s *Store) LoadHourlyCache(startHour, endHour int64, bidQ float64) (*HourlyCache, error) {
+	if err := validateHourlyRange(startHour, endHour); err != nil {
+		return nil, fmt.Errorf("store: load_hourly_cache: %w", err)
+	}
+
+	rows, err := s.db.Query(
+		`SELECT item_id, ts, avg_high_price, avg_low_price, high_price_volume, low_price_volume
+		 FROM five_minute
+		 WHERE ts >= ? AND ts < ?
+		 ORDER BY item_id ASC, ts ASC`,
+		startHour, endHour,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: load_hourly_cache: %w", err)
+	}
+	defer rows.Close()
+
+	metrics := make(map[int64][]HourlyMetric)
+	askQ := 1 - bidQ
+	var acc hourAccum
+	var curItem, curHour int64
+	haveGroup := false
+	flush := func() {
+		if !haveGroup {
+			return
+		}
+		metrics[curItem] = append(metrics[curItem], acc.metric(curHour, askQ, bidQ))
+	}
+
+	for rows.Next() {
+		var itemID, ts int64
+		var avgHigh, avgLow sql.NullInt64
+		var highVolume, lowVolume int64
+		if err := rows.Scan(&itemID, &ts, &avgHigh, &avgLow, &highVolume, &lowVolume); err != nil {
+			return nil, fmt.Errorf("store: scan load_hourly_cache row: %w", err)
+		}
+		hour := ts - (ts % 3600)
+		if !haveGroup || itemID != curItem || hour != curHour {
+			flush()
+			curItem, curHour = itemID, hour
+			haveGroup = true
+			acc = hourAccum{}
+		}
+		acc.add(avgHigh, avgLow, highVolume, lowVolume)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: load_hourly_cache rows: %w", err)
+	}
+	flush()
+
+	return &HourlyCache{
+		startHour: startHour,
+		endHour:   endHour,
+		bidQ:      bidQ,
+		metrics:   metrics,
+	}, nil
+}
+
+// Slice returns cached complete hours in [startHour, endHour). Both bounds
+// must be aligned and contained by the range fixed when the cache loaded.
+// A nil itemIDs slice selects every cached item; a non-nil empty slice
+// selects none.
+func (c *HourlyCache) Slice(startHour, endHour int64, itemIDs []int64, bidQ float64) (map[int64][]HourlyMetric, error) {
+	if c == nil {
+		return nil, fmt.Errorf("store: slice hourly cache: nil cache")
+	}
+	if err := validateHourlyRange(startHour, endHour); err != nil {
+		return nil, fmt.Errorf("store: slice hourly cache: %w", err)
+	}
+	if startHour < c.startHour || endHour > c.endHour {
+		return nil, fmt.Errorf(
+			"store: slice hourly cache: range [%d, %d) is outside cached range [%d, %d)",
+			startHour, endHour, c.startHour, c.endHour,
+		)
+	}
+	if bidQ != c.bidQ {
+		return nil, fmt.Errorf("store: slice hourly cache: bidQ %g does not match cached bidQ %g", bidQ, c.bidQ)
+	}
+
+	out := make(map[int64][]HourlyMetric)
+	appendSlice := func(itemID int64) {
+		metrics := c.metrics[itemID]
+		lo := sort.Search(len(metrics), func(i int) bool { return metrics[i].TS >= startHour })
+		hi := sort.Search(len(metrics), func(i int) bool { return metrics[i].TS >= endHour })
+		if lo < hi {
+			out[itemID] = metrics[lo:hi]
+		}
+	}
+	if itemIDs == nil {
+		for itemID := range c.metrics {
+			appendSlice(itemID)
+		}
+		return out, nil
+	}
+	for _, itemID := range itemIDs {
+		appendSlice(itemID)
+	}
+	return out, nil
+}
+
+func validateHourlyRange(startHour, endHour int64) error {
+	if startHour%3600 != 0 {
+		return fmt.Errorf("start hour %d is not aligned to 3600 seconds", startHour)
+	}
+	if endHour%3600 != 0 {
+		return fmt.Errorf("end hour %d is not aligned to 3600 seconds", endHour)
+	}
+	if endHour < startHour {
+		return fmt.Errorf("end hour %d precedes start hour %d", endHour, startHour)
+	}
+	return nil
 }
 
 // TopItemsByVolume returns the n item IDs with the highest summed volume
@@ -534,6 +668,25 @@ func (s *Store) DerivedCoverageSummary(minRows int) (CoverageSummary, error) {
 		Coverage:            coverage,
 		RowCount:            rowCount,
 	}, nil
+}
+
+// LatestCollectedTimestampAtOrBefore returns the greatest five_minute
+// timestamp at or before bound. It returns nil when the DB has no row in
+// that range. Historical replay uses this to resolve a requested time bound
+// to actual collected data rather than treating an arbitrary epoch second as
+// if a market bucket existed there.
+func (s *Store) LatestCollectedTimestampAtOrBefore(bound int64) (*int64, error) {
+	var latest sql.NullInt64
+	if err := s.db.QueryRow(
+		"SELECT MAX(ts) FROM five_minute WHERE ts <= ?", bound,
+	).Scan(&latest); err != nil {
+		return nil, fmt.Errorf("store: latest collected timestamp at or before %d: %w", bound, err)
+	}
+	if !latest.Valid {
+		return nil, nil
+	}
+	ts := latest.Int64
+	return &ts, nil
 }
 
 func placeholders(n int) string {

@@ -2,6 +2,7 @@ package evaluate
 
 import (
 	"encoding/json"
+	"reflect"
 	"strconv"
 	"testing"
 
@@ -218,6 +219,132 @@ func (f fakeStore) HourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ flo
 	return f.hourly, nil
 }
 
+type recordingStore struct {
+	hourly             map[int64][]store.HourlyMetric
+	startTS, endTS     int64
+	itemIDs            []int64
+	bidQ               float64
+	hourlyMetricsCalls int
+}
+
+func (s *recordingStore) HourlyMetrics(startTS, endTS int64, itemIDs []int64, bidQ float64) (map[int64][]store.HourlyMetric, error) {
+	s.startTS = startTS
+	s.endTS = endTS
+	s.itemIDs = itemIDs
+	s.bidQ = bidQ
+	s.hourlyMetricsCalls++
+	return s.hourly, nil
+}
+
+func TestPrefilterWrapperMatchesPreparedMetricsCore(t *testing.T) {
+	high, low := 200.0, 100.0
+	limit := int64(1000)
+	mapping := []MappingItem{
+		{ID: 30, Name: "multi", Limit: &limit},
+		{ID: 20, Name: "fallback", Limit: &limit},
+		{ID: 10, Name: "absent", Limit: &limit},
+	}
+	oneHour := map[int64]OneHourSnapshot{
+		20: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: 500, LowPriceVolume: 500},
+	}
+	rows := make([]store.HourlyMetric, PrefilterMinHistoryHours)
+	for i := range rows {
+		rows[i] = store.HourlyMetric{AskQ: &high, BidQ: &low, Volume: 1000}
+	}
+	hourly := map[int64][]store.HourlyMetric{30: rows}
+	cfg := &config.Config{MinNetMargin: 0.01, Members: true}
+	now := float64(2_000_000_000)
+	recorder := &recordingStore{hourly: hourly}
+
+	wrapped, err := Prefilter(mapping, oneHour, cfg, recorder, now)
+	if err != nil {
+		t.Fatalf("Prefilter: %v", err)
+	}
+	prepared, audits := PrefilterFromMetrics(mapping, oneHour, cfg, hourly, nil)
+	if !reflect.DeepEqual(wrapped, prepared) {
+		t.Fatalf("wrapper/core mismatch:\nwrapper=%+v\ncore=%+v", wrapped, prepared)
+	}
+	if audits != nil {
+		t.Fatalf("nil audit request allocated rows: %+v", audits)
+	}
+	if recorder.hourlyMetricsCalls != 1 {
+		t.Fatalf("HourlyMetrics calls: got %d want 1", recorder.hourlyMetricsCalls)
+	}
+	wantStart := int64(now) - int64(PrefilterWindowHours*3600)
+	if recorder.startTS != wantStart || recorder.endTS != int64(now) || recorder.itemIDs != nil || recorder.bidQ != PrefilterBidQuantile {
+		t.Errorf("HourlyMetrics args: got start=%d end=%d ids=%v q=%v; want start=%d end=%d ids=nil q=%v",
+			recorder.startTS, recorder.endTS, recorder.itemIDs, recorder.bidQ,
+			wantStart, int64(now), PrefilterBidQuantile)
+	}
+}
+
+func TestPrefilterFromMetricsAudit(t *testing.T) {
+	high, low := 200.0, 100.0
+	limit, zero := int64(1000), int64(0)
+	mapping := []MappingItem{
+		{ID: 1, Name: "blacklist", Limit: &limit},
+		{ID: 2, Name: "zero limit", Limit: &zero},
+		{ID: 3, Name: "members", Limit: &limit, Members: true},
+		{ID: 4, Name: "fallback pass", Limit: nil},
+		{ID: 5, Name: "fallback absent", Limit: &limit},
+		{ID: 6, Name: "multi pass", Limit: &limit},
+		{ID: 7, Name: "not audited", Limit: &limit},
+	}
+	oneHour := map[int64]OneHourSnapshot{
+		1: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: 500, LowPriceVolume: 500},
+		2: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: 500, LowPriceVolume: 500},
+		3: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: 500, LowPriceVolume: 500},
+		4: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: 500, LowPriceVolume: 500},
+	}
+	passRows := make([]store.HourlyMetric, PrefilterMinHistoryHours)
+	for i := range passRows {
+		passRows[i] = store.HourlyMetric{AskQ: &high, BidQ: &low, Volume: 2000}
+	}
+	hourly := map[int64][]store.HourlyMetric{
+		1: passRows[:3],
+		4: passRows[:5],
+		6: passRows,
+	}
+	cfg := &config.Config{MinNetMargin: 0.01, BlacklistIDs: []int64{1}, Members: false}
+	auditIDs := map[int64]struct{}{1: {}, 2: {}, 3: {}, 4: {}, 5: {}, 6: {}, 999: {}}
+
+	out, audits := PrefilterFromMetrics(mapping, oneHour, cfg, hourly, auditIDs)
+	if got, want := idsOf(out), []int64{6, 4}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("output ids: got %v want %v", got, want)
+	}
+	if len(audits) != 6 {
+		t.Fatalf("audit rows: got %d want 6: %+v", len(audits), audits)
+	}
+	byID := make(map[int64]PrefilterAudit, len(audits))
+	for _, a := range audits {
+		byID[a.ItemID] = a
+	}
+	if _, exists := byID[7]; exists {
+		t.Fatal("created an audit row for an unrequested item")
+	}
+	if _, exists := byID[999]; exists {
+		t.Fatal("created an audit row for an ID absent from mapping")
+	}
+	for id, wantReason := range map[int64]string{1: "blacklist", 2: "limit", 3: "members"} {
+		a := byID[id]
+		if a.StructuralReason != wantReason || a.PrefilterPath != "1h" || a.PassingHours != 1 || a.Denominator != 1 || a.EdgeFlow == 0 || a.PreMaxRank != 0 || a.MaxAdmitted {
+			t.Errorf("structural audit %d: got %+v want reason=%q with gate evidence but no rank/admission", id, a, wantReason)
+		}
+	}
+	if a := byID[1]; a.HistoryHours != 3 {
+		t.Errorf("blacklisted item history hours: got %d want 3", a.HistoryHours)
+	}
+	if a := byID[4]; a.HistoryHours != 5 || a.PrefilterPath != "1h" || a.PassingHours != 1 || a.Denominator != 1 || a.PreMaxRank != 2 || !a.MaxAdmitted || a.EdgeFlow == 0 {
+		t.Errorf("fallback pass audit: got %+v", a)
+	}
+	if a := byID[5]; a.HistoryHours != 0 || a.PrefilterPath != "1h" || a.PassingHours != 0 || a.Denominator != 0 || a.PreMaxRank != 0 || a.MaxAdmitted {
+		t.Errorf("missing fallback audit: got %+v", a)
+	}
+	if a := byID[6]; a.HistoryHours != PrefilterMinHistoryHours || a.PrefilterPath != "multi" || a.PassingHours != PrefilterMinHistoryHours || a.Denominator != PrefilterMinHistoryHours || a.PreMaxRank != 1 || !a.MaxAdmitted || a.EdgeFlow == 0 {
+		t.Errorf("multi pass audit: got %+v", a)
+	}
+}
+
 func TestPrefilterFullParity(t *testing.T) {
 	var cases []prefilterFullFixtureCase
 	loadFixture(t, "prefilter_full.json", &cases)
@@ -347,6 +474,34 @@ func TestPrefilterMaxItemsTruncation(t *testing.T) {
 	for i, o := range out {
 		if o.ID != wantIDs[i] {
 			t.Errorf("[%d] id: got %d want %d (survivor order must match the stable sort's expected output)", i, o.ID, wantIDs[i])
+		}
+	}
+
+	requested := map[int64]struct{}{
+		mapping[0].ID:                   {},
+		mapping[MaxPrefilterItems-1].ID: {},
+		mapping[MaxPrefilterItems].ID:   {},
+	}
+	coreOut, audits := PrefilterFromMetrics(mapping, oneHour, cfg, nil, requested)
+	if !reflect.DeepEqual(coreOut, out) {
+		t.Fatalf("prepared core changed stable truncation: got ids=%v want ids=%v", idsOf(coreOut), idsOf(out))
+	}
+	byID := make(map[int64]PrefilterAudit, len(audits))
+	for _, a := range audits {
+		byID[a.ItemID] = a
+	}
+	for _, tc := range []struct {
+		id       int64
+		rank     int
+		admitted bool
+	}{
+		{mapping[0].ID, 1, true},
+		{mapping[MaxPrefilterItems-1].ID, MaxPrefilterItems, true},
+		{mapping[MaxPrefilterItems].ID, MaxPrefilterItems + 1, false},
+	} {
+		a := byID[tc.id]
+		if a.PreMaxRank != tc.rank || a.MaxAdmitted != tc.admitted {
+			t.Errorf("audit item %d: got rank=%d admitted=%v want rank=%d admitted=%v", tc.id, a.PreMaxRank, a.MaxAdmitted, tc.rank, tc.admitted)
 		}
 	}
 }

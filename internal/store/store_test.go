@@ -129,6 +129,9 @@ func TestHourlyMetrics(t *testing.T) {
 		t.Fatalf("expected one rolled-up hour, got %d: %+v", len(hours), hours)
 	}
 	h := hours[0]
+	if h.TS != 3600 {
+		t.Errorf("expected TS=3600, got %d", h.TS)
+	}
 	// ask_vwap = (100*2 + 110*3) / (2+3) = 500/5 = 106
 	if h.AskVWAP == nil || *h.AskVWAP != 106 {
 		t.Errorf("expected AskVWAP=106, got %v", h.AskVWAP)
@@ -138,6 +141,9 @@ func TestHourlyMetrics(t *testing.T) {
 		t.Errorf("expected BidVWAP=90, got %v", h.BidVWAP)
 	}
 	// hv = 2+3 = 5, lv = 2+0 = 2, Volume = both sides summed = 7.
+	if h.AskVolume != 5 || h.BidVolume != 2 {
+		t.Errorf("expected side volumes ask=5 bid=2, got ask=%d bid=%d", h.AskVolume, h.BidVolume)
+	}
 	if h.Volume != 7 {
 		t.Errorf("expected Volume=7 (both sides summed), got %d", h.Volume)
 	}
@@ -218,6 +224,41 @@ func TestDerivedCoverageSummaryEmpty(t *testing.T) {
 	}
 	if cov.FirstTS != nil || cov.LastTS != nil || cov.WindowCount != 0 || cov.ExpectedWindowCount != 0 || cov.Coverage != 0 || cov.RowCount != 0 {
 		t.Errorf("expected an all-zero summary on an empty table, got %+v", cov)
+	}
+}
+
+func TestLatestCollectedTimestampAtOrBefore(t *testing.T) {
+	s := newTestStore(t)
+	got, err := s.LatestCollectedTimestampAtOrBefore(10_000)
+	if err != nil {
+		t.Fatalf("empty query: %v", err)
+	}
+	if got != nil {
+		t.Fatalf("empty query = %d, want nil", *got)
+	}
+	for _, ts := range []int64{300, 900, 1800} {
+		if _, err := s.InsertWindow(ts, map[int64]Row{1: {HighPriceVolume: 1}}); err != nil {
+			t.Fatalf("InsertWindow(%d): %v", ts, err)
+		}
+	}
+	tests := []struct {
+		bound int64
+		want  *int64
+	}{
+		{bound: 299, want: nil},
+		{bound: 300, want: p(300)},
+		{bound: 899, want: p(300)},
+		{bound: 900, want: p(900)},
+		{bound: 10_000, want: p(1800)},
+	}
+	for _, tt := range tests {
+		got, err := s.LatestCollectedTimestampAtOrBefore(tt.bound)
+		if err != nil {
+			t.Fatalf("bound %d: %v", tt.bound, err)
+		}
+		if (got == nil) != (tt.want == nil) || got != nil && *got != *tt.want {
+			t.Errorf("bound %d: got %v, want %v", tt.bound, got, tt.want)
+		}
 	}
 }
 

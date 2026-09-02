@@ -24,11 +24,13 @@
 //     is thin or empty, so this path usually falls back to the
 //     single-snapshot gate rather than the persistence gate.
 //   - Source DB: the 5m buckets internal/store has actually collected,
-//     replayed offline. market.db has no native 1h table, so the 1h series
-//     Evaluate wants is synthesized by rolling the collected 5m data up
-//     into hourly VWAP buckets (aggregate1h) — re-fetching "1h as of that
-//     historical cycle" from the live API is not possible; the API only
-//     ever serves the current window.
+//     replayed offline. UniverseTopVolume preserves the historical fixed,
+//     whole-span volume panel. UniversePrefilter instead builds a causal
+//     hourly admission schedule from completed historical hours. market.db
+//     has no native 1h table, so the 1h series Evaluate wants is synthesized
+//     by rolling the collected 5m data up into hourly VWAP buckets
+//     (aggregate1h) — re-fetching "1h as of that historical cycle" from the
+//     live API is not possible; the API only ever serves the current window.
 //
 // Both sources funnel into the same replay loop: a cycle starts every
 // horizon_hours (the buy/revisit cadence), needs a full LookbackHours of
@@ -54,8 +56,10 @@ package backtest
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
 )
 
 // Source selects which historical data source feeds a replay.
@@ -67,6 +71,38 @@ const (
 	// SourceDB replays the 5m buckets internal/store has collected.
 	SourceDB Source = "db"
 )
+
+// UniverseMode selects how a DB replay constructs the candidate universe.
+// UniverseTopVolume is deliberately the zero value: existing package callers
+// and stored commands retain the volume-selected compatibility behavior.
+type UniverseMode uint8
+
+const (
+	UniverseTopVolume UniverseMode = iota
+	UniversePrefilter
+)
+
+// AdmissionSummary is the compact identity of a historical prefilter
+// schedule. The hash covers every epoch, including epochs with no admitted
+// items, and the ordered item IDs at each epoch.
+type AdmissionSummary struct {
+	FirstEpoch int64  `json:"first_epoch"`
+	LastEpoch  int64  `json:"last_epoch"`
+	Epochs     int    `json:"epochs"`
+	MinItems   int    `json:"min_items"`
+	MaxItems   int    `json:"max_items"`
+	SHA256     string `json:"sha256"`
+}
+
+// AdmissionAuditRow extends evaluate's prefilter audit with the two replay
+// cuts that happen later: the caller's top-N boundary and the final schedule
+// membership for this epoch.
+type AdmissionAuditRow struct {
+	evaluate.PrefilterAudit
+	Epoch    int64 `json:"epoch"`
+	TopNRank int   `json:"top_n_rank"`
+	Admitted bool  `json:"admitted"`
+}
 
 // TraceLine is one chosen candidate at one cycle: the data behind
 // `backtest --trace`'s per-candidate output row. Purely informational — it
@@ -132,6 +168,11 @@ type Result struct {
 	// as opposed to len(Items), which counts only the ones some cycle
 	// CHOSE.
 	UniverseSize int `json:"universe_size"`
+	// Admission is present only for a historical-prefilter DB replay. Keeping
+	// it nil in compatibility mode preserves the old JSON representation.
+	Admission *AdmissionSummary `json:"admission,omitempty"`
+	// AdmissionAudit contains only explicitly requested item IDs.
+	AdmissionAudit []AdmissionAuditRow `json:"admission_audit,omitempty"`
 	// Cycles is the number of cycles the replay grid produced (whether or
 	// not a cycle chose any candidate).
 	Cycles int
@@ -206,14 +247,17 @@ type Options struct {
 	// the API path. Validating that a caller-supplied --source flag is
 	// actually "api" or "db" is the CLI edge's job, not this package's.
 	Source Source
-	// TopN is how many of the most-liquid prefilter items to replay. It is
-	// ignored when ItemIDs is non-empty, where the universe is stated
+	// Universe selects the DB universe definition. Its zero value is the
+	// historical top-volume compatibility mode.
+	Universe UniverseMode
+	// TopN is the compatibility mode's whole-span volume cut and the
+	// historical-prefilter mode's per-epoch cut after MaxPrefilterItems. It
+	// is ignored when ItemIDs is non-empty, where the universe is stated
 	// outright and its size is len(ItemIDs).
 	TopN int
 	// ItemIDs replays a supplied item universe instead of selecting the
 	// most-liquid rows. It exists for controlled, stratified experiments;
-	// normal backtests leave it nil so their universe stays
-	// volume-selected.
+	// normal backtests leave it nil so Universe chooses their candidates.
 	//
 	// A non-empty ItemIDs forces the DB path REGARDLESS of Source. An
 	// explicit item universe is a DB concept: SourceDB selects its universe
@@ -223,6 +267,9 @@ type Options struct {
 	// API-sourced request, the request is read as what it unambiguously
 	// means -- replay exactly these items -- which only the DB path can do.
 	ItemIDs []int64
+	// AdmissionAuditIDs requests per-epoch prefilter evidence for these item
+	// IDs. It is valid only for SourceDB with UniversePrefilter.
+	AdmissionAuditIDs []int64
 	// StartTS, if non-nil, is the period start: history before it remains
 	// available to evaluation as lookback, while REPORTED cycles begin at
 	// or after it. It filters the decision grid from the left only.
@@ -270,6 +317,26 @@ type Options struct {
 // against the API returns an *InsufficientDataError naming the constraint,
 // never a plain replay with the flag quietly dropped.
 func Run(ctx context.Context, cfg *config.Config, opts Options) (*Result, error) {
+	if opts.Universe != UniverseTopVolume && opts.Universe != UniversePrefilter {
+		return nil, fmt.Errorf("backtest: unknown universe mode %d", opts.Universe)
+	}
+	if opts.Universe == UniversePrefilter {
+		if opts.Source != SourceDB {
+			return nil, fmt.Errorf("backtest: prefilter universe requires source db")
+		}
+		if len(opts.ItemIDs) > 0 {
+			return nil, fmt.Errorf("backtest: prefilter universe cannot be combined with explicit item IDs")
+		}
+	} else if len(opts.AdmissionAuditIDs) > 0 {
+		return nil, fmt.Errorf("backtest: admission audit requires source db and prefilter universe")
+	}
+	if len(opts.AdmissionAuditIDs) > 0 && opts.Source != SourceDB {
+		return nil, fmt.Errorf("backtest: admission audit requires source db and prefilter universe")
+	}
+	if len(opts.ItemIDs) == 0 && opts.TopN <= 0 {
+		return nil, fmt.Errorf("backtest: top N must be greater than zero")
+	}
+
 	// An explicit universe is a DB request whatever Source says -- see
 	// Options.ItemIDs. topN is len(ItemIDs) there: the universe is the list.
 	if len(opts.ItemIDs) > 0 {
@@ -277,6 +344,9 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) (*Result, error)
 			opts.Trace, opts.RelativeTouch, opts.WideGrid, opts.ItemIDs, opts.RankByScore)
 	}
 	if opts.Source == SourceDB {
+		if opts.Universe == UniversePrefilter {
+			return runDBPrefilter(ctx, cfg, opts)
+		}
 		return runDBWithStart(ctx, cfg, opts.TopN, opts.StartTS, opts.EndTS, opts.LastDecisionTS,
 			opts.Trace, opts.RelativeTouch, opts.WideGrid, nil, opts.RankByScore)
 	}

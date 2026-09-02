@@ -205,8 +205,9 @@ Given collected data `[first, last]` and arms `{(H_i, S_i)}`:
     M  = slack margin, >= 1h                   (see below)
     E  = last                                  --end-ts
     L  = last - W - M                          --last-decision-ts
-    S0 = first + LookbackHours (+ PrefilterWindowHours, if
-         plans/sweep-admission.md has landed)  --start-ts
+    A  = ceilToHour(first) + PrefilterWindowHours
+    S0 = first common decision-grid point at or after
+         max(first + LookbackHours, A)          --start-ts
 
 `E` and `L` must be derived from the SAME `last`, and `M` is not optional.
 An earlier draft wrote `L = last - W`, which puts the widest arm exactly on
@@ -217,6 +218,13 @@ replayed. If no replayed item happens to carry a bucket at the global
 `last_ts`, the widest arm's derived cap falls below `L` and that arm
 refuses — correctly, but for a reason that looks like a bug. A margin of an
 hour costs one hour of common decision grid and removes the whole class.
+
+The two left-side lookbacks overlap. Do not add `LookbackHours` and
+`PrefilterWindowHours`. Admission needs 168 complete clock hours, while
+evaluation needs 24 hours before the same decision. The later bound wins.
+If collection starts inside an hour, `ceilToHour(first)` drops that partial
+hour. Choose `S0` on the widest arm's grid so every shorter dividing grid also
+lands on it.
 
 Every arm gets the identical triple. Every arm's `Result.StartTS` and
 `LastDecisionTS` must then match exactly, its `EndTS` must sit within one

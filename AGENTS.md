@@ -153,7 +153,8 @@ bin/flip run                             # shortlist with defaults
 bin/flip run -c config.yaml              # with operator config
 bin/flip explain "Nature rune"           # per-filter audit for one item
 bin/flip backtest                        # coarse calibration check (~2wk of 1h data, API)
-bin/flip backtest --source db            # fine 5m replay from collected DB (offline)
+bin/flip backtest --source db --universe prefilter   # causal 5m replay with historical admission
+bin/flip backtest --source db --universe top-volume # old fixed-panel compatibility replay
 bin/flip collect                         # snapshot current 5m window into data/market.db
 bin/flip collect --status                # coverage summary, no fetching
 bin/flip grade                           # replay journaled suggestions vs what happened

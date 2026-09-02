@@ -12,12 +12,45 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/backtest"
 )
 
+func resolveBacktestUniverse(source, universe string, universeFlagSet bool, itemIDs, admissionAudit string) (backtest.UniverseMode, error) {
+	var mode backtest.UniverseMode
+	switch universe {
+	case "top-volume":
+		mode = backtest.UniverseTopVolume
+	case "prefilter":
+		mode = backtest.UniversePrefilter
+	default:
+		return 0, fmt.Errorf("--universe must be 'top-volume' or 'prefilter'")
+	}
+	if universeFlagSet && source != "db" {
+		return 0, fmt.Errorf("--universe is supported only with --source db")
+	}
+	if mode == backtest.UniversePrefilter && source != "db" {
+		return 0, fmt.Errorf("--universe prefilter requires --source db")
+	}
+	if mode == backtest.UniversePrefilter && itemIDs != "" {
+		return 0, fmt.Errorf("--universe prefilter cannot be combined with --item-ids")
+	}
+	if admissionAudit != "" && (source != "db" || mode != backtest.UniversePrefilter) {
+		return 0, fmt.Errorf("--admission-audit requires --source db --universe prefilter")
+	}
+	return mode, nil
+}
+
+func validateBacktestTopN(topN int, hasExplicitItems bool) error {
+	if !hasExplicitItems && topN <= 0 {
+		return fmt.Errorf("--top-n must be greater than zero")
+	}
+	return nil
+}
+
 func newBacktestCmd() *cobra.Command {
 	var configPath string
 	var horizon int
 	var gold int64
 	var topN int
 	var source string
+	var universe string
 	var endTS int64
 	var startTS int64
 	var lastDecisionTS int64
@@ -26,6 +59,7 @@ func newBacktestCmd() *cobra.Command {
 	var relativeTouch bool
 	var wideGrid bool
 	var itemIDs string
+	var admissionAudit string
 	var ranked bool
 
 	cmd := &cobra.Command{
@@ -34,8 +68,9 @@ func newBacktestCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
 	cmd.Flags().Int64Var(&gold, "gold", 0, "Available gold (overrides config)")
-	cmd.Flags().IntVar(&topN, "top-n", 75, "Most-liquid prefilter items to replay")
+	cmd.Flags().IntVar(&topN, "top-n", 75, "Maximum candidate items to replay")
 	cmd.Flags().StringVar(&source, "source", "api", "Data source: 'api' (1h) or 'db' (5m)")
+	cmd.Flags().StringVar(&universe, "universe", "top-volume", "DB universe: 'top-volume' (compatibility) or 'prefilter' (historical admission)")
 	cmd.Flags().Int64Var(&endTS, "end-ts", 0, "Pin the replay to data at or before this epoch-second timestamp")
 	cmd.Flags().Int64Var(&startTS, "start-ts", 0, "Report decisions at or after this epoch-second timestamp (history before it is lookback only)")
 	cmd.Flags().Int64Var(&lastDecisionTS, "last-decision-ts", 0, "Do not start a cycle after this epoch-second timestamp (default: as late as the data allows)")
@@ -44,12 +79,23 @@ func newBacktestCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&relativeTouch, "relative-touch", false, "Experiment: re-centre buy-touch probability on each historical spot price")
 	cmd.Flags().BoolVar(&wideGrid, "wide-grid", false, "Experiment: price each item over the wide spread-anchored grid (QGrid unioned with spread-anchored plans), not QGrid alone. Mutually exclusive with --relative-touch: they are separate seams into evaluate, and combining them is an error.")
 	cmd.Flags().StringVar(&itemIDs, "item-ids", "", "Experiment: comma-separated DB item IDs to replay instead of the volume-selected universe")
+	cmd.Flags().StringVar(&admissionAudit, "admission-audit", "", "Experiment: comma-separated item IDs to audit at every historical admission epoch")
 	cmd.Flags().BoolVar(&ranked, "ranked", false, "Deprecated compatibility flag; score-ranked allocation is always enabled")
 	addHorizonFlag(cmd, &horizon)
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if source != "api" && source != "db" {
 			fmt.Println("--source must be 'api' or 'db'.")
+			os.Exit(1)
+		}
+		if err := validateBacktestTopN(topN, itemIDs != ""); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		universeMode, universeErr := resolveBacktestUniverse(
+			source, universe, cmd.Flags().Changed("universe"), itemIDs, admissionAudit)
+		if universeErr != nil {
+			fmt.Fprintln(os.Stderr, universeErr)
 			os.Exit(1)
 		}
 		if relativeTouch && wideGrid {
@@ -94,7 +140,6 @@ func newBacktestCmd() *cobra.Command {
 		if source == "db" {
 			src = backtest.SourceDB
 		}
-
 		var ids []int64
 		if itemIDs != "" {
 			for _, raw := range strings.Split(itemIDs, ",") {
@@ -106,6 +151,17 @@ func newBacktestCmd() *cobra.Command {
 				ids = append(ids, id)
 			}
 		}
+		var auditIDs []int64
+		if admissionAudit != "" {
+			for _, raw := range strings.Split(admissionAudit, ",") {
+				id, parseErr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+				if parseErr != nil || id <= 0 {
+					fmt.Fprintln(os.Stderr, "--admission-audit must contain positive comma-separated integer IDs")
+					os.Exit(1)
+				}
+				auditIDs = append(auditIDs, id)
+			}
+		}
 
 		// RankByScore is unconditionally true, and --ranked is a deprecated
 		// no-op flag: score-ranked allocation is always enabled, which is what
@@ -113,16 +169,18 @@ func newBacktestCmd() *cobra.Command {
 		// A non-empty ids forces the DB replay whatever --source says -- an
 		// explicit item universe is a DB concept (see backtest.Options.ItemIDs).
 		res, err := backtest.Run(context.Background(), cfg, backtest.Options{
-			Source:         src,
-			TopN:           topN,
-			ItemIDs:        ids,
-			StartTS:        startTSPtr,
-			EndTS:          endTSPtr,
-			LastDecisionTS: lastDecisionTSPtr,
-			Trace:          trace,
-			RelativeTouch:  relativeTouch,
-			WideGrid:       wideGrid,
-			RankByScore:    true,
+			Source:            src,
+			Universe:          universeMode,
+			TopN:              topN,
+			ItemIDs:           ids,
+			AdmissionAuditIDs: auditIDs,
+			StartTS:           startTSPtr,
+			EndTS:             endTSPtr,
+			LastDecisionTS:    lastDecisionTSPtr,
+			Trace:             trace,
+			RelativeTouch:     relativeTouch,
+			WideGrid:          wideGrid,
+			RankByScore:       true,
 		})
 		if err != nil {
 			if ide, ok := err.(*backtest.InsufficientDataError); ok {
@@ -143,6 +201,17 @@ func newBacktestCmd() *cobra.Command {
 					tl.CycleTS, tl.ItemID, tl.ItemName, tl.Buy, tl.Sell, tl.Bought, tl.Sold, tl.PnL,
 					tl.NetUnit, tl.FullFlow, tl.Score)
 			}
+		}
+		if res.Admission != nil {
+			fmt.Printf("Admission epochs: %d..%d (%d)   Items/epoch: %d..%d   Union: %d   SHA-256: %s\n",
+				res.Admission.FirstEpoch, res.Admission.LastEpoch, res.Admission.Epochs,
+				res.Admission.MinItems, res.Admission.MaxItems, res.UniverseSize, res.Admission.SHA256)
+		}
+		for _, row := range res.AdmissionAudit {
+			fmt.Printf("admission epoch=%d item=%d structural=%q history=%d path=%s passing=%d/%d edge_flow=%.0f pre_max_rank=%d max_admitted=%t top_n_rank=%d admitted=%t\n",
+				row.Epoch, row.ItemID, row.StructuralReason, row.HistoryHours, row.PrefilterPath,
+				row.PassingHours, row.Denominator, row.EdgeFlow, row.PreMaxRank, row.MaxAdmitted,
+				row.TopNRank, row.Admitted)
 		}
 
 		fmt.Printf("Cycles: %d   GP/cycle: %s   GP/hour: %s   gp/slot-hr: %s\n", res.Cycles, commaInt(int64(res.GPPerCycle)), commaInt(int64(res.GPPerHour)), commaInt(int64(res.GPPerSlotH)))

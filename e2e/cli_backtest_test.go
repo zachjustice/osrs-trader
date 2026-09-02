@@ -33,6 +33,22 @@ func TestBacktestBogusSource(t *testing.T) {
 
 var sourceValidationRe = regexp.MustCompile(`(?i)--?source\b.*\bapi\b.*\bdb\b`)
 
+// An explicit item list states the DB universe outright, so --top-n is
+// irrelevant. The black-box command must agree with backtest.Run and reach
+// the normal empty-DB outcome instead of rejecting --top-n at the CLI edge.
+func TestBacktestExplicitItemsIgnoreTopN(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	res := w.Run(t, "", 0, "backtest", "--source", "db", "--item-ids", "555", "--top-n", "0")
+	if res.ExitCode != 0 {
+		t.Fatalf("explicit item IDs should make --top-n irrelevant; exit=%d stdout=%s stderr=%s",
+			res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if !dbCoverageShortRe.MatchString(res.Stdout) && !strings.Contains(res.Stdout, "No collected data") {
+		t.Fatalf("command did not reach the normal empty-DB path: %s", res.Stdout)
+	}
+}
+
 // TestBacktestDBCoverageTooShort: --source db needs
 // LOOKBACK_HOURS(24h) + horizon + sell window = 32h of collected span at
 // the suite's 480-minute tier (4h + 4h); seeding only the OLDEST 100 rows of the
@@ -280,6 +296,89 @@ type backtestJSONResult struct {
 	Total          float64             `json:"Total"`
 	Trace          []backtestJSONTrace `json:"Trace"`
 	Items          []backtestJSONItem  `json:"Items"`
+}
+
+type backtestJSONAdmission struct {
+	FirstEpoch int64  `json:"first_epoch"`
+	LastEpoch  int64  `json:"last_epoch"`
+	Epochs     int    `json:"epochs"`
+	MinItems   int    `json:"min_items"`
+	MaxItems   int    `json:"max_items"`
+	SHA256     string `json:"sha256"`
+}
+
+type backtestJSONAdmissionAudit struct {
+	ItemID       int64 `json:"item_id"`
+	Epoch        int64 `json:"epoch"`
+	TopNRank     int   `json:"top_n_rank"`
+	Admitted     bool  `json:"admitted"`
+	HistoryHours int   `json:"history_hours"`
+	PassingHours int   `json:"passing_hours"`
+	Denominator  int   `json:"denominator"`
+	MaxAdmitted  bool  `json:"max_admitted"`
+}
+
+// TestBacktestDBHistoricalPrefilter is the black-box contract for the new
+// replay universe. It seeds exactly enough completed clock hours for two
+// admission epochs and proves the CLI emits the causal schedule identity,
+// its admitted union, and requested per-item audit rows in JSON.
+func TestBacktestDBHistoricalPrefilter(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	w.WriteConfig(t, harness.Config{TradeHorizonMinutes: []int{120}})
+
+	const (
+		first  int64 = 500_000 * 3600
+		itemID       = 556 // Air rune, present in the fake mapping.
+	)
+	high, low := int64(200), int64(100)
+	rows := make([]harness.FiveMinuteRow, 0, 172)
+	for hour := int64(0); hour <= 171; hour++ {
+		rows = append(rows, harness.FiveMinuteRow{
+			TS: first + hour*3600, ItemID: itemID,
+			AvgHighPrice: &high, AvgLowPrice: &low,
+			HighPriceVolume: 500, LowPriceVolume: 500,
+		})
+	}
+	w.SeedMarket(t, rows)
+
+	res := w.MustRun(t, fw.BaseURL(), float64(first+172*3600), "backtest",
+		"--source", "db", "--universe", "prefilter", "--top-n", "1",
+		"--admission-audit", strconv.Itoa(itemID), "--json")
+	var got struct {
+		StartTS        int64                        `json:"start_ts"`
+		UniverseSize   int                          `json:"universe_size"`
+		Admission      *backtestJSONAdmission       `json:"admission"`
+		AdmissionAudit []backtestJSONAdmissionAudit `json:"admission_audit"`
+	}
+	if err := json.Unmarshal([]byte(res.Stdout), &got); err != nil {
+		t.Fatalf("historical-prefilter JSON is invalid: %v\n%s", err, res.Stdout)
+	}
+	if got.Admission == nil {
+		t.Fatalf("historical-prefilter result omitted admission metadata: %s", res.Stdout)
+	}
+	wantFirst := first + 168*3600
+	wantLast := first + 169*3600
+	if got.StartTS != wantFirst || got.Admission.FirstEpoch != wantFirst || got.Admission.LastEpoch != wantLast {
+		t.Errorf("period/admission bounds = start %d admission %+v, want %d..%d", got.StartTS, *got.Admission, wantFirst, wantLast)
+	}
+	if got.Admission.Epochs != 2 || got.Admission.MinItems != 1 || got.Admission.MaxItems != 1 || got.UniverseSize != 1 {
+		t.Errorf("admission counts = %+v universe=%d, want two 1-item epochs and 1-item union", *got.Admission, got.UniverseSize)
+	}
+	if len(got.Admission.SHA256) != 64 {
+		t.Errorf("admission SHA-256 length = %d, want 64", len(got.Admission.SHA256))
+	}
+	if len(got.AdmissionAudit) != 2 {
+		t.Fatalf("admission audit rows = %d, want one per epoch", len(got.AdmissionAudit))
+	}
+	for _, row := range got.AdmissionAudit {
+		if row.ItemID != itemID || row.TopNRank != 1 || !row.Admitted || !row.MaxAdmitted {
+			t.Errorf("unexpected admission audit row: %+v", row)
+		}
+		if row.HistoryHours != 168 || row.PassingHours != 168 || row.Denominator != 168 {
+			t.Errorf("audit did not use the complete 168-hour window: %+v", row)
+		}
+	}
 }
 
 // TestBacktestJSONPeriodAndReconciliation covers the machine-readable replay
