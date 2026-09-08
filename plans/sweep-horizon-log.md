@@ -1,10 +1,12 @@
-# End-to-end trade-horizon sweep evidence
+# Shipped-tier diagonal sweep evidence
 
 The four measurement prerequisites in `plans/sweep-pinned-span.md`,
 `plans/sweep-slot-accounting.md`, `plans/sweep-admission.md`, and
 `plans/sweep-recency-half-life.md` were complete before this measurement. This
-log records the first end-to-end sweep over every shipped tier. No strategy
-constant, estimator, tier, or default changed.
+log records the preliminary shipped-tier diagonal sweep over every shipped
+tier, where the production surface enforces `H=S`. It is not the completed
+independent buy/sell sweep. No strategy constant, estimator, tier, or default
+changed.
 
 ## Method
 

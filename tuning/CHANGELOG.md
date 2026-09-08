@@ -19,6 +19,32 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-09-08 — NOT SHIPPED: independent buy/sell horizon matrix
+
+Trigger: the shipped-tier diagonal sweep could not distinguish the buy-window
+effect from the sell-window effect. An environment-gated driver therefore
+replayed all 36 independent combinations of `H,S ∈ {0.25,0.5,1.5,2,2.5,3}`
+over two equal, disjoint causal DB spans with `--universe prefilter --top-n
+200`, plus a matched top-volume control.
+
+Change: measurement infrastructure and evidence only; no estimator, scoring
+rule, tier, operator key, or default changed. The pooled causal winner was the
+off-diagonal `(H=3,S=2)` cell at 21,735 gp/slot-hr, computed as pooled P&L
+divided by pooled realized slot-hours. Span 1 instead selected `(3,2.5)` at
+21,906; span 2 selected `(3,2)` at 22,651. Every span's top eight cells stayed
+inside the same long-buy/medium-to-long-sell region (`H=2.5..3`, `S=1.5..3`).
+
+Decision: retain the 30-minute default. This is again not evidence in favor of
+30 minutes: `(0.25,0.25)` finished last / second-last in the two spans. The
+exact winning sell window did not replicate, the pooled top three were within
+1.4%, the exact leaders were off-diagonal, and the best tested diagonal
+(`2.5,2.5`) is not a shipped tier. Causal admission changed the span-1 leader
+relative to the matched top-volume control, reinforcing the decision not to
+promote one exact cell. Full matrices, rankings, hashes, commands, and caveats:
+`plans/sweep-horizon-matrix-log.md`.
+
+---
+
 ## 2026-09-01 — NOT SHIPPED: causal horizon sweep leaves the default unchanged
 
 Trigger: the four horizon-sweep prerequisites are complete: pinned decision
