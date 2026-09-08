@@ -168,6 +168,21 @@ and derives the FIFO flip log at read time. The Refresh button re-imports
 and re-fetches. If `web/dist` is missing, `flip web` still starts but
 serving `/` returns a 500 telling you to run `npm run build`.
 
+## Public flip shortlist
+
+The repository includes a build-free GitHub Pages site in `docs/`. It shows
+the model's current 240-minute (four-hour round-trip) shortlist at
+`https://zachjustice.github.io/osrs-trader/`. Each item links to its OSRS Wiki
+price chart. The displayed gold/hour figure is the theoretical after-tax unit
+margin multiplied by the item's full GE buy limit and divided by the four-hour
+buy-limit window; actual fills and returns can be lower.
+
+`.github/workflows/pages.yml` rebuilds the CLI, refreshes
+`docs/data/flips.json`, commits that file, and deploys `docs/` once an hour. It
+can also be run manually from the Actions tab. In the repository's **Settings
+→ Pages**, select **GitHub Actions** as the publishing source once; the workflow
+handles subsequent refreshes and deployments.
+
 ## Tests
 
 ```sh

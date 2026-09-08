@@ -2,6 +2,8 @@
 config.yaml
 data/
 data/snapshots/
+!docs/data/
+!docs/data/flips.json
 web/node_modules/
 web/dist/
 runelite-plugin/build/
