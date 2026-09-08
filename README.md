@@ -173,11 +173,11 @@ serving `/` returns a 500 telling you to run `npm run build`.
 The public, build-free site lives in the separate
 [`zachjustice/osrs-flips`](https://github.com/zachjustice/osrs-flips)
 repository and is published at <https://zachjustice.github.io/osrs-flips/>.
-It shows the model's current 240-minute (four-hour round-trip) shortlist, and
-each item links to its OSRS Wiki price chart. The displayed gold/hour figure is
-the theoretical after-tax unit margin multiplied by the item's full GE buy
-limit and divided by the four-hour buy-limit window; actual fills and returns
-can be lower.
+It shows the model's current flip recommendations, and each item links to its
+OSRS Wiki price chart. Estimated profit/hour is the model's expected profit
+divided by expected slot time. Max profit is the theoretical after-tax unit
+margin multiplied by the item's full GE buy limit; actual fills and returns can
+be lower.
 
 `.github/workflows/pages.yml` keeps the generator and model configuration in
 this private repository. At minute 17 each hour (or on manual dispatch), it

@@ -2,15 +2,21 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const BUY_LIMIT_WINDOW_HOURS = 4;
-
 export function buildPayload(run, updatedAt = new Date()) {
   if (!Array.isArray(run?.shortlist) || run.shortlist.length === 0) {
     throw new Error("refusing to replace the last good data with an empty shortlist");
   }
 
   const items = run.shortlist.map((row) => {
-    const required = ["item_id", "name", "buy_limit", "buy", "sell", "net_unit"];
+    const required = [
+      "item_id",
+      "name",
+      "buy_limit",
+      "buy",
+      "sell",
+      "net_unit",
+      "score",
+    ];
     for (const field of required) {
       if (row[field] === undefined || row[field] === null) {
         throw new Error(`shortlist row is missing ${field}`);
@@ -27,15 +33,14 @@ export function buildPayload(run, updatedAt = new Date()) {
       recommended_buy: row.buy,
       recommended_sell: row.sell,
       buy_limit: row.buy_limit,
-      gold_per_hour_at_limit: Math.round(
-        (row.net_unit * row.buy_limit) / BUY_LIMIT_WINDOW_HOURS,
-      ),
+      estimated_profit_per_hour: Math.round(row.score),
+      max_profit: Math.round(row.net_unit * row.buy_limit),
     };
   });
 
   items.sort(
     (a, b) =>
-      b.gold_per_hour_at_limit - a.gold_per_hour_at_limit ||
+      b.estimated_profit_per_hour - a.estimated_profit_per_hour ||
       a.name.localeCompare(b.name),
   );
 
@@ -44,7 +49,9 @@ export function buildPayload(run, updatedAt = new Date()) {
     horizon_minutes: 240,
     buy_window_hours: 2,
     sell_window_hours: 2,
-    calculation: "after-tax unit margin × GE buy limit ÷ 4 hours",
+    calculation:
+      "estimated profit/hour uses model expected profit ÷ expected slot time; " +
+      "max profit is after-tax unit margin × GE buy limit",
     items,
   };
 }

@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { buildPayload } from "./generate-pages-data.mjs";
 
-test("buildPayload calculates full-limit hourly profit and sorts descending", () => {
+test("buildPayload calculates both profit figures and sorts by estimated hourly profit", () => {
   const payload = buildPayload(
     {
       shortlist: [
@@ -14,6 +14,7 @@ test("buildPayload calculates full-limit hourly profit and sorts descending", ()
           buy: 50,
           sell: 60,
           net_unit: 8,
+          score: 200.4,
         },
         {
           item_id: 1,
@@ -22,6 +23,7 @@ test("buildPayload calculates full-limit hourly profit and sorts descending", ()
           buy: 10,
           sell: 12,
           net_unit: 2,
+          score: 500.6,
         },
       ],
     },
@@ -34,14 +36,17 @@ test("buildPayload calculates full-limit hourly profit and sorts descending", ()
   assert.equal(payload.sell_window_hours, 2);
   assert.equal(
     payload.calculation,
-    "after-tax unit margin × GE buy limit ÷ 4 hours",
+    "estimated profit/hour uses model expected profit ÷ expected slot time; " +
+      "max profit is after-tax unit margin × GE buy limit",
   );
   assert.deepEqual(
     payload.items.map((item) => item.name),
     ["First", "Second"],
   );
-  assert.equal(payload.items[0].gold_per_hour_at_limit, 500);
-  assert.equal(payload.items[1].gold_per_hour_at_limit, 200);
+  assert.equal(payload.items[0].estimated_profit_per_hour, 501);
+  assert.equal(payload.items[0].max_profit, 2_000);
+  assert.equal(payload.items[1].estimated_profit_per_hour, 200);
+  assert.equal(payload.items[1].max_profit, 800);
   assert.equal(
     payload.items[0].url,
     "https://prices.runescape.wiki/osrs/item/1",
@@ -68,6 +73,7 @@ test("buildPayload rejects incomplete or invalid shortlist rows", () => {
             buy: 1,
             sell: 2,
             net_unit: 1,
+            score: 1,
           },
         ],
       }),
