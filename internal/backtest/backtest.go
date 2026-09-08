@@ -50,8 +50,8 @@
 // No lookahead within a cycle: Evaluate fits levels only on data before the
 // cycle start (now=t0), and SimulateFlip only walks buckets strictly after
 // t0 (its own windowing). Deliberately simpler than the live pipeline in
-// one respect: no staleness/divergence checks, since those need a live
-// /latest snapshot that has no historical equivalent to replay against.
+// one respect: no staleness check, since that needs a live /latest snapshot
+// that has no historical equivalent to replay against.
 package backtest
 
 import (

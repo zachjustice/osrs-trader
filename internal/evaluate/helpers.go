@@ -119,24 +119,6 @@ func cleanLevel(sClean series.MarketSeries, now, q float64, side series.Side) *f
 	return &v
 }
 
-// rawQuantile is the reference's unweighted volume-weighted quantile on a
-// cleaned side (vw_quantile(prices, vols, q), no recency) — used for the
-// divergence band. Returns 0.0 if the side has no observed buckets,
-// matching the reference.
-func rawQuantile(sClean series.MarketSeries, side series.Side, q float64) float64 {
-	ts := sClean.Ts()
-	var price, vol []float64
-	if side == series.Bid {
-		price, vol, _ = observed(sClean.Bid(), sClean.BidVol(), ts)
-	} else {
-		price, vol, _ = observed(sClean.Ask(), sClean.AskVol(), ts)
-	}
-	if len(price) == 0 {
-		return 0.0
-	}
-	return estimators.VWQuantile(price, vol, q)
-}
-
 // coverage is the reference's _coverage: observed buckets / expected
 // buckets over the lookback window. The dense grid may be shorter than the
 // full lookback (the item's data starts partway in), so the denominator is
@@ -276,11 +258,6 @@ func floatDetail(v float64) string {
 // floatDetail's forced trailing ".0" for integer-valued floats.
 func floatDetailG(v float64) string {
 	return strconv.FormatFloat(v, 'g', -1, 64)
-}
-
-// tupleDetail renders a 2-tuple of floats as "(a, b)".
-func tupleDetail(a, b float64) string {
-	return "(" + floatDetail(a) + ", " + floatDetail(b) + ")"
 }
 
 // commaInt formats an int64 with thousands separators (e.g. "1,234,567").

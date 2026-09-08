@@ -170,7 +170,15 @@ const DefaultConfigPath = "config.yaml"
 // documented follow-up -- but it means a 30-tier fill rate and a
 // 480-tier fill rate are not the same measurement either, which is why
 // `flip grade` now groups by tier as well as by semantics.
-const cliSemantics = 13
+//
+// 13 -> 14: /latest price divergence no longer rejects an otherwise valid
+// quote. Suggested levels already come from cleaned, recency-weighted
+// historical volume quantiles; a single last trade is too noisy to veto
+// those estimates. /latest timestamps still gate staleness and its prices
+// remain available as informational insta-buy/insta-sell values. The
+// journaled column meanings are unchanged, but the admitted population can
+// grow, so post-change rows need their own calibration stratum.
+const cliSemantics = 14
 
 // commonFlags is the --config/--gold/--slots/--members(/--no-members)
 // quartet shared by `run` and `explain`.

@@ -3173,10 +3173,6 @@
         {
           "name": "drift_guard",
           "passed": true
-        },
-        {
-          "name": "divergence",
-          "passed": true
         }
       ],
       "rejected": "expected_fill",
@@ -6233,10 +6229,6 @@
         },
         {
           "name": "drift_guard",
-          "passed": true
-        },
-        {
-          "name": "divergence",
           "passed": true
         }
       ],
@@ -9295,10 +9287,6 @@
         {
           "name": "drift_guard",
           "passed": true
-        },
-        {
-          "name": "divergence",
-          "passed": false
         }
       ],
       "rejected": "min_profit",
@@ -21557,10 +21545,6 @@
         },
         {
           "name": "drift_guard",
-          "passed": true
-        },
-        {
-          "name": "divergence",
           "passed": true
         }
       ],

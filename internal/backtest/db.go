@@ -12,8 +12,8 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/wiki"
 )
 
-const dbNote = "Note: 5m-bucket replay from collected data (no staleness/divergence " +
-	"checks); 1h series synthesized from the same 5m data. Calibration check, not a P&L forecast."
+const dbNote = "Note: 5m-bucket replay from collected data (no staleness check); " +
+	"1h series synthesized from the same 5m data. Calibration check, not a P&L forecast."
 
 // aggregate1h rolls 5m buckets up into 1h buckets (VWAP per side, summed
 // volume) via series.VWAPHour with fallbackMean=false: an hour whose

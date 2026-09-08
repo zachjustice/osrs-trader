@@ -19,6 +19,42 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-09-08 — SHIPPED: remove the `/latest` divergence gate
+
+Trigger: feedback 2026-09-08. A single most-recent buy or sell trade can be
+an outlier, but the divergence gate let that one print veto levels fitted from
+hours of cleaned history. The current default-tier grade baseline (semantics
+13, 30m) has 7,961 scored suggestions: buy touch predicted 71.8% vs realized
+65.6%, sell touch predicted 95.6% vs realized 76.5%, expected profit 22.90M vs
+realized 52.57M. Those rows cannot grade the rejected population; semantics 14
+separates the newly admitted items so their outcomes can be measured directly.
+
+Change: delete the `divergence` evaluation check and its Q05/Q95 helper. Quote
+prices remain the cleaned, recency-weighted 24h volume quantiles; `/latest`
+prices remain informational and its timestamps still drive `staleness`. No
+operator key or replacement last-price threshold was added. Semantics 13 → 14
+because the eligible population changes even though journal column meanings do
+not.
+
+Validation: `go vet ./...`, `go test ./internal/...`, and the full e2e suite
+pass. A new evaluation test replaces normal `/latest` prices with 1 and 1B gp
+and proves the quote and check table are identical while the informational
+values are preserved. On the frozen seeded e2e market, the prefilter stays at
+29 items and the evaluate-pass set grows 9 → 11: Fire rune and Chaos rune enter
+on their existing historical quotes, filling the 10-row shortlist and
+displacing Yew logs; every common row's buy, sell, qty, and score is unchanged.
+The DB replay is an exact numeric no-op, as expected because it never had a live
+snapshot: 3,128 cycles, 7,230.54 gp/cycle, 4,673.04 gp/slot-hr, buy touch
+75.09%, sell touch 82.48%, and 22.62M total both before and after. Guardrails
+are unchanged: Wizard boots still rejects at `half_life`, Verac's armour set at
+`staleness`, and Topaz ring at `volume_concentration`.
+
+Watch: grade semantics-14 rows separately once their horizons mature. In
+particular, compare the newly admitted items' fill and profit with semantics 13;
+do not infer improvement from the larger shortlist alone.
+
+---
+
 ## 2026-09-08 — NOT SHIPPED: independent buy/sell horizon matrix
 
 Trigger: the shipped-tier diagonal sweep could not distinguish the buy-window

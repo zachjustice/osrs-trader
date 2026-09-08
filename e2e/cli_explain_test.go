@@ -65,12 +65,10 @@ func TestExplainByIDAndByNameAgree(t *testing.T) {
 // one, and naming it first is what tells the operator which problem they
 // actually have (plans/order-size-time.md, phase 3).
 //
-// Fire rune (id 554) at the default config fails both `min_profit` (its
-// cycle profit doesn't clear the 50,000 default floor) and `divergence`
-// (the fixture's canned /latest sits right at its Q95 band edge) --
-// verified once by hand and pinned here, so this item exercises the full
-// check list AND proves `rejected` picks the first failure (min_profit),
-// not the last (divergence).
+// Fire rune (id 554) at the default config fails `min_profit` because its
+// cycle profit does not clear the 50,000 default floor. The fixture still
+// supplies /latest data, but those prices are informational and do not add
+// another rejection check.
 func TestExplainCheckOrder(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
@@ -85,7 +83,7 @@ func TestExplainCheckOrder(t *testing.T) {
 	wantOrder := []string{
 		"coverage", "staleness", "volume_concentration",
 		"mean_reversion", "half_life",
-		"positive_net", "liquidity", "min_qty", "expected_fill", "min_profit", "drift_guard", "divergence",
+		"positive_net", "liquidity", "min_qty", "expected_fill", "min_profit", "drift_guard",
 	}
 	if len(ev.Checks) != len(wantOrder) {
 		t.Fatalf("expected %d checks, got %d: %+v", len(wantOrder), len(ev.Checks), ev.Checks)
@@ -99,9 +97,6 @@ func TestExplainCheckOrder(t *testing.T) {
 	if ev.Rejected == nil {
 		t.Fatal("expected Fire rune to be rejected at the default config")
 	}
-	// min_profit must come first among the failing checks in this item's
-	// case (it fails both min_profit and divergence) -- `rejected` names the
-	// FIRST failure in check order, not any failure.
 	if *ev.Rejected != "min_profit" {
 		t.Errorf("rejected: got %q, want %q (the first failing check in evaluate()'s order)", *ev.Rejected, "min_profit")
 	}

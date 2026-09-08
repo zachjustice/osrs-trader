@@ -566,19 +566,6 @@ func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 				fmt.Sprintf("drift %+.1f gp/horizon vs %.1f threshold", *drift, threshold))
 		}
 
-		// -- divergence: /latest inside the 24h [Q05, Q95] band --
-		if latest != nil && latest.Low != nil && *latest.Low != 0 && latest.High != nil && *latest.High != 0 {
-			loLo := rawQuantile(s5mClean, series.Bid, 0.05)
-			loHi := rawQuantile(s5mClean, series.Bid, 0.95)
-			hiLo := rawQuantile(s5mClean, series.Ask, 0.05)
-			hiHi := rawQuantile(s5mClean, series.Ask, 0.95)
-			low := float64(*latest.Low)
-			high := float64(*latest.High)
-			ok := loLo <= low && low <= loHi && hiLo <= high && high <= hiHi
-			add("divergence", ok,
-				fmt.Sprintf("latest low=%d in %s, high=%d in %s",
-					*latest.Low, tupleDetail(loLo, loHi), *latest.High, tupleDetail(hiLo, hiHi)))
-		}
 	}
 
 	var latestHigh, latestLow *int64
