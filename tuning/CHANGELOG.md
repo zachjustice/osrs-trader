@@ -19,6 +19,87 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-09-08 — NOT SHIPPED: independent buy/sell horizon matrix
+
+Trigger: the shipped-tier diagonal sweep could not distinguish the buy-window
+effect from the sell-window effect. An environment-gated driver therefore
+replayed all 36 independent combinations of `H,S ∈ {0.25,0.5,1.5,2,2.5,3}`
+over two equal, disjoint causal DB spans with `--universe prefilter --top-n
+200`, plus a matched top-volume control.
+
+Change: measurement infrastructure and evidence only; no estimator, scoring
+rule, tier, operator key, or default changed. The pooled causal winner was the
+off-diagonal `(H=3,S=2)` cell at 21,735 gp/slot-hr, computed as pooled P&L
+divided by pooled realized slot-hours. Span 1 instead selected `(3,2.5)` at
+21,906; span 2 selected `(3,2)` at 22,651. Every span's top eight cells stayed
+inside the same long-buy/medium-to-long-sell region (`H=2.5..3`, `S=1.5..3`).
+
+Decision: retain the 30-minute default. This is again not evidence in favor of
+30 minutes: `(0.25,0.25)` finished last / second-last in the two spans. The
+exact winning sell window did not replicate, the pooled top three were within
+1.4%, the exact leaders were off-diagonal, and the best tested diagonal
+(`2.5,2.5`) is not a shipped tier. Causal admission changed the span-1 leader
+relative to the matched top-volume control, reinforcing the decision not to
+promote one exact cell. Full matrices, rankings, hashes, commands, and caveats:
+`plans/sweep-horizon-matrix-log.md`.
+
+---
+
+## 2026-09-01 — NOT SHIPPED: causal horizon sweep leaves the default unchanged
+
+Trigger: the four horizon-sweep prerequisites are complete: pinned decision
+spans, realized slot-hour accounting, causal historical admission, and the
+recency-half-life audit with coupling retained.
+
+Change: no strategy change. All shipped tiers (30 / 60 / 240 / 480 minutes)
+were replayed with `--source db --universe prefilter --top-n 200` over two
+equal 228-hour decision spans separated by the widest arm's full eight-hour
+outcome span. Within each span every arm shared the same start, end, decision
+cap, 229-epoch admission schedule, schedule hash, and union (260 / 265 items).
+
+Validation: causal gp/slot-hr was 1,584 / 4,714 / 16,437 / 18,837 in span 1
+and 2,258 / 5,190 / 17,923 / 16,633 in span 2. The tier order therefore moved
+from `480 > 240 > 60 > 30` to `240 > 480 > 60 > 30`. Pooled P&L divided by
+pooled realized slot-hours was 1,940 / 4,961 / 17,188 / 17,719, restoring
+`480 > 240 > 60 > 30` but leaving only a 3.1% gap between the top two.
+Matched top-volume controls ranked `480 > 240 > 60 > 30` in both spans, so
+causal admission changed the top-tier ranking in span 2 even though it did
+not change the pooled order.
+
+Decision: keep the 30-minute default. This is not evidence that 30 is best—it
+finished last in both causal spans. The two independent periods split the
+240/480 winner 1-1, so replacing the default would require choosing a long
+tier from unstable evidence. The replay's measured over-deployment limitation
+remains documented and is not treated as a blocker. Full commands, hashes,
+tables, and caveats: `plans/sweep-horizon-log.md`.
+
+---
+
+## 2026-09-01 — NOT SHIPPED: recency half-life floor measured, evidence mixed
+
+Trigger: `plans/sweep-recency-half-life.md`. The short trade tiers also used
+their 0.25h/0.5h fill windows as the estimators' recency half-lives, so a
+horizon comparison could not distinguish a bad deadline from Wilson shrinkage
+caused by a tiny effective sample.
+
+Change: no strategy change. The experiment-only `Window`/panel seam already
+landed in `61f3d27`; this entry adds a reproducible 2x5 panel driver and records
+the measurement over three disjoint temporal folds.
+
+Validation: at the 0.25h window, a 1.5h recency half-life improved pooled
+gp/slot-hr 5,454 -> 7,626 (+2,173, +39.8%) and was positive in all three folds.
+At the 0.5h window it improved 12,995 -> 13,888 (+894, +6.9%), but the fold
+deltas were -185 / +186 / +2,010 gp/slot-hr. A 24h half-life won all three
+0.5h folds but lost one 0.25h fold, so no single value behaved like a measured
+market constant. Topaz ring and Wizard boots were absent from the journal
+candidate panel; one Verac's row was rejected in every arm.
+
+Decision: keep the shipped coupling. The 1.5h floor remains the only serious
+candidate, but it did not clear the plan's strict cross-fold and guardrail gate.
+Full method and tables: `plans/sweep-recency-half-life-log.md`.
+
+---
+
 ## 2026-08-29 — SHIPPED: trade-horizon tiers; default operating point moves 180 → 30
 
 Trigger: feature request, not a calibration finding. The tool priced every
@@ -1935,3 +2016,88 @@ re-tune of this one.
   timestamped buy fills, rolling four-hour limit accounting, ranked resource
   allocation, period bounds, and deterministic per-item P&L in JSON.
 - The RuneLite API client stamps each decision request with a UUID.
+
+# 2026-08-30 — the backtest now charges realized slot occupancy
+
+Trigger: `plans/sweep-slot-accounting.md`. `flip backtest` charged a cycle
+for its buy window and nothing else — the decision grid advances by
+`horizonS` alone and `GPPerHour` divides by `cfg.HorizonHours` — so
+`sell_window_hours` appeared in no cost anywhere. Lengthening the sell
+window bought P&L at a price of zero, which makes any horizon sweep read
+off this harness untrustworthy.
+
+Change, additive only. `estimators.RealizedSlotHours` +
+`Outcome.RealizedSlotHours` now hold the one rule for how long a trade tied
+up a slot: the buy leg to order completion (or the whole horizon if it did
+not complete), then the sell leg to position completion (or the whole sell
+window). The rule is three-state on the buy side — a buy that never touched
+frees its slot at the horizon and has NO sell leg, while one that touched
+but did not complete still holds a slot through the sell window for the
+partial position. `internal/backtest` accumulates it into two new `Result`
+fields, `SlotHours` and `GPPerSlotH`, printed beside the existing summary
+line and emitted in `--json`. `panel.realizedSlotHours` — which already had
+this rule, and whose doc comment carries the evidence for it — became a
+pass-through onto the shared function, which is what stops the two
+harnesses drifting.
+
+**No strategy code changed.** `Quote.SlotHours`, the PREDICTED occupancy
+with its deliberate asymmetry, is untouched, and nothing here is an argument
+for charging `SellH`. Semantics unchanged.
+
+Validation: `go vet` clean, `go test ./internal/...` and the e2e suite
+green. The backtest no-op holds exactly — on a pinned run
+(`--source db --end-ts 1788110100 --start-ts 1787500000`) the JSON gains
+exactly `slot_hours` and `gp_per_slot_h` and every pre-existing field is
+bit-identical, including `GPPerHour` 29920.840236686392 and the 64-item
+list. The panel no-op holds exactly too: all three artefact files
+byte-identical, so `plans/sell-leg-fill-log.md`'s baselines remain valid.
+
+### The sweep the metric was built for, and what it actually said
+
+The plan predicted `GPPerHour` would climb with the sell window while
+`GPPerSlotH` would not, and said plainly that if both climbed the premise
+was wrong and that should be recorded here rather than shipping a metric
+nobody needed. So, recorded: **on the rank test the prediction failed.**
+With `H = 1h` fixed, `S` swept over {0.5, 1, 2, 4} on one pinned span
+(164 identical cycles, same universe of 75), both metrics rank the arms
+`4 > 2 > 1 > 0.5` and not one arm moves a position.
+
+The magnitudes are where the effect turned out to live:
+
+| step | gp/hour | gp/slot-hr |
+| --- | --- | --- |
+| S 0.5 -> 1 | +44.8% | +41.9% |
+| S 1 -> 2 | +25.8% | +3.3% |
+| S 2 -> 4 | +22.3% | +1.2% |
+| S 0.5 -> 4 | +122.7% | +48.4% |
+
+Past `S = 1`, about 95% of the apparent gain is bought with slot time the
+old denominator did not charge. `RealSellTouch` rises 0.853 -> 0.960 and
+`MeanSellFrac` 0.694 -> 0.934 across the sweep — the extra chances a longer
+sell window buys — while `SlotHours` rises 987 -> 1482, the charge for them.
+The metric was kept because it changes the CONCLUSION ("longer is
+monotonically much better" becomes "S = 1 captures nearly all of it") even
+without changing the ordering, and because this sweep pins `H`, which is the
+case most favourable to `GPPerHour`; the cross-horizon comparability that is
+`GPPerSlotH`'s actual claim is not exercised by it at all.
+
+Two things a future sweep must not forget. `MeanBuyFrac` FALLS with `S`
+(0.726 -> 0.645) because `S` reaches order sizing via `Quote.sellLegHours`
+and `RoundTrip`, so an opposite-sign effect is still inside these numbers —
+`gp/slot-hr` is a fairer denominator, not a controlled experiment. And
+`GPPerHour / GPPerSlotH` on the default-tier run is 11.37, which is the
+replay's mean CONCURRENTLY occupied slot count against a configured
+`n_slots: 8`: cycles redeploy every `H` whether or not the last cycle's
+trades are done, so `SlotHours` is a sum over deployed trades and is not a
+wall-clock quantity. Fixing that is a persistent-portfolio simulator, still
+out of scope.
+
+Also noted: the sweep needed a new env-gated in-process driver
+(`internal/backtest/sweep_sellwindow_test.go`, gated on `SWEEP_SLOT_OUT`,
+skips in a normal test run) because the shipped surface cannot express it.
+`config.tierWindows` splits a tier 50/50, so `--horizon` can only produce
+`S == H`, and `horizon_hours`/`sell_window_hours` are in `RemovedKeys`.
+Three of the four arms are configurations no operator can run. That is not
+a case for re-opening the operator surface, but it is why the driver exists.
+
+Evidence: `plans/sweep-slot-accounting-log.md`.

@@ -7,7 +7,7 @@ import (
 )
 
 // TouchWithin estimates P(a passive offer at level on side is touched
-// within windowH), recency-weighted, censor-safe.
+// within win.H), recency-weighted, censor-safe.
 //
 // It reproduces the reference's window_touch_fraction (the fraction of
 // censor-safe start-grid points whose forward window touches level) paired
@@ -24,8 +24,8 @@ import (
 // callers (and the brute-force fixture test) want exactly that; the two
 // share one body, so the wait estimate can never be derived from a
 // different start population than the probability.
-func TouchWithin(s series.MarketSeries, side series.Side, level, windowH, now float64) (Estimate, error) {
-	r, err := TouchStats(s, side, level, windowH, now)
+func TouchWithin(s series.MarketSeries, side series.Side, level float64, win Window, now float64) (Estimate, error) {
+	r, err := TouchStats(s, side, level, win, now)
 	return r.Est, err
 }
 
@@ -44,8 +44,8 @@ func TouchWithin(s series.MarketSeries, side series.Side, level, windowH, now fl
 // until the first unit" and "how long until the LAST unit" be answers
 // about the same set of historical moments rather than three estimates
 // that happen to be near each other.
-func TouchStats(s series.MarketSeries, side series.Side, level, windowH, now float64) (TouchResult, error) {
-	g, err := newStartGrid(s, side, level, windowH, now)
+func TouchStats(s series.MarketSeries, side series.Side, level float64, win Window, now float64) (TouchResult, error) {
+	g, err := newStartGrid(s, side, level, win, now)
 	if err != nil {
 		return TouchResult{}, err
 	}
@@ -61,8 +61,8 @@ func TouchStats(s series.MarketSeries, side series.Side, level, windowH, now flo
 // As with TouchStats, touches use raw buckets with volume >= 1. Starts with
 // no observed price on the relevant side have no usable centre and are
 // excluded rather than treated as a zero-price market.
-func RelativeTouchStats(s series.MarketSeries, side series.Side, level, windowH, now float64) (TouchResult, error) {
-	w := windowBuckets(windowH, s.BucketS)
+func RelativeTouchStats(s series.MarketSeries, side series.Side, level float64, win Window, now float64) (TouchResult, error) {
+	w := windowBuckets(win.H, s.BucketS)
 	n := s.Len()
 	if n <= w {
 		return TouchResult{Est: Estimate{0, 0}}, nil
@@ -146,7 +146,7 @@ func RelativeTouchStats(s series.MarketSeries, side series.Side, level, windowH,
 	if len(startTs) == 0 {
 		return TouchResult{Est: Estimate{0, 0}}, nil
 	}
-	wStarts := decay(startTs, now, windowH)
+	wStarts := decay(startTs, now, win.HalfLifeH)
 	var denom, num float64
 	for i, weight := range wStarts {
 		denom += weight
@@ -160,7 +160,7 @@ func RelativeTouchStats(s series.MarketSeries, side series.Side, level, windowH,
 	if denom > 0 {
 		p = num / denom
 	}
-	nEff := overlapCapped(wStarts, spanHoursOf(startTs), windowH)
+	nEff := overlapCapped(wStarts, spanHoursOf(startTs), win.H)
 	var waitH *float64
 	if len(hitWaits) > 0 {
 		v := weightedMedian(hitWaits, hitW)
@@ -176,12 +176,12 @@ func RelativeTouchStats(s series.MarketSeries, side series.Side, level, windowH,
 // It reproduces the reference's round_trip_fraction / expected_hold_hours:
 // the conditioning set is censor-safe RAW bid buckets (vol >= 1) with bid <=
 // buy; the outcome is any ask bucket (vol >= 1) with ask >= sell in the
-// forward sell window. buyWindowH is accepted for signature symmetry with
+// forward sell window. buyWin is accepted for signature symmetry with
 // SimulateFlip and is not used in the conditional — the reference scores the
 // sell-touch conditional over the sell window off each bid touch, not off a
 // separate buy window.
-func RoundTrip(s series.MarketSeries, buy, sell int, buyWindowH, sellWindowH, now float64) RoundTripResult {
-	_ = buyWindowH // symmetry with SimulateFlip; unused (matches the reference)
+func RoundTrip(s series.MarketSeries, buy, sell int, buyWin, sellWin Window, now float64) RoundTripResult {
+	_ = buyWin // symmetry with SimulateFlip; unused (matches the reference)
 
 	// The conditioning population is built by newSellConditioning (fill.go),
 	// the SAME builder SellFillCurve reads. That sharing is the point: this
@@ -191,7 +191,7 @@ func RoundTrip(s series.MarketSeries, buy, sell int, buyWindowH, sellWindowH, no
 	// each other. TestSellFillCurveSharesRoundTripConditioning pins it, and
 	// testdata/round_trip.json staying green across the extraction is the
 	// proof that pulling the builder out moved no number here.
-	c := newSellConditioning(s, buy, sellWindowH, now)
+	c := newSellConditioning(s, buy, sellWin, now)
 	if c.empty {
 		return RoundTripResult{Estimate{0, 0}, nil, 0}
 	}
@@ -248,7 +248,7 @@ func RoundTrip(s series.MarketSeries, buy, sell int, buyWindowH, sellWindowH, no
 		p = num / denom
 	}
 	spanH := spanHoursOf(condTs)
-	nEff := overlapCapped(condW, spanH, sellWindowH)
+	nEff := overlapCapped(condW, spanH, sellWin.H)
 
 	var holdH *float64
 	if len(holds) > 0 {

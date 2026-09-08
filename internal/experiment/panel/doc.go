@@ -32,12 +32,16 @@
 //     estimators.SimulateFlip, the same fill event evaluate, backtest and
 //     grade all use, so "what we predicted" and "what we check it against"
 //     cannot drift apart.
-//   - A pinned end timestamp. Both databases are LIVE — a collector
+//   - A pinned outcome boundary. Both databases are LIVE — a collector
 //     appends 5m buckets and the web scheduler journals runs while an
-//     analysis runs. Build and LoadTicks therefore require an explicit
-//     end_ts. This is not fussiness: two unpinned builds an hour apart
-//     moved a control result by 9% and flipped an experiment's primary
-//     metric in two of three windows.
+//     analysis runs. LoadTicks filters ticks by outcome window closure, so
+//     both endTS and outcomeSpanH (the outcome window width in hours) must be
+//     pinned. These are facts about the COMPARISON, not the configuration
+//     being compared: a parameter sweep passes the widest arm's span for every
+//     arm so all arms share one tick set; a single-configuration caller passes
+//     its own. This is not fussiness: two unpinned builds an hour apart moved
+//     a control result by 9% and flipped an experiment's primary metric in
+//     two of three windows.
 //
 // A note on reading results, learned the same way. Report ABSOLUTE
 // gp/slot-hr differences alongside percentages. A window where the control

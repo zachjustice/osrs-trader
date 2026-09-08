@@ -185,20 +185,25 @@ type Tick struct {
 //
 // The journal supplies ONLY the (run, item) pairs. Its stored p_buy/p_sell
 // columns are deliberately not read — see the package doc comment.
-// endTS caps the panel: only ticks whose ENTIRE outcome window
-// (runTS + horizon + sell_window) closed at or before endTS are returned.
-// Pass 0 for "no cap".
 //
-// The cap exists because market.db and journal.db are live: a collector is
-// appending 5m buckets and the web scheduler is journaling runs while an
-// experiment is being analysed. Without pinning, two builds of "the same"
-// panel differ at the recent end — newly arrived buckets flip
-// still-uncovered candidates from unlabelled to labelled and shift the
-// newest evaluation window. That is not a small effect: it moved a
-// window-3 control result by 9% between two builds an hour apart. Any
-// number meant to be compared against another must come from a panel built
-// with the same cap.
-func LoadTicks(cfg *config.Config, minSemantics int64, minCandidates int, endTS int64) ([]Tick, error) {
+// outcomeSpanH is the outcome window width in hours (typically
+// cfg.HorizonHours + cfg.SellWindowHours). endTS caps the panel: only ticks
+// whose ENTIRE outcome window (runTS + outcomeSpanH) closed at or before
+// endTS are returned. Pass endTS=0 for "no cap".
+//
+// outcomeSpanH is a fact about the COMPARISON, not about the configuration
+// being compared: a parameter sweep passes the widest arm's span for every
+// arm, so all arms share one tick set; a single-configuration caller passes
+// its own and nothing changes. The cap exists because market.db and
+// journal.db are live: a collector is appending 5m buckets and the web
+// scheduler is journaling runs while an experiment is being analysed.
+// Without pinning, two builds of "the same" panel differ at the recent end —
+// newly arrived buckets flip still-uncovered candidates from unlabelled to
+// labelled and shift the newest evaluation window. That is not a small
+// effect: it moved a window-3 control result by 9% between two builds an
+// hour apart. Any number meant to be compared against another must come from
+// a panel built with the same cap.
+func LoadTicks(cfg *config.Config, minSemantics int64, minCandidates int, outcomeSpanH float64, endTS int64) ([]Tick, error) {
 	j, err := journal.Open(cfg.JournalPath)
 	if err != nil {
 		return nil, err
@@ -220,7 +225,7 @@ func LoadTicks(cfg *config.Config, minSemantics int64, minCandidates int, endTS 
 	}
 	cutoff := int64(math.MaxInt64)
 	if endTS > 0 {
-		cutoff = endTS - int64((cfg.HorizonHours+cfg.SellWindowHours)*3600)
+		cutoff = endTS - int64(outcomeSpanH*3600)
 	}
 	byRun := map[int64][]int64{}
 	for _, s := range sugs {
@@ -242,6 +247,50 @@ func LoadTicks(cfg *config.Config, minSemantics int64, minCandidates int, endTS 
 	return out, nil
 }
 
+// BuildOptions selects which evaluator builds the panel's control column.
+//
+// The ZERO VALUE IS THE SHIPPED CONTROL -- evaluate.Evaluate itself, with
+// each leg's recency half-life coupled to its window -- and that must stay
+// true. Every number in tuning/CHANGELOG.md that came off this harness was
+// measured against it, so a zero value that quietly meant something else
+// would silently invalidate the record rather than fail.
+//
+// Only the RECENCY half-life is settable, per leg, in hours. nil means
+// "leave this leg coupled to its cfg window". A non-nil value <= 0 means no
+// recency weighting at all, which is a legitimate arm and is not rejected.
+//
+// The WINDOWS are deliberately not settable here. LoadTicks' outcome span,
+// labelSample's SimulateFlip windows and the slot accounting each derive
+// their windows from cfg independently, and a quote scored over one window
+// whose label was simulated over another measures nothing. Sweeping a
+// window means sweeping cfg, one panel build per cell.
+//
+// It is read-only and copied by value into Build's workers, so it is safe
+// under the per-tick fan-out.
+type BuildOptions struct {
+	BuyRecencyHalfLifeH  *float64
+	SellRecencyHalfLifeH *float64
+}
+
+// control runs the evaluator these options select. With both legs unset it
+// calls evaluate.Evaluate directly rather than reconstructing an equivalent
+// through the half-life seam, so the default arm cannot drift away from the
+// shipped path even by a rounding.
+func (o BuildOptions) control(meta evaluate.ItemMeta, s5m, s1h series.MarketSeries, cfg *config.Config, now float64) evaluate.Evaluation {
+	if o.BuyRecencyHalfLifeH == nil && o.SellRecencyHalfLifeH == nil {
+		return evaluate.Evaluate(meta, s5m, s1h, nil, cfg, now)
+	}
+	buyHL := cfg.HorizonHours
+	if o.BuyRecencyHalfLifeH != nil {
+		buyHL = *o.BuyRecencyHalfLifeH
+	}
+	sellHL := cfg.SellWindowHours
+	if o.SellRecencyHalfLifeH != nil {
+		sellHL = *o.SellRecencyHalfLifeH
+	}
+	return evaluate.EvaluateRecencyHalfLife(meta, s5m, s1h, nil, cfg, now, buyHL, sellHL)
+}
+
 // Build produces one Sample per (tick, candidate) pair.
 //
 // For each pair it reconstructs the market as of the tick from market.db,
@@ -253,9 +302,11 @@ func LoadTicks(cfg *config.Config, minSemantics int64, minCandidates int, endTS 
 // (ts + 3600 <= tick). The hour bucket a tick falls inside is a rollup of
 // 5m buckets on both sides of the tick, so admitting it would feed the
 // evaluator data from after the moment it is supposed to be deciding at.
-// endTS must match the value passed to LoadTicks: it bounds the market
-// data loaded, so a rebuild sees exactly the buckets the first build saw.
-func Build(ctx context.Context, cfg *config.Config, ticks []Tick, endTS int64, progress func(done, total int)) ([]Sample, error) {
+// endTS and the ticks (from LoadTicks) must be consistent: endTS bounds the
+// market data loaded, and the outcomeSpanH passed to LoadTicks determines
+// which ticks are included. Both must match the comparison's pinned outcome
+// boundary, so a rebuild sees exactly the buckets the first build saw.
+func Build(ctx context.Context, cfg *config.Config, ticks []Tick, endTS int64, opts BuildOptions, progress func(done, total int)) ([]Sample, error) {
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return nil, err
@@ -336,7 +387,7 @@ func Build(ctx context.Context, cfg *config.Config, ticks []Tick, endTS int64, p
 				if ti >= len(ticks) {
 					return
 				}
-				perTick[ti] = buildTick(ticks[ti], items, cfg, lookbackS, horizonS, sellWindowS)
+				perTick[ti] = buildTick(ticks[ti], items, cfg, opts, lookbackS, horizonS, sellWindowS)
 				if progress != nil {
 					progress(int(atomic.AddInt64(&done, 1)), len(ticks))
 				}
@@ -355,7 +406,7 @@ func Build(ctx context.Context, cfg *config.Config, ticks []Tick, endTS int64, p
 // buildTick evaluates every candidate at one tick. It is pure with respect
 // to the shared inputs: items' series are immutable (series.MarketSeries
 // hands out copies), so concurrent ticks cannot interfere.
-func buildTick(tick Tick, items map[int64]*itemData, cfg *config.Config, lookbackS, horizonS, sellWindowS int64) []Sample {
+func buildTick(tick Tick, items map[int64]*itemData, cfg *config.Config, opts BuildOptions, lookbackS, horizonS, sellWindowS int64) []Sample {
 	t0 := tick.RunTS
 	out := make([]Sample, 0, len(tick.ItemIDs))
 	for _, id := range tick.ItemIDs {
@@ -371,7 +422,7 @@ func buildTick(tick Tick, items map[int64]*itemData, cfg *config.Config, lookbac
 			continue
 		}
 
-		ev := evaluate.Evaluate(it.meta, hist5m, hist1h, nil, cfg, float64(t0))
+		ev := opts.control(it.meta, hist5m, hist1h, cfg, float64(t0))
 		if ev.Best == nil {
 			continue
 		}

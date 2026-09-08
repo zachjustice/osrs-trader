@@ -105,6 +105,13 @@ func SizeQty(s series.MarketSeries, curve *estimators.FillCurve, sellCurve *esti
 	if totalBuckets < 1 {
 		totalBuckets = 1
 	}
+	// windowH stays a bare float here, deliberately: it is a DEADLINE and
+	// only a deadline -- how many 5m buckets of flow the buy window
+	// spans. Nothing in this function calls estimators.decay, so it has
+	// no recency half-life to carry; the recency weighting below is
+	// VolumeHalfLifeH's job and is already independent of the window. An
+	// estimators.Window here would only invite a caller to think it moved
+	// the weighting.
 	bucketsInHorizon := windowH / Bucket5mHours
 	// Volume flow and its grid normalizer share VolumeHalfLifeH: both
 	// weight per-bucket volume over the buy window, not the 1h price

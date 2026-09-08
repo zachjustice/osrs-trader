@@ -54,8 +54,9 @@ type startGrid struct {
 	startTs []float64
 	// hit[j] reports whether start lo+j touched level inside its window.
 	hit []bool
-	// weights is the recency weight of each start, half-life = the window
-	// length (internal; matches the reference's start-grid weighting).
+	// weights is the recency weight of each start, half-life =
+	// Window.HalfLifeH (internal; matches the reference's start-grid
+	// weighting, whose half-life was the window length itself).
 	weights []float64
 	// empty is true when no usable start population exists at all.
 	empty bool
@@ -66,10 +67,10 @@ type startGrid struct {
 // span) yields a grid with empty set, not an error — the callers all
 // answer "no evidence" for that case, and only an unrecognized side is a
 // real error.
-func newStartGrid(s series.MarketSeries, side series.Side, level, windowH, now float64) (*startGrid, error) {
+func newStartGrid(s series.MarketSeries, side series.Side, level float64, win Window, now float64) (*startGrid, error) {
 	g := &startGrid{
 		side: side, level: level,
-		w:       windowBuckets(windowH, s.BucketS),
+		w:       windowBuckets(win.H, s.BucketS),
 		bucketH: float64(s.BucketS) / 3600.0,
 		empty:   true,
 	}
@@ -147,7 +148,7 @@ func newStartGrid(s series.MarketSeries, side series.Side, level, windowH, now f
 		g.hit[k-g.lo] = hit
 		g.startTs[k-g.lo] = float64(s.Start + int64(k)*s.BucketS)
 	}
-	g.weights = decay(g.startTs, now, windowH)
+	g.weights = decay(g.startTs, now, win.HalfLifeH)
 	g.empty = false
 	return g, nil
 }
@@ -268,8 +269,8 @@ type FillCurve struct {
 }
 
 // NewFillCurve builds the population once. s must be a RAW series (Rule 3).
-func NewFillCurve(s series.MarketSeries, side series.Side, level, windowH, now, captureRate float64) (*FillCurve, error) {
-	g, err := newStartGrid(s, side, level, windowH, now)
+func NewFillCurve(s series.MarketSeries, side series.Side, level float64, win Window, now, captureRate float64) (*FillCurve, error) {
+	g, err := newStartGrid(s, side, level, win, now)
 	if err != nil {
 		return nil, err
 	}
@@ -570,9 +571,9 @@ type sellConditioning struct {
 // series, an ask side that never traded, no censor-safe bid touch) yields
 // an empty population rather than an error, because every caller answers
 // "no evidence" for that case.
-func newSellConditioning(s series.MarketSeries, buy int, sellWindowH, now float64) *sellConditioning {
+func newSellConditioning(s series.MarketSeries, buy int, sellWin Window, now float64) *sellConditioning {
 	c := &sellConditioning{
-		w:       windowBuckets(sellWindowH, s.BucketS),
+		w:       windowBuckets(sellWin.H, s.BucketS),
 		bucketH: float64(s.BucketS) / 3600.0,
 		empty:   true,
 	}
@@ -604,7 +605,7 @@ func newSellConditioning(s series.MarketSeries, buy int, sellWindowH, now float6
 	if len(c.idx) == 0 {
 		return c
 	}
-	c.weights = decay(c.ts, now, sellWindowH)
+	c.weights = decay(c.ts, now, sellWin.HalfLifeH)
 	c.empty = false
 	return c
 }
@@ -658,9 +659,9 @@ type SellFillCurve struct {
 // (Rule 3). buy is the bid level the conditioning set is taken at — the
 // same value RoundTrip conditions on — and sell the ask level the position
 // is offered at.
-func NewSellFillCurve(s series.MarketSeries, buy, sell int, sellWindowH, now, captureRate float64) *SellFillCurve {
+func NewSellFillCurve(s series.MarketSeries, buy, sell int, sellWin Window, now, captureRate float64) *SellFillCurve {
 	c := &SellFillCurve{
-		cond: newSellConditioning(s, buy, sellWindowH, now),
+		cond: newSellConditioning(s, buy, sellWin, now),
 		sell: float64(sell),
 	}
 	c.captureRate = captureRate

@@ -68,7 +68,7 @@ func TestSellFillCurveMatchesSimulateFlip(t *testing.T) {
 		// than whichever subset a particular buy level happens to admit.
 		buy := 1_000_000
 		for _, units := range []int{1, 5, 50, 500, 5000} {
-			c := NewSellFillCurve(s, buy, sell, windowH, float64(s.End()), rate)
+			c := NewSellFillCurve(s, buy, sell, NewWindow(windowH), float64(s.End()), rate)
 			if c.cond.empty {
 				continue
 			}
@@ -140,8 +140,8 @@ func TestSellFillCurveSharesRoundTripConditioning(t *testing.T) {
 		buy, sell := int(level), int(level)+3
 		now := float64(s.End())
 
-		rt := RoundTrip(s, buy, sell, windowH, windowH, now)
-		c := NewSellFillCurve(s, buy, sell, windowH, now, 0.15)
+		rt := RoundTrip(s, buy, sell, NewWindow(windowH), NewWindow(windowH), now)
+		c := NewSellFillCurve(s, buy, sell, NewWindow(windowH), now, 0.15)
 
 		if got := len(c.cond.idx); got != rt.NConditioning {
 			t.Fatalf("trial %d: conditioning size got %d want %d", trial, got, rt.NConditioning)
@@ -172,7 +172,7 @@ func TestSellFillCurveSharesRoundTripConditioning(t *testing.T) {
 func TestSellFillCurveSaturates(t *testing.T) {
 	rng := rand.New(rand.NewSource(31))
 	s := randomSeries(rng, 200)
-	c := NewSellFillCurve(s, 1_000_000, 95, 2.0, float64(s.End()), 0.15)
+	c := NewSellFillCurve(s, 1_000_000, 95, NewWindow(2.0), float64(s.End()), 0.15)
 	if c.cond.empty {
 		t.Fatal("empty conditioning population")
 	}
@@ -208,8 +208,8 @@ func TestSellFillCurveDegradesToHold(t *testing.T) {
 		buy, sell := int(level), int(level)+3
 		now := float64(s.End())
 
-		rt := RoundTrip(s, buy, sell, windowH, windowH, now)
-		c := NewSellFillCurve(s, buy, sell, windowH, now, 0.15)
+		rt := RoundTrip(s, buy, sell, NewWindow(windowH), NewWindow(windowH), now)
+		c := NewSellFillCurve(s, buy, sell, NewWindow(windowH), now, 0.15)
 		got := c.At(1)
 		if rt.HoldH == nil || got.FillH == nil {
 			if (rt.HoldH == nil) != (got.FillH == nil) {
@@ -234,7 +234,7 @@ func TestSellFillCurveDegradesToHold(t *testing.T) {
 func TestEmptySellLadderSellsNothing(t *testing.T) {
 	rng := rand.New(rand.NewSource(41))
 	s := randomSeries(rng, 120)
-	c := NewSellFillCurve(s, 1_000_000, 10_000_000, 2.0, float64(s.End()), 0.15)
+	c := NewSellFillCurve(s, 1_000_000, 10_000_000, NewWindow(2.0), float64(s.End()), 0.15)
 	if l := c.Ladder(); len(l.Captured) != 0 {
 		t.Fatalf("ladder should be empty, got %v", l.Captured)
 	}

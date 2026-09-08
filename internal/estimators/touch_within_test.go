@@ -26,7 +26,7 @@ func TestTouchWithin(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
 			s := c.Input.Series.toSeries()
-			got, err := TouchWithin(s, sideOf(c.Input.Side), c.Input.Level, c.Input.WindowH, c.Input.Now)
+			got, err := TouchWithin(s, sideOf(c.Input.Side), c.Input.Level, NewWindow(c.Input.WindowH), c.Input.Now)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}

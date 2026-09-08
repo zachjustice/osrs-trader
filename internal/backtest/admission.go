@@ -1,0 +1,264 @@
+package backtest
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"sort"
+
+	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/osrs-trader/internal/store"
+	"github.com/zachjustice/osrs-trader/internal/wiki"
+)
+
+const dbPrefilterNote = "Note: admission uses completed historical hours; the 5m-bucket replay " +
+	"still omits staleness and divergence checks; the 1h evaluation series is still synthesized " +
+	"from 5-minute data. Calibration check, not a P&L forecast."
+
+func floorToHour(ts int64) int64 { return ts - ts%bucketSeconds1h }
+
+func ceilToHour(ts int64) int64 {
+	if ts%bucketSeconds1h == 0 {
+		return ts
+	}
+	return floorToHour(ts) + bucketSeconds1h
+}
+
+type historicalAdmission struct {
+	byEpoch map[int64][]int64
+	meta    map[int64]evaluate.ItemMeta
+	union   []int64
+	summary AdmissionSummary
+	audit   []AdmissionAuditRow
+}
+
+// admissionScheduleSHA256 hashes an unambiguous binary stream in epoch
+// order: each signed 64-bit epoch, an unsigned 64-bit item count, then every
+// ordered signed 64-bit item ID. Empty epochs are therefore part of the
+// identity rather than disappearing as they would from a set-only hash.
+func admissionScheduleSHA256(schedule map[int64][]int64, firstEpoch, lastEpoch int64) string {
+	h := sha256.New()
+	var buf [8]byte
+	for epoch := firstEpoch; epoch <= lastEpoch; epoch += bucketSeconds1h {
+		binary.BigEndian.PutUint64(buf[:], uint64(epoch))
+		_, _ = h.Write(buf[:])
+		ids := schedule[epoch]
+		binary.BigEndian.PutUint64(buf[:], uint64(len(ids)))
+		_, _ = h.Write(buf[:])
+		for _, id := range ids {
+			binary.BigEndian.PutUint64(buf[:], uint64(id))
+			_, _ = h.Write(buf[:])
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func historicalOneHour(metrics map[int64][]store.HourlyMetric, epoch int64) map[int64]evaluate.OneHourSnapshot {
+	out := make(map[int64]evaluate.OneHourSnapshot, len(metrics))
+	wantTS := epoch - bucketSeconds1h
+	for id, rows := range metrics {
+		for _, metric := range rows {
+			if metric.TS != wantTS {
+				continue
+			}
+			out[id] = evaluate.OneHourSnapshot{
+				AvgHighPrice:    metric.AskVWAP,
+				AvgLowPrice:     metric.BidVWAP,
+				HighPriceVolume: float64(metric.AskVolume),
+				LowPriceVolume:  float64(metric.BidVolume),
+			}
+			break
+		}
+	}
+	return out
+}
+
+func buildHistoricalAdmission(cache *store.HourlyCache, mapping []evaluate.MappingItem, cfgTopN int, cfg *config.Config, firstEpoch, lastEpoch int64, auditIDs []int64) (*historicalAdmission, error) {
+	auditSet := make(map[int64]struct{}, len(auditIDs))
+	for _, id := range auditIDs {
+		auditSet[id] = struct{}{}
+	}
+
+	schedule := make(map[int64][]int64, (lastEpoch-firstEpoch)/bucketSeconds1h+1)
+	meta := make(map[int64]evaluate.ItemMeta)
+	unionSet := make(map[int64]struct{})
+	rows := make([]AdmissionAuditRow, 0)
+	minItems, maxItems := -1, 0
+	windowS := int64(evaluate.PrefilterWindowHours * 3600)
+
+	for epoch := firstEpoch; epoch <= lastEpoch; epoch += bucketSeconds1h {
+		history, err := cache.Slice(epoch-windowS, epoch, nil, evaluate.PrefilterBidQuantile)
+		if err != nil {
+			return nil, fmt.Errorf("backtest: admission history at %d: %w", epoch, err)
+		}
+		lastHour, err := cache.Slice(epoch-bucketSeconds1h, epoch, nil, evaluate.PrefilterBidQuantile)
+		if err != nil {
+			return nil, fmt.Errorf("backtest: admission fallback at %d: %w", epoch, err)
+		}
+		admitted, audits := evaluate.PrefilterFromMetrics(
+			mapping, historicalOneHour(lastHour, epoch), cfg, history, auditSet)
+
+		preTopNRank := make(map[int64]int, len(admitted))
+		for i, item := range admitted {
+			preTopNRank[item.ID] = i + 1
+		}
+		if cfgTopN <= 0 {
+			admitted = nil
+		} else if len(admitted) > cfgTopN {
+			admitted = admitted[:cfgTopN]
+		}
+
+		ids := make([]int64, len(admitted))
+		for i, item := range admitted {
+			ids[i] = item.ID
+			unionSet[item.ID] = struct{}{}
+			meta[item.ID] = evaluate.ItemMeta{
+				ID: item.ID, Name: item.Name, Limit: item.Limit, Members: item.Members,
+			}
+		}
+		schedule[epoch] = ids
+		if minItems < 0 || len(ids) < minItems {
+			minItems = len(ids)
+		}
+		if len(ids) > maxItems {
+			maxItems = len(ids)
+		}
+
+		for _, audit := range audits {
+			rank := preTopNRank[audit.ItemID]
+			rows = append(rows, AdmissionAuditRow{
+				PrefilterAudit: audit,
+				Epoch:          epoch,
+				TopNRank:       rank,
+				Admitted:       rank > 0 && rank <= cfgTopN,
+			})
+		}
+	}
+
+	union := make([]int64, 0, len(unionSet))
+	for id := range unionSet {
+		union = append(union, id)
+	}
+	sort.Slice(union, func(i, j int) bool { return union[i] < union[j] })
+	if minItems < 0 {
+		minItems = 0
+	}
+	epochs := int((lastEpoch-firstEpoch)/bucketSeconds1h) + 1
+	return &historicalAdmission{
+		byEpoch: schedule,
+		meta:    meta,
+		union:   union,
+		audit:   rows,
+		summary: AdmissionSummary{
+			FirstEpoch: firstEpoch,
+			LastEpoch:  lastEpoch,
+			Epochs:     epochs,
+			MinItems:   minItems,
+			MaxItems:   maxItems,
+			SHA256:     admissionScheduleSHA256(schedule, firstEpoch, lastEpoch),
+		},
+	}, nil
+}
+
+func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Result, error) {
+	st, err := store.Open(cfg.DBPath)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+
+	coverage, err := st.DerivedCoverageSummary(0)
+	if err != nil {
+		return nil, err
+	}
+	if coverage.WindowCount == 0 || coverage.FirstTS == nil || coverage.LastTS == nil {
+		return nil, &InsufficientDataError{fmt.Sprintf(
+			"No collected data in %s. Run `flip collect` first.", cfg.DBPath)}
+	}
+	firstTS, lastTS := *coverage.FirstTS, *coverage.LastTS
+	if opts.EndTS != nil {
+		resolvedEnd, err := st.LatestCollectedTimestampAtOrBefore(*opts.EndTS)
+		if err != nil {
+			return nil, err
+		}
+		if resolvedEnd == nil {
+			return nil, &InsufficientDataError{fmt.Sprintf(
+				"No collected data in %s at or before --end-ts %d.", cfg.DBPath, *opts.EndTS)}
+		}
+		lastTS = *resolvedEnd
+	}
+
+	firstWholeHour := ceilToHour(firstTS)
+	firstAdmissionEpoch := firstWholeHour + int64(evaluate.PrefilterWindowHours*3600)
+	firstEvaluationStart := firstTS + int64(evaluate.LookbackHours*3600)
+	minimumCycleStart := firstAdmissionEpoch
+	if firstEvaluationStart > minimumCycleStart {
+		minimumCycleStart = firstEvaluationStart
+	}
+	grid, err := buildDecisionGrid(firstTS, lastTS, cfg, opts.StartTS, opts.LastDecisionTS, &minimumCycleStart, true)
+	if err != nil {
+		return nil, err
+	}
+
+	firstEpoch := floorToHour(grid.CycleStarts[0])
+	lastEpoch := floorToHour(grid.LastStart)
+	if opts.StartTS != nil && opts.LastDecisionTS != nil {
+		firstEpoch = floorToHour(*opts.StartTS)
+		lastEpoch = floorToHour(*opts.LastDecisionTS)
+	}
+	if firstEpoch > lastEpoch {
+		return nil, &InsufficientDataError{"Not enough history to build a historical admission schedule."}
+	}
+
+	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
+	if err != nil {
+		return nil, err
+	}
+	mappingRaw, err := wc.Mapping(ctx)
+	if err != nil {
+		return nil, err
+	}
+	mapping, err := decodeMapping(mappingRaw)
+	if err != nil {
+		return nil, err
+	}
+
+	windowS := int64(evaluate.PrefilterWindowHours * 3600)
+	cache, err := st.LoadHourlyCache(firstEpoch-windowS, lastEpoch, evaluate.PrefilterBidQuantile)
+	if err != nil {
+		return nil, err
+	}
+	admission, err := buildHistoricalAdmission(cache, mapping, opts.TopN, cfg, firstEpoch, lastEpoch, opts.AdmissionAuditIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	seriesByItem := make(map[int64][]store.SeriesPoint)
+	if len(admission.union) > 0 {
+		seriesByItem, err = st.LoadAllSeries(admission.union, &firstTS, &lastTS)
+		if err != nil {
+			return nil, err
+		}
+	}
+	items := make([]itemSeries, 0, len(admission.union))
+	for _, id := range admission.union {
+		meta, ok := admission.meta[id]
+		if !ok {
+			continue
+		}
+		rows5m := toSeriesRows(seriesByItem[id])
+		items = append(items, itemSeries{Meta: meta, Buckets5m: rows5m, Buckets1h: aggregate1h(rows5m)})
+	}
+
+	note := dbPrefilterNote
+	if opts.RelativeTouch {
+		note = "Experiment: relative buy-touch estimator. " + note
+	} else if opts.WideGrid {
+		note = "Experiment: wide spread-anchored price grid. " + note
+	}
+	return replayOnGrid(items, cfg, grid, opts.Trace, note, opts.RelativeTouch, opts.WideGrid,
+		opts.RankByScore, admission.byEpoch, len(admission.union), &admission.summary, admission.audit)
+}

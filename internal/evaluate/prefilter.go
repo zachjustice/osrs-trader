@@ -51,6 +51,27 @@ type PrefilterItem struct {
 	PrefilterPath string
 }
 
+// PrefilterAudit records how one requested item moved through the shared
+// prefilter core. Normal live calls do not request these rows; historical
+// replay uses them to explain admission without retaining an audit for the
+// full mapping on every epoch.
+//
+// PreMaxRank is one-based among all gate survivors after the stable
+// EdgeFlow sort and before MaxPrefilterItems is applied. It is zero when the
+// item failed a structural check or its selected gate. MaxAdmitted reports
+// whether that rank survived MaxPrefilterItems.
+type PrefilterAudit struct {
+	ItemID           int64   `json:"item_id"`
+	StructuralReason string  `json:"structural_reason,omitempty"`
+	HistoryHours     int     `json:"history_hours"`
+	PrefilterPath    string  `json:"prefilter_path,omitempty"`
+	PassingHours     int     `json:"passing_hours"`
+	Denominator      int     `json:"denominator"`
+	EdgeFlow         float64 `json:"edge_flow"`
+	PreMaxRank       int     `json:"pre_max_rank"`
+	MaxAdmitted      bool    `json:"max_admitted"`
+}
+
 // MarketStore is the subset of internal/store.Store's read surface
 // Prefilter needs: per-item, per-hour rolled-up (ask VWAP, bid VWAP, ask
 // quantile, bid quantile, volume) over a window, for the multi-hour
@@ -99,6 +120,15 @@ type prefilterExtras struct {
 	prefilterPath string
 }
 
+// prefilterGateAudit is the gate-level evidence PrefilterAudit exposes.
+// It is computed by the same helpers that decide admission so the audit
+// cannot drift from the rule it describes.
+type prefilterGateAudit struct {
+	extras      prefilterExtras
+	passing     int
+	denominator int
+}
+
 // oneHourGate is the original single-snapshot gate: the live path (no
 // market store) and the thin-history fallback. It prices the hour at the
 // wiki /1h endpoint's own avgHighPrice/avgLowPrice — an hourly VWAP, not a
@@ -109,16 +139,34 @@ type prefilterExtras struct {
 // enough stored history to ask the stronger one. ok is false if the item
 // is absent from oneHour or fails the gate.
 func oneHourGate(itemID int64, oneHour map[int64]OneHourSnapshot, cfg *config.Config, taxRate float64) (prefilterExtras, bool) {
+	audit, ok := oneHourGateAudit(itemID, oneHour, cfg, taxRate)
+	if !ok {
+		return prefilterExtras{}, false
+	}
+	return audit.extras, true
+}
+
+func oneHourGateAudit(itemID int64, oneHour map[int64]OneHourSnapshot, cfg *config.Config, taxRate float64) (prefilterGateAudit, bool) {
 	h, present := oneHour[itemID]
 	if !present {
-		return prefilterExtras{}, false
+		return prefilterGateAudit{extras: prefilterExtras{prefilterPath: "1h"}}, false
 	}
 	vol := h.HighPriceVolume + h.LowPriceVolume
 	res := hourGate(h.AvgHighPrice, h.AvgLowPrice, vol, cfg, taxRate)
-	if !res.passes {
-		return prefilterExtras{}, false
+	audit := prefilterGateAudit{
+		extras: prefilterExtras{
+			spread1h:      res.spread,
+			vol1h:         vol,
+			edgeFlow:      res.edgeFlow,
+			prefilterPath: "1h",
+		},
+		denominator: 1,
 	}
-	return prefilterExtras{spread1h: res.spread, vol1h: vol, edgeFlow: res.edgeFlow, prefilterPath: "1h"}, true
+	if !res.passes {
+		return audit, false
+	}
+	audit.passing = 1
+	return audit, true
 }
 
 // multiHourGate is the persistence gate over a window of hourly rows read
@@ -141,6 +189,14 @@ func oneHourGate(itemID int64, oneHour map[int64]OneHourSnapshot, cfg *config.Co
 // returns ok=true with zero passing hours, so the medians are never taken
 // over an empty slice.
 func multiHourGate(rows []store.HourlyMetric, cfg *config.Config, taxRate float64) (prefilterExtras, bool) {
+	audit, ok := multiHourGateAudit(rows, cfg, taxRate)
+	if !ok {
+		return prefilterExtras{}, false
+	}
+	return audit.extras, true
+}
+
+func multiHourGateAudit(rows []store.HourlyMetric, cfg *config.Config, taxRate float64) (prefilterGateAudit, bool) {
 	var passingEdgeFlows, passingVols, passingSpreads []float64
 	passes := 0
 	for _, r := range rows {
@@ -153,15 +209,34 @@ func multiHourGate(rows []store.HourlyMetric, cfg *config.Config, taxRate float6
 			passes++
 		}
 	}
-	if float64(passes)/float64(len(rows)) < PrefilterPassFraction {
-		return prefilterExtras{}, false
+	audit := prefilterGateAudit{
+		extras:      prefilterExtras{prefilterPath: "multi"},
+		passing:     passes,
+		denominator: len(rows),
 	}
-	return prefilterExtras{
-		spread1h:      median(passingSpreads),
-		vol1h:         median(passingVols),
-		edgeFlow:      median(passingEdgeFlows),
-		prefilterPath: "multi",
-	}, true
+	if passes > 0 {
+		audit.extras.spread1h = median(passingSpreads)
+		audit.extras.vol1h = median(passingVols)
+		audit.extras.edgeFlow = median(passingEdgeFlows)
+	}
+	if float64(passes)/float64(len(rows)) < PrefilterPassFraction {
+		return audit, false
+	}
+	return audit, true
+}
+
+func prefilterGateAuditForItem(
+	itemID int64,
+	rows []store.HourlyMetric,
+	oneHour map[int64]OneHourSnapshot,
+	cfg *config.Config,
+) (prefilterGateAudit, bool) {
+	if len(rows) >= PrefilterMinHistoryHours {
+		return multiHourGateAudit(rows, cfg, taxes.TaxRate)
+	}
+	// Thin (or absent) market-db history -> the live single-snapshot gate.
+	// Do not drop an item merely because its history is short.
+	return oneHourGateAudit(itemID, oneHour, cfg, taxes.TaxRate)
 }
 
 // Prefilter is the coarse cut of the full market down to items worth a
@@ -180,11 +255,6 @@ func multiHourGate(rows []store.HourlyMetric, cfg *config.Config, taxRate float6
 // tie-break would silently change which items survive the truncation
 // whenever mapping order and ID order disagree.
 func Prefilter(mapping []MappingItem, oneHour map[int64]OneHourSnapshot, cfg *config.Config, hstore MarketStore, now float64) ([]PrefilterItem, error) {
-	blacklist := make(map[int64]struct{}, len(cfg.BlacklistIDs))
-	for _, id := range cfg.BlacklistIDs {
-		blacklist[id] = struct{}{}
-	}
-
 	var hourly map[int64][]store.HourlyMetric
 	if hstore != nil {
 		start := int64(now) - int64(PrefilterWindowHours*3600)
@@ -194,11 +264,50 @@ func Prefilter(mapping []MappingItem, oneHour map[int64]OneHourSnapshot, cfg *co
 		}
 		hourly = h
 	}
+	out, _ := PrefilterFromMetrics(mapping, oneHour, cfg, hourly, nil)
+	return out, nil
+}
+
+// PrefilterFromMetrics applies the complete prefilter to prepared hourly
+// history and a one-hour fallback snapshot. It is the single admission core
+// shared by the live wrapper and historical replay. The caller owns the time
+// semantics of hourly; unlike Prefilter, this function performs no store
+// read.
+//
+// Audit rows are produced only for IDs present in auditIDs. Their order is
+// the corresponding order in mapping, independent of the EdgeFlow result
+// order. A nil or empty auditIDs map therefore has no audit allocation cost
+// proportional to the full mapping.
+func PrefilterFromMetrics(
+	mapping []MappingItem,
+	oneHour map[int64]OneHourSnapshot,
+	cfg *config.Config,
+	hourly map[int64][]store.HourlyMetric,
+	auditIDs map[int64]struct{},
+) ([]PrefilterItem, []PrefilterAudit) {
+	blacklist := make(map[int64]struct{}, len(cfg.BlacklistIDs))
+	for _, id := range cfg.BlacklistIDs {
+		blacklist[id] = struct{}{}
+	}
 
 	out := make([]PrefilterItem, 0, len(mapping))
+	var audits []PrefilterAudit
+	var auditIndex map[int64]int
+	if len(auditIDs) > 0 {
+		audits = make([]PrefilterAudit, 0, len(auditIDs))
+		auditIndex = make(map[int64]int, len(auditIDs))
+	}
 	for _, item := range mapping {
+		rows := hourly[item.ID]
+		_, auditRequested := auditIDs[item.ID]
+		if auditRequested {
+			auditIndex[item.ID] = len(audits)
+			audits = append(audits, PrefilterAudit{ItemID: item.ID, HistoryHours: len(rows)})
+		}
+
+		structuralReason := ""
 		if _, blacklisted := blacklist[item.ID]; blacklisted {
-			continue
+			structuralReason = "blacklist"
 		}
 		var limit int64
 		if item.Limit == nil {
@@ -207,39 +316,56 @@ func Prefilter(mapping []MappingItem, oneHour map[int64]OneHourSnapshot, cfg *co
 			// it.
 			limit = DefaultBuyLimit
 		} else if *item.Limit <= 0 {
-			continue
+			if structuralReason == "" {
+				structuralReason = "limit"
+			}
 		} else {
 			limit = *item.Limit
 		}
-		if item.Members && !cfg.Members {
+		if item.Members && !cfg.Members && structuralReason == "" {
+			structuralReason = "members"
+		}
+		if structuralReason != "" {
+			if auditRequested {
+				gateAudit, _ := prefilterGateAuditForItem(item.ID, rows, oneHour, cfg)
+				a := &audits[auditIndex[item.ID]]
+				a.StructuralReason = structuralReason
+				a.PrefilterPath = gateAudit.extras.prefilterPath
+				a.PassingHours = gateAudit.passing
+				a.Denominator = gateAudit.denominator
+				a.EdgeFlow = gateAudit.extras.edgeFlow
+			}
 			continue
 		}
 
-		rows, hasRows := hourly[item.ID]
-		var extras prefilterExtras
-		var ok bool
-		if hasRows && len(rows) >= PrefilterMinHistoryHours {
-			extras, ok = multiHourGate(rows, cfg, taxes.TaxRate)
-		} else {
-			// Thin (or absent) market-db history -> the live
-			// single-snapshot gate. Do NOT drop an item merely because its
-			// history is short.
-			extras, ok = oneHourGate(item.ID, oneHour, cfg, taxes.TaxRate)
+		gateAudit, ok := prefilterGateAuditForItem(item.ID, rows, oneHour, cfg)
+		if auditRequested {
+			a := &audits[auditIndex[item.ID]]
+			a.PrefilterPath = gateAudit.extras.prefilterPath
+			a.PassingHours = gateAudit.passing
+			a.Denominator = gateAudit.denominator
+			a.EdgeFlow = gateAudit.extras.edgeFlow
 		}
 		if !ok {
 			continue
 		}
 		out = append(out, PrefilterItem{
 			ID: item.ID, Name: item.Name, Limit: limit, Members: item.Members,
-			Spread1h: extras.spread1h, Vol1h: extras.vol1h, EdgeFlow: extras.edgeFlow,
-			PrefilterPath: extras.prefilterPath,
+			Spread1h: gateAudit.extras.spread1h, Vol1h: gateAudit.extras.vol1h, EdgeFlow: gateAudit.extras.edgeFlow,
+			PrefilterPath: gateAudit.extras.prefilterPath,
 		})
 	}
 
 	// Stable sort, no extra tie-break: see the doc comment above.
 	sort.SliceStable(out, func(i, j int) bool { return out[i].EdgeFlow > out[j].EdgeFlow })
+	for rank, item := range out {
+		if idx, ok := auditIndex[item.ID]; ok {
+			audits[idx].PreMaxRank = rank + 1
+			audits[idx].MaxAdmitted = rank < MaxPrefilterItems
+		}
+	}
 	if len(out) > MaxPrefilterItems {
 		out = out[:MaxPrefilterItems]
 	}
-	return out, nil
+	return out, audits
 }

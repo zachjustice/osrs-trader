@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/estimators"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 )
 
@@ -96,34 +97,41 @@ func embargoed(next, prev []Tick, embargoS int64) []Tick {
 // traded fewer, so any change that sizes up would have looked better than
 // it is.
 //
-// The labels do not carry a completion timestamp — estimators.SimulateFlip
-// reports the first touch and the quantity, not the moment the quantity was
-// reached — so the correction is the coarse one the labels DO support: a
-// leg that did not fully complete held its slot to the operator's deadline
-// and is charged the whole window. A leg that did complete is still charged
-// at its first touch, which under-charges it, so this remains a lower bound
-// on realized occupancy. It is a much tighter one.
+// The labels do not carry a completion timestamp, so the correction is the
+// coarse one the labels DO support: a leg that did not fully complete held
+// its slot to the operator's deadline and is charged the whole window. That
+// leaves the result a lower bound on realized occupancy, and the bounds and
+// biases are enumerated on estimators.RealizedSlotHours rather than here.
 //
 // Both legs are corrected the same way and for the same reason, but they
 // were corrected in DIFFERENT changes, and the ordering matters: a baseline
 // measured on the half-corrected stick is not comparable to one measured on
 // this. Every number in plans/sell-leg-fill-log.md is on this version, and
 // the pre-change baseline there was re-measured on it.
+//
+// The rule itself now lives in estimators.RealizedSlotHours, beside the
+// SimulateFlip that produces the labels it reads, and this is a pass-through
+// onto it. It moved because internal/backtest needed the same rule and had
+// nothing at all: its replay charged a cycle for its buy window and no part
+// of its sell window, so a longer sell window bought P&L at a price of zero
+// (plans/sweep-slot-accounting.md). Two harnesses answering "what does a
+// slot-hour cost" differently makes their numbers incomparable, which
+// defeats the purpose of measuring either, so the rule became shipped API
+// rather than a second copy. Panel keeps only the mapping from its
+// NaN-carrying Sample onto that rule; changing the arithmetic means changing
+// it there, for every caller at once.
+//
+// A third copy still exists, in segment_test.go's per-status diagnosis, and
+// it is the PRE-correction rule -- which is why its columns disagree with
+// the arm totals printed beside them.
 func realizedSlotHours(s Sample, horizonH, sellWindowH float64) float64 {
-	buyLeg := horizonH
-	if s.YBuy && !math.IsNaN(s.TBuyH) && !math.IsNaN(s.BuyFrac) && s.BuyFrac >= 1 {
-		buyLeg = s.TBuyH
-	}
-	sellLeg := sellWindowH
-	if s.YSell && !math.IsNaN(s.HoldH) && !math.IsNaN(s.SellFrac) && s.SellFrac >= 1 {
-		sellLeg = s.HoldH
-	}
-	if !s.YBuy {
-		// A buy that never fills frees its slot at the horizon; there is
-		// no sell leg to charge for at all.
-		return buyLeg
-	}
-	return buyLeg + sellLeg
+	return estimators.RealizedSlotHours(
+		s.YBuy,
+		!math.IsNaN(s.TBuyH) && !math.IsNaN(s.BuyFrac) && s.BuyFrac >= 1,
+		s.TBuyH,
+		s.YSell && !math.IsNaN(s.HoldH) && !math.IsNaN(s.SellFrac) && s.SellFrac >= 1,
+		s.HoldH,
+		horizonH, sellWindowH)
 }
 
 // ArmResult is one arm's outcome over one evaluation window.

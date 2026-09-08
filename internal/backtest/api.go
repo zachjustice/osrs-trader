@@ -106,7 +106,7 @@ func decodeTimeseries(raw json.RawMessage) ([]series.Row, error) {
 // order of the rest preserved -- FetchAllTimeseries fans requests out
 // concurrently but returns them in the SAME order it was given (item fetch
 // order, not completion order).
-func runAPI(ctx context.Context, cfg *config.Config, topN int, startTS, endTS *int64, trace bool) (*Result, error) {
+func runAPI(ctx context.Context, cfg *config.Config, topN int, startTS, endTS, lastDecisionTS *int64, trace bool) (*Result, error) {
 	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
 	if err != nil {
 		return nil, err
@@ -180,5 +180,5 @@ func runAPI(ctx context.Context, cfg *config.Config, topN int, startTS, endTS *i
 		})
 	}
 
-	return replayWithStart(items, cfg, startTS, endTS, trace, apiNote, false, false, true)
+	return replayWithStart(items, cfg, startTS, endTS, lastDecisionTS, trace, apiNote, false, false, true)
 }

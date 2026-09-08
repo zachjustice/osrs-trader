@@ -144,14 +144,25 @@ func remainingBuyLimit(limit int64, fills []estimators.BuyFill, decisionTS int64
 // to enforce that at most one is set (see cmd/flip/backtest.go) since this
 // function itself just checks relativeTouch first.
 func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, note string, relativeTouch, wideGrid, rankByScore bool) (*Result, error) {
-	return replayWithStart(items, cfg, nil, endTS, trace, note, relativeTouch, wideGrid, rankByScore)
+	return replayWithStart(items, cfg, nil, endTS, nil, trace, note, relativeTouch, wideGrid, rankByScore)
 }
 
-func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS *int64, trace bool, note string, relativeTouch, wideGrid, rankByScore bool) (*Result, error) {
-	horizonS := int64(cfg.HorizonHours * 3600)
-	lookbackS := int64(evaluate.LookbackHours * 3600)
-	sellWindowS := int64(cfg.SellWindowHours * 3600)
-
+// replayWithStart bounds the decision grid on three axes, which are NOT
+// interchangeable:
+//
+//   - startTS filters cycle starts from the left. History before it stays
+//     available to the evaluator as lookback.
+//   - endTS pins the DATA: buckets after it are discarded before anything is
+//     derived, so the grid's derived right edge moves with it.
+//   - lastDecisionTS pins the GRID's right edge directly. Without it that
+//     edge is derived as `last bucket - horizon - sell_window`, so it moves
+//     with the very parameters a horizon sweep varies and two arms are
+//     silently scored over different periods (plans/sweep-pinned-span.md).
+//     When it is supplied and the data cannot cover it, this returns an
+//     *InsufficientDataError rather than quietly scoring the shorter period
+//     the data does support: a sweep with a mis-set span must produce a
+//     refusal from its long arms, not a plausible answer.
+func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS, lastDecisionTS *int64, trace bool, note string, relativeTouch, wideGrid, rankByScore bool) (*Result, error) {
 	tsSet := map[int64]struct{}{}
 	for _, it := range items {
 		for _, b := range it.Buckets5m {
@@ -171,26 +182,115 @@ func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS *int
 		return nil, &InsufficientDataError{"Not enough history to backtest."}
 	}
 	sort.Slice(allTS, func(i, j int) bool { return allTS[i] < allTS[j] })
+	grid, err := buildDecisionGrid(allTS[0], allTS[len(allTS)-1], cfg, startTS, lastDecisionTS, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	return replayOnGrid(items, cfg, grid, trace, note, relativeTouch, wideGrid, rankByScore, nil, len(items), nil, nil)
+}
+
+// decisionGrid is the complete set of cycle starts plus the requested or
+// derived right-edge cap. It is computed independently of an item universe
+// for historical-prefilter mode, which breaks the former cycle where loaded
+// item series defined the grid but the grid was needed to define admission.
+type decisionGrid struct {
+	CycleStarts []int64
+	LastStart   int64
+}
+
+// buildDecisionGrid owns the replay's decision-grid arithmetic. The
+// compatibility path passes no minimum and therefore retains its historical
+// behavior. Historical-prefilter mode supplies its admission warm-up bound;
+// a caller-supplied start before the first valid grid point is refused.
+func buildDecisionGrid(firstTS, lastTS int64, cfg *config.Config, startTS, lastDecisionTS, minimumCycleStart *int64, enforceStartMinimum bool) (decisionGrid, error) {
+	horizonS := int64(cfg.HorizonHours * 3600)
+	lookbackS := int64(evaluate.LookbackHours * 3600)
+	sellWindowS := int64(cfg.SellWindowHours * 3600)
 
 	// Need a full lookback, then a buy window, then a full sell window.
 	neededS := lookbackS + horizonS + sellWindowS
-	firstStart := allTS[0] + lookbackS
-	lastStart := allTS[len(allTS)-1] - horizonS - sellWindowS
+	firstStart := firstTS + lookbackS
+	// derivedLast is the latest cycle start the DATA can score: it shrinks
+	// from the right as horizon + sell_window grows, which is exactly why a
+	// caller comparing two horizons must be able to state the cap instead of
+	// inheriting it.
+	derivedLast := lastTS - horizonS - sellWindowS
+	lastStart := derivedLast
+	if lastDecisionTS != nil {
+		if *lastDecisionTS > derivedLast {
+			// The requested cap is LATER than the data can score. Truncating
+			// to derivedLast here would answer a different question than the
+			// caller asked, and would do it silently, so refuse instead.
+			return decisionGrid{}, &InsufficientDataError{fmt.Sprintf(
+				"--last-decision-ts %d over-runs the data: a cycle starting then needs data through %d (horizon %.1fh + sell_window %.1fh), but the data ends at %d; short by %.1fh. Pass --last-decision-ts %d or earlier, or collect more data.",
+				*lastDecisionTS, *lastDecisionTS+horizonS+sellWindowS,
+				cfg.HorizonHours, cfg.SellWindowHours, lastTS,
+				float64(*lastDecisionTS-derivedLast)/3600.0, derivedLast)}
+		}
+		lastStart = *lastDecisionTS
+	}
 	if lastStart < firstStart {
-		return nil, &InsufficientDataError{fmt.Sprintf(
+		// Two ways to get here, with different fixes, so they get different
+		// messages: either the caller's own cap lands before the first
+		// scoreable start, or the data itself is too short to hold one cycle.
+		if lastDecisionTS != nil {
+			return decisionGrid{}, &InsufficientDataError{fmt.Sprintf(
+				"--last-decision-ts %d precedes the earliest cycle start the data supports (%d): a cycle needs %.1fh of lookback behind it and the data starts at %d; short by %.1fh.",
+				*lastDecisionTS, firstStart, evaluate.LookbackHours, firstTS,
+				float64(firstStart-*lastDecisionTS)/3600.0)}
+		}
+		return decisionGrid{}, &InsufficientDataError{fmt.Sprintf(
 			"Not enough history to backtest: have %.1fh, need >= %.1fh (lookback + horizon + sell_window).",
-			float64(allTS[len(allTS)-1]-allTS[0])/3600.0, float64(neededS)/3600.0)}
+			float64(lastTS-firstTS)/3600.0, float64(neededS)/3600.0)}
+	}
+
+	cycleFloor := firstStart
+	if minimumCycleStart != nil && *minimumCycleStart > cycleFloor {
+		cycleFloor = *minimumCycleStart
+	}
+	firstValid := firstStart
+	if firstValid < cycleFloor {
+		steps := (cycleFloor - firstValid + horizonS - 1) / horizonS
+		firstValid += steps * horizonS
+	}
+	if enforceStartMinimum && startTS != nil && minimumCycleStart != nil && *startTS < *minimumCycleStart {
+		return decisionGrid{}, &InsufficientDataError{fmt.Sprintf(
+			"--start-ts %d precedes the historical admission warm-up; the first valid timestamp is %d.",
+			*startTS, firstValid)}
 	}
 
 	var cycleStarts []int64
 	for t := firstStart; t <= lastStart; t += horizonS {
+		if t < cycleFloor {
+			continue
+		}
 		if startTS != nil && t < *startTS {
 			continue
 		}
 		cycleStarts = append(cycleStarts, t)
 	}
 	if len(cycleStarts) == 0 {
-		return nil, &InsufficientDataError{"Not enough history to backtest."}
+		return decisionGrid{}, &InsufficientDataError{"Not enough history to backtest."}
+	}
+	return decisionGrid{CycleStarts: cycleStarts, LastStart: lastStart}, nil
+}
+
+// replayOnGrid runs the unchanged evaluator, allocation, fill simulation,
+// buy-limit ledger, and P&L walk on an already-defined grid. When schedule is
+// nil it iterates the static items slice exactly as compatibility replay did.
+// Otherwise it resolves that cycle's ordered admission IDs through itemByID.
+func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, trace bool, note string, relativeTouch, wideGrid, rankByScore bool, schedule map[int64][]int64, universeSize int, admission *AdmissionSummary, audit []AdmissionAuditRow) (*Result, error) {
+	horizonS := int64(cfg.HorizonHours * 3600)
+	lookbackS := int64(evaluate.LookbackHours * 3600)
+	sellWindowS := int64(cfg.SellWindowHours * 3600)
+	cycleStarts := grid.CycleStarts
+	lastStart := grid.LastStart
+
+	staticItems := make([]*itemSeries, len(items))
+	itemByID := make(map[int64]*itemSeries, len(items))
+	for i := range items {
+		staticItems[i] = &items[i]
+		itemByID[items[i].Meta.ID] = &items[i]
 	}
 
 	type plan struct {
@@ -211,13 +311,14 @@ func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS *int
 	var realB, realS []bool
 	var buyFracs, sellFracs []float64
 	var maxWindowTS int64
+	var totalSlotH float64
 	var traceLines []TraceLine
 	itemResults := make(map[int64]*ItemResult)
 
 	for _, t0 := range cycleStarts {
 		var plans []plan
-		for i := range items {
-			it := &items[i]
+		cycleItems := candidateItemsForCycle(staticItems, itemByID, schedule, t0)
+		for _, it := range cycleItems {
 			hist := sliceLoIncHiExc(it.Buckets5m, t0-lookbackS, t0)
 			buyWin := sliceLoIncHiExc(it.Buckets5m, t0, t0+horizonS)
 			if len(hist) < 1 || len(buyWin) == 0 {
@@ -320,6 +421,9 @@ func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS *int
 			buyTouched := outcome.BuyTouchTS != nil
 			sellTouched := outcome.SellTouchTS != nil
 
+			slotH := outcome.RealizedSlotHours(float64(t0), qty, cfg.HorizonHours, cfg.SellWindowHours)
+			totalSlotH += slotH
+
 			if trace {
 				traceLines = append(traceLines, TraceLine{
 					CycleTS: t0, ItemID: c.it.Meta.ID, ItemName: c.it.Meta.Name,
@@ -402,18 +506,32 @@ func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS *int
 		}
 		return itemsResult[i].PnL > itemsResult[j].PnL
 	})
+	// UniverseSize is the static item count in compatibility mode and the
+	// admission-union count in dynamic mode, never len(itemsResult): that map
+	// is populated inside selection and therefore holds only candidates some
+	// cycle CHOSE. Two arms choosing different items is the measurement; the
+	// universe and (for dynamic mode) schedule identity are what must match.
 	res := &Result{
 		StartTS: cycleStarts[0], EndTS: cycleStarts[len(cycleStarts)-1],
+		StepHours:      cfg.HorizonHours,
+		LastDecisionTS: lastStart,
+		UniverseSize:   universeSize,
+		Admission:      admission,
+		AdmissionAudit: audit,
 		Cycles:         len(cyclePnls),
 		GPPerCycle:     mean,
 		GPPerHour:      mean / cfg.HorizonHours,
 		ProfitableFrac: float64(profitable) / n,
 		Total:          sum,
 		MaxDrawdown:    maxDD,
+		SlotHours:      totalSlotH,
 		MaxWindowTS:    maxWindowTS,
 		Note:           note,
 		Trace:          traceLines,
 		Items:          itemsResult,
+	}
+	if res.SlotHours > 0 {
+		res.GPPerSlotH = res.Total / res.SlotHours
 	}
 	if len(realB) > 0 {
 		res.HasBuyTouch = true
@@ -434,4 +552,18 @@ func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS *int
 		}
 	}
 	return res, nil
+}
+
+func candidateItemsForCycle(staticItems []*itemSeries, itemByID map[int64]*itemSeries, schedule map[int64][]int64, cycleTS int64) []*itemSeries {
+	if schedule == nil {
+		return staticItems
+	}
+	ids := schedule[floorToHour(cycleTS)]
+	items := make([]*itemSeries, 0, len(ids))
+	for _, id := range ids {
+		if item := itemByID[id]; item != nil {
+			items = append(items, item)
+		}
+	}
+	return items
 }

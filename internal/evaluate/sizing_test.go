@@ -70,12 +70,12 @@ func TestSizeQty(t *testing.T) {
 			}
 
 			curve, err := estimators.NewFillCurve(s, series.Bid, float64(c.Input.Buy),
-				c.Input.WindowH, c.Input.Now, estimators.BuyQueueShare)
+				estimators.NewWindow(c.Input.WindowH), c.Input.Now, estimators.BuyQueueShare)
 			if err != nil {
 				t.Fatal(err)
 			}
 			sellCurve := estimators.NewSellFillCurve(s, c.Input.Buy, c.Input.Sell,
-				c.Input.WindowH, c.Input.Now, estimators.SellQueueShare)
+				estimators.NewWindow(c.Input.WindowH), c.Input.Now, estimators.SellQueueShare)
 			base := Quote{
 				Buy: c.Input.Buy, Sell: c.Input.Sell,
 				NetUnit: float64(c.Input.Sell - c.Input.Buy),
@@ -124,11 +124,11 @@ func TestSizeQtySearchFindsTheTopOfTheCurve(t *testing.T) {
 		windowH   = 4.0
 	)
 	now := float64(s.End())
-	curve, err := estimators.NewFillCurve(s, series.Bid, buy, windowH, now, estimators.BuyQueueShare)
+	curve, err := estimators.NewFillCurve(s, series.Bid, buy, estimators.NewWindow(windowH), now, estimators.BuyQueueShare)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sellCurve := estimators.NewSellFillCurve(s, buy, sell, windowH, now, estimators.SellQueueShare)
+	sellCurve := estimators.NewSellFillCurve(s, buy, sell, estimators.NewWindow(windowH), now, estimators.SellQueueShare)
 	base := Quote{
 		Buy: buy, Sell: sell, NetUnit: sell - buy,
 		PBuy: nearCertain, RT: estimators.RoundTripResult{Est: nearCertain},
@@ -199,11 +199,11 @@ func TestSizeQtyPrefersTheBuyLimitForALiquidItem(t *testing.T) {
 		windowH   = 4.0
 	)
 	now := float64(s.End())
-	curve, err := estimators.NewFillCurve(s, series.Bid, buy, windowH, now, estimators.BuyQueueShare)
+	curve, err := estimators.NewFillCurve(s, series.Bid, buy, estimators.NewWindow(windowH), now, estimators.BuyQueueShare)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sellCurve := estimators.NewSellFillCurve(s, buy, sell, windowH, now, estimators.SellQueueShare)
+	sellCurve := estimators.NewSellFillCurve(s, buy, sell, estimators.NewWindow(windowH), now, estimators.SellQueueShare)
 	base := Quote{
 		Buy: buy, Sell: sell, NetUnit: sell - buy,
 		PBuy: nearCertain, RT: estimators.RoundTripResult{Est: nearCertain},
@@ -245,11 +245,11 @@ func TestSizeQtySearchPrefersAFillableSize(t *testing.T) {
 		windowH   = 4.0
 	)
 	now := 1787273002.0
-	curve, err := estimators.NewFillCurve(s, series.Bid, buy, windowH, now, estimators.BuyQueueShare)
+	curve, err := estimators.NewFillCurve(s, series.Bid, buy, estimators.NewWindow(windowH), now, estimators.BuyQueueShare)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sellCurve := estimators.NewSellFillCurve(s, buy, sell, windowH, now, estimators.SellQueueShare)
+	sellCurve := estimators.NewSellFillCurve(s, buy, sell, estimators.NewWindow(windowH), now, estimators.SellQueueShare)
 	base := Quote{
 		Buy: buy, Sell: sell, NetUnit: sell - buy,
 		PBuy: nearCertain, RT: estimators.RoundTripResult{Est: nearCertain},
