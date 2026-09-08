@@ -31,6 +31,7 @@ type jsonLive struct {
 type jsonShortlistRow struct {
 	ItemID    int64    `json:"item_id"`
 	Name      string   `json:"name"`
+	Members   bool     `json:"members"`
 	BuyLimit  int64    `json:"buy_limit"`
 	Buy       int      `json:"buy"`
 	Sell      int      `json:"sell"`
@@ -84,7 +85,7 @@ func planSourceJSON(s evaluate.PlanSource) string {
 
 func shortlistRowToJSON(ev evaluate.Evaluation, q evaluate.Quote) jsonShortlistRow {
 	return jsonShortlistRow{
-		ItemID: ev.Item.ID, Name: ev.Item.Name, BuyLimit: ev.Item.Limit,
+		ItemID: ev.Item.ID, Name: ev.Item.Name, Members: ev.Item.Members, BuyLimit: ev.Item.Limit,
 		Buy: q.Buy, Sell: q.Sell, Qty: q.Qty,
 		FullFlow: q.FullFlow, Capital: int64(q.Buy) * int64(q.Qty), NetUnit: q.NetUnit,
 		EProfit: q.EProfit(), Score: q.Score(), HoldH: q.RT.HoldH, HalfLifeH: ev.HalfLifeH, Q: q.Q,

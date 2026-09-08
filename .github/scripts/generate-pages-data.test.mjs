@@ -10,6 +10,7 @@ test("buildPayload calculates both profit figures and sorts by estimated hourly 
         {
           item_id: 2,
           name: "Second",
+          members: true,
           buy_limit: 100,
           buy: 50,
           sell: 60,
@@ -19,6 +20,7 @@ test("buildPayload calculates both profit figures and sorts by estimated hourly 
         {
           item_id: 1,
           name: "First",
+          members: false,
           buy_limit: 1_000,
           buy: 10,
           sell: 12,
@@ -45,8 +47,10 @@ test("buildPayload calculates both profit figures and sorts by estimated hourly 
   );
   assert.equal(payload.items[0].estimated_profit_per_hour, 501);
   assert.equal(payload.items[0].max_profit, 2_000);
+  assert.equal(payload.items[0].members, false);
   assert.equal(payload.items[1].estimated_profit_per_hour, 200);
   assert.equal(payload.items[1].max_profit, 800);
+  assert.equal(payload.items[1].members, true);
   assert.equal(
     payload.items[0].url,
     "https://prices.runescape.wiki/osrs/item/1",
@@ -60,7 +64,7 @@ test("buildPayload refuses to erase the last good data with an empty run", () =>
 test("buildPayload rejects incomplete or invalid shortlist rows", () => {
   assert.throws(
     () => buildPayload({ shortlist: [{ item_id: 1, name: "Incomplete" }] }),
-    /missing buy_limit/,
+    /missing members/,
   );
   assert.throws(
     () =>
@@ -69,6 +73,7 @@ test("buildPayload rejects incomplete or invalid shortlist rows", () => {
           {
             item_id: 1,
             name: "Invalid",
+            members: false,
             buy_limit: 0,
             buy: 1,
             sell: 2,

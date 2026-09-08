@@ -11,6 +11,7 @@ export function buildPayload(run, updatedAt = new Date()) {
     const required = [
       "item_id",
       "name",
+      "members",
       "buy_limit",
       "buy",
       "sell",
@@ -29,6 +30,7 @@ export function buildPayload(run, updatedAt = new Date()) {
     return {
       id: row.item_id,
       name: row.name,
+      members: row.members,
       url: `https://prices.runescape.wiki/osrs/item/${row.item_id}`,
       recommended_buy: row.buy,
       recommended_sell: row.sell,

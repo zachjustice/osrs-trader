@@ -26,6 +26,7 @@ type runJSONLive struct {
 type runJSONRow struct {
 	ItemID    int      `json:"item_id"`
 	Name      string   `json:"name"`
+	Members   *bool    `json:"members"`
 	BuyLimit  int      `json:"buy_limit"`
 	Buy       float64  `json:"buy"`
 	Sell      float64  `json:"sell"`
@@ -527,10 +528,11 @@ func TestRunHugeMinProfitNoItemsPass(t *testing.T) {
 	}
 }
 
-// TestRunJSONIncludesBuyLimit pins the field the public GitHub Pages data
-// generator uses to calculate after-tax gold/hour at the full four-hour GE
-// buy limit. The limit is the resolved evaluate.ItemMeta value, so items with
-// a missing mapping limit receive the same safe default as the scoring path.
+// TestRunJSONIncludesBuyLimit pins the metadata the public GitHub Pages data
+// generator needs: the resolved GE limit for max profit and the membership
+// flag for its account-type filter. A pointer distinguishes a present false
+// value from a missing JSON field. Items with a missing mapping limit receive
+// the same safe default as the scoring path.
 func TestRunJSONIncludesBuyLimit(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
@@ -542,6 +544,9 @@ func TestRunJSONIncludesBuyLimit(t *testing.T) {
 		t.Fatal("expected a non-empty shortlist")
 	}
 	for _, row := range out.Shortlist {
+		if row.Members == nil {
+			t.Errorf("item %d (%s): members field is missing", row.ItemID, row.Name)
+		}
 		if row.BuyLimit <= 0 {
 			t.Errorf("item %d (%s): buy_limit=%d, want a positive resolved limit", row.ItemID, row.Name, row.BuyLimit)
 		}
