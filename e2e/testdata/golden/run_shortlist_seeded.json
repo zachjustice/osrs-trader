@@ -19,6 +19,15 @@
       "score": 14408
     },
     {
+      "id": 554,
+      "item": "Fire rune",
+      "buy": 4,
+      "sell": 5,
+      "qty": 49355,
+      "net_unit": 1,
+      "score": 13500
+    },
+    {
       "id": 892,
       "item": "Rune arrow",
       "buy": 42,
@@ -35,6 +44,15 @@
       "qty": 30000,
       "net_unit": 2,
       "score": 10451
+    },
+    {
+      "id": 562,
+      "item": "Chaos rune",
+      "buy": 103,
+      "sell": 107,
+      "qty": 18000,
+      "net_unit": 2,
+      "score": 8744
     },
     {
       "id": 563,
@@ -71,15 +89,6 @@
       "qty": 25000,
       "net_unit": 3,
       "score": 3854
-    },
-    {
-      "id": 1515,
-      "item": "Yew logs",
-      "buy": 109,
-      "sell": 113,
-      "qty": 5298,
-      "net_unit": 2,
-      "score": 1631
     }
   ]
 }

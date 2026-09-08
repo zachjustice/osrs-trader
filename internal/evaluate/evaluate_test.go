@@ -1,6 +1,7 @@
 package evaluate
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
@@ -120,7 +121,7 @@ func (c evaluateFixtureCase) toConfig() *config.Config {
 // TestEvaluateFullCheckTable runs Evaluate() over a spread of real-item and
 // synthetic-boundary scenarios (the fixture cases cover: a real item that
 // clears EVERY check, one that fails min_profit at the real default floor,
-// one whose /latest diverges from its cleaned band, the
+// extreme /latest prices that remain informational, the
 // no-snapshot/missing-snapshot/far-future staleness
 // states, a fully empty series, and a lenient-cfg flip of exactly one
 // check) and asserts the FULL check table -- every Check's name and
@@ -223,6 +224,49 @@ func TestEvaluateFullCheckTable(t *testing.T) {
 			assertOptFloat(t, "Best.FillH", b.FillH, wantQ.FillH, epsSlope)
 			assertAlmostEqual(t, "Best.FillComplete", b.FillComplete, wantQ.FillComplete, epsSlope)
 		})
+	}
+}
+
+// TestLatestPricesDoNotAffectQuoteOrRejection pins the separation between
+// robust historical level estimation and /latest. A single last trade can be
+// an outlier, so changing only those prices must not change the modeled quote
+// or the check table. The values are still carried through for display, while
+// their unchanged timestamps continue to drive staleness.
+func TestLatestPricesDoNotAffectQuoteOrRejection(t *testing.T) {
+	var cases []evaluateFixtureCase
+	loadFixture(t, "evaluate_cases.json", &cases)
+	var c *evaluateFixtureCase
+	for i := range cases {
+		if cases[i].Name == "lenient_min_profit_floor_passes" {
+			c = &cases[i]
+			break
+		}
+	}
+	if c == nil {
+		t.Fatal("lenient_min_profit_floor_passes fixture not found")
+	}
+
+	normalLatest := c.toLatest()
+	outlierHigh, outlierLow := int64(1_000_000_000), int64(1)
+	outlierLatest := &Latest{
+		High: &outlierHigh, Low: &outlierLow,
+		HighTS: normalLatest.HighTS, LowTS: normalLatest.LowTS,
+	}
+	item := ItemMeta{ID: c.Input.Item.ID, Name: c.Input.Item.Name, Limit: c.Input.Item.Limit, Members: c.Input.Item.Members}
+	normal := Evaluate(item, c.Input.S5m.toSeries(), c.Input.S1h.toSeries(), normalLatest, c.toConfig(), c.Input.Now)
+	outlier := Evaluate(item, c.Input.S5m.toSeries(), c.Input.S1h.toSeries(), outlierLatest, c.toConfig(), c.Input.Now)
+
+	if !reflect.DeepEqual(outlier.Best, normal.Best) {
+		t.Errorf("modeled quote changed with /latest prices:\nnormal=%+v\noutlier=%+v", normal.Best, outlier.Best)
+	}
+	if !reflect.DeepEqual(outlier.Checks, normal.Checks) {
+		t.Errorf("check table changed with /latest prices:\nnormal=%+v\noutlier=%+v", normal.Checks, outlier.Checks)
+	}
+	if !reflect.DeepEqual(outlier.Rejected(), normal.Rejected()) {
+		t.Errorf("rejection changed with /latest prices: normal=%v outlier=%v", normal.Rejected(), outlier.Rejected())
+	}
+	if outlier.LatestHigh == nil || *outlier.LatestHigh != outlierHigh || outlier.LatestLow == nil || *outlier.LatestLow != outlierLow {
+		t.Errorf("informational /latest prices not preserved: high=%v low=%v", outlier.LatestHigh, outlier.LatestLow)
 	}
 }
 

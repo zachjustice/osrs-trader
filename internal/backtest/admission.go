@@ -15,7 +15,7 @@ import (
 )
 
 const dbPrefilterNote = "Note: admission uses completed historical hours; the 5m-bucket replay " +
-	"still omits staleness and divergence checks; the 1h evaluation series is still synthesized " +
+	"still omits the staleness check; the 1h evaluation series is still synthesized " +
 	"from 5-minute data. Calibration check, not a P&L forecast."
 
 func floorToHour(ts int64) int64 { return ts - ts%bucketSeconds1h }

@@ -83,10 +83,10 @@ func parseRunJSON(t *testing.T, stdout string) runJSONOut {
 // because every item fails the `min_profit` check inside evaluate(): running
 // every fixture item through `flip explain --json` at the same defaults
 // (verified by hand) shows only 35/52 reject there as their FIRST failing
-// check, 9/52 reject earlier on `positive_net`,
-// 3/52 on `mean_reversion`, 2/52 on `divergence`, and 3/52 pass every
-// evaluate() check outright. What actually empties `flip run`'s shortlist
-// at defaults is the PREFILTER (the cheap first check evaluate() never even
+// check, 9/52 reject earlier on `positive_net`, 3/52 on `mean_reversion`,
+// and 5/52 pass every evaluate() check outright. What actually empties
+// `flip run`'s shortlist at defaults is the PREFILTER (the cheap first
+// check evaluate() never even
 // sees -- see the root CLAUDE.md's "Prefilter" entry): it judges an item
 // against a week of `data/market.db` history, which a test workdir never
 // seeds, so every item falls back to a thin one-hour check and drops there
@@ -320,12 +320,9 @@ func TestRunShortlistGolden(t *testing.T) {
 // (evaluate.SizeQty searches both), which is why a capture-rate change on
 // one leg shows up as a price change on this row rather than a size change.
 //
-// This case used to fill the 10-item shortlist_size cap. The mark-out
-// charge (evaluate.StuckMarkoutFrac) tightened min_profit enough that only
-// 9 items clear it -- Dragon claws (13652) and Zulrah's scales (12934)
-// dropped out on thin margins relative to the charge, and Mind rune (558)
-// rose in behind them. The list is no longer cap-bound, so a future change
-// that admits more items will show up here as a longer list.
+// Removing the /latest divergence gate admits Fire rune (554) and Chaos
+// rune (562) on their robust historical quotes. That fills the 10-item
+// shortlist_size cap and displaces Yew logs (1515), the prior ninth row.
 func TestRunShortlistGoldenSeeded(t *testing.T) {
 	rows := harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl")
 	runGoldenCase(t, "testdata/golden/run_shortlist_seeded.json", runBaseCfg(), rows, "Prefilter: 52 items → 29")

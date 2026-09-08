@@ -202,3 +202,10 @@ Retro-driven. prefilter skips any item where the mapping has no limit (511 items
 item, dropped only for a missing limit. Treat a missing limit as unknown, not as
 untradeable: use a small named default. Land after change 3 so the conservative
 volume caps the quantity.
+
+## 2026-09-08 — A single `/latest` trade should not veto historical levels
+Not tied to one item. The divergence gate rejects a quote when the most recent buy
+or sell trade lies outside the historical Q05/Q95 band. That last trade can itself
+be an outlier or anomaly, while the tool already has hours of cleaned history for
+estimating the actionable buy and sell levels. Remove the divergence rejection and
+continue to use `/latest` only for staleness timestamps and informational prices.

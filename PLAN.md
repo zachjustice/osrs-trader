@@ -22,7 +22,7 @@ No key required. Send a descriptive `User-Agent` (e.g. `flip-research/1.0 - cont
 | Endpoint | Use |
 |---|---|
 | `/mapping` | Item id, name, `limit` (buy limit), `members`, `value`. Fetch once, cache for days. |
-| `/latest` | Current instabuy (`high`) / instasell (`low`) + timestamps. Used for staleness checks and final sanity. |
+| `/latest` | Current instabuy (`high`) / instasell (`low`) + timestamps. Prices are informational; timestamps are used for staleness checks. |
 | `/1h` | Cheap full-market snapshot for the coarse prefilter. |
 | `/timeseries?id={id}&timestep=5m` | ~30h of 5-minute buckets. Primary series for price-level estimation. |
 | `/timeseries?id={id}&timestep=1h` | ~15 days of hourly buckets. Used for regime/trend context. |
@@ -212,7 +212,6 @@ cycle_profit = E[units acquired | buy touched] at cycle_qty
 - **Adverse drift guard.** Fit a **Theil–Sen** robust slope to the cleaned 1h mid series over 7 days (robust regression — resistant to the outliers that wreck OLS here). Reject if the projected drift over `horizon_hours` exceeds `0.5 × net_unit` *against* the position. Buying into a steady decline is the main way "great margin" flips lose money.
 - **Coverage.** Reject if `data_coverage < 0.5` on either side — too thin to trust.
 - **Staleness.** Reject if the `/latest` timestamp for either side is older than `max_staleness` (default 30 min).
-- **Divergence.** Reject if `/latest` prices sit outside the 24h [Q05, Q95] band — the market has moved and the model's levels are stale.
 - **Volume concentration.** Reject if a single 5m bucket accounts for >30% of the window's volume (a whale or a manipulation attempt, not a market).
 - **Expected fill (Change 5, 2026-08-26).** Reject if the sized order expects to acquire less than one WHOLE unit, given the buy price is touched at all. A game item is indivisible, so an order expecting 0.2 units is one that essentially never completes, whatever its margin. It is a separate check from minimum profit, and ordered before it, for two reasons: it is a different failure with a different fix (the market is too thin at this price, not the trade is unprofitable), and at `min_profit_per_slot: 0` an item that expects no fill has a `cycle_profit` of exactly zero, which would otherwise CLEAR that floor — "nothing is known to fill here" must not read as "no worse than break-even".
 - **Liquidity.** Reject if `full_flow < MIN_FILLABLE_FLOW` (the **conservative Q25** fillable units/horizon on the thinner side; Change 3). This is the explicit, sizing-independent liquidity gate (see §2.4). Default **1.0** — junk with no flow at the level sizes to 0 and is dropped here; raisable via `/tune` with validation against low-flow high-value gear.
