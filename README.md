@@ -170,18 +170,20 @@ serving `/` returns a 500 telling you to run `npm run build`.
 
 ## Public flip shortlist
 
-The repository includes a build-free GitHub Pages site in `docs/`. It shows
-the model's current 240-minute (four-hour round-trip) shortlist at
-`https://zachjustice.github.io/osrs-trader/`. Each item links to its OSRS Wiki
-price chart. The displayed gold/hour figure is the theoretical after-tax unit
-margin multiplied by the item's full GE buy limit and divided by the four-hour
-buy-limit window; actual fills and returns can be lower.
+The public, build-free site lives in the separate
+[`zachjustice/osrs-flips`](https://github.com/zachjustice/osrs-flips)
+repository and is published at <https://zachjustice.github.io/osrs-flips/>.
+It shows the model's current 240-minute (four-hour round-trip) shortlist, and
+each item links to its OSRS Wiki price chart. The displayed gold/hour figure is
+the theoretical after-tax unit margin multiplied by the item's full GE buy
+limit and divided by the four-hour buy-limit window; actual fills and returns
+can be lower.
 
-`.github/workflows/pages.yml` rebuilds the CLI, refreshes
-`docs/data/flips.json`, commits that file, and deploys `docs/` once an hour. It
-can also be run manually from the Actions tab. In the repository's **Settings
-→ Pages**, select **GitHub Actions** as the publishing source once; the workflow
-handles subsequent refreshes and deployments.
+`.github/workflows/pages.yml` keeps the generator and model configuration in
+this private repository. At minute 17 each hour (or on manual dispatch), it
+builds the CLI, runs the exact 240-minute tier, and replaces only
+`data/flips.json` in `osrs-flips` through a repository-scoped deploy key. A
+failed or empty run leaves the last successful public site and data unchanged.
 
 ## Tests
 

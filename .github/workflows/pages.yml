@@ -1,0 +1,70 @@
+name: Publish public flip shortlist
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-osrs-flips
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out private model repository
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build flip
+        run: |
+          mkdir -p bin data
+          go build -o bin/flip ./cmd/flip
+
+      - name: Test Pages data generator
+        run: node --test .github/scripts/generate-pages-data.test.mjs
+
+      - name: Generate four-hour leaderboard
+        run: |
+          bin/flip run \
+            --config .github/pages-config.yaml \
+            --horizon 240 \
+            --no-journal \
+            --json > "${RUNNER_TEMP}/shortlist.json"
+          node .github/scripts/generate-pages-data.mjs \
+            "${RUNNER_TEMP}/shortlist.json" \
+            "${RUNNER_TEMP}/flips.json"
+
+      - name: Check out public site repository
+        uses: actions/checkout@v6
+        with:
+          repository: zachjustice/osrs-flips
+          ref: main
+          path: public-site
+          ssh-key: ${{ secrets.OSRS_FLIPS_DEPLOY_KEY }}
+
+      - name: Replace and publish public data
+        working-directory: public-site
+        run: |
+          cp "${RUNNER_TEMP}/flips.json" data/flips.json
+
+          changes="$(git status --short)"
+          if [[ "${changes}" != " M data/flips.json" ]]; then
+            echo "::error::Refusing to publish unexpected public repository changes: ${changes}" >&2
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/flips.json
+          git commit -m "data: refresh flip leaderboard"
+          git push origin HEAD:main

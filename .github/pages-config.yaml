@@ -1,0 +1,14 @@
+# Public leaderboard settings. The 240-minute tier is a four-hour round trip:
+# a two-hour buy window followed by a two-hour sell window.
+available_gold: 9000000000000000
+n_slots: 8
+members: true
+trade_horizon_minutes: [240]
+default_trade_horizon_minutes: 240
+min_profit_per_slot: 0
+min_net_margin: 0.01
+shortlist_size: 20
+blacklist_ids: []
+user_agent: osrs-trader-pages/1.0 - https://github.com/zachjustice/osrs-trader
+db_path: data/market.db
+journal_path: data/journal.db
