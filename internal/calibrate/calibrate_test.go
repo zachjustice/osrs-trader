@@ -2,8 +2,11 @@ package calibrate
 
 import (
 	"math"
+	"path/filepath"
 	"testing"
 
+	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/store"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
 )
@@ -147,15 +150,32 @@ func seriesFullyPresent(start, end int64, low, high int64, lowVol, highVol int64
 	return out
 }
 
+func coverageFromSeries(pts []store.SeriesPoint) marketCoverage {
+	c := marketCoverage{covered: make(map[int64]struct{}, len(pts))}
+	for _, p := range pts {
+		c.covered[p.Timestamp] = struct{}{}
+		if c.firstTS == nil || p.Timestamp < *c.firstTS {
+			first := p.Timestamp
+			c.firstTS = &first
+		}
+		if c.lastTS == nil || p.Timestamp > *c.lastTS {
+			last := p.Timestamp
+			c.lastTS = &last
+		}
+	}
+	return c
+}
+
 func TestClassifyOfferCleanVsCensored(t *testing.T) {
 	const horizonSeconds = 3600 // 1h window
 	posted := int64(1785972300)
 	pts := seriesFullyPresent(posted-3600, posted+2*horizonSeconds, 90, 110, 1000, 1000)
+	coverage := coverageFromSeries(pts)
 
 	t.Run("clean: completed inside the window", func(t *testing.T) {
 		completed := posted + 1800 // 30m in, inside the 1h window
 		o := mkOffer(1, true, 100, 50, 100, posted, &completed)
-		c := classifyOffer(o, pts, horizonSeconds, nil)
+		c := classifyOffer(o, pts, coverage, horizonSeconds, nil)
 		if c.reason != "" {
 			t.Fatalf("unexpected discard reason %q", c.reason)
 		}
@@ -168,7 +188,7 @@ func TestClassifyOfferCleanVsCensored(t *testing.T) {
 		completed := posted + 1800
 		o := mkOffer(1, true, 100, 50, 100, posted, &completed)
 		o.State = "CANCELLED_BUY"
-		c := classifyOffer(o, pts, horizonSeconds, nil)
+		c := classifyOffer(o, pts, coverage, horizonSeconds, nil)
 		if c.reason != "" || c.kind != cohortCancelledWithin || c.censored {
 			t.Fatalf("got reason=%q kind=%v censored=%v, want early-cancel cohort", c.reason, c.kind, c.censored)
 		}
@@ -177,7 +197,7 @@ func TestClassifyOfferCleanVsCensored(t *testing.T) {
 	t.Run("censored: lifetime exceeds the window", func(t *testing.T) {
 		completed := posted + 2*horizonSeconds // 2h, outran the 1h window
 		o := mkOffer(1, true, 100, 50, 100, posted, &completed)
-		c := classifyOffer(o, pts, horizonSeconds, nil)
+		c := classifyOffer(o, pts, coverage, horizonSeconds, nil)
 		if c.reason != "" {
 			t.Fatalf("unexpected discard reason %q", c.reason)
 		}
@@ -193,7 +213,7 @@ func TestClassifyOfferCleanVsCensored(t *testing.T) {
 		completed := posted + 2*horizonSeconds
 		o := mkOffer(1, true, 100, 50, 100, posted, &completed)
 		o.State = "CANCELLED_BUY"
-		c := classifyOffer(o, pts, horizonSeconds, nil)
+		c := classifyOffer(o, pts, coverage, horizonSeconds, nil)
 		if c.reason != "" || c.kind != cohortCancelledAfter || !c.censored {
 			t.Fatalf("got reason=%q kind=%v censored=%v, want late-cancel cohort", c.reason, c.kind, c.censored)
 		}
@@ -201,7 +221,7 @@ func TestClassifyOfferCleanVsCensored(t *testing.T) {
 
 	t.Run("censored: still open, no completed timestamp", func(t *testing.T) {
 		o := mkOffer(1, true, 100, 50, 100, posted, nil)
-		c := classifyOffer(o, pts, horizonSeconds, nil)
+		c := classifyOffer(o, pts, coverage, horizonSeconds, nil)
 		if c.reason != "" {
 			t.Fatalf("unexpected discard reason %q", c.reason)
 		}
@@ -229,7 +249,7 @@ func TestZeroTouchedVolumeDiscarded(t *testing.T) {
 	pts := seriesFullyPresent(posted, posted+horizonSeconds, 500, 500, 1000, 1000)
 	o := mkOffer(1, true, 100, 10, 100, posted, &completed)
 
-	c := classifyOffer(o, pts, horizonSeconds, nil)
+	c := classifyOffer(o, pts, coverageFromSeries(pts), horizonSeconds, nil)
 	if c.reason != ReasonZeroTouchedVolume {
 		t.Fatalf("reason = %q, want %q", c.reason, ReasonZeroTouchedVolume)
 	}
@@ -240,11 +260,12 @@ func TestClassifyOfferDiscardReasons(t *testing.T) {
 	posted := int64(1785972300)
 	completed := posted + 100
 	fullPts := seriesFullyPresent(posted-3600, posted+2*horizonSeconds, 90, 110, 1000, 1000)
+	fullCoverage := coverageFromSeries(fullPts)
 
 	t.Run("missing posted_at", func(t *testing.T) {
 		o := mkOffer(1, true, 100, 10, 100, posted, &completed)
 		o.PostedAtMs = nil
-		c := classifyOffer(o, fullPts, horizonSeconds, nil)
+		c := classifyOffer(o, fullPts, fullCoverage, horizonSeconds, nil)
 		if c.reason != ReasonMissingPostedAt {
 			t.Errorf("reason = %q, want %q", c.reason, ReasonMissingPostedAt)
 		}
@@ -252,7 +273,7 @@ func TestClassifyOfferDiscardReasons(t *testing.T) {
 
 	t.Run("invalid qty_total", func(t *testing.T) {
 		o := mkOffer(1, true, 100, 10, 0, posted, &completed)
-		c := classifyOffer(o, fullPts, horizonSeconds, nil)
+		c := classifyOffer(o, fullPts, fullCoverage, horizonSeconds, nil)
 		if c.reason != ReasonInvalidQty {
 			t.Errorf("reason = %q, want %q", c.reason, ReasonInvalidQty)
 		}
@@ -260,7 +281,7 @@ func TestClassifyOfferDiscardReasons(t *testing.T) {
 
 	t.Run("no market data at all", func(t *testing.T) {
 		o := mkOffer(1, true, 100, 10, 100, posted, &completed)
-		c := classifyOffer(o, nil, horizonSeconds, nil)
+		c := classifyOffer(o, nil, marketCoverage{covered: map[int64]struct{}{}}, horizonSeconds, nil)
 		if c.reason != ReasonNoMarketData {
 			t.Errorf("reason = %q, want %q", c.reason, ReasonNoMarketData)
 		}
@@ -270,7 +291,7 @@ func TestClassifyOfferDiscardReasons(t *testing.T) {
 		o := mkOffer(1, true, 100, 10, 100, posted, &completed)
 		// Series only covers a range well before the offer was posted.
 		farPts := seriesFullyPresent(posted-100000, posted-90000, 90, 110, 1000, 1000)
-		c := classifyOffer(o, farPts, horizonSeconds, nil)
+		c := classifyOffer(o, farPts, coverageFromSeries(farPts), horizonSeconds, nil)
 		if c.reason != ReasonOutsideCoverage {
 			t.Errorf("reason = %q, want %q", c.reason, ReasonOutsideCoverage)
 		}
@@ -284,7 +305,7 @@ func TestClassifyOfferDiscardReasons(t *testing.T) {
 			{Timestamp: posted - 3600, AvgLowPrice: ptrI(90), LowPriceVolume: 1000},
 			{Timestamp: posted + 2*horizonSeconds, AvgLowPrice: ptrI(90), LowPriceVolume: 1000},
 		}
-		c := classifyOffer(o, sparse, horizonSeconds, nil)
+		c := classifyOffer(o, sparse, coverageFromSeries(sparse), horizonSeconds, nil)
 		if c.reason != ReasonInsufficientCoverage {
 			t.Errorf("reason = %q, want %q", c.reason, ReasonInsufficientCoverage)
 		}
@@ -298,7 +319,7 @@ func TestClassifyOfferDiscardReasons(t *testing.T) {
 		}
 		// Bracket posted_at so this reaches the in-window completeness check.
 		half = append(half, store.SeriesPoint{Timestamp: posted + 2*horizonSeconds, AvgLowPrice: ptrI(90), LowPriceVolume: 1000})
-		c := classifyOffer(o, half, horizonSeconds, nil)
+		c := classifyOffer(o, half, coverageFromSeries(half), horizonSeconds, nil)
 		if c.reason != ReasonInsufficientCoverage {
 			t.Errorf("reason = %q, want %q (calibration requires every bucket)", c.reason, ReasonInsufficientCoverage)
 		}
@@ -307,11 +328,93 @@ func TestClassifyOfferDiscardReasons(t *testing.T) {
 	t.Run("window exceeds end-ts bound", func(t *testing.T) {
 		o := mkOffer(1, true, 100, 10, 100, posted, &completed)
 		endTS := posted + 10 // far before the window would even close
-		c := classifyOffer(o, fullPts, horizonSeconds, &endTS)
+		c := classifyOffer(o, fullPts, fullCoverage, horizonSeconds, &endTS)
 		if c.reason != ReasonAfterEndTS {
 			t.Errorf("reason = %q, want %q", c.reason, ReasonAfterEndTS)
 		}
 	})
+}
+
+// TestRunUsesGlobalCoverageAndItemOnlyTouchedVolume is the integration
+// regression for collection coverage and item activity being separate facts.
+// Every bucket is globally covered by item 2, while item 1 is absent from one
+// bucket. The offer must remain eligible, and its calibration volume must be
+// the literal 11*10=110 target-item units rather than item 2's much larger
+// volume.
+func TestRunUsesGlobalCoverageAndItemOnlyTouchedVolume(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.DBPath = filepath.Join(dir, "market.db")
+	cfg.JournalPath = filepath.Join(dir, "journal.db")
+
+	const (
+		base       = int64(1_700_001_600)
+		targetItem = int64(1)
+		otherItem  = int64(2)
+	)
+	marketStore, err := store.Open(cfg.DBPath)
+	if err != nil {
+		t.Fatalf("open market store: %v", err)
+	}
+	for i := 0; i < 12; i++ {
+		rows := map[int64]store.Row{
+			otherItem: {AvgLowPrice: ptrI(90), LowPriceVolume: 10_000},
+		}
+		if i != 5 {
+			rows[targetItem] = store.Row{AvgLowPrice: ptrI(90), LowPriceVolume: 10}
+		}
+		if _, err := marketStore.InsertWindow(base+int64(i)*store.BucketSeconds, rows); err != nil {
+			t.Fatalf("insert market window %d: %v", i, err)
+		}
+	}
+	if err := marketStore.Close(); err != nil {
+		t.Fatalf("close market store: %v", err)
+	}
+
+	j, err := journal.Open(cfg.JournalPath)
+	if err != nil {
+		t.Fatalf("open journal: %v", err)
+	}
+	postedMs := base * 1000
+	completedMs := postedMs + 10*60*1000
+	offerStore := offers.NewOfferStore(j)
+	if _, err := offerStore.UpsertOffers([]offers.OfferRecord{{
+		UUID: "global-coverage", ItemID: targetItem, ItemName: "Target", IsBuy: true,
+		Price: 100, QtyFilled: 55, QtyTotal: 100, State: "COMPLETED",
+		PostedAtMs: &postedMs, CompletedAtMs: &completedMs,
+	}}, base); err != nil {
+		t.Fatalf("seed offer: %v", err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatalf("close journal: %v", err)
+	}
+
+	got, err := Run(&cfg, 1, 1, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got.Buy.N != 1 || got.Buy.Cohorts.CompletedWithin != 1 {
+		t.Fatalf("buy cohort = N %d, counts %+v; want one completed offer", got.Buy.N, got.Buy.Cohorts)
+	}
+	if got.Buy.Discards[ReasonInsufficientCoverage] != 0 {
+		t.Fatalf("insufficient-coverage discards = %d, want 0: %+v", got.Buy.Discards[ReasonInsufficientCoverage], got.Buy.Discards)
+	}
+
+	var atHalf *SweepPoint
+	for i := range got.Buy.Sweep {
+		if got.Buy.Sweep[i].C == 0.5 {
+			atHalf = &got.Buy.Sweep[i]
+			break
+		}
+	}
+	if atHalf == nil {
+		t.Fatal("candidate-rate sweep has no c=0.5 point")
+	}
+	// Hand oracle: touched V=110, qty=100, realized=55/100, so at c=.5
+	// predicted=min(1, .5*110/100)=.55 and both errors are exactly zero.
+	if !almostEqual(atHalf.MAE, 0, 1e-12) || !almostEqual(atHalf.Bias, 0, 1e-12) {
+		t.Fatalf("c=.5 MAE=%v bias=%v, want 0/0 from literal target volume 110", atHalf.MAE, atHalf.Bias)
+	}
 }
 
 // -- sweepLeg / buildLegResult sanity ------------------------------------

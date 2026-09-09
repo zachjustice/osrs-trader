@@ -113,8 +113,9 @@ type calibOutJSON struct {
 //     ~0.70) -- the two legs calibrating differently is the entire reason
 //     this command exists (root CLAUDE.md's queue_share entry), so a
 //     fixture where they coincided would pass while testing nothing.
-//   - one offer per leg posted OUTSIDE the item's seeded market coverage
-//     (a single row far in the future) -> posted_outside_market_coverage.
+//   - one offer per leg with no item row in its window (a single item row
+//     far in the future), while other items prove global collection there
+//     -> zero_touched_volume, not item-local outside coverage.
 //   - one offer per leg with a nil posted_at_ms -> missing_posted_at.
 //   - one offer per leg whose price never crosses in its window, despite
 //     nonzero volume every bucket -> zero_touched_volume.
@@ -138,8 +139,9 @@ func seedCalibrateFixture(t *testing.T, w *harness.Workdir) {
 	// c=0.30 (pred .60, bias -.10) and c=0.40 (pred .80, bias +.10):
 	// the exact zero-bias solution is 0.35.
 	rows = append(rows, calibWindowRows(2001, base, 100, 200, map[int]int64{0: 2000}, nil)...)
-	// Outside coverage: item 2002's only seeded row is ~116 days after the
-	// offer's posted_at, so posted_at falls before the item's earliest row.
+	// No item activity: item 2002's only seeded row is ~116 days after the
+	// offer's posted_at. Other item rows globally cover the offer window, so
+	// this is observed zero touched volume, not missing collection coverage.
 	farLP, farHP := int64(100), int64(200)
 	rows = append(rows, harness.FiveMinuteRow{
 		TS: base + 10_000_000, ItemID: 2002,
@@ -161,7 +163,7 @@ func seedCalibrateFixture(t *testing.T, w *harness.Workdir) {
 	// +.10): the exact zero-bias solution is 0.70 -- different from the
 	// buy leg's 0.35 on purpose.
 	rows = append(rows, calibWindowRows(3001, base, 50, 110, nil, map[int]int64{0: 1000})...)
-	// Outside coverage, same technique as item 2002.
+	// No item activity, same technique as item 2002.
 	rows = append(rows, harness.FiveMinuteRow{
 		TS: base + 10_000_000, ItemID: 3002,
 		AvgLowPrice: &farLP, AvgHighPrice: &farHP,
@@ -255,9 +257,8 @@ func TestCalibrateFillJSONAccounting(t *testing.T) {
 		}
 
 		want := map[string]int{
-			"posted_outside_market_coverage": 1,
-			"missing_posted_at":              1,
-			"zero_touched_volume":            1,
+			"missing_posted_at":   1,
+			"zero_touched_volume": 2,
 		}
 		for reason, n := range want {
 			if got := leg.l.Discards[reason]; got != n {

@@ -145,18 +145,25 @@ func touchedVolume(pts []store.SeriesPoint, windowStart, windowEnd int64, price 
 	return v
 }
 
-func bucketCoverage(pts []store.SeriesPoint, windowStart, windowEnd int64) (present, expected int) {
+func bucketCoverage(covered map[int64]struct{}, windowStart, windowEnd int64) (present, expected int) {
 	expected = int((windowEnd - windowStart) / store.BucketSeconds)
 	if expected <= 0 {
 		return 0, 0
 	}
-	seen := make(map[int64]bool, expected)
-	for _, p := range pts {
-		if p.Timestamp >= windowStart && p.Timestamp < windowEnd {
-			seen[p.Timestamp] = true
+	for ts := windowStart; ts < windowEnd; ts += store.BucketSeconds {
+		if _, ok := covered[ts]; ok {
+			present++
 		}
 	}
-	return len(seen), expected
+	return present, expected
+}
+
+// marketCoverage separates collection presence from one item's activity.
+// covered contains globally collected timestamps; firstTS/lastTS bound the
+// globally covered range even when the target item did not trade there.
+type marketCoverage struct {
+	covered         map[int64]struct{}
+	firstTS, lastTS *int64
 }
 
 type cohortKind int
@@ -181,7 +188,7 @@ type classified struct {
 	censored bool
 }
 
-func classifyOffer(o offers.OfferRow, pts []store.SeriesPoint, horizonSeconds int64, endTS *int64) classified {
+func classifyOffer(o offers.OfferRow, pts []store.SeriesPoint, coverage marketCoverage, horizonSeconds int64, endTS *int64) classified {
 	if o.PostedAtMs == nil {
 		return classified{reason: ReasonMissingPostedAt}
 	}
@@ -197,13 +204,13 @@ func classifyOffer(o offers.OfferRow, pts []store.SeriesPoint, horizonSeconds in
 	if endTS != nil && windowEnd > *endTS {
 		return classified{reason: ReasonAfterEndTS}
 	}
-	if len(pts) == 0 {
+	if coverage.firstTS == nil || coverage.lastTS == nil {
 		return classified{reason: ReasonNoMarketData}
 	}
-	if postedTS < pts[0].Timestamp || postedTS > pts[len(pts)-1].Timestamp {
+	if postedTS < *coverage.firstTS || postedTS > *coverage.lastTS {
 		return classified{reason: ReasonOutsideCoverage}
 	}
-	present, expected := bucketCoverage(pts, windowStart, windowEnd)
+	present, expected := bucketCoverage(coverage.covered, windowStart, windowEnd)
 	if expected == 0 || float64(present)/float64(expected) < MinBucketCoverage {
 		return classified{reason: ReasonInsufficientCoverage}
 	}
@@ -442,6 +449,31 @@ func Run(cfg *config.Config, buyHorizonHours, sellHorizonHours float64, endTS *i
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: load market series: %w", err)
 	}
+	coverage := marketCoverage{covered: map[int64]struct{}{}}
+	summary, err := st.DerivedCoverageSummary(0)
+	if err != nil {
+		return Result{}, fmt.Errorf("calibrate: load market coverage summary: %w", err)
+	}
+	if summary.FirstTS != nil && summary.LastTS != nil {
+		coverageEnd := *summary.LastTS
+		if endTS != nil && *endTS < coverageEnd {
+			coverageEnd = *endTS
+		}
+		coverage.covered, err = st.CoveredWindows(*summary.FirstTS, coverageEnd, 0)
+		if err != nil {
+			return Result{}, fmt.Errorf("calibrate: load covered market windows: %w", err)
+		}
+		for ts := range coverage.covered {
+			if coverage.firstTS == nil || ts < *coverage.firstTS {
+				first := ts
+				coverage.firstTS = &first
+			}
+			if coverage.lastTS == nil || ts > *coverage.lastTS {
+				last := ts
+				coverage.lastTS = &last
+			}
+		}
+	}
 
 	buy, sell := newLegAccumulator(), newLegAccumulator()
 	buySeconds := int64(buyHorizonHours * 3600)
@@ -453,7 +485,7 @@ func Run(cfg *config.Config, buyHorizonHours, sellHorizonHours float64, endTS *i
 			h = buySeconds
 			a = buy
 		}
-		a.add(classifyOffer(o, seriesByItem[o.ItemID], h, endTS))
+		a.add(classifyOffer(o, seriesByItem[o.ItemID], coverage, h, endTS))
 	}
 	return Result{
 		HorizonHours: buyHorizonHours, BuyHorizonHours: buyHorizonHours,

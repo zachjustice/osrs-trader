@@ -597,6 +597,24 @@ func (s *Store) presentWindows(startTS, endTS int64, minRows int) (map[int64]str
 	return out, rows.Err()
 }
 
+// CoveredWindows returns the globally covered five-minute timestamps over
+// [startTS, endTS]. Coverage is a property of collection, not of any one
+// item's activity: a timestamp is covered when five_minute contains at least
+// minRows rows for that timestamp. minRows of 0 or less uses MinWindowRows.
+// The bounds are floored to the five-minute grid, matching
+// DerivedMissingWindows.
+func (s *Store) CoveredWindows(startTS, endTS int64, minRows int) (map[int64]struct{}, error) {
+	if minRows <= 0 {
+		minRows = MinWindowRows
+	}
+	start := startTS - (startTS % BucketSeconds)
+	end := endTS - (endTS % BucketSeconds)
+	if end < start {
+		return map[int64]struct{}{}, nil
+	}
+	return s.presentWindows(start, end, minRows)
+}
+
 // DerivedMissingWindows returns the missing five-minute window timestamps
 // over [startTS, endTS], derived from five_minute rather than a bookkeeping
 // table. A window is missing when fewer than minRows rows exist for it
@@ -611,7 +629,7 @@ func (s *Store) DerivedMissingWindows(startTS, endTS int64, minRows int) ([]int6
 	if end < start {
 		return nil, nil
 	}
-	present, err := s.presentWindows(start, end, minRows)
+	present, err := s.CoveredWindows(start, end, minRows)
 	if err != nil {
 		return nil, err
 	}
