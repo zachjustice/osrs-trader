@@ -1,8 +1,10 @@
 # RuneLite offer observation ledger
 
-Status: READY AFTER `plans/calibrate-offer-observation-storage.md`. The server
-must accept and acknowledge observation batches before the updated plugin starts
-sending them.
+Status: COMPLETE (2026-09-09). The prerequisite server storage/API plan is
+complete, and the RuneLite producer now records cumulative observations in a
+durable local outbox, snapshots active offers on the fixed UTC five-minute
+grid, and sends one acknowledged cross-offer batch. Commit: this task's
+`Record RuneLite offer observations` commit.
 
 ## Goal
 
@@ -128,3 +130,52 @@ Run the RuneLite plugin's full Gradle test suite and documented plugin build.
 Record the exact commands and results in this plan or a companion log.
 
 Do not change `calibrate-fill` or either queue-share constant in this task.
+
+## Implementation evidence
+
+`OfferTracker` preserves the existing compact post/terminal `trades.json`
+history while recording a separate append-only observation for a watched post,
+each cumulative fill/spent/state change, terminal state, and every unchanged
+active-offer boundary snapshot. A deterministic clock/grid seam pins the UTC
+schedule. Adopted offers retain an unknown post time and start with a snapshot,
+not a fabricated post. Strict slot identity checks prevent a replacement offer
+from inheriting the prior uuid.
+
+`OfferObservationOutbox` fsyncs each complete event and normalized parent row
+before its client callback returns. It is independent of both `trades.json` and
+`trades.wal.jsonl`. `OfferObservationSequences` retains per-offer sequence high
+water marks after acknowledged events leave the outbox; startup also reconciles
+against any pending events. Stable event IDs and sequences therefore survive
+transport retry, response loss, compaction, acknowledgement, and restart.
+
+`OfferPusher` no longer sends callback-local `/api/offers` requests. The first
+RuneLite `GameTick` after a five-minute boundary schedules one bounded
+`POST /api/offer-observations` request containing pending observations and the
+latest parent for every represented offer. The 1 MiB request bound carries
+excess events forward. It removes only named acknowledgement IDs. Named
+permanent rejections are fsynced with the complete event and reason to
+`offer-observations.dead-letter.jsonl` before removal. Transport errors,
+unreadable/malformed responses, mismatched batch IDs, and unnamed events remain
+pending. Each attempt logs observation count, offer count, encoded bytes, and
+remaining outbox count; 10,000 pending events is the named high-water warning.
+A normal shutdown attempts one final shared flush without clearing a failed
+batch.
+
+Tests cover zero/partial/multi-unit/full/cancel/terminal observations, spent and
+state changes, duplicate callbacks, sequence restart and retry, UTC boundaries,
+unchanged snapshots, cross-slot batching, deferred parent updates, partial
+acknowledgement, dead-letter rules, response/transport failure, restart replay,
+compaction independence, adoption, slot replacement, shutdown, request size,
+and metrics.
+
+Verification (2026-09-09):
+
+```sh
+cd runelite-plugin && ./gradlew test --no-daemon
+cd runelite-plugin && ./gradlew build --no-daemon
+git diff --check
+```
+
+All commands pass. The full Gradle suite ran 114 tests with zero failures or
+errors, and the documented build produced `build/libs/flip-copilot.jar`.
+`calibrate-fill`, `BuyQueueShare`, and `SellQueueShare` were not changed.

@@ -168,6 +168,15 @@ and derives the FIFO flip log at read time. The Refresh button re-imports
 and re-fetches. If `web/dist` is missing, `flip web` still starts but
 serving `/` returns a 500 telling you to run `npm run build`.
 
+`trades.json` is the compact current/final parent-offer snapshot. Detailed
+fill timing is separate: the plugin durably queues every cumulative
+fill/spent/state observation and an unchanged snapshot of each active offer at
+UTC five-minute boundaries, then sends one cross-offer batch to
+`POST /api/offer-observations`. The server stores these raw client observation
+times in the append-only `ge_offer_observations` ledger. They are not exact
+game-server trade timestamps and are not pre-aggregated to the current horizon
+tiers.
+
 ## Public flip shortlist
 
 The public, build-free site lives in the separate

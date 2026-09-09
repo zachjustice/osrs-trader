@@ -132,6 +132,16 @@ Flip Copilot fully replaces that plugin as the offer-history source, so
 `flip web` imports the Offer History File into `journal.db`'s `ge_offers`
 table on startup and on Refresh.
 
+The Offer History File is the compact current/final parent-offer snapshot used
+for FIFO matching. It is not the fill-timing record. The plugin also writes an
+independent durable observation outbox and sends one cross-offer batch after
+each UTC five-minute boundary. `journal.db`'s append-only
+`ge_offer_observations` ledger preserves every cumulative fill/spent/state
+change RuneLite saw plus unchanged active-offer snapshots. These timestamps are
+client observation times, not exact game-server trade timestamps. Server
+acknowledgements alone remove outbox events; permanent rejections first move to
+`offer-observations.dead-letter.jsonl`.
+
 **Recommendations.** `GET /api/recommendations` is what the RuneLite plugin
 polls for its next trade. The plugin sends its own gold, slot count, and the
 item ids it has skipped or is already holding this session; the server
@@ -369,7 +379,10 @@ strong justification.
   to its outcome. Also owns `ge_offers`/`flip_overrides` (imported from the
   Flip Copilot RuneLite plugin's own offer history) — everything under
   `internal/tradelog/` reads/writes `journal_path`, never `db_path`, so a
-  market-cache rebuild can never lose operator data. `ge_offers` carries a
+  market-cache rebuild can never lose operator data. `ge_offer_observations`
+  (v6) is the append-only raw RuneLite observation ledger keyed by stable event
+  id and per-offer sequence; it supplements the compact `ge_offers` parent rows
+  and is never reduced to current horizon tiers at ingestion. `ge_offers` carries a
   nullable `spent` column, the gold `GrandExchangeOffer.getSpent()` reports
   as actually moved; `internal/tradelog/matching`'s `FillPrice()` helpers
   prefer it over the typed offer price when present, since the gap between

@@ -1,7 +1,7 @@
 package com.flipcopilot.api;
 
 import com.flipcopilot.FlipCopilotConfig;
-import com.flipcopilot.offers.OfferHistoryWal;
+import com.flipcopilot.offers.OfferObservation;
 import com.google.gson.Gson;
 import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
@@ -278,19 +278,16 @@ public class FlipApiClient
 	}
 
 	/**
-	 * Pushes a batch of finished offer events to the server as they happen
-	 * (see {@code com.flipcopilot.offers.OfferPusher}), instead of relying on
-	 * `POST /api/import` re-scanning the plugin's JSON dump on a delay. The
-	 * batch is Gson-serialized directly -- {@link OfferHistoryWal.Entry}'s
-	 * shape already matches the JSON array `/api/offers` expects, so no
-	 * separate request DTO is needed. The response body ({@code {"accepted":
-	 * N}}) is intentionally not parsed; nothing consumes it yet.
+	 * Sends one durable, cross-offer observation batch. The response is the
+	 * outbox commit acknowledgement, so a missing body, malformed JSON,
+	 * mismatched batch ID, or missing response list is a transport failure:
+	 * callers must retain every event and retry it later.
 	 */
-	public void pushOffers(List<OfferHistoryWal.Entry> batch, PushOffersCallback callback)
+	public void pushOfferObservations(OfferObservation.Batch batch, PushOfferObservationsCallback callback)
 	{
 		RequestBody body = RequestBody.create(MediaType.get("application/json; charset=utf-8"), gson.toJson(batch));
 		Request request = new Request.Builder()
-			.url(baseUrl() + "/api/offers")
+			.url(baseUrl() + "/api/offer-observations")
 			.post(body)
 			.build();
 
@@ -305,14 +302,46 @@ public class FlipApiClient
 			@Override
 			public void onResponse(Call call, Response response)
 			{
-				try (Response r = response; ResponseBody ignored = r.body())
+				try (Response r = response; ResponseBody responseBody = r.body())
 				{
-					if (!r.isSuccessful())
+					if (!r.isSuccessful() || responseBody == null)
 					{
 						callback.onFailure(new IOException("Unexpected response: " + r.code()));
 						return;
 					}
-					callback.onSuccess();
+					OfferObservation.BatchResponse parsed = gson.fromJson(responseBody.string(), OfferObservation.BatchResponse.class);
+					if (parsed == null || !batch.batchId.equals(parsed.batchId)
+						|| parsed.acknowledgedEventIds == null || parsed.rejectedEvents == null)
+					{
+						callback.onFailure(new IOException("Invalid observation acknowledgement"));
+						return;
+					}
+					for (String eventId : parsed.acknowledgedEventIds)
+					{
+						if (eventId == null || eventId.isBlank())
+						{
+							callback.onFailure(new IOException("Invalid observation acknowledgement event ID"));
+							return;
+						}
+					}
+					for (OfferObservation.RejectedEvent rejected : parsed.rejectedEvents)
+					{
+						if (rejected == null || rejected.eventId == null || rejected.eventId.isBlank()
+							|| rejected.reason == null || rejected.reason.isBlank())
+						{
+							callback.onFailure(new IOException("Invalid rejected observation acknowledgement"));
+							return;
+						}
+					}
+					callback.onSuccess(parsed);
+				}
+				catch (RuntimeException e)
+				{
+					callback.onFailure(new IOException("Unreadable observation acknowledgement", e));
+				}
+				catch (IOException e)
+				{
+					callback.onFailure(e);
 				}
 			}
 		});
@@ -353,9 +382,9 @@ public class FlipApiClient
 		void onFailure(IOException e);
 	}
 
-	public interface PushOffersCallback
+	public interface PushOfferObservationsCallback
 	{
-		void onSuccess();
+		void onSuccess(OfferObservation.BatchResponse response);
 
 		void onFailure(IOException e);
 	}

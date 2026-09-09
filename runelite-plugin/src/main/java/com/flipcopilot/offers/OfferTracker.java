@@ -12,8 +12,8 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
@@ -23,6 +23,7 @@ import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.ItemComposition;
 import net.runelite.api.events.GameStateChanged;
+import net.runelite.api.events.GameTick;
 import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
@@ -37,14 +38,11 @@ import net.runelite.client.game.ItemManager;
  *
  * Per slot, a new {@link TrackedOffer} (with a fresh uuid) is created the
  * first time that slot is seen in a non-EMPTY state; the same uuid is reused
- * for every later update to that slot until it next reports EMPTY. Only two
- * moments are written to disk: when an offer is first posted (BUYING/
- * SELLING) and when it reaches a terminal state (BOUGHT/SOLD/CANCELLED_BUY/
- * CANCELLED_SELL) -- intermediate partial-fill ticks in between are dropped,
- * since the terminal event already carries the final quantity. Once a slot's
- * terminal write has happened, later events for that same slot (e.g. RuneLite
- * refiring the same terminal state before the slot is collected/cleared) are
- * dropped too, so a refire can never overwrite the recorded completedAtMs.
+ * for every later update to that offer. The compact parent history keeps its
+ * original post+terminal behavior, while every observed cumulative fill,
+ * spent, or state change is appended separately to the durable observation
+ * outbox. Repeated identical callbacks are suppressed. These are client
+ * observation times, not exact game-server trade timestamps.
  *
  * On startup/login, {@link #adoptActiveOffers()} snapshots any offer already
  * active in a slot before this tracker started watching it, with an unknown
@@ -74,15 +72,16 @@ import net.runelite.client.game.ItemManager;
  * this plugin, `startUp()`/`shutDown()` and all {@code @Subscribe} callbacks
  * run on the single client thread, so `tracked`, `model`, and
  * `appendsSinceCompaction` are only ever touched there and need no
- * synchronization. Disk writes are the one thing moved off that thread (see
- * {@link #persist}) -- anything serialized to a string happens synchronously,
- * on the client thread, before being handed to {@link #writeExecutor}, so the
- * background write can never race a later client-thread mutation of the live
- * `model` object.
+ * synchronization. Compact parent-history writes move to
+ * {@link #writeExecutor}; their model is serialized on the client thread first
+ * so the background write cannot race a later mutation. The observation
+ * outbox is the deliberate exception: its short append and fsync complete on
+ * the client thread before a callback returns, closing the crash window before
+ * delivery.
  *
  * Two-tier write model (avoids rewriting the entire account history on every
- * single offer event): every event, including the one that crosses a
- * compaction threshold, first appends one line to {@link OfferHistoryWal}
+ * single parent event): every post/terminal parent update, including the one
+ * that crosses a compaction threshold, first appends one line to {@link OfferHistoryWal}
  * (`trades.wal.jsonl`) -- O(1), fsynced. Only every
  * {@link #COMPACT_EVERY_N_EVENTS}th event serializes the full `model` and
  * rewrites the `trades.json` snapshot via {@link OfferHistoryFile}.
@@ -93,16 +92,10 @@ import net.runelite.client.game.ItemManager;
  * `trades.json`'s staleness in the crash case). Replay is safe to repeat
  * since `PluginJson.upsert` is idempotent, keyed by uuid.
  *
- * {@link OfferPusher} turns finished offers into a push queue: every append
- * also hands the same entry to the pusher, which attempts to POST it (and
- * anything else still queued) to `flip web`'s `/api/offers` right away.
- * That queue is independent of the WAL file's own lifecycle -- compaction
- * clears the WAL on its usual schedule regardless of push status, and a
- * push that hasn't landed yet simply stays in the pusher's in-memory queue
- * until it does. Since the server upserts by uuid, re-pushing an
- * already-accepted entry (e.g. after a crash, which drops the in-memory
- * queue) is a harmless no-op -- `register()`'s WAL replay re-enqueues
- * whatever a crash left uncompacted, same as it re-folds it into `model`.
+ * {@link OfferPusher}'s outbox is a separate durability boundary. Offer
+ * callbacks never push. On each UTC five-minute boundary, {@link #onGameTick}
+ * snapshots every active slot on RuneLite's client thread, then schedules one
+ * cross-offer outbox drain. Offer-history compaction never touches that queue.
  */
 @Slf4j
 @Singleton
@@ -114,10 +107,7 @@ public class OfferTracker
 	// staleness to roughly 10 completed flips between compactions.
 	private static final int COMPACT_EVERY_N_EVENTS = 20;
 
-	// How often a background retry drains any WAL entries the server hasn't
-	// acknowledged yet (e.g. it was unreachable when they were first
-	// appended) -- see OfferPusher.
-	private static final int PUSH_POLL_SECONDS = 60;
+	static final long OBSERVATION_GRID_MS = TimeUnit.MINUTES.toMillis(5);
 
 	private final Client client;
 	private final ItemManager itemManager;
@@ -125,6 +115,7 @@ public class OfferTracker
 	private final OfferHistoryWal wal;
 	private final OfferPusher pusher;
 	private final LastBuyPriceCache lastBuyPriceCache;
+	private final OfferObservationSequences sequenceFile = new OfferObservationSequences();
 
 	// Package-private (not final) so tests can point this at a temp file
 	// instead of the real ~/.runelite/flipcopilot/trades.json.
@@ -132,6 +123,8 @@ public class OfferTracker
 
 	// Package-private, same reason as livePath.
 	Path walPath = OfferHistoryWal.defaultPath();
+	Path sequencePath = OfferObservationSequences.defaultPath();
+	LongSupplier clock = System::currentTimeMillis;
 
 	// Package-private so tests can seed/inspect it without going through a
 	// real Client via register()/adoptActiveOffers().
@@ -141,18 +134,13 @@ public class OfferTracker
 	// Runnable::run) instead of RuneLite's real background executor.
 	Executor writeExecutor;
 
-	// Same underlying executor as writeExecutor, kept under its real type so
-	// the periodic push-retry task can be scheduled -- writeExecutor's
-	// declared type is deliberately narrowed to plain Executor for the test
-	// seam above.
-	private final ScheduledExecutorService scheduledExecutor;
-	private ScheduledFuture<?> pushPollTask;
-
 	private final Map<Integer, TrackedOffer> tracked = new HashMap<>();
 	// Slots this tracker has observed EMPTY during THIS session. Only a slot
 	// in here can produce a live posted time -- see the class doc, rule 1.
 	private final Set<Integer> slotsSeenEmpty = new HashSet<>();
+	private final Map<String, Long> lastObservationSequences = new HashMap<>();
 	private int appendsSinceCompaction;
+	private long lastObservationBoundaryMs = Long.MIN_VALUE;
 
 	@Inject
 	public OfferTracker(Client client, ItemManager itemManager, OfferHistoryFile historyFile, OfferHistoryWal wal, ScheduledExecutorService executor, OfferPusher pusher, LastBuyPriceCache lastBuyPriceCache)
@@ -162,7 +150,6 @@ public class OfferTracker
 		this.historyFile = historyFile;
 		this.wal = wal;
 		this.writeExecutor = executor;
-		this.scheduledExecutor = executor;
 		this.pusher = pusher;
 		this.lastBuyPriceCache = lastBuyPriceCache;
 	}
@@ -184,26 +171,12 @@ public class OfferTracker
 	public void register(EventBus eventBus)
 	{
 		loadModel();
+		loadObservationState();
 		tracked.clear();
 		slotsSeenEmpty.clear();
+		lastObservationBoundaryMs = floorBoundary(clock.getAsLong());
 		eventBus.register(this);
 		adoptActiveOffers();
-		if (pushPollTask != null)
-		{
-			// Guards against a second register() (without an intervening
-			// unregister()) leaking the previous poll task.
-			pushPollTask.cancel(false);
-		}
-		if (pusher != null && scheduledExecutor != null)
-		{
-			// In production writeExecutor and scheduledExecutor are the same
-			// object, so this inner execute() is a same-thread re-post -- kept
-			// anyway so confinement always follows the (mutable, test-facing)
-			// writeExecutor field rather than assuming the two never diverge.
-			pushPollTask = scheduledExecutor.scheduleWithFixedDelay(
-				() -> writeExecutor.execute(() -> pusher.drainPending(writeExecutor)),
-				PUSH_POLL_SECONDS, PUSH_POLL_SECONDS, TimeUnit.SECONDS);
-		}
 	}
 
 	// Package-private so tests can exercise the snapshot-load + WAL-replay
@@ -224,32 +197,32 @@ public class OfferTracker
 			// fresh snapshot now so a recovered start is never left
 			// straddling an un-compacted WAL.
 			compactAsync();
+		}
+	}
+
+	void loadObservationState()
+	{
+		lastObservationSequences.clear();
+		try
+		{
+			lastObservationSequences.putAll(sequenceFile.load(sequencePath));
 			if (pusher != null)
 			{
-				// The same entries may also never have reached the server
-				// (e.g. the crash coincided with, or followed, a stretch
-				// where it was unreachable) -- catch it up now instead of
-				// waiting for the next periodic tick.
-				writeExecutor.execute(() -> {
-					pusher.enqueueAll(pending);
-					pusher.drainPending(writeExecutor);
-				});
+				for (Map.Entry<String, Long> entry : pusher.pendingMaxSequences().entrySet())
+				{
+					lastObservationSequences.merge(entry.getKey(), entry.getValue(), Math::max);
+				}
 			}
+		}
+		catch (IOException e)
+		{
+			log.warn("Failed to load offer observation state: {}", e.toString());
 		}
 	}
 
 	public void unregister(EventBus eventBus)
 	{
 		eventBus.unregister(this);
-		if (pushPollTask != null)
-		{
-			// false: this task only ever runs on scheduledExecutor, RuneLite's
-			// own shared thread -- interrupting it is not this plugin's call,
-			// and could abort an in-progress write on that same thread (see
-			// compactAndAwait below, which runs on it next).
-			pushPollTask.cancel(false);
-			pushPollTask = null;
-		}
 		// The only guaranteed checkpoint (register()'s crash-recovery
 		// replay is what covers the case where this never ran, e.g. an
 		// unclean shutdown) -- so a normal plugin disable always leaves
@@ -258,6 +231,10 @@ public class OfferTracker
 		// handed to the shared executor is not actually guaranteed to reach
 		// disk before that happens.
 		compactAndAwait();
+		if (pusher != null)
+		{
+			pusher.flushAndAwait(writeExecutor, 5, TimeUnit.SECONDS);
+		}
 	}
 
 	private List<OfferHistoryWal.Entry> readWalTolerantly()
@@ -312,19 +289,15 @@ public class OfferTracker
 	/**
 	 * Builds the "write the current model as a fresh snapshot, then clear the
 	 * WAL entries it just superseded" task shared by every compaction caller
-	 * ({@link #compactAsync}, {@link #compactAndAwait}, and {@link #persist}'s
+	 * ({@link #compactAsync}, {@link #compactAndAwait}, and {@link #persistRecord}'s
 	 * threshold branch). Serializes synchronously -- on the client thread,
 	 * before this returns -- so the returned Runnable's slow disk I/O can be
 	 * handed to the executor without racing a later mutation of the live
 	 * `model` object.
 	 *
-	 * The WAL is cleared unconditionally, regardless of push status --
-	 * {@link OfferPusher}'s queue is independent of this file (see its class
-	 * doc), so clearing the WAL here can never drop an entry the pusher
-	 * still needs. Every event is appended to the WAL, and handed to the
-	 * pusher, before this ever runs (see {@link #persist}/{@link
-	 * #appendWal}), so there's nothing left to fall back to on a failed
-	 * snapshot write, only a warning.
+	 * The WAL is cleared after its parent rows are folded into the compact
+	 * snapshot. The observation outbox is a different file owned by
+	 * {@link OfferPusher}; compaction never reads, acknowledges, or clears it.
 	 */
 	private Runnable buildCompactionTask()
 	{
@@ -348,7 +321,18 @@ public class OfferTracker
 	@Subscribe
 	public void onGrandExchangeOfferChanged(GrandExchangeOfferChanged event)
 	{
-		handleOfferChange(event.getSlot(), event.getOffer(), false);
+		handleOfferChangeAt(event.getSlot(), event.getOffer(), false, clock.getAsLong());
+	}
+
+	/**
+	 * Detects a new fixed UTC five-minute boundary on RuneLite's client
+	 * thread. A delayed tick records only the boundary it actually observed;
+	 * it never fabricates proof for boundaries missed while offline.
+	 */
+	@Subscribe
+	public void onGameTick(GameTick event)
+	{
+		onClockTick(clock.getAsLong(), client.getGrandExchangeOffers());
 	}
 
 	@Subscribe
@@ -356,6 +340,10 @@ public class OfferTracker
 	{
 		if (event.getGameState() == GameState.LOGGED_IN)
 		{
+			// Do not backfill boundary snapshots across an offline gap. The
+			// adoption below records what the client sees now, with unknown
+			// post time; the next snapshot waits for the next real boundary.
+			lastObservationBoundaryMs = floorBoundary(clock.getAsLong());
 			adoptActiveOffers();
 		}
 	}
@@ -397,6 +385,11 @@ public class OfferTracker
 	// time unknown) from one whose posting we actually observed live.
 	void handleOfferChange(int slot, GrandExchangeOffer offer, boolean adopted)
 	{
+		handleOfferChangeAt(slot, offer, adopted, clock.getAsLong());
+	}
+
+	private void handleOfferChangeAt(int slot, GrandExchangeOffer offer, boolean adopted, long observedAtMs)
+	{
 		GrandExchangeOfferState state = offer.getState();
 		if (state == GrandExchangeOfferState.EMPTY)
 		{
@@ -419,6 +412,15 @@ public class OfferTracker
 
 		boolean terminal = isTerminal(state);
 		TrackedOffer t = tracked.get(slot);
+		boolean replacement = t != null && !t.matches(offer, state);
+		if (replacement)
+		{
+			// A missed EMPTY transition must never attach the new slot
+			// occupant's observations to the previous offer's uuid.
+			tracked.remove(slot);
+			slotsSeenEmpty.remove(slot);
+			t = null;
+		}
 		if (t == null)
 		{
 			// `adopted` alone is not enough: the live-event path also
@@ -432,16 +434,43 @@ public class OfferTracker
 			// tick -- and that placement was genuinely observed. Nulling it
 			// would throw away a true timestamp to catch a case rule 1
 			// already covers.
-			boolean watchedPlacement = !adopted && slotsSeenEmpty.contains(slot);
+			boolean watchedPlacement = !adopted && !replacement && slotsSeenEmpty.remove(slot);
 			t = reattach(slot, offer, state);
 			if (t == null)
 			{
 				t = new TrackedOffer(UUID.randomUUID().toString(),
-					watchedPlacement ? System.currentTimeMillis() : null);
+					watchedPlacement ? observedAtMs : null, offer, state, -1L);
 			}
+			// The uuid is not known until after construction; initialize its
+			// durable sequence from the real identity now.
+			t.nextObservationSeq = lastObservationSequences.getOrDefault(t.uuid, -1L) + 1L;
 			tracked.put(slot, t);
+
+			OfferHistoryFile.OfferRecord parent = buildRecord(slot, offer, state, t,
+				terminal ? observedAtMs : null);
+			persistRecord(parent, resolveItemName(offer.getItemId()));
+			if (watchedPlacement)
+			{
+				String postedState = isBuy(state) ? GrandExchangeOfferState.BUYING.name()
+					: GrandExchangeOfferState.SELLING.name();
+				recordObservation(parent, t, observedAtMs, "posted", postedState);
+				if (terminal)
+				{
+					recordObservation(parent, t, observedAtMs, "terminal", state.name());
+				}
+			}
+			else
+			{
+				recordObservation(parent, t, observedAtMs, terminal ? "terminal" : "snapshot", state.name());
+			}
+			t.update(offer, state);
+			if (terminal)
+			{
+				t.terminalPersisted = true;
+			}
+			return;
 		}
-		else if (terminal && t.terminalPersisted)
+		if (terminal && t.terminalPersisted)
 		{
 			// A later event for an offer whose completion we already
 			// recorded (e.g. RuneLite refiring the same terminal state
@@ -449,19 +478,78 @@ public class OfferTracker
 			// overwrite the original completedAtMs with a fresh timestamp.
 			return;
 		}
-		else if (!terminal)
+		if (!terminal && t.sameCumulativeValues(offer, state))
 		{
-			// Intermediate partial-fill tick, same state as last time --
-			// nothing new to persist; the terminal event will carry the
-			// final quantity.
+			// Exact repeated callback: no new observed information.
 			return;
 		}
 
-		persist(slot, offer, state, t, terminal);
+		OfferHistoryFile.OfferRecord parent = buildRecord(slot, offer, state, t,
+			terminal ? observedAtMs : null);
+		if (terminal)
+		{
+			persistRecord(parent, resolveItemName(offer.getItemId()));
+		}
+		recordObservation(parent, t, observedAtMs, terminal ? "terminal" : "fill_change", state.name());
+		t.update(offer, state);
 		if (terminal)
 		{
 			t.terminalPersisted = true;
 		}
+	}
+
+	// Package-private deterministic seam used by the UTC-grid and shared-batch tests.
+	void onClockTick(long nowMs, GrandExchangeOffer[] offers)
+	{
+		long boundary = floorBoundary(nowMs);
+		if (lastObservationBoundaryMs == Long.MIN_VALUE)
+		{
+			lastObservationBoundaryMs = boundary;
+			return;
+		}
+		if (boundary <= lastObservationBoundaryMs)
+		{
+			return;
+		}
+		lastObservationBoundaryMs = boundary;
+		// The boundary controls WHEN the observation is taken. Keep the
+		// actual client observation time rather than backdating the event to
+		// the grid edge (a fill callback can land in the same first tick).
+		snapshotOffers(offers, nowMs);
+		if (pusher != null)
+		{
+			writeExecutor.execute(() -> pusher.drainPending(writeExecutor));
+		}
+	}
+
+	private void snapshotOffers(GrandExchangeOffer[] offers, long observedAtMs)
+	{
+		if (offers == null)
+		{
+			return;
+		}
+		for (int slot = 0; slot < offers.length; slot++)
+		{
+			GrandExchangeOffer offer = offers[slot];
+			if (offer == null || offer.getState() == GrandExchangeOfferState.EMPTY || isTerminal(offer.getState()))
+			{
+				continue;
+			}
+			TrackedOffer t = tracked.get(slot);
+			if (t == null || !t.matches(offer, offer.getState()))
+			{
+				handleOfferChangeAt(slot, offer, true, observedAtMs);
+				continue;
+			}
+			OfferHistoryFile.OfferRecord parent = buildRecord(slot, offer, offer.getState(), t, null);
+			recordObservation(parent, t, observedAtMs, "snapshot", offer.getState().name());
+			t.update(offer, offer.getState());
+		}
+	}
+
+	private static long floorBoundary(long nowMs)
+	{
+		return Math.floorDiv(nowMs, OBSERVATION_GRID_MS) * OBSERVATION_GRID_MS;
 	}
 
 	/**
@@ -500,7 +588,7 @@ public class OfferTracker
 					&& record.uuid != null
 					&& !record.uuid.isEmpty())
 				{
-					return new TrackedOffer(record.uuid, record.tradeStartedAt);
+					return new TrackedOffer(record.uuid, record.tradeStartedAt, record);
 				}
 			}
 		}
@@ -528,7 +616,8 @@ public class OfferTracker
 		}
 	}
 
-	private void persist(int slot, GrandExchangeOffer offer, GrandExchangeOfferState state, TrackedOffer t, boolean terminal)
+	private OfferHistoryFile.OfferRecord buildRecord(int slot, GrandExchangeOffer offer,
+		GrandExchangeOfferState state, TrackedOffer t, Long completedAtMs)
 	{
 		OfferHistoryFile.OfferRecord record = new OfferHistoryFile.OfferRecord();
 		record.uuid = t.uuid;
@@ -544,15 +633,14 @@ public class OfferTracker
 		record.slot = slot;
 		record.state = state.name();
 		record.tradeStartedAt = t.postedAtMs;
-		if (terminal)
-		{
-			record.completedAtMs = System.currentTimeMillis();
-		}
+		record.completedAtMs = completedAtMs;
+		return record;
+	}
 
-		String itemName = resolveItemName(offer.getItemId());
-		model.upsert(offer.getItemId(), itemName, record);
-
-		OfferHistoryWal.Entry walEntry = new OfferHistoryWal.Entry(offer.getItemId(), itemName, record);
+	private void persistRecord(OfferHistoryFile.OfferRecord record, String itemName)
+	{
+		model.upsert(record.id, itemName, record);
+		OfferHistoryWal.Entry walEntry = new OfferHistoryWal.Entry(record.id, itemName, record);
 		Path walTarget = walPath;
 
 		// The counter and the compact-or-append decision are made here, on
@@ -576,16 +664,57 @@ public class OfferTracker
 		}
 	}
 
+	private void recordObservation(OfferHistoryFile.OfferRecord record, TrackedOffer trackedOffer,
+		long observedAtMs, String kind, String observedState)
+	{
+		if (pusher == null)
+		{
+			return;
+		}
+		OfferObservation.Event event = new OfferObservation.Event();
+		event.eventId = UUID.randomUUID().toString();
+		event.offerUuid = trackedOffer.uuid;
+		event.offerSeq = trackedOffer.nextObservationSeq++;
+		event.observedAtMs = observedAtMs;
+		event.qtyFilled = record.qtyFilled;
+		event.spent = (long) record.spent;
+		event.state = observedState;
+		event.kind = kind;
+
+		lastObservationSequences.put(trackedOffer.uuid, event.offerSeq);
+		Map<String, Long> sequenceSnapshot = new HashMap<>(lastObservationSequences);
+		OfferObservation.ParentOffer parent = OfferObservation.ParentOffer.fromRecord(
+			resolveItemName(record.id), record);
+		OfferObservationOutbox.PendingEvent pending = new OfferObservationOutbox.PendingEvent(parent, event);
+		try
+		{
+			// This fsynced append completes before the client callback returns.
+			// A boundary flush therefore cannot race ahead of durability, and a
+			// crash cannot strand the event only in an executor's memory queue.
+			pusher.enqueue(pending);
+		}
+		catch (IOException e)
+		{
+			log.warn("Failed to append offer observation {} to the durable outbox: {}", event.eventId, e.toString());
+			return;
+		}
+		try
+		{
+			// Append first. If this high-water write is interrupted, startup
+			// recovers the sequence from the still-pending outbox event.
+			sequenceFile.write(sequencePath, sequenceSnapshot);
+		}
+		catch (IOException e)
+		{
+			log.warn("Failed to persist offer observation sequence state: {}", e.toString());
+		}
+	}
+
 	private void appendWal(Path walTarget, OfferHistoryWal.Entry entry)
 	{
 		try
 		{
 			wal.append(walTarget, entry);
-			if (pusher != null)
-			{
-				pusher.enqueue(entry);
-				pusher.drainPending(writeExecutor);
-			}
 		}
 		catch (IOException e)
 		{
@@ -625,12 +754,64 @@ public class OfferTracker
 	{
 		final String uuid;
 		final Long postedAtMs;
+		final int itemId;
+		final boolean buy;
+		final int price;
+		final int qtyTotal;
+		int lastQtyFilled;
+		int lastSpent;
+		String lastState;
+		long nextObservationSeq;
 		boolean terminalPersisted;
 
-		TrackedOffer(String uuid, Long postedAtMs)
+		TrackedOffer(String uuid, Long postedAtMs, GrandExchangeOffer offer,
+			GrandExchangeOfferState state, long lastSequence)
 		{
 			this.uuid = uuid;
 			this.postedAtMs = postedAtMs;
+			this.itemId = offer.getItemId();
+			this.buy = isBuy(state);
+			this.price = offer.getPrice();
+			this.qtyTotal = offer.getTotalQuantity();
+			this.lastQtyFilled = offer.getQuantitySold();
+			this.lastSpent = offer.getSpent();
+			this.lastState = state.name();
+			this.nextObservationSeq = lastSequence + 1;
+		}
+
+		TrackedOffer(String uuid, Long postedAtMs, OfferHistoryFile.OfferRecord record)
+		{
+			this.uuid = uuid;
+			this.postedAtMs = postedAtMs;
+			this.itemId = record.id;
+			this.buy = record.buy;
+			this.price = record.price;
+			this.qtyTotal = record.qtyTotal;
+			this.lastQtyFilled = record.qtyFilled;
+			this.lastSpent = record.spent;
+			this.lastState = record.state;
+		}
+
+		boolean matches(GrandExchangeOffer offer, GrandExchangeOfferState state)
+		{
+			return itemId == offer.getItemId()
+				&& buy == isBuy(state)
+				&& price == offer.getPrice()
+				&& qtyTotal == offer.getTotalQuantity();
+		}
+
+		boolean sameCumulativeValues(GrandExchangeOffer offer, GrandExchangeOfferState state)
+		{
+			return lastQtyFilled == offer.getQuantitySold()
+				&& lastSpent == offer.getSpent()
+				&& lastState.equals(state.name());
+		}
+
+		void update(GrandExchangeOffer offer, GrandExchangeOfferState state)
+		{
+			lastQtyFilled = offer.getQuantitySold();
+			lastSpent = offer.getSpent();
+			lastState = state.name();
 		}
 	}
 }

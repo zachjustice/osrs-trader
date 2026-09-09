@@ -519,7 +519,7 @@ public class FlipCopilotPlugin extends Plugin
 
 	/**
 	 * Refetches the whole flip log. Called at startup and then only when the
-	 * server has just accepted a batch of finished offers (see
+	 * server has just accepted an observation batch containing parent offers (see
 	 * {@link com.flipcopilot.offers.OfferTracker#setOnOffersPushed}) -- that
 	 * is the only moment the answer can have changed, so there is no poll.
 	 */

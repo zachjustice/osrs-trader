@@ -1,186 +1,267 @@
 package com.flipcopilot.offers;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 import com.flipcopilot.api.FlipApiClient;
+import com.google.gson.Gson;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
-/**
- * Verifies OfferPusher's in-memory queue/drain logic against a stub
- * FlipApiClient -- no real network calls, no WAL file involved (the queue
- * is fed directly, independent of OfferHistoryWal -- see class doc). Every
- * call here runs synchronously (Runnable::run as the callback executor,
- * with the stub client firing its callback inline), matching how
- * OfferTrackerTest exercises OfferTracker.
- */
+/** Pins durable acknowledgement semantics independently of OfferTracker's state machine. */
 public class OfferPusherTest
 {
+	@Rule
+	public TemporaryFolder tmp = new TemporaryFolder();
+
+	private StubApiClient client;
+	private OfferPusher pusher;
+
+	@Before
+	public void setUp()
+	{
+		client = new StubApiClient();
+		pusher = new OfferPusher(client);
+		pusher.outboxPath = tmp.getRoot().toPath().resolve("outbox.jsonl");
+		pusher.deadLetterPath = tmp.getRoot().toPath().resolve("dead-letter.jsonl");
+		pusher.clock = () -> 5_000L;
+	}
+
 	@Test
 	public void nothingQueued_doesNotCallTheClient()
 	{
-		StubApiClient client = new StubApiClient(true);
-		OfferPusher pusher = new OfferPusher(client);
-
 		pusher.drainPending(Runnable::run);
-
 		assertEquals(0, client.callCount);
 	}
 
 	@Test
-	public void success_removesExactlyTheSentEntries()
+	public void oneSharedBatchContainsObservationsAndParentsFromSeveralSlots() throws Exception
 	{
-		StubApiClient client = new StubApiClient(true);
-		OfferPusher pusher = new OfferPusher(client);
-		pusher.enqueue(entry("a"));
-		pusher.enqueue(entry("b"));
+		pusher.enqueue(pending("event-a", "offer-a", 0, 0));
+		pusher.enqueue(pending("event-b", "offer-b", 0, 7));
+		client.response = response("", List.of("event-a", "event-b"), Collections.emptyList());
 
 		pusher.drainPending(Runnable::run);
 
 		assertEquals(1, client.callCount);
-		assertEquals(2, client.lastBatch.size());
+		assertEquals(2, client.lastBatch.observations.size());
+		assertEquals(2, client.lastBatch.offers.size());
+		assertEquals(0, pusher.pending().size());
+	}
 
-		// A second drain with nothing new enqueued must not call again.
+	@Test
+	public void partialAcknowledgementRemovesOnlyNamedEventIds() throws Exception
+	{
+		pusher.enqueue(pending("event-a", "offer-a", 0, 0));
+		pusher.enqueue(pending("event-b", "offer-b", 0, 1));
+		client.response = response("", List.of("event-a"), Collections.emptyList());
+
+		pusher.drainPending(Runnable::run);
+
+		List<OfferObservationOutbox.PendingEvent> remaining = pusher.pending();
+		assertEquals(1, remaining.size());
+		assertEquals("event-b", remaining.get(0).observation.eventId);
+	}
+
+	@Test
+	public void transportFailureLeavesDurableOutboxForRetryWithSameIds() throws Exception
+	{
+		pusher.enqueue(pending("stable-event", "offer-a", 4, 0));
+		client.failure = new IOException("offline");
+
+		pusher.drainPending(Runnable::run);
+		assertEquals("stable-event", pusher.pending().get(0).observation.eventId);
+
+		client.failure = null;
+		client.response = response("", List.of("stable-event"), Collections.emptyList());
+		OfferPusher restarted = new OfferPusher(client);
+		restarted.outboxPath = pusher.outboxPath;
+		restarted.deadLetterPath = pusher.deadLetterPath;
+		restarted.drainPending(Runnable::run);
+
+		assertEquals(0, restarted.pending().size());
+		assertEquals("stable-event", client.lastBatch.observations.get(0).eventId);
+	}
+
+	@Test
+	public void permanentRejectionIsDeadLetteredBeforeItStopsRetrying() throws Exception
+	{
+		pusher.enqueue(pending("bad-event", "offer-a", 0, 0));
+		OfferObservation.RejectedEvent rejected = new OfferObservation.RejectedEvent();
+		rejected.eventId = "bad-event";
+		rejected.reason = "invalid cumulative quantity";
+		client.response = response("", Collections.emptyList(), List.of(rejected));
+
+		pusher.drainPending(Runnable::run);
+
+		assertEquals(0, pusher.pending().size());
+		assertTrue(Files.exists(pusher.deadLetterPath));
+		String deadLetter = Files.readString(pusher.deadLetterPath);
+		assertTrue(deadLetter.contains("bad-event"));
+		assertTrue(deadLetter.contains("invalid cumulative quantity"));
 		pusher.drainPending(Runnable::run);
 		assertEquals(1, client.callCount);
 	}
 
 	@Test
-	public void failure_leavesTheQueueIntactAndRetriesTheSameEntries()
+	public void responseFailureNeverDeadLettersAnEvent() throws Exception
 	{
-		StubApiClient client = new StubApiClient(false);
-		OfferPusher pusher = new OfferPusher(client);
-		pusher.enqueue(entry("a"));
+		pusher.enqueue(pending("event-a", "offer-a", 0, 0));
+		client.failure = new IOException("unreadable acknowledgement");
 
 		pusher.drainPending(Runnable::run);
 
+		assertEquals(1, pusher.pending().size());
+		assertFalse(Files.exists(pusher.deadLetterPath));
+	}
+
+	@Test
+	public void eventAppendedWhileBatchIsInFlightWaitsForNextBatch() throws Exception
+	{
+		pusher.enqueue(pending("event-a", "offer-a", 0, 0));
+		client.defer = true;
+		pusher.drainPending(Runnable::run);
+		pusher.enqueue(pending("event-b", "offer-b", 0, 1));
+		pusher.drainPending(Runnable::run);
 		assertEquals(1, client.callCount);
 
-		// Retrying should attempt the same (still-queued) entry again.
+		client.fire(response(client.lastBatch.batchId, List.of("event-a"), Collections.emptyList()));
+		client.defer = false;
+		client.response = response("", List.of("event-b"), Collections.emptyList());
 		pusher.drainPending(Runnable::run);
+
 		assertEquals(2, client.callCount);
-		assertEquals(1, client.lastBatch.size());
+		assertEquals(1, client.lastBatch.observations.size());
+		assertEquals("event-b", client.lastBatch.observations.get(0).eventId);
 	}
 
 	@Test
-	public void success_notifiesTheListenerOnceThePushLanded()
+	public void batchMetricsDoNotChangePayload() throws Exception
 	{
-		StubApiClient client = new StubApiClient(true);
-		OfferPusher pusher = new OfferPusher(client);
-		int[] fired = {0};
-		pusher.setOnBatchPushed(() -> fired[0]++);
-		pusher.enqueue(entry("a"));
+		pusher.enqueue(pending("event-a", "offer-a", 0, 0));
+		client.response = response("", List.of("event-a"), Collections.emptyList());
 
 		pusher.drainPending(Runnable::run);
 
-		assertEquals(1, fired[0]);
+		assertEquals(1, pusher.lastMetrics.observationCount);
+		assertEquals(1, pusher.lastMetrics.offerCount);
+		assertEquals(0, pusher.lastMetrics.remainingOutboxCount);
+		assertEquals(new Gson().toJson(client.lastBatch).getBytes(java.nio.charset.StandardCharsets.UTF_8).length,
+			pusher.lastMetrics.encodedBytes);
+		assertEquals("event-a", client.lastBatch.observations.get(0).eventId);
 	}
 
 	@Test
-	public void failure_doesNotNotifyTheListener()
+	public void requestSizeBoundCarriesExcessEventsIntoLaterBatch() throws Exception
 	{
-		// The offers are still only in this queue, so anything derived from
-		// them on the server cannot have changed -- telling a listener to go
-		// look would just refetch the same numbers.
-		StubApiClient client = new StubApiClient(false);
-		OfferPusher pusher = new OfferPusher(client);
-		int[] fired = {0};
-		pusher.setOnBatchPushed(() -> fired[0]++);
-		pusher.enqueue(entry("a"));
+		OfferObservationOutbox.PendingEvent first = pending("event-a", "offer-a", 0, 0);
+		OfferObservationOutbox.PendingEvent second = pending("event-b", "offer-b", 0, 1);
+		first.parent.itemName = "x".repeat(600_000);
+		second.parent.itemName = "y".repeat(600_000);
+		pusher.enqueue(first);
+		pusher.enqueue(second);
+		client.response = response("", List.of("event-a"), Collections.emptyList());
 
 		pusher.drainPending(Runnable::run);
 
-		assertEquals(0, fired[0]);
+		assertEquals(1, client.lastBatch.observations.size());
+		assertTrue(pusher.lastMetrics.encodedBytes <= OfferPusher.MAX_BATCH_BYTES);
+		assertEquals("excess remains durable for the next shared batch", 1, pusher.pending().size());
 	}
 
 	@Test
-	public void entryEnqueuedWhileABatchIsInFlight_isNotLostAndIsNotResent()
+	public void shutdownFailureLeavesBatchInOutbox() throws Exception
 	{
-		// A client that never invokes its callback -- simulates a push
-		// still in flight when a second entry is enqueued and a second
-		// drain is attempted.
-		StubApiClient client = new StubApiClient(null);
-		OfferPusher pusher = new OfferPusher(client);
-		pusher.enqueue(entry("a"));
+		pusher.enqueue(pending("event-a", "offer-a", 0, 0));
+		client.failure = new IOException("offline");
 
-		pusher.drainPending(Runnable::run);
-		pusher.enqueue(entry("b"));
-		pusher.drainPending(Runnable::run);
+		pusher.flushAndAwait(Runnable::run, 1, TimeUnit.SECONDS);
 
-		assertEquals("a second drain while one is in flight must not issue another call",
-			1, client.callCount);
-		assertEquals(1, client.lastBatch.size());
-
-		// Now let the in-flight push succeed, and confirm "b" (enqueued
-		// after the batch was snapshotted) still gets sent on the next drain.
-		client.fire(true);
-		pusher.drainPending(Runnable::run);
-		assertEquals(2, client.callCount);
-		assertEquals("b", client.lastBatch.get(0).offer.uuid);
+		assertEquals(1, client.callCount);
+		assertEquals(1, pusher.pending().size());
 	}
 
-	private static OfferHistoryWal.Entry entry(String uuid)
+	private static OfferObservationOutbox.PendingEvent pending(String eventId, String offerUuid, long seq, int slot)
 	{
-		OfferHistoryFile.OfferRecord record = new OfferHistoryFile.OfferRecord();
-		record.uuid = uuid;
-		record.id = 554;
-		record.buy = true;
-		record.price = 5;
-		record.state = "BOUGHT";
-		record.completedAtMs = 1000L;
-		return new OfferHistoryWal.Entry(554, "Fire rune", record);
+		OfferObservation.ParentOffer parent = new OfferObservation.ParentOffer();
+		parent.uuid = offerUuid;
+		parent.itemId = 554 + slot;
+		parent.itemName = "Rune";
+		parent.buy = true;
+		parent.price = 5;
+		parent.qtyFilled = 1;
+		parent.qtyTotal = 10;
+		parent.slot = slot;
+		parent.state = "BUYING";
+
+		OfferObservation.Event event = new OfferObservation.Event();
+		event.eventId = eventId;
+		event.offerUuid = offerUuid;
+		event.offerSeq = seq;
+		event.observedAtMs = 1_000 + seq;
+		event.qtyFilled = 1;
+		event.spent = 5L;
+		event.state = "BUYING";
+		event.kind = "fill_change";
+		return new OfferObservationOutbox.PendingEvent(parent, event);
 	}
 
-	/**
-	 * {@code outcome}: {@code true} invokes {@code onSuccess} synchronously,
-	 * {@code false} invokes {@code onFailure} synchronously, {@code null}
-	 * invokes neither until {@link #fire} is called (simulates a push still
-	 * in flight).
-	 */
+	private static OfferObservation.BatchResponse response(String batchId, List<String> acknowledged,
+		List<OfferObservation.RejectedEvent> rejected)
+	{
+		OfferObservation.BatchResponse response = new OfferObservation.BatchResponse();
+		response.batchId = batchId;
+		response.acknowledgedEventIds = new ArrayList<>(acknowledged);
+		response.rejectedEvents = new ArrayList<>(rejected);
+		return response;
+	}
+
 	private static class StubApiClient extends FlipApiClient
 	{
-		private final Boolean outcome;
 		int callCount;
-		List<OfferHistoryWal.Entry> lastBatch;
-		private FlipApiClient.PushOffersCallback pendingCallback;
+		OfferObservation.Batch lastBatch;
+		OfferObservation.BatchResponse response;
+		IOException failure;
+		boolean defer;
+		PushOfferObservationsCallback pendingCallback;
 
-		StubApiClient(Boolean outcome)
+		StubApiClient()
 		{
 			super(null, null, null);
-			this.outcome = outcome;
 		}
 
 		@Override
-		public void pushOffers(List<OfferHistoryWal.Entry> batch, PushOffersCallback callback)
+		public void pushOfferObservations(OfferObservation.Batch batch, PushOfferObservationsCallback callback)
 		{
 			callCount++;
-			lastBatch = new ArrayList<>(batch);
-			if (Boolean.TRUE.equals(outcome))
-			{
-				callback.onSuccess();
-			}
-			else if (Boolean.FALSE.equals(outcome))
-			{
-				callback.onFailure(new IOException("simulated failure"));
-			}
-			else
+			lastBatch = batch;
+			if (defer)
 			{
 				pendingCallback = callback;
+				return;
 			}
+			if (failure != null)
+			{
+				callback.onFailure(failure);
+				return;
+			}
+			OfferObservation.BatchResponse result = response;
+			result.batchId = batch.batchId;
+			callback.onSuccess(result);
 		}
 
-		void fire(boolean success)
+		void fire(OfferObservation.BatchResponse result)
 		{
-			if (success)
-			{
-				pendingCallback.onSuccess();
-			}
-			else
-			{
-				pendingCallback.onFailure(new IOException("simulated failure"));
-			}
+			pendingCallback.onSuccess(result);
 		}
 	}
 }

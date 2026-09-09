@@ -200,9 +200,15 @@ price to compute the sell-side break-even price.
 from the `flip web` server every 12 seconds. The live shortlist differs
 from the CLI's own journaled shortlist from `flip run`.
 
-**Offer Tracker.** The Offer Tracker watches every GE offer in every GE
-slot. The Offer Tracker writes each finished offer to the Offer History
-File. See the root `CLAUDE.md` for the Offer History File.
+**Offer Tracker.** The Offer Tracker watches every GE offer in every GE slot.
+It keeps `trades.json` as the compact current/final parent-offer snapshot used
+for FIFO matching. Separately, it appends every observed cumulative
+fill/spent/state change to a durable outbox. On each fixed UTC five-minute
+boundary, it snapshots every active offer on the client thread and triggers one
+shared batch for all slots. These are client observation times, not exact
+game-server fill times. Only a server acknowledgement removes an outbox event;
+a permanent rejection is written in full to the dead-letter JSONL first. See
+the root `CLAUDE.md` for the Offer History File and observation ledger.
 
 ## Thread rules
 

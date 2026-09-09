@@ -34,7 +34,11 @@ import lombok.extern.slf4j.Slf4j;
  *
  * Mirrors Flipping Utilities' live+backup file pair in shape only --
  * {@link #defaultBackupPath()} exists so the Python importer keeps working
- * unchanged, but nothing populates it yet; no pruning is implemented.
+ * unchanged, but nothing populates it yet; no pruning is implemented. This is
+ * the compact current/final parent-offer snapshot for FIFO matching, not the
+ * append-only fill-timing record. {@link OfferObservationOutbox} owns that
+ * independent durability path, so rewriting this file cannot acknowledge or
+ * clear a pending observation.
  */
 @Slf4j
 public class OfferHistoryFile

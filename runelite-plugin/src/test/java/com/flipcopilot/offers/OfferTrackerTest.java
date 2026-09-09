@@ -289,34 +289,32 @@ public class OfferTrackerTest
 	}
 
 	@Test
-	public void everyAppend_enqueuesTheEntryAndTriggersADrainAttempt()
+	public void callbackDurablyEnqueuesObservationButDoesNotPushImmediately()
 	{
 		StubPusher pusher = new StubPusher();
 		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher, null);
 		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
 		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
+		tracker.sequencePath = tmp.getRoot().toPath().resolve("sequences.json");
 		tracker.writeExecutor = Runnable::run;
 
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 1000), false);
 
 		assertEquals(1, pusher.enqueued.size());
-		assertEquals(1, pusher.drainCount);
+		assertEquals("an offer callback must not cause an immediate request", 0, pusher.drainCount);
 	}
 
 	@Test
-	public void reachingThreshold_enqueuesTheTriggeringEventEvenThoughCompactionClearsTheWal() throws IOException
+	public void tradesCompactionCannotClearObservationOutbox() throws IOException
 	{
-		// Regression test: previously the compaction-triggering (20th)
-		// event only reached the WAL (and, by extension, the pusher) if the
-		// snapshot write itself failed -- on a successful write it landed
-		// in trades.json but was never handed to the pusher, so it would
-		// silently never be pushed. The pusher's queue is fed directly (not
-		// by re-reading the WAL), so it must still see all 20 events even
-		// though compaction clears the WAL file in the very same step.
+		// Parent history and observation delivery have independent durable
+		// files. Rewriting trades.json and clearing trades.wal.jsonl must not
+		// affect observations waiting for their shared boundary batch.
 		StubPusher pusher = new StubPusher();
 		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher, null);
 		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
 		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
+		tracker.sequencePath = tmp.getRoot().toPath().resolve("sequences.json");
 		tracker.writeExecutor = Runnable::run;
 
 		for (int i = 0; i < 20; i++)
@@ -325,8 +323,9 @@ public class OfferTrackerTest
 			tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 554, 0, 0, 0), false);
 		}
 
-		assertEquals("all 20 events, including the triggering one, must reach the pusher",
+		assertEquals("all 20 observations remain independent of offer-history compaction",
 			20, pusher.enqueued.size());
+		assertEquals(0, pusher.drainCount);
 		assertTrue("trades.json is rewritten on compaction as before",
 			Files.exists(tracker.livePath));
 		assertFalse("the WAL is still cleared on compaction, independent of push status",
@@ -334,7 +333,7 @@ public class OfferTrackerTest
 	}
 
 	@Test
-	public void loadModel_enqueuesReplayedPendingWalEntries() throws IOException
+	public void offerHistoryWalReplayDoesNotDuplicateObservationOutbox() throws IOException
 	{
 		OfferHistoryFile.OfferRecord record = new OfferHistoryFile.OfferRecord();
 		record.uuid = "recovered-uuid";
@@ -348,14 +347,14 @@ public class OfferTrackerTest
 		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher, null);
 		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
 		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
+		tracker.sequencePath = tmp.getRoot().toPath().resolve("sequences.json");
 		tracker.writeExecutor = Runnable::run;
 		new OfferHistoryWal().append(tracker.walPath, new OfferHistoryWal.Entry(554, "Fire rune", record));
 
 		tracker.loadModel();
 
-		assertEquals(1, pusher.enqueued.size());
-		assertEquals("recovered-uuid", pusher.enqueued.get(0).offer.uuid);
-		assertTrue("a pending WAL replay should also trigger a push attempt", pusher.drainCount > 0);
+		assertEquals("the compact parent WAL is not the observation outbox", 0, pusher.enqueued.size());
+		assertEquals(0, pusher.drainCount);
 	}
 
 	@Test
@@ -652,6 +651,165 @@ public class OfferTrackerTest
 		assertEquals(2, recordsFor(565).size());
 	}
 
+	@Test
+	public void observationsPreserveEveryCumulativeChangeAndIncreaseSequence()
+	{
+		StubPusher pusher = useObservationTracker();
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		tracker.handleOfferChange(0, offerWithSpent(GrandExchangeOfferState.BUYING, 554, 5, 0, 10, 0), false);
+		// Several units arrived in one cumulative callback. It remains one
+		// observed cumulative change, not three invented unit timestamps.
+		tracker.handleOfferChange(0, offerWithSpent(GrandExchangeOfferState.BUYING, 554, 5, 3, 10, 14), false);
+		tracker.handleOfferChange(0, offerWithSpent(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10, 48), false);
+
+		assertEquals(3, pusher.enqueued.size());
+		assertEquals("posted", pusher.enqueued.get(0).observation.kind);
+		assertEquals(0, pusher.enqueued.get(0).observation.offerSeq);
+		assertEquals("fill_change", pusher.enqueued.get(1).observation.kind);
+		assertEquals(3, pusher.enqueued.get(1).observation.qtyFilled);
+		assertEquals(Long.valueOf(14), pusher.enqueued.get(1).observation.spent);
+		assertEquals(1, pusher.enqueued.get(1).observation.offerSeq);
+		assertEquals("terminal", pusher.enqueued.get(2).observation.kind);
+		assertEquals(2, pusher.enqueued.get(2).observation.offerSeq);
+	}
+
+	@Test
+	public void identicalRepeatedCallbackCreatesNoObservation()
+	{
+		StubPusher pusher = useObservationTracker();
+		GrandExchangeOffer partial = offerWithSpent(GrandExchangeOfferState.BUYING, 554, 5, 3, 10, 14);
+		tracker.handleOfferChange(0, partial, true);
+		tracker.handleOfferChange(0, partial, false);
+
+		assertEquals(1, pusher.enqueued.size());
+	}
+
+	@Test
+	public void cancelledOfferCreatesTerminalObservation()
+	{
+		StubPusher pusher = useObservationTracker();
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), true);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 4, 10), false);
+
+		assertEquals(2, pusher.enqueued.size());
+		assertEquals("terminal", pusher.enqueued.get(1).observation.kind);
+		assertEquals("CANCELLED_BUY", pusher.enqueued.get(1).observation.state);
+		assertEquals(4, pusher.enqueued.get(1).observation.qtyFilled);
+	}
+
+	@Test
+	public void postAndTerminalParentUpdatesWaitForSharedBatch()
+	{
+		StubPusher pusher = useObservationTracker();
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
+
+		assertEquals(2, pusher.enqueued.size());
+		assertEquals("BUYING", pusher.enqueued.get(0).parent.state);
+		assertEquals("BOUGHT", pusher.enqueued.get(1).parent.state);
+		assertEquals(0, pusher.drainCount);
+	}
+
+	@Test
+	public void unchangedActiveOfferGetsOneSnapshotOnEachUtcBoundary()
+	{
+		StubPusher pusher = useObservationTracker();
+		GrandExchangeOffer active = offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10);
+		tracker.onClockTick(299_999L, new GrandExchangeOffer[]{active});
+		tracker.handleOfferChange(0, active, true);
+		tracker.onClockTick(300_001L, new GrandExchangeOffer[]{active});
+		tracker.onClockTick(599_999L, new GrandExchangeOffer[]{active});
+		tracker.onClockTick(600_001L, new GrandExchangeOffer[]{active});
+
+		assertEquals("adoption plus two boundary snapshots", 3, pusher.enqueued.size());
+		assertEquals("snapshot", pusher.enqueued.get(1).observation.kind);
+		assertEquals(300_001L, pusher.enqueued.get(1).observation.observedAtMs);
+		assertEquals(600_001L, pusher.enqueued.get(2).observation.observedAtMs);
+		assertEquals("one shared drain per crossed boundary", 2, pusher.drainCount);
+	}
+
+	@Test
+	public void adoptedOfferGetsObservationButNoFabricatedPost()
+	{
+		StubPusher pusher = useObservationTracker();
+		tracker.handleOfferChange(2, offer(GrandExchangeOfferState.SELLING, 554, 5, 2, 10), true);
+
+		assertNull(onlyRecord().tradeStartedAt);
+		assertEquals("snapshot", pusher.enqueued.get(0).observation.kind);
+		assertNull(pusher.enqueued.get(0).parent.postedAtMs);
+	}
+
+	@Test
+	public void slotReplacementCannotAttachObservationToOldUuid()
+	{
+		StubPusher pusher = useObservationTracker();
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		String oldUuid = pusher.enqueued.get(0).observation.offerUuid;
+		// Simulate a missed EMPTY event followed by a different slot occupant.
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.SELLING, 555, 7, 0, 20), false);
+
+		assertEquals(2, pusher.enqueued.size());
+		assertFalse(oldUuid.equals(pusher.enqueued.get(1).observation.offerUuid));
+		assertEquals("snapshot", pusher.enqueued.get(1).observation.kind);
+	}
+
+	@Test
+	public void observationSequenceSurvivesRestartAfterAcknowledgedEventLeavesOutbox() throws Exception
+	{
+		OfferPusher firstPusher = new OfferPusher(null);
+		firstPusher.outboxPath = tmp.getRoot().toPath().resolve("observation-outbox.jsonl");
+		firstPusher.deadLetterPath = tmp.getRoot().toPath().resolve("dead-letter.jsonl");
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, firstPusher, null);
+		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
+		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
+		tracker.sequencePath = tmp.getRoot().toPath().resolve("sequences.json");
+		tracker.writeExecutor = Runnable::run;
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), true);
+		OfferObservationOutbox.PendingEvent first = firstPusher.pending().get(0);
+		Files.delete(firstPusher.outboxPath); // Simulates the server acknowledging sequence 0.
+
+		OfferPusher restartedPusher = new OfferPusher(null);
+		restartedPusher.outboxPath = firstPusher.outboxPath;
+		restartedPusher.deadLetterPath = firstPusher.deadLetterPath;
+		OfferTracker restarted = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, restartedPusher, null);
+		restarted.livePath = tracker.livePath;
+		restarted.walPath = tracker.walPath;
+		restarted.sequencePath = tracker.sequencePath;
+		restarted.writeExecutor = Runnable::run;
+		restarted.model = tracker.model;
+		restarted.loadObservationState();
+		restarted.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 2, 10), true);
+
+		List<OfferObservationOutbox.PendingEvent> pending = restartedPusher.pending();
+		assertEquals(1, pending.size());
+		assertFalse(first.observation.eventId.equals(pending.get(0).observation.eventId));
+		assertEquals(1, pending.get(0).observation.offerSeq);
+	}
+
+	@Test
+	public void unregisterAttemptsOneFinalSharedFlush()
+	{
+		StubPusher pusher = useObservationTracker();
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), true);
+
+		tracker.unregister(new EventBus());
+
+		assertEquals(1, pusher.shutdownFlushCount);
+	}
+
+	private StubPusher useObservationTracker()
+	{
+		StubPusher pusher = new StubPusher();
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher, null);
+		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
+		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
+		tracker.sequencePath = tmp.getRoot().toPath().resolve("sequences.json");
+		tracker.writeExecutor = Runnable::run;
+		return pusher;
+	}
+
 	private OfferHistoryFile.OfferRecord onlyRecord()
 	{
 		return tracker.model.trades.get(tracker.model.trades.size() - 1).h.offers.get(0);
@@ -669,14 +827,13 @@ public class OfferTrackerTest
 		}
 	}
 
-	/** A pusher stub with no real FlipApiClient -- drainPending is overridden
-	 * so it never touches it, only records that it was called. */
 	/** A pusher stub with no real FlipApiClient -- enqueue/drainPending are
 	 * overridden so it never touches it, only records what it was given. */
 	private static class StubPusher extends OfferPusher
 	{
-		List<OfferHistoryWal.Entry> enqueued = new java.util.ArrayList<>();
+		List<OfferObservationOutbox.PendingEvent> enqueued = new java.util.ArrayList<>();
 		int drainCount;
+		int shutdownFlushCount;
 
 		StubPusher()
 		{
@@ -684,21 +841,21 @@ public class OfferTrackerTest
 		}
 
 		@Override
-		void enqueue(OfferHistoryWal.Entry entry)
+		void enqueue(OfferObservationOutbox.PendingEvent entry)
 		{
 			enqueued.add(entry);
-		}
-
-		@Override
-		void enqueueAll(List<OfferHistoryWal.Entry> entries)
-		{
-			enqueued.addAll(entries);
 		}
 
 		@Override
 		void drainPending(Executor callbackExecutor)
 		{
 			drainCount++;
+		}
+
+		@Override
+		void flushAndAwait(Executor executor, long timeout, java.util.concurrent.TimeUnit unit)
+		{
+			shutdownFlushCount++;
 		}
 	}
 

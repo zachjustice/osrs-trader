@@ -1,71 +1,58 @@
 package com.flipcopilot.offers;
 
 import com.flipcopilot.api.FlipApiClient;
+import com.google.gson.Gson;
 import java.io.IOException;
-import java.util.ArrayDeque;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Deque;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Turns finished offer events into a push queue for `flip web`'s
- * `/api/offers`, closing the staleness window a purely file-based sync
- * (the plugin writes `trades.json`, the server only re-imports it on
- * startup or a manual "Refresh") otherwise leaves open between a trade
- * finishing and the server knowing about it.
+ * Sends the durable observation outbox to {@code POST
+ * /api/offer-observations}. Offer callbacks only append to the outbox; they
+ * never call the server. {@link OfferTracker}'s UTC five-minute boundary is
+ * the normal drain trigger, producing one request across every GE slot.
  *
- * Deliberately an in-memory queue fed directly by the caller ({@link
- * OfferTracker#appendWal} enqueues each entry as it's written to the WAL;
- * {@link OfferTracker#loadModel} enqueues whatever the crash-recovery WAL
- * replay finds) rather than something that re-derives "what's pending" by
- * re-reading the WAL file. The WAL file is a separate durability layer that
- * {@link OfferTracker} truncates on its own schedule (compaction) --
- * coupling this queue's state to that file's current contents would mean a
- * truncation this class doesn't know about silently invalidates it. The
- * queue does not survive a crash or plugin restart, and doesn't need to:
- * the server upserts by uuid, so re-pushing an entry it already accepted is
- * a harmless no-op, and anything lost from memory is re-enqueued from the
- * WAL's own replay at the next `register()`. This class exists purely to
- * avoid resending entries the server has already acknowledged, not to
- * guarantee exactly-once delivery.
- *
- * Every method here must only ever be called already running on {@link
- * OfferTracker}'s single-threaded write executor -- {@code pending} and
- * {@code pushInFlight} are touched with no synchronization of their own,
- * relying on that confinement (including from the OkHttp callback, which
- * runs on its own dispatcher thread and must hop back via the {@code
- * callbackExecutor} passed to {@link #drainPending}).
+ * A successful response removes only explicitly acknowledged event IDs. A
+ * permanent server rejection is first copied, with its complete event and
+ * reason, to a durable dead-letter JSONL file. Transport errors, invalid
+ * responses, and unnamed events leave the outbox unchanged for the next
+ * boundary. Request state is confined to OfferTracker's single write
+ * executor. The synchronized outbox also accepts the producer's durability-
+ * critical append on the client thread before its callback returns. OkHttp
+ * callbacks hop back through the supplied callback executor.
  */
 @Slf4j
 @Singleton
 public class OfferPusher
 {
+	// Well below the server's 8 MiB guard. Excess events remain in the
+	// outbox for later shared batches; none are discarded or coalesced.
+	static final int MAX_BATCH_BYTES = 1 << 20;
+	static final int OUTBOX_HIGH_WATER_EVENTS = 10_000;
+
 	private final FlipApiClient apiClient;
-
-	private final Deque<OfferHistoryWal.Entry> pending = new ArrayDeque<>();
+	private final Gson gson = new Gson();
+	private final OfferObservationOutbox outbox = new OfferObservationOutbox();
+	Path outboxPath = OfferObservationOutbox.defaultPath();
+	Path deadLetterPath = OfferObservationOutbox.defaultDeadLetterPath();
+	LongSupplier clock = System::currentTimeMillis;
 	private boolean pushInFlight;
-
-	/**
-	 * Fired after the server has accepted a batch -- the moment those offers
-	 * are readable through `flip web`'s own endpoints, which is what the
-	 * Sidebar's Stats card waits for before it refetches the flip log.
-	 * Deliberately not fired on a failed push: the offers are still only in
-	 * this queue then, so a refetch would return the same numbers.
-	 *
-	 * volatile because it is set once from the client thread at plugin
-	 * startup while everything else here is confined to the write executor.
-	 */
 	private volatile Runnable onBatchPushed;
-
-	/** @param listener run on the write executor after each accepted batch; null clears it. */
-	public void setOnBatchPushed(Runnable listener)
-	{
-		this.onBatchPushed = listener;
-	}
+	BatchMetrics lastMetrics;
 
 	@Inject
 	public OfferPusher(FlipApiClient apiClient)
@@ -73,62 +60,247 @@ public class OfferPusher
 		this.apiClient = apiClient;
 	}
 
-	/** Queue one entry for push. */
-	void enqueue(OfferHistoryWal.Entry entry)
+	public void setOnBatchPushed(Runnable listener)
 	{
-		pending.addLast(entry);
+		this.onBatchPushed = listener;
 	}
 
-	/** Queue a batch, in order -- {@link OfferTracker#loadModel}'s crash-recovery replay. */
-	void enqueueAll(List<OfferHistoryWal.Entry> entries)
+	/** Durably queues one event before the producing client callback returns. */
+	void enqueue(OfferObservationOutbox.PendingEvent event) throws IOException
 	{
-		pending.addAll(entries);
+		outbox.append(outboxPath, event);
 	}
 
-	/**
-	 * POSTs everything currently queued as one batch, removing exactly what
-	 * was sent once the server confirms it. A no-op if nothing is queued or
-	 * a push is already in flight -- the next trigger (another enqueue, the
-	 * periodic retry, or the next login) picks up wherever this one left
-	 * off, including anything enqueued while this batch was in flight.
-	 */
+	List<OfferObservationOutbox.PendingEvent> pending() throws IOException
+	{
+		return outbox.readAll(outboxPath);
+	}
+
+	Map<String, Long> pendingMaxSequences() throws IOException
+	{
+		return outbox.maxSequences(outboxPath);
+	}
+
+	/** Attempts one bounded, cross-offer batch. No-op while another request is in flight. */
 	void drainPending(Executor callbackExecutor)
 	{
-		if (pushInFlight || pending.isEmpty())
+		drainPending(callbackExecutor, null);
+	}
+
+	private void drainPending(Executor callbackExecutor, Runnable finished)
+	{
+		if (pushInFlight)
 		{
+			finish(finished);
 			return;
 		}
 
-		List<OfferHistoryWal.Entry> batch = new ArrayList<>(pending);
+		final List<OfferObservationOutbox.PendingEvent> pending;
+		try
+		{
+			pending = outbox.readAll(outboxPath);
+		}
+		catch (IOException e)
+		{
+			log.warn("Failed to read offer observation outbox {}: {}", outboxPath, e.toString());
+			finish(finished);
+			return;
+		}
+		if (pending.isEmpty())
+		{
+			finish(finished);
+			return;
+		}
+		if (pending.size() >= OUTBOX_HIGH_WATER_EVENTS)
+		{
+			log.warn("Offer observation outbox reached high-water mark: {} events", pending.size());
+		}
+
+		BuiltBatch built = buildBatch(pending);
 		pushInFlight = true;
-		apiClient.pushOffers(batch, new FlipApiClient.PushOffersCallback()
+		apiClient.pushOfferObservations(built.batch, new FlipApiClient.PushOfferObservationsCallback()
 		{
 			@Override
-			public void onSuccess()
+			public void onSuccess(OfferObservation.BatchResponse response)
 			{
-				callbackExecutor.execute(() -> {
-					// Only the entries actually sent -- more may have been
-					// enqueued (always at the tail) while this batch was in
-					// flight, and must survive to the next drain.
-					for (int i = 0; i < batch.size(); i++)
-					{
-						pending.pollFirst();
-					}
-					pushInFlight = false;
-					Runnable listener = onBatchPushed;
-					if (listener != null)
-					{
-						listener.run();
-					}
-				});
+				callbackExecutor.execute(() -> handleSuccess(built, response, finished));
 			}
 
 			@Override
 			public void onFailure(IOException e)
 			{
-				log.debug("Offer push failed, will retry: {}", e.toString());
-				callbackExecutor.execute(() -> pushInFlight = false);
+				callbackExecutor.execute(() -> {
+					pushInFlight = false;
+					lastMetrics = new BatchMetrics(built.events.size(), built.batch.offers.size(), built.bytes, pending.size());
+					log.info("Offer observation batch failed: observations={}, offers={}, bytes={}, remaining_outbox={}, error={}",
+						lastMetrics.observationCount, lastMetrics.offerCount, lastMetrics.encodedBytes,
+						lastMetrics.remainingOutboxCount, e.toString());
+					finish(finished);
+				});
 			}
 		});
+	}
+
+	private void handleSuccess(BuiltBatch built, OfferObservation.BatchResponse response, Runnable finished)
+	{
+		Set<String> sentIds = new HashSet<>();
+		Map<String, OfferObservationOutbox.PendingEvent> sentById = new LinkedHashMap<>();
+		for (OfferObservationOutbox.PendingEvent event : built.events)
+		{
+			sentIds.add(event.observation.eventId);
+			sentById.put(event.observation.eventId, event);
+		}
+
+		Set<String> remove = new HashSet<>();
+		for (String eventId : response.acknowledgedEventIds)
+		{
+			if (sentIds.contains(eventId))
+			{
+				remove.add(eventId);
+			}
+		}
+		for (OfferObservation.RejectedEvent rejected : response.rejectedEvents)
+		{
+			OfferObservationOutbox.PendingEvent event = sentById.get(rejected.eventId);
+			if (event == null || remove.contains(rejected.eventId))
+			{
+				continue;
+			}
+			try
+			{
+				outbox.appendDeadLetter(deadLetterPath, event, rejected.reason);
+				remove.add(rejected.eventId);
+				log.warn("Offer observation {} permanently rejected: {}", rejected.eventId, rejected.reason);
+			}
+			catch (IOException e)
+			{
+				log.warn("Failed to dead-letter rejected offer observation {}; it remains pending: {}",
+					rejected.eventId, e.toString());
+			}
+		}
+
+		int remaining = -1;
+		try
+		{
+			outbox.remove(outboxPath, remove);
+			remaining = outbox.readAll(outboxPath).size();
+		}
+		catch (IOException e)
+		{
+			log.warn("Failed to apply offer observation acknowledgements; events remain retryable: {}", e.toString());
+			try
+			{
+				remaining = outbox.readAll(outboxPath).size();
+			}
+			catch (IOException ignored)
+			{
+				// Keep -1: the metric reports that the durable queue was unreadable.
+			}
+		}
+		pushInFlight = false;
+		lastMetrics = new BatchMetrics(built.events.size(), built.batch.offers.size(), built.bytes, remaining);
+		log.info("Offer observation batch complete: observations={}, offers={}, bytes={}, remaining_outbox={}",
+			lastMetrics.observationCount, lastMetrics.offerCount, lastMetrics.encodedBytes,
+			lastMetrics.remainingOutboxCount);
+		if (!built.batch.offers.isEmpty())
+		{
+			Runnable listener = onBatchPushed;
+			if (listener != null)
+			{
+				listener.run();
+			}
+		}
+		finish(finished);
+	}
+
+	/** Best-effort final shared flush for normal shutdown. A failure never clears the outbox. */
+	void flushAndAwait(Executor executor, long timeout, TimeUnit unit)
+	{
+		CountDownLatch done = new CountDownLatch(1);
+		executor.execute(() -> drainPending(executor, done::countDown));
+		try
+		{
+			done.await(timeout, unit);
+		}
+		catch (InterruptedException e)
+		{
+			Thread.currentThread().interrupt();
+		}
+	}
+
+	private BuiltBatch buildBatch(List<OfferObservationOutbox.PendingEvent> pending)
+	{
+		OfferObservation.Batch batch = new OfferObservation.Batch();
+		batch.batchId = UUID.randomUUID().toString();
+		batch.sentAtMs = clock.getAsLong();
+		List<OfferObservationOutbox.PendingEvent> included = new ArrayList<>();
+		int estimatedBytes = 256;
+		for (OfferObservationOutbox.PendingEvent candidate : pending)
+		{
+			// Count each parent even when several events share it. This is a
+			// cheap conservative estimate; populate() deduplicates parents in
+			// the real payload. Avoid repeatedly serializing the growing whole
+			// batch, which would make a large outage backlog O(n^2).
+			int candidateBytes = gson.toJson(candidate).getBytes(StandardCharsets.UTF_8).length + 2;
+			if (estimatedBytes + candidateBytes > MAX_BATCH_BYTES && !included.isEmpty())
+			{
+				break;
+			}
+			included.add(candidate);
+			estimatedBytes += candidateBytes;
+		}
+		populate(batch, included);
+		int bytes = gson.toJson(batch).getBytes(StandardCharsets.UTF_8).length;
+		return new BuiltBatch(batch, included, bytes);
+	}
+
+	private static void populate(OfferObservation.Batch batch, List<OfferObservationOutbox.PendingEvent> events)
+	{
+		Map<String, OfferObservation.ParentOffer> parents = new LinkedHashMap<>();
+		batch.observations.clear();
+		for (OfferObservationOutbox.PendingEvent event : events)
+		{
+			parents.put(event.parent.uuid, event.parent);
+			batch.observations.add(event.observation);
+		}
+		batch.offers = new ArrayList<>(parents.values());
+	}
+
+	private static void finish(Runnable finished)
+	{
+		if (finished != null)
+		{
+			finished.run();
+		}
+	}
+
+	static class BatchMetrics
+	{
+		final int observationCount;
+		final int offerCount;
+		final int encodedBytes;
+		final int remainingOutboxCount;
+
+		BatchMetrics(int observationCount, int offerCount, int encodedBytes, int remainingOutboxCount)
+		{
+			this.observationCount = observationCount;
+			this.offerCount = offerCount;
+			this.encodedBytes = encodedBytes;
+			this.remainingOutboxCount = remainingOutboxCount;
+		}
+	}
+
+	private static class BuiltBatch
+	{
+		final OfferObservation.Batch batch;
+		final List<OfferObservationOutbox.PendingEvent> events;
+		final int bytes;
+
+		BuiltBatch(OfferObservation.Batch batch, List<OfferObservationOutbox.PendingEvent> events, int bytes)
+		{
+			this.batch = batch;
+			this.events = new ArrayList<>(events);
+			this.bytes = bytes;
+		}
 	}
 }
