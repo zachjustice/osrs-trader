@@ -536,14 +536,17 @@ func validateHourlyRange(startHour, endHour int64) error {
 }
 
 // TopItemsByVolume returns the n item IDs with the highest summed volume
-// (both sides) over [startTS, endTS], highest first.
+// (both sides) over [startTS, endTS], highest first. Ties break by ascending
+// item ID so a per-cycle causal replay (internal/backtest) gets a stable,
+// reproducible order instead of one that depends on SQLite's incidental scan
+// order.
 func (s *Store) TopItemsByVolume(startTS, endTS int64, n int) ([]int64, error) {
 	rows, err := s.db.Query(
 		`SELECT item_id, SUM(high_price_volume + low_price_volume) AS vol
 		 FROM five_minute
 		 WHERE ts BETWEEN ? AND ?
 		 GROUP BY item_id
-		 ORDER BY vol DESC
+		 ORDER BY vol DESC, item_id ASC
 		 LIMIT ?`,
 		startTS, endTS, n,
 	)

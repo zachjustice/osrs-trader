@@ -147,6 +147,14 @@ func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, no
 	return replayWithStart(items, cfg, nil, endTS, nil, trace, note, relativeTouch, wideGrid, rankByScore)
 }
 
+// exactCycleKey is a scheduleKey identity function: the schedule is keyed by
+// the exact cycle start it was computed for, one entry per cycle. This is
+// the per-cycle causal top-volume schedule's keying (see db.go's
+// runDBWithStart) as opposed to buildHistoricalAdmission's coarser
+// floorToHour keying, which intentionally shares one schedule entry across
+// every cycle inside the same historical hour.
+func exactCycleKey(t0 int64) int64 { return t0 }
+
 // replayWithStart bounds the decision grid on three axes, which are NOT
 // interchangeable:
 //
@@ -186,7 +194,7 @@ func replayWithStart(items []itemSeries, cfg *config.Config, startTS, endTS, las
 	if err != nil {
 		return nil, err
 	}
-	return replayOnGrid(items, cfg, grid, trace, note, relativeTouch, wideGrid, rankByScore, nil, len(items), nil, nil)
+	return replayOnGrid(items, cfg, grid, trace, note, relativeTouch, wideGrid, rankByScore, nil, nil, len(items), nil, nil)
 }
 
 // decisionGrid is the complete set of cycle starts plus the requested or
@@ -278,8 +286,11 @@ func buildDecisionGrid(firstTS, lastTS int64, cfg *config.Config, startTS, lastD
 // replayOnGrid runs the unchanged evaluator, allocation, fill simulation,
 // buy-limit ledger, and P&L walk on an already-defined grid. When schedule is
 // nil it iterates the static items slice exactly as compatibility replay did.
-// Otherwise it resolves that cycle's ordered admission IDs through itemByID.
-func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, trace bool, note string, relativeTouch, wideGrid, rankByScore bool, schedule map[int64][]int64, universeSize int, admission *AdmissionSummary, audit []AdmissionAuditRow) (*Result, error) {
+// Otherwise it resolves that cycle's ordered admission IDs through itemByID,
+// looking the cycle up in schedule via scheduleKey (exactCycleKey for a
+// per-cycle schedule, floorToHour for buildHistoricalAdmission's per-hour
+// one) -- ignored when schedule is nil.
+func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, trace bool, note string, relativeTouch, wideGrid, rankByScore bool, schedule map[int64][]int64, scheduleKey func(int64) int64, universeSize int, admission *AdmissionSummary, audit []AdmissionAuditRow) (*Result, error) {
 	horizonS := int64(cfg.HorizonHours * 3600)
 	lookbackS := int64(evaluate.LookbackHours * 3600)
 	sellWindowS := int64(cfg.SellWindowHours * 3600)
@@ -317,7 +328,7 @@ func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, tra
 
 	for _, t0 := range cycleStarts {
 		var plans []plan
-		cycleItems := candidateItemsForCycle(staticItems, itemByID, schedule, t0)
+		cycleItems := candidateItemsForCycle(staticItems, itemByID, schedule, scheduleKey, t0)
 		for _, it := range cycleItems {
 			hist := sliceLoIncHiExc(it.Buckets5m, t0-lookbackS, t0)
 			buyWin := sliceLoIncHiExc(it.Buckets5m, t0, t0+horizonS)
@@ -554,11 +565,11 @@ func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, tra
 	return res, nil
 }
 
-func candidateItemsForCycle(staticItems []*itemSeries, itemByID map[int64]*itemSeries, schedule map[int64][]int64, cycleTS int64) []*itemSeries {
+func candidateItemsForCycle(staticItems []*itemSeries, itemByID map[int64]*itemSeries, schedule map[int64][]int64, scheduleKey func(int64) int64, cycleTS int64) []*itemSeries {
 	if schedule == nil {
 		return staticItems
 	}
-	ids := schedule[floorToHour(cycleTS)]
+	ids := schedule[scheduleKey(cycleTS)]
 	items := make([]*itemSeries, 0, len(ids))
 	for _, id := range ids {
 		if item := itemByID[id]; item != nil {

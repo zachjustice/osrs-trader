@@ -198,11 +198,11 @@ func TestTwoArmsCarryIdenticalAdmissionIdentity(t *testing.T) {
 	scheduleB := map[int64][]int64{last: {2}, first: {1, 2}}
 	summaryA := AdmissionSummary{FirstEpoch: first, LastEpoch: last, Epochs: 3, MinItems: 0, MaxItems: 2, SHA256: admissionScheduleSHA256(scheduleA, first, last)}
 	summaryB := AdmissionSummary{FirstEpoch: first, LastEpoch: last, Epochs: 3, MinItems: 0, MaxItems: 2, SHA256: admissionScheduleSHA256(scheduleB, first, last)}
-	short, err := replayOnGrid(nil, spanCfg(0.5, 0.5), decisionGrid{CycleStarts: []int64{first, first + 1800, first + 3600, first + 5400, last}, LastStart: last}, false, "", false, false, true, scheduleA, 2, &summaryA, nil)
+	short, err := replayOnGrid(nil, spanCfg(0.5, 0.5), decisionGrid{CycleStarts: []int64{first, first + 1800, first + 3600, first + 5400, last}, LastStart: last}, false, "", false, false, true, scheduleA, floorToHour, 2, &summaryA, nil)
 	if err != nil {
 		t.Fatalf("short arm: %v", err)
 	}
-	long, err := replayOnGrid(nil, spanCfg(2, 2), decisionGrid{CycleStarts: []int64{first, last}, LastStart: last}, false, "", false, false, true, scheduleB, 2, &summaryB, nil)
+	long, err := replayOnGrid(nil, spanCfg(2, 2), decisionGrid{CycleStarts: []int64{first, last}, LastStart: last}, false, "", false, false, true, scheduleB, floorToHour, 2, &summaryB, nil)
 	if err != nil {
 		t.Fatalf("long arm: %v", err)
 	}
@@ -294,11 +294,11 @@ func TestCandidateItemsForCycleUsesScheduleOrder(t *testing.T) {
 	}
 	static := []*itemSeries{&items[0], &items[1], &items[2]}
 	byID := map[int64]*itemSeries{1: &items[0], 2: &items[1], 3: &items[2]}
-	if got := candidateItemsForCycle(static, byID, nil, epoch+300); !reflect.DeepEqual(got, static) {
+	if got := candidateItemsForCycle(static, byID, nil, floorToHour, epoch+300); !reflect.DeepEqual(got, static) {
 		t.Fatalf("nil schedule changed compatibility order: %v", got)
 	}
 	schedule := map[int64][]int64{epoch: {3, 99, 1}, epoch + bucketSeconds1h: {2}}
-	got := candidateItemsForCycle(static, byID, schedule, epoch+1800)
+	got := candidateItemsForCycle(static, byID, schedule, floorToHour, epoch+1800)
 	if len(got) != 2 || got[0].Meta.ID != 3 || got[1].Meta.ID != 1 {
 		gotIDs := make([]int64, len(got))
 		for i, item := range got {
@@ -306,7 +306,7 @@ func TestCandidateItemsForCycleUsesScheduleOrder(t *testing.T) {
 		}
 		t.Fatalf("dynamic candidates = %v, want schedule order [3,1] with missing union ID skipped", gotIDs)
 	}
-	if got := candidateItemsForCycle(static, byID, schedule, epoch+2*bucketSeconds1h); len(got) != 0 {
+	if got := candidateItemsForCycle(static, byID, schedule, floorToHour, epoch+2*bucketSeconds1h); len(got) != 0 {
 		t.Fatalf("missing/empty schedule epoch produced %d candidates", len(got))
 	}
 }

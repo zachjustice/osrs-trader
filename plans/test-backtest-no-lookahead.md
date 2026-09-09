@@ -1,5 +1,10 @@
 # Remove future information from backtest universe selection
 
+## Status
+
+DONE. Implemented and validated 2026-09-09; see
+`plans/test-backtest-no-lookahead-log.md`.
+
 ## Verification status
 
 CONFIRMED, with a source-specific distinction. `PLAN.md` requires each simulated cycle to run on data available at that time only. Evaluation inside a cycle already slices 5-minute history at `t0` and `sliceCompletedHours` rejects a straddling 1-hour bucket. Universe selection happens earlier and does not meet that contract.

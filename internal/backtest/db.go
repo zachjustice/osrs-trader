@@ -114,50 +114,15 @@ func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trac
 	return runDBWithStart(ctx, cfg, topN, nil, endTS, nil, trace, relativeTouch, wideGrid, itemIDsOverride, rankByScore)
 }
 
-// lastDecisionTS caps the decision grid's right edge; see replayWithStart,
-// which owns the semantics and the refusal when the data cannot cover it.
-// It is deliberately NOT folded into the coverage check above: that gate is
-// about the DATA span, this one is about the grid the caller asked for.
-func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, endTS, lastDecisionTS *int64, trace bool, relativeTouch, wideGrid bool, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
-	st, err := store.Open(cfg.DBPath)
-	if err != nil {
-		return nil, err
-	}
-	defer st.Close()
-
-	summary, err := st.DerivedCoverageSummary(0)
-	if err != nil {
-		return nil, err
-	}
-	if summary.WindowCount == 0 || summary.FirstTS == nil {
-		return nil, &InsufficientDataError{fmt.Sprintf(
-			"No collected data in %s. Run `flip collect` first.", cfg.DBPath)}
-	}
-	firstTS := *summary.FirstTS
-	lastTS := *summary.LastTS
-	if endTS != nil && *endTS < lastTS {
-		lastTS = *endTS
-	}
-	spanHours := float64(lastTS-firstTS) / 3600.0
-	neededHours := evaluate.LookbackHours + cfg.HorizonHours + cfg.SellWindowHours
-	if spanHours < neededHours {
-		return nil, &InsufficientDataError{fmt.Sprintf(
-			"DB coverage too short: %.1fh collected, need >= %.1fh (lookback + horizon + sell_window).",
-			spanHours, neededHours)}
-	}
-
-	itemIDs := itemIDsOverride
-	if itemIDs == nil {
-		itemIDs, err = st.TopItemsByVolume(firstTS, lastTS, topN)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if len(itemIDs) == 0 {
-		return nil, &InsufficientDataError{"No items with volume in the collected range."}
-	}
-
-	seriesByItem, err := st.LoadAllSeries(itemIDs, &firstTS, &lastTS)
+// loadDBItems fetches market.db's 5m rows for ids plus the current
+// /mapping (names/buy limits -- the only network call this package's DB
+// path makes), and assembles the itemSeries the replay loop scores.
+// Missing-from-mapping or zero/nil-buy-limit items are dropped; the
+// returned slice is ordered by ascending item ID regardless of the order
+// ids arrived in (see runDB's doc comment for why iteration order must stay
+// independent of the volume selection order).
+func loadDBItems(ctx context.Context, cfg *config.Config, st *store.Store, ids []int64, firstTS, lastTS int64) ([]itemSeries, error) {
+	seriesByItem, err := st.LoadAllSeries(ids, &firstTS, &lastTS)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +133,6 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 	}
 	sort.Slice(orderedIDs, func(i, j int) bool { return orderedIDs[i] < orderedIDs[j] })
 
-	// The only network call: /mapping (cached ~3 days) for names/limits.
 	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
 	if err != nil {
 		return nil, err
@@ -203,8 +167,108 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 			Buckets1h: aggregate1h(rows5m),
 		})
 	}
-	if len(items) == 0 {
-		return nil, &InsufficientDataError{"None of the top DB items are flippable (no buy limit)."}
+	return items, nil
+}
+
+// buildTopVolumeSchedule computes the causal per-cycle top-volume candidate
+// schedule: for each cycle start in cycleStarts, the topN item IDs by
+// store.TopItemsByVolume over the trailing LookbackHours window ending at
+// t0-1 (never t0 itself -- a row stamped at the decision instant is not
+// prior evidence), clamped on the left to firstTS. It also returns the
+// union of every cycle's IDs, ascending, for the caller's bulk series load.
+//
+// Extracted out of runDBWithStart so the no-lookahead property (an early
+// cycle's schedule cannot change when a later bucket is appended to the
+// store) can be pinned directly against a store.Store in db_test.go without
+// a live /mapping fetch.
+func buildTopVolumeSchedule(st *store.Store, cycleStarts []int64, firstTS int64, topN int) (map[int64][]int64, []int64, error) {
+	lookbackS := int64(evaluate.LookbackHours * 3600)
+	schedule := make(map[int64][]int64, len(cycleStarts))
+	unionSet := make(map[int64]struct{})
+	for _, t0 := range cycleStarts {
+		lo := t0 - lookbackS
+		if lo < firstTS {
+			lo = firstTS
+		}
+		ids, err := st.TopItemsByVolume(lo, t0-1, topN)
+		if err != nil {
+			return nil, nil, err
+		}
+		schedule[t0] = ids
+		for _, id := range ids {
+			unionSet[id] = struct{}{}
+		}
+	}
+	union := make([]int64, 0, len(unionSet))
+	for id := range unionSet {
+		union = append(union, id)
+	}
+	sort.Slice(union, func(i, j int) bool { return union[i] < union[j] })
+	return schedule, union, nil
+}
+
+// lastDecisionTS caps the decision grid's right edge; see replayWithStart,
+// which owns the semantics and the refusal when the data cannot cover it.
+// It is deliberately NOT folded into the coverage check above: that gate is
+// about the DATA span, this one is about the grid the caller asked for.
+//
+// itemIDsOverride bypasses volume selection entirely and replays exactly
+// that panel, unchanged across every cycle -- it is a caller-stated
+// experiment universe, not a claim about what was historically liquid, so
+// there is nothing for per-cycle selection to do.
+//
+// Otherwise the candidate universe is picked PER CYCLE: each cycle start t0
+// ranks items by store.TopItemsByVolume over the trailing LookbackHours
+// window ending at t0-1 (not t0 -- a row stamped at the decision instant is
+// not prior evidence), so a cycle's candidates can never depend on volume
+// that occurs after it. This was formerly a single whole-span
+// TopItemsByVolume(firstTS, lastTS, topN) call, which let volume anywhere in
+// the replay -- including after an early cycle -- decide whether that early
+// cycle even loaded an item (plans/test-backtest-no-lookahead.md).
+//
+// A consequence worth stating: the decision grid is now built from COLLECTED
+// COVERAGE, before any item is loaded, exactly as runDBPrefilter already
+// did. It used to come from the span of the selected panel's own buckets
+// (replayWithStart derives it from the items handed to it), so the replay
+// period -- and whether the command refused at all -- moved with whichever
+// items the whole-span volume cut happened to pick. Per-cycle selection has
+// no single panel to derive a grid from, so that coupling cannot be kept.
+// The visible effect is at a small --top-n on a store whose highest-volume
+// items were collected over a short sub-span: that used to refuse with "Not
+// enough history to backtest" measured on the panel, and now runs the grid
+// the coverage supports, with cycles whose candidates have no prior history
+// simply evaluating nothing. The coverage span gate above is still the one
+// refusal. At the default --top-n 75 over a panel smaller than the cut,
+// nothing changes -- no truncation binds and the two grids coincide.
+//
+// The --item-ids path keeps the old panel-derived grid via replayWithStart:
+// there the caller stated the panel, so its span IS the requested period.
+func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, endTS, lastDecisionTS *int64, trace bool, relativeTouch, wideGrid bool, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
+	st, err := store.Open(cfg.DBPath)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+
+	summary, err := st.DerivedCoverageSummary(0)
+	if err != nil {
+		return nil, err
+	}
+	if summary.WindowCount == 0 || summary.FirstTS == nil {
+		return nil, &InsufficientDataError{fmt.Sprintf(
+			"No collected data in %s. Run `flip collect` first.", cfg.DBPath)}
+	}
+	firstTS := *summary.FirstTS
+	lastTS := *summary.LastTS
+	if endTS != nil && *endTS < lastTS {
+		lastTS = *endTS
+	}
+	spanHours := float64(lastTS-firstTS) / 3600.0
+	neededHours := evaluate.LookbackHours + cfg.HorizonHours + cfg.SellWindowHours
+	if spanHours < neededHours {
+		return nil, &InsufficientDataError{fmt.Sprintf(
+			"DB coverage too short: %.1fh collected, need >= %.1fh (lookback + horizon + sell_window).",
+			spanHours, neededHours)}
 	}
 
 	note := dbNote
@@ -213,5 +277,38 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 	} else if wideGrid {
 		note = "Experiment: wide spread-anchored price grid. " + dbNote
 	}
-	return replayWithStart(items, cfg, startTS, endTS, lastDecisionTS, trace, note, relativeTouch, wideGrid, rankByScore)
+
+	if itemIDsOverride != nil {
+		items, err := loadDBItems(ctx, cfg, st, itemIDsOverride, firstTS, lastTS)
+		if err != nil {
+			return nil, err
+		}
+		if len(items) == 0 {
+			return nil, &InsufficientDataError{"None of the top DB items are flippable (no buy limit)."}
+		}
+		return replayWithStart(items, cfg, startTS, endTS, lastDecisionTS, trace, note, relativeTouch, wideGrid, rankByScore)
+	}
+
+	grid, err := buildDecisionGrid(firstTS, lastTS, cfg, startTS, lastDecisionTS, nil, false)
+	if err != nil {
+		return nil, err
+	}
+
+	schedule, unionIDs, err := buildTopVolumeSchedule(st, grid.CycleStarts, firstTS, topN)
+	if err != nil {
+		return nil, err
+	}
+	if len(unionIDs) == 0 {
+		return nil, &InsufficientDataError{"No items with volume in the collected range."}
+	}
+
+	items, err := loadDBItems(ctx, cfg, st, unionIDs, firstTS, lastTS)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, &InsufficientDataError{"None of the top DB items are flippable (no buy limit)."}
+	}
+
+	return replayOnGrid(items, cfg, grid, trace, note, relativeTouch, wideGrid, rankByScore, schedule, exactCycleKey, len(unionIDs), nil, nil)
 }

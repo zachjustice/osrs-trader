@@ -260,5 +260,5 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 		note = "Experiment: wide spread-anchored price grid. " + note
 	}
 	return replayOnGrid(items, cfg, grid, opts.Trace, note, opts.RelativeTouch, opts.WideGrid,
-		opts.RankByScore, admission.byEpoch, len(admission.union), &admission.summary, admission.audit)
+		opts.RankByScore, admission.byEpoch, floorToHour, len(admission.union), &admission.summary, admission.audit)
 }

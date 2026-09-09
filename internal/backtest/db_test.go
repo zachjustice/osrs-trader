@@ -3,6 +3,7 @@ package backtest
 import (
 	"context"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -80,5 +81,82 @@ func TestRunDBCoverageTooShort(t *testing.T) {
 	}
 	if !strings.Contains(ide.Error(), "DB coverage too short") {
 		t.Errorf("unexpected message: %q", ide.Error())
+	}
+}
+
+// TestBuildTopVolumeScheduleExcludesFutureVolume pins the fix in
+// plans/test-backtest-no-lookahead.md: an early cycle's per-cycle
+// top-volume schedule must not change when a bucket timestamped after that
+// cycle is later appended to the store, and a later cycle whose own
+// trailing lookback window reaches that bucket must rank it in.
+//
+// Item 1 gets the larger volume at firstTS, so it ranks first for an early
+// cycle whose lookback window is [firstTS, earlyT0-1]. Item 2 then gets a
+// much larger bucket strictly after earlyT0: recomputing the early cycle's
+// schedule must return the identical, item-1-first order (no lookahead),
+// while a later cycle whose window reaches the new bucket must rank item 2
+// first (the same data, once it is actually historical, is admitted).
+func TestBuildTopVolumeScheduleExcludesFutureVolume(t *testing.T) {
+	st, _ := newTestStore(t)
+	firstTS := int64(1_700_000_000)
+	high, low := int64(100), int64(90)
+
+	if _, err := st.InsertWindow(firstTS, map[int64]store.Row{
+		1: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: 5000, LowPriceVolume: 5000},
+		2: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: 10, LowPriceVolume: 10},
+	}); err != nil {
+		t.Fatalf("seed prior volume: %v", err)
+	}
+
+	earlyT0 := firstTS + 3600 // lookback window: [firstTS, earlyT0-1]
+	before, _, err := buildTopVolumeSchedule(st, []int64{earlyT0}, firstTS, 2)
+	if err != nil {
+		t.Fatalf("buildTopVolumeSchedule (before): %v", err)
+	}
+	wantEarly := []int64{1, 2}
+	if !reflect.DeepEqual(before[earlyT0], wantEarly) {
+		t.Fatalf("early cycle before append: got %v, want %v", before[earlyT0], wantEarly)
+	}
+
+	// A very large item-2 bucket strictly after earlyT0.
+	futureTS := earlyT0 + 300
+	if _, err := st.InsertWindow(futureTS, map[int64]store.Row{
+		2: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: 1_000_000, LowPriceVolume: 1_000_000},
+	}); err != nil {
+		t.Fatalf("seed future volume: %v", err)
+	}
+
+	after, _, err := buildTopVolumeSchedule(st, []int64{earlyT0}, firstTS, 2)
+	if err != nil {
+		t.Fatalf("buildTopVolumeSchedule (after): %v", err)
+	}
+	if !reflect.DeepEqual(after[earlyT0], before[earlyT0]) {
+		t.Fatalf("appending future volume changed the early cycle's schedule: before %v, after %v",
+			before[earlyT0], after[earlyT0])
+	}
+
+	// A later cycle whose lookback window reaches futureTS must rank item 2
+	// first, now that the bucket is actually historical.
+	lateT0 := futureTS + 3600
+	late, _, err := buildTopVolumeSchedule(st, []int64{lateT0}, firstTS, 2)
+	if err != nil {
+		t.Fatalf("buildTopVolumeSchedule (late): %v", err)
+	}
+	wantLate := []int64{2, 1}
+	if !reflect.DeepEqual(late[lateT0], wantLate) {
+		t.Fatalf("late cycle: got %v, want %v (item 2's now-historical volume should rank first)", late[lateT0], wantLate)
+	}
+
+	// The window ends at t0-1, not t0: a bucket stamped at the decision
+	// instant itself is not prior evidence. A cycle starting exactly on the
+	// huge item-2 bucket must still rank item 1 first -- an inclusive
+	// [lo, t0] window would flip this to {2, 1}.
+	onTheInstant, _, err := buildTopVolumeSchedule(st, []int64{futureTS}, firstTS, 2)
+	if err != nil {
+		t.Fatalf("buildTopVolumeSchedule (on the instant): %v", err)
+	}
+	if !reflect.DeepEqual(onTheInstant[futureTS], wantEarly) {
+		t.Fatalf("a cycle starting at t0=%d counted its own bucket as prior evidence: got %v, want %v",
+			futureTS, onTheInstant[futureTS], wantEarly)
 	}
 }

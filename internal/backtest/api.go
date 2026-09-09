@@ -15,8 +15,15 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/wiki"
 )
 
+// apiNote is printed with every API-source result. It has to state the
+// selection bias outright: the panel is chosen once from TODAY's market and
+// every historical cycle is scored over it, so these numbers are not
+// comparable to a DB replay's as if the universe were held fixed. Source DB
+// is the causal replay (see runDB's doc comment).
 const apiNote = "Note: replay over the API's shallow (~30h) 5m history plus ~2 weeks of " +
-	"1h history for the round-trip/OU fallback — a calibration check, not a P&L forecast."
+	"1h history for the round-trip/OU fallback — a calibration check, not a P&L forecast. " +
+	"Candidates are selected once from TODAY's market, not per cycle from what was " +
+	"liquid then, so this panel is selection-biased; use --source db for a causal replay."
 
 // wikiMappingRow/wikiOneHourRow/wikiTSRow decode the wiki API's own JSON
 // shapes: internal/wiki deliberately hands back raw JSON (it has no
@@ -99,6 +106,16 @@ func decodeTimeseries(raw json.RawMessage) ([]series.Row, error) {
 // item universe through evaluate.Prefilter — the SAME coarse cut `flip
 // run` applies — then each survivor's 5m and 1h timeseries is fetched and
 // replayed.
+//
+// Candidate SELECTION is not causal: Prefilter runs once against TODAY's
+// /1h snapshot and clock.Now(), and every historical cycle in the replay is
+// then scored only over that present-day panel. The wiki API has no
+// historical full-market snapshot to select against, so this is deliberate
+// and permanent, not a bug to fix — see the package doc comment and
+// plans/test-backtest-no-lookahead.md. Evaluation WITHIN each already-
+// selected item still uses only completed pre-cycle buckets. Source DB's
+// UniverseTopVolume/UniversePrefilter are the causal alternative: their
+// candidate universe is re-derived per cycle from historical data only.
 //
 // Item order: evaluate.Prefilter's own output order (edge-flow descending,
 // truncated to MaxPrefilterItems), truncated again to topN, with any item

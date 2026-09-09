@@ -24,13 +24,19 @@
 //     is thin or empty, so this path usually falls back to the
 //     single-snapshot gate rather than the persistence gate.
 //   - Source DB: the 5m buckets internal/store has actually collected,
-//     replayed offline. UniverseTopVolume preserves the historical fixed,
-//     whole-span volume panel. UniversePrefilter instead builds a causal
-//     hourly admission schedule from completed historical hours. market.db
-//     has no native 1h table, so the 1h series Evaluate wants is synthesized
-//     by rolling the collected 5m data up into hourly VWAP buckets
-//     (aggregate1h) — re-fetching "1h as of that historical cycle" from the
-//     live API is not possible; the API only ever serves the current window.
+//     replayed offline. Both universe modes are causal. UniverseTopVolume
+//     ranks items by store.TopItemsByVolume over each cycle's own trailing
+//     LookbackHours window, ending the window at t0-1 so a row stamped at
+//     the decision instant is never counted as prior evidence
+//     (plans/test-backtest-no-lookahead.md) — an --item-ids override is the
+//     one exception, since a caller-stated experiment panel is not a claim
+//     about historical liquidity. UniversePrefilter instead builds a causal
+//     hourly admission schedule from completed historical hours, applying
+//     the full prefilter (not just a volume rank). market.db has no native
+//     1h table, so the 1h series Evaluate wants is synthesized by rolling
+//     the collected 5m data up into hourly VWAP buckets (aggregate1h) —
+//     re-fetching "1h as of that historical cycle" from the live API is not
+//     possible; the API only ever serves the current window.
 //
 // Both sources funnel into the same replay loop: a cycle starts every
 // horizon_hours (the buy/revisit cadence), needs a full LookbackHours of
@@ -74,7 +80,9 @@ const (
 
 // UniverseMode selects how a DB replay constructs the candidate universe.
 // UniverseTopVolume is deliberately the zero value: existing package callers
-// and stored commands retain the volume-selected compatibility behavior.
+// and stored commands retain the volume-selected default. Both modes select
+// their candidates per cycle from data available before that cycle only —
+// see runDBWithStart and buildHistoricalAdmission.
 type UniverseMode uint8
 
 const (
@@ -248,9 +256,9 @@ type Options struct {
 	// actually "api" or "db" is the CLI edge's job, not this package's.
 	Source Source
 	// Universe selects the DB universe definition. Its zero value is the
-	// historical top-volume compatibility mode.
+	// per-cycle top-volume mode.
 	Universe UniverseMode
-	// TopN is the compatibility mode's whole-span volume cut and the
+	// TopN is the top-volume mode's per-cycle volume cut and the
 	// historical-prefilter mode's per-epoch cut after MaxPrefilterItems. It
 	// is ignored when ItemIDs is non-empty, where the universe is stated
 	// outright and its size is len(ItemIDs).
