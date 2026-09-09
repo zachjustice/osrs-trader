@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -157,10 +158,13 @@ func LoadMarketJSONL(t *testing.T, path string) []FiveMinuteRow {
 
 // -- journal.db ----------------------------------------------------------
 //
-// Schema copied verbatim from internal/journal's runsSchema +
-// SUGGESTIONS_SCHEMA + DECISIONS_SCHEMA + GE_OFFERS_SCHEMA +
-// FLIP_OVERRIDES_SCHEMA, including WITHOUT ROWID and PRAGMA user_version = 6
-// (Journal.SchemaVersion). v2 added ge_offers.spent (nullable); v3 added the
+// A hand-kept replica of internal/journal's `schema` const (journal.go),
+// including WITHOUT ROWID and the matching PRAGMA user_version. It is a
+// replica and not an import because this is a separate module that must
+// exercise the real binary, never link the package (see CLAUDE.md). That
+// makes it drift-prone, so every table in `schema` must appear below and
+// journalSchemaVersion must equal journal.SchemaVersion; OpenJournalDB
+// fails loudly rather than silently when it detects the two have diverged. v2 added ge_offers.spent (nullable); v3 added the
 // decisions table (operator accept/skip choices, foreign-keyed to runs); v4
 // added suggestions.expected_buy_wait_h (nullable, the predicted buy-leg
 // time -- the twin of expected_hold_h); v5 added decisions.decision_id
@@ -250,6 +254,11 @@ CREATE TABLE IF NOT EXISTS ge_offer_observations (
 CREATE INDEX IF NOT EXISTS ge_offer_observations_offer_time
     ON ge_offer_observations (offer_uuid, observed_at_ms, offer_seq);
 
+CREATE TABLE IF NOT EXISTS notified_fills (
+    uuid          TEXT PRIMARY KEY,
+    notified_at   INTEGER NOT NULL
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS flip_overrides (
     uuid        TEXT PRIMARY KEY,
     override    TEXT NOT NULL CHECK (override IN ('not_flip', 'force_flip')),
@@ -317,10 +326,22 @@ type FlipOverride struct {
 	UpdatedAt int64
 }
 
+// journalSchemaVersion is journal.SchemaVersion, replicated. Bumping the
+// real one without bumping this is the drift OpenJournalDB refuses.
+const journalSchemaVersion = 6
+
 // OpenJournalDB opens (creating if absent) a journal.db at path with
 // internal/journal's schema applied, foreign_keys ON (internal/journal sets this on
-// every connect since SQLite defaults it OFF), and user_version set to
-// SchemaVersion (6). Caller must Close it.
+// every connect since SQLite defaults it OFF), and user_version stamped to
+// journalSchemaVersion. Caller must Close it.
+//
+// The stamp is monotonic. This helper is routinely called mid-test against
+// a journal.db a running server already owns and has already migrated, so
+// writing the version unconditionally would DOWNGRADE that stamp the moment
+// the replica falls behind journal.SchemaVersion -- and the next
+// journal.Open would re-run an already-applied `ALTER TABLE ... ADD COLUMN`
+// and fail on a duplicate column. Instead: stamp only a database at a lower
+// version, and treat a higher one as proof this replica is stale.
 func OpenJournalDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
 	mustMkdirAll(t, filepath.Dir(path))
@@ -337,8 +358,19 @@ func OpenJournalDB(t *testing.T, path string) *sql.DB {
 	if _, err := db.Exec(journalSchema); err != nil {
 		t.Fatalf("apply journal.db schema: %v", err)
 	}
-	if _, err := db.Exec("PRAGMA user_version = 6"); err != nil {
-		t.Fatalf("set user_version on journal.db: %v", err)
+	var stored int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&stored); err != nil {
+		t.Fatalf("read user_version on journal.db: %v", err)
+	}
+	if stored > journalSchemaVersion {
+		t.Fatalf("journal.db at %s is at user_version %d, ahead of e2e/harness's replica (%d): "+
+			"internal/journal.SchemaVersion was bumped without updating journalSchema and "+
+			"journalSchemaVersion in e2e/harness/seed.go", path, stored, journalSchemaVersion)
+	}
+	if stored < journalSchemaVersion {
+		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", journalSchemaVersion)); err != nil {
+			t.Fatalf("set user_version on journal.db: %v", err)
+		}
 	}
 	return db
 }

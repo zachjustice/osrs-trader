@@ -1043,6 +1043,30 @@ func TestMigrationV4ToV5AddsDecisionIDWithoutDataLoss(t *testing.T) {
 	if decisionIDColumns != 1 {
 		t.Errorf("expected exactly one decision_id column on decisions, got %d", decisionIDColumns)
 	}
+	// The plan's other half of the shape contract: the column is nullable
+	// at the column level (not merely NULL for this one row), and the
+	// migration adds no index or uniqueness -- InsertDecisionRecorded
+	// serializes its duplicate check with BEGIN IMMEDIATE precisely because
+	// legacy NULL ids and multi-process access are part of its contract, so
+	// a UNIQUE index here would break it.
+	var notNull int
+	if err := j.db.QueryRow(
+		`SELECT "notnull" FROM pragma_table_info('decisions') WHERE name = 'decision_id'`,
+	).Scan(&notNull); err != nil {
+		t.Fatalf("inspect decision_id nullability: %v", err)
+	}
+	if notNull != 0 {
+		t.Errorf("decision_id must be nullable, got NOT NULL")
+	}
+	var idxCount int
+	if err := j.db.QueryRow(
+		`SELECT count(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'decisions'`,
+	).Scan(&idxCount); err != nil {
+		t.Fatalf("inspect decisions indexes: %v", err)
+	}
+	if idxCount != 0 {
+		t.Errorf("the v4->v5 migration must add no index on decisions, found %d", idxCount)
+	}
 
 	got, err := j.AllDecisions()
 	if err != nil {
@@ -1052,6 +1076,14 @@ func TestMigrationV4ToV5AddsDecisionIDWithoutDataLoss(t *testing.T) {
 		t.Fatalf("expected the pre-migration decision to survive, got %d rows: %+v", len(got), got)
 	}
 	old := got[0]
+	// DecidedAtMs is asserted explicitly, not folded into a "looks right"
+	// spot check: it is AllDecisions' sort key and the window key in
+	// insertDecision's legacy-accept dedupe, so a migration reimplemented
+	// as a table rebuild that truncated or rescaled the millisecond
+	// timestamp would preserve every other field here and pass.
+	if old.DecidedAtMs != 1_700_000_000_000 {
+		t.Errorf("decided_at was altered by the migration: got %d, want 1700000000000", old.DecidedAtMs)
+	}
 	if old.RunID != 100 || old.ItemID != 777 || old.Action != "accept" || old.Buy != 321 ||
 		old.Sell != 333 || old.Qty != 42 || old.NetUnit != 11.5 {
 		t.Errorf("existing decision data was lost/altered: %+v", old)
