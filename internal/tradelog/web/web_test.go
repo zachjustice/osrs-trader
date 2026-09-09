@@ -309,6 +309,44 @@ func TestOfferObservationBatchRejectsUnparseableEnvelopeWithoutAcknowledgements(
 	}
 }
 
+func TestOfferObservationBatchDoesNotAckAndRejectSameEventID(t *testing.T) {
+	parent := `{"uuid":"offer-a","item_id":561,"item_name":"Nature rune","is_buy":true,"price":145,"qty_total":100,"state":"BUYING"}`
+	malformed := `{"event_id":"same-event","offer_uuid":"offer-a","offer_seq":0,"observed_at_ms":1000,"qty_filled":"bad","state":"BUYING","kind":"posted"}`
+	valid := `{"event_id":"same-event","offer_uuid":"offer-a","offer_seq":0,"observed_at_ms":1000,"qty_filled":0,"state":"BUYING","kind":"posted"}`
+	for _, tc := range []struct {
+		name             string
+		observations     string
+		wantAcknowledged int
+		wantRejected     int
+	}{
+		{"malformed first", malformed + "," + valid, 0, 1},
+		{"valid first", valid + "," + malformed, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestServer(t, nil, nil)
+			payload := fmt.Sprintf(
+				`{"batch_id":"duplicate-event","sent_at_ms":5000,"offers":[%s],"observations":[%s]}`,
+				parent, tc.observations,
+			)
+			rr := httptest.NewRecorder()
+			s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/offer-observations", newBodyReader([]byte(payload))))
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+			}
+			got := decode[offerObservationBatchResponse](t, rr.Body.Bytes())
+			if len(got.AcknowledgedEventIDs) != tc.wantAcknowledged {
+				t.Errorf("acknowledged=%v, want %d", got.AcknowledgedEventIDs, tc.wantAcknowledged)
+			}
+			if len(got.RejectedEvents) != tc.wantRejected {
+				t.Fatalf("rejected=%v, want %d", got.RejectedEvents, tc.wantRejected)
+			}
+			if tc.wantRejected == 1 && got.RejectedEvents[0].EventID != "same-event" {
+				t.Errorf("rejected=%v, want one same-event rejection", got.RejectedEvents)
+			}
+		})
+	}
+}
+
 // -- POST /api/decisions ------------------------------------------------
 
 // decisionBody builds a well-formed POST /api/decisions payload.
@@ -607,20 +645,33 @@ func TestImportInfrastructureFailureIs500(t *testing.T) {
 // without bound.
 func TestWriteEndpointsCapBodySize(t *testing.T) {
 	s := newTestServer(t, nil, nil)
-	huge := bytes.Repeat([]byte("a"), maxRequestBody+1024)
 
-	for _, tc := range []struct{ method, path string }{
-		{http.MethodPost, "/api/offers"},
-		{http.MethodPost, "/api/offer-observations"},
-		{http.MethodPut, "/api/overrides/some-uuid"},
-		{http.MethodPost, "/api/decisions"},
+	for _, tc := range []struct{ method, path, validBody string }{
+		{http.MethodPost, "/api/offers", `[]`},
+		{http.MethodPost, "/api/offer-observations", `{}`},
+		{http.MethodPut, "/api/overrides/some-uuid", `{"override":null}`},
+		{http.MethodPost, "/api/decisions", `{}`},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			huge := append(bytes.Repeat([]byte(" "), maxRequestBody+1024), []byte(tc.validBody)...)
 			rr := httptest.NewRecorder()
 			req := httptest.NewRequest(tc.method, tc.path, newBodyReader(huge))
 			s.Handler().ServeHTTP(rr, req)
 			if rr.Code != 422 {
 				t.Errorf("status = %d, want 422 for a body over the cap", rr.Code)
+			}
+			var response map[string]string
+			if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+				t.Fatalf("decode error response: %v; body=%s", err, rr.Body.String())
+			}
+			want := map[string]string{
+				"/api/offers":              "body must be a JSON array",
+				"/api/offer-observations":  "body must be a JSON observation batch object",
+				"/api/overrides/some-uuid": "Body must include 'override'",
+				"/api/decisions":           "body must be a JSON object",
+			}[tc.path]
+			if response["detail"] != want {
+				t.Errorf("detail=%q, want %q", response["detail"], want)
 			}
 		})
 	}

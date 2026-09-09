@@ -126,42 +126,72 @@ func TestObservationEventIDIsIdempotentAndImmutable(t *testing.T) {
 // fits both neighbors; quantity or timestamp regressions and a second event at
 // an occupied sequence are rejected without disturbing accepted history.
 func TestObservationSequenceValidationUsesNeighbors(t *testing.T) {
-	store := newStore(t)
-	parent := observationParent("offer-a", 561, 100)
-	if _, err := store.UpsertObservationBatch([]OfferRecord{parent}, []ObservationRecord{
-		observation("seq-0", "offer-a", 0, 1_000, 0, "posted"),
-		observation("seq-2", "offer-a", 2, 3_000, 80, "snapshot"),
-	}, 10); err != nil {
-		t.Fatal(err)
+	testCase := func(name string, pending ObservationRecord, wantReason string) {
+		t.Run(name, func(t *testing.T) {
+			store := newStore(t)
+			parent := observationParent("offer-a", 561, 100)
+			if _, err := store.UpsertObservationBatch([]OfferRecord{parent}, []ObservationRecord{
+				observation("seq-0", "offer-a", 0, 1_000, 0, "posted"),
+				observation("seq-2", "offer-a", 2, 3_000, 80, "snapshot"),
+			}, 10); err != nil {
+				t.Fatal(err)
+			}
+			result, err := store.UpsertObservationBatch(nil, []ObservationRecord{pending}, 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rejected := rejectedByID(result)
+			if got := rejected[pending.EventID]; got == "" || !strings.Contains(got, wantReason) {
+				t.Errorf("reason[%s] = %q, want category %q; result=%+v", pending.EventID, got, wantReason, result)
+			}
+			if len(result.AcknowledgedEventIDs) != 0 {
+				t.Errorf("acknowledged = %v, want none", result.AcknowledgedEventIDs)
+			}
+		})
 	}
 
-	result, err := store.UpsertObservationBatch(nil, []ObservationRecord{
-		observation("seq-1", "offer-a", 1, 2_000, 40, "fill_change"),
-		observation("seq-conflict", "offer-a", 1, 2_000, 40, "snapshot"),
-		observation("qty-backward", "offer-a", 3, 4_000, 70, "fill_change"),
-		observation("qty-too-high-middle", "offer-a", 1, 2_000, 90, "fill_change"),
-		observation("time-backward", "offer-a", 3, 2_500, 90, "fill_change"),
-		observation("over-total", "offer-a", 3, 4_000, 101, "fill_change"),
-	}, 20)
-	if err != nil {
-		t.Fatalf("late batch: %v", err)
-	}
-	if len(result.AcknowledgedEventIDs) != 1 || result.AcknowledgedEventIDs[0] != "seq-1" {
-		t.Errorf("acknowledged = %v, want [seq-1]", result.AcknowledgedEventIDs)
-	}
-	rejected := rejectedByID(result)
-	for _, eventID := range []string{"seq-conflict", "qty-backward", "qty-too-high-middle", "time-backward", "over-total"} {
-		if rejected[eventID] == "" {
-			t.Errorf("%s was not rejected: %+v", eventID, result)
+	t.Run("late middle fits both neighbors", func(t *testing.T) {
+		store := newStore(t)
+		if _, err := store.UpsertObservationBatch([]OfferRecord{observationParent("offer-a", 561, 100)}, []ObservationRecord{
+			observation("seq-0", "offer-a", 0, 1_000, 0, "posted"), observation("seq-2", "offer-a", 2, 3_000, 80, "snapshot"),
+		}, 10); err != nil {
+			t.Fatal(err)
 		}
-	}
-	rows, err := store.ObservationsForOffer("offer-a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 3 || rows[0].OfferSeq != 0 || rows[1].OfferSeq != 1 || rows[2].OfferSeq != 2 {
-		t.Errorf("accepted sequence history = %+v, want seq 0,1,2", rows)
-	}
+		result, err := store.UpsertObservationBatch(nil, []ObservationRecord{observation("seq-1", "offer-a", 1, 2_000, 40, "fill_change")}, 20)
+		if err != nil || len(result.AcknowledgedEventIDs) != 1 {
+			t.Fatalf("result=%+v err=%v", result, err)
+		}
+		rows, err := store.ObservationsForOffer("offer-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 3 || rows[0].OfferSeq != 0 || rows[1].OfferSeq != 1 || rows[2].OfferSeq != 2 {
+			t.Fatalf("accepted sequence history = %+v, want seq 0,1,2", rows)
+		}
+	})
+	t.Run("occupied sequence", func(t *testing.T) {
+		store := newStore(t)
+		if _, err := store.UpsertObservationBatch([]OfferRecord{observationParent("offer-a", 561, 100)}, []ObservationRecord{
+			observation("seq-0", "offer-a", 0, 1_000, 0, "posted"),
+			observation("seq-1", "offer-a", 1, 2_000, 40, "fill_change"),
+		}, 10); err != nil {
+			t.Fatal(err)
+		}
+		result, err := store.UpsertObservationBatch(nil, []ObservationRecord{
+			observation("seq-conflict", "offer-a", 1, 2_000, 40, "snapshot"),
+		}, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := rejectedByID(result)["seq-conflict"]; !strings.Contains(got, "already belongs") {
+			t.Errorf("reason = %q, want occupied-sequence category", got)
+		}
+	})
+	testCase("quantity below prior", observation("qty-backward", "offer-a", 3, 4_000, 70, "fill_change"), "decreases")
+	testCase("quantity above future", observation("qty-too-high-middle", "offer-a", 1, 2_000, 90, "fill_change"), "exceeds later value")
+	testCase("timestamp below prior", observation("time-backward", "offer-a", 3, 2_500, 90, "fill_change"), "moves backward")
+	testCase("timestamp above future", observation("time-too-high-middle", "offer-a", 1, 4_000, 40, "fill_change"), "exceeds later value")
+	testCase("quantity above parent", observation("over-total", "offer-a", 3, 4_000, 101, "fill_change"), "exceeds parent")
 }
 
 // TestObservationBatchCommitsValidSubset pins partial success: semantic

@@ -311,7 +311,7 @@ func (s *OfferStore) UpsertObservationBatch(
 	}
 
 	dispositions := make(map[string]observationDisposition, len(observations))
-	firstByID := make(map[string]ObservationRecord, len(observations))
+	seenEventIDs := make(map[string]struct{}, len(observations))
 	groups := make(map[string][]ObservationRecord)
 	for _, observation := range observations {
 		if strings.TrimSpace(observation.EventID) == "" {
@@ -321,10 +321,10 @@ func (s *OfferStore) UpsertObservationBatch(
 			})
 			continue
 		}
-		if _, duplicate := firstByID[observation.EventID]; duplicate {
+		if _, duplicate := seenEventIDs[observation.EventID]; duplicate {
 			continue
 		}
-		firstByID[observation.EventID] = observation
+		seenEventIDs[observation.EventID] = struct{}{}
 
 		var existing int
 		err := tx.QueryRow(`SELECT 1 FROM ge_offer_observations WHERE event_id=?`, observation.EventID).Scan(&existing)

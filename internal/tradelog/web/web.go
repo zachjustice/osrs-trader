@@ -529,13 +529,20 @@ func (s *Server) handleOfferObservations(w http.ResponseWriter, r *http.Request)
 	}
 	observations := make([]offers.ObservationRecord, 0, len(*payload.Observations))
 	decodeRejected := make([]offers.RejectedEvent, 0)
+	seenEventIDs := make(map[string]struct{}, len(*payload.Observations))
 	for _, raw := range *payload.Observations {
+		var identity struct {
+			EventID string `json:"event_id"`
+		}
+		_ = json.Unmarshal(raw, &identity)
+		if strings.TrimSpace(identity.EventID) != "" {
+			if _, seen := seenEventIDs[identity.EventID]; seen {
+				continue
+			}
+			seenEventIDs[identity.EventID] = struct{}{}
+		}
 		var observation offers.ObservationRecord
 		if err := json.Unmarshal(raw, &observation); err != nil {
-			var identity struct {
-				EventID string `json:"event_id"`
-			}
-			_ = json.Unmarshal(raw, &identity)
 			decodeRejected = append(decodeRejected, offers.RejectedEvent{
 				EventID: identity.EventID,
 				Reason:  "observation must use the normalized JSON field types",
