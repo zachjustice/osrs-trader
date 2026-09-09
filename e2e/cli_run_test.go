@@ -184,12 +184,16 @@ func TestRunShortlistInvariants(t *testing.T) {
 }
 
 // runGoldenRow mirrors one entry in testdata/golden/run_shortlist.json.
+// Buy, Sell, and Qty are integers because writeRunCSV prints them as
+// rounded whole numbers -- comparing them as floats within a percentage
+// band let a sizing regression as large as thousands of units hide inside
+// what looked like a floating-point tolerance.
 type runGoldenRow struct {
 	ID      int     `json:"id"`
 	Item    string  `json:"item"`
-	Buy     float64 `json:"buy"`
-	Sell    float64 `json:"sell"`
-	Qty     float64 `json:"qty"`
+	Buy     int64   `json:"buy"`
+	Sell    int64   `json:"sell"`
+	Qty     int64   `json:"qty"`
 	NetUnit float64 `json:"net_unit"`
 	Score   float64 `json:"score"`
 }
@@ -254,15 +258,26 @@ func runGoldenCase(t *testing.T, goldenPath string, cfg harness.Config, seedRows
 	}
 	for i, g := range golden.Rows {
 		r := rows[i]
-		harness.ApproxEqual(t, harness.MustParseFloat(t, r["buy"]), g.Buy, 0.5, g.Item, "buy")
-		harness.ApproxEqual(t, harness.MustParseFloat(t, r["sell"]), g.Sell, 0.5, g.Item, "sell")
-		// qty/score can legitimately move more than a whole-number epsilon
-		// under a different (but still valid) quantile/rounding
-		// implementation, so these use a looser relative-ish band rather
-		// than the tight buy/sell price tolerance.
-		harness.ApproxEqual(t, harness.MustParseFloat(t, r["qty"]), g.Qty, g.Qty*0.15+5, g.Item, "qty")
-		harness.ApproxEqual(t, harness.MustParseFloat(t, r["net_unit"]), g.NetUnit, 1.0, g.Item, "net_unit")
-		harness.ApproxEqual(t, harness.MustParseFloat(t, r["score"]), g.Score, g.Score*0.15+5, g.Item, "score")
+		// buy, sell, and qty are printed as rounded whole numbers
+		// (writeRunCSV), so they're compared exactly rather than through
+		// ApproxEqual -- there is no serialization noise left to tolerate.
+		if got := harness.MustParseInt(t, r["buy"]); got != g.Buy {
+			t.Errorf("%s buy: got %d, want %d", g.Item, got, g.Buy)
+		}
+		if got := harness.MustParseInt(t, r["sell"]); got != g.Sell {
+			t.Errorf("%s sell: got %d, want %d", g.Item, got, g.Sell)
+		}
+		if got := harness.MustParseInt(t, r["qty"]); got != g.Qty {
+			t.Errorf("%s qty: got %d, want %d", g.Item, got, g.Qty)
+		}
+		// net_unit is printed to one decimal place; 0.05 is a
+		// formatting-sized tolerance on that rounding, not a tolerance on
+		// the unrounded estimator.
+		harness.ApproxEqual(t, harness.MustParseFloat(t, r["net_unit"]), g.NetUnit, 0.05, g.Item, "net_unit")
+		// score is the one field allowed to move: a different (but still
+		// valid) quantile/rounding implementation can cross one displayed
+		// gp/slot-hour boundary.
+		harness.ApproxEqual(t, harness.MustParseFloat(t, r["score"]), g.Score, 1.0, g.Item, "score")
 	}
 }
 

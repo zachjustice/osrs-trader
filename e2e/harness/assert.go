@@ -8,6 +8,27 @@ import (
 	"testing"
 )
 
+// approximatelyEqual is the pure predicate ApproxEqual reports through. It
+// requires got, want, and eps all be finite and eps nonnegative, then
+// checks |got-want| <= eps. NaN and infinity are rejected outright rather
+// than given special-case handling: no current e2e call expects either, so
+// one appearing here is always a bug to surface, not a value to wave
+// through. A caller that intentionally needs to assert a NaN/infinity
+// result should use an explicit check for that representation instead of
+// this helper.
+func approximatelyEqual(got, want, eps float64) bool {
+	if math.IsNaN(got) || math.IsNaN(want) || math.IsNaN(eps) {
+		return false
+	}
+	if math.IsInf(got, 0) || math.IsInf(want, 0) || math.IsInf(eps, 0) {
+		return false
+	}
+	if eps < 0 {
+		return false
+	}
+	return math.Abs(got-want) <= eps
+}
+
 // ApproxEqual fails the test unless |got-want| <= eps. Use this instead of
 // exact float equality for anything computed via quantile estimators,
 // Wilson bounds, etc. against a golden -- the e2e bar is "ordering +
@@ -15,16 +36,14 @@ import (
 // legitimately diverge in the last few bits depending on evaluation order.
 func ApproxEqual(t *testing.T, got, want, eps float64, msgAndArgs ...string) {
 	t.Helper()
-	if math.IsNaN(got) && math.IsNaN(want) {
+	if approximatelyEqual(got, want, eps) {
 		return
 	}
-	if math.Abs(got-want) > eps {
-		msg := "ApproxEqual"
-		if len(msgAndArgs) > 0 {
-			msg = strings.Join(msgAndArgs, " ")
-		}
-		t.Errorf("%s: got %v, want %v (eps %v, diff %v)", msg, got, want, eps, math.Abs(got-want))
+	msg := "ApproxEqual"
+	if len(msgAndArgs) > 0 {
+		msg = strings.Join(msgAndArgs, " ")
 	}
+	t.Errorf("%s: got %v, want %v (eps %v, diff %v)", msg, got, want, eps, math.Abs(got-want))
 }
 
 // SameOrder fails the test unless got and want are the same slice of ids in
