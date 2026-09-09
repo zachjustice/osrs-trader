@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"sort"
 	"testing"
+
+	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
 // This file pins ImportOffers/OfferStore/OverrideStore's behavior against
@@ -96,12 +98,12 @@ func assertRowsEqual(t *testing.T, got, want []fixtureRow) {
 func newStore(t *testing.T) *OfferStore {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "journal.db")
-	store, err := NewOfferStore(dbPath)
+	j, err := journal.Open(dbPath)
 	if err != nil {
-		t.Fatalf("NewOfferStore: %v", err)
+		t.Fatalf("journal.Open: %v", err)
 	}
-	t.Cleanup(func() { store.Close() })
-	return store
+	t.Cleanup(func() { _ = j.Close() })
+	return NewOfferStore(j)
 }
 
 // TestCleanImport replays happy.json + malformed.json (as one
@@ -298,16 +300,13 @@ func TestOverrideSurvivesReimport(t *testing.T) {
 	loadFixture(t, "override_survives_reimport.json", &fixture)
 
 	dbPath := filepath.Join(t.TempDir(), "journal.db")
-	store, err := NewOfferStore(dbPath)
+	j, err := journal.Open(dbPath)
 	if err != nil {
-		t.Fatalf("NewOfferStore: %v", err)
+		t.Fatalf("journal.Open: %v", err)
 	}
-	defer store.Close()
-	ostore, err := NewOverrideStore(dbPath)
-	if err != nil {
-		t.Fatalf("NewOverrideStore: %v", err)
-	}
-	defer ostore.Close()
+	defer j.Close()
+	store := NewOfferStore(j)
+	ostore := NewOverrideStore(j)
 
 	imported1 := int64(1)
 	if _, err := ImportOffers(store, filepath.Join(pluginDir, "happy.json"), "", &imported1); err != nil {
@@ -351,16 +350,13 @@ func TestOverrideSetClearInvalid(t *testing.T) {
 	loadFixture(t, "override_set_clear_invalid.json", &fixture)
 
 	dbPath := filepath.Join(t.TempDir(), "journal.db")
-	store, err := NewOfferStore(dbPath)
+	j, err := journal.Open(dbPath)
 	if err != nil {
-		t.Fatalf("NewOfferStore: %v", err)
+		t.Fatalf("journal.Open: %v", err)
 	}
-	defer store.Close()
-	ostore, err := NewOverrideStore(dbPath)
-	if err != nil {
-		t.Fatalf("NewOverrideStore: %v", err)
-	}
-	defer ostore.Close()
+	defer j.Close()
+	store := NewOfferStore(j)
+	ostore := NewOverrideStore(j)
 
 	imported := int64(1)
 	if _, err := ImportOffers(store, filepath.Join(pluginDir, "happy.json"), "", &imported); err != nil {

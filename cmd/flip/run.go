@@ -308,10 +308,17 @@ func newRunCmd() *cobra.Command {
 		var remainingGold *int64
 		var remainingSlots *int
 		var ls *liveSummary
+		var runJournal *journal.Journal
 		if live {
+			runJournal, err = journal.Open(cfg.JournalPath)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			defer runJournal.Close()
 			// nil gate: `flip run --live` is one-shot, so it has no earlier
 			// import in this process to trust and must always re-read.
-			rg, rs, summ, err := liveRemaining(cfg, "", offers.DefaultLivePath, offers.DefaultBackupPath, nil)
+			rg, rs, summ, err := liveRemaining(cfg, "", offers.DefaultLivePath, offers.DefaultBackupPath, nil, runJournal)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
@@ -382,13 +389,16 @@ func newRunCmd() *cobra.Command {
 					ExpectedBuyWaitH: p.Quote.BuyWaitH,
 				})
 			}
-			j, err := journal.Open(cfg.JournalPath)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
+			j := runJournal
+			if j == nil {
+				j, err = journal.Open(cfg.JournalPath)
+				if err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					os.Exit(1)
+				}
+				defer j.Close()
 			}
 			err = j.RecordRun(rid, gitSHA(), int64(cliSemantics), config.ToJSONMap(cfg), rows)
-			j.Close()
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)

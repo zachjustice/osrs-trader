@@ -232,11 +232,9 @@ func Open(journalPath string) (*Journal, error) {
 	// not URL-escape the path itself, so build the DSN by simple
 	// concatenation rather than through net/url (which would mangle a path
 	// containing "/").
-	// _busy_timeout=5000 is not decoration: the tradelog web server keeps a
-	// second pool on this same file for ge_offers, so a run writing
-	// suggestions can genuinely collide with an offer import. Without a busy
-	// timeout SQLite returns SQLITE_BUSY on the first contended write
-	// instead of waiting.
+	// _busy_timeout=5000 is not decoration: independent processes can write
+	// this operator record at the same time. Without a busy timeout SQLite
+	// returns SQLITE_BUSY on the first contended write instead of waiting.
 	dsn := journalPath + "?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000"
 
 	db, err := sql.Open("sqlite", dsn)
@@ -334,6 +332,13 @@ func (j *Journal) migrate() error {
 // Close closes the underlying connection pool.
 func (j *Journal) Close() error {
 	return j.db.Close()
+}
+
+// DB returns the journal's borrowed connection pool. Callers may use it to
+// implement table-specific stores, but must not close it; Journal remains the
+// sole owner and Close is responsible for the pool's lifetime.
+func (j *Journal) DB() *sql.DB {
+	return j.db
 }
 
 // Run is one `runs` row.

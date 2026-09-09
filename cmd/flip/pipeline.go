@@ -17,6 +17,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/series"
 	"github.com/zachjustice/osrs-trader/internal/store"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
@@ -432,16 +433,23 @@ func (g *importGate) changed(paths ...string) bool {
 // history first. journalPath empty uses cfg.JournalPath. A non-nil gate
 // skips the re-import when neither plugin file has changed since that
 // gate's last call; pass nil from one-shot paths that must always import.
-func liveRemaining(cfg *config.Config, journalPath, livePath, backupPath string, gate *importGate) (int64, int, liveSummary, error) {
+// A non-nil borrowed journal is used without closing it; one-shot callers
+// pass nil and this function owns a journal for the duration of the lookup.
+func liveRemaining(cfg *config.Config, journalPath, livePath, backupPath string, gate *importGate, borrowed *journal.Journal) (int64, int, liveSummary, error) {
 	jp := journalPath
 	if jp == "" {
 		jp = cfg.JournalPath
 	}
-	st, err := offers.NewOfferStore(jp)
-	if err != nil {
-		return 0, 0, liveSummary{}, err
+	j := borrowed
+	if j == nil {
+		var err error
+		j, err = journal.Open(jp)
+		if err != nil {
+			return 0, 0, liveSummary{}, err
+		}
+		defer j.Close()
 	}
-	defer st.Close()
+	st := offers.NewOfferStore(j)
 
 	if gate.changed(livePath, backupPath) {
 		if _, err := offers.ImportOffers(st, livePath, backupPath, nil); err != nil {

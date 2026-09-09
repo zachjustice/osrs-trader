@@ -21,11 +21,9 @@
 // Refresh -- so every write here upserts by uuid rather than appending, and
 // re-running an import twice must never duplicate a row or clobber an
 // override an operator already set. ge_offers/flip_overrides/notified_fills
-// are schema owned by internal/journal (Open applies them); this package
-// only ever runs journal.Open to guarantee that schema exists (and to
-// surface a *journal.SchemaVersionError the same way every other caller
-// of journal.Open does) before opening its own connection to run its own
-// queries against those tables.
+// are schema owned by internal/journal (Open applies them); stores in this
+// package borrow that journal's connection pool and never open or close a
+// connection themselves.
 //
 // "sp" (Spent) is an optional/nullable addition to that key alphabet: the
 // gold GrandExchangeOffer.getSpent() reports as actually moved, distinct
@@ -49,8 +47,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-
-	_ "modernc.org/sqlite"
 
 	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
@@ -126,47 +122,18 @@ type OfferRow struct {
 
 // -- store plumbing ---------------------------------------------------------
 
-// openJournalDB opens dbPath, applying journal.db's full schema (which owns
-// ge_offers/flip_overrides/notified_fills) via internal/journal -- so this
-// package never redeclares that DDL -- then hands back a plain *sql.DB
-// connected with the same foreign-keys-on/WAL pragmas for this package's
-// own queries.
-func openJournalDB(dbPath string) (*sql.DB, error) {
-	j, err := journal.Open(dbPath)
-	if err != nil {
-		return nil, err
-	}
-	if err := j.Close(); err != nil {
-		return nil, fmt.Errorf("offers: close schema-priming connection: %w", err)
-	}
-	// _busy_timeout=5000 matters more here than anywhere: this pool shares
-	// journal.db with internal/journal's, so an offer import and a run
-	// write can contend.
-	db, err := sql.Open("sqlite", dbPath+"?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000")
-	if err != nil {
-		return nil, fmt.Errorf("offers: open %s: %w", dbPath, err)
-	}
-	return db, nil
-}
-
 // OfferStore owns the ge_offers table (and its notified_fills sidecar,
 // used by the not-yet-ported desktop-notification dedup) in journal.db.
 type OfferStore struct {
 	db *sql.DB
 }
 
-// NewOfferStore opens (creating if absent) dbPath's journal.db and returns
-// a store over its ge_offers table. The caller must Close it.
-func NewOfferStore(dbPath string) (*OfferStore, error) {
-	db, err := openJournalDB(dbPath)
-	if err != nil {
-		return nil, err
-	}
-	return &OfferStore{db: db}, nil
+// NewOfferStore returns a store over j's ge_offers tables. The store borrows
+// the journal's pool; the caller must keep j open for the store's lifetime and
+// must close the journal, not the store.
+func NewOfferStore(j *journal.Journal) *OfferStore {
+	return &OfferStore{db: j.DB()}
 }
-
-// Close closes the underlying connection.
-func (s *OfferStore) Close() error { return s.db.Close() }
 
 // openStateSQL is the SQL predicate for "this offer is still open" -- the
 // exact set cmd/flip's openOfferStates holds, plus ” for the state
@@ -453,18 +420,11 @@ type OverrideStore struct {
 	db *sql.DB
 }
 
-// NewOverrideStore opens (creating if absent) dbPath's journal.db and
-// returns a store over its flip_overrides table. The caller must Close it.
-func NewOverrideStore(dbPath string) (*OverrideStore, error) {
-	db, err := openJournalDB(dbPath)
-	if err != nil {
-		return nil, err
-	}
-	return &OverrideStore{db: db}, nil
+// NewOverrideStore returns a store over j's flip_overrides table. Like
+// OfferStore, it borrows the journal's pool and has no independent lifetime.
+func NewOverrideStore(j *journal.Journal) *OverrideStore {
+	return &OverrideStore{db: j.DB()}
 }
-
-// Close closes the underlying connection.
-func (s *OverrideStore) Close() error { return s.db.Close() }
 
 // SetOverride sets or clears an override. override == nil deletes the row
 // (restores the default heuristic classification). A non-nil value not in

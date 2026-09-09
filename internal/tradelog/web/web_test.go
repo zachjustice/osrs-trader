@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -35,7 +36,7 @@ func newTestServer(t *testing.T, hooks Hooks, cfg *config.Config) *Server {
 	t.Helper()
 	dir := t.TempDir()
 	journalPath := filepath.Join(dir, "journal.db")
-	return NewServer(Config{
+	return mustNewServer(t, Config{
 		JournalPath: journalPath,
 		LivePath:    filepath.Join(dir, "no-such-plugin.json"),
 		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
@@ -43,6 +44,16 @@ func newTestServer(t *testing.T, hooks Hooks, cfg *config.Config) *Server {
 		Cfg:         cfg,
 		Hooks:       hooks,
 	})
+}
+
+func mustNewServer(t *testing.T, cfg Config) *Server {
+	t.Helper()
+	s, err := NewServer(cfg)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
 }
 
 // defaultShortlist is the cached liveShortlistState for the server's
@@ -56,11 +67,7 @@ func (s *Server) defaultShortlist() liveShortlistState {
 
 func seedOffers(t *testing.T, s *Server, records ...offers.OfferRecord) {
 	t.Helper()
-	store, err := offers.NewOfferStore(s.journalPath)
-	if err != nil {
-		t.Fatalf("open offer store: %v", err)
-	}
-	defer store.Close()
+	store := offers.NewOfferStore(s.journal)
 	if _, err := store.UpsertOffers(records, 1_000_000); err != nil {
 		t.Fatalf("seed offers: %v", err)
 	}
@@ -453,7 +460,7 @@ func TestImportMalformedJSON(t *testing.T) {
 	if err := os.WriteFile(livePath, []byte("not json{{"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s := NewServer(Config{
+	s := mustNewServer(t, Config{
 		JournalPath: filepath.Join(dir, "journal.db"),
 		LivePath:    livePath,
 		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
@@ -471,16 +478,10 @@ func TestImportMalformedJSON(t *testing.T) {
 	}
 }
 
-// TestImportInfrastructureFailureIs500 pins the other half of
-// handleImport's split: a plugin file the operator can fix is a 400
-// (TestImportMalformedJSON above), but the server failing to open its own
-// journal.db is a 500. Reporting that as a 400 sends the operator off to
-// check a plugin file that is perfectly fine.
-//
-// Stamping user_version past internal/journal's SchemaVersion is the
-// cheapest real instance of that class: it is the downgrade guard an old
-// binary hits against a journal a newer one wrote.
-func TestImportInfrastructureFailureIs500(t *testing.T) {
+// TestNewServerPropagatesSchemaVersionError pins that the server applies
+// journal.Open's downgrade guard once, at startup, before it can serve
+// requests against a schema this binary does not understand.
+func TestNewServerPropagatesSchemaVersionError(t *testing.T) {
 	dir := t.TempDir()
 	journalPath := filepath.Join(dir, "journal.db")
 
@@ -502,18 +503,16 @@ func TestImportInfrastructureFailureIs500(t *testing.T) {
 		t.Fatalf("close stamping connection: %v", err)
 	}
 
-	s := NewServer(Config{
+	_, err = NewServer(Config{
 		JournalPath: journalPath,
 		LivePath:    filepath.Join(dir, "no-such-plugin.json"),
 		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
 		WebDist:     filepath.Join(dir, "no-such-dist"),
 		Logger:      log.New(io.Discard, "", 0),
 	})
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/import", nil))
-	if rr.Code != 500 {
-		t.Errorf("status = %d, want 500 for a journal.db this binary cannot open, body=%s",
-			rr.Code, rr.Body.String())
+	var schemaErr *journal.SchemaVersionError
+	if !errors.As(err, &schemaErr) {
+		t.Fatalf("NewServer error = %T %v, want *journal.SchemaVersionError", err, err)
 	}
 }
 
@@ -765,7 +764,7 @@ func TestServeSPAPresent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(`<div id="root"></div>`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s := NewServer(Config{
+	s := mustNewServer(t, Config{
 		JournalPath: filepath.Join(dir, "journal.db"),
 		LivePath:    filepath.Join(dir, "no-such-plugin.json"),
 		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
@@ -820,7 +819,7 @@ func (f *fakeHooks) RunPipelineTiers(ctx context.Context, remainingGold int64, r
 	return out, nil
 }
 
-func (f *fakeHooks) LiveRemaining(ctx context.Context) (int64, int, LiveRemainingSummary, error) {
+func (f *fakeHooks) LiveRemaining(ctx context.Context, _ *journal.Journal) (int64, int, LiveRemainingSummary, error) {
 	f.mu.Lock()
 	f.liveRemainCalls++
 	call := f.liveRemainCalls
@@ -1473,7 +1472,7 @@ func newJournalingTestServer(t *testing.T, hooks Hooks, cfg *config.Config) *Ser
 	t.Helper()
 	dir := t.TempDir()
 	journalPath := filepath.Join(dir, "journal.db")
-	return NewServer(Config{
+	return mustNewServer(t, Config{
 		JournalPath: journalPath,
 		LivePath:    filepath.Join(dir, "no-such-plugin.json"),
 		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
@@ -1611,14 +1610,9 @@ func TestRunPipelineTickJournalsScoreNotSize(t *testing.T) {
 // RunPipelineTick to even inspect, so a failure inside it can only ever be
 // logged and swallowed.
 //
-// The handle is now OPENED BY RunPipelineTick and passed in (one open per
-// tick rather than one per tier), so the failure this test can inject
-// changed with it: it hands journalScoreRun an already-closed *Journal,
-// which makes RecordRun fail deterministically. The open failure itself now
-// belongs to RunPipelineTick and cannot be isolated here -- that path
-// shares journalPath with RunPipelineTick's earlier, pre-existing
-// offers.NewOfferStore lookup, which would fail first for an unrelated
-// reason and test something else entirely.
+// The handle is now owned by Server and passed in, so this test injects an
+// already-closed *Journal to make RecordRun fail deterministically without
+// disturbing the server-owned pool used by the rest of the test.
 func TestJournalScoreRunSwallowsFailure(t *testing.T) {
 	ev := makeEval(561, "Nature rune", 18000, 145, 149, 100)
 	cfg := config.Default()

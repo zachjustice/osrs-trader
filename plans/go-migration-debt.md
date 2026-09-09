@@ -167,6 +167,16 @@ binary.
 
 ### 3.1 `internal/tradelog/offers` opens `journal.db` twice
 
+**Status (2026-09-08): complete.** `journal.Journal` now exposes a documented
+borrowed `DB` accessor and remains the sole connection-pool owner. Offer and
+override stores borrow that pool and have no open/close path of their own. The
+web server opens one journal at construction, shares it with handlers and live
+hooks, and closes it on shutdown; one-shot command paths own one journal for
+their unit of work. A focused test proves offer SQL and journal SQL run in
+sequence through the same pool. Verified with `go test ./internal/... -count=1`,
+`go test ./cmd/flip -count=1`, `go vet ./...`, and
+`go build -o bin/flip ./cmd/flip`.
+
 It calls `journal.Open` to apply the schema, closes it, then opens its own
 `*sql.DB` for queries, because `internal/journal` does not export its handle.
 

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/store"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
 )
@@ -412,11 +413,12 @@ func Run(cfg *config.Config, buyHorizonHours, sellHorizonHours float64, endTS *i
 	if buyHorizonHours <= 0 || sellHorizonHours <= 0 {
 		return Result{}, fmt.Errorf("calibrate: buy and sell horizons must be positive, got buy=%v sell=%v", buyHorizonHours, sellHorizonHours)
 	}
-	os, err := offers.NewOfferStore(cfg.JournalPath)
+	j, err := journal.Open(cfg.JournalPath)
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: open journal at %s: %w", cfg.JournalPath, err)
 	}
-	defer os.Close()
+	defer j.Close()
+	os := offers.NewOfferStore(j)
 	all, err := os.AllOffers()
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: load offers: %w", err)

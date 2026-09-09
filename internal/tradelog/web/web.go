@@ -2,10 +2,9 @@
 // journal.db, and is what `flip web` binds to a port.
 //
 // journal.db is the irreplaceable operator record (see internal/journal's
-// doc comment), never market.db -- so a Server always opens
-// internal/tradelog/offers stores against the journal path a caller gives
-// it, and every endpoint here that touches offers/overrides goes through
-// those stores rather than a second, parallel schema. On construction the
+// doc comment), never market.db -- so a Server owns one journal connection
+// pool for its whole lifetime, and every endpoint borrows that pool through
+// the table-specific offer/override stores. On construction the
 // server imports the Flip Copilot RuneLite plugin's own offer-history JSON
 // (live + backup) into ge_offers; the Refresh button (POST /api/import)
 // re-runs the same import on demand. A missing or unreadable plugin file at
@@ -96,6 +95,7 @@ type Config struct {
 // guarded by mu.
 type Server struct {
 	journalPath string
+	journal     *journal.Journal
 	livePath    string
 	backupPath  string
 	webDist     string
@@ -133,10 +133,10 @@ type Server struct {
 	mux *http.ServeMux
 }
 
-// NewServer builds a Server and runs the startup offer import. It does not
-// start the background evaluated-set scheduler -- call Start for that, once
-// the caller is ready to also own its shutdown.
-func NewServer(cfg Config) *Server {
+// NewServer opens the server's one journal connection pool, builds a Server,
+// and runs the startup offer import. It does not start the background
+// evaluated-set scheduler. The caller must Close the server on shutdown.
+func NewServer(cfg Config) (*Server, error) {
 	journalPath := cfg.JournalPath
 	if journalPath == "" {
 		journalPath = offers.DefaultJournalPath
@@ -161,9 +161,14 @@ func NewServer(cfg Config) *Server {
 	if gitSHA == "" {
 		gitSHA = "(unknown)"
 	}
+	j, err := journal.Open(journalPath)
+	if err != nil {
+		return nil, err
+	}
 
 	s := &Server{
 		journalPath:        journalPath,
+		journal:            j,
 		livePath:           livePath,
 		backupPath:         backupPath,
 		webDist:            webDist,
@@ -183,8 +188,12 @@ func NewServer(cfg Config) *Server {
 
 	s.mux = http.NewServeMux()
 	s.routes()
-	return s
+	return s, nil
 }
+
+// Close closes the journal connection pool owned by the server. Call it only
+// after the HTTP server and background scheduler have stopped.
+func (s *Server) Close() error { return s.journal.Close() }
 
 // Handler returns the Server's http.Handler, for use with httptest or a
 // real http.Server.
@@ -305,12 +314,7 @@ func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "item_id must be an integer")
 		return
 	}
-	store, err := offers.NewOfferStore(s.journalPath)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	defer store.Close()
+	store := offers.NewOfferStore(s.journal)
 	price, err := store.LastBuyPrice(itemID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -326,11 +330,7 @@ func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
 // right now: a world hop, a manual Refresh, or the plugin catching up
 // after a crash can all change which offers are open.
 func (s *Server) importOffers() (offers.ImportResult, error) {
-	store, err := offers.NewOfferStore(s.journalPath)
-	if err != nil {
-		return offers.ImportResult{}, fmt.Errorf("Import failed: %w", err)
-	}
-	defer store.Close()
+	store := offers.NewOfferStore(s.journal)
 	result, err := offers.ImportOffers(store, s.livePath, s.backupPath, nil)
 	if err != nil {
 		if _, ok := err.(*offers.ImportError); ok {
@@ -409,12 +409,7 @@ func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
 		records = append(records, *rec)
 	}
 
-	store, err := offers.NewOfferStore(s.journalPath)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	defer store.Close()
+	store := offers.NewOfferStore(s.journal)
 	accepted, err := store.UpsertOffers(records, int64(clock.Now()))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -457,14 +452,8 @@ func (s *Server) backfillDecisionOfferUUIDs(records []offers.OfferRecord) {
 	if len(buys) == 0 {
 		return
 	}
-	j, err := journal.Open(s.journalPath)
-	if err != nil {
-		s.logger.Printf("flip web: open journal for decision offer_uuid backfill: %v", err)
-		return
-	}
-	defer j.Close()
 	for _, rec := range buys {
-		if _, err := j.BackfillDecisionOfferUUID(rec.ItemID, rec.UUID); err != nil {
+		if _, err := s.journal.BackfillDecisionOfferUUID(rec.ItemID, rec.UUID); err != nil {
 			s.logger.Printf("flip web: backfill decision offer_uuid item_id=%d uuid=%s: %v", rec.ItemID, rec.UUID, err)
 		}
 	}
@@ -497,23 +486,13 @@ type offerJSON struct {
 // @Failure      500  {object}  ErrorDetail
 // @Router       /api/offers [get]
 func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
-	store, err := offers.NewOfferStore(s.journalPath)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	defer store.Close()
+	store := offers.NewOfferStore(s.journal)
 	rows, err := store.AllOffers()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	ostore, err := offers.NewOverrideStore(s.journalPath)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	defer ostore.Close()
+	ostore := offers.NewOverrideStore(s.journal)
 	overrideMap, err := ostore.AllOverrides()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -574,13 +553,8 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 		override = &str
 	}
 
-	store, err := offers.NewOfferStore(s.journalPath)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
+	store := offers.NewOfferStore(s.journal)
 	exists, err := store.OfferExists(uuid)
-	store.Close()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -590,12 +564,7 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ostore, err := offers.NewOverrideStore(s.journalPath)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	defer ostore.Close()
+	ostore := offers.NewOverrideStore(s.journal)
 	if err := ostore.SetOverride(uuid, override, int64(clock.Now())); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

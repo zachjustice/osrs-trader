@@ -51,8 +51,9 @@ type Hooks interface {
 	// LiveRemaining resolves the operator's real, current remaining
 	// gold/slots from GE offers currently open (per the RuneLite plugin's
 	// own offer history), re-importing that history first so the answer
-	// reflects the client's live state, not a stale snapshot.
-	LiveRemaining(ctx context.Context) (remainingGold int64, remainingSlots int, summary LiveRemainingSummary, err error)
+	// reflects the client's live state, not a stale snapshot. j is the
+	// server-owned journal pool; implementations must borrow, not close, it.
+	LiveRemaining(ctx context.Context, j *journal.Journal) (remainingGold int64, remainingSlots int, summary LiveRemainingSummary, err error)
 
 	// EvaluateItem resolves an item by name-or-id query string and runs
 	// the SAME Evaluate() path `flip explain`/`flip run` use, so
@@ -253,18 +254,13 @@ func (s *Server) refreshLiveBudget() {
 	// refreshMu forever.
 	ctx, cancel := context.WithTimeout(context.Background(), budgetRefreshTimeout)
 	defer cancel()
-	remainingGold, remainingSlots, summary, err := s.hooks.LiveRemaining(ctx)
+	remainingGold, remainingSlots, summary, err := s.hooks.LiveRemaining(ctx, s.journal)
 	if err != nil {
 		s.logger.Printf("flip web: live-remaining lookup failed during budget refresh: %v", err)
 		return
 	}
 
-	store, err := offers.NewOfferStore(s.journalPath)
-	if err != nil {
-		s.logger.Printf("flip web: open offer store during budget refresh: %v", err)
-		return
-	}
-	defer store.Close()
+	store := offers.NewOfferStore(s.journal)
 
 	// EVERY tier is re-allocated, not just the default one: each tier has
 	// its own cached passing set and its own answer to "what fits in what
@@ -327,7 +323,7 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 	startGen := s.tickGen
 	s.mu.Unlock()
 
-	remainingGold, remainingSlots, summary, err := s.hooks.LiveRemaining(ctx)
+	remainingGold, remainingSlots, summary, err := s.hooks.LiveRemaining(ctx, s.journal)
 	if err != nil {
 		return err
 	}
@@ -338,21 +334,16 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 		return err
 	}
 
-	store, err := offers.NewOfferStore(s.journalPath)
-	if err != nil {
-		return err
-	}
+	store := offers.NewOfferStore(s.journal)
 	itemsByTier := make(map[int][]shortlistItem, len(tiers))
 	passedByTier := make(map[int][]pickWithEval, len(tiers))
 	for _, tier := range tiers {
 		ts, ok := scored[tier]
 		if !ok {
-			store.Close()
 			return fmt.Errorf("pipeline returned no result for trade-horizon tier %d", tier)
 		}
 		items, err := serializeShortlist(ts.Picks, store, summary.RecentBuys)
 		if err != nil {
-			store.Close()
 			return err
 		}
 		itemsByTier[tier] = items
@@ -364,8 +355,6 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 		}
 		passedByTier[tier] = passed
 	}
-	store.Close()
-
 	tickTS := int64(clock.Now())
 	generatedAt := clock.Now()
 	openOffers := summary.OpenOffers
@@ -414,21 +403,12 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 	// doc comment for why a failure here is logged and swallowed rather than
 	// surfaced.
 	//
-	// One journal handle serves every tier: journal.Open runs migrate() on
-	// each call, and a four-tier tick would otherwise pay four
-	// open/migrate/close cycles and, on a connection failure, log four
-	// near-identical lines for one root cause. RecordRun still wraps each
-	// tier's rows in its own transaction, so per-tier atomicity and
+	// The server's journal handle serves every tier. RecordRun still wraps
+	// each tier's rows in its own transaction, so per-tier atomicity and
 	// per-tier error reporting are unchanged.
 	if len(tiers) > 0 {
-		j, err := journal.Open(s.journalPath)
-		if err != nil {
-			s.logger.Printf("flip web: open journal for scheduler tick: %v", err)
-			return nil
-		}
-		defer j.Close()
 		for _, tier := range tiers {
-			s.journalScoreRun(j, runIDByTier[tier], tier, passedByTier[tier])
+			s.journalScoreRun(s.journal, runIDByTier[tier], tier, passedByTier[tier])
 		}
 	}
 	return nil
@@ -454,8 +434,8 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 // already sized against ITS one gold figure with nothing else to reconcile
 // against.
 //
-// Callers must invoke this with mu already released -- journal.Open +
-// RecordRun is a SQLite write, and mu never guards a slow call in this
+// Callers must invoke this with mu already released -- RecordRun is a
+// SQLite write, and mu never guards a slow call in this
 // package. A failure here is logged and swallowed: by the time this runs,
 // RunPipelineTick has already published the shortlist the operator trades
 // from, so a lost journal row costs the improvement loop one data point,
@@ -552,7 +532,7 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	remainingGold, remainingSlots, summary, err := s.hooks.LiveRemaining(ctx)
+	remainingGold, remainingSlots, summary, err := s.hooks.LiveRemaining(ctx, s.journal)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -600,14 +580,9 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		buy, sell, netUnit = &bb, &ss, &nn
 	}
 
-	store, err := offers.NewOfferStore(s.journalPath)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
+	store := offers.NewOfferStore(s.journal)
 	lastBuy, err1 := store.LastBuyPrice(ev.Item.ID)
 	lastSell, err2 := store.LastSellPrice(ev.Item.ID)
-	store.Close()
 	if err1 != nil {
 		writeError(w, http.StatusInternalServerError, err1.Error())
 		return

@@ -13,6 +13,7 @@ import (
 
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
 	tlweb "github.com/zachjustice/osrs-trader/internal/tradelog/web"
 )
@@ -57,8 +58,8 @@ func (h *cliHooks) RunPipelineTiers(ctx context.Context, remainingGold int64, re
 	return out, nil
 }
 
-func (h *cliHooks) LiveRemaining(ctx context.Context) (int64, int, tlweb.LiveRemainingSummary, error) {
-	rg, rs, summ, err := liveRemaining(h.cfg, h.journalPath, h.livePath, h.backupPath, h.gate)
+func (h *cliHooks) LiveRemaining(ctx context.Context, j *journal.Journal) (int64, int, tlweb.LiveRemainingSummary, error) {
+	rg, rs, summ, err := liveRemaining(h.cfg, h.journalPath, h.livePath, h.backupPath, h.gate, j)
 	if err != nil {
 		return 0, 0, tlweb.LiveRemainingSummary{}, err
 	}
@@ -113,10 +114,13 @@ func newWebCmd() *cobra.Command {
 		}
 
 		hooks := &cliHooks{cfg: cfg, journalPath: db, livePath: live, backupPath: backup, gate: &importGate{}}
-		srv := tlweb.NewServer(tlweb.Config{
+		srv, err := tlweb.NewServer(tlweb.Config{
 			JournalPath: db, LivePath: live, BackupPath: backup, Cfg: cfg, Hooks: hooks,
 			GitSHA: gitSHA(), Semantics: cliSemantics,
 		})
+		if err != nil {
+			return err
+		}
 
 		ctx, cancel := context.WithCancel(context.Background())
 		stopScheduler := srv.StartScheduler(ctx)
@@ -143,7 +147,7 @@ func newWebCmd() *cobra.Command {
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer shutdownCancel()
 		_ = httpServer.Shutdown(shutdownCtx)
-		return nil
+		return srv.Close()
 	}
 
 	return cmd

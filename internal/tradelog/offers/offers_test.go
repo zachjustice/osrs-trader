@@ -1,51 +1,35 @@
 package offers
 
 import (
-	"database/sql"
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
-	_ "modernc.org/sqlite"
-
 	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
-// TestNewOfferStorePropagatesSchemaVersionError pins that this package
-// surfaces internal/journal's downgrade guard rather than masking it: an
-// old binary opening a journal.db stamped with a newer user_version than
-// this code understands must fail loudly, exactly like every other caller
-// of journal.Open.
-func TestNewOfferStorePropagatesSchemaVersionError(t *testing.T) {
+// TestOfferStoreBorrowsJournalPool proves the offer store uses the journal's
+// pool without taking ownership of it: offer SQL can run, followed by journal
+// SQL through the same still-open pool.
+func TestOfferStoreBorrowsJournalPool(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "journal.db")
-
 	j, err := journal.Open(dbPath)
 	if err != nil {
 		t.Fatalf("journal.Open: %v", err)
 	}
-	if err := j.Close(); err != nil {
-		t.Fatalf("close: %v", err)
-	}
+	defer j.Close()
 
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatalf("open for stamping: %v", err)
+	store := NewOfferStore(j)
+	if store.db != j.DB() {
+		t.Fatal("OfferStore did not borrow the Journal connection pool")
 	}
-	if _, err := db.Exec("PRAGMA user_version = 999"); err != nil {
-		t.Fatalf("stamp user_version: %v", err)
+	if _, err := store.UpsertOffers([]OfferRecord{{
+		UUID: "borrowed-pool", ItemID: 1, ItemName: "Test", State: "BUYING",
+	}}, 1); err != nil {
+		t.Fatalf("UpsertOffers: %v", err)
 	}
-	if err := db.Close(); err != nil {
-		t.Fatalf("close stamping connection: %v", err)
-	}
-
-	_, err = NewOfferStore(dbPath)
-	if err == nil {
-		t.Fatal("expected NewOfferStore to fail opening a newer-than-understood journal.db")
-	}
-	var schemaErr *journal.SchemaVersionError
-	if !errors.As(err, &schemaErr) {
-		t.Fatalf("expected a *journal.SchemaVersionError, got %T: %v", err, err)
+	if err := j.RecordRun(2, "test-sha", 1, map[string]any{}, nil); err != nil {
+		t.Fatalf("RecordRun after OfferStore use: %v", err)
 	}
 }
 
