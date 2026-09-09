@@ -33,15 +33,51 @@ func TestBacktestBogusSource(t *testing.T) {
 
 var sourceValidationRe = regexp.MustCompile(`(?i)--?source\b.*\bapi\b.*\bdb\b`)
 
+// TestBacktestNegativeTopNRejected: cmd/flip validates --top-n before any
+// config load, DB open, or network access -- internal/backtest/api.go slices
+// universe[:topN], which panics for a negative topN, and SQLite silently
+// treats LIMIT -1 as "no limit" for the DB source, so this must fail fast
+// at the CLI edge rather than reach either backend. No fake Wiki URL and no
+// seeded database is deliberate evidence that validation runs first.
+func TestBacktestNegativeTopNRejected(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	res := w.Run(t, "", 0, "backtest", "--top-n=-1")
+	if res.ExitCode == 0 {
+		t.Errorf("expected a nonzero exit for --top-n=-1, got %d\nstdout:%s\nstderr:%s",
+			res.ExitCode, res.Stdout, res.Stderr)
+	}
+	combined := res.Stdout + res.Stderr
+	if !topNValidationRe.MatchString(combined) {
+		t.Errorf("expected a --top-n validation message naming the flag and a positive-value requirement, got:\n%s", combined)
+	}
+	if strings.Contains(combined, "panic:") || strings.Contains(combined, "goroutine ") {
+		t.Errorf("expected a clean validation error, not a Go panic/stack trace:\n%s", combined)
+	}
+}
+
+var topNValidationRe = regexp.MustCompile(`(?i)--?top-n\b.*\b(greater than zero|positive|>\s*0)\b`)
+
 // An explicit item list states the DB universe outright, so --top-n is
-// irrelevant. The black-box command must agree with backtest.Run and reach
-// the normal empty-DB outcome instead of rejecting --top-n at the CLI edge.
-func TestBacktestExplicitItemsIgnoreTopN(t *testing.T) {
+// never consulted -- but a flag's validity must not depend on another
+// flag, so an invalid --top-n is still refused here, while the default
+// (valid) --top-n stays irrelevant and the command reaches the normal
+// empty-DB outcome.
+func TestBacktestExplicitItemsStillValidateTopN(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
+
 	res := w.Run(t, "", 0, "backtest", "--source", "db", "--item-ids", "555", "--top-n", "0")
+	if res.ExitCode == 0 {
+		t.Errorf("an invalid --top-n must be refused even alongside --item-ids; exit=%d stdout=%s stderr=%s",
+			res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if !topNValidationRe.MatchString(res.Stdout + res.Stderr) {
+		t.Errorf("expected a --top-n validation message, got:\n%s", res.Stdout+res.Stderr)
+	}
+
+	res = w.Run(t, "", 0, "backtest", "--source", "db", "--item-ids", "555")
 	if res.ExitCode != 0 {
-		t.Fatalf("explicit item IDs should make --top-n irrelevant; exit=%d stdout=%s stderr=%s",
+		t.Fatalf("explicit item IDs with a valid --top-n should reach the empty-DB path; exit=%d stdout=%s stderr=%s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	if !dbCoverageShortRe.MatchString(res.Stdout) && !strings.Contains(res.Stdout, "No collected data") {

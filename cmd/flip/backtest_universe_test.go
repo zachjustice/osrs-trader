@@ -49,14 +49,11 @@ func TestResolveBacktestUniverse(t *testing.T) {
 
 func TestValidateBacktestTopN(t *testing.T) {
 	for _, topN := range []int{-1, 0} {
-		if err := validateBacktestTopN(topN, false); err == nil || !strings.Contains(err.Error(), "greater than zero") {
+		if err := validateBacktestTopN(topN); err == nil || !strings.Contains(err.Error(), "greater than zero") {
 			t.Errorf("topN %d: error = %v, want greater-than-zero refusal", topN, err)
 		}
 	}
-	if err := validateBacktestTopN(1, false); err != nil {
+	if err := validateBacktestTopN(1); err != nil {
 		t.Fatalf("topN 1: %v", err)
-	}
-	if err := validateBacktestTopN(0, true); err != nil {
-		t.Fatalf("explicit item IDs make topN irrelevant: %v", err)
 	}
 }

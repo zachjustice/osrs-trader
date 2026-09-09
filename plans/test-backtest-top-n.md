@@ -1,6 +1,9 @@
 # Backtest top-n validation
 
-Status: CONFIRMED. `cmd/flip/backtest.go` accepts any integer for `--top-n` and passes it to the selected source. In `internal/backtest/api.go`, `runAPI` executes `universe[:topN]` whenever `len(universe) > topN`. For `topN == -1` and any nonempty universe, that condition is true and the negative slice bound panics. In DB mode, SQLite treats `LIMIT -1` as no limit, so the same invalid flag has a different meaning. This is a real CLI boundary defect, not only missing coverage.
+Status: DONE. Implemented and validated 2026-09-08; see
+`plans/test-backtest-top-n-log.md`.
+
+Original finding: `cmd/flip/backtest.go` accepts any integer for `--top-n` and passes it to the selected source. In `internal/backtest/api.go`, `runAPI` executes `universe[:topN]` whenever `len(universe) > topN`. For `topN == -1` and any nonempty universe, that condition is true and the negative slice bound panics. In DB mode, SQLite treats `LIMIT -1` as no limit, so the same invalid flag has a different meaning. This is a real CLI boundary defect, not only missing coverage.
 
 The contract should require `--top-n` to be greater than zero for normal API and DB universe selection. Validate it in `newBacktestCmd` before configuration loading, database opening, or network access, and return a concise error that names the flag. The `--item-ids` experiment supplies its own explicit universe and does not use `topN`; the simplest consistent contract is still to reject an explicitly invalid `--top-n` even when `--item-ids` is present, rather than make validity depend on another flag. Do not change the default of 75 and do not add a config key.
 

@@ -37,8 +37,17 @@ func resolveBacktestUniverse(source, universe string, universeFlagSet bool, item
 	return mode, nil
 }
 
-func validateBacktestTopN(topN int, hasExplicitItems bool) error {
-	if !hasExplicitItems && topN <= 0 {
+// validateBacktestTopN rejects a non-positive --top-n at the CLI edge,
+// before config loading, DB opening, or any network access. The two
+// sources disagree about what an invalid value means -- internal/backtest
+// slices universe[:topN], which panics for a negative bound, while SQLite
+// reads LIMIT -1 as "no limit" -- so neither backend may see one. The
+// check is unconditional even though an explicit --item-ids run supplies
+// its own universe and never consults topN: making a flag's validity
+// depend on another flag is a worse contract than refusing a value the
+// operator plainly did not mean.
+func validateBacktestTopN(topN int) error {
+	if topN <= 0 {
 		return fmt.Errorf("--top-n must be greater than zero")
 	}
 	return nil
@@ -88,7 +97,7 @@ func newBacktestCmd() *cobra.Command {
 			fmt.Println("--source must be 'api' or 'db'.")
 			os.Exit(1)
 		}
-		if err := validateBacktestTopN(topN, itemIDs != ""); err != nil {
+		if err := validateBacktestTopN(topN); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
