@@ -140,7 +140,13 @@ in question — e.g.:
 go run ./cmd/flip explain "Nature rune" --json > e2e/testdata/golden/explain_nature_rune.json
 ```
 
-then commit the file. Numeric fields in a golden are compared with
-`harness.ApproxEqual` (an epsilon), never byte-equal, since quantile/
-estimator arithmetic can legitimately differ in the last few bits between
-runs or platforms.
+then commit the file. Most numeric fields in a golden are compared with
+`harness.ApproxEqual` (an epsilon), since quantile/estimator arithmetic can
+legitimately differ in the last few bits between runs or platforms.
+
+The shortlist golden (`run_shortlist*.json`) is the exception: `buy`,
+`sell`, and `qty` are whole numbers in the `Quote` itself and are compared
+EXACTLY, so `runGoldenRow` decodes them as `int64`. Capture them as bare
+integers -- a float-formatted value like `49355.0` fails `json.Unmarshal`
+and surfaces as an opaque `parse golden` failure rather than a value
+mismatch.

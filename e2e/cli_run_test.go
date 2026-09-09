@@ -203,11 +203,15 @@ type runGolden struct {
 }
 
 // runGoldenCase runs `flip run --csv` against goldenPath's committed
-// baseline and checks the ordering+tolerance parity bar (the plan's "Parity
-// bar"): item IDs and their ORDER must match exactly; numeric fields land
-// within an epsilon, never byte-compared, since the Go rewrite's own
-// quantile/Wilson-LCB arithmetic will legitimately diverge in the last few
-// digits. seedRows, if non-nil, is written into market.db via w.SeedMarket
+// baseline and checks the parity bar (the plan's "Parity bar"): item IDs
+// and their ORDER must match exactly. Numeric fields split two ways.
+// buy/sell/qty are already whole numbers in the Quote itself -- the
+// rounding happened upstream in sizing, not in the CSV writer -- so they
+// are compared EXACTLY; a band there once let qty drift by thousands of
+// units unnoticed. score and net_unit keep an epsilon sized to their
+// displayed precision, because quantile/Wilson-LCB arithmetic can
+// legitimately diverge in the last few digits and cross one rounding
+// boundary. seedRows, if non-nil, is written into market.db via w.SeedMarket
 // BEFORE `flip run` executes -- this is what routes the prefilter onto
 // internal/evaluate's store-backed multi-hour persistence gate (`multiHourGate`)
 // instead of the thin single-snapshot fallback (`oneHourGate`); see
@@ -258,9 +262,18 @@ func runGoldenCase(t *testing.T, goldenPath string, cfg harness.Config, seedRows
 	}
 	for i, g := range golden.Rows {
 		r := rows[i]
-		// buy, sell, and qty are printed as rounded whole numbers
-		// (writeRunCSV), so they're compared exactly rather than through
-		// ApproxEqual -- there is no serialization noise left to tolerate.
+		// buy, sell, and qty are already whole numbers in the Quote, so
+		// they're compared exactly rather than through ApproxEqual: there
+		// is no serialization noise left to tolerate.
+		//
+		// qty is the one to think about if this ever fires. It is not a
+		// rounded float but the argmax of evaluate's size search over a
+		// geometric grid, so a last-ulp difference in Score() near a grid
+		// boundary moves it a WHOLE grid step, not one unit. That is still
+		// worth failing on: the band this replaced could hide a
+		// multi-thousand-unit sizing regression, which is the defect the
+		// exact compare exists to catch. Investigate a qty mismatch as a
+		// real sizing change first; do not widen this back into a band.
 		if got := harness.MustParseInt(t, r["buy"]); got != g.Buy {
 			t.Errorf("%s buy: got %d, want %d", g.Item, got, g.Buy)
 		}

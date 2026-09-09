@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"encoding/json"
-	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -660,9 +659,10 @@ func TestBacktestJSONPeriodAndReconciliation(t *testing.T) {
 	for _, item := range got.Items {
 		itemPnL += item.PnL
 	}
-	if math.Abs(itemPnL-got.Total) > 0.01 {
-		t.Errorf("item P&L %.2f does not reconcile to total %.2f", itemPnL, got.Total)
-	}
+	// Through ApproxEqual, not a hand-rolled math.Abs > eps: a one-sided
+	// NaN makes that comparison false and passes the assertion silently,
+	// which is the exact hole approximatelyEqual was extracted to close.
+	harness.ApproxEqual(t, itemPnL, got.Total, 0.01, "item P&L does not reconcile to total")
 
 	// The decision-grid fields the report now carries. This run pins no
 	// --last-decision-ts, so LastDecisionTS is the DERIVED cap, which EndTS
