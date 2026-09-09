@@ -348,11 +348,6 @@ public class FlipCopilotPlugin extends Plugin
 	// fetchRecommendations (confined to the EDT -- see its own doc comment)
 	// can read it safely.
 	private volatile long currentGoldCount;
-	// A recommendation accept is valid only for a slot we have observed
-	// transition EMPTY -> BUYING in this session. Active slots are therefore
-	// disarmed at startup and repeated BUYING callbacks cannot duplicate it.
-	private final boolean[] acceptArmed = new boolean[8];
-
 	private final KeyListener hotkeyListener = new KeyListener()
 	{
 		@Override
@@ -500,7 +495,6 @@ public class FlipCopilotPlugin extends Plugin
 		// Set before register(), which can replay a crashed session's WAL and
 		// push it straight away.
 		offerTracker.setOnOffersPushed(this::fetchFlipStats);
-		armAcceptSlotsFromCurrentOffers();
 		offerTracker.register(eventBus);
 		keyManager.registerKeyListener(hotkeyListener);
 
@@ -521,16 +515,6 @@ public class FlipCopilotPlugin extends Plugin
 			renderStats();
 			SwingUtilities.invokeLater(this::renderStaleness);
 		}, STATS_REDRAW_SECONDS, STATS_REDRAW_SECONDS, TimeUnit.SECONDS);
-	}
-
-	private void armAcceptSlotsFromCurrentOffers()
-	{
-		GrandExchangeOffer[] offers = client.getGrandExchangeOffers();
-		for (int i = 0; i < acceptArmed.length; i++)
-		{
-			acceptArmed[i] = offers != null && i < offers.length && offers[i] != null
-				&& offers[i].getState() == GrandExchangeOfferState.EMPTY;
-		}
 	}
 
 	/**
@@ -1283,19 +1267,21 @@ public class FlipCopilotPlugin extends Plugin
 	 * Re-queries on every GE offer state change -- "the operator places an
 	 * offer" and "an offer fills or the operator cancels it", two of the
 	 * events Change 3 of plans/recommendation-query-layer.md names. Also
-	 * unpins if the offer that just entered BUYING is the pinned candidate:
+	 * unpins if a buy offer for the pinned candidate appears:
 	 * placing a buy for the item on screen is a clearer "I'm done with this
 	 * one" signal than remembering to press Skip (preserves the old
 	 * auto-advance behaviour), and the item is about to be excluded from the
-	 * next response anyway (it will be sent back as `holding`), so unpinning
-	 * here means the next response's first item is shown immediately instead
+	 * next response (as `holding` while buying, or as accepted after an
+	 * instant fill), so unpinning here means the next response's first item
+	 * is shown immediately instead
 	 * of a stale card sitting on an item the operator is already buying.
 	 *
-	 * This same branch is also Change 7's "accept" signal: a buy offer
-	 * reaching BUYING for the pinned candidate IS the operator placing an
-	 * offer for the item on screen. pendingDecision() is resolved before
-	 * clearPin() runs, for the same reason doSkip() resolves it before
-	 * session.skip() -- clearPin() blanks the pin this reads from.
+	 * This same branch is also Change 7's "accept" signal. It deliberately
+	 * keys on the pinned item and buy state, not an EMPTY -> BUYING history or
+	 * the requested quantity. RuneLite does not promise an EMPTY callback for
+	 * a slot after plugin startup, and an instant buy can first arrive as
+	 * BOUGHT; either used to leave the card pinned until the operator skipped.
+	 * pendingDecision() is resolved before session.accept() clears the pin.
 	 */
 	@Subscribe
 	public void onGrandExchangeOfferChanged(GrandExchangeOfferChanged event)
@@ -1315,22 +1301,13 @@ public class FlipCopilotPlugin extends Plugin
 		// advanced past a genuinely accepted suggestion.
 		standingBuyItemIds = collectStandingBuyItemIds();
 		SwingUtilities.invokeLater(() -> {
-			int slot = event.getSlot();
-			if (state == GrandExchangeOfferState.EMPTY && slot >= 0 && slot < acceptArmed.length)
-			{
-				acceptArmed[slot] = true;
-			}
-			boolean genuineBuying = state == GrandExchangeOfferState.BUYING
-				&& slot >= 0 && slot < acceptArmed.length && acceptArmed[slot];
-			if (genuineBuying)
-			{
-				acceptArmed[slot] = false;
-			}
-			if (genuineBuying && session.pinnedItemId() == itemId)
+			boolean buyOffer = state == GrandExchangeOfferState.BUYING
+				|| state == GrandExchangeOfferState.BOUGHT;
+			if (buyOffer && session.pinnedItemId() == itemId)
 			{
 				log.warn("GE offer changed: itemId={} matches the pinned candidate -- unpinning", itemId);
 				RecommendationSession.PendingDecision pending = session.pendingDecision();
-				session.clearPin();
+				session.accept();
 				reportDecision(pending, "accept");
 			}
 			fetchRecommendations();

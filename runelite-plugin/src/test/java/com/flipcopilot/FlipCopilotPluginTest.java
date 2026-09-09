@@ -115,7 +115,7 @@ public class FlipCopilotPluginTest
 	}
 
 	@Test
-	public void offerAcceptRequiresEmptyThenBuyingAndIgnoresRepeatedBuying() throws Exception
+	public void offerAcceptAdvancesForAnyPinnedBuyStateAndIgnoresRepeats() throws Exception
 	{
 		FlipCopilotPlugin plugin = new FlipCopilotPlugin();
 		RecordingApiClient api = new RecordingApiClient();
@@ -131,27 +131,22 @@ public class FlipCopilotPluginTest
 			ShortlistItem.class);
 		session.applyResponse(Collections.singletonList(pinned));
 
-		// A slot already active when the plugin starts is disarmed. A BUYING
-		// callback alone must not manufacture an accept decision.
-	deliver(plugin, client, 0, offer(GrandExchangeOfferState.BUYING, 554));
-		assertEquals(0, api.decisionCount);
+		// The panel must advance based on the actual pinned item, not on a
+		// preceding EMPTY callback. RuneLite need not send EMPTY after startup.
+		deliver(plugin, client, 0, offer(GrandExchangeOfferState.BUYING, 554));
+		assertEquals(1, api.decisionCount);
+		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
 
-		// Only an observed EMPTY callback arms the slot for the next genuine
-		// EMPTY -> BUYING transition.
-		deliver(plugin, client, 0, offer(GrandExchangeOfferState.EMPTY, 554));
+		// Repeated callbacks for that offer cannot produce another accept once
+		// its matching pin has been cleared.
 		deliver(plugin, client, 0, offer(GrandExchangeOfferState.BUYING, 554));
 		assertEquals(1, api.decisionCount);
 
-		// RuneLite may report the same active offer repeatedly. It is not a
-		// second operator action until the slot has become EMPTY again.
-		deliver(plugin, client, 0, offer(GrandExchangeOfferState.BUYING, 554));
-		assertEquals(1, api.decisionCount);
-
-		// Re-arming after EMPTY permits exactly one new transition.
+		// An instant fill can first be reported as BOUGHT rather than BUYING.
 		session.applyResponse(Collections.singletonList(pinned));
-		deliver(plugin, client, 0, offer(GrandExchangeOfferState.EMPTY, 554));
-		deliver(plugin, client, 0, offer(GrandExchangeOfferState.BUYING, 554));
+		deliver(plugin, client, 0, offer(GrandExchangeOfferState.BOUGHT, 554));
 		assertEquals(2, api.decisionCount);
+		assertEquals(RecommendationSession.NO_ITEM, session.pinnedItemId());
 	}
 
 	/**

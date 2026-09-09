@@ -69,13 +69,12 @@ class RecommendationSession
 	private volatile ItemQuote pinnedItemQuote;
 
 	/**
-	 * Bumped by {@link #startNewSession()}. A request captures it and its
-	 * response is dropped if it no longer matches, so a reply the server was
-	 * already preparing when the session was thrown away cannot repopulate
-	 * the card the operator has just moved on from. This matters most for a
-	 * trade-horizon change: an /api/recommendations response requested under
-	 * the previous tier would otherwise land under the new tier's label, and
-	 * a decision posted against it would carry the previous tier's run id.
+	 * Bumped whenever a response would no longer describe the card we want to
+	 * show. A request captures it and its response is dropped if it no longer
+	 * matches, so a reply the server was already preparing cannot repopulate a
+	 * card the operator has moved on from. This matters for a trade-horizon
+	 * change and for accepting a buy: the latter's old response does not yet
+	 * exclude the newly bought item.
 	 */
 	private volatile long generation;
 
@@ -118,6 +117,24 @@ class RecommendationSession
 			skipIds.add(pinnedItemId);
 		}
 		clearPin();
+	}
+
+	/**
+	 * The operator placed the pinned buy offer. Keep that item out of later
+	 * recommendations for this session, then clear the card so the next
+	 * response can adopt the next candidate. This uses the request's existing
+	 * exclusion set, but does not make this an operator "skip" decision.
+	 * In particular it covers a buy that filled immediately: it is no longer
+	 * in the server's standing-BUYING holding set by the time we re-query.
+	 */
+	void accept()
+	{
+		if (pinnedItemId != NO_ITEM)
+		{
+			skipIds.add(pinnedItemId);
+		}
+		clearPin();
+		generation++;
 	}
 
 	/**
