@@ -1,0 +1,490 @@
+package backtest
+
+// Replay time as an EVENT QUEUE.
+//
+// The replay used to resolve each selected trade's entire future -- buy
+// fill through sell fill -- inside the cycle that selected it, against a
+// fresh cfg.AvailableGold and cfg.NSlots. Two cycles that overlap in time
+// therefore each got the operator's whole account, so the replay could
+// deploy more physical GE offers and more capital than the operator owns
+// (plans/test-backtest-persistent-resources.md).
+//
+// What replaces it is one clock. Decision ticks (cycle starts) and offer
+// events (fills, completions, deadlines) are merged chronologically and
+// applied to a single Portfolio that persists for the whole replay. A tick
+// is applied only after every event at or before it, so a cycle sees the
+// resources it actually has; and an offer opened at that tick generates
+// events strictly after it, so a scored candidate can never see resources
+// its own future outcome changed.
+//
+// The resource rules are PLAN.md §6's "Canonical cross-cycle resource
+// policy", not a local invention:
+//
+//   - a buy offer holds one physical slot and its unspent order gold from
+//     placement until it fills in full or reaches its deadline;
+//   - once a buy has filled at least one unit, that trade's sell offer may
+//     be placed -- but only into a slot of its own; with none free it
+//     waits, and never borrows the still-open buy's slot;
+//   - the sell window runs from the sell offer's ACTUAL placement, which is
+//     why the sell leg is walked separately (estimators.SimulateSellLeg)
+//     rather than read off a single round-trip call that anchors it on the
+//     buy's first touch;
+//   - acquired inventory keeps its purchase cost committed until it sells
+//     or is marked, and whatever is still unresolved at the replay boundary
+//     is reported rather than scored.
+
+import (
+	"container/heap"
+	"fmt"
+	"math"
+	"sort"
+
+	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/estimators"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/osrs-trader/internal/taxes"
+)
+
+// Event priorities within one timestamp. Fills land before closes so an
+// offer that completes in a bucket is credited that bucket's units before
+// its slot is freed; closes land before the end-of-timestamp sell placement
+// sweep so a buy that closes at ts can hand its own slot to its own waiting
+// sell at ts, which is what the policy's "may then host the waiting sell"
+// means on a five-minute grid.
+const (
+	prioFill  = 0
+	prioClose = 1
+)
+
+// Within one trade at one timestamp the buy fill is applied before the sell
+// fill, matching walkSellLeg's optimistic same-bucket convention: a bucket
+// that is in both windows sees its own buy fill before its ask capacity.
+const (
+	ordBuyFill  = 0
+	ordSellFill = 1
+)
+
+type evKind uint8
+
+const (
+	evBuyFill evKind = iota
+	evSellFill
+	evBuyClose
+	evSellClose
+)
+
+type replayEvent struct {
+	ts    int64
+	prio  int
+	seq   int // owning trade's selection sequence
+	ord   int
+	kind  evKind
+	trade *replayTrade
+	qty   int
+}
+
+// eventQueue orders by (ts, prio, seq, ord) -- fully determined by the
+// selection order and the market data, with no map iteration anywhere in
+// it, so two runs over the same inputs apply the same events in the same
+// order.
+type eventQueue []replayEvent
+
+func (q eventQueue) Len() int { return len(q) }
+func (q eventQueue) Less(i, j int) bool {
+	if q[i].ts != q[j].ts {
+		return q[i].ts < q[j].ts
+	}
+	if q[i].prio != q[j].prio {
+		return q[i].prio < q[j].prio
+	}
+	if q[i].seq != q[j].seq {
+		return q[i].seq < q[j].seq
+	}
+	return q[i].ord < q[j].ord
+}
+func (q eventQueue) Swap(i, j int)      { q[i], q[j] = q[j], q[i] }
+func (q *eventQueue) Push(x any)        { *q = append(*q, x.(replayEvent)) }
+func (q *eventQueue) Pop() any          { old := *q; n := len(old); v := old[n-1]; *q = old[:n-1]; return v }
+func (q eventQueue) peek() replayEvent  { return q[0] }
+
+// replayTrade is one selected candidate followed from its decision tick to
+// its terminal event. Selections stay attributed to cycleTS (the tick that
+// chose it) while P&L is attributed to the timestamp the gold actually
+// moved, which is the split the plan asks for.
+type replayTrade struct {
+	seq     int
+	cycleTS int64
+	item    *itemSeries
+	quote   evaluate.Quote
+	qty     int
+
+	// Buy leg, all known at selection: the buy fill is a pure function of
+	// market data and the order, so simulating it at open costs nothing and
+	// changes nothing the decision could see.
+	buySlot     int
+	buyDeadline int64
+	buyFills    []estimators.BuyFill
+	finalBought int
+	buyTouched  bool
+	bought      int // applied so far, by event
+
+	netUnit int64 // taxed proceeds per unit at the quoted sell price
+
+	// Sell leg, known only once a slot frees for it.
+	sellReadyTS  int64
+	sellPlaced   bool
+	sellSlot     int
+	sellPlacedTS int64
+	sellDeadline int64
+	sellTouched  bool
+	sellExitBid  *float64
+	sold         int
+
+	buyClosed  bool
+	pnl        float64
+	markedOut  int
+	unresolved int
+	terminalTS int64
+	status     string
+}
+
+// replayState is the whole clock: one portfolio, one queue, one set of
+// running aggregates.
+type replayState struct {
+	cfg         *config.Config
+	pf          *Portfolio
+	q           eventQueue
+	waiting     []*replayTrade // sell offers ready but slotless, oldest first
+	trades      []*replayTrade
+	cycleStarts []int64
+	cyclePnl    []float64
+	boundaryTS  int64
+	horizonS    int64
+	sellWindowS int64
+	horizonH    float64
+	sellWindowH float64
+	slotHours   float64
+	maxWindowTS int64
+	markedUnits int
+	markedPnL   float64
+}
+
+func newReplayState(cfg *config.Config, grid decisionGrid) *replayState {
+	horizonS := int64(cfg.HorizonHours * 3600)
+	sellWindowS := int64(cfg.SellWindowHours * 3600)
+	return &replayState{
+		cfg:         cfg,
+		pf:          NewPortfolio(cfg.AvailableGold, cfg.NSlots),
+		cycleStarts: grid.CycleStarts,
+		cyclePnl:    make([]float64, len(grid.CycleStarts)),
+		// The replay boundary is the furthest bucket the OLD replay could
+		// ever read: the last decision plus one buy window plus one sell
+		// window. Keeping it there preserves --end-ts's contract exactly
+		// (no cycle's outcome may consult data past it) and gives the
+		// unresolved-tail report a fixed, stated edge instead of one that
+		// drifts with how late a delayed sell happened to be placed.
+		boundaryTS:  grid.LastStart + horizonS + sellWindowS,
+		horizonS:    horizonS,
+		sellWindowS: sellWindowS,
+		horizonH:    cfg.HorizonHours,
+		sellWindowH: cfg.SellWindowHours,
+	}
+}
+
+func (r *replayState) push(ev replayEvent) { heap.Push(&r.q, ev) }
+
+// cycleIndex maps an event timestamp to the cycle whose P&L it belongs to:
+// the last decision tick at or before it. Events after the final tick are
+// attributed to that final cycle -- the tail of a replay is still the last
+// cycle's consequence, and inventing a bucket past the grid would break the
+// "one P&L entry per cycle" shape the drawdown series is built on.
+func (r *replayState) cycleIndex(ts int64) int {
+	i := sort.Search(len(r.cycleStarts), func(i int) bool { return r.cycleStarts[i] > ts })
+	if i <= 0 {
+		return 0
+	}
+	return i - 1
+}
+
+func (r *replayState) credit(tr *replayTrade, ts int64, pnl float64) {
+	tr.pnl += pnl
+	r.cyclePnl[r.cycleIndex(ts)] += pnl
+}
+
+// drainThrough applies every queued event at or before limit, in whole
+// timestamp groups, and sweeps waiting sell offers into freed slots at the
+// end of each group.
+func (r *replayState) drainThrough(limit int64) error {
+	for r.q.Len() > 0 && r.q.peek().ts <= limit {
+		ts := r.q.peek().ts
+		for r.q.Len() > 0 && r.q.peek().ts == ts {
+			ev := heap.Pop(&r.q).(replayEvent)
+			if err := r.apply(ev); err != nil {
+				return err
+			}
+			if err := r.check(ts); err != nil {
+				return err
+			}
+		}
+		if err := r.placeWaitingSells(ts); err != nil {
+			return err
+		}
+	}
+	// A decision tick can land on a timestamp with no event of its own; a
+	// sell that has been waiting for a slot since an earlier event must
+	// still get first refusal on any idle slot before the tick spends it.
+	return r.placeWaitingSells(limit)
+}
+
+// check is the per-event assertion the plan requires: cash, free slots and
+// inventory never go negative, and no offer fills past its own order. A
+// failure here is a bug in this file, not a data outcome, so it aborts the
+// replay with a plain error naming the timestamp.
+func (r *replayState) check(ts int64) error {
+	if err := r.pf.Check(); err != nil {
+		return fmt.Errorf("backtest replay at ts %d: %w", ts, err)
+	}
+	for _, tr := range r.trades {
+		if tr.bought < 0 || tr.sold < 0 || tr.markedOut < 0 {
+			return fmt.Errorf("backtest replay at ts %d: item %d has negative quantities (bought %d sold %d marked %d)",
+				ts, tr.item.Meta.ID, tr.bought, tr.sold, tr.markedOut)
+		}
+		if held := tr.bought - tr.sold - tr.markedOut; held < 0 {
+			return fmt.Errorf("backtest replay at ts %d: item %d disposed of %d units it never bought",
+				ts, tr.item.Meta.ID, -held)
+		}
+	}
+	return nil
+}
+
+func (r *replayState) apply(ev replayEvent) error {
+	tr := ev.trade
+	switch ev.kind {
+	case evBuyFill:
+		if !r.pf.ApplyBuyFill(tr.buySlot, ev.ts, ev.qty) {
+			return fmt.Errorf("backtest replay at ts %d: buy fill on closed slot %d (item %d)", ev.ts, tr.buySlot, tr.item.Meta.ID)
+		}
+		tr.bought += ev.qty
+		if tr.sellReadyTS == 0 {
+			// First unit acquired: the sell offer becomes eligible now,
+			// and takes a slot at the end of this timestamp group if one
+			// is free (the buy's own slot may be among them, if the same
+			// bucket also completed the buy).
+			tr.sellReadyTS = ev.ts
+			r.waiting = append(r.waiting, tr)
+		}
+	case evSellFill:
+		if !r.pf.ApplySellFill(tr.sellSlot, ev.ts, ev.qty) {
+			return fmt.Errorf("backtest replay at ts %d: sell fill on closed slot %d (item %d)", ev.ts, tr.sellSlot, tr.item.Meta.ID)
+		}
+		tr.sold += ev.qty
+		r.credit(tr, ev.ts, float64(ev.qty)*netUnitPnL(tr.item.Meta.ID, tr.quote.Buy, tr.quote.Sell))
+	case evBuyClose:
+		if _, _, ok := r.pf.CloseBuy(tr.buySlot, ev.ts); !ok {
+			return fmt.Errorf("backtest replay at ts %d: closing a buy that is not open (item %d)", ev.ts, tr.item.Meta.ID)
+		}
+		r.slotHours += float64(ev.ts-tr.cycleTS) / 3600.0
+		tr.buyClosed = true
+		if tr.finalBought == 0 {
+			// Nothing acquired: no sell leg exists, so the trade is over
+			// the moment its buy offer expires.
+			tr.terminalTS = ev.ts
+			tr.status = "no-fill"
+		}
+	case evSellClose:
+		if _, _, ok := r.pf.CloseSell(tr.sellSlot, ev.ts); !ok {
+			return fmt.Errorf("backtest replay at ts %d: closing a sell that is not open (item %d)", ev.ts, tr.item.Meta.ID)
+		}
+		r.slotHours += float64(ev.ts-tr.sellPlacedTS) / 3600.0
+		leftover := tr.bought - tr.sold
+		switch {
+		case leftover <= 0:
+			tr.status = "sold"
+		case tr.sellExitBid != nil:
+			// A covered terminal mark: the offer's own window observed a
+			// real bid, so the position is dumped there. This is the
+			// pre-existing applyPnL leftover rule, kept, but now reported
+			// as the UNREALIZED component it always was.
+			unit := exitUnitPnL(tr.item.Meta.ID, tr.quote.Buy, *tr.sellExitBid)
+			r.credit(tr, ev.ts, float64(leftover)*unit)
+			exitTax := taxes.GeTaxDefault(int(*tr.sellExitBid), int(tr.item.Meta.ID))
+			r.pf.Credit(int64(math.Round(float64(leftover) * (*tr.sellExitBid - float64(exitTax)))))
+			tr.markedOut = leftover
+			r.markedUnits += leftover
+			r.markedPnL += float64(leftover) * unit
+			tr.status = "marked-out"
+		default:
+			// No bid in the offer's window at all: there is no covered
+			// price to mark at, so the units stay explicitly unresolved
+			// rather than being scored at break-even.
+			tr.unresolved = leftover
+			tr.status = "unmarked"
+		}
+		tr.terminalTS = ev.ts
+	}
+	return nil
+}
+
+// placeWaitingSells hands idle slots to the sell offers that have been
+// eligible longest. It runs at the end of every timestamp group and again
+// immediately before each decision tick, so an existing position always
+// outranks a new buy for a freed slot.
+func (r *replayState) placeWaitingSells(ts int64) error {
+	for len(r.waiting) > 0 && r.pf.FreeSlots() > 0 {
+		tr := r.waiting[0]
+		if tr.sellReadyTS > ts {
+			break
+		}
+		r.waiting = r.waiting[1:]
+		if err := r.placeSell(tr, ts); err != nil {
+			return err
+		}
+		if err := r.check(ts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// placeSell opens the sell offer at ts and walks its OWN window,
+// (ts, ts+sell_window], against the trade's causal buy-fill ledger. When ts
+// is the first buy fill's own bucket this is bucket-for-bucket the same
+// walk the canonical round trip would have run; when a slot shortage
+// delayed it, the window moves with the offer, which is the policy.
+func (r *replayState) placeSell(tr *replayTrade, ts int64) error {
+	end := ts + r.sellWindowS
+	if end > r.boundaryTS {
+		end = r.boundaryTS
+	}
+	rows := sliceInclusive(tr.item.Buckets5m, ts, end)
+	s := series.FromDB(rows, ts, end, bucketSeconds5m)
+	out := estimators.SimulateSellLeg(s, tr.quote.Sell, float64(ts), r.sellWindowH, tr.buyFills, estimators.ReplayFillRate)
+
+	offer, ok := r.pf.OpenSell(tr.item.Meta.ID, tr.finalBought, tr.netUnit, ts, ts+r.sellWindowS)
+	if !ok {
+		return fmt.Errorf("backtest replay at ts %d: no slot for a sell the sweep had already reserved one for (item %d)", ts, tr.item.Meta.ID)
+	}
+	tr.sellPlaced = true
+	tr.sellSlot = offer.SlotID
+	tr.sellPlacedTS = ts
+	tr.sellDeadline = ts + r.sellWindowS
+	tr.sellTouched = out.TouchTS != nil
+	tr.sellExitBid = out.ExitBid
+	if len(rows) > 0 {
+		if last := rows[len(rows)-1].Timestamp; last > r.maxWindowTS {
+			r.maxWindowTS = last
+		}
+	}
+
+	for _, f := range out.Fills {
+		r.push(replayEvent{ts: f.Timestamp, prio: prioFill, seq: tr.seq, ord: ordSellFill,
+			kind: evSellFill, trade: tr, qty: f.Quantity})
+	}
+	closeTS := tr.sellDeadline
+	if out.CompleteTS != nil && *out.CompleteTS < closeTS {
+		closeTS = *out.CompleteTS
+	}
+	r.push(replayEvent{ts: closeTS, prio: prioClose, seq: tr.seq, ord: 0, kind: evSellClose, trade: tr})
+	return nil
+}
+
+// openTrade turns one chosen quote into a live buy offer plus its whole
+// event schedule. It is the only place the portfolio grows, and it runs
+// strictly after the tick's scoring, so nothing it does is visible to the
+// evaluation that selected it.
+func (r *replayState) openTrade(t0 int64, it *itemSeries, q evaluate.Quote) error {
+	qty := q.Qty
+	if qty <= 0 {
+		return nil
+	}
+	// The pre-existing guard: a candidate with no observed bucket anywhere
+	// in its own decision window is not deployable, and consumed nothing
+	// before this change either.
+	if len(sliceInclusive(it.Buckets5m, t0, t0+r.horizonS+r.sellWindowS)) == 0 {
+		return nil
+	}
+	end := t0 + r.horizonS
+	if end > r.boundaryTS {
+		end = r.boundaryTS
+	}
+	rows := sliceInclusive(it.Buckets5m, t0, end)
+	s := series.FromDB(rows, t0, end, bucketSeconds5m)
+	out := estimators.SimulateBuyLeg(s, q.Buy, float64(t0), r.horizonH, qty, estimators.ReplayFillRate)
+
+	offer, ok := r.pf.OpenBuy(it.Meta.ID, qty, int64(q.Buy), t0, t0+r.horizonS)
+	if !ok {
+		// AllocateLive already priced this pick against exactly these
+		// resources, so this is unreachable in practice; skipping rather
+		// than failing keeps a future allocator change from turning a
+		// resource shortfall into a hard error.
+		return nil
+	}
+	tax := taxes.GeTaxDefault(q.Sell, int(it.Meta.ID))
+	tr := &replayTrade{
+		seq: len(r.trades), cycleTS: t0, item: it, quote: q, qty: qty,
+		buySlot: offer.SlotID, buyDeadline: offer.DeadlineTS,
+		buyFills: out.Fills, finalBought: out.Bought, buyTouched: out.TouchTS != nil,
+		netUnit: int64(q.Sell - tax), status: "open-buy",
+	}
+	r.trades = append(r.trades, tr)
+	if len(rows) > 0 {
+		if last := rows[len(rows)-1].Timestamp; last > r.maxWindowTS {
+			r.maxWindowTS = last
+		}
+	}
+
+	for _, f := range out.Fills {
+		r.push(replayEvent{ts: f.Timestamp, prio: prioFill, seq: tr.seq, ord: ordBuyFill,
+			kind: evBuyFill, trade: tr, qty: f.Quantity})
+	}
+	closeTS := tr.buyDeadline
+	if out.CompleteTS != nil && *out.CompleteTS < closeTS {
+		closeTS = *out.CompleteTS
+	}
+	r.push(replayEvent{ts: closeTS, prio: prioClose, seq: tr.seq, ord: 0, kind: evBuyClose, trade: tr})
+	return r.check(t0)
+}
+
+// closeBoundary charges the still-open offers for the slot time they held
+// up to the boundary and labels every trade that never reached a terminal
+// event. Nothing here scores an outcome: unresolved units keep their
+// purchase cost committed and are reported, per the policy.
+func (r *replayState) closeBoundary() *BoundaryState {
+	for _, b := range r.pf.OpenBuyOffers() {
+		r.slotHours += float64(r.boundaryTS-b.PlacedTS) / 3600.0
+	}
+	for _, s := range r.pf.OpenSellOffers() {
+		r.slotHours += float64(r.boundaryTS-s.PlacedTS) / 3600.0
+	}
+	units, cost := 0, int64(0)
+	for _, tr := range r.trades {
+		if tr.terminalTS == 0 {
+			switch {
+			case !tr.buyClosed:
+				tr.status = "open-buy"
+			case tr.sellPlaced:
+				tr.status = "open-sell"
+			default:
+				// The buy closed with a position, but no slot ever freed
+				// for its sell offer before the boundary.
+				tr.status = "unsold"
+			}
+			tr.unresolved = tr.bought - tr.sold - tr.markedOut
+		}
+		if tr.unresolved > 0 {
+			units += tr.unresolved
+			cost += int64(tr.unresolved) * int64(tr.quote.Buy)
+		}
+	}
+	openBuys := r.pf.OpenBuyOffers()
+	openSells := r.pf.OpenSellOffers()
+	if len(openBuys) == 0 && len(openSells) == 0 && units == 0 {
+		return nil
+	}
+	return &BoundaryState{
+		TS: r.boundaryTS, OpenBuys: len(openBuys), OpenSells: len(openSells),
+		ReservedGP: r.pf.ReservedCash(), InventoryUnits: units, InventoryCostGP: cost,
+		FreeCashGP: r.pf.FreeCash(),
+	}
+}

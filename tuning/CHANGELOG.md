@@ -19,6 +19,45 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-09-09 — SHIPPED: block non-improvable one-gp commodity queues
+
+Trigger: feedback 2026-09-09. Air rune, Water rune, Fire rune, Earth rune,
+Feather, and Ancient essence recur at one-gp spreads but can leave the operator
+behind a player queue for hours or days. This predates removal of the
+single-trade divergence gate. The offer ledger contains the failure directly:
+an Air rune sale of 50,000 took 56.4h, an Earth rune buy filled 0 of 50,000 in
+8.9h, and many Ancient essence offers were partial or cancelled after hours.
+
+Change: add item IDs 314, 554, 555, 556, 557, and 27616 to the operator
+`blacklist_ids` in `config.yaml`. Do not add a global volume or one-gp-spread
+gate. Wiki volume counts completed trades, not resting offers or the operator's
+queue position. Over the latest seven days these six averaged 1.24M-2.44M
+completed units per hour, so a minimum-volume rule reads them as exceptionally
+liquid. Their low/high volume ratios also range from 0.12 to 0.98; no common
+imbalance threshold separates all six. The future algorithmic path is an
+item-and-side capture estimate learned from `ge_offers`, with eligible Wiki
+flow as its denominator and a minimum evidence requirement before overriding
+the global queue-share prior.
+
+Validation: the live 30-minute shortlist changed from four affected items
+(Ancient essence, Fire rune, Water rune, and Earth rune) to none; unrelated
+rows remain eligible. `go test ./internal/config ./internal/evaluate` and
+`go vet ./...` pass. The coarse API replay falls from 4,775 to 124 gp/slot-hr:
+that is expected negative movement because its fixed 10% capture assumption
+awards the excluded items the same completed Wiki flow that fails to reveal
+their queues. It is not counter-evidence to the operator ledger. The full
+`go test ./internal/...` currently has one fixture mismatch in the unrelated
+causal-inventory simulator change committed concurrently at `4234bbf`:
+`custom_order_short_span` still expects all 49,355 Water runes to sell, while
+the causal walk sells 48,447. This config-only change does not touch that
+package or fixture.
+
+Watch: if another item repeatedly exhibits the same failure, retain its offer
+history and compare filled units with price-eligible directional Wiki volume.
+Do not generalize from a single one-gp spread or from high aggregate volume.
+
+---
+
 ## 2026-09-08 — SHIPPED: remove the `/latest` divergence gate
 
 Trigger: feedback 2026-09-08. A single most-recent buy or sell trade can be

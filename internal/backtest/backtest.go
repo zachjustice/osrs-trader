@@ -115,6 +115,14 @@ type AdmissionAuditRow struct {
 // TraceLine is one chosen candidate at one cycle: the data behind
 // `backtest --trace`'s per-candidate output row. Purely informational — it
 // never feeds back into a Result's aggregate fields.
+//
+// CycleTS stays the RECOMMENDATION time (the tick that selected the
+// candidate), because that is what a trace is for. Under the persistent
+// portfolio a trade no longer resolves inside that cycle, so the terminal
+// facts it used to imply are now carried explicitly: SellPlacedTS is when a
+// physical slot actually became available for the sell leg (0 if it never
+// did), TerminalTS is when the trade finished (0 if it was still live at
+// the replay boundary), and Status names which of those happened.
 type TraceLine struct {
 	CycleTS  int64
 	ItemID   int64
@@ -127,6 +135,49 @@ type TraceLine struct {
 	NetUnit  float64
 	FullFlow float64
 	Score    float64
+	// SellPlacedTS is the timestamp the sell offer took a slot of its own.
+	// It is at or after the buy's first fill, and later than it exactly
+	// when every slot was busy at that moment.
+	SellPlacedTS int64 `json:",omitempty"`
+	// TerminalTS is the buy expiry (nothing acquired), the sell completion,
+	// or the sell expiry -- whichever ended the trade. Zero means the trade
+	// was still open at the replay boundary.
+	TerminalTS int64 `json:",omitempty"`
+	// MarkedOut is the units the sell offer failed to clear and that were
+	// dumped at the offer window's last observed bid; Unresolved is the
+	// units with no covered mark at all, which are reported and NOT scored.
+	MarkedOut  int `json:",omitempty"`
+	Unresolved int `json:",omitempty"`
+	// Status is one of: "sold", "marked-out", "unmarked", "no-fill",
+	// "open-buy", "open-sell", "unsold".
+	Status string `json:",omitempty"`
+}
+
+// BoundaryState is the replay's unresolved tail, reported rather than
+// scored. A persistent portfolio can reach the end of the decision grid
+// with offers still live and with inventory it never sold; PLAN.md §6
+// requires those to be surfaced explicitly instead of silently marked at
+// break-even, because "the strategy made X gp" means something different
+// when part of the position is still on the board.
+//
+// It is nil whenever nothing is outstanding, which is also what keeps a
+// clean replay's JSON byte-identical to the pre-portfolio report.
+type BoundaryState struct {
+	// TS is the boundary itself: the last decision plus one buy window plus
+	// one sell window, i.e. the furthest bucket any replay cycle may read.
+	TS int64 `json:"ts"`
+	// OpenBuys/OpenSells are offers still holding a physical slot at TS,
+	// and ReservedGP is the order gold still committed to the open buys'
+	// unfilled remainders.
+	OpenBuys   int   `json:"open_buys"`
+	OpenSells  int   `json:"open_sells"`
+	ReservedGP int64 `json:"reserved_gp"`
+	// InventoryUnits/InventoryCostGP are units acquired and never disposed
+	// of, at their purchase cost. They contribute nothing to Total.
+	InventoryUnits  int   `json:"inventory_units"`
+	InventoryCostGP int64 `json:"inventory_cost_gp"`
+	// FreeCashGP is what the portfolio could still deploy at TS.
+	FreeCashGP int64 `json:"free_cash_gp"`
 }
 
 // ItemResult is the deterministic per-item reconciliation behind the
@@ -218,6 +269,18 @@ type Result struct {
 	RealSellTouch float64
 	HasSellFrac   bool
 	MeanSellFrac  float64
+
+	// MarkedOutUnits/MarkedOutPnL are the UNREALIZED half of Total: units a
+	// sell offer never cleared, dumped at the last bid its own window
+	// observed. They are inside Total (that is the pre-existing leftover
+	// rule) but named separately so a reader can tell how much of the
+	// result was actually sold at the quote.
+	MarkedOutUnits int     `json:"marked_out_units,omitempty"`
+	MarkedOutPnL   float64 `json:"marked_out_pnl,omitempty"`
+
+	// Boundary is the unresolved tail at the replay's end edge, nil when
+	// every offer closed and every unit was disposed of.
+	Boundary *BoundaryState `json:"boundary,omitempty"`
 
 	// MaxWindowTS is the latest 5-minute bucket timestamp any chosen
 	// candidate's event window actually reached.

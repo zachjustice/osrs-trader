@@ -42,15 +42,27 @@ func applyPnL(itemID int64, buyPrice, sellPrice int, outcome estimators.Outcome)
 	if bought == 0 {
 		return 0.0
 	}
-	tax := taxes.GeTaxDefault(sellPrice, int(itemID))
-	pnl := float64(sold) * float64(sellPrice-tax-buyPrice)
+	pnl := float64(sold) * netUnitPnL(itemID, buyPrice, sellPrice)
 	leftover := bought - sold
 	if leftover > 0 && outcome.ExitBid != nil {
-		exitPx := *outcome.ExitBid
-		exitTax := taxes.GeTaxDefault(int(exitPx), int(itemID))
-		pnl += float64(leftover) * (exitPx - float64(exitTax) - float64(buyPrice))
+		pnl += float64(leftover) * exitUnitPnL(itemID, buyPrice, *outcome.ExitBid)
 	}
 	return pnl
+}
+
+// netUnitPnL is the after-tax gold one unit makes when it sells at the
+// quoted ask, and exitUnitPnL the same for a unit dumped at a terminal bid.
+// The event-driven replay pays these per FILL rather than per trade, so
+// they are named here and applyPnL is expressed over them -- one arithmetic
+// definition, pinned by testdata/apply_pnl_parity.json, used by both.
+func netUnitPnL(itemID int64, buyPrice, sellPrice int) float64 {
+	tax := taxes.GeTaxDefault(sellPrice, int(itemID))
+	return float64(sellPrice - tax - buyPrice)
+}
+
+func exitUnitPnL(itemID int64, buyPrice int, exitBid float64) float64 {
+	exitTax := taxes.GeTaxDefault(int(exitBid), int(itemID))
+	return exitBid - float64(exitTax) - float64(buyPrice)
 }
 
 // sliceLoIncHiExc returns the rows with lo <= Timestamp < hi.
@@ -283,19 +295,31 @@ func buildDecisionGrid(firstTS, lastTS int64, cfg *config.Config, startTS, lastD
 	return decisionGrid{CycleStarts: cycleStarts, LastStart: lastStart}, nil
 }
 
-// replayOnGrid runs the unchanged evaluator, allocation, fill simulation,
-// buy-limit ledger, and P&L walk on an already-defined grid. When schedule is
-// nil it iterates the static items slice exactly as compatibility replay did.
+// replayOnGrid runs the evaluator, allocation, fill simulation, buy-limit
+// ledger and P&L walk on an already-defined grid, against ONE portfolio
+// that persists across every cycle (replay_events.go). When schedule is nil
+// it iterates the static items slice exactly as compatibility replay did.
 // Otherwise it resolves that cycle's ordered admission IDs through itemByID,
 // looking the cycle up in schedule via scheduleKey (exactCycleKey for a
 // per-cycle schedule, floorToHour for buildHistoricalAdmission's per-hour
 // one) -- ignored when schedule is nil.
 func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, trace bool, note string, relativeTouch, wideGrid, rankByScore bool, schedule map[int64][]int64, scheduleKey func(int64) int64, universeSize int, admission *AdmissionSummary, audit []AdmissionAuditRow) (*Result, error) {
+	res, _, err := replayOnGridPortfolio(items, cfg, grid, trace, note, relativeTouch, wideGrid, rankByScore, schedule, scheduleKey, universeSize, admission, audit)
+	return res, err
+}
+
+// replayOnGridPortfolio is replayOnGrid plus the portfolio it finished
+// with. Package tests assert on resource state -- reserved gold, free
+// slots, open offers -- which is deliberately absent from the operator
+// report unless something is actually outstanding at the boundary.
+func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decisionGrid, trace bool, note string, relativeTouch, wideGrid, rankByScore bool, schedule map[int64][]int64, scheduleKey func(int64) int64, universeSize int, admission *AdmissionSummary, audit []AdmissionAuditRow) (*Result, *Portfolio, error) {
 	horizonS := int64(cfg.HorizonHours * 3600)
 	lookbackS := int64(evaluate.LookbackHours * 3600)
-	sellWindowS := int64(cfg.SellWindowHours * 3600)
 	cycleStarts := grid.CycleStarts
 	lastStart := grid.LastStart
+	if len(cycleStarts) == 0 {
+		return nil, nil, &InsufficientDataError{"No cycles produced any trades."}
+	}
 
 	staticItems := make([]*itemSeries, len(items))
 	itemByID := make(map[int64]*itemSeries, len(items))
@@ -312,21 +336,18 @@ func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, tra
 		quote evaluate.Quote
 		it    *itemSeries
 	}
-	// buys is the replay's trailing per-item GE-limit ledger. It records
-	// actual simulated fills, rather than orders, and is intentionally kept
-	// separate from the fresh cash/slot model.
-	buys := make(map[int64][]estimators.BuyFill)
 
-	var cyclePnls []float64
-	var predPB, predPS []float64
-	var realB, realS []bool
-	var buyFracs, sellFracs []float64
-	var maxWindowTS int64
-	var totalSlotH float64
-	var traceLines []TraceLine
-	itemResults := make(map[int64]*ItemResult)
+	r := newReplayState(cfg, grid)
 
 	for _, t0 := range cycleStarts {
+		// Every event at or before this tick is applied FIRST, so the
+		// allocation below sees the cash and slots the portfolio really
+		// has -- including a slot an earlier cycle's buy just released,
+		// and a sell offer that had been waiting for one.
+		if err := r.drainThrough(t0); err != nil {
+			return nil, nil, err
+		}
+
 		var plans []plan
 		cycleItems := candidateItemsForCycle(staticItems, itemByID, schedule, scheduleKey, t0)
 		for _, it := range cycleItems {
@@ -363,24 +384,16 @@ func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, tra
 			})
 		}
 
-		// Per-cycle selection: a real joint deployment against a shared
-		// gold budget, iterated in `plans` order (== the caller's item
-		// order), capped at n_slots, skipping any candidate whose full
-		// cost exceeds the REMAINING budget. See the package doc comment
-		// for why this is not evaluate.Allocate.
+		// Per-cycle selection is a real joint deployment, but now against
+		// the portfolio's ACTUAL free cash and free slots rather than a
+		// fresh copy of cfg.AvailableGold/cfg.NSlots, and against the
+		// portfolio's own rolling four-hour fill ledger. Ranking and
+		// pricing stay entirely on market data: nothing below feeds an
+		// outcome back into the evaluation that produced it.
 		var chosen []chosenPlan
-		// Replay intentionally has no persistent cash or open-slot model, but
-		// its per-tick resource behavior must be identical to the live API:
-		// fresh configured gold/slots, and actual prior four-hour fills as the
-		// buy-limit ledger. AllocateLive performs the cap->rank walk and
-		// re-caps each later candidate after earlier picks spend resources.
 		recentBuys := make(map[int64]int64, len(plans))
 		for _, p := range plans {
-			for _, f := range buys[p.it.Meta.ID] {
-				if f.Timestamp > t0-int64(evaluate.BuyLimitWindowHours*3600) && f.Timestamp <= t0 {
-					recentBuys[p.it.Meta.ID] += int64(f.Quantity)
-				}
-			}
+			recentBuys[p.it.Meta.ID] = r.pf.RecentBought(p.it.Meta.ID, t0)
 		}
 		if rankByScore {
 			evals := make([]evaluate.Evaluation, len(plans))
@@ -389,7 +402,7 @@ func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, tra
 				evals[i] = p.ev
 				byID[p.ev.Item.ID] = p.it
 			}
-			picks := evaluate.AllocateLive(evals, cfg, cfg.AvailableGold, cfg.NSlots, recentBuys)
+			picks := evaluate.AllocateLive(evals, cfg, r.pf.FreeCash(), r.pf.FreeSlots(), recentBuys)
 			for _, p := range picks {
 				if it := byID[p.Eval.Item.ID]; it != nil {
 					chosen = append(chosen, chosenPlan{quote: p.Quote, it: it})
@@ -398,9 +411,10 @@ func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, tra
 		} else {
 			// Kept for package-level parity fixtures that explicitly exercise
 			// the legacy input-order walk. CLI replay always passes true.
-			budget := cfg.AvailableGold
+			budget := r.pf.FreeCash()
+			slots := r.pf.FreeSlots()
 			for _, p := range plans {
-				if len(chosen) >= cfg.NSlots || p.ev.Best == nil {
+				if len(chosen) >= slots || p.ev.Best == nil {
 					break
 				}
 				q := evaluate.CapQuoteToBudget(p.ev, *p.ev.Best, budget, cfg, nil)
@@ -412,75 +426,24 @@ func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, tra
 			}
 		}
 
-		pnl := 0.0
 		for _, c := range chosen {
-			// Simulate the ENTIRE canonical event (buy fill + sell fill)
-			// in ONE SimulateFlip call against a dense series covering
-			// the buy window and (generously) the sell window.
-			spanEnd := t0 + horizonS + sellWindowS
-			spanRows := sliceInclusive(c.it.Buckets5m, t0, spanEnd)
-			if len(spanRows) == 0 {
-				continue
-			}
-			sEvent := series.FromDB(spanRows, t0, spanEnd, bucketSeconds5m)
-			qty := c.quote.Qty
-			outcome := estimators.SimulateFlip(
-				sEvent, c.quote.Buy, c.quote.Sell, float64(t0),
-				cfg.HorizonHours, cfg.SellWindowHours, &qty, estimators.ReplayFillRate)
-
-			rPnl := applyPnL(c.it.Meta.ID, c.quote.Buy, c.quote.Sell, outcome)
-			buyTouched := outcome.BuyTouchTS != nil
-			sellTouched := outcome.SellTouchTS != nil
-
-			slotH := outcome.RealizedSlotHours(float64(t0), qty, cfg.HorizonHours, cfg.SellWindowHours)
-			totalSlotH += slotH
-
-			if trace {
-				traceLines = append(traceLines, TraceLine{
-					CycleTS: t0, ItemID: c.it.Meta.ID, ItemName: c.it.Meta.Name,
-					Buy: c.quote.Buy, Sell: c.quote.Sell,
-					Bought: outcome.Bought, Sold: outcome.Sold, PnL: rPnl,
-					NetUnit: c.quote.NetUnit, FullFlow: c.quote.FullFlow, Score: c.quote.Score(),
-				})
-			}
-
-			pnl += rPnl
-			ir := itemResults[c.it.Meta.ID]
-			if ir == nil {
-				ir = &ItemResult{ItemID: c.it.Meta.ID, ItemName: c.it.Meta.Name}
-				itemResults[c.it.Meta.ID] = ir
-			}
-			ir.Selections++
-			ir.Ordered += c.quote.Qty
-			ir.Bought += outcome.Bought
-			ir.Sold += outcome.Sold
-			ir.PnL += rPnl
-			if len(outcome.BuyFills) > 0 {
-				buys[c.it.Meta.ID] = append(buys[c.it.Meta.ID], outcome.BuyFills...)
-			}
-			if last := spanRows[len(spanRows)-1].Timestamp; last > maxWindowTS {
-				maxWindowTS = last
-			}
-			predPB = append(predPB, c.quote.PBuy.P)
-			predPS = append(predPS, c.quote.RT.Est.P)
-			realB = append(realB, buyTouched)
-			if buyTouched {
-				realS = append(realS, sellTouched)
-			}
-			if c.quote.Qty != 0 {
-				buyFracs = append(buyFracs, float64(outcome.Bought)/float64(c.quote.Qty))
-			}
-			if outcome.Bought != 0 {
-				sellFracs = append(sellFracs, float64(outcome.Sold)/float64(outcome.Bought))
+			if err := r.openTrade(t0, c.it, c.quote); err != nil {
+				return nil, nil, err
 			}
 		}
-		cyclePnls = append(cyclePnls, pnl)
 	}
 
-	if len(cyclePnls) == 0 {
-		return nil, &InsufficientDataError{"No cycles produced any trades."}
+	// Everything the grid set in motion, resolved up to (and no further
+	// than) the replay boundary.
+	if err := r.drainThrough(r.boundaryTS); err != nil {
+		return nil, nil, err
+	}
+	boundary := r.closeBoundary()
+	if err := r.checkBuyLimits(items); err != nil {
+		return nil, nil, err
 	}
 
+	cyclePnls := r.cyclePnl
 	n := float64(len(cyclePnls))
 	sum := 0.0
 	for _, p := range cyclePnls {
@@ -491,7 +454,10 @@ func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, tra
 	// Max drawdown over the cumulative-pnl sequence: the running peak of
 	// cum itself (no virtual zero baseline before the first cycle),
 	// matching np.max(np.maximum.accumulate(cum) - cum) exactly — the
-	// first cycle's own cum value IS the initial peak candidate.
+	// first cycle's own cum value IS the initial peak candidate. The
+	// SEQUENCE is now realized cash flow bucketed by when it happened, not
+	// by which cycle selected the trade, so a loss shows up in the cycle it
+	// was actually taken in.
 	var cum, peak, maxDD float64
 	profitable := 0
 	for i, p := range cyclePnls {
@@ -504,6 +470,51 @@ func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, tra
 		}
 		if p > 0 {
 			profitable++
+		}
+	}
+
+	// Per-item and per-trace reporting walks the trades in SELECTION order,
+	// which is cycle order, so a trace line still reads as the cycle's
+	// recommendation even though its outcome was resolved on the clock.
+	var predPB, predPS []float64
+	var realB, realS []bool
+	var buyFracs, sellFracs []float64
+	var traceLines []TraceLine
+	itemResults := make(map[int64]*ItemResult)
+	for _, tr := range r.trades {
+		ir := itemResults[tr.item.Meta.ID]
+		if ir == nil {
+			ir = &ItemResult{ItemID: tr.item.Meta.ID, ItemName: tr.item.Meta.Name}
+			itemResults[tr.item.Meta.ID] = ir
+		}
+		ir.Selections++
+		ir.Ordered += tr.qty
+		ir.Bought += tr.bought
+		ir.Sold += tr.sold
+		ir.PnL += tr.pnl
+
+		if trace {
+			traceLines = append(traceLines, TraceLine{
+				CycleTS: tr.cycleTS, ItemID: tr.item.Meta.ID, ItemName: tr.item.Meta.Name,
+				Buy: tr.quote.Buy, Sell: tr.quote.Sell,
+				Bought: tr.bought, Sold: tr.sold, PnL: tr.pnl,
+				NetUnit: tr.quote.NetUnit, FullFlow: tr.quote.FullFlow, Score: tr.quote.Score(),
+				SellPlacedTS: tr.sellPlacedTS, TerminalTS: tr.terminalTS,
+				MarkedOut: tr.markedOut, Unresolved: tr.unresolved, Status: tr.status,
+			})
+		}
+
+		predPB = append(predPB, tr.quote.PBuy.P)
+		predPS = append(predPS, tr.quote.RT.Est.P)
+		realB = append(realB, tr.buyTouched)
+		if tr.buyTouched {
+			realS = append(realS, tr.sellTouched)
+		}
+		if tr.qty != 0 {
+			buyFracs = append(buyFracs, float64(tr.bought)/float64(tr.qty))
+		}
+		if tr.bought != 0 {
+			sellFracs = append(sellFracs, float64(tr.sold)/float64(tr.bought))
 		}
 	}
 
@@ -535,8 +546,11 @@ func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, tra
 		ProfitableFrac: float64(profitable) / n,
 		Total:          sum,
 		MaxDrawdown:    maxDD,
-		SlotHours:      totalSlotH,
-		MaxWindowTS:    maxWindowTS,
+		SlotHours:      r.slotHours,
+		MarkedOutUnits: r.markedUnits,
+		MarkedOutPnL:   r.markedPnL,
+		Boundary:       boundary,
+		MaxWindowTS:    r.maxWindowTS,
 		Note:           note,
 		Trace:          traceLines,
 		Items:          itemsResult,
@@ -562,7 +576,7 @@ func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, tra
 			res.MeanSellFrac = meanF(sellFracs)
 		}
 	}
-	return res, nil
+	return res, r.pf, nil
 }
 
 func candidateItemsForCycle(staticItems []*itemSeries, itemByID map[int64]*itemSeries, schedule map[int64][]int64, scheduleKey func(int64) int64, cycleTS int64) []*itemSeries {
