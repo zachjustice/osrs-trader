@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { buildPayload } from "./generate-pages-data.mjs";
 
-test("buildPayload calculates both profit figures and sorts by estimated hourly profit", () => {
+test("buildPayload merges both shortlists and sorts by estimated hourly profit", () => {
   const payload = buildPayload(
     {
       shortlist: [
@@ -29,6 +29,20 @@ test("buildPayload calculates both profit figures and sorts by estimated hourly 
         },
       ],
     },
+    {
+      shortlist: [
+        {
+          item_id: 3,
+          name: "Third",
+          members: false,
+          buy_limit: 10,
+          buy: 20,
+          sell: 30,
+          net_unit: 7,
+          score: 500.6,
+        },
+      ],
+    },
     new Date("2026-09-08T12:00:00Z"),
   );
 
@@ -43,27 +57,69 @@ test("buildPayload calculates both profit figures and sorts by estimated hourly 
   );
   assert.deepEqual(
     payload.items.map((item) => item.name),
-    ["First", "Second"],
+    ["First", "Third", "Second"],
   );
   assert.equal(payload.items[0].estimated_profit_per_hour, 501);
   assert.equal(payload.items[0].max_profit, 2_000);
   assert.equal(payload.items[0].members, false);
-  assert.equal(payload.items[1].estimated_profit_per_hour, 200);
-  assert.equal(payload.items[1].max_profit, 800);
-  assert.equal(payload.items[1].members, true);
+  assert.equal(payload.items[1].members, false);
+  assert.equal(payload.items[2].estimated_profit_per_hour, 200);
+  assert.equal(payload.items[2].max_profit, 800);
+  assert.equal(payload.items[2].members, true);
   assert.equal(
     payload.items[0].url,
     "https://prices.runescape.wiki/osrs/item/1",
   );
 });
 
-test("buildPayload refuses to erase the last good data with an empty run", () => {
-  assert.throws(() => buildPayload({ shortlist: [] }), /empty shortlist/);
+test("buildPayload keeps all-account rows for duplicates and permits an empty F2P run", () => {
+  const allAccount = {
+    shortlist: [
+      {
+        item_id: 1,
+        name: "All-account row",
+        members: false,
+        buy_limit: 100,
+        buy: 10,
+        sell: 12,
+        net_unit: 1,
+        score: 100,
+      },
+    ],
+  };
+  const f2p = {
+    shortlist: [
+      {
+        item_id: 1,
+        name: "F2P duplicate",
+        members: false,
+        buy_limit: 100,
+        buy: 10,
+        sell: 12,
+        net_unit: 1,
+        score: 999,
+      },
+    ],
+  };
+
+  assert.deepEqual(
+    buildPayload(allAccount, f2p).items.map((item) => item.name),
+    ["All-account row"],
+  );
+  assert.equal(buildPayload(allAccount, { shortlist: [] }).items.length, 1);
+  assert.throws(
+    () => buildPayload({ shortlist: [] }, f2p),
+    /empty shortlist/,
+  );
 });
 
 test("buildPayload rejects incomplete or invalid shortlist rows", () => {
   assert.throws(
-    () => buildPayload({ shortlist: [{ item_id: 1, name: "Incomplete" }] }),
+    () =>
+      buildPayload(
+        { shortlist: [{ item_id: 1, name: "Incomplete" }] },
+        { shortlist: [] },
+      ),
     /missing members/,
   );
   assert.throws(
@@ -81,7 +137,30 @@ test("buildPayload rejects incomplete or invalid shortlist rows", () => {
             score: 1,
           },
         ],
-      }),
+      },
+      { shortlist: [] },
+    ),
     /invalid buy limit/,
+  );
+  assert.throws(
+    () =>
+      buildPayload(
+        {
+          shortlist: [
+            {
+              item_id: 1,
+              name: "Valid",
+              members: false,
+              buy_limit: 1,
+              buy: 1,
+              sell: 2,
+              net_unit: 1,
+              score: 1,
+            },
+          ],
+        },
+        { shortlist: [{ item_id: 1, name: "Invalid duplicate" }] },
+      ),
+    /missing members/,
   );
 });

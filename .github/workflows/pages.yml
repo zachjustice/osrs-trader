@@ -39,9 +39,16 @@ jobs:
             --config .github/pages-config.yaml \
             --horizon 240 \
             --no-journal \
-            --json > "${RUNNER_TEMP}/shortlist.json"
+            --json > "${RUNNER_TEMP}/all-shortlist.json"
+          bin/flip run \
+            --config .github/pages-config.yaml \
+            --horizon 240 \
+            --no-members \
+            --no-journal \
+            --json > "${RUNNER_TEMP}/f2p-shortlist.json"
           node .github/scripts/generate-pages-data.mjs \
-            "${RUNNER_TEMP}/shortlist.json" \
+            "${RUNNER_TEMP}/all-shortlist.json" \
+            "${RUNNER_TEMP}/f2p-shortlist.json" \
             "${RUNNER_TEMP}/flips.json"
 
       - name: Check out public site repository
