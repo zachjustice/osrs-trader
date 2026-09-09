@@ -14,13 +14,17 @@ import (
 // into matching.MatchOffers identically, so the log, the graph, and the
 // top-earners view always agree under an operator's overrides.
 func (s *Server) loadOffersAndOverrides() ([]matching.OfferRow, map[string]struct{}, map[string]struct{}, error) {
-	store := offers.NewOfferStore(s.journal)
+	j, err := s.journalHandle()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	store := offers.NewOfferStore(j)
 	rows, err := store.AllOffers()
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
-	ostore := offers.NewOverrideStore(s.journal)
+	ostore := offers.NewOverrideStore(j)
 	overrideMap, err := ostore.AllOverrides()
 	if err != nil {
 		return nil, nil, nil, err

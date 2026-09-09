@@ -114,13 +114,10 @@ func newWebCmd() *cobra.Command {
 		}
 
 		hooks := &cliHooks{cfg: cfg, journalPath: db, livePath: live, backupPath: backup, gate: &importGate{}}
-		srv, err := tlweb.NewServer(tlweb.Config{
+		srv := tlweb.NewServer(tlweb.Config{
 			JournalPath: db, LivePath: live, BackupPath: backup, Cfg: cfg, Hooks: hooks,
 			GitSHA: gitSHA(), Semantics: cliSemantics,
 		})
-		if err != nil {
-			return err
-		}
 
 		ctx, cancel := context.WithCancel(context.Background())
 		stopScheduler := srv.StartScheduler(ctx)

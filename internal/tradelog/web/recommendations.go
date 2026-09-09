@@ -94,7 +94,12 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	ctx := r.Context()
-	_, hookSlots, summary, err := s.hooks.LiveRemaining(ctx, s.journal)
+	j, err := s.journalHandle()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	_, hookSlots, summary, err := s.hooks.LiveRemaining(ctx, j)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -113,7 +118,7 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	}
 	picks := evaluate.AllocateLive(evals, tierCfg, gold, slots, summary.RecentBuys)
 
-	store := offers.NewOfferStore(s.journal)
+	store := offers.NewOfferStore(j)
 	items, err := serializeShortlist(picks, store, summary.RecentBuys)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

@@ -254,13 +254,18 @@ func (s *Server) refreshLiveBudget() {
 	// refreshMu forever.
 	ctx, cancel := context.WithTimeout(context.Background(), budgetRefreshTimeout)
 	defer cancel()
-	remainingGold, remainingSlots, summary, err := s.hooks.LiveRemaining(ctx, s.journal)
+	j, err := s.journalHandle()
+	if err != nil {
+		s.logger.Printf("flip web: open journal during budget refresh: %v", err)
+		return
+	}
+	remainingGold, remainingSlots, summary, err := s.hooks.LiveRemaining(ctx, j)
 	if err != nil {
 		s.logger.Printf("flip web: live-remaining lookup failed during budget refresh: %v", err)
 		return
 	}
 
-	store := offers.NewOfferStore(s.journal)
+	store := offers.NewOfferStore(j)
 
 	// EVERY tier is re-allocated, not just the default one: each tier has
 	// its own cached passing set and its own answer to "what fits in what
@@ -323,7 +328,11 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 	startGen := s.tickGen
 	s.mu.Unlock()
 
-	remainingGold, remainingSlots, summary, err := s.hooks.LiveRemaining(ctx, s.journal)
+	j, err := s.journalHandle()
+	if err != nil {
+		return err
+	}
+	remainingGold, remainingSlots, summary, err := s.hooks.LiveRemaining(ctx, j)
 	if err != nil {
 		return err
 	}
@@ -334,7 +343,7 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 		return err
 	}
 
-	store := offers.NewOfferStore(s.journal)
+	store := offers.NewOfferStore(j)
 	itemsByTier := make(map[int][]shortlistItem, len(tiers))
 	passedByTier := make(map[int][]pickWithEval, len(tiers))
 	for _, tier := range tiers {
@@ -408,7 +417,7 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 	// per-tier error reporting are unchanged.
 	if len(tiers) > 0 {
 		for _, tier := range tiers {
-			s.journalScoreRun(s.journal, runIDByTier[tier], tier, passedByTier[tier])
+			s.journalScoreRun(j, runIDByTier[tier], tier, passedByTier[tier])
 		}
 	}
 	return nil
@@ -532,7 +541,12 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	remainingGold, remainingSlots, summary, err := s.hooks.LiveRemaining(ctx, s.journal)
+	j, err := s.journalHandle()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	remainingGold, remainingSlots, summary, err := s.hooks.LiveRemaining(ctx, j)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -580,7 +594,7 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		buy, sell, netUnit = &bb, &ss, &nn
 	}
 
-	store := offers.NewOfferStore(s.journal)
+	store := offers.NewOfferStore(j)
 	lastBuy, err1 := store.LastBuyPrice(ev.Item.ID)
 	lastSell, err2 := store.LastSellPrice(ev.Item.ID)
 	if err1 != nil {

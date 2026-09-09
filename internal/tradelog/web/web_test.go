@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -48,10 +47,7 @@ func newTestServer(t *testing.T, hooks Hooks, cfg *config.Config) *Server {
 
 func mustNewServer(t *testing.T, cfg Config) *Server {
 	t.Helper()
-	s, err := NewServer(cfg)
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
-	}
+	s := NewServer(cfg)
 	t.Cleanup(func() { _ = s.Close() })
 	return s
 }
@@ -478,10 +474,9 @@ func TestImportMalformedJSON(t *testing.T) {
 	}
 }
 
-// TestNewServerPropagatesSchemaVersionError pins that the server applies
-// journal.Open's downgrade guard once, at startup, before it can serve
-// requests against a schema this binary does not understand.
-func TestNewServerPropagatesSchemaVersionError(t *testing.T) {
+// TestImportInfrastructureFailureIs500 pins that a journal failure is not
+// misreported as bad plugin input, while non-journal endpoints stay available.
+func TestImportInfrastructureFailureIs500(t *testing.T) {
 	dir := t.TempDir()
 	journalPath := filepath.Join(dir, "journal.db")
 
@@ -503,16 +498,17 @@ func TestNewServerPropagatesSchemaVersionError(t *testing.T) {
 		t.Fatalf("close stamping connection: %v", err)
 	}
 
-	_, err = NewServer(Config{
+	s := mustNewServer(t, Config{
 		JournalPath: journalPath,
 		LivePath:    filepath.Join(dir, "no-such-plugin.json"),
 		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
 		WebDist:     filepath.Join(dir, "no-such-dist"),
 		Logger:      log.New(io.Discard, "", 0),
 	})
-	var schemaErr *journal.SchemaVersionError
-	if !errors.As(err, &schemaErr) {
-		t.Fatalf("NewServer error = %T %v, want *journal.SchemaVersionError", err, err)
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/import", nil))
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500, body=%s", rr.Code, rr.Body.String())
 	}
 }
 

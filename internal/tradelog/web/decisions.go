@@ -115,7 +115,12 @@ func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 		NetUnit:     netUnit,
 		DecisionID:  decisionID,
 	}
-	recorded, err := s.journal.InsertDecisionRecorded(d)
+	j, err := s.journalHandle()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	recorded, err := j.InsertDecisionRecorded(d)
 	if err != nil {
 		if errors.Is(err, journal.ErrRunNotFound) {
 			// See InsertDecision's doc comment: this run_id never gained a

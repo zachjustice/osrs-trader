@@ -92,7 +92,7 @@ run_claude() {
 }
 
 run_codex() {
-  codex exec --cd "$ROOT_DIR" --sandbox workspace-write --approve-for-me "$TASK_PROMPT"
+  codex exec --cd "$ROOT_DIR" --approve-for-me "$TASK_PROMPT"
 }
 
 run_gemini() {
