@@ -209,3 +209,11 @@ or sell trade lies outside the historical Q05/Q95 band. That last trade can itse
 be an outlier or anomaly, while the tool already has hours of cleaned history for
 estimating the actionable buy and sell levels. Remove the divergence rejection and
 continue to use `/latest` only for staleness timestamps and informational prices.
+
+## 2026-09-09 — One-gp commodity queues make basic runes, feathers, and ancient essence unusable
+Air rune, Water rune, Fire rune, Earth rune, Feather, and Ancient essence are
+regularly recommended at non-improvable one-gp spreads such as 5→6 and 18→19,
+but the operator reports that both legs can take extremely long because many
+players are queued at the same integer price. Do not recommend these six items.
+Prefer the operator blocklist unless Wiki price/volume data can identify this queue
+failure reliably without excluding otherwise useful items.
