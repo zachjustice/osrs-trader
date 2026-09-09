@@ -1,5 +1,11 @@
 # Make simulated sales obey causal inventory
 
+## Status
+
+DONE. Implemented, reviewed, and validated 2026-09-09. Two fixtures moved
+and both were regenerated against an independent reimplementation; see
+`plans/test-simulate-causal-inventory-log.md`.
+
 ## Verification status
 
 CONFIRMED. In quantity mode, `estimators.SimulateFlip` first walks the entire buy window and computes the eventual `Bought` total and timestamped `BuyFills`. It then opens the sell window after the first buy touch and walks ask volume against that eventual total. Sell liquidity in an early bucket can therefore be credited against units whose `BuyFill.Timestamp` is later. The final guard `sold <= bought` prevents selling more than the eventual position, but it does not prevent selling inventory before it exists.

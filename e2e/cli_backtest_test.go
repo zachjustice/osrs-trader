@@ -170,7 +170,19 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	// by their current rolling buy limit, re-scored, and then selected against
 	// the shared slot/gold budget. This intentionally differs from the former
 	// input-order allocation and changes both the aggregate P&L and drawdown.
-	const wantGPCycle = 166595
+	//
+	// Re-baselined again for causal sell inventory (SimulateFlip no longer
+	// lets a sell bucket clear units bought later --
+	// plans/test-simulate-causal-inventory.md). Exactly three trades in this
+	// replay sell less than they used to, and nothing else moved: no trace
+	// line appeared or disappeared, so selection is unchanged.
+	//
+	//	cycle 1787193900 Iron ore    sold 5578 -> 5538   pnl 11156 -> 11036
+	//	cycle 1787193900 Hammer      sold   13 ->    5   pnl   357 ->   285
+	//	cycle 1787222700 Earth rune  sold 49355 -> 48790 pnl 49355 -> 48790
+	//
+	// Those pnl deltas sum to -757, which is exactly Total's move.
+	const wantGPCycle = 166526
 	const wantGPHour = 41648
 	if cycles != wantCycles {
 		t.Errorf("Cycles: got %d, want %d (baselined)", cycles, wantCycles)
@@ -188,7 +200,7 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	profitablePct, _ := strconv.Atoi(tm[1])
 	total, drawdown := parseGP(tm[2]), parseGP(tm[3])
 	const wantProfitablePct = 27
-	const wantTotal = 1832546
+	const wantTotal = 1831789
 	const wantDrawdown = 165403
 	if profitablePct != wantProfitablePct {
 		t.Errorf("Profitable cycles: got %d%%, want %d%%", profitablePct, wantProfitablePct)

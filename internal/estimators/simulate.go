@@ -22,6 +22,15 @@ import (
 //     (t0, t0+buyWindow] ∪ (buyTouch, buyTouch+sellWindow]; span past the
 //     grid counts as expected-but-absent.
 //   - ExitBid is the last raw bid in the sell window (marks leftovers).
+//   - Sell fills are CAUSAL: a bucket's ask capacity may only clear units
+//     whose BuyFill timestamp is at or before that bucket's own timestamp.
+//     Capacity that arrives with no unsold inventory to apply it to is
+//     discarded, not banked for a later buy fill. When one bucket index
+//     falls in both the buy and sell windows (the buy window can outlast
+//     the first buy touch that opens the sell window), that bucket's own
+//     buy fill is applied before its sell capacity — an optimistic
+//     convention, since a five-minute aggregate row carries no intrabucket
+//     ordering.
 //
 // Tax and P&L stay with the caller.
 func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, sellWindowH float64, qty *int, participation float64) Outcome {
@@ -103,25 +112,52 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 			}
 		}
 	} else {
+		// Causal inventory: a bucket's ask capacity may only sell units
+		// whose BuyFill is dated at or before that bucket's own timestamp.
+		// acc is the running participation*askVol capacity stream; prevFloor
+		// is how much of it has already been converted to whole-unit
+		// capacity chunks. A chunk that arrives with no unsold inventory to
+		// apply it to is discarded outright (never banked for a later
+		// bucket) — only acc's own sub-unit remainder survives, via the
+		// float itself. available tracks cumulative units bought at or
+		// before the CURRENT bucket, so a bucket that is both a buy-window
+		// and a sell-window bucket sees that bucket's own buy fill before
+		// its sell capacity is applied (optimistic same-bucket ordering;
+		// five-minute rows carry no intrabucket sequencing).
 		acc := 0.0
+		prevFloor := 0
+		available := 0
+		fillIdx := 0
 		for i := sellLo; i <= sellHi; i++ {
-			if i >= 0 && i < n && askVol[i] >= 1 && !math.IsNaN(askP[i]) && askP[i] >= float64(sell) {
+			if i < 0 || i >= n {
+				continue
+			}
+			ts := s.Start + int64(i)*s.BucketS
+			for fillIdx < len(buyFills) && buyFills[fillIdx].Timestamp <= ts {
+				available += buyFills[fillIdx].Quantity
+				fillIdx++
+			}
+			if askVol[i] >= 1 && !math.IsNaN(askP[i]) && askP[i] >= float64(sell) {
 				if sellTouchIdx == nil {
 					idx := i
 					sellTouchIdx = &idx
 				}
 				acc += participation * askVol[i]
-				if acc >= float64(bought) {
+				newCapacity := int(acc) - prevFloor
+				prevFloor = int(acc)
+				if newCapacity > 0 {
+					room := available - sold
+					if room < 0 {
+						room = 0
+					}
+					if newCapacity > room {
+						newCapacity = room
+					}
+					sold += newCapacity
+				}
+				if sold >= bought {
 					break
 				}
-			}
-		}
-		// Floor to whole units — intentional conservative fill accounting,
-		// same rule as the buy side above.
-		if sellTouchIdx != nil {
-			sold = int(acc)
-			if sold > bought {
-				sold = bought
 			}
 		}
 	}
