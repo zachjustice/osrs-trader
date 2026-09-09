@@ -142,6 +142,13 @@ and reliable. Prefer the first.
 
 ### 2.2 Three checks are still unpinned
 
+**Status (2026-09-08): complete.** Moved the three comparisons into small
+unexported predicates and added table-driven tests at the exact boundary and
+the immediately adjacent values. Each case asserts the named check result, and
+each failing case asserts that check as the first rejection reason. Verified
+with `go test ./internal/evaluate -count=1`, `go test ./internal/... -count=1`,
+`go vet ./...`, and `go build -o bin/flip ./cmd/flip`.
+
 Carried over from the pre-migration conformance review and never closed:
 `MAX_BUCKET_VOLUME_FRAC`, `min_qty`, and `half_life` have no test asserting
 their threshold. Unlike coverage (`min 0.1`), staleness (`max 60m`) and

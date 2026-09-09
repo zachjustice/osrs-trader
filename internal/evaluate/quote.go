@@ -441,6 +441,18 @@ func EvaluateRecencyHalfLife(item ItemMeta, s5m, s1h series.MarketSeries, latest
 	return evaluate(item, s5m, s1h, latest, cfg, now, o)
 }
 
+func volumeConcentrationPasses(maxFrac float64) bool {
+	return maxFrac <= MaxBucketVolumeFrac
+}
+
+func halfLifePasses(halfLifeH, sellWindowH float64) bool {
+	return halfLifeH <= sellWindowH
+}
+
+func minQtyPasses(qty int) bool {
+	return qty >= 1
+}
+
 func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64, o evalOpts) Evaluation {
 	// Lookback-slice the 5m series to the estimation window (matches the
 	// reference's clean_series windowing: buckets with ts >= now -
@@ -497,7 +509,7 @@ func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 			fmt.Sprintf("oldest side %.0fm ago (max %.0fm)", staleS/60, MaxStalenessMin))
 	}
 
-	add("volume_concentration", maxFrac <= MaxBucketVolumeFrac,
+	add("volume_concentration", volumeConcentrationPasses(maxFrac),
 		fmt.Sprintf("max bucket = %.0f%% of window volume", maxFrac*100))
 
 	// -- mean reversion --
@@ -506,7 +518,7 @@ func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 			fmt.Sprintf("beta >= 0 or too little data (trending / random walk; %s fit)", ouSrc))
 	} else {
 		add("mean_reversion", true, fmt.Sprintf("half-life %.2fh (%s fit)", *hl, ouSrc))
-		add("half_life", *hl <= cfg.SellWindowHours,
+		add("half_life", halfLifePasses(*hl, cfg.SellWindowHours),
 			fmt.Sprintf("%.2fh vs sell window %sh", *hl, floatDetail(cfg.SellWindowHours)))
 	}
 
@@ -527,7 +539,7 @@ func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 		// can't silently drop this protection.
 		add("liquidity", best.FullFlow >= MinFillableFlow,
 			fmt.Sprintf("fillable %.1f/horizon (min %s)", best.FullFlow, floatDetail(MinFillableFlow)))
-		add("min_qty", best.Qty >= 1, fmt.Sprintf("qty=%d", best.Qty))
+		add("min_qty", minQtyPasses(best.Qty), fmt.Sprintf("qty=%d", best.Qty))
 
 		// Expected fill: the sized order must expect to acquire at least
 		// one WHOLE unit, given the buy price is touched at all. min_qty
