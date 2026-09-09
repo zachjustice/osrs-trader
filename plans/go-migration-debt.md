@@ -115,6 +115,13 @@ is much harder than reading it in place.
 
 ### 2.1 The 200-item prefilter truncation
 
+**Status (2026-09-08): complete.** Added a focused static test that reads
+`prefilter.go` and rejects the exact `sort.Slice(` call syntax while allowing
+`sort.SliceStable(`. The existing all-equal data test remains responsible for
+survivor order and the `MaxPrefilterItems` boundary. Verified with
+`go test ./internal/evaluate -count=1`, `go test ./internal/... -count=1`,
+`go vet ./...`, and `go build -buildvcs=false -o bin/flip ./cmd/flip`.
+
 `evaluate.Prefilter` sorts by edge flow and truncates at
 `MaxPrefilterItems = 200`. Python's sort is stable, Go's `sort.Slice` is not, and
 ties at the truncation boundary change which items survive — which the

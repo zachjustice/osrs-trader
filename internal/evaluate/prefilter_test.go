@@ -1,7 +1,9 @@
 package evaluate
 
 import (
+	"bytes"
 	"encoding/json"
+	"os"
 	"reflect"
 	"strconv"
 	"testing"
@@ -424,13 +426,24 @@ func idsOf(out []PrefilterItem) []int64 {
 	return ids
 }
 
+// TestPrefilterRejectsUnstableSort statically guards the sort operation itself.
+// The all-equal data fixture below protects survivor order and truncation, but
+// Go's unstable sorter may leave an all-equal input untouched.
+func TestPrefilterRejectsUnstableSort(t *testing.T) {
+	source, err := os.ReadFile("prefilter.go")
+	if err != nil {
+		t.Fatalf("read prefilter.go: %v", err)
+	}
+	if bytes.Contains(source, []byte("sort.Slice(")) {
+		t.Fatal("prefilter.go must use sort.SliceStable; sort.Slice does not preserve mapping order for edge-flow ties")
+	}
+}
+
 // TestPrefilterMaxItemsTruncation asserts the STABLE truncation: 210 items
 // tie on edge_flow, so a stable sort keeps exactly the first 200 in mapping
-// order. Using sort.Slice (not SliceStable), or adding an item-ID
-// tie-break, would keep a different 200 -- this test would flake across
-// `go test -count=N` (sort.Slice) or silently change which 200 survive
-// whenever mapping order isn't ID order (an ID tie-break) -- see
-// Prefilter's doc comment.
+// order. This data test protects expected survivor order and the
+// MaxPrefilterItems boundary; TestPrefilterRejectsUnstableSort separately
+// protects the required stable-sort operation. See Prefilter's doc comment.
 func TestPrefilterMaxItemsTruncation(t *testing.T) {
 	var cases []prefilterFullFixtureCase
 	loadFixture(t, "prefilter_full.json", &cases)
