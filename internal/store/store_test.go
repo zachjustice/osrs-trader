@@ -243,6 +243,28 @@ func TestCoveredWindowsUsesGlobalRowCounts(t *testing.T) {
 	}
 }
 
+func TestCoveredWindowBoundsUsesCoveredTimestamps(t *testing.T) {
+	s := newTestStore(t)
+	for ts, rows := range map[int64]map[int64]Row{
+		0:   {1: {HighPriceVolume: 1}},
+		300: {1: {HighPriceVolume: 1}, 2: {LowPriceVolume: 1}},
+		600: {2: {LowPriceVolume: 1}, 3: {HighPriceVolume: 1}},
+		900: {3: {HighPriceVolume: 1}},
+	} {
+		if _, err := s.InsertWindow(ts, rows); err != nil {
+			t.Fatalf("InsertWindow(%d): %v", ts, err)
+		}
+	}
+
+	first, last, err := s.CoveredWindowBounds(2)
+	if err != nil {
+		t.Fatalf("CoveredWindowBounds: %v", err)
+	}
+	if first == nil || last == nil || *first != 300 || *last != 600 {
+		t.Fatalf("CoveredWindowBounds = (%v, %v), want (300, 600)", first, last)
+	}
+}
+
 func TestDerivedCoverageSummaryEmpty(t *testing.T) {
 	s := newTestStore(t)
 	cov, err := s.DerivedCoverageSummary(0)

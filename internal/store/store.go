@@ -615,6 +615,33 @@ func (s *Store) CoveredWindows(startTS, endTS int64, minRows int) (map[int64]str
 	return s.presentWindows(start, end, minRows)
 }
 
+// CoveredWindowBounds returns the first and last globally covered five-minute
+// timestamps. Both bounds are nil when no timestamp meets the row threshold.
+// minRows has the same meaning as in CoveredWindows.
+func (s *Store) CoveredWindowBounds(minRows int) (firstTS, lastTS *int64, err error) {
+	if minRows <= 0 {
+		minRows = MinWindowRows
+	}
+	query := `SELECT MIN(ts), MAX(ts) FROM five_minute`
+	var args []any
+	if minRows > 1 {
+		query = `SELECT MIN(ts), MAX(ts) FROM (
+			SELECT ts FROM five_minute
+			GROUP BY ts HAVING COUNT(*) >= ?
+		)`
+		args = append(args, minRows)
+	}
+	var first, last sql.NullInt64
+	if err := s.db.QueryRow(query, args...).Scan(&first, &last); err != nil {
+		return nil, nil, fmt.Errorf("store: covered_window_bounds: %w", err)
+	}
+	if !first.Valid {
+		return nil, nil, nil
+	}
+	firstValue, lastValue := first.Int64, last.Int64
+	return &firstValue, &lastValue, nil
+}
+
 // DerivedMissingWindows returns the missing five-minute window timestamps
 // over [startTS, endTS], derived from five_minute rather than a bookkeeping
 // table. A window is missing when fewer than minRows rows exist for it

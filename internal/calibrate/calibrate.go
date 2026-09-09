@@ -128,6 +128,15 @@ type observation struct {
 
 func floorToBucket(ts int64) int64 { return ts - ts%store.BucketSeconds }
 
+func calibrationWindow(postedTS, horizonSeconds int64) (start, end int64) {
+	start = floorToBucket(postedTS)
+	end = floorToBucket(postedTS + horizonSeconds)
+	if end <= start {
+		end = start + store.BucketSeconds
+	}
+	return start, end
+}
+
 func touchedVolume(pts []store.SeriesPoint, windowStart, windowEnd int64, price float64, isBuy bool) float64 {
 	var v float64
 	for _, p := range pts {
@@ -196,11 +205,7 @@ func classifyOffer(o offers.OfferRow, pts []store.SeriesPoint, coverage marketCo
 		return classified{reason: ReasonInvalidQty}
 	}
 	postedTS := *o.PostedAtMs / 1000
-	windowStart := floorToBucket(postedTS)
-	windowEnd := floorToBucket(postedTS + horizonSeconds)
-	if windowEnd <= windowStart {
-		windowEnd = windowStart + store.BucketSeconds
-	}
+	windowStart, windowEnd := calibrationWindow(postedTS, horizonSeconds)
 	if endTS != nil && windowEnd > *endTS {
 		return classified{reason: ReasonAfterEndTS}
 	}
@@ -436,6 +441,58 @@ func Run(cfg *config.Config, buyHorizonHours, sellHorizonHours float64, endTS *i
 	}
 	defer st.Close()
 
+	buySeconds := int64(buyHorizonHours * 3600)
+	sellSeconds := int64(sellHorizonHours * 3600)
+	coverage := marketCoverage{covered: map[int64]struct{}{}}
+	coverage.firstTS, coverage.lastTS, err = st.CoveredWindowBounds(0)
+	if err != nil {
+		return Result{}, fmt.Errorf("calibrate: load market coverage bounds: %w", err)
+	}
+	if coverage.firstTS != nil {
+		var coverageStart, coverageEnd int64
+		haveRelevantWindow := false
+		for _, o := range all {
+			if o.PostedAtMs == nil || o.QtyTotal <= 0 {
+				continue
+			}
+			h := sellSeconds
+			if o.IsBuy {
+				h = buySeconds
+			}
+			windowStart, windowEnd := calibrationWindow(*o.PostedAtMs/1000, h)
+			if endTS != nil && windowEnd > *endTS {
+				continue
+			}
+			windowLast := windowEnd - store.BucketSeconds
+			if windowLast < *coverage.firstTS || windowStart > *coverage.lastTS {
+				continue
+			}
+			if windowStart < *coverage.firstTS {
+				windowStart = *coverage.firstTS
+			}
+			if windowLast > *coverage.lastTS {
+				windowLast = *coverage.lastTS
+			}
+			if !haveRelevantWindow || windowStart < coverageStart {
+				coverageStart = windowStart
+			}
+			if !haveRelevantWindow || windowLast > coverageEnd {
+				coverageEnd = windowLast
+			}
+			haveRelevantWindow = true
+		}
+		if haveRelevantWindow {
+			coverage.covered, err = st.CoveredWindows(coverageStart, coverageEnd, 0)
+			if err != nil {
+				return Result{}, fmt.Errorf("calibrate: load covered market windows: %w", err)
+			}
+		}
+	}
+
+	// Read collection coverage before the item rows. InsertWindow commits a
+	// complete timestamp atomically, so a concurrent commit after this point
+	// can only leave the older, conservative coverage view; it cannot admit a
+	// bucket whose target-item row was absent from the earlier series view.
 	itemSet := map[int64]struct{}{}
 	for _, o := range all {
 		itemSet[o.ItemID] = struct{}{}
@@ -449,35 +506,8 @@ func Run(cfg *config.Config, buyHorizonHours, sellHorizonHours float64, endTS *i
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: load market series: %w", err)
 	}
-	coverage := marketCoverage{covered: map[int64]struct{}{}}
-	summary, err := st.DerivedCoverageSummary(0)
-	if err != nil {
-		return Result{}, fmt.Errorf("calibrate: load market coverage summary: %w", err)
-	}
-	if summary.FirstTS != nil && summary.LastTS != nil {
-		coverageEnd := *summary.LastTS
-		if endTS != nil && *endTS < coverageEnd {
-			coverageEnd = *endTS
-		}
-		coverage.covered, err = st.CoveredWindows(*summary.FirstTS, coverageEnd, 0)
-		if err != nil {
-			return Result{}, fmt.Errorf("calibrate: load covered market windows: %w", err)
-		}
-		for ts := range coverage.covered {
-			if coverage.firstTS == nil || ts < *coverage.firstTS {
-				first := ts
-				coverage.firstTS = &first
-			}
-			if coverage.lastTS == nil || ts > *coverage.lastTS {
-				last := ts
-				coverage.lastTS = &last
-			}
-		}
-	}
 
 	buy, sell := newLegAccumulator(), newLegAccumulator()
-	buySeconds := int64(buyHorizonHours * 3600)
-	sellSeconds := int64(sellHorizonHours * 3600)
 	for _, o := range all {
 		h := sellSeconds
 		a := sell

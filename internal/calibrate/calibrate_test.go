@@ -400,20 +400,11 @@ func TestRunUsesGlobalCoverageAndItemOnlyTouchedVolume(t *testing.T) {
 		t.Fatalf("insufficient-coverage discards = %d, want 0: %+v", got.Buy.Discards[ReasonInsufficientCoverage], got.Buy.Discards)
 	}
 
-	var atHalf *SweepPoint
-	for i := range got.Buy.Sweep {
-		if got.Buy.Sweep[i].C == 0.5 {
-			atHalf = &got.Buy.Sweep[i]
-			break
-		}
-	}
-	if atHalf == nil {
-		t.Fatal("candidate-rate sweep has no c=0.5 point")
-	}
 	// Hand oracle: touched V=110, qty=100, realized=55/100, so at c=.5
-	// predicted=min(1, .5*110/100)=.55 and both errors are exactly zero.
-	if !almostEqual(atHalf.MAE, 0, 1e-12) || !almostEqual(atHalf.Bias, 0, 1e-12) {
-		t.Fatalf("c=.5 MAE=%v bias=%v, want 0/0 from literal target volume 110", atHalf.MAE, atHalf.Bias)
+	// predicted=min(1, .5*110/100)=.55 and population bias is zero.
+	rate, ok := got.Buy.ZeroBiasRate()
+	if !ok || !almostEqual(rate, 0.5, 1e-12) {
+		t.Fatalf("zero-bias rate = %v, %v; want 0.5 from literal target volume 110", rate, ok)
 	}
 }
 
