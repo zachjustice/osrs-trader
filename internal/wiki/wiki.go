@@ -110,6 +110,19 @@ type Client struct {
 	userAgent  string
 	httpClient *http.Client
 	sem        chan struct{} // bounds concurrent in-flight requests
+	wait       func(context.Context, time.Duration) error
+}
+
+func waitForRetry(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // NewClient builds a Client. cacheDir is created if it does not already
@@ -129,7 +142,8 @@ func NewClient(cacheDir, userAgent string, concurrency int) (*Client, error) {
 		httpClient: &http.Client{
 			Timeout: requestTimeout,
 		},
-		sem: make(chan struct{}, concurrency),
+		sem:  make(chan struct{}, concurrency),
+		wait: waitForRetry,
 	}, nil
 }
 
@@ -192,10 +206,8 @@ func (c *Client) get(ctx context.Context, reqURL, kind string) (json.RawMessage,
 		if attempt == maxAttempts-1 {
 			break
 		}
-		select {
-		case <-time.After(retryBaseDelay * time.Duration(attempt+1)):
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		if err := c.wait(ctx, retryBaseDelay*time.Duration(attempt+1)); err != nil {
+			return nil, err
 		}
 	}
 	return nil, fmt.Errorf("wiki: GET %s failed after %d attempts: %w", reqURL, maxAttempts, lastErr)
@@ -324,10 +336,8 @@ func (c *Client) FiveMinute(ctx context.Context, timestamp *int64) (json.RawMess
 		if attempt == maxAttempts-1 {
 			break
 		}
-		select {
-		case <-time.After(retryBaseDelay * time.Duration(attempt+1)):
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		if err := c.wait(ctx, retryBaseDelay*time.Duration(attempt+1)); err != nil {
+			return nil, err
 		}
 	}
 	return nil, fmt.Errorf("wiki: 5m window fetch failed after %d attempts: %w", maxAttempts, lastErr)

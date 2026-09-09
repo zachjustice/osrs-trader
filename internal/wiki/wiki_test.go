@@ -3,6 +3,7 @@ package wiki
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -185,6 +186,7 @@ func newTestClient(t *testing.T, fw *fakeWiki) *Client {
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
+	c.wait = func(context.Context, time.Duration) error { return nil }
 	return c
 }
 
@@ -400,9 +402,7 @@ func TestFetchAllTimeseriesDropsFailingItems(t *testing.T) {
 	fw.failNextTimeseries(1079, "5m")
 	c := newTestClient(t, fw)
 
-	start := time.Now()
 	out := c.FetchAllTimeseries(context.Background(), []int{1079, 11212}, []string{"5m", "1h"})
-	elapsed := time.Since(start)
 
 	if _, ok := out[1079]; ok {
 		t.Errorf("expected item 1079 dropped after injected failure, but it is present")
@@ -417,28 +417,67 @@ func TestFetchAllTimeseriesDropsFailingItems(t *testing.T) {
 	if _, ok := res["1h"]; !ok {
 		t.Errorf("expected 1h series for item 11212")
 	}
-	// Retry cost for the failing item is ~4.5s (1.5s + 3s sleeps); this must
-	// not serialize behind the other (bounded concurrency, not sequential).
-	if elapsed > 8*time.Second {
-		t.Errorf("FetchAllTimeseries took %v, suspiciously long for 2 items with bounded concurrency", elapsed)
-	}
 }
 
 func TestGetRetriesThenFails(t *testing.T) {
 	fw := newFakeWiki(t)
-	fw.failFiveMinute("")
+	fw.failNextTimeseries(1079, "5m")
 	c := newTestClient(t, fw)
 
-	start := time.Now()
-	_, err := c.FiveMinute(context.Background(), nil)
-	elapsed := time.Since(start)
-
+	_, err := c.Timeseries(context.Background(), 1079, "5m")
 	if err == nil {
 		t.Fatalf("expected error after exhausting retries")
 	}
-	// 3 attempts, sleeps of 1.5s and 3s between them => >= 4.5s.
-	if elapsed < 4*time.Second {
-		t.Errorf("expected retries to take >= ~4.5s, took %v", elapsed)
+	if got := fw.requestCount.Load(); got != maxAttempts {
+		t.Errorf("requests = %d, want %d", got, maxAttempts)
+	}
+}
+
+func TestFiveMinuteRetriesThenFails(t *testing.T) {
+	fw := newFakeWiki(t)
+	fw.failFiveMinute("")
+	c := newTestClient(t, fw)
+
+	_, err := c.FiveMinute(context.Background(), nil)
+	if err == nil {
+		t.Fatalf("expected error after exhausting retries")
+	}
+	if got := fw.requestCount.Load(); got != maxAttempts {
+		t.Errorf("requests = %d, want %d", got, maxAttempts)
+	}
+}
+
+func TestContextCancellationStopsPendingRetryWait(t *testing.T) {
+	fw := newFakeWiki(t)
+	fw.failNextTimeseries(1079, "5m")
+	c := newTestClient(t, fw)
+
+	waitStarted := make(chan struct{})
+	c.wait = func(ctx context.Context, delay time.Duration) error {
+		close(waitStarted)
+		return waitForRetry(ctx, delay)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Timeseries(ctx, 1079, "5m")
+		done <- err
+	}()
+
+	<-waitStarted
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Timeseries error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Timeseries did not stop after context cancellation")
+	}
+	if got := fw.requestCount.Load(); got != 1 {
+		t.Errorf("requests = %d, want 1 after cancellation during first retry wait", got)
 	}
 }
 
