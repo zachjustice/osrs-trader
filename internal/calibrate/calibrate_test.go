@@ -67,15 +67,11 @@ func TestSpearmanDegenerateInputs(t *testing.T) {
 	}
 }
 
-// -- floorToBucket / window flooring -------------------------------------
+// -- calibration window alignment ---------------------------------------
 
 // TestFloorToBucketFloorsDownNotNearest confirms flooring, not rounding --
-// a window endpoint mid-bucket must fall back to the START of its own
-// bucket, never forward into the next one, or touchedVolume would silently
-// exclude the bucket a same-bucket offer actually posted/closed in. This is
-// exactly the bug the task called out: a literal BETWEEN posted AND
-// completed with no flooring misses the containing bucket when an offer
-// opens and closes inside one 5-minute window.
+// a window endpoint mid-bucket must fall back to the start of its own bucket
+// so the trailing partial bucket is excluded from calibration evidence.
 func TestFloorToBucketFloorsDownNotNearest(t *testing.T) {
 	cases := []struct {
 		ts   int64
@@ -93,32 +89,47 @@ func TestFloorToBucketFloorsDownNotNearest(t *testing.T) {
 	}
 }
 
-// TestSameBucketOfferIsCounted is the concrete regression this flooring
-// guards: an offer posted and closed inside a single 5-minute bucket (the
-// common case for a terminal-sized order) must still see that bucket's
-// volume in touchedVolume, using the window this package actually builds
-// (floorToBucket on both ends), not a naive BETWEEN.
-func TestSameBucketOfferIsCounted(t *testing.T) {
-	bucketStart := int64(1785972300) // on the grid
-	posted := bucketStart + 90       // mid-bucket
-	horizonSeconds := int64(60)      // window closes before the NEXT bucket, still same 5m bucket as posted
-
-	windowStart := floorToBucket(posted)
-	windowEnd := floorToBucket(posted + horizonSeconds)
-	if windowEnd <= windowStart {
-		windowEnd = windowStart + store.BucketSeconds
+func TestCeilToBucketPreservesExactBoundary(t *testing.T) {
+	cases := []struct {
+		ts   int64
+		want int64
+	}{
+		{1785972300, 1785972300}, // exact boundary stays on that boundary
+		{1785972301, 1785972600}, // any partial posting bucket is skipped
 	}
-	if windowStart != bucketStart {
-		t.Fatalf("windowStart = %d, want %d", windowStart, bucketStart)
+	for _, c := range cases {
+		if got := ceilToBucket(c.ts); got != c.want {
+			t.Errorf("ceilToBucket(%d) = %d, want %d", c.ts, got, c.want)
+		}
+	}
+}
+
+// TestCalibrationWindowExcludesPartialPostingBucket proves that calibration
+// uses only complete buckets after an off-boundary post. The posting bucket's
+// much larger touched volume is not evidence available during the offer's
+// full exposure, while the next complete bucket is.
+func TestCalibrationWindowExcludesPartialPostingBucket(t *testing.T) {
+	bucketStart := int64(1785972300) // on the grid
+	posted := bucketStart + 240      // one minute before the next boundary
+	horizonSeconds := int64(360)     // retains exactly the next complete bucket
+
+	windowStart, windowEnd := calibrationWindow(posted, horizonSeconds)
+	if windowStart != bucketStart+store.BucketSeconds {
+		t.Fatalf("windowStart = %d, want %d", windowStart, bucketStart+store.BucketSeconds)
 	}
 
 	price := 100.0
 	pts := []store.SeriesPoint{
 		{Timestamp: bucketStart, AvgLowPrice: ptrI(95), LowPriceVolume: 500},
+		{Timestamp: bucketStart + store.BucketSeconds, AvgLowPrice: ptrI(95), LowPriceVolume: 7},
+	}
+	present, expected := bucketCoverage(coverageFromSeries(pts).covered, windowStart, windowEnd)
+	if present != 1 || expected != 1 {
+		t.Fatalf("bucketCoverage = %d/%d, want literal retained range 1/1", present, expected)
 	}
 	v := touchedVolume(pts, windowStart, windowEnd, price, true)
-	if v != 500 {
-		t.Errorf("touchedVolume = %v, want 500 (same-bucket offer must see its own bucket)", v)
+	if v != 7 {
+		t.Errorf("touchedVolume = %v, want 7 from only the later complete bucket", v)
 	}
 }
 

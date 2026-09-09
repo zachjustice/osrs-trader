@@ -128,15 +128,26 @@ type observation struct {
 
 func floorToBucket(ts int64) int64 { return ts - ts%store.BucketSeconds }
 
-func calibrationWindow(postedTS, horizonSeconds int64) (start, end int64) {
-	start = floorToBucket(postedTS)
-	end = floorToBucket(postedTS + horizonSeconds)
-	if end <= start {
-		end = start + store.BucketSeconds
+func ceilToBucket(ts int64) int64 {
+	floored := floorToBucket(ts)
+	if floored == ts {
+		return ts
 	}
+	return floored + store.BucketSeconds
+}
+
+// calibrationWindow returns the half-open range of complete aggregate
+// buckets wholly contained in the offer's exact exposure window. An offer
+// posted on a bucket boundary includes that bucket; partial buckets at either
+// edge are excluded because their within-bucket trade timing is unknown.
+func calibrationWindow(postedTS, horizonSeconds int64) (start, end int64) {
+	start = ceilToBucket(postedTS)
+	end = floorToBucket(postedTS + horizonSeconds)
 	return start, end
 }
 
+// touchedVolume sums target-item volume only over calibrationWindow's
+// complete, half-open bucket range. It does not prorate either partial edge.
 func touchedVolume(pts []store.SeriesPoint, windowStart, windowEnd int64, price float64, isBuy bool) float64 {
 	var v float64
 	for _, p := range pts {
@@ -197,6 +208,9 @@ type classified struct {
 	censored bool
 }
 
+// classifyOffer requires global collection coverage for every complete bucket
+// in the calibration window, then measures touches from the target item's rows.
+// A window containing no complete bucket is insufficiently covered.
 func classifyOffer(o offers.OfferRow, pts []store.SeriesPoint, coverage marketCoverage, horizonSeconds int64, endTS *int64) classified {
 	if o.PostedAtMs == nil {
 		return classified{reason: ReasonMissingPostedAt}
