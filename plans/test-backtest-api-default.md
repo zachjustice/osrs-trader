@@ -1,5 +1,16 @@
 # Guard the shipped API backtest default
 
+## Status
+
+DONE (2026-09-09). `TestBacktestPlainInvocationUsesShippedDefault` was
+added to `e2e/cli_backtest_test.go` per the "Implementation plan" below,
+and validated. One oracle was loosened during review: the shipped
+30-minute tier selects no trade on this fixture, so `MaxWindowTS` is 0 --
+a legitimate model outcome this plan explicitly does not treat as a
+failure. It is now required to stay inside the replay boundary always, and
+nonzero only when `HasBuyTouch` says a candidate was chosen. See
+`plans/test-backtest-api-default-log.md`.
+
 ## Verification status
 
 NOT CONFIRMED as originally reported. The reported arithmetic used an old operating point: 24 hours of lookback, a 4-hour buy window, and a 36-hour sell window. The current configuration no longer has that default. `internal/config.Default` selects the 30-minute round-trip tier, which derives a 0.25-hour buy window and a 0.25-hour sell window. `replayWithStart` therefore requires about 24.5 hours, while the Wiki 5-minute endpoint and the hermetic e2e fixture contain about 30 hours. The shipped default has enough history to construct cycles.

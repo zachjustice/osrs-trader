@@ -234,10 +234,11 @@ var (
 	backtestBuyTouchRe  = regexp.MustCompile(`(?i)buy touch:\s*predicted\s*([0-9]+)%\s*realized\s*([0-9]+)%`)
 )
 
-// TestBacktestAPISourceReplays covers `--source api`, the DEFAULT invocation
-// of a documented command (CLAUDE.md's Commands list has plain
-// `bin/flip backtest`), which had no test: only `--source db` and the
-// bogus-source case were covered.
+// TestBacktestAPISourceReplays covers `--source api`, which had no test at
+// all before this: only `--source db` and the bogus-source case were
+// covered. It pins a deterministic replay with useful calibration output,
+// not the shipped operator default -- see
+// TestBacktestPlainInvocationUsesShippedDefault for that contract.
 //
 // The fixture's 5m history spans only ~30.3h, and api mode walks the 5m
 // series for its cycle grid while requiring
@@ -299,6 +300,51 @@ func TestBacktestAPISourceReplays(t *testing.T) {
 	}
 }
 
+// TestBacktestPlainInvocationUsesShippedDefault covers the command CLAUDE.md
+// actually documents: plain `flip backtest`, with no config file and no
+// --horizon override. Omitting WriteConfig is what exercises
+// internal/config.Default rather than any tier a test authored --
+// Default's 30-minute tier (see config.go's tierWindows) prices a 0.25h buy
+// window and a 0.25h sell window, so together with
+// evaluate.LookbackHours(24h) a cycle needs only ~24.5h of 5m history --
+// comfortably inside the fixture's ~30.3h span (see
+// TestBacktestAPISourceReplays). Assertions are deliberately structural
+// (cycle count, timestamp ordering, a max window inside the replay
+// boundary) rather than pinned values: PLAN.md notes a short tier can be
+// data-starved, so a trade-shaped oracle here would confuse valid model
+// output with command availability, which is the only thing this test is
+// about. That is why MaxWindowTS is only required to be nonzero when
+// HasBuyTouch says some cycle actually chose a candidate -- at the shipped
+// 30-minute tier this fixture selects nothing, which is a legitimate model
+// outcome and must not read as the command being broken.
+func TestBacktestPlainInvocationUsesShippedDefault(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+
+	res := w.MustRun(t, fw.BaseURL(), runNow, "backtest", "--source", "api", "--json")
+
+	if strings.Contains(strings.ToLower(res.Stdout), "not enough history to backtest") {
+		t.Fatalf("shipped default failed the history-span gate against the fixture, contradicting the ~24.5h vs ~30.3h arithmetic:\n%s", res.Stdout)
+	}
+
+	var got backtestJSONResult
+	if err := json.Unmarshal([]byte(res.Stdout), &got); err != nil {
+		t.Fatalf("backtest --json under the shipped default: invalid JSON: %v\n%s", err, res.Stdout)
+	}
+	if got.Cycles <= 0 {
+		t.Errorf("Cycles: got %d, want > 0", got.Cycles)
+	}
+	if got.EndTS < got.StartTS {
+		t.Errorf("end_ts=%d precedes start_ts=%d", got.EndTS, got.StartTS)
+	}
+	if got.MaxWindowTS > got.EndTS {
+		t.Errorf("MaxWindowTS=%d reached past the replay boundary end_ts=%d", got.MaxWindowTS, got.EndTS)
+	}
+	if got.HasBuyTouch && got.MaxWindowTS == 0 {
+		t.Errorf("HasBuyTouch is set, so some candidate was chosen -- MaxWindowTS must name the bucket its window reached, got 0")
+	}
+}
+
 type backtestJSONTrace struct {
 	CycleTS int64   `json:"CycleTS"`
 	ItemID  int64   `json:"ItemID"`
@@ -325,13 +371,18 @@ type backtestJSONResult struct {
 	// UniverseSize the count of items offered to the selection loop. A sweep
 	// driver reads these to prove two arms were scored over the same period;
 	// EndTS is only the last grid POINT and moves with the step.
-	StepHours      float64             `json:"step_hours"`
-	LastDecisionTS int64               `json:"last_decision_ts"`
-	UniverseSize   int                 `json:"universe_size"`
-	Cycles         int                 `json:"Cycles"`
-	Total          float64             `json:"Total"`
-	Trace          []backtestJSONTrace `json:"Trace"`
-	Items          []backtestJSONItem  `json:"Items"`
+	StepHours      float64 `json:"step_hours"`
+	LastDecisionTS int64   `json:"last_decision_ts"`
+	UniverseSize   int     `json:"universe_size"`
+	Cycles         int     `json:"Cycles"`
+	Total          float64 `json:"Total"`
+	MaxWindowTS    int64   `json:"MaxWindowTS"`
+	// HasBuyTouch is false when no cycle ever chose a candidate, which is a
+	// legitimate outcome on a data-starved short tier -- it is the guard on
+	// any assertion that presumes a trade was actually deployed.
+	HasBuyTouch bool                `json:"HasBuyTouch"`
+	Trace       []backtestJSONTrace `json:"Trace"`
+	Items       []backtestJSONItem  `json:"Items"`
 }
 
 type backtestJSONAdmission struct {
