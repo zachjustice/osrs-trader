@@ -1,0 +1,113 @@
+# Reconstruct fill curves from offer observations
+
+Status: READY AFTER all four prerequisites:
+
+1. `plans/test-calibrate-market-coverage.md`;
+2. `plans/test-calibrate-posting-bucket.md`;
+3. `plans/calibrate-offer-observation-storage.md`;
+4. `plans/runelite-offer-observation-ledger.md`.
+
+This task changes the calibration instrument only. It does not select or change
+queue-share constants.
+
+## Goal
+
+Use the append-only RuneLite observation ledger to bound the cumulative filled
+quantity at any requested leg horizon. Keep the current wider bounds for legacy
+offers and for horizons crossed by an observation gap.
+
+Do not materialize one row per current tier. Derive five-minute bucket totals,
+arbitrary horizon outcomes, and fill curves from raw cumulative observations at
+query time.
+
+## Reconstructing a horizon
+
+For an offer posted at `posted_at_ms`, let the requested boundary be
+`posted_at_ms + horizon`.
+
+- The greatest cumulative quantity observed at or before the boundary is the
+  realized lower bound.
+- The smallest cumulative quantity observed after the boundary is the realized
+  upper bound.
+- If the two quantities are equal, the horizon quantity is exact.
+- If they differ, preserve that narrower interval. Do not choose one endpoint.
+- If RuneLite observation coverage has a gap across the boundary, mark it and
+  use only what the durable observations prove.
+- A non-cancelled terminal state observed by the boundary has an exact final
+  quantity. A terminal state first observed after login proves only that the
+  offer was complete by the later observation time; it does not reveal when the
+  offer completed during the offline gap.
+- An offer cancelled before the boundary did not receive full exposure and
+  remains excluded from rate selection.
+
+Treat `observed_at_ms` as the time RuneLite saw the cumulative value. Do not
+claim it is the exact game-server trade time. Never spread a cumulative change
+uniformly across the time since the prior observation.
+
+For a five-minute derived series, use the same half-open UTC market buckets as
+the Wiki data. Record an unknown bucket when the observation ledger cannot prove
+continuity. An absent observation is not automatically a zero-fill bucket.
+
+## Calibration output
+
+For each leg and requested horizon, report:
+
+- offers with exact horizon quantities;
+- offers with bounded horizon quantities;
+- offers with observation gaps;
+- early cancellations;
+- item count;
+- `(item_id, UTC day)` cluster count;
+- the zero-bias capture-rate interval allowed by the realized quantity bounds;
+- bias bounds at every candidate rate;
+- an item-day block-bootstrap 95% confidence interval when exact outcomes alone
+  identify a rate;
+- the legacy completed-within diagnostic for historical comparison.
+
+The bootstrap must resample whole `(item_id, UTC day)` groups. Offers for the
+same item on the same day stay together in each replicate. Continue to select by
+zero bias, not by minimum MAE.
+
+Support any positive `--buy-horizon` and `--sell-horizon`. It is acceptable to
+add a report mode for all current configured horizons, but derive that list from
+resolved `trade_horizon_minutes`. The raw observation contract must remain
+independent of that list.
+
+## Tests
+
+Pin these cases:
+
+- equal observations around a boundary produce an exact partial quantity;
+- different quantities around a boundary produce the literal lower and upper
+  bounds;
+- zero and full quantities remain valid observations;
+- a terminal state observed before the boundary is exact;
+- a terminal state first observed after an offline gap does not receive an
+  invented completion time;
+- a late terminal quantity does not become the horizon quantity;
+- an observation gap remains visible and does not become zero fill;
+- an early cancellation remains excluded;
+- legacy offers retain the old censoring bounds;
+- derived five-minute buckets use fixed UTC half-open boundaries;
+- item-day bootstrap sampling keeps each cluster together;
+- JSON and human output label exact, bounded, gap, and selected cohorts clearly;
+- an arbitrary horizon not present in config can be evaluated from the same raw
+  observations.
+
+Update CLI e2e fixtures and Swagger only if their public contracts change.
+
+## Validation
+
+Run:
+
+```sh
+go test -count=1 ./internal/store ./internal/calibrate ./internal/tradelog/offers
+go vet ./...
+cd e2e && go test ./...
+```
+
+Run one frozen audit against legacy data and show that it retains bounds rather
+than inventing observations. Run a fixture audit with fill-change and unchanged
+snapshot rows and record its exact and bounded cohorts.
+
+Do not change `BuyQueueShare`, `SellQueueShare`, or `CandidateRates`.
