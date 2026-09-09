@@ -178,6 +178,52 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/offer-observations": {
+            "post": {
+                "description": "Upserts normalized parent offers, then appends every valid observation in one transaction. Already-present event IDs are acknowledged without rewriting history; permanently invalid events are returned in rejected_events while valid events commit.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "offers"
+                ],
+                "summary": "Store a batch of raw GE offer observations",
+                "parameters": [
+                    {
+                        "description": "Cross-offer observation batch",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.OfferObservationBatchRequestDoc"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.OfferObservationBatchResponseDoc"
+                        }
+                    },
+                    "422": {
+                        "description": "unparseable or invalid batch envelope",
+                        "schema": {
+                            "$ref": "#/definitions/web.ErrorDetail"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.ErrorDetail"
+                        }
+                    }
+                }
+            }
+        },
         "/api/offers": {
             "get": {
                 "produces": [
@@ -744,6 +790,150 @@ const docTemplate = `{
                 }
             }
         },
+        "web.OfferObservationBatchRequestDoc": {
+            "type": "object",
+            "required": [
+                "batch_id",
+                "observations",
+                "offers",
+                "sent_at_ms"
+            ],
+            "properties": {
+                "batch_id": {
+                    "type": "string"
+                },
+                "observations": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.OfferObservationDoc"
+                    }
+                },
+                "offers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.OfferObservationParentDoc"
+                    }
+                },
+                "sent_at_ms": {
+                    "type": "integer"
+                }
+            }
+        },
+        "web.OfferObservationBatchResponseDoc": {
+            "type": "object",
+            "properties": {
+                "acknowledged_event_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "batch_id": {
+                    "type": "string"
+                },
+                "rejected_events": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.RejectedObservationDoc"
+                    }
+                }
+            }
+        },
+        "web.OfferObservationDoc": {
+            "type": "object",
+            "required": [
+                "event_id",
+                "kind",
+                "observed_at_ms",
+                "offer_seq",
+                "offer_uuid",
+                "qty_filled",
+                "state"
+            ],
+            "properties": {
+                "event_id": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "posted",
+                        "fill_change",
+                        "snapshot",
+                        "terminal"
+                    ]
+                },
+                "observed_at_ms": {
+                    "type": "integer"
+                },
+                "offer_seq": {
+                    "type": "integer"
+                },
+                "offer_uuid": {
+                    "type": "string"
+                },
+                "qty_filled": {
+                    "type": "integer"
+                },
+                "spent": {
+                    "type": "integer"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.OfferObservationParentDoc": {
+            "type": "object",
+            "required": [
+                "is_buy",
+                "item_id",
+                "item_name",
+                "price",
+                "qty_filled",
+                "qty_total",
+                "state",
+                "uuid"
+            ],
+            "properties": {
+                "completed_at_ms": {
+                    "type": "integer"
+                },
+                "is_buy": {
+                    "type": "boolean"
+                },
+                "item_id": {
+                    "type": "integer"
+                },
+                "item_name": {
+                    "type": "string"
+                },
+                "posted_at_ms": {
+                    "type": "integer"
+                },
+                "price": {
+                    "type": "integer"
+                },
+                "qty_filled": {
+                    "type": "integer"
+                },
+                "qty_total": {
+                    "type": "integer"
+                },
+                "slot": {
+                    "type": "integer"
+                },
+                "spent": {
+                    "type": "integer"
+                },
+                "state": {
+                    "type": "string"
+                },
+                "uuid": {
+                    "type": "string"
+                }
+            }
+        },
         "web.PushOffersResultDoc": {
             "type": "object",
             "properties": {
@@ -811,6 +1001,17 @@ const docTemplate = `{
                 },
                 "sell": {
                     "type": "integer"
+                }
+            }
+        },
+        "web.RejectedObservationDoc": {
+            "type": "object",
+            "properties": {
+                "event_id": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
                 }
             }
         },

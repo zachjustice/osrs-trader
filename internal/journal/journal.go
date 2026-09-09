@@ -19,7 +19,8 @@
 // Calibration queries must slice by runs.semantics, never by comparing run
 // timestamps against git history, so that suggestion rows whose column
 // *meaning* changed across a rewrite are never blended with newer ones.
-// `ge_offers`/`flip_overrides` (the imported GE offer history and the
+// `ge_offers`/`ge_offer_observations`/`flip_overrides` (the imported current
+// GE offer state, the append-only history of what RuneLite observed, and the
 // operator's manual flip/not-flip reclassifications) live in this same file
 // for the same reason: they are operator-observed facts, not re-derivable
 // cache.
@@ -55,10 +56,11 @@
 //     decisions) row naming a run_id that doesn't exist in runs must be
 //     rejected, not silently accepted as an orphan with no config, no git
 //     SHA, and no semantics to grade it under.
-//   - There are deliberately no secondary indexes anywhere in this schema.
-//     Row counts here are in the dozens; a full table scan is instant. Do
-//     not add one just because it "looks right" for a table with a foreign
-//     key.
+//   - The only deliberate secondary index is
+//     ge_offer_observations(offer_uuid, observed_at_ms, offer_seq). The raw
+//     observation ledger can grow indefinitely, and reconstructing one
+//     offer in client-observation order is its primary read path. The other
+//     tables remain small or already cluster their reads by a primary key.
 //   - Migrations are additive ALTER TABLE ... ADD COLUMN at connect,
 //     guarded by PRAGMA user_version: an old binary opening a journal.db
 //     written by a newer one (a downgrade) must fail loudly with
@@ -100,7 +102,10 @@ import (
 // schema it can't fully interpret.
 // v4 added suggestions.expected_buy_wait_h (nullable) -- see migrate()'s
 // v3->v4 step.
-const SchemaVersion = 5
+// v5 added decisions.decision_id (nullable) -- see migrate()'s v4->v5 step.
+// v6 added ge_offer_observations and its reconstruction index -- see
+// migrate()'s v5->v6 step.
+const SchemaVersion = 6
 
 const schema = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -181,6 +186,24 @@ CREATE TABLE IF NOT EXISTS notified_fills (
     uuid          TEXT PRIMARY KEY,
     notified_at   INTEGER NOT NULL
 ) WITHOUT ROWID;
+`
+
+const observationSchema = `
+CREATE TABLE IF NOT EXISTS ge_offer_observations (
+    event_id       TEXT PRIMARY KEY,
+    offer_uuid     TEXT NOT NULL REFERENCES ge_offers(uuid),
+    offer_seq      INTEGER NOT NULL CHECK (offer_seq >= 0),
+    observed_at_ms INTEGER NOT NULL CHECK (observed_at_ms >= 0),
+    qty_filled     INTEGER NOT NULL CHECK (qty_filled >= 0),
+    spent          INTEGER,
+    state          TEXT NOT NULL,
+    kind           TEXT NOT NULL CHECK (kind IN ('posted', 'fill_change', 'snapshot', 'terminal')),
+    imported_at    INTEGER NOT NULL,
+    UNIQUE (offer_uuid, offer_seq)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS ge_offer_observations_offer_time
+    ON ge_offer_observations (offer_uuid, observed_at_ms, offer_seq);
 `
 
 // SchemaVersionError is returned when journal.db's stored PRAGMA
@@ -321,6 +344,16 @@ func (j *Journal) migrate() error {
 			if _, err := j.db.Exec(`ALTER TABLE decisions ADD COLUMN decision_id TEXT`); err != nil {
 				return fmt.Errorf("journal: migrate to schema version 5 (add decisions.decision_id): %w", err)
 			}
+		}
+	}
+	// v5 -> v6: the append-only RuneLite observation ledger. This migration
+	// creates only a new table and index; it never rewrites ge_offers, whose
+	// current-state rows are the parents of the new foreign key. Keeping the
+	// DDL in this gated step makes a hand-built v5 database and a fresh file
+	// reach the same v6 shape through the same statements.
+	if stored < 6 {
+		if _, err := j.db.Exec(observationSchema); err != nil {
+			return fmt.Errorf("journal: migrate to schema version 6 (add ge_offer_observations): %w", err)
 		}
 	}
 	if _, err := j.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {

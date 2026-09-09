@@ -83,4 +83,32 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 	if _, ok := properties["decision_id"]; !ok {
 		t.Fatal("DecisionRequestDoc is missing decision_id")
 	}
+	observationPath, ok := paths["/api/offer-observations"].(map[string]any)
+	if !ok {
+		t.Fatal("swagger paths are missing POST /api/offer-observations")
+	}
+	if _, ok := observationPath["post"]; !ok {
+		t.Fatal("/api/offer-observations is missing its POST operation")
+	}
+	definitions := checkedIn.(map[string]any)["definitions"].(map[string]any)
+	requestSchema, ok := definitions["web.OfferObservationBatchRequestDoc"].(map[string]any)
+	if !ok {
+		t.Fatal("swagger definitions are missing OfferObservationBatchRequestDoc")
+	}
+	requestProperties := requestSchema["properties"].(map[string]any)
+	for _, property := range []string{"batch_id", "sent_at_ms", "offers", "observations"} {
+		if _, ok := requestProperties[property]; !ok {
+			t.Errorf("OfferObservationBatchRequestDoc is missing %s", property)
+		}
+	}
+	responseSchema, ok := definitions["web.OfferObservationBatchResponseDoc"].(map[string]any)
+	if !ok {
+		t.Fatal("swagger definitions are missing OfferObservationBatchResponseDoc")
+	}
+	responseProperties := responseSchema["properties"].(map[string]any)
+	for _, property := range []string{"batch_id", "acknowledged_event_ids", "rejected_events"} {
+		if _, ok := responseProperties[property]; !ok {
+			t.Errorf("OfferObservationBatchResponseDoc is missing %s", property)
+		}
+	}
 }

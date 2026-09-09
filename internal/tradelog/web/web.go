@@ -29,11 +29,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 
 	httpSwagger "github.com/swaggo/http-swagger"
@@ -229,6 +231,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/quote/{item_id}", s.handleQuote)
 	s.mux.HandleFunc("POST /api/import", s.handleImport)
 	s.mux.HandleFunc("POST /api/offers", s.handlePushOffers)
+	s.mux.HandleFunc("POST /api/offer-observations", s.handleOfferObservations)
 	s.mux.HandleFunc("POST /api/decisions", s.handleDecisions)
 	s.mux.HandleFunc("GET /api/offers", s.handleGetOffers)
 	s.mux.HandleFunc("GET /api/flips", s.handleFlips)
@@ -457,6 +460,112 @@ func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
 	}
 	s.backfillDecisionOfferUUIDs(records)
 	writeJSON(w, http.StatusOK, map[string]any{"accepted": accepted})
+}
+
+// -- POST /api/offer-observations -------------------------------------------
+
+type offerObservationBatchRequest struct {
+	BatchID      string                `json:"batch_id"`
+	SentAtMs     *int64                `json:"sent_at_ms"`
+	Offers       *[]offers.OfferRecord `json:"offers"`
+	Observations *[]json.RawMessage    `json:"observations"`
+}
+
+type offerObservationBatchResponse struct {
+	BatchID              string                 `json:"batch_id"`
+	AcknowledgedEventIDs []string               `json:"acknowledged_event_ids"`
+	RejectedEvents       []offers.RejectedEvent `json:"rejected_events"`
+}
+
+// @Summary      Store a batch of raw GE offer observations
+// @Description  Upserts normalized parent offers, then appends every valid observation in one transaction. Already-present event IDs are acknowledged without rewriting history; permanently invalid events are returned in rejected_events while valid events commit.
+// @Tags         offers
+// @Accept       json
+// @Produce      json
+// @Param        body  body      OfferObservationBatchRequestDoc  true  "Cross-offer observation batch"
+// @Success      200   {object}  OfferObservationBatchResponseDoc
+// @Failure      422   {object}  ErrorDetail  "unparseable or invalid batch envelope"
+// @Failure      500   {object}  ErrorDetail
+// @Router       /api/offer-observations [post]
+func (s *Server) handleOfferObservations(w http.ResponseWriter, r *http.Request) {
+	limitBody(w, r)
+	var payload offerObservationBatchRequest
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(&payload); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "body must be a JSON observation batch object")
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusUnprocessableEntity, "body must contain exactly one JSON observation batch object")
+		return
+	}
+	if strings.TrimSpace(payload.BatchID) == "" {
+		writeError(w, http.StatusUnprocessableEntity, "batch_id is required")
+		return
+	}
+	if payload.SentAtMs == nil {
+		writeError(w, http.StatusUnprocessableEntity, "sent_at_ms is required")
+		return
+	}
+	if *payload.SentAtMs < 0 {
+		writeError(w, http.StatusUnprocessableEntity, "sent_at_ms must be non-negative")
+		return
+	}
+	if payload.Offers == nil || payload.Observations == nil {
+		writeError(w, http.StatusUnprocessableEntity, "offers and observations arrays are required")
+		return
+	}
+	for _, parent := range *payload.Offers {
+		if strings.TrimSpace(parent.UUID) == "" {
+			writeError(w, http.StatusUnprocessableEntity, "every parent offer requires uuid")
+			return
+		}
+		if parent.QtyFilled < 0 || parent.QtyTotal < 0 || parent.QtyFilled > parent.QtyTotal {
+			writeError(w, http.StatusUnprocessableEntity, fmt.Sprintf(
+				"parent offer %q requires 0 <= qty_filled <= qty_total", parent.UUID,
+			))
+			return
+		}
+	}
+	observations := make([]offers.ObservationRecord, 0, len(*payload.Observations))
+	decodeRejected := make([]offers.RejectedEvent, 0)
+	for _, raw := range *payload.Observations {
+		var observation offers.ObservationRecord
+		if err := json.Unmarshal(raw, &observation); err != nil {
+			var identity struct {
+				EventID string `json:"event_id"`
+			}
+			_ = json.Unmarshal(raw, &identity)
+			decodeRejected = append(decodeRejected, offers.RejectedEvent{
+				EventID: identity.EventID,
+				Reason:  "observation must use the normalized JSON field types",
+			})
+			continue
+		}
+		observations = append(observations, observation)
+	}
+
+	j, err := s.journalHandle()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	store := offers.NewOfferStore(j)
+	result, err := store.UpsertObservationBatch(*payload.Offers, observations, int64(clock.Now()))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	if len(*payload.Offers) > 0 {
+		s.refreshLiveBudget()
+	}
+	s.backfillDecisionOfferUUIDs(*payload.Offers)
+	writeJSON(w, http.StatusOK, offerObservationBatchResponse{
+		BatchID:              payload.BatchID,
+		AcknowledgedEventIDs: result.AcknowledgedEventIDs,
+		RejectedEvents:       append(decodeRejected, result.RejectedEvents...),
+	})
 }
 
 // backfillDecisionOfferUUIDs is Change 7's second step

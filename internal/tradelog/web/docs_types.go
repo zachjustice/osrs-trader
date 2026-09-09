@@ -58,6 +58,59 @@ type PushOffersResultDoc struct {
 	Accepted int `json:"accepted"`
 }
 
+// OfferObservationParentDoc documents one normalized current ge_offers row in
+// POST /api/offer-observations. imported_at is intentionally absent because the
+// server owns that timestamp.
+type OfferObservationParentDoc struct {
+	UUID          string `json:"uuid" binding:"required"`
+	ItemID        int64  `json:"item_id" binding:"required"`
+	ItemName      string `json:"item_name" binding:"required"`
+	IsBuy         bool   `json:"is_buy" binding:"required"`
+	Price         int64  `json:"price" binding:"required"`
+	QtyFilled     int64  `json:"qty_filled" binding:"required"`
+	QtyTotal      int64  `json:"qty_total" binding:"required"`
+	Slot          *int64 `json:"slot"`
+	State         string `json:"state" binding:"required"`
+	CompletedAtMs *int64 `json:"completed_at_ms"`
+	PostedAtMs    *int64 `json:"posted_at_ms"`
+	Spent         *int64 `json:"spent"`
+}
+
+// OfferObservationDoc documents one append-only cumulative observation.
+type OfferObservationDoc struct {
+	EventID      string `json:"event_id" binding:"required"`
+	OfferUUID    string `json:"offer_uuid" binding:"required"`
+	OfferSeq     int64  `json:"offer_seq" binding:"required"`
+	ObservedAtMs int64  `json:"observed_at_ms" binding:"required"`
+	QtyFilled    int64  `json:"qty_filled" binding:"required"`
+	Spent        *int64 `json:"spent"`
+	State        string `json:"state" binding:"required"`
+	Kind         string `json:"kind" binding:"required" enums:"posted,fill_change,snapshot,terminal"`
+}
+
+// OfferObservationBatchRequestDoc documents POST
+// /api/offer-observations's normalized cross-offer request.
+type OfferObservationBatchRequestDoc struct {
+	BatchID      string                      `json:"batch_id" binding:"required"`
+	SentAtMs     int64                       `json:"sent_at_ms" binding:"required"`
+	Offers       []OfferObservationParentDoc `json:"offers" binding:"required"`
+	Observations []OfferObservationDoc       `json:"observations" binding:"required"`
+}
+
+// RejectedObservationDoc names one permanently malformed event and why the
+// server did not durably acknowledge it.
+type RejectedObservationDoc struct {
+	EventID string `json:"event_id"`
+	Reason  string `json:"reason"`
+}
+
+// OfferObservationBatchResponseDoc is the durable-outbox acknowledgement.
+type OfferObservationBatchResponseDoc struct {
+	BatchID              string                   `json:"batch_id"`
+	AcknowledgedEventIDs []string                 `json:"acknowledged_event_ids"`
+	RejectedEvents       []RejectedObservationDoc `json:"rejected_events"`
+}
+
 // DecisionRequestDoc documents POST /api/decisions's request body.
 // decided_at is stamped server-side and offer_uuid is never accepted here.
 type DecisionRequestDoc struct {

@@ -1,5 +1,6 @@
-// Package offers imports the Flip Copilot RuneLite plugin's own raw GE
-// offer ledger into journal.db's ge_offers table, and owns the small
+// Package offers imports the Flip Copilot RuneLite plugin's current GE offer
+// snapshot into journal.db's ge_offers table, appends the plugin's raw
+// cumulative observations to ge_offer_observations, and owns the small
 // flip_overrides sidecar table the web UI writes an operator's manual
 // flip/not-flip reclassifications into.
 //
@@ -18,12 +19,14 @@
 // journal.db is the irreplaceable operator record, not a re-derivable
 // cache (see internal/journal's doc comment), and this package's import
 // path is called on every server startup and on every operator-triggered
-// Refresh -- so every write here upserts by uuid rather than appending, and
-// re-running an import twice must never duplicate a row or clobber an
-// override an operator already set. ge_offers/flip_overrides/notified_fills
-// are schema owned by internal/journal (Open applies them); stores in this
-// package borrow that journal's connection pool and never open or close a
-// connection themselves.
+// Refresh -- so current-state writes upsert by uuid rather than appending, and
+// re-running an import twice must never duplicate a row or clobber an override
+// an operator already set. The observation path has the opposite write model:
+// event_id makes delivery idempotent, but an accepted historical row is never
+// updated. ge_offers/ge_offer_observations/flip_overrides/notified_fills are
+// schema owned by internal/journal (Open applies them); stores in this package
+// borrow that journal's connection pool and never open or close a connection
+// themselves.
 //
 // "sp" (Spent) is an optional/nullable addition to that key alphabet: the
 // gold GrandExchangeOffer.getSpent() reports as actually moved, distinct
@@ -42,9 +45,11 @@ package offers
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -99,18 +104,18 @@ func (e *ImportError) Error() string { return e.msg }
 // record written before the plugin started sending it, or an offer with no
 // fill yet). See matching.OfferRow.FillPrice for how it's used downstream.
 type OfferRecord struct {
-	UUID          string
-	ItemID        int64
-	ItemName      string
-	IsBuy         bool
-	Price         int64
-	QtyFilled     int64
-	QtyTotal      int64
-	Slot          *int64
-	State         string
-	CompletedAtMs *int64
-	PostedAtMs    *int64
-	Spent         *int64
+	UUID          string `json:"uuid"`
+	ItemID        int64  `json:"item_id"`
+	ItemName      string `json:"item_name"`
+	IsBuy         bool   `json:"is_buy"`
+	Price         int64  `json:"price"`
+	QtyFilled     int64  `json:"qty_filled"`
+	QtyTotal      int64  `json:"qty_total"`
+	Slot          *int64 `json:"slot"`
+	State         string `json:"state"`
+	CompletedAtMs *int64 `json:"completed_at_ms"`
+	PostedAtMs    *int64 `json:"posted_at_ms"`
+	Spent         *int64 `json:"spent"`
 }
 
 // OfferRow is one ge_offers row as read back from the database: an
@@ -120,10 +125,45 @@ type OfferRow struct {
 	ImportedAt int64
 }
 
+// ObservationRecord is one immutable RuneLite observation before the server
+// assigns imported_at. QtyFilled and Spent are cumulative values, not deltas;
+// OfferSeq defines the history order even when retries arrive out of order.
+type ObservationRecord struct {
+	EventID      string `json:"event_id"`
+	OfferUUID    string `json:"offer_uuid"`
+	OfferSeq     int64  `json:"offer_seq"`
+	ObservedAtMs int64  `json:"observed_at_ms"`
+	QtyFilled    int64  `json:"qty_filled"`
+	Spent        *int64 `json:"spent"`
+	State        string `json:"state"`
+	Kind         string `json:"kind"`
+}
+
+// ObservationRow is one ge_offer_observations row read back unchanged.
+type ObservationRow struct {
+	ObservationRecord
+	ImportedAt int64 `json:"imported_at"`
+}
+
+// RejectedEvent is a permanently invalid observation omitted from a partially
+// valid batch. Callers dead-letter it instead of retrying it forever.
+type RejectedEvent struct {
+	EventID string `json:"event_id"`
+	Reason  string `json:"reason"`
+}
+
+// ObservationBatchResult is returned only after the batch transaction commits.
+// AcknowledgedEventIDs includes both newly inserted and already-present events.
+type ObservationBatchResult struct {
+	AcknowledgedEventIDs []string        `json:"acknowledged_event_ids"`
+	RejectedEvents       []RejectedEvent `json:"rejected_events"`
+}
+
 // -- store plumbing ---------------------------------------------------------
 
-// OfferStore owns the ge_offers table (and its notified_fills sidecar,
-// used by the not-yet-ported desktop-notification dedup) in journal.db.
+// OfferStore owns ge_offers, its append-only ge_offer_observations children,
+// and the notified_fills sidecar used by the not-yet-ported desktop-
+// notification dedup in journal.db.
 type OfferStore struct {
 	db *sql.DB
 }
@@ -178,7 +218,16 @@ func (s *OfferStore) UpsertOffers(records []OfferRecord, importedAt int64) (int,
 		return 0, fmt.Errorf("offers: begin upsert tx: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
+	if err := upsertOffersTx(tx, records, importedAt); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("offers: commit upsert tx: %w", err)
+	}
+	return len(records), nil
+}
 
+func upsertOffersTx(tx *sql.Tx, records []OfferRecord, importedAt int64) error {
 	stmt, err := tx.Prepare(`INSERT INTO ge_offers
 		(uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,
 		 slot, state, completed_at_ms, posted_at_ms, imported_at, spent)
@@ -201,7 +250,7 @@ func (s *OfferStore) UpsertOffers(records []OfferRecord, importedAt int64) (int,
 		   >= (CASE WHEN ge_offers.state ` + openStateSQL + ` THEN 0 ELSE 1 END,
 		       ge_offers.qty_filled)`)
 	if err != nil {
-		return 0, fmt.Errorf("offers: prepare upsert: %w", err)
+		return fmt.Errorf("offers: prepare upsert: %w", err)
 	}
 	defer stmt.Close()
 
@@ -210,13 +259,282 @@ func (s *OfferStore) UpsertOffers(records []OfferRecord, importedAt int64) (int,
 			o.UUID, o.ItemID, o.ItemName, boolToInt(o.IsBuy), o.Price, o.QtyFilled,
 			o.QtyTotal, o.Slot, o.State, o.CompletedAtMs, o.PostedAtMs, importedAt, o.Spent,
 		); err != nil {
-			return 0, fmt.Errorf("offers: upsert uuid=%s: %w", o.UUID, err)
+			return fmt.Errorf("offers: upsert uuid=%s: %w", o.UUID, err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("offers: commit upsert tx: %w", err)
+	return nil
+}
+
+var validObservationKinds = map[string]bool{
+	"posted":      true,
+	"fill_change": true,
+	"snapshot":    true,
+	"terminal":    true,
+}
+
+type observationPoint struct {
+	seq        int64
+	observedAt int64
+	qtyFilled  int64
+	eventID    string
+}
+
+type observationDisposition struct {
+	acknowledged bool
+	reason       string
+}
+
+// UpsertObservationBatch writes current parent offers first, validates every
+// previously unseen observation against the resulting parent rows and its
+// sequence neighbors, and inserts the valid subset in the same transaction.
+// The returned acknowledgements are safe for a durable outbox to remove: this
+// method does not return a result until Commit succeeds. An existing event_id
+// is acknowledged without being rewritten, even if a newer parent snapshot
+// now differs from the historical observation.
+func (s *OfferStore) UpsertObservationBatch(
+	parents []OfferRecord,
+	observations []ObservationRecord,
+	importedAt int64,
+) (ObservationBatchResult, error) {
+	result := ObservationBatchResult{
+		AcknowledgedEventIDs: []string{},
+		RejectedEvents:       []RejectedEvent{},
 	}
-	return len(records), nil
+	tx, err := s.db.Begin()
+	if err != nil {
+		return result, fmt.Errorf("offers: begin observation batch tx: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+
+	if err := upsertOffersTx(tx, parents, importedAt); err != nil {
+		return result, err
+	}
+
+	dispositions := make(map[string]observationDisposition, len(observations))
+	firstByID := make(map[string]ObservationRecord, len(observations))
+	groups := make(map[string][]ObservationRecord)
+	for _, observation := range observations {
+		if strings.TrimSpace(observation.EventID) == "" {
+			result.RejectedEvents = append(result.RejectedEvents, RejectedEvent{
+				EventID: observation.EventID,
+				Reason:  "event_id is required",
+			})
+			continue
+		}
+		if _, duplicate := firstByID[observation.EventID]; duplicate {
+			continue
+		}
+		firstByID[observation.EventID] = observation
+
+		var existing int
+		err := tx.QueryRow(`SELECT 1 FROM ge_offer_observations WHERE event_id=?`, observation.EventID).Scan(&existing)
+		if err == nil {
+			dispositions[observation.EventID] = observationDisposition{acknowledged: true}
+			continue
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return result, fmt.Errorf("offers: inspect observation event_id=%s: %w", observation.EventID, err)
+		}
+
+		if reason := validateObservationShape(observation); reason != "" {
+			dispositions[observation.EventID] = observationDisposition{reason: reason}
+			continue
+		}
+		groups[observation.OfferUUID] = append(groups[observation.OfferUUID], observation)
+	}
+
+	valid := make([]ObservationRecord, 0, len(observations))
+	for offerUUID, pending := range groups {
+		var qtyTotal int64
+		if err := tx.QueryRow(`SELECT qty_total FROM ge_offers WHERE uuid=?`, offerUUID).Scan(&qtyTotal); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				for _, observation := range pending {
+					dispositions[observation.EventID] = observationDisposition{
+						reason: fmt.Sprintf("parent offer %q does not exist", offerUUID),
+					}
+				}
+				continue
+			}
+			return result, fmt.Errorf("offers: load parent offer_uuid=%s: %w", offerUUID, err)
+		}
+
+		history, err := observationHistoryTx(tx, offerUUID)
+		if err != nil {
+			return result, err
+		}
+		sort.SliceStable(pending, func(i, j int) bool {
+			if pending[i].OfferSeq != pending[j].OfferSeq {
+				return pending[i].OfferSeq < pending[j].OfferSeq
+			}
+			return pending[i].EventID < pending[j].EventID
+		})
+
+		for _, observation := range pending {
+			if observation.QtyFilled > qtyTotal {
+				dispositions[observation.EventID] = observationDisposition{
+					reason: fmt.Sprintf("qty_filled %d exceeds parent qty_total %d", observation.QtyFilled, qtyTotal),
+				}
+				continue
+			}
+
+			pos := sort.Search(len(history), func(i int) bool { return history[i].seq >= observation.OfferSeq })
+			if pos < len(history) && history[pos].seq == observation.OfferSeq {
+				dispositions[observation.EventID] = observationDisposition{
+					reason: fmt.Sprintf("offer_seq %d already belongs to event_id %q", observation.OfferSeq, history[pos].eventID),
+				}
+				continue
+			}
+			if pos > 0 && observation.QtyFilled < history[pos-1].qtyFilled {
+				dispositions[observation.EventID] = observationDisposition{
+					reason: fmt.Sprintf("qty_filled decreases below %d at offer_seq %d", history[pos-1].qtyFilled, history[pos-1].seq),
+				}
+				continue
+			}
+			if pos < len(history) && observation.QtyFilled > history[pos].qtyFilled {
+				dispositions[observation.EventID] = observationDisposition{
+					reason: fmt.Sprintf("qty_filled exceeds later value %d at offer_seq %d", history[pos].qtyFilled, history[pos].seq),
+				}
+				continue
+			}
+			if pos > 0 && observation.ObservedAtMs < history[pos-1].observedAt {
+				dispositions[observation.EventID] = observationDisposition{
+					reason: fmt.Sprintf("observed_at_ms moves backward from %d at offer_seq %d", history[pos-1].observedAt, history[pos-1].seq),
+				}
+				continue
+			}
+			if pos < len(history) && observation.ObservedAtMs > history[pos].observedAt {
+				dispositions[observation.EventID] = observationDisposition{
+					reason: fmt.Sprintf("observed_at_ms exceeds later value %d at offer_seq %d", history[pos].observedAt, history[pos].seq),
+				}
+				continue
+			}
+
+			history = append(history, observationPoint{})
+			copy(history[pos+1:], history[pos:])
+			history[pos] = observationPoint{
+				seq:        observation.OfferSeq,
+				observedAt: observation.ObservedAtMs,
+				qtyFilled:  observation.QtyFilled,
+				eventID:    observation.EventID,
+			}
+			valid = append(valid, observation)
+			dispositions[observation.EventID] = observationDisposition{acknowledged: true}
+		}
+	}
+
+	stmt, err := tx.Prepare(`INSERT INTO ge_offer_observations
+		(event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, imported_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return result, fmt.Errorf("offers: prepare observation insert: %w", err)
+	}
+	defer stmt.Close()
+	for _, observation := range valid {
+		if _, err := stmt.Exec(
+			observation.EventID, observation.OfferUUID, observation.OfferSeq,
+			observation.ObservedAtMs, observation.QtyFilled, observation.Spent,
+			observation.State, observation.Kind, importedAt,
+		); err != nil {
+			return result, fmt.Errorf("offers: insert observation event_id=%s: %w", observation.EventID, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return result, fmt.Errorf("offers: commit observation batch tx: %w", err)
+	}
+
+	emitted := make(map[string]bool, len(dispositions))
+	for _, observation := range observations {
+		if strings.TrimSpace(observation.EventID) == "" || emitted[observation.EventID] {
+			continue
+		}
+		emitted[observation.EventID] = true
+		disposition := dispositions[observation.EventID]
+		if disposition.acknowledged {
+			result.AcknowledgedEventIDs = append(result.AcknowledgedEventIDs, observation.EventID)
+		} else {
+			result.RejectedEvents = append(result.RejectedEvents, RejectedEvent{
+				EventID: observation.EventID,
+				Reason:  disposition.reason,
+			})
+		}
+	}
+	return result, nil
+}
+
+func validateObservationShape(observation ObservationRecord) string {
+	if strings.TrimSpace(observation.OfferUUID) == "" {
+		return "offer_uuid is required"
+	}
+	if observation.OfferSeq < 0 {
+		return "offer_seq must be non-negative"
+	}
+	if observation.ObservedAtMs < 0 {
+		return "observed_at_ms must be non-negative"
+	}
+	if observation.QtyFilled < 0 {
+		return "qty_filled must be non-negative"
+	}
+	if observation.Spent != nil && *observation.Spent < 0 {
+		return "spent must be non-negative when present"
+	}
+	if strings.TrimSpace(observation.State) == "" {
+		return "state is required"
+	}
+	if !validObservationKinds[observation.Kind] {
+		return "kind must be posted, fill_change, snapshot, or terminal"
+	}
+	return ""
+}
+
+func observationHistoryTx(tx *sql.Tx, offerUUID string) ([]observationPoint, error) {
+	rows, err := tx.Query(`SELECT offer_seq, observed_at_ms, qty_filled, event_id
+		FROM ge_offer_observations WHERE offer_uuid=? ORDER BY offer_seq`, offerUUID)
+	if err != nil {
+		return nil, fmt.Errorf("offers: load observation history offer_uuid=%s: %w", offerUUID, err)
+	}
+	defer rows.Close()
+	var history []observationPoint
+	for rows.Next() {
+		var point observationPoint
+		if err := rows.Scan(&point.seq, &point.observedAt, &point.qtyFilled, &point.eventID); err != nil {
+			return nil, fmt.Errorf("offers: scan observation history offer_uuid=%s: %w", offerUUID, err)
+		}
+		history = append(history, point)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("offers: read observation history offer_uuid=%s: %w", offerUUID, err)
+	}
+	return history, nil
+}
+
+// ObservationsForOffer returns one offer's immutable observations ordered by
+// client time and then sequence, matching the v6 reconstruction index.
+func (s *OfferStore) ObservationsForOffer(offerUUID string) ([]ObservationRow, error) {
+	rows, err := s.db.Query(`SELECT event_id, offer_uuid, offer_seq, observed_at_ms,
+		qty_filled, spent, state, kind, imported_at
+		FROM ge_offer_observations WHERE offer_uuid=?
+		ORDER BY observed_at_ms, offer_seq`, offerUUID)
+	if err != nil {
+		return nil, fmt.Errorf("offers: observations for offer_uuid=%s: %w", offerUUID, err)
+	}
+	defer rows.Close()
+	var observations []ObservationRow
+	for rows.Next() {
+		var observation ObservationRow
+		if err := rows.Scan(
+			&observation.EventID, &observation.OfferUUID, &observation.OfferSeq,
+			&observation.ObservedAtMs, &observation.QtyFilled, &observation.Spent,
+			&observation.State, &observation.Kind, &observation.ImportedAt,
+		); err != nil {
+			return nil, fmt.Errorf("offers: scan observation offer_uuid=%s: %w", offerUUID, err)
+		}
+		observations = append(observations, observation)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("offers: read observations offer_uuid=%s: %w", offerUUID, err)
+	}
+	return observations, nil
 }
 
 const offerColumns = `uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,

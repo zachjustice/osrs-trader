@@ -102,6 +102,82 @@ func TestOffersPush(t *testing.T) {
 	})
 }
 
+// TestOfferObservationsBatch exercises the v6 durable-outbox endpoint through
+// a real flip web process. Parent rows for two offers and the valid subset of
+// their observations commit together; a whole-batch retry returns the same
+// acknowledgements without adding rows, while the legacy offer list remains
+// the same current-state shape.
+func TestOfferObservationsBatch(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	srv := w.StartServer(t, fw.BaseURL(), 1787273002.0, "--plugin-file", w.Path("no-such-plugin.json"))
+
+	payload := map[string]any{
+		"batch_id":   "outbox-batch-1",
+		"sent_at_ms": int64(1787273001000),
+		"offers": []map[string]any{
+			{"uuid": "observed-buy", "item_id": 561, "item_name": "Nature rune", "is_buy": true, "price": 145, "qty_filled": 25, "qty_total": 100, "slot": 0, "state": "BUYING", "posted_at_ms": 1787272000000},
+			{"uuid": "observed-sell", "item_id": 554, "item_name": "Fire rune", "is_buy": false, "price": 6, "qty_filled": 50, "qty_total": 50, "slot": 1, "state": "SOLD", "posted_at_ms": 1787271000000, "completed_at_ms": 1787273000000, "spent": 300},
+		},
+		"observations": []map[string]any{
+			{"event_id": "buy-posted", "offer_uuid": "observed-buy", "offer_seq": 0, "observed_at_ms": 1787272000000, "qty_filled": 0, "state": "BUYING", "kind": "posted"},
+			{"event_id": "buy-partial", "offer_uuid": "observed-buy", "offer_seq": 1, "observed_at_ms": 1787272500000, "qty_filled": 25, "spent": 3500, "state": "BUYING", "kind": "fill_change"},
+			{"event_id": "sell-terminal", "offer_uuid": "observed-sell", "offer_seq": 3, "observed_at_ms": 1787273000000, "qty_filled": 50, "spent": 300, "state": "SOLD", "kind": "terminal"},
+			{"event_id": "invalid-over-total", "offer_uuid": "observed-buy", "offer_seq": 2, "observed_at_ms": 1787273000000, "qty_filled": 101, "state": "BUYING", "kind": "fill_change"},
+		},
+	}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		status, body, err := srv.PostJSON("/api/offer-observations", payload)
+		if err != nil || status != 200 {
+			t.Fatalf("attempt %d: status=%d err=%v body=%s", attempt, status, err, body)
+		}
+		got := decodeJSON[map[string]any](t, body)
+		if got["batch_id"] != "outbox-batch-1" {
+			t.Errorf("attempt %d batch_id=%v", attempt, got["batch_id"])
+		}
+		acknowledged := got["acknowledged_event_ids"].([]any)
+		if len(acknowledged) != 3 || acknowledged[0] != "buy-posted" ||
+			acknowledged[1] != "buy-partial" || acknowledged[2] != "sell-terminal" {
+			t.Errorf("attempt %d acknowledged=%v", attempt, acknowledged)
+		}
+		rejected := got["rejected_events"].([]any)
+		if len(rejected) != 1 || rejected[0].(map[string]any)["event_id"] != "invalid-over-total" {
+			t.Errorf("attempt %d rejected=%v", attempt, rejected)
+		}
+	}
+
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	defer db.Close()
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM ge_offer_observations`).Scan(&count); err != nil {
+		t.Fatalf("count observations: %v", err)
+	}
+	if count != 3 {
+		t.Errorf("observation rows=%d after whole-batch retry, want 3", count)
+	}
+	var qty, spent, importedAt int64
+	if err := db.QueryRow(`SELECT qty_filled, spent, imported_at FROM ge_offer_observations
+		WHERE event_id='buy-partial'`).Scan(&qty, &spent, &importedAt); err != nil {
+		t.Fatalf("read buy-partial: %v", err)
+	}
+	if qty != 25 || spent != 3500 || importedAt != 1787273002 {
+		t.Errorf("buy-partial row=(qty=%d spent=%d imported=%d)", qty, spent, importedAt)
+	}
+
+	status, body, err := srv.GetJSON("/api/offers")
+	if err != nil || status != 200 {
+		t.Fatalf("GET /api/offers: status=%d err=%v body=%s", status, err, body)
+	}
+	legacyRows := decodeJSON[[]map[string]any](t, body)
+	if len(legacyRows) != 2 {
+		t.Fatalf("legacy offer list=%+v", legacyRows)
+	}
+	if _, leaked := legacyRows[0]["observations"]; leaked {
+		t.Errorf("GET /api/offers shape changed to include observations: %+v", legacyRows[0])
+	}
+}
+
 // TestPushedOfferSurvivesAStaleSnapshotImport is the end-to-end shape of
 // the reason POST /api/offers exists at all.
 //

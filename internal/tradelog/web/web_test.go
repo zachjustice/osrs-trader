@@ -223,6 +223,92 @@ func TestPushAndGetOffers(t *testing.T) {
 	}
 }
 
+// TestOfferObservationBatchAPI pins the durable-outbox contract over the HTTP
+// boundary: normalized parents and several offers share one transaction, only
+// committed/already-present IDs are acknowledged, malformed events are named,
+// and retrying a response-lost batch neither duplicates nor rewrites history.
+func TestOfferObservationBatchAPI(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	payload := map[string]any{
+		"batch_id":   "batch-1",
+		"sent_at_ms": int64(5_000),
+		"offers": []map[string]any{
+			{"uuid": "offer-a", "item_id": 561, "item_name": "Nature rune", "is_buy": true, "price": 145, "qty_filled": 40, "qty_total": 100, "slot": 0, "state": "BUYING", "posted_at_ms": 1_000},
+			{"uuid": "offer-b", "item_id": 554, "item_name": "Fire rune", "is_buy": false, "price": 6, "qty_filled": 50, "qty_total": 50, "slot": 1, "state": "SOLD", "completed_at_ms": 4_000, "posted_at_ms": 1_500, "spent": 300},
+		},
+		"observations": []map[string]any{
+			{"event_id": "event-a", "offer_uuid": "offer-a", "offer_seq": 0, "observed_at_ms": 1_000, "qty_filled": 0, "state": "BUYING", "kind": "posted"},
+			{"event_id": "event-b", "offer_uuid": "offer-b", "offer_seq": 2, "observed_at_ms": 4_000, "qty_filled": 50, "spent": 300, "state": "SOLD", "kind": "terminal"},
+			{"event_id": "too-many", "offer_uuid": "offer-a", "offer_seq": 1, "observed_at_ms": 2_000, "qty_filled": 101, "state": "BUYING", "kind": "fill_change"},
+			{"event_id": "wrong-type", "offer_uuid": "offer-a", "offer_seq": 2, "observed_at_ms": 3_000, "qty_filled": "forty", "state": "BUYING", "kind": "fill_change"},
+		},
+	}
+	body, _ := json.Marshal(payload)
+	post := func() map[string]any {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/offer-observations", newBodyReader(body)))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+		}
+		return decode[map[string]any](t, rr.Body.Bytes())
+	}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		got := post()
+		if got["batch_id"] != "batch-1" {
+			t.Errorf("attempt %d batch_id=%v", attempt, got["batch_id"])
+		}
+		acknowledged := got["acknowledged_event_ids"].([]any)
+		if len(acknowledged) != 2 || acknowledged[0] != "event-a" || acknowledged[1] != "event-b" {
+			t.Errorf("attempt %d acknowledged=%v, want [event-a event-b]", attempt, acknowledged)
+		}
+		rejected := got["rejected_events"].([]any)
+		if len(rejected) != 2 || rejected[0].(map[string]any)["event_id"] != "wrong-type" ||
+			rejected[1].(map[string]any)["event_id"] != "too-many" {
+			t.Errorf("attempt %d rejected=%v, want wrong-type and too-many", attempt, rejected)
+		}
+	}
+
+	j := openJournal(t, s.journalPath)
+	store := offers.NewOfferStore(j)
+	aRows, err := store.ObservationsForOffer("offer-a")
+	if err != nil || len(aRows) != 1 || aRows[0].EventID != "event-a" {
+		t.Fatalf("offer-a committed observations=%+v err=%v", aRows, err)
+	}
+	bRows, err := store.ObservationsForOffer("offer-b")
+	if err != nil || len(bRows) != 1 || bRows[0].EventID != "event-b" || bRows[0].Spent == nil || *bRows[0].Spent != 300 {
+		t.Fatalf("offer-b committed observations=%+v err=%v", bRows, err)
+	}
+
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/offers", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/offers status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	rows := decode[[]map[string]any](t, rr.Body.Bytes())
+	if len(rows) != 2 {
+		t.Fatalf("normalized parent offers were not upserted before observations: %+v", rows)
+	}
+}
+
+func TestOfferObservationBatchRejectsUnparseableEnvelopeWithoutAcknowledgements(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(
+		http.MethodPost,
+		"/api/offer-observations",
+		newBodyReader([]byte(`{"batch_id":"broken","observations":[`)),
+	))
+	if rr.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status=%d, want 422; body=%s", rr.Code, rr.Body.String())
+	}
+	got := decode[map[string]any](t, rr.Body.Bytes())
+	if _, present := got["acknowledged_event_ids"]; present {
+		t.Errorf("unparseable envelope returned acknowledgements: %v", got)
+	}
+}
+
 // -- POST /api/decisions ------------------------------------------------
 
 // decisionBody builds a well-formed POST /api/decisions payload.
@@ -525,6 +611,7 @@ func TestWriteEndpointsCapBodySize(t *testing.T) {
 
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodPost, "/api/offers"},
+		{http.MethodPost, "/api/offer-observations"},
 		{http.MethodPut, "/api/overrides/some-uuid"},
 		{http.MethodPost, "/api/decisions"},
 	} {

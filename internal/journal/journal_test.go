@@ -1108,3 +1108,167 @@ func TestMigrationV4ToV5AddsDecisionIDWithoutDataLoss(t *testing.T) {
 		t.Fatalf("expected both decisions to survive a close/reopen, got %d: %+v", len(got2), got2)
 	}
 }
+
+// TestMigrationV5ToV6AddsOfferObservationsWithoutDataLoss pins the additive
+// v5->v6 migration against a hand-built pre-observation database. The parent
+// offer is checked field-for-field after Open so creating the child ledger can
+// never silently rewrite the irreplaceable current-state record.
+func TestMigrationV5ToV6AddsOfferObservationsWithoutDataLoss(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "journal.db")
+	seed, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open for seeding: %v", err)
+	}
+	const v5Schema = `
+	CREATE TABLE runs (
+	    run_id      INTEGER PRIMARY KEY,
+	    git_sha     TEXT NOT NULL,
+	    semantics   INTEGER NOT NULL,
+	    config_json TEXT NOT NULL
+	);
+	CREATE TABLE suggestions (
+	    run_id        INTEGER NOT NULL REFERENCES runs(run_id),
+	    item_id       INTEGER NOT NULL,
+	    name          TEXT NOT NULL,
+	    buy_price     INTEGER NOT NULL,
+	    sell_price    INTEGER NOT NULL,
+	    qty           INTEGER NOT NULL,
+	    net_unit      REAL NOT NULL,
+	    e_profit      REAL NOT NULL,
+	    p_buy         REAL NOT NULL,
+	    p_sell        REAL NOT NULL,
+	    p_buy_lcb     REAL,
+	    p_sell_lcb    REAL,
+	    ess_buy       REAL,
+	    ess_sell      REAL,
+	    q             REAL NOT NULL,
+	    horizon_hours REAL NOT NULL,
+	    sell_window_hours REAL,
+	    expected_hold_h   REAL,
+	    expected_buy_wait_h REAL,
+	    PRIMARY KEY (run_id, item_id)
+	) WITHOUT ROWID;
+	CREATE TABLE decisions (
+	    decided_at  INTEGER NOT NULL,
+	    run_id      INTEGER NOT NULL REFERENCES runs(run_id),
+	    item_id     INTEGER NOT NULL,
+	    action      TEXT NOT NULL CHECK (action IN ('accept', 'skip')),
+	    buy         INTEGER NOT NULL,
+	    sell        INTEGER NOT NULL,
+	    qty         INTEGER NOT NULL,
+	    net_unit    REAL NOT NULL,
+	    offer_uuid  TEXT,
+	    decision_id TEXT
+	);
+	CREATE TABLE ge_offers (
+	    uuid              TEXT PRIMARY KEY,
+	    item_id           INTEGER NOT NULL,
+	    item_name         TEXT NOT NULL,
+	    is_buy            INTEGER NOT NULL,
+	    price             INTEGER NOT NULL,
+	    qty_filled        INTEGER NOT NULL,
+	    qty_total         INTEGER NOT NULL,
+	    slot              INTEGER,
+	    state             TEXT NOT NULL,
+	    completed_at_ms   INTEGER,
+	    posted_at_ms      INTEGER,
+	    imported_at       INTEGER NOT NULL,
+	    spent             INTEGER
+	) WITHOUT ROWID;
+	CREATE TABLE flip_overrides (
+	    uuid        TEXT PRIMARY KEY,
+	    override    TEXT NOT NULL CHECK (override IN ('not_flip', 'force_flip')),
+	    updated_at  INTEGER NOT NULL
+	) WITHOUT ROWID;
+	CREATE TABLE notified_fills (
+	    uuid          TEXT PRIMARY KEY,
+	    notified_at   INTEGER NOT NULL
+	) WITHOUT ROWID;`
+	if _, err := seed.Exec(v5Schema); err != nil {
+		t.Fatalf("create v5 schema: %v", err)
+	}
+	if _, err := seed.Exec(`INSERT INTO ge_offers
+		(uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, slot,
+		 state, completed_at_ms, posted_at_ms, imported_at, spent)
+		VALUES ('v5-offer', 561, 'Nature rune', 1, 145, 37, 100, 4,
+		        'CANCELLED_BUY', 1700000100000, 1700000000000, 1700000200, 5365)`); err != nil {
+		t.Fatalf("seed v5 offer: %v", err)
+	}
+	if _, err := seed.Exec("PRAGMA user_version = 5"); err != nil {
+		t.Fatalf("stamp user_version=5: %v", err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatalf("close seed database: %v", err)
+	}
+
+	j, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open on v5 database: %v", err)
+	}
+	defer j.Close()
+
+	var version int
+	if err := j.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatalf("read user_version: %v", err)
+	}
+	if version != SchemaVersion {
+		t.Errorf("user_version = %d, want %d", version, SchemaVersion)
+	}
+
+	var uuid, name, state string
+	var itemID, isBuy, price, qtyFilled, qtyTotal, slot, completed, posted, imported, spent int64
+	if err := j.db.QueryRow(`SELECT uuid, item_id, item_name, is_buy, price,
+		qty_filled, qty_total, slot, state, completed_at_ms, posted_at_ms,
+		imported_at, spent FROM ge_offers WHERE uuid='v5-offer'`).Scan(
+		&uuid, &itemID, &name, &isBuy, &price, &qtyFilled, &qtyTotal, &slot,
+		&state, &completed, &posted, &imported, &spent,
+	); err != nil {
+		t.Fatalf("read preserved offer: %v", err)
+	}
+	if uuid != "v5-offer" || itemID != 561 || name != "Nature rune" || isBuy != 1 ||
+		price != 145 || qtyFilled != 37 || qtyTotal != 100 || slot != 4 ||
+		state != "CANCELLED_BUY" || completed != 1700000100000 ||
+		posted != 1700000000000 || imported != 1700000200 || spent != 5365 {
+		t.Errorf("v5 offer changed during migration: uuid=%q item=%d name=%q buy=%d price=%d filled=%d total=%d slot=%d state=%q completed=%d posted=%d imported=%d spent=%d",
+			uuid, itemID, name, isBuy, price, qtyFilled, qtyTotal, slot, state, completed, posted, imported, spent)
+	}
+
+	if _, err := j.db.Exec(`INSERT INTO ge_offer_observations
+		(event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind, imported_at)
+		VALUES ('v6-event', 'v5-offer', 0, 1700000000000, 0, 'BUYING', 'posted', 1700000201)`); err != nil {
+		t.Fatalf("insert observation against preserved parent: %v", err)
+	}
+}
+
+// TestFreshSchemaCreatesObservationForeignKeyAndIndex pins the v6 physical
+// shape, including the one deliberate secondary index used to reconstruct an
+// offer's append-only history in observation-time order.
+func TestFreshSchemaCreatesObservationForeignKeyAndIndex(t *testing.T) {
+	j := newTestJournal(t)
+
+	var parentTable, parentColumn string
+	if err := j.db.QueryRow(`SELECT "table", "to" FROM pragma_foreign_key_list('ge_offer_observations')
+		WHERE "from"='offer_uuid'`).Scan(&parentTable, &parentColumn); err != nil {
+		t.Fatalf("inspect observation foreign key: %v", err)
+	}
+	if parentTable != "ge_offers" || parentColumn != "uuid" {
+		t.Errorf("offer_uuid foreign key = %s(%s), want ge_offers(uuid)", parentTable, parentColumn)
+	}
+
+	var indexCount int
+	if err := j.db.QueryRow(`SELECT count(*) FROM pragma_index_list('ge_offer_observations')
+		WHERE name='ge_offer_observations_offer_time'`).Scan(&indexCount); err != nil {
+		t.Fatalf("inspect observation index: %v", err)
+	}
+	if indexCount != 1 {
+		t.Errorf("reconstruction index count = %d, want 1", indexCount)
+	}
+
+	if _, err := j.db.Exec(`INSERT INTO ge_offer_observations
+		(event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind, imported_at)
+		VALUES ('orphan', 'missing-offer', 0, 1, 0, 'BUYING', 'posted', 1)`); err == nil {
+		t.Fatal("expected an orphan observation to fail its foreign key")
+	} else if !strings.Contains(strings.ToUpper(err.Error()), "FOREIGN KEY") {
+		t.Fatalf("expected foreign key error, got %v", err)
+	}
+}

@@ -132,6 +132,107 @@ definitions:
       tax:
         type: integer
     type: object
+  web.OfferObservationBatchRequestDoc:
+    properties:
+      batch_id:
+        type: string
+      observations:
+        items:
+          $ref: '#/definitions/web.OfferObservationDoc'
+        type: array
+      offers:
+        items:
+          $ref: '#/definitions/web.OfferObservationParentDoc'
+        type: array
+      sent_at_ms:
+        type: integer
+    required:
+    - batch_id
+    - observations
+    - offers
+    - sent_at_ms
+    type: object
+  web.OfferObservationBatchResponseDoc:
+    properties:
+      acknowledged_event_ids:
+        items:
+          type: string
+        type: array
+      batch_id:
+        type: string
+      rejected_events:
+        items:
+          $ref: '#/definitions/web.RejectedObservationDoc'
+        type: array
+    type: object
+  web.OfferObservationDoc:
+    properties:
+      event_id:
+        type: string
+      kind:
+        enum:
+        - posted
+        - fill_change
+        - snapshot
+        - terminal
+        type: string
+      observed_at_ms:
+        type: integer
+      offer_seq:
+        type: integer
+      offer_uuid:
+        type: string
+      qty_filled:
+        type: integer
+      spent:
+        type: integer
+      state:
+        type: string
+    required:
+    - event_id
+    - kind
+    - observed_at_ms
+    - offer_seq
+    - offer_uuid
+    - qty_filled
+    - state
+    type: object
+  web.OfferObservationParentDoc:
+    properties:
+      completed_at_ms:
+        type: integer
+      is_buy:
+        type: boolean
+      item_id:
+        type: integer
+      item_name:
+        type: string
+      posted_at_ms:
+        type: integer
+      price:
+        type: integer
+      qty_filled:
+        type: integer
+      qty_total:
+        type: integer
+      slot:
+        type: integer
+      spent:
+        type: integer
+      state:
+        type: string
+      uuid:
+        type: string
+    required:
+    - is_buy
+    - item_id
+    - item_name
+    - price
+    - qty_filled
+    - qty_total
+    - state
+    - uuid
+    type: object
   web.PushOffersResultDoc:
     properties:
       accepted:
@@ -177,6 +278,13 @@ definitions:
         type: number
       sell:
         type: integer
+    type: object
+  web.RejectedObservationDoc:
+    properties:
+      event_id:
+        type: string
+      reason:
+        type: string
     type: object
   web.SetOverrideRequestDoc:
     properties:
@@ -446,6 +554,39 @@ paths:
           schema:
             $ref: '#/definitions/web.ErrorDetail'
       summary: Get the last recorded buy price for an item
+      tags:
+      - offers
+  /api/offer-observations:
+    post:
+      consumes:
+      - application/json
+      description: Upserts normalized parent offers, then appends every valid observation
+        in one transaction. Already-present event IDs are acknowledged without rewriting
+        history; permanently invalid events are returned in rejected_events while
+        valid events commit.
+      parameters:
+      - description: Cross-offer observation batch
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.OfferObservationBatchRequestDoc'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.OfferObservationBatchResponseDoc'
+        "422":
+          description: unparseable or invalid batch envelope
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.ErrorDetail'
+      summary: Store a batch of raw GE offer observations
       tags:
       - offers
   /api/offers:
