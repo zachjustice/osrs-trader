@@ -205,10 +205,19 @@ func newBacktestCmd() *cobra.Command {
 		}
 
 		if trace {
+			// cycle= is still the RECOMMENDATION time. Under the persistent
+			// portfolio a trade no longer resolves inside that cycle, so the
+			// line also carries when its sell offer actually got a slot
+			// (sell_placed=0 means it never did), when the trade ended
+			// (terminal=0 means it was still live at the replay boundary),
+			// how many units were dumped at a covered terminal bid, how many
+			// are unresolved and therefore NOT in pnl, and the status that
+			// names which of those happened.
 			for _, tl := range res.Trace {
-				fmt.Printf("trace cycle=%d item=%d:%s buy=%d sell=%d bought=%d sold=%d pnl=%.0f net=%.0f flow=%.1f score=%.0f\n",
+				fmt.Printf("trace cycle=%d item=%d:%s buy=%d sell=%d bought=%d sold=%d pnl=%.0f net=%.0f flow=%.1f score=%.0f sell_placed=%d terminal=%d marked=%d unresolved=%d status=%s\n",
 					tl.CycleTS, tl.ItemID, tl.ItemName, tl.Buy, tl.Sell, tl.Bought, tl.Sold, tl.PnL,
-					tl.NetUnit, tl.FullFlow, tl.Score)
+					tl.NetUnit, tl.FullFlow, tl.Score,
+					tl.SellPlacedTS, tl.TerminalTS, tl.MarkedOut, tl.Unresolved, tl.Status)
 			}
 		}
 		if res.Admission != nil {
@@ -239,6 +248,20 @@ func newBacktestCmd() *cobra.Command {
 				extra = fmt.Sprintf("   (mean qty sold: %.0f%%)", res.MeanSellFrac*100)
 			}
 			fmt.Printf("Sell touch: predicted %.0f%%  realized %.0f%% given buy%s\n", res.PredSellTouch*100, res.RealSellTouch*100, extra)
+		}
+		// Total is not the whole story once offers persist across cycles:
+		// part of it was never sold at the quote, and part of the capital
+		// may still be on the board. Both are printed whenever they exist,
+		// so a reader is never handed a bare Total that quietly excludes
+		// inventory the replay never disposed of (PLAN.md section 6).
+		if res.MarkedOutUnits > 0 {
+			fmt.Printf("Marked out: %d units for %s (unrealized, already inside Total)\n",
+				res.MarkedOutUnits, fmtGP(res.MarkedOutPnL))
+		}
+		if b := res.Boundary; b != nil {
+			fmt.Printf("At boundary ts=%d: open buys %d, open sells %d, reserved %s, unsold inventory %d units at cost %s (NOT scored), free cash %s\n",
+				b.TS, b.OpenBuys, b.OpenSells, commaInt(b.ReservedGP),
+				b.InventoryUnits, commaInt(b.InventoryCostGP), commaInt(b.FreeCashGP))
 		}
 		fmt.Printf("Max window ts reached: %d\n", res.MaxWindowTS)
 		if len(res.Items) > 0 {

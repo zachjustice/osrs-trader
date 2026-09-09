@@ -1,0 +1,551 @@
+package backtest
+
+import (
+	"testing"
+
+	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/osrs-trader/internal/series"
+)
+
+// The three cases plans/test-backtest-persistent-resources.md calls its
+// "Critical tests", at the layer the cross-cycle resource policy actually
+// lives: replayState's event clock (replay_events.go). portfolio_test.go
+// already pins the same three boundaries on Portfolio's pure arithmetic;
+// these pin that the CLOCK reaches them -- that a commitment made at one
+// decision tick is still holding its slot and its gold at the next one, and
+// that a sell offer only ever gets a slot of its own.
+//
+// They drive replayState directly rather than replayOnGrid because
+// replayOnGrid's front half is evaluate.Evaluate, whose admission gates
+// would have to be satisfied by hand-built market data before any of this
+// file's behavior was reached at all. Feeding openTrade a literal Quote
+// tests the orchestration and nothing else. Every expected timestamp and
+// quantity below is derived by hand from the literal bucket tables and the
+// documented walk (estimators.ReplayFillRate = 0.10 of a bucket's volume,
+// floored to whole units), never by calling SimulateFlip inside an
+// assertion.
+//
+// The grid is two ticks 30 minutes apart with a 30-minute buy window and a
+// 30-minute sell window, so one cycle's offers reach into the next cycle's
+// tick, which is the whole point.
+
+const (
+	evT0        = int64(1_800_000_000) // 5m-aligned
+	evHalfHour  = int64(1800)
+	evItemA     = int64(90001)
+	evItemB     = int64(90002)
+	evBuyPrice  = 100
+	evSellPrice = 110
+	// GE tax on a 110 gp sale is int(110*0.02) = 2, so a unit sold at the
+	// quote credits 108 gp and earns 110-2-100 = 8 gp.
+	evNetUnit  = int64(108)
+	evUnitPnL  = 8.0
+	evOrderQty = 10
+)
+
+// evBucket is one literal 5-minute row at evT0+DT. A zero volume means that
+// side did not trade in that bucket at all.
+type evBucket struct {
+	DT     int64
+	Bid    float64
+	BidVol float64
+	Ask    float64
+	AskVol float64
+}
+
+func evRows(bs []evBucket) []series.Row {
+	out := make([]series.Row, 0, len(bs))
+	for _, b := range bs {
+		r := series.Row{Timestamp: evT0 + b.DT}
+		if b.BidVol > 0 {
+			bid, vol := b.Bid, b.BidVol
+			r.AvgLowPrice, r.LowPriceVolume = &bid, &vol
+		}
+		if b.AskVol > 0 {
+			ask, vol := b.Ask, b.AskVol
+			r.AvgHighPrice, r.HighPriceVolume = &ask, &vol
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func evItem(id int64, name string, bs []evBucket) itemSeries {
+	return itemSeries{
+		Meta:      evaluate.ItemMeta{ID: id, Name: name, Limit: 1000},
+		Buckets5m: evRows(bs),
+	}
+}
+
+func evCfg(gold int64, slots int) *config.Config {
+	return &config.Config{
+		AvailableGold:   gold,
+		NSlots:          slots,
+		HorizonHours:    0.5,
+		SellWindowHours: 0.5,
+	}
+}
+
+func evGrid() decisionGrid {
+	return decisionGrid{
+		CycleStarts: []int64{evT0, evT0 + evHalfHour},
+		LastStart:   evT0 + evHalfHour,
+	}
+}
+
+func evQuote() evaluate.Quote {
+	return evaluate.Quote{Buy: evBuyPrice, Sell: evSellPrice, Qty: evOrderQty}
+}
+
+// evFullBuy fills the whole 10-unit order in the first bucket after the
+// tick: 0.10 * 100 = 10 units at evT0+300, which is also the buy's
+// completion, so the buy offer closes there rather than at its deadline.
+var evFullBuy = []evBucket{{DT: 300, Bid: 100, BidVol: 100}}
+
+// evQuietAsks builds buckets whose ask never reaches the 110 offer: the
+// sell side is present but silent in each of them.
+func evQuietAsks(dts ...int64) []evBucket {
+	out := make([]evBucket, 0, len(dts))
+	for _, dt := range dts {
+		out = append(out, evBucket{DT: dt, Ask: 105, AskVol: 50})
+	}
+	return out
+}
+
+// TestReplayCycleOneCommitmentBlocksCycleTwo is the plan's first critical
+// case: one slot, gold for exactly one order, and a cycle-one trade still
+// live at cycle two.
+//
+// Note which leg is still live. A buy offer's deadline is exactly one
+// horizon after its own tick, and the decision grid steps by that same
+// horizon, so a buy offer ALWAYS closes on the next tick -- and
+// drainThrough applies that close before the tick allocates. The commitment
+// that actually survives a tick under this policy is the sell offer (plus
+// the gold sunk into the inventory it is trying to clear), which is what
+// this case pins: at evT0+1800 the only slot holds a sell placed at
+// evT0+300, free cash is zero because all of it is in unsold inventory, and
+// the cycle-two candidate is not opened.
+func TestReplayCycleOneCommitmentBlocksCycleTwo(t *testing.T) {
+	// Buy fills 10 at +300 and completes; the ask does not reach 110 until
+	// +2100, which is the sell offer's own deadline (placed +300, 30-minute
+	// window), so the sell is still open across the +1800 tick.
+	a := evItem(evItemA, "A", append(append([]evBucket{}, evFullBuy...),
+		append(evQuietAsks(600, 900, 1200, 1500, 1800),
+			evBucket{DT: 2100, Ask: 110, AskVol: 100})...))
+	b := evItem(evItemB, "B", []evBucket{
+		{DT: 2100, Bid: 100, BidVol: 100},
+		{DT: 2400, Ask: 110, AskVol: 100},
+	})
+
+	r := newReplayState(evCfg(1000, 1), evGrid())
+	if got, want := r.boundaryTS, evT0+3*evHalfHour; got != want {
+		t.Fatalf("boundary: got %d, want %d", got, want)
+	}
+	if err := r.openTrade(evT0, &a, evQuote()); err != nil {
+		t.Fatalf("cycle one openTrade: %v", err)
+	}
+
+	// Cycle two's tick: every event at or before it is applied first.
+	if err := r.drainThrough(evT0 + evHalfHour); err != nil {
+		t.Fatalf("drain to cycle two: %v", err)
+	}
+	if got := r.pf.FreeSlots(); got != 0 {
+		t.Errorf("free slots at cycle two: got %d, want 0", got)
+	}
+	if got := r.pf.FreeCash(); got != 0 {
+		t.Errorf("free cash at cycle two: got %d, want 0 (all of it is in unsold inventory)", got)
+	}
+	if got := r.pf.ReservedCash(); got != 0 {
+		t.Errorf("reserved cash at cycle two: got %d, want 0 (the buy filled in full, nothing was refunded)", got)
+	}
+	if buys := r.pf.OpenBuyOffers(); len(buys) != 0 {
+		t.Errorf("open buys at cycle two: got %d, want 0", len(buys))
+	}
+	sells := r.pf.OpenSellOffers()
+	if len(sells) != 1 {
+		t.Fatalf("open sells at cycle two: got %d, want 1", len(sells))
+	}
+	if sells[0].SlotID != 0 || sells[0].ItemID != evItemA || sells[0].Qty != evOrderQty {
+		t.Errorf("open sell: got %+v, want slot 0 / item %d / qty %d", sells[0], evItemA, evOrderQty)
+	}
+	if got, want := sells[0].PlacedTS, evT0+300; got != want {
+		t.Errorf("sell placed: got %d, want %d (the buy's own fill bucket)", got, want)
+	}
+	if got, want := sells[0].DeadlineTS, evT0+2100; got != want {
+		t.Errorf("sell deadline: got %d, want %d (30 minutes from PLACEMENT)", got, want)
+	}
+
+	// The cycle-two candidate is otherwise perfectly valid and is still not
+	// opened: no slot, no cash. "No second trace line" is exactly this --
+	// replayOnGrid builds one trace line per entry in r.trades.
+	if err := r.openTrade(evT0+evHalfHour, &b, evQuote()); err != nil {
+		t.Fatalf("cycle two openTrade: %v", err)
+	}
+	if got := len(r.trades); got != 1 {
+		t.Fatalf("trades after cycle two: got %d, want 1 (no second trace line)", got)
+	}
+
+	if err := r.drainThrough(r.boundaryTS); err != nil {
+		t.Fatalf("drain to boundary: %v", err)
+	}
+	tr := r.trades[0]
+	if tr.bought != evOrderQty || tr.sold != evOrderQty {
+		t.Errorf("cycle-one trade: bought %d sold %d, want %d/%d", tr.bought, tr.sold, evOrderQty, evOrderQty)
+	}
+	if got, want := tr.terminalTS, evT0+2100; got != want {
+		t.Errorf("terminal ts: got %d, want %d", got, want)
+	}
+	if tr.status != "sold" {
+		t.Errorf("status: got %q, want \"sold\"", tr.status)
+	}
+	if got, want := tr.pnl, float64(evOrderQty)*evUnitPnL; got != want {
+		t.Errorf("pnl: got %v, want %v", got, want)
+	}
+	if got, want := r.pf.FreeCash(), int64(evOrderQty)*evNetUnit; got != want {
+		t.Errorf("free cash at boundary: got %d, want %d", got, want)
+	}
+	if bs := r.closeBoundary(); bs != nil {
+		t.Errorf("boundary state: got %+v, want nil (everything closed)", bs)
+	}
+}
+
+// TestReplayTerminalRoundTripReleasesForCycleTwo is the complementary case:
+// identical setup, but the round trip goes terminal BEFORE cycle two, so the
+// slot and the sale proceeds are available and the second candidate is
+// opened. This is a materially different edge from the one above -- it
+// exercises release rather than reservation.
+func TestReplayTerminalRoundTripReleasesForCycleTwo(t *testing.T) {
+	// Same buy, but the ask reaches 110 at +600, inside the sell offer's
+	// window, so the whole round trip is over well before the +1800 tick.
+	a := evItem(evItemA, "A", append(append([]evBucket{}, evFullBuy...),
+		evBucket{DT: 600, Ask: 110, AskVol: 100}))
+	b := evItem(evItemB, "B", []evBucket{
+		{DT: 2100, Bid: 100, BidVol: 100},
+		{DT: 2400, Ask: 110, AskVol: 100},
+	})
+
+	r := newReplayState(evCfg(1000, 1), evGrid())
+	if err := r.openTrade(evT0, &a, evQuote()); err != nil {
+		t.Fatalf("cycle one openTrade: %v", err)
+	}
+	if err := r.drainThrough(evT0 + evHalfHour); err != nil {
+		t.Fatalf("drain to cycle two: %v", err)
+	}
+
+	if got, want := r.trades[0].terminalTS, evT0+600; got != want {
+		t.Fatalf("cycle-one terminal ts: got %d, want %d", got, want)
+	}
+	if got := r.pf.FreeSlots(); got != 1 {
+		t.Errorf("free slots at cycle two: got %d, want 1", got)
+	}
+	// 1000 gp went out at the buy, 10 units came back at 108 net.
+	if got, want := r.pf.FreeCash(), int64(evOrderQty)*evNetUnit; got != want {
+		t.Errorf("free cash at cycle two: got %d, want %d", got, want)
+	}
+
+	if err := r.openTrade(evT0+evHalfHour, &b, evQuote()); err != nil {
+		t.Fatalf("cycle two openTrade: %v", err)
+	}
+	if got := len(r.trades); got != 2 {
+		t.Fatalf("trades after cycle two: got %d, want 2 (the released slot was reused)", got)
+	}
+	if got := r.trades[1].buySlot; got != 0 {
+		t.Errorf("cycle-two buy slot: got %d, want 0 (the very slot cycle one gave back)", got)
+	}
+
+	if err := r.drainThrough(r.boundaryTS); err != nil {
+		t.Fatalf("drain to boundary: %v", err)
+	}
+	tr := r.trades[1]
+	if tr.bought != evOrderQty || tr.sold != evOrderQty {
+		t.Errorf("cycle-two trade: bought %d sold %d, want %d/%d", tr.bought, tr.sold, evOrderQty, evOrderQty)
+	}
+	if got, want := tr.sellPlacedTS, evT0+2100; got != want {
+		t.Errorf("cycle-two sell placed: got %d, want %d", got, want)
+	}
+	if got, want := tr.terminalTS, evT0+2400; got != want {
+		t.Errorf("cycle-two terminal ts: got %d, want %d", got, want)
+	}
+	// 1080 in, 1000 out on the second buy, 1080 back.
+	if got, want := r.pf.FreeCash(), int64(1160); got != want {
+		t.Errorf("free cash at boundary: got %d, want %d", got, want)
+	}
+}
+
+// TestReplayPartialBuySellNeedsItsOwnSlot is the plan's third case, and the
+// one that stops a portfolio passing the two above while still handing a
+// simultaneous buy and sell one physical slot for free. The market data is
+// identical in both subtests; only the slot count differs.
+//
+// The order is for 10 units and acquires 4 at evT0+300 (0.10 * 40), then the
+// bid moves away, so the buy offer stays open with 6 units unfilled until
+// its deadline at evT0+1800.
+func TestReplayPartialBuySellNeedsItsOwnSlot(t *testing.T) {
+	partial := []evBucket{
+		{DT: 300, Bid: 100, BidVol: 40}, // 0.10*40 = 4 units, order not filled
+		{DT: 600, Bid: 200, BidVol: 50, Ask: 110, AskVol: 100},
+		{DT: 900, Bid: 200, BidVol: 50},
+		{DT: 1200, Bid: 200, BidVol: 50},
+		{DT: 1500, Bid: 200, BidVol: 50},
+		{DT: 1800, Bid: 200, BidVol: 50},
+		{DT: 2100, Ask: 110, AskVol: 100},
+	}
+
+	t.Run("one slot: the sell waits for the buy's slot", func(t *testing.T) {
+		c := evItem(evItemA, "A", partial)
+		r := newReplayState(evCfg(1000, 1), evGrid())
+		if err := r.openTrade(evT0, &c, evQuote()); err != nil {
+			t.Fatalf("openTrade: %v", err)
+		}
+		if err := r.drainThrough(evT0 + 300); err != nil {
+			t.Fatalf("drain to first fill: %v", err)
+		}
+		// Four units are held, and the sell offer for them cannot start:
+		// the only slot is the still-open buy's, and a sell never borrows
+		// it.
+		if got := r.trades[0].bought; got != 4 {
+			t.Errorf("units acquired: got %d, want 4", got)
+		}
+		if got := len(r.pf.OpenBuyOffers()); got != 1 {
+			t.Errorf("open buys at +300: got %d, want 1", got)
+		}
+		if got := len(r.pf.OpenSellOffers()); got != 0 {
+			t.Errorf("open sells at +300: got %d, want 0 (no free slot)", got)
+		}
+		if r.trades[0].sellPlaced {
+			t.Error("sell offer was placed at +300 with no free slot")
+		}
+
+		// The buy hits its deadline at +1800 and hands its slot straight to
+		// the sell that has been waiting since +300.
+		if err := r.drainThrough(evT0 + evHalfHour); err != nil {
+			t.Fatalf("drain to buy deadline: %v", err)
+		}
+		tr := r.trades[0]
+		if !tr.sellPlaced {
+			t.Fatal("sell offer was not placed when the buy's slot freed")
+		}
+		if got, want := tr.sellPlacedTS, evT0+1800; got != want {
+			t.Errorf("sell placed: got %d, want %d (the buy's deadline, not its first fill)", got, want)
+		}
+		if got, want := tr.sellDeadline, evT0+3600; got != want {
+			t.Errorf("sell deadline: got %d, want %d (30 minutes from actual placement)", got, want)
+		}
+		if got := tr.sellSlot; got != 0 {
+			t.Errorf("sell slot: got %d, want 0 (the buy's own, now free)", got)
+		}
+		if got := len(r.pf.OpenBuyOffers()); got != 0 {
+			t.Errorf("open buys at +1800: got %d, want 0", got)
+		}
+		if got := len(r.pf.OpenSellOffers()); got != 1 {
+			t.Errorf("open sells at +1800: got %d, want 1", got)
+		}
+		// The 6 units the order never bought are refunded when the buy
+		// closes: 1000 reserved, 400 spent.
+		if got, want := r.pf.FreeCash(), int64(600); got != want {
+			t.Errorf("free cash at +1800: got %d, want %d", got, want)
+		}
+
+		if err := r.drainThrough(r.boundaryTS); err != nil {
+			t.Fatalf("drain to boundary: %v", err)
+		}
+		if got, want := tr.terminalTS, evT0+2100; got != want {
+			t.Errorf("terminal ts: got %d, want %d", got, want)
+		}
+		if tr.sold != 4 || tr.status != "sold" {
+			t.Errorf("outcome: sold %d status %q, want 4/\"sold\"", tr.sold, tr.status)
+		}
+		if got, want := r.pf.FreeCash(), int64(600)+4*evNetUnit; got != want {
+			t.Errorf("free cash at boundary: got %d, want %d", got, want)
+		}
+	})
+
+	t.Run("two slots: the sell starts immediately in the other one", func(t *testing.T) {
+		c := evItem(evItemA, "A", partial)
+		r := newReplayState(evCfg(1000, 2), evGrid())
+		if err := r.openTrade(evT0, &c, evQuote()); err != nil {
+			t.Fatalf("openTrade: %v", err)
+		}
+		if err := r.drainThrough(evT0 + 300); err != nil {
+			t.Fatalf("drain to first fill: %v", err)
+		}
+		tr := r.trades[0]
+		if !tr.sellPlaced {
+			t.Fatal("sell offer was not placed even though a second slot was idle")
+		}
+		if got, want := tr.sellPlacedTS, evT0+300; got != want {
+			t.Errorf("sell placed: got %d, want %d (the first partial fill)", got, want)
+		}
+		if got, want := tr.sellDeadline, evT0+2100; got != want {
+			t.Errorf("sell deadline: got %d, want %d", got, want)
+		}
+		if got := tr.sellSlot; got != 1 {
+			t.Errorf("sell slot: got %d, want 1 (its own; the buy keeps slot 0)", got)
+		}
+		buys, sells := r.pf.OpenBuyOffers(), r.pf.OpenSellOffers()
+		if len(buys) != 1 || len(sells) != 1 {
+			t.Fatalf("open offers at +300: got %d buys / %d sells, want 1/1", len(buys), len(sells))
+		}
+		if buys[0].SlotID != 0 || sells[0].SlotID != 1 {
+			t.Errorf("slots: buy on %d, sell on %d, want 0 and 1", buys[0].SlotID, sells[0].SlotID)
+		}
+		if got := r.pf.FreeSlots(); got != 0 {
+			t.Errorf("free slots at +300: got %d, want 0 (a partial sell costs a real slot)", got)
+		}
+
+		if err := r.drainThrough(r.boundaryTS); err != nil {
+			t.Fatalf("drain to boundary: %v", err)
+		}
+		// The sell clears all 4 held units at +600 -- an earlier terminal
+		// than the one-slot arm reached, and earlier than this trade's own
+		// buy offer expires at +1800.
+		if got, want := tr.terminalTS, evT0+600; got != want {
+			t.Errorf("terminal ts: got %d, want %d", got, want)
+		}
+		if tr.sold != 4 || tr.status != "sold" {
+			t.Errorf("outcome: sold %d status %q, want 4/\"sold\"", tr.sold, tr.status)
+		}
+		if got, want := r.pf.FreeCash(), int64(600)+4*evNetUnit; got != want {
+			t.Errorf("free cash at boundary: got %d, want %d", got, want)
+		}
+	})
+}
+
+// TestReplayPortfolioReconcilesToResult is the plan's own validation
+// requirement ("reconcile starting cash plus realized proceeds, reserved
+// gold, inventory cost/mark, and ending cash to the reported result") run
+// over the package's real pinned fixture rather than a toy one.
+//
+// The identity is exact, and it is worth reading:
+//
+//	free cash + reserved gold + unresolved inventory at cost
+//	  == starting gold + Total
+//
+// Every gp that left the account bought a unit, and every unit is in
+// exactly one of three places at the boundary -- sold (its proceeds are in
+// free cash), still reserved against an open buy that never spent it, or
+// sitting in inventory at what it cost. Total is the difference. If the
+// event clock ever double-refunded a reservation, credited a sell twice, or
+// silently scored inventory it never disposed of, this is the assertion
+// that catches it, and it catches it on the same data the aggregate
+// fixtures are baselined on.
+func TestReplayPortfolioReconcilesToResult(t *testing.T) {
+	var cases []replayCoreCase
+	loadFixture(t, "replay_core_parity.json", &cases)
+	for _, c := range cases {
+		t.Run(c.Name, func(t *testing.T) {
+			cfg := &config.Config{
+				AvailableGold:    c.Cfg.AvailableGold,
+				NSlots:           c.Cfg.NSlots,
+				HorizonHours:     c.Cfg.HorizonHours,
+				SellWindowHours:  c.Cfg.SellWindowHours,
+				MinProfitPerSlot: c.Cfg.MinProfitPerSlot,
+				MinNetMargin:     c.Cfg.MinNetMargin,
+			}
+			items := make([]itemSeries, len(c.Items))
+			for i, it := range c.Items {
+				b5 := make([]series.Row, len(it.Buckets5m))
+				for j, r := range it.Buckets5m {
+					b5[j] = r.toRow()
+				}
+				b1 := make([]series.Row, len(it.Buckets1h))
+				for j, r := range it.Buckets1h {
+					b1[j] = r.toRow()
+				}
+				items[i] = itemSeries{
+					Meta:      evaluate.ItemMeta{ID: it.ID, Name: it.Name, Limit: it.Limit, Members: it.Members},
+					Buckets5m: b5,
+					Buckets1h: b1,
+				}
+			}
+			res, pf, err := replayWithStartPortfolio(items, cfg, nil, c.EndTS, nil, false, "", false, false, false)
+			if err != nil {
+				if len(c.Want.ErrorLines) > 0 {
+					return // an expected InsufficientDataError case
+				}
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			inventory := int64(0)
+			if res.Boundary != nil {
+				inventory = res.Boundary.InventoryCostGP
+			}
+			got := pf.FreeCash() + pf.ReservedCash() + inventory
+			want := cfg.AvailableGold + int64(res.Total)
+			// The residual is exactly 0 on both fixtures today. The slack is
+			// only for the one lossy seam in the walk: a terminal mark-out
+			// credits gold as a rounded integer while it books P&L as a
+			// float, so other data could disagree by under a gp per marked
+			// trade. Nothing else rounds.
+			if diff := got - want; diff > 2 || diff < -2 {
+				t.Errorf("account does not reconcile: free %d + reserved %d + inventory %d = %d, but start %d + total %.2f = %d (diff %d)",
+					pf.FreeCash(), pf.ReservedCash(), inventory, got,
+					cfg.AvailableGold, res.Total, want, diff)
+			}
+		})
+	}
+}
+
+// TestReplayBoundarySurfacesUnresolvedInventory pins PLAN.md section 6's
+// last clause: inventory the replay never disposed of must be surfaced
+// explicitly, not silently scored at break-even.
+//
+// Every offer deadline is clamped to boundaryTS (see placeSell/openTrade),
+// so drainThrough(boundaryTS) always leaves zero OPEN offers -- the only
+// way BoundaryState is non-nil is unresolved units, which is exactly what
+// this builds. The ask never reaches the 110 offer, so nothing sells; and
+// the sell window carries no bid at all, so there is no covered terminal
+// bid to mark the position out against either. The 10 bought units are
+// therefore neither sold nor marked, and must show up as inventory at cost
+// while contributing nothing to pnl.
+func TestReplayBoundarySurfacesUnresolvedInventory(t *testing.T) {
+	// Buy fills 10 at +300. Sell window (+300, +2100] has asks that never
+	// reach 110 and -- deliberately -- no bid on any bucket.
+	a := evItem(evItemA, "A", append(append([]evBucket{}, evFullBuy...),
+		evQuietAsks(600, 900, 1200, 1500, 1800, 2100)...))
+
+	r := newReplayState(evCfg(1000, 1), evGrid())
+	if err := r.openTrade(evT0, &a, evQuote()); err != nil {
+		t.Fatalf("openTrade: %v", err)
+	}
+	if err := r.drainThrough(r.boundaryTS); err != nil {
+		t.Fatalf("drain to boundary: %v", err)
+	}
+
+	tr := r.trades[0]
+	if tr.bought != evOrderQty || tr.sold != 0 || tr.markedOut != 0 {
+		t.Fatalf("trade: bought %d sold %d marked %d, want %d/0/0",
+			tr.bought, tr.sold, tr.markedOut, evOrderQty)
+	}
+	if tr.pnl != 0 {
+		t.Errorf("pnl: got %v, want 0 -- unresolved units must not be scored", tr.pnl)
+	}
+
+	bs := r.closeBoundary()
+	if bs == nil {
+		t.Fatal("boundary state: got nil, want the unresolved position surfaced")
+	}
+	if bs.TS != r.boundaryTS {
+		t.Errorf("boundary ts: got %d, want %d", bs.TS, r.boundaryTS)
+	}
+	if bs.OpenBuys != 0 || bs.OpenSells != 0 {
+		t.Errorf("open offers: got %d buys / %d sells, want 0/0 (deadlines are clamped to the boundary)",
+			bs.OpenBuys, bs.OpenSells)
+	}
+	if bs.InventoryUnits != evOrderQty {
+		t.Errorf("inventory units: got %d, want %d", bs.InventoryUnits, evOrderQty)
+	}
+	if want := int64(evOrderQty) * int64(evBuyPrice); bs.InventoryCostGP != want {
+		t.Errorf("inventory cost: got %d, want %d (units at the buy price)", bs.InventoryCostGP, want)
+	}
+	// "unmarked" specifically: the sell offer did close (at its deadline),
+	// so this is not "unsold"/"open-sell" -- what is missing is a covered
+	// terminal bid to mark the leftovers against.
+	if tr.status != "unmarked" {
+		t.Errorf("status: got %q, want \"unmarked\"", tr.status)
+	}
+	if tr.unresolved != evOrderQty {
+		t.Errorf("unresolved: got %d, want %d", tr.unresolved, evOrderQty)
+	}
+}

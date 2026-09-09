@@ -391,3 +391,223 @@ Unchanged: Phase 3 (replay-orchestration, event-queue `replay.go` wired to
 rebaseline the five pinned test files and e2e goldens). Both remain
 unimplemented. Do not start either without `go test`/`go vet`/`e2e go test`
 available to check the work against, per the blocker above.
+
+## Status: Phases 3 and 4 DONE (replay orchestration + P&L/trace/JSON propagation)
+
+## The blocker the previous pass hit
+
+`go test`/`go vet` were runnable in this session, so the "unverified
+rewrite" risk the Phase-3 entry above stopped on is gone. Every number
+below was observed, not traced.
+
+## What changed
+
+### The one compile error left on the branch
+
+`replayOnGrid` called `r.checkBuyLimits(items)`, which was never written.
+It is now `replay_events.go`'s `checkBuyLimits(items, ledgerAware)`:
+
+- Unconditionally: no recorded buy fill has a non-positive quantity, and no
+  order was placed for more units than the item's whole buy limit.
+- Conditionally on `ledgerAware` (== `rankByScore`): the units filled inside
+  any trailing four-hour window never exceed the item's limit.
+
+The conditional half is deliberate and was discovered empirically, not
+assumed. On the ledger-aware path the bound is a real invariant, and the
+reason it holds is worth stating: `evaluate.AllocateLive` caps each order at
+`limit - recentBuys(t0)` from the portfolio's own ledger, and a buy offer's
+deadline is exactly one horizon after its tick, which IS the next tick — so
+every unit an order will ever fill is in the ledger before the next cycle
+allocates, and a window ending later than `t0` can only drop older fills.
+The legacy input-order path passes `nil` to `evaluate.CapQuoteToBudget` and
+so sizes every order against the item's FULL limit each cycle; asserting the
+window bound there failed immediately and correctly:
+
+	item 554 bought 52,681 units in the four hours ending 1787223000, over
+	its buy limit of 50,000   (TestReplayCore/db_real_fixture)
+	item 555 bought 50,747 units ...  (TestReplayCore/custom_order_short_span)
+
+That overrun exists identically on `main` — it is a property of the
+compatibility fixture path, not of the new portfolio — so it is documented
+at the assertion rather than turned into a hard error that would have failed
+a pre-existing behaviour.
+
+### Trace/report propagation (Phase 4)
+
+`cmd/flip/backtest.go` now prints the fields `backtest.go` had already added
+but nothing surfaced: every `--trace` line carries `sell_placed=`,
+`terminal=`, `marked=`, `unresolved=`, `status=`, and the summary gains a
+`Marked out:` line and an `At boundary ts=...` line. Without those, a
+replay that ends holding inventory reports a Total that quietly excludes it,
+which is the exact thing PLAN.md §6 forbids. `--json` needed no code: every
+new `Result`/`TraceLine` field already carried a tag.
+
+`replayWithStartPortfolio` (and the `gridForItems` helper factored out of
+`replayWithStart`) exposes the finished portfolio to package tests.
+
+## Tests added
+
+`internal/backtest/replay_events_test.go`, the plan's three "Critical
+tests" at the layer the policy lives — `replayState`'s event clock. They
+drive `openTrade`/`drainThrough` with literal bucket tables and a literal
+`Quote` rather than going through `replayOnGrid`, because `replayOnGrid`'s
+front half is `evaluate.Evaluate` and its admission gates would have to be
+satisfied by hand-built data before any of this behaviour was reached.
+Every expected timestamp and quantity is hand-derived from the bucket table
+and `ReplayFillRate` (0.10, floored), never produced by calling
+`SimulateFlip` in an assertion.
+
+- `TestReplayCycleOneCommitmentBlocksCycleTwo` — one slot, gold for exactly
+  one order. At the cycle-two tick the only slot holds a sell placed at
+  +300 with a deadline of +2100, free cash is 0 (all of it is unsold
+  inventory), and an otherwise-valid cycle-two candidate produces no trade,
+  i.e. no second trace line.
+
+  One finding worth recording: a buy offer can never itself outlive a tick.
+  Its deadline is one horizon after its own tick and the grid steps by that
+  same horizon, so the close event lands exactly on the next tick and
+  `drainThrough` applies it before allocation. The commitment that survives a
+  tick under this policy is the SELL offer plus the gold sunk in inventory.
+  The test is written and commented on that fact rather than on an
+  unreachable configuration.
+
+- `TestReplayTerminalRoundTripReleasesForCycleTwo` — same setup, round trip
+  terminal at +600. Slot and 1,080 gp are free at the tick and the second
+  candidate IS opened, into slot 0, the very slot cycle one gave back.
+
+- `TestReplayPartialBuySellNeedsItsOwnSlot` — identical market data, one
+  slot vs two. With one slot the partial buy (4 of 10 units at +300) cannot
+  open its sell at all: exactly 1 open buy, 0 open sells, and the sell is
+  placed only at +1800 when the buy hits its deadline, with a deadline of
+  +3600 measured from THAT placement. With two slots the sell opens
+  immediately at +300 in slot 1 while the buy keeps slot 0: exactly 1 buy
+  and 1 sell open, 0 free slots.
+
+`TestReplayPortfolioReconcilesToResult` implements the plan's validation
+requirement on the real pinned fixture: `free cash + reserved gold +
+unresolved inventory at cost == starting gold + Total`. The residual is
+exactly 0 on both real cases.
+
+`e2e/cli_backtest_test.go` gained the disposal identity `sold + marked +
+unresolved == bought` on every trace line, a closed-set check on `status`,
+and boundary/mark-out fields in the `--json` struct with a self-consistency
+check.
+
+## Rebaselined values
+
+### `internal/backtest/testdata/replay_core_parity.json` (4 values, edited surgically)
+
+`db_real_fixture`:
+
+- `real_sell_touch_pct` 100 -> 82. Sell-touch realization is now measured on
+  the sell offer that was actually placed, and an offer is placed only once
+  at least one unit is acquired. Four of this case's 22 buy-touched trades
+  touched their buy price but floored to zero units, so they now have no
+  sell offer and no sell window to touch; the old round trip opened a
+  notional sell window at the buy's first touch even with nothing to sell.
+  18/22 = 81.8%.
+- `max_window_ts` 1787265900 -> 1787265600. The replay used to read
+  `t0 + horizon + sell_window` for every trade. It now reads each offer's
+  own window, and the furthest any offer reached is the sell placed at
+  1787251200 + 4h. One bucket less; the replay reads strictly less data,
+  never more.
+
+`custom_order_short_span`:
+
+- `profitable_pct` 43 -> 45 (20/47 -> 21/47) and `max_drawdown` 0 -> 908.
+  Both are the P&L attribution moving from "the cycle that selected the
+  trade" to "the cycle the gold moved in". The trade selected at 1787190300
+  sells 48,447 units at the quote and marks 908 out at a 1-gp loss when its
+  sell offer closes at 1787197800 — which is cycle 1787197500, not
+  1787190300. That cycle nets -908 on its own and is the only negative
+  excursion in the series, so the drawdown is exactly that number. Per-trade
+  P&L is unchanged; the trace assertions all still pass byte-for-byte.
+- `max_window_ts` 1787269500 -> 1787266200, same cause as above (the last
+  offer window ends at 1787259000 + 2h).
+
+### `e2e/cli_backtest_test.go`
+
+`TestBacktestDBSeededAggregatesAndTrace`: GP/cycle 166,526 -> 168,019,
+GP/hour 41,648 -> 42,004, profitable 27% -> 36%, Total 1,831,789 ->
+1,848,216, max drawdown 165,403 -> 7,690. The full worked example is in the
+test's own comment, in the style the existing re-baselining comments there
+use. In summary: slot carry-over cut 30 selections to 23 (cycle 1787208300
+had 4 of 8 slots still live, cycle 1787222700 had 3), and the eleven trades
+that moved sum to exactly +16,427, Total's delta. Drawdown collapses because
+cycle 1787208300's eight same-cycle picks no longer book -165,403 in one
+bucket; the deepest excursion left is the 2-unit Mind shield mark-out at
+1787172000.
+
+`TestBacktestAPISourceReplays`: max window ts 1787263200 -> 1787261100, the
+same "last bucket an offer actually reached" change.
+
+Nothing in `internal/estimators` moved: the frozen
+`testdata/simulate_flip.json` fixtures pass unchanged, so the
+`walkBuyLeg`/`walkSellLeg` factoring preserved parity exactly, and
+`admission_test.go`, `sweep_horizon_matrix_test.go`,
+`sweep_sellwindow_test.go`, `pinned_span_test.go` and `db_test.go` all pass
+without a single edit.
+
+## Verification (re-run independently by the reviewing session, 2026-09-09)
+
+	go vet ./...                                            (clean, no output)
+	go test -count=1 ./internal/...                         all ok
+	go test -count=1 ./cmd/flip                             ok
+	go build -o bin/flip ./cmd/flip                         ok
+	cd e2e && FLIP_BIN=$PWD/../bin/flip go test -count=1 ./...   ok
+
+## Next task in this plan
+
+The plan is implemented. What is deliberately NOT done: the compatibility
+input-order replay path (`rankByScore == false`) still sizes each order
+against the item's full buy limit every cycle and can therefore exceed the
+rolling four-hour limit. That predates this work and is now documented at
+`checkBuyLimits`; retiring that path, or giving it the ledger, is a separate
+decision. `plans/sweep-slot-accounting.md`'s realized-occupancy metric
+should also be checked against `Result.SlotHours`, which this change now
+computes from actual offer lifetimes rather than from
+`Outcome.RealizedSlotHours`.
+
+## Review notes (reviewing session, 2026-09-09)
+
+Everything above was re-run independently, and the e2e rebaseline was
+reproduced from scratch rather than taken on trust: the pre-change binary
+was built in a scratch worktree and both replays were run against the same
+seeded `market.db`, confirming Total 1,831,789 -> 1,848,216, drawdown
+165,403 -> 7,690, selections 30 -> 23, and that the changed trace lines'
+P&L deltas sum to exactly +16,427 -- Total's whole move. Picks per cycle,
+base -> new: 1787208300 8 -> 4, 1787222700 7 -> 5, 1787237100 4 -> 3, every
+other cycle unchanged.
+
+Two corrections were made to the golden's explanatory comment, which was
+accurate in aggregate but imprecise in detail: two items fell off at
+1787222700 (Zulrah's scales AND Mind rune), not one; and the table omits
+1787208300's two zero-P&L drops (Nature rune, Mind shield) while merging the
+two Mind rune rows. Both are now stated so a reader reconciling drops
+against the table is not misled.
+
+`internal/backtest/testdata/replay_core_parity.json` was checked to be a
+genuine one-line surgical edit of five values, not a reformat, and
+`internal/estimators/testdata/simulate_flip.json` is byte-identical to main
+-- the parity evidence that the `walkBuyLeg`/`walkSellLeg` factoring did not
+change the canonical walk.
+
+`custom_order_short_span`'s `max_drawdown` moving 0 -> 908 corroborates the
+causal-inventory work landed just before this: 908 is exactly the unsold
+remainder of that fixture's Water rune trade (49,355 bought, 48,447 sold),
+derived independently while reviewing
+`plans/test-simulate-causal-inventory.md`.
+
+One coverage gap was found and closed. Every offer deadline is clamped to
+`boundaryTS`, so after `drainThrough(boundaryTS)` there are never any OPEN
+offers -- which means `BoundaryState` is reachable only through unresolved
+inventory. Every existing assertion on it was conditional (`if bs != nil`),
+so nothing actually forced the non-nil case, and a regression that dropped
+the boundary entirely would have passed. Added
+`TestReplayBoundarySurfacesUnresolvedInventory`: a position that is bought,
+never sold (the ask never reaches the offer) and never marked out (the sell
+window carries no bid, so there is no covered terminal bid) must report
+`pnl == 0`, `status == "unmarked"`, and 10 units at cost on the boundary --
+PLAN.md section 6's "not silently scored at break-even" clause.
+
+## Status: DONE

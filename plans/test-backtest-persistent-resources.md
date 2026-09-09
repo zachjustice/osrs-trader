@@ -1,5 +1,11 @@
 # Carry backtest slots and capital across cycles
 
+## Status
+
+DONE. Policy recorded in PLAN.md section 6; phases 1-4 implemented,
+reviewed, and validated 2026-09-09. See
+`plans/test-backtest-persistent-resources-log.md`.
+
 ## Verification status
 
 CONFIRMED. `PLAN.md` says unfilled offers carry to the next cycle or are cancelled per policy. `replayWithStart` instead creates a fresh `cfg.AvailableGold` and `cfg.NSlots` at every cycle and resolves every selected trade through its entire future window immediately. A cycle starts every buy horizon even when trades selected in prior cycles are still open. The code comment explicitly says there is no persistent cash or open-slot model. With overlapping buy and sell windows, the replay can deploy more physical offers and capital than the operator owns.

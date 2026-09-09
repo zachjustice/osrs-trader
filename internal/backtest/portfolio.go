@@ -1,6 +1,12 @@
 package backtest
 
-import "github.com/zachjustice/osrs-trader/internal/estimators"
+import (
+	"fmt"
+	"sort"
+
+	"github.com/zachjustice/osrs-trader/internal/estimators"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
+)
 
 // Portfolio is the pure, in-memory GE resource state behind the canonical
 // cross-cycle replay policy recorded in PLAN.md's "Canonical cross-cycle
@@ -201,4 +207,99 @@ func (p *Portfolio) CloseSell(slotID int, ts int64) (itemID int64, unsold int, o
 	unsold = s.Qty - s.Filled
 	delete(p.sells, slotID)
 	return s.ItemID, unsold, true
+}
+
+// Credit adds gp to free cash outside any sell offer -- the terminal
+// mark-out of a position a sell offer failed to clear, which is proceeds
+// the operator realises by dumping at the bid rather than at the quote.
+// Nothing was reserved against it, so like a sell fill it lands directly.
+func (p *Portfolio) Credit(gp int64) {
+	p.cash += gp
+}
+
+// RecentBought is the units of itemID this portfolio actually FILLED inside
+// the GE's rolling four-hour window ending at ts -- the numerator
+// RemainingBuyLimit subtracts, exposed on its own because
+// evaluate.AllocateLive wants the used quantity rather than the remainder.
+func (p *Portfolio) RecentBought(itemID int64, ts int64) int64 {
+	used := int64(0)
+	cutoff := ts - int64(evaluate.BuyLimitWindowHours*3600)
+	for _, f := range p.buyFills[itemID] {
+		if f.Timestamp > cutoff && f.Timestamp <= ts {
+			used += int64(f.Quantity)
+		}
+	}
+	return used
+}
+
+// ReservedCash is the gold committed to open buy offers' unspent
+// remainders -- what CloseBuy would credit back if every open buy expired
+// right now with no further fills.
+func (p *Portfolio) ReservedCash() int64 {
+	total := int64(0)
+	for _, b := range p.buys {
+		total += b.Reserved - int64(b.Filled)*b.UnitPrice
+	}
+	return total
+}
+
+// OpenBuyOffers and OpenSellOffers snapshot the offers still holding a slot,
+// ordered by slot ID so a report over them is deterministic. The returned
+// values are copies: a caller cannot mutate portfolio state through them.
+func (p *Portfolio) OpenBuyOffers() []BuyOffer {
+	out := make([]BuyOffer, 0, len(p.buys))
+	for _, b := range p.buys {
+		out = append(out, *b)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].SlotID < out[j].SlotID })
+	return out
+}
+
+func (p *Portfolio) OpenSellOffers() []SellOffer {
+	out := make([]SellOffer, 0, len(p.sells))
+	for _, s := range p.sells {
+		out = append(out, *s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].SlotID < out[j].SlotID })
+	return out
+}
+
+// Check is the portfolio's own consistency assertion, meant to run after
+// EVERY applied event rather than only at the end: the failure mode a
+// cross-cycle resource model has is a slow leak (cash refunded twice, a
+// slot freed that was never taken, an offer filled past its own order), and
+// a leak found at the end of a replay cannot be attributed to the event
+// that caused it. It reports a programming error in the event
+// orchestration, never an ordinary "not enough data" outcome.
+func (p *Portfolio) Check() error {
+	if p.cash < 0 {
+		return fmt.Errorf("portfolio: free cash went negative (%d)", p.cash)
+	}
+	used := len(p.buys) + len(p.sells)
+	if used > p.nSlots {
+		return fmt.Errorf("portfolio: %d offers occupy %d slots", used, p.nSlots)
+	}
+	for slot, b := range p.buys {
+		if slot < 0 || slot >= p.nSlots {
+			return fmt.Errorf("portfolio: buy offer on out-of-range slot %d", slot)
+		}
+		if _, clash := p.sells[slot]; clash {
+			return fmt.Errorf("portfolio: slot %d holds both a buy and a sell", slot)
+		}
+		if b.Filled < 0 || b.Filled > b.Qty {
+			return fmt.Errorf("portfolio: buy on slot %d filled %d of %d", slot, b.Filled, b.Qty)
+		}
+		if spent := int64(b.Filled) * b.UnitPrice; spent > b.Reserved {
+			return fmt.Errorf("portfolio: buy on slot %d spent %d of %d reserved", slot, spent, b.Reserved)
+		}
+	}
+	for slot, s := range p.sells {
+		if slot < 0 || slot >= p.nSlots {
+			return fmt.Errorf("portfolio: sell offer on out-of-range slot %d", slot)
+		}
+		if s.Filled < 0 || s.Filled > s.Qty {
+			return fmt.Errorf("portfolio: sell on slot %d filled %d of %d", slot, s.Filled, s.Qty)
+		}
+	}
+	return nil
 }

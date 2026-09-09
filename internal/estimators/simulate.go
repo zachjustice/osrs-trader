@@ -47,59 +47,8 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 	i0 := s.IndexOf(t0)
 	buyLo, buyHi := i0+1, i0+bw
 
-	bidP, bidVol := s.Bid(), s.BidVol()
-	askP, askVol := s.Ask(), s.AskVol()
-
-	var buyTouchIdx *int
-	bought := 0
-	var buyFills []BuyFill
-	var buyCompleteTS *int64
-	if qty == nil {
-		for i := buyLo; i <= buyHi; i++ {
-			if i >= 0 && i < n && bidVol[i] >= 1 && !math.IsNaN(bidP[i]) && bidP[i] <= float64(buy) {
-				idx := i
-				buyTouchIdx = &idx
-				break
-			}
-		}
-	} else {
-		acc := 0.0
-		lastBought := 0
-		for i := buyLo; i <= buyHi; i++ {
-			if i >= 0 && i < n && bidVol[i] >= 1 && !math.IsNaN(bidP[i]) && bidP[i] <= float64(buy) {
-				if buyTouchIdx == nil {
-					idx := i
-					buyTouchIdx = &idx
-				}
-				acc += participation * bidVol[i]
-				newBought := int(acc)
-				if newBought > *qty {
-					newBought = *qty
-				}
-				if newBought > lastBought {
-					ts := s.Start + int64(i)*s.BucketS
-					buyFills = append(buyFills, BuyFill{Timestamp: ts, Quantity: newBought - lastBought})
-					lastBought = newBought
-					if newBought == *qty {
-						buyCompleteTS = &ts
-					}
-				}
-				if acc >= float64(*qty) {
-					break
-				}
-			}
-		}
-		// Floor the accumulated participation*volume to whole units —
-		// INTENTIONAL conservative partial-fill accounting (never
-		// over-count). Parity-gated against the reference; do not switch
-		// to rounding.
-		if buyTouchIdx != nil {
-			bought = int(acc)
-			if bought > *qty {
-				bought = *qty
-			}
-		}
-	}
+	bl := walkBuyLeg(s, buy, buyLo, buyHi, qty, participation)
+	buyTouchIdx, bought, buyFills, buyCompleteTS := bl.touchIdx, bl.bought, bl.fills, bl.completeTS
 
 	if buyTouchIdx == nil {
 		// Never bought. Event span is just the buy window.
@@ -113,72 +62,8 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 	sellLo, sellHi := *buyTouchIdx+1, *buyTouchIdx+sw
 	buyTouchTs := s.Start + int64(*buyTouchIdx)*s.BucketS
 
-	var sellTouchIdx *int
-	sold := 0
-	var sellFills []SellFill
-	var sellCompleteTS *int64
-	if qty == nil {
-		for i := sellLo; i <= sellHi; i++ {
-			if i >= 0 && i < n && askVol[i] >= 1 && !math.IsNaN(askP[i]) && askP[i] >= float64(sell) {
-				idx := i
-				sellTouchIdx = &idx
-				break
-			}
-		}
-	} else {
-		// Causal inventory: a bucket's ask capacity may only sell units
-		// whose BuyFill is dated at or before that bucket's own timestamp.
-		// acc is the running participation*askVol capacity stream; prevFloor
-		// is how much of it has already been converted to whole-unit
-		// capacity chunks. A chunk that arrives with no unsold inventory to
-		// apply it to is discarded outright (never banked for a later
-		// bucket) — only acc's own sub-unit remainder survives, via the
-		// float itself. available tracks cumulative units bought at or
-		// before the CURRENT bucket, so a bucket that is both a buy-window
-		// and a sell-window bucket sees that bucket's own buy fill before
-		// its sell capacity is applied (optimistic same-bucket ordering;
-		// five-minute rows carry no intrabucket sequencing).
-		acc := 0.0
-		prevFloor := 0
-		available := 0
-		fillIdx := 0
-		for i := sellLo; i <= sellHi; i++ {
-			if i < 0 || i >= n {
-				continue
-			}
-			ts := s.Start + int64(i)*s.BucketS
-			for fillIdx < len(buyFills) && buyFills[fillIdx].Timestamp <= ts {
-				available += buyFills[fillIdx].Quantity
-				fillIdx++
-			}
-			if askVol[i] >= 1 && !math.IsNaN(askP[i]) && askP[i] >= float64(sell) {
-				if sellTouchIdx == nil {
-					idx := i
-					sellTouchIdx = &idx
-				}
-				acc += participation * askVol[i]
-				newCapacity := int(acc) - prevFloor
-				prevFloor = int(acc)
-				if newCapacity > 0 {
-					room := available - sold
-					if room < 0 {
-						room = 0
-					}
-					if newCapacity > room {
-						newCapacity = room
-					}
-					if newCapacity > 0 {
-						sellFills = append(sellFills, SellFill{Timestamp: ts, Quantity: newCapacity})
-						sold += newCapacity
-					}
-				}
-				if sold >= bought {
-					sellCompleteTS = &ts
-					break
-				}
-			}
-		}
-	}
+	sl := walkSellLeg(s, sell, sellLo, sellHi, qty, buyFills, bought, participation)
+	sellTouchIdx, sold, sellFills, sellCompleteTS := sl.touchIdx, sl.sold, sl.fills, sl.completeTS
 
 	exitHi := sellHi
 	if exitHi > n-1 {
@@ -203,6 +88,252 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 	return Outcome{BuyTouchTS: &buyTouchTsCopy, SellTouchTS: sellTouchTs, HoldH: holdH, Censored: censored,
 		NPresent: present, NExpected: nExpected, Bought: bought, Sold: sold, ExitBid: exitBid,
 		BuyFills: buyFills, SellFills: sellFills, BuyCompleteTS: buyCompleteTS, SellCompleteTS: sellCompleteTS}
+}
+
+// --- the two legs of the one fill walker ------------------------------
+//
+// SimulateFlip is still THE fill event; walkBuyLeg and walkSellLeg are the
+// two halves it is written in terms of, not a second walker. They exist as
+// named functions for one reason: the canonical round trip anchors the sell
+// window at the buy's FIRST TOUCH, and a portfolio replay that honours a
+// physical-slot budget (PLAN.md §6, "Canonical cross-cycle resource
+// policy") cannot always place the sell offer there — it places it when a
+// slot is actually free, and the sell deadline runs from that moment. That
+// caller needs the same arithmetic over a window it states itself, so the
+// arithmetic is factored, not duplicated. SimulateFlip and
+// SimulateBuyLeg/SimulateSellLeg execute the identical loops; changing one
+// changes both.
+
+// buyLegWalk is walkBuyLeg's result in GRID INDEX terms, which is what
+// SimulateFlip needs (it anchors the sell window on the touch INDEX).
+type buyLegWalk struct {
+	touchIdx   *int
+	bought     int
+	fills      []BuyFill
+	completeTS *int64
+}
+
+// walkBuyLeg accumulates participation * bid volume over the touched
+// buckets of [lo, hi] until qty is filled. qty == nil is the touch-only
+// call: it finds the first touch and stops.
+func walkBuyLeg(s series.MarketSeries, buy int, lo, hi int, qty *int, participation float64) buyLegWalk {
+	n := s.Len()
+	bidP, bidVol := s.Bid(), s.BidVol()
+
+	var out buyLegWalk
+	if qty == nil {
+		for i := lo; i <= hi; i++ {
+			if i >= 0 && i < n && bidVol[i] >= 1 && !math.IsNaN(bidP[i]) && bidP[i] <= float64(buy) {
+				idx := i
+				out.touchIdx = &idx
+				break
+			}
+		}
+		return out
+	}
+	acc := 0.0
+	lastBought := 0
+	for i := lo; i <= hi; i++ {
+		if i >= 0 && i < n && bidVol[i] >= 1 && !math.IsNaN(bidP[i]) && bidP[i] <= float64(buy) {
+			if out.touchIdx == nil {
+				idx := i
+				out.touchIdx = &idx
+			}
+			acc += participation * bidVol[i]
+			newBought := int(acc)
+			if newBought > *qty {
+				newBought = *qty
+			}
+			if newBought > lastBought {
+				ts := s.Start + int64(i)*s.BucketS
+				out.fills = append(out.fills, BuyFill{Timestamp: ts, Quantity: newBought - lastBought})
+				lastBought = newBought
+				if newBought == *qty {
+					out.completeTS = &ts
+				}
+			}
+			if acc >= float64(*qty) {
+				break
+			}
+		}
+	}
+	// Floor the accumulated participation*volume to whole units —
+	// INTENTIONAL conservative partial-fill accounting (never
+	// over-count). Parity-gated against the reference; do not switch
+	// to rounding.
+	if out.touchIdx != nil {
+		out.bought = int(acc)
+		if out.bought > *qty {
+			out.bought = *qty
+		}
+	}
+	return out
+}
+
+// sellLegWalk is walkSellLeg's result in GRID INDEX terms.
+type sellLegWalk struct {
+	touchIdx   *int
+	sold       int
+	fills      []SellFill
+	completeTS *int64
+}
+
+// walkSellLeg clears `target` units against the ask capacity of [lo, hi].
+//
+// Causal inventory: a bucket's ask capacity may only sell units whose
+// BuyFill is dated at or before that bucket's own timestamp. acc is the
+// running participation*askVol capacity stream; prevFloor is how much of it
+// has already been converted to whole-unit capacity chunks. A chunk that
+// arrives with no unsold inventory to apply it to is discarded outright
+// (never banked for a later bucket) — only acc's own sub-unit remainder
+// survives, via the float itself. available tracks cumulative units bought
+// at or before the CURRENT bucket, so a bucket that is both a buy-window
+// and a sell-window bucket sees that bucket's own buy fill before its sell
+// capacity is applied (optimistic same-bucket ordering; five-minute rows
+// carry no intrabucket sequencing).
+//
+// inventory MUST be ascending by Timestamp — BuyFill ledgers always are.
+func walkSellLeg(s series.MarketSeries, sell int, lo, hi int, qty *int, inventory []BuyFill, target int, participation float64) sellLegWalk {
+	n := s.Len()
+	askP, askVol := s.Ask(), s.AskVol()
+
+	var out sellLegWalk
+	if qty == nil {
+		for i := lo; i <= hi; i++ {
+			if i >= 0 && i < n && askVol[i] >= 1 && !math.IsNaN(askP[i]) && askP[i] >= float64(sell) {
+				idx := i
+				out.touchIdx = &idx
+				break
+			}
+		}
+		return out
+	}
+	acc := 0.0
+	prevFloor := 0
+	available := 0
+	fillIdx := 0
+	for i := lo; i <= hi; i++ {
+		if i < 0 || i >= n {
+			continue
+		}
+		ts := s.Start + int64(i)*s.BucketS
+		for fillIdx < len(inventory) && inventory[fillIdx].Timestamp <= ts {
+			available += inventory[fillIdx].Quantity
+			fillIdx++
+		}
+		if askVol[i] >= 1 && !math.IsNaN(askP[i]) && askP[i] >= float64(sell) {
+			if out.touchIdx == nil {
+				idx := i
+				out.touchIdx = &idx
+			}
+			acc += participation * askVol[i]
+			newCapacity := int(acc) - prevFloor
+			prevFloor = int(acc)
+			if newCapacity > 0 {
+				room := available - out.sold
+				if room < 0 {
+					room = 0
+				}
+				if newCapacity > room {
+					newCapacity = room
+				}
+				if newCapacity > 0 {
+					out.fills = append(out.fills, SellFill{Timestamp: ts, Quantity: newCapacity})
+					out.sold += newCapacity
+				}
+			}
+			if out.sold >= target {
+				out.completeTS = &ts
+				break
+			}
+		}
+	}
+	return out
+}
+
+// BuyLegOutcome is one BUY OFFER's own fill trajectory: the same walk
+// SimulateFlip runs on its buy side, reported in timestamps instead of grid
+// indices because the caller that needs a leg on its own terms (the
+// portfolio replay) schedules events on a clock, not on one item's grid.
+type BuyLegOutcome struct {
+	// TouchTS is the first bucket the bid traded at or below the offer's
+	// price, nil if it never did.
+	TouchTS *int64
+	// Bought is the units filled inside the window; Fills is the causal
+	// ledger those units arrived on (quantities sum to Bought).
+	Bought int
+	Fills  []BuyFill
+	// CompleteTS is the bucket the offer reached its full ordered qty, nil
+	// if it never did. A portfolio frees the offer's slot and its unspent
+	// reservation here, or at the deadline, whichever comes first.
+	CompleteTS *int64
+}
+
+// SellLegOutcome is one SELL OFFER's own fill trajectory, the twin of
+// BuyLegOutcome. ExitBid is the last raw bid inside the offer's window, the
+// mark for whatever the offer failed to sell.
+type SellLegOutcome struct {
+	TouchTS    *int64
+	Sold       int
+	Fills      []SellFill
+	CompleteTS *int64
+	ExitBid    *float64
+}
+
+// SimulateBuyLeg walks the canonical buy fill for an order of qty units
+// placed at placedTS with a windowH-hour buy window: buckets
+// (placedTS, placedTS+windowH]. It is SimulateFlip's buy half, called
+// directly by a caller that owns the sell side's timing itself.
+//
+// s must START at or before placedTS on the same grid; series.IndexOf
+// clamps, so a placedTS before the series would silently walk the wrong
+// window.
+func SimulateBuyLeg(s series.MarketSeries, buy int, placedTS float64, windowH float64, qty int, participation float64) BuyLegOutcome {
+	bw := windowBuckets(windowH, s.BucketS)
+	i0 := s.IndexOf(placedTS)
+	w := walkBuyLeg(s, buy, i0+1, i0+bw, &qty, participation)
+	out := BuyLegOutcome{Bought: w.bought, Fills: w.fills, CompleteTS: w.completeTS}
+	if w.touchIdx != nil {
+		ts := s.Start + int64(*w.touchIdx)*s.BucketS
+		out.TouchTS = &ts
+	}
+	return out
+}
+
+// SimulateSellLeg walks the canonical sell fill for a position acquired on
+// the `inventory` ledger, for a sell offer placed at placedTS with a
+// windowH-hour sell window: buckets (placedTS, placedTS+windowH].
+//
+// This is SimulateFlip's sell half with the window stated by the caller
+// rather than anchored on the buy's first touch. When placedTS IS that
+// first touch the two are the same walk over the same buckets, which is the
+// property that keeps the portfolio replay and the canonical round trip in
+// agreement whenever no slot contention delayed the offer.
+//
+// The target is the whole of inventory: a sell offer is placed for the
+// position the buy leg will acquire, and the causal walk is what prevents
+// it clearing units it does not hold yet.
+func SimulateSellLeg(s series.MarketSeries, sell int, placedTS float64, windowH float64, inventory []BuyFill, participation float64) SellLegOutcome {
+	sw := windowBuckets(windowH, s.BucketS)
+	i0 := s.IndexOf(placedTS)
+	lo, hi := i0+1, i0+sw
+	target := 0
+	for _, f := range inventory {
+		target += f.Quantity
+	}
+	q := target
+	w := walkSellLeg(s, sell, lo, hi, &q, inventory, target, participation)
+	out := SellLegOutcome{Sold: w.sold, Fills: w.fills, CompleteTS: w.completeTS}
+	if w.touchIdx != nil {
+		ts := s.Start + int64(*w.touchIdx)*s.BucketS
+		out.TouchTS = &ts
+	}
+	exitHi := hi
+	if exitHi > s.Len()-1 {
+		exitHi = s.Len() - 1
+	}
+	out.ExitBid = lastRawBid(s, lo, exitHi)
+	return out
 }
 
 // RealizedSlotHours is how long a trade actually tied up a slot: the buy

@@ -117,7 +117,17 @@ var (
 	cyclesRe = regexp.MustCompile(`Cycles: (\d+)\s+GP/cycle: ([\d,-]+)\s+GP/hour: ([\d,-]+)`)
 	totalsRe = regexp.MustCompile(`Profitable cycles: (\d+)%\s+Total: ([\d,-]+)\s+Max drawdown: ([\d,-]+)`)
 	traceRe  = regexp.MustCompile(`trace cycle=(\d+) item=(\d+):.* buy=(\d+) sell=(\d+) bought=(\d+) sold=(\d+) pnl=(-?\d+)`)
+	// The persistent-portfolio tail of the same line. Kept as its own
+	// pattern so traceRe stays the pre-existing contract and this can be
+	// asserted independently.
+	traceDisposalRe = regexp.MustCompile(`bought=(\d+) sold=(\d+) pnl=-?\d+ .*marked=(\d+) unresolved=(\d+) status=(\S+)`)
 )
+
+// traceStatuses is the closed set TraceLine.Status documents.
+var traceStatuses = map[string]bool{
+	"sold": true, "marked-out": true, "unmarked": true, "no-fill": true,
+	"open-buy": true, "open-sell": true, "unsold": true,
+}
 
 func parseGP(s string) int64 {
 	s = strings.ReplaceAll(s, ",", "")
@@ -182,8 +192,60 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	//	cycle 1787222700 Earth rune  sold 49355 -> 48790 pnl 49355 -> 48790
 	//
 	// Those pnl deltas sum to -757, which is exactly Total's move.
-	const wantGPCycle = 166526
-	const wantGPHour = 41648
+	//
+	// Re-baselined a third time for the persistent cross-cycle portfolio
+	// (PLAN.md section 6, "Canonical cross-cycle resource policy";
+	// plans/test-backtest-persistent-resources.md). The replay no longer
+	// hands every cycle a fresh 8 slots and a fresh 50M: one portfolio now
+	// carries slots, reserved gold and realized cash across the whole grid,
+	// and a trade's P&L is credited when the gold actually moves rather than
+	// to the cycle that picked it.
+	//
+	// Selection changes, all of them slot carry-over. At cycle 1787208300
+	// four of the seven offers opened at 1787193900 were still live (Water
+	// rune, Mind rune, Iron ore, Hammer), so that cycle got 4 free slots,
+	// not 8, and its four lowest-ranked base picks were never opened. At
+	// 1787222700 three offers were still live (Adamantite bar, Monkfish,
+	// Iron ore), so it got 5 slots and its bottom two picks -- Zulrah's
+	// scales and Mind rune -- fell off. Zulrah's is re-picked at 1787237100
+	// instead, bigger (23,717 units, not 19,541) because it is a different
+	// cycle's quote. Picks per cycle, base -> new: 1787208300 8 -> 4,
+	// 1787222700 7 -> 5, 1787237100 4 -> 3; every other cycle unchanged.
+	//
+	//	item / cycle                       base pnl -> new pnl     delta
+	//	11840 Dragon boots  1787208300     -86,940  -> not picked  +86,940
+	//	  453 Coal          1787208300     +25,874  -> not picked  -25,874
+	//	 1513 Magic logs    1787237100     +39,730  -> not picked  -39,730
+	//	  565 Blood rune    1787237100          +5  -> not picked       -5
+	//	12934 Zulrah's      1787222700 -> 1787237100 +39,082 -> +47,434  +8,352
+	//	  558 Mind rune     both cycles        +164 -> +48          -116
+	//	 2361 Adamantite    1787208300     -36,225  -> -47,565     -11,340
+	//	  440 Iron ore      1787193900     +11,036  -> +1,268       -9,768
+	//	  440 Iron ore      1787208300      -7,422  -> 0            +7,422
+	//	 2347 Hammer        1787193900        +285  -> +266            -19
+	//	  557 Earth rune    1787222700     +48,790  -> +49,355        +565
+	//
+	// Those deltas sum to +16,427, which is exactly Total's move
+	// (1,831,789 -> 1,848,216). Two of 1787208300's four dropped picks
+	// (Nature rune, Mind shield) are omitted from the table: both scored 0
+	// pnl in the base run, so they change no total; and the two Mind rune
+	// rows (dropped at 1787222700, reduced at 1787237100) are shown merged. The four pnl-only rows are the sell offer's
+	// window moving: it now opens when a physical slot is actually free and
+	// runs sell_window_hours from THERE, so both the units it clears and the
+	// terminal bid its leftovers mark at come from different buckets than
+	// SimulateFlip's buy-touch-anchored window used. Adamantite's 2,835
+	// leftover units mark 4 gp lower per unit; Iron ore's cycle-1787208300
+	// 7,422 leftovers mark 1 gp higher and come out to exactly zero.
+	//
+	// Max drawdown collapses because P&L is attributed to when the cash
+	// moved. It used to be the single cycle 1787208300, whose eight
+	// same-cycle picks netted -165,403 on the old attribution. Now that
+	// cycle opens four offers whose proceeds and mark-outs land in later
+	// cycles, and the deepest excursion left is the 2-unit Mind shield
+	// mark-out (-7,690), terminal at 1787172000 and so charged to cycle
+	// 1787165100, before any cycle has booked a profit.
+	const wantGPCycle = 168019
+	const wantGPHour = 42004
 	if cycles != wantCycles {
 		t.Errorf("Cycles: got %d, want %d (baselined)", cycles, wantCycles)
 	}
@@ -199,9 +261,13 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	}
 	profitablePct, _ := strconv.Atoi(tm[1])
 	total, drawdown := parseGP(tm[2]), parseGP(tm[3])
-	const wantProfitablePct = 27
-	const wantTotal = 1831789
-	const wantDrawdown = 165403
+	// 3/11 -> 4/11 cycles net positive, and the drawdown is the Mind shield
+	// mark-out rather than cycle 1787208300's whole basket -- both are the
+	// cash-flow attribution described above, not a change in what was
+	// earned.
+	const wantProfitablePct = 36
+	const wantTotal = 1848216
+	const wantDrawdown = 7690
 	if profitablePct != wantProfitablePct {
 		t.Errorf("Profitable cycles: got %d%%, want %d%%", profitablePct, wantProfitablePct)
 	}
@@ -234,6 +300,29 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	// derived from store.TopItemsByVolume's stable SQL ordering) and cycles
 	// start at a fixed `first_start`, so the first candidate chosen is fully
 	// deterministic given fixed seed data + FLIP_NOW.
+	// Every acquired unit has exactly one fate: sold at the quote, marked
+	// out at a terminal bid, or left unresolved and deliberately not scored.
+	// This is the accounting identity the persistent portfolio has to keep,
+	// and it is what makes the reported Total readable next to the
+	// unresolved tail.
+	disposal := traceDisposalRe.FindAllStringSubmatch(res.Stdout, -1)
+	if len(disposal) != len(traceLines) {
+		t.Fatalf("disposal fields parsed on %d of %d trace lines -- the trace line's tail changed shape", len(disposal), len(traceLines))
+	}
+	for _, dl := range disposal {
+		bought := harness.MustParseInt(t, dl[1])
+		sold := harness.MustParseInt(t, dl[2])
+		marked := harness.MustParseInt(t, dl[3])
+		unresolved := harness.MustParseInt(t, dl[4])
+		if sold+marked+unresolved != bought {
+			t.Errorf("trace line disposes of %d+%d+%d units but bought %d: %s",
+				sold, marked, unresolved, bought, dl[0])
+		}
+		if !traceStatuses[dl[5]] {
+			t.Errorf("trace line has an undocumented status %q: %s", dl[5], dl[0])
+		}
+	}
+
 	first := traceLines[0]
 	if first[1] != "1787107500" || first[2] != "9731" {
 		t.Errorf("first trace line: got cycle=%s item=%s, want cycle=1787107500 item=9731 (baselined)", first[1], first[2])
@@ -296,8 +385,16 @@ func TestBacktestAPISourceReplays(t *testing.T) {
 	if mw == nil {
 		t.Fatalf("expected a 'max window ts reached' line, got:\n%s", res.Stdout)
 	}
-	if mw[1] != "1787263200" {
-		t.Errorf("max window ts: got %s, want 1787263200 (5m-aligned end of the replay grid)", mw[1])
+	// Re-baselined for the persistent portfolio: the replay's furthest read
+	// used to be `last cycle start + horizon + sell_window` unconditionally,
+	// because every selected trade was resolved over that whole span. Now a
+	// sell offer's window starts when a slot frees for it and the report
+	// names the last bucket any offer ACTUALLY reached, which here is 2,100s
+	// (7 buckets) short of the grid's theoretical edge. The replay reads
+	// strictly less data than before, never more, so this cannot hide
+	// lookahead (plans/test-backtest-no-lookahead.md).
+	if mw[1] != "1787261100" {
+		t.Errorf("max window ts: got %s, want 1787261100 (last bucket an offer window actually reached)", mw[1])
 	}
 
 	bt := backtestBuyTouchRe.FindStringSubmatch(res.Stdout)
@@ -355,6 +452,26 @@ func TestBacktestPlainInvocationUsesShippedDefault(t *testing.T) {
 	if got.HasBuyTouch && got.MaxWindowTS == 0 {
 		t.Errorf("HasBuyTouch is set, so some candidate was chosen -- MaxWindowTS must name the bucket its window reached, got 0")
 	}
+	// The persistent portfolio can end a replay with offers still live and
+	// inventory it never sold. PLAN.md section 6 requires that to be reported
+	// rather than silently scored, so when the key is present it must
+	// actually say something: a boundary with nothing outstanding is a bug
+	// (the field would have been omitted), and no count may be negative.
+	if b := got.Boundary; b != nil {
+		if b.OpenBuys < 0 || b.OpenSells < 0 || b.InventoryUnits < 0 ||
+			b.ReservedGP < 0 || b.InventoryCostGP < 0 || b.FreeCashGP < 0 {
+			t.Errorf("boundary has a negative resource: %+v", b)
+		}
+		if b.OpenBuys == 0 && b.OpenSells == 0 && b.InventoryUnits == 0 {
+			t.Errorf("boundary reported with nothing outstanding: %+v", b)
+		}
+		if b.TS < got.EndTS {
+			t.Errorf("boundary ts=%d precedes the last decision at %d", b.TS, got.EndTS)
+		}
+	}
+	if got.MarkedOutUnits < 0 {
+		t.Errorf("marked_out_units: got %d, want >= 0", got.MarkedOutUnits)
+	}
 }
 
 type backtestJSONTrace struct {
@@ -363,6 +480,29 @@ type backtestJSONTrace struct {
 	Bought  int     `json:"Bought"`
 	Sold    int     `json:"Sold"`
 	PnL     float64 `json:"PnL"`
+	// The persistent-portfolio fields. A trade no longer resolves inside the
+	// cycle that picked it, so the line carries when its sell offer actually
+	// got a slot, when the trade ended, and how its units were disposed of.
+	// All are omitempty, so a zero here means "did not happen".
+	SellPlacedTS int64  `json:"SellPlacedTS"`
+	TerminalTS   int64  `json:"TerminalTS"`
+	MarkedOut    int    `json:"MarkedOut"`
+	Unresolved   int    `json:"Unresolved"`
+	Status       string `json:"Status"`
+}
+
+// backtestJSONBoundary is the replay's unresolved tail. It is absent from
+// the JSON entirely when every offer closed and every unit was disposed of,
+// which is what keeps a clean replay's report identical to the
+// pre-portfolio one.
+type backtestJSONBoundary struct {
+	TS              int64 `json:"ts"`
+	OpenBuys        int   `json:"open_buys"`
+	OpenSells       int   `json:"open_sells"`
+	ReservedGP      int64 `json:"reserved_gp"`
+	InventoryUnits  int   `json:"inventory_units"`
+	InventoryCostGP int64 `json:"inventory_cost_gp"`
+	FreeCashGP      int64 `json:"free_cash_gp"`
 }
 
 type backtestJSONItem struct {
@@ -392,9 +532,15 @@ type backtestJSONResult struct {
 	// HasBuyTouch is false when no cycle ever chose a candidate, which is a
 	// legitimate outcome on a data-starved short tier -- it is the guard on
 	// any assertion that presumes a trade was actually deployed.
-	HasBuyTouch bool                `json:"HasBuyTouch"`
-	Trace       []backtestJSONTrace `json:"Trace"`
-	Items       []backtestJSONItem  `json:"Items"`
+	HasBuyTouch bool `json:"HasBuyTouch"`
+	// MarkedOutUnits/MarkedOutPnL are the part of Total that was dumped at a
+	// terminal bid rather than sold at the quote; Boundary is what was still
+	// outstanding at the replay's end edge and is NOT in Total at all.
+	MarkedOutUnits int                   `json:"marked_out_units"`
+	MarkedOutPnL   float64               `json:"marked_out_pnl"`
+	Boundary       *backtestJSONBoundary `json:"boundary"`
+	Trace          []backtestJSONTrace   `json:"Trace"`
+	Items          []backtestJSONItem    `json:"Items"`
 }
 
 type backtestJSONAdmission struct {
