@@ -126,12 +126,21 @@ type observation struct {
 	qtyFilled float64
 }
 
-func floorToBucket(ts int64) int64 { return ts - ts%store.BucketSeconds }
+const millisecondsPerSecond int64 = 1000
 
-func ceilToBucket(ts int64) int64 {
-	floored := floorToBucket(ts)
-	if floored == ts {
-		return ts
+// floorMillisToBucketSeconds aligns an exact Unix-millisecond timestamp down
+// to the five-minute grid and returns the bucket timestamp in Unix seconds.
+func floorMillisToBucketSeconds(tsMS int64) int64 {
+	bucketMillis := store.BucketSeconds * millisecondsPerSecond
+	return (tsMS - tsMS%bucketMillis) / millisecondsPerSecond
+}
+
+// ceilMillisToBucketSeconds preserves an exact boundary; any positive
+// subsecond offset advances to the next complete bucket.
+func ceilMillisToBucketSeconds(tsMS int64) int64 {
+	floored := floorMillisToBucketSeconds(tsMS)
+	if floored*millisecondsPerSecond == tsMS {
+		return floored
 	}
 	return floored + store.BucketSeconds
 }
@@ -140,9 +149,9 @@ func ceilToBucket(ts int64) int64 {
 // buckets wholly contained in the offer's exact exposure window. An offer
 // posted on a bucket boundary includes that bucket; partial buckets at either
 // edge are excluded because their within-bucket trade timing is unknown.
-func calibrationWindow(postedTS, horizonSeconds int64) (start, end int64) {
-	start = ceilToBucket(postedTS)
-	end = floorToBucket(postedTS + horizonSeconds)
+func calibrationWindow(postedAtMS, horizonSeconds int64) (start, end int64) {
+	start = ceilMillisToBucketSeconds(postedAtMS)
+	end = floorMillisToBucketSeconds(postedAtMS + horizonSeconds*millisecondsPerSecond)
 	return start, end
 }
 
@@ -218,8 +227,8 @@ func classifyOffer(o offers.OfferRow, pts []store.SeriesPoint, coverage marketCo
 	if o.QtyTotal <= 0 {
 		return classified{reason: ReasonInvalidQty}
 	}
-	postedTS := *o.PostedAtMs / 1000
-	windowStart, windowEnd := calibrationWindow(postedTS, horizonSeconds)
+	postedTS := *o.PostedAtMs / millisecondsPerSecond
+	windowStart, windowEnd := calibrationWindow(*o.PostedAtMs, horizonSeconds)
 	if endTS != nil && windowEnd > *endTS {
 		return classified{reason: ReasonAfterEndTS}
 	}
@@ -473,7 +482,7 @@ func Run(cfg *config.Config, buyHorizonHours, sellHorizonHours float64, endTS *i
 			if o.IsBuy {
 				h = buySeconds
 			}
-			windowStart, windowEnd := calibrationWindow(*o.PostedAtMs/1000, h)
+			windowStart, windowEnd := calibrationWindow(*o.PostedAtMs, h)
 			if endTS != nil && windowEnd > *endTS {
 				continue
 			}

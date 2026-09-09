@@ -69,37 +69,40 @@ func TestSpearmanDegenerateInputs(t *testing.T) {
 
 // -- calibration window alignment ---------------------------------------
 
-// TestFloorToBucketFloorsDownNotNearest confirms flooring, not rounding --
-// a window endpoint mid-bucket must fall back to the start of its own bucket
-// so the trailing partial bucket is excluded from calibration evidence.
-func TestFloorToBucketFloorsDownNotNearest(t *testing.T) {
+// TestFloorMillisToBucketSecondsFloorsDownNotNearest confirms flooring, not
+// rounding: a window endpoint mid-bucket must fall back to the start of its
+// own bucket so the trailing partial bucket is excluded from evidence.
+func TestFloorMillisToBucketSecondsFloorsDownNotNearest(t *testing.T) {
 	cases := []struct {
-		ts   int64
+		tsMS int64
 		want int64
 	}{
-		{1785972300, 1785972300}, // already on the grid
-		{1785972301, 1785972300}, // 1s past a boundary floors back to it
-		{1785972599, 1785972300}, // 1s before the next boundary still floors back
-		{1785972600, 1785972600}, // exactly the next boundary
+		{1785972300 * 1000, 1785972300}, // already on the grid
+		{1785972301 * 1000, 1785972300}, // 1s past a boundary floors back to it
+		{1785972599 * 1000, 1785972300}, // 1s before the next boundary still floors back
+		{1785972600 * 1000, 1785972600}, // exactly the next boundary
 	}
 	for _, c := range cases {
-		if got := floorToBucket(c.ts); got != c.want {
-			t.Errorf("floorToBucket(%d) = %d, want %d", c.ts, got, c.want)
+		if got := floorMillisToBucketSeconds(c.tsMS); got != c.want {
+			t.Errorf("floorMillisToBucketSeconds(%d) = %d, want %d", c.tsMS, got, c.want)
 		}
 	}
 }
 
-func TestCeilToBucketPreservesExactBoundary(t *testing.T) {
+func TestCeilMillisToBucketSecondsPreservesExactBoundary(t *testing.T) {
 	cases := []struct {
-		ts   int64
+		tsMS int64
 		want int64
 	}{
-		{1785972300, 1785972300}, // exact boundary stays on that boundary
-		{1785972301, 1785972600}, // any partial posting bucket is skipped
+		{1785972300 * 1000, 1785972300},   // exact boundary stays on that boundary
+		{1785972300*1000 + 1, 1785972600}, // a 1ms partial bucket is skipped
+		{1785972301 * 1000, 1785972600},   // a whole-second offset is also skipped
+		{1785972599 * 1000, 1785972600},   // 1s before the next boundary
+		{1785972600 * 1000, 1785972600},   // exact next boundary stays there
 	}
 	for _, c := range cases {
-		if got := ceilToBucket(c.ts); got != c.want {
-			t.Errorf("ceilToBucket(%d) = %d, want %d", c.ts, got, c.want)
+		if got := ceilMillisToBucketSeconds(c.tsMS); got != c.want {
+			t.Errorf("ceilMillisToBucketSeconds(%d) = %d, want %d", c.tsMS, got, c.want)
 		}
 	}
 }
@@ -109,11 +112,11 @@ func TestCeilToBucketPreservesExactBoundary(t *testing.T) {
 // much larger touched volume is not evidence available during the offer's
 // full exposure, while the next complete bucket is.
 func TestCalibrationWindowExcludesPartialPostingBucket(t *testing.T) {
-	bucketStart := int64(1785972300) // on the grid
-	posted := bucketStart + 240      // one minute before the next boundary
-	horizonSeconds := int64(360)     // retains exactly the next complete bucket
+	bucketStart := int64(1785972300)       // on the grid
+	postedMS := (bucketStart + 240) * 1000 // one minute before the next boundary
+	horizonSeconds := int64(360)           // retains exactly the next complete bucket
 
-	windowStart, windowEnd := calibrationWindow(posted, horizonSeconds)
+	windowStart, windowEnd := calibrationWindow(postedMS, horizonSeconds)
 	if windowStart != bucketStart+store.BucketSeconds {
 		t.Fatalf("windowStart = %d, want %d", windowStart, bucketStart+store.BucketSeconds)
 	}
@@ -130,6 +133,33 @@ func TestCalibrationWindowExcludesPartialPostingBucket(t *testing.T) {
 	v := touchedVolume(pts, windowStart, windowEnd, price, true)
 	if v != 7 {
 		t.Errorf("touchedVolume = %v, want 7 from only the later complete bucket", v)
+	}
+}
+
+// TestCalibrationWindowExcludesSubsecondPostingBucket covers the precision
+// edge that whole-second timestamps cannot expose: one millisecond after an
+// exact boundary makes the posting bucket partial and therefore unusable.
+func TestCalibrationWindowExcludesSubsecondPostingBucket(t *testing.T) {
+	bucketStart := int64(1785972300)
+	postedMS := bucketStart*1000 + 1
+
+	windowStart, windowEnd := calibrationWindow(postedMS, 600)
+	if windowStart != bucketStart+store.BucketSeconds || windowEnd != bucketStart+2*store.BucketSeconds {
+		t.Fatalf("calibrationWindow = [%d, %d), want [%d, %d)",
+			windowStart, windowEnd, bucketStart+store.BucketSeconds, bucketStart+2*store.BucketSeconds)
+	}
+	pts := []store.SeriesPoint{
+		{Timestamp: bucketStart, AvgLowPrice: ptrI(95), LowPriceVolume: 500},
+		{Timestamp: bucketStart + store.BucketSeconds, AvgLowPrice: ptrI(95), LowPriceVolume: 7},
+	}
+	completed := bucketStart + 100
+	o := mkOffer(1, true, 100, 1, 1, bucketStart, &completed)
+	postedAtMS := *o.PostedAtMs + 1
+	o.PostedAtMs = &postedAtMS
+	got := classifyOffer(o, pts, coverageFromSeries(pts), 600, nil)
+	if got.reason != "" || got.obs.touchedV != 7 {
+		t.Fatalf("classifyOffer = reason %q, touched volume %v; want no discard and 7 with the 1ms-partial posting bucket excluded",
+			got.reason, got.obs.touchedV)
 	}
 }
 
