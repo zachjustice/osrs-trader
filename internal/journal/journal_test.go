@@ -915,3 +915,196 @@ func TestMigrationV3ToV4AddsBuyWaitColumnWithoutDataLoss(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 }
+
+// TestMigrationV4ToV5AddsDecisionIDWithoutDataLoss pins the v4->v5
+// migration: a genuine pre-v5 journal.db (user_version=4, decisions with no
+// decision_id column) must open cleanly under the current code, gain
+// exactly one nullable decision_id column, and keep every existing
+// decisions row -- including its offer_uuid -- untouched, with DecisionID
+// reading back nil rather than a fabricated value. The fixture below is
+// hand-built with raw SQL, not produced by opening the current Journal and
+// stamping the version backward, so the test cannot pass merely because a
+// v5 database already had the column.
+func TestMigrationV4ToV5AddsDecisionIDWithoutDataLoss(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "journal.db")
+
+	seed, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open for seeding: %v", err)
+	}
+	// The complete v4 shape: runs, v4 suggestions (with
+	// expected_buy_wait_h), decisions with no decision_id column, ge_offers
+	// (with spent), flip_overrides, and notified_fills -- exactly what
+	// migrate() sees right before its v4->v5 step runs.
+	const v4Schema = `
+	CREATE TABLE runs (
+	    run_id      INTEGER PRIMARY KEY,
+	    git_sha     TEXT NOT NULL,
+	    semantics   INTEGER NOT NULL,
+	    config_json TEXT NOT NULL
+	);
+	CREATE TABLE suggestions (
+	    run_id        INTEGER NOT NULL REFERENCES runs(run_id),
+	    item_id       INTEGER NOT NULL,
+	    name          TEXT NOT NULL,
+	    buy_price     INTEGER NOT NULL,
+	    sell_price    INTEGER NOT NULL,
+	    qty           INTEGER NOT NULL,
+	    net_unit      REAL NOT NULL,
+	    e_profit      REAL NOT NULL,
+	    p_buy         REAL NOT NULL,
+	    p_sell        REAL NOT NULL,
+	    p_buy_lcb     REAL,
+	    p_sell_lcb    REAL,
+	    ess_buy       REAL,
+	    ess_sell      REAL,
+	    q             REAL NOT NULL,
+	    horizon_hours REAL NOT NULL,
+	    sell_window_hours REAL,
+	    expected_hold_h   REAL,
+	    expected_buy_wait_h REAL,
+	    PRIMARY KEY (run_id, item_id)
+	) WITHOUT ROWID;
+	CREATE TABLE decisions (
+	    decided_at  INTEGER NOT NULL,
+	    run_id      INTEGER NOT NULL REFERENCES runs(run_id),
+	    item_id     INTEGER NOT NULL,
+	    action      TEXT NOT NULL CHECK (action IN ('accept', 'skip')),
+	    buy         INTEGER NOT NULL,
+	    sell        INTEGER NOT NULL,
+	    qty         INTEGER NOT NULL,
+	    net_unit    REAL NOT NULL,
+	    offer_uuid  TEXT
+	);
+	CREATE TABLE ge_offers (
+	    uuid              TEXT PRIMARY KEY,
+	    item_id           INTEGER NOT NULL,
+	    item_name         TEXT NOT NULL,
+	    is_buy            INTEGER NOT NULL,
+	    price             INTEGER NOT NULL,
+	    qty_filled        INTEGER NOT NULL,
+	    qty_total         INTEGER NOT NULL,
+	    slot              INTEGER,
+	    state             TEXT NOT NULL,
+	    completed_at_ms   INTEGER,
+	    posted_at_ms      INTEGER,
+	    imported_at       INTEGER NOT NULL,
+	    spent             INTEGER
+	) WITHOUT ROWID;
+	CREATE TABLE flip_overrides (
+	    uuid        TEXT PRIMARY KEY,
+	    override    TEXT NOT NULL CHECK (override IN ('not_flip', 'force_flip')),
+	    updated_at  INTEGER NOT NULL
+	) WITHOUT ROWID;
+	CREATE TABLE notified_fills (
+	    uuid          TEXT PRIMARY KEY,
+	    notified_at   INTEGER NOT NULL
+	) WITHOUT ROWID;`
+	if _, err := seed.Exec(v4Schema); err != nil {
+		t.Fatalf("create v4 schema: %v", err)
+	}
+	if _, err := seed.Exec(
+		`INSERT INTO runs (run_id, git_sha, semantics, config_json) VALUES (100, 'v4-sha', 9, '{}')`,
+	); err != nil {
+		t.Fatalf("seed v4 run: %v", err)
+	}
+	if _, err := seed.Exec(
+		`INSERT INTO decisions (decided_at, run_id, item_id, action, buy, sell, qty, net_unit, offer_uuid)
+		 VALUES (1700000000000, 100, 777, 'accept', 321, 333, 42, 11.5, 'v4-offer-uuid')`,
+	); err != nil {
+		t.Fatalf("seed v4 decision: %v", err)
+	}
+	if _, err := seed.Exec("PRAGMA user_version = 4"); err != nil {
+		t.Fatalf("stamp user_version=4: %v", err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatalf("close seeding connection: %v", err)
+	}
+
+	j, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open on a v4 journal.db must migrate cleanly, got: %v", err)
+	}
+
+	var version int
+	if err := j.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatalf("read user_version: %v", err)
+	}
+	if version != SchemaVersion {
+		t.Errorf("expected user_version=%d after migration, got %d", SchemaVersion, version)
+	}
+
+	var decisionIDColumns int
+	if err := j.db.QueryRow(
+		`SELECT count(*) FROM pragma_table_info('decisions') WHERE name = 'decision_id'`,
+	).Scan(&decisionIDColumns); err != nil {
+		t.Fatalf("inspect decisions columns: %v", err)
+	}
+	if decisionIDColumns != 1 {
+		t.Errorf("expected exactly one decision_id column on decisions, got %d", decisionIDColumns)
+	}
+
+	got, err := j.AllDecisions()
+	if err != nil {
+		t.Fatalf("AllDecisions after migration: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("expected the pre-migration decision to survive, got %d rows: %+v", len(got), got)
+	}
+	old := got[0]
+	if old.RunID != 100 || old.ItemID != 777 || old.Action != "accept" || old.Buy != 321 ||
+		old.Sell != 333 || old.Qty != 42 || old.NetUnit != 11.5 {
+		t.Errorf("existing decision data was lost/altered: %+v", old)
+	}
+	if old.OfferUUID == nil || *old.OfferUUID != "v4-offer-uuid" {
+		t.Errorf("expected offer_uuid to survive migration untouched, got %v", old.OfferUUID)
+	}
+	if old.DecisionID != nil {
+		t.Errorf("expected a NULL decision_id on a pre-migration row, got %v", *old.DecisionID)
+	}
+
+	// A decision inserted AFTER the migration, with a literal decision_id,
+	// must record and round-trip.
+	newID := "v5-decision-1"
+	recorded, err := j.InsertDecisionRecorded(Decision{
+		DecidedAtMs: 1_700_000_001_000, RunID: 100, ItemID: 778, Action: "skip",
+		Buy: 400, Sell: 420, Qty: 7, NetUnit: 15.5, DecisionID: &newID,
+	})
+	if err != nil {
+		t.Fatalf("InsertDecisionRecorded after migration: %v", err)
+	}
+	if !recorded {
+		t.Fatal("expected the new decision to be recorded")
+	}
+
+	got, err = j.AllDecisions()
+	if err != nil {
+		t.Fatalf("AllDecisions after post-migration insert: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 decisions, got %d: %+v", len(got), got)
+	}
+	newRow := got[1]
+	if newRow.ItemID != 778 || newRow.DecisionID == nil || *newRow.DecisionID != newID {
+		t.Errorf("new decision did not round-trip its decision_id: %+v", newRow)
+	}
+
+	if err := j.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	// Reopening must not error trying to ADD COLUMN a second time, and both
+	// rows must still be there.
+	j2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("re-opening an already-migrated journal.db must not error: %v", err)
+	}
+	defer j2.Close()
+	got2, err := j2.AllDecisions()
+	if err != nil {
+		t.Fatalf("AllDecisions after reopen: %v", err)
+	}
+	if len(got2) != 2 {
+		t.Fatalf("expected both decisions to survive a close/reopen, got %d: %+v", len(got2), got2)
+	}
+}

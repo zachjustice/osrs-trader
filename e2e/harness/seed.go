@@ -159,14 +159,19 @@ func LoadMarketJSONL(t *testing.T, path string) []FiveMinuteRow {
 //
 // Schema copied verbatim from internal/journal's runsSchema +
 // SUGGESTIONS_SCHEMA + DECISIONS_SCHEMA + GE_OFFERS_SCHEMA +
-// FLIP_OVERRIDES_SCHEMA, including WITHOUT ROWID and PRAGMA user_version = 4
+// FLIP_OVERRIDES_SCHEMA, including WITHOUT ROWID and PRAGMA user_version = 5
 // (Journal.SchemaVersion). v2 added ge_offers.spent (nullable); v3 added the
 // decisions table (operator accept/skip choices, foreign-keyed to runs); v4
 // added suggestions.expected_buy_wait_h (nullable, the predicted buy-leg
-// time -- the twin of expected_hold_h) -- see internal/journal's migrate()
-// doc comment and package doc comment for what each is. Migrated columns
-// appear inline here: this seeds an already-current database, so it never
-// runs the gated ALTER path the real journal takes to reach the same shape.
+// time -- the twin of expected_hold_h); v5 added decisions.decision_id
+// (nullable, the caller-supplied idempotency key -- see
+// InsertDecisionRecorded) -- see internal/journal's migrate() doc comment
+// and package doc comment for what each is. Migrated columns appear inline
+// here: this seeds an already-current database, so it never runs the gated
+// ALTER path the real journal takes to reach the same shape. This helper is
+// current-schema only; a genuine pre-v5 fixture for migration testing lives
+// in internal/journal/journal_test.go, built independently so that test
+// isn't tautological.
 
 const journalSchema = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -208,7 +213,8 @@ CREATE TABLE IF NOT EXISTS decisions (
     sell        INTEGER NOT NULL,
     qty         INTEGER NOT NULL,
     net_unit    REAL NOT NULL,
-    offer_uuid  TEXT
+    offer_uuid  TEXT,
+    decision_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS ge_offers (
@@ -297,7 +303,7 @@ type FlipOverride struct {
 // OpenJournalDB opens (creating if absent) a journal.db at path with
 // internal/journal's schema applied, foreign_keys ON (internal/journal sets this on
 // every connect since SQLite defaults it OFF), and user_version set to
-// SchemaVersion (4). Caller must Close it.
+// SchemaVersion (5). Caller must Close it.
 func OpenJournalDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
 	mustMkdirAll(t, filepath.Dir(path))
@@ -314,7 +320,7 @@ func OpenJournalDB(t *testing.T, path string) *sql.DB {
 	if _, err := db.Exec(journalSchema); err != nil {
 		t.Fatalf("apply journal.db schema: %v", err)
 	}
-	if _, err := db.Exec("PRAGMA user_version = 4"); err != nil {
+	if _, err := db.Exec("PRAGMA user_version = 5"); err != nil {
 		t.Fatalf("set user_version on journal.db: %v", err)
 	}
 	return db
