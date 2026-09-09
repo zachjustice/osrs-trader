@@ -7,7 +7,7 @@ trade_horizon_minutes: [240]
 default_trade_horizon_minutes: 240
 min_profit_per_slot: 0
 min_net_margin: 0.01
-shortlist_size: 20
+shortlist_size: 200
 blacklist_ids: []
 user_agent: osrs-trader-pages/1.0 - https://github.com/zachjustice/osrs-trader
 db_path: data/market.db
