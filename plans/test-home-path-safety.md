@@ -1,6 +1,6 @@
 # Home Path Test Safety Remediation
 
-Status: CONFIRMED.
+Status: DONE. Implemented 2026-09-08; see `test-home-path-safety-log.md`.
 
 `cmd/flip/pipeline_test.go` tests tilde expansion by resolving the process's real home directory, writing `~/.flip-import-gate-test.json`, and removing that path in cleanup. `touch` truncates an existing file. If the operator already has a file with that name, the test destroys its contents and later deletes it. The test also violates hermetic test expectations and fails in environments that allow writes only inside the repository or a temporary directory. The production behavior under test is valid: `internal/tradelog/offers.ExpandUser` uses `os.UserHomeDir`, and the default offer-history paths are tilde-prefixed.
 

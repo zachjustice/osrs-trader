@@ -105,13 +105,11 @@ func TestImportGate(t *testing.T) {
 		// on every call, latches after the first, and silently stops
 		// importing the operator's real offer history -- the default
 		// DefaultLivePath is exactly this shape.
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Skipf("no home directory: %v", err)
-		}
-		real := filepath.Join(home, ".flip-import-gate-test.json")
+		tempHome := t.TempDir()
+		t.Setenv("HOME", tempHome)
+
+		real := filepath.Join(tempHome, ".flip-import-gate-test.json")
 		touch(t, real, `{"trades":[]}`)
-		t.Cleanup(func() { os.Remove(real) })
 
 		tilde := "~/.flip-import-gate-test.json"
 		if offers.ExpandUser(tilde) != real {
