@@ -140,4 +140,86 @@ func TestSimulateFlipSellIsCausal(t *testing.T) {
 			t.Fatalf("BuyFills[%d]: got %+v want %+v", i, got.BuyFills[i], f)
 		}
 	}
+
+	// The order's 2nd (final) unit is bought at i=3, so BuyCompleteTS lands
+	// there, one bucket after BuyTouchTS (i=1) -- a completion event is not
+	// the same moment as the first touch for a multi-bucket fill.
+	wantBuyComplete := start + 3*bucketS
+	if got.BuyCompleteTS == nil || *got.BuyCompleteTS != wantBuyComplete {
+		t.Fatalf("BuyCompleteTS: got %v want %d", got.BuyCompleteTS, wantBuyComplete)
+	}
+	// Only 1 of the 2 bought units ever sells, so the sell leg never
+	// completes.
+	if got.SellCompleteTS != nil {
+		t.Fatalf("SellCompleteTS: got %v want nil (only 1 of 2 units sold)", got.SellCompleteTS)
+	}
+	wantSellFills := []SellFill{
+		{Timestamp: start + 2*bucketS, Quantity: 1},
+	}
+	if len(got.SellFills) != len(wantSellFills) {
+		t.Fatalf("SellFills: got %+v want %+v", got.SellFills, wantSellFills)
+	}
+	for i, f := range wantSellFills {
+		if got.SellFills[i] != f {
+			t.Fatalf("SellFills[%d]: got %+v want %+v", i, got.SellFills[i], f)
+		}
+	}
+}
+
+// TestSimulateFlipCompletionTimestamps pins BuyCompleteTS/SellCompleteTS for
+// the case where both legs fully fill inside their windows, each in a
+// single bucket that also carries the leg's first touch -- the simplest
+// case where a completion timestamp coincides with its touch timestamp.
+//
+// Timeline (bucket_s = 300, qty = 1, participation = 1.0):
+//
+//	i=0  idle, outside both windows
+//	i=1  buyLo/buyHi/buyTouch: bid touches with vol=2, enough to fill the
+//	     whole 1-unit order in this bucket -> BuyCompleteTS == BuyTouchTS
+//	i=2  sellLo/sellHi/sellTouch: ask touches with vol=2, enough to sell
+//	     the whole acquired unit -> SellCompleteTS == SellTouchTS
+func TestSimulateFlipCompletionTimestamps(t *testing.T) {
+	const start int64 = 1_700_000_000
+	const bucketS int64 = 300
+
+	bid := []float64{100, 100, 100}
+	bidVol := []float64{0, 2, 0}
+	ask := []float64{100, 100, 100}
+	askVol := []float64{0, 0, 2}
+
+	s := series.New(start, bucketS, bid, ask, bidVol, askVol)
+
+	qty := 1
+	buyWindowH := float64(bucketS) / 3600.0  // 1 bucket: covers i=1
+	sellWindowH := float64(bucketS) / 3600.0 // 1 bucket: covers i=2
+
+	got := SimulateFlip(s, 100, 100, float64(start), buyWindowH, sellWindowH, &qty, 1.0)
+
+	if got.Bought != 1 {
+		t.Fatalf("Bought: got %d want 1", got.Bought)
+	}
+	if got.Sold != 1 {
+		t.Fatalf("Sold: got %d want 1", got.Sold)
+	}
+
+	wantTouch := start + bucketS
+	if got.BuyCompleteTS == nil || *got.BuyCompleteTS != wantTouch {
+		t.Fatalf("BuyCompleteTS: got %v want %d", got.BuyCompleteTS, wantTouch)
+	}
+	if got.BuyTouchTS == nil || *got.BuyTouchTS != wantTouch {
+		t.Fatalf("BuyTouchTS: got %v want %d", got.BuyTouchTS, wantTouch)
+	}
+
+	wantSellTs := start + 2*bucketS
+	if got.SellCompleteTS == nil || *got.SellCompleteTS != wantSellTs {
+		t.Fatalf("SellCompleteTS: got %v want %d", got.SellCompleteTS, wantSellTs)
+	}
+	if got.SellTouchTS == nil || *got.SellTouchTS != wantSellTs {
+		t.Fatalf("SellTouchTS: got %v want %d", got.SellTouchTS, wantSellTs)
+	}
+
+	wantSellFills := []SellFill{{Timestamp: wantSellTs, Quantity: 1}}
+	if len(got.SellFills) != len(wantSellFills) || got.SellFills[0] != wantSellFills[0] {
+		t.Fatalf("SellFills: got %+v want %+v", got.SellFills, wantSellFills)
+	}
 }

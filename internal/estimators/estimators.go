@@ -157,10 +157,27 @@ type Outcome struct {
 	// BuyFills is the canonical timestamped buy-fill ledger. Quantities sum
 	// exactly to Bought and are used by rolling-limit replay accounting.
 	BuyFills []BuyFill
+	// SellFills is the canonical timestamped sell-fill ledger, the sell
+	// leg's twin of BuyFills. Quantities sum exactly to Sold; each entry's
+	// Timestamp is the bucket at which that chunk of causal ask capacity
+	// cleared, so a portfolio can credit taxed proceeds at the moment they
+	// were actually earned rather than at SellTouchTS or HoldH alone.
+	SellFills []SellFill
 	// BuyTouchTS/SellTouchTS are unix-second timestamps, nil when that side
 	// never touched.
 	BuyTouchTS  *int64
 	SellTouchTS *int64
+	// BuyCompleteTS is the timestamp the buy order's filled quantity first
+	// reached the ordered qty (i.e. Bought == qty), nil if it never fully
+	// filled within the buy window. SellCompleteTS is the same for the sell
+	// leg: the timestamp Sold first reached Bought, nil if the acquired
+	// position never fully sold within the sell window. Both are nil when
+	// qty is nil (touch-only calls carry no fill ledger to complete).
+	// These mark actual full-fill events; BuyTouchTS/SellTouchTS mark only
+	// the FIRST touch, which for a partially-filled order is not the same
+	// moment a slot or reserved gold should actually free up.
+	BuyCompleteTS  *int64
+	SellCompleteTS *int64
 	// HoldH is (SellTouchTS-BuyTouchTS)/3600, nil unless both touched.
 	HoldH *float64
 	// Censored is true when a window extended past the available grid.
@@ -179,6 +196,13 @@ type Outcome struct {
 }
 
 type BuyFill struct {
+	Timestamp int64
+	Quantity  int
+}
+
+// SellFill is BuyFill's sell-leg twin: one chunk of causal ask capacity
+// that cleared previously-bought inventory.
+type SellFill struct {
 	Timestamp int64
 	Quantity  int
 }

@@ -31,6 +31,13 @@ import (
 //     buy fill is applied before its sell capacity — an optimistic
 //     convention, since a five-minute aggregate row carries no intrabucket
 //     ordering.
+//   - BuyCompleteTS/SellCompleteTS mark the bucket timestamp the filled
+//     quantity first reached its target (qty for the buy leg, Bought for
+//     the sell leg) — full-fill events, distinct from BuyTouchTS/
+//     SellTouchTS's first-touch timestamps. Both are nil when qty is nil,
+//     or when that leg never fully fills inside its window. A resource
+//     accounting caller (a portfolio) frees a slot or reserved gold at the
+//     completion timestamp, not the touch timestamp.
 //
 // Tax and P&L stay with the caller.
 func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, sellWindowH float64, qty *int, participation float64) Outcome {
@@ -46,6 +53,7 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 	var buyTouchIdx *int
 	bought := 0
 	var buyFills []BuyFill
+	var buyCompleteTS *int64
 	if qty == nil {
 		for i := buyLo; i <= buyHi; i++ {
 			if i >= 0 && i < n && bidVol[i] >= 1 && !math.IsNaN(bidP[i]) && bidP[i] <= float64(buy) {
@@ -69,8 +77,12 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 					newBought = *qty
 				}
 				if newBought > lastBought {
-					buyFills = append(buyFills, BuyFill{Timestamp: s.Start + int64(i)*s.BucketS, Quantity: newBought - lastBought})
+					ts := s.Start + int64(i)*s.BucketS
+					buyFills = append(buyFills, BuyFill{Timestamp: ts, Quantity: newBought - lastBought})
 					lastBought = newBought
+					if newBought == *qty {
+						buyCompleteTS = &ts
+					}
 				}
 				if acc >= float64(*qty) {
 					break
@@ -103,6 +115,8 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 
 	var sellTouchIdx *int
 	sold := 0
+	var sellFills []SellFill
+	var sellCompleteTS *int64
 	if qty == nil {
 		for i := sellLo; i <= sellHi; i++ {
 			if i >= 0 && i < n && askVol[i] >= 1 && !math.IsNaN(askP[i]) && askP[i] >= float64(sell) {
@@ -153,9 +167,13 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 					if newCapacity > room {
 						newCapacity = room
 					}
-					sold += newCapacity
+					if newCapacity > 0 {
+						sellFills = append(sellFills, SellFill{Timestamp: ts, Quantity: newCapacity})
+						sold += newCapacity
+					}
 				}
 				if sold >= bought {
+					sellCompleteTS = &ts
 					break
 				}
 			}
@@ -183,7 +201,8 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 
 	buyTouchTsCopy := buyTouchTs
 	return Outcome{BuyTouchTS: &buyTouchTsCopy, SellTouchTS: sellTouchTs, HoldH: holdH, Censored: censored,
-		NPresent: present, NExpected: nExpected, Bought: bought, Sold: sold, ExitBid: exitBid, BuyFills: buyFills}
+		NPresent: present, NExpected: nExpected, Bought: bought, Sold: sold, ExitBid: exitBid,
+		BuyFills: buyFills, SellFills: sellFills, BuyCompleteTS: buyCompleteTS, SellCompleteTS: sellCompleteTS}
 }
 
 // RealizedSlotHours is how long a trade actually tied up a slot: the buy
