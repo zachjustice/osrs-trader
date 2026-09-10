@@ -85,20 +85,26 @@ func TestRunDBCoverageTooShort(t *testing.T) {
 }
 
 // TestBuildTopVolumeScheduleExcludesFutureVolume pins the fix in
-// plans/done/2026_08_30-test-backtest-no-lookahead.md: an early cycle's per-cycle
+// plans/done/2026_08_30-test-backtest-no-lookahead.md: an early epoch's
 // top-volume schedule must not change when a bucket timestamped after that
-// cycle is later appended to the store, and a later cycle whose own
+// epoch is later appended to the store, and a later epoch whose own
 // trailing lookback window reaches that bucket must rank it in.
 //
+// The keying moved from the exact cycle start to the hourly epoch
+// (plans/2026_09_09-sweep-top-volume-identity.md), so these timestamps are
+// hour-aligned and the exclusive right edge is now [lo, epoch-1]. The
+// property being asserted is unchanged.
+//
 // Item 1 gets the larger volume at firstTS, so it ranks first for an early
-// cycle whose lookback window is [firstTS, earlyT0-1]. Item 2 then gets a
-// much larger bucket strictly after earlyT0: recomputing the early cycle's
-// schedule must return the identical, item-1-first order (no lookahead),
-// while a later cycle whose window reaches the new bucket must rank item 2
-// first (the same data, once it is actually historical, is admitted).
+// epoch whose lookback window is [firstTS, earlyEpoch-1]. Item 2 then gets a
+// much larger bucket strictly after earlyEpoch: recomputing the early
+// epoch's schedule must return the identical, item-1-first order (no
+// lookahead), while a later epoch whose window reaches the new bucket must
+// rank item 2 first (the same data, once it is actually historical, is
+// admitted).
 func TestBuildTopVolumeScheduleExcludesFutureVolume(t *testing.T) {
 	st, _ := newTestStore(t)
-	firstTS := int64(1_700_000_000)
+	firstTS := int64(472_222 * bucketSeconds1h) // hour-aligned, so epochs land on seeded buckets
 	high, low := int64(100), int64(90)
 
 	if _, err := st.InsertWindow(firstTS, map[int64]store.Row{
@@ -108,55 +114,124 @@ func TestBuildTopVolumeScheduleExcludesFutureVolume(t *testing.T) {
 		t.Fatalf("seed prior volume: %v", err)
 	}
 
-	earlyT0 := firstTS + 3600 // lookback window: [firstTS, earlyT0-1]
-	before, _, err := buildTopVolumeSchedule(st, []int64{earlyT0}, firstTS, 2)
+	earlyEpoch := firstTS + bucketSeconds1h // lookback window: [firstTS, earlyEpoch-1]
+	before, _, err := buildTopVolumeSchedule(st, earlyEpoch, earlyEpoch, firstTS, 2)
 	if err != nil {
 		t.Fatalf("buildTopVolumeSchedule (before): %v", err)
 	}
 	wantEarly := []int64{1, 2}
-	if !reflect.DeepEqual(before[earlyT0], wantEarly) {
-		t.Fatalf("early cycle before append: got %v, want %v", before[earlyT0], wantEarly)
+	if !reflect.DeepEqual(before[earlyEpoch], wantEarly) {
+		t.Fatalf("early epoch before append: got %v, want %v", before[earlyEpoch], wantEarly)
 	}
 
-	// A very large item-2 bucket strictly after earlyT0.
-	futureTS := earlyT0 + 300
+	// A very large item-2 bucket strictly after earlyEpoch, stamped on the
+	// following epoch so the exclusive right edge can be pinned below.
+	futureTS := earlyEpoch + bucketSeconds1h
 	if _, err := st.InsertWindow(futureTS, map[int64]store.Row{
 		2: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: 1_000_000, LowPriceVolume: 1_000_000},
 	}); err != nil {
 		t.Fatalf("seed future volume: %v", err)
 	}
 
-	after, _, err := buildTopVolumeSchedule(st, []int64{earlyT0}, firstTS, 2)
+	after, _, err := buildTopVolumeSchedule(st, earlyEpoch, earlyEpoch, firstTS, 2)
 	if err != nil {
 		t.Fatalf("buildTopVolumeSchedule (after): %v", err)
 	}
-	if !reflect.DeepEqual(after[earlyT0], before[earlyT0]) {
-		t.Fatalf("appending future volume changed the early cycle's schedule: before %v, after %v",
-			before[earlyT0], after[earlyT0])
+	if !reflect.DeepEqual(after[earlyEpoch], before[earlyEpoch]) {
+		t.Fatalf("appending future volume changed the early epoch's schedule: before %v, after %v",
+			before[earlyEpoch], after[earlyEpoch])
 	}
 
-	// A later cycle whose lookback window reaches futureTS must rank item 2
-	// first, now that the bucket is actually historical.
-	lateT0 := futureTS + 3600
-	late, _, err := buildTopVolumeSchedule(st, []int64{lateT0}, firstTS, 2)
-	if err != nil {
-		t.Fatalf("buildTopVolumeSchedule (late): %v", err)
-	}
-	wantLate := []int64{2, 1}
-	if !reflect.DeepEqual(late[lateT0], wantLate) {
-		t.Fatalf("late cycle: got %v, want %v (item 2's now-historical volume should rank first)", late[lateT0], wantLate)
-	}
-
-	// The window ends at t0-1, not t0: a bucket stamped at the decision
-	// instant itself is not prior evidence. A cycle starting exactly on the
-	// huge item-2 bucket must still rank item 1 first -- an inclusive
-	// [lo, t0] window would flip this to {2, 1}.
-	onTheInstant, _, err := buildTopVolumeSchedule(st, []int64{futureTS}, firstTS, 2)
+	// The window ends at epoch-1, not epoch: a bucket stamped at the decision
+	// instant itself is not prior evidence. The epoch that lands exactly on
+	// the huge item-2 bucket must still rank item 1 first -- an inclusive
+	// [lo, epoch] window would flip this to {2, 1}.
+	onTheInstant, _, err := buildTopVolumeSchedule(st, futureTS, futureTS, firstTS, 2)
 	if err != nil {
 		t.Fatalf("buildTopVolumeSchedule (on the instant): %v", err)
 	}
 	if !reflect.DeepEqual(onTheInstant[futureTS], wantEarly) {
-		t.Fatalf("a cycle starting at t0=%d counted its own bucket as prior evidence: got %v, want %v",
+		t.Fatalf("epoch %d counted its own bucket as prior evidence: got %v, want %v",
 			futureTS, onTheInstant[futureTS], wantEarly)
+	}
+
+	// A later epoch whose lookback window reaches futureTS must rank item 2
+	// first, now that the bucket is actually historical.
+	lateEpoch := futureTS + bucketSeconds1h
+	late, _, err := buildTopVolumeSchedule(st, lateEpoch, lateEpoch, firstTS, 2)
+	if err != nil {
+		t.Fatalf("buildTopVolumeSchedule (late): %v", err)
+	}
+	wantLate := []int64{2, 1}
+	if !reflect.DeepEqual(late[lateEpoch], wantLate) {
+		t.Fatalf("late epoch: got %v, want %v (item 2's now-historical volume should rank first)", late[lateEpoch], wantLate)
+	}
+}
+
+// TestTopVolumeScheduleIsIndependentOfHorizon is the invariant a horizon
+// sweep's comparability check rests on: over one pinned span, every arm must
+// be OFFERED the same items, whatever cfg.HorizonHours is. Keyed on the exact
+// cycle start, six arms over the sweep's own span produced three different
+// universes (plans/2026_09_09-sweep-top-volume-identity.md); keyed on the
+// hourly epoch they produce one.
+//
+// It walks the same three steps runDBWithStart does -- buildDecisionGrid,
+// scheduleEpochRange, buildTopVolumeSchedule -- because that composition is
+// where the horizon could leak in: the grid legitimately differs between the
+// arms (0.25h steps vs 3h steps), and the schedule derived from it must not.
+func TestTopVolumeScheduleIsIndependentOfHorizon(t *testing.T) {
+	st, _ := newTestStore(t)
+	firstTS := int64(1500 * bucketSeconds1h)
+	lastTS := firstTS + 60*bucketSeconds1h
+	high, low := int64(100), int64(90)
+
+	// Three items whose volume ranking turns over mid-span, so a schedule
+	// that sampled different hours would visibly disagree rather than
+	// trivially matching on a constant ranking.
+	for i := int64(0); i*300 <= lastTS-firstTS; i++ {
+		ts := firstTS + i*300
+		vol := func(base, slope int64) int64 { return base + slope*i }
+		if _, err := st.InsertWindow(ts, map[int64]store.Row{
+			1: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: vol(5000, -5), LowPriceVolume: vol(5000, -5)},
+			2: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: vol(100, 10), LowPriceVolume: vol(100, 10)},
+			3: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: vol(300, 0), LowPriceVolume: vol(300, 0)},
+		}); err != nil {
+			t.Fatalf("seed %d: %v", ts, err)
+		}
+	}
+
+	startTS := firstTS + 30*bucketSeconds1h
+	lastDecisionTS := firstTS + 50*bucketSeconds1h
+
+	scheduleFor := func(horizon, sellWindow float64) map[int64][]int64 {
+		t.Helper()
+		cfg := config.Default()
+		cfg.HorizonHours = horizon
+		cfg.SellWindowHours = sellWindow
+		grid, err := buildDecisionGrid(firstTS, lastTS, &cfg, &startTS, &lastDecisionTS, nil, false)
+		if err != nil {
+			t.Fatalf("buildDecisionGrid (h=%.2f): %v", horizon, err)
+		}
+		firstEpoch, lastEpoch := scheduleEpochRange(grid, &startTS, &lastDecisionTS)
+		schedule, _, err := buildTopVolumeSchedule(st, firstEpoch, lastEpoch, firstTS, 2)
+		if err != nil {
+			t.Fatalf("buildTopVolumeSchedule (h=%.2f): %v", horizon, err)
+		}
+		return schedule
+	}
+
+	fine := scheduleFor(0.25, 0.25)
+	coarse := scheduleFor(3, 3)
+	if !reflect.DeepEqual(fine, coarse) {
+		t.Fatalf("horizon changed the candidate universe: h=0.25 built %v, h=3 built %v", fine, coarse)
+	}
+	if len(fine) != 21 {
+		t.Fatalf("schedule spans %d epochs, want the 21 hourly epochs in [%d, %d]", len(fine), startTS, lastDecisionTS)
+	}
+
+	// The seeded ranking really does turn over inside the pinned span, so the
+	// equality above is a shared schedule and not a constant one.
+	if reflect.DeepEqual(fine[startTS], fine[lastDecisionTS]) {
+		t.Fatalf("ranking never turned over: both ends are %v, so the test cannot see a divergence", fine[startTS])
 	}
 }

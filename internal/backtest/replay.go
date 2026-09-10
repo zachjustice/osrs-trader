@@ -159,14 +159,6 @@ func replay(items []itemSeries, cfg *config.Config, endTS *int64, trace bool, no
 	return replayWithStart(items, cfg, nil, endTS, nil, trace, note, relativeTouch, wideGrid, rankByScore)
 }
 
-// exactCycleKey is a scheduleKey identity function: the schedule is keyed by
-// the exact cycle start it was computed for, one entry per cycle. This is
-// the per-cycle causal top-volume schedule's keying (see db.go's
-// runDBWithStart) as opposed to buildHistoricalAdmission's coarser
-// floorToHour keying, which intentionally shares one schedule entry across
-// every cycle inside the same historical hour.
-func exactCycleKey(t0 int64) int64 { return t0 }
-
 // replayWithStart bounds the decision grid on three axes, which are NOT
 // interchangeable:
 //

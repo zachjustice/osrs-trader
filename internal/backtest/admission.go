@@ -27,6 +27,24 @@ func ceilToHour(ts int64) int64 {
 	return floorToHour(ts) + bucketSeconds1h
 }
 
+// scheduleEpochRange derives the hourly epoch range a DB replay's candidate
+// schedule spans. BOTH universe modes call it, and that is the point: a
+// sweep can only compare arms -- or compare across modes -- if the range is
+// a function of the caller's pins rather than of the decision grid, which
+// steps by cfg.HorizonHours.
+//
+// When both pins are supplied the range comes from them alone, so every
+// horizon over one span builds the identical schedule. Hourly keying is not
+// enough on its own: a range derived from the grid would still touch fewer
+// hours under a coarse horizon, and the union -- Result.UniverseSize -- would
+// move with the horizon again. Unpinned, the grid is the only bound there is.
+func scheduleEpochRange(grid decisionGrid, startTS, lastDecisionTS *int64) (int64, int64) {
+	if startTS != nil && lastDecisionTS != nil {
+		return floorToHour(*startTS), floorToHour(*lastDecisionTS)
+	}
+	return floorToHour(grid.CycleStarts[0]), floorToHour(grid.LastStart)
+}
+
 type historicalAdmission struct {
 	byEpoch map[int64][]int64
 	meta    map[int64]evaluate.ItemMeta
@@ -203,12 +221,7 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 		return nil, err
 	}
 
-	firstEpoch := floorToHour(grid.CycleStarts[0])
-	lastEpoch := floorToHour(grid.LastStart)
-	if opts.StartTS != nil && opts.LastDecisionTS != nil {
-		firstEpoch = floorToHour(*opts.StartTS)
-		lastEpoch = floorToHour(*opts.LastDecisionTS)
-	}
+	firstEpoch, lastEpoch := scheduleEpochRange(grid, opts.StartTS, opts.LastDecisionTS)
 	if firstEpoch > lastEpoch {
 		return nil, &InsufficientDataError{"Not enough history to build a historical admission schedule."}
 	}

@@ -2,7 +2,55 @@
 
 ## Status
 
-NOT STARTED. Found by code review of `2ed544c` on 2026-09-09.
+COMMIT 1 DONE (2026-09-10). Commits 2 and 3 NOT STARTED.
+Found by code review of `2ed544c` on 2026-09-09.
+
+### Commit 1 — H-independent schedule
+
+`buildTopVolumeSchedule` now takes an hourly epoch range instead of
+`cycleStarts` and ranks over `[max(firstTS, epoch-lookback), epoch-1]`;
+`scheduleEpochRange` derives that range from the caller's pins (falling back
+to the grid only when a pin is missing) and is shared by BOTH universe
+modes, so `runDBPrefilter` and `runDBWithStart` cannot drift apart;
+`replayOnGrid`'s `scheduleKey` is `floorToHour`; `exactCycleKey` is deleted.
+
+Verification, on `data/market.db` over the sweep's own span-1
+(`start_ts=1786598700`, `last_decision_ts=1787412300`, `--top-n 200`) and
+its own six horizons — the same measurement the table below reports as
+BEFORE:
+
+| H | cycles | epochs | universe_size | schedule sha256 (first 8B) |
+|---|---|---|---|---|
+| 0.25 | 905 | 227 | 256 | e8e83ab1e3543b7a |
+| 0.5 | 453 | 227 | 256 | e8e83ab1e3543b7a |
+| 1.5 | 151 | 227 | 256 | e8e83ab1e3543b7a |
+| 2 | 114 | 227 | 256 | e8e83ab1e3543b7a |
+| 2.5 | 91 | 227 | 256 | e8e83ab1e3543b7a |
+| 3 | 76 | 227 | 256 | e8e83ab1e3543b7a |
+
+One universe across all six arms, byte-identical schedules, and `Cycles`
+still differing as it legitimately should. (That hash was computed by a
+throwaway test, not by shipped code — the reported `UniverseSHA256` is
+commit 2's job.)
+
+Tests: `TestBuildTopVolumeScheduleExcludesFutureVolume` moved to hour-aligned
+timestamps and `[lo, epoch-1]`, asserting the same three properties (no
+lookahead, exclusive right edge, admitted once historical).
+`TestTopVolumeScheduleIsIndependentOfHorizon` is new and is the invariant the
+sweep rests on: it walks `buildDecisionGrid` → `scheduleEpochRange` →
+`buildTopVolumeSchedule` at H=0.25 and H=3 over one pinned span and requires
+the schedules to be deeply equal. It is not vacuous — the seeded volume
+ranking turns over mid-span (asserted), and emulating the old exact-cycle
+keying on the same seed produces 81 entries against 7.
+
+`go vet ./...`, `go test ./internal/...` and the full `e2e` module all pass
+with NO fixture re-baseline, which this plan expected to need one. The
+reason, checked rather than assumed: `replay_core_parity.json` drives
+`replay`, which takes a caller-stated panel and never builds a schedule at
+all, and the e2e DB replay seeds 52 distinct items against a default
+`--top-n 75`, so every epoch's top-N is the same full set and the replay is
+score-ranked, leaving per-epoch ORDER unable to move allocation. A real
+store with more items than `--top-n` would move; this fixture cannot.
 
 An earlier draft of this plan proposed adding a schedule hash and pinning
 that instead of `universe_size`. That was wrong, and the reason is worth
@@ -178,6 +226,10 @@ It will move DB replay results. Expect
 `internal/backtest/testdata/replay_core_parity.json` and the e2e backtest
 goldens to need re-baselining, since a cycle can now be offered a slightly
 different candidate list than it was.
+
+(It did not, in the event. Neither fixture can see this change; see Status
+for why. The prediction was right about real stores and wrong about these
+two.)
 
 ## A second, separate problem in the same code
 

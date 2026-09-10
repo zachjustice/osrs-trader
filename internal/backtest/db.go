@@ -170,31 +170,42 @@ func loadDBItems(ctx context.Context, cfg *config.Config, st *store.Store, ids [
 	return items, nil
 }
 
-// buildTopVolumeSchedule computes the causal per-cycle top-volume candidate
-// schedule: for each cycle start in cycleStarts, the topN item IDs by
-// store.TopItemsByVolume over the trailing LookbackHours window ending at
-// t0-1 (never t0 itself -- a row stamped at the decision instant is not
-// prior evidence), clamped on the left to firstTS. It also returns the
-// union of every cycle's IDs, ascending, for the caller's bulk series load.
+// buildTopVolumeSchedule computes the causal top-volume candidate schedule
+// on HOURLY EPOCHS: for each epoch from firstEpoch through lastEpoch, the
+// topN item IDs by store.TopItemsByVolume over the trailing LookbackHours
+// window ending at epoch-1 (never the epoch itself -- a row stamped at the
+// decision instant is not prior evidence), clamped on the left to firstTS.
+// It also returns the union of every epoch's IDs, ascending, for the
+// caller's bulk series load.
+//
+// The epoch grid, not the cycle grid, is what makes the schedule keyable:
+// cycle starts step by cfg.HorizonHours, so keying on them made the whole
+// candidate universe -- and with it Result.UniverseSize -- move with the
+// horizon, which is precisely the parameter a horizon sweep varies. Six
+// arms over one span produced three different universes and the sweep's
+// comparability check refused to summarise them
+// (plans/2026_09_09-sweep-top-volume-identity.md). Hourly keying is what
+// buildHistoricalAdmission already does for --universe prefilter, and the
+// two modes must agree or a sweep cannot compare across them.
 //
 // Extracted out of runDBWithStart so the no-lookahead property (an early
-// cycle's schedule cannot change when a later bucket is appended to the
+// epoch's schedule cannot change when a later bucket is appended to the
 // store) can be pinned directly against a store.Store in db_test.go without
 // a live /mapping fetch.
-func buildTopVolumeSchedule(st *store.Store, cycleStarts []int64, firstTS int64, topN int) (map[int64][]int64, []int64, error) {
+func buildTopVolumeSchedule(st *store.Store, firstEpoch, lastEpoch, firstTS int64, topN int) (map[int64][]int64, []int64, error) {
 	lookbackS := int64(evaluate.LookbackHours * 3600)
-	schedule := make(map[int64][]int64, len(cycleStarts))
+	schedule := make(map[int64][]int64, (lastEpoch-firstEpoch)/bucketSeconds1h+1)
 	unionSet := make(map[int64]struct{})
-	for _, t0 := range cycleStarts {
-		lo := t0 - lookbackS
+	for epoch := firstEpoch; epoch <= lastEpoch; epoch += bucketSeconds1h {
+		lo := epoch - lookbackS
 		if lo < firstTS {
 			lo = firstTS
 		}
-		ids, err := st.TopItemsByVolume(lo, t0-1, topN)
+		ids, err := st.TopItemsByVolume(lo, epoch-1, topN)
 		if err != nil {
 			return nil, nil, err
 		}
-		schedule[t0] = ids
+		schedule[epoch] = ids
 		for _, id := range ids {
 			unionSet[id] = struct{}{}
 		}
@@ -217,14 +228,23 @@ func buildTopVolumeSchedule(st *store.Store, cycleStarts []int64, firstTS int64,
 // experiment universe, not a claim about what was historically liquid, so
 // there is nothing for per-cycle selection to do.
 //
-// Otherwise the candidate universe is picked PER CYCLE: each cycle start t0
+// Otherwise the candidate universe is picked PER HOUR: each hourly epoch
 // ranks items by store.TopItemsByVolume over the trailing LookbackHours
-// window ending at t0-1 (not t0 -- a row stamped at the decision instant is
-// not prior evidence), so a cycle's candidates can never depend on volume
-// that occurs after it. This was formerly a single whole-span
+// window ending at epoch-1 (not the epoch -- a row stamped at the decision
+// instant is not prior evidence), and a cycle takes the entry for the hour
+// it falls in, so a cycle's candidates can never depend on volume that
+// occurs after that hour started. This was formerly a single whole-span
 // TopItemsByVolume(firstTS, lastTS, topN) call, which let volume anywhere in
 // the replay -- including after an early cycle -- decide whether that early
 // cycle even loaded an item (plans/done/2026_08_30-test-backtest-no-lookahead.md).
+//
+// It was then briefly keyed on the exact cycle start, which fixed that but
+// made the universe move with cfg.HorizonHours; see buildTopVolumeSchedule
+// for why the epoch grid is the keying both DB modes must share. Selection
+// is slightly staler for a sub-hourly horizon -- a cycle at 10:45 uses the
+// ranking window ending at 09:59:59 -- which is strictly MORE conservative,
+// and it is a universe rule, not the trade ranking: each cycle still
+// evaluates and ranks on its own t0-sliced history.
 //
 // A consequence worth stating: the decision grid is now built from COLLECTED
 // COVERAGE, before any item is loaded, exactly as runDBPrefilter already
@@ -294,7 +314,8 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 		return nil, err
 	}
 
-	schedule, unionIDs, err := buildTopVolumeSchedule(st, grid.CycleStarts, firstTS, topN)
+	firstEpoch, lastEpoch := scheduleEpochRange(grid, startTS, lastDecisionTS)
+	schedule, unionIDs, err := buildTopVolumeSchedule(st, firstEpoch, lastEpoch, firstTS, topN)
 	if err != nil {
 		return nil, err
 	}
@@ -310,5 +331,5 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 		return nil, &InsufficientDataError{"None of the top DB items are flippable (no buy limit)."}
 	}
 
-	return replayOnGrid(items, cfg, grid, trace, note, relativeTouch, wideGrid, rankByScore, schedule, exactCycleKey, len(unionIDs), nil, nil)
+	return replayOnGrid(items, cfg, grid, trace, note, relativeTouch, wideGrid, rankByScore, schedule, floorToHour, len(unionIDs), nil, nil)
 }
