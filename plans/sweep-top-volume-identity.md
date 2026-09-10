@@ -127,7 +127,7 @@ cycle up with `floorToHour(cycleTS)`, so every cycle inside one hour shares
 that hour's admit set.
 
 And the epoch range itself is taken from the caller's pins, not from the
-grid (`admission.go:207`):
+grid (`admission.go:208`):
 
     if opts.StartTS != nil && opts.LastDecisionTS != nil {
         firstEpoch = floorToHour(*opts.StartTS)
@@ -224,7 +224,7 @@ ordered schedule, not merely with a count of its union.
 - In `internal/backtest/db.go`, change `buildTopVolumeSchedule` to take an
   hourly epoch range rather than `cycleStarts`, and to rank over
   `[max(firstTS, epoch-lookbackS), epoch-1]` for each epoch.
-- Derive that range in `runDBWithStart` the way `admission.go:205-210` does:
+- Derive that range in `runDBWithStart` the way `admission.go:206-211` does:
   `floorToHour` of the grid's first and last cycle start, overridden by
   `floorToHour` of `*opts.StartTS` / `*opts.LastDecisionTS` when both are
   supplied. Do not invent a different rule — the two modes must agree, or a
@@ -302,8 +302,14 @@ adds a reported field. Commit 3 must be a strict no-op.
 None of the three changes what the shipped CLI recommends: `flip run`,
 `flip web` and the scheduler do not use `internal/backtest`.
 
-Land `plans/test-e2e-numeric-tolerances.md` before commit 1, so the
-re-baseline happens against a band that can detect a 5 gp drift.
+`plans/test-e2e-numeric-tolerances.md` is DONE (2026-09-09, commits
+`7e7d6cf` and `c1a2217`), so commit 1's re-baseline happens against a 2 gp
+band. Do not widen it to make the re-baseline easier.
+
+`plans/calibrate-queue-share-selection.md` also moves these fixtures, via
+`estimators.BuyQueueShare` / `SellQueueShare` feeding `evaluate.Evaluate`. It
+is BLOCKED on new observation data as of 2026-09-10. Do not let both be in
+flight at once.
 
 Run `go test ./internal/backtest ./internal/store`, `go test ./internal/...`,
 `go vet ./...`, and the full `e2e` module. For commit 3, run one full

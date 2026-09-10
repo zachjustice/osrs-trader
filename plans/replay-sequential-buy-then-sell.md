@@ -235,15 +235,28 @@ and must be explained before anything is baselined.
 
 Both `GP/cycle` and `GP/hour` must be re-derived from the same run.
 `GPPerHour == GPPerCycle / HorizonHours` (`replay.go:566`), so moving one
-without the other is a mistake — see `plans/test-e2e-numeric-tolerances.md`,
-which should land before this plan so the band is tight enough to catch it.
+without the other is a mistake. The e2e bands are now 2 gp
+(`plans/test-e2e-numeric-tolerances.md`, DONE 2026-09-09, commits `7e7d6cf`
+and `c1a2217`), so a stale half fails on its own — do not widen them to make
+a re-baseline easier.
 
 ## Sequence, scope, and validation
 
-1. `plans/test-e2e-numeric-tolerances.md` first, so re-baselining happens
-   against a band that can detect a 5 gp drift.
+1. `plans/test-e2e-numeric-tolerances.md` — DONE 2026-09-09. The bands are
+   2 gp, so the re-baseline below happens against a band that detects a 5 gp
+   drift. Nothing to do; this step is recorded so the ordering stays legible.
 2. `PLAN.md` §6 rewrite.
 3. Code, then tests, then fixtures.
+
+One other plan moves these same fixtures:
+`plans/calibrate-queue-share-selection.md`, which will change
+`estimators.BuyQueueShare` / `SellQueueShare`. Those constants do not feed the
+replay's own fills (that is `ReplayFillRate`), but they do feed
+`evaluate.Evaluate`, so they change which candidates a cycle picks and at what
+size — and therefore every backtest fixture. It is BLOCKED on new observation
+data as of 2026-09-10, so there is no conflict today. Do not let both be in
+flight at once: two independent fixture-moving changes cannot be attributed
+from a single diff.
 
 This changes no shipped recommendation: `flip run`, `flip web` and the
 scheduler do not use `internal/backtest`. It DOES change every backtest
