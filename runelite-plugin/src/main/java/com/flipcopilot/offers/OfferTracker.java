@@ -3,6 +3,7 @@ package com.flipcopilot.offers;
 import com.flipcopilot.highlight.LastBuyPriceCache;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -141,6 +142,12 @@ public class OfferTracker
 	// in here can produce a live posted time -- see the class doc, rule 1.
 	private final Set<Integer> slotsSeenEmpty = new HashSet<>();
 	private final Map<String, Long> lastObservationSequences = new HashMap<>();
+	// Serializes the small interval between a client-thread outbox append and
+	// the write-executor drain that could otherwise send it before its sequence
+	// high-water mark reaches disk.
+	private final Object observationDispatchLock = new Object();
+	private final List<TrackedOffer.DeferredObservation> deferredAfterEmpty = new ArrayList<>();
+	private volatile boolean sequencePersistenceRequired;
 	private int appendsSinceCompaction;
 	private long lastObservationBoundaryMs = Long.MIN_VALUE;
 
@@ -176,6 +183,7 @@ public class OfferTracker
 		loadObservationState();
 		tracked.clear();
 		slotsSeenEmpty.clear();
+		deferredAfterEmpty.clear();
 		lastObservationBoundaryMs = floorBoundary(clock.getAsLong());
 		eventBus.register(this);
 		adoptActiveOffers();
@@ -205,6 +213,7 @@ public class OfferTracker
 	void loadObservationState()
 	{
 		lastObservationSequences.clear();
+		sequencePersistenceRequired = false;
 		try
 		{
 			lastObservationSequences.putAll(sequenceFile.load(sequencePath));
@@ -214,6 +223,7 @@ public class OfferTracker
 			// A bad high-water file must not prevent the durable outbox from
 			// recovering pending sequence numbers below.
 			log.warn("Failed to load offer observation sequence state: {}", e.toString());
+			sequencePersistenceRequired = true;
 		}
 		if (pusher == null)
 		{
@@ -221,14 +231,21 @@ public class OfferTracker
 		}
 		try
 		{
-			for (Map.Entry<String, Long> entry : pusher.pendingMaxSequences().entrySet())
+			Map<String, Long> pending = pusher.pendingMaxSequences();
+			for (Map.Entry<String, Long> entry : pending.entrySet())
 			{
 				lastObservationSequences.merge(entry.getKey(), entry.getValue(), Math::max);
 			}
+			sequencePersistenceRequired = sequencePersistenceRequired || !pending.isEmpty();
 		}
 		catch (IOException e)
 		{
 			log.warn("Failed to recover offer observation sequences from the outbox: {}", e.toString());
+			sequencePersistenceRequired = true;
+		}
+		if (sequencePersistenceRequired && persistSequenceHighWater())
+		{
+			sequencePersistenceRequired = false;
 		}
 	}
 
@@ -245,7 +262,13 @@ public class OfferTracker
 		compactAndAwait();
 		if (pusher != null)
 		{
-			pusher.flushAndAwait(writeExecutor, 5, TimeUnit.SECONDS);
+			// No callbacks can append after unregister. Do not let the pusher's
+			// final drain see an outbox event whose sequence high-water mark was
+			// not made durable first.
+			if (prepareDeferredObservationsOnClient() && persistSequenceGate())
+			{
+				pusher.flushAndAwait(writeExecutor, 5, TimeUnit.SECONDS);
+			}
 		}
 	}
 
@@ -405,6 +428,15 @@ public class OfferTracker
 		GrandExchangeOfferState state = offer.getState();
 		if (state == GrandExchangeOfferState.EMPTY)
 		{
+			TrackedOffer existing = tracked.get(slot);
+			if (existing != null && !retryDeferredObservation(existing)
+				&& existing.deferredObservation != null)
+			{
+				// The old offer no longer has a slot, but a failed append still
+				// needs retries at later boundaries rather than being forgotten.
+				deferredAfterEmpty.add(existing.deferredObservation);
+				existing.deferredObservation = null;
+			}
 			tracked.remove(slot);
 			slotsSeenEmpty.add(slot);
 			return;
@@ -543,9 +575,9 @@ public class OfferTracker
 		// actual client observation time rather than backdating the event to
 		// the grid edge (a fill callback can land in the same first tick).
 		snapshotOffers(offers, nowMs);
-		if (pusher != null)
+		if (pusher != null && prepareDeferredObservationsOnClient())
 		{
-			writeExecutor.execute(() -> pusher.drainPending(writeExecutor));
+			writeExecutor.execute(this::drainObservationsAfterBoundary);
 		}
 	}
 
@@ -719,25 +751,26 @@ public class OfferTracker
 		OfferObservationOutbox.PendingEvent pending = new OfferObservationOutbox.PendingEvent(parent, event);
 		TrackedOffer.DeferredObservation deferred = new TrackedOffer.DeferredObservation(pending,
 			record.qtyFilled, record.spent, observedState, "terminal".equals(kind));
-		if (!persistSequenceHighWater(trackedOffer.uuid, event.offerSeq))
+		synchronized (observationDispatchLock)
 		{
-			trackedOffer.deferredObservation = deferred;
-			return false;
+			// Set the gate before append: a boundary drain on the write executor
+			// must not race this just-appended event before sequence persistence.
+			sequencePersistenceRequired = true;
+			try
+			{
+				// This fsynced append completes before the client callback returns.
+				// A crash now leaves the event recoverable in the outbox; startup
+				// derives its high-water mark from that durable record.
+				pusher.enqueue(pending);
+			}
+			catch (IOException e)
+			{
+				log.warn("Failed to append offer observation {} to the durable outbox: {}", event.eventId, e.toString());
+				trackedOffer.deferredObservation = deferred;
+				return false;
+			}
+			commitSequence(trackedOffer, event.offerSeq);
 		}
-		try
-		{
-			// This fsynced append completes before the client callback returns.
-			// A boundary flush therefore cannot race ahead of durability, and a
-			// crash cannot strand the event only in an executor's memory queue.
-			pusher.enqueue(pending);
-		}
-		catch (IOException e)
-		{
-			log.warn("Failed to append offer observation {} to the durable outbox: {}", event.eventId, e.toString());
-			trackedOffer.deferredObservation = deferred;
-			return false;
-		}
-		commitSequence(trackedOffer, event.offerSeq);
 		return true;
 	}
 
@@ -749,39 +782,36 @@ public class OfferTracker
 		{
 			return true;
 		}
-		long sequence = deferred.pending.observation.offerSeq;
-		if (!persistSequenceHighWater(trackedOffer.uuid, sequence))
+		synchronized (observationDispatchLock)
 		{
-			return false;
+			sequencePersistenceRequired = true;
+			try
+			{
+				pusher.enqueue(deferred.pending);
+			}
+			catch (IOException e)
+			{
+				log.warn("Failed to append deferred offer observation {} to the durable outbox: {}",
+					deferred.pending.observation.eventId, e.toString());
+				return false;
+			}
+			commitSequence(trackedOffer, deferred.pending.observation.offerSeq);
+			trackedOffer.applyObservation(deferred.qtyFilled, deferred.spent, deferred.state, deferred.terminal);
+			trackedOffer.deferredObservation = null;
 		}
-		try
-		{
-			pusher.enqueue(deferred.pending);
-		}
-		catch (IOException e)
-		{
-			log.warn("Failed to append deferred offer observation {} to the durable outbox: {}",
-				deferred.pending.observation.eventId, e.toString());
-			return false;
-		}
-		commitSequence(trackedOffer, sequence);
-		trackedOffer.applyObservation(deferred.qtyFilled, deferred.spent, deferred.state, deferred.terminal);
-		trackedOffer.deferredObservation = null;
 		return true;
 	}
 
 	/**
-	 * Persists sequence ownership before an event can enter the sendable queue.
-	 * A crash after this write but before the append merely leaves a permitted
-	 * sequence gap; reversing the order could reuse an acknowledged sequence.
+	 * Writes sequence ownership for every event that is already durable in the
+	 * outbox. Callers hold {@link #observationDispatchLock}, so a producer
+	 * cannot append a newly gated event between this write and a drain.
 	 */
-	private boolean persistSequenceHighWater(String offerUUID, long sequence)
+	private boolean persistSequenceHighWater()
 	{
-		Map<String, Long> sequenceSnapshot = new HashMap<>(lastObservationSequences);
-		sequenceSnapshot.merge(offerUUID, sequence, Math::max);
 		try
 		{
-			sequenceFile.write(sequencePath, sequenceSnapshot);
+			sequenceFile.write(sequencePath, new HashMap<>(lastObservationSequences));
 			return true;
 		}
 		catch (IOException e)
@@ -795,6 +825,84 @@ public class OfferTracker
 	{
 		lastObservationSequences.merge(trackedOffer.uuid, sequence, Math::max);
 		trackedOffer.nextObservationSeq = Math.max(trackedOffer.nextObservationSeq, sequence + 1);
+	}
+
+	/** Schedules only a sequence-safe shared drain after a UTC boundary. */
+	private void drainObservationsAfterBoundary()
+	{
+		synchronized (observationDispatchLock)
+		{
+			if (sequencePersistenceRequired && !persistSequenceHighWater())
+			{
+				return;
+			}
+			sequencePersistenceRequired = false;
+			// drainPending reads the outbox and starts the request synchronously;
+			// holding the gate through that read excludes a just-appended event
+			// whose high-water mark has not yet been persisted.
+			pusher.drainPending(writeExecutor);
+		}
+	}
+
+	/**
+	 * Client-thread-only retry phase. Moves callback-local failures into the
+	 * durable outbox before a boundary schedules its shared drain. Empty slots
+	 * use {@link #deferredAfterEmpty}, so a terminal callback cannot be lost
+	 * merely because RuneLite clears the slot before the next retry.
+	 */
+	private boolean prepareDeferredObservationsOnClient()
+	{
+		if (pusher == null)
+		{
+			return false;
+		}
+		for (TrackedOffer trackedOffer : tracked.values())
+		{
+			if (!retryDeferredObservation(trackedOffer))
+			{
+				return false;
+			}
+		}
+		for (int i = 0; i < deferredAfterEmpty.size();)
+		{
+			TrackedOffer.DeferredObservation deferred = deferredAfterEmpty.get(i);
+			try
+			{
+				synchronized (observationDispatchLock)
+				{
+					sequencePersistenceRequired = true;
+					pusher.enqueue(deferred.pending);
+					lastObservationSequences.merge(deferred.pending.observation.offerUuid,
+						deferred.pending.observation.offerSeq, Math::max);
+				}
+				deferredAfterEmpty.remove(i);
+			}
+			catch (IOException e)
+			{
+				log.warn("Failed to append cleared-slot observation {} to the durable outbox: {}",
+					deferred.pending.observation.eventId, e.toString());
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** Persists the gate synchronously for shutdown, when no callbacks remain. */
+	private boolean persistSequenceGate()
+	{
+		synchronized (observationDispatchLock)
+		{
+			if (!sequencePersistenceRequired)
+			{
+				return true;
+			}
+			if (!persistSequenceHighWater())
+			{
+				return false;
+			}
+			sequencePersistenceRequired = false;
+			return true;
+		}
 	}
 
 	private void appendWal(Path walTarget, OfferHistoryWal.Entry entry)
