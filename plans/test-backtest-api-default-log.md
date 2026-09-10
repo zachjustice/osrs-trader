@@ -66,11 +66,34 @@ chosen and `MaxWindowTS` stays 0.
 
 Per the plan ("a report with zero selected trades would not [contradict the
 arithmetic]") and this log's own contingency, the assertion was loosened
-rather than the model changed. `MaxWindowTS` is now required to stay inside
-the replay boundary (`<= end_ts`) always, and to be nonzero only when
-`HasBuyTouch` reports that some cycle actually chose a candidate --
-`HasBuyTouch` was added to the decode struct for that guard. No config
+rather than the model changed. `MaxWindowTS` is required to be nonzero
+only when `HasBuyTouch` reports that some cycle actually chose a candidate
+-- `HasBuyTouch` was added to the decode struct for that guard. No config
 default, `evaluate.LookbackHours`, or strategy gate was touched.
+
+**Correction (review of `ae85960`).** That loosening also added
+`MaxWindowTS <= end_ts` as a supposed boundary check. That is NOT an
+invariant and the assertion was wrong. `Result.EndTS` is the LAST CYCLE
+START of the decision grid, explicitly not a data cap (see its field
+comment in `internal/backtest/backtest.go`), while `MaxWindowTS` is the
+last bucket a chosen candidate's event window read -- which runs horizon +
+sell_window past its own cycle. Measured on the db replay: `end_ts`
+1787237100 against `MaxWindowTS` 1787251800, 14,700s beyond it and
+entirely correct. The check passed only because the shipped tier selects
+nothing here and `MaxWindowTS` stays 0, so it would have started failing
+precisely when a fixture item first cleared the gates -- when the test
+began doing its job -- and pushed whoever hit it to "fix" correct
+behavior. It is removed; `MaxWindowTS` and `HasBuyTouch` are now asserted
+to agree in both directions, plus `MaxWindowTS >= start_ts` when set.
+
+The same review noted every trade-shaped field in this test is inert at
+the shipped tier, so the test pinned almost nothing. `universe_size` is now
+pinned at 5, the frozen fixture's prefilter panel. That is not a
+trade-shaped oracle of the kind this plan prohibits: the api universe is
+`evaluate.Prefilter` over the `/1h` snapshot, which never reads the
+horizon tier, so changing the shipped default cannot move it. It was
+confirmed to bite by holding the expected value wrong and watching the
+test fail.
 
 Full validation after the fix:
 
