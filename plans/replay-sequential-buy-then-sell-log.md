@@ -237,3 +237,48 @@ tuning conclusion drawn from a replay before this commit should be re-checked
 before it is relied on again. `plans/calibrate-queue-share-selection.md` is
 the other fixture-moving plan and was BLOCKED on observation data throughout,
 so nothing else was in flight and this diff is attributable on its own.
+
+## Review follow-up (2026-09-10)
+
+The implementation was verified independently before these changes, not just
+re-read:
+
+- The per-trade itemization was reproduced from a pre-change dump taken at
+  `13b4a58` in a detached worktree, so the deltas were checked against a
+  separate measurement rather than against the diff that produced them.
+  `custom_order_short_span` moves exactly two trades, -35,302 and +41,702,
+  summing to +6,400, which is Total's move (742,527 -> 748,927).
+  `db_real_fixture` moves no P&L at all -- only `slotHours` (85.0000 ->
+  74.9167) and `maxWindowTS`. Selection is identical: 46 trades before, 46
+  after, same (cycle, item) keys.
+- `replay_core_parity.json` is 1 insertion / 1 deletion on the one-line
+  document, as required.
+
+Two simplifications the implementation left behind, both strict no-ops:
+
+**`drainThrough` no longer needs to group by timestamp.** The nested loop
+existed so `placeWaitingSells(ts)` could sweep at the end of each group.
+That call is gone, nothing happens per group, and since the heap pops in
+ascending ts a flat loop applies the identical events in the identical
+order. Flattened.
+
+**The `ord` tiebreaker's stated reason was wrong.** It read as kept "because
+walkSellLeg's convention is what it mirrors, and that walk is still
+reachable through estimators.SimulateFlip's overlapping windows" -- but
+`ord` orders events in THIS queue, and `SimulateFlip` has no events, so that
+is a non-reason. Measured instead: instrumenting `eventQueue.Less` to count
+the comparisons where `ord` decides gives **0** across the entire package
+suite, both real-data parity fixtures included. That is structural, not
+fixture luck -- `ord` is consulted only when ts, prio and seq all tie, seq
+ties only within one trade, and a trade's buy fills all land at or before
+its buy close while its sell fills all land strictly after it.
+
+Kept anyway, with the rationale corrected: `Less` must be a total order for
+the heap to be deterministic, and if a future policy ever reintroduces
+overlapping legs this keeps that case ordered rather than arbitrary. The
+comment now says it never fires today and why, so it cannot be misread as
+evidence that the legs can overlap.
+
+Re-verified after both edits: `replay_core_parity.json` byte-identical,
+`go test ./internal/...` green, `go vet ./...` clean, `gofmt -l` empty, full
+`e2e` module green (36.1s).

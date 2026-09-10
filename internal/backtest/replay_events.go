@@ -65,13 +65,20 @@ const (
 	prioClose = 1
 )
 
-// Within one trade at one timestamp the buy fill is applied before the sell
-// fill, matching walkSellLeg's optimistic same-bucket convention: a bucket
-// that is in both windows sees its own buy fill before its ask capacity.
-// Sequential buy-then-sell means one trade's two legs can no longer share a
-// bucket at all, so this now only fixes an order that cannot arise; it is
-// kept because walkSellLeg's convention is what it mirrors, and that walk
-// is still reachable through estimators.SimulateFlip's overlapping windows.
+// ord orders a trade's own buy fill before its own sell fill. Under the
+// sequential policy it NEVER FIRES, and that is structural rather than a
+// property of the current fixtures: ord is consulted only when ts, prio and
+// seq all tie, seq ties only within one trade, and within one trade the buy
+// fills all land at or before the buy's close while the sell fills all land
+// strictly after it. Instrumenting Less() to count the cases where ord
+// decides gives 0 across the whole package suite, both real-data parity
+// fixtures included.
+//
+// It is kept as a determinism guard, not as live logic. eventQueue.Less must
+// be a total order or two runs could apply a tied pair in different orders;
+// if a future policy ever lets one trade hold overlapping legs again, this
+// keeps that deterministic instead of arbitrary. Do not read it as evidence
+// that the legs can overlap today -- they cannot.
 const (
 	ordBuyFill  = 0
 	ordSellFill = 1
@@ -223,22 +230,26 @@ func (r *replayState) credit(tr *replayTrade, ts int64, pnl float64) {
 	r.cyclePnl[r.cycleIndex(ts)] += pnl
 }
 
-// drainThrough applies every queued event at or before limit, in whole
-// timestamp groups. A buy close places its own sell offer from inside
-// apply(), which pushes that offer's events onto the same queue; they are
-// all strictly after the close (estimators.SimulateSellLeg walks
-// (placedTS, placedTS+window]), so nothing lands in a group already drained.
+// drainThrough applies every queued event at or before limit, in queue
+// order. A buy close places its own sell offer from inside apply(), which
+// pushes that offer's events onto the same queue; they are all strictly
+// after the close (estimators.SimulateSellLeg walks
+// (placedTS, placedTS+window]), so a push can never land before the event
+// being applied and the walk stays monotonic in ts.
+//
+// This used to drain in whole timestamp GROUPS, because a sell offer that
+// was waiting for a slot got its sweep at the end of each group. Sequential
+// buy-then-sell removed the waiting list -- a sell is placed inside its own
+// buy's close -- so nothing happens per group any more, and the grouping is
+// exactly a flat pop.
 func (r *replayState) drainThrough(limit int64) error {
 	for r.q.Len() > 0 && r.q.peek().ts <= limit {
-		ts := r.q.peek().ts
-		for r.q.Len() > 0 && r.q.peek().ts == ts {
-			ev := heap.Pop(&r.q).(replayEvent)
-			if err := r.apply(ev); err != nil {
-				return err
-			}
-			if err := r.check(ts); err != nil {
-				return err
-			}
+		ev := heap.Pop(&r.q).(replayEvent)
+		if err := r.apply(ev); err != nil {
+			return err
+		}
+		if err := r.check(ev.ts); err != nil {
+			return err
 		}
 	}
 	return nil
