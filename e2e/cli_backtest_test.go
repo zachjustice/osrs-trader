@@ -445,10 +445,37 @@ func TestBacktestPlainInvocationUsesShippedDefault(t *testing.T) {
 	if got.EndTS < got.StartTS {
 		t.Errorf("end_ts=%d precedes start_ts=%d", got.EndTS, got.StartTS)
 	}
-	if got.MaxWindowTS > got.EndTS {
-		t.Errorf("MaxWindowTS=%d reached past the replay boundary end_ts=%d", got.MaxWindowTS, got.EndTS)
+	// universe_size is the live oracle here. Every trade-shaped field below
+	// is inert at the shipped tier (nothing is selected), so without this a
+	// regression that shrank the api panel to one item -- or built no panel
+	// at all -- would still pass. 5 is a deterministic fact of the frozen
+	// testdata/wiki fixture at runNow, not a strategy claim: the api
+	// universe is evaluate.Prefilter over the /1h snapshot, which does not
+	// read the horizon tier, so changing the shipped default cannot move
+	// it. If a deliberate prefilter change does, re-baseline this number.
+	const wantUniverseSize = 5
+	if got.UniverseSize != wantUniverseSize {
+		t.Errorf("universe_size: got %d, want %d (the fixture's prefilter panel)",
+			got.UniverseSize, wantUniverseSize)
 	}
-	if got.HasBuyTouch && got.MaxWindowTS == 0 {
+	// NOTE: do not bound MaxWindowTS by EndTS. EndTS is the LAST CYCLE
+	// START of the decision grid (see backtest.Result), not a data cap, and
+	// a chosen candidate's event window runs horizon + sell_window PAST its
+	// own cycle -- the db replay reports MaxWindowTS 14,700s beyond end_ts
+	// perfectly legitimately. Such a check passes here only because the
+	// shipped tier selects nothing and MaxWindowTS stays 0, and would start
+	// failing the moment a fixture item cleared the gates, i.e. exactly
+	// when this test began doing its job.
+	// MaxWindowTS and HasBuyTouch must agree in both directions: each is
+	// set exactly when some cycle chose a candidate.
+	if got.MaxWindowTS != 0 {
+		if got.MaxWindowTS < got.StartTS {
+			t.Errorf("MaxWindowTS=%d precedes the first cycle start %d", got.MaxWindowTS, got.StartTS)
+		}
+		if !got.HasBuyTouch {
+			t.Errorf("MaxWindowTS=%d names a bucket some window reached, so a candidate was chosen -- HasBuyTouch must be set", got.MaxWindowTS)
+		}
+	} else if got.HasBuyTouch {
 		t.Errorf("HasBuyTouch is set, so some candidate was chosen -- MaxWindowTS must name the bucket its window reached, got 0")
 	}
 	// The persistent portfolio can end a replay with offers still live and

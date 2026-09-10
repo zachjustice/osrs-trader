@@ -7,8 +7,11 @@ added to `e2e/cli_backtest_test.go` per the "Implementation plan" below,
 and validated. One oracle was loosened during review: the shipped
 30-minute tier selects no trade on this fixture, so `MaxWindowTS` is 0 --
 a legitimate model outcome this plan explicitly does not treat as a
-failure. It is now required to stay inside the replay boundary always, and
-nonzero only when `HasBuyTouch` says a candidate was chosen. See
+failure. It is required to be nonzero only when `HasBuyTouch` says a
+candidate was chosen. A later review removed a second assertion added at
+the same time (`MaxWindowTS <= end_ts`), which was not an invariant --
+`EndTS` is the last cycle start, not a data cap -- and pinned
+`universe_size` so the test is not vacuous. See
 `plans/test-backtest-api-default-log.md`.
 
 ## Verification status
