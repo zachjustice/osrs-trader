@@ -289,9 +289,9 @@ public class OfferTrackerTest
 	}
 
 	@Test
-	public void callbackDurablyEnqueuesObservationButDoesNotPushImmediately()
+	public void callbackDurablyEnqueuesObservationButDoesNotPushImmediately() throws IOException
 	{
-		StubPusher pusher = new StubPusher();
+		DurableTrackingPusher pusher = durableTrackingPusher();
 		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher, null);
 		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
 		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
@@ -300,7 +300,7 @@ public class OfferTrackerTest
 
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 1000), false);
 
-		assertEquals(1, pusher.enqueued.size());
+		assertEquals(1, pusher.pending().size());
 		assertEquals("an offer callback must not cause an immediate request", 0, pusher.drainCount);
 	}
 
@@ -310,7 +310,7 @@ public class OfferTrackerTest
 		// Parent history and observation delivery have independent durable
 		// files. Rewriting trades.json and clearing trades.wal.jsonl must not
 		// affect observations waiting for their shared boundary batch.
-		StubPusher pusher = new StubPusher();
+		DurableTrackingPusher pusher = durableTrackingPusher();
 		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher, null);
 		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
 		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
@@ -324,7 +324,7 @@ public class OfferTrackerTest
 		}
 
 		assertEquals("all 20 observations remain independent of offer-history compaction",
-			20, pusher.enqueued.size());
+			20, pusher.pending().size());
 		assertEquals(0, pusher.drainCount);
 		assertTrue("trades.json is rewritten on compaction as before",
 			Files.exists(tracker.livePath));
@@ -756,6 +756,104 @@ public class OfferTrackerTest
 	}
 
 	@Test
+	public void terminalOfferThenSameIdentityReplacementGetsNewUuidAndTerminal()
+	{
+		StubPusher pusher = useObservationTracker();
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
+		String oldUuid = pusher.enqueued.get(0).observation.offerUuid;
+
+		// The EMPTY callback between these two identical orders was missed.
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		String replacementUuid = pusher.enqueued.get(2).observation.offerUuid;
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
+
+		assertFalse(oldUuid.equals(replacementUuid));
+		assertEquals("the replacement terminal must not be mistaken for a duplicate of the old one",
+			"terminal", pusher.enqueued.get(3).observation.kind);
+		assertEquals(replacementUuid, pusher.enqueued.get(3).observation.offerUuid);
+	}
+
+	@Test
+	public void failedOutboxAppendDoesNotAdvanceStateAndExactCallbackRetries() throws Exception
+	{
+		FailingPusher pusher = new FailingPusher();
+		pusher.failEnqueue = true;
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher, null);
+		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
+		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
+		tracker.sequencePath = tmp.getRoot().toPath().resolve("sequences.json");
+		tracker.writeExecutor = Runnable::run;
+
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		assertEquals(0, pusher.enqueued.size());
+
+		pusher.failEnqueue = false;
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+
+		assertEquals(1, pusher.enqueued.size());
+		assertEquals("posted", pusher.enqueued.get(0).observation.kind);
+		assertEquals(0, pusher.enqueued.get(0).observation.offerSeq);
+
+		// A failed terminal append must not set terminalPersisted: the same
+		// terminal callback retries it once, then later duplicate terminals
+		// remain suppressed.
+		pusher.failEnqueue = true;
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
+		assertEquals(1, pusher.enqueued.size());
+		pusher.failEnqueue = false;
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
+		assertEquals(2, pusher.enqueued.size());
+		assertEquals("terminal", pusher.enqueued.get(1).observation.kind);
+		assertEquals(1, pusher.enqueued.get(1).observation.offerSeq);
+	}
+
+	@Test
+	public void sequenceWriteFailureLeavesNoSendableEventAndRetriesSameSequence() throws Exception
+	{
+		OfferPusher pusher = new OfferPusher(null);
+		pusher.outboxPath = tmp.getRoot().toPath().resolve("observation-outbox.jsonl");
+		pusher.deadLetterPath = tmp.getRoot().toPath().resolve("dead-letter.jsonl");
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher, null);
+		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
+		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
+		tracker.sequencePath = tmp.getRoot().toPath().resolve("sequences.json");
+		tracker.sequenceFile = new FailOnceSequences();
+		tracker.writeExecutor = Runnable::run;
+
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		assertEquals(0, pusher.pending().size());
+
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		assertEquals(1, pusher.pending().size());
+		assertEquals(0, pusher.pending().get(0).observation.offerSeq);
+	}
+
+	@Test
+	public void unreadableSequenceFileStillRecoversPendingOutboxHighWater()
+	{
+		RecoveryPusher pusher = new RecoveryPusher("open-uuid", 7);
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, pusher, null);
+		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
+		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
+		tracker.sequencePath = tmp.getRoot().toPath().resolve("sequences.json");
+		tracker.sequenceFile = new FailingLoadSequences();
+		tracker.writeExecutor = Runnable::run;
+		seedOpenRecord("open-uuid", 3, 565, true, 335, 0, 22544, null, "BUYING");
+
+		tracker.loadObservationState();
+		tracker.handleOfferChange(3, offer(GrandExchangeOfferState.BUYING, 565, 335, 1, 22544), true);
+
+		assertEquals(1, pusher.enqueued.size());
+		assertEquals(8, pusher.enqueued.get(0).observation.offerSeq);
+	}
+
+	@Test
 	public void observationSequenceSurvivesRestartAfterAcknowledgedEventLeavesOutbox() throws Exception
 	{
 		OfferPusher firstPusher = new OfferPusher(null);
@@ -810,6 +908,14 @@ public class OfferTrackerTest
 		return pusher;
 	}
 
+	private DurableTrackingPusher durableTrackingPusher()
+	{
+		DurableTrackingPusher pusher = new DurableTrackingPusher();
+		pusher.outboxPath = tmp.getRoot().toPath().resolve("observation-outbox.jsonl");
+		pusher.deadLetterPath = tmp.getRoot().toPath().resolve("dead-letter.jsonl");
+		return pusher;
+	}
+
 	private OfferHistoryFile.OfferRecord onlyRecord()
 	{
 		return tracker.model.trades.get(tracker.model.trades.size() - 1).h.offers.get(0);
@@ -841,7 +947,7 @@ public class OfferTrackerTest
 		}
 
 		@Override
-		void enqueue(OfferObservationOutbox.PendingEvent entry)
+		void enqueue(OfferObservationOutbox.PendingEvent entry) throws IOException
 		{
 			enqueued.add(entry);
 		}
@@ -856,6 +962,81 @@ public class OfferTrackerTest
 		void flushAndAwait(Executor executor, long timeout, java.util.concurrent.TimeUnit unit)
 		{
 			shutdownFlushCount++;
+		}
+	}
+
+	/** Uses the production fsynced queue while retaining a no-network drain seam. */
+	private static class DurableTrackingPusher extends OfferPusher
+	{
+		int drainCount;
+
+		DurableTrackingPusher()
+		{
+			super(null);
+		}
+
+		@Override
+		void drainPending(Executor callbackExecutor)
+		{
+			drainCount++;
+		}
+	}
+
+	private static class FailingPusher extends StubPusher
+	{
+		boolean failEnqueue;
+
+		@Override
+		void enqueue(OfferObservationOutbox.PendingEvent entry) throws IOException
+		{
+			if (failEnqueue)
+			{
+				throw new IOException("simulated outbox append failure");
+			}
+			super.enqueue(entry);
+		}
+	}
+
+	private static class FailOnceSequences extends OfferObservationSequences
+	{
+		boolean fail = true;
+
+		@Override
+		public void write(Path path, java.util.Map<String, Long> sequences) throws IOException
+		{
+			if (fail)
+			{
+				fail = false;
+				throw new IOException("simulated sequence write failure");
+			}
+			super.write(path, sequences);
+		}
+	}
+
+	private static class FailingLoadSequences extends OfferObservationSequences
+	{
+		@Override
+		public java.util.Map<String, Long> load(Path path) throws IOException
+		{
+			throw new IOException("simulated unreadable sequence file");
+		}
+	}
+
+	private static class RecoveryPusher extends StubPusher
+	{
+		private final String uuid;
+		private final long sequence;
+
+		RecoveryPusher(String uuid, long sequence)
+		{
+			this.uuid = uuid;
+			this.sequence = sequence;
+		}
+
+		@Override
+		java.util.Map<String, Long> pendingMaxSequences()
+		{
+			return java.util.Map.of(uuid, sequence);
 		}
 	}
 

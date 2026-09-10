@@ -95,50 +95,99 @@ public class OfferPusher
 			return;
 		}
 
-		final List<OfferObservationOutbox.PendingEvent> pending;
+		for (;;)
+		{
+			final List<OfferObservationOutbox.PendingEvent> pending;
+			try
+			{
+				pending = outbox.readAll(outboxPath);
+			}
+			catch (IOException e)
+			{
+				log.warn("Failed to read offer observation outbox {}: {}", outboxPath, e.toString());
+				finish(finished);
+				return;
+			}
+			if (pending.isEmpty())
+			{
+				finish(finished);
+				return;
+			}
+			if (pending.size() >= OUTBOX_HIGH_WATER_EVENTS)
+			{
+				log.warn("Offer observation outbox reached high-water mark: {} events", pending.size());
+			}
+
+			BuiltBatch built = buildBatch(pending);
+			if (built.oversizedHead)
+			{
+				if (!deadLetterOversizedHead(built))
+				{
+					finish(finished);
+					return;
+				}
+				continue;
+			}
+
+			pushInFlight = true;
+			apiClient.pushOfferObservations(built.batch, new FlipApiClient.PushOfferObservationsCallback()
+			{
+				@Override
+				public void onSuccess(OfferObservation.BatchResponse response)
+				{
+					callbackExecutor.execute(() -> handleSuccess(built, response, finished));
+				}
+
+				@Override
+				public void onFailure(IOException e)
+				{
+					callbackExecutor.execute(() -> {
+						pushInFlight = false;
+						lastMetrics = new BatchMetrics(built.events.size(), built.batch.offers.size(), built.bytes,
+							remainingOutboxCount());
+						log.info("Offer observation batch failed: observations={}, offers={}, bytes={}, remaining_outbox={}, error={}",
+							lastMetrics.observationCount, lastMetrics.offerCount, lastMetrics.encodedBytes,
+							lastMetrics.remainingOutboxCount, e.toString());
+						finish(finished);
+					});
+				}
+			});
+			return;
+		}
+	}
+
+	private boolean deadLetterOversizedHead(BuiltBatch built)
+	{
+		OfferObservationOutbox.PendingEvent event = built.events.get(0);
+		String reason = "observation exceeds local " + MAX_BATCH_BYTES + "-byte batch limit (encoded " + built.bytes + " bytes)";
 		try
 		{
-			pending = outbox.readAll(outboxPath);
+			outbox.appendDeadLetter(deadLetterPath, event, reason);
+			outbox.remove(outboxPath, Set.of(event.observation.eventId));
+			lastMetrics = new BatchMetrics(1, 1, built.bytes, remainingOutboxCount());
+			log.warn("Offer observation {} was dead-lettered: {}; remaining_outbox={}",
+				event.observation.eventId, reason, lastMetrics.remainingOutboxCount);
+			return true;
 		}
 		catch (IOException e)
 		{
-			log.warn("Failed to read offer observation outbox {}: {}", outboxPath, e.toString());
-			finish(finished);
-			return;
+			log.warn("Failed to dead-letter oversized offer observation {}; it remains pending: {}",
+				event.observation.eventId, e.toString());
+			return false;
 		}
-		if (pending.isEmpty())
-		{
-			finish(finished);
-			return;
-		}
-		if (pending.size() >= OUTBOX_HIGH_WATER_EVENTS)
-		{
-			log.warn("Offer observation outbox reached high-water mark: {} events", pending.size());
-		}
+	}
 
-		BuiltBatch built = buildBatch(pending);
-		pushInFlight = true;
-		apiClient.pushOfferObservations(built.batch, new FlipApiClient.PushOfferObservationsCallback()
+	private int remainingOutboxCount()
+	{
+		try
 		{
-			@Override
-			public void onSuccess(OfferObservation.BatchResponse response)
-			{
-				callbackExecutor.execute(() -> handleSuccess(built, response, finished));
-			}
-
-			@Override
-			public void onFailure(IOException e)
-			{
-				callbackExecutor.execute(() -> {
-					pushInFlight = false;
-					lastMetrics = new BatchMetrics(built.events.size(), built.batch.offers.size(), built.bytes, pending.size());
-					log.info("Offer observation batch failed: observations={}, offers={}, bytes={}, remaining_outbox={}, error={}",
-						lastMetrics.observationCount, lastMetrics.offerCount, lastMetrics.encodedBytes,
-						lastMetrics.remainingOutboxCount, e.toString());
-					finish(finished);
-				});
-			}
-		});
+			return outbox.readAll(outboxPath).size();
+		}
+		catch (IOException e)
+		{
+			log.warn("Failed to count offer observation outbox {}: {}", outboxPath, e.toString());
+			return -1;
+		}
 	}
 
 	private void handleSuccess(BuiltBatch built, OfferObservation.BatchResponse response, Runnable finished)
@@ -251,7 +300,13 @@ public class OfferPusher
 		}
 		populate(batch, included);
 		int bytes = gson.toJson(batch).getBytes(StandardCharsets.UTF_8).length;
-		return new BuiltBatch(batch, included, bytes);
+		while (bytes > MAX_BATCH_BYTES && included.size() > 1)
+		{
+			included.remove(included.size() - 1);
+			populate(batch, included);
+			bytes = gson.toJson(batch).getBytes(StandardCharsets.UTF_8).length;
+		}
+		return new BuiltBatch(batch, included, bytes, bytes > MAX_BATCH_BYTES);
 	}
 
 	private static void populate(OfferObservation.Batch batch, List<OfferObservationOutbox.PendingEvent> events)
@@ -295,12 +350,15 @@ public class OfferPusher
 		final OfferObservation.Batch batch;
 		final List<OfferObservationOutbox.PendingEvent> events;
 		final int bytes;
+		final boolean oversizedHead;
 
-		BuiltBatch(OfferObservation.Batch batch, List<OfferObservationOutbox.PendingEvent> events, int bytes)
+		BuiltBatch(OfferObservation.Batch batch, List<OfferObservationOutbox.PendingEvent> events, int bytes,
+			boolean oversizedHead)
 		{
 			this.batch = batch;
 			this.events = new ArrayList<>(events);
 			this.bytes = bytes;
+			this.oversizedHead = oversizedHead;
 		}
 	}
 }

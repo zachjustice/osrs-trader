@@ -115,7 +115,9 @@ public class OfferTracker
 	private final OfferHistoryWal wal;
 	private final OfferPusher pusher;
 	private final LastBuyPriceCache lastBuyPriceCache;
-	private final OfferObservationSequences sequenceFile = new OfferObservationSequences();
+	// Package-private for the same deterministic filesystem-failure seams as
+	// livePath and walPath below.
+	OfferObservationSequences sequenceFile = new OfferObservationSequences();
 
 	// Package-private (not final) so tests can point this at a temp file
 	// instead of the real ~/.runelite/flipcopilot/trades.json.
@@ -206,17 +208,27 @@ public class OfferTracker
 		try
 		{
 			lastObservationSequences.putAll(sequenceFile.load(sequencePath));
-			if (pusher != null)
+		}
+		catch (IOException e)
+		{
+			// A bad high-water file must not prevent the durable outbox from
+			// recovering pending sequence numbers below.
+			log.warn("Failed to load offer observation sequence state: {}", e.toString());
+		}
+		if (pusher == null)
+		{
+			return;
+		}
+		try
+		{
+			for (Map.Entry<String, Long> entry : pusher.pendingMaxSequences().entrySet())
 			{
-				for (Map.Entry<String, Long> entry : pusher.pendingMaxSequences().entrySet())
-				{
-					lastObservationSequences.merge(entry.getKey(), entry.getValue(), Math::max);
-				}
+				lastObservationSequences.merge(entry.getKey(), entry.getValue(), Math::max);
 			}
 		}
 		catch (IOException e)
 		{
-			log.warn("Failed to load offer observation state: {}", e.toString());
+			log.warn("Failed to recover offer observation sequences from the outbox: {}", e.toString());
 		}
 	}
 
@@ -412,7 +424,16 @@ public class OfferTracker
 
 		boolean terminal = isTerminal(state);
 		TrackedOffer t = tracked.get(slot);
-		boolean replacement = t != null && !t.matches(offer, state);
+		if (t != null && !retryDeferredObservation(t))
+		{
+			return;
+		}
+		// A terminal offer cannot become active again. If an EMPTY callback is
+		// missed and the next offer happens to have the same static identity,
+		// it still needs a new uuid. Keep a repeated terminal callback on the
+		// old uuid so terminal duplicate suppression remains intact.
+		boolean replacement = t != null && (!t.matches(offer, state)
+			|| (t.terminalPersisted && !terminal));
 		if (replacement)
 		{
 			// A missed EMPTY transition must never attach the new slot
@@ -449,24 +470,28 @@ public class OfferTracker
 			OfferHistoryFile.OfferRecord parent = buildRecord(slot, offer, state, t,
 				terminal ? observedAtMs : null);
 			persistRecord(parent, resolveItemName(offer.getItemId()));
+			boolean recorded;
 			if (watchedPlacement)
 			{
 				String postedState = isBuy(state) ? GrandExchangeOfferState.BUYING.name()
 					: GrandExchangeOfferState.SELLING.name();
-				recordObservation(parent, t, observedAtMs, "posted", postedState);
-				if (terminal)
+				recorded = recordObservation(parent, t, observedAtMs, "posted", postedState);
+				if (recorded && terminal)
 				{
-					recordObservation(parent, t, observedAtMs, "terminal", state.name());
+					recorded = recordObservation(parent, t, observedAtMs, "terminal", state.name());
 				}
 			}
 			else
 			{
-				recordObservation(parent, t, observedAtMs, terminal ? "terminal" : "snapshot", state.name());
+				recorded = recordObservation(parent, t, observedAtMs, terminal ? "terminal" : "snapshot", state.name());
 			}
-			t.update(offer, state);
-			if (terminal)
+			if (recorded)
 			{
-				t.terminalPersisted = true;
+				t.update(offer, state);
+				if (terminal)
+				{
+					t.terminalPersisted = true;
+				}
 			}
 			return;
 		}
@@ -490,11 +515,13 @@ public class OfferTracker
 		{
 			persistRecord(parent, resolveItemName(offer.getItemId()));
 		}
-		recordObservation(parent, t, observedAtMs, terminal ? "terminal" : "fill_change", state.name());
-		t.update(offer, state);
-		if (terminal)
+		if (recordObservation(parent, t, observedAtMs, terminal ? "terminal" : "fill_change", state.name()))
 		{
-			t.terminalPersisted = true;
+			t.update(offer, state);
+			if (terminal)
+			{
+				t.terminalPersisted = true;
+			}
 		}
 	}
 
@@ -541,9 +568,15 @@ public class OfferTracker
 				handleOfferChangeAt(slot, offer, true, observedAtMs);
 				continue;
 			}
+			if (!retryDeferredObservation(t))
+			{
+				continue;
+			}
 			OfferHistoryFile.OfferRecord parent = buildRecord(slot, offer, offer.getState(), t, null);
-			recordObservation(parent, t, observedAtMs, "snapshot", offer.getState().name());
-			t.update(offer, offer.getState());
+			if (recordObservation(parent, t, observedAtMs, "snapshot", offer.getState().name()))
+			{
+				t.update(offer, offer.getState());
+			}
 		}
 	}
 
@@ -664,28 +697,33 @@ public class OfferTracker
 		}
 	}
 
-	private void recordObservation(OfferHistoryFile.OfferRecord record, TrackedOffer trackedOffer,
+	private boolean recordObservation(OfferHistoryFile.OfferRecord record, TrackedOffer trackedOffer,
 		long observedAtMs, String kind, String observedState)
 	{
 		if (pusher == null)
 		{
-			return;
+			return true;
 		}
 		OfferObservation.Event event = new OfferObservation.Event();
 		event.eventId = UUID.randomUUID().toString();
 		event.offerUuid = trackedOffer.uuid;
-		event.offerSeq = trackedOffer.nextObservationSeq++;
+		event.offerSeq = trackedOffer.nextObservationSeq;
 		event.observedAtMs = observedAtMs;
 		event.qtyFilled = record.qtyFilled;
 		event.spent = (long) record.spent;
 		event.state = observedState;
 		event.kind = kind;
 
-		lastObservationSequences.put(trackedOffer.uuid, event.offerSeq);
-		Map<String, Long> sequenceSnapshot = new HashMap<>(lastObservationSequences);
 		OfferObservation.ParentOffer parent = OfferObservation.ParentOffer.fromRecord(
 			resolveItemName(record.id), record);
 		OfferObservationOutbox.PendingEvent pending = new OfferObservationOutbox.PendingEvent(parent, event);
+		TrackedOffer.DeferredObservation deferred = new TrackedOffer.DeferredObservation(pending,
+			record.qtyFilled, record.spent, observedState, "terminal".equals(kind));
+		if (!persistSequenceHighWater(trackedOffer.uuid, event.offerSeq))
+		{
+			trackedOffer.deferredObservation = deferred;
+			return false;
+		}
 		try
 		{
 			// This fsynced append completes before the client callback returns.
@@ -696,18 +734,67 @@ public class OfferTracker
 		catch (IOException e)
 		{
 			log.warn("Failed to append offer observation {} to the durable outbox: {}", event.eventId, e.toString());
-			return;
+			trackedOffer.deferredObservation = deferred;
+			return false;
+		}
+		commitSequence(trackedOffer, event.offerSeq);
+		return true;
+	}
+
+	/** Retries the one event that could not enter the durable outbox. */
+	private boolean retryDeferredObservation(TrackedOffer trackedOffer)
+	{
+		TrackedOffer.DeferredObservation deferred = trackedOffer.deferredObservation;
+		if (deferred == null || pusher == null)
+		{
+			return true;
+		}
+		long sequence = deferred.pending.observation.offerSeq;
+		if (!persistSequenceHighWater(trackedOffer.uuid, sequence))
+		{
+			return false;
 		}
 		try
 		{
-			// Append first. If this high-water write is interrupted, startup
-			// recovers the sequence from the still-pending outbox event.
+			pusher.enqueue(deferred.pending);
+		}
+		catch (IOException e)
+		{
+			log.warn("Failed to append deferred offer observation {} to the durable outbox: {}",
+				deferred.pending.observation.eventId, e.toString());
+			return false;
+		}
+		commitSequence(trackedOffer, sequence);
+		trackedOffer.applyObservation(deferred.qtyFilled, deferred.spent, deferred.state, deferred.terminal);
+		trackedOffer.deferredObservation = null;
+		return true;
+	}
+
+	/**
+	 * Persists sequence ownership before an event can enter the sendable queue.
+	 * A crash after this write but before the append merely leaves a permitted
+	 * sequence gap; reversing the order could reuse an acknowledged sequence.
+	 */
+	private boolean persistSequenceHighWater(String offerUUID, long sequence)
+	{
+		Map<String, Long> sequenceSnapshot = new HashMap<>(lastObservationSequences);
+		sequenceSnapshot.merge(offerUUID, sequence, Math::max);
+		try
+		{
 			sequenceFile.write(sequencePath, sequenceSnapshot);
+			return true;
 		}
 		catch (IOException e)
 		{
 			log.warn("Failed to persist offer observation sequence state: {}", e.toString());
+			return false;
 		}
+	}
+
+	private void commitSequence(TrackedOffer trackedOffer, long sequence)
+	{
+		lastObservationSequences.merge(trackedOffer.uuid, sequence, Math::max);
+		trackedOffer.nextObservationSeq = Math.max(trackedOffer.nextObservationSeq, sequence + 1);
 	}
 
 	private void appendWal(Path walTarget, OfferHistoryWal.Entry entry)
@@ -763,6 +850,7 @@ public class OfferTracker
 		String lastState;
 		long nextObservationSeq;
 		boolean terminalPersisted;
+		DeferredObservation deferredObservation;
 
 		TrackedOffer(String uuid, Long postedAtMs, GrandExchangeOffer offer,
 			GrandExchangeOfferState state, long lastSequence)
@@ -812,6 +900,33 @@ public class OfferTracker
 			lastQtyFilled = offer.getQuantitySold();
 			lastSpent = offer.getSpent();
 			lastState = state.name();
+		}
+
+		void applyObservation(int qtyFilled, int spent, String state, boolean terminal)
+		{
+			lastQtyFilled = qtyFilled;
+			lastSpent = spent;
+			lastState = state;
+			terminalPersisted = terminalPersisted || terminal;
+		}
+
+		private static class DeferredObservation
+		{
+			final OfferObservationOutbox.PendingEvent pending;
+			final int qtyFilled;
+			final int spent;
+			final String state;
+			final boolean terminal;
+
+			DeferredObservation(OfferObservationOutbox.PendingEvent pending, int qtyFilled,
+				int spent, String state, boolean terminal)
+			{
+				this.pending = pending;
+				this.qtyFilled = qtyFilled;
+				this.spent = spent;
+				this.state = state;
+				this.terminal = terminal;
+			}
 		}
 	}
 }

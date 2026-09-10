@@ -2,7 +2,6 @@ package com.flipcopilot.offers;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonSyntaxException;
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -48,7 +47,7 @@ public class OfferObservationOutbox
 		appendLine(path, gson.toJson(event));
 	}
 
-	/** Reads the queue in original observation order. Corruption keeps the whole queue blocked and intact. */
+	/** Reads the queue in original observation order, recovering only an incomplete final append. */
 	public synchronized List<PendingEvent> readAll(Path path) throws IOException
 	{
 		List<PendingEvent> result = new ArrayList<>();
@@ -56,32 +55,91 @@ public class OfferObservationOutbox
 		{
 			return result;
 		}
-		try (BufferedReader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8))
+		byte[] contents = Files.readAllBytes(path);
+		int lineStart = 0;
+		for (int i = 0; i < contents.length; i++)
 		{
-			String line;
-			while ((line = reader.readLine()) != null)
+			if (contents[i] != '\n')
 			{
-				if (line.isBlank())
-				{
-					continue;
-				}
-				try
-				{
-					PendingEvent event = gson.fromJson(line, PendingEvent.class);
-					if (event == null || event.parent == null || event.observation == null
-						|| event.observation.eventId == null || event.observation.eventId.isEmpty())
-					{
-						throw new IOException("observation outbox contains an incomplete event");
-					}
-					result.add(event);
-				}
-				catch (JsonSyntaxException e)
-				{
-					throw new IOException("observation outbox contains invalid JSON", e);
-				}
+				continue;
+			}
+			readCompleteLine(contents, lineStart, i, result);
+			lineStart = i + 1;
+		}
+
+		if (lineStart < contents.length)
+		{
+			// append() writes and fsyncs the terminating newline with every
+			// complete event. An unterminated tail is therefore either a complete
+			// record whose newline alone was interrupted, or a partial final write.
+			// Preserve the former by restoring its newline; discard only the latter.
+			PendingEvent tail;
+			try
+			{
+				tail = parseLine(contents, lineStart, contents.length);
+			}
+			catch (IOException e)
+			{
+				truncateIncompleteTail(path, lineStart);
+				return result;
+			}
+			if (tail != null)
+			{
+				result.add(tail);
+				appendTerminatingNewline(path);
 			}
 		}
 		return result;
+	}
+
+	private void readCompleteLine(byte[] contents, int start, int end, List<PendingEvent> result) throws IOException
+	{
+		PendingEvent event = parseLine(contents, start, end);
+		if (event != null)
+		{
+			result.add(event);
+		}
+	}
+
+	private PendingEvent parseLine(byte[] contents, int start, int end) throws IOException
+	{
+		String line = new String(contents, start, end - start, StandardCharsets.UTF_8);
+		if (line.isBlank())
+		{
+			return null;
+		}
+		try
+		{
+			PendingEvent event = gson.fromJson(line, PendingEvent.class);
+			if (event == null || event.parent == null || event.observation == null
+				|| event.observation.eventId == null || event.observation.eventId.isEmpty())
+			{
+				throw new IOException("observation outbox contains an incomplete event");
+			}
+			return event;
+		}
+		catch (JsonSyntaxException e)
+		{
+			throw new IOException("observation outbox contains invalid JSON", e);
+		}
+	}
+
+	private static void appendTerminatingNewline(Path path) throws IOException
+	{
+		try (FileChannel channel = FileChannel.open(path, StandardOpenOption.APPEND, StandardOpenOption.WRITE))
+		{
+			writeFully(channel, ByteBuffer.wrap(new byte[]{'\n'}));
+			channel.force(true);
+		}
+	}
+
+	private static void truncateIncompleteTail(Path path, int start) throws IOException
+	{
+		try (FileChannel channel = FileChannel.open(path, StandardOpenOption.WRITE))
+		{
+			channel.truncate(start);
+			channel.force(true);
+		}
 	}
 
 	/** Removes only event IDs named by a committed acknowledgement or durable dead-letter write. */

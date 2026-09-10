@@ -145,6 +145,19 @@ public class OfferPusherTest
 	}
 
 	@Test
+	public void failureMetricsIncludeEventsAppendedWhileTheRequestWasInFlight() throws Exception
+	{
+		pusher.enqueue(pending("event-a", "offer-a", 0, 0));
+		client.defer = true;
+		pusher.drainPending(Runnable::run);
+		pusher.enqueue(pending("event-b", "offer-b", 0, 1));
+
+		client.fireFailure(new IOException("offline"));
+
+		assertEquals(2, pusher.lastMetrics.remainingOutboxCount);
+	}
+
+	@Test
 	public void batchMetricsDoNotChangePayload() throws Exception
 	{
 		pusher.enqueue(pending("event-a", "offer-a", 0, 0));
@@ -155,8 +168,10 @@ public class OfferPusherTest
 		assertEquals(1, pusher.lastMetrics.observationCount);
 		assertEquals(1, pusher.lastMetrics.offerCount);
 		assertEquals(0, pusher.lastMetrics.remainingOutboxCount);
-		assertEquals(new Gson().toJson(client.lastBatch).getBytes(java.nio.charset.StandardCharsets.UTF_8).length,
+		assertEquals(client.lastPayload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length,
 			pusher.lastMetrics.encodedBytes);
+		assertTrue(client.lastPayload.contains("\"observations\""));
+		assertTrue(client.lastPayload.contains("\"offers\""));
 		assertEquals("event-a", client.lastBatch.observations.get(0).eventId);
 	}
 
@@ -176,6 +191,27 @@ public class OfferPusherTest
 		assertEquals(1, client.lastBatch.observations.size());
 		assertTrue(pusher.lastMetrics.encodedBytes <= OfferPusher.MAX_BATCH_BYTES);
 		assertEquals("excess remains durable for the next shared batch", 1, pusher.pending().size());
+	}
+
+	@Test
+	public void oversizedHeadIsDeadLetteredAndDoesNotStallFollowingEvents() throws Exception
+	{
+		OfferObservationOutbox.PendingEvent oversized = pending("oversized-event", "offer-a", 0, 0);
+		oversized.parent.itemName = "x".repeat(OfferPusher.MAX_BATCH_BYTES + 1);
+		pusher.enqueue(oversized);
+		pusher.enqueue(pending("normal-event", "offer-b", 0, 1));
+		client.response = response("", List.of("normal-event"), Collections.emptyList());
+
+		pusher.drainPending(Runnable::run);
+
+		assertEquals(1, client.callCount);
+		assertEquals("normal-event", client.lastBatch.observations.get(0).eventId);
+		assertTrue(client.lastPayload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+			<= OfferPusher.MAX_BATCH_BYTES);
+		assertEquals(0, pusher.pending().size());
+		String deadLetter = Files.readString(pusher.deadLetterPath);
+		assertTrue(deadLetter.contains("oversized-event"));
+		assertTrue(deadLetter.contains("local " + OfferPusher.MAX_BATCH_BYTES + "-byte batch limit"));
 	}
 
 	@Test
@@ -229,6 +265,7 @@ public class OfferPusherTest
 	{
 		int callCount;
 		OfferObservation.Batch lastBatch;
+		String lastPayload;
 		OfferObservation.BatchResponse response;
 		IOException failure;
 		boolean defer;
@@ -244,6 +281,7 @@ public class OfferPusherTest
 		{
 			callCount++;
 			lastBatch = batch;
+			lastPayload = new Gson().toJson(batch);
 			if (defer)
 			{
 				pendingCallback = callback;
@@ -262,6 +300,11 @@ public class OfferPusherTest
 		void fire(OfferObservation.BatchResponse result)
 		{
 			pendingCallback.onSuccess(result);
+		}
+
+		void fireFailure(IOException error)
+		{
+			pendingCallback.onFailure(error);
 		}
 	}
 }
