@@ -2,7 +2,8 @@
 
 ## Status
 
-NOT STARTED. Found by code review of `98610c7` on 2026-09-09.
+DONE, 2026-09-09. See `plans/test-e2e-numeric-tolerances-log.md` for
+verification evidence. Found by code review of `98610c7` on 2026-09-09.
 
 ## The problem, in short
 

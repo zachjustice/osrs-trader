@@ -155,7 +155,10 @@ func parseGP(s string) int64 {
 //
 // and copy the printed Cycles/GP-cycle/GP-hour/Profitable/Total/
 // Max-drawdown figures and a couple of `trace` lines into the `want*`
-// values below.
+// values below. wantGPCycle and wantGPHour MUST be copied from the same run
+// -- GPPerHour is defined as GPPerCycle / HorizonHours, and the test checks
+// that relationship directly, so pasting one from an old run and the other
+// from a new one will fail even though each is individually plausible.
 func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki") // only /mapping is used (names/limits)
@@ -248,11 +251,28 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	if cycles != wantCycles {
 		t.Errorf("Cycles: got %d, want %d (baselined)", cycles, wantCycles)
 	}
-	// GP/cycle and GP/hour are rounded and comma-grouped by the CLI's own
-	// printer already, so an integer tolerance of a few gp covers any
-	// last-bit float divergence without masking a real regression.
-	harness.ApproxEqual(t, float64(gpCycle), wantGPCycle, 50, "GP/cycle")
-	harness.ApproxEqual(t, float64(gpHour), wantGPHour, 50, "GP/hour")
+	// GP/cycle and GP/hour are truncated to whole gold by the CLI's own
+	// printer (commaInt(int64(...)), cmd/flip/backtest.go), so the only
+	// legitimate divergence is the truncation boundary plus the terminal
+	// mark-out's float/integer seam in replay_events.go (it credits gold as
+	// a rounded integer while booking P&L as a float) -- the same seam
+	// TestReplayPortfolioReconcilesToResult already gives a 2 gp slack. A
+	// wider band would hide a model change, which is exactly what happened
+	// here before: this band used to be 50, and a 69 gp shift from a real
+	// model change (98610c7) passed unnoticed, barely over it.
+	harness.ApproxEqual(t, float64(gpCycle), wantGPCycle, 2, "GP/cycle")
+	harness.ApproxEqual(t, float64(gpHour), wantGPHour, 2, "GP/hour")
+	// GPPerHour is defined as GPPerCycle / HorizonHours (replay.go), so a
+	// re-baseline that pastes wantGPCycle from one run and wantGPHour from
+	// another is a mistake -- this checks the want* constants against each
+	// other directly, rather than relying on the two checks above (each
+	// only 2 gp wide, but against the real output, not each other) to catch
+	// it. The suite pins every trade horizon tier to SuiteTradeHorizonMinutes,
+	// split 50/50 across the buy and sell legs, so HorizonHours is that pin
+	// halved and converted to hours. Don't hardcode 4: derive it from the
+	// pin so this tracks it if it ever moves.
+	horizonHours := float64(harness.SuiteTradeHorizonMinutes) / 120.0
+	harness.ApproxEqual(t, float64(wantGPHour), float64(wantGPCycle)/horizonHours, 2, "wantGPHour inconsistent with wantGPCycle/horizonHours")
 
 	tm := totalsRe.FindStringSubmatch(res.Stdout)
 	if tm == nil {
@@ -270,8 +290,11 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	if profitablePct != wantProfitablePct {
 		t.Errorf("Profitable cycles: got %d%%, want %d%%", profitablePct, wantProfitablePct)
 	}
-	harness.ApproxEqual(t, float64(total), wantTotal, 500, "Total")
-	harness.ApproxEqual(t, float64(drawdown), wantDrawdown, 500, "Max drawdown")
+	// Total and Max drawdown are truncated to whole gold the same way GP/cycle
+	// and GP/hour are (commaInt(int64(...))), so the same 2 gp band applies:
+	// truncation boundary plus the terminal mark-out's float/integer seam.
+	harness.ApproxEqual(t, float64(total), wantTotal, 2, "Total")
+	harness.ApproxEqual(t, float64(drawdown), wantDrawdown, 2, "Max drawdown")
 
 	// --trace lines: assert the shape and a couple of pinned data points
 	// rather than the full 38-line dump, so a legitimate small quantile
