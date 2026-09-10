@@ -274,6 +274,10 @@ func printCalibrateLeg(label string, horizon float64, l calibrate.LegResult) {
 	fmt.Printf("  cohorts: completed_within=%d cancelled_before_horizon=%d completed_after=%d cancelled_after=%d still_open=%d\n",
 		l.Cohorts.CompletedWithin, l.Cohorts.CancelledWithin, l.Cohorts.CompletedAfter,
 		l.Cohorts.CancelledAfter, l.Cohorts.StillOpen)
+	fmt.Printf("  %-8s %10s %10s\n", "c", "legacy MAE", "legacy bias")
+	for _, s := range l.Legacy.Sweep {
+		fmt.Printf("  %-8.3f %10.4f %10.4f\n", s.C, s.MAE, s.Bias)
+	}
 	if r, ok := l.Legacy.ZeroBiasRate(); ok {
 		fmt.Printf("  completed-cohort zero-bias diagnostic (exact): c = %.3f", r)
 		if ci, ok := l.Legacy.ZeroBiasCI(); ok {

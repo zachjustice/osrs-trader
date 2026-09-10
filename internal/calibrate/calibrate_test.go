@@ -164,6 +164,19 @@ func TestCalibrationWindowExcludesSubsecondPostingBucket(t *testing.T) {
 	}
 }
 
+func TestHorizonMillisPreservesFractionalSeconds(t *testing.T) {
+	got, err := horizonMillis(1.5 / 3600)
+	if err != nil {
+		t.Fatalf("horizonMillis: %v", err)
+	}
+	if got != 1500 {
+		t.Fatalf("horizonMillis(1.5s) = %d, want 1500ms", got)
+	}
+	if _, err := horizonMillis(0.0005 / 3600); err == nil {
+		t.Fatal("sub-millisecond horizon unexpectedly accepted")
+	}
+}
+
 func ptrI(v int64) *int64 { return &v }
 
 // -- classifyOffer: clean vs. censored split -----------------------------
@@ -274,6 +287,23 @@ func TestClassifyOfferCleanVsCensored(t *testing.T) {
 			t.Errorf("expected hasLifetime false with no CompletedAtMs -- no time info to project from")
 		}
 	})
+}
+
+func TestClassifyOfferUsesExactMillisecondLifecycleBoundary(t *testing.T) {
+	const horizonMS = int64(5 * 60 * 1000)
+	posted := int64(1785972300)
+	completedMS := posted*1000 + horizonMS + 1
+	o := mkOffer(1, true, 100, 50, 100, posted, nil)
+	o.CompletedAtMs = &completedMS
+	pts := seriesFullyPresent(posted, posted+store.BucketSeconds, 90, 110, 1000, 1000)
+
+	got := classifyOfferMillis(o, pts, coverageFromSeries(pts), horizonMS, nil)
+	if got.reason != "" || got.kind != cohortCompletedAfter || !got.censored {
+		t.Fatalf("completion 1ms after horizon classified as reason=%q kind=%v censored=%v, want completed-after", got.reason, got.kind, got.censored)
+	}
+	if !almostEqual(got.lifetimeSec, 300.001, 1e-12) {
+		t.Fatalf("lifetimeSec = %.9f, want 300.001", got.lifetimeSec)
+	}
 }
 
 // TestZeroTouchedVolumeDiscarded pins the property the task explicitly
@@ -450,6 +480,51 @@ func TestRunUsesGlobalCoverageAndItemOnlyTouchedVolume(t *testing.T) {
 	}
 }
 
+func TestRunDoesNotReconstructDiscardedObservedParents(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.DBPath = filepath.Join(dir, "market.db")
+	cfg.JournalPath = filepath.Join(dir, "journal.db")
+	marketStore, err := store.Open(cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := marketStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	j, err := journal.Open(cfg.JournalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postedMS := int64(1_700_001_600_000)
+	parents := []offers.OfferRecord{
+		{UUID: "missing-posted", ItemID: 1, IsBuy: true, QtyTotal: 10, State: "BUYING"},
+		{UUID: "invalid-total", ItemID: 2, IsBuy: true, QtyTotal: 0, PostedAtMs: &postedMS, State: "BUYING"},
+	}
+	observations := []offers.ObservationRecord{
+		{EventID: "missing-posted-0", OfferUUID: "missing-posted", OfferSeq: 0, ObservedAtMs: postedMS, QtyFilled: 0, State: "BUYING", Kind: "posted"},
+		{EventID: "invalid-total-0", OfferUUID: "invalid-total", OfferSeq: 0, ObservedAtMs: postedMS, QtyFilled: 0, State: "BUYING", Kind: "posted"},
+	}
+	if _, err := offers.NewOfferStore(j).UpsertObservationBatch(parents, observations, postedMS/1000); err != nil {
+		t.Fatalf("seed observed discarded parents: %v", err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := Run(&cfg, 1, 1, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got.Buy.Discards[ReasonMissingPostedAt] != 1 || got.Buy.Discards[ReasonInvalidQty] != 1 {
+		t.Fatalf("discards = %+v, want one missing-posted and one invalid-total", got.Buy.Discards)
+	}
+	if got.Buy.BoundsN != 0 || got.Buy.Horizon.LegacyOffers != 0 {
+		t.Fatalf("discarded observed parents entered horizon cohorts: %+v bounds=%d", got.Buy.Horizon, got.Buy.BoundsN)
+	}
+}
+
 // -- sweepLeg / buildLegResult sanity ------------------------------------
 
 func TestSweepLegMAEAndBiasAtExactCapture(t *testing.T) {
@@ -583,6 +658,17 @@ func TestReconstructObservedHorizonBounds(t *testing.T) {
 		}
 	})
 
+	t.Run("equal observations across missing buckets stay exact but expose the gap", func(t *testing.T) {
+		o := observedOffer(posted, completed, 40, 100, "BUYING")
+		got := reconstructObservedHorizon(o, []offers.ObservationRow{
+			observationRow(posted+5*60*1000, 40, "snapshot", "BUYING"),
+			observationRow(posted+20*60*1000, 40, "snapshot", "BUYING"),
+		}, horizon)
+		if !got.exact || !got.gap || got.bound.qtyLow != 40 || got.bound.qtyHigh != 40 {
+			t.Fatalf("outcome = %+v, want exact [40,40] with a visible observation gap", got)
+		}
+	})
+
 	for _, tc := range []struct {
 		name string
 		qty  int64
@@ -699,6 +785,9 @@ func TestDerivedFiveMinuteFillSeriesUsesUTCHalfOpenBuckets(t *testing.T) {
 	if !got[1].Unknown || !got[2].Unknown || !got[3].Unknown {
 		t.Errorf("fill change across missing snapshots was assigned instead of left unknown: %+v", got)
 	}
+	if got[1].ObservationGap || !got[2].ObservationGap || got[3].ObservationGap {
+		t.Errorf("derived observation gap = %+v, want only the missing interior bucket marked", got)
+	}
 }
 
 func TestItemDayBootstrapSamplesWholeClusters(t *testing.T) {
@@ -709,6 +798,9 @@ func TestItemDayBootstrapSamplesWholeClusters(t *testing.T) {
 	}
 	blocks, keys := observationBlocks(obs)
 	sample := sampleObservationBlocks(blocks, keys, rand.New(rand.NewSource(7)))
+	if len(sample) != 7 {
+		t.Fatalf("sample contains %d rows, want deterministic whole-block total 7", len(sample))
+	}
 	counts := map[blockKey]int{}
 	for _, o := range sample {
 		counts[blockKey{o.itemID, o.day}]++

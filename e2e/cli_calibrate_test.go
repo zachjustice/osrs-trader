@@ -68,14 +68,34 @@ func i64p(v int64) *int64 { return &v }
 //
 // e2e is a separate Go module that never imports repo packages (root
 // CLAUDE.md, "Test suites") -- these mirror cmd/flip/calibrate.go's
-// jsonSweepPoint/jsonLeg/jsonCalibrateOut field-for-field rather than
-// importing them, exactly like gradeJSONOut mirrors grade.go's json* types
-// in cli_grade_test.go.
+// the command's fields used by these contract tests rather than importing
+// them, exactly like gradeJSONOut mirrors grade.go's json* types in
+// cli_grade_test.go.
 
 type calibSweepPointJSON struct {
 	C    float64 `json:"c"`
 	MAE  float64 `json:"mae"`
 	Bias float64 `json:"bias"`
+}
+
+type calibBiasBoundJSON struct {
+	C    float64 `json:"c"`
+	Low  float64 `json:"bias_low"`
+	High float64 `json:"bias_high"`
+}
+
+type calibIntervalJSON struct {
+	Low  float64 `json:"low"`
+	High float64 `json:"high"`
+}
+
+type calibLegacyDiagnosticJSON struct {
+	N          int                   `json:"n"`
+	NItems     int                   `json:"n_items"`
+	Spearman   float64               `json:"spearman"`
+	Sweep      []calibSweepPointJSON `json:"sweep"`
+	ZeroBias   *float64              `json:"zero_bias_rate"`
+	ZeroBiasCI *calibIntervalJSON    `json:"zero_bias_ci"`
 }
 
 type calibLegJSON struct {
@@ -99,18 +119,21 @@ type calibLegJSON struct {
 		EarlyCancellations int `json:"early_cancellations"`
 		LegacyOffers       int `json:"legacy_offers"`
 	} `json:"horizon_cohorts"`
-	ExactN           int      `json:"exact_horizon_n"`
-	BoundedN         int      `json:"bounded_horizon_n"`
-	SelectedItems    int      `json:"selected_item_count"`
-	SelectedClusters int      `json:"selected_item_day_clusters"`
-	BoundsN          int      `json:"bias_bounds_n"`
-	ZeroBias         *float64 `json:"completed_cohort_zero_bias_rate"`
-	ExactZeroBias    *float64 `json:"exact_horizon_zero_bias_rate"`
-	RateBounds       *struct {
-		Low  float64 `json:"low"`
-		High float64 `json:"high"`
-	} `json:"zero_bias_capture_rate_interval"`
-	Warning string `json:"warning"`
+	ExactN           int                       `json:"exact_horizon_n"`
+	BoundedN         int                       `json:"bounded_horizon_n"`
+	SelectedItems    int                       `json:"selected_item_count"`
+	SelectedClusters int                       `json:"selected_item_day_clusters"`
+	ExactSpearman    float64                   `json:"exact_horizon_spearman"`
+	ExactSweep       []calibSweepPointJSON     `json:"exact_horizon_sweep"`
+	BoundsN          int                       `json:"bias_bounds_n"`
+	Bounds           []calibBiasBoundJSON      `json:"bias_bounds"`
+	ZeroBias         *float64                  `json:"completed_cohort_zero_bias_rate"`
+	ZeroBiasCI       *calibIntervalJSON        `json:"completed_cohort_zero_bias_ci"`
+	ExactZeroBias    *float64                  `json:"exact_horizon_zero_bias_rate"`
+	ExactZeroBiasCI  *calibIntervalJSON        `json:"exact_horizon_zero_bias_ci"`
+	RateBounds       *calibIntervalJSON        `json:"zero_bias_capture_rate_interval"`
+	Legacy           calibLegacyDiagnosticJSON `json:"legacy_completed_within_diagnostic"`
+	Warning          string                    `json:"warning"`
 }
 
 type calibOutJSON struct {
@@ -373,6 +396,9 @@ func TestCalibrateFillTextOutput(t *testing.T) {
 	if !contains(res.Stdout, "reconstructed exact=") || !contains(res.Stdout, "observation_gaps=") || !contains(res.Stdout, "legacy completed-within diagnostic") {
 		t.Errorf("expected exact, gap, and legacy cohort labels in text report, got:\n%s", res.Stdout)
 	}
+	if !contains(res.Stdout, "legacy MAE") || !contains(res.Stdout, "legacy bias") {
+		t.Errorf("expected the legacy completed-within candidate-rate sweep, got:\n%s", res.Stdout)
+	}
 	re := regexp.MustCompile(`completed-cohort zero-bias diagnostic \(exact\): c = ([0-9.]+)`)
 	matches := re.FindAllStringSubmatch(res.Stdout, -1)
 	if len(matches) != 2 {
@@ -450,18 +476,60 @@ func TestCalibrateFillReconstructsRawObservationCohorts(t *testing.T) {
 	if buy.N != 0 || buy.ZeroBias != nil {
 		t.Fatalf("legacy diagnostic changed by raw rows: n=%d rate=%v, want no completed-within legacy survivor", buy.N, buy.ZeroBias)
 	}
-	if buy.ExactZeroBias == nil || buy.RateBounds == nil || buy.RateBounds.Low > buy.RateBounds.High {
-		t.Fatalf("reconstructed rate outputs missing or inverted: exact=%v interval=%+v", buy.ExactZeroBias, buy.RateBounds)
+	if buy.NCensored != 3 {
+		t.Fatalf("legacy n_censored = %d, want 3 independently of the 2 reconstructed bounded offers", buy.NCensored)
+	}
+	if buy.ExactZeroBias == nil || absF(*buy.ExactZeroBias-0.1333) > 0.0001 {
+		t.Fatalf("exact zero-bias rate = %v, want 0.1333 from fill=.4 and V/qty=3", buy.ExactZeroBias)
+	}
+	if buy.RateBounds == nil || absF(buy.RateBounds.Low-0.0778) > 0.0001 || absF(buy.RateBounds.High-0.2) > 0.0001 {
+		t.Fatalf("zero-bias bounds = %+v, want 0.0778..0.2 from literal quantity intervals", buy.RateBounds)
+	}
+	var at010 *calibBiasBoundJSON
+	for i := range buy.Bounds {
+		if buy.Bounds[i].C == 0.1 {
+			at010 = &buy.Bounds[i]
+			break
+		}
+	}
+	if at010 == nil || absF(at010.Low-(-0.3)) > 0.0001 || absF(at010.High-0.0667) > 0.0001 {
+		t.Fatalf("bias bounds at c=.10 = %+v, want -0.3..0.0667", at010)
+	}
+	if len(buy.ExactSweep) == 0 || buy.Legacy.N != 0 || len(buy.Legacy.Sweep) != len(buy.Sweep) {
+		t.Fatalf("explicit reconstructed/legacy reports missing: exact sweep=%d legacy=%+v alias sweep=%d", len(buy.ExactSweep), buy.Legacy, len(buy.Sweep))
+	}
+
+	// Move the horizon forward by exactly one millisecond. The observations at
+	// posted+15m+1ms now sit exactly on the boundary, so both become exact. A
+	// whole-second truncation would incorrectly return the prior 1/2 cohorts.
+	res = w.MustRun(t, "", 0, "calibrate-fill", "--buy-horizon", "0.2500002777777778", "--sell-horizon", "0.25", "--json")
+	out = calibOutJSON{}
+	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+		t.Fatalf("decode millisecond-horizon calibration: %v", err)
+	}
+	buy = out.Buy
+	if buy.ExactN != 2 || buy.BoundedN != 1 || buy.Horizon.ObservationGaps != 1 || buy.Horizon.EarlyCancellations != 1 {
+		t.Fatalf("millisecond horizon cohorts = exact %d bounded %d, %+v; want 2/1, one gap, one early cancellation",
+			buy.ExactN, buy.BoundedN, buy.Horizon)
+	}
+	if buy.ExactZeroBias == nil || absF(*buy.ExactZeroBias-0.1667) > 0.0001 {
+		t.Fatalf("millisecond-horizon exact rate = %v, want 0.1667", buy.ExactZeroBias)
 	}
 
 	// 7.5 minutes is not one of this workdir's configured tiers. The same raw
 	// rows must still reconstruct it directly, without a materialized tier row.
 	res = w.MustRun(t, "", 0, "calibrate-fill", "--buy-horizon", "0.125", "--sell-horizon", "0.125", "--json")
+	out = calibOutJSON{}
 	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
 		t.Fatalf("decode arbitrary-horizon calibration: %v", err)
 	}
-	if out.BuyHorizonHours != 0.125 || out.Buy.BoundsN == 0 {
-		t.Fatalf("arbitrary horizon was not reconstructed from the raw ledger: horizon=%v bounds_n=%d", out.BuyHorizonHours, out.Buy.BoundsN)
+	buy = out.Buy
+	if out.BuyHorizonHours != 0.125 || buy.ExactN != 0 || buy.BoundedN != 4 || buy.BoundsN != 4 || buy.Horizon.ObservationGaps != 4 || buy.Horizon.EarlyCancellations != 0 {
+		t.Fatalf("arbitrary-horizon cohorts: horizon=%v exact=%d bounded=%d bounds=%d cohorts=%+v, want 0.125h, 0/4/4 with 4 gaps and no early cancellation",
+			out.BuyHorizonHours, buy.ExactN, buy.BoundedN, buy.BoundsN, buy.Horizon)
+	}
+	if buy.ExactZeroBias != nil || buy.RateBounds == nil || absF(buy.RateBounds.Low-0.025) > 0.0001 || absF(buy.RateBounds.High-0.4) > 0.0001 {
+		t.Fatalf("arbitrary-horizon rates = exact %v bounds %+v, want nil and 0.025..0.4", buy.ExactZeroBias, buy.RateBounds)
 	}
 }
 

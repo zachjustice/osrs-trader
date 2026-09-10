@@ -8,6 +8,7 @@ package calibrate
 
 import (
 	"fmt"
+	"math"
 	"math/rand"
 	"sort"
 	"strings"
@@ -49,9 +50,8 @@ type SweepPoint struct {
 }
 
 // BiasBoundPoint is the population bias interval at one candidate rate.
-// Low assumes every censored offer had already reached its latest/final
-// recorded fill fraction at the horizon; High assumes it had filled nothing.
-// Both are valid without inventing a fill path between post and completion.
+// Low uses each offer's largest quantity allowed at the horizon; High uses its
+// smallest. Both are valid without inventing a fill path between observations.
 type BiasBoundPoint struct {
 	C    float64
 	Low  float64
@@ -99,7 +99,9 @@ type LegacyDiagnostic struct {
 }
 
 type LegResult struct {
-	// Headline fields describe offers whose horizon quantity is exact.
+	// N, Spearman, Sweep, and endpoint masses describe offers whose horizon
+	// quantity is exact. NItems and NClusters describe every selected exact or
+	// bounded horizon outcome.
 	N          int
 	NItems     int
 	NClusters  int
@@ -113,8 +115,8 @@ type LegResult struct {
 	Discards map[string]int
 	Legacy   LegacyDiagnostic
 
-	// NCensored is the reconstructed bounded cohort, retained under its old
-	// name for JSON compatibility.
+	// NCensored retains the legacy censored-population count for JSON and
+	// Go-call compatibility. Horizon.Bounded is the reconstructed cohort.
 	NCensored int
 	Censored  *CensoredSensitivity
 
@@ -175,9 +177,10 @@ type horizonOutcome struct {
 // cumulative increase spans a missing RuneLite snapshot boundary; the change
 // is never spread across the unseen buckets.
 type derivedFillBucket struct {
-	StartMS int64
-	Qty     int64
-	Unknown bool
+	StartMS        int64
+	Qty            int64
+	Unknown        bool
+	ObservationGap bool
 }
 
 const millisecondsPerSecond int64 = 1000
@@ -205,10 +208,17 @@ func ceilMillisToBucketSeconds(tsMS int64) int64 {
 // buckets wholly contained in the offer's exact exposure window. An offer
 // posted on a bucket boundary includes that bucket; partial buckets at either
 // edge are excluded because their within-bucket trade timing is unknown.
-func calibrationWindow(postedAtMS, horizonSeconds int64) (start, end int64) {
+func calibrationWindowMillis(postedAtMS, horizonMS int64) (start, end int64) {
 	start = ceilMillisToBucketSeconds(postedAtMS)
-	end = floorMillisToBucketSeconds(postedAtMS + horizonSeconds*millisecondsPerSecond)
+	end = floorMillisToBucketSeconds(postedAtMS + horizonMS)
 	return start, end
+}
+
+// calibrationWindow retains the whole-second helper used by package tests and
+// older callers. Runtime calibration uses calibrationWindowMillis so raw
+// observation boundaries keep their millisecond precision.
+func calibrationWindow(postedAtMS, horizonSeconds int64) (start, end int64) {
+	return calibrationWindowMillis(postedAtMS, horizonSeconds*millisecondsPerSecond)
 }
 
 func observationBucketStart(tsMS int64) int64 {
@@ -224,11 +234,21 @@ func cancelledState(state string) bool {
 // stamped exactly on the UTC edge: the plugin records the first real game tick
 // after it. What matters is that their UTC five-minute bucket indices are no
 // more than one apart.
-func observationGap(before, after *offers.ObservationRow) bool {
+func observationGap(before, after *offers.ObservationRow, series []derivedFillBucket) bool {
 	if before == nil || after == nil {
 		return true
 	}
-	return observationBucketStart(after.ObservedAtMs)-observationBucketStart(before.ObservedAtMs) > observationBucketMillis
+	first := observationBucketStart(before.ObservedAtMs)
+	last := observationBucketStart(after.ObservedAtMs)
+	for _, bucket := range series {
+		if bucket.StartMS < first || bucket.StartMS > last {
+			continue
+		}
+		if bucket.ObservationGap {
+			return true
+		}
+	}
+	return false
 }
 
 // reconstructObservedHorizon derives the literal cumulative-quantity bounds
@@ -238,6 +258,7 @@ func observationGap(before, after *offers.ObservationRow) bool {
 // only upper bounds: they never acquire an invented completion time.
 func reconstructObservedHorizon(o offers.OfferRow, rows []offers.ObservationRow, horizonMS int64) horizonOutcome {
 	boundary := *o.PostedAtMs + horizonMS
+	fillSeries := deriveFiveMinuteFillSeries(rows)
 	var before, after *offers.ObservationRow
 	for i := range rows {
 		row := &rows[i]
@@ -252,7 +273,7 @@ func reconstructObservedHorizon(o offers.OfferRow, rows []offers.ObservationRow,
 			obs := observationForOffer(o, row.QtyFilled)
 			return horizonOutcome{bound: exactBound(obs), exact: true}
 		}
-		if row.ObservedAtMs < boundary || row.ObservedAtMs == boundary {
+		if row.ObservedAtMs < boundary {
 			before = row
 			continue
 		}
@@ -286,7 +307,7 @@ func reconstructObservedHorizon(o offers.OfferRow, rows []offers.ObservationRow,
 	return horizonOutcome{
 		bound: bound,
 		exact: low == high,
-		gap:   observationGap(before, after),
+		gap:   observationGap(before, after, fillSeries),
 	}
 }
 
@@ -320,7 +341,8 @@ func reconstructLegacyHorizon(c classified) horizonOutcome {
 // UTC half-open buckets. A change seen without a missing boundary is assigned
 // wholly to the bucket where RuneLite observed it. If it spans a snapshot gap,
 // every bucket it could belong to is unknown; no uniform interpolation is
-// performed. Equal cumulative values across a gap still prove zero fill.
+// performed. ObservationGap remains set even when equal cumulative endpoints
+// prove that the intervening fill total was zero.
 func deriveFiveMinuteFillSeries(rows []offers.ObservationRow) []derivedFillBucket {
 	if len(rows) == 0 {
 		return nil
@@ -339,15 +361,21 @@ func deriveFiveMinuteFillSeries(rows []offers.ObservationRow) []derivedFillBucke
 	for i := 1; i < len(rows); i++ {
 		prev, current := rows[i-1], rows[i]
 		delta := current.QtyFilled - prev.QtyFilled
-		if delta == 0 {
-			continue
-		}
 		prevStart := observationBucketStart(prev.ObservedAtMs)
 		currentStart := observationBucketStart(current.ObservedAtMs)
 		if currentStart-prevStart > observationBucketMillis {
 			for start := prevStart; start <= currentStart; start += observationBucketMillis {
-				buckets[byStart[start]].Unknown = true
+				bucket := &buckets[byStart[start]]
+				if delta != 0 {
+					bucket.Unknown = true
+				}
 			}
+			for start := prevStart + observationBucketMillis; start < currentStart; start += observationBucketMillis {
+				buckets[byStart[start]].ObservationGap = true
+			}
+			continue
+		}
+		if delta == 0 {
 			continue
 		}
 		buckets[byStart[currentStart]].Qty += delta
@@ -420,7 +448,7 @@ type classified struct {
 // classifyOffer requires global collection coverage for every complete bucket
 // in the calibration window, then measures touches from the target item's rows.
 // A window containing no complete bucket is insufficiently covered.
-func classifyOffer(o offers.OfferRow, pts []store.SeriesPoint, coverage marketCoverage, horizonSeconds int64, endTS *int64) classified {
+func classifyOfferMillis(o offers.OfferRow, pts []store.SeriesPoint, coverage marketCoverage, horizonMS int64, endTS *int64) classified {
 	if o.PostedAtMs == nil {
 		return classified{reason: ReasonMissingPostedAt}
 	}
@@ -428,7 +456,7 @@ func classifyOffer(o offers.OfferRow, pts []store.SeriesPoint, coverage marketCo
 		return classified{reason: ReasonInvalidQty}
 	}
 	postedTS := *o.PostedAtMs / millisecondsPerSecond
-	windowStart, windowEnd := calibrationWindow(*o.PostedAtMs, horizonSeconds)
+	windowStart, windowEnd := calibrationWindowMillis(*o.PostedAtMs, horizonMS)
 	if endTS != nil && windowEnd > *endTS {
 		return classified{reason: ReasonAfterEndTS}
 	}
@@ -453,9 +481,9 @@ func classifyOffer(o offers.OfferRow, pts []store.SeriesPoint, coverage marketCo
 	if o.CompletedAtMs == nil {
 		return classified{kind: cohortStillOpen, obs: obs, censored: true}
 	}
-	completedTS := *o.CompletedAtMs / 1000
-	lifetimeSec := float64(completedTS - postedTS)
-	if lifetimeSec > float64(horizonSeconds) {
+	lifetimeMS := *o.CompletedAtMs - *o.PostedAtMs
+	lifetimeSec := float64(lifetimeMS) / float64(millisecondsPerSecond)
+	if lifetimeMS > horizonMS {
 		if strings.HasPrefix(o.State, "CANCELLED_") {
 			return classified{kind: cohortCancelledAfter, obs: obs, lifetimeSec: lifetimeSec, hasLifetime: lifetimeSec > 0, censored: true}
 		}
@@ -465,6 +493,12 @@ func classifyOffer(o offers.OfferRow, pts []store.SeriesPoint, coverage marketCo
 		return classified{kind: cohortCancelledWithin, obs: obs, lifetimeSec: lifetimeSec, hasLifetime: lifetimeSec > 0}
 	}
 	return classified{kind: cohortCompletedWithin, obs: obs, lifetimeSec: lifetimeSec, hasLifetime: lifetimeSec > 0}
+}
+
+// classifyOffer retains the whole-second package seam while production keeps
+// exact millisecond lifecycle boundaries through classifyOfferMillis.
+func classifyOffer(o offers.OfferRow, pts []store.SeriesPoint, coverage marketCoverage, horizonSeconds int64, endTS *int64) classified {
+	return classifyOfferMillis(o, pts, coverage, horizonSeconds*millisecondsPerSecond, endTS)
 }
 
 func prediction(o observation, c float64) float64 {
@@ -743,9 +777,28 @@ func (a *legAccumulator) addHorizon(c classified, outcome horizonOutcome) {
 	a.horizonCohorts.Bounded++
 }
 
+func horizonMillis(hours float64) (int64, error) {
+	if math.IsNaN(hours) || math.IsInf(hours, 0) || hours <= 0 {
+		return 0, fmt.Errorf("must be a finite positive number of hours")
+	}
+	millis := hours * 3600 * float64(millisecondsPerSecond)
+	if math.IsInf(millis, 0) || millis > float64(math.MaxInt64) {
+		return 0, fmt.Errorf("is too large")
+	}
+	if millis < 1 {
+		return 0, fmt.Errorf("must be at least one millisecond")
+	}
+	return int64(math.Round(millis)), nil
+}
+
 func Run(cfg *config.Config, buyHorizonHours, sellHorizonHours float64, endTS *int64) (Result, error) {
-	if buyHorizonHours <= 0 || sellHorizonHours <= 0 {
-		return Result{}, fmt.Errorf("calibrate: buy and sell horizons must be positive, got buy=%v sell=%v", buyHorizonHours, sellHorizonHours)
+	buyHorizonMS, err := horizonMillis(buyHorizonHours)
+	if err != nil {
+		return Result{}, fmt.Errorf("calibrate: buy horizon %v %w", buyHorizonHours, err)
+	}
+	sellHorizonMS, err := horizonMillis(sellHorizonHours)
+	if err != nil {
+		return Result{}, fmt.Errorf("calibrate: sell horizon %v %w", sellHorizonHours, err)
 	}
 	j, err := journal.Open(cfg.JournalPath)
 	if err != nil {
@@ -767,8 +820,6 @@ func Run(cfg *config.Config, buyHorizonHours, sellHorizonHours float64, endTS *i
 	}
 	defer st.Close()
 
-	buySeconds := int64(buyHorizonHours * 3600)
-	sellSeconds := int64(sellHorizonHours * 3600)
 	coverage := marketCoverage{covered: map[int64]struct{}{}}
 	coverage.firstTS, coverage.lastTS, err = st.CoveredWindowBounds(0)
 	if err != nil {
@@ -781,11 +832,11 @@ func Run(cfg *config.Config, buyHorizonHours, sellHorizonHours float64, endTS *i
 			if o.PostedAtMs == nil || o.QtyTotal <= 0 {
 				continue
 			}
-			h := sellSeconds
+			h := sellHorizonMS
 			if o.IsBuy {
-				h = buySeconds
+				h = buyHorizonMS
 			}
-			windowStart, windowEnd := calibrationWindow(*o.PostedAtMs, h)
+			windowStart, windowEnd := calibrationWindowMillis(*o.PostedAtMs, h)
 			if endTS != nil && windowEnd > *endTS {
 				continue
 			}
@@ -835,26 +886,29 @@ func Run(cfg *config.Config, buyHorizonHours, sellHorizonHours float64, endTS *i
 
 	buy, sell := newLegAccumulator(), newLegAccumulator()
 	for _, o := range all {
-		h := sellSeconds
+		h := sellHorizonMS
 		a := sell
 		if o.IsBuy {
-			h = buySeconds
+			h = buyHorizonMS
 			a = buy
 		}
-		classified := classifyOffer(o, seriesByItem[o.ItemID], coverage, h, endTS)
+		classified := classifyOfferMillis(o, seriesByItem[o.ItemID], coverage, h, endTS)
 		a.add(classified)
+		if classified.reason != "" {
+			continue
+		}
 		rows := observationsByOffer[o.UUID]
 		if len(rows) == 0 {
 			a.addHorizon(classified, reconstructLegacyHorizon(classified))
 			continue
 		}
-		a.addHorizon(classified, reconstructObservedHorizon(o, rows, h*millisecondsPerSecond))
+		a.addHorizon(classified, reconstructObservedHorizon(o, rows, h))
 	}
 	return Result{
 		HorizonHours: buyHorizonHours, BuyHorizonHours: buyHorizonHours,
 		SellHorizonHours: sellHorizonHours,
-		Buy:              buildLegResult(buy, float64(buySeconds)),
-		Sell:             buildLegResult(sell, float64(sellSeconds)),
+		Buy:              buildLegResult(buy, float64(buyHorizonMS)/float64(millisecondsPerSecond)),
+		Sell:             buildLegResult(sell, float64(sellHorizonMS)/float64(millisecondsPerSecond)),
 	}, nil
 }
 
@@ -869,7 +923,7 @@ func buildLegResult(a *legAccumulator, windowSeconds float64) LegResult {
 		Legacy: LegacyDiagnostic{
 			N: len(a.completed), NItems: len(a.items), Spearman: legacySpearman, Sweep: legacySweep,
 		},
-		NCensored: a.horizonCohorts.Bounded, BoundsN: len(a.horizonBounds),
+		NCensored: len(a.censored), BoundsN: len(a.horizonBounds),
 		Bounds: boundedBiasBounds(a.horizonBounds), rateBounds: zeroBiasInterval(a.horizonBounds),
 	}
 	if r, ok := zeroBiasRate(a.horizonExact); ok {
