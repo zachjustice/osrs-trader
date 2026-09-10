@@ -224,7 +224,7 @@ func buildTopVolumeSchedule(st *store.Store, cycleStarts []int64, firstTS int64,
 // that occurs after it. This was formerly a single whole-span
 // TopItemsByVolume(firstTS, lastTS, topN) call, which let volume anywhere in
 // the replay -- including after an early cycle -- decide whether that early
-// cycle even loaded an item (plans/test-backtest-no-lookahead.md).
+// cycle even loaded an item (plans/2026_08_30-test-backtest-no-lookahead.md).
 //
 // A consequence worth stating: the decision grid is now built from COLLECTED
 // COVERAGE, before any item is loaded, exactly as runDBPrefilter already

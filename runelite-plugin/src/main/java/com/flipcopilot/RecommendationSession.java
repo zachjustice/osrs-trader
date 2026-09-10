@@ -11,7 +11,7 @@ import javax.annotation.Nullable;
 /**
  * The plugin's own recommendations session: the skip set, and the item
  * currently pinned to the Sidebar's trade card. Implements the two rules
- * from plans/recommendation-query-layer.md: Change 3 (the skip set --
+ * from plans/2026_08_22-recommendation-query-layer.md: Change 3 (the skip set --
  * session-only, cleared at login, NOT on a world hop) and Change 4 (the pin
  * -- a passing GET /api/recommendations response never removes the item on
  * screen; it either refreshes it in place or, if the item dropped out,
@@ -36,7 +36,7 @@ import javax.annotation.Nullable;
  * pure state plus the merge rule, so it is directly unit-testable (see
  * FlipCopilotPluginTest) without a live RuneLite client. {@link
  * #pendingDecision()} extends that same rule to Change 7
- * (plans/recommendation-query-layer.md, "Record what the operator does"):
+ * (plans/2026_08_22-recommendation-query-layer.md, "Record what the operator does"):
  * the numbers a POST /api/decisions call should carry are read from
  * whatever is actually driving the card right now, resolved here rather
  * than in FlipCopilotPlugin, so the resolution itself stays directly

@@ -14,7 +14,7 @@ import org.junit.Test;
  * technique as OfferPusherTest (see that class's own doc comment) since
  * FlipCopilotPlugin itself cannot be instantiated in a test (Guice
  * {@code @Inject}-only fields; see FlipCopilotPluginTest's class comment).
- * This is the part of Change 7 (plans/recommendation-query-layer.md,
+ * This is the part of Change 7 (plans/2026_08_22-recommendation-query-layer.md,
  * "Record what the operator does") that plan explicitly calls out for
  * coverage: that a skip and an accept each post the on-screen numbers, and
  * that a failed post does not break the recommendation flow.

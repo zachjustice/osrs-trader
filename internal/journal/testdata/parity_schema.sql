@@ -1,7 +1,7 @@
 CREATE TABLE runs (
     run_id      INTEGER PRIMARY KEY,   -- unix ts of the run
     git_sha     TEXT NOT NULL,
-    semantics   INTEGER NOT NULL,      -- see plans/rewrite.md Definitions
+    semantics   INTEGER NOT NULL,      -- see plans/2026_08_08-rewrite.md Definitions
     config_json TEXT NOT NULL          -- full resolved operator config
 );
 CREATE TABLE suggestions (

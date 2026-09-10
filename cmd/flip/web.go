@@ -36,7 +36,7 @@ type cliHooks struct {
 
 // RunPipelineTiers pays for the horizon-independent fetch ONCE and scores
 // it at every requested tier -- the whole reason cmd/flip's pipeline is
-// split into fetchStage/scoreStage (plans/trade-horizon-tiers.md). The
+// split into fetchStage/scoreStage (plans/2026_08_29-trade-horizon-tiers.md). The
 // dominant per-tick cost (~400 HTTP GETs plus the prefilter scan over
 // market.db) is therefore paid once no matter how many tiers the operator
 // configures.

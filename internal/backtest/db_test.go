@@ -85,7 +85,7 @@ func TestRunDBCoverageTooShort(t *testing.T) {
 }
 
 // TestBuildTopVolumeScheduleExcludesFutureVolume pins the fix in
-// plans/test-backtest-no-lookahead.md: an early cycle's per-cycle
+// plans/2026_08_30-test-backtest-no-lookahead.md: an early cycle's per-cycle
 // top-volume schedule must not change when a bucket timestamped after that
 // cycle is later appended to the store, and a later cycle whose own
 // trailing lookback window reaches that bucket must rank it in.

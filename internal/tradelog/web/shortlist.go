@@ -38,7 +38,7 @@ type Hooks interface {
 	// session mode against remainingGold/remainingSlots/recentBuys
 	// (evaluate.AllocateLive) -- the same pipeline `flip run --live` uses,
 	// with the horizon-independent fetch half shared across the tiers (see
-	// cmd/flip's fetchStage/scoreStage and plans/trade-horizon-tiers.md).
+	// cmd/flip's fetchStage/scoreStage and plans/2026_08_29-trade-horizon-tiers.md).
 	//
 	// The result is keyed by tier and must contain an entry for every
 	// requested tier. Each entry carries every evaluated item
@@ -376,7 +376,7 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 	// most a few seconds against hour-scale grading readiness and needs no
 	// schema change at all; `grade` reads horizon_hours/sell_window_hours
 	// per SUGGESTION row, so it separates the tiers without ever being told
-	// about them. See plans/trade-horizon-tiers.md, section 4.
+	// about them. See plans/2026_08_29-trade-horizon-tiers.md, section 4.
 	runIDByTier := make(map[int]int64, len(tiers))
 	for i, tier := range tiers {
 		runIDByTier[tier] = tickTS + int64(i)

@@ -8,7 +8,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/series"
 )
 
-// The three cases plans/test-backtest-persistent-resources.md calls its
+// The three cases plans/2026_08_30-test-backtest-persistent-resources.md calls its
 // "Critical tests", at the layer the cross-cycle resource policy actually
 // lives: replayState's event clock (replay_events.go). portfolio_test.go
 // already pins the same three boundaries on Portfolio's pure arithmetic;

@@ -14,7 +14,7 @@ import net.runelite.client.callback.ClientThread;
  * Fills the GE offer-setup screen's price/quantity chatbox prompt with a
  * suggested value. Fill only -- it never presses Enter or clicks Confirm,
  * so the user still commits the value themselves, same as
- * plans/runelite-plugin.md Commit 7 asks for.
+ * plans/2026_08_16-runelite-plugin.md Commit 7 asks for.
  *
  * The mechanism (write the digits into the chatbox's full-input widget text
  * *and* into VarClientID.MESLAYERINPUT) is exactly what the game itself does

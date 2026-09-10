@@ -112,7 +112,7 @@ func decodeTimeseries(raw json.RawMessage) ([]series.Row, error) {
 // then scored only over that present-day panel. The wiki API has no
 // historical full-market snapshot to select against, so this is deliberate
 // and permanent, not a bug to fix — see the package doc comment and
-// plans/test-backtest-no-lookahead.md. Evaluation WITHIN each already-
+// plans/2026_08_30-test-backtest-no-lookahead.md. Evaluation WITHIN each already-
 // selected item still uses only completed pre-cycle buckets. Source DB's
 // UniverseTopVolume/UniversePrefilter are the causal alternative: their
 // candidate universe is re-derived per cycle from historical data only.

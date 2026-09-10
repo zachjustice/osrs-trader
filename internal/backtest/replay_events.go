@@ -7,7 +7,7 @@ package backtest
 // fresh cfg.AvailableGold and cfg.NSlots. Two cycles that overlap in time
 // therefore each got the operator's whole account, so the replay could
 // deploy more physical GE offers and more capital than the operator owns
-// (plans/test-backtest-persistent-resources.md).
+// (plans/2026_08_30-test-backtest-persistent-resources.md).
 //
 // What replaces it is one clock. Decision ticks (cycle starts) and offer
 // events (fills, completions, deadlines) are merged chronologically and

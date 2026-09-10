@@ -12,7 +12,7 @@ import net.runelite.client.callback.ClientThread;
  * Opens the GE offer-setup screen's native price or quantity chatbox
  * prompt -- the same prompt {@link OfferFiller} fills once it's already
  * open -- without typing a value into it. This is the "focus shortcut"
- * plans/runelite-plugin.md Commit 8 asks for: move focus into the field so
+ * plans/2026_08_16-runelite-plugin.md Commit 8 asks for: move focus into the field so
  * the player can type by hand, don't set anything.
  *
  * Mechanism: simulate the left-click the player would make on the

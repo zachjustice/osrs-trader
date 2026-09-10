@@ -250,7 +250,7 @@ func TestAllocateLiveFallsThroughToARecappedLaterCandidate(t *testing.T) {
 }
 
 // TestCapQuoteToBudgetRederivesScore pins the invariant the order-sizing
-// work broke on purpose (plans/order-size-time.md, "The invariant this
+// work broke on purpose (plans/2026_08_26-order-size-time.md, "The invariant this
 // breaks").
 //
 // EProfit was exactly linear in Qty and SlotHours was Qty-independent, so

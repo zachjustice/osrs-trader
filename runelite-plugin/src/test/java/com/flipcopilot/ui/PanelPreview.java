@@ -87,7 +87,7 @@ public class PanelPreview
 		}
 		else if ("stale".equals(mode))
 		{
-			// Change 4 of plans/recommendation-query-layer.md: the "STALE"
+			// Change 4 of plans/2026_08_22-recommendation-query-layer.md: the "STALE"
 			// badge next to the eyebrow, shown once the last response's
 			// generated_at is more than FlipCopilotPlugin.STALE_AFTER_SECONDS
 			// old -- the numbers themselves are untouched.

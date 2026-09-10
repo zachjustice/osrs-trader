@@ -7,7 +7,7 @@ import (
 )
 
 // Feature-window constants. These are experiment parameters, fixed here at
-// the values plans/state-correction.md pre-registered — not operator knobs
+// the values plans/2026_08_25-state-correction.md pre-registered — not operator knobs
 // and not tuned during the experiment.
 const (
 	// VWAPWindowH is the trailing window the quote-distance numerator's

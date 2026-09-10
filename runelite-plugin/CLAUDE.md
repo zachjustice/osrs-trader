@@ -7,7 +7,7 @@ client. The plugin shows the `flip` CLI's live shortlist inside the game
 client. The plugin reads Grand Exchange offer data from the game. The
 plugin fills the price box or the quantity box only when the user presses a
 hotkey or clicks a button. The plugin never fills a box on its own.
-`plans/runelite-plugin.md` is the spec for this plugin. Read it before you
+`plans/2026_08_16-runelite-plugin.md` is the spec for this plugin. Read it before you
 change plugin behavior.
 
 ## Rule: no automatic fills

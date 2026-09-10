@@ -31,7 +31,7 @@ type quoteFixture struct {
 	Score            float64  `json:"score"`
 	CycleProfitAt100 float64  `json:"cycle_profit_at_100"`
 	// EBought/FillH/FillComplete are the order-size-aware fill model
-	// (plans/order-size-time.md). EBought is Units() — the units the sized
+	// (plans/2026_08_26-order-size-time.md). EBought is Units() — the units the sized
 	// order is expected to ACQUIRE, which is <= Qty and is what EProfit is
 	// paid for. Pinned here because the gap between them is the whole
 	// point of that work: a fixture that only pinned Qty would go on
