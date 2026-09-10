@@ -8,7 +8,13 @@ default_trade_horizon_minutes: 240
 min_profit_per_slot: 0
 min_net_margin: 0.01
 shortlist_size: 200
-blacklist_ids: []
+blacklist_ids:                 # operator-excluded: non-improvable 1-gp queues
+  - 314                       # Feather
+  - 554                       # Fire rune
+  - 555                       # Water rune
+  - 556                       # Air rune
+  - 557                       # Earth rune
+  - 27616                     # Ancient essence
 user_agent: osrs-trader-pages/1.0 - https://github.com/zachjustice/osrs-trader
 db_path: data/market.db
 journal_path: data/journal.db
