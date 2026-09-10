@@ -20,18 +20,28 @@ package backtest
 // The resource rules are PLAN.md §6's "Canonical cross-cycle resource
 // policy", not a local invention:
 //
-//   - a buy offer holds one physical slot and its unspent order gold from
-//     placement until it fills in full or reaches its deadline;
-//   - once a buy has filled at least one unit, that trade's sell offer may
-//     be placed -- but only into a slot of its own; with none free it
-//     waits, and never borrows the still-open buy's slot;
-//   - the sell window runs from the sell offer's ACTUAL placement, which is
-//     why the sell leg is walked separately (estimators.SimulateSellLeg)
-//     rather than read off a single round-trip call that anchors it on the
-//     buy's first touch;
+//   - a trade buys, THEN sells, and holds exactly one physical slot for its
+//     whole life;
+//   - a buy offer holds that slot and its unspent order gold from placement
+//     until it fills in full or reaches its deadline;
+//   - at the instant the buy closes, that trade's sell offer is placed for
+//     exactly the units the buy acquired, in the slot the buy just
+//     released -- never earlier, and never waiting for a slot, so a trade
+//     cannot contend with itself;
+//   - the sell window therefore runs from the buy CLOSE, which is why the
+//     sell leg is walked separately (estimators.SimulateSellLeg) rather
+//     than read off a single round-trip call that anchors it on the buy's
+//     first touch;
 //   - acquired inventory keeps its purchase cost committed until it sells
 //     or is marked, and whatever is still unresolved at the replay boundary
 //     is reported rather than scored.
+//
+// Selling a partial fill from a second slot, while the buy was still
+// filling, was the policy until 2026-09. It disagreed with the shipped
+// scoring model (which charges the buy leg the time to fill the WHOLE
+// order) and it stranded units, because a trade's two offers ran on two
+// independent clocks and the sell's could expire first. See
+// plans/replay-sequential-buy-then-sell.md.
 
 import (
 	"container/heap"
@@ -46,12 +56,10 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/taxes"
 )
 
-// Event priorities within one timestamp. Fills land before closes so an
-// offer that completes in a bucket is credited that bucket's units before
-// its slot is freed; closes land before the end-of-timestamp sell placement
-// sweep so a buy that closes at ts can hand its own slot to its own waiting
-// sell at ts, which is what the policy's "may then host the waiting sell"
-// means on a five-minute grid.
+// Event priorities within one timestamp. Fills land before closes, so a buy
+// that completes in a bucket is credited that bucket's units before its slot
+// is released and its sell offer is placed for them -- the ordering the
+// policy's "for exactly the units the buy acquired" depends on.
 const (
 	prioFill  = 0
 	prioClose = 1
@@ -60,6 +68,10 @@ const (
 // Within one trade at one timestamp the buy fill is applied before the sell
 // fill, matching walkSellLeg's optimistic same-bucket convention: a bucket
 // that is in both windows sees its own buy fill before its ask capacity.
+// Sequential buy-then-sell means one trade's two legs can no longer share a
+// bucket at all, so this now only fixes an order that cannot arise; it is
+// kept because walkSellLeg's convention is what it mirrors, and that walk
+// is still reachable through estimators.SimulateFlip's overlapping windows.
 const (
 	ordBuyFill  = 0
 	ordSellFill = 1
@@ -131,8 +143,8 @@ type replayTrade struct {
 
 	netUnit int64 // taxed proceeds per unit at the quoted sell price
 
-	// Sell leg, known only once a slot frees for it.
-	sellReadyTS  int64
+	// Sell leg, known only once the buy offer closes: the window it is
+	// walked over starts there.
 	sellPlaced   bool
 	sellSlot     int
 	sellPlacedTS int64
@@ -155,7 +167,6 @@ type replayState struct {
 	cfg         *config.Config
 	pf          *Portfolio
 	q           eventQueue
-	waiting     []*replayTrade // sell offers ready but slotless, oldest first
 	trades      []*replayTrade
 	cycleStarts []int64
 	cyclePnl    []float64
@@ -213,8 +224,10 @@ func (r *replayState) credit(tr *replayTrade, ts int64, pnl float64) {
 }
 
 // drainThrough applies every queued event at or before limit, in whole
-// timestamp groups, and sweeps waiting sell offers into freed slots at the
-// end of each group.
+// timestamp groups. A buy close places its own sell offer from inside
+// apply(), which pushes that offer's events onto the same queue; they are
+// all strictly after the close (estimators.SimulateSellLeg walks
+// (placedTS, placedTS+window]), so nothing lands in a group already drained.
 func (r *replayState) drainThrough(limit int64) error {
 	for r.q.Len() > 0 && r.q.peek().ts <= limit {
 		ts := r.q.peek().ts
@@ -227,14 +240,8 @@ func (r *replayState) drainThrough(limit int64) error {
 				return err
 			}
 		}
-		if err := r.placeWaitingSells(ts); err != nil {
-			return err
-		}
 	}
-	// A decision tick can land on a timestamp with no event of its own; a
-	// sell that has been waiting for a slot since an earlier event must
-	// still get first refusal on any idle slot before the tick spends it.
-	return r.placeWaitingSells(limit)
+	return nil
 }
 
 // check is the per-event assertion the plan requires: cash, free slots and
@@ -265,15 +272,9 @@ func (r *replayState) apply(ev replayEvent) error {
 		if !r.pf.ApplyBuyFill(tr.buySlot, ev.ts, ev.qty) {
 			return fmt.Errorf("backtest replay at ts %d: buy fill on closed slot %d (item %d)", ev.ts, tr.buySlot, tr.item.Meta.ID)
 		}
+		// Records units and nothing else. Acquiring the first unit no longer
+		// makes anything sellable: the sell offer waits for the buy to close.
 		tr.bought += ev.qty
-		if tr.sellReadyTS == 0 {
-			// First unit acquired: the sell offer becomes eligible now,
-			// and takes a slot at the end of this timestamp group if one
-			// is free (the buy's own slot may be among them, if the same
-			// bucket also completed the buy).
-			tr.sellReadyTS = ev.ts
-			r.waiting = append(r.waiting, tr)
-		}
 	case evSellFill:
 		if !r.pf.ApplySellFill(tr.sellSlot, ev.ts, ev.qty) {
 			return fmt.Errorf("backtest replay at ts %d: sell fill on closed slot %d (item %d)", ev.ts, tr.sellSlot, tr.item.Meta.ID)
@@ -291,13 +292,26 @@ func (r *replayState) apply(ev replayEvent) error {
 			// the moment its buy offer expires.
 			tr.terminalTS = ev.ts
 			tr.status = "no-fill"
+			return nil
 		}
+		// The slot this buy just released is free at this exact instant, so
+		// the sell offer for everything the buy acquired goes into it now.
+		// This is the whole of the sequential policy: the sell can neither
+		// start earlier nor queue for a slot.
+		return r.placeSell(tr, ev.ts)
 	case evSellClose:
-		if _, _, ok := r.pf.CloseSell(tr.sellSlot, ev.ts); !ok {
+		// The offer's own unsold count is the leftover, taken from the
+		// portfolio rather than recomputed as bought-minus-sold: under the
+		// sequential policy the offer was placed for exactly the units the
+		// closed buy had acquired, so there is one number here and it should
+		// have one source. (Under partial selling the offer's Qty was the
+		// buy's FINAL count, which the buy might not have reached yet, and
+		// the two disagreed.)
+		_, leftover, ok := r.pf.CloseSell(tr.sellSlot, ev.ts)
+		if !ok {
 			return fmt.Errorf("backtest replay at ts %d: closing a sell that is not open (item %d)", ev.ts, tr.item.Meta.ID)
 		}
 		r.slotHours += float64(ev.ts-tr.sellPlacedTS) / 3600.0
-		leftover := tr.bought - tr.sold
 		switch {
 		case leftover <= 0:
 			tr.status = "sold"
@@ -326,32 +340,14 @@ func (r *replayState) apply(ev replayEvent) error {
 	return nil
 }
 
-// placeWaitingSells hands idle slots to the sell offers that have been
-// eligible longest. It runs at the end of every timestamp group and again
-// immediately before each decision tick, so an existing position always
-// outranks a new buy for a freed slot.
-func (r *replayState) placeWaitingSells(ts int64) error {
-	for len(r.waiting) > 0 && r.pf.FreeSlots() > 0 {
-		tr := r.waiting[0]
-		if tr.sellReadyTS > ts {
-			break
-		}
-		r.waiting = r.waiting[1:]
-		if err := r.placeSell(tr, ts); err != nil {
-			return err
-		}
-		if err := r.check(ts); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// placeSell opens the sell offer at ts and walks its OWN window,
-// (ts, ts+sell_window], against the trade's causal buy-fill ledger. When ts
-// is the first buy fill's own bucket this is bucket-for-bucket the same
-// walk the canonical round trip would have run; when a slot shortage
-// delayed it, the window moves with the offer, which is the policy.
+// placeSell opens the sell offer at ts -- always the buy's close -- and
+// walks its OWN window, (ts, ts+sell_window], against the trade's causal
+// buy-fill ledger. When the buy completed in the same bucket it first
+// touched, that is bucket-for-bucket the walk the canonical round trip would
+// have run; when the buy took longer, the sell window moves with it, which
+// is the policy. The causal-inventory rule inside walkSellLeg is trivially
+// satisfied on this path (every buy fill predates the window), but it is
+// still load-bearing for estimators.SimulateFlip's own overlapping call.
 func (r *replayState) placeSell(tr *replayTrade, ts int64) error {
 	end := ts + r.sellWindowS
 	if end > r.boundaryTS {
@@ -361,9 +357,12 @@ func (r *replayState) placeSell(tr *replayTrade, ts int64) error {
 	s := series.FromDB(rows, ts, end, bucketSeconds5m)
 	out := estimators.SimulateSellLeg(s, tr.quote.Sell, float64(ts), r.sellWindowH, tr.buyFills, estimators.ReplayFillRate)
 
+	// ts is the buy's close, so the slot it held is free right now and this
+	// cannot fail. The branch stays as an internal-error report: if a future
+	// change ever placed a sell somewhere else, this is where it surfaces.
 	offer, ok := r.pf.OpenSell(tr.item.Meta.ID, tr.finalBought, tr.netUnit, ts, ts+r.sellWindowS)
 	if !ok {
-		return fmt.Errorf("backtest replay at ts %d: no slot for a sell the sweep had already reserved one for (item %d)", ts, tr.item.Meta.ID)
+		return fmt.Errorf("backtest replay at ts %d: no free slot for the sell offer of the buy that just closed (item %d)", ts, tr.item.Meta.ID)
 	}
 	tr.sellPlaced = true
 	tr.sellSlot = offer.SlotID
@@ -466,8 +465,11 @@ func (r *replayState) closeBoundary() *BoundaryState {
 			case tr.sellPlaced:
 				tr.status = "open-sell"
 			default:
-				// The buy closed with a position, but no slot ever freed
-				// for its sell offer before the boundary.
+				// A buy that closed with a position but never opened a sell
+				// offer. Unreachable under the sequential policy -- the sell
+				// is placed inside the buy's own close -- and kept only so a
+				// trade that somehow reaches the boundary in that shape is
+				// reported rather than silently labelled as something else.
 				tr.status = "unsold"
 			}
 			tr.unresolved = tr.bought - tr.sold - tr.markedOut

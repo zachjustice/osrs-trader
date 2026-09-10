@@ -119,10 +119,11 @@ type AdmissionAuditRow struct {
 // CycleTS stays the RECOMMENDATION time (the tick that selected the
 // candidate), because that is what a trace is for. Under the persistent
 // portfolio a trade no longer resolves inside that cycle, so the terminal
-// facts it used to imply are now carried explicitly: SellPlacedTS is when a
-// physical slot actually became available for the sell leg (0 if it never
-// did), TerminalTS is when the trade finished (0 if it was still live at
-// the replay boundary), and Status names which of those happened.
+// facts it used to imply are now carried explicitly: SellPlacedTS is when
+// the sell offer opened, which is the buy's close (0 if the buy acquired
+// nothing and no sell existed), TerminalTS is when the trade finished (0 if
+// it was still live at the replay boundary), and Status names which of those
+// happened.
 type TraceLine struct {
 	CycleTS  int64
 	ItemID   int64
@@ -135,9 +136,9 @@ type TraceLine struct {
 	NetUnit  float64
 	FullFlow float64
 	Score    float64
-	// SellPlacedTS is the timestamp the sell offer took a slot of its own.
-	// It is at or after the buy's first fill, and later than it exactly
-	// when every slot was busy at that moment.
+	// SellPlacedTS is the timestamp the sell offer opened, which is always
+	// the buy offer's close: min(buy completion, buy deadline). It is the
+	// slot's handover point, not a second slot being taken.
 	SellPlacedTS int64 `json:",omitempty"`
 	// TerminalTS is the buy expiry (nothing acquired), the sell completion,
 	// or the sell expiry -- whichever ended the trade. Zero means the trade

@@ -12,18 +12,23 @@ import (
 // cross-cycle replay policy recorded in PLAN.md's "Canonical cross-cycle
 // resource policy" (§6): a buy offer reserves one physical slot and its
 // unspent order gold from placement until it closes (full fill or buy
-// deadline); a sell offer needs a physical slot of its own -- even for a
-// partially-filled buy still open in another slot, since SimulateFlip can
-// hold a live buy and a live sell open on the same trade simultaneously --
-// so a sell offer never borrows the still-open buy's slot; the buy's own
-// slot frees only when that buy closes, and may then host a waiting sell;
-// and the sell deadline runs from the sell offer's own placement time, not
-// the buy's.
+// deadline); that slot frees at the close and immediately takes the same
+// trade's sell offer, for exactly the units the buy acquired; and the sell
+// deadline runs from that placement, which is the buy's close.
+//
+// So an offer here always occupies a real slot, and one TRADE occupies
+// exactly one slot from its buy's placement to its sell's close. Portfolio
+// itself does not know about trades and does not enforce that -- it is an
+// offer-level ledger, and OpenSell will take any free slot it is offered.
+// The pairing is replay_events.go's, which is also where the reason lives:
+// selling a partial fill out of a second slot, while the buy was still
+// filling, was the policy until 2026-09 and stranded units
+// (plans/replay-sequential-buy-then-sell.md).
 //
 // Portfolio only accounts for these resources. It does not decide which
 // candidate gets a slot, does not touch market data, and does not run the
-// fill simulation -- that event ordering is replay.go's orchestration, a
-// later phase (see plans/test-backtest-persistent-resources.md). Every
+// fill simulation -- that event ordering is replay_events.go's
+// orchestration (see plans/test-backtest-persistent-resources.md). Every
 // method here is a pure state transition: given the same starting state and
 // the same call, the result is always the same.
 type Portfolio struct {
@@ -48,9 +53,9 @@ type BuyOffer struct {
 	DeadlineTS int64
 }
 
-// SellOffer is one open sell leg occupying its own physical slot,
-// independent of any still-open buy on the same item. NetUnit is the
-// already-taxed proceeds credited per unit sold.
+// SellOffer is one open sell leg occupying one physical slot -- under the
+// sequential policy, the slot its own trade's buy leg just released. NetUnit
+// is the already-taxed proceeds credited per unit sold.
 type SellOffer struct {
 	SlotID     int
 	ItemID     int64
@@ -164,11 +169,12 @@ func (p *Portfolio) CloseBuy(slotID int, ts int64) (itemID int64, filled int, ok
 	return b.ItemID, b.Filled, true
 }
 
-// OpenSell reserves its own free slot for a sell offer of qty units at
-// netUnit taxed proceeds per unit, from placedTS to deadlineTS. It never
-// borrows the slot of a still-open buy on the same item: the caller decides
-// when a slot is free (immediately, if a second physical slot is idle; only
-// after CloseBuy, otherwise), and OpenSell simply refuses when none is.
+// OpenSell takes one free slot for a sell offer of qty units at netUnit
+// taxed proceeds per unit, from placedTS to deadlineTS, and refuses when no
+// slot is free. It never borrows an open offer's slot. WHEN a sell is placed
+// is the caller's rule, not this method's: the replay calls it from inside
+// the owning buy's close, so the slot that buy just gave back is free and
+// the refusal cannot fire.
 func (p *Portfolio) OpenSell(itemID int64, qty int, netUnit int64, placedTS, deadlineTS int64) (*SellOffer, bool) {
 	slotID, ok := p.freeSlotID()
 	if !ok {
@@ -197,8 +203,11 @@ func (p *Portfolio) ApplySellFill(slotID int, ts int64, qty int) bool {
 
 // CloseSell closes slotID's open sell at ts -- called once it either fully
 // fills or hits its deadline -- freeing the slot. It returns the item and
-// the units left unsold, for the caller to carry as marked inventory at the
-// replay boundary; CloseSell itself does not mark or value them.
+// the units left unsold, which is the position the caller must then mark out
+// or report as unresolved; CloseSell itself does not mark or value them.
+// Under the sequential policy the offer's Qty is the final acquired count of
+// an already-closed buy, so this unsold count is THE leftover -- the caller
+// reads it rather than recomputing one (see replay_events.go, evSellClose).
 func (p *Portfolio) CloseSell(slotID int, ts int64) (itemID int64, unsold int, ok bool) {
 	s := p.sells[slotID]
 	if s == nil {

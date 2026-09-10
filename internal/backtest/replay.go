@@ -363,8 +363,8 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 	for _, t0 := range cycleStarts {
 		// Every event at or before this tick is applied FIRST, so the
 		// allocation below sees the cash and slots the portfolio really
-		// has -- including a slot an earlier cycle's buy just released,
-		// and a sell offer that had been waiting for one.
+		// has -- including the slot an earlier cycle's trade gave back when
+		// its sell offer closed, and the proceeds that sale credited.
 		if err := r.drainThrough(t0); err != nil {
 			return nil, nil, err
 		}

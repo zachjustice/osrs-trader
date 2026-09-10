@@ -2,7 +2,13 @@
 
 ## Status
 
-NOT STARTED. Decided 2026-09-09.
+DONE 2026-09-10. Evidence in `plans/replay-sequential-buy-then-sell-log.md`:
+the per-trade attribution for both re-baselines, the reference failure
+reproduced on the old code before the fix landed, and three asymmetric arms
+run on real data before and after (the S < H arm was leaking 522,334 units
+and 9.8M gp, and starved itself down to 229 trades where it now opens 627).
+
+Decided 2026-09-09.
 
 Replaces an earlier draft that proposed reporting the lost units as
 unresolved inventory while keeping partial selling. That patched the symptom

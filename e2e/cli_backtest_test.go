@@ -246,8 +246,49 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	// cycles, and the deepest excursion left is the 2-unit Mind shield
 	// mark-out (-7,690), terminal at 1787172000 and so charged to cycle
 	// 1787165100, before any cycle has booked a profit.
-	const wantGPCycle = 168019
-	const wantGPHour = 42004
+	//
+	// Re-baselined a fourth time for sequential buy-then-sell (PLAN.md
+	// section 6; plans/replay-sequential-buy-then-sell.md). A trade's sell
+	// offer is no longer placed at its buy's first fill in a second slot; it
+	// is placed when the buy CLOSES, in the slot the buy releases.
+	//
+	// Selection does not change at all: the same 24 trades are chosen at the
+	// same 11 cycles in the same order, so no trace line appeared or
+	// disappeared. What moves is each sell offer's window, and -- through the
+	// cash those sales return later -- three order SIZES.
+	//
+	//	cycle / item                        old pnl -> new pnl       delta
+	//	1787193900   440 Iron ore            +1,268 ->   -11,156    -12,424
+	//	1787193900  2347 Hammer                +266 ->       311        +45
+	//	1787208300  2361 Adamantite bar     -47,565 ->   -74,580    -27,015
+	//	1787208300  7946 Monkfish           -60,690 ->   +31,120    +91,810
+	//	1787208300   440 Iron ore                 0 ->    +7,422     +7,422
+	//	1787222700   892 Rune arrow          42,176 ->    40,700     -1,476
+	//	1787237100 13190 Old school bond  1,069,504 ->   802,128   -267,376
+	//	1787237100 12934 Zulrah's scales     47,434 ->    39,370     -8,064
+	//	1787237100   558 Mind rune               48 ->        37        -11
+	//
+	// Those deltas sum to -217,089, which is exactly Total's move
+	// (1,848,216 -> 1,631,127). The other 15 trades are unchanged to the gp.
+	//
+	// Two mechanisms, in opposite directions, and both are visible per trade
+	// in --trace. Six rows are the sell window moving to the buy's close:
+	// Iron ore at 1787193900 sells at 1787208300 instead of 1787201100 and
+	// clears nothing where it used to clear 3,106, while Monkfish sells at
+	// 1787222700 instead of 1787208900 and clears 4,201 where it used to
+	// clear nothing -- a later window is not a worse one, it is a different
+	// one. The last three rows are capital timing: each sale now returns its
+	// gold later, so cycle 1787237100 has less free cash and its orders are
+	// smaller (bond 4 -> 3 units, Zulrah's 23,717 -> 19,685, Mind rune
+	// 48 -> 37) at an unchanged profit per unit -- 267,376 gp/unit on the
+	// bond accounts for that row on its own.
+	//
+	// The effect that did NOT appear here is more concurrency: one trade
+	// holding one slot instead of two should let a fixed n_slots carry more
+	// trades, but this fixture's cycles were not slot-bound at the margin,
+	// so the selection set is identical.
+	const wantGPCycle = 148284
+	const wantGPHour = 37071
 	if cycles != wantCycles {
 		t.Errorf("Cycles: got %d, want %d (baselined)", cycles, wantCycles)
 	}
@@ -278,9 +319,11 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	// 3/11 -> 4/11 cycles net positive, and the drawdown is the Mind shield
 	// mark-out rather than cycle 1787208300's whole basket -- both are the
 	// cash-flow attribution described above, not a change in what was
-	// earned.
+	// earned. Sequential buy-then-sell left both of those alone: the same
+	// 4/11 cycles are net positive, and the deepest excursion is still that
+	// same -7,690 mark-out, which no sell-window move touches.
 	const wantProfitablePct = 36
-	const wantTotal = 1848216
+	const wantTotal = 1631127
 	const wantDrawdown = 7690
 	if profitablePct != wantProfitablePct {
 		t.Errorf("Profitable cycles: got %d%%, want %d%%", profitablePct, wantProfitablePct)
