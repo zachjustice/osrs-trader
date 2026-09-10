@@ -53,7 +53,7 @@ const DefaultConfigPath = "config.yaml"
 // fewer items. Two reasons, either one sufficient: these rows grade on
 // their own.
 // 9 -> 10: the order size is now CHOSEN, and both the money and the time
-// depend on it (plans/order-size-time.md).
+// depend on it (plans/done/2026_08_26-order-size-time.md).
 //
 // Three things moved together, and each one alone changes what a
 // suggestion row means.
@@ -82,8 +82,8 @@ const DefaultConfigPath = "config.yaml"
 // is not expected to supply one whole unit of. These rows grade on their
 // own.
 // 10 -> 11: the sell side saturates. Stratum 10 fixed the buy leg
-// (plans/order-size-time.md); this is its money-side twin
-// (plans/sell-leg-fill.md).
+// (plans/done/2026_08_26-order-size-time.md); this is its money-side twin
+// (plans/done/2026_08_26-sell-leg-fill.md).
 //
 // `e_profit` split all-or-nothing at p_sell_lcb: the whole position sold,
 // or none of it did and all of it marked out. p_sell is a TOUCH
@@ -143,7 +143,7 @@ const DefaultConfigPath = "config.yaml"
 // grade on their own and must not be blended.
 //
 // 13: trade-horizon TIERS replace the single global window
-// (plans/trade-horizon-tiers.md).
+// (plans/done/2026_08_29-trade-horizon-tiers.md).
 //
 // The operator surface changed: `horizon_hours` and `sell_window_hours`
 // are gone, replaced by `trade_horizon_minutes` -- a list of round-trip

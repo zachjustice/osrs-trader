@@ -16,7 +16,7 @@ import (
 )
 
 // TestRecencyHalfLifeSweep is the Phase 2 driver from
-// plans/sweep-recency-half-life.md. It rebuilds the panel for every cell
+// plans/done/2026_08_30-sweep-recency-half-life.md. It rebuilds the panel for every cell
 // because recency weighting can change the quote's price, size, rejection,
 // and therefore its label. All cells still share one pinned tick set and the
 // widest outcome span, and every result is evaluated on the same three

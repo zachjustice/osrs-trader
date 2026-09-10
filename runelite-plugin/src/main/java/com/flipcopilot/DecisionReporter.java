@@ -8,7 +8,7 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * Posts one operator decision (accept/skip) to POST /api/decisions --
- * Change 7 of plans/recommendation-query-layer.md, "Record what the
+ * Change 7 of plans/done/2026_08_22-recommendation-query-layer.md, "Record what the
  * operator does". Pulled out of FlipCopilotPlugin into its own class, taking
  * {@link FlipApiClient} as a constructor dependency, for exactly the reason
  * {@link com.flipcopilot.offers.OfferPusher} is: FlipCopilotPlugin's fields

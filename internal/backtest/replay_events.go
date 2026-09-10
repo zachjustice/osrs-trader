@@ -7,7 +7,7 @@ package backtest
 // fresh cfg.AvailableGold and cfg.NSlots. Two cycles that overlap in time
 // therefore each got the operator's whole account, so the replay could
 // deploy more physical GE offers and more capital than the operator owns
-// (plans/test-backtest-persistent-resources.md).
+// (plans/done/2026_08_30-test-backtest-persistent-resources.md).
 //
 // What replaces it is one clock. Decision ticks (cycle starts) and offer
 // events (fills, completions, deadlines) are merged chronologically and
@@ -41,7 +41,7 @@ package backtest
 // scoring model (which charges the buy leg the time to fill the WHOLE
 // order) and it stranded units, because a trade's two offers ran on two
 // independent clocks and the sell's could expire first. See
-// plans/replay-sequential-buy-then-sell.md.
+// plans/done/2026_09_09-replay-sequential-buy-then-sell.md.
 
 import (
 	"container/heap"

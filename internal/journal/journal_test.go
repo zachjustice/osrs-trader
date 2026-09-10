@@ -369,7 +369,7 @@ func TestForeignKeysEnforcedAcrossPooledConnections(t *testing.T) {
 	}
 }
 
-// -- decisions (Change 7, plans/recommendation-query-layer.md) -------------
+// -- decisions (Change 7, plans/done/2026_08_22-recommendation-query-layer.md) -------------
 
 func mkDecision(runID, itemID int64, action string) Decision {
 	return Decision{

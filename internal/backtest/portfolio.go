@@ -23,12 +23,12 @@ import (
 // The pairing is replay_events.go's, which is also where the reason lives:
 // selling a partial fill out of a second slot, while the buy was still
 // filling, was the policy until 2026-09 and stranded units
-// (plans/replay-sequential-buy-then-sell.md).
+// (plans/done/2026_09_09-replay-sequential-buy-then-sell.md).
 //
 // Portfolio only accounts for these resources. It does not decide which
 // candidate gets a slot, does not touch market data, and does not run the
 // fill simulation -- that event ordering is replay_events.go's
-// orchestration (see plans/test-backtest-persistent-resources.md). Every
+// orchestration (see plans/done/2026_08_30-test-backtest-persistent-resources.md). Every
 // method here is a pure state transition: given the same starting state and
 // the same call, the result is always the same.
 type Portfolio struct {

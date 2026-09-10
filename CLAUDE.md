@@ -102,7 +102,7 @@ charged the time to fill the WHOLE order rather than the time to its first
 trade. The sell leg is NOT — that half was built and measured and did not
 survive validation; `Quote.sellLegHours` carries the evidence, and
 `Quote.SellH` reports the measurement without charging it.
-`plans/order-size-time.md` and `plans/sell-leg-fill.md` are the designs,
+`plans/done/2026_08_26-order-size-time.md` and `plans/done/2026_08_26-sell-leg-fill.md` are the designs,
 with a `-log.md` beside each carrying the evidence.
 
 **Order size.** The order size is CHOSEN, not computed: `evaluate.SizeQty`
@@ -203,7 +203,7 @@ codebase is graded against.
 The repo root is a Go module, `github.com/zachjustice/osrs-trader`. The CLI
 lives in `cmd/flip` + `internal/*`, one package per concern (config, series,
 estimators, evaluate, store, journal, grade, backtest, taxes, wiki,
-tradelog). `plans/go-migration.md` and `plans/rewrite.md` are historical
+tradelog). `plans/done/2026_08_22-go-migration.md` and `plans/done/2026_08_08-rewrite.md` are historical
 design records — package map, pinned dependency set, parity-fixture
 technique, and the portability hazards that actually produced bugs; useful
 background, not a live contract.

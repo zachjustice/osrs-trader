@@ -116,7 +116,7 @@ exact winning sell window did not replicate, the pooled top three were within
 (`2.5,2.5`) is not a shipped tier. Causal admission changed the span-1 leader
 relative to the matched top-volume control, reinforcing the decision not to
 promote one exact cell. Full matrices, rankings, hashes, commands, and caveats:
-`plans/sweep-horizon-matrix-log.md`.
+`plans/done/2026_09_08-sweep-horizon-matrix-log.md`.
 
 ---
 
@@ -146,13 +146,13 @@ finished last in both causal spans. The two independent periods split the
 240/480 winner 1-1, so replacing the default would require choosing a long
 tier from unstable evidence. The replay's measured over-deployment limitation
 remains documented and is not treated as a blocker. Full commands, hashes,
-tables, and caveats: `plans/sweep-horizon-log.md`.
+tables, and caveats: `plans/done/2026_09_01-sweep-horizon-log.md`.
 
 ---
 
 ## 2026-09-01 — NOT SHIPPED: recency half-life floor measured, evidence mixed
 
-Trigger: `plans/sweep-recency-half-life.md`. The short trade tiers also used
+Trigger: `plans/done/2026_08_30-sweep-recency-half-life.md`. The short trade tiers also used
 their 0.25h/0.5h fill windows as the estimators' recency half-lives, so a
 horizon comparison could not distinguish a bad deadline from Wilson shrinkage
 caused by a tiny effective sample.
@@ -171,7 +171,7 @@ candidate panel; one Verac's row was rejected in every arm.
 
 Decision: keep the shipped coupling. The 1.5h floor remains the only serious
 candidate, but it did not clear the plan's strict cross-fold and guardrail gate.
-Full method and tables: `plans/sweep-recency-half-life-log.md`.
+Full method and tables: `plans/done/2026_09_01-sweep-recency-half-life-log.md`.
 
 ---
 
@@ -306,7 +306,7 @@ all pass.
 Read this before attempting price-level work again. Nothing in the default
 path changed; this entry exists so the negative result is not re-discovered.
 
-Design: `plans/price-grid.md`. Evidence and outcome: `plans/price-grid-log.md`.
+Design: `plans/done/2026_08_27-price-grid.md`. Evidence and outcome: `plans/done/2026_08_27-price-grid-log.md`.
 Reproduce in one command: `flip backtest --source db --wide-grid`.
 
 Trigger: `QGrid`'s five quantiles are taken from an item's own traded-price
@@ -443,7 +443,7 @@ Both guardrails PASS.
 - **Law rune** (the case the rejected ramp broke): qty 4,238 → 6,623, NOT
   the 18,000 buy limit. Sell capacity 6,163.7 → 9,040.4 = exactly 1.467x,
   the 0.22/0.15 ratio. Buy capacity byte-identical. Still finishes 97% of
-  the time. The interior maximum `plans/sell-leg-fill.md` exists to create
+  the time. The interior maximum `plans/done/2026_08_26-sell-leg-fill.md` exists to create
   survives.
 - **Thin items**: zero shortlist rows at qty ≤ 2. Shortlist passed 28 → 27.
 
@@ -466,13 +466,13 @@ exactly. `flip calibrate-fill` is additive and can stay.
 
 ## 2026-08-26 — SHIPPED: the sell side saturates (semantics 10 → 11)
 
-Trigger: `plans/order-size-time.md` fixed the buy leg and named this as
+Trigger: `plans/done/2026_08_26-order-size-time.md` fixed the buy leg and named this as
 next. Two loose ends from that change land here — the objective had no peak
 because the sell leg did not depend on the position size, and the stuck
 share ROSE in two of three validation windows because the tool was sizing
 up into a sell side that never charged it for doing so.
 
-Plan: `plans/sell-leg-fill.md`. Evidence log: `plans/sell-leg-fill-log.md`.
+Plan: `plans/done/2026_08_26-sell-leg-fill.md`. Evidence log: `plans/done/2026_08_26-sell-leg-fill-log.md`.
 
 Evidence (phase 0): the operator's own terminal sell orders in `ge_offers`,
 2026-08-06..26, login-stamped batches dropped, 626 rows scored against
@@ -542,12 +542,12 @@ all green. Fixtures re-baselined deliberately: `size_qty.json`,
 
 ## 2026-08-26 — SHIPPED: the order size is chosen, and both money and time depend on it (semantics 9 → 10)
 
-Trigger: `plans/order-size-time.md`, itself the design step
-`plans/time-to-fill.md` asked for. The tool sized an order to consume the
+Trigger: `plans/done/2026_08_26-order-size-time.md`, itself the design step
+`plans/done/2026_08_25-time-to-fill.md` asked for. The tool sized an order to consume the
 entire buy window, then charged it a few minutes of slot time.
 
-Plan: `plans/order-size-time.md`. Evidence log:
-`plans/order-size-time-log.md`.
+Plan: `plans/done/2026_08_26-order-size-time.md`. Evidence log:
+`plans/done/2026_08_26-order-size-time-log.md`.
 
 Evidence (phase 0, measure-before-you-change): the operator's own filled
 buy orders in `ge_offers`, terminal rows only, joined to `market.db` over
@@ -649,7 +649,7 @@ cost.
 
 ## 2026-08-26 — harness: one objective, in one place (no behaviour change)
 
-Trigger: `plans/order-size-time.md` phase 1. `internal/experiment/panel`'s
+Trigger: `plans/done/2026_08_26-order-size-time.md` phase 1. `internal/experiment/panel`'s
 `BaselineScore` was a hand-written copy of `evaluate.Quote.Score()` and had
 drifted — it was the objective as it stood BEFORE the mark-out charge, so
 the control arm of every comparison run through the harness was a strategy
@@ -670,7 +670,7 @@ The `markout` driver re-run at the same pin reproduces its conclusion: arm
 A (flat charge) is now the control EXACTLY in all three windows, because
 the fraction it fits IS the shipped constant and the seam makes that a zero
 delta; arm B still fails to beat it. Full table in
-`plans/markout-charge-log.md`.
+`plans/done/2026_08_25-markout-charge-log.md`.
 
 No shipped behaviour change.
 
@@ -678,7 +678,7 @@ No shipped behaviour change.
 
 Trigger: the integration of the experiment that passed earlier the same day
 (entry below, which stays as the accurate record of the pre-ship state).
-Plan: `plans/markout-charge-ship.md`.
+Plan: `plans/done/2026_08_25-markout-charge-ship.md`.
 
 Change: `evaluate.StuckMarkoutFrac = -0.0245`, a named code constant.
 `Quote.EProfit` and `Quote.CycleProfit` both become
@@ -803,8 +803,8 @@ Change: **none yet.** The experiment passed; integration is a separate,
 semantics-bumping change and has not been made. `internal/evaluate` is
 untouched.
 
-Pre-registered in `plans/markout-charge.md` before any arm ran; result in
-`plans/markout-charge-log.md`. Harness: `internal/experiment/markout/`,
+Pre-registered in `plans/done/2026_08_25-markout-charge.md` before any arm ran; result in
+`plans/done/2026_08_25-markout-charge-log.md`. Harness: `internal/experiment/markout/`,
 built on the shared `internal/experiment/panel/`.
 
 Arm tested: add `(1 - p_sell_lcb) * mark_per_unit` to the expected-profit
@@ -863,14 +863,14 @@ predicted 81% against a realized 56%.
 Change: **none.** The correction failed 4 of 5 pre-registered criteria and
 was not integrated. `internal/evaluate` is untouched.
 
-Design and criteria were frozen in `plans/state-correction.md` BEFORE any
-model was fit; the result is in `plans/state-correction-log.md`. Harness:
+Design and criteria were frozen in `plans/done/2026_08_25-state-correction.md` BEFORE any
+model was fit; the result is in `plans/done/2026_08_25-state-correction-log.md`. Harness:
 `internal/experiment/statecorr/` — imported by nothing, drivers gated on
 `STATECORR_OUT`, numerics unit-tested in the ordinary suite.
 
 *Appended 2026-08-26:* the harness package was deleted (see
-`plans/order-size-time.md` phase 1 and the note in
-`plans/state-correction-log.md`); it carried a hardcoded inversion of
+`plans/done/2026_08_26-order-size-time.md` phase 1 and the note in
+`plans/done/2026_08_25-state-correction-log.md`); it carried a hardcoded inversion of
 `quoteAt`'s slot-hours expression that the order-size work invalidates. The
 shared env vars are now `PANEL_OUT` / `PANEL_END_TS`. The result reported
 above is unchanged.
@@ -1216,7 +1216,7 @@ Do not weaken coverage/staleness/drift filters to resurface thin-book gear.
 
 ## 2026-08-08 — Phase 1: Windowed fill estimators + grader alignment
 
-Trigger: `plans/model-calibration.md` Phase 1. The old scoring path multiplied
+Trigger: `plans/done/2026_08_08-model-calibration.md` Phase 1. The old scoring path multiplied
 two independent per-bucket touch probabilities compounded over the horizon with
 `fill_probability`/`rho`, saturating P near 1.00 (a level touched once in 24h
 still read ~1) and scoring a *different* event than the grader (which clipped
@@ -1265,7 +1265,7 @@ against baseline in Phase 4 once post-change rows accrue graded history.
 
 ## 2026-08-08 — Phase 2: Lower-confidence-bound ranking
 
-Trigger: `plans/model-calibration.md` Phase 2. Ranking by point-estimate
+Trigger: `plans/done/2026_08_08-model-calibration.md` Phase 2. Ranking by point-estimate
 E[profit] concentrates estimation error at the top (winner's curse: top half of
 suggestions realized 0.52 of predicted profit vs 0.92 in the bottom half), and
 Phase 1's windowed estimators still saturate to ~1.00 on dense commodities where
@@ -1311,7 +1311,7 @@ hundreds of raw 5m starts); Seers ring p_buy 0.795→0.573, p_sell 0.697→0.461
 
 ## 2026-08-08 — Phase 3: Sell window + gp/slot-hour ranking
 
-Trigger: `plans/model-calibration.md` Phase 3. A single `horizon_hours`
+Trigger: `plans/done/2026_08_08-model-calibration.md` Phase 3. A single `horizon_hours`
 conflated two different things — how long a buy offer sits before the operator
 revisits (~4h) and how long the sell may take after the buy fills (operator
 fill-to-fill p75 ≈ 33h). Ranking by raw E[profit] over one window also ignored
@@ -1387,13 +1387,13 @@ operation).
 
 ---
 
-## 2026-08-08 (d) — Clean-slate rewrite planned (plans/rewrite.md)
+## 2026-08-08 (d) — Clean-slate rewrite planned (plans/done/2026_08_08-rewrite.md)
 
 Trigger: operator commissioned three independent greenfield reviews
 (architecture, in-memory data structures, DB schema) after the calibration
 overhaul landed, then requested a full rewrite on a branch.
 
-Change: plan only (`plans/rewrite.md` + `plans/rewrite-log.md`); no code.
+Change: plan only (`plans/done/2026_08_08-rewrite.md` + `plans/done/2026_08_08-rewrite-log.md`); no code.
 The overhaul's central lesson becomes the design: the canonical flip event
 is one function (`simulate_flip`) with predict/grade/backtest as callers,
 instead of a convention aligned across three implementations. Key
@@ -1454,7 +1454,7 @@ Post-merge: `config.yaml` slimmed to the 12 operator keys (removed knobs are
 now code constants at their frozen values); `flip migrate-journal` against
 live `market.db` reconciled 48→48 suggestions / 9 runs into `data/journal.db`
 (FK-clean, semantics 1×7 / 3×1 / 4×1); every CLI verb runs against live data.
-Full per-cycle/per-row parity report in `plans/rewrite-log.md` (Phase 5 entry).
+Full per-cycle/per-row parity report in `plans/done/2026_08_08-rewrite-log.md` (Phase 5 entry).
 
 Trigger: operator asked whether anything else could be wrong before dev
 starts. Author pass over the amended plan, checking how the (b) amendments
@@ -1491,7 +1491,7 @@ unused by scoring as of Phase 1 rather than merely frozen.
 ## 2026-08-08 (b) — Peer review of the calibration plan; amendments applied
 
 Trigger: operator requested a fresh-eyes agent review of
-`plans/model-calibration.md` before implementation. Verdict: ship with
+`plans/done/2026_08_08-model-calibration.md` before implementation. Verdict: ship with
 amendments — 7 findings; the reviewer independently reproduced all baseline
 calibration numbers (P(buy) 95/81, P(sell|buy) 97/71, profit 0.59,
 winner's-curse split 0.52 vs 0.92).
@@ -1541,8 +1541,8 @@ the ranking step concentrates estimation error at the top (winner's curse).
 
 Change: none to `flip/` or `config.yaml` in this entry. Decision recorded:
 the problems are structural, so per this file's own guidance no further knob
-tuning; instead a five-phase plan at `plans/model-calibration.md`
-(implementation log: `plans/model-calibration-log.md`):
+tuning; instead a five-phase plan at `plans/done/2026_08_08-model-calibration.md`
+(implementation log: `plans/done/2026_08_08-model-calibration-log.md`):
 
 1. Sequential round-trip probability — replace independent P(buy)×P(sell)
    with the measured conditional P(sell within window | buy touched), the
@@ -1639,7 +1639,7 @@ Judgment (per the plan's Rules): point-estimate calibration is
 better-calibrated after (backtest gaps narrowed 17pp→1pp buy, 16pp→−3pp
 sell); the sell side runs conservative by design, matching the documented
 expected sign, not a defect. Success — no knob tuning was applied to produce
-this result. Full detail: `plans/model-calibration-log.md`, Phase 4 entry.
+this result. Full detail: `plans/done/2026_08_08-model-calibration-log.md`, Phase 4 entry.
 
 Trigger: feedback 2026-08-06 (b) — mean-reversion gate reads thin data as a
 price trend (Verac's, Mind shield). Evidence: the 5m mid only exists where
@@ -1925,14 +1925,14 @@ that is the real test of this change, and it is not yet run.
 
 ## 2026-08-23 — Slot time is measured per item, not charged as a flat horizon/2 (semantics 7 → 8)
 
-> **Qualified 2026-08-26** (`plans/order-size-time.md` asked this question
+> **Qualified 2026-08-26** (`plans/done/2026_08_26-order-size-time.md` asked this question
 > explicitly, and the answer is not the flattering one). This entry reads as
 > an unqualified improvement. It was an improvement on average and a
 > REGRESSION for large orders, because the first-touch estimate that
 > replaced the flat `horizon/2` times the first unit of an order, not the
 > last. Measured on the operator's own filled buy orders over 2026-08 (443
 > terminal rows, realized buy-leg hours capped at the horizon —
-> `plans/order-size-time-log.md` phase 0):
+> `plans/done/2026_08_26-order-size-time-log.md` phase 0):
 >
 > | order size | flat `horizon/2` | first touch |
 > | --- | --- | --- |
@@ -2094,7 +2094,7 @@ re-tune of this one.
 
 # 2026-08-30 — the backtest now charges realized slot occupancy
 
-Trigger: `plans/sweep-slot-accounting.md`. `flip backtest` charged a cycle
+Trigger: `plans/done/2026_08_30-sweep-slot-accounting.md`. `flip backtest` charged a cycle
 for its buy window and nothing else — the decision grid advances by
 `horizonS` alone and `GPPerHour` divides by `cfg.HorizonHours` — so
 `sell_window_hours` appeared in no cost anywhere. Lengthening the sell
@@ -2125,7 +2125,7 @@ green. The backtest no-op holds exactly — on a pinned run
 exactly `slot_hours` and `gp_per_slot_h` and every pre-existing field is
 bit-identical, including `GPPerHour` 29920.840236686392 and the 64-item
 list. The panel no-op holds exactly too: all three artefact files
-byte-identical, so `plans/sell-leg-fill-log.md`'s baselines remain valid.
+byte-identical, so `plans/done/2026_08_26-sell-leg-fill-log.md`'s baselines remain valid.
 
 ### The sweep the metric was built for, and what it actually said
 
@@ -2175,4 +2175,4 @@ skips in a normal test run) because the shipped surface cannot express it.
 Three of the four arms are configurations no operator can run. That is not
 a case for re-opening the operator surface, but it is why the driver exists.
 
-Evidence: `plans/sweep-slot-accounting-log.md`.
+Evidence: `plans/done/2026_08_30-sweep-slot-accounting-log.md`.

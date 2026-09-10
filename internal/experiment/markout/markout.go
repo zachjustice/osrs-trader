@@ -1,6 +1,6 @@
 // Package markout tests one correction to the strategy's objective
 // function: charging expected profit for the case where the buy fills and
-// the sell then does not (plans/markout-charge.md).
+// the sell then does not (plans/done/2026_08_25-markout-charge.md).
 //
 // EXPERIMENT-ONLY. Nothing in the shipped `flip` command imports it, and
 // nothing here may be imported by internal/evaluate unless the experiment
@@ -164,7 +164,7 @@ func (c Charge) PerUnit(s panel.Sample, byFlow bool) float64 {
 // stuck. When the two agree, the delta is zero and this arm IS the control,
 // which is the property a re-implemented copy could never guarantee.
 //
-// The weight is (1 - p_sell_lcb), and since plans/sell-leg-fill.md that
+// The weight is (1 - p_sell_lcb), and since plans/done/2026_08_26-sell-leg-fill.md that
 // means something narrower than it used to. The shipped Quote now charges
 // TWO mark-out rates: StuckMarkoutFrac against a position whose sell price
 // was never reached, and the cheaper PartialMarkoutFrac against inventory
@@ -177,8 +177,8 @@ func (c Charge) PerUnit(s panel.Sample, byFlow bool) float64 {
 //
 // Slot hours are NOT touched: the stuck branch already pays for its time
 // there, and this experiment tests the missing MONEY, not a re-timing of
-// the leg. (The re-timings are plans/order-size-time.md phase 4 and
-// plans/sell-leg-fill.md phase 4.)
+// the leg. (The re-timings are plans/done/2026_08_26-order-size-time.md phase 4 and
+// plans/done/2026_08_26-sell-leg-fill.md phase 4.)
 func (c Charge) Score(s panel.Sample, byFlow bool) float64 {
 	delta := (1 - s.PSellLCB()) * (c.PerUnit(s, byFlow) - s.Quote.MarkPerUnit())
 	return panel.ScoreWithPerUnitDelta(s.Quote, delta)

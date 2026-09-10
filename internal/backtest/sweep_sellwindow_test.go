@@ -14,7 +14,7 @@ import (
 )
 
 // This file is an env-gated EXPERIMENT DRIVER, not a regression test. It
-// exists because validation 5 of plans/sweep-slot-accounting.md asks for a
+// exists because validation 5 of plans/done/2026_08_30-sweep-slot-accounting.md asks for a
 // sweep the shipped CLI cannot express: fix the buy window at H = 1h and
 // vary the sell window S over {0.5, 1, 2, 4}. config.tierWindows splits a
 // tier 50/50 (`return h, h`), so --horizon moves BOTH windows together and
@@ -50,7 +50,7 @@ var errSweepNotConfigured = errors.New("backtest: set SWEEP_SLOT_OUT to run the 
 // sweepLastDecisionTS is endTS - H - S for the LONGEST arm (H=1h, S=4h),
 // which is the arm the derived edge (lastTS - horizonS - sellWindowS)
 // binds on. Every arm is pinned to it, which is the whole point of
-// plans/sweep-pinned-span.md: an arm that cannot reach it refuses with an
+// plans/done/2026_08_30-sweep-pinned-span.md: an arm that cannot reach it refuses with an
 // *InsufficientDataError rather than silently scoring a shorter period.
 const (
 	sweepEndTS          int64 = 1788110100
@@ -105,7 +105,7 @@ func orderString(order []int) string {
 }
 
 // TestSweepSellWindowSlotAccounting is validation 5 of
-// plans/sweep-slot-accounting.md: with the buy window pinned at 1h and one
+// plans/done/2026_08_30-sweep-slot-accounting.md: with the buy window pinned at 1h and one
 // pinned decision span, does GPPerHour rank the sell-window arms
 // differently from GPPerSlotH, and are the long-S arms the ones that move?
 //

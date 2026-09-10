@@ -9,7 +9,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/series"
 )
 
-// Tolerances per plans/go-migration.md: 1e-9 relative for plain arithmetic,
+// Tolerances per plans/done/2026_08_22-go-migration.md: 1e-9 relative for plain arithmetic,
 // 1e-6 where a quantile or a slope is involved (vw_quantile, theil_sen_drift,
 // ou_half_life, and anything built on the rolling-window/decay-weight
 // estimators: touch_within, round_trip, size_qty's conservative flow).

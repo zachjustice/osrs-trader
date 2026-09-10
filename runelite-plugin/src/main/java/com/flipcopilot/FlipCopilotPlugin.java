@@ -73,7 +73,7 @@ import net.runelite.client.util.LinkBrowser;
 public class FlipCopilotPlugin extends Plugin
 {
 	// Polls GET /api/recommendations. Recommendations are also fetched on
-	// every event plans/recommendation-query-layer.md's Change 3 names --
+	// every event plans/done/2026_08_22-recommendation-query-layer.md's Change 3 names --
 	// the panel opening, a skip, an offer placed/filled/cancelled, and
 	// login (see every fetchRecommendations() call site below) -- so this
 	// interval only has to be a catch-all: it makes sure a new server-side
@@ -321,7 +321,7 @@ public class FlipCopilotPlugin extends Plugin
 	// fully filled) buy offer in any of the 8 GE slots right now -- sent as
 	// the `holding` query parameter on every /api/recommendations request
 	// (fetchRecommendations), so the SERVER excludes them from the
-	// portfolio (Change 3 of plans/recommendation-query-layer.md: "The
+	// portfolio (Change 3 of plans/done/2026_08_22-recommendation-query-layer.md: "The
 	// server must not suggest them at all", replacing the old client-side
 	// ensureCandidateEligible). Recomputed every GameTick
 	// (collectStandingBuyItemIds(), client thread, cheap: 8 slots) and
@@ -342,7 +342,7 @@ public class FlipCopilotPlugin extends Plugin
 	// The operator's live inventory coin count, read from the same place
 	// onItemContainerChanged already reads it (see below), sent on EVERY
 	// GET /api/recommendations request, never suppressed when unchanged
-	// (Change 3 of plans/recommendation-query-layer.md: "Send it
+	// (Change 3 of plans/done/2026_08_22-recommendation-query-layer.md: "Send it
 	// unconditionally"). 0 until the first inventory read lands.
 	// Client-thread-only write (onItemContainerChanged), volatile so
 	// fetchRecommendations (confined to the EDT -- see its own doc comment)
@@ -629,7 +629,7 @@ public class FlipCopilotPlugin extends Plugin
 
 	/**
 	 * Starts the "Session" range at each login, and (Change 3 of
-	 * plans/recommendation-query-layer.md) starts a fresh recommendations
+	 * plans/done/2026_08_22-recommendation-query-layer.md) starts a fresh recommendations
 	 * session: the skip set is cleared and the pin reset. A world hop passes
 	 * through LOGGED_IN too, so only a transition out of the login screen
 	 * counts for either -- hopping worlds mid-session must not zero the
@@ -658,7 +658,7 @@ public class FlipCopilotPlugin extends Plugin
 	 * unit-testable (see FlipCopilotPluginTest) -- it only compares two
 	 * GameState values, it never reads Client. Shared by onGameStateChanged
 	 * above for both the Stats card's session start and the recommendations
-	 * session reset, per plans/recommendation-query-layer.md Change 3: "Use
+	 * session reset, per plans/done/2026_08_22-recommendation-query-layer.md Change 3: "Use
 	 * the same login test the Stats card uses ... reuse it, do not write a
 	 * second one."
 	 */
@@ -706,7 +706,7 @@ public class FlipCopilotPlugin extends Plugin
 	 * Fetches GET /api/recommendations with the plugin's own session state
 	 * -- live gold, the skip set, and the items already being bought -- and
 	 * applies the result on the EDT. Called on every event Change 3 of
-	 * plans/recommendation-query-layer.md names as a reason to ask again
+	 * plans/done/2026_08_22-recommendation-query-layer.md names as a reason to ask again
 	 * (the panel opening, a skip, an offer placed/filled/cancelled, login)
 	 * plus, as a catch-all, every RECOMMENDATIONS_IDLE_POLL_SECONDS.
 	 *
@@ -882,7 +882,7 @@ public class FlipCopilotPlugin extends Plugin
 	 * item to the skip set and clears the pin (RecommendationSession.skip),
 	 * then re-queries -- "The plugin shows the FIRST item the server
 	 * returns. A skip adds an ID to the skip set and re-queries." (Change 3
-	 * of plans/recommendation-query-layer.md).
+	 * of plans/done/2026_08_22-recommendation-query-layer.md).
 	 *
 	 * Resolves pendingDecision() BEFORE session.skip() runs -- skip() clears
 	 * the pin, and RecommendationSession.pendingDecision()'s own doc comment
@@ -982,7 +982,7 @@ public class FlipCopilotPlugin extends Plugin
 	{
 		// Recomputed every tick purely to keep the `holding` query parameter
 		// fetchRecommendations sends accurate -- the server excludes held
-		// items itself now (Change 3 of plans/recommendation-query-layer.md
+		// items itself now (Change 3 of plans/done/2026_08_22-recommendation-query-layer.md
 		// removed the old client-side ensureCandidateEligible), so unlike
 		// the old code this set changing no longer needs to trigger a
 		// re-render or a re-query on its own: onGrandExchangeOfferChanged
@@ -1244,7 +1244,7 @@ public class FlipCopilotPlugin extends Plugin
 	/**
 	 * Updates currentGoldCount from the player's real inventory coin count
 	 * whenever it changes -- the figure every /api/recommendations request
-	 * sizes against (Change 3 of plans/recommendation-query-layer.md: "Send
+	 * sizes against (Change 3 of plans/done/2026_08_22-recommendation-query-layer.md: "Send
 	 * it unconditionally; do not suppress the request when the count is
 	 * unchanged" -- there is no separate push to suppress here, only this
 	 * local field write). Fires on every inventory change, not just coin
@@ -1266,7 +1266,7 @@ public class FlipCopilotPlugin extends Plugin
 	/**
 	 * Re-queries on every GE offer state change -- "the operator places an
 	 * offer" and "an offer fills or the operator cancels it", two of the
-	 * events Change 3 of plans/recommendation-query-layer.md names. Also
+	 * events Change 3 of plans/done/2026_08_22-recommendation-query-layer.md names. Also
 	 * unpins if a buy offer for the pinned candidate appears:
 	 * placing a buy for the item on screen is a clearer "I'm done with this
 	 * one" signal than remembering to press Skip (preserves the old
@@ -1423,7 +1423,7 @@ public class FlipCopilotPlugin extends Plugin
 			}
 			return;
 		}
-		// Change 4 of plans/recommendation-query-layer.md: once the pinned
+		// Change 4 of plans/done/2026_08_22-recommendation-query-layer.md: once the pinned
 		// item has dropped out of a response, session carries an on-demand
 		// quote for it (fetchPinnedItemQuote) -- prefer that over the last
 		// known ShortlistItem so the numbers (and rejection reason) stay as

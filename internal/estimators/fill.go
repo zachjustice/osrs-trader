@@ -241,7 +241,7 @@ type FillResult struct {
 	//
 	// At qty small enough to clear in the first touching bucket this is
 	// exactly TouchResult.WaitH; it diverges upward from there, which is
-	// the whole point (plans/order-size-time.md).
+	// the whole point (plans/done/2026_08_26-order-size-time.md).
 	FillH *float64
 	// Complete is the recency-weighted fraction of touched starts whose
 	// order finished inside the window. It is reported for auditing, not
@@ -629,7 +629,7 @@ func (c *sellConditioning) windowH() float64 { return float64(c.w) * c.bucketH }
 // fraction 0.00), which is a price failure a touch probability already
 // models; one of ten thousand units or more has sold 43% of the position,
 // which is a depth failure nothing in the model priced.
-// See plans/sell-leg-fill.md and plans/sell-leg-fill-log.md.
+// See plans/done/2026_08_26-sell-leg-fill.md and plans/done/2026_08_26-sell-leg-fill-log.md.
 //
 // captureRate is the share of the volume at your price you win from other
 // players. Live callers pass SellQueueShare, a DIFFERENT rate than the buy

@@ -18,7 +18,7 @@ import (
 // They were STATECORR_OUT / STATECORR_END_TS until 2026-08-26, named after
 // the first experiment that used them. They are the SHARED harness's
 // variables and outlived that experiment, which has since been deleted
-// (see the note in plans/state-correction-log.md).
+// (see the note in plans/done/2026_08_25-state-correction-log.md).
 const (
 	// EnvOut names the directory experiment artefacts are written to.
 	EnvOut = "PANEL_OUT"

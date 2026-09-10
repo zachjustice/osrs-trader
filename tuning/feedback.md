@@ -111,7 +111,7 @@ the resulting analysis (CHANGELOG 2026-08-10) stays auditable.
 
 ## 2026-08-08 (b) — Peer-review corrections to the entry below
 
-A fresh-eyes agent reviewed `plans/model-calibration.md` and independently
+A fresh-eyes agent reviewed `plans/done/2026_08_08-model-calibration.md` and independently
 reproduced every calibration number in the 2026-08-08 entry, but found two
 mislabeled statistics (this file is append-only, so correcting here):
 
@@ -136,7 +136,7 @@ mislabeled statistics (this file is append-only, so correcting here):
 
 Not a single-item report; a review of all three data sources (grade journal,
 Flipping Utilities history, collected DB). Recording the evidence here so the
-resulting plan (`plans/model-calibration.md`) stays auditable.
+resulting plan (`plans/done/2026_08_08-model-calibration.md`) stays auditable.
 
 - `flip grade`, 26 scored suggestions: P(buy) predicted 95% vs realized 81%;
   P(sell|buy) predicted 97% vs realized 71% (the big miss); profit expected

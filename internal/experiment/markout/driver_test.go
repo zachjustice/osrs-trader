@@ -37,7 +37,7 @@ type armRow struct {
 }
 
 // TestMarkoutCharge runs the pre-registered experiment
-// (plans/markout-charge.md).
+// (plans/done/2026_08_25-markout-charge.md).
 func TestMarkoutCharge(t *testing.T) {
 	env, cfg := setup(t)
 	samples, err := env.Load()
