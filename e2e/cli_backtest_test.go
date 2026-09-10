@@ -155,10 +155,10 @@ func parseGP(s string) int64 {
 //
 // and copy the printed Cycles/GP-cycle/GP-hour/Profitable/Total/
 // Max-drawdown figures and a couple of `trace` lines into the `want*`
-// values below. wantGPCycle and wantGPHour MUST be copied from the same run
-// -- GPPerHour is defined as GPPerCycle / HorizonHours, and the test checks
-// that relationship directly, so pasting one from an old run and the other
-// from a new one will fail even though each is individually plausible.
+// values below. Copy every value from the SAME run: the bands here are 2 gp,
+// so a figure carried over from an earlier baseline fails even when it looks
+// individually plausible. That is the point -- it is how a stale wantGPHour
+// went unnoticed under the old 50 gp band.
 func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki") // only /mapping is used (names/limits)
@@ -260,19 +260,14 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	// wider band would hide a model change, which is exactly what happened
 	// here before: this band used to be 50, and a 69 gp shift from a real
 	// model change (98610c7) passed unnoticed, barely over it.
+	// GPPerHour is defined as GPPerCycle / HorizonHours (replay.go), so these
+	// two are not independent: a re-baseline that pastes one from an old run
+	// and one from a new one is a mistake. At this band that needs no separate
+	// check -- each want* is compared against the real output, so the stale
+	// one fails on its own. (The 17 gp stale wantGPHour that 98610c7 shipped
+	// fails here by 17 against a band of 2.)
 	harness.ApproxEqual(t, float64(gpCycle), wantGPCycle, 2, "GP/cycle")
 	harness.ApproxEqual(t, float64(gpHour), wantGPHour, 2, "GP/hour")
-	// GPPerHour is defined as GPPerCycle / HorizonHours (replay.go), so a
-	// re-baseline that pastes wantGPCycle from one run and wantGPHour from
-	// another is a mistake -- this checks the want* constants against each
-	// other directly, rather than relying on the two checks above (each
-	// only 2 gp wide, but against the real output, not each other) to catch
-	// it. The suite pins every trade horizon tier to SuiteTradeHorizonMinutes,
-	// split 50/50 across the buy and sell legs, so HorizonHours is that pin
-	// halved and converted to hours. Don't hardcode 4: derive it from the
-	// pin so this tracks it if it ever moves.
-	horizonHours := float64(harness.SuiteTradeHorizonMinutes) / 120.0
-	harness.ApproxEqual(t, float64(wantGPHour), float64(wantGPCycle)/horizonHours, 2, "wantGPHour inconsistent with wantGPCycle/horizonHours")
 
 	tm := totalsRe.FindStringSubmatch(res.Stdout)
 	if tm == nil {

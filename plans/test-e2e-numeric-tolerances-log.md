@@ -48,3 +48,42 @@ plan's scope note.
   TestBacktestDBSeededAggregatesAndTrace -v` passes at tolerance 2.
 
 No files under `internal/` or `cmd/` were touched. No fixtures moved.
+
+## Review follow-up (2026-09-09)
+
+Removed the derived-value check added above. It was redundant.
+
+Its own bites-check is the evidence: setting `wantGPHour` inconsistently
+made "both the primary GP/hour check and the new derived check fail
+independently". That is not two guards catching one bug — it is one guard
+and a restatement. Reproduced against the exact historical failure (the
+17 gp stale `wantGPHour` that `98610c7` shipped):
+
+    cli_backtest_test.go:264: GP/hour: got 42004, want 42021 (eps 2, diff 17)
+    cli_backtest_test.go:275: wantGPHour inconsistent with ...      (diff 16.25)
+
+There is no case where the derived check fires and the direct one does not.
+If `ApproxEqual(gpHour, wantGPHour, 2)` passes then `wantGPHour` is within
+2 gp of `trunc(mean/H)`, and `wantGPCycle` within 2 gp of `trunc(mean)`, so
+`wantGPCycle/H` is necessarily within `2/H` of `wantGPHour` and the derived
+check passes too. It compared two constants in the same file to each other
+and could only fail on a hand-edit the direct assertions already reject.
+
+The plan asked for this check, and the plan was wrong to. It was written
+reasoning about the OLD 50 gp band, where a 17 gp stale value really did
+slip through and a cross-check was the only thing that could catch it.
+Tightening the band to 2 subsumed it. Both changes landing in one commit
+made the redundancy easy to miss.
+
+Also dropped the now-unused `harness.SuiteTradeHorizonMinutes` derivation
+and shortened the header comment, which had justified itself by pointing at
+the removed check.
+
+Re-verified after the removal:
+
+- Full `e2e` module green, 35.4s. `go vet ./...` and `cd e2e && go vet ./...`
+  clean. `gofmt -l e2e/` empty.
+- Bands still bite, both the historical case and one the old bands hid:
+  `GP/hour: got 42004, want 42021 (eps 2, diff 17)` and
+  `Max drawdown: got 7690, want 7695 (eps 2, diff 5)`. A 5 gp drawdown
+  drift was inside the old +/-500 band by a factor of 100.
