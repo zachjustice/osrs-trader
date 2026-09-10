@@ -4,13 +4,20 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./code-afk.sh <iterations> [plan-file-or-directory] [--tool claude|codex|gemini]
+Usage: ./code-afk.sh <iterations> [plan-file-or-directory] [--tool claude|codex] [--model MODEL] [--effort LEVEL]
 
 Run an agent repeatedly against this repository's Markdown plans. The optional
 plan source defaults to plans/. Pass one plan file to keep the run focused:
 
   ./code-afk.sh 5 --tool codex
   ./code-afk.sh 3 plans/test-backtest-unresolved-inventory.md --tool codex
+  ./code-afk.sh 5 --tool claude --model sonnet --effort high
+  ./code-afk.sh 5 --tool codex --model gpt-5-codex --effort high
+
+--model and --effort are passed through to the selected tool (claude's
+--model/--effort flags, or codex's -m/--model and
+-c model_reasoning_effort=<LEVEL>). Both are optional; omit them to use the
+tool's own default.
 
 Each iteration may complete and commit one task only. The agent stops the loop
 when the selected plan source has no actionable work or it cannot proceed.
@@ -19,6 +26,8 @@ EOF
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TOOL="claude"
+MODEL=""
+EFFORT=""
 POSITIONAL=()
 
 while [[ $# -gt 0 ]]; do
@@ -26,6 +35,16 @@ while [[ $# -gt 0 ]]; do
     --tool)
       [[ $# -ge 2 ]] || { echo "Error: --tool requires a value." >&2; exit 1; }
       TOOL="$2"
+      shift 2
+      ;;
+    --model)
+      [[ $# -ge 2 ]] || { echo "Error: --model requires a value." >&2; exit 1; }
+      MODEL="$2"
+      shift 2
+      ;;
+    --effort)
+      [[ $# -ge 2 ]] || { echo "Error: --effort requires a value." >&2; exit 1; }
+      EFFORT="$2"
       shift 2
       ;;
     -h|--help)
@@ -57,8 +76,8 @@ PLAN_SOURCE="${POSITIONAL[1]:-$ROOT_DIR/plans}"
   exit 1
 }
 
-[[ "$TOOL" == "claude" || "$TOOL" == "codex" || "$TOOL" == "gemini" ]] || {
-  echo "Error: --tool must be one of: claude, codex, gemini" >&2
+[[ "$TOOL" == "claude" || "$TOOL" == "codex" ]] || {
+  echo "Error: --tool must be one of: claude, codex" >&2
   exit 1
 }
 
@@ -88,15 +107,17 @@ If there is no actionable task left in the selected plan source, output <promise
 If you are blocked and cannot safely unblock yourself, state the blocker in the relevant plan or its existing companion log, then output <promise>STOP</promise>."
 
 run_claude() {
-  claude --permission-mode acceptEdits -p "$TASK_PROMPT"
+  local args=(--permission-mode acceptEdits)
+  [[ -n "$MODEL" ]] && args+=(--model "$MODEL")
+  [[ -n "$EFFORT" ]] && args+=(--effort "$EFFORT")
+  claude "${args[@]}" -p "$TASK_PROMPT"
 }
 
 run_codex() {
-  codex exec --cd "$ROOT_DIR" --approve-for-me "$TASK_PROMPT"
-}
-
-run_gemini() {
-  gemini --approval-mode auto_edit "$TASK_PROMPT"
+  local args=(--cd "$ROOT_DIR" --approve-for-me)
+  [[ -n "$MODEL" ]] && args+=(--model "$MODEL")
+  [[ -n "$EFFORT" ]] && args+=(-c "model_reasoning_effort=\"$EFFORT\"")
+  codex exec "${args[@]}" "$TASK_PROMPT"
 }
 
 echo "Running $ITERATIONS iteration(s) with $TOOL against $PLAN_SOURCE..."
@@ -108,7 +129,6 @@ for ((i = 1; i <= ITERATIONS; i++)); do
   case "$TOOL" in
     claude) result="$(run_claude)" ;;
     codex) result="$(run_codex)" ;;
-    gemini) result="$(run_gemini)" ;;
   esac
 
   echo "$result"
