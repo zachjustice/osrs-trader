@@ -117,7 +117,7 @@ public class FlipCopilotPanel extends PluginPanel
 	 * Shown next to the eyebrow once the last GET /api/recommendations
 	 * response's `generated_at` is older than
 	 * {@code FlipCopilotPlugin.STALE_AFTER_SECONDS} -- a display fact only,
-	 * per Change 4 of plans/2026_08_22-recommendation-query-layer.md: it never dims or
+	 * per Change 4 of plans/done/2026_08_22-recommendation-query-layer.md: it never dims or
 	 * hides the numbers themselves, it just tells the operator the score run
 	 * behind them is old. {@link #setStale} toggles it; the plugin recomputes
 	 * the age on a timer (see FlipCopilotPlugin.renderStaleness) so the badge
@@ -227,7 +227,7 @@ public class FlipCopilotPanel extends PluginPanel
 	 *                       asks the server again under the new one.
 	 * @param onPanelOpened  fired from {@link #onActivate()} -- "the operator
 	 *                       opens the panel", one of the events Change 3 of
-	 *                       plans/2026_08_22-recommendation-query-layer.md names as a
+	 *                       plans/done/2026_08_22-recommendation-query-layer.md names as a
 	 *                       reason to ask the server for fresh recommendations.
 	 * @param itemManager    resolves item sprites; null degrades to a card with
 	 *                       no icon rather than failing (the dev launcher and
@@ -291,7 +291,7 @@ public class FlipCopilotPanel extends PluginPanel
 	 * RuneLite calls this (via {@link net.runelite.client.ui.Activatable})
 	 * when the operator switches to this plugin's Sidebar tab -- "the
 	 * operator opens the panel", one of the events Change 3 of
-	 * plans/2026_08_22-recommendation-query-layer.md names as a reason to ask the
+	 * plans/done/2026_08_22-recommendation-query-layer.md names as a reason to ask the
 	 * server for fresh recommendations.
 	 */
 	@Override
@@ -315,7 +315,7 @@ public class FlipCopilotPanel extends PluginPanel
 	/**
 	 * Shown for the pinned candidate once it has dropped out of the live
 	 * GET /api/recommendations response -- Change 4 of
-	 * plans/2026_08_22-recommendation-query-layer.md requires the card to stay on
+	 * plans/done/2026_08_22-recommendation-query-layer.md requires the card to stay on
 	 * screen even then, so FlipCopilotPlugin fetches an on-demand
 	 * GET /api/quote/{item_id} for it instead (the same mechanism
 	 * {@link #showViewingQuote} uses), which also carries the item's
@@ -538,7 +538,7 @@ public class FlipCopilotPanel extends PluginPanel
 	/**
 	 * A brief highlight on the trade card, played when the pinned
 	 * candidate's numbers refresh in place from a new response (Change 4 of
-	 * plans/2026_08_22-recommendation-query-layer.md: "use a small animation") -- tells
+	 * plans/done/2026_08_22-recommendation-query-layer.md: "use a small animation") -- tells
 	 * the operator something moved without redrawing the whole card or
 	 * moving their eye. A no-op if the trade card is not the one currently
 	 * showing (e.g. an offer screen is open, or there is nothing to trade).

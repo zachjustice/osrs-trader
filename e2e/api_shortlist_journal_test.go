@@ -122,7 +122,7 @@ func TestWebSchedulerJournalsLiveTick(t *testing.T) {
 }
 
 // TestWebSchedulerJournalsOneRunRowPerTier pins the journalling half of the
-// trade-horizon tier work (plans/2026_08_29-trade-horizon-tiers.md, section 4). One
+// trade-horizon tier work (plans/done/2026_08_29-trade-horizon-tiers.md, section 4). One
 // scheduler tick scores every configured tier off ONE market fetch, and
 // each tier gets its OWN `runs` row -- `suggestions` is PRIMARY KEY
 // (run_id, item_id) WITHOUT ROWID, so several tiers sharing a run_id would

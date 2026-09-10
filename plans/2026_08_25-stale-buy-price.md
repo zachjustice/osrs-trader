@@ -51,7 +51,7 @@ last state and never updated again. The live row shows the truth: the order
 filled 18,117 units of 22,544 and was then cancelled.
 
 So the buy at 335 did fill, and it filled most of the way. It was slow, not
-unreachable. That makes it evidence for `plans/2026_08_25-time-to-fill.md`, not for
+unreachable. That makes it evidence for `plans/done/2026_08_25-time-to-fill.md`, not for
 this document.
 
 Treat the hypothesis below as unproven. The mechanism is real and you can
@@ -99,7 +99,7 @@ question is the hard part of this task.
 
 Use the operator's own offers as a second source. `ge_offers` in
 `data/journal.db` records what really happened to a real order at a real
-price. Read the warning about that table in `plans/2026_08_25-time-to-fill.md` before
+price. Read the warning about that table in `plans/done/2026_08_25-time-to-fill.md` before
 you trust its timestamps.
 
 Report that count. It tells you if this is a rare accident or the main

@@ -1,6 +1,6 @@
 // Command flip is the Go implementation of the OSRS Grand Exchange flip
 // research CLI. It is graded against e2e/ -- see the root CLAUDE.md
-// and plans/2026_08_22-go-migration.md.
+// and plans/done/2026_08_22-go-migration.md.
 package main
 
 import (

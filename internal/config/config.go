@@ -74,7 +74,7 @@ var OperatorKeys = map[string]struct{}{
 // RemovedKeys are config keys that existed on main but have been removed
 // from the operator surface in the rewrite (relocated to code constants, or
 // deleted outright). A stale config.yaml carrying any of them must fail
-// loudly, pointing the operator at plans/2026_08_08-rewrite.md.
+// loudly, pointing the operator at plans/done/2026_08_08-rewrite.md.
 //
 // An empty string means "deleted, no replacement"; any other string names
 // where the value went now -- a code constant in its owning package, or the
@@ -281,7 +281,7 @@ func LoadConfig(path string, overrides Overrides) (*Config, error) {
 				"rewrite are still present in %s:\n%s\n\n"+
 				"These are no longer operator knobs (Rule 4, \"no new knobs\"). "+
 				"Remove them from the YAML; change the value via /tune with a "+
-				"tuning/CHANGELOG.md entry. See plans/2026_08_08-rewrite.md, \"Config surface\".",
+				"tuning/CHANGELOG.md entry. See plans/done/2026_08_08-rewrite.md, \"Config surface\".",
 			display, strings.Join(lines, "\n"),
 		)
 	}

@@ -251,8 +251,8 @@ func TestLoadConfig_RemovedKeyRejected(t *testing.T) {
 			if !strings.Contains(msg, "no longer operator knobs") {
 				t.Errorf("error %q missing Rule-4 relocation pointer", msg)
 			}
-			if !strings.Contains(msg, "plans/2026_08_08-rewrite.md") {
-				t.Errorf("error %q missing plans/2026_08_08-rewrite.md pointer", msg)
+			if !strings.Contains(msg, "plans/done/2026_08_08-rewrite.md") {
+				t.Errorf("error %q missing plans/done/2026_08_08-rewrite.md pointer", msg)
 			}
 		})
 	}
@@ -278,8 +278,8 @@ func TestLoadConfig_RemovedBeforeUnknown(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
-	if !strings.Contains(err.Error(), "plans/2026_08_08-rewrite.md") {
-		t.Errorf("expected the removed-key error (naming plans/2026_08_08-rewrite.md) to win, got: %v", err)
+	if !strings.Contains(err.Error(), "plans/done/2026_08_08-rewrite.md") {
+		t.Errorf("expected the removed-key error (naming plans/done/2026_08_08-rewrite.md) to win, got: %v", err)
 	}
 }
 
@@ -296,8 +296,8 @@ func TestLoadConfig_EveryRemovedKeyRejected(t *testing.T) {
 			if !strings.Contains(err.Error(), k) {
 				t.Errorf("error %q does not name %q", err.Error(), k)
 			}
-			if !strings.Contains(err.Error(), "plans/2026_08_08-rewrite.md") {
-				t.Errorf("error %q missing plans/2026_08_08-rewrite.md pointer", err.Error())
+			if !strings.Contains(err.Error(), "plans/done/2026_08_08-rewrite.md") {
+				t.Errorf("error %q missing plans/done/2026_08_08-rewrite.md pointer", err.Error())
 			}
 		})
 	}

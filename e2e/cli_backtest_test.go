@@ -185,7 +185,7 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	//
 	// Re-baselined again for causal sell inventory (SimulateFlip no longer
 	// lets a sell bucket clear units bought later --
-	// plans/2026_08_30-test-simulate-causal-inventory.md). Exactly three trades in this
+	// plans/done/2026_08_30-test-simulate-causal-inventory.md). Exactly three trades in this
 	// replay sell less than they used to, and nothing else moved: no trace
 	// line appeared or disappeared, so selection is unchanged.
 	//
@@ -197,7 +197,7 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	//
 	// Re-baselined a third time for the persistent cross-cycle portfolio
 	// (PLAN.md section 6, "Canonical cross-cycle resource policy";
-	// plans/2026_08_30-test-backtest-persistent-resources.md). The replay no longer
+	// plans/done/2026_08_30-test-backtest-persistent-resources.md). The replay no longer
 	// hands every cycle a fresh 8 slots and a fresh 50M: one portfolio now
 	// carries slots, reserved gold and realized cash across the whole grid,
 	// and a trade's P&L is credited when the gold actually moves rather than
@@ -409,7 +409,7 @@ func TestBacktestAPISourceReplays(t *testing.T) {
 	// names the last bucket any offer ACTUALLY reached, which here is 2,100s
 	// (7 buckets) short of the grid's theoretical edge. The replay reads
 	// strictly less data than before, never more, so this cannot hide
-	// lookahead (plans/2026_08_30-test-backtest-no-lookahead.md).
+	// lookahead (plans/done/2026_08_30-test-backtest-no-lookahead.md).
 	if mw[1] != "1787261100" {
 		t.Errorf("max window ts: got %s, want 1787261100 (last bucket an offer window actually reached)", mw[1])
 	}

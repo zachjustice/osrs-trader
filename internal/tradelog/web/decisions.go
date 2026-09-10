@@ -16,7 +16,7 @@ import (
 // handleDecisions records what the operator actually DID with a
 // recommendation, as distinct from what the server suggested (`suggestions`,
 // journaled by journalScoreRun). Change 7 of
-// plans/2026_08_22-recommendation-query-layer.md: without this, /tune can only see the
+// plans/done/2026_08_22-recommendation-query-layer.md: without this, /tune can only see the
 // tool's own advice, never learn that the operator routinely skips a whole
 // class of item, and nothing links a finished GE offer back to the run that
 // suggested it -- so a prediction can only ever be guessed at from item id

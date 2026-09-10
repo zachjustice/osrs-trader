@@ -257,7 +257,7 @@ func (s *Server) routes() {
 
 // defaultWebDist locates the built SPA beside the compiled binary:
 // <repo>/bin/flip -> <repo>/web/dist (see "Build with `go build -o
-// bin/flip ./cmd/flip`" in plans/2026_08_22-go-migration.md). os.Executable() gives
+// bin/flip ./cmd/flip`" in plans/done/2026_08_22-go-migration.md). os.Executable() gives
 // the path to where this code physically lives, not the caller's current
 // working directory (which, under the e2e harness, is a throwaway
 // per-test sandbox that never contains a web/ directory at all) -- get this
@@ -576,7 +576,7 @@ func (s *Server) handleOfferObservations(w http.ResponseWriter, r *http.Request)
 }
 
 // backfillDecisionOfferUUIDs is Change 7's second step
-// (plans/2026_08_22-recommendation-query-layer.md): the plugin doesn't know an offer's
+// (plans/done/2026_08_22-recommendation-query-layer.md): the plugin doesn't know an offer's
 // uuid at the moment of the operator's accept click, only once OfferTracker
 // assigns one and the offer is pushed here -- so every BUY record in this
 // push is a candidate to fill journal.Decision.OfferUUID for the accept

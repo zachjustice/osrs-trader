@@ -63,7 +63,7 @@ func TestExplainByIDAndByNameAgree(t *testing.T) {
 // `expected_fill` sits between `min_qty` and `min_profit`: an order the
 // market will not supply is a thinner-market failure than an unprofitable
 // one, and naming it first is what tells the operator which problem they
-// actually have (plans/2026_08_26-order-size-time.md, phase 3).
+// actually have (plans/done/2026_08_26-order-size-time.md, phase 3).
 //
 // Fire rune (id 554) at the default config fails `min_profit` because its
 // cycle profit does not clear the 50,000 default floor. The fixture still
@@ -266,14 +266,14 @@ type explainBest struct {
 // distinction is the point: an order sized against a window of flow holds
 // its slot long after the first trade at its price, and charging the first
 // touch understated the realized buy leg by 1.6x overall and 3.0x on large
-// orders (plans/2026_08_26-order-size-time.md). The assertion below that fill_h is at
+// orders (plans/done/2026_08_26-order-size-time.md). The assertion below that fill_h is at
 // least buy_wait_h is what keeps the two from being quietly swapped back.
 func TestExplainSlotHoursIsPerItem(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	// harness.SuiteTradeHorizonMinutes (480) = 4h buy / 4h sell -- a tier
 	// covers BOTH legs and splits 50/50, so the suite's windows are equal
-	// now (plans/2026_08_29-trade-horizon-tiers.md).
+	// now (plans/done/2026_08_29-trade-horizon-tiers.md).
 	w.WriteConfig(t, harness.Config{})
 	const horizonH, sellWindowH = 4.0, 4.0
 
@@ -317,7 +317,7 @@ func TestExplainSlotHoursIsPerItem(t *testing.T) {
 		// order. The SELL leg is deliberately built from hold_h, the time to
 		// the first sell trade, and NOT from the published sell_h -- the
 		// whole-position sell time is measured and reported but not charged
-		// (evaluate.Quote.sellLegHours, plans/2026_08_26-sell-leg-fill-log.md). If that
+		// (evaluate.Quote.sellLegHours, plans/done/2026_08_26-sell-leg-fill-log.md). If that
 		// decision is ever revisited this line is one of the places that has
 		// to change, which is why the asymmetry is spelled out rather than
 		// left to look like an oversight.

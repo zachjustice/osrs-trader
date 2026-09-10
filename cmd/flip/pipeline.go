@@ -68,7 +68,7 @@ func seriesFromRaw(r wiki.TimeseriesResult) (series.MarketSeries, series.MarketS
 // horizon-INDEPENDENT, while scoring is not: evaluate.Prefilter's gates are
 // all per-hour-normalised and its lookback is the fixed
 // evaluate.PrefilterWindowHours constant, so one prefilter pass genuinely
-// serves every tier (plans/2026_08_29-trade-horizon-tiers.md, section 2). The web
+// serves every tier (plans/done/2026_08_29-trade-horizon-tiers.md, section 2). The web
 // scheduler pays for the fetch once per tick and scores all configured
 // tiers off it.
 //

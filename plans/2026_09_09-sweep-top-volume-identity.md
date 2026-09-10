@@ -302,7 +302,7 @@ adds a reported field. Commit 3 must be a strict no-op.
 None of the three changes what the shipped CLI recommends: `flip run`,
 `flip web` and the scheduler do not use `internal/backtest`.
 
-`plans/2026_09_09-test-e2e-numeric-tolerances.md` is DONE (2026-09-09, commits
+`plans/done/2026_09_09-test-e2e-numeric-tolerances.md` is DONE (2026-09-09, commits
 `7e7d6cf` and `c1a2217`), so commit 1's re-baseline happens against a 2 gp
 band. Do not widen it to make the re-baseline easier.
 

@@ -1,7 +1,7 @@
 # Select buy and sell queue-share values
 
 Status: BLOCKED ON NEW OBSERVATION DATA. Run this plan only after
-`plans/2026_09_09-calibrate-observed-fill-curve.md` ships and the updated RuneLite plugin
+`plans/done/2026_09_09-calibrate-observed-fill-curve.md` ships and the updated RuneLite plugin
 has recorded enough live fill changes and five-minute snapshots. Until then, an
 unattended agent must report the readiness evidence and stop without changing
 strategy.

@@ -12,7 +12,7 @@ import (
 // this suite carries. The parameter is REQUIRED there -- a quote priced
 // under a window the caller did not ask for is indistinguishable from a
 // correct one at the call site -- so an absent value is a 422, not a
-// default (plans/2026_08_29-trade-horizon-tiers.md, section 5). It names the same tier
+// default (plans/done/2026_08_29-trade-horizon-tiers.md, section 5). It names the same tier
 // harness.SuiteTradeHorizonMinutes writes into every test's config.yaml.
 var defaultHorizonQuery = "?horizon=" + strconv.Itoa(harness.SuiteTradeHorizonMinutes)
 

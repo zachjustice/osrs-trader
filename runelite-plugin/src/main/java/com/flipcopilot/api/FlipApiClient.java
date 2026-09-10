@@ -391,7 +391,7 @@ public class FlipApiClient
 
 	/**
 	 * Posts one operator decision (accept/skip) to POST /api/decisions --
-	 * Change 7 of plans/2026_08_22-recommendation-query-layer.md, "Record what the
+	 * Change 7 of plans/done/2026_08_22-recommendation-query-layer.md, "Record what the
 	 * operator does". buy/sell/qty/netUnit must be the numbers that were
 	 * actually on screen at the moment of the choice (see
 	 * RecommendationSession.PendingDecision, which resolves them), not

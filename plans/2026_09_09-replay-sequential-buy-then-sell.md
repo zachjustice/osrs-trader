@@ -52,7 +52,7 @@ than they are, in the one experiment meant to choose between them.
 
 **2. It contradicts the model it exists to validate.** The live fill model
 charges the buy leg "the time to fill the WHOLE order rather than the time
-to its first trade" (CLAUDE.md; `plans/2026_08_26-order-size-time.md`). That was a
+to its first trade" (CLAUDE.md; `plans/done/2026_08_26-order-size-time.md`). That was a
 deliberate, measured change. A backtest that starts selling at the first
 partial fill is not replaying the shipped model's assumption.
 
@@ -236,13 +236,13 @@ and must be explained before anything is baselined.
 Both `GP/cycle` and `GP/hour` must be re-derived from the same run.
 `GPPerHour == GPPerCycle / HorizonHours` (`replay.go:566`), so moving one
 without the other is a mistake. The e2e bands are now 2 gp
-(`plans/2026_09_09-test-e2e-numeric-tolerances.md`, DONE 2026-09-09, commits `7e7d6cf`
+(`plans/done/2026_09_09-test-e2e-numeric-tolerances.md`, DONE 2026-09-09, commits `7e7d6cf`
 and `c1a2217`), so a stale half fails on its own — do not widen them to make
 a re-baseline easier.
 
 ## Sequence, scope, and validation
 
-1. `plans/2026_09_09-test-e2e-numeric-tolerances.md` — DONE 2026-09-09. The bands are
+1. `plans/done/2026_09_09-test-e2e-numeric-tolerances.md` — DONE 2026-09-09. The bands are
    2 gp, so the re-baseline below happens against a band that detects a 5 gp
    drift. Nothing to do; this step is recorded so the ordering stays legible.
 2. `PLAN.md` §6 rewrite.

@@ -62,7 +62,7 @@ const (
 	// window, for the same gp/slot-hour.
 	//
 	// The shape it walks over changed when the sell side started saturating
-	// (plans/2026_08_26-sell-leg-fill.md). Inside the GE buy limit the objective now
+	// (plans/done/2026_08_26-sell-leg-fill.md). Inside the GE buy limit the objective now
 	// has a sharp interior maximum for any item whose sell side is thinner
 	// than its buy side, and that is most of them — the sell capacity is
 	// below the buy capacity for 67% of candidates on the experiment panel.
@@ -202,7 +202,7 @@ const (
 	//
 	// It is the median realized mark-out on stuck positions, measured on
 	// the three training splits of the 2026-08 fill-model experiment
-	// (plans/2026_08_25-markout-charge.md). The three splits produced -0.0245 /
+	// (plans/done/2026_08_25-markout-charge.md). The three splits produced -0.0245 /
 	// -0.0248 / -0.0246 independently, so the single constant is not a
 	// simplification of a varying quantity -- the quantity is flat. A
 	// per-liquidity-quintile variant was validated too and lost to this
@@ -253,7 +253,7 @@ const (
 	// Charging the fully-stuck rate against partial leftovers over-penalised
 	// them by roughly 2x, and that over-charge is what made the sell-side
 	// fill model size orders down too hard on its first pass
-	// (plans/2026_08_26-sell-leg-fill-log.md).
+	// (plans/done/2026_08_26-sell-leg-fill-log.md).
 	//
 	// The two rates cannot be collapsed by "just averaging": which one
 	// applies is decided by an event the quote already prices separately,

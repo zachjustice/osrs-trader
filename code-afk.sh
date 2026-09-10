@@ -10,7 +10,7 @@ Run an agent repeatedly against this repository's Markdown plans. The optional
 plan source defaults to plans/. Pass one plan file to keep the run focused:
 
   ./code-afk.sh 5 --tool codex
-  ./code-afk.sh 3 plans/2026_08_30-test-backtest-unresolved-inventory.md --tool codex
+  ./code-afk.sh 3 plans/done/2026_08_30-test-backtest-unresolved-inventory.md --tool codex
   ./code-afk.sh 5 --tool claude --model sonnet --effort high
   ./code-afk.sh 5 --tool codex --model gpt-5-codex --effort high
 

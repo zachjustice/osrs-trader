@@ -41,7 +41,7 @@ public class FlipCopilotPluginTest
 		RuneLite.main(args);
 	}
 
-	// -- isNewLogin: plans/2026_08_22-recommendation-query-layer.md Change 3, "Clear
+	// -- isNewLogin: plans/done/2026_08_22-recommendation-query-layer.md Change 3, "Clear
 	// [the skip set] at login... A world hop must NOT clear the skip list."
 	// isNewLogin is the shared test FlipCopilotPlugin.onGameStateChanged
 	// uses for both the Stats card's session start and the recommendations

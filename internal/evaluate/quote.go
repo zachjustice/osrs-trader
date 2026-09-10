@@ -275,8 +275,8 @@ func quoteAt(item ItemMeta, s5mRaw, s5mClean, s1hClean series.MarketSeries, p pr
 	// item takes -- TouchStats.WaitH is the estimate.
 	//
 	// Both legs are now charged to the LAST unit rather than the first —
-	// the buy leg since plans/2026_08_26-order-size-time.md, the sell leg since
-	// plans/2026_08_26-sell-leg-fill.md. They were fixed in separate changes on
+	// the buy leg since plans/done/2026_08_26-order-size-time.md, the sell leg since
+	// plans/done/2026_08_26-sell-leg-fill.md. They were fixed in separate changes on
 	// purpose: two legs at once makes the result unattributable.
 	//
 	// Known asymmetry, still deliberate and still unfixed: the sell leg is
