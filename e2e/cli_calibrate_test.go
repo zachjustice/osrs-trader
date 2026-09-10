@@ -12,8 +12,9 @@ import (
 // `flip calibrate-fill` (cmd/flip/calibrate.go, backed by internal/calibrate)
 // replays ge_offers against a fixed [posted, posted+horizon] window of
 // market.db volume and compares predicted capture (c*V/qty_total) to the
-// realized fill fraction (qty_filled/qty_total), swept over a range of
-// candidate capture rates, separately for the buy and sell leg. It never
+// horizon fill fraction reconstructed from raw cumulative observations (or
+// wider legacy bounds), swept over a range of candidate capture rates,
+// separately for the buy and sell leg. It never
 // writes to either DB, so these tests seed both directly (SYNTHETIC data,
 // same technique as TestGradeStatuses in cli_grade_test.go) rather than
 // depending on any real captured fixture -- byte-exact control over which
@@ -91,9 +92,25 @@ type calibLegJSON struct {
 		CancelledAfter  int `json:"cancelled_after_horizon"`
 		StillOpen       int `json:"still_open"`
 	} `json:"cohorts"`
-	BoundsN  int      `json:"bias_bounds_n"`
-	ZeroBias *float64 `json:"completed_cohort_zero_bias_rate"`
-	Warning  string   `json:"warning"`
+	Horizon struct {
+		Exact              int `json:"exact"`
+		Bounded            int `json:"bounded"`
+		ObservationGaps    int `json:"observation_gaps"`
+		EarlyCancellations int `json:"early_cancellations"`
+		LegacyOffers       int `json:"legacy_offers"`
+	} `json:"horizon_cohorts"`
+	ExactN           int      `json:"exact_horizon_n"`
+	BoundedN         int      `json:"bounded_horizon_n"`
+	SelectedItems    int      `json:"selected_item_count"`
+	SelectedClusters int      `json:"selected_item_day_clusters"`
+	BoundsN          int      `json:"bias_bounds_n"`
+	ZeroBias         *float64 `json:"completed_cohort_zero_bias_rate"`
+	ExactZeroBias    *float64 `json:"exact_horizon_zero_bias_rate"`
+	RateBounds       *struct {
+		Low  float64 `json:"low"`
+		High float64 `json:"high"`
+	} `json:"zero_bias_capture_rate_interval"`
+	Warning string `json:"warning"`
 }
 
 type calibOutJSON struct {
@@ -239,6 +256,15 @@ func TestCalibrateFillJSONAccounting(t *testing.T) {
 		if leg.l.NItems != 1 {
 			t.Errorf("%s.n_items: got %d, want 1", leg.name, leg.l.NItems)
 		}
+		if leg.l.ExactN != 1 || leg.l.BoundedN != 0 || leg.l.Horizon.Exact != 1 || leg.l.Horizon.Bounded != 0 {
+			t.Errorf("%s reconstructed horizon counts: exact=%d bounded=%d cohorts=%+v, want 1/0", leg.name, leg.l.ExactN, leg.l.BoundedN, leg.l.Horizon)
+		}
+		if leg.l.SelectedItems != 1 || leg.l.SelectedClusters != 1 || leg.l.Horizon.LegacyOffers != 1 {
+			t.Errorf("%s reconstructed selection metadata: items=%d clusters=%d cohorts=%+v, want 1/1 and one eligible legacy offer", leg.name, leg.l.SelectedItems, leg.l.SelectedClusters, leg.l.Horizon)
+		}
+		if leg.l.ExactZeroBias == nil || leg.l.RateBounds == nil {
+			t.Errorf("%s reconstructed rates missing: exact=%v interval=%v", leg.name, leg.l.ExactZeroBias, leg.l.RateBounds)
+		}
 		if leg.l.Cohorts.CompletedWithin != 1 || leg.l.Cohorts.CancelledWithin != 0 ||
 			leg.l.Cohorts.CompletedAfter != 0 || leg.l.Cohorts.CancelledAfter != 0 || leg.l.Cohorts.StillOpen != 0 {
 			t.Errorf("%s.cohorts: unexpected counts: %+v", leg.name, leg.l.Cohorts)
@@ -341,8 +367,11 @@ func TestCalibrateFillTextOutput(t *testing.T) {
 	if !contains(res.Stdout, "diagnostic, not population calibration") {
 		t.Errorf("expected selection warning in text report, got:\n%s", res.Stdout)
 	}
-	if !contains(res.Stdout, "assumption-free eligible-offer bias bounds") {
+	if !contains(res.Stdout, "reconstructed eligible-offer bias bounds") {
 		t.Errorf("expected censored bounds section in text report, got:\n%s", res.Stdout)
+	}
+	if !contains(res.Stdout, "reconstructed exact=") || !contains(res.Stdout, "observation_gaps=") || !contains(res.Stdout, "legacy completed-within diagnostic") {
+		t.Errorf("expected exact, gap, and legacy cohort labels in text report, got:\n%s", res.Stdout)
 	}
 	re := regexp.MustCompile(`completed-cohort zero-bias diagnostic \(exact\): c = ([0-9.]+)`)
 	matches := re.FindAllStringSubmatch(res.Stdout, -1)
@@ -364,6 +393,75 @@ func TestCalibrateFillTextOutput(t *testing.T) {
 	}
 	if diff := absF(rates[1] - 0.70); diff > 0.01 {
 		t.Errorf("sell leg reported zero-bias rate: got %.3f, want ~0.70", rates[1])
+	}
+}
+
+func TestCalibrateFillReconstructsRawObservationCohorts(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	const (
+		base        = calibrateBase
+		postedMS    = base * 1000
+		completedMS = postedMS + 30*60*1000
+	)
+
+	var market []harness.FiveMinuteRow
+	for itemID := 4001; itemID <= 4004; itemID++ {
+		market = append(market, calibWindowRows(itemID, base, 90, 110, allBuckets(100), nil)...)
+	}
+	w.SeedMarket(t, market)
+	w.SeedOffers(t, []harness.GEOffer{
+		{UUID: "raw-exact", ItemID: 4001, ItemName: "RawExact", IsBuy: true, Price: 100, QtyFilled: 100, QtyTotal: 100, State: "BOUGHT", PostedAtMs: i64p(postedMS), CompletedAtMs: i64p(completedMS), ImportedAt: base},
+		{UUID: "raw-bounded", ItemID: 4002, ItemName: "RawBounded", IsBuy: true, Price: 100, QtyFilled: 100, QtyTotal: 100, State: "BOUGHT", PostedAtMs: i64p(postedMS), CompletedAtMs: i64p(completedMS), ImportedAt: base},
+		{UUID: "raw-gap", ItemID: 4003, ItemName: "RawGap", IsBuy: true, Price: 100, QtyFilled: 80, QtyTotal: 100, State: "BUYING", PostedAtMs: i64p(postedMS), CompletedAtMs: nil, ImportedAt: base},
+		{UUID: "raw-cancel", ItemID: 4004, ItemName: "RawCancel", IsBuy: true, Price: 100, QtyFilled: 20, QtyTotal: 100, State: "CANCELLED_BUY", PostedAtMs: i64p(postedMS), CompletedAtMs: i64p(postedMS + 10*60*1000), ImportedAt: base},
+	})
+	obs := func(eventID, uuid string, seq, at, qty int64, kind, state string) harness.GEOfferObservation {
+		return harness.GEOfferObservation{EventID: eventID, OfferUUID: uuid, OfferSeq: seq, ObservedAtMs: at, QtyFilled: qty, Kind: kind, State: state, ImportedAt: base}
+	}
+	w.SeedOfferObservations(t, []harness.GEOfferObservation{
+		obs("exact-post", "raw-exact", 0, postedMS, 0, "posted", "BUYING"),
+		obs("exact-fill", "raw-exact", 1, postedMS+10*60*1000, 40, "fill_change", "BUYING"),
+		obs("exact-snapshot", "raw-exact", 2, postedMS+15*60*1000+1, 40, "snapshot", "BUYING"),
+		obs("exact-terminal", "raw-exact", 3, completedMS, 100, "terminal", "BOUGHT"),
+		obs("bounded-post", "raw-bounded", 0, postedMS, 0, "posted", "BUYING"),
+		obs("bounded-low", "raw-bounded", 1, postedMS+10*60*1000, 20, "snapshot", "BUYING"),
+		obs("bounded-high", "raw-bounded", 2, postedMS+15*60*1000+1, 60, "fill_change", "BUYING"),
+		obs("bounded-terminal", "raw-bounded", 3, completedMS, 100, "terminal", "BOUGHT"),
+		obs("gap-post", "raw-gap", 0, postedMS, 0, "posted", "BUYING"),
+		obs("gap-low", "raw-gap", 1, postedMS+5*60*1000, 10, "snapshot", "BUYING"),
+		obs("gap-high", "raw-gap", 2, postedMS+30*60*1000, 80, "snapshot", "BUYING"),
+		obs("cancel-post", "raw-cancel", 0, postedMS, 0, "posted", "BUYING"),
+		obs("cancel-terminal", "raw-cancel", 1, postedMS+10*60*1000, 20, "terminal", "CANCELLED_BUY"),
+	})
+
+	res := w.MustRun(t, "", 0, "calibrate-fill", "--buy-horizon", "0.25", "--sell-horizon", "0.25", "--json")
+	var out calibOutJSON
+	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+		t.Fatalf("decode observed calibration: %v\n%s", err, res.Stdout)
+	}
+	buy := out.Buy
+	if buy.ExactN != 1 || buy.BoundedN != 2 || buy.Horizon.Exact != 1 || buy.Horizon.Bounded != 2 || buy.Horizon.ObservationGaps != 1 || buy.Horizon.EarlyCancellations != 1 {
+		t.Fatalf("raw horizon cohorts = %+v exact_n=%d bounded_n=%d, want exact=1 bounded=2 gaps=1 early_cancel=1", buy.Horizon, buy.ExactN, buy.BoundedN)
+	}
+	if buy.BoundsN != 3 || buy.SelectedItems != 3 || buy.SelectedClusters != 3 || buy.Horizon.LegacyOffers != 0 {
+		t.Fatalf("raw selected population: bounds=%d items=%d clusters=%d cohorts=%+v, want 3/3/3 with no legacy", buy.BoundsN, buy.SelectedItems, buy.SelectedClusters, buy.Horizon)
+	}
+	if buy.N != 0 || buy.ZeroBias != nil {
+		t.Fatalf("legacy diagnostic changed by raw rows: n=%d rate=%v, want no completed-within legacy survivor", buy.N, buy.ZeroBias)
+	}
+	if buy.ExactZeroBias == nil || buy.RateBounds == nil || buy.RateBounds.Low > buy.RateBounds.High {
+		t.Fatalf("reconstructed rate outputs missing or inverted: exact=%v interval=%+v", buy.ExactZeroBias, buy.RateBounds)
+	}
+
+	// 7.5 minutes is not one of this workdir's configured tiers. The same raw
+	// rows must still reconstruct it directly, without a materialized tier row.
+	res = w.MustRun(t, "", 0, "calibrate-fill", "--buy-horizon", "0.125", "--sell-horizon", "0.125", "--json")
+	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+		t.Fatalf("decode arbitrary-horizon calibration: %v", err)
+	}
+	if out.BuyHorizonHours != 0.125 || out.Buy.BoundsN == 0 {
+		t.Fatalf("arbitrary horizon was not reconstructed from the raw ledger: horizon=%v bounds_n=%d", out.BuyHorizonHours, out.Buy.BoundsN)
 	}
 }
 

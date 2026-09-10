@@ -537,6 +537,37 @@ func (s *OfferStore) ObservationsForOffer(offerUUID string) ([]ObservationRow, e
 	return observations, nil
 }
 
+// AllObservationsByOffer returns the append-only ledger grouped by parent
+// offer. Each group is ordered by client observation time and then sequence,
+// the same order used for one-off reconstruction. Calibration uses this bulk
+// read to avoid issuing one query per historical offer.
+func (s *OfferStore) AllObservationsByOffer() (map[string][]ObservationRow, error) {
+	rows, err := s.db.Query(`SELECT event_id, offer_uuid, offer_seq, observed_at_ms,
+		qty_filled, spent, state, kind, imported_at
+		FROM ge_offer_observations
+		ORDER BY offer_uuid, observed_at_ms, offer_seq`)
+	if err != nil {
+		return nil, fmt.Errorf("offers: all observations: %w", err)
+	}
+	defer rows.Close()
+	out := map[string][]ObservationRow{}
+	for rows.Next() {
+		var observation ObservationRow
+		if err := rows.Scan(
+			&observation.EventID, &observation.OfferUUID, &observation.OfferSeq,
+			&observation.ObservedAtMs, &observation.QtyFilled, &observation.Spent,
+			&observation.State, &observation.Kind, &observation.ImportedAt,
+		); err != nil {
+			return nil, fmt.Errorf("offers: scan all observations: %w", err)
+		}
+		out[observation.OfferUUID] = append(out[observation.OfferUUID], observation)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("offers: read all observations: %w", err)
+	}
+	return out, nil
+}
+
 const offerColumns = `uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,
                       slot, state, completed_at_ms, posted_at_ms, imported_at, spent`
 

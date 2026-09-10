@@ -1,9 +1,9 @@
 // Package calibrate compares the fill model's capture-rate assumption with
-// the operator's own GE offers. It is deliberately diagnostic: journal.db
-// stores only an offer's latest/final quantity, not its quantity at an
-// arbitrary horizon boundary, so long-lived offers are interval-censored.
-// The package reports that uncertainty instead of selecting a strategy
-// constant from a completion-selected subset and calling it ground truth.
+// the operator's own GE offers. Raw RuneLite cumulative observations narrow
+// the realized quantity at an arbitrary horizon to a literal interval. Legacy
+// offers and observation gaps retain wider censoring bounds. The package
+// reports that uncertainty instead of selecting a strategy constant from a
+// completion-selected subset and calling it ground truth.
 package calibrate
 
 import (
@@ -63,8 +63,9 @@ type Interval struct {
 	High float64
 }
 
-// CohortCounts makes the selection problem visible. N/CompletedWithin is a
-// diagnostic survivor cohort, not an unbiased population sample.
+// CohortCounts preserves the legacy parent-row lifecycle split. Its
+// CompletedWithin cohort is a diagnostic survivor cohort, not an unbiased
+// population sample.
 type CohortCounts struct {
 	CompletedWithin int
 	CancelledWithin int
@@ -73,30 +74,59 @@ type CohortCounts struct {
 	StillOpen       int
 }
 
+// HorizonCohorts describes the population selected from reconstructed horizon
+// quantities. ObservationGaps overlaps Exact/Bounded: equal cumulative values
+// can prove an exact quantity across a client-observation gap even though the
+// gap itself must remain visible.
+type HorizonCohorts struct {
+	Exact              int
+	Bounded            int
+	ObservationGaps    int
+	EarlyCancellations int
+	LegacyOffers       int
+}
+
+// LegacyDiagnostic preserves the former completed-within-window report for
+// historical comparison. It is intentionally separate from the reconstructed
+// exact cohort used for the main sweep.
+type LegacyDiagnostic struct {
+	N        int
+	NItems   int
+	Spearman float64
+	Sweep    []SweepPoint
+	rate     *float64
+	rateCI   *Interval
+}
+
 type LegResult struct {
-	// Legacy headline fields now describe only completed_within_window.
+	// Headline fields describe offers whose horizon quantity is exact.
 	N          int
 	NItems     int
+	NClusters  int
 	Spearman   float64
 	Sweep      []SweepPoint
 	FracAtOne  float64
 	FracAtZero float64
 
 	Cohorts  CohortCounts
+	Horizon  HorizonCohorts
 	Discards map[string]int
+	Legacy   LegacyDiagnostic
 
-	// NCensored is CompletedAfter+StillOpen, retained for JSON compatibility.
+	// NCensored is the reconstructed bounded cohort, retained under its old
+	// name for JSON compatibility.
 	NCensored int
 	Censored  *CensoredSensitivity
 
-	// Bounds combine completed-within exact outcomes with all censored
-	// outcomes. Early cancellations are excluded because the operator removed
-	// the offer before the fixed exposure window ended.
+	// Bounds combine reconstructed exact and bounded horizon outcomes. Early
+	// cancellations are excluded because the operator removed the offer before
+	// the fixed exposure window ended.
 	BoundsN int
 	Bounds  []BiasBoundPoint
 
-	rate   *float64
-	rateCI *Interval
+	rate       *float64
+	rateCI     *Interval
+	rateBounds *Interval
 }
 
 // CensoredSensitivity is the old linear-fill-in-time projection, retained
@@ -126,7 +156,33 @@ type observation struct {
 	qtyFilled float64
 }
 
+type boundedObservation struct {
+	observation
+	qtyLow  float64
+	qtyHigh float64
+}
+
+type horizonOutcome struct {
+	bound             boundedObservation
+	exact             bool
+	gap               bool
+	earlyCancellation bool
+	legacy            bool
+}
+
+// derivedFillBucket is an observed five-minute fill total. StartMS is aligned
+// to the same fixed UTC half-open grid as market data. Unknown is set when a
+// cumulative increase spans a missing RuneLite snapshot boundary; the change
+// is never spread across the unseen buckets.
+type derivedFillBucket struct {
+	StartMS int64
+	Qty     int64
+	Unknown bool
+}
+
 const millisecondsPerSecond int64 = 1000
+
+const observationBucketMillis = store.BucketSeconds * millisecondsPerSecond
 
 // floorMillisToBucketSeconds aligns an exact Unix-millisecond timestamp down
 // to the five-minute grid and returns the bucket timestamp in Unix seconds.
@@ -153,6 +209,150 @@ func calibrationWindow(postedAtMS, horizonSeconds int64) (start, end int64) {
 	start = ceilMillisToBucketSeconds(postedAtMS)
 	end = floorMillisToBucketSeconds(postedAtMS + horizonSeconds*millisecondsPerSecond)
 	return start, end
+}
+
+func observationBucketStart(tsMS int64) int64 {
+	return tsMS - tsMS%observationBucketMillis
+}
+
+func cancelledState(state string) bool {
+	return strings.HasPrefix(state, "CANCELLED_")
+}
+
+// observationGap reports whether the client failed to supply the boundary
+// snapshots that should bracket an arbitrary horizon. Observations need not be
+// stamped exactly on the UTC edge: the plugin records the first real game tick
+// after it. What matters is that their UTC five-minute bucket indices are no
+// more than one apart.
+func observationGap(before, after *offers.ObservationRow) bool {
+	if before == nil || after == nil {
+		return true
+	}
+	return observationBucketStart(after.ObservedAtMs)-observationBucketStart(before.ObservedAtMs) > observationBucketMillis
+}
+
+// reconstructObservedHorizon derives the literal cumulative-quantity bounds
+// around posted_at+horizon. A terminal cancellation strictly before the
+// boundary is excluded for incomplete exposure. A non-cancelled terminal seen
+// by the boundary proves the final quantity exactly. Later terminal rows are
+// only upper bounds: they never acquire an invented completion time.
+func reconstructObservedHorizon(o offers.OfferRow, rows []offers.ObservationRow, horizonMS int64) horizonOutcome {
+	boundary := *o.PostedAtMs + horizonMS
+	var before, after *offers.ObservationRow
+	for i := range rows {
+		row := &rows[i]
+		if row.Kind == "terminal" && cancelledState(row.State) && row.ObservedAtMs < boundary {
+			return horizonOutcome{earlyCancellation: true}
+		}
+		if row.Kind == "terminal" && !cancelledState(row.State) && row.ObservedAtMs <= boundary {
+			obs := observationForOffer(o, row.QtyFilled)
+			return horizonOutcome{bound: exactBound(obs), exact: true}
+		}
+		if row.ObservedAtMs == boundary {
+			obs := observationForOffer(o, row.QtyFilled)
+			return horizonOutcome{bound: exactBound(obs), exact: true}
+		}
+		if row.ObservedAtMs < boundary || row.ObservedAtMs == boundary {
+			before = row
+			continue
+		}
+		if after == nil {
+			after = row
+		}
+	}
+
+	clampQty := func(qty int64) int64 {
+		if qty < 0 {
+			return 0
+		}
+		if qty > o.QtyTotal {
+			return o.QtyTotal
+		}
+		return qty
+	}
+	low := int64(0)
+	if before != nil {
+		low = clampQty(before.QtyFilled)
+	}
+	high := clampQty(o.QtyFilled)
+	if after != nil {
+		high = clampQty(after.QtyFilled)
+	}
+	if high < low {
+		high = low
+	}
+	obs := observationForOffer(o, low)
+	bound := boundedObservation{observation: obs, qtyLow: float64(low), qtyHigh: float64(high)}
+	return horizonOutcome{
+		bound: bound,
+		exact: low == high,
+		gap:   observationGap(before, after),
+	}
+}
+
+func observationForOffer(o offers.OfferRow, qtyFilled int64) observation {
+	postedTS := *o.PostedAtMs / millisecondsPerSecond
+	return observation{
+		itemID: o.ItemID, day: postedTS / 86400,
+		qtyTotal: float64(o.QtyTotal), qtyFilled: float64(qtyFilled),
+	}
+}
+
+func exactBound(o observation) boundedObservation {
+	return boundedObservation{observation: o, qtyLow: o.qtyFilled, qtyHigh: o.qtyFilled}
+}
+
+func reconstructLegacyHorizon(c classified) horizonOutcome {
+	switch c.kind {
+	case cohortCancelledWithin:
+		return horizonOutcome{earlyCancellation: true, legacy: true}
+	case cohortCompletedWithin:
+		return horizonOutcome{bound: exactBound(c.obs), exact: true, legacy: true}
+	default:
+		return horizonOutcome{
+			bound:  boundedObservation{observation: c.obs, qtyLow: 0, qtyHigh: c.obs.qtyFilled},
+			legacy: true,
+		}
+	}
+}
+
+// deriveFiveMinuteFillSeries converts observed cumulative changes into fixed
+// UTC half-open buckets. A change seen without a missing boundary is assigned
+// wholly to the bucket where RuneLite observed it. If it spans a snapshot gap,
+// every bucket it could belong to is unknown; no uniform interpolation is
+// performed. Equal cumulative values across a gap still prove zero fill.
+func deriveFiveMinuteFillSeries(rows []offers.ObservationRow) []derivedFillBucket {
+	if len(rows) == 0 {
+		return nil
+	}
+	first := observationBucketStart(rows[0].ObservedAtMs)
+	last := observationBucketStart(rows[len(rows)-1].ObservedAtMs)
+	buckets := make([]derivedFillBucket, 0, int((last-first)/observationBucketMillis)+1)
+	byStart := map[int64]int{}
+	for start := first; start <= last; start += observationBucketMillis {
+		byStart[start] = len(buckets)
+		buckets = append(buckets, derivedFillBucket{StartMS: start})
+	}
+	if rows[0].QtyFilled > 0 && rows[0].Kind != "posted" {
+		buckets[0].Unknown = true
+	}
+	for i := 1; i < len(rows); i++ {
+		prev, current := rows[i-1], rows[i]
+		delta := current.QtyFilled - prev.QtyFilled
+		if delta == 0 {
+			continue
+		}
+		prevStart := observationBucketStart(prev.ObservedAtMs)
+		currentStart := observationBucketStart(current.ObservedAtMs)
+		if currentStart-prevStart > observationBucketMillis {
+			for start := prevStart; start <= currentStart; start += observationBucketMillis {
+				buckets[byStart[start]].Unknown = true
+			}
+			continue
+		}
+		buckets[byStart[currentStart]].Qty += delta
+	}
+	return buckets
 }
 
 // touchedVolume sums target-item volume only over calibrationWindow's
@@ -339,14 +539,11 @@ func zeroBiasRate(obs []observation) (float64, bool) {
 
 type blockKey struct{ itemID, day int64 }
 
-func bootstrapCI(obs []observation) *Interval {
+func observationBlocks(obs []observation) (map[blockKey][]observation, []blockKey) {
 	blocks := make(map[blockKey][]observation)
 	for _, o := range obs {
 		k := blockKey{o.itemID, o.day}
 		blocks[k] = append(blocks[k], o)
-	}
-	if len(blocks) < 2 {
-		return nil
 	}
 	keys := make([]blockKey, 0, len(blocks))
 	for k := range blocks {
@@ -358,14 +555,27 @@ func bootstrapCI(obs []observation) *Interval {
 		}
 		return keys[i].itemID < keys[j].itemID
 	})
+	return blocks, keys
+}
+
+func sampleObservationBlocks(blocks map[blockKey][]observation, keys []blockKey, rng *rand.Rand) []observation {
+	var sample []observation
+	for range keys {
+		k := keys[rng.Intn(len(keys))]
+		sample = append(sample, blocks[k]...)
+	}
+	return sample
+}
+
+func bootstrapCI(obs []observation) *Interval {
+	blocks, keys := observationBlocks(obs)
+	if len(blocks) < 2 {
+		return nil
+	}
 	rng := rand.New(rand.NewSource(1))
 	rates := make([]float64, 0, bootstrapReplicates)
 	for i := 0; i < bootstrapReplicates; i++ {
-		var sample []observation
-		for range keys {
-			k := keys[rng.Intn(len(keys))]
-			sample = append(sample, blocks[k]...)
-		}
+		sample := sampleObservationBlocks(blocks, keys, rng)
 		if r, ok := zeroBiasRate(sample); ok {
 			rates = append(rates, r)
 		}
@@ -380,26 +590,79 @@ func bootstrapCI(obs []observation) *Interval {
 }
 
 func biasBounds(completed, censored []observation) []BiasBoundPoint {
-	n := float64(len(completed) + len(censored))
+	bounds := make([]boundedObservation, 0, len(completed)+len(censored))
+	for _, o := range completed {
+		bounds = append(bounds, exactBound(o))
+	}
+	for _, o := range censored {
+		bounds = append(bounds, boundedObservation{observation: o, qtyLow: 0, qtyHigh: o.qtyFilled})
+	}
+	return boundedBiasBounds(bounds)
+}
+
+func boundedBiasAt(obs []boundedObservation, c float64) (low, high float64) {
+	for _, o := range obs {
+		p := prediction(o.observation, c)
+		low += p - safeDiv(o.qtyHigh, o.qtyTotal)
+		high += p - safeDiv(o.qtyLow, o.qtyTotal)
+	}
+	n := float64(len(obs))
+	return safeDiv(low, n), safeDiv(high, n)
+}
+
+func boundedBiasBounds(obs []boundedObservation) []BiasBoundPoint {
+	n := float64(len(obs))
 	if n == 0 {
 		return nil
 	}
 	out := make([]BiasBoundPoint, len(CandidateRates))
 	for i, c := range CandidateRates {
-		var low, high float64
-		for _, o := range completed {
-			d := prediction(o, c) - realized(o)
-			low += d
-			high += d
-		}
-		for _, o := range censored {
-			p := prediction(o, c)
-			low += p - realized(o)
-			high += p
-		}
-		out[i] = BiasBoundPoint{C: c, Low: low / n, High: high / n}
+		low, high := boundedBiasAt(obs, c)
+		out[i] = BiasBoundPoint{C: c, Low: low, High: high}
 	}
 	return out
+}
+
+// zeroBiasInterval returns every capture rate in [0,1] whose predicted mean
+// can equal a realized mean permitted by the literal quantity bounds.
+func zeroBiasInterval(obs []boundedObservation) *Interval {
+	if len(obs) == 0 {
+		return nil
+	}
+	low0, high0 := boundedBiasAt(obs, 0)
+	low1, high1 := boundedBiasAt(obs, 1)
+	if low0 > 0 || high1 < 0 {
+		return nil
+	}
+	root := func(useHigh bool) float64 {
+		lo, hi := 0.0, 1.0
+		for i := 0; i < 64; i++ {
+			mid := (lo + hi) / 2
+			low, high := boundedBiasAt(obs, mid)
+			bias := low
+			if useHigh {
+				bias = high
+			}
+			if bias < 0 {
+				lo = mid
+			} else {
+				hi = mid
+			}
+		}
+		return (lo + hi) / 2
+	}
+	lower := 0.0
+	if high0 < 0 {
+		lower = root(true)
+	}
+	upper := 1.0
+	if low1 > 0 {
+		upper = root(false)
+	}
+	if lower > upper {
+		return nil
+	}
+	return &Interval{Low: lower, High: upper}
 }
 
 type legAccumulator struct {
@@ -410,10 +673,18 @@ type legAccumulator struct {
 	items            map[int64]struct{}
 	discards         map[string]int
 	cohorts          CohortCounts
+	horizonExact     []observation
+	horizonBounds    []boundedObservation
+	horizonItems     map[int64]struct{}
+	horizonClusters  map[blockKey]struct{}
+	horizonCohorts   HorizonCohorts
 }
 
 func newLegAccumulator() *legAccumulator {
-	return &legAccumulator{items: map[int64]struct{}{}, discards: map[string]int{}}
+	return &legAccumulator{
+		items: map[int64]struct{}{}, discards: map[string]int{},
+		horizonItems: map[int64]struct{}{}, horizonClusters: map[blockKey]struct{}{},
+	}
 }
 
 func (a *legAccumulator) add(c classified) {
@@ -444,6 +715,34 @@ func (a *legAccumulator) add(c classified) {
 	}
 }
 
+func (a *legAccumulator) addHorizon(c classified, outcome horizonOutcome) {
+	if c.reason != "" {
+		return
+	}
+	if outcome.legacy {
+		a.horizonCohorts.LegacyOffers++
+	}
+	if outcome.earlyCancellation {
+		a.horizonCohorts.EarlyCancellations++
+		return
+	}
+	outcome.bound.touchedV = c.obs.touchedV
+	a.horizonBounds = append(a.horizonBounds, outcome.bound)
+	a.horizonItems[c.obs.itemID] = struct{}{}
+	a.horizonClusters[blockKey{c.obs.itemID, c.obs.day}] = struct{}{}
+	if outcome.gap {
+		a.horizonCohorts.ObservationGaps++
+	}
+	if outcome.exact {
+		a.horizonCohorts.Exact++
+		exact := outcome.bound.observation
+		exact.qtyFilled = outcome.bound.qtyLow
+		a.horizonExact = append(a.horizonExact, exact)
+		return
+	}
+	a.horizonCohorts.Bounded++
+}
+
 func Run(cfg *config.Config, buyHorizonHours, sellHorizonHours float64, endTS *int64) (Result, error) {
 	if buyHorizonHours <= 0 || sellHorizonHours <= 0 {
 		return Result{}, fmt.Errorf("calibrate: buy and sell horizons must be positive, got buy=%v sell=%v", buyHorizonHours, sellHorizonHours)
@@ -457,6 +756,10 @@ func Run(cfg *config.Config, buyHorizonHours, sellHorizonHours float64, endTS *i
 	all, err := os.AllOffers()
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: load offers: %w", err)
+	}
+	observationsByOffer, err := os.AllObservationsByOffer()
+	if err != nil {
+		return Result{}, fmt.Errorf("calibrate: load offer observations: %w", err)
 	}
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
@@ -538,7 +841,14 @@ func Run(cfg *config.Config, buyHorizonHours, sellHorizonHours float64, endTS *i
 			h = buySeconds
 			a = buy
 		}
-		a.add(classifyOffer(o, seriesByItem[o.ItemID], coverage, h, endTS))
+		classified := classifyOffer(o, seriesByItem[o.ItemID], coverage, h, endTS)
+		a.add(classified)
+		rows := observationsByOffer[o.UUID]
+		if len(rows) == 0 {
+			a.addHorizon(classified, reconstructLegacyHorizon(classified))
+			continue
+		}
+		a.addHorizon(classified, reconstructObservedHorizon(o, rows, h*millisecondsPerSecond))
 	}
 	return Result{
 		HorizonHours: buyHorizonHours, BuyHorizonHours: buyHorizonHours,
@@ -549,18 +859,26 @@ func Run(cfg *config.Config, buyHorizonHours, sellHorizonHours float64, endTS *i
 }
 
 func buildLegResult(a *legAccumulator, windowSeconds float64) LegResult {
-	sweep, spearman := sweepLeg(a.completed)
-	atOne, atZero := endpointMass(a.completed)
+	sweep, spearman := sweepLeg(a.horizonExact)
+	atOne, atZero := endpointMass(a.horizonExact)
+	legacySweep, legacySpearman := sweepLeg(a.completed)
 	res := LegResult{
-		N: len(a.completed), NItems: len(a.items), Spearman: spearman,
+		N: len(a.horizonExact), NItems: len(a.horizonItems), NClusters: len(a.horizonClusters), Spearman: spearman,
 		Sweep: sweep, FracAtOne: atOne, FracAtZero: atZero,
-		Cohorts: a.cohorts, Discards: a.discards,
-		NCensored: len(a.censored), BoundsN: len(a.completed) + len(a.censored),
-		Bounds: biasBounds(a.completed, a.censored),
+		Cohorts: a.cohorts, Horizon: a.horizonCohorts, Discards: a.discards,
+		Legacy: LegacyDiagnostic{
+			N: len(a.completed), NItems: len(a.items), Spearman: legacySpearman, Sweep: legacySweep,
+		},
+		NCensored: a.horizonCohorts.Bounded, BoundsN: len(a.horizonBounds),
+		Bounds: boundedBiasBounds(a.horizonBounds), rateBounds: zeroBiasInterval(a.horizonBounds),
+	}
+	if r, ok := zeroBiasRate(a.horizonExact); ok {
+		res.rate = &r
+		res.rateCI = bootstrapCI(a.horizonExact)
 	}
 	if r, ok := zeroBiasRate(a.completed); ok {
-		res.rate = &r
-		res.rateCI = bootstrapCI(a.completed)
+		res.Legacy.rate = &r
+		res.Legacy.rateCI = bootstrapCI(a.completed)
 	}
 	if len(a.censoredWithLife) > 0 {
 		proxied := make([]observation, len(a.censoredWithLife))
@@ -603,6 +921,21 @@ func (l LegResult) ZeroBiasRate() (float64, bool) {
 }
 
 func (l LegResult) ZeroBiasCI() (*Interval, bool) {
+	return l.rateCI, l.rateCI != nil
+}
+
+func (l LegResult) ZeroBiasRateBounds() (*Interval, bool) {
+	return l.rateBounds, l.rateBounds != nil
+}
+
+func (l LegacyDiagnostic) ZeroBiasRate() (float64, bool) {
+	if l.rate == nil {
+		return 0, false
+	}
+	return *l.rate, true
+}
+
+func (l LegacyDiagnostic) ZeroBiasCI() (*Interval, bool) {
 	return l.rateCI, l.rateCI != nil
 }
 

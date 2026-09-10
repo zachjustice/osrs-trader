@@ -1,6 +1,12 @@
 # Reconstruct fill curves from offer observations
 
-Status: READY AFTER all four prerequisites:
+Status: COMPLETE (2026-09-10). `flip calibrate-fill` now reconstructs arbitrary
+horizon quantities from the append-only RuneLite observation ledger, preserves
+literal intervals and visible observation gaps, retains the old wider bounds
+for legacy offers, and reports the legacy completed-within cohort separately.
+Commit: this task's `Reconstruct observed fill curves` commit.
+
+All four prerequisites were complete before implementation:
 
 1. `plans/test-calibrate-market-coverage.md`;
 2. `plans/test-calibrate-posting-bucket.md`;
@@ -111,3 +117,56 @@ than inventing observations. Run a fixture audit with fill-change and unchanged
 snapshot rows and record its exact and bounded cohorts.
 
 Do not change `BuyQueueShare`, `SellQueueShare`, or `CandidateRates`.
+
+## Implementation evidence
+
+`internal/calibrate` bulk-loads observations grouped by offer, then derives the
+greatest cumulative quantity seen at or before each requested boundary and the
+smallest seen after it. Equal values and non-cancelled terminal states observed
+by the boundary are exact. Different values remain literal bounds. A missing
+five-minute RuneLite snapshot boundary is counted as an observation gap; later
+terminal rows remain upper bounds and never acquire an invented completion
+time. Early cancellations remain excluded. Offers without observations take
+the unchanged legacy path: completed-within quantities are exact and later/open
+quantities retain `[0, latest/final]` censoring.
+
+The same raw rows support any positive leg horizon. The derived fill series
+uses fixed UTC half-open five-minute buckets. It assigns a cumulative change to
+the bucket where RuneLite observed it only when continuity is known; a change
+spanning missing snapshots produces unknown buckets and is never spread across
+the gap.
+
+The report now labels exact, bounded, observation-gap, early-cancellation,
+selected-item, and `(item_id, UTC day)` cluster counts. It prints bias bounds at
+every unchanged `CandidateRates` value, the zero-bias interval admitted by all
+quantity bounds, and an item-day block-bootstrap CI only for exact outcomes.
+The old completed-within sweep and linear sensitivity remain explicitly marked
+as legacy diagnostics.
+
+Frozen legacy audit (same copied database for both binaries, 1.5h per leg,
+`end-ts=1788998400`) showed no change to the old censoring results:
+
+| leg | before exact / bounded / selected | after exact / bounded / selected | pinned bias bound |
+|---|---:|---:|---:|
+| buy | 468 / 203 / 671 | 468 / 203 / 671 | c=0.10: -0.1651..0.0005 |
+| sell | 735 / 178 / 913 | 735 / 178 / 913 | c=0.20: -0.0705..0.0345 |
+
+The black-box raw-observation fixture includes fill-change and unchanged
+snapshot rows. At 0.25h it asserts 1 exact, 2 bounded, 1 observation gap, 1
+early cancellation, 3 selected items, and 3 item-day clusters. Re-running the
+same raw ledger at the unconfigured 0.125h horizon succeeds without any
+materialized tier row.
+
+Verification (2026-09-10):
+
+```sh
+go test -count=1 ./internal/store ./internal/calibrate ./internal/tradelog/offers
+go vet ./...
+cd e2e && go test -count=1 ./...
+cd e2e && go test -count=1 -run TestCalibrateFillReconstructsRawObservationCohorts -v .
+git diff --check
+```
+
+All commands pass. The full e2e suite completed in 36.214s. `BuyQueueShare`,
+`SellQueueShare`, and `CandidateRates` are unchanged; this commit changes the
+calibration instrument only.

@@ -76,6 +76,17 @@ func TestObservationBatchRoundTripAcrossOffers(t *testing.T) {
 	if err != nil || len(bRows) != 1 || bRows[0].EventID != "b-0" {
 		t.Fatalf("second offer observations = %+v, err=%v", bRows, err)
 	}
+
+	grouped, err := store.AllObservationsByOffer()
+	if err != nil {
+		t.Fatalf("AllObservationsByOffer: %v", err)
+	}
+	if len(grouped) != 2 || len(grouped["offer-a"]) != 3 || len(grouped["offer-b"]) != 1 {
+		t.Fatalf("bulk observation groups = %+v, want offer-a=3 offer-b=1", grouped)
+	}
+	if grouped["offer-a"][0].EventID != "a-0" || grouped["offer-a"][1].EventID != "a-1" || grouped["offer-a"][2].EventID != "a-2" {
+		t.Errorf("bulk offer-a ordering changed: %+v", grouped["offer-a"])
+	}
 }
 
 // TestObservationEventIDIsIdempotentAndImmutable pins durable-outbox retry

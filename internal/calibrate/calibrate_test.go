@@ -2,6 +2,7 @@ package calibrate
 
 import (
 	"math"
+	"math/rand"
 	"path/filepath"
 	"testing"
 
@@ -537,5 +538,194 @@ func TestBiasBoundsContainEveryCensoredHorizonOutcome(t *testing.T) {
 	// (all latest fill happened by horizon) to +0.2 (nothing had).
 	if !almostEqual(at020.Low, -0.6, 1e-9) || !almostEqual(at020.High, -0.3, 1e-9) {
 		t.Fatalf("bounds = [%v,%v], want [-0.6,-0.3]", at020.Low, at020.High)
+	}
+}
+
+func observationRow(ts, qty int64, kind, state string) offers.ObservationRow {
+	return offers.ObservationRow{ObservationRecord: offers.ObservationRecord{
+		ObservedAtMs: ts, QtyFilled: qty, Kind: kind, State: state,
+	}}
+}
+
+func observedOffer(postedMS, completedMS, filled, total int64, state string) offers.OfferRow {
+	return offers.OfferRow{OfferRecord: offers.OfferRecord{
+		UUID: "observed", ItemID: 42, IsBuy: true, QtyFilled: filled, QtyTotal: total,
+		PostedAtMs: &postedMS, CompletedAtMs: &completedMS, State: state,
+	}}
+}
+
+func TestReconstructObservedHorizonBounds(t *testing.T) {
+	const (
+		posted  = int64(1_700_001_600_000)
+		horizon = int64(10 * 60 * 1000)
+	)
+	completed := posted + 30*60*1000
+
+	t.Run("equal observations are exact partial quantity", func(t *testing.T) {
+		o := observedOffer(posted, completed, 40, 100, "BUYING")
+		got := reconstructObservedHorizon(o, []offers.ObservationRow{
+			observationRow(posted+5*60*1000+1, 40, "snapshot", "BUYING"),
+			observationRow(posted+10*60*1000+1, 40, "snapshot", "BUYING"),
+		}, horizon)
+		if !got.exact || got.bound.qtyLow != 40 || got.bound.qtyHigh != 40 || got.gap {
+			t.Fatalf("outcome = %+v, want exact [40,40] without a gap", got)
+		}
+	})
+
+	t.Run("different observations preserve literal interval", func(t *testing.T) {
+		o := observedOffer(posted, completed, 75, 100, "BOUGHT")
+		got := reconstructObservedHorizon(o, []offers.ObservationRow{
+			observationRow(posted+5*60*1000, 25, "snapshot", "BUYING"),
+			observationRow(posted+10*60*1000+1, 60, "fill_change", "BUYING"),
+		}, horizon)
+		if got.exact || got.bound.qtyLow != 25 || got.bound.qtyHigh != 60 || got.gap {
+			t.Fatalf("outcome = %+v, want bounded [25,60] without a gap", got)
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		qty  int64
+	}{
+		{"zero remains exact", 0},
+		{"full remains exact", 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := observedOffer(posted, completed, tc.qty, 100, "BUYING")
+			got := reconstructObservedHorizon(o, []offers.ObservationRow{
+				observationRow(posted+5*60*1000, tc.qty, "snapshot", "BUYING"),
+				observationRow(posted+10*60*1000+1, tc.qty, "snapshot", "BUYING"),
+			}, horizon)
+			if !got.exact || int64(got.bound.qtyLow) != tc.qty || int64(got.bound.qtyHigh) != tc.qty {
+				t.Fatalf("outcome = %+v, want exact quantity %d", got, tc.qty)
+			}
+		})
+	}
+}
+
+func TestReconstructObservedHorizonTerminalAndGapRules(t *testing.T) {
+	const (
+		posted  = int64(1_700_001_600_000)
+		horizon = int64(10 * 60 * 1000)
+	)
+
+	t.Run("terminal observed before boundary is exact", func(t *testing.T) {
+		completed := posted + 8*60*1000
+		o := observedOffer(posted, completed, 100, 100, "BOUGHT")
+		got := reconstructObservedHorizon(o, []offers.ObservationRow{
+			observationRow(posted, 0, "posted", "BUYING"),
+			observationRow(completed, 100, "terminal", "BOUGHT"),
+		}, horizon)
+		if !got.exact || got.bound.qtyLow != 100 || got.bound.qtyHigh != 100 {
+			t.Fatalf("outcome = %+v, want exact terminal quantity", got)
+		}
+	})
+
+	t.Run("terminal first observed after offline gap stays bounded", func(t *testing.T) {
+		completed := posted + 30*60*1000
+		o := observedOffer(posted, completed, 100, 100, "BOUGHT")
+		got := reconstructObservedHorizon(o, []offers.ObservationRow{
+			observationRow(posted+5*60*1000, 20, "snapshot", "BUYING"),
+			observationRow(completed, 100, "terminal", "BOUGHT"),
+		}, horizon)
+		if got.exact || !got.gap || got.bound.qtyLow != 20 || got.bound.qtyHigh != 100 {
+			t.Fatalf("outcome = %+v, want gap-preserving [20,100]", got)
+		}
+	})
+
+	t.Run("late terminal does not become horizon quantity", func(t *testing.T) {
+		completed := posted + 11*60*1000
+		o := observedOffer(posted, completed, 100, 100, "BOUGHT")
+		got := reconstructObservedHorizon(o, []offers.ObservationRow{
+			observationRow(posted+5*60*1000, 10, "snapshot", "BUYING"),
+			observationRow(completed, 100, "terminal", "BOUGHT"),
+		}, horizon)
+		if got.exact || got.bound.qtyLow != 10 || got.bound.qtyHigh != 100 {
+			t.Fatalf("outcome = %+v, want literal late-terminal bound [10,100]", got)
+		}
+	})
+
+	t.Run("gap is visible and not converted to zero fill", func(t *testing.T) {
+		completed := posted + 30*60*1000
+		o := observedOffer(posted, completed, 70, 100, "BUYING")
+		got := reconstructObservedHorizon(o, []offers.ObservationRow{
+			observationRow(posted, 5, "fill_change", "BUYING"),
+			observationRow(posted+20*60*1000, 70, "snapshot", "BUYING"),
+		}, horizon)
+		if !got.gap || got.exact || got.bound.qtyLow != 5 || got.bound.qtyHigh != 70 {
+			t.Fatalf("outcome = %+v, want visible gap with [5,70]", got)
+		}
+	})
+
+	t.Run("early cancellation is excluded", func(t *testing.T) {
+		completed := posted + 9*60*1000
+		o := observedOffer(posted, completed, 30, 100, "CANCELLED_BUY")
+		got := reconstructObservedHorizon(o, []offers.ObservationRow{
+			observationRow(posted, 0, "posted", "BUYING"),
+			observationRow(completed, 30, "terminal", "CANCELLED_BUY"),
+		}, horizon)
+		if !got.earlyCancellation {
+			t.Fatalf("outcome = %+v, want early cancellation", got)
+		}
+	})
+}
+
+func TestLegacyHorizonRetainsWideCensoringBounds(t *testing.T) {
+	c := classified{kind: cohortCompletedAfter, obs: observation{itemID: 42, qtyTotal: 100, qtyFilled: 60}}
+	got := reconstructLegacyHorizon(c)
+	if !got.legacy || got.exact || got.gap || got.bound.qtyLow != 0 || got.bound.qtyHigh != 60 {
+		t.Fatalf("legacy outcome = %+v, want unchanged [0,60] censoring bound", got)
+	}
+}
+
+func TestDerivedFiveMinuteFillSeriesUsesUTCHalfOpenBuckets(t *testing.T) {
+	const base = int64(1_700_001_600_000)
+	rows := []offers.ObservationRow{
+		observationRow(base+60_000, 0, "posted", "BUYING"),
+		observationRow(base+299_999, 10, "fill_change", "BUYING"),
+		observationRow(base+300_001, 25, "fill_change", "BUYING"),
+		observationRow(base+900_001, 40, "snapshot", "BUYING"),
+	}
+	got := deriveFiveMinuteFillSeries(rows)
+	if len(got) != 4 {
+		t.Fatalf("buckets = %+v, want four fixed UTC buckets", got)
+	}
+	if got[0].StartMS != base || got[0].Qty != 10 || got[0].Unknown {
+		t.Errorf("first half-open bucket = %+v, want known qty 10", got[0])
+	}
+	if got[1].StartMS != base+300_000 || got[1].Qty != 15 || !got[1].Unknown {
+		t.Errorf("second half-open bucket = %+v, want observed qty 15 plus unknown later-gap quantity", got[1])
+	}
+	if !got[1].Unknown || !got[2].Unknown || !got[3].Unknown {
+		t.Errorf("fill change across missing snapshots was assigned instead of left unknown: %+v", got)
+	}
+}
+
+func TestItemDayBootstrapSamplesWholeClusters(t *testing.T) {
+	obs := []observation{
+		{itemID: 1, day: 10}, {itemID: 1, day: 10},
+		{itemID: 2, day: 10}, {itemID: 2, day: 10}, {itemID: 2, day: 10},
+		{itemID: 1, day: 11},
+	}
+	blocks, keys := observationBlocks(obs)
+	sample := sampleObservationBlocks(blocks, keys, rand.New(rand.NewSource(7)))
+	counts := map[blockKey]int{}
+	for _, o := range sample {
+		counts[blockKey{o.itemID, o.day}]++
+	}
+	for key, count := range counts {
+		if count%len(blocks[key]) != 0 {
+			t.Fatalf("cluster %v split: sampled %d rows from blocks of %d", key, count, len(blocks[key]))
+		}
+	}
+}
+
+func TestZeroBiasIntervalUsesLiteralQuantityBounds(t *testing.T) {
+	obs := []boundedObservation{{
+		observation: observation{touchedV: 100, qtyTotal: 100}, qtyLow: 20, qtyHigh: 60,
+	}}
+	got := zeroBiasInterval(obs)
+	if got == nil || !almostEqual(got.Low, 0.2, 1e-12) || !almostEqual(got.High, 0.6, 1e-12) {
+		t.Fatalf("zero-bias interval = %+v, want [0.2,0.6]", got)
 	}
 }

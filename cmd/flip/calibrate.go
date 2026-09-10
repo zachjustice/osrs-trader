@@ -41,20 +41,50 @@ type jsonCohorts struct {
 	StillOpen       int `json:"still_open"`
 }
 
+type jsonHorizonCohorts struct {
+	Exact              int `json:"exact"`
+	Bounded            int `json:"bounded"`
+	ObservationGaps    int `json:"observation_gaps"`
+	EarlyCancellations int `json:"early_cancellations"`
+	LegacyOffers       int `json:"legacy_offers"`
+}
+
+type jsonLegacyDiagnostic struct {
+	N          int              `json:"n"`
+	NItems     int              `json:"n_items"`
+	Spearman   float64          `json:"spearman"`
+	Sweep      []jsonSweepPoint `json:"sweep"`
+	ZeroBias   *float64         `json:"zero_bias_rate,omitempty"`
+	ZeroBiasCI *jsonInterval    `json:"zero_bias_ci,omitempty"`
+}
+
 type jsonLeg struct {
-	N           int              `json:"n"`
-	NItems      int              `json:"n_items"`
-	Spearman    float64          `json:"spearman"`
-	Sweep       []jsonSweepPoint `json:"sweep"`
-	NCensored   int              `json:"n_censored"`
-	Discards    map[string]int   `json:"discards"`
-	Cohorts     jsonCohorts      `json:"cohorts"`
-	BoundsN     int              `json:"bias_bounds_n"`
-	Bounds      []jsonBiasBound  `json:"bias_bounds"`
-	ZeroBias    *float64         `json:"completed_cohort_zero_bias_rate,omitempty"`
-	ZeroBiasCI  *jsonInterval    `json:"completed_cohort_zero_bias_ci,omitempty"`
-	Warning     string           `json:"warning"`
-	Sensitivity *jsonSensitivity `json:"censored_linear_proxy_sensitivity,omitempty"`
+	// The original fields remain the legacy completed-within diagnostic for
+	// compatibility. Explicit reconstructed fields below drive the new audit.
+	N                int                  `json:"n"`
+	NItems           int                  `json:"n_items"`
+	Spearman         float64              `json:"spearman"`
+	Sweep            []jsonSweepPoint     `json:"sweep"`
+	NCensored        int                  `json:"n_censored"`
+	Discards         map[string]int       `json:"discards"`
+	Cohorts          jsonCohorts          `json:"cohorts"`
+	Horizon          jsonHorizonCohorts   `json:"horizon_cohorts"`
+	ExactN           int                  `json:"exact_horizon_n"`
+	BoundedN         int                  `json:"bounded_horizon_n"`
+	NSelectedItems   int                  `json:"selected_item_count"`
+	NItemDayClusters int                  `json:"selected_item_day_clusters"`
+	ExactSpearman    float64              `json:"exact_horizon_spearman"`
+	ExactSweep       []jsonSweepPoint     `json:"exact_horizon_sweep"`
+	BoundsN          int                  `json:"bias_bounds_n"`
+	Bounds           []jsonBiasBound      `json:"bias_bounds"`
+	ZeroBias         *float64             `json:"completed_cohort_zero_bias_rate,omitempty"`
+	ZeroBiasCI       *jsonInterval        `json:"completed_cohort_zero_bias_ci,omitempty"`
+	ExactZeroBias    *float64             `json:"exact_horizon_zero_bias_rate,omitempty"`
+	ExactZeroBiasCI  *jsonInterval        `json:"exact_horizon_zero_bias_ci,omitempty"`
+	RateBounds       *jsonInterval        `json:"zero_bias_capture_rate_interval,omitempty"`
+	Legacy           jsonLegacyDiagnostic `json:"legacy_completed_within_diagnostic"`
+	Warning          string               `json:"warning"`
+	Sensitivity      *jsonSensitivity     `json:"censored_linear_proxy_sensitivity,omitempty"`
 }
 
 type jsonCalibrateOut struct {
@@ -88,8 +118,8 @@ func legToJSON(l calibrate.LegResult) jsonLeg {
 		bounds[i] = jsonBiasBound{C: b.C, Low: round(b.Low, 4), High: round(b.High, 4)}
 	}
 	out := jsonLeg{
-		N: l.N, NItems: l.NItems, Spearman: round(l.Spearman, 4),
-		Sweep: sweepToJSON(l.Sweep), NCensored: l.NCensored, Discards: l.Discards,
+		N: l.Legacy.N, NItems: l.Legacy.NItems, Spearman: round(l.Legacy.Spearman, 4),
+		Sweep: sweepToJSON(l.Legacy.Sweep), NCensored: l.NCensored, Discards: l.Discards,
 		Cohorts: jsonCohorts{
 			CompletedWithin: l.Cohorts.CompletedWithin,
 			CancelledWithin: l.Cohorts.CancelledWithin,
@@ -97,15 +127,40 @@ func legToJSON(l calibrate.LegResult) jsonLeg {
 			CancelledAfter:  l.Cohorts.CancelledAfter,
 			StillOpen:       l.Cohorts.StillOpen,
 		},
-		BoundsN: l.BoundsN, Bounds: bounds,
-		Warning: "completed_within_window is a completion-selected diagnostic cohort, not population calibration; bias_bounds carry the assumption-free censored uncertainty",
+		Horizon: jsonHorizonCohorts{
+			Exact: l.Horizon.Exact, Bounded: l.Horizon.Bounded,
+			ObservationGaps:    l.Horizon.ObservationGaps,
+			EarlyCancellations: l.Horizon.EarlyCancellations,
+			LegacyOffers:       l.Horizon.LegacyOffers,
+		},
+		ExactN: l.N, BoundedN: l.Horizon.Bounded, NSelectedItems: l.NItems,
+		NItemDayClusters: l.NClusters, ExactSpearman: round(l.Spearman, 4),
+		ExactSweep: sweepToJSON(l.Sweep),
+		BoundsN:    l.BoundsN, Bounds: bounds,
+		Legacy: jsonLegacyDiagnostic{
+			N: l.Legacy.N, NItems: l.Legacy.NItems, Spearman: round(l.Legacy.Spearman, 4),
+			Sweep: sweepToJSON(l.Legacy.Sweep),
+		},
+		Warning: "exact_horizon and bias_bounds use raw cumulative observations when available; legacy_completed_within is retained only for historical comparison",
+	}
+	if r, ok := l.Legacy.ZeroBiasRate(); ok {
+		v := round(r, 4)
+		out.ZeroBias = &v
+		out.Legacy.ZeroBias = &v
+	}
+	if ci, ok := l.Legacy.ZeroBiasCI(); ok {
+		out.ZeroBiasCI = &jsonInterval{Low: round(ci.Low, 4), High: round(ci.High, 4)}
+		out.Legacy.ZeroBiasCI = out.ZeroBiasCI
 	}
 	if r, ok := l.ZeroBiasRate(); ok {
 		v := round(r, 4)
-		out.ZeroBias = &v
+		out.ExactZeroBias = &v
 	}
 	if ci, ok := l.ZeroBiasCI(); ok {
-		out.ZeroBiasCI = &jsonInterval{Low: round(ci.Low, 4), High: round(ci.High, 4)}
+		out.ExactZeroBiasCI = &jsonInterval{Low: round(ci.Low, 4), High: round(ci.High, 4)}
+	}
+	if interval, ok := l.ZeroBiasRateBounds(); ok {
+		out.RateBounds = &jsonInterval{Low: round(interval.Low, 4), High: round(interval.High, 4)}
 	}
 	if l.Censored != nil {
 		out.Sensitivity = &jsonSensitivity{
@@ -127,8 +182,9 @@ func newCalibrateFillCmd() *cobra.Command {
 		Use:   "calibrate-fill",
 		Short: "Audit fill-model capture rates against real GE offers",
 		Long: "calibrate-fill compares fixed-window market volume with the operator's offer history.\n" +
-			"It requires complete 5-minute coverage, separates completion/cancellation/censoring\n" +
-			"cohorts, and reports assumption-free bounds for long-lived offers. It does not\n" +
+			"It requires complete market coverage, reconstructs exact/bounded horizon quantities\n" +
+			"from raw RuneLite observations, and keeps wider bounds across gaps and legacy rows.\n" +
+			"It reports the old completed-within diagnostic separately. It does not\n" +
 			"update offer or market rows and does not change recommendation behavior.",
 	}
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
@@ -180,32 +236,52 @@ func newCalibrateFillCmd() *cobra.Command {
 }
 
 func printCalibrateLeg(label string, horizon float64, l calibrate.LegResult) {
-	fmt.Printf("%s (%.2fh): completed-within diagnostic n=%d (%d items), Spearman=%.3f\n", label, horizon, l.N, l.NItems, l.Spearman)
-	fmt.Printf("  cohorts: completed_within=%d cancelled_before_horizon=%d completed_after=%d cancelled_after=%d still_open=%d\n",
-		l.Cohorts.CompletedWithin, l.Cohorts.CancelledWithin, l.Cohorts.CompletedAfter,
-		l.Cohorts.CancelledAfter, l.Cohorts.StillOpen)
-	fmt.Printf("  WARNING: completed-within is selected on fast completion; it is diagnostic, not population calibration.\n")
-	fmt.Printf("  realized fill fraction is exactly 1.0 for %.0f%% and 0.0 for %.0f%% of this cohort.\n",
-		l.FracAtOne*100, l.FracAtZero*100)
-	fmt.Printf("  %-8s %10s %10s\n", "c", "MAE", "bias")
+	fmt.Printf("%s (%.2fh): reconstructed exact=%d bounded=%d, selected=%d (%d items, %d item-day clusters)\n",
+		label, horizon, l.Horizon.Exact, l.Horizon.Bounded, l.BoundsN, l.NItems, l.NClusters)
+	fmt.Printf("  observation_gaps=%d early_cancellations=%d legacy_offers=%d\n",
+		l.Horizon.ObservationGaps, l.Horizon.EarlyCancellations, l.Horizon.LegacyOffers)
+	fmt.Printf("  exact-horizon Spearman=%.3f; realized fill fraction exactly 1.0 for %.0f%% and 0.0 for %.0f%%.\n",
+		l.Spearman, l.FracAtOne*100, l.FracAtZero*100)
+	fmt.Printf("  %-8s %10s %10s\n", "c", "exact MAE", "exact bias")
 	for _, s := range l.Sweep {
 		fmt.Printf("  %-8.3f %10.4f %10.4f\n", s.C, s.MAE, s.Bias)
 	}
 	if r, ok := l.ZeroBiasRate(); ok {
-		fmt.Printf("  completed-cohort zero-bias diagnostic (exact): c = %.3f", r)
+		fmt.Printf("  exact-horizon zero-bias rate: c = %.3f", r)
 		if ci, ok := l.ZeroBiasCI(); ok {
 			fmt.Printf(" (item-day bootstrap 95%% CI %.3f..%.3f)", ci.Low, ci.High)
 		}
 		fmt.Println()
 	} else {
-		fmt.Printf("  completed-cohort zero-bias diagnostic: not identified in [0,1]\n")
+		fmt.Printf("  exact-horizon zero-bias rate: not identified in [0,1]\n")
+	}
+	if interval, ok := l.ZeroBiasRateBounds(); ok {
+		fmt.Printf("  zero-bias capture-rate interval allowed by all realized bounds: %.3f..%.3f\n", interval.Low, interval.High)
+	} else {
+		fmt.Printf("  zero-bias capture-rate interval allowed by all realized bounds: not identified in [0,1]\n")
 	}
 	if len(l.Bounds) > 0 {
-		fmt.Printf("  assumption-free eligible-offer bias bounds (n=%d; excludes early cancellations):\n", l.BoundsN)
+		fmt.Printf("  reconstructed eligible-offer bias bounds (n=%d; excludes early cancellations):\n", l.BoundsN)
 		fmt.Printf("  %-8s %10s %10s\n", "c", "bias low", "bias high")
 		for _, b := range l.Bounds {
 			fmt.Printf("  %-8.3f %10.4f %10.4f\n", b.C, b.Low, b.High)
 		}
+	}
+
+	fmt.Printf("  -- legacy completed-within diagnostic: n=%d (%d items), Spearman=%.3f --\n",
+		l.Legacy.N, l.Legacy.NItems, l.Legacy.Spearman)
+	fmt.Printf("  WARNING: legacy completed-within is selected on fast completion; it is diagnostic, not population calibration.\n")
+	fmt.Printf("  cohorts: completed_within=%d cancelled_before_horizon=%d completed_after=%d cancelled_after=%d still_open=%d\n",
+		l.Cohorts.CompletedWithin, l.Cohorts.CancelledWithin, l.Cohorts.CompletedAfter,
+		l.Cohorts.CancelledAfter, l.Cohorts.StillOpen)
+	if r, ok := l.Legacy.ZeroBiasRate(); ok {
+		fmt.Printf("  completed-cohort zero-bias diagnostic (exact): c = %.3f", r)
+		if ci, ok := l.Legacy.ZeroBiasCI(); ok {
+			fmt.Printf(" (item-day bootstrap 95%% CI %.3f..%.3f)", ci.Low, ci.High)
+		}
+		fmt.Println()
+	} else {
+		fmt.Printf("  completed-cohort zero-bias diagnostic: not identified in [0,1]\n")
 	}
 	if l.Censored != nil {
 		fmt.Printf("  -- assumption-dependent sensitivity only: linear fill in time, n=%d, Spearman=%.3f --\n", l.Censored.N, l.Censored.Spearman)

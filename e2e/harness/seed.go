@@ -319,6 +319,21 @@ type GEOffer struct {
 	Spent         *int64
 }
 
+// GEOfferObservation is one append-only cumulative observation row. Tests
+// seed it only after its GEOffer parent so the real foreign-key contract stays
+// visible at the black-box boundary.
+type GEOfferObservation struct {
+	EventID      string
+	OfferUUID    string
+	OfferSeq     int64
+	ObservedAtMs int64
+	QtyFilled    int64
+	Spent        *int64
+	State        string
+	Kind         string
+	ImportedAt   int64
+}
+
 // FlipOverride is one journal.db `flip_overrides` row.
 type FlipOverride struct {
 	UUID      string
@@ -467,6 +482,30 @@ func SeedOffersRows(t *testing.T, db *sql.DB, offers []GEOffer) {
 			o.State, o.CompletedAtMs, o.PostedAtMs, o.ImportedAt, o.Spent,
 		); err != nil {
 			t.Fatalf("insert ge_offer %+v: %v", o, err)
+		}
+	}
+}
+
+// SeedOfferObservations opens journal.db and appends raw ledger rows for
+// already-seeded parent offers.
+func (w *Workdir) SeedOfferObservations(t *testing.T, observations []GEOfferObservation) {
+	t.Helper()
+	db := OpenJournalDB(t, w.JournalPath())
+	defer db.Close()
+	stmt, err := db.Prepare(`INSERT INTO ge_offer_observations
+		(event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, imported_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		t.Fatalf("prepare ge_offer_observations insert: %v", err)
+	}
+	defer stmt.Close()
+	for _, observation := range observations {
+		if _, err := stmt.Exec(
+			observation.EventID, observation.OfferUUID, observation.OfferSeq,
+			observation.ObservedAtMs, observation.QtyFilled, observation.Spent,
+			observation.State, observation.Kind, observation.ImportedAt,
+		); err != nil {
+			t.Fatalf("insert ge_offer_observation %+v: %v", observation, err)
 		}
 	}
 }
