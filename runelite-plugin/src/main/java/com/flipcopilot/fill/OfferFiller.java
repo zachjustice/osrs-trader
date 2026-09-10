@@ -7,6 +7,7 @@ import net.runelite.api.Client;
 import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.widgets.Widget;
 import net.runelite.api.widgets.WidgetTextAlignment;
+import net.runelite.api.widgets.WidgetType;
 import net.runelite.client.callback.ClientThread;
 
 /**
@@ -43,10 +44,10 @@ import net.runelite.client.callback.ClientThread;
  * Utilities' own detection, so its buttons stop rendering entirely (not
  * just visually covered) while this plugin's title text is showing. The
  * native title always stays untouched; the suggestion line instead lives in
- * a small text widget this class creates as a *child of the title widget
- * itself* (not a sibling in the shared chatbox container), so it can't
- * collide with whatever child index Flipping Utilities' own dynamically
- * created buttons happen to use elsewhere in group 162. Position
+ * a small text widget this class creates in the title's layer parent. RuneLite
+ * only permits layer widgets to own children. The child is appended and found
+ * again by a plugin-private name, so it does not claim a fixed dynamic-child
+ * index that another plugin may use. Position
  * (SUGGESTION_Y_OFFSET) was chosen to sit just below the title text without
  * live-verifying where Flipping Utilities actually renders its own buttons
  * -- check for visual overlap in-game and adjust if needed.
@@ -80,12 +81,7 @@ public class OfferFiller
 	private static final String PRICE_SUGGESTION_PREFIX = "Suggested price";
 	private static final String QUANTITY_SUGGESTION_PREFIX = "Suggested quantity";
 
-	// The suggestion line is a text widget (type 4, same as
-	// GeSearchSuggestion's WIDGET_TYPE_TEXT) created as a child of the title
-	// widget itself, at this fixed child index -- title has no children of
-	// its own otherwise, so index 0 is always free.
-	private static final int SUGGESTION_CHILD_INDEX = 0;
-	private static final int WIDGET_TYPE_TEXT = 4;
+	private static final String SUGGESTION_WIDGET_NAME = "Flip Copilot offer suggestion";
 	private static final int SUGGESTION_Y_OFFSET = 14;
 	private static final int SUGGESTION_HEIGHT = 16;
 	private static final int SUGGESTION_TEXT_COLOR = 0xFF9040;
@@ -184,7 +180,7 @@ public class OfferFiller
 	public void clearSuggestion()
 	{
 		Widget title = client.getWidget(CHATBOX_GROUP, CHATBOX_TITLE_CHILD);
-		Widget suggestion = title != null ? title.getChild(SUGGESTION_CHILD_INDEX) : null;
+		Widget suggestion = findSuggestion(suggestionLayer(title));
 		if (suggestion != null && !suggestion.isHidden())
 		{
 			suggestion.setHidden(true);
@@ -195,25 +191,58 @@ public class OfferFiller
 	private void showSuggestion(String text)
 	{
 		Widget title = client.getWidget(CHATBOX_GROUP, CHATBOX_TITLE_CHILD);
-		if (title == null)
+		Widget layer = suggestionLayer(title);
+		if (layer == null)
 		{
 			return;
 		}
-		Widget suggestion = title.getChild(SUGGESTION_CHILD_INDEX);
+		Widget suggestion = findSuggestion(layer);
 		if (suggestion == null)
 		{
-			suggestion = title.createChild(SUGGESTION_CHILD_INDEX, WIDGET_TYPE_TEXT);
+			suggestion = layer.createChild(-1, WidgetType.TEXT);
+			suggestion.setName(SUGGESTION_WIDGET_NAME);
 			suggestion.setFontId(495);
 			suggestion.setTextColor(SUGGESTION_TEXT_COLOR);
 			suggestion.setXTextAlignment(WidgetTextAlignment.LEFT);
-			suggestion.setOriginalX(0);
-			suggestion.setOriginalY(SUGGESTION_Y_OFFSET);
-			suggestion.setOriginalWidth(title.getWidth());
 			suggestion.setOriginalHeight(SUGGESTION_HEIGHT);
 		}
+		// The new widget is a sibling of the title, so translate the old
+		// title-relative offset into the shared layer's coordinates.
+		suggestion.setOriginalX(title.getRelativeX());
+		suggestion.setOriginalY(title.getRelativeY() + SUGGESTION_Y_OFFSET);
+		suggestion.setOriginalWidth(title.getWidth());
 		suggestion.setText(text);
 		suggestion.setHidden(false);
 		suggestion.revalidate();
+	}
+
+	@Nullable
+	private static Widget suggestionLayer(@Nullable Widget title)
+	{
+		Widget parent = title != null ? title.getParent() : null;
+		return parent != null && parent.getType() == WidgetType.LAYER ? parent : null;
+	}
+
+	@Nullable
+	private static Widget findSuggestion(@Nullable Widget layer)
+	{
+		if (layer == null)
+		{
+			return null;
+		}
+		Widget[] children = layer.getDynamicChildren();
+		if (children == null)
+		{
+			return null;
+		}
+		for (Widget child : children)
+		{
+			if (child != null && SUGGESTION_WIDGET_NAME.equals(child.getName()))
+			{
+				return child;
+			}
+		}
+		return null;
 	}
 
 	private static String suggestionText(String prefix, int value, @Nullable String hotkeyLabel)
