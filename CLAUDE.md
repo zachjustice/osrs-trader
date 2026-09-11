@@ -12,132 +12,78 @@ format) — read it before changing scoring/filtering logic.
 
 ## Key terms
 
-**Slot.** A slot is one Grand Exchange trade space. The user has a fixed,
-small number of slots. Slots are the bottleneck, not gold. This is why the
-tool ranks by `gp/slot-hr` instead of by raw profit.
+Concept definitions live in `CONTEXT.md` — read it alongside this file.
+The notes below are implementation pointers: which code symbol, file, or
+config key each concept maps to, plus the four ADRs (`docs/adr/`) that
+record why the load-bearing ones work the way they do.
 
-**buy_limit.** The buy limit is the largest number of one item you can buy
-in a rolling 4-hour window. Selling has no limit. The buy limit caps the
-units the tool sizes into a suggestion.
+**Slot, buy_limit, gp/slot-hr, Margin/net_unit/min_net_margin, Prefilter,
+Horizon/buy window, Sell window, Shortlist** — defined in `CONTEXT.md`; no
+implementation notes beyond the rest of this file.
 
-**gp/slot-hr.** This is gold for each slot for each hour. It is the main
-ranking value. The tool sorts the shortlist by this value, not by profit
-per flip.
+**Tax.** Tax rules live in `internal/taxes`.
 
-**Margin / net_unit.** Margin is the after-tax gold you make on one unit.
-`net_unit` is the same value expressed per unit, in gold. `min_net_margin`
-expresses this as a fraction of the buy price.
+**Capturable volume / full_flow.** Computed by `conservativeFlow` in
+`internal/evaluate/sizing.go`: a low quantile (about Q25, not a mean) of
+recency-weighted per-bucket volume, chosen to stay consistent with the
+Wilson-LCB fill probabilities. It is a market MEASUREMENT — the liquidity
+gate reads it, the shortlist shows it, and it bounds the sizing search —
+but it is no longer what the order size is computed from.
 
-**Prefilter.** The prefilter is the first, cheap check the tool runs on
-every item. It removes items that are not worth a close look, before the
-tool spends time on full price history and scoring.
+**queue_share.** Code constants in `internal/estimators/estimators.go`:
+`BuyQueueShare` (15%, `estimators.NewFillCurve`) and `SellQueueShare`
+(22%, `estimators.NewSellFillCurve`). ADR-0002 covers why they're split
+and why the sell figure is still provisional; audit with
+`flip calibrate-fill`, which is evidence, not proof either is a population
+estimate.
 
-**Horizon / buy window.** The horizon is the buy window. It is the time the
-tool allows for a buy order to fill. The tool estimates the chance a buy
-order fills within this window.
+**Fill model / fill ladder.** `estimators.FillCurve` (buy leg) /
+`estimators.SellFillCurve` (sell leg), each pinned against `SimulateFlip`
+and sharing its population with the leg's touch probability — buy shares
+`startGrid` with `TouchStats`, sell shares `newSellConditioning` with
+`RoundTrip`. `estimators.FillLadder` is the compact per-quote summary,
+since trade size isn't fixed until sizing runs.
 
-**Sell window.** The sell window is the time the tool allows for a sell
-order to fill, after the buy order fills. The tool estimates the chance a
-sell order fills within this window.
+ADR-0001 covers why expected profit is paid on expected fills rather than
+order size, and why the buy leg's `slot_hours` charges the time to fill
+the whole order while the sell leg's (`Quote.sellLegHours`, reported but
+not charged via `Quote.SellH`) doesn't. `plans/done/2026_08_26-order-size-time.md`
+and `plans/done/2026_08_26-sell-leg-fill.md` (with `-log.md` companions)
+carry the calibration evidence behind that ADR.
 
-**Tax.** Tax is the Grand Exchange sale tax. The tool subtracts it from the
-sell price before it computes margin and profit. Tax rules live in
-`internal/taxes`.
+**Order size.** `evaluate.SizeQty` searches a geometric grid of candidate
+quantities against `Quote.Score()`, the same function the shortlist is
+ranked by — ADR-0003 covers why this is a search rather than a closed
+form. Concretely: Law rune peaks near 3,600 units and scores MINUS 8,466
+gp/slot-hr at its full 18,000 limit, because the last two-thirds of a
+limit-sized order is inventory the sell window won't take back; Nature
+rune's sell side is the deeper one, so nothing binds and it still orders
+its full 18,000. A larger size must beat the incumbent by
+`SizeSearchMinGain` to displace it.
 
-**Shortlist.** The shortlist is the ranked list of items the tool prints
-after every rule passes. It holds up to `shortlist_size` items, sorted by
-`gp/slot-hr`.
+**Offer History File.** Written by the plugin's `OfferTracker`
+(`runelite-plugin/.../offers/`) at `~/.runelite/flipcopilot/trades.json`,
+in the same `trades[]`/`h.sO[]` shape the third-party Flipping Utilities
+plugin used — Flip Copilot replaces it as the offer-history source, so
+`internal/tradelog/offers`'s parser needed no changes, only the default
+path. `flip web` imports it into `journal.db`'s `ge_offers` table on
+startup and on Refresh.
 
-**Capturable volume / full_flow.** Capturable volume is the volume the tool
-thinks you could buy or sell at your price over the buy window. The code
-computes this as `full_flow`, a conservative estimate: a low quantile (about
-Q25 — see `conservativeFlow` in `internal/evaluate/sizing.go`) of
-recency-weighted per-bucket volume, not a mean, so sizing stays consistent
-with the Wilson-LCB fill probabilities. It is a market MEASUREMENT: the
-liquidity gate reads it, the shortlist shows it, and it bounds the sizing
-search — but it is no longer what the order size is computed from.
+This is the compact current/final parent-offer snapshot used for FIFO
+matching, not the fill-timing record: the plugin separately writes a
+durable observation outbox, batched once per UTC five-minute boundary,
+into `journal.db`'s append-only `ge_offer_observations` ledger — every
+cumulative fill/spent/state change RuneLite saw, plus unchanged
+active-offer snapshots, timestamped by client observation time rather than
+exact game-server trade time. Server acknowledgements alone remove outbox
+events; permanent rejections move first to
+`offer-observations.dead-letter.jsonl`.
 
-**queue_share.** Queue-share is the share of the volume at your price that
-you win from other players. The fill model has separate code constants in
-`internal/estimators/estimators.go`: `BuyQueueShare` (15%) for
-`estimators.NewFillCurve` and `SellQueueShare` (22%) for
-`estimators.NewSellFillCurve`. They are capture rates, not fractions a sizing
-formula multiplies by — there is no sizing formula any more. The split's
-direction is plausible, but 22% is provisional: the first calibration selected
-offers that completed inside the window and tolerated partial market coverage.
-Use `flip calibrate-fill` as an audit, not proof that either percentage is a
-population estimate.
-
-**Fill model / fill ladder.** There is one fill model per leg, and each
-answers two questions about a trade of a given size: how many units it
-would trade inside its window, and how long the whole of it would take.
-`estimators.FillCurve` does the buy leg, `estimators.SellFillCurve` the
-sell leg. Each is pinned against `SimulateFlip`, and each reads the same
-population as its leg's touch probability — the buy leg shares `startGrid`
-with `TouchStats`, the sell leg shares `newSellConditioning` with
-`RoundTrip`. A quote carries a compact summary of each,
-`estimators.FillLadder`, because the trade size is not fixed once the quote
-exists.
-
-The tool used to assume every unit it ordered was bought INSIDE THE BUY
-WINDOW, and that every unit it bought was then sold inside the sell window
-as soon as the ask price traded at all. Neither is true, and both get less
-true as the size grows.
-
-On the buy side, measured on the operator's own terminal buy orders
-(2026-08, n=468): 65% filled completely, but only 52% inside a 1.5h window,
-and the ones that did not fill were barely filled at all (median 17% of the
-order).
-
-On the sell side (2026-08, n=626): 30% of sell orders end incomplete. Below
-a thousand units those have sold NOTHING — median filled fraction 0.00,
-which is a price failure and is what a touch probability already models
-right. At ten thousand units and above they have sold 43% of the position,
-which is a depth failure the model had no term for.
-
-So `e_profit` is paid on `Quote.Units()`, the units expected inside the buy
-window, of which only the units the sell ladder says will clear are paid
-`net_unit`; the rest are charged a mark-out. The buy leg of `slot_hours` is
-charged the time to fill the WHOLE order rather than the time to its first
-trade. The sell leg is NOT — that half was built and measured and did not
-survive validation; `Quote.sellLegHours` carries the evidence, and
-`Quote.SellH` reports the measurement without charging it.
-`plans/done/2026_08_26-order-size-time.md` and `plans/done/2026_08_26-sell-leg-fill.md` are the designs,
-with a `-log.md` beside each carrying the evidence.
-
-**Order size.** The order size is CHOSEN, not computed: `evaluate.SizeQty`
-searches a geometric grid of candidate quantities and takes the one with
-the best `gp/slot-hr`, using the same `Quote.Score()` the shortlist is
-ranked by.
-
-Inside the GE buy limit the objective has a sharp interior maximum for any
-item whose sell side is thinner than its buy side — which is most of them,
-67% of candidates on the experiment panel. Law rune peaks near 3,600 units
-and scores MINUS 8,466 gp/slot-hr at its full 18,000 limit, because the
-last two thirds of a limit-sized order is inventory bought into a market
-that will not take it back inside the sell window. Where the sell side is
-the deeper one nothing binds and the score climbs to the limit; Nature rune
-still orders its full 18,000. A larger size must beat the incumbent by
-`SizeSearchMinGain` to displace it, and the search will not settle on a
-size that expects less than one whole unit while a fillable size is on the
-grid.
-
-**Offer History File.** The Offer History File is the JSON file the Flip
-Copilot RuneLite plugin writes itself, at `~/.runelite/flipcopilot/trades.json`.
-The plugin tracks every GE buy/sell offer it sees (`OfferTracker`,
-`runelite-plugin/.../offers/`) and records it here, in the same
-`trades[]`/`h.sO[]` shape the third-party Flipping Utilities plugin used —
-Flip Copilot fully replaces that plugin as the offer-history source, so
-`internal/tradelog/offers`'s parser needed no changes, only the default path.
-`flip web` imports the Offer History File into `journal.db`'s `ge_offers`
-table on startup and on Refresh.
-
-**Recommendations.** `GET /api/recommendations` is what the RuneLite plugin
-polls for its next trade. The plugin sends its own gold, slot count, and the
-item ids it has skipped or is already holding this session; the server
-drops those items from the last scheduler tick's scored set and re-sizes
-the rest against the caller's numbers. It never re-fetches or re-scores on
-its own — only the scheduler's tick does that.
+**Recommendations.** `GET /api/recommendations`: the plugin sends its own
+gold, slot count, and this session's skipped/held item IDs; the server
+drops those from the last scheduler tick's scored set and re-sizes the
+rest against the caller's numbers. It never re-fetches or re-scores on its
+own — only the scheduler's tick does that.
 
 ## Commands
 
@@ -269,28 +215,24 @@ step does two things for each item:
    holds the slot longer.
 
 From these estimates, the tool computes the expected profit and the
-expected profit per slot-hour. Expected profit is paid on the units the
-order is expected to ACQUIRE, not on the units it asks for — and of those,
-only the units the sell side is expected to absorb are paid the margin. The
-rest are charged a mark-out. A GE slot is a trade slot. The user has a
-fixed number of slots. The tool ranks items by profit per slot-hour, not by
-raw profit, because slots limit how many trades the user can run at once.
+expected profit per slot-hour, paid on acquired and cleared units rather
+than requested ones (ADR-0001), and ranks items by that per-slot-hour
+value rather than raw profit, since slots — not gold — are the bottleneck
+(see `CONTEXT.md`).
 
 After scoring, the tool checks each item against a list of rules. If an
 item fails one rule, the tool drops the item from the shortlist. The main
 rules are:
 
-- **Minimum profit.** The item must clear `min_profit_per_slot`. This is a
-  gold-amount floor on the profit for one full 4-hour buy-limit cycle, not on
-  one flip's worth. That cycle profit is CHARGED: the branch where the buy
-  fills and the sell does not no longer scores at zero but at
-  `evaluate.StuckMarkoutFrac` (−2.45%) of the buy price, the median realized
-  mark-out on a stuck position. So an item whose margin is thin relative to
-  its price can fail this gate on a negative cycle profit, and the same
-  charge is in the `gp/slot-hr` the sort then uses — the gate and the
-  ranking judge the same number. The sort stays `gp/slot-hr` either way.
-  The unit count that profit is multiplied by is what the cycle would
-  ACQUIRE, not what it would ask for — see **Expected fill** below.
+- **Minimum profit.** The item must clear `min_profit_per_slot`, a
+  gold-amount floor on one full 4-hour buy-limit cycle's profit, not one
+  flip's worth. That cycle profit is charged per ADR-0001: the branch
+  where the buy fills and the sell does not scores at
+  `evaluate.StuckMarkoutFrac` (−2.45% of the buy price) rather than zero,
+  so a thin-margin item can fail this gate on a negative cycle profit —
+  and the same charge feeds the `gp/slot-hr` the sort uses, so the gate
+  and the ranking judge the same number. The unit count is what the cycle
+  would ACQUIRE, not what it would ask for — see **Expected fill** below.
 - **Expected fill.** The order must expect to acquire at least one whole
   unit, given the buy price is touched at all. A game item is indivisible,
   so an order that expects 0.2 units is one that essentially never
@@ -369,8 +311,11 @@ strong justification.
   to its outcome. Also owns `ge_offers`/`flip_overrides` (imported from the
   Flip Copilot RuneLite plugin's own offer history) — everything under
   `internal/tradelog/` reads/writes `journal_path`, never `db_path`, so a
-  market-cache rebuild can never lose operator data. `ge_offers` carries a
-  nullable `spent` column, the gold `GrandExchangeOffer.getSpent()` reports
+  market-cache rebuild can never lose operator data. `ge_offer_observations`
+  (v6) is the append-only raw RuneLite observation ledger keyed by stable
+  event id and per-offer sequence; it supplements the compact `ge_offers`
+  parent rows and is never reduced to current horizon tiers at ingestion.
+  `ge_offers` carries a nullable `spent` column, the gold `GrandExchangeOffer.getSpent()` reports
   as actually moved; `internal/tradelog/matching`'s `FillPrice()` helpers
   prefer it over the typed offer price when present, since the gap between
   the two is a real signal — the operator's order filled at a worse price
@@ -432,3 +377,21 @@ edits so changes stay evidenced and reversible.
 - Every strategy/fill computation must stay auditable through `flip explain`
   — don't add scoring logic that bypasses `internal/evaluate`'s `Evaluate`
   check table.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues (zachjustice/osrs-trader), via the `gh` CLI.
+See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five canonical labels (`needs-triage`, `needs-info`,
+`ready-for-agent`, `ready-for-human`, `wontfix`). See
+`docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `CONTEXT.md` + `docs/adr/` at the repo root. See
+`docs/agents/domain.md`.
