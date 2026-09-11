@@ -1,6 +1,7 @@
 # The tool quotes a buy price the market has left behind
 
-Read `CLAUDE.md` first. Read `PLAN.md` section 2 for the model. Read the
+Read `CLAUDE.md` first. Read `docs/model.md` and the relevant ADRs for the
+model. Read the
 `2026-08-23` entry in `tuning/CHANGELOG.md`. That entry changed the slot
 time model. This document is a different problem.
 

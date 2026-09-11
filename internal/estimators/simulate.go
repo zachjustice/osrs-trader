@@ -96,8 +96,8 @@ func SimulateFlip(s series.MarketSeries, buy, sell int, t0 float64, buyWindowH, 
 // two halves it is written in terms of, not a second walker. They exist as
 // named functions for one reason: the canonical round trip anchors the sell
 // window at the buy's FIRST TOUCH, and a portfolio replay that honours a
-// physical-slot budget (PLAN.md §6, "Canonical cross-cycle resource
-// policy") cannot always place the sell offer there — it places it when a
+// physical-slot budget (ADR-0010) cannot always place the sell offer there —
+// it places it when a
 // slot is actually free, and the sell deadline runs from that moment. That
 // caller needs the same arithmetic over a window it states itself, so the
 // arithmetic is factored, not duplicated. SimulateFlip and

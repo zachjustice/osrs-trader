@@ -559,8 +559,8 @@ func TestReplayPortfolioReconcilesToResult(t *testing.T) {
 	}
 }
 
-// TestReplayBoundarySurfacesUnresolvedInventory pins PLAN.md section 6's
-// last clause: inventory the replay never disposed of must be surfaced
+// TestReplayBoundarySurfacesUnresolvedInventory pins ADR-0010's last clause:
+// inventory the replay never disposed of must be surfaced
 // explicitly, not silently scored at break-even.
 //
 // Every offer deadline is clamped to boundaryTS (see placeSell/openTrade),

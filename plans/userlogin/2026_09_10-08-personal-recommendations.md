@@ -16,7 +16,10 @@ Read `plans/userlogin/README.md` and its shared schema/API contracts before work
 
 Deliver recommendations and quotes that depend only on the caller's portfolio and preferences while sharing market work. Persist the exact returned recommendations before success.
 
-Read PLAN.md in full, `cmd/flip/pipeline.go`, `internal/tradelog/web/shortlist.go`, recommendations.go, `internal/evaluate/prefilter.go`, evaluate check table, allocation, and grade readers before edits.
+Read `docs/model.md`, the relevant ADRs, `cmd/flip/pipeline.go`,
+`internal/tradelog/web/shortlist.go`, recommendations.go,
+`internal/evaluate/prefilter.go`, the evaluate check table, allocation, and
+grade readers before edits.
 
 ## Implementation
 

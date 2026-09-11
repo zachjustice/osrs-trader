@@ -156,8 +156,8 @@ type TraceLine struct {
 
 // BoundaryState is the replay's unresolved tail, reported rather than
 // scored. A persistent portfolio can reach the end of the decision grid
-// with offers still live and with inventory it never sold; PLAN.md §6
-// requires those to be surfaced explicitly instead of silently marked at
+// with offers still live and with inventory it never sold; ADR-0010 requires
+// those to be surfaced explicitly instead of silently marked at
 // break-even, because "the strategy made X gp" means something different
 // when part of the position is still on the board.
 //

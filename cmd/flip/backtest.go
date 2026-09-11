@@ -253,7 +253,7 @@ func newBacktestCmd() *cobra.Command {
 		// part of it was never sold at the quote, and part of the capital
 		// may still be on the board. Both are printed whenever they exist,
 		// so a reader is never handed a bare Total that quietly excludes
-		// inventory the replay never disposed of (PLAN.md section 6).
+		// inventory the replay never disposed of (ADR-0010).
 		if res.MarkedOutUnits > 0 {
 			fmt.Printf("Marked out: %d units for %s (unrealized, already inside Total)\n",
 				res.MarkedOutUnits, fmtGP(res.MarkedOutPnL))

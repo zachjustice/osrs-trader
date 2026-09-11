@@ -9,8 +9,8 @@ import (
 )
 
 // Portfolio is the pure, in-memory GE resource state behind the canonical
-// cross-cycle replay policy recorded in PLAN.md's "Canonical cross-cycle
-// resource policy" (§6): a buy offer reserves one physical slot and its
+// cross-cycle replay policy recorded in ADR-0010: a buy offer reserves one
+// physical slot and its
 // unspent order gold from placement until it closes (full fill or buy
 // deadline); that slot frees at the close and immediately takes the same
 // trade's sell offer, for exactly the units the buy acquired; and the sell

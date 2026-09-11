@@ -95,7 +95,7 @@ command -v "$TOOL" >/dev/null 2>&1 || {
   exit 1
 }
 
-TASK_PROMPT="Read AGENTS.md and PLAN.md before making changes. The task source is: $PLAN_SOURCE
+TASK_PROMPT="Read AGENTS.md, docs/model.md, and the relevant ADRs before making changes. The task source is: $PLAN_SOURCE
 
 1. Inspect the selected plan source. Treat plans/*-log.md as a progress log.
 2. Choose the highest-priority task described by the selected plan source and implement only that one task. Do not work outside its stated scope.

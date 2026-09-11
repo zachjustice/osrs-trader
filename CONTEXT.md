@@ -1,8 +1,8 @@
-# OSRS Grand Exchange Flipping
+# Market intelligence and RuneLite interaction
 
-`flip` is a CLI and RuneLite plugin that scores Grand Exchange items for
-profitable buy/sell flips and helps the operator place and track the
-resulting orders by hand.
+This context estimates viable Grand Exchange trades from public market data
+and presents them to an operator. It owns market-derived language and the
+plugin interaction language, but not an operator's portfolio or identity.
 
 ## Language
 
@@ -51,8 +51,8 @@ to a fixed size.
 _Avoid_: recommendation list
 
 **Capturable volume (full_flow)**:
-The volume the tool estimates it could actually buy or sell at its price
-within the buy window.
+The conservative estimate of fillable units at a quote's prices over its
+round-trip horizon, limited by the thinner market side.
 _Avoid_: available volume, liquidity
 
 **queue_share**:
@@ -70,24 +70,25 @@ _Avoid_: fill curve, fill model
 The quantity chosen for a suggested trade.
 _Avoid_: order quantity, position size
 
+**Quote**:
+A concrete, market-derived proposal to buy and sell one item at stated prices
+and quantity within a trade horizon. It is not a Grand Exchange Offer.
+_Avoid_: order, trade
+
+**Market snapshot**:
+A time-indexed shared evaluation of market conditions with no operator-specific
+budget, exclusions, or preferences. It is the input to personal Recommendations.
+_Avoid_: user run, personal shortlist
+
 **Recommendations**:
-The live, per-request-resized shortlist the RuneLite plugin polls from
-`flip web`, filtered against the operator's own gold, slots, and
-held/skipped items.
-_Avoid_: live shortlist
+The operator-specific result derived from a Market Snapshot using current
+constraints and preferences. It may be empty.
+_Avoid_: global shortlist
 
-### Operator data capture
-
-**Offer History File**:
-The JSON file the Flip Copilot RuneLite plugin writes at
-`~/.runelite/flipcopilot/trades.json`, recording the compact current/final
-state of every GE offer it observes.
-_Avoid_: trade log, offer log
-
-**Offer Tracker**:
-The plugin component that watches every GE offer in every slot and
-produces the Offer History File, alongside a separate durable append-only
-record of every observed change.
+**Suggestion**:
+One Quote included in Recommendations. A Suggestion may later receive an
+operator Decision.
+_Avoid_: recommendation, offer
 
 ### RuneLite plugin UI
 

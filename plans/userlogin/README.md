@@ -24,7 +24,10 @@ Old file/schema readers belong only in the migration tooling. Fresh installation
 
 ## Execution and completion rules
 
-Read `AGENTS.md`, `PLAN.md`, this file, `plans/userlogin/contracts/schema.md`, and the selected plan before implementation. Read `contracts/api.md` for HTTP work. Paths in these documents are repository-relative and remain valid after plans move.
+Read `AGENTS.md`, `docs/model.md`, the relevant ADRs, this file,
+`plans/userlogin/contracts/schema.md`, and the selected plan before
+implementation. Read `contracts/api.md` for HTTP work. Paths in these documents
+are repository-relative and remain valid after plans move.
 
 Only numbered `YYYY_MM_DD-NN-name.md` files are tasks. This README and `contracts/` are reference material. Select the lowest numbered unfinished feature whose dependencies are COMPLETE, looking in both `plans/userlogin/` and `plans/done/`. Dependencies mean independently testable increments, not independent implementation order. Do not implement a later plan to make an earlier plan's tests pass.
 

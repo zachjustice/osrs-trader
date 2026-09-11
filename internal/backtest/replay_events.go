@@ -17,8 +17,8 @@ package backtest
 // events strictly after it, so a scored candidate can never see resources
 // its own future outcome changed.
 //
-// The resource rules are PLAN.md §6's "Canonical cross-cycle resource
-// policy", not a local invention:
+// The resource rules are ADR-0010's causal replay policy, not a local
+// invention:
 //
 //   - a trade buys, THEN sells, and holds exactly one physical slot for its
 //     whole life;

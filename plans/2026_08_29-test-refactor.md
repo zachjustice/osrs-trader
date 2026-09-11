@@ -13,7 +13,7 @@ First, assign the API backtest/default-window problem to gpt-5.6-sol at xhigh ef
 agent should reconcile the documented coarse API backtest with the API’s approximately 30
 hours of 5m data. The likely design is to use the longer 1h history for coarse API
 outcomes while retaining 5m replay for DB mode, but the agent must confirm this against
-PLAN.md. Add one black-box e2e test that runs flip backtest --source api with untouched
+`docs/model.md`. Add one black-box e2e test that runs flip backtest --source api with untouched
 default horizons and requires a nonempty calibration report. Add one narrowly pinned
 JSON/trace assertion for selected item IDs and aggregate calibration values. Expected
 values must be literal fixture baselines, not calculated using backtest functions.

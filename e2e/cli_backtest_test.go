@@ -196,7 +196,7 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	// Those pnl deltas sum to -757, which is exactly Total's move.
 	//
 	// Re-baselined a third time for the persistent cross-cycle portfolio
-	// (PLAN.md section 6, "Canonical cross-cycle resource policy";
+	// (ADR-0010, causal cross-cycle replay policy;
 	// plans/done/2026_08_30-test-backtest-persistent-resources.md). The replay no longer
 	// hands every cycle a fresh 8 slots and a fresh 50M: one portfolio now
 	// carries slots, reserved gold and realized cash across the whole grid,
@@ -247,8 +247,8 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	// mark-out (-7,690), terminal at 1787172000 and so charged to cycle
 	// 1787165100, before any cycle has booked a profit.
 	//
-	// Re-baselined a fourth time for sequential buy-then-sell (PLAN.md
-	// section 6; plans/done/2026_09_09-replay-sequential-buy-then-sell.md). A trade's sell
+	// Re-baselined a fourth time for sequential buy-then-sell (ADR-0010;
+	// plans/done/2026_09_09-replay-sequential-buy-then-sell.md). A trade's sell
 	// offer is no longer placed at its buy's first fill in a second slot; it
 	// is placed when the buy CLOSES, in the slot the buy releases.
 	//
@@ -479,7 +479,7 @@ func TestBacktestAPISourceReplays(t *testing.T) {
 // comfortably inside the fixture's ~30.3h span (see
 // TestBacktestAPISourceReplays). Assertions are deliberately structural
 // (cycle count, timestamp ordering, a max window inside the replay
-// boundary) rather than pinned values: PLAN.md notes a short tier can be
+	// boundary) rather than pinned values: docs/model.md notes a short tier can be
 // data-starved, so a trade-shaped oracle here would confuse valid model
 // output with command availability, which is the only thing this test is
 // about. That is why MaxWindowTS is only required to be nonzero when
@@ -540,7 +540,7 @@ func TestBacktestPlainInvocationUsesShippedDefault(t *testing.T) {
 		t.Errorf("HasBuyTouch is set, so some candidate was chosen -- MaxWindowTS must name the bucket its window reached, got 0")
 	}
 	// The persistent portfolio can end a replay with offers still live and
-	// inventory it never sold. PLAN.md section 6 requires that to be reported
+	// inventory it never sold. ADR-0010 requires that to be reported
 	// rather than silently scored, so when the key is present it must
 	// actually say something: a boundary with nothing outstanding is a bug
 	// (the field would have been omitted), and no count may be negative.

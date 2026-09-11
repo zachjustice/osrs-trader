@@ -2,7 +2,8 @@
 
 OSRS Grand Exchange flip research CLI. Outputs a short, ranked shortlist of
 items to flip this cycle with concrete buy/sell prices and quantities.
-Research only — you place every offer by hand. See `PLAN.md` for the model.
+Research only — you place every offer by hand. See [`docs/model.md`](docs/model.md)
+for the current model and [`docs/adr/`](docs/adr/) for its durable decisions.
 
 The model splits the trade into two windows: a **buy window** (how long a buy
 offer sits before you revisit) and a **sell window** (how long the sell may

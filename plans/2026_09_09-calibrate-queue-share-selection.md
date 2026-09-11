@@ -61,7 +61,7 @@ plan. Do not distort the global prior to fit those items.
 
 If the evidence passes the gate, make one coherent change to
 `estimators.BuyQueueShare` and/or `estimators.SellQueueShare`. Update frozen
-fixtures deliberately, bump recommendation semantics, update `PLAN.md` and the
+fixtures deliberately, bump recommendation semantics, update `docs/model.md` and the
 root queue-share documentation, and add a `tuning/CHANGELOG.md` entry with the
 full evidence table.
 
