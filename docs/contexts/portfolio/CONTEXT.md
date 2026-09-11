@@ -50,6 +50,11 @@ The quantity of one buy that is paired with a later sell to derive part of a
 realized Flip.
 _Avoid_: position, order
 
+**Last buy price**:
+The most recent price the operator was observed to pay for one unit of an
+item.
+_Avoid_: suggested buy price, market buy price
+
 ## Operator feedback and capture
 
 **Decision**:

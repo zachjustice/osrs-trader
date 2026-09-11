@@ -178,7 +178,3 @@ price (E): 155", naming the fill hotkey.
 **Break-even price**:
 The sell price at which a sell offer nets zero profit after tax against
 the last buy price.
-
-**Last buy price**:
-The most recent price the plugin observed the operator actually pay for
-one unit of an item.
