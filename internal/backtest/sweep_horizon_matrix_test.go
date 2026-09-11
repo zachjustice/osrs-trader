@@ -122,6 +122,7 @@ type horizonMatrixCellSummary struct {
 	LastDecisionTS    int64   `json:"last_decision_ts"`
 	MaxWindowTS       int64   `json:"max_window_ts"`
 	UniverseSize      int     `json:"universe_size"`
+	UniverseSHA256    string  `json:"universe_sha256,omitempty"`
 	AdmissionFirst    int64   `json:"admission_first_epoch,omitempty"`
 	AdmissionLast     int64   `json:"admission_last_epoch,omitempty"`
 	AdmissionEpochs   int     `json:"admission_epochs,omitempty"`
@@ -468,6 +469,9 @@ func verifyHorizonMatrix(universe UniverseMode, cells []horizonMatrixCell) error
 		if universe == UniversePrefilter && ref.Admission == nil {
 			return fmt.Errorf("%s reference cell has no causal admission summary", span.Name)
 		}
+		if ref.UniverseSHA256 == nil {
+			return fmt.Errorf("%s reference cell has no universe identity hash", span.Name)
+		}
 		for _, cell := range spanCells {
 			r := cell.Result
 			label := fmt.Sprintf("%s H=%g S=%g", span.Name, cell.Identity.HorizonHours, cell.Identity.SellWindowHours)
@@ -489,8 +493,19 @@ func verifyHorizonMatrix(universe UniverseMode, cells []horizonMatrixCell) error
 			if r.MaxWindowTS > span.EndTS {
 				return fmt.Errorf("%s MaxWindowTS=%d exceeds common end_ts=%d", label, r.MaxWindowTS, span.EndTS)
 			}
+			// Both universe checks are kept on purpose. UniverseSize is the
+			// count of the schedule's union and UniverseSHA256 is the ordered
+			// schedule itself, so the size alone would pass two arms that
+			// offered the same items to different hours; the hash alone would
+			// report a difference without saying how big the universes were.
 			if r.UniverseSize != ref.UniverseSize {
 				return fmt.Errorf("%s UniverseSize=%d, reference=%d", label, r.UniverseSize, ref.UniverseSize)
+			}
+			if r.UniverseSHA256 == nil {
+				return fmt.Errorf("%s has no universe identity hash", label)
+			}
+			if *r.UniverseSHA256 != *ref.UniverseSHA256 {
+				return fmt.Errorf("%s UniverseSHA256=%s, reference=%s", label, *r.UniverseSHA256, *ref.UniverseSHA256)
 			}
 			if r.SlotHours <= 0 {
 				return fmt.Errorf("%s SlotHours=%g is not positive", label, r.SlotHours)
@@ -550,6 +565,9 @@ func summarizeHorizonMatrix(setup horizonMatrixSetup, cells []horizonMatrixCell)
 			StartTS: r.StartTS, EndTS: r.EndTS, LastDecisionTS: r.LastDecisionTS,
 			MaxWindowTS: r.MaxWindowTS, UniverseSize: r.UniverseSize,
 		}
+		if r.UniverseSHA256 != nil {
+			c.UniverseSHA256 = *r.UniverseSHA256
+		}
 		if r.Admission != nil {
 			c.AdmissionFirst, c.AdmissionLast = r.Admission.FirstEpoch, r.Admission.LastEpoch
 			c.AdmissionEpochs = r.Admission.Epochs
@@ -599,7 +617,12 @@ func renderHorizonMatrixSummary(summary horizonMatrixSummary) string {
 					c.AdmissionFirst, c.AdmissionLast, c.AdmissionEpochs, c.AdmissionMinItems,
 					c.AdmissionMaxItems, c.UniverseSize, c.AdmissionSHA256)
 			} else {
-				w("fixed top-volume universe: %d items", c.UniverseSize)
+				// Not one panel selected once over the whole span: the
+				// universe is re-ranked every hour over that hour's trailing
+				// 24h, and it is IDENTICAL across arms (same hourly epochs,
+				// same order), which is what the SHA-256 states.
+				w("top-volume universe: hourly top-%d by trailing volume, union %d items, SHA-256 `%s`",
+					summary.TopN, c.UniverseSize, c.UniverseSHA256)
 			}
 		}
 		w("")

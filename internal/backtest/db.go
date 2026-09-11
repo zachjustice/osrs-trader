@@ -176,7 +176,9 @@ func loadDBItems(ctx context.Context, cfg *config.Config, st *store.Store, ids [
 // window ending at epoch-1 (never the epoch itself -- a row stamped at the
 // decision instant is not prior evidence), clamped on the left to firstTS.
 // It also returns the union of every epoch's IDs, ascending, for the
-// caller's bulk series load.
+// caller's bulk series load, and the ordered epoch keys, which are what
+// scheduleSHA256 hashes -- the union's SIZE cannot distinguish two arms that
+// offered the same items in a different per-epoch order.
 //
 // The epoch grid, not the cycle grid, is what makes the schedule keyable:
 // cycle starts step by cfg.HorizonHours, so keying on them made the whole
@@ -192,18 +194,19 @@ func loadDBItems(ctx context.Context, cfg *config.Config, st *store.Store, ids [
 // epoch's schedule cannot change when a later bucket is appended to the
 // store) can be pinned directly against a store.Store in db_test.go without
 // a live /mapping fetch.
-func buildTopVolumeSchedule(st *store.Store, firstEpoch, lastEpoch, firstTS int64, topN int) (map[int64][]int64, []int64, error) {
+func buildTopVolumeSchedule(st *store.Store, firstEpoch, lastEpoch, firstTS int64, topN int) (map[int64][]int64, []int64, []int64, error) {
 	lookbackS := int64(evaluate.LookbackHours * 3600)
-	schedule := make(map[int64][]int64, (lastEpoch-firstEpoch)/bucketSeconds1h+1)
+	epochs := hourlyEpochs(firstEpoch, lastEpoch)
+	schedule := make(map[int64][]int64, len(epochs))
 	unionSet := make(map[int64]struct{})
-	for epoch := firstEpoch; epoch <= lastEpoch; epoch += bucketSeconds1h {
+	for _, epoch := range epochs {
 		lo := epoch - lookbackS
 		if lo < firstTS {
 			lo = firstTS
 		}
 		ids, err := st.TopItemsByVolume(lo, epoch-1, topN)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		schedule[epoch] = ids
 		for _, id := range ids {
@@ -215,7 +218,7 @@ func buildTopVolumeSchedule(st *store.Store, firstEpoch, lastEpoch, firstTS int6
 		union = append(union, id)
 	}
 	sort.Slice(union, func(i, j int) bool { return union[i] < union[j] })
-	return schedule, union, nil
+	return schedule, union, epochs, nil
 }
 
 // lastDecisionTS caps the decision grid's right edge; see replayWithStart,
@@ -315,7 +318,7 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 	}
 
 	firstEpoch, lastEpoch := scheduleEpochRange(grid, startTS, lastDecisionTS)
-	schedule, unionIDs, err := buildTopVolumeSchedule(st, firstEpoch, lastEpoch, firstTS, topN)
+	schedule, unionIDs, epochs, err := buildTopVolumeSchedule(st, firstEpoch, lastEpoch, firstTS, topN)
 	if err != nil {
 		return nil, err
 	}
@@ -331,5 +334,11 @@ func runDBWithStart(ctx context.Context, cfg *config.Config, topN int, startTS, 
 		return nil, &InsufficientDataError{"None of the top DB items are flippable (no buy limit)."}
 	}
 
-	return replayOnGrid(items, cfg, grid, trace, note, relativeTouch, wideGrid, rankByScore, schedule, floorToHour, len(unionIDs), nil, nil)
+	res, err := replayOnGrid(items, cfg, grid, trace, note, relativeTouch, wideGrid, rankByScore, schedule, floorToHour, len(unionIDs), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	universeSHA := scheduleSHA256(epochs, schedule)
+	res.UniverseSHA256 = &universeSHA
+	return res, nil
 }

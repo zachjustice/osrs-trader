@@ -221,9 +221,13 @@ func newBacktestCmd() *cobra.Command {
 			}
 		}
 		if res.Admission != nil {
+			// The admission line already reports the universe hash: for a
+			// prefilter replay Result.UniverseSHA256 IS Admission.SHA256.
 			fmt.Printf("Admission epochs: %d..%d (%d)   Items/epoch: %d..%d   Union: %d   SHA-256: %s\n",
 				res.Admission.FirstEpoch, res.Admission.LastEpoch, res.Admission.Epochs,
 				res.Admission.MinItems, res.Admission.MaxItems, res.UniverseSize, res.Admission.SHA256)
+		} else if res.UniverseSHA256 != nil {
+			fmt.Printf("Universe: union %d items   SHA-256: %s\n", res.UniverseSize, *res.UniverseSHA256)
 		}
 		for _, row := range res.AdmissionAudit {
 			fmt.Printf("admission epoch=%d item=%d structural=%q history=%d path=%s passing=%d/%d edge_flow=%.0f pre_max_rank=%d max_admitted=%t top_n_rank=%d admitted=%t\n",

@@ -197,9 +197,10 @@ type ItemResult struct {
 //
 // Its period fields describe the DECISION GRID -- the cycle starts the
 // replay actually scored -- not the span of data that was read. A sweep
-// comparing two horizons must assert on StartTS, LastDecisionTS and
-// UniverseSize, which are inputs it can pin; EndTS, Cycles and Items all
-// legitimately differ between arms (see the field comments).
+// comparing two horizons must assert on StartTS, LastDecisionTS,
+// UniverseSize and UniverseSHA256, which are inputs it can pin; EndTS,
+// Cycles and Items all legitimately differ between arms (see the field
+// comments).
 type Result struct {
 	// StartTS is the FIRST CYCLE START of the decision grid, not the first
 	// timestamp of the underlying data: history before it was still read as
@@ -228,6 +229,15 @@ type Result struct {
 	// as opposed to len(Items), which counts only the ones some cycle
 	// CHOSE.
 	UniverseSize int `json:"universe_size"`
+	// UniverseSHA256 is the identity of the ordered per-hour candidate
+	// schedule that UniverseSize only counts the union of (scheduleSHA256).
+	// BOTH DB universe modes set it -- prefilter mode from the value its
+	// Admission summary already carries -- so a sweep asserting two arms
+	// shared a universe can assert one field without knowing which mode
+	// produced them, and can catch a reordering the union size cannot see.
+	// It is nil in compatibility (--source api, or --item-ids) mode, where
+	// the caller stated the panel and there is no schedule to identify.
+	UniverseSHA256 *string `json:"universe_sha256,omitempty"`
 	// Admission is present only for a historical-prefilter DB replay. Keeping
 	// it nil in compatibility mode preserves the old JSON representation.
 	Admission *AdmissionSummary `json:"admission,omitempty"`

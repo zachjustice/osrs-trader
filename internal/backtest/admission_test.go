@@ -2,6 +2,9 @@ package backtest
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,21 +18,25 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/store"
 )
 
-func TestAdmissionScheduleSHA256IsCanonical(t *testing.T) {
+func TestScheduleSHA256IsCanonical(t *testing.T) {
 	const first = int64(100 * 3600)
 	last := first + 2*bucketSeconds1h
+	epochs := hourlyEpochs(first, last)
 	schedule := map[int64][]int64{
 		first:                     {9, 2},
 		first + bucketSeconds1h:   {}, // empty epochs are hashed
 		first + 2*bucketSeconds1h: {7},
 	}
-	got1 := admissionScheduleSHA256(schedule, first, last)
-	got2 := admissionScheduleSHA256(map[int64][]int64{
+	got1 := scheduleSHA256(epochs, schedule)
+	got2 := scheduleSHA256(epochs, map[int64][]int64{
 		first + 2*bucketSeconds1h: {7},
 		first:                     {9, 2},
-	}, first, last)
+	})
 	if got1 != got2 {
 		t.Fatalf("same schedule hashed differently: %s != %s", got1, got2)
+	}
+	if got3 := scheduleSHA256(epochs, schedule); got3 != got1 {
+		t.Fatalf("repeated call hashed differently: %s != %s", got3, got1)
 	}
 	if len(got1) != 64 {
 		t.Fatalf("SHA-256 hex length = %d, want 64", len(got1))
@@ -38,7 +45,7 @@ func TestAdmissionScheduleSHA256IsCanonical(t *testing.T) {
 		first:                     {2, 9},
 		first + 2*bucketSeconds1h: {7},
 	}
-	if got := admissionScheduleSHA256(reordered, first, last); got == got1 {
+	if got := scheduleSHA256(epochs, reordered); got == got1 {
 		t.Fatal("changing one epoch's item order did not change the schedule hash")
 	}
 	filledEmptyEpoch := map[int64][]int64{
@@ -46,8 +53,53 @@ func TestAdmissionScheduleSHA256IsCanonical(t *testing.T) {
 		first + bucketSeconds1h:   {1},
 		first + 2*bucketSeconds1h: {7},
 	}
-	if got := admissionScheduleSHA256(filledEmptyEpoch, first, last); got == got1 {
+	if got := scheduleSHA256(epochs, filledEmptyEpoch); got == got1 {
 		t.Fatal("changing an empty epoch did not change the schedule hash")
+	}
+	// An epoch the caller does not enumerate is not in the identity, which is
+	// why both DB modes must hash the epoch list hourlyEpochs produced for the
+	// schedule itself rather than one derived some other way.
+	if got := scheduleSHA256(hourlyEpochs(first, first+bucketSeconds1h), schedule); got == got1 {
+		t.Fatal("dropping the last epoch did not change the schedule hash")
+	}
+}
+
+// TestScheduleSHA256ByteLayoutIsFrozen pins the hash's byte layout against an
+// independently written stream, not against a value this package produced.
+// The layout is a contract with the sweep logs: the prefilter schedule hashes
+// recorded in plans/done/*-log.md name schedules that must still hash the same
+// way, and commit 2 of plans/2026_09_09-sweep-top-volume-identity.md widened
+// this function to serve both universe modes without changing what it writes.
+func TestScheduleSHA256ByteLayoutIsFrozen(t *testing.T) {
+	const first = int64(1786597200)
+	last := first + 2*bucketSeconds1h
+	schedule := map[int64][]int64{
+		first:                     {560, 561},
+		first + bucketSeconds1h:   {},
+		first + 2*bucketSeconds1h: {561},
+	}
+
+	// Written by hand, in the order the contract states: for each epoch in
+	// ascending order, the epoch, then the count, then the IDs -- all 8-byte
+	// big-endian two's complement.
+	var stream []byte
+	put := func(v int64) {
+		var b [8]byte
+		binary.BigEndian.PutUint64(b[:], uint64(v))
+		stream = append(stream, b[:]...)
+	}
+	for _, epoch := range []int64{first, first + bucketSeconds1h, first + 2*bucketSeconds1h} {
+		put(epoch)
+		put(int64(len(schedule[epoch])))
+		for _, id := range schedule[epoch] {
+			put(id)
+		}
+	}
+	sum := sha256.Sum256(stream)
+	want := hex.EncodeToString(sum[:])
+
+	if got := scheduleSHA256(hourlyEpochs(first, last), schedule); got != want {
+		t.Fatalf("schedule hash byte layout changed: got %s, want %s", got, want)
 	}
 }
 
@@ -196,8 +248,9 @@ func TestTwoArmsCarryIdenticalAdmissionIdentity(t *testing.T) {
 	last := first + 2*bucketSeconds1h
 	scheduleA := map[int64][]int64{first: {1, 2}, first + bucketSeconds1h: {}, last: {2}}
 	scheduleB := map[int64][]int64{last: {2}, first: {1, 2}}
-	summaryA := AdmissionSummary{FirstEpoch: first, LastEpoch: last, Epochs: 3, MinItems: 0, MaxItems: 2, SHA256: admissionScheduleSHA256(scheduleA, first, last)}
-	summaryB := AdmissionSummary{FirstEpoch: first, LastEpoch: last, Epochs: 3, MinItems: 0, MaxItems: 2, SHA256: admissionScheduleSHA256(scheduleB, first, last)}
+	epochs := hourlyEpochs(first, last)
+	summaryA := AdmissionSummary{FirstEpoch: first, LastEpoch: last, Epochs: 3, MinItems: 0, MaxItems: 2, SHA256: scheduleSHA256(epochs, scheduleA)}
+	summaryB := AdmissionSummary{FirstEpoch: first, LastEpoch: last, Epochs: 3, MinItems: 0, MaxItems: 2, SHA256: scheduleSHA256(epochs, scheduleB)}
 	short, err := replayOnGrid(nil, spanCfg(0.5, 0.5), decisionGrid{CycleStarts: []int64{first, first + 1800, first + 3600, first + 5400, last}, LastStart: last}, false, "", false, false, true, scheduleA, floorToHour, 2, &summaryA, nil)
 	if err != nil {
 		t.Fatalf("short arm: %v", err)
@@ -267,6 +320,17 @@ func TestRunDBPrefilterTwoPinnedArmsBuildIdenticalAdmission(t *testing.T) {
 	}
 	if !reflect.DeepEqual(*short.Admission, *long.Admission) {
 		t.Fatalf("pinned arms built different admission schedules: short=%+v long=%+v", *short.Admission, *long.Admission)
+	}
+	// Prefilter mode reports the identity under BOTH names, so a sweep can
+	// assert UniverseSHA256 without asking which universe mode ran.
+	if short.UniverseSHA256 == nil || long.UniverseSHA256 == nil {
+		t.Fatalf("universe hash missing: short=%v long=%v", short.UniverseSHA256, long.UniverseSHA256)
+	}
+	if *short.UniverseSHA256 != *long.UniverseSHA256 {
+		t.Fatalf("pinned arms reported different universe hashes: short=%s long=%s", *short.UniverseSHA256, *long.UniverseSHA256)
+	}
+	if *short.UniverseSHA256 != short.Admission.SHA256 {
+		t.Fatalf("universe hash %s is not the admission schedule hash %s", *short.UniverseSHA256, short.Admission.SHA256)
 	}
 	if short.UniverseSize != long.UniverseSize || short.UniverseSize != 1 {
 		t.Fatalf("pinned arms built different unions: short=%d long=%d", short.UniverseSize, long.UniverseSize)

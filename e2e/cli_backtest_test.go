@@ -120,6 +120,10 @@ var (
 	// pattern so traceRe stays the pre-existing contract and this can be
 	// asserted independently.
 	traceDisposalRe = regexp.MustCompile(`bought=(\d+) sold=(\d+) pnl=-?\d+ .*marked=(\d+) unresolved=(\d+) status=(\S+)`)
+	// The top-volume universe identity line. A prefilter replay prints its
+	// equivalent inside the Admission line instead (the two hashes are the
+	// same field), so this pattern is specific to top-volume mode.
+	backtestUniverseRe = regexp.MustCompile(`Universe: union (\d+) items\s+SHA-256: ([0-9a-f]{64})`)
 )
 
 // traceStatuses is the closed set TraceLine.Status documents.
@@ -387,6 +391,19 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	if first[1] != "1787107500" || first[2] != "9731" {
 		t.Errorf("first trace line: got cycle=%s item=%s, want cycle=1787107500 item=9731 (baselined)", first[1], first[2])
 	}
+
+	// A top-volume DB replay reports the identity of the hourly candidate
+	// schedule it replayed, the way a prefilter replay reports its admission
+	// schedule's. The union count is not pinned here -- it is a fact of the
+	// fixture that other assertions above already bound -- but the line must
+	// carry a real union and a real SHA-256.
+	um := backtestUniverseRe.FindStringSubmatch(res.Stdout)
+	if um == nil {
+		t.Fatalf("expected a top-volume universe identity line, got:\n%s", res.Stdout)
+	}
+	if harness.MustParseInt(t, um[1]) <= 0 {
+		t.Errorf("universe union: got %s, want a positive item count", um[1])
+	}
 }
 
 var (
@@ -613,6 +630,11 @@ type backtestJSONResult struct {
 	StepHours      float64 `json:"step_hours"`
 	LastDecisionTS int64   `json:"last_decision_ts"`
 	UniverseSize   int     `json:"universe_size"`
+	// UniverseSHA256 identifies the ordered per-hour candidate schedule
+	// UniverseSize only counts the union of. Both DB universe modes set it;
+	// it is absent in compatibility mode (--source api, or --item-ids),
+	// where the caller stated the panel.
+	UniverseSHA256 *string `json:"universe_sha256"`
 	Cycles         int     `json:"Cycles"`
 	Total          float64 `json:"Total"`
 	MaxWindowTS    int64   `json:"MaxWindowTS"`
@@ -680,6 +702,7 @@ func TestBacktestDBHistoricalPrefilter(t *testing.T) {
 	var got struct {
 		StartTS        int64                        `json:"start_ts"`
 		UniverseSize   int                          `json:"universe_size"`
+		UniverseSHA256 *string                      `json:"universe_sha256"`
 		Admission      *backtestJSONAdmission       `json:"admission"`
 		AdmissionAudit []backtestJSONAdmissionAudit `json:"admission_audit"`
 	}
@@ -699,6 +722,13 @@ func TestBacktestDBHistoricalPrefilter(t *testing.T) {
 	}
 	if len(got.Admission.SHA256) != 64 {
 		t.Errorf("admission SHA-256 length = %d, want 64", len(got.Admission.SHA256))
+	}
+	// universe_sha256 is the field a sweep asserts on WHICHEVER universe mode
+	// produced the arm; in prefilter mode it is the admission schedule's hash.
+	if got.UniverseSHA256 == nil {
+		t.Errorf("historical-prefilter result omitted universe_sha256: %s", res.Stdout)
+	} else if *got.UniverseSHA256 != got.Admission.SHA256 {
+		t.Errorf("universe_sha256=%s is not the admission schedule hash %s", *got.UniverseSHA256, got.Admission.SHA256)
 	}
 	if len(got.AdmissionAudit) != 2 {
 		t.Fatalf("admission audit rows = %d, want one per epoch", len(got.AdmissionAudit))
@@ -767,6 +797,70 @@ func TestBacktestJSONPeriodAndReconciliation(t *testing.T) {
 	// --item-ids 555 states the universe outright, so it is exactly one item.
 	if got.UniverseSize != 1 {
 		t.Errorf("universe_size: got %d, want 1 (--item-ids named a single item)", got.UniverseSize)
+	}
+	// ...and there is no per-hour schedule to identify, so the compatibility
+	// path must leave universe_sha256 out entirely rather than report a hash
+	// of a universe nothing selected.
+	if got.UniverseSHA256 != nil {
+		t.Errorf("universe_sha256=%s reported for a caller-stated --item-ids panel", *got.UniverseSHA256)
+	}
+}
+
+// TestBacktestDBUniverseIdentityIsHorizonIndependent is the black-box form of
+// the invariant a horizon sweep rests on: over ONE pinned decision span, two
+// arms with different buy/sell windows must be offered the identical ordered
+// candidate schedule, and must be able to PROVE it with one field rather than
+// with a count of its union.
+//
+// Keyed on the exact cycle start, the candidate schedule moved with the
+// horizon -- the parameter the sweep varies -- and six arms over one real span
+// produced three different universes
+// (plans/2026_09_09-sweep-top-volume-identity.md). Both pins must be supplied:
+// unpinned, the epoch range falls back to the decision grid, which legitimately
+// differs between the arms.
+func TestBacktestDBUniverseIdentityIsHorizonIndependent(t *testing.T) {
+	const (
+		startTS        = "1787193900"
+		lastDecisionTS = "1787230500"
+	)
+	rows := harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl")
+
+	armSHA := func(t *testing.T, tierMinutes int) (string, int) {
+		t.Helper()
+		w := harness.NewWorkdir(t)
+		fw := harness.NewFakeWiki(t, "testdata/wiki")
+		w.WriteConfig(t, harness.Config{TradeHorizonMinutes: []int{tierMinutes}})
+		w.SeedMarket(t, rows)
+
+		res := w.MustRun(t, fw.BaseURL(), runNow, "backtest", "--source", "db",
+			"--start-ts", startTS, "--last-decision-ts", lastDecisionTS, "--json")
+		var got struct {
+			UniverseSize   int     `json:"universe_size"`
+			UniverseSHA256 *string `json:"universe_sha256"`
+			StepHours      float64 `json:"step_hours"`
+			Cycles         int     `json:"Cycles"`
+		}
+		if err := json.Unmarshal([]byte(res.Stdout), &got); err != nil {
+			t.Fatalf("tier %d: invalid JSON: %v\n%s", tierMinutes, err, res.Stdout)
+		}
+		if got.UniverseSHA256 == nil {
+			t.Fatalf("tier %d: db replay omitted universe_sha256: %s", tierMinutes, res.Stdout)
+		}
+		if got.Cycles == 0 {
+			t.Fatalf("tier %d: pinned span produced no cycles, so the arms share nothing to compare", tierMinutes)
+		}
+		t.Logf("tier %d: step %gh, %d cycles, universe %d, sha %s",
+			tierMinutes, got.StepHours, got.Cycles, got.UniverseSize, *got.UniverseSHA256)
+		return *got.UniverseSHA256, got.UniverseSize
+	}
+
+	shortSHA, shortSize := armSHA(t, 30) // 0.25h buy window
+	longSHA, longSize := armSHA(t, 120)  // 1h buy window
+	if shortSHA != longSHA {
+		t.Errorf("the candidate universe moved with the horizon: 30-minute tier %s, 120-minute tier %s", shortSHA, longSHA)
+	}
+	if shortSize != longSize {
+		t.Errorf("universe_size moved with the horizon: 30-minute tier %d, 120-minute tier %d", shortSize, longSize)
 	}
 }
 

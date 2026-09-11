@@ -53,17 +53,41 @@ type historicalAdmission struct {
 	audit   []AdmissionAuditRow
 }
 
-// admissionScheduleSHA256 hashes an unambiguous binary stream in epoch
-// order: each signed 64-bit epoch, an unsigned 64-bit item count, then every
-// ordered signed 64-bit item ID. Empty epochs are therefore part of the
-// identity rather than disappearing as they would from a set-only hash.
-func admissionScheduleSHA256(schedule map[int64][]int64, firstEpoch, lastEpoch int64) string {
+// hourlyEpochs enumerates the hourly keys of a candidate schedule spanning
+// [firstEpoch, lastEpoch], both inclusive. It is the ONE place the epoch walk
+// lives: buildHistoricalAdmission, buildTopVolumeSchedule and scheduleSHA256
+// must agree on which epochs exist, or a hash would cover a different set of
+// epochs than the schedule it claims to identify.
+func hourlyEpochs(firstEpoch, lastEpoch int64) []int64 {
+	if lastEpoch < firstEpoch {
+		return nil
+	}
+	epochs := make([]int64, 0, (lastEpoch-firstEpoch)/bucketSeconds1h+1)
+	for epoch := firstEpoch; epoch <= lastEpoch; epoch += bucketSeconds1h {
+		epochs = append(epochs, epoch)
+	}
+	return epochs
+}
+
+// scheduleSHA256 hashes an unambiguous binary stream in KEY ORDER: each
+// signed 64-bit key, an unsigned 64-bit item count, then every ordered signed
+// 64-bit item ID. Empty epochs are therefore part of the identity rather than
+// disappearing as they would from a set-only hash.
+//
+// Both DB universe modes hash their schedule with this function, so two arms
+// -- or two modes -- can prove a shared universe rather than merely agreeing
+// on the SIZE of its union. The byte layout is a FROZEN CONTRACT: hashes
+// recorded in plans/done/*-log.md identify schedules that must still hash to the
+// same value, and TestScheduleSHA256ByteLayoutIsFrozen pins it against an
+// independently written byte stream. Add fields by hashing a new stream, not
+// by reordering this one.
+func scheduleSHA256(keys []int64, schedule map[int64][]int64) string {
 	h := sha256.New()
 	var buf [8]byte
-	for epoch := firstEpoch; epoch <= lastEpoch; epoch += bucketSeconds1h {
-		binary.BigEndian.PutUint64(buf[:], uint64(epoch))
+	for _, key := range keys {
+		binary.BigEndian.PutUint64(buf[:], uint64(key))
 		_, _ = h.Write(buf[:])
-		ids := schedule[epoch]
+		ids := schedule[key]
 		binary.BigEndian.PutUint64(buf[:], uint64(len(ids)))
 		_, _ = h.Write(buf[:])
 		for _, id := range ids {
@@ -100,14 +124,15 @@ func buildHistoricalAdmission(cache *store.HourlyCache, mapping []evaluate.Mappi
 		auditSet[id] = struct{}{}
 	}
 
-	schedule := make(map[int64][]int64, (lastEpoch-firstEpoch)/bucketSeconds1h+1)
+	epochs := hourlyEpochs(firstEpoch, lastEpoch)
+	schedule := make(map[int64][]int64, len(epochs))
 	meta := make(map[int64]evaluate.ItemMeta)
 	unionSet := make(map[int64]struct{})
 	rows := make([]AdmissionAuditRow, 0)
 	minItems, maxItems := -1, 0
 	windowS := int64(evaluate.PrefilterWindowHours * 3600)
 
-	for epoch := firstEpoch; epoch <= lastEpoch; epoch += bucketSeconds1h {
+	for _, epoch := range epochs {
 		history, err := cache.Slice(epoch-windowS, epoch, nil, evaluate.PrefilterBidQuantile)
 		if err != nil {
 			return nil, fmt.Errorf("backtest: admission history at %d: %w", epoch, err)
@@ -164,7 +189,6 @@ func buildHistoricalAdmission(cache *store.HourlyCache, mapping []evaluate.Mappi
 	if minItems < 0 {
 		minItems = 0
 	}
-	epochs := int((lastEpoch-firstEpoch)/bucketSeconds1h) + 1
 	return &historicalAdmission{
 		byEpoch: schedule,
 		meta:    meta,
@@ -173,10 +197,10 @@ func buildHistoricalAdmission(cache *store.HourlyCache, mapping []evaluate.Mappi
 		summary: AdmissionSummary{
 			FirstEpoch: firstEpoch,
 			LastEpoch:  lastEpoch,
-			Epochs:     epochs,
+			Epochs:     len(epochs),
 			MinItems:   minItems,
 			MaxItems:   maxItems,
-			SHA256:     admissionScheduleSHA256(schedule, firstEpoch, lastEpoch),
+			SHA256:     scheduleSHA256(epochs, schedule),
 		},
 	}, nil
 }
@@ -272,6 +296,15 @@ func runDBPrefilter(ctx context.Context, cfg *config.Config, opts Options) (*Res
 	} else if opts.WideGrid {
 		note = "Experiment: wide spread-anchored price grid. " + note
 	}
-	return replayOnGrid(items, cfg, grid, opts.Trace, note, opts.RelativeTouch, opts.WideGrid,
+	res, err := replayOnGrid(items, cfg, grid, opts.Trace, note, opts.RelativeTouch, opts.WideGrid,
 		opts.RankByScore, admission.byEpoch, floorToHour, len(admission.union), &admission.summary, admission.audit)
+	if err != nil {
+		return nil, err
+	}
+	// The same hash the admission summary already carries, reported again under
+	// the name BOTH universe modes answer to, so a sweep can assert one field
+	// without first asking which mode produced the arm.
+	universeSHA := admission.summary.SHA256
+	res.UniverseSHA256 = &universeSHA
+	return res, nil
 }

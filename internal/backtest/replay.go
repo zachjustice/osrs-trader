@@ -313,9 +313,9 @@ func buildDecisionGrid(firstTS, lastTS int64, cfg *config.Config, startTS, lastD
 // that persists across every cycle (replay_events.go). When schedule is nil
 // it iterates the static items slice exactly as compatibility replay did.
 // Otherwise it resolves that cycle's ordered admission IDs through itemByID,
-// looking the cycle up in schedule via scheduleKey (exactCycleKey for a
-// per-cycle schedule, floorToHour for buildHistoricalAdmission's per-hour
-// one) -- ignored when schedule is nil.
+// looking the cycle up in schedule via scheduleKey -- floorToHour for both
+// DB universe modes, since both key their schedule on the hourly epoch;
+// ignored when schedule is nil.
 func replayOnGrid(items []itemSeries, cfg *config.Config, grid decisionGrid, trace bool, note string, relativeTouch, wideGrid, rankByScore bool, schedule map[int64][]int64, scheduleKey func(int64) int64, universeSize int, admission *AdmissionSummary, audit []AdmissionAuditRow) (*Result, error) {
 	res, _, err := replayOnGridPortfolio(items, cfg, grid, trace, note, relativeTouch, wideGrid, rankByScore, schedule, scheduleKey, universeSize, admission, audit)
 	return res, err

@@ -2,6 +2,8 @@ package backtest
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -115,7 +117,7 @@ func TestBuildTopVolumeScheduleExcludesFutureVolume(t *testing.T) {
 	}
 
 	earlyEpoch := firstTS + bucketSeconds1h // lookback window: [firstTS, earlyEpoch-1]
-	before, _, err := buildTopVolumeSchedule(st, earlyEpoch, earlyEpoch, firstTS, 2)
+	before, _, _, err := buildTopVolumeSchedule(st, earlyEpoch, earlyEpoch, firstTS, 2)
 	if err != nil {
 		t.Fatalf("buildTopVolumeSchedule (before): %v", err)
 	}
@@ -133,7 +135,7 @@ func TestBuildTopVolumeScheduleExcludesFutureVolume(t *testing.T) {
 		t.Fatalf("seed future volume: %v", err)
 	}
 
-	after, _, err := buildTopVolumeSchedule(st, earlyEpoch, earlyEpoch, firstTS, 2)
+	after, _, _, err := buildTopVolumeSchedule(st, earlyEpoch, earlyEpoch, firstTS, 2)
 	if err != nil {
 		t.Fatalf("buildTopVolumeSchedule (after): %v", err)
 	}
@@ -146,7 +148,7 @@ func TestBuildTopVolumeScheduleExcludesFutureVolume(t *testing.T) {
 	// instant itself is not prior evidence. The epoch that lands exactly on
 	// the huge item-2 bucket must still rank item 1 first -- an inclusive
 	// [lo, epoch] window would flip this to {2, 1}.
-	onTheInstant, _, err := buildTopVolumeSchedule(st, futureTS, futureTS, firstTS, 2)
+	onTheInstant, _, _, err := buildTopVolumeSchedule(st, futureTS, futureTS, firstTS, 2)
 	if err != nil {
 		t.Fatalf("buildTopVolumeSchedule (on the instant): %v", err)
 	}
@@ -158,7 +160,7 @@ func TestBuildTopVolumeScheduleExcludesFutureVolume(t *testing.T) {
 	// A later epoch whose lookback window reaches futureTS must rank item 2
 	// first, now that the bucket is actually historical.
 	lateEpoch := futureTS + bucketSeconds1h
-	late, _, err := buildTopVolumeSchedule(st, lateEpoch, lateEpoch, firstTS, 2)
+	late, _, _, err := buildTopVolumeSchedule(st, lateEpoch, lateEpoch, firstTS, 2)
 	if err != nil {
 		t.Fatalf("buildTopVolumeSchedule (late): %v", err)
 	}
@@ -213,7 +215,7 @@ func TestTopVolumeScheduleIsIndependentOfHorizon(t *testing.T) {
 			t.Fatalf("buildDecisionGrid (h=%.2f): %v", horizon, err)
 		}
 		firstEpoch, lastEpoch := scheduleEpochRange(grid, &startTS, &lastDecisionTS)
-		schedule, _, err := buildTopVolumeSchedule(st, firstEpoch, lastEpoch, firstTS, 2)
+		schedule, _, _, err := buildTopVolumeSchedule(st, firstEpoch, lastEpoch, firstTS, 2)
 		if err != nil {
 			t.Fatalf("buildTopVolumeSchedule (h=%.2f): %v", horizon, err)
 		}
@@ -233,5 +235,145 @@ func TestTopVolumeScheduleIsIndependentOfHorizon(t *testing.T) {
 	// equality above is a shared schedule and not a constant one.
 	if reflect.DeepEqual(fine[startTS], fine[lastDecisionTS]) {
 		t.Fatalf("ranking never turned over: both ends are %v, so the test cannot see a divergence", fine[startTS])
+	}
+}
+
+// TestTopVolumeUniverseSHA256TracksScheduleOrder is the other half of the
+// sweep's comparability proof: Result.UniverseSize counts the union, so it is
+// blind to two arms being offered the SAME items in a different per-epoch
+// order, which is exactly the difference a horizon-keyed schedule produced.
+// Result.UniverseSHA256 is not blind to it.
+//
+// The reordering is produced by appending a real bucket that flips the volume
+// ranking, not by editing a schedule by hand, so the hash is shown to track
+// what the store actually says.
+func TestTopVolumeUniverseSHA256TracksScheduleOrder(t *testing.T) {
+	st, _ := newTestStore(t)
+	firstTS := int64(472_400 * bucketSeconds1h)
+	high, low := int64(100), int64(90)
+
+	if _, err := st.InsertWindow(firstTS, map[int64]store.Row{
+		1: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: 5000, LowPriceVolume: 5000},
+		2: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: 4000, LowPriceVolume: 4000},
+	}); err != nil {
+		t.Fatalf("seed prior volume: %v", err)
+	}
+
+	firstEpoch := firstTS + bucketSeconds1h
+	lastEpoch := firstTS + 3*bucketSeconds1h
+	schedule, union, epochs, err := buildTopVolumeSchedule(st, firstEpoch, lastEpoch, firstTS, 2)
+	if err != nil {
+		t.Fatalf("buildTopVolumeSchedule: %v", err)
+	}
+	before := scheduleSHA256(epochs, schedule)
+	if again := scheduleSHA256(epochs, schedule); again != before {
+		t.Fatalf("repeated hash of one schedule differs: %s != %s", again, before)
+	}
+	wantOrder := []int64{1, 2}
+	if !reflect.DeepEqual(schedule[firstEpoch], wantOrder) {
+		t.Fatalf("seeded order = %v, want %v", schedule[firstEpoch], wantOrder)
+	}
+
+	// A bucket inside every epoch's lookback window that flips the ranking
+	// without introducing or removing an item.
+	if _, err := st.InsertWindow(firstTS+300, map[int64]store.Row{
+		2: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: 9000, LowPriceVolume: 9000},
+	}); err != nil {
+		t.Fatalf("seed reordering volume: %v", err)
+	}
+
+	reordered, reorderedUnion, reorderedEpochs, err := buildTopVolumeSchedule(st, firstEpoch, lastEpoch, firstTS, 2)
+	if err != nil {
+		t.Fatalf("buildTopVolumeSchedule (reordered): %v", err)
+	}
+	if !reflect.DeepEqual(reordered[firstEpoch], []int64{2, 1}) {
+		t.Fatalf("appended bucket did not flip the ranking: got %v", reordered[firstEpoch])
+	}
+	if !reflect.DeepEqual(reorderedUnion, union) {
+		t.Fatalf("union changed (%v -> %v); the test can no longer show the hash seeing what the size cannot",
+			union, reorderedUnion)
+	}
+	if after := scheduleSHA256(reorderedEpochs, reordered); after == before {
+		t.Fatalf("reordering an epoch's candidates left the universe hash at %s", before)
+	}
+}
+
+// TestRunDBTopVolumeReportsTheScheduleItReplayed closes the loop between the
+// schedule the replay actually consumed and the identity it reports: two
+// pinned arms must agree on Result.UniverseSHA256, and that value must be the
+// hash of the schedule buildTopVolumeSchedule produces for the same pins --
+// not merely some hash both arms happen to compute the same way.
+func TestRunDBTopVolumeReportsTheScheduleItReplayed(t *testing.T) {
+	st, path := newTestStore(t)
+	const first = int64(1600 * 3600)
+	const hours = 40
+	for hour := int64(0); hour <= hours; hour++ {
+		ts := first + hour*bucketSeconds1h
+		seedAdmissionRow(t, st, ts, 1, 200, 100, 500)
+		seedAdmissionRow(t, st, ts, 2, 300, 150, 400)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mapping" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":1,"name":"one","limit":1000,"members":false},` +
+			`{"id":2,"name":"two","limit":1000,"members":false}]`))
+	}))
+	defer server.Close()
+	t.Setenv("FLIP_API_BASE", server.URL)
+
+	shortCfg := config.Default()
+	shortCfg.DBPath = path
+	shortCfg.CacheDir = t.TempDir()
+	shortCfg.HorizonHours = 0.5
+	shortCfg.SellWindowHours = 0.5
+	longCfg := shortCfg
+	longCfg.HorizonHours = 3
+	longCfg.SellWindowHours = 3
+
+	startTS := first + 26*bucketSeconds1h
+	lastDecisionTS := first + 34*bucketSeconds1h
+	endTS := first + hours*bucketSeconds1h
+	opts := Options{
+		Source: SourceDB, Universe: UniverseTopVolume, TopN: 2, RankByScore: true,
+		StartTS: &startTS, EndTS: &endTS, LastDecisionTS: &lastDecisionTS,
+	}
+	short, err := Run(context.Background(), &shortCfg, opts)
+	if err != nil {
+		t.Fatalf("short arm: %v", err)
+	}
+	long, err := Run(context.Background(), &longCfg, opts)
+	if err != nil {
+		t.Fatalf("long arm: %v", err)
+	}
+	if short.Admission != nil || long.Admission != nil {
+		t.Fatalf("top-volume mode reported an admission schedule: short=%+v long=%+v", short.Admission, long.Admission)
+	}
+	if short.UniverseSHA256 == nil || long.UniverseSHA256 == nil {
+		t.Fatalf("universe hash missing: short=%v long=%v", short.UniverseSHA256, long.UniverseSHA256)
+	}
+	if *short.UniverseSHA256 != *long.UniverseSHA256 {
+		t.Fatalf("pinned arms reported different universe hashes: short=%s long=%s",
+			*short.UniverseSHA256, *long.UniverseSHA256)
+	}
+
+	reopened, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	schedule, _, epochs, err := buildTopVolumeSchedule(reopened,
+		floorToHour(startTS), floorToHour(lastDecisionTS), first, opts.TopN)
+	if err != nil {
+		t.Fatalf("buildTopVolumeSchedule: %v", err)
+	}
+	if want := scheduleSHA256(epochs, schedule); *short.UniverseSHA256 != want {
+		t.Fatalf("reported universe hash %s is not the pinned span's schedule hash %s", *short.UniverseSHA256, want)
 	}
 }

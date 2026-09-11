@@ -2,8 +2,82 @@
 
 ## Status
 
-COMMIT 1 DONE (2026-09-10). Commits 2 and 3 NOT STARTED.
+COMMIT 1 DONE (2026-09-10). COMMIT 2 DONE (2026-09-10), with one validation
+step outstanding — see below. Commit 3 NOT STARTED.
 Found by code review of `2ed544c` on 2026-09-09.
+
+### Commit 2 — the proof
+
+`Result.UniverseSHA256` (nullable) now carries the identity of the ordered
+per-hour candidate schedule that `UniverseSize` only counts the union of. BOTH
+DB modes set it — prefilter mode from the value its `AdmissionSummary` already
+computes, so the two fields cannot disagree — and compatibility mode
+(`--source api`, `--item-ids`) leaves it nil, where the caller stated the panel
+and there is no schedule to identify.
+
+`admissionScheduleSHA256` is now `scheduleSHA256(keys, schedule)`: it takes an
+ordered key slice instead of walking the epoch range itself, and `hourlyEpochs`
+is the one place that walk lives, shared by `buildHistoricalAdmission`,
+`buildTopVolumeSchedule` and the hash. The byte layout is unchanged.
+
+`verifyHorizonMatrix` asserts `UniverseSHA256` equality for both modes, KEEPING
+the `UniverseSize` check beside it; the report's "fixed top-volume universe"
+line now says what the universe actually is (hourly top-N, union, SHA-256).
+The CLI prints `Universe: union N items   SHA-256: ...` for a top-volume DB
+replay; a prefilter replay's Admission line already carried the same hash, so
+it is not printed twice.
+
+Verification:
+
+- The byte-layout contract holds against a value stored in an existing sweep
+  log, checked rather than assumed. A throwaway test rebuilt span-1's prefilter
+  admission over `data/market.db` and reproduced
+  `805e4e275945532200511b78f953d091fe4c863570910812a901d20da11e244e` from
+  `plans/done/2026_09_08-sweep-horizon-matrix-log.md` EXACTLY, along with its
+  227 epochs, `1786597200..1787410800`, 200..200 items/epoch and 260-item
+  union. Two things were needed to get there and both are worth recording.
+  First, the hash only reproduces under the config that sweep recorded in its
+  own `identity.json` (`blacklist_ids: []`); today's `config.yaml` blacklists
+  six high-volume items, which legitimately moves the admitted order and
+  produced `93f79263...`. A sweep hash identifies a schedule, and the operator
+  config is one of that schedule's inputs. Second, the same throwaway ran the
+  PRE-generalisation implementation verbatim against the same 227-epoch
+  schedule and got the identical digest, so layout-preservation is demonstrated
+  independently of whether the inputs drifted.
+- `TestScheduleSHA256ByteLayoutIsFrozen` pins the layout in the committed suite
+  against a byte stream written by hand in the test, not against a value this
+  package produced.
+- `TestScheduleSHA256IsCanonical` covers stability across repeated calls, map
+  iteration order, per-epoch reordering, empty epochs, and a truncated key list.
+- `TestTopVolumeUniverseSHA256TracksScheduleOrder` appends a real bucket that
+  flips an epoch's volume ranking and requires the hash to move while the union
+  does NOT — which is the case for keeping both checks in the sweep.
+- `TestRunDBTopVolumeReportsTheScheduleItReplayed` and the prefilter two-arm
+  test check `Run`'s reported field against the schedule actually built.
+- e2e: `TestBacktestDBUniverseIdentityIsHorizonIndependent` is the black-box
+  form of the whole plan — two CLI arms over one pinned span (30-minute tier,
+  41 cycles; 120-minute tier, 11 cycles) report the identical
+  `universe_sha256` `d782a6c9...` and universe size 52. Prefilter mode's
+  `universe_sha256` is asserted equal to its admission hash, and the
+  `--item-ids` path is asserted to omit the field.
+- `go vet ./...`, `go test ./internal/...` and the full `e2e` module pass.
+
+OUTSTANDING: "run the sweep once on real data with a reduced grid and confirm
+the top-volume control arm now PASSES its comparability check" did NOT
+complete. Two attempts against `data/market.db`, both one span (span-1) with
+the driver temporarily reduced: `{0.25, 3}` ran ~75 minutes without finishing
+either H=0.25 cell, and `{1.5, 3}` ran ~50 minutes without finishing either
+H=1.5 cell. The driver was restored unmodified and nothing from those runs is
+committed.
+
+The per-epoch schedule SQL is NOT the cause, measured rather than assumed: one
+`TopItemsByVolume` query over a 24h window on this store is 0.34s wall
+including process start, so 227 epochs is about 77 seconds of a cell. The cost
+is in the replay itself. Note the 90s/cell in the horizon-matrix log is not a
+comparable baseline — that control ran at `60b4dd36`, before per-cycle
+selection, the persistent portfolio and sequential buy-then-sell. Anyone
+picking this up should either budget hours for the confirmation or land commit
+3 first.
 
 ### Commit 1 — H-independent schedule
 
@@ -287,7 +361,7 @@ ordered schedule, not merely with a count of its union.
 - Build the union over every epoch in the range, as
   `buildHistoricalAdmission` does.
 
-### Commit 2 — the proof
+### Commit 2 — the proof (DONE; see Status)
 
 - Add a hash over the ordered schedule and carry it on `Result` as a
   nullable `UniverseSHA256`, set by both DB modes. `AdmissionSummary` is
