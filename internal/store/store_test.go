@@ -1,7 +1,9 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -179,21 +181,61 @@ func TestHourlyMetricsNilSideWhenNoTrades(t *testing.T) {
 	}
 }
 
-func TestTopItemsByVolume(t *testing.T) {
+// TestScanBucketVolumes pins the three properties its caller
+// (internal/backtest's sliding top-volume window) relies on and cannot check
+// for itself: rows arrive ascending by ts then item ID, the [startTS, endTS]
+// range is inclusive at both ends, and Volume is both sides summed --
+// including the zero-volume buckets that still make an item PRESENT in a
+// window.
+func TestScanBucketVolumes(t *testing.T) {
 	s := newTestStore(t)
 	if _, err := s.InsertWindow(1000, map[int64]Row{
-		2: {HighPriceVolume: 10, LowPriceVolume: 5},
 		3: {HighPriceVolume: 100, LowPriceVolume: 50},
-		4: {HighPriceVolume: 1, LowPriceVolume: 1},
+		2: {HighPriceVolume: 10, LowPriceVolume: 5},
+		4: {HighPriceVolume: 0, LowPriceVolume: 0},
 	}); err != nil {
 		t.Fatalf("InsertWindow: %v", err)
 	}
-	top, err := s.TopItemsByVolume(1000, 1000, 2)
-	if err != nil {
-		t.Fatalf("TopItemsByVolume: %v", err)
+	if _, err := s.InsertWindow(1300, map[int64]Row{
+		2: {HighPriceVolume: 7, LowPriceVolume: 0},
+	}); err != nil {
+		t.Fatalf("InsertWindow: %v", err)
 	}
-	if len(top) != 2 || top[0] != 3 || top[1] != 2 {
-		t.Fatalf("expected [3, 2] (150 vol, then 15), got %v", top)
+	if _, err := s.InsertWindow(1600, map[int64]Row{
+		3: {HighPriceVolume: 1, LowPriceVolume: 1},
+	}); err != nil {
+		t.Fatalf("InsertWindow: %v", err)
+	}
+
+	var got []BucketVolume
+	if err := s.ScanBucketVolumes(1000, 1300, func(bv BucketVolume) error {
+		got = append(got, bv)
+		return nil
+	}); err != nil {
+		t.Fatalf("ScanBucketVolumes: %v", err)
+	}
+	want := []BucketVolume{
+		{TS: 1000, ItemID: 2, Volume: 15},
+		{TS: 1000, ItemID: 3, Volume: 150},
+		{TS: 1000, ItemID: 4, Volume: 0},
+		{TS: 1300, ItemID: 2, Volume: 7},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("scanned %v, want %v (ts ASC, item_id ASC, endTS inclusive, 1600 excluded)", got, want)
+	}
+
+	// An error from fn stops the scan and is returned verbatim.
+	sentinel := errors.New("stop here")
+	seen := 0
+	err := s.ScanBucketVolumes(1000, 1600, func(BucketVolume) error {
+		seen++
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("expected the callback's own error, got %v", err)
+	}
+	if seen != 1 {
+		t.Fatalf("callback ran %d times after returning an error, want 1", seen)
 	}
 }
 

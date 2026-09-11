@@ -535,36 +535,55 @@ func validateHourlyRange(startHour, endHour int64) error {
 	return nil
 }
 
-// TopItemsByVolume returns the n item IDs with the highest summed volume
-// (both sides) over [startTS, endTS], highest first. Ties break by ascending
-// item ID so a per-cycle causal replay (internal/backtest) gets a stable,
-// reproducible order instead of one that depends on SQLite's incidental scan
-// order.
-func (s *Store) TopItemsByVolume(startTS, endTS int64, n int) ([]int64, error) {
+// BucketVolume is one five_minute row reduced to the only thing a volume
+// ranking reads off it: which item traded in which bucket, and how much
+// (both sides summed). Both volume columns are NOT NULL DEFAULT 0 and
+// (ts, item_id) is the primary key, so Volume is exact and a bucket
+// contributes exactly one row per item.
+type BucketVolume struct {
+	TS     int64
+	ItemID int64
+	Volume int64
+}
+
+// ScanBucketVolumes streams every five_minute row in [startTS, endTS] as a
+// BucketVolume, ascending by ts then item ID, calling fn once per row. It
+// stops and returns fn's error if fn returns one.
+//
+// It is deliberately a stream, not a returned slice, and deliberately raw
+// rows rather than an aggregate: its caller (internal/backtest's per-epoch
+// top-volume schedule) needs hundreds of OVERLAPPING trailing windows over
+// the same span, and a full market.db is ~16M rows. One clustered scan the
+// caller slides a window across costs one pass and holds only one lookback
+// window in memory, where one GROUP BY per window re-read the same rows
+// LookbackHours-many times over.
+//
+// Ordering is what makes that possible: five_minute is WITHOUT ROWID keyed
+// on (ts, item_id), so ascending ts is the table's own clustered order and
+// the caller can rely on never seeing a bucket it has already passed.
+func (s *Store) ScanBucketVolumes(startTS, endTS int64, fn func(BucketVolume) error) error {
 	rows, err := s.db.Query(
-		`SELECT item_id, SUM(high_price_volume + low_price_volume) AS vol
+		`SELECT ts, item_id, high_price_volume + low_price_volume AS vol
 		 FROM five_minute
 		 WHERE ts BETWEEN ? AND ?
-		 GROUP BY item_id
-		 ORDER BY vol DESC, item_id ASC
-		 LIMIT ?`,
-		startTS, endTS, n,
+		 ORDER BY ts ASC, item_id ASC`,
+		startTS, endTS,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("store: top_items_by_volume: %w", err)
+		return fmt.Errorf("store: scan_bucket_volumes: %w", err)
 	}
 	defer rows.Close()
 
-	var out []int64
 	for rows.Next() {
-		var itemID int64
-		var vol int64
-		if err := rows.Scan(&itemID, &vol); err != nil {
-			return nil, fmt.Errorf("store: scan top_items_by_volume row: %w", err)
+		var bv BucketVolume
+		if err := rows.Scan(&bv.TS, &bv.ItemID, &bv.Volume); err != nil {
+			return fmt.Errorf("store: scan scan_bucket_volumes row: %w", err)
 		}
-		out = append(out, itemID)
+		if err := fn(bv); err != nil {
+			return err
+		}
 	}
-	return out, rows.Err()
+	return rows.Err()
 }
 
 // -- Derived coverage --------------------------------------------------

@@ -361,7 +361,7 @@ func TestBacktestDBSeededAggregatesAndTrace(t *testing.T) {
 	}
 	// Pin the very first trace line's item/cycle -- internal/backtest
 	// iterates items in a stable order (db.go sorts orderedIDs, itself
-	// derived from store.TopItemsByVolume's stable SQL ordering) and cycles
+	// derived from the schedule's stable volume/item-ID ordering) and cycles
 	// start at a fixed `first_start`, so the first candidate chosen is fully
 	// deterministic given fixed seed data + FLIP_NOW.
 	// Every acquired unit has exactly one fate: sold at the quote, marked

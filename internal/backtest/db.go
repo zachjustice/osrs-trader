@@ -106,8 +106,8 @@ func toSeriesRows(pts []store.SeriesPoint) []series.Row {
 // network dependency except one /mapping fetch for names/buy limits.
 //
 // Item order: ascending item ID. store.LoadAllSeries's SQL orders by
-// item_id ASC regardless of the order TopItemsByVolume selected the set in
-// (volume descending) -- ORDER BY item_id ASC, ts ASC. The SELECTION uses
+// item_id ASC regardless of the order buildTopVolumeSchedule selected the
+// set in (volume descending) -- ORDER BY item_id ASC, ts ASC. The SELECTION uses
 // volume; the ITERATION order that decides who still gets a slot once a
 // cycle's n_slots budget runs out does not.
 func runDB(ctx context.Context, cfg *config.Config, topN int, endTS *int64, trace bool, relativeTouch, wideGrid bool, itemIDsOverride []int64, rankByScore bool) (*Result, error) {
@@ -170,15 +170,117 @@ func loadDBItems(ctx context.Context, cfg *config.Config, st *store.Store, ids [
 	return items, nil
 }
 
+// topVolumeWindow accumulates per-item traded volume over a sliding time
+// window fed by one ascending pass of store.ScanBucketVolumes.
+//
+// rows is the window's buckets in arrival (ts-ascending) order and head is
+// where the live window starts, so eviction is a pointer move; byItem holds
+// the running total per item. count is not redundant with volume: a bucket
+// whose volume is zero still makes the item PRESENT in the window, and the
+// GROUP BY this replaced returned exactly those items too. An item's entry
+// is dropped only when its last bucket leaves the window.
+type topVolumeWindow struct {
+	rows   []store.BucketVolume
+	head   int
+	byItem map[int64]windowItem
+}
+
+type windowItem struct {
+	volume int64
+	count  int
+}
+
+func newTopVolumeWindow() *topVolumeWindow {
+	return &topVolumeWindow{byItem: make(map[int64]windowItem)}
+}
+
+func (w *topVolumeWindow) add(bv store.BucketVolume) {
+	w.rows = append(w.rows, bv)
+	item := w.byItem[bv.ItemID]
+	item.volume += bv.Volume
+	item.count++
+	w.byItem[bv.ItemID] = item
+}
+
+// evictBefore drops every bucket stamped strictly before lo, KEEPING one
+// stamped exactly at lo: the window it reproduces is `ts BETWEEN lo AND
+// epoch-1`, whose left edge is inclusive and whose right edge is not. The
+// two edges are deliberately asymmetric and TestTopVolumeScheduleMatchesPerEpochSQL
+// seeds a bucket that lands on each of them.
+//
+// lo only ever moves forward (epochs ascend), so the discarded prefix is
+// compacted away once it is the larger half, keeping the backing array
+// proportional to one window rather than to the whole scan.
+func (w *topVolumeWindow) evictBefore(lo int64) {
+	for w.head < len(w.rows) && w.rows[w.head].TS < lo {
+		bv := w.rows[w.head]
+		item := w.byItem[bv.ItemID]
+		item.volume -= bv.Volume
+		item.count--
+		if item.count == 0 {
+			delete(w.byItem, bv.ItemID)
+		} else {
+			w.byItem[bv.ItemID] = item
+		}
+		w.head++
+	}
+	if w.head > len(w.rows)/2 {
+		w.rows = append(w.rows[:0], w.rows[w.head:]...)
+		w.head = 0
+	}
+}
+
+// topN returns the n highest-volume item IDs currently in the window,
+// highest first, ties broken by ascending item ID.
+//
+// The ordering, the tie-break and n's edge cases reproduce the
+// `ORDER BY vol DESC, item_id ASC LIMIT ?` this replaced EXACTLY, including
+// SQLite's reading of the limit: n == 0 selects nothing, and a negative n is
+// no limit at all. Nothing in this package passes a negative n; the
+// behaviour is matched rather than rejected so the swap stays a pure no-op.
+func (w *topVolumeWindow) topN(n int) []int64 {
+	if n == 0 || len(w.byItem) == 0 {
+		return nil
+	}
+	type ranked struct{ id, volume int64 }
+	entries := make([]ranked, 0, len(w.byItem))
+	for id, item := range w.byItem {
+		entries = append(entries, ranked{id: id, volume: item.volume})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].volume != entries[j].volume {
+			return entries[i].volume > entries[j].volume
+		}
+		return entries[i].id < entries[j].id
+	})
+	if n > 0 && len(entries) > n {
+		entries = entries[:n]
+	}
+	out := make([]int64, len(entries))
+	for i, e := range entries {
+		out[i] = e.id
+	}
+	return out
+}
+
 // buildTopVolumeSchedule computes the causal top-volume candidate schedule
 // on HOURLY EPOCHS: for each epoch from firstEpoch through lastEpoch, the
-// topN item IDs by store.TopItemsByVolume over the trailing LookbackHours
+// topN item IDs by summed traded volume over the trailing LookbackHours
 // window ending at epoch-1 (never the epoch itself -- a row stamped at the
 // decision instant is not prior evidence), clamped on the left to firstTS.
 // It also returns the union of every epoch's IDs, ascending, for the
 // caller's bulk series load, and the ordered epoch keys, which are what
 // scheduleSHA256 hashes -- the union's SIZE cannot distinguish two arms that
 // offered the same items in a different per-epoch order.
+//
+// The ranking is computed from ONE ascending scan of the buckets the whole
+// schedule spans, slid forward epoch by epoch, rather than one GROUP BY per
+// epoch. The two agree exactly -- same window bounds, same tie-break, same
+// treatment of an item whose buckets are all zero-volume -- and
+// TestTopVolumeScheduleMatchesPerEpochSQL pins that against the query this
+// replaced. It is purely a cost fix: the per-epoch form re-read each bucket
+// once per epoch whose lookback covered it, about 257s of SQL on a default
+// full-store replay (plans/2026_09_09-sweep-top-volume-identity.md).
 //
 // The epoch grid, not the cycle grid, is what makes the schedule keyable:
 // cycle starts step by cfg.HorizonHours, so keying on them made the whole
@@ -199,18 +301,46 @@ func buildTopVolumeSchedule(st *store.Store, firstEpoch, lastEpoch, firstTS int6
 	epochs := hourlyEpochs(firstEpoch, lastEpoch)
 	schedule := make(map[int64][]int64, len(epochs))
 	unionSet := make(map[int64]struct{})
-	for _, epoch := range epochs {
+
+	windowStart := func(epoch int64) int64 {
 		lo := epoch - lookbackS
 		if lo < firstTS {
 			lo = firstTS
 		}
-		ids, err := st.TopItemsByVolume(lo, epoch-1, topN)
-		if err != nil {
-			return nil, nil, nil, err
-		}
+		return lo
+	}
+	window := newTopVolumeWindow()
+	next := 0
+	emit := func(epoch int64) {
+		window.evictBefore(windowStart(epoch))
+		ids := window.topN(topN)
 		schedule[epoch] = ids
 		for _, id := range ids {
 			unionSet[id] = struct{}{}
+		}
+	}
+
+	if len(epochs) > 0 {
+		// Scan exactly the buckets some epoch's window can reach: from the
+		// first epoch's (already firstTS-clamped) left edge through the last
+		// epoch's exclusive right edge. An empty range is legitimate -- a
+		// single epoch whose window is clamped shut has no prior evidence and
+		// gets no candidates, which is what the per-epoch query returned too.
+		err := st.ScanBucketVolumes(windowStart(epochs[0]), epochs[len(epochs)-1]-1, func(bv store.BucketVolume) error {
+			// Buckets arrive in ascending ts, so once one lands at or after an
+			// epoch, that epoch's window (which ends at epoch-1) is complete.
+			for next < len(epochs) && epochs[next] <= bv.TS {
+				emit(epochs[next])
+				next++
+			}
+			window.add(bv)
+			return nil
+		})
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for ; next < len(epochs); next++ {
+			emit(epochs[next])
 		}
 	}
 	union := make([]int64, 0, len(unionSet))
@@ -232,12 +362,12 @@ func buildTopVolumeSchedule(st *store.Store, firstEpoch, lastEpoch, firstTS int6
 // there is nothing for per-cycle selection to do.
 //
 // Otherwise the candidate universe is picked PER HOUR: each hourly epoch
-// ranks items by store.TopItemsByVolume over the trailing LookbackHours
+// ranks items by summed traded volume over the trailing LookbackHours
 // window ending at epoch-1 (not the epoch -- a row stamped at the decision
 // instant is not prior evidence), and a cycle takes the entry for the hour
 // it falls in, so a cycle's candidates can never depend on volume that
 // occurs after that hour started. This was formerly a single whole-span
-// TopItemsByVolume(firstTS, lastTS, topN) call, which let volume anywhere in
+// top-by-volume query over [firstTS, lastTS], which let volume anywhere in
 // the replay -- including after an early cycle -- decide whether that early
 // cycle even loaded an item (plans/done/2026_08_30-test-backtest-no-lookahead.md).
 //

@@ -2,14 +2,19 @@ package backtest
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
+	_ "modernc.org/sqlite"
+
 	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/store"
 )
 
@@ -168,6 +173,204 @@ func TestBuildTopVolumeScheduleExcludesFutureVolume(t *testing.T) {
 	if !reflect.DeepEqual(late[lateEpoch], wantLate) {
 		t.Fatalf("late epoch: got %v, want %v (item 2's now-historical volume should rank first)", late[lateEpoch], wantLate)
 	}
+}
+
+// topItemsByVolumeSQL is the per-epoch GROUP BY that buildTopVolumeSchedule
+// used to issue once per hourly epoch, kept here verbatim as the oracle the
+// sliding window is graded against. It deliberately does NOT go through
+// internal/store: the point is to compare the new code with the old query
+// itself, and SQLite is the authority on what that query returned -- ties,
+// zero-volume buckets, an empty range and the LIMIT all included.
+func topItemsByVolumeSQL(t *testing.T, db *sql.DB, startTS, endTS int64, n int) []int64 {
+	t.Helper()
+	rows, err := db.Query(
+		`SELECT item_id, SUM(high_price_volume + low_price_volume) AS vol
+		 FROM five_minute
+		 WHERE ts BETWEEN ? AND ?
+		 GROUP BY item_id
+		 ORDER BY vol DESC, item_id ASC
+		 LIMIT ?`,
+		startTS, endTS, n,
+	)
+	if err != nil {
+		t.Fatalf("reference query: %v", err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var itemID, vol int64
+		if err := rows.Scan(&itemID, &vol); err != nil {
+			t.Fatalf("reference scan: %v", err)
+		}
+		out = append(out, itemID)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reference rows: %v", err)
+	}
+	return out
+}
+
+// TestTopVolumeScheduleMatchesPerEpochSQL pins the one thing commit 3 of
+// plans/2026_09_09-sweep-top-volume-identity.md is allowed to be: a strict
+// no-op. buildTopVolumeSchedule now slides one ascending scan across the
+// epochs instead of running a GROUP BY per epoch, and the schedule, the
+// union and the identity hash must all be indistinguishable from what the
+// replaced query produced.
+//
+// The seed is built to exercise the places the two implementations could
+// diverge rather than a generic span:
+//
+//   - The first epochs' lookback windows reach back before firstTS and are
+//     clamped by it, so the scan's left edge has to be the clamped one.
+//   - The span outlives the 24h lookback, so buckets really do fall out of
+//     the window and the running per-item totals have to be decremented.
+//   - Items 3 and 4 carry identical volume in every bucket, so every epoch
+//     hits the vol-DESC tie and must break it on ascending item ID.
+//   - Item 5 trades only in the first hour and every one of its buckets is
+//     zero-volume: it is PRESENT in an early window (a GROUP BY returns it,
+//     summing to zero) and gone from a later one, which a volume-only
+//     accumulator would get wrong in both directions.
+//   - Item 6 trades in exactly ONE hour-aligned bucket, with enough volume to
+//     rank first whenever that bucket is in the window and to vanish from the
+//     cut when it is not. It makes both window edges VISIBLE in the ranking:
+//     the epoch it lands on must not count it (exclusive right edge) and the
+//     epoch whose clamped left edge falls exactly on it must still count it.
+//     Without it the comparison is blind to an off-by-one at either edge --
+//     a one-bucket shift only perturbs the sums, and equal perturbations of a
+//     smooth seed leave the ORDER, which is all a schedule records, unchanged.
+//
+// It runs at two top-N values because they test different halves: 3 cuts the
+// tie pair and pins the ordering, while 10 admits every item and pins the
+// zero-volume presence the cut would otherwise hide.
+func TestTopVolumeScheduleMatchesPerEpochSQL(t *testing.T) {
+	st, path := newTestStore(t)
+	firstTS := int64(1700 * bucketSeconds1h)
+	const spanHours = 30
+	high, low := int64(100), int64(90)
+	// Hour-aligned, so it can land exactly on an epoch (the right edge) and
+	// exactly on another epoch's lookback start (the left edge).
+	spikeTS := firstTS + 5*bucketSeconds1h
+
+	for i := int64(0); i*300 <= spanHours*bucketSeconds1h; i++ {
+		ts := firstTS + i*300
+		rows := map[int64]store.Row{
+			1: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: 5000 - 8*i, LowPriceVolume: 5000 - 8*i},
+			2: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: 100 + 12*i, LowPriceVolume: 100 + 12*i},
+			3: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: 300, LowPriceVolume: 300},
+			4: {AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: 300, LowPriceVolume: 300},
+		}
+		if ts < firstTS+bucketSeconds1h {
+			rows[5] = store.Row{AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: 0, LowPriceVolume: 0}
+		}
+		if ts == spikeTS {
+			rows[6] = store.Row{AvgHighPrice: &high, AvgLowPrice: &low, HighPriceVolume: 9_000_000, LowPriceVolume: 9_000_000}
+		}
+		if _, err := st.InsertWindow(ts, rows); err != nil {
+			t.Fatalf("seed %d: %v", ts, err)
+		}
+	}
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open reference connection: %v", err)
+	}
+	defer db.Close()
+
+	firstEpoch := firstTS + 2*bucketSeconds1h // window clamped by firstTS
+	lastEpoch := firstTS + spanHours*bucketSeconds1h
+	lookbackS := int64(evaluate.LookbackHours * 3600)
+
+	for _, topN := range []int{3, 10} {
+		schedule, union, epochs, err := buildTopVolumeSchedule(st, firstEpoch, lastEpoch, firstTS, topN)
+		if err != nil {
+			t.Fatalf("buildTopVolumeSchedule (top-n %d): %v", topN, err)
+		}
+
+		want := make(map[int64][]int64, len(epochs))
+		unionSet := map[int64]struct{}{}
+		for _, epoch := range epochs {
+			lo := epoch - lookbackS
+			if lo < firstTS {
+				lo = firstTS
+			}
+			ids := topItemsByVolumeSQL(t, db, lo, epoch-1, topN)
+			want[epoch] = ids
+			for _, id := range ids {
+				unionSet[id] = struct{}{}
+			}
+		}
+		wantUnion := make([]int64, 0, len(unionSet))
+		for id := range unionSet {
+			wantUnion = append(wantUnion, id)
+		}
+		sort.Slice(wantUnion, func(i, j int) bool { return wantUnion[i] < wantUnion[j] })
+
+		if !reflect.DeepEqual(schedule, want) {
+			for _, epoch := range epochs {
+				if !reflect.DeepEqual(schedule[epoch], want[epoch]) {
+					t.Fatalf("top-n %d, epoch %d: sliding window built %v, per-epoch SQL built %v",
+						topN, epoch, schedule[epoch], want[epoch])
+				}
+			}
+			t.Fatalf("top-n %d: schedules differ in their epoch keys: %v vs %v", topN, schedule, want)
+		}
+		if !reflect.DeepEqual(union, wantUnion) {
+			t.Fatalf("top-n %d: union %v, want %v", topN, union, wantUnion)
+		}
+		if got, w := scheduleSHA256(epochs, schedule), scheduleSHA256(epochs, want); got != w {
+			t.Fatalf("top-n %d: universe hash %s, want %s", topN, got, w)
+		}
+
+		// The comparison is only worth anything if the seed actually reaches
+		// the divergences it was built for: a tie the cut has to order, a
+		// window clamped by firstTS, and a zero-volume item that is present
+		// early and gone late.
+		if topN == 3 {
+			// Items 3 and 4 carry the same volume, so the cut has to split
+			// them, and only the ascending-item-ID tie-break decides which
+			// side of it each lands on.
+			if got := schedule[lastEpoch]; !reflect.DeepEqual(got, []int64{1, 2, 3}) {
+				t.Fatalf("tie between items 3 and 4 is not being split by the cut: last epoch = %v", got)
+			}
+			// Item 6's single bucket makes both window edges visible in the
+			// ranking, so the comparison above is measuring them.
+			if containsID(schedule[spikeTS], 6) {
+				t.Fatalf("epoch %d counted its own bucket as prior evidence: %v", spikeTS, schedule[spikeTS])
+			}
+			if got := schedule[spikeTS+bucketSeconds1h]; len(got) == 0 || got[0] != 6 {
+				t.Fatalf("epoch %d should rank the spike first, got %v", spikeTS+bucketSeconds1h, got)
+			}
+			lastCovering := spikeTS + lookbackS // lookback start lands exactly on the spike
+			if !containsID(schedule[lastCovering], 6) {
+				t.Fatalf("epoch %d dropped a bucket sitting exactly on its lookback start: %v",
+					lastCovering, schedule[lastCovering])
+			}
+			if containsID(schedule[lastCovering+bucketSeconds1h], 6) {
+				t.Fatalf("epoch %d still counts a spike that has aged out: %v",
+					lastCovering+bucketSeconds1h, schedule[lastCovering+bucketSeconds1h])
+			}
+		}
+		if topN == 10 {
+			if got := schedule[lastEpoch]; !reflect.DeepEqual(got, []int64{1, 2, 3, 4}) {
+				t.Fatalf("uncut last epoch = %v, want the tie ordered 3 before 4 behind items 1 and 2", got)
+			}
+			if !containsID(schedule[firstEpoch], 5) {
+				t.Fatalf("zero-volume item 5 missing from the clamped early window %v", schedule[firstEpoch])
+			}
+			if containsID(schedule[lastEpoch], 5) {
+				t.Fatalf("item 5 should have aged out of the last epoch's window: %v", schedule[lastEpoch])
+			}
+		}
+	}
+}
+
+func containsID(ids []int64, want int64) bool {
+	for _, id := range ids {
+		if id == want {
+			return true
+		}
+	}
+	return false
 }
 
 // TestTopVolumeScheduleIsIndependentOfHorizon is the invariant a horizon

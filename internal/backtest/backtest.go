@@ -25,7 +25,7 @@
 //     single-snapshot gate rather than the persistence gate.
 //   - Source DB: the 5m buckets internal/store has actually collected,
 //     replayed offline. Both universe modes are causal. UniverseTopVolume
-//     ranks items by store.TopItemsByVolume over each cycle's own trailing
+//     ranks items by summed traded volume over each cycle's own trailing
 //     LookbackHours window, ending the window at t0-1 so a row stamped at
 //     the decision instant is never counted as prior evidence
 //     (plans/done/2026_08_30-test-backtest-no-lookahead.md) — an --item-ids override is the
@@ -343,7 +343,7 @@ type Options struct {
 	//
 	// A non-empty ItemIDs forces the DB path REGARDLESS of Source. An
 	// explicit item universe is a DB concept: SourceDB selects its universe
-	// with store.TopItemsByVolume, which ItemIDs overrides, whereas the API
+	// by a trailing volume rank, which ItemIDs overrides, whereas the API
 	// path selects its universe through Prefilter and has nothing for
 	// ItemIDs to override. Rather than silently ignore the field on an
 	// API-sourced request, the request is read as what it unambiguously
