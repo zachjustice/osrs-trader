@@ -87,6 +87,9 @@ var allStages = []stage{
 // at stageBeforeBegin lets concurrent contenders be released onto the
 // transaction boundary together, so the race under test is a real one rather
 // than an accident of goroutine scheduling.
+//
+// It is one mutable package-level variable, so a test that sets it must not
+// call t.Parallel and must restore it with t.Cleanup.
 var stageHook func(stage) error
 
 func reach(s stage) error {
