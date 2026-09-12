@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -2199,3 +2201,60 @@ type codedError struct{ code int }
 
 func (e codedError) Error() string { return fmt.Sprintf("sqlite error %d", e.code) }
 func (e codedError) Code() int     { return e.code }
+
+// TestOpenCreatesAPrivateJournalAndLeavesAnExistingModeAlone covers both
+// halves of journalFileMode's rule. Since v7 journal.db holds
+// password_credentials.password_hash, so a file this package brings into
+// existence must not be world-readable -- but an operator's existing
+// journal.db is theirs, and silently re-permissioning it is not Open's call.
+func TestOpenCreatesAPrivateJournalAndLeavesAnExistingModeAlone(t *testing.T) {
+	t.Run("a created journal is private", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "journal.db")
+		j, err := Open(path)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer j.Close()
+
+		// The -wal and -shm files carry the credential's bytes too: SQLite
+		// derives their mode from the main database file, and this asserts
+		// that it actually did.
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			info, err := os.Stat(path + suffix)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				t.Fatalf("stat %s: %v", path+suffix, err)
+			}
+			if got := info.Mode().Perm(); got != journalFileMode {
+				t.Errorf("%s mode = %04o, want %04o", path+suffix, got, journalFileMode)
+			}
+		}
+	})
+
+	t.Run("an existing journal keeps its own mode", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "journal.db")
+		first, err := Open(path)
+		if err != nil {
+			t.Fatalf("first Open: %v", err)
+		}
+		first.Close()
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+
+		second, err := Open(path)
+		if err != nil {
+			t.Fatalf("second Open: %v", err)
+		}
+		defer second.Close()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if got := info.Mode().Perm(); got != 0o644 {
+			t.Errorf("mode = %04o, want the operator's own 0644 untouched", got)
+		}
+	})
+}

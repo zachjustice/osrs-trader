@@ -245,8 +245,13 @@ func readPassword(in io.Reader, prompt io.Writer) ([]byte, error) {
 	if err != nil {
 		return nil, errors.New("flip accounts bootstrap: could not read the password from standard input")
 	}
-	password = bytes.TrimSuffix(password, []byte("\n"))
-	password = bytes.TrimSuffix(password, []byte("\r"))
+	// The "\r" is only a delimiter when a "\n" actually followed it. Trimming
+	// the two independently would eat a real trailing carriage return from a
+	// password that never had a line ending at all, silently storing a
+	// credential that is not the one the operator supplied.
+	if body, ok := bytes.CutSuffix(password, []byte("\n")); ok {
+		password = bytes.TrimSuffix(body, []byte("\r"))
+	}
 	return boundPassword(password)
 }
 

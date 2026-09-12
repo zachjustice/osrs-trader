@@ -589,7 +589,14 @@ func TestAccountsBootstrapRejectsInvalidIdentityWithoutWritingAnything(t *testin
 	}
 }
 
-func TestAccountsBootstrapStripsExactlyOneTrailingNewline(t *testing.T) {
+// The delimiter rules themselves -- exactly one trailing newline, a "\r"
+// only when a "\n" followed it, nothing else trimmed -- are pinned in
+// cmd/flip/accounts_test.go, not here. This module is hermetic and has no
+// access to internal/auth, so it can read the stored Argon2id hash but can
+// never verify a candidate password against it; what it CAN prove is that a
+// piped password with surrounding spaces is accepted end to end and that
+// each credential is independently salted.
+func TestAccountsBootstrapAcceptsAPipedPasswordAndSaltsEachCredential(t *testing.T) {
 	// A password piped by `echo` arrives with a trailing newline that is a
 	// delimiter, not content; everything else is the password verbatim,
 	// surrounding spaces included.
