@@ -19,6 +19,46 @@ improved 1.9 → 1.3; grade calibration gap 31pts → (pending next cycles).
 
 ---
 
+## 2026-09-11 — NOT SHIPPED: horizon matrix flips direction, third span pending
+
+Trigger: rerun the independent buy/sell horizon matrix
+(`plans/done/2026_09_08-sweep-horizon-matrix-log.md`) at commit `2b2c440`,
+after `2ed544c` closed a look-ahead leak in the prefilter arm's per-cycle
+candidate admission (previously it could see future data building the
+historical admission schedule).
+
+Change: measurement infrastructure and evidence only; no estimator, scoring
+rule, tier, operator key, or default changed. The prefilter arm's pooled
+winner moved from `(H=3, S=2)` in the first run to `(H=0.5, S=3)` in this run
+— a direction flip, not just a magnitude shift: short buy + long sell now
+beats long buy + long sell, and every `H≥1.5` cell that used to lead is now
+mediocre. The winning cell replicates exactly across both 226-hour spans
+(pooled 6,973.0 gp/slot-hr) but its margin swings by more than half between
+them (8,543.7 vs 5,445.6). Three commits landed between the two runs besides
+`2ed544c` (`eb23336`, `9e6ada4`, `6c268eb`); each was audited by diff review
+and confirmed not to touch the prefilter arm's admission/window logic, leaving
+`2ed544c` as the leading explanation for the flip. The matched top-volume
+control disagrees in shape, not just magnitude: it wants both windows long
+(`H≥1.5, S≥2`), the opposite of the prefilter arm's short-buy preference. Per
+this experiment's standing rule, prefilter is the one to trust, since it is
+scored on the causal admission universe the strategy actually runs under.
+
+Decision: do not change the default yet. A prior run on this identical grid
+already flip-flopped in direction once because of a causal-integrity fix, so
+one more replication is not enough to promote an exact cell. A third
+independent ~226h span is available in `data/market.db` now (immediately
+after this run's span 2, running to the current data edge) and will be
+collected with a live-slack tail over the next day, then run against the same
+grid. If `(H=0.5, S=3)` — or a nearby cell in the same short-buy/long-sell
+region — ranks top-1/top-3 across all three independent spans, the next step
+is reopening `trade_horizon_minutes` (closed to a single H=S value in
+`plans/done/2026_08_29-trade-horizon-tiers.md`) into explicit `(buy, sell)`
+tier pairs, not two independently-combining lists. Full matrices, rankings,
+the flip analysis, and raw artifact paths:
+`plans/done/2026_09_11-sweep-horizon-matrix-log.md`.
+
+---
+
 ## 2026-09-09 — SHIPPED: block non-improvable one-gp commodity queues
 
 Trigger: feedback 2026-09-09. Air rune, Water rune, Fire rune, Earth rune,
