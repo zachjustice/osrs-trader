@@ -280,7 +280,7 @@ func (w *topVolumeWindow) topN(n int) []int64 {
 // TestTopVolumeScheduleMatchesPerEpochSQL pins that against the query this
 // replaced. It is purely a cost fix: the per-epoch form re-read each bucket
 // once per epoch whose lookback covered it, about 257s of SQL on a default
-// full-store replay (plans/2026_09_09-sweep-top-volume-identity.md).
+// full-store replay (plans/done/2026_09_09-sweep-top-volume-identity.md).
 //
 // The epoch grid, not the cycle grid, is what makes the schedule keyable:
 // cycle starts step by cfg.HorizonHours, so keying on them made the whole
@@ -288,7 +288,7 @@ func (w *topVolumeWindow) topN(n int) []int64 {
 // horizon, which is precisely the parameter a horizon sweep varies. Six
 // arms over one span produced three different universes and the sweep's
 // comparability check refused to summarise them
-// (plans/2026_09_09-sweep-top-volume-identity.md). Hourly keying is what
+// (plans/done/2026_09_09-sweep-top-volume-identity.md). Hourly keying is what
 // buildHistoricalAdmission already does for --universe prefilter, and the
 // two modes must agree or a sweep cannot compare across them.
 //

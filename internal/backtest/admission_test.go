@@ -68,7 +68,7 @@ func TestScheduleSHA256IsCanonical(t *testing.T) {
 // independently written stream, not against a value this package produced.
 // The layout is a contract with the sweep logs: the prefilter schedule hashes
 // recorded in plans/done/*-log.md name schedules that must still hash the same
-// way, and commit 2 of plans/2026_09_09-sweep-top-volume-identity.md widened
+// way, and commit 2 of plans/done/2026_09_09-sweep-top-volume-identity.md widened
 // this function to serve both universe modes without changing what it writes.
 func TestScheduleSHA256ByteLayoutIsFrozen(t *testing.T) {
 	const first = int64(1786597200)

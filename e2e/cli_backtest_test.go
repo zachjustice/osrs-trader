@@ -815,7 +815,7 @@ func TestBacktestJSONPeriodAndReconciliation(t *testing.T) {
 // Keyed on the exact cycle start, the candidate schedule moved with the
 // horizon -- the parameter the sweep varies -- and six arms over one real span
 // produced three different universes
-// (plans/2026_09_09-sweep-top-volume-identity.md). Both pins must be supplied:
+// (plans/done/2026_09_09-sweep-top-volume-identity.md). Both pins must be supplied:
 // unpinned, the epoch range falls back to the decision grid, which legitimately
 // differs between the arms.
 func TestBacktestDBUniverseIdentityIsHorizonIndependent(t *testing.T) {

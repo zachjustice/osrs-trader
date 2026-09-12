@@ -2,9 +2,149 @@
 
 ## Status
 
-COMMIT 1 DONE (2026-09-10). COMMIT 2 DONE (2026-09-10), with one validation
-step outstanding — see below. Commit 3 NOT STARTED.
-Found by code review of `2ed544c` on 2026-09-09.
+DONE (2026-09-11). Commits 1, 2 and 3 are landed, the sweep confirmation the
+plan called its own point has run and PASSED, and commits 1 and 2 have been
+code-reviewed. Found by code review of `2ed544c` on 2026-09-09.
+
+### The sweep confirmation — the plan's own point
+
+`verifyHorizonMatrix` now PASSES on the top-volume arm, which is the one thing
+no unit test can demonstrate and the reason this plan exists. `summary.json`
+and `summary.md` were written.
+
+Run on 2026-09-11 at commit `a8cf194`, `--universe top-volume`, top-n 200,
+4 workers, both spans, with the driver's grid temporarily reduced to
+`{2.5, 3}` (4 cells per span, 8 cells). The reduction was local and is not
+committed.
+
+| span | H | S | cycles | universe_size | universe sha256 |
+|---|---|---|---|---|---|
+| span-1 | 2.5 | 2.5 | 91 | 256 | `f4f5f419b2ccabdf…` |
+| span-1 | 2.5 | 3 | 91 | 256 | `f4f5f419b2ccabdf…` |
+| span-1 | 3 | 2.5 | 76 | 256 | `f4f5f419b2ccabdf…` |
+| span-1 | 3 | 3 | 76 | 256 | `f4f5f419b2ccabdf…` |
+| span-2 | 2.5 | 2.5 | 91 | 248 | `5c3b0e480c90d151…` |
+| span-2 | 2.5 | 3 | 91 | 248 | `5c3b0e480c90d151…` |
+| span-2 | 3 | 2.5 | 76 | 248 | `5c3b0e480c90d151…` |
+| span-2 | 3 | 3 | 76 | 248 | `5c3b0e480c90d151…` |
+
+One universe per span, byte-identical across every arm of that span, with
+`Cycles` still differing with H exactly as it legitimately should. span-1's
+256 matches the universe size commit 1 measured over the same span at the
+same top-n. Nothing from the run is committed.
+
+The whole 8-cell run took 211s — 82s to 126s per cell. That does not match the
+two earlier attempts, which reported no cell finishing in 50 to 75 minutes at
+H=0.25 and H=1.5. Commit 3 accounts for part of it and not for most of it: on
+this store the schedule build a sweep cell does (227 epochs) cost about 42s
+before commit 3 and about 2s after, so a whole cell should have been minutes
+even then. The likeliest remaining difference is environmental and is NOT
+confirmed: this run used a static snapshot copy of `market.db` in an isolated
+worktree, while the earlier attempts read the live store that `flip collect`
+writes every five minutes. Anyone re-running a sweep should copy the store
+first.
+
+### Commit 3 — one-pass schedule build
+
+`store.TopItemsByVolume` is replaced by `store.ScanBucketVolumes`, which
+streams `five_minute` rows in the table's own `(ts, item_id)` clustered order,
+and `topVolumeWindow` in `internal/backtest/db.go` slides a 24h accumulator
+across that single pass, emitting each hourly epoch's top-N as the scan
+crosses it. `TopItemsByVolume` had no other callers.
+
+Verification:
+
+- The strict no-op the plan demanded: one full
+  `backtest --source db --universe top-volume --json` over the operator's
+  351 MB `market.db` (17,259,872 rows), before (`b12afd3`) and after, against
+  a static snapshot of the store so a live collector write could not be
+  mistaken for a behaviour change. The two reports are IDENTICAL byte for
+  byte — not merely equal apart from timing; the report carries no wall-clock
+  field. 3459 cycles, `universe_size` 103,
+  `universe_sha256 6bfd2e6483ae999b…`.
+- Direct equivalence against the replaced SQL on real data, over 866 hourly
+  epochs of that same store at top-n 75: every epoch's ordered ID list is
+  identical to what the per-epoch `GROUP BY` returned. This was a throwaway
+  measurement, not a committed test; the committed test is
+  `TestTopVolumeScheduleMatchesPerEpochSQL`, which keeps that SQL verbatim as
+  its oracle and seeds a store built to hit the four places the two forms
+  could diverge — the vol-DESC/item_id-ASC tie-break, a window clamped by
+  `firstTS`, an item whose buckets are all zero-volume, and each window edge
+  separately.
+- `TestScanBucketVolumes` pins what the caller cannot check for itself:
+  ascending `(ts, item_id)`, both range ends inclusive, both volume columns
+  summed, and the callback's error returned verbatim.
+- `go vet ./...`, `go test ./internal/...` and the full `e2e` module pass.
+
+Cost, measured in one process against the same store so ambient load hit both
+forms equally, over the 866 epochs a default full-store replay builds:
+
+| form | wall |
+|---|---|
+| one `GROUP BY` per epoch (before) | 159.3s (0.184s per query) |
+| one scan + a Go sliding window (after) | 5.8s |
+
+The plan's "about 6 seconds" for the one-pass form is right. Its "about 257
+seconds" describes the PRE-commit-1 per-cycle form, which no longer existed by
+the time commit 3 landed; against commit 3's actual predecessor the saving is
+153.5s, because hourly keying had already cut the epoch count without cutting
+the per-epoch cost. The per-query figure the plan quotes (0.079s) is low for
+this store by more than a factor of two: 866 windowed `GROUP BY`s average
+0.184s each.
+
+The two full-store replays above corroborate that independently: 674.1s before
+and 517.9s after, a 156.2s wall difference against a 153.5s predicted SQL
+saving.
+
+The first version of this commit was wrong by one character and the
+equivalence test caught it: `topVolumeWindow.evictBefore` evicted on
+`TS <= lo`, but the window it reproduces is `ts BETWEEN lo AND epoch-1`, whose
+LEFT edge is inclusive. The two window edges are deliberately asymmetric, the
+seed puts a bucket on each of them, and `evictBefore`'s doc comment now says
+so rather than saying "older than lo" and leaving the reader to guess which
+way the boundary falls.
+
+### Commits 1 and 2 — code review
+
+Reviewed 2026-09-11. No defects found; three claims were re-derived rather
+than accepted, and one test was strengthened.
+
+- **No fixture re-baseline, confirmed end to end rather than by argument.**
+  `git diff 7cefb99..HEAD` touches no `testdata` file. The recorded reason
+  holds for `replay_core_parity.json`: both of its consumers
+  (`TestReplayCore`, `TestReplayPortfolioReconcilesToResult`) call `replay` /
+  `replayWithStartPortfolio` with a caller-stated item slice and no store, so
+  there is no schedule for the keying to change. The reason recorded for the
+  e2e store was weaker than it read — "every epoch's top-N is the full set" is
+  true about the CUT (52 distinct seeded items against a default top-n 75, so
+  nothing is ever cut) but not about PRESENCE, which the two keyings could in
+  principle move for an item near a window edge. So it was measured instead:
+  `backtest --source db --universe top-volume --json` over the e2e seed at
+  `7cefb99` and at this branch's tip differ in exactly one thing, the added
+  `universe_sha256` key. The fixtures genuinely cannot see this change.
+- **`TestTopVolumeScheduleIsIndependentOfHorizon` is not vacuous.** Its own
+  turnover assertion (`fine[startTS]` differs from `fine[lastDecisionTS]`)
+  runs and passes, so the seeded ranking really does move inside the pinned
+  span. The "81 entries against 7" claim re-derives: over
+  `[firstTS+30h, firstTS+50h]` the old exact-cycle keying gives 20/0.25 + 1 =
+  81 entries at H=0.25 and 20/3 floor + 1 = 7 at H=3.
+- **The hash byte layout does not depend on the operator's config.** The
+  handoff's worry was that the committed test would rot when `config.yaml`
+  changes. It cannot: `TestScheduleSHA256ByteLayoutIsFrozen` hashes a byte
+  stream the test writes by hand and reads neither the store nor the config.
+  The one-time reproduction of span-1's recorded
+  `805e4e2759…` — which does depend on that sweep's `blacklist_ids: []`, since
+  the operator config is one of the schedule's inputs — was a throwaway, and
+  the precondition is recorded under "Commit 2 — the proof" below. That split
+  is the right one: pinning a real store's hash in the committed suite would
+  make `go test ./internal/...` depend on a 351 MB file.
+- The `"fixed top-volume universe: %d items"` line commit 2 was asked to fix
+  is fixed; the sweep report above is what it now prints.
+- Strengthened: `TestBacktestDBUniverseIdentityIsHorizonIndependent` asserted
+  that two tiers report the same universe without ever asserting that the two
+  tiers DIFFER. It now requires their cycle counts to differ before comparing
+  anything, so a change that collapsed both arms onto one grid fails loudly
+  instead of passing while measuring nothing.
 
 ### Commit 2 — the proof
 
@@ -62,22 +202,17 @@ Verification:
   `--item-ids` path is asserted to omit the field.
 - `go vet ./...`, `go test ./internal/...` and the full `e2e` module pass.
 
-OUTSTANDING: "run the sweep once on real data with a reduced grid and confirm
-the top-volume control arm now PASSES its comparability check" did NOT
-complete. Two attempts against `data/market.db`, both one span (span-1) with
-the driver temporarily reduced: `{0.25, 3}` ran ~75 minutes without finishing
-either H=0.25 cell, and `{1.5, 3}` ran ~50 minutes without finishing either
-H=1.5 cell. The driver was restored unmodified and nothing from those runs is
-committed.
-
-The per-epoch schedule SQL is NOT the cause, measured rather than assumed: one
-`TopItemsByVolume` query over a 24h window on this store is 0.34s wall
-including process start, so 227 epochs is about 77 seconds of a cell. The cost
-is in the replay itself. Note the 90s/cell in the horizon-matrix log is not a
-comparable baseline — that control ran at `60b4dd36`, before per-cycle
-selection, the persistent portfolio and sequential buy-then-sell. Anyone
-picking this up should either budget hours for the confirmation or land commit
-3 first.
+The validation step recorded here as OUTSTANDING — "run the sweep once on real
+data with a reduced grid and confirm the top-volume control arm now PASSES its
+comparability check" — has since been done; see "The sweep confirmation" at the
+top of this Status. Two attempts from this commit's own session did not
+complete: `{0.25, 3}` ran ~75 minutes without finishing either H=0.25 cell, and
+`{1.5, 3}` ran ~50 minutes without finishing either H=1.5 cell. Nothing from
+those runs was committed, and the run that did complete finished all eight
+cells of a `{2.5, 3}` grid in 211 seconds, so those timings are not explained
+by cell cost. Note the 90s/cell in the horizon-matrix log is not a comparable
+baseline either — that control ran at `60b4dd36`, before per-cycle selection,
+the persistent portfolio and sequential buy-then-sell.
 
 ### Commit 1 — H-independent schedule
 

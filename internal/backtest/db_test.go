@@ -98,7 +98,7 @@ func TestRunDBCoverageTooShort(t *testing.T) {
 // trailing lookback window reaches that bucket must rank it in.
 //
 // The keying moved from the exact cycle start to the hourly epoch
-// (plans/2026_09_09-sweep-top-volume-identity.md), so these timestamps are
+// (plans/done/2026_09_09-sweep-top-volume-identity.md), so these timestamps are
 // hour-aligned and the exclusive right edge is now [lo, epoch-1]. The
 // property being asserted is unchanged.
 //
@@ -211,7 +211,7 @@ func topItemsByVolumeSQL(t *testing.T, db *sql.DB, startTS, endTS int64, n int) 
 }
 
 // TestTopVolumeScheduleMatchesPerEpochSQL pins the one thing commit 3 of
-// plans/2026_09_09-sweep-top-volume-identity.md is allowed to be: a strict
+// plans/done/2026_09_09-sweep-top-volume-identity.md is allowed to be: a strict
 // no-op. buildTopVolumeSchedule now slides one ascending scan across the
 // epochs instead of running a GROUP BY per epoch, and the schedule, the
 // union and the identity hash must all be indistinguishable from what the
@@ -377,7 +377,7 @@ func containsID(ids []int64, want int64) bool {
 // sweep's comparability check rests on: over one pinned span, every arm must
 // be OFFERED the same items, whatever cfg.HorizonHours is. Keyed on the exact
 // cycle start, six arms over the sweep's own span produced three different
-// universes (plans/2026_09_09-sweep-top-volume-identity.md); keyed on the
+// universes (plans/done/2026_09_09-sweep-top-volume-identity.md); keyed on the
 // hourly epoch they produce one.
 //
 // It walks the same three steps runDBWithStart does -- buildDecisionGrid,
