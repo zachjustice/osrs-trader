@@ -88,6 +88,9 @@ const maxConcurrentHashes = 4
 
 var hashSlots = make(chan struct{}, maxConcurrentHashes)
 
+// readRandom is a test seam for failure to obtain a password salt.
+var readRandom = rand.Read
+
 // argon2IDKey is a test seam for structurally observing the work schedule.
 var argon2IDKey = argon2.IDKey
 
@@ -133,8 +136,8 @@ func hashPasswordWithProfile(password []byte, profileIndex int) (EncodedHash, er
 
 	p := passwordProfiles[profileIndex].params
 	salt := make([]byte, p.SaltLength)
-	if _, err := rand.Read(salt); err != nil {
-		return "", fmt.Errorf("auth: generate salt: %w", err)
+	if _, err := readRandom(salt); err != nil {
+		return "", &PasswordSaltError{}
 	}
 	key := runArgon2ID(password, salt, p)
 	return encode(p, salt, key), nil
