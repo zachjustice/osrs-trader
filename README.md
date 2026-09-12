@@ -44,6 +44,10 @@ bin/flip calibrate-fill
 go run ./cmd/profile "Nature rune"
 go run ./cmd/misses
 
+# Create this journal's one initial administrator (setup, run once).
+printf '%s' "$PASSWORD" | bin/flip accounts bootstrap \
+    --email operator@example.com --display-name Operator --password-stdin
+
 # Build, develop, lint, or preview the web trade log.
 (cd web && npm install && npm run build)
 (cd web && npm run dev)

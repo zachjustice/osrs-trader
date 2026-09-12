@@ -1,9 +1,9 @@
 // Package auth is the identity and credential foundation the account work
 // in plans/userlogin/ builds on: typed identity/error concepts and Argon2id
 // password hashing, with no CLI command, repository write path, or HTTP
-// surface of its own yet (those are built on top of this package by the
-// tickets that need them; see plans/userlogin/contracts/schema.md step 01
-// and plans/userlogin/README.md).
+// surface of its own (those are built on top of this package by the tickets
+// that need them; see plans/userlogin/contracts/schema.md step 01 and
+// plans/userlogin/README.md).
 //
 // This package is deliberately isolated from internal/store's rebuildable
 // market.db and from the scoring/evaluate code: it knows nothing about
@@ -11,9 +11,9 @@
 // password is proven. It also does not touch internal/journal or any
 // database handle directly -- its functions and package-level types are
 // database-independent, so they can be tested (and reasoned about) without
-// a database at all. The repository layer that composes these primitives
-// transactionally against journal.db's users/password_credentials tables
-// is a later, separately testable increment.
+// a database at all. internal/accounts is the separately testable layer
+// that composes these primitives transactionally against journal.db's
+// users/password_credentials tables.
 package auth
 
 import "github.com/google/uuid"

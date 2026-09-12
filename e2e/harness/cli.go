@@ -2,7 +2,9 @@ package harness
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -160,7 +162,29 @@ func formatNow(now float64) string {
 // to the wiki or cares about wall-clock-derived output.
 func (w *Workdir) Run(t *testing.T, apiBase string, now float64, args ...string) Result {
 	t.Helper()
-	env := w.Env(apiBase, now)
+	return w.RunStdin(t, nil, apiBase, now, args...)
+}
+
+// RunStdin is Run with standard input attached to stdin's bytes (nil means
+// no input at all, i.e. an immediately-closed pipe -- not the developer's
+// terminal, which would hang the suite).
+//
+// This is the seam for a command that must NOT take a value on the command
+// line: `flip accounts bootstrap` reads its password from standard input
+// precisely so it never reaches argv, and a harness that could only pass
+// arguments would have had to defeat that property to test it.
+func (w *Workdir) RunStdin(t *testing.T, stdin []byte, apiBase string, now float64, args ...string) Result {
+	t.Helper()
+	cmd, stdout, stderr := w.command(t, apiBase, now, args...)
+	cmd.Stdin = bytes.NewReader(stdin)
+	return result(t, cmd, cmd.Run(), stdout, stderr)
+}
+
+// command builds the exec.Cmd one invocation runs, with cwd and env already
+// pointed at this workdir's sandbox and its output captured. Callers attach
+// standard input and then either Run (RunStdin) or Start (StartStdinPipe) it.
+func (w *Workdir) command(t *testing.T, apiBase string, now float64, args ...string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
+	t.Helper()
 	bin := flipBin()
 	if len(bin) == 0 {
 		t.Fatalf("FLIP_BIN resolved to an empty command")
@@ -168,19 +192,24 @@ func (w *Workdir) Run(t *testing.T, apiBase string, now float64, args ...string)
 	fullArgs := append(append([]string{}, bin[1:]...), args...)
 	cmd := exec.Command(bin[0], fullArgs...)
 	cmd.Dir = w.Dir
-	cmd.Env = env
+	cmd.Env = w.Env(apiBase, now)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	return cmd, &stdout, &stderr
+}
 
-	err := cmd.Run()
+// result turns a finished exec.Cmd into a Result, failing the test on any
+// failure that isn't the process exiting nonzero.
+func result(t *testing.T, cmd *exec.Cmd, err error, stdout, stderr *bytes.Buffer) Result {
+	t.Helper()
 	exitCode := 0
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			exitCode = exitErr.ExitCode()
 		} else {
-			t.Fatalf("exec %v: %v (stderr: %s)", fullArgs, err, stderr.String())
+			t.Fatalf("exec %v: %v (stderr: %s)", cmd.Args, err, stderr.String())
 		}
 	}
 	// Strip styling before handing output to assertions. Even with
@@ -192,6 +221,84 @@ func (w *Workdir) Run(t *testing.T, apiBase string, now float64, args ...string)
 		Stderr:   StripANSI(stderr.String()),
 		ExitCode: exitCode,
 	}
+}
+
+// Process is a flip invocation that is still running, with its standard
+// input still open. It exists for the two things a finished process cannot
+// show: what the OS process listing says about the live command line, and
+// what happens when several invocations are released onto the same database
+// at once.
+type Process struct {
+	// PID is the live process id, for inspecting the OS process listing.
+	PID int
+
+	t      *testing.T
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout *bytes.Buffer
+	stderr *bytes.Buffer
+}
+
+// StartStdinPipe starts flip with a writable standard input and returns
+// before it finishes. A command that reads standard input to end-of-input
+// blocks until CloseStdin, which is what makes it observable while alive --
+// and what lets a test line several invocations up and release them together.
+func (w *Workdir) StartStdinPipe(t *testing.T, apiBase string, now float64, args ...string) *Process {
+	t.Helper()
+	cmd, stdout, stderr := w.command(t, apiBase, now, args...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("stdin pipe: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start %v: %v", cmd.Args, err)
+	}
+	p := &Process{PID: cmd.Process.Pid, t: t, cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}
+	t.Cleanup(func() {
+		stdin.Close()
+		_ = cmd.Wait()
+	})
+	return p
+}
+
+// Write sends bytes to the running process's standard input WITHOUT closing
+// it, so a process reading to end-of-input stays blocked.
+func (p *Process) Write(b []byte) {
+	p.t.Helper()
+	if _, err := p.stdin.Write(b); err != nil {
+		p.t.Fatalf("write stdin: %v", err)
+	}
+}
+
+// CloseStdin closes standard input, releasing a command that is reading to
+// end-of-input.
+func (p *Process) CloseStdin() {
+	p.t.Helper()
+	if err := p.stdin.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+		p.t.Fatalf("close stdin: %v", err)
+	}
+}
+
+// Wait blocks until the process exits and returns what it produced. The
+// t.Cleanup StartStdinPipe registered makes a second Wait harmless.
+func (p *Process) Wait() Result {
+	p.t.Helper()
+	return result(p.t, p.cmd, p.cmd.Wait(), p.stdout, p.stderr)
+}
+
+// ProcessArgs returns what the operating system's process listing reports as
+// pid's command line, or "" once the process has exited. This is how a test
+// proves a secret is absent from argv as the KERNEL sees it, rather than
+// merely absent from the arguments the harness itself passed.
+func ProcessArgs(t *testing.T, pid int) string {
+	t.Helper()
+	out, err := exec.Command("ps", "-o", "args=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		// A process that has already exited is a `ps` failure, not a test
+		// failure -- the caller decides whether it needed a sample.
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // RunTimed is Run but also returns how long the invocation took -- useful

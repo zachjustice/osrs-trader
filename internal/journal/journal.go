@@ -75,6 +75,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -114,9 +115,9 @@ import (
 // new tables only, in preparation for the account-scoped ownership columns
 // a later migration adds to them (see plans/userlogin/contracts/schema.md
 // step 02). internal/auth owns the password-hashing and identity-typing
-// code that operates on these tables' values, but not yet any read/write
-// path against them -- that lands with the repository layer that composes
-// it transactionally.
+// code that operates on these tables' values; internal/accounts owns the
+// transactional write paths against them (today, the controlled bootstrap
+// of the first administrator).
 const SchemaVersion = 7
 
 const schema = `
@@ -310,12 +311,33 @@ type Journal struct {
 	db          *sql.DB
 }
 
+// journalFileMode is the mode a journal.db this package CREATES is born
+// with. Since v7 this file holds password_credentials.password_hash, so the
+// default 0666&^umask (0644 on a typical machine) would leave an operator's
+// credential readable by every account on the host. SQLite derives the
+// -wal and -shm files' mode from the main database file's, so setting it
+// once here covers all three.
+const journalFileMode fs.FileMode = 0o600
+
 // Open opens (creating if absent) a journal.db at journalPath, applies this
 // package's schema, and runs the connect-time migration/version check. The
 // caller must Close it.
 func Open(journalPath string) (*Journal, error) {
 	if err := os.MkdirAll(filepath.Dir(journalPath), 0o755); err != nil {
 		return nil, fmt.Errorf("journal: mkdir %s: %w", filepath.Dir(journalPath), err)
+	}
+	// Claim the file before the driver can, so a journal this process brings
+	// into existence is private from its first byte rather than after a
+	// window in which it was readable. O_EXCL, and an EXIST that is not an
+	// error, are what keep this to creation only: an operator's existing
+	// journal.db keeps whatever mode they gave it -- silently re-permissioning
+	// a file this package did not create is not this function's call to make.
+	if f, err := os.OpenFile(journalPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, journalFileMode); err == nil {
+		if err := f.Close(); err != nil {
+			return nil, fmt.Errorf("journal: create %s: %w", journalPath, err)
+		}
+	} else if !errors.Is(err, fs.ErrExist) {
+		return nil, fmt.Errorf("journal: create %s: %w", journalPath, err)
 	}
 
 	// modernc.org/sqlite accepts the bare filesystem path (optionally
@@ -334,11 +356,61 @@ func Open(journalPath string) (*Journal, error) {
 	}
 
 	j := &Journal{JournalPath: journalPath, db: db}
-	if err := j.migrate(); err != nil {
+	if err := j.migrateWaitingOutContention(); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return j, nil
+}
+
+// openBusyTimeout and openBusyRetryDelay bound how long Open waits out
+// another process opening this same journal at the same moment.
+//
+// The DSN's _busy_timeout covers statements SQLite retries through its busy
+// handler, but NOT the DSN's own `PRAGMA journal_mode=WAL`: converting a
+// brand-new database to WAL needs an exclusive lock, and a contended attempt
+// is answered with SQLITE_BUSY straight away rather than waited out. That
+// makes the very first physical connection -- the one Conn() opens inside
+// migrate() -- the one place in this package a busy timeout does not protect.
+//
+// Independent `flip` processes do open this file at the same moment; several
+// concurrent `flip accounts bootstrap` invocations racing to create a fresh
+// journal is the case that found this. Waiting the contention out here is
+// what keeps that race resolvable by the bootstrap transaction (where one
+// contender wins and the rest are told the journal is already bootstrapped)
+// instead of surfacing a raw driver lock error to an operator.
+const (
+	openBusyTimeout    = 5 * time.Second
+	openBusyRetryDelay = 25 * time.Millisecond
+)
+
+func (j *Journal) migrateWaitingOutContention() error {
+	deadline := time.Now().Add(openBusyTimeout)
+	for {
+		err := j.migrate()
+		if err == nil || !busyError(err) || !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(openBusyRetryDelay)
+	}
+}
+
+// busyError reports whether err is SQLite saying another connection holds a
+// lock, read from the driver's numeric result code rather than by matching on
+// message text. The interface is declared here rather than importing the
+// driver package so this code stays driver-agnostic; SQLITE_BUSY (5) and
+// SQLITE_LOCKED (6) are the primary codes every extended variant is built
+// from.
+func busyError(err error) bool {
+	var coded interface{ Code() int }
+	if !errors.As(err, &coded) {
+		return false
+	}
+	switch coded.Code() & 0xFF {
+	case 5, 6:
+		return true
+	}
+	return false
 }
 
 func (j *Journal) migrate() error {

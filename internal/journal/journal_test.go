@@ -4,6 +4,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -2116,4 +2119,142 @@ func TestAllUsersNeverReturnsCredentialFields(t *testing.T) {
 	if strings.Contains(string(b), "SENTINEL") {
 		t.Fatalf("AllUsers leaked credential material: %s", b)
 	}
+}
+
+// -- concurrent Open (openBusyTimeout / busyError) -------------------------
+
+// TestConcurrentOpenOnAFreshJournalAllSucceed covers what
+// migrateWaitingOutContention exists for: the DSN's _busy_timeout does not
+// cover its own `PRAGMA journal_mode=WAL`, so several openers racing to
+// CREATE this file used to get a raw SQLITE_BUSY from the very first physical
+// connection. Every opener must instead end up with a usable, fully migrated
+// journal.
+func TestConcurrentOpenOnAFreshJournalAllSucceed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+
+	const openers = 8
+	var start sync.WaitGroup
+	start.Add(1)
+	var done sync.WaitGroup
+	errs := make([]error, openers)
+	versions := make([]int, openers)
+	for i := range openers {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			start.Wait()
+			j, err := Open(path)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			defer j.Close()
+			errs[i] = j.db.QueryRow("PRAGMA user_version").Scan(&versions[i])
+		}()
+	}
+	start.Done()
+	done.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("opener %d: %v", i, err)
+			continue
+		}
+		if versions[i] != SchemaVersion {
+			t.Errorf("opener %d saw user_version %d, want %d", i, versions[i], SchemaVersion)
+		}
+	}
+}
+
+// TestBusyErrorClassifiesOnlyLockCodes pins the numeric classification
+// migrateWaitingOutContention retries on. Reading the driver's result code
+// rather than its message text is the point: a schema-version refusal or a
+// constraint failure must never be mistaken for contention and retried.
+func TestBusyErrorClassifiesOnlyLockCodes(t *testing.T) {
+	cases := map[string]struct {
+		err  error
+		want bool
+	}{
+		"SQLITE_BUSY":                  {codedError{code: 5}, true},
+		"SQLITE_LOCKED":                {codedError{code: 6}, true},
+		"SQLITE_BUSY_SNAPSHOT":         {codedError{code: 5 | 2<<8}, true},
+		"SQLITE_CONSTRAINT":            {codedError{code: 19}, false},
+		"SQLITE_ERROR":                 {codedError{code: 1}, false},
+		"wrapped SQLITE_BUSY":          {fmt.Errorf("journal: apply schema: %w", codedError{code: 5}), true},
+		"uncoded error":                {errors.New("database is locked"), false},
+		"schema version refusal":       {&SchemaVersionError{StoredVersion: SchemaVersion + 1}, false},
+		"doubly wrapped SQLITE_LOCKED": {fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", codedError{code: 6})), true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := busyError(tc.err); got != tc.want {
+				t.Errorf("busyError(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+// codedError mimics the driver's error shape (an Error() plus a numeric
+// Code()) without importing modernc.org/sqlite, matching how busyError
+// itself refuses to depend on the concrete driver type.
+type codedError struct{ code int }
+
+func (e codedError) Error() string { return fmt.Sprintf("sqlite error %d", e.code) }
+func (e codedError) Code() int     { return e.code }
+
+// TestOpenCreatesAPrivateJournalAndLeavesAnExistingModeAlone covers both
+// halves of journalFileMode's rule. Since v7 journal.db holds
+// password_credentials.password_hash, so a file this package brings into
+// existence must not be world-readable -- but an operator's existing
+// journal.db is theirs, and silently re-permissioning it is not Open's call.
+func TestOpenCreatesAPrivateJournalAndLeavesAnExistingModeAlone(t *testing.T) {
+	t.Run("a created journal is private", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "journal.db")
+		j, err := Open(path)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer j.Close()
+
+		// The -wal and -shm files carry the credential's bytes too: SQLite
+		// derives their mode from the main database file, and this asserts
+		// that it actually did.
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			info, err := os.Stat(path + suffix)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				t.Fatalf("stat %s: %v", path+suffix, err)
+			}
+			if got := info.Mode().Perm(); got != journalFileMode {
+				t.Errorf("%s mode = %04o, want %04o", path+suffix, got, journalFileMode)
+			}
+		}
+	})
+
+	t.Run("an existing journal keeps its own mode", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "journal.db")
+		first, err := Open(path)
+		if err != nil {
+			t.Fatalf("first Open: %v", err)
+		}
+		first.Close()
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+
+		second, err := Open(path)
+		if err != nil {
+			t.Fatalf("second Open: %v", err)
+		}
+		defer second.Close()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if got := info.Mode().Perm(); got != 0o644 {
+			t.Errorf("mode = %04o, want the operator's own 0644 untouched", got)
+		}
+	})
 }

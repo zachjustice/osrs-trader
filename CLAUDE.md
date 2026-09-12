@@ -32,6 +32,8 @@ bin/flip collect --status
 bin/flip grade
 bin/flip backtest --source db --universe prefilter
 bin/flip web
+printf '%s' "$PASSWORD" | bin/flip accounts bootstrap \
+    --email operator@example.com --display-name Operator --password-stdin
 ```
 
 Never run `go build ./...` at the repository root: it would write a `flip`

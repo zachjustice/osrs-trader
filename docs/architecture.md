@@ -15,6 +15,11 @@ for domain terms.
   primitives.
 - `internal/evaluate` owns prefiltering, quotes, checks, sizing, and allocation.
 - `internal/taxes` is the single implementation of GE tax data and arithmetic.
+- `internal/auth` owns identity typing, email normalization, and Argon2id
+  password hashing, with no database handle of its own.
+- `internal/accounts` owns the transactional account-identity write paths
+  against `journal.db`, composing `internal/auth`'s primitives with the
+  identity tables.
 - `internal/journal` owns the durable `data/journal.db` run and suggestion
   record.
 - `internal/grade` grades journaled suggestions against market observations.
@@ -28,9 +33,10 @@ for domain terms.
 `data/market.db` is a cache with one market-observation responsibility and can
 be rebuilt by collection. `data/journal.db` is the operator record and must
 not be treated as disposable. It contains runs, suggestions, operator
-decisions, imported offer snapshots, overrides, and append-only offer
-observations. Trade-log code uses the journal path, never the market-cache
-path.
+decisions, imported offer snapshots, overrides, append-only offer
+observations, and the account identity, credential, security-event, and
+bootstrap-state tables. Trade-log code uses the journal path, never the
+market-cache path.
 
 The RuneLite plugin writes a compact offer-history file and a durable
 observation outbox. `flip web` imports the former and records the latter in
