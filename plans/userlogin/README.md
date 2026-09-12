@@ -25,15 +25,18 @@ Old file/schema readers belong only in the migration tooling. Fresh installation
 ## Execution and completion rules
 
 Read `AGENTS.md`, `docs/model.md`, the relevant ADRs, this file,
-`plans/userlogin/contracts/schema.md`, and the selected plan before
-implementation. Read `contracts/api.md` for HTTP work. Paths in these documents
-are repository-relative and remain valid after plans move.
+`plans/userlogin/contracts/schema.md`, and the selected GitHub issue before
+implementation. Read `contracts/api.md` for HTTP work. This README and the
+contracts are reference material; GitHub Issues are the authoritative task and
+feature-specification surface (see `docs/agents/issue-tracker.md`).
 
-Only numbered `YYYY_MM_DD-NN-name.md` files are tasks. This README and `contracts/` are reference material. Select the lowest numbered unfinished feature whose dependencies are COMPLETE, looking in both `plans/userlogin/` and `plans/done/`. Dependencies mean independently testable increments, not independent implementation order. Do not implement a later plan to make an earlier plan's tests pass.
-
-Each numbered file is one `code-afk.sh` task. Keep the plan and contracts as the current design; record execution evidence in a companion `-log.md`. If work spans iterations, set IN PROGRESS. After acceptance passes, set COMPLETE, move the plan and log to `plans/done/` with the same basenames, and commit the feature. Leave the contracts here. Resolve prerequisites by filename in either location.
-
-Prefer the exact-file command printed in each plan. The script defaults to Claude and does not switch models per document: every command therefore explicitly selects Codex, model, and effort. A directory invocation uses one model/effort for the entire invocation. Running a file that has already moved will fail path validation; select the next plan. One iteration is a starting execution budget, not a duration estimate or completion guarantee.
+The sequence table below is an architecture map, not a list of local task
+files. A row can be split into smaller independently reviewable issues; follow
+the selected issue's stated scope, dependencies, and acceptance criteria rather
+than implementing the whole row. Do not implement a later feature to make an
+earlier feature's tests pass. Record durable dependency, security, and
+performance evidence in the implementation or another repository artifact
+named by the issue, and commit only after its acceptance checks pass.
 
 Use `gpt-6-astra` for this security-sensitive migration, with `high` for integration work, `xhigh` for ownership/token/scoring/lifecycle changes, and `medium` for bounded preferences work. These are engineering recommendations. [Codex documents the model ID](https://learn.chatgpt.com/docs/models); [the model documentation lists supported effort values](https://developers.openai.com/api/docs/models/gpt-6-astra). Access depends on the executing account; if unavailable, record the failure rather than silently choosing another model.
 

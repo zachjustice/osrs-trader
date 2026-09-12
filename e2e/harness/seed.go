@@ -170,13 +170,15 @@ func LoadMarketJSONL(t *testing.T, path string) []FiveMinuteRow {
 // time -- the twin of expected_hold_h); v5 added decisions.decision_id
 // (nullable, the caller-supplied idempotency key -- see
 // InsertDecisionRecorded); v6 added ge_offer_observations and its per-offer
-// reconstruction index -- see internal/journal's migrate() doc comment and
-// package doc comment for what each is. Migrated columns appear inline
-// here: this seeds an already-current database, so it never runs the gated
-// ALTER path the real journal takes to reach the same shape. This helper is
-// current-schema only; genuine pre-current fixtures for migration testing live
-// in internal/journal/journal_test.go, built independently so that test
-// isn't tautological.
+// reconstruction index; v7 added the identity/bootstrap tables (users,
+// password_credentials, security_events, bootstrap_state -- see
+// plans/userlogin/contracts/schema.md step 01). See internal/journal's
+// migrate() doc comment and package doc comment for what each is. Migrated
+// columns appear inline here: this seeds an already-current database, so it
+// never runs the gated ALTER path the real journal takes to reach the same
+// shape. This helper is current-schema only; genuine pre-current fixtures
+// for migration testing live in internal/journal/journal_test.go, built
+// independently so that test isn't tautological.
 
 const journalSchema = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -264,6 +266,44 @@ CREATE TABLE IF NOT EXISTS flip_overrides (
     override    TEXT NOT NULL CHECK (override IN ('not_flip', 'force_flip')),
     updated_at  INTEGER NOT NULL
 ) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS users (
+    user_id              TEXT NOT NULL PRIMARY KEY,
+    email                TEXT NOT NULL,
+    email_key            TEXT NOT NULL UNIQUE,
+    display_name         TEXT NOT NULL,
+    status               TEXT NOT NULL CHECK (status IN ('pending', 'active', 'deactivated', 'disabled')),
+    role                 TEXT NOT NULL CHECK (role IN ('user', 'admin')),
+    email_verified_at_ms INTEGER,
+    created_at_ms        INTEGER NOT NULL,
+    updated_at_ms        INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS password_credentials (
+    user_id       TEXT NOT NULL PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+    password_hash TEXT NOT NULL,
+    changed_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS security_events (
+    event_id        TEXT NOT NULL PRIMARY KEY,
+    occurred_at_ms  INTEGER NOT NULL,
+    actor_user_id   TEXT REFERENCES users(user_id) ON DELETE SET NULL,
+    subject_user_id TEXT REFERENCES users(user_id) ON DELETE SET NULL,
+    event_type      TEXT NOT NULL,
+    outcome         TEXT NOT NULL,
+    request_id      TEXT,
+    metadata_json   TEXT NOT NULL CHECK (json_valid(metadata_json))
+);
+
+CREATE INDEX IF NOT EXISTS security_events_time
+    ON security_events (occurred_at_ms, event_id);
+
+CREATE TABLE IF NOT EXISTS bootstrap_state (
+    singleton        INTEGER PRIMARY KEY CHECK (singleton = 1),
+    completed_at_ms  INTEGER NOT NULL,
+    initial_owner_id TEXT REFERENCES users(user_id) ON DELETE SET NULL
+);
 `
 
 // Run is one journal.db `runs` row.
@@ -343,7 +383,7 @@ type FlipOverride struct {
 
 // journalSchemaVersion is journal.SchemaVersion, replicated. Bumping the
 // real one without bumping this is the drift OpenJournalDB refuses.
-const journalSchemaVersion = 6
+const journalSchemaVersion = 7
 
 // OpenJournalDB opens (creating if absent) a journal.db at path with
 // internal/journal's schema applied, foreign_keys ON (internal/journal sets this on
