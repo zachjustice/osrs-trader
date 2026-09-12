@@ -825,7 +825,7 @@ func TestBacktestDBUniverseIdentityIsHorizonIndependent(t *testing.T) {
 	)
 	rows := harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl")
 
-	armSHA := func(t *testing.T, tierMinutes int) (string, int) {
+	armSHA := func(t *testing.T, tierMinutes int) (sha string, universeSize, cycles int) {
 		t.Helper()
 		w := harness.NewWorkdir(t)
 		fw := harness.NewFakeWiki(t, "testdata/wiki")
@@ -851,11 +851,18 @@ func TestBacktestDBUniverseIdentityIsHorizonIndependent(t *testing.T) {
 		}
 		t.Logf("tier %d: step %gh, %d cycles, universe %d, sha %s",
 			tierMinutes, got.StepHours, got.Cycles, got.UniverseSize, *got.UniverseSHA256)
-		return *got.UniverseSHA256, got.UniverseSize
+		return *got.UniverseSHA256, got.UniverseSize, got.Cycles
 	}
 
-	shortSHA, shortSize := armSHA(t, 30) // 0.25h buy window
-	longSHA, longSize := armSHA(t, 120)  // 1h buy window
+	shortSHA, shortSize, shortCycles := armSHA(t, 30) // 0.25h buy window
+	longSHA, longSize, longCycles := armSHA(t, 120)   // 1h buy window
+	// Assert the arms are actually two arms first. The equality checks below
+	// are only evidence if the tiers really did produce different decision
+	// grids; if a config change ever collapsed them onto the same grid, the
+	// test would keep passing while measuring nothing.
+	if shortCycles == longCycles {
+		t.Fatalf("both tiers ran %d cycles, so the arms differ in nothing and the universe equality below proves nothing", shortCycles)
+	}
 	if shortSHA != longSHA {
 		t.Errorf("the candidate universe moved with the horizon: 30-minute tier %s, 120-minute tier %s", shortSHA, longSHA)
 	}
