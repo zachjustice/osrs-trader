@@ -75,6 +75,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -310,12 +311,33 @@ type Journal struct {
 	db          *sql.DB
 }
 
+// journalFileMode is the mode a journal.db this package CREATES is born
+// with. Since v7 this file holds password_credentials.password_hash, so the
+// default 0666&^umask (0644 on a typical machine) would leave an operator's
+// credential readable by every account on the host. SQLite derives the
+// -wal and -shm files' mode from the main database file's, so setting it
+// once here covers all three.
+const journalFileMode fs.FileMode = 0o600
+
 // Open opens (creating if absent) a journal.db at journalPath, applies this
 // package's schema, and runs the connect-time migration/version check. The
 // caller must Close it.
 func Open(journalPath string) (*Journal, error) {
 	if err := os.MkdirAll(filepath.Dir(journalPath), 0o755); err != nil {
 		return nil, fmt.Errorf("journal: mkdir %s: %w", filepath.Dir(journalPath), err)
+	}
+	// Claim the file before the driver can, so a journal this process brings
+	// into existence is private from its first byte rather than after a
+	// window in which it was readable. O_EXCL, and an EXIST that is not an
+	// error, are what keep this to creation only: an operator's existing
+	// journal.db keeps whatever mode they gave it -- silently re-permissioning
+	// a file this package did not create is not this function's call to make.
+	if f, err := os.OpenFile(journalPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, journalFileMode); err == nil {
+		if err := f.Close(); err != nil {
+			return nil, fmt.Errorf("journal: create %s: %w", journalPath, err)
+		}
+	} else if !errors.Is(err, fs.ErrExist) {
+		return nil, fmt.Errorf("journal: create %s: %w", journalPath, err)
 	}
 
 	// modernc.org/sqlite accepts the bare filesystem path (optionally
