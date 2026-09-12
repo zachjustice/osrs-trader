@@ -17,24 +17,24 @@ import (
 // verify a candidate against it. The delimiter, bound, and emptiness rules
 // are therefore pinned here, at the only level that can see the bytes.
 
-// pw is a password with no line ending and no leading/trailing space of its
-// own, so a case can append exactly the delimiter it is testing.
-const pw = "hunter2"
+// samplePassword has no line ending and no surrounding space of its own, so
+// a case can append exactly the delimiter it is testing and nothing else.
+const samplePassword = "hunter2"
 
 func TestReadPasswordFromAPipe(t *testing.T) {
 	cases := map[string]struct {
 		in   string
 		want string
 	}{
-		"no delimiter at all":                  {pw, pw},
-		"one trailing newline":                 {pw + "\n", pw},
-		"a CRLF delimiter":                     {pw + "\r\n", pw},
-		"only the last newline is a delimiter": {pw + "\n\n", pw + "\n"},
+		"no delimiter at all":                  {samplePassword, samplePassword},
+		"one trailing newline":                 {samplePassword + "\n", samplePassword},
+		"a CRLF delimiter":                     {samplePassword + "\r\n", samplePassword},
+		"only the last newline is a delimiter": {samplePassword + "\n\n", samplePassword + "\n"},
 		// A "\r" is a delimiter only when a "\n" followed it. Trimming the
 		// two independently would silently store a different password than
 		// the operator supplied.
-		"a bare trailing CR is content":               {pw + "\r", pw + "\r"},
-		"a CR before a CR before a newline keeps one": {pw + "\r\r\n", pw + "\r"},
+		"a bare trailing CR is content":               {samplePassword + "\r", samplePassword + "\r"},
+		"a CR before a CR before a newline keeps one": {samplePassword + "\r\r\n", samplePassword + "\r"},
 		// internal/auth's contract is that password bytes are used as given:
 		// surrounding spaces are content, not whitespace to tidy away.
 		"surrounding spaces survive":   {"  spaces matter  \n", "  spaces matter  "},
@@ -116,7 +116,7 @@ func TestReadPasswordRefusesAnEmptyPassword(t *testing.T) {
 // script) never sees a prompt on stderr it did not ask for.
 func TestReadPasswordDoesNotPromptOnANonTerminal(t *testing.T) {
 	var prompt bytes.Buffer
-	if _, err := readPassword(strings.NewReader(pw+"\n"), &prompt); err != nil {
+	if _, err := readPassword(strings.NewReader(samplePassword+"\n"), &prompt); err != nil {
 		t.Fatalf("readPassword: %v", err)
 	}
 	if prompt.Len() != 0 {
