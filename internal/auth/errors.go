@@ -37,6 +37,15 @@ func (e *PasswordTooLargeError) Error() string {
 	return fmt.Sprintf("auth: password is %d bytes, exceeds the %d byte bound", e.Bytes, MaxPasswordBytes)
 }
 
+// PasswordSaltError reports that the system could not obtain random bytes for
+// a new password salt. It intentionally does not expose the entropy source's
+// error text to callers.
+type PasswordSaltError struct{}
+
+func (e *PasswordSaltError) Error() string {
+	return "auth: cannot generate password salt"
+}
+
 // UnsupportedEncodingError is returned when a stored EncodedHash isn't a
 // value this package's own encode produced -- corrupted, hand-edited, or
 // from a different scheme entirely. Surfacing this as its own typed error,

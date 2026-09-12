@@ -140,6 +140,23 @@ func TestHashPasswordRejectsOversizedInput(t *testing.T) {
 	}
 }
 
+func TestHashPasswordHidesEntropySourceError(t *testing.T) {
+	orig := readRandom
+	readRandom = func([]byte) (int, error) {
+		return 0, errors.New("entropy device unavailable")
+	}
+	t.Cleanup(func() { readRandom = orig })
+
+	_, err := HashPassword([]byte("hunter2"))
+	var saltErr *PasswordSaltError
+	if !errors.As(err, &saltErr) {
+		t.Fatalf("expected *PasswordSaltError, got %T: %v", err, err)
+	}
+	if strings.Contains(err.Error(), "entropy device unavailable") {
+		t.Errorf("salt error leaked entropy-source text: %q", err)
+	}
+}
+
 func TestVerifyPasswordRejectsOversizedInput(t *testing.T) {
 	oversized := make([]byte, MaxPasswordBytes+1)
 	if _, err := VerifyPassword(oversized, nil); !errorsAsPasswordTooLarge(err) {
