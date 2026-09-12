@@ -2,8 +2,11 @@ package journal
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -1302,5 +1305,709 @@ func TestFreshSchemaCreatesObservationForeignKeyAndIndex(t *testing.T) {
 		t.Fatal("expected an orphan observation to fail its foreign key")
 	} else if !strings.Contains(strings.ToUpper(err.Error()), "FOREIGN KEY") {
 		t.Fatalf("expected foreign key error, got %v", err)
+	}
+}
+
+// -- identity/bootstrap (v7, plans/userlogin/contracts/schema.md step 01) ---
+
+// v6Schema is a hand-built, byte-faithful copy of the actual v6 shape (every
+// column ALTER TABLE has ever added, per SchemaVersion's history) -- the
+// "actual version-6 proof-of-concept fixture" the acceptance criteria call
+// for, not a resketched approximation. TestMigrationV6ToV7 seeds a database
+// with this shape, migrates it, and checks every existing row's byte values
+// survive untouched.
+const v6Schema = `
+CREATE TABLE runs (
+    run_id      INTEGER PRIMARY KEY,
+    git_sha     TEXT NOT NULL,
+    semantics   INTEGER NOT NULL,
+    config_json TEXT NOT NULL
+);
+CREATE TABLE suggestions (
+    run_id        INTEGER NOT NULL REFERENCES runs(run_id),
+    item_id       INTEGER NOT NULL,
+    name          TEXT NOT NULL,
+    buy_price     INTEGER NOT NULL,
+    sell_price    INTEGER NOT NULL,
+    qty           INTEGER NOT NULL,
+    net_unit      REAL NOT NULL,
+    e_profit      REAL NOT NULL,
+    p_buy         REAL NOT NULL,
+    p_sell        REAL NOT NULL,
+    p_buy_lcb     REAL,
+    p_sell_lcb    REAL,
+    ess_buy       REAL,
+    ess_sell      REAL,
+    q             REAL NOT NULL,
+    horizon_hours REAL NOT NULL,
+    sell_window_hours REAL,
+    expected_hold_h   REAL,
+    expected_buy_wait_h REAL,
+    PRIMARY KEY (run_id, item_id)
+) WITHOUT ROWID;
+CREATE TABLE decisions (
+    decided_at  INTEGER NOT NULL,
+    run_id      INTEGER NOT NULL REFERENCES runs(run_id),
+    item_id     INTEGER NOT NULL,
+    action      TEXT NOT NULL CHECK (action IN ('accept', 'skip')),
+    buy         INTEGER NOT NULL,
+    sell        INTEGER NOT NULL,
+    qty         INTEGER NOT NULL,
+    net_unit    REAL NOT NULL,
+    offer_uuid  TEXT,
+    decision_id TEXT
+);
+CREATE TABLE ge_offers (
+    uuid              TEXT PRIMARY KEY,
+    item_id           INTEGER NOT NULL,
+    item_name         TEXT NOT NULL,
+    is_buy            INTEGER NOT NULL,
+    price             INTEGER NOT NULL,
+    qty_filled        INTEGER NOT NULL,
+    qty_total         INTEGER NOT NULL,
+    slot              INTEGER,
+    state             TEXT NOT NULL,
+    completed_at_ms   INTEGER,
+    posted_at_ms      INTEGER,
+    imported_at       INTEGER NOT NULL,
+    spent             INTEGER
+) WITHOUT ROWID;
+CREATE TABLE flip_overrides (
+    uuid        TEXT PRIMARY KEY,
+    override    TEXT NOT NULL CHECK (override IN ('not_flip', 'force_flip')),
+    updated_at  INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE notified_fills (
+    uuid          TEXT PRIMARY KEY,
+    notified_at   INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE ge_offer_observations (
+    event_id       TEXT PRIMARY KEY,
+    offer_uuid     TEXT NOT NULL REFERENCES ge_offers(uuid),
+    offer_seq      INTEGER NOT NULL CHECK (offer_seq >= 0),
+    observed_at_ms INTEGER NOT NULL CHECK (observed_at_ms >= 0),
+    qty_filled     INTEGER NOT NULL CHECK (qty_filled >= 0),
+    spent          INTEGER,
+    state          TEXT NOT NULL,
+    kind           TEXT NOT NULL CHECK (kind IN ('posted', 'fill_change', 'snapshot', 'terminal')),
+    imported_at    INTEGER NOT NULL,
+    UNIQUE (offer_uuid, offer_seq)
+) WITHOUT ROWID;
+CREATE INDEX ge_offer_observations_offer_time
+    ON ge_offer_observations (offer_uuid, observed_at_ms, offer_seq);`
+
+var v6PersonalTables = []string{
+	"runs",
+	"suggestions",
+	"decisions",
+	"ge_offers",
+	"ge_offer_observations",
+	"flip_overrides",
+	"notified_fills",
+}
+
+// snapshotV6PersonalRows records every physical value with SQLite's quote()
+// representation. That preserves NULL, integer, real, text, and blob identity
+// without converting values through Go types during the comparison.
+func snapshotV6PersonalRows(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	snapshot := make(map[string][]string, len(v6PersonalTables))
+	for _, table := range v6PersonalTables {
+		columnRows, err := db.Query(`SELECT name FROM pragma_table_info(?) ORDER BY cid`, table)
+		if err != nil {
+			t.Fatalf("inspect %s columns: %v", table, err)
+		}
+		var columns []string
+		for columnRows.Next() {
+			var column string
+			if err := columnRows.Scan(&column); err != nil {
+				columnRows.Close()
+				t.Fatalf("scan %s column: %v", table, err)
+			}
+			columns = append(columns, column)
+		}
+		if err := columnRows.Close(); err != nil {
+			t.Fatalf("close %s column rows: %v", table, err)
+		}
+
+		quotedColumns := make([]string, len(columns))
+		for i, column := range columns {
+			quotedColumns[i] = `quote("` + strings.ReplaceAll(column, `"`, `""`) + `")`
+		}
+		quotedTable := `"` + strings.ReplaceAll(table, `"`, `""`) + `"`
+		rows, err := db.Query(`SELECT ` + strings.Join(quotedColumns, ", ") + ` FROM ` + quotedTable)
+		if err != nil {
+			t.Fatalf("snapshot %s: %v", table, err)
+		}
+		for rows.Next() {
+			values := make([]string, len(columns))
+			dest := make([]any, len(columns))
+			for i := range values {
+				dest[i] = &values[i]
+			}
+			if err := rows.Scan(dest...); err != nil {
+				rows.Close()
+				t.Fatalf("scan %s snapshot: %v", table, err)
+			}
+			encoded, err := json.Marshal(values)
+			if err != nil {
+				rows.Close()
+				t.Fatalf("encode %s snapshot: %v", table, err)
+			}
+			snapshot[table] = append(snapshot[table], string(encoded))
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatalf("close %s snapshot rows: %v", table, err)
+		}
+		sort.Strings(snapshot[table])
+	}
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatalf("encode v6 snapshot: %v", err)
+	}
+	return string(encoded)
+}
+
+type identityColumnSpec struct {
+	name     string
+	typeName string
+	notNull  int
+	primary  int
+}
+
+type identityForeignKeySpec struct {
+	table    string
+	from     string
+	to       string
+	onDelete string
+}
+
+var expectedIdentityColumns = map[string][]identityColumnSpec{
+	"users": {
+		{"user_id", "TEXT", 1, 1},
+		{"email", "TEXT", 1, 0},
+		{"email_key", "TEXT", 1, 0},
+		{"display_name", "TEXT", 1, 0},
+		{"status", "TEXT", 1, 0},
+		{"role", "TEXT", 1, 0},
+		{"email_verified_at_ms", "INTEGER", 0, 0},
+		{"created_at_ms", "INTEGER", 1, 0},
+		{"updated_at_ms", "INTEGER", 1, 0},
+	},
+	"password_credentials": {
+		{"user_id", "TEXT", 1, 1},
+		{"password_hash", "TEXT", 1, 0},
+		{"changed_at_ms", "INTEGER", 1, 0},
+	},
+	"security_events": {
+		{"event_id", "TEXT", 1, 1},
+		{"occurred_at_ms", "INTEGER", 1, 0},
+		{"actor_user_id", "TEXT", 0, 0},
+		{"subject_user_id", "TEXT", 0, 0},
+		{"event_type", "TEXT", 1, 0},
+		{"outcome", "TEXT", 1, 0},
+		{"request_id", "TEXT", 0, 0},
+		{"metadata_json", "TEXT", 1, 0},
+	},
+	"bootstrap_state": {
+		{"singleton", "INTEGER", 0, 1},
+		{"completed_at_ms", "INTEGER", 1, 0},
+		{"initial_owner_id", "TEXT", 0, 0},
+	},
+}
+
+var expectedIdentityForeignKeys = map[string][]identityForeignKeySpec{
+	"users": nil,
+	"password_credentials": {
+		{"users", "user_id", "user_id", "CASCADE"},
+	},
+	"security_events": {
+		{"users", "actor_user_id", "user_id", "SET NULL"},
+		{"users", "subject_user_id", "user_id", "SET NULL"},
+	},
+	"bootstrap_state": {
+		{"users", "initial_owner_id", "user_id", "SET NULL"},
+	},
+}
+
+// assertIdentitySchema compares fresh and migrated databases to an expected
+// representation independent from identitySchema's SQL literal.
+func assertIdentitySchema(t *testing.T, db *sql.DB) {
+	t.Helper()
+	for table, wantColumns := range expectedIdentityColumns {
+		rows, err := db.Query(`SELECT name, type, "notnull", pk FROM pragma_table_info(?) ORDER BY cid`, table)
+		if err != nil {
+			t.Fatalf("inspect %s columns: %v", table, err)
+		}
+		var gotColumns []identityColumnSpec
+		for rows.Next() {
+			var column identityColumnSpec
+			if err := rows.Scan(&column.name, &column.typeName, &column.notNull, &column.primary); err != nil {
+				rows.Close()
+				t.Fatalf("scan %s columns: %v", table, err)
+			}
+			gotColumns = append(gotColumns, column)
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatalf("close %s columns: %v", table, err)
+		}
+		if !slices.Equal(gotColumns, wantColumns) {
+			t.Errorf("%s columns = %+v, want %+v", table, gotColumns, wantColumns)
+		}
+
+		fkRows, err := db.Query(`SELECT "table", "from", "to", on_delete FROM pragma_foreign_key_list(?)`, table)
+		if err != nil {
+			t.Fatalf("inspect %s foreign keys: %v", table, err)
+		}
+		var gotForeignKeys []identityForeignKeySpec
+		for fkRows.Next() {
+			var fk identityForeignKeySpec
+			if err := fkRows.Scan(&fk.table, &fk.from, &fk.to, &fk.onDelete); err != nil {
+				fkRows.Close()
+				t.Fatalf("scan %s foreign keys: %v", table, err)
+			}
+			gotForeignKeys = append(gotForeignKeys, fk)
+		}
+		if err := fkRows.Close(); err != nil {
+			t.Fatalf("close %s foreign keys: %v", table, err)
+		}
+		sort.Slice(gotForeignKeys, func(i, j int) bool { return gotForeignKeys[i].from < gotForeignKeys[j].from })
+		wantForeignKeys := append([]identityForeignKeySpec(nil), expectedIdentityForeignKeys[table]...)
+		sort.Slice(wantForeignKeys, func(i, j int) bool { return wantForeignKeys[i].from < wantForeignKeys[j].from })
+		if !slices.Equal(gotForeignKeys, wantForeignKeys) {
+			t.Errorf("%s foreign keys = %+v, want %+v", table, gotForeignKeys, wantForeignKeys)
+		}
+	}
+
+	indexRows, err := db.Query(`SELECT name FROM pragma_index_info('security_events_time') ORDER BY seqno`)
+	if err != nil {
+		t.Fatalf("inspect security_events_time columns: %v", err)
+	}
+	var indexColumns []string
+	for indexRows.Next() {
+		var name string
+		if err := indexRows.Scan(&name); err != nil {
+			indexRows.Close()
+			t.Fatalf("scan security_events_time columns: %v", err)
+		}
+		indexColumns = append(indexColumns, name)
+	}
+	if err := indexRows.Close(); err != nil {
+		t.Fatalf("close security_events_time columns: %v", err)
+	}
+	if !slices.Equal(indexColumns, []string{"occurred_at_ms", "event_id"}) {
+		t.Errorf("security_events_time columns = %v, want [occurred_at_ms event_id]", indexColumns)
+	}
+}
+
+// TestMigrationV6ToV7AddsIdentityTablesWithoutDataLoss pins the v6->v7
+// migration against a hand-built, real v6-shaped database (see v6Schema):
+// opening it under the current code must migrate cleanly, gain the four new
+// identity/bootstrap tables usable end to end, and leave every preexisting
+// personal row in every v6 table byte-for-byte unchanged.
+func TestMigrationV6ToV7AddsIdentityTablesWithoutDataLoss(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "journal.db")
+	seed, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open for seeding: %v", err)
+	}
+	if _, err := seed.Exec(v6Schema); err != nil {
+		t.Fatalf("create v6 schema: %v", err)
+	}
+	if _, err := seed.Exec(
+		`INSERT INTO runs (run_id, git_sha, semantics, config_json) VALUES (1700000000, 'deadbeef', 3, '{}')`,
+	); err != nil {
+		t.Fatalf("seed run: %v", err)
+	}
+	if _, err := seed.Exec(`INSERT INTO suggestions
+		(run_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit,
+		 p_buy, p_sell, p_buy_lcb, p_sell_lcb, ess_buy, ess_sell, q,
+		 horizon_hours, sell_window_hours, expected_hold_h, expected_buy_wait_h)
+		VALUES (1700000000, 561, 'Nature rune', 140, 150, 37, 8.5, 314.5,
+		        0.8, 0.7, NULL, 0.6, 12.25, NULL, 0.15, 6, 4.5, NULL, 0.75)`); err != nil {
+		t.Fatalf("seed suggestion: %v", err)
+	}
+	if _, err := seed.Exec(`INSERT INTO ge_offers
+		(uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, slot,
+		 state, completed_at_ms, posted_at_ms, imported_at, spent)
+		VALUES ('v6-offer', 561, 'Nature rune', 1, 145, 37, 100, 4,
+		        'CANCELLED_BUY', 1700000100000, 1700000000000, 1700000200, 5365)`); err != nil {
+		t.Fatalf("seed v6 offer: %v", err)
+	}
+	if _, err := seed.Exec(`INSERT INTO ge_offers
+		(uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, slot,
+		 state, completed_at_ms, posted_at_ms, imported_at, spent)
+		VALUES ('v6-null-offer', 562, 'Chaos rune', 0, 90, 0, 25, NULL,
+		        'EMPTY', NULL, NULL, 1700000202, NULL)`); err != nil {
+		t.Fatalf("seed v6 offer with nullable values: %v", err)
+	}
+	if _, err := seed.Exec(
+		`INSERT INTO decisions (decided_at, run_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
+		 VALUES (1700000000500, 1700000000, 561, 'accept', 140, 150, 37, 8, 'v6-offer', 'dec-1')`,
+	); err != nil {
+		t.Fatalf("seed v6 decision: %v", err)
+	}
+	if _, err := seed.Exec(
+		`INSERT INTO decisions (decided_at, run_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
+		 VALUES (1700000000600, 1700000000, 562, 'skip', 80, 90, 25, 7.25, NULL, NULL)`,
+	); err != nil {
+		t.Fatalf("seed v6 decision with nullable values: %v", err)
+	}
+	if _, err := seed.Exec(`INSERT INTO ge_offer_observations
+		(event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, imported_at)
+		VALUES ('v6-event', 'v6-offer', 0, 1700000000000, 0, NULL, 'BUYING', 'posted', 1700000201)`); err != nil {
+		t.Fatalf("seed v6 observation: %v", err)
+	}
+	if _, err := seed.Exec(`INSERT INTO flip_overrides (uuid, override, updated_at)
+		VALUES ('v6-offer', 'force_flip', 1700000300)`); err != nil {
+		t.Fatalf("seed flip override: %v", err)
+	}
+	if _, err := seed.Exec(`INSERT INTO notified_fills (uuid, notified_at)
+		VALUES ('v6-offer', 1700000400)`); err != nil {
+		t.Fatalf("seed notified fill: %v", err)
+	}
+	if _, err := seed.Exec("PRAGMA user_version = 6"); err != nil {
+		t.Fatalf("stamp user_version=6: %v", err)
+	}
+	beforeRows := snapshotV6PersonalRows(t, seed)
+	if err := seed.Close(); err != nil {
+		t.Fatalf("close seed database: %v", err)
+	}
+
+	j, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open on v6 database: %v", err)
+	}
+	defer j.Close()
+
+	var version int
+	if err := j.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatalf("read user_version: %v", err)
+	}
+	if version != SchemaVersion {
+		t.Errorf("user_version = %d, want %d", version, SchemaVersion)
+	}
+	assertIdentitySchema(t, j.db)
+	afterRows := snapshotV6PersonalRows(t, j.db)
+	if afterRows != beforeRows {
+		t.Errorf("v6 personal rows changed during migration\nbefore: %s\n after: %s", beforeRows, afterRows)
+	}
+
+	// The new tables must be present and usable end to end, including their
+	// declared foreign keys and CHECK constraints.
+	if _, err := j.db.Exec(
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		 VALUES ('u1', 'Op@Example.com', 'op@example.com', 'Op', 'active', 'admin', 1, 1)`,
+	); err != nil {
+		t.Fatalf("insert user into migrated database: %v", err)
+	}
+	if _, err := j.db.Exec(
+		`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES ('u1', 'encoded-hash', 1)`,
+	); err != nil {
+		t.Fatalf("insert password_credentials into migrated database: %v", err)
+	}
+	if _, err := j.db.Exec(
+		`INSERT INTO security_events (event_id, occurred_at_ms, actor_user_id, subject_user_id, event_type, outcome, metadata_json)
+		 VALUES ('ev1', 1, 'u1', 'u1', 'login', 'success', '{}')`,
+	); err != nil {
+		t.Fatalf("insert security_events into migrated database: %v", err)
+	}
+	if _, err := j.db.Exec(
+		`INSERT INTO bootstrap_state (singleton, completed_at_ms, initial_owner_id) VALUES (1, 1, 'u1')`,
+	); err != nil {
+		t.Fatalf("insert bootstrap_state into migrated database: %v", err)
+	}
+
+	// Re-opening an already-migrated (v7) database must not error trying to
+	// CREATE TABLE a second time.
+	j2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("re-opening an already-migrated journal.db must not error: %v", err)
+	}
+	if err := j2.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+}
+
+func TestMigrationV6ToV7RollsBackOnFailure(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "journal.db")
+	seed, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open for seeding: %v", err)
+	}
+	if _, err := seed.Exec(v6Schema); err != nil {
+		t.Fatalf("create v6 schema: %v", err)
+	}
+	// This v6-compatible name collision lets CREATE TABLE IF NOT EXISTS pass,
+	// then makes the following security_events_time CREATE INDEX fail because
+	// the expected columns do not exist. The users and password_credentials
+	// statements have already run inside the migration transaction by then.
+	if _, err := seed.Exec(`CREATE TABLE security_events (legacy_value TEXT)`); err != nil {
+		t.Fatalf("create conflicting table: %v", err)
+	}
+	if _, err := seed.Exec("PRAGMA user_version = 6"); err != nil {
+		t.Fatalf("stamp user_version=6: %v", err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatalf("close seed database: %v", err)
+	}
+
+	if _, err := Open(dbPath); err == nil {
+		t.Fatal("expected migration to fail on incompatible security_events table")
+	}
+
+	inspect, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open failed migration for inspection: %v", err)
+	}
+	defer inspect.Close()
+	var version int
+	if err := inspect.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatalf("read user_version: %v", err)
+	}
+	if version != 6 {
+		t.Errorf("failed migration changed user_version to %d, want 6", version)
+	}
+	var newTableCount int
+	if err := inspect.QueryRow(`SELECT count(*) FROM sqlite_master
+		WHERE type='table' AND name IN ('users', 'password_credentials', 'bootstrap_state')`).Scan(&newTableCount); err != nil {
+		t.Fatalf("inspect rolled-back tables: %v", err)
+	}
+	if newTableCount != 0 {
+		t.Errorf("failed migration left %d newly-created identity tables, want 0", newTableCount)
+	}
+	var conflictSQL string
+	if err := inspect.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='security_events'`).Scan(&conflictSQL); err != nil {
+		t.Fatalf("inspect preexisting conflicting table: %v", err)
+	}
+	if conflictSQL != "CREATE TABLE security_events (legacy_value TEXT)" {
+		t.Errorf("failed migration changed the preexisting table: %q", conflictSQL)
+	}
+}
+
+func TestConcurrentV6ToV7MigrationRunsExactlyOnce(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "journal.db")
+	seed, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open for seeding: %v", err)
+	}
+	if _, err := seed.Exec(v6Schema); err != nil {
+		t.Fatalf("create v6 schema: %v", err)
+	}
+	if _, err := seed.Exec("PRAGMA journal_mode = WAL"); err != nil {
+		t.Fatalf("set v6 journal mode: %v", err)
+	}
+	if _, err := seed.Exec("PRAGMA user_version = 6"); err != nil {
+		t.Fatalf("stamp user_version=6: %v", err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatalf("close seed database: %v", err)
+	}
+
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			j, err := Open(dbPath)
+			if err == nil {
+				err = j.Close()
+			}
+			errs <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("concurrent Open: %v", err)
+		}
+	}
+
+	inspect, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open migrated database for inspection: %v", err)
+	}
+	defer inspect.Close()
+	var version int
+	if err := inspect.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatalf("read user_version: %v", err)
+	}
+	if version != SchemaVersion {
+		t.Errorf("user_version = %d, want %d", version, SchemaVersion)
+	}
+	var identityTables int
+	if err := inspect.QueryRow(`SELECT count(*) FROM sqlite_master
+		WHERE type='table' AND name IN ('users', 'password_credentials', 'security_events', 'bootstrap_state')`).Scan(&identityTables); err != nil {
+		t.Fatalf("inspect identity tables: %v", err)
+	}
+	if identityTables != 4 {
+		t.Errorf("identity table count = %d, want 4", identityTables)
+	}
+	var timeIndexes int
+	if err := inspect.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='index' AND name='security_events_time'`).Scan(&timeIndexes); err != nil {
+		t.Fatalf("inspect security_events_time: %v", err)
+	}
+	if timeIndexes != 1 {
+		t.Errorf("security_events_time count = %d, want 1", timeIndexes)
+	}
+}
+
+// TestFreshSchemaIdentityConstraints pins the v7 physical shape's
+// constraints on a fresh database: users.email_key uniqueness, the
+// status/role enums, password_credentials' cascading ownership FK,
+// security_events' nullifying actor/subject FKs plus its metadata_json
+// shape guard, the security_events time index, and bootstrap_state's
+// singleton CHECK.
+func TestFreshSchemaIdentityConstraints(t *testing.T) {
+	j := newTestJournal(t)
+	assertIdentitySchema(t, j.db)
+
+	nullPrimaryKeys := map[string]string{
+		"users.user_id": `INSERT INTO users
+			(user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+			VALUES (NULL, 'null-user@example.com', 'null-user@example.com', 'Name', 'active', 'user', 1, 1)`,
+		"password_credentials.user_id": `INSERT INTO password_credentials
+			(user_id, password_hash, changed_at_ms) VALUES (NULL, 'hash', 1)`,
+		"security_events.event_id": `INSERT INTO security_events
+			(event_id, occurred_at_ms, event_type, outcome, metadata_json)
+			VALUES (NULL, 1, 'login', 'failure', '{}')`,
+	}
+	for name, statement := range nullPrimaryKeys {
+		t.Run(name+" rejects NULL", func(t *testing.T) {
+			if _, err := j.db.Exec(statement); err == nil {
+				t.Fatalf("expected NULL %s to violate NOT NULL", name)
+			} else if !strings.Contains(strings.ToUpper(err.Error()), "NOT NULL") {
+				t.Fatalf("expected a NOT NULL constraint error, got %v", err)
+			}
+		})
+	}
+
+	insertUser := func(userID, emailKey string) error {
+		_, err := j.db.Exec(
+			`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+			 VALUES (?, ?, ?, 'Name', 'active', 'user', 1, 1)`,
+			userID, emailKey, emailKey,
+		)
+		return err
+	}
+	if err := insertUser("u1", "dupe@example.com"); err != nil {
+		t.Fatalf("insert first user: %v", err)
+	}
+	if err := insertUser("u2", "dupe@example.com"); err == nil {
+		t.Fatal("expected a second user with the same email_key to violate UNIQUE")
+	} else if !strings.Contains(strings.ToUpper(err.Error()), "UNIQUE") {
+		t.Fatalf("expected a UNIQUE constraint error, got %v", err)
+	}
+
+	if _, err := j.db.Exec(
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		 VALUES ('bad-status', 'a@b.com', 'a@b.com', 'Name', 'not_a_status', 'user', 1, 1)`,
+	); err == nil {
+		t.Fatal("expected an invalid status to violate its CHECK constraint")
+	} else if !strings.Contains(strings.ToUpper(err.Error()), "CHECK") {
+		t.Fatalf("expected a CHECK constraint error, got %v", err)
+	}
+	if _, err := j.db.Exec(
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		 VALUES ('bad-role', 'c@d.com', 'c@d.com', 'Name', 'active', 'superuser', 1, 1)`,
+	); err == nil {
+		t.Fatal("expected an invalid role to violate its CHECK constraint")
+	} else if !strings.Contains(strings.ToUpper(err.Error()), "CHECK") {
+		t.Fatalf("expected a CHECK constraint error, got %v", err)
+	}
+
+	if _, err := j.db.Exec(
+		`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES ('u1', 'hash', 1)`,
+	); err != nil {
+		t.Fatalf("insert password_credentials: %v", err)
+	}
+	if _, err := j.db.Exec(
+		`INSERT INTO security_events (event_id, occurred_at_ms, actor_user_id, subject_user_id, event_type, outcome, metadata_json)
+		 VALUES ('ev1', 1, 'u1', 'u1', 'login', 'success', '{}')`,
+	); err != nil {
+		t.Fatalf("insert security_events: %v", err)
+	}
+	if _, err := j.db.Exec(
+		`INSERT INTO security_events (event_id, occurred_at_ms, event_type, outcome, metadata_json)
+		 VALUES ('ev-bad-json', 1, 'login', 'failure', 'not json')`,
+	); err == nil {
+		t.Fatal("expected non-JSON metadata_json to violate its json_valid CHECK")
+	} else if !strings.Contains(strings.ToUpper(err.Error()), "CHECK") {
+		t.Fatalf("expected a CHECK constraint error, got %v", err)
+	}
+
+	var indexCount int
+	if err := j.db.QueryRow(`SELECT count(*) FROM pragma_index_list('security_events') WHERE name='security_events_time'`).Scan(&indexCount); err != nil {
+		t.Fatalf("inspect security_events index: %v", err)
+	}
+	if indexCount != 1 {
+		t.Errorf("security_events_time index count = %d, want 1", indexCount)
+	}
+
+	if _, err := j.db.Exec(`DELETE FROM users WHERE user_id = 'u1'`); err != nil {
+		t.Fatalf("delete owning user: %v", err)
+	}
+	var credCount int
+	if err := j.db.QueryRow(`SELECT count(*) FROM password_credentials WHERE user_id = 'u1'`).Scan(&credCount); err != nil {
+		t.Fatalf("count password_credentials after owner deletion: %v", err)
+	}
+	if credCount != 0 {
+		t.Errorf("expected password_credentials to cascade-delete with its user, found %d rows", credCount)
+	}
+	var actor, subject sql.NullString
+	if err := j.db.QueryRow(`SELECT actor_user_id, subject_user_id FROM security_events WHERE event_id = 'ev1'`).Scan(&actor, &subject); err != nil {
+		t.Fatalf("read security_events after owner deletion: %v", err)
+	}
+	if actor.Valid || subject.Valid {
+		t.Errorf("expected security_events actor/subject to be nulled on user deletion, got actor=%v subject=%v", actor, subject)
+	}
+
+	if _, err := j.db.Exec(
+		`INSERT INTO bootstrap_state (singleton, completed_at_ms, initial_owner_id) VALUES (1, 1, NULL)`,
+	); err != nil {
+		t.Fatalf("insert bootstrap_state singleton row: %v", err)
+	}
+	if _, err := j.db.Exec(
+		`INSERT INTO bootstrap_state (singleton, completed_at_ms, initial_owner_id) VALUES (2, 1, NULL)`,
+	); err == nil {
+		t.Fatal("expected a non-1 singleton to violate its CHECK constraint")
+	} else if !strings.Contains(strings.ToUpper(err.Error()), "CHECK") {
+		t.Fatalf("expected a CHECK constraint error, got %v", err)
+	}
+	if _, err := j.db.Exec(
+		`INSERT INTO bootstrap_state (singleton, completed_at_ms, initial_owner_id) VALUES (1, 2, NULL)`,
+	); err == nil {
+		t.Fatal("expected a second bootstrap_state row to violate the singleton primary key")
+	}
+}
+
+// TestForeignKeysEnforcedAcrossPooledConnectionsForIdentityTables mirrors
+// TestForeignKeysEnforcedAcrossPooledConnections for the new v7 tables: an
+// orphan password_credentials insert naming a nonexistent user_id must be
+// rejected even once the connection pool has opened a second physical
+// connection, not just on whichever connection happened to run first.
+func TestForeignKeysEnforcedAcrossPooledConnectionsForIdentityTables(t *testing.T) {
+	j := newTestJournal(t)
+
+	tx, err := j.db.Begin()
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if _, err := tx.Exec("SELECT 1"); err != nil {
+		t.Fatalf("exec on tx: %v", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := j.db.Exec(
+		`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES ('missing-user', 'hash', 1)`,
+	); err == nil {
+		t.Fatal("expected an orphan password_credentials insert on a second pooled connection to be rejected")
+	} else if !strings.Contains(strings.ToUpper(err.Error()), "FOREIGN KEY") {
+		t.Errorf("expected a foreign key error, got: %v", err)
 	}
 }

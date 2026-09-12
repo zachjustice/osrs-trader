@@ -56,11 +56,12 @@
 //     decisions) row naming a run_id that doesn't exist in runs must be
 //     rejected, not silently accepted as an orphan with no config, no git
 //     SHA, and no semantics to grade it under.
-//   - The only deliberate secondary index is
-//     ge_offer_observations(offer_uuid, observed_at_ms, offer_seq). The raw
-//     observation ledger can grow indefinitely, and reconstructing one
-//     offer in client-observation order is its primary read path. The other
-//     tables remain small or already cluster their reads by a primary key.
+//   - The deliberate secondary indexes are
+//     ge_offer_observations(offer_uuid, observed_at_ms, offer_seq), for
+//     reconstructing one offer in client-observation order, and
+//     security_events(occurred_at_ms, event_id), for chronological security
+//     audit traversal. The other tables remain small or already cluster their
+//     reads by a primary key.
 //   - Migrations are additive ALTER TABLE ... ADD COLUMN at connect,
 //     guarded by PRAGMA user_version: an old binary opening a journal.db
 //     written by a newer one (a downgrade) must fail loudly with
@@ -105,7 +106,16 @@ import (
 // v5 added decisions.decision_id (nullable) -- see migrate()'s v4->v5 step.
 // v6 added ge_offer_observations and its reconstruction index -- see
 // migrate()'s v5->v6 step.
-const SchemaVersion = 6
+// v7 added the identity/bootstrap tables (users, password_credentials,
+// security_events, bootstrap_state) -- see identitySchema and migrate()'s
+// v6->v7 step. All seven v6 tables above keep their exact v6 shape; v7 adds
+// new tables only, in preparation for the account-scoped ownership columns
+// a later migration adds to them (see plans/userlogin/contracts/schema.md
+// step 02). internal/auth owns the password-hashing and identity-typing
+// code that operates on these tables' values, but not yet any read/write
+// path against them -- that lands with the repository layer that composes
+// it transactionally.
+const SchemaVersion = 7
 
 const schema = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -206,6 +216,62 @@ CREATE INDEX IF NOT EXISTS ge_offer_observations_offer_time
     ON ge_offer_observations (offer_uuid, observed_at_ms, offer_seq);
 `
 
+// identitySchema is step 01 of plans/userlogin/contracts/schema.md: the
+// account identity and bootstrap tables. Added in v7 (see SchemaVersion).
+// None of the seven pre-existing v6 tables are touched here -- step 02 of
+// that same contract is what later adds their user_id ownership columns,
+// as its own migration.
+//
+// email is the display copy of whatever the operator typed (trimmed only);
+// email_key is internal/auth's normalized form (trimmed + lowercased, see
+// auth.NormalizeEmail) and is what UNIQUE and every login lookup use, so
+// two case- or whitespace-variant spellings of the same address can never
+// register two accounts.
+//
+// security_events.metadata_json is allowlisted structured context a caller
+// chooses to record (never raw request bodies, email addresses, credential
+// material, or IP/cookie values -- see the schema contract) and so is
+// validated with json_valid rather than trusted freeform text.
+const identitySchema = `
+CREATE TABLE IF NOT EXISTS users (
+    user_id              TEXT NOT NULL PRIMARY KEY,
+    email                TEXT NOT NULL,
+    email_key            TEXT NOT NULL UNIQUE,
+    display_name         TEXT NOT NULL,
+    status               TEXT NOT NULL CHECK (status IN ('pending', 'active', 'deactivated', 'disabled')),
+    role                 TEXT NOT NULL CHECK (role IN ('user', 'admin')),
+    email_verified_at_ms INTEGER,
+    created_at_ms        INTEGER NOT NULL,
+    updated_at_ms        INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS password_credentials (
+    user_id       TEXT NOT NULL PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+    password_hash TEXT NOT NULL,
+    changed_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS security_events (
+    event_id        TEXT NOT NULL PRIMARY KEY,
+    occurred_at_ms  INTEGER NOT NULL,
+    actor_user_id   TEXT REFERENCES users(user_id) ON DELETE SET NULL,
+    subject_user_id TEXT REFERENCES users(user_id) ON DELETE SET NULL,
+    event_type      TEXT NOT NULL,
+    outcome         TEXT NOT NULL,
+    request_id      TEXT,
+    metadata_json   TEXT NOT NULL CHECK (json_valid(metadata_json))
+);
+
+CREATE INDEX IF NOT EXISTS security_events_time
+    ON security_events (occurred_at_ms, event_id);
+
+CREATE TABLE IF NOT EXISTS bootstrap_state (
+    singleton        INTEGER PRIMARY KEY CHECK (singleton = 1),
+    completed_at_ms  INTEGER NOT NULL,
+    initial_owner_id TEXT REFERENCES users(user_id) ON DELETE SET NULL
+);
+`
+
 // SchemaVersionError is returned when journal.db's stored PRAGMA
 // user_version is newer than this code's SchemaVersion — i.e. this is an
 // old binary opening a database written by a newer one (a downgrade).
@@ -274,14 +340,35 @@ func Open(journalPath string) (*Journal, error) {
 }
 
 func (j *Journal) migrate() error {
+	ctx := context.Background()
+	conn, err := j.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("journal: migration connection: %w", err)
+	}
+	defer conn.Close()
+
+	// The version read, every applicable DDL statement, and the version stamp
+	// share one immediate transaction on one physical connection. IMMEDIATE
+	// serializes concurrent Open calls before either reads user_version; a
+	// failure at any later statement rolls the whole schema change back.
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("journal: begin migration: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+		}
+	}()
+
 	var stored int
-	if err := j.db.QueryRow("PRAGMA user_version").Scan(&stored); err != nil {
+	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&stored); err != nil {
 		return fmt.Errorf("journal: read user_version: %w", err)
 	}
 	if stored > SchemaVersion {
 		return &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
 	}
-	if _, err := j.db.Exec(schema); err != nil {
+	if _, err := conn.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("journal: apply schema: %w", err)
 	}
 	// Additive ALTER TABLE ... ADD COLUMN migrations go here as
@@ -303,7 +390,7 @@ func (j *Journal) migrate() error {
 	// additive, as journal.db (the irreplaceable operator record) requires:
 	// no existing column or row is rewritten or dropped.
 	if stored < 2 {
-		if _, err := j.db.Exec(`ALTER TABLE ge_offers ADD COLUMN spent INTEGER`); err != nil {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE ge_offers ADD COLUMN spent INTEGER`); err != nil {
 			return fmt.Errorf("journal: migrate to schema version 2 (add ge_offers.spent): %w", err)
 		}
 	}
@@ -328,7 +415,7 @@ func (j *Journal) migrate() error {
 	// NULL rather than guessing. Purely additive, as journal.db (the
 	// irreplaceable operator record) requires.
 	if stored < 4 {
-		if _, err := j.db.Exec(`ALTER TABLE suggestions ADD COLUMN expected_buy_wait_h REAL`); err != nil {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE suggestions ADD COLUMN expected_buy_wait_h REAL`); err != nil {
 			return fmt.Errorf("journal: migrate to schema version 4 (add suggestions.expected_buy_wait_h): %w", err)
 		}
 	}
@@ -337,11 +424,11 @@ func (j *Journal) migrate() error {
 		// table literal inline. Accept that equivalent shape and only ALTER
 		// genuinely old files.
 		var present int
-		if err := j.db.QueryRow(`SELECT count(*) FROM pragma_table_info('decisions') WHERE name='decision_id'`).Scan(&present); err != nil {
+		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('decisions') WHERE name='decision_id'`).Scan(&present); err != nil {
 			return fmt.Errorf("journal: inspect schema version 5 column: %w", err)
 		}
 		if present == 0 {
-			if _, err := j.db.Exec(`ALTER TABLE decisions ADD COLUMN decision_id TEXT`); err != nil {
+			if _, err := conn.ExecContext(ctx, `ALTER TABLE decisions ADD COLUMN decision_id TEXT`); err != nil {
 				return fmt.Errorf("journal: migrate to schema version 5 (add decisions.decision_id): %w", err)
 			}
 		}
@@ -352,13 +439,26 @@ func (j *Journal) migrate() error {
 	// DDL in this gated step makes a hand-built v5 database and a fresh file
 	// reach the same v6 shape through the same statements.
 	if stored < 6 {
-		if _, err := j.db.Exec(observationSchema); err != nil {
+		if _, err := conn.ExecContext(ctx, observationSchema); err != nil {
 			return fmt.Errorf("journal: migrate to schema version 6 (add ge_offer_observations): %w", err)
 		}
 	}
-	if _, err := j.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
+	// v6 -> v7: the identity/bootstrap tables (see identitySchema's comment).
+	// Whole new tables only, so like the v2->v3 and v5->v6 steps above, this
+	// is CREATE TABLE IF NOT EXISTS and never errors against a v1..v6
+	// database that has never seen them.
+	if stored < 7 {
+		if _, err := conn.ExecContext(ctx, identitySchema); err != nil {
+			return fmt.Errorf("journal: migrate to schema version 7 (add identity/bootstrap tables): %w", err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
 		return fmt.Errorf("journal: set user_version: %w", err)
 	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return fmt.Errorf("journal: commit migration: %w", err)
+	}
+	committed = true
 	return nil
 }
 
