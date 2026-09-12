@@ -243,6 +243,15 @@ func resolveTier(cfg *config.Config, minutes int) (*config.Config, error) {
 	return cfg.TierConfig(minutes)
 }
 
+// resolveConfigOnly loads the operator config with no strategy overrides at
+// all -- for commands like `accounts bootstrap` that need a path out of the
+// config (the journal) but have no gold, slots, members or horizon of their
+// own. It exists so those callers don't have to spell six placeholder
+// arguments whose values they don't have.
+func resolveConfigOnly(configPath string) (*config.Config, error) {
+	return resolveConfig(configPath, 0, false, 0, false, nil)
+}
+
 // resolveConfig loads DefaultConfigPath if --config wasn't given and the
 // file exists, then applies any CLI overrides (which bypass the
 // operator-surface check entirely).

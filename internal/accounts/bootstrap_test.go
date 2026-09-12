@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 )
@@ -513,5 +515,57 @@ func TestBootstrapRejectsInvalidInput(t *testing.T) {
 			}
 			assertRedacted(t, err.Error())
 		})
+	}
+}
+
+// TestBootstrapStorageFailureIsTypedAndRedacted provokes a real driver error
+// -- not an injected one -- by removing a table the transaction writes to,
+// and proves what reaches the caller names the failing step and nothing else.
+// Without this, StorageError's whole reason for existing (see the package doc
+// comment) is asserted nowhere.
+func TestBootstrapStorageFailureIsTypedAndRedacted(t *testing.T) {
+	j := openTestJournal(t)
+	db := j.DB()
+	if _, err := db.Exec(`DROP TABLE password_credentials`); err != nil {
+		t.Fatalf("drop password_credentials: %v", err)
+	}
+
+	_, err := Bootstrap(context.Background(), db, validRequest())
+	var storage *StorageError
+	if !errors.As(err, &storage) {
+		t.Fatalf("error = %#v, want a *StorageError", err)
+	}
+	if storage.Op != StorageOpStoreCredential {
+		t.Errorf("Op = %q, want %q", storage.Op, StorageOpStoreCredential)
+	}
+	assertRedacted(t, err.Error())
+	// The failing write must take the account row with it.
+	if n := countRows(t, db, "users"); n != 0 {
+		t.Errorf("users rows = %d, want 0 after a rolled-back bootstrap", n)
+	}
+}
+
+// TestBootstrapReportsEntropyFailureWithoutLeakingIt covers the one path
+// newRandomUUID exists to make reachable: the operating system refusing to
+// supply random bytes for the audit event's identifier.
+func TestBootstrapReportsEntropyFailureWithoutLeakingIt(t *testing.T) {
+	j := openTestJournal(t)
+	db := j.DB()
+
+	t.Cleanup(func() { newRandomUUID = uuid.NewRandom })
+	newRandomUUID = func() (uuid.UUID, error) {
+		return uuid.UUID{}, errors.New("/dev/urandom: no entropy available")
+	}
+
+	_, err := Bootstrap(context.Background(), db, validRequest())
+	var generation *IdentifierGenerationError
+	if !errors.As(err, &generation) {
+		t.Fatalf("error = %#v, want an *IdentifierGenerationError", err)
+	}
+	if strings.Contains(err.Error(), "urandom") {
+		t.Errorf("error text %q leaks the entropy source's own message", err)
+	}
+	if counts := identityCounts(t, db); counts != [4]int{0, 0, 0, 0} {
+		t.Fatalf("row counts = %v, want none", counts)
 	}
 }

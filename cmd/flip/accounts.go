@@ -11,6 +11,7 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/zachjustice/osrs-trader/internal/accounts"
 	"github.com/zachjustice/osrs-trader/internal/auth"
@@ -150,22 +151,28 @@ history file. Pipe it in:
     printf '%s' "$PASSWORD" | flip accounts bootstrap \
         --email operator@example.com --display-name Operator --password-stdin
 
-Exactly one trailing newline (with an optional preceding carriage return) is
-stripped; every other byte is the password verbatim. When standard input is
-an attached terminal the command reads from it the same way -- note that the
-terminal, not flip, decides whether typed input is echoed, so piping is the
-safer habit.`,
+When standard input is an attached terminal, the command prompts and reads
+the line with terminal echo disabled, so the password is not left in
+scrollback. When it is a pipe, exactly one trailing newline (with an
+optional preceding carriage return) is stripped; every other byte is the
+password verbatim.
+
+Bootstrap is a SETUP step, not part of normal startup: it opens the journal
+through the same versioned-migration path every command uses, which is what
+lets it add the identity tables to an existing proof-of-concept journal. That
+is a one-time setup affordance, not a promise that the runtime keeps reading
+old schemas.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !passwordStdin {
 				return errors.New("flip accounts bootstrap: --password-stdin is required; the password is never read from a command argument")
 			}
-			password, err := readPasswordFromStdin(cmd.InOrStdin())
+			password, err := readPassword(cmd.InOrStdin(), cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
-			cfg, err := resolveConfig(configPath, 0, false, 0, false, nil)
+			cfg, err := resolveConfigOnly(configPath)
 			if err != nil {
 				return err
 			}
@@ -205,28 +212,62 @@ safer habit.`,
 	return cmd
 }
 
-// readPasswordFromStdin reads the password as raw bytes, bounded by
+// readPassword reads the password from standard input, bounded by
 // auth.MaxPasswordBytes so a runaway or hostile pipe cannot make the process
-// allocate without limit.
+// allocate without limit. It is never read from a command argument, so it
+// cannot be captured by a process listing or a shell history file.
 //
-// Exactly one trailing "\n" -- and a "\r" immediately before it -- is
-// stripped, because a line delimiter is how a terminal or a `printf`/`echo`
-// pipe ends the value, not part of the value. Nothing else is trimmed,
-// case-folded or otherwise rewritten: internal/auth's contract is that
-// password bytes are used as given, so a password whose real content is
-// " hunter2 " keeps its spaces.
-func readPasswordFromStdin(r io.Reader) ([]byte, error) {
+// An attached terminal gets the no-echo path: term.ReadPassword puts the
+// terminal into raw mode for the read, so a typed password is not echoed
+// into scrollback where the next person at the machine can read it. The
+// prompt goes to stderr, leaving stdout for the command's one line of
+// machine-readable output.
+//
+// A pipe gets the plain path, where exactly one trailing "\n" -- and a "\r"
+// immediately before it -- is stripped, because a line delimiter is how a
+// terminal or a `printf`/`echo` pipe ends the value, not part of the value.
+// Nothing else is trimmed, case-folded or otherwise rewritten: internal/auth's
+// contract is that password bytes are used as given, so a password whose real
+// content is " hunter2 " keeps its spaces.
+func readPassword(in io.Reader, prompt io.Writer) ([]byte, error) {
+	if fd, ok := terminalFD(in); ok {
+		fmt.Fprint(prompt, "Password: ")
+		password, err := term.ReadPassword(fd)
+		fmt.Fprintln(prompt)
+		if err != nil {
+			return nil, errors.New("flip accounts bootstrap: could not read the password from the terminal")
+		}
+		return boundPassword(password)
+	}
 	// One byte past the bound, so an over-long password is DETECTED rather
 	// than silently truncated into a different (working) password.
-	password, err := io.ReadAll(io.LimitReader(r, auth.MaxPasswordBytes+1))
+	password, err := io.ReadAll(io.LimitReader(in, auth.MaxPasswordBytes+1))
 	if err != nil {
 		return nil, errors.New("flip accounts bootstrap: could not read the password from standard input")
 	}
+	password = bytes.TrimSuffix(password, []byte("\n"))
+	password = bytes.TrimSuffix(password, []byte("\r"))
+	return boundPassword(password)
+}
+
+// terminalFD reports the file descriptor behind in when in is an actual
+// terminal. Anything that is not an *os.File -- a pipe, a bytes.Reader, a
+// test's in-memory buffer -- is by definition not one.
+func terminalFD(in io.Reader) (int, bool) {
+	f, ok := in.(*os.File)
+	if !ok {
+		return 0, false
+	}
+	fd := int(f.Fd())
+	return fd, term.IsTerminal(fd)
+}
+
+// boundPassword applies the two rules that hold however the password arrived:
+// it must be present, and it must fit auth's input bound.
+func boundPassword(password []byte) ([]byte, error) {
 	if len(password) > auth.MaxPasswordBytes {
 		return nil, fmt.Errorf("flip accounts bootstrap: the password exceeds the %d byte maximum", auth.MaxPasswordBytes)
 	}
-	password = bytes.TrimSuffix(password, []byte("\n"))
-	password = bytes.TrimSuffix(password, []byte("\r"))
 	if len(password) == 0 {
 		return nil, errors.New("flip accounts bootstrap: standard input supplied an empty password")
 	}

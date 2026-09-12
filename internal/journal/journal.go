@@ -114,9 +114,9 @@ import (
 // new tables only, in preparation for the account-scoped ownership columns
 // a later migration adds to them (see plans/userlogin/contracts/schema.md
 // step 02). internal/auth owns the password-hashing and identity-typing
-// code that operates on these tables' values, but not yet any read/write
-// path against them -- that lands with the repository layer that composes
-// it transactionally.
+// code that operates on these tables' values; internal/accounts owns the
+// transactional write paths against them (today, the controlled bootstrap
+// of the first administrator).
 const SchemaVersion = 7
 
 const schema = `
