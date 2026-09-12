@@ -82,6 +82,8 @@ import (
 	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
 // SchemaVersion is bumped whenever this package adds a migration. PRAGMA
@@ -953,6 +955,51 @@ func (j *Journal) BackfillDecisionOfferUUID(itemID int64, offerUUID string) (boo
 	}
 	committed = true
 	return n > 0, nil
+}
+
+// User is the non-sensitive projection of one `users` row that
+// `flip accounts list --json` exposes: never password_credentials or
+// security_events, and never any other users column (email_verified_at_ms,
+// created_at_ms, updated_at_ms) that operator tooling has no business
+// seeing. UserID/Status/Role are internal/auth's typed identity concepts,
+// not raw strings, even though this package doesn't otherwise depend on
+// auth for anything beyond these three types -- see identitySchema's doc
+// comment for the full `users` column set this narrows.
+type User struct {
+	UserID      auth.UserID
+	Email       string
+	DisplayName string
+	Status      auth.Status
+	Role        auth.Role
+}
+
+// AllUsers loads every `users` row's non-sensitive User projection, ordered
+// by created_at_ms then user_id for a stable listing. Every status/role is
+// included, unfiltered -- a pending or disabled account lists exactly like
+// an active one, since this is the account list an operator picks an
+// explicit owner from, not a login-eligibility view.
+func (j *Journal) AllUsers() ([]User, error) {
+	rows, err := j.db.Query(
+		"SELECT user_id, email, display_name, status, role FROM users ORDER BY created_at_ms ASC, user_id ASC",
+	)
+	if err != nil {
+		return nil, fmt.Errorf("journal: all_users: %w", err)
+	}
+	defer rows.Close()
+
+	var out []User
+	for rows.Next() {
+		var u User
+		var userID, status, role string
+		if err := rows.Scan(&userID, &u.Email, &u.DisplayName, &status, &role); err != nil {
+			return nil, fmt.Errorf("journal: scan user row: %w", err)
+		}
+		u.UserID = auth.UserID(userID)
+		u.Status = auth.Status(status)
+		u.Role = auth.Role(role)
+		out = append(out, u)
+	}
+	return out, rows.Err()
 }
 
 // execer is the subset of *sql.DB / *sql.Tx that insertRun/insertSuggestions
