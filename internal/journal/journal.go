@@ -334,11 +334,61 @@ func Open(journalPath string) (*Journal, error) {
 	}
 
 	j := &Journal{JournalPath: journalPath, db: db}
-	if err := j.migrate(); err != nil {
+	if err := j.migrateWaitingOutContention(); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return j, nil
+}
+
+// openBusyTimeout and openBusyRetryDelay bound how long Open waits out
+// another process opening this same journal at the same moment.
+//
+// The DSN's _busy_timeout covers statements SQLite retries through its busy
+// handler, but NOT the DSN's own `PRAGMA journal_mode=WAL`: converting a
+// brand-new database to WAL needs an exclusive lock, and a contended attempt
+// is answered with SQLITE_BUSY straight away rather than waited out. That
+// makes the very first physical connection -- the one Conn() opens inside
+// migrate() -- the one place in this package a busy timeout does not protect.
+//
+// Independent `flip` processes do open this file at the same moment; several
+// concurrent `flip accounts bootstrap` invocations racing to create a fresh
+// journal is the case that found this. Waiting the contention out here is
+// what keeps that race resolvable by the bootstrap transaction (where one
+// contender wins and the rest are told the journal is already bootstrapped)
+// instead of surfacing a raw driver lock error to an operator.
+const (
+	openBusyTimeout    = 5 * time.Second
+	openBusyRetryDelay = 25 * time.Millisecond
+)
+
+func (j *Journal) migrateWaitingOutContention() error {
+	deadline := time.Now().Add(openBusyTimeout)
+	for {
+		err := j.migrate()
+		if err == nil || !busyError(err) || !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(openBusyRetryDelay)
+	}
+}
+
+// busyError reports whether err is SQLite saying another connection holds a
+// lock, read from the driver's numeric result code rather than by matching on
+// message text. The interface is declared here rather than importing the
+// driver package so this code stays driver-agnostic; SQLITE_BUSY (5) and
+// SQLITE_LOCKED (6) are the primary codes every extended variant is built
+// from.
+func busyError(err error) bool {
+	var coded interface{ Code() int }
+	if !errors.As(err, &coded) {
+		return false
+	}
+	switch coded.Code() & 0xFF {
+	case 5, 6:
+		return true
+	}
+	return false
 }
 
 func (j *Journal) migrate() error {

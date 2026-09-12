@@ -1,13 +1,28 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"math"
 	"os"
 
 	"github.com/spf13/cobra"
 
+	"github.com/zachjustice/osrs-trader/internal/accounts"
+	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 )
+
+// ExitAlreadyBootstrapped is the exit status `flip accounts bootstrap` uses
+// when the journal already has its initial administrator, so a retrying
+// script can tell "someone else already won, nothing changed" apart from a
+// generic failure (1) without parsing the message. See main.go's exitCodeFor.
+const ExitAlreadyBootstrapped = 3
 
 // jsonAccount is one `flip accounts list --json` entry: exactly user_id,
 // email, display_name, status, and role -- see internal/journal's User type
@@ -27,11 +42,16 @@ type jsonAccountsOut struct {
 	Users []jsonAccount `json:"users"`
 }
 
+// newAccountsCmd is the operator-only account administration group. It is
+// deliberately CLI-only: there is no HTTP surface for creating the first
+// administrator, because the whole point of a controlled bootstrap is that
+// it requires filesystem access to the journal, not a network request.
 func newAccountsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "accounts",
-		Short: "Operator account administration",
+		Short: "Operator-only account administration",
 	}
+	cmd.AddCommand(newAccountsBootstrapCmd())
 	cmd.AddCommand(newAccountsListCmd())
 	return cmd
 }
@@ -94,4 +114,127 @@ func newAccountsListCmd() *cobra.Command {
 	}
 
 	return cmd
+}
+
+// bootstrapOutput is the command's entire success output: the created user
+// id and the setup status, and nothing else. No password, hash, salt,
+// encoded credential, or security metadata has any field to arrive in --
+// the shape is closed on purpose, and e2e asserts it stays that way.
+type bootstrapOutput struct {
+	UserID      string `json:"user_id"`
+	SetupStatus string `json:"setup_status"`
+}
+
+func newAccountsBootstrapCmd() *cobra.Command {
+	var (
+		configPath    string
+		email         string
+		displayName   string
+		passwordStdin bool
+	)
+	cmd := &cobra.Command{
+		Use:   "bootstrap",
+		Short: "Create this journal's one initial administrator",
+		Long: `Create this journal's one initial administrator.
+
+The new account has the admin role, pending status, and no verified email.
+It is created together with its password credential, an audit event, and the
+setup-completion marker, in a single transaction: either all four exist
+afterwards or none do. Running this against a journal that already has an
+initial administrator changes nothing and exits ` + fmt.Sprint(ExitAlreadyBootstrapped) + `.
+
+The password is read from standard input only (--password-stdin), never from
+a command argument, so it cannot be captured by a process listing or a shell
+history file. Pipe it in:
+
+    printf '%s' "$PASSWORD" | flip accounts bootstrap \
+        --email operator@example.com --display-name Operator --password-stdin
+
+Exactly one trailing newline (with an optional preceding carriage return) is
+stripped; every other byte is the password verbatim. When standard input is
+an attached terminal the command reads from it the same way -- note that the
+terminal, not flip, decides whether typed input is echoed, so piping is the
+safer habit.`,
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !passwordStdin {
+				return errors.New("flip accounts bootstrap: --password-stdin is required; the password is never read from a command argument")
+			}
+			password, err := readPasswordFromStdin(cmd.InOrStdin())
+			if err != nil {
+				return err
+			}
+			cfg, err := resolveConfig(configPath, 0, false, 0, false, nil)
+			if err != nil {
+				return err
+			}
+			j, err := journal.Open(cfg.JournalPath)
+			if err != nil {
+				return err
+			}
+			defer j.Close()
+
+			res, err := accounts.Bootstrap(context.Background(), j.DB(), accounts.BootstrapRequest{
+				Email:       email,
+				DisplayName: displayName,
+				Password:    password,
+				NowMS:       nowMS(),
+			})
+			if err != nil {
+				if errors.Is(err, accounts.ErrAlreadyBootstrapped) {
+					return &exitCodeError{err: err, code: ExitAlreadyBootstrapped}
+				}
+				return err
+			}
+			out, err := json.Marshal(bootstrapOutput{
+				UserID:      string(res.UserID),
+				SetupStatus: res.SetupStatus,
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), string(out))
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
+	cmd.Flags().StringVar(&email, "email", "", "Login email address for the initial administrator")
+	cmd.Flags().StringVar(&displayName, "display-name", "", "Display label for the initial administrator (not a username; not unique)")
+	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Read the password from standard input (required)")
+	return cmd
+}
+
+// readPasswordFromStdin reads the password as raw bytes, bounded by
+// auth.MaxPasswordBytes so a runaway or hostile pipe cannot make the process
+// allocate without limit.
+//
+// Exactly one trailing "\n" -- and a "\r" immediately before it -- is
+// stripped, because a line delimiter is how a terminal or a `printf`/`echo`
+// pipe ends the value, not part of the value. Nothing else is trimmed,
+// case-folded or otherwise rewritten: internal/auth's contract is that
+// password bytes are used as given, so a password whose real content is
+// " hunter2 " keeps its spaces.
+func readPasswordFromStdin(r io.Reader) ([]byte, error) {
+	// One byte past the bound, so an over-long password is DETECTED rather
+	// than silently truncated into a different (working) password.
+	password, err := io.ReadAll(io.LimitReader(r, auth.MaxPasswordBytes+1))
+	if err != nil {
+		return nil, errors.New("flip accounts bootstrap: could not read the password from standard input")
+	}
+	if len(password) > auth.MaxPasswordBytes {
+		return nil, fmt.Errorf("flip accounts bootstrap: the password exceeds the %d byte maximum", auth.MaxPasswordBytes)
+	}
+	password = bytes.TrimSuffix(password, []byte("\n"))
+	password = bytes.TrimSuffix(password, []byte("\r"))
+	if len(password) == 0 {
+		return nil, errors.New("flip accounts bootstrap: standard input supplied an empty password")
+	}
+	return password, nil
+}
+
+// nowMS is the wall clock in Unix milliseconds, through internal/clock's
+// FLIP_NOW seam so the e2e suite can assert on the stamped timestamps.
+func nowMS() int64 {
+	return int64(math.Round(clock.Now() * 1000))
 }
