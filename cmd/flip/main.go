@@ -31,6 +31,7 @@ func main() {
 		newCalibrateFillCmd(),
 		newBacktestCmd(),
 		newWebCmd(),
+		newAccountsCmd(),
 	)
 
 	if err := root.Execute(); err != nil {

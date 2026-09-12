@@ -13,6 +13,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
 func fp(v float64) *float64 { return &v }
@@ -2009,5 +2011,109 @@ func TestForeignKeysEnforcedAcrossPooledConnectionsForIdentityTables(t *testing.
 		t.Fatal("expected an orphan password_credentials insert on a second pooled connection to be rejected")
 	} else if !strings.Contains(strings.ToUpper(err.Error()), "FOREIGN KEY") {
 		t.Errorf("expected a foreign key error, got: %v", err)
+	}
+}
+
+// seedUser inserts one `users` row directly (bypassing any repository/CLI
+// write path, which #17 has no dependency on) so AllUsers's read path is
+// tested against the raw table shape.
+func seedUser(t *testing.T, j *Journal, userID, email, displayName, status, role string, createdAtMs int64) {
+	t.Helper()
+	if _, err := j.db.Exec(
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		userID, email, strings.ToLower(email), displayName, status, role, createdAtMs, createdAtMs,
+	); err != nil {
+		t.Fatalf("seed user %s: %v", userID, err)
+	}
+}
+
+func TestAllUsersEmpty(t *testing.T) {
+	j := newTestJournal(t)
+	users, err := j.AllUsers()
+	if err != nil {
+		t.Fatalf("AllUsers: %v", err)
+	}
+	if len(users) != 0 {
+		t.Fatalf("expected no users, got %+v", users)
+	}
+}
+
+func TestAllUsersSingle(t *testing.T) {
+	j := newTestJournal(t)
+	seedUser(t, j, "u1", "alice@example.com", "Alice", "active", "user", 1000)
+
+	users, err := j.AllUsers()
+	if err != nil {
+		t.Fatalf("AllUsers: %v", err)
+	}
+	if len(users) != 1 {
+		t.Fatalf("expected 1 user, got %+v", users)
+	}
+	got := users[0]
+	if got.UserID != auth.UserID("u1") || got.Email != "alice@example.com" ||
+		got.DisplayName != "Alice" || got.Status != auth.StatusActive || got.Role != auth.RoleUser {
+		t.Errorf("unexpected user: %+v", got)
+	}
+}
+
+// TestAllUsersMultipleIncludesEveryStatusAndRole covers the acceptance
+// criterion that a pending administrator (or any other status/role
+// combination) is listed like any other account -- AllUsers applies no
+// WHERE clause on status or role. Ordered by created_at_ms, so seeding out
+// of chronological order also exercises the ORDER BY.
+func TestAllUsersMultipleIncludesEveryStatusAndRole(t *testing.T) {
+	j := newTestJournal(t)
+	seedUser(t, j, "u2", "bob@example.com", "Bob", "disabled", "user", 2000)
+	seedUser(t, j, "u1", "alice@example.com", "Alice", "pending", "admin", 1000)
+	seedUser(t, j, "u3", "carol@example.com", "Carol", "deactivated", "user", 3000)
+
+	users, err := j.AllUsers()
+	if err != nil {
+		t.Fatalf("AllUsers: %v", err)
+	}
+	if len(users) != 3 {
+		t.Fatalf("expected 3 users, got %+v", users)
+	}
+	wantOrder := []string{"u1", "u2", "u3"}
+	for i, want := range wantOrder {
+		if string(users[i].UserID) != want {
+			t.Errorf("users[%d].UserID = %q, want %q (created_at_ms order)", i, users[i].UserID, want)
+		}
+	}
+	if users[0].Status != auth.StatusPending || users[0].Role != auth.RoleAdmin {
+		t.Errorf("pending admin not listed unfiltered: %+v", users[0])
+	}
+}
+
+// TestAllUsersNeverReturnsCredentialFields is the redaction-style test the
+// acceptance criteria calls for: seed a sentinel password hash and confirm
+// nothing AllUsers returns carries it -- User has no field capable of
+// holding it, and this proves that by construction rather than by
+// inspecting SQL text.
+func TestAllUsersNeverReturnsCredentialFields(t *testing.T) {
+	j := newTestJournal(t)
+	seedUser(t, j, "u1", "alice@example.com", "Alice", "active", "user", 1000)
+	const sentinel = "argon2id$SENTINEL-DO-NOT-LEAK$deadbeef"
+	if _, err := j.db.Exec(
+		`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES (?, ?, ?)`,
+		"u1", sentinel, 1000,
+	); err != nil {
+		t.Fatalf("seed password_credentials: %v", err)
+	}
+
+	users, err := j.AllUsers()
+	if err != nil {
+		t.Fatalf("AllUsers: %v", err)
+	}
+	if len(users) != 1 {
+		t.Fatalf("expected 1 user, got %+v", users)
+	}
+	b, err := json.Marshal(users[0])
+	if err != nil {
+		t.Fatalf("marshal user: %v", err)
+	}
+	if strings.Contains(string(b), "SENTINEL") {
+		t.Fatalf("AllUsers leaked credential material: %s", b)
 	}
 }

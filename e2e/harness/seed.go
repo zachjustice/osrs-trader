@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -574,5 +575,67 @@ func SeedOverridesRows(t *testing.T, db *sql.DB, overrides []FlipOverride) {
 		if _, err := stmt.Exec(o.UUID, o.Override, o.UpdatedAt); err != nil {
 			t.Fatalf("insert flip_override %+v: %v", o, err)
 		}
+	}
+}
+
+// User is one journal.db `users` row (step 01 of
+// plans/userlogin/contracts/schema.md), seeded directly at the DB level so
+// CLI tests over `flip accounts list` exercise the read path independent
+// of any bootstrap/write command.
+type User struct {
+	UserID      string
+	Email       string
+	EmailKey    string // lowercased Email if empty, matching internal/auth.NormalizeEmail
+	DisplayName string
+	Status      string // pending|active|deactivated|disabled
+	Role        string // user|admin
+	CreatedAtMs int64
+	UpdatedAtMs int64
+}
+
+// SeedUsers opens (or creates) journal.db at the workdir's default path and
+// inserts `users` rows directly.
+func (w *Workdir) SeedUsers(t *testing.T, users []User) {
+	t.Helper()
+	db := OpenJournalDB(t, w.JournalPath())
+	defer db.Close()
+	SeedUsersRows(t, db, users)
+}
+
+func SeedUsersRows(t *testing.T, db *sql.DB, users []User) {
+	t.Helper()
+	stmt, err := db.Prepare(`INSERT INTO users
+		(user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		t.Fatalf("prepare users insert: %v", err)
+	}
+	defer stmt.Close()
+	for _, u := range users {
+		emailKey := u.EmailKey
+		if emailKey == "" {
+			emailKey = strings.ToLower(u.Email)
+		}
+		if _, err := stmt.Exec(
+			u.UserID, u.Email, emailKey, u.DisplayName, u.Status, u.Role, u.CreatedAtMs, u.UpdatedAtMs,
+		); err != nil {
+			t.Fatalf("insert user %+v: %v", u, err)
+		}
+	}
+}
+
+// SeedPasswordCredential opens (or creates) journal.db at the workdir's
+// default path and inserts one `password_credentials` row for an
+// already-seeded user -- used to prove a credential value never surfaces
+// through an unrelated read path (e.g. `flip accounts list --json`).
+func (w *Workdir) SeedPasswordCredential(t *testing.T, userID, passwordHash string, changedAtMs int64) {
+	t.Helper()
+	db := OpenJournalDB(t, w.JournalPath())
+	defer db.Close()
+	if _, err := db.Exec(
+		`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES (?, ?, ?)`,
+		userID, passwordHash, changedAtMs,
+	); err != nil {
+		t.Fatalf("insert password_credentials for %s: %v", userID, err)
 	}
 }
