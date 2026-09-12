@@ -268,7 +268,7 @@ CREATE TABLE IF NOT EXISTS flip_overrides (
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS users (
-    user_id              TEXT PRIMARY KEY,
+    user_id              TEXT NOT NULL PRIMARY KEY,
     email                TEXT NOT NULL,
     email_key            TEXT NOT NULL UNIQUE,
     display_name         TEXT NOT NULL,
@@ -280,13 +280,13 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 CREATE TABLE IF NOT EXISTS password_credentials (
-    user_id       TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+    user_id       TEXT NOT NULL PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
     password_hash TEXT NOT NULL,
     changed_at_ms INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS security_events (
-    event_id        TEXT PRIMARY KEY,
+    event_id        TEXT NOT NULL PRIMARY KEY,
     occurred_at_ms  INTEGER NOT NULL,
     actor_user_id   TEXT REFERENCES users(user_id) ON DELETE SET NULL,
     subject_user_id TEXT REFERENCES users(user_id) ON DELETE SET NULL,

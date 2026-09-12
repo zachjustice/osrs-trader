@@ -26,6 +26,15 @@ func (e *InvalidEmailError) Error() string {
 	return fmt.Sprintf("auth: invalid email: %s", e.Reason)
 }
 
+// UserIDGenerationError reports that the system could not obtain random bytes
+// for a new user identifier. It intentionally does not expose the entropy
+// source's error text to callers.
+type UserIDGenerationError struct{}
+
+func (e *UserIDGenerationError) Error() string {
+	return "auth: cannot generate user id"
+}
+
 // PasswordTooLargeError is returned by HashPassword/VerifyPassword when a
 // candidate password exceeds MaxPasswordBytes -- see MaxPasswordBytes' doc
 // comment for why this bound exists.

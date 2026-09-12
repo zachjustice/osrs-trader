@@ -10,7 +10,8 @@ import (
 
 	// Pinned in go.mod at v0.55.0: a golang.org/x project module,
 	// BSD-3-Clause license (the same terms as the Go standard library),
-	// requiring go1.26+ (satisfied by this module's go 1.26.7 directive).
+	// declaring go1.25.0 as its minimum (satisfied by this module's go 1.26.7
+	// directive).
 	// `go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...` against this
 	// module with this dependency in place reported zero vulnerabilities
 	// reachable from this codebase's call graph. Re-run that check
@@ -57,8 +58,9 @@ var passwordProfiles = []passwordProfile{
 	{
 		// Current write profile: Argon2id with 64 MiB, 3 iterations,
 		// parallelism 1, a 16-byte random salt, and a 32-byte output. A
-		// 10-iteration benchmark on an Apple M4 measured about 189ms per hash;
-		// remeasure on deployment hardware before capacity planning.
+		// 10-sample benchmark on an Apple M4 measured about 135ms per hash
+		// (2026-09-12); remeasure on deployment hardware before capacity
+		// planning.
 		params: passwordParams{
 			MemoryKiB:   64 * 1024,
 			Iterations:  3,

@@ -25,9 +25,18 @@ import "github.com/google/uuid"
 // or count the way a sequential integer id would.
 type UserID string
 
-// NewUserID mints a fresh random UserID (a UUIDv4, textually).
-func NewUserID() UserID {
-	return UserID(uuid.NewString())
+// newRandomUUID is a test seam for the operating system entropy failure path.
+var newRandomUUID = uuid.NewRandom
+
+// NewUserID mints a fresh random UserID (a UUIDv4, textually). Entropy-source
+// details are translated to a typed domain error rather than exposed or
+// allowed to panic through uuid.NewString's must-succeed API.
+func NewUserID() (UserID, error) {
+	id, err := newRandomUUID()
+	if err != nil {
+		return "", &UserIDGenerationError{}
+	}
+	return UserID(id.String()), nil
 }
 
 // Role is users.role: what an authenticated Principal is allowed to do,
