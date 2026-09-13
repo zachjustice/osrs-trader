@@ -35,6 +35,11 @@ func TestAccountsMigrateOwnerDryRunPreviewsCompleteConversionWithoutWriting(t *t
 		"selected Account: " + harness.V7OwnerID + " (pending, admin)",
 		"backup: " + backup,
 		"report: " + report,
+		"simulated target bytes:",
+		"external report allowance bytes:",
+		"backup filesystem required bytes:",
+		"source conversion-work bytes:",
+		"combined same-filesystem required free bytes:",
 		"integrity_check: ok",
 		"foreign_key_check: ok",
 		"target-schema simulation: passed",
@@ -161,6 +166,21 @@ func TestAccountsMigrateOwnerDryRunRejectsUnsupportedAndMalformedSources(t *test
 			},
 			want: "does not have the exact supported version-7 shape",
 		},
+		{
+			name: "constraint literal differs from exact shape",
+			seed: func(t *testing.T, w *harness.Workdir) {
+				harness.SeedV7Journal(t, w.JournalPath())
+				db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+				if _, err := db.Exec(`PRAGMA writable_schema = ON`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec(`UPDATE sqlite_master SET sql = replace(sql, ?, ?) WHERE type='table' AND name='decisions'`,
+					"('accept', 'skip')", "('ACCEPT', 'SKIP')"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "does not have the exact supported version-7 shape",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := harness.NewWorkdir(t)
@@ -236,6 +256,42 @@ func TestAccountsMigrateOwnerDryRunReportsSafeRecordBlockers(t *testing.T) {
 	}
 }
 
+func TestAccountsMigrateOwnerDryRunDoesNotRenderUnrestrictedIdentifierText(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	harness.SeedV7Journal(t, w.JournalPath())
+	db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+	hostile := "PRIVATE\n\x1b[31moperator@example.com"
+	if _, err := db.Exec(`INSERT INTO flip_overrides (uuid,override,updated_at) VALUES (?,'not_flip',1)`, hostile); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := db.Exec(`INSERT INTO decisions
+			(decided_at,run_id,item_id,action,buy,sell,qty,net_unit,decision_id)
+			VALUES (?,?,?,?,?,?,?,?,?)`, 1750000060000+int64(i), 1750000000, 700+i,
+			"skip", 1, 2, 1, 1.0, hostile); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := snapshotDirectory(t, w.Dir)
+	res := w.RunRaw(t, "", 0, "accounts", "migrate-owner", "--user", harness.V7OwnerID,
+		"--backup", w.Path("backup.db"), "--dry-run")
+	if res.ExitCode == 0 {
+		t.Fatalf("orphan key should block migration:\n%s", res.Stdout)
+	}
+	if strings.Contains(res.Stdout, "PRIVATE") || strings.Contains(res.Stdout, "operator@example.com") || strings.ContainsRune(res.Stdout, '\x1b') {
+		t.Fatalf("diagnostic rendered unrestricted identifier text:\n%s", res.Stdout)
+	}
+	if got := strings.Count(res.Stdout, "sha256:"); got < 3 {
+		t.Fatalf("safe digest references=%d, want at least 3:\n%s", got, res.Stdout)
+	}
+	if got := strings.Count(res.Stdout, "reason=duplicate"); got != 2 {
+		t.Fatalf("duplicate remaps=%d, want 2:\n%s", got, res.Stdout)
+	}
+	if after := snapshotDirectory(t, w.Dir); after != before {
+		t.Fatal("safe diagnostic preflight changed the source or created an artifact")
+	}
+}
+
 func TestAccountsMigrateOwnerDryRunRejectsDestinationAliasAndUnavailableLocation(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -244,6 +300,17 @@ func TestAccountsMigrateOwnerDryRunRejectsDestinationAliasAndUnavailableLocation
 		want   string
 	}{
 		{"source alias", func(w *harness.Workdir) string { return w.JournalPath() }, nil, "destination aliases the source journal"},
+		{"source WAL sidecar", func(w *harness.Workdir) string { return w.JournalPath() + "-wal" }, nil, "reserved SQLite source sidecar"},
+		{"source SHM sidecar", func(w *harness.Workdir) string { return w.JournalPath() + "-shm" }, nil, "reserved SQLite source sidecar"},
+		{"source rollback sidecar", func(w *harness.Workdir) string { return w.JournalPath() + "-journal" }, nil, "reserved SQLite source sidecar"},
+		{"source sidecar through symlinked parent", func(w *harness.Workdir) string {
+			return w.Path("source-link", "journal.db-wal")
+		}, func(t *testing.T, backup string) {
+			root := filepath.Dir(filepath.Dir(backup))
+			if err := os.Symlink(filepath.Join(root, "data"), filepath.Dir(backup)); err != nil {
+				t.Fatal(err)
+			}
+		}, "reserved SQLite source sidecar"},
 		{"unavailable parent", func(w *harness.Workdir) string { return w.Path("missing", "backup.db") }, nil, "parent directory is unavailable"},
 		{"existing report", func(w *harness.Workdir) string { return w.Path("backup.db") }, func(t *testing.T, backup string) {
 			if err := os.WriteFile(backup+".conversion-report.json", []byte("existing"), 0o600); err != nil {
@@ -326,6 +393,36 @@ func TestAccountsMigrateOwnerDryRunPlansEveryDuplicateAndMissingDecisionID(t *te
 	}
 }
 
+func TestAccountsMigrateOwnerDryRunStorageAllowanceGrowsWithMappingReport(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	harness.SeedV7Journal(t, w.JournalPath())
+	db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+	const extraMissingIDs = 20
+	for i := 0; i < extraMissingIDs; i++ {
+		if _, err := db.Exec(`INSERT INTO decisions
+			(decided_at,run_id,item_id,action,buy,sell,qty,net_unit)
+			VALUES (?,?,?,?,?,?,?,?)`, 1750000060000+int64(i), 1750000000, 800+i,
+			"skip", 1, 2, 1, 1.0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := snapshotDirectory(t, w.Dir)
+	res := w.RunRaw(t, "", 0, "accounts", "migrate-owner", "--user", harness.V7OwnerID,
+		"--backup", w.Path("backup.db"), "--dry-run")
+	if res.ExitCode != 0 {
+		t.Fatalf("mapping-heavy preflight should be valid\nstdout:\n%s\nstderr:\n%s", res.Stdout, res.Stderr)
+	}
+	// The fixture has two run mappings and one pre-existing missing Decision
+	// ID. Every additional missing ID must reserve its own bounded report row.
+	wantAllowance := uint64(1<<20) + uint64(2+1+extraMissingIDs)*512
+	if !strings.Contains(res.Stdout, fmt.Sprintf("external report allowance bytes: %d", wantAllowance)) {
+		t.Fatalf("mapping report allowance did not grow per mapping; want %d:\n%s", wantAllowance, res.Stdout)
+	}
+	if after := snapshotDirectory(t, w.Dir); after != before {
+		t.Fatal("mapping-heavy storage preflight changed the source or created an artifact")
+	}
+}
+
 func TestAccountsMigrateOwnerDryRunRetainsUppercaseHyphenatedDecisionUUID(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	harness.SeedV7Journal(t, w.JournalPath())
@@ -359,17 +456,33 @@ func TestAccountsMigrateOwnerDryRunRecoversOnlyIndependentlyProvenScoreTimes(t *
 		}
 	}
 	configs := []struct {
-		runID   int64
-		horizon float64
+		runID      int64
+		horizon    float64
+		gitSHA     string
+		semantics  int64
+		suggestion bool
 	}{
-		{1800000000, 0.25}, // complete scheduler tick, tier index 0
-		{1800000001, 0.5},  // complete scheduler tick, tier index 1
-		{1900000001, 0.5},  // looks offset, but its tier-0 sibling is absent
+		{1800000000, 0.25, "score-fixture", 14, true}, // complete scheduler tick, tier index 0
+		{1800000001, 0.5, "score-fixture", 14, true},  // complete scheduler tick, tier index 1
+		{1900000001, 0.5, "score-fixture", 14, false}, // looks offset, but its tier-0 sibling is absent
+		{2000000000, 0.25, "revision-a", 14, true},    // adjacent/config-matching, but code differs
+		{2000000001, 0.5, "revision-b", 14, true},
+		{2100000000, 0.25, "score-fixture", 14, true}, // adjacent/config-matching, but semantics differ
+		{2100000001, 0.5, "score-fixture", 15, true},
+		{2200000000, 0.25, "score-fixture", 14, true}, // complete config group, but one run has no Suggestion evidence
+		{2200000001, 0.5, "score-fixture", 14, false},
 	}
 	for _, row := range configs {
 		config := fmt.Sprintf(`{"trade_horizon_minutes":[30,60],"default_trade_horizon_minutes":30,"horizon_hours":%g,"sell_window_hours":%g,"available_gold":5000000}`, row.horizon, row.horizon)
-		if _, err := db.Exec(`INSERT INTO runs (run_id,git_sha,semantics,config_json) VALUES (?,?,14,?)`, row.runID, "score-fixture", config); err != nil {
+		if _, err := db.Exec(`INSERT INTO runs (run_id,git_sha,semantics,config_json) VALUES (?,?,?,?)`, row.runID, row.gitSHA, row.semantics, config); err != nil {
 			t.Fatal(err)
+		}
+		if row.suggestion {
+			if _, err := db.Exec(`INSERT INTO suggestions
+				(run_id,item_id,name,buy_price,sell_price,qty,net_unit,e_profit,p_buy,p_sell,q,horizon_hours,sell_window_hours)
+				VALUES (?,?,?,1,2,1,1,1,0.5,0.5,0.5,?,?)`, row.runID, row.runID, "score evidence", row.horizon, row.horizon); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	res := w.RunRaw(t, "", 0, "accounts", "migrate-owner", "--user", harness.V7OwnerID,
@@ -381,6 +494,12 @@ func TestAccountsMigrateOwnerDryRunRecoversOnlyIndependentlyProvenScoreTimes(t *
 		"old_run_id=1800000000 new_run_id=1 created_at_ms=1800000000000 score_generated_at_ms=1800000000000 evidence=established_tick_tier_group",
 		"old_run_id=1800000001 new_run_id=2 created_at_ms=1800000001000 score_generated_at_ms=1800000000000 evidence=established_tick_tier_group",
 		"old_run_id=1900000001 new_run_id=3 created_at_ms=1900000001000 score_generated_at_ms=unknown evidence=none",
+		"old_run_id=2000000000 new_run_id=4 created_at_ms=2000000000000 score_generated_at_ms=unknown evidence=none",
+		"old_run_id=2000000001 new_run_id=5 created_at_ms=2000000001000 score_generated_at_ms=unknown evidence=none",
+		"old_run_id=2100000000 new_run_id=6 created_at_ms=2100000000000 score_generated_at_ms=unknown evidence=none",
+		"old_run_id=2100000001 new_run_id=7 created_at_ms=2100000001000 score_generated_at_ms=unknown evidence=none",
+		"old_run_id=2200000000 new_run_id=8 created_at_ms=2200000000000 score_generated_at_ms=unknown evidence=none",
+		"old_run_id=2200000001 new_run_id=9 created_at_ms=2200000001000 score_generated_at_ms=unknown evidence=none",
 	} {
 		if !strings.Contains(res.Stdout, want) {
 			t.Errorf("stdout missing %q:\n%s", want, res.Stdout)
@@ -428,7 +547,10 @@ func TestAccountsMigrateOwnerDryRunBlocksInsufficientStorageWithoutWriting(t *te
 		t.Fatal(err)
 	}
 	available := uint64(fs.Bavail) * uint64(fs.Bsize)
-	sparseSize := available/3 + 2<<20
+	// The same-filesystem plan must hold both the source-sized backup and a
+	// source-sized rollback allowance even when the simulated target itself
+	// is tiny, so a source just over half of free space must be blocked.
+	sparseSize := available/2 + 2<<20
 	if sparseSize > uint64(^uint64(0)>>1) {
 		t.Skip("filesystem size exceeds sparse-file test range")
 	}
@@ -485,6 +607,14 @@ func snapshotDirectory(t *testing.T, root string) string {
 		}
 		if entry.IsDir() {
 			lines = append(lines, rel+"/")
+			return nil
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			lines = append(lines, fmt.Sprintf("%s -> %s", rel, target))
 			return nil
 		}
 		body, err := os.ReadFile(path)
