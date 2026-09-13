@@ -159,115 +159,23 @@ func LoadMarketJSONL(t *testing.T, path string) []FiveMinuteRow {
 
 // -- journal.db ----------------------------------------------------------
 //
-// A hand-kept replica of internal/journal's `schema` const (journal.go),
-// including WITHOUT ROWID and the matching PRAGMA user_version. It is a
-// replica and not an import because this is a separate module that must
-// exercise the real binary, never link the package (see CLAUDE.md). That
-// makes it drift-prone, so every table in `schema` must appear below and
+// A hand-kept replica of internal/journal's schema (journal.go), including
+// WITHOUT ROWID and the matching PRAGMA user_version. It is a replica and
+// not an import because this is a separate module that must exercise the
+// real binary, never link the package (see CLAUDE.md). That makes it
+// drift-prone, so every table in the real schema must appear below and
 // journalSchemaVersion must equal journal.SchemaVersion; OpenJournalDB
-// fails loudly rather than silently when it detects the two have diverged. v2 added ge_offers.spent (nullable); v3 added the
-// decisions table (operator accept/skip choices, foreign-keyed to runs); v4
-// added suggestions.expected_buy_wait_h (nullable, the predicted buy-leg
-// time -- the twin of expected_hold_h); v5 added decisions.decision_id
-// (nullable, the caller-supplied idempotency key -- see
-// InsertDecisionRecorded); v6 added ge_offer_observations and its per-offer
-// reconstruction index; v7 added the identity/bootstrap tables (users,
-// password_credentials, security_events, bootstrap_state -- see
-// plans/userlogin/contracts/schema.md step 01). See internal/journal's
-// migrate() doc comment and package doc comment for what each is. Migrated
-// columns appear inline here: this seeds an already-current database, so it
-// never runs the gated ALTER path the real journal takes to reach the same
-// shape. This helper is current-schema only; genuine pre-current fixtures
-// for migration testing live in internal/journal/journal_test.go, built
-// independently so that test isn't tautological.
+// fails loudly rather than silently when it detects the two have diverged.
+//
+// v8 is the Account-owned schema: every personal table carries a user_id,
+// every relationship between two personal rows is a composite foreign key
+// containing it, run identity is database-allocated and carries no time
+// meaning, and all timestamps are explicit `_ms` columns. Seeded rows
+// therefore need an owner -- see DefaultOwnerID and ensureDefaultOwner.
+// This helper is current-schema only; the proof-of-concept fixtures used to
+// prove the CLI REFUSES an unowned journal live in journal_v6.go.
 
 const journalSchema = `
-CREATE TABLE IF NOT EXISTS runs (
-    run_id      INTEGER PRIMARY KEY,
-    git_sha     TEXT NOT NULL,
-    semantics   INTEGER NOT NULL,
-    config_json TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS suggestions (
-    run_id        INTEGER NOT NULL REFERENCES runs(run_id),
-    item_id       INTEGER NOT NULL,
-    name          TEXT NOT NULL,
-    buy_price     INTEGER NOT NULL,
-    sell_price    INTEGER NOT NULL,
-    qty           INTEGER NOT NULL,
-    net_unit      REAL NOT NULL,
-    e_profit      REAL NOT NULL,
-    p_buy         REAL NOT NULL,
-    p_sell        REAL NOT NULL,
-    p_buy_lcb     REAL,
-    p_sell_lcb    REAL,
-    ess_buy       REAL,
-    ess_sell      REAL,
-    q             REAL NOT NULL,
-    horizon_hours REAL NOT NULL,
-    sell_window_hours REAL,
-    expected_hold_h   REAL,
-    expected_buy_wait_h REAL,
-    PRIMARY KEY (run_id, item_id)
-) WITHOUT ROWID;
-
-CREATE TABLE IF NOT EXISTS decisions (
-    decided_at  INTEGER NOT NULL,
-    run_id      INTEGER NOT NULL REFERENCES runs(run_id),
-    item_id     INTEGER NOT NULL,
-    action      TEXT NOT NULL CHECK (action IN ('accept', 'skip')),
-    buy         INTEGER NOT NULL,
-    sell        INTEGER NOT NULL,
-    qty         INTEGER NOT NULL,
-    net_unit    REAL NOT NULL,
-    offer_uuid  TEXT,
-    decision_id TEXT
-);
-
-CREATE TABLE IF NOT EXISTS ge_offers (
-    uuid              TEXT PRIMARY KEY,
-    item_id           INTEGER NOT NULL,
-    item_name         TEXT NOT NULL,
-    is_buy            INTEGER NOT NULL,
-    price             INTEGER NOT NULL,
-    qty_filled        INTEGER NOT NULL,
-    qty_total         INTEGER NOT NULL,
-    slot              INTEGER,
-    state             TEXT NOT NULL,
-    completed_at_ms   INTEGER,
-    posted_at_ms      INTEGER,
-    imported_at       INTEGER NOT NULL,
-    spent             INTEGER
-) WITHOUT ROWID;
-
-CREATE TABLE IF NOT EXISTS ge_offer_observations (
-    event_id       TEXT PRIMARY KEY,
-    offer_uuid     TEXT NOT NULL REFERENCES ge_offers(uuid),
-    offer_seq      INTEGER NOT NULL CHECK (offer_seq >= 0),
-    observed_at_ms INTEGER NOT NULL CHECK (observed_at_ms >= 0),
-    qty_filled     INTEGER NOT NULL CHECK (qty_filled >= 0),
-    spent          INTEGER,
-    state          TEXT NOT NULL,
-    kind           TEXT NOT NULL CHECK (kind IN ('posted', 'fill_change', 'snapshot', 'terminal')),
-    imported_at    INTEGER NOT NULL,
-    UNIQUE (offer_uuid, offer_seq)
-) WITHOUT ROWID;
-
-CREATE INDEX IF NOT EXISTS ge_offer_observations_offer_time
-    ON ge_offer_observations (offer_uuid, observed_at_ms, offer_seq);
-
-CREATE TABLE IF NOT EXISTS notified_fills (
-    uuid          TEXT PRIMARY KEY,
-    notified_at   INTEGER NOT NULL
-) WITHOUT ROWID;
-
-CREATE TABLE IF NOT EXISTS flip_overrides (
-    uuid        TEXT PRIMARY KEY,
-    override    TEXT NOT NULL CHECK (override IN ('not_flip', 'force_flip')),
-    updated_at  INTEGER NOT NULL
-) WITHOUT ROWID;
-
 CREATE TABLE IF NOT EXISTS users (
     user_id              TEXT NOT NULL PRIMARY KEY,
     email                TEXT NOT NULL,
@@ -305,11 +213,230 @@ CREATE TABLE IF NOT EXISTS bootstrap_state (
     completed_at_ms  INTEGER NOT NULL,
     initial_owner_id TEXT REFERENCES users(user_id) ON DELETE SET NULL
 );
+
+CREATE TABLE IF NOT EXISTS plugin_devices (
+    device_id       TEXT NOT NULL PRIMARY KEY,
+    user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    name            TEXT NOT NULL,
+    created_at_ms   INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    last_seen_at_ms INTEGER CHECK (last_seen_at_ms IS NULL OR last_seen_at_ms >= 0),
+    revoked_at_ms   INTEGER CHECK (revoked_at_ms IS NULL OR revoked_at_ms >= 0),
+    UNIQUE (user_id, device_id)
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+    run_id                INTEGER PRIMARY KEY AUTOINCREMENT
+                          CHECK (run_id > 0 AND run_id <= 9007199254740991),
+    user_id               TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    created_at_ms         INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    score_generated_at_ms INTEGER CHECK (score_generated_at_ms IS NULL OR score_generated_at_ms >= 0),
+    source                TEXT NOT NULL CHECK (source IN ('import', 'cli', 'recommendation')),
+    git_sha               TEXT NOT NULL,
+    semantics             INTEGER NOT NULL,
+    config_json           TEXT NOT NULL CHECK (json_valid(config_json)),
+    request_key           TEXT,
+    request_hash          TEXT,
+    response_json         TEXT CHECK (response_json IS NULL OR json_valid(response_json)),
+    preferences_version   INTEGER,
+    UNIQUE (user_id, run_id)
+);
+
+CREATE INDEX IF NOT EXISTS runs_user_time
+    ON runs (user_id, created_at_ms, run_id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS runs_user_request
+    ON runs (user_id, request_key) WHERE request_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS suggestions (
+    user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    run_id        INTEGER NOT NULL,
+    item_id       INTEGER NOT NULL,
+    name          TEXT NOT NULL,
+    buy_price     INTEGER NOT NULL CHECK (buy_price >= 0),
+    sell_price    INTEGER NOT NULL CHECK (sell_price >= 0),
+    qty           INTEGER NOT NULL CHECK (qty >= 0),
+    net_unit      REAL NOT NULL,
+    e_profit      REAL NOT NULL,
+    p_buy         REAL NOT NULL CHECK (p_buy BETWEEN 0 AND 1),
+    p_sell        REAL NOT NULL CHECK (p_sell BETWEEN 0 AND 1),
+    p_buy_lcb     REAL CHECK (p_buy_lcb IS NULL OR p_buy_lcb BETWEEN 0 AND 1),
+    p_sell_lcb    REAL CHECK (p_sell_lcb IS NULL OR p_sell_lcb BETWEEN 0 AND 1),
+    ess_buy       REAL CHECK (ess_buy IS NULL OR ess_buy >= 0),
+    ess_sell      REAL CHECK (ess_sell IS NULL OR ess_sell >= 0),
+    q             REAL NOT NULL,
+    horizon_hours REAL NOT NULL CHECK (horizon_hours > 0),
+    sell_window_hours   REAL CHECK (sell_window_hours IS NULL OR sell_window_hours > 0),
+    expected_hold_h     REAL CHECK (expected_hold_h IS NULL OR expected_hold_h >= 0),
+    expected_buy_wait_h REAL CHECK (expected_buy_wait_h IS NULL OR expected_buy_wait_h >= 0),
+    PRIMARY KEY (user_id, run_id, item_id),
+    FOREIGN KEY (user_id, run_id) REFERENCES runs (user_id, run_id) ON DELETE CASCADE
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS ge_offers (
+    user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    uuid            TEXT NOT NULL,
+    device_id       TEXT,
+    item_id         INTEGER NOT NULL,
+    item_name       TEXT NOT NULL,
+    is_buy          INTEGER NOT NULL CHECK (is_buy IN (0, 1)),
+    price           INTEGER NOT NULL CHECK (price >= 0),
+    qty_filled      INTEGER NOT NULL CHECK (qty_filled >= 0),
+    qty_total       INTEGER NOT NULL CHECK (qty_total >= 0),
+    slot            INTEGER,
+    state           TEXT NOT NULL,
+    completed_at_ms INTEGER CHECK (completed_at_ms IS NULL OR completed_at_ms >= 0),
+    posted_at_ms    INTEGER CHECK (posted_at_ms IS NULL OR posted_at_ms >= 0),
+    imported_at_ms  INTEGER NOT NULL CHECK (imported_at_ms >= 0),
+    spent           INTEGER CHECK (spent IS NULL OR spent >= 0),
+    PRIMARY KEY (user_id, uuid),
+    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS offers_user_item
+    ON ge_offers (user_id, item_id, completed_at_ms);
+
+CREATE TABLE IF NOT EXISTS ge_offer_observations (
+    user_id        TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    event_id       TEXT NOT NULL,
+    device_id      TEXT,
+    offer_uuid     TEXT NOT NULL,
+    offer_seq      INTEGER NOT NULL CHECK (offer_seq >= 0),
+    observed_at_ms INTEGER NOT NULL CHECK (observed_at_ms >= 0),
+    qty_filled     INTEGER NOT NULL CHECK (qty_filled >= 0),
+    spent          INTEGER CHECK (spent IS NULL OR spent >= 0),
+    state          TEXT NOT NULL,
+    kind           TEXT NOT NULL CHECK (kind IN ('posted', 'fill_change', 'snapshot', 'terminal')),
+    imported_at_ms INTEGER NOT NULL CHECK (imported_at_ms >= 0),
+    PRIMARY KEY (user_id, event_id),
+    UNIQUE (user_id, offer_uuid, offer_seq),
+    FOREIGN KEY (user_id, offer_uuid) REFERENCES ge_offers (user_id, uuid) ON DELETE CASCADE,
+    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS observations_user_offer_time
+    ON ge_offer_observations (user_id, offer_uuid, observed_at_ms, offer_seq);
+
+CREATE TABLE IF NOT EXISTS decisions (
+    row_id        INTEGER PRIMARY KEY AUTOINCREMENT
+                  CHECK (row_id > 0 AND row_id <= 9007199254740991),
+    user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    device_id     TEXT,
+    decided_at_ms INTEGER NOT NULL CHECK (decided_at_ms >= 0),
+    run_id        INTEGER NOT NULL,
+    item_id       INTEGER NOT NULL,
+    action        TEXT NOT NULL CHECK (action IN ('accept', 'skip')),
+    buy           INTEGER NOT NULL CHECK (buy >= 0),
+    sell          INTEGER NOT NULL CHECK (sell >= 0),
+    qty           INTEGER NOT NULL CHECK (qty >= 0),
+    net_unit      REAL NOT NULL,
+    offer_uuid    TEXT,
+    decision_id   TEXT NOT NULL CHECK (length(decision_id) BETWEEN 1 AND 128),
+    FOREIGN KEY (user_id, run_id) REFERENCES runs (user_id, run_id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id, offer_uuid) REFERENCES ge_offers (user_id, uuid),
+    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS decisions_user_decision
+    ON decisions (user_id, decision_id);
+
+CREATE INDEX IF NOT EXISTS decisions_user_run
+    ON decisions (user_id, run_id);
+
+CREATE TABLE IF NOT EXISTS flip_overrides (
+    user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    uuid          TEXT NOT NULL,
+    override      TEXT NOT NULL CHECK (override IN ('not_flip', 'force_flip')),
+    updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0),
+    PRIMARY KEY (user_id, uuid),
+    FOREIGN KEY (user_id, uuid) REFERENCES ge_offers (user_id, uuid) ON DELETE CASCADE
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS notified_fills (
+    user_id        TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    uuid           TEXT NOT NULL,
+    notified_at_ms INTEGER NOT NULL CHECK (notified_at_ms >= 0),
+    PRIMARY KEY (user_id, uuid),
+    FOREIGN KEY (user_id, uuid) REFERENCES ge_offers (user_id, uuid) ON DELETE CASCADE
+) WITHOUT ROWID;
 `
 
+// DefaultOwnerID is the Account every personal row this harness seeds
+// belongs to, and the one the CLI helpers pass as --user.
+//
+// It is a fixed UUID rather than a per-test random one so a test can name
+// it in an expected CLI argument or an assertion without threading it
+// through, and so the same value appears in the journal a test seeds and in
+// the command line the binary is run with.
+const DefaultOwnerID = "00000000-0000-4000-8000-000000000001"
+
+// SeedAccountRow inserts one account directly, for tests that need a SECOND
+// Portfolio to prove one Account's records never reach another's reads.
+func SeedAccountRow(t *testing.T, db *sql.DB, userID string) {
+	t.Helper()
+	if _, err := db.Exec(
+		`INSERT OR IGNORE INTO users
+		 (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		 VALUES (?, ?, ?, 'Other operator', 'active', 'user', 1, 1)`,
+		userID, userID+"@example.com", userID+"@example.com",
+	); err != nil {
+		t.Fatalf("seed account %s: %v", userID, err)
+	}
+}
+
+// ownerOr resolves a seeded row's Owner field, defaulting to the account
+// every helper here uses when a test does not care which one it is.
+func ownerOr(owner string) string {
+	if owner == "" {
+		return DefaultOwnerID
+	}
+	return owner
+}
+
+// ensureDefaultOwner inserts DefaultOwnerID's `users` row if it is absent.
+// Every helper that seeds an owned row calls it first: under the owned
+// schema a personal row without an existing account is refused by a foreign
+// key, and a test that seeds offers is not trying to make a statement about
+// account creation.
+//
+// It is deliberately NOT called by OpenJournalDB: the account-listing tests
+// assert on the exact set of accounts in a journal, and a helper that
+// conjured one up merely because a database was opened would make those
+// assertions describe the harness instead of the product.
+func ensureDefaultOwner(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if _, err := db.Exec(
+		`INSERT OR IGNORE INTO users
+		 (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		 VALUES (?, 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1)`,
+		DefaultOwnerID,
+	); err != nil {
+		t.Fatalf("seed default owner: %v", err)
+	}
+}
+
+// SeedDefaultOwner creates DefaultOwnerID's account in the workdir's
+// journal, for tests that run an owner-scoped command without seeding any
+// personal rows first.
+func (w *Workdir) SeedDefaultOwner(t *testing.T) {
+	t.Helper()
+	db := OpenJournalDB(t, w.JournalPath())
+	defer db.Close()
+	ensureDefaultOwner(t, db)
+}
+
 // Run is one journal.db `runs` row.
+//
+// RunID and CreatedAtMs are separate on purpose, and both are required:
+// identity is a database-allocated integer with no time meaning, and the
+// run's event time is its own column. A fixture that let one stand in for
+// the other could not tell a regression apart from a passing test.
 type Run struct {
-	RunID      int64
+	// Owner is the Account this run belongs to; empty means DefaultOwnerID.
+	Owner       string
+	RunID       int64
+	CreatedAtMs int64
+	// Source is 'import', 'cli' or 'recommendation'; empty means 'cli'.
+	Source     string
 	GitSHA     string
 	Semantics  int
 	ConfigJSON map[string]any // marshaled with sort_keys equivalent (Go maps marshal keys sorted)
@@ -319,6 +446,10 @@ type Run struct {
 // nullable columns (p_buy_lcb, p_sell_lcb, ess_buy, ess_sell,
 // sell_window_hours, expected_hold_h, expected_buy_wait_h).
 type Suggestion struct {
+	// Owner is the Account this suggestion belongs to; empty means
+	// DefaultOwnerID. It must match its run's owner -- the composite
+	// foreign key refuses anything else, which is the point.
+	Owner            string
 	RunID            int64
 	ItemID           int
 	Name             string
@@ -345,6 +476,8 @@ type Suggestion struct {
 // parse_plugin_json output). Spent is nil unless a test explicitly sets it
 // (matching a pre-v2 row, or a v2 row the plugin never sent "sp" for).
 type GEOffer struct {
+	// Owner is the Account this offer belongs to; empty means DefaultOwnerID.
+	Owner         string
 	UUID          string
 	ItemID        int
 	ItemName      string
@@ -356,7 +489,7 @@ type GEOffer struct {
 	State         string
 	CompletedAtMs *int64
 	PostedAtMs    *int64
-	ImportedAt    int64
+	ImportedAtMs  int64
 	Spent         *int64
 }
 
@@ -372,7 +505,7 @@ type GEOfferObservation struct {
 	Spent        *int64
 	State        string
 	Kind         string
-	ImportedAt   int64
+	ImportedAtMs int64
 }
 
 // FlipOverride is one journal.db `flip_overrides` row.
@@ -384,7 +517,7 @@ type FlipOverride struct {
 
 // journalSchemaVersion is journal.SchemaVersion, replicated. Bumping the
 // real one without bumping this is the drift OpenJournalDB refuses.
-const journalSchemaVersion = 7
+const journalSchemaVersion = 8
 
 // OpenJournalDB opens (creating if absent) a journal.db at path with
 // internal/journal's schema applied, foreign_keys ON (internal/journal sets this on
@@ -443,18 +576,31 @@ func (w *Workdir) SeedRuns(t *testing.T, runs []Run) {
 
 func SeedRunsRows(t *testing.T, db *sql.DB, runs []Run) {
 	t.Helper()
-	stmt, err := db.Prepare(`INSERT INTO runs (run_id, git_sha, semantics, config_json)
-		VALUES (?, ?, ?, ?) ON CONFLICT(run_id) DO NOTHING`)
+	ensureDefaultOwner(t, db)
+	stmt, err := db.Prepare(`INSERT INTO runs
+		(run_id, user_id, created_at_ms, source, git_sha, semantics, config_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(run_id) DO NOTHING`)
 	if err != nil {
 		t.Fatalf("prepare runs insert: %v", err)
 	}
 	defer stmt.Close()
 	for _, r := range runs {
+		if r.CreatedAtMs <= 0 {
+			t.Fatalf("seed run %+v: CreatedAtMs is required -- a run id is not a timestamp", r)
+		}
 		cfgJSON, err := json.Marshal(r.ConfigJSON)
 		if err != nil {
 			t.Fatalf("marshal run config_json: %v", err)
 		}
-		if _, err := stmt.Exec(r.RunID, r.GitSHA, r.Semantics, string(cfgJSON)); err != nil {
+		source := r.Source
+		if source == "" {
+			source = "cli"
+		}
+		owner := ownerOr(r.Owner)
+		SeedAccountRow(t, db, owner)
+		if _, err := stmt.Exec(
+			r.RunID, owner, r.CreatedAtMs, source, r.GitSHA, r.Semantics, string(cfgJSON),
+		); err != nil {
 			t.Fatalf("insert run %+v: %v", r, err)
 		}
 	}
@@ -473,18 +619,19 @@ func (w *Workdir) SeedSuggestions(t *testing.T, suggestions []Suggestion) {
 
 func SeedSuggestionsRows(t *testing.T, db *sql.DB, suggestions []Suggestion) {
 	t.Helper()
+	ensureDefaultOwner(t, db)
 	stmt, err := db.Prepare(`INSERT OR REPLACE INTO suggestions
-		(run_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit,
+		(user_id, run_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit,
 		 p_buy, p_sell, p_buy_lcb, p_sell_lcb, ess_buy, ess_sell, q,
 		 horizon_hours, sell_window_hours, expected_hold_h, expected_buy_wait_h)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		t.Fatalf("prepare suggestions insert: %v", err)
 	}
 	defer stmt.Close()
 	for _, s := range suggestions {
 		if _, err := stmt.Exec(
-			s.RunID, s.ItemID, s.Name, s.BuyPrice, s.SellPrice, s.Qty, s.NetUnit, s.EProfit,
+			ownerOr(s.Owner), s.RunID, s.ItemID, s.Name, s.BuyPrice, s.SellPrice, s.Qty, s.NetUnit, s.EProfit,
 			s.PBuy, s.PSell, s.PBuyLCB, s.PSellLCB, s.EssBuy, s.EssSell, s.Q,
 			s.HorizonHours, s.SellWindowHours, s.ExpectedHoldH, s.ExpectedBuyWaitH,
 		); err != nil {
@@ -505,10 +652,11 @@ func (w *Workdir) SeedOffers(t *testing.T, offers []GEOffer) {
 
 func SeedOffersRows(t *testing.T, db *sql.DB, offers []GEOffer) {
 	t.Helper()
+	ensureDefaultOwner(t, db)
 	stmt, err := db.Prepare(`INSERT OR REPLACE INTO ge_offers
-		(uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, slot,
-		 state, completed_at_ms, posted_at_ms, imported_at, spent)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(user_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, slot,
+		 state, completed_at_ms, posted_at_ms, imported_at_ms, spent)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		t.Fatalf("prepare ge_offers insert: %v", err)
 	}
@@ -519,8 +667,8 @@ func SeedOffersRows(t *testing.T, db *sql.DB, offers []GEOffer) {
 			isBuy = 1
 		}
 		if _, err := stmt.Exec(
-			o.UUID, o.ItemID, o.ItemName, isBuy, o.Price, o.QtyFilled, o.QtyTotal, o.Slot,
-			o.State, o.CompletedAtMs, o.PostedAtMs, o.ImportedAt, o.Spent,
+			ownerOr(o.Owner), o.UUID, o.ItemID, o.ItemName, isBuy, o.Price, o.QtyFilled, o.QtyTotal, o.Slot,
+			o.State, o.CompletedAtMs, o.PostedAtMs, o.ImportedAtMs, o.Spent,
 		); err != nil {
 			t.Fatalf("insert ge_offer %+v: %v", o, err)
 		}
@@ -533,18 +681,19 @@ func (w *Workdir) SeedOfferObservations(t *testing.T, observations []GEOfferObse
 	t.Helper()
 	db := OpenJournalDB(t, w.JournalPath())
 	defer db.Close()
+	ensureDefaultOwner(t, db)
 	stmt, err := db.Prepare(`INSERT INTO ge_offer_observations
-		(event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, imported_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, imported_at_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		t.Fatalf("prepare ge_offer_observations insert: %v", err)
 	}
 	defer stmt.Close()
 	for _, observation := range observations {
 		if _, err := stmt.Exec(
-			observation.EventID, observation.OfferUUID, observation.OfferSeq,
+			DefaultOwnerID, observation.EventID, observation.OfferUUID, observation.OfferSeq,
 			observation.ObservedAtMs, observation.QtyFilled, observation.Spent,
-			observation.State, observation.Kind, observation.ImportedAt,
+			observation.State, observation.Kind, observation.ImportedAtMs,
 		); err != nil {
 			t.Fatalf("insert ge_offer_observation %+v: %v", observation, err)
 		}
@@ -562,8 +711,9 @@ func (w *Workdir) SeedOverrides(t *testing.T, overrides []FlipOverride) {
 
 func SeedOverridesRows(t *testing.T, db *sql.DB, overrides []FlipOverride) {
 	t.Helper()
-	stmt, err := db.Prepare(`INSERT OR REPLACE INTO flip_overrides (uuid, override, updated_at)
-		VALUES (?, ?, ?)`)
+	ensureDefaultOwner(t, db)
+	stmt, err := db.Prepare(`INSERT OR REPLACE INTO flip_overrides (user_id, uuid, override, updated_at_ms)
+		VALUES (?, ?, ?, ?)`)
 	if err != nil {
 		t.Fatalf("prepare flip_overrides insert: %v", err)
 	}
@@ -572,7 +722,7 @@ func SeedOverridesRows(t *testing.T, db *sql.DB, overrides []FlipOverride) {
 		if o.Override != "not_flip" && o.Override != "force_flip" {
 			t.Fatalf("invalid override value %q (must be not_flip or force_flip)", o.Override)
 		}
-		if _, err := stmt.Exec(o.UUID, o.Override, o.UpdatedAt); err != nil {
+		if _, err := stmt.Exec(DefaultOwnerID, o.UUID, o.Override, o.UpdatedAt); err != nil {
 			t.Fatalf("insert flip_override %+v: %v", o, err)
 		}
 	}

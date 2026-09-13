@@ -170,8 +170,8 @@ func TestImport(t *testing.T) {
 		if got["offers_processed"] != float64(0) || got["live_offer_count"] != float64(0) {
 			t.Errorf("expected a no-op import with zero counts, got %+v", got)
 		}
-		if got["imported_at"] == nil {
-			t.Errorf("imported_at must always be present, got %+v", got)
+		if got["imported_at_ms"] == nil {
+			t.Errorf("imported_at_ms must always be present, got %+v", got)
 		}
 	})
 
@@ -248,11 +248,14 @@ func TestImport(t *testing.T) {
 		}
 	})
 
-	t.Run("a journal.db the server cannot open is 500, not 400", func(t *testing.T) {
-		// The two ways an import fails ask the operator for opposite
-		// things. A bad plugin file (400, above) is theirs to fix. The
-		// server failing to open its own journal.db is not -- answering
-		// 400 there sends them off to check a plugin file that is fine.
+	t.Run("a journal.db the server cannot open stops it from starting", func(t *testing.T) {
+		// The two ways a server fails ask the operator for opposite things.
+		// A bad plugin file (400, above) is theirs to fix while the server
+		// keeps serving. A journal.db the server cannot open is not a
+		// request-level problem at all: the server serves one Account, and
+		// it cannot confirm that Account exists without reading the
+		// journal, so it refuses to bind a port rather than accepting
+		// traffic it can answer for nothing.
 		//
 		// A directory where journal.db should be is the cheapest way to
 		// make that real failure happen from outside the process.
@@ -262,14 +265,13 @@ func TestImport(t *testing.T) {
 		if err := os.MkdirAll(badJournal, 0o755); err != nil {
 			t.Fatalf("mkdir: %v", err)
 		}
-		srv := w.StartServer(t, fw.BaseURL(), 1787273002.0, "--journal-path", badJournal)
-
-		status, body, err := srv.PostJSON("/api/import", nil)
-		if err != nil {
-			t.Fatalf("request error: %v", err)
+		res := w.Run(t, fw.BaseURL(), 1787273002.0, "web", "--port", "0", "--journal-path", badJournal)
+		if res.ExitCode == 0 {
+			t.Fatalf("expected `flip web` to refuse to start against an unopenable journal, got exit 0\nstdout:%s\nstderr:%s",
+				res.Stdout, res.Stderr)
 		}
-		if status != 500 {
-			t.Errorf("status = %d, want 500 for a journal.db the server cannot open, body=%s", status, body)
+		if !contains(res.Stderr, badJournal) {
+			t.Errorf("expected the failure to name the journal it could not open, got:\nstderr:%s", res.Stderr)
 		}
 	})
 }

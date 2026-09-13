@@ -1,6 +1,6 @@
 {
   "result_second": {
-    "imported_at": 2000,
+    "imported_at_ms": 2000000,
     "live_offer_count": 4,
     "offers_processed": 4
   },
@@ -9,7 +9,7 @@
   "rows": [
     {
       "completed_at_ms": 1787270000000,
-      "imported_at": 2000,
+      "imported_at_ms": 2000000,
       "is_buy": 1,
       "item_id": 554,
       "item_name": "Fire rune",
@@ -23,7 +23,7 @@
     },
     {
       "completed_at_ms": 1787270500000,
-      "imported_at": 2000,
+      "imported_at_ms": 2000000,
       "is_buy": 0,
       "item_id": 554,
       "item_name": "Fire rune",
@@ -37,7 +37,7 @@
     },
     {
       "completed_at_ms": 1787271000000,
-      "imported_at": 2000,
+      "imported_at_ms": 2000000,
       "is_buy": 1,
       "item_id": 561,
       "item_name": "Nature rune",
@@ -51,7 +51,7 @@
     },
     {
       "completed_at_ms": 1787271600000,
-      "imported_at": 2000,
+      "imported_at_ms": 2000000,
       "is_buy": 0,
       "item_id": 561,
       "item_name": "Nature rune",

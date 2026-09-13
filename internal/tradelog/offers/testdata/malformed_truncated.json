@@ -1,13 +1,13 @@
 {
   "result": {
-    "imported_at": 42,
+    "imported_at_ms": 42000,
     "live_offer_count": 1,
     "offers_processed": 1
   },
   "rows": [
     {
       "completed_at_ms": 1787270200000,
-      "imported_at": 42,
+      "imported_at_ms": 42000,
       "is_buy": 1,
       "item_id": 555,
       "item_name": "Water rune",
