@@ -10,7 +10,8 @@ import (
 
 // TestOfferStoreBorrowsJournalPool proves the offer store uses the journal's
 // pool without taking ownership of it: offer SQL can run, followed by journal
-// SQL through the same still-open pool.
+// SQL through the same still-open pool, and then closing the Journal breaks
+// the store's queries too -- a separately owned connection would not notice.
 func TestOfferStoreBorrowsJournalPool(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "journal.db")
 	j, err := journal.Open(dbPath)
