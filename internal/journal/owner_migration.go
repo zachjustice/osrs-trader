@@ -49,52 +49,91 @@ var ownerMigrationSourceColumns = map[string][]string{
 	"bootstrap_state":       {"singleton", "completed_at_ms", "initial_owner_id"},
 }
 
-// These fragments pin the structural part of the supported v7 adapter that
-// PRAGMA table_info cannot express: checks, foreign keys, compound keys and
-// WITHOUT ROWID. Whitespace and identifier quoting are ignored, but a
-// semantically different hand-built schema is not guessed into support.
-var ownerMigrationSourceDDLFragments = map[string][]string{
-	"runs": {
-		"run_id integer primary key", "git_sha text not null", "semantics integer not null", "config_json text not null",
-	},
-	"suggestions": {
-		"primary key (run_id, item_id)", "references runs(run_id)", "without rowid",
-	},
-	"decisions": {
-		"references runs(run_id)", "check (action in ('accept', 'skip'))",
-	},
-	"ge_offers": {
-		"uuid text primary key", "without rowid",
-	},
-	"ge_offer_observations": {
-		"event_id text primary key", "references ge_offers(uuid)", "unique (offer_uuid, offer_seq)",
-		"check (offer_seq >= 0)", "check (observed_at_ms >= 0)", "check (qty_filled >= 0)",
-		"check (kind in ('posted', 'fill_change', 'snapshot', 'terminal'))", "without rowid",
-	},
-	"flip_overrides": {
-		"uuid text primary key", "check (override in ('not_flip', 'force_flip'))", "without rowid",
-	},
-	"notified_fills": {
-		"uuid text primary key", "without rowid",
-	},
-	"users": {
-		"user_id text not null primary key", "email_key text not null unique",
-		"check (status in ('pending', 'active', 'deactivated', 'disabled'))",
-		"check (role in ('user', 'admin'))",
-	},
-	"password_credentials": {
-		"user_id text not null primary key references users(user_id) on delete cascade",
-	},
-	"security_events": {
-		"actor_user_id text references users(user_id) on delete set null",
-		"subject_user_id text references users(user_id) on delete set null",
-		"check (json_valid(metadata_json))",
-	},
-	"bootstrap_state": {
-		"singleton integer primary key check (singleton = 1)",
-		"initial_owner_id text references users(user_id) on delete set null",
-	},
-}
+// ownerMigrationLegacySchema is the complete version-6 personal schema. The
+// supported version-7 source is this schema plus identitySchema. Preflight
+// builds that reference schema in memory and compares every table and explicit
+// index definition, so affinity, nullability, defaults, keys and constraints
+// are all part of the adapter contract.
+const ownerMigrationLegacySchema = `
+CREATE TABLE runs (
+    run_id INTEGER PRIMARY KEY,
+    git_sha TEXT NOT NULL,
+    semantics INTEGER NOT NULL,
+    config_json TEXT NOT NULL
+);
+CREATE TABLE suggestions (
+    run_id INTEGER NOT NULL REFERENCES runs(run_id),
+    item_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    buy_price INTEGER NOT NULL,
+    sell_price INTEGER NOT NULL,
+    qty INTEGER NOT NULL,
+    net_unit REAL NOT NULL,
+    e_profit REAL NOT NULL,
+    p_buy REAL NOT NULL,
+    p_sell REAL NOT NULL,
+    p_buy_lcb REAL,
+    p_sell_lcb REAL,
+    ess_buy REAL,
+    ess_sell REAL,
+    q REAL NOT NULL,
+    horizon_hours REAL NOT NULL,
+    sell_window_hours REAL,
+    expected_hold_h REAL,
+    expected_buy_wait_h REAL,
+    PRIMARY KEY (run_id, item_id)
+) WITHOUT ROWID;
+CREATE TABLE decisions (
+    decided_at INTEGER NOT NULL,
+    run_id INTEGER NOT NULL REFERENCES runs(run_id),
+    item_id INTEGER NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('accept', 'skip')),
+    buy INTEGER NOT NULL,
+    sell INTEGER NOT NULL,
+    qty INTEGER NOT NULL,
+    net_unit REAL NOT NULL,
+    offer_uuid TEXT,
+    decision_id TEXT
+);
+CREATE TABLE ge_offers (
+    uuid TEXT PRIMARY KEY,
+    item_id INTEGER NOT NULL,
+    item_name TEXT NOT NULL,
+    is_buy INTEGER NOT NULL,
+    price INTEGER NOT NULL,
+    qty_filled INTEGER NOT NULL,
+    qty_total INTEGER NOT NULL,
+    slot INTEGER,
+    state TEXT NOT NULL,
+    completed_at_ms INTEGER,
+    posted_at_ms INTEGER,
+    imported_at INTEGER NOT NULL,
+    spent INTEGER
+) WITHOUT ROWID;
+CREATE TABLE flip_overrides (
+    uuid TEXT PRIMARY KEY,
+    override TEXT NOT NULL CHECK (override IN ('not_flip', 'force_flip')),
+    updated_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE notified_fills (
+    uuid TEXT PRIMARY KEY,
+    notified_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE ge_offer_observations (
+    event_id TEXT PRIMARY KEY,
+    offer_uuid TEXT NOT NULL REFERENCES ge_offers(uuid),
+    offer_seq INTEGER NOT NULL CHECK (offer_seq >= 0),
+    observed_at_ms INTEGER NOT NULL CHECK (observed_at_ms >= 0),
+    qty_filled INTEGER NOT NULL CHECK (qty_filled >= 0),
+    spent INTEGER,
+    state TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('posted', 'fill_change', 'snapshot', 'terminal')),
+    imported_at INTEGER NOT NULL,
+    UNIQUE (offer_uuid, offer_seq)
+) WITHOUT ROWID;
+CREATE INDEX ge_offer_observations_offer_time
+    ON ge_offer_observations (offer_uuid, observed_at_ms, offer_seq);
+`
 
 // OwnerMigrationPreflight describes a conversion without changing any file.
 // Blockers are safe diagnostics: keys may identify records, but personal
@@ -110,8 +149,11 @@ type OwnerMigrationPreflight struct {
 	RunMappings          []OwnerMigrationRunMapping
 	DecisionMappings     []OwnerMigrationDecisionMapping
 	RetainedDecisionIDs  int64
+	IntegrityChecked     bool
 	IntegrityOK          bool
+	ForeignKeysChecked   bool
 	ForeignKeysOK        bool
+	TargetChecked        bool
 	TargetConstraintsOK  bool
 	SourceBytes          uint64
 	RequiredFreeBytes    uint64
@@ -131,6 +173,7 @@ type OwnerMigrationRunMapping struct {
 	OldRunID          int64
 	NewRunID          int64
 	CreatedAtMS       int64
+	CreatedAtValid    bool
 	ScoreGeneratedMS  *int64
 	ScoreTimeEvidence string
 }
@@ -146,7 +189,12 @@ type OwnerMigrationBlocker struct {
 	Table  string
 	Key    string
 	Reason string
+	kind   ownerMigrationBlockerKind
 }
+
+type ownerMigrationBlockerKind uint8
+
+const ownerMigrationTargetBlocker ownerMigrationBlockerKind = 1
 
 func (p *OwnerMigrationPreflight) Ready() bool { return len(p.Blockers) == 0 }
 
@@ -289,6 +337,13 @@ func validateOwnerMigrationTarget(ctx context.Context, source *sql.Conn, p *Owne
 	}
 	defer target.Close()
 	target.SetMaxOpenConns(1)
+	var foreignKeysEnabled int
+	if err := target.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&foreignKeysEnabled); err != nil {
+		return fmt.Errorf("owner migration: verify target foreign keys: %w", err)
+	}
+	if foreignKeysEnabled != 1 {
+		return errors.New("owner migration: target validator did not enable foreign keys")
+	}
 	if _, err := target.ExecContext(ctx, identitySchema); err != nil {
 		return fmt.Errorf("owner migration: create target identity schema: %w", err)
 	}
@@ -329,6 +384,7 @@ func validateOwnerMigrationTarget(ctx context.Context, source *sql.Conn, p *Owne
 		}
 		mapping, ok := runMap[old]
 		if !ok {
+			addTargetBlocker(p, "runs", row.key, "run_id has no planned target identity")
 			continue
 		}
 		insertTargetRow(ctx, target, p, "runs", row.key,
@@ -344,7 +400,10 @@ func validateOwnerMigrationTarget(ctx context.Context, source *sql.Conn, p *Owne
 		old, _ := int64Value(row.values[0])
 		mapping, ok := runMap[old]
 		if !ok {
-			continue
+			// A separate relationship blocker identifies the missing parent.
+			// Use an impossible target id here so this row still passes through
+			// the target engine and exposes its other constraints.
+			mapping.NewRunID = -1
 		}
 		values := append([]any{owner, mapping.NewRunID}, row.values[1:]...)
 		columns := append([]string{"user_id", "run_id"}, ownerMigrationSourceColumns["suggestions"][1:]...)
@@ -356,10 +415,7 @@ func validateOwnerMigrationTarget(ctx context.Context, source *sql.Conn, p *Owne
 		return err
 	}
 	for _, row := range offers {
-		imported, ok := secondToMillisecond(p, "ge_offers", row.key, "imported_at", row.values[11])
-		if !ok {
-			continue
-		}
+		imported := secondToMillisecond(p, "ge_offers", row.key, "imported_at", row.values[11])
 		insertTargetRow(ctx, target, p, "ge_offers", row.key,
 			[]string{"user_id", "uuid", "device_id", "item_id", "item_name", "is_buy", "price", "qty_filled", "qty_total", "slot", "state", "completed_at_ms", "posted_at_ms", "imported_at_ms", "spent"},
 			[]any{owner, row.values[0], nil, row.values[1], row.values[2], row.values[3], row.values[4], row.values[5], row.values[6], row.values[7], row.values[8], row.values[9], row.values[10], imported, row.values[12]})
@@ -370,10 +426,7 @@ func validateOwnerMigrationTarget(ctx context.Context, source *sql.Conn, p *Owne
 		return err
 	}
 	for _, row := range observations {
-		imported, ok := secondToMillisecond(p, "ge_offer_observations", row.key, "imported_at", row.values[8])
-		if !ok {
-			continue
-		}
+		imported := secondToMillisecond(p, "ge_offer_observations", row.key, "imported_at", row.values[8])
 		insertTargetRow(ctx, target, p, "ge_offer_observations", row.key,
 			[]string{"user_id", "event_id", "device_id", "offer_uuid", "offer_seq", "observed_at_ms", "qty_filled", "spent", "state", "kind", "imported_at_ms"},
 			[]any{owner, row.values[0], nil, row.values[1], row.values[2], row.values[3], row.values[4], row.values[5], row.values[6], row.values[7], imported})
@@ -388,7 +441,7 @@ func validateOwnerMigrationTarget(ctx context.Context, source *sql.Conn, p *Owne
 		oldRun, _ := int64Value(row.values[2])
 		mapping, ok := runMap[oldRun]
 		if !ok {
-			continue
+			mapping.NewRunID = -1
 		}
 		decisionID, _ := row.values[10].(string)
 		if replacement, ok := decisionMap[rowID]; ok {
@@ -404,10 +457,7 @@ func validateOwnerMigrationTarget(ctx context.Context, source *sql.Conn, p *Owne
 		return err
 	}
 	for _, row := range overrides {
-		updated, ok := secondToMillisecond(p, "flip_overrides", row.key, "updated_at", row.values[2])
-		if !ok {
-			continue
-		}
+		updated := secondToMillisecond(p, "flip_overrides", row.key, "updated_at", row.values[2])
 		insertTargetRow(ctx, target, p, "flip_overrides", row.key,
 			[]string{"user_id", "uuid", "override", "updated_at_ms"},
 			[]any{owner, row.values[0], row.values[1], updated})
@@ -418,14 +468,12 @@ func validateOwnerMigrationTarget(ctx context.Context, source *sql.Conn, p *Owne
 		return err
 	}
 	for _, row := range notifications {
-		notified, ok := secondToMillisecond(p, "notified_fills", row.key, "notified_at", row.values[1])
-		if !ok {
-			continue
-		}
+		notified := secondToMillisecond(p, "notified_fills", row.key, "notified_at", row.values[1])
 		insertTargetRow(ctx, target, p, "notified_fills", row.key,
 			[]string{"user_id", "uuid", "notified_at_ms"},
 			[]any{owner, row.values[0], notified})
 	}
+	p.TargetChecked = true
 	p.TargetConstraintsOK = !hasTargetConstraintBlocker(p)
 	return nil
 }
@@ -513,29 +561,32 @@ func targetConstraintReason(err error) string {
 }
 
 func addTargetBlocker(p *OwnerMigrationPreflight, table, key, reason string) {
-	p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: table, Key: key, Reason: reason})
+	p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: table, Key: key, Reason: reason, kind: ownerMigrationTargetBlocker})
 }
 
 func hasTargetConstraintBlocker(p *OwnerMigrationPreflight) bool {
 	for _, blocker := range p.Blockers {
-		if strings.Contains(blocker.Reason, "target") {
+		if blocker.kind == ownerMigrationTargetBlocker {
 			return true
 		}
 	}
 	return false
 }
 
-func secondToMillisecond(p *OwnerMigrationPreflight, table, key, column string, value any) (int64, bool) {
+func secondToMillisecond(p *OwnerMigrationPreflight, table, key, column string, value any) int64 {
 	seconds, ok := int64Value(value)
 	if !ok {
 		addTargetBlocker(p, table, key, column+" is not an integer")
-		return 0, false
+		return 0
 	}
 	if seconds < 0 || seconds > math.MaxInt64/1000 {
 		addTargetBlocker(p, table, key, column+" cannot be converted from seconds to milliseconds without violating the target timestamp constraint")
-		return 0, false
+		// A valid placeholder lets the same source row exercise all remaining
+		// target constraints. It is validation-only and never a conversion
+		// proposal; the conversion blocker above remains fatal.
+		return 0
 	}
-	return seconds * 1000, true
+	return seconds * 1000
 }
 
 func int64Value(value any) (int64, bool) {
@@ -550,90 +601,78 @@ func int64Value(value any) (int64, bool) {
 }
 
 func inspectOwnerMigrationSourceShape(ctx context.Context, conn *sql.Conn, p *OwnerMigrationPreflight) error {
-	rows, err := conn.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+	reference, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
-		return fmt.Errorf("owner migration: inspect source table set: %w", err)
+		return fmt.Errorf("owner migration: create source schema reference: %w", err)
 	}
-	var actual []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			return fmt.Errorf("owner migration: scan source table set: %w", err)
+	defer reference.Close()
+	reference.SetMaxOpenConns(1)
+	if _, err := reference.ExecContext(ctx, ownerMigrationLegacySchema); err != nil {
+		return fmt.Errorf("owner migration: create legacy schema reference: %w", err)
+	}
+	if _, err := reference.ExecContext(ctx, identitySchema); err != nil {
+		return fmt.Errorf("owner migration: create identity schema reference: %w", err)
+	}
+
+	expected, err := migrationSchemaDefinitions(ctx, reference)
+	if err != nil {
+		return fmt.Errorf("owner migration: inspect source schema reference: %w", err)
+	}
+	actual, err := migrationSchemaDefinitions(ctx, conn)
+	if err != nil {
+		return fmt.Errorf("owner migration: inspect source schema: %w", err)
+	}
+	for key := range actual {
+		if _, ok := expected[key]; !ok {
+			p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "schema", Key: key, Reason: "unsupported schema object for version 7; use the exact version-6 personal schema plus the Account identity foundation"})
 		}
-		actual = append(actual, name)
 	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	expected := make([]string, 0, len(ownerMigrationSourceColumns))
-	for table := range ownerMigrationSourceColumns {
-		expected = append(expected, table)
-	}
-	sort.Strings(expected)
-	if strings.Join(actual, "\x00") != strings.Join(expected, "\x00") {
-		p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "schema", Key: "tables", Reason: "unsupported table set for version 7; use the exact version-6 personal schema plus the Account identity foundation"})
-		return nil
-	}
-	for _, table := range expected {
-		columnRows, err := conn.QueryContext(ctx, `SELECT name FROM pragma_table_info(?) ORDER BY cid`, table)
-		if err != nil {
-			return fmt.Errorf("owner migration: inspect %s columns: %w", table, err)
-		}
-		var actualColumns []string
-		for columnRows.Next() {
-			var name string
-			if err := columnRows.Scan(&name); err != nil {
-				columnRows.Close()
-				return fmt.Errorf("owner migration: scan %s columns: %w", table, err)
-			}
-			actualColumns = append(actualColumns, name)
-		}
-		if err := columnRows.Close(); err != nil {
-			return err
-		}
-		if strings.Join(actualColumns, "\x00") != strings.Join(ownerMigrationSourceColumns[table], "\x00") {
-			p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "schema", Key: table, Reason: "unsupported column shape for version 7"})
+	for key, want := range expected {
+		got, ok := actual[key]
+		if !ok {
+			p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "schema", Key: key, Reason: "required version-7 schema object is missing"})
 			continue
 		}
-		var ddl string
-		if err := conn.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&ddl); err != nil {
-			return fmt.Errorf("owner migration: read %s definition: %w", table, err)
-		}
-		normalized := normalizeMigrationDDL(ddl)
-		for _, fragment := range ownerMigrationSourceDDLFragments[table] {
-			if !strings.Contains(normalized, normalizeMigrationDDL(fragment)) {
-				p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "schema", Key: table, Reason: "unsupported keys or constraints for version 7"})
-				break
-			}
-		}
-	}
-	for index, fragment := range map[string]string{
-		"ge_offer_observations_offer_time": "on ge_offer_observations (offer_uuid, observed_at_ms, offer_seq)",
-		"security_events_time":             "on security_events (occurred_at_ms, event_id)",
-	} {
-		var ddl string
-		if err := conn.QueryRowContext(ctx, `SELECT COALESCE(sql,'') FROM sqlite_master WHERE type='index' AND name=?`, index).Scan(&ddl); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "schema", Key: index, Reason: "required version-7 index is missing"})
-				continue
-			}
-			return fmt.Errorf("owner migration: read %s definition: %w", index, err)
-		}
-		if !strings.Contains(normalizeMigrationDDL(ddl), normalizeMigrationDDL(fragment)) {
-			p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "schema", Key: index, Reason: "required version-7 index has an unsupported shape"})
+		if got != want {
+			p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "schema", Key: key, Reason: "schema object does not have the exact supported version-7 shape"})
 		}
 	}
 	return nil
 }
 
+type migrationSchemaQuerier interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func migrationSchemaDefinitions(ctx context.Context, db migrationSchemaQuerier) (map[string]string, error) {
+	rows, err := db.QueryContext(ctx, `
+		SELECT type, name, sql
+		FROM sqlite_master
+		WHERE type IN ('table', 'index', 'trigger', 'view') AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+		ORDER BY type, name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	definitions := map[string]string{}
+	for rows.Next() {
+		var objectType, name, ddl string
+		if err := rows.Scan(&objectType, &name, &ddl); err != nil {
+			return nil, err
+		}
+		definitions[objectType+":"+name] = normalizeMigrationDDL(ddl)
+	}
+	return definitions, rows.Err()
+}
+
 func normalizeMigrationDDL(value string) string {
-	return strings.Map(func(r rune) rune {
+	normalized := strings.Map(func(r rune) rune {
 		if unicode.IsSpace(r) || r == '"' || r == '`' || r == '[' || r == ']' {
 			return -1
 		}
 		return unicode.ToLower(r)
 	}, value)
+	return strings.ReplaceAll(normalized, "ifnotexists", "")
 }
 
 func readOnlySQLiteDSN(path string) string {
@@ -674,6 +713,7 @@ func inspectIntegrity(ctx context.Context, conn *sql.Conn, p *OwnerMigrationPref
 	if err := conn.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&result); err != nil {
 		return fmt.Errorf("owner migration: run source integrity_check: %w", err)
 	}
+	p.IntegrityChecked = true
 	p.IntegrityOK = result == "ok"
 	if !p.IntegrityOK {
 		p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "database", Key: "integrity_check", Reason: "SQLite integrity check failed; restore or repair a copy before conversion"})
@@ -683,6 +723,7 @@ func inspectIntegrity(ctx context.Context, conn *sql.Conn, p *OwnerMigrationPref
 		return fmt.Errorf("owner migration: run source foreign_key_check: %w", err)
 	}
 	defer rows.Close()
+	p.ForeignKeysChecked = true
 	p.ForeignKeysOK = true
 	for rows.Next() {
 		var table string
@@ -808,25 +849,32 @@ func planRunMappings(ctx context.Context, conn *sql.Conn, p *OwnerMigrationPrefl
 		tiers     []int
 		positions map[int]int
 	}
-	groups := map[string]*evidenceGroup{}
+	type evidenceKey struct {
+		base      int64
+		signature string
+	}
+	groups := map[evidenceKey]*evidenceGroup{}
 	for rows.Next() {
 		var old int64
 		var configJSON string
 		if err := rows.Scan(&old, &configJSON); err != nil {
 			return fmt.Errorf("owner migration: scan run identity: %w", err)
 		}
-		if old < 0 || old > math.MaxInt64/1000 {
+		createdAtMS := int64(0)
+		createdAtValid := old >= 0 && old <= math.MaxInt64/1000
+		if !createdAtValid {
 			p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "runs", Key: fmt.Sprint(old), Reason: "run_id cannot be converted to created_at_ms without overflow"})
-			continue
+		} else {
+			createdAtMS = old * 1000
 		}
 		mappingIndex := len(p.RunMappings)
 		p.RunMappings = append(p.RunMappings, OwnerMigrationRunMapping{
-			OldRunID: old, NewRunID: next, CreatedAtMS: old * 1000,
+			OldRunID: old, NewRunID: next, CreatedAtMS: createdAtMS, CreatedAtValid: createdAtValid,
 			ScoreTimeEvidence: "none",
 		})
 		if tiers, tierIndex, signature, ok := parseRunTierEvidence(configJSON); ok {
 			base := old - int64(tierIndex)
-			key := fmt.Sprintf("%d:%s", base, signature)
+			key := evidenceKey{base: base, signature: signature}
 			group := groups[key]
 			if group == nil {
 				group = &evidenceGroup{tiers: tiers, positions: map[int]int{}}
@@ -843,8 +891,8 @@ func planRunMappings(ctx context.Context, conn *sql.Conn, p *OwnerMigrationPrefl
 		if len(group.positions) != len(group.tiers) {
 			continue
 		}
-		var base int64
-		if _, err := fmt.Sscanf(key, "%d:", &base); err != nil || base < 0 || base > math.MaxInt64/1000 {
+		base := key.base
+		if base < 0 || base > math.MaxInt64/1000 {
 			continue
 		}
 		complete := true
@@ -955,7 +1003,7 @@ func planDecisionMappings(ctx context.Context, conn *sql.Conn, p *OwnerMigration
 			reason = "missing"
 		} else if counts[old] > 1 {
 			reason = "duplicate"
-		} else if parsed, err := uuid.Parse(old); err != nil || len(old) != 36 || parsed.String() != strings.ToLower(old) {
+		} else if parsed, err := uuid.Parse(old); err != nil || len(old) != 36 || !strings.EqualFold(parsed.String(), old) {
 			p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "decisions", Key: fmt.Sprintf("rowid=%d", rowID), Reason: "unique nonmissing decision_id is not a valid hyphenated UUID"})
 			continue
 		}
@@ -998,6 +1046,17 @@ func inspectOwnerMigrationDestinations(p *OwnerMigrationPreflight) error {
 		}
 		if !info.IsDir() || unix.Access(parent, unix.W_OK|unix.X_OK) != nil {
 			p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "destination", Key: label, Reason: "parent directory is not writable"})
+			continue
+		}
+		var parentStat unix.Stat_t
+		if err := unix.Stat(parent, &parentStat); err != nil {
+			return fmt.Errorf("owner migration: inspect %s destination ownership: %w", label, err)
+		}
+		if parentStat.Uid != uint32(os.Geteuid()) || info.Mode().Perm()&0o022 != 0 {
+			p.Blockers = append(p.Blockers, OwnerMigrationBlocker{
+				Table: "destination", Key: label,
+				Reason: "parent directory is unsafe; use a directory owned by the current user and not writable by group or others",
+			})
 		}
 	}
 	return nil
@@ -1106,17 +1165,23 @@ func FormatOwnerMigrationPreflight(p *OwnerMigrationPreflight) string {
 	fmt.Fprintf(&b, "source identity: existing Account retained; identity records are unchanged\n")
 	fmt.Fprintf(&b, "backup: %s\nreport: %s\n", p.BackupPath, p.ReportPath)
 	fmt.Fprintf(&b, "source bytes: %d\nrequired free bytes: %d (backup plus conservative conversion work)\nsource filesystem available bytes: %d\nbackup filesystem available bytes: %d\n", p.SourceBytes, p.RequiredFreeBytes, p.SourceAvailableBytes, p.AvailableBytes)
-	if p.IntegrityOK {
+	if !p.IntegrityChecked {
+		b.WriteString("integrity_check: not checked\n")
+	} else if p.IntegrityOK {
 		b.WriteString("integrity_check: ok\n")
 	} else {
 		b.WriteString("integrity_check: failed\n")
 	}
-	if p.ForeignKeysOK {
+	if !p.ForeignKeysChecked {
+		b.WriteString("foreign_key_check: not checked\n")
+	} else if p.ForeignKeysOK {
 		b.WriteString("foreign_key_check: ok\n")
 	} else {
 		b.WriteString("foreign_key_check: failed\n")
 	}
-	if p.TargetConstraintsOK {
+	if !p.TargetChecked {
+		b.WriteString("target-schema simulation: not checked\n")
+	} else if p.TargetConstraintsOK {
 		b.WriteString("target-schema simulation: passed\n")
 	} else {
 		b.WriteString("target-schema simulation: blocked\n")
@@ -1132,14 +1197,19 @@ func FormatOwnerMigrationPreflight(p *OwnerMigrationPreflight) string {
 	}
 	b.WriteString("run identity and score-time plan:\n")
 	for _, m := range p.RunMappings {
+		created := "blocked"
+		if m.CreatedAtValid {
+			created = fmt.Sprint(m.CreatedAtMS)
+		}
 		score := "unknown"
 		if m.ScoreGeneratedMS != nil {
 			score = fmt.Sprint(*m.ScoreGeneratedMS)
 		}
-		fmt.Fprintf(&b, "  old_run_id=%d new_run_id=%d created_at_ms=%d score_generated_at_ms=%s evidence=%s\n", m.OldRunID, m.NewRunID, m.CreatedAtMS, score, m.ScoreTimeEvidence)
+		fmt.Fprintf(&b, "  old_run_id=%d new_run_id=%d created_at_ms=%s score_generated_at_ms=%s evidence=%s\n", m.OldRunID, m.NewRunID, created, score, m.ScoreTimeEvidence)
 	}
 	b.WriteString("dependent reference plan: Suggestions and Decisions are rewritten through the old-to-new run mapping\n")
 	fmt.Fprintf(&b, "Decision IDs: total=%d retained=%d fresh=%d\n", p.Counts["decisions"].Source, p.RetainedDecisionIDs, len(p.DecisionMappings))
+	b.WriteString("Decision UUID allocations are dry-run previews; execution discards them and recalculates them against the protected source\n")
 	b.WriteString("Decision ID plan:\n")
 	for _, m := range p.DecisionMappings {
 		old := m.OldID

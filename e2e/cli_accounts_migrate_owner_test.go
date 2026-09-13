@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
+	"golang.org/x/sys/unix"
 )
 
 func TestAccountsMigrateOwnerDryRunPreviewsCompleteConversionWithoutWriting(t *testing.T) {
@@ -128,11 +129,11 @@ func TestAccountsMigrateOwnerDryRunRejectsUnsupportedAndMalformedSources(t *test
 			seed: func(t *testing.T, w *harness.Workdir) {
 				harness.SeedV7Journal(t, w.JournalPath())
 				db := harness.OpenJournalDBAsIs(t, w.JournalPath())
-				if _, err := db.Exec("CREATE TABLE unexpected_personal_facts (secret TEXT)"); err != nil {
+				if _, err := db.Exec("CREATE VIEW unexpected_personal_facts AS SELECT run_id FROM runs"); err != nil {
 					t.Fatal(err)
 				}
 			},
-			want: "unsupported table set",
+			want: "unsupported schema object",
 		},
 		{
 			name: "version lacks required constraint shape",
@@ -143,7 +144,22 @@ func TestAccountsMigrateOwnerDryRunRejectsUnsupportedAndMalformedSources(t *test
 					t.Fatal(err)
 				}
 			},
-			want: "required version-7 index is missing",
+			want: "required version-7 schema object is missing",
+		},
+		{
+			name: "column metadata differs from exact shape",
+			seed: func(t *testing.T, w *harness.Workdir) {
+				harness.SeedV7Journal(t, w.JournalPath())
+				db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+				if _, err := db.Exec(`PRAGMA writable_schema = ON`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec(`UPDATE sqlite_master SET sql = replace(sql, ?, ?) WHERE type='table' AND name='runs'`,
+					"git_sha     TEXT NOT NULL", "git_sha     TEXT NOT NULL DEFAULT ''"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "does not have the exact supported version-7 shape",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -234,6 +250,15 @@ func TestAccountsMigrateOwnerDryRunRejectsDestinationAliasAndUnavailableLocation
 				t.Fatal(err)
 			}
 		}, "destination already exists"},
+		{"unsafe shared parent", func(w *harness.Workdir) string { return w.Path("shared", "backup.db") }, func(t *testing.T, backup string) {
+			parent := filepath.Dir(backup)
+			if err := os.MkdirAll(parent, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(parent, 0o777); err != nil {
+				t.Fatal(err)
+			}
+		}, "parent directory is unsafe"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := harness.NewWorkdir(t)
@@ -301,6 +326,29 @@ func TestAccountsMigrateOwnerDryRunPlansEveryDuplicateAndMissingDecisionID(t *te
 	}
 }
 
+func TestAccountsMigrateOwnerDryRunRetainsUppercaseHyphenatedDecisionUUID(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	harness.SeedV7Journal(t, w.JournalPath())
+	db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+	const uppercase = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
+	if _, err := db.Exec(`INSERT INTO decisions
+		(decided_at,run_id,item_id,action,buy,sell,qty,net_unit,decision_id)
+		VALUES (1750000060000,1750000000,600,'skip',1,2,1,1,?)`, uppercase); err != nil {
+		t.Fatal(err)
+	}
+	res := w.RunRaw(t, "", 0, "accounts", "migrate-owner", "--user", harness.V7OwnerID,
+		"--backup", w.Path("backup.db"), "--dry-run")
+	if res.ExitCode != 0 {
+		t.Fatalf("uppercase UUID should be retained\nstdout:\n%s\nstderr:\n%s", res.Stdout, res.Stderr)
+	}
+	if !strings.Contains(res.Stdout, "Decision IDs: total=3 retained=2 fresh=1") {
+		t.Fatalf("uppercase UUID was not retained:\n%s", res.Stdout)
+	}
+	if !strings.Contains(res.Stdout, "Decision UUID allocations are dry-run previews") {
+		t.Fatalf("UUID allocation plan was not identified as a preview:\n%s", res.Stdout)
+	}
+}
+
 func TestAccountsMigrateOwnerDryRunRecoversOnlyIndependentlyProvenScoreTimes(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	harness.SeedV7Journal(t, w.JournalPath())
@@ -348,8 +396,11 @@ func TestAccountsMigrateOwnerDryRunBlocksTimestampOverflow(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO runs (run_id,git_sha,semantics,config_json) VALUES (?,'overflow',14,'{}')`, overflowingSeconds); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`UPDATE runs SET config_json='not-json' WHERE run_id=?`, overflowingSeconds); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(`INSERT INTO ge_offers (uuid,item_id,item_name,is_buy,price,qty_filled,qty_total,state,imported_at)
-		VALUES ('overflow-offer',1,'PRIVATE',1,1,0,1,'BUYING',?)`, overflowingSeconds); err != nil {
+		VALUES ('overflow-offer',1,'PRIVATE',2,1,0,1,'BUYING',?)`, overflowingSeconds); err != nil {
 		t.Fatal(err)
 	}
 	res := w.RunRaw(t, "", 0, "accounts", "migrate-owner", "--user", harness.V7OwnerID,
@@ -360,11 +411,65 @@ func TestAccountsMigrateOwnerDryRunBlocksTimestampOverflow(t *testing.T) {
 	for _, want := range []string{
 		"run_id cannot be converted to created_at_ms without overflow",
 		"imported_at cannot be converted from seconds to milliseconds",
+		"CHECK constraint failed: json_valid(config_json)",
+		"CHECK constraint failed: is_buy IN (0, 1)",
 	} {
 		if !strings.Contains(res.Stdout, want) {
 			t.Errorf("stdout missing %q:\n%s", want, res.Stdout)
 		}
 	}
+}
+
+func TestAccountsMigrateOwnerDryRunBlocksInsufficientStorageWithoutWriting(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	harness.SeedV7Journal(t, w.JournalPath())
+	var fs unix.Statfs_t
+	if err := unix.Statfs(w.Dir, &fs); err != nil {
+		t.Fatal(err)
+	}
+	available := uint64(fs.Bavail) * uint64(fs.Bsize)
+	sparseSize := available/3 + 2<<20
+	if sparseSize > uint64(^uint64(0)>>1) {
+		t.Skip("filesystem size exceeds sparse-file test range")
+	}
+	if err := os.Truncate(w.JournalPath(), int64(sparseSize)); err != nil {
+		t.Fatalf("extend sparse source: %v", err)
+	}
+	before := snapshotDirectoryMetadata(t, w.Dir)
+	backup := w.Path("backup.db")
+	res := w.RunRaw(t, "", 0, "accounts", "migrate-owner", "--user", harness.V7OwnerID,
+		"--backup", backup, "--dry-run")
+	if res.ExitCode == 0 || !strings.Contains(res.Stdout, "insufficient free storage") {
+		t.Fatalf("insufficient storage was not blocked\nexit=%d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if after := snapshotDirectoryMetadata(t, w.Dir); after != before {
+		t.Fatalf("storage preflight changed the filesystem\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+func snapshotDirectoryMetadata(t *testing.T, root string) string {
+	t.Helper()
+	var lines []string
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		lines = append(lines, fmt.Sprintf("%s %s %d %d", rel, info.Mode(), info.Size(), info.ModTime().UnixNano()))
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("snapshot metadata %s: %v", root, err)
+	}
+	sort.Strings(lines)
+	return strings.Join(lines, "\n")
 }
 
 func snapshotDirectory(t *testing.T, root string) string {
