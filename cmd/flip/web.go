@@ -23,10 +23,9 @@ import (
 // comment for why the dependency runs this direction (Hooks avoids an
 // import cycle).
 type cliHooks struct {
-	cfg         *config.Config
-	journalPath string
-	livePath    string
-	backupPath  string
+	cfg        *config.Config
+	livePath   string
+	backupPath string
 	// gate suppresses a re-import of unchanged plugin history. `flip web`
 	// is the only long-lived liveRemaining caller, and the only one that
 	// calls it often enough for the repeat imports to cost anything -- see
@@ -58,8 +57,8 @@ func (h *cliHooks) RunPipelineTiers(ctx context.Context, remainingGold int64, re
 	return out, nil
 }
 
-func (h *cliHooks) LiveRemaining(ctx context.Context, j *journal.Journal) (int64, int, tlweb.LiveRemainingSummary, error) {
-	rg, rs, summ, err := liveRemaining(h.cfg, h.journalPath, h.livePath, h.backupPath, h.gate, j)
+func (h *cliHooks) LiveRemaining(ctx context.Context, u *journal.UserJournal) (int64, int, tlweb.LiveRemainingSummary, error) {
+	rg, rs, summ, err := liveRemaining(h.cfg, h.livePath, h.backupPath, h.gate, u)
 	if err != nil {
 		return 0, 0, tlweb.LiveRemainingSummary{}, err
 	}
@@ -76,6 +75,7 @@ func (h *cliHooks) EvaluateItem(ctx context.Context, query string, horizonMinute
 
 func newWebCmd() *cobra.Command {
 	var configPath string
+	var userID string
 	var host string
 	var port int
 	var journalPath string
@@ -87,6 +87,7 @@ func newWebCmd() *cobra.Command {
 		Short: "Start the flip trade-log web app",
 	}
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
+	addUserFlag(cmd, &userID)
 	cmd.Flags().StringVar(&host, "host", "127.0.0.1", "Bind host")
 	cmd.Flags().IntVar(&port, "port", 8000, "Bind port")
 	cmd.Flags().StringVar(&journalPath, "journal-path", "", "Journal DB path (overrides config.journal_path; default data/journal.db)")
@@ -113,9 +114,24 @@ func newWebCmd() *cobra.Command {
 			backup = backupFile
 		}
 
-		hooks := &cliHooks{cfg: cfg, journalPath: db, livePath: live, backupPath: backup, gate: &importGate{}}
+		// The server serves exactly one Account, selected here and validated
+		// against the journal before it binds a port. That is an operator
+		// choice made at startup, not a request-time one: this build has no
+		// browser login yet, and the one thing a shared journal must never
+		// do is let an unauthenticated caller name an owner. The validation
+		// handle is closed immediately -- the server opens and retains its
+		// own pool for the process lifetime.
+		ownerCfg := *cfg
+		ownerCfg.JournalPath = db
+		ownerID, err := resolveOwnerID(&ownerCfg, userID)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
+		hooks := &cliHooks{cfg: cfg, livePath: live, backupPath: backup, gate: &importGate{}}
 		srv := tlweb.NewServer(tlweb.Config{
-			JournalPath: db, LivePath: live, BackupPath: backup, Cfg: cfg, Hooks: hooks,
+			JournalPath: db, UserID: ownerID, LivePath: live, BackupPath: backup, Cfg: cfg, Hooks: hooks,
 			GitSHA: gitSHA(), Semantics: cliSemantics,
 		})
 

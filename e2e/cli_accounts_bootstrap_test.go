@@ -309,19 +309,22 @@ func TestAccountsBootstrapCreatesPendingAdminOnAFreshJournal(t *testing.T) {
 	}
 }
 
-func TestAccountsBootstrapOnTheProofOfConceptJournalLeavesTradeRecordsUntouched(t *testing.T) {
-	// The fresh-journal arm, for the identity record shape both must produce.
-	fresh := harness.NewWorkdir(t)
-	fresh.WriteConfig(t, harness.Config{})
-	freshRes := fresh.RunStdin(t, []byte(sentinelPassword), "", bootstrapNow, bootstrapArgs()...)
-	if freshRes.ExitCode != 0 {
-		t.Fatalf("fresh bootstrap exit %d\nstderr:\n%s", freshRes.ExitCode, freshRes.Stderr)
-	}
-	parseBootstrapOutput(t, freshRes)
-	freshIdentity := readIdentity(t, harness.OpenJournalDBAsIs(t, fresh.JournalPath()))
-
-	// The proof-of-concept arm: an actual version-6 journal with the
-	// operator's own trade records already in it.
+// TestAccountsBootstrapRefusesTheProofOfConceptJournalWithoutTouchingIt
+// pins what happens when setup meets an unconverted journal.
+//
+// Bootstrap used to be the one command that could add tables to a
+// proof-of-concept journal, and that was deliberate: it is a setup step, and
+// the identity tables were purely additive. The owned schema is not
+// additive -- every personal table changes shape and gains an owner -- so
+// no ordinary command may open that journal any more, bootstrap included.
+// It refuses, names the conversion command, and leaves every trade record
+// exactly as it found it.
+//
+// The sequencing this implies is the intended one: an operator bootstraps
+// their account BEFORE the owned schema lands (that is what makes the
+// supported conversion source "version 6 plus the identity tables"), then
+// converts with `accounts migrate-owner`.
+func TestAccountsBootstrapRefusesTheProofOfConceptJournalWithoutTouchingIt(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	harness.SeedV6Journal(t, w.JournalPath())
@@ -335,31 +338,29 @@ func TestAccountsBootstrapOnTheProofOfConceptJournalLeavesTradeRecordsUntouched(
 	}
 
 	res := w.RunStdin(t, []byte(sentinelPassword), "", bootstrapNow, bootstrapArgs()...)
-	if res.ExitCode != 0 {
-		t.Fatalf("v6 bootstrap exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
+	if res.ExitCode == 0 {
+		t.Fatalf("expected bootstrap to refuse a proof-of-concept journal, got exit 0\nstdout:\n%s", res.Stdout)
 	}
-	out := parseBootstrapOutput(t, res)
+	if res.Stdout != "" {
+		t.Errorf("a refused bootstrap wrote to stdout: %q", res.Stdout)
+	}
+	if !strings.Contains(res.Stderr, "accounts migrate-owner") {
+		t.Errorf("stderr = %q, want the owner-migration guidance", res.Stderr)
+	}
 
 	db := harness.OpenJournalDBAsIs(t, w.JournalPath())
-	if counts := identityCounts(t, db); counts != [4]int{1, 1, 1, 1} {
-		t.Fatalf("row counts = %v, want one user, credential, event and marker", counts)
-	}
-	got := readIdentity(t, db)
-	assertIdentityIsTheBootstrappedAdmin(t, got, out.UserID)
-
-	// Byte for byte: every existing trade record survived the migration and
-	// the bootstrap transaction unchanged.
 	if after := harness.PersonalRowSnapshot(t, db, harness.V6PersonalTables); after != before {
-		t.Errorf("the proof-of-concept trade records changed\nbefore:\n%s\nafter:\n%s", before, after)
+		t.Errorf("a refused bootstrap changed the trade records\nbefore:\n%s\nafter:\n%s", before, after)
 	}
-
-	// Same account identity record shape from both starting points.
-	if got.shape() != freshIdentity.shape() {
-		t.Errorf("identity record shape differs between a fresh journal and the v6 fixture\nv6:    %+v\nfresh: %+v",
-			got.shape(), freshIdentity.shape())
-	}
-	if got.UserID == freshIdentity.UserID {
-		t.Error("two independently bootstrapped journals produced the same user id")
+	for _, table := range identityTables {
+		var count int
+		err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", table).Scan(&count)
+		if err != nil {
+			t.Fatalf("inspect %s: %v", table, err)
+		}
+		if count != 0 {
+			t.Errorf("a refused bootstrap created the %s table", table)
+		}
 	}
 }
 

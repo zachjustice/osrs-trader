@@ -30,7 +30,7 @@ definitions:
     type: object
   offers.ImportResult:
     properties:
-      imported_at:
+      imported_at_ms:
         type: integer
       live_offer_count:
         type: integer
@@ -383,7 +383,7 @@ definitions:
     properties:
       completed_at_ms:
         type: integer
-      imported_at:
+      imported_at_ms:
         type: integer
       is_buy:
         type: boolean

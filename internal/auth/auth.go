@@ -16,7 +16,11 @@
 // users/password_credentials tables.
 package auth
 
-import "github.com/google/uuid"
+import (
+	"strings"
+
+	"github.com/google/uuid"
+)
 
 // UserID is a users.user_id value: a random UUID string, never a
 // database-generated integer -- see plans/userlogin/contracts/schema.md
@@ -37,6 +41,31 @@ func NewUserID() (UserID, error) {
 		return "", &UserIDGenerationError{}
 	}
 	return UserID(id.String()), nil
+}
+
+// ParseUserID validates an account id somebody TYPED -- a `--user` flag, a
+// path parameter -- and returns it in the canonical form the users table
+// stores.
+//
+// It exists so a command can tell "you mistyped an id" apart from "no such
+// account", which are different problems with different fixes, and so that
+// neither one reaches the database as a lookup for a value that could not
+// possibly be there. Surrounding whitespace is stripped (shells and
+// copy-paste add it) and the hex is lowercased to the canonical UUID
+// spelling; nothing else about the value is rewritten.
+func ParseUserID(raw string) (UserID, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", &InvalidUserIDError{Reason: InvalidUserIDReasonEmpty}
+	}
+	parsed, err := uuid.Parse(trimmed)
+	if err != nil || !strings.EqualFold(parsed.String(), trimmed) {
+		// uuid.Parse also accepts braced and urn: spellings; requiring the
+		// canonical rendering back means only the form this system actually
+		// mints is accepted, rather than several aliases for one account.
+		return "", &InvalidUserIDError{Reason: InvalidUserIDReasonMalformed}
+	}
+	return UserID(parsed.String()), nil
 }
 
 // Role is users.role: what an authenticated Principal is allowed to do,

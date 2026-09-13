@@ -43,7 +43,8 @@ func genGradeRows(itemID int, start, end int64, bid, ask int64, skipEvery int) [
 }
 
 type gradedRowJSON struct {
-	RunTS          int64    `json:"run_ts"`
+	RunID          int64    `json:"run_id"`
+	CreatedAtMs    int64    `json:"created_at_ms"`
 	Item           string   `json:"item"`
 	ID             int      `json:"id"`
 	Status         string   `json:"status"`
@@ -106,8 +107,8 @@ func TestGradeEmptyJournal(t *testing.T) {
 //     forces status "no_data" regardless of what SimulateFlip found,
 //     since a suggestion can't be honestly graded on that many holes.
 //
-// All four suggestions share the same run_ts, 41h before FLIP_NOW so
-// run_ts + horizon(4h) + sell_window(36h) = 40h has already fully elapsed
+// All four suggestions share the same run, created 41h before FLIP_NOW so
+// created_at + horizon(4h) + sell_window(36h) = 40h has already fully elapsed
 // (grade_all's `_ready_ts` gate) -- see TestGradePending for the inverse.
 func TestGradeStatuses(t *testing.T) {
 	w := harness.NewWorkdir(t)
@@ -117,6 +118,9 @@ func TestGradeStatuses(t *testing.T) {
 	horizonS := int64(horizonH * 3600)
 	sellWinS := int64(sellWindowH * 3600)
 	runTS := gradeNow - 41*3600 // > horizon+sell_window(40h) ago -> ready
+	// The run's identity is opaque and deliberately unrelated to its time:
+	// grading reads created_at_ms, never the id.
+	const runID = 7
 
 	const buyPrice, sellPrice = int64(100), int64(110)
 
@@ -134,12 +138,13 @@ func TestGradeStatuses(t *testing.T) {
 	w.SeedMarket(t, genGradeRows(996, runTS, runTS+horizonS+sellWinS, 95, 115, 3))
 
 	w.SeedRuns(t, []harness.Run{
-		{RunID: runTS, GitSHA: "deadbeef", Semantics: 6, ConfigJSON: map[string]any{"available_gold": 50000000}},
+		{RunID: runID, CreatedAtMs: runTS * 1000, GitSHA: "deadbeef", Semantics: 6,
+			ConfigJSON: map[string]any{"available_gold": 50000000}},
 	})
 	mkSug := func(itemID int, name string) harness.Suggestion {
 		sw := sellWindowH
 		return harness.Suggestion{
-			RunID: runTS, ItemID: itemID, Name: name,
+			RunID: runID, ItemID: itemID, Name: name,
 			BuyPrice: buyPrice, SellPrice: sellPrice, Qty: 10,
 			NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9,
 			Q: 0.1, HorizonHours: horizonH, SellWindowHours: &sw,
@@ -230,13 +235,14 @@ func TestGradePending(t *testing.T) {
 	w.WriteConfig(t, harness.Config{})
 
 	runTS := gradeNow - 1*3600 // only 1h elapsed; horizon+sell_window = 40h
+	const runID = 11
 	horizonS := int64(4 * 3600)
 	sellWinS := int64(36 * 3600)
 	w.SeedMarket(t, genGradeRows(995, runTS, runTS+horizonS+sellWinS, 95, 115, 0))
-	w.SeedRuns(t, []harness.Run{{RunID: runTS, GitSHA: "abc", Semantics: 6, ConfigJSON: map[string]any{}}})
+	w.SeedRuns(t, []harness.Run{{RunID: runID, CreatedAtMs: runTS * 1000, GitSHA: "abc", Semantics: 6, ConfigJSON: map[string]any{}}})
 	sw := 36.0
 	w.SeedSuggestions(t, []harness.Suggestion{{
-		RunID: runTS, ItemID: 995, Name: "Pending item",
+		RunID: runID, ItemID: 995, Name: "Pending item",
 		BuyPrice: 100, SellPrice: 110, Qty: 10, NetUnit: 8, EProfit: 80,
 		PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &sw,
 	}})
@@ -267,15 +273,16 @@ func TestGradeCalibrationStratifiedBySemantics(t *testing.T) {
 
 	horizonS := int64(4 * 3600)
 	sellWinS := int64(36 * 3600)
-	runA := gradeNow - 41*3600
-	runB := gradeNow - 42*3600 // also ready, distinct run_id so both runs coexist
+	runATS := gradeNow - 41*3600
+	runBTS := gradeNow - 42*3600 // also ready, and a second run of its own
+	const runA, runB = 21, 22
 
-	w.SeedMarket(t, genGradeRows(991, runA, runA+horizonS+sellWinS, 95, 115, 0))
-	w.SeedMarket(t, genGradeRows(992, runB, runB+horizonS+sellWinS, 95, 115, 0))
+	w.SeedMarket(t, genGradeRows(991, runATS, runATS+horizonS+sellWinS, 95, 115, 0))
+	w.SeedMarket(t, genGradeRows(992, runBTS, runBTS+horizonS+sellWinS, 95, 115, 0))
 
 	w.SeedRuns(t, []harness.Run{
-		{RunID: runA, GitSHA: "a", Semantics: 6, ConfigJSON: map[string]any{}},
-		{RunID: runB, GitSHA: "b", Semantics: 3, ConfigJSON: map[string]any{}},
+		{RunID: runA, CreatedAtMs: runATS * 1000, GitSHA: "a", Semantics: 6, ConfigJSON: map[string]any{}},
+		{RunID: runB, CreatedAtMs: runBTS * 1000, GitSHA: "b", Semantics: 3, ConfigJSON: map[string]any{}},
 	})
 	sw := 36.0
 	w.SeedSuggestions(t, []harness.Suggestion{
@@ -301,7 +308,7 @@ func TestGradeCalibrationStratifiedBySemantics(t *testing.T) {
 	}
 }
 
-// TestGradeCSVHeader: the --csv writer's 22 columns, exact names and order
+// TestGradeCSVHeader: the --csv writer's 23 columns, exact names and order
 // (cmd/flip/grade.go's `writeGradeCSV`) -- this is the machine contract
 // external tooling (and this e2e suite's own future consumers) can
 // rely on staying stable across the Go rewrite.
@@ -310,13 +317,14 @@ func TestGradeCSVHeader(t *testing.T) {
 	w.WriteConfig(t, harness.Config{})
 
 	runTS := gradeNow - 41*3600
+	const runID = 31
 	horizonS := int64(4 * 3600)
 	sellWinS := int64(36 * 3600)
 	w.SeedMarket(t, genGradeRows(993, runTS, runTS+horizonS+sellWinS, 95, 115, 0))
-	w.SeedRuns(t, []harness.Run{{RunID: runTS, GitSHA: "a", Semantics: 6, ConfigJSON: map[string]any{}}})
+	w.SeedRuns(t, []harness.Run{{RunID: runID, CreatedAtMs: runTS * 1000, GitSHA: "a", Semantics: 6, ConfigJSON: map[string]any{}}})
 	sw := 36.0
 	w.SeedSuggestions(t, []harness.Suggestion{{
-		RunID: runTS, ItemID: 993, Name: "CSV item", BuyPrice: 100, SellPrice: 110, Qty: 10,
+		RunID: runID, ItemID: 993, Name: "CSV item", BuyPrice: 100, SellPrice: 110, Qty: 10,
 		NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &sw,
 	}})
 
@@ -327,7 +335,7 @@ func TestGradeCSVHeader(t *testing.T) {
 		t.Fatalf("read grades.csv: %v", err)
 	}
 	header := harness.CSVHeader(t, string(b))
-	want := []string{"run_ts", "item", "id", "buy", "sell", "qty", "status",
+	want := []string{"run_id", "created_at_ms", "item", "id", "buy", "sell", "qty", "status",
 		"p_buy", "p_sell", "p_buy_lcb", "p_sell_lcb",
 		"ess_buy", "ess_sell", "sell_window_hours", "expected_hold_h",
 		"realized_hold_h", "e_profit", "realized_profit", "coverage",
@@ -338,8 +346,8 @@ func TestGradeCSVHeader(t *testing.T) {
 		// different measurements; without this column a consumer cannot
 		// separate them and will silently pool them.
 		"tier_minutes"}
-	if len(header) != 22 {
-		t.Fatalf("expected 22 columns, got %d: %v", len(header), header)
+	if len(header) != 23 {
+		t.Fatalf("expected 23 columns, got %d: %v", len(header), header)
 	}
 	for i, col := range want {
 		if header[i] != col {
@@ -385,6 +393,10 @@ func TestGradeJournalTooNewFails(t *testing.T) {
 	w.WriteConfig(t, harness.Config{})
 
 	db := harness.OpenJournalDB(t, w.JournalPath()) // creates schema, sets user_version=SchemaVersion
+	harness.SeedUsersRows(t, db, []harness.User{{
+		UserID: harness.DefaultOwnerID, Email: "owner@example.com", DisplayName: "Owner",
+		Status: "active", Role: "user", CreatedAtMs: 1, UpdatedAtMs: 1,
+	}})
 	if _, err := db.Exec("PRAGMA user_version = 999"); err != nil {
 		t.Fatalf("stamp user_version=999: %v", err)
 	}
@@ -392,7 +404,9 @@ func TestGradeJournalTooNewFails(t *testing.T) {
 		t.Fatalf("close journal.db: %v", err)
 	}
 
-	res := w.Run(t, "", float64(gradeNow), "grade")
+	// RunRaw, not Run: the ordinary helper seeds the default account, which
+	// means opening this deliberately unopenable journal.
+	res := w.RunRaw(t, "", float64(gradeNow), "grade", "--user", harness.DefaultOwnerID)
 	if res.ExitCode == 0 {
 		t.Fatalf("expected a nonzero exit when journal.db's user_version(999) exceeds SchemaVersion, got 0\nstdout:%s\nstderr:%s",
 			res.Stdout, res.Stderr)
@@ -415,13 +429,18 @@ func TestGradeJournalTooNewFails(t *testing.T) {
 // inserts directly against a connection carrying internal/journal's exact
 // schema + pragma (harness.OpenJournalDB, itself a verbatim DDL copy per
 // harness/seed.go's doc comment) with a run_id that has no matching `runs`
-// row, and confirms SQLite actually rejects it. A Go port using the same
-// schema/pragma must reject it identically; one that opens the DB without
-// `PRAGMA foreign_keys = ON` would let this succeed.
+// row, and confirms SQLite actually rejects it. Under the owned schema the
+// reference is COMPOSITE -- (user_id, run_id) -> runs(user_id, run_id) --
+// so this also covers the case that matters most in a shared journal: a row
+// whose owner exists but whose run belongs to somebody else.
 func TestJournalForeignKeyRejectsOrphanSuggestion(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	db := harness.OpenJournalDB(t, w.JournalPath())
 	defer db.Close()
+	harness.SeedUsersRows(t, db, []harness.User{{
+		UserID: harness.DefaultOwnerID, Email: "owner@example.com", DisplayName: "Owner",
+		Status: "active", Role: "user", CreatedAtMs: 1, UpdatedAtMs: 1,
+	}})
 
 	var runCount int
 	if err := db.QueryRow("SELECT COUNT(*) FROM runs").Scan(&runCount); err != nil {
@@ -433,10 +452,10 @@ func TestJournalForeignKeyRejectsOrphanSuggestion(t *testing.T) {
 
 	_, err := db.Exec(
 		`INSERT INTO suggestions
-		 (run_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit,
+		 (user_id, run_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit,
 		  p_buy, p_sell, q, horizon_hours)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		999999, 1, "Orphan", 10, 20, 5, 8.0, 40.0, 0.9, 0.9, 0.1, 4.0,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		harness.DefaultOwnerID, 999999, 1, "Orphan", 10, 20, 5, 8.0, 40.0, 0.9, 0.9, 0.1, 4.0,
 	)
 	if err == nil {
 		t.Fatal("expected an orphan suggestions row (run_id with no matching runs row) to be rejected by " +
@@ -483,10 +502,10 @@ func TestGradeBuyWaitCalibration(t *testing.T) {
 		}
 	}
 	w.SeedMarket(t, rows)
-	w.SeedRuns(t, []harness.Run{{RunID: runTS, GitSHA: "a", Semantics: 8, ConfigJSON: map[string]any{}}})
+	w.SeedRuns(t, []harness.Run{{RunID: 41, CreatedAtMs: runTS * 1000, GitSHA: "a", Semantics: 8, ConfigJSON: map[string]any{}}})
 	sw, wait := 36.0, 0.1
 	w.SeedSuggestions(t, []harness.Suggestion{{
-		RunID: runTS, ItemID: 994, Name: "Wait item", BuyPrice: 100, SellPrice: 110, Qty: 10,
+		RunID: 41, ItemID: 994, Name: "Wait item", BuyPrice: 100, SellPrice: 110, Qty: 10,
 		NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4,
 		SellWindowHours: &sw, ExpectedBuyWaitH: &wait,
 	}})
@@ -559,12 +578,12 @@ func TestGradeCalibrationStratifiedByTier(t *testing.T) {
 	longSpan := int64(40 * 3600)
 	w.SeedMarket(t, genGradeRows(982, runTS, runTS+longSpan, 95, 115, 0))
 
-	w.SeedRuns(t, []harness.Run{{RunID: runTS, GitSHA: "a", Semantics: 6, ConfigJSON: map[string]any{}}})
+	w.SeedRuns(t, []harness.Run{{RunID: 51, CreatedAtMs: runTS * 1000, GitSHA: "a", Semantics: 6, ConfigJSON: map[string]any{}}})
 	shortSell, longSell := 0.25, 36.0
 	w.SeedSuggestions(t, []harness.Suggestion{
-		{RunID: runTS, ItemID: 981, Name: "Tier30", BuyPrice: 100, SellPrice: 110, Qty: 10,
+		{RunID: 51, ItemID: 981, Name: "Tier30", BuyPrice: 100, SellPrice: 110, Qty: 10,
 			NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 0.25, SellWindowHours: &shortSell},
-		{RunID: runTS, ItemID: 982, Name: "Tier480", BuyPrice: 100, SellPrice: 110, Qty: 10,
+		{RunID: 51, ItemID: 982, Name: "Tier480", BuyPrice: 100, SellPrice: 110, Qty: 10,
 			NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &longSell},
 	})
 

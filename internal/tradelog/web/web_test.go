@@ -18,6 +18,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/estimators"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
@@ -45,11 +46,68 @@ func newTestServer(t *testing.T, hooks Hooks, cfg *config.Config) *Server {
 	})
 }
 
+// testOwnerID is the Account every test server serves. The personal tables
+// are Account-owned, so a server without one cannot read or write any of
+// them -- which is why mustNewServer supplies an owner rather than leaving
+// every test to. The one test about a server with NO owner
+// (TestServerWithoutAnAccountServesNoPersonalData) calls NewServer directly
+// to get past that default.
+const testOwnerID = auth.UserID("77777777-7777-4777-8777-777777777777")
+
 func mustNewServer(t *testing.T, cfg Config) *Server {
 	t.Helper()
+	if cfg.UserID == "" {
+		cfg.UserID = testOwnerID
+		seedAccount(t, cfg.JournalPath, testOwnerID)
+	}
 	s := NewServer(cfg)
 	t.Cleanup(func() { _ = s.Close() })
 	return s
+}
+
+// seedAccount creates the server's Account in the journal before the server
+// opens it. It tolerates a journal it cannot open (one test deliberately
+// stamps an unreadable schema version) because the server is expected to
+// report that failure itself, per request, rather than at construction.
+func seedAccount(t *testing.T, journalPath string, userID auth.UserID) {
+	t.Helper()
+	j, err := journal.Open(journalPath)
+	if err != nil {
+		return
+	}
+	defer j.Close()
+	if _, err := j.DB().Exec(
+		`INSERT OR IGNORE INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		 VALUES (?, 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1)`, string(userID),
+	); err != nil {
+		t.Fatalf("seed account: %v", err)
+	}
+}
+
+// seedRun records one run for the test server's Account and returns the id
+// the database allocated. Decision requests name that id: run identity is
+// the database's to choose now, so a test cannot pick one in advance.
+func seedRun(t *testing.T, s *Server) int64 {
+	t.Helper()
+	runID, err := ownerOf(t, s.journalPath).RecordRun(journal.RunRecord{
+		CreatedAtMs: 1_000_000, Source: journal.SourceRecommendation,
+		GitSHA: "sha", Semantics: 6, Config: map[string]any{},
+	}, nil)
+	if err != nil {
+		t.Fatalf("seed run: %v", err)
+	}
+	return runID
+}
+
+// ownerOf returns the scoped repository for a test server's own Account, for
+// assertions that read the journal directly.
+func ownerOf(t *testing.T, journalPath string) *journal.UserJournal {
+	t.Helper()
+	u, err := openJournal(t, journalPath).ForUser(testOwnerID)
+	if err != nil {
+		t.Fatalf("ForUser: %v", err)
+	}
+	return u
 }
 
 // defaultShortlist is the cached liveShortlistState for the server's
@@ -63,7 +121,11 @@ func (s *Server) defaultShortlist() liveShortlistState {
 
 func seedOffers(t *testing.T, s *Server, records ...offers.OfferRecord) {
 	t.Helper()
-	store := offers.NewOfferStore(s.journal)
+	scoped, err := s.journalHandle()
+	if err != nil {
+		t.Fatalf("journal handle: %v", err)
+	}
+	store := offers.NewOfferStore(scoped)
 	if _, err := store.UpsertOffers(records, 1_000_000); err != nil {
 		t.Fatalf("seed offers: %v", err)
 	}
@@ -144,6 +206,43 @@ func TestLastBuy(t *testing.T) {
 	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/last-buy/abc", nil))
 	if rr.Code != 422 {
 		t.Errorf("status = %d, want 422 for a non-integer path param", rr.Code)
+	}
+}
+
+// TestServerWithoutAnAccountServesNoPersonalData pins Config.UserID's
+// promise: a server built without an Account does not fall back to "the
+// operator", to the first account in the file, or to an unscoped read. It
+// fails, per request, on every journal-backed endpoint.
+//
+// This is the shape of the mistake a shared journal punishes hardest -- a
+// missing owner that degrades into serving whatever the file happens to
+// contain -- so it is worth a test even though `flip web` resolves --user
+// before it binds a port. NewServer is called directly here because
+// mustNewServer deliberately supplies the owner every other test wants.
+func TestServerWithoutAnAccountServesNoPersonalData(t *testing.T) {
+	dir := t.TempDir()
+	journalPath := filepath.Join(dir, "journal.db")
+	// A real account and a real offer exist: the refusal below must come
+	// from having no owner, not from having no data to serve.
+	seedAccount(t, journalPath, testOwnerID)
+
+	s := NewServer(Config{
+		JournalPath: journalPath,
+		LivePath:    filepath.Join(dir, "no-such-plugin.json"),
+		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
+		WebDist:     filepath.Join(dir, "no-such-dist"),
+	})
+	t.Cleanup(func() { _ = s.Close() })
+
+	for _, path := range []string{"/api/offers", "/api/last-buy/1"} {
+		rr := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+		if rr.Code != http.StatusInternalServerError {
+			t.Errorf("GET %s status = %d, want 500 from a server with no Account", path, rr.Code)
+		}
+		if !bytes.Contains(rr.Body.Bytes(), []byte("explicit account id")) {
+			t.Errorf("GET %s body = %s, want journal.ErrNoOwner's explanation", path, rr.Body.Bytes())
+		}
 	}
 }
 
@@ -270,8 +369,7 @@ func TestOfferObservationBatchAPI(t *testing.T) {
 		}
 	}
 
-	j := openJournal(t, s.journalPath)
-	store := offers.NewOfferStore(j)
+	store := offers.NewOfferStore(ownerOf(t, s.journalPath))
 	aRows, err := store.ObservationsForOffer("offer-a")
 	if err != nil || len(aRows) != 1 || aRows[0].EventID != "event-a" {
 		t.Fatalf("offer-a committed observations=%+v err=%v", aRows, err)
@@ -364,19 +462,17 @@ func decisionBody(runID, itemID int64, action string, buy, sell, qty int64, netU
 // already exist.
 func TestDecisionsWritesRowWithOnScreenNumbers(t *testing.T) {
 	s := newTestServer(t, nil, nil)
-	j := openJournal(t, s.journalPath)
-	if err := j.InsertRun(1000, "sha", 6, map[string]any{}); err != nil {
-		t.Fatalf("seed InsertRun: %v", err)
-	}
+	runID := seedRun(t, s)
+	owner := ownerOf(t, s.journalPath)
 
-	body, _ := json.Marshal(decisionBody(1000, 561, "accept", 145, 149, 1000, 3.5))
+	body, _ := json.Marshal(decisionBody(runID, 561, "accept", 145, 149, 1000, 3.5))
 	rr := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/decisions", newBodyReader(body)))
 	if rr.Code != 200 {
 		t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
 	}
 
-	decisions, err := j.AllDecisions()
+	decisions, err := owner.AllDecisions()
 	if err != nil {
 		t.Fatalf("AllDecisions: %v", err)
 	}
@@ -384,8 +480,8 @@ func TestDecisionsWritesRowWithOnScreenNumbers(t *testing.T) {
 		t.Fatalf("expected 1 decision row, got %d: %+v", len(decisions), decisions)
 	}
 	d := decisions[0]
-	if d.RunID != 1000 || d.ItemID != 561 || d.Action != "accept" {
-		t.Errorf("decision identity = %+v, want run_id=1000 item_id=561 action=accept", d)
+	if d.RunID != runID || d.ItemID != 561 || d.Action != "accept" {
+		t.Errorf("decision identity = %+v, want run_id=%d item_id=561 action=accept", d, runID)
 	}
 	if d.Buy != 145 || d.Sell != 149 || d.Qty != 1000 || d.NetUnit != 3.5 {
 		t.Errorf("decision numbers = %+v, want the exact on-screen numbers sent (145/149/1000/3.5)", d)
@@ -398,13 +494,13 @@ func TestDecisionsWritesRowWithOnScreenNumbers(t *testing.T) {
 	}
 
 	// A skip decision round-trips the same way.
-	skipBody, _ := json.Marshal(decisionBody(1000, 554, "skip", 4, 5, 2000, 0.4))
+	skipBody, _ := json.Marshal(decisionBody(runID, 554, "skip", 4, 5, 2000, 0.4))
 	rr = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/decisions", newBodyReader(skipBody)))
 	if rr.Code != 200 {
 		t.Fatalf("skip status = %d, body=%s", rr.Code, rr.Body.String())
 	}
-	decisions, err = j.AllDecisions()
+	decisions, err = owner.AllDecisions()
 	if err != nil {
 		t.Fatalf("AllDecisions: %v", err)
 	}
@@ -418,10 +514,8 @@ func TestDecisionsWritesRowWithOnScreenNumbers(t *testing.T) {
 // rather than write a partial/garbage row.
 func TestDecisionsMalformedBodyRejected(t *testing.T) {
 	s := newTestServer(t, nil, nil)
-	j := openJournal(t, s.journalPath)
-	if err := j.InsertRun(1000, "sha", 6, map[string]any{}); err != nil {
-		t.Fatalf("seed InsertRun: %v", err)
-	}
+	runID := seedRun(t, s)
+	owner := ownerOf(t, s.journalPath)
 
 	cases := []struct {
 		name string
@@ -429,13 +523,13 @@ func TestDecisionsMalformedBodyRejected(t *testing.T) {
 	}{
 		{"non-object body", []int{1, 2, 3}},
 		{"missing run_id", map[string]any{"item_id": 561, "action": "accept", "buy": 1, "sell": 2, "qty": 1, "net_unit": 0.1}},
-		{"missing item_id", map[string]any{"run_id": 1000, "action": "accept", "buy": 1, "sell": 2, "qty": 1, "net_unit": 0.1}},
-		{"invalid action", map[string]any{"run_id": 1000, "item_id": 561, "action": "maybe", "buy": 1, "sell": 2, "qty": 1, "net_unit": 0.1}},
-		{"missing action", map[string]any{"run_id": 1000, "item_id": 561, "buy": 1, "sell": 2, "qty": 1, "net_unit": 0.1}},
-		{"missing buy", map[string]any{"run_id": 1000, "item_id": 561, "action": "accept", "sell": 2, "qty": 1, "net_unit": 0.1}},
-		{"missing sell", map[string]any{"run_id": 1000, "item_id": 561, "action": "accept", "buy": 1, "qty": 1, "net_unit": 0.1}},
-		{"missing qty", map[string]any{"run_id": 1000, "item_id": 561, "action": "accept", "buy": 1, "sell": 2, "net_unit": 0.1}},
-		{"missing net_unit", map[string]any{"run_id": 1000, "item_id": 561, "action": "accept", "buy": 1, "sell": 2, "qty": 1}},
+		{"missing item_id", map[string]any{"run_id": runID, "action": "accept", "buy": 1, "sell": 2, "qty": 1, "net_unit": 0.1}},
+		{"invalid action", map[string]any{"run_id": runID, "item_id": 561, "action": "maybe", "buy": 1, "sell": 2, "qty": 1, "net_unit": 0.1}},
+		{"missing action", map[string]any{"run_id": runID, "item_id": 561, "buy": 1, "sell": 2, "qty": 1, "net_unit": 0.1}},
+		{"missing buy", map[string]any{"run_id": runID, "item_id": 561, "action": "accept", "sell": 2, "qty": 1, "net_unit": 0.1}},
+		{"missing sell", map[string]any{"run_id": runID, "item_id": 561, "action": "accept", "buy": 1, "qty": 1, "net_unit": 0.1}},
+		{"missing qty", map[string]any{"run_id": runID, "item_id": 561, "action": "accept", "buy": 1, "sell": 2, "net_unit": 0.1}},
+		{"missing net_unit", map[string]any{"run_id": runID, "item_id": 561, "action": "accept", "buy": 1, "sell": 2, "qty": 1}},
 		{"bool for run_id", map[string]any{"run_id": true, "item_id": 561, "action": "accept", "buy": 1, "sell": 2, "qty": 1, "net_unit": 0.1}},
 	}
 	for _, tc := range cases {
@@ -449,7 +543,7 @@ func TestDecisionsMalformedBodyRejected(t *testing.T) {
 		})
 	}
 
-	decisions, err := j.AllDecisions()
+	decisions, err := owner.AllDecisions()
 	if err != nil {
 		t.Fatalf("AllDecisions: %v", err)
 	}
@@ -471,8 +565,7 @@ func TestDecisionsUnknownRunIDIsNonFatal(t *testing.T) {
 		t.Errorf("status = %d, want 500 for a run_id that never appears", rr.Code)
 	}
 
-	j := openJournal(t, s.journalPath)
-	decisions, err := j.AllDecisions()
+	decisions, err := ownerOf(t, s.journalPath).AllDecisions()
 	if err != nil {
 		t.Fatalf("AllDecisions: %v", err)
 	}
@@ -489,11 +582,9 @@ func TestDecisionsUnknownRunIDIsNonFatal(t *testing.T) {
 // a SELL push for the same item must not.
 func TestPushOffersBackfillsAcceptDecisionOfferUUID(t *testing.T) {
 	s := newTestServer(t, nil, nil)
-	j := openJournal(t, s.journalPath)
-	if err := j.InsertRun(1000, "sha", 6, map[string]any{}); err != nil {
-		t.Fatalf("seed InsertRun: %v", err)
-	}
-	acceptBody, _ := json.Marshal(decisionBody(1000, 561, "accept", 145, 149, 1000, 3.5))
+	runID := seedRun(t, s)
+	owner := ownerOf(t, s.journalPath)
+	acceptBody, _ := json.Marshal(decisionBody(runID, 561, "accept", 145, 149, 1000, 3.5))
 	rr := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/decisions", newBodyReader(acceptBody)))
 	if rr.Code != 200 {
@@ -512,7 +603,7 @@ func TestPushOffersBackfillsAcceptDecisionOfferUUID(t *testing.T) {
 	if rr.Code != 200 {
 		t.Fatalf("sell push status = %d", rr.Code)
 	}
-	decisions, err := j.AllDecisions()
+	decisions, err := owner.AllDecisions()
 	if err != nil {
 		t.Fatalf("AllDecisions: %v", err)
 	}
@@ -531,7 +622,7 @@ func TestPushOffersBackfillsAcceptDecisionOfferUUID(t *testing.T) {
 	if rr.Code != 200 {
 		t.Fatalf("buy push status = %d", rr.Code)
 	}
-	decisions, err = j.AllDecisions()
+	decisions, err = owner.AllDecisions()
 	if err != nil {
 		t.Fatalf("AllDecisions: %v", err)
 	}
@@ -569,8 +660,8 @@ func TestImportMissingPluginFileIsOK(t *testing.T) {
 	if got["offers_processed"] != float64(0) || got["live_offer_count"] != float64(0) {
 		t.Errorf("expected a no-op import, got %+v", got)
 	}
-	if got["imported_at"] == nil {
-		t.Error("imported_at must always be present")
+	if got["imported_at_ms"] == nil {
+		t.Error("imported_at_ms must always be present")
 	}
 }
 
@@ -953,7 +1044,7 @@ func (f *fakeHooks) RunPipelineTiers(ctx context.Context, remainingGold int64, r
 	return out, nil
 }
 
-func (f *fakeHooks) LiveRemaining(ctx context.Context, _ *journal.Journal) (int64, int, LiveRemainingSummary, error) {
+func (f *fakeHooks) LiveRemaining(ctx context.Context, _ *journal.UserJournal) (int64, int, LiveRemainingSummary, error) {
 	f.mu.Lock()
 	f.liveRemainCalls++
 	call := f.liveRemainCalls
@@ -1674,14 +1765,14 @@ func TestRunPipelineTickJournalsScoreNotSize(t *testing.T) {
 	}
 	publishedRunID := *publishedRunIDPtr
 
-	j := openJournal(t, s.journalPath)
-	runs, err := j.AllRuns()
+	owner := ownerOf(t, s.journalPath)
+	runs, err := owner.AllRuns()
 	if err != nil {
 		t.Fatalf("AllRuns: %v", err)
 	}
-	// One `runs` row PER TIER, at run_id = tickTS + tier index, because
-	// `suggestions` is keyed (run_id, item_id) and four tiers under one
-	// run_id would collide (see RunPipelineTick).
+	// One `runs` row PER TIER, each with its own database-allocated id and
+	// all of them stamped with the SAME created_at_ms: they were scored off
+	// one market snapshot (see RunPipelineTick).
 	if len(runs) != len(cfg.TradeHorizonMinutes) {
 		t.Fatalf("expected exactly %d runs rows (one per configured tier), got %d: %+v",
 			len(cfg.TradeHorizonMinutes), len(runs), runs)
@@ -1695,6 +1786,16 @@ func TestRunPipelineTickJournalsScoreNotSize(t *testing.T) {
 		seenRunIDs[r.RunID] = true
 		h, _ := r.Config["horizon_hours"].(float64)
 		seenWindows[h] = true
+		if r.CreatedAtMs != runs[0].CreatedAtMs {
+			t.Errorf("tier runs disagree on created_at_ms (%d vs %d); one snapshot is one moment",
+				r.CreatedAtMs, runs[0].CreatedAtMs)
+		}
+		if r.Source != journal.SourceRecommendation {
+			t.Errorf("runs.source = %q, want %q", r.Source, journal.SourceRecommendation)
+		}
+		if r.ScoreGeneratedAtMs == nil || *r.ScoreGeneratedAtMs != r.CreatedAtMs {
+			t.Errorf("runs.score_generated_at_ms = %v, want the tick's own snapshot time", r.ScoreGeneratedAtMs)
+		}
 	}
 	if len(seenWindows) != len(cfg.TradeHorizonMinutes) {
 		t.Errorf("each tier's runs row must record its OWN horizon_hours in config_json, got %v", seenWindows)
@@ -1718,7 +1819,7 @@ func TestRunPipelineTickJournalsScoreNotSize(t *testing.T) {
 		t.Errorf("runs.config_json missing available_gold (expected the full resolved operator config): %+v", run.Config)
 	}
 
-	sugs, err := j.LoadSuggestions(nil, nil)
+	sugs, err := owner.LoadSuggestions(nil, nil)
 	if err != nil {
 		t.Fatalf("LoadSuggestions: %v", err)
 	}
@@ -1755,17 +1856,25 @@ func TestJournalScoreRunSwallowsFailure(t *testing.T) {
 	var logBuf bytes.Buffer
 	s.logger = log.New(&logBuf, "", 0)
 
-	j, err := journal.Open(filepath.Join(t.TempDir(), "journal.db"))
+	closedPath := filepath.Join(t.TempDir(), "journal.db")
+	seedAccount(t, closedPath, testOwnerID)
+	j, err := journal.Open(closedPath)
 	if err != nil {
 		t.Fatalf("open journal: %v", err)
+	}
+	closed, err := j.ForUser(testOwnerID)
+	if err != nil {
+		t.Fatalf("ForUser: %v", err)
 	}
 	if err := j.Close(); err != nil {
 		t.Fatalf("close journal: %v", err)
 	}
 
-	// Must not panic, and must not do anything a caller could observe as an
-	// error -- journalScoreRun's signature is void.
-	s.journalScoreRun(j, 12345, cfg.DefaultTradeHorizonMinutes, []evaluate.Pick{{Eval: ev}})
+	// Must not panic, and must report no run id rather than an error --
+	// journalScoreRun's only failure channel is the log.
+	if runID := s.journalScoreRun(closed, 12345, cfg.DefaultTradeHorizonMinutes, []evaluate.Pick{{Eval: ev}}); runID != nil {
+		t.Errorf("journalScoreRun returned run id %d after a failed write", *runID)
+	}
 
 	if !bytes.Contains(logBuf.Bytes(), []byte("flip web:")) {
 		t.Errorf("expected the journal write failure to be logged, got: %q", logBuf.String())
@@ -1839,8 +1948,7 @@ func TestRunPipelineTickSupersededDoesNotJournal(t *testing.T) {
 		t.Fatalf("published shortlist item ids = %v, want [554]: tick 2 must win publication", ids)
 	}
 
-	j := openJournal(t, s.journalPath)
-	runs, err := j.AllRuns()
+	runs, err := ownerOf(t, s.journalPath).AllRuns()
 	if err != nil {
 		t.Fatalf("AllRuns: %v", err)
 	}
@@ -1848,8 +1956,13 @@ func TestRunPipelineTickSupersededDoesNotJournal(t *testing.T) {
 		t.Fatalf("expected exactly %d runs rows -- one per tier for the WINNING tick only; the superseded tick 1 must not journal at all -- got %d: %+v",
 			len(cfg.TradeHorizonMinutes), len(runs), runs)
 	}
-	if runs[0].RunID != 2000000000 {
-		t.Errorf("runs[0].RunID = %d, want 2000000000 (tick 2's run_id); "+
-			"the superseded tick 1's run_id (1000000000) must never appear", runs[0].RunID)
+	// Run ids are opaque now, so the tick a row belongs to is read from its
+	// created_at_ms -- which is exactly the separation this schema exists
+	// for. Tick 2 ran under FLIP_NOW=2000000000.
+	for _, r := range runs {
+		if r.CreatedAtMs != 2000000000_000 {
+			t.Errorf("runs row created_at_ms = %d, want tick 2's 2000000000000; "+
+				"the superseded tick 1 must never journal", r.CreatedAtMs)
+		}
 	}
 }

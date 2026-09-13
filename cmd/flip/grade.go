@@ -15,12 +15,16 @@ import (
 )
 
 type jsonGradedRow struct {
-	RunTS int64  `json:"run_ts"`
-	Item  string `json:"item"`
-	ID    int64  `json:"id"`
-	Buy   int64  `json:"buy"`
-	Sell  int64  `json:"sell"`
-	Qty   int64  `json:"qty"`
+	// RunID is the run's opaque identity; CreatedAtMs is when it happened.
+	// They are separate fields because they are separate facts -- a
+	// consumer must never have to read an identifier as a time.
+	RunID       int64  `json:"run_id"`
+	CreatedAtMs int64  `json:"created_at_ms"`
+	Item        string `json:"item"`
+	ID          int64  `json:"id"`
+	Buy         int64  `json:"buy"`
+	Sell        int64  `json:"sell"`
+	Qty         int64  `json:"qty"`
 	// TierMinutes is the round-trip deadline this suggestion was scored
 	// under (grade.TierMinutesOf), derived from its own stored
 	// horizon_hours -- so a journal spanning several tiers stays readable
@@ -109,14 +113,15 @@ func realizedBuyWaitH(g grade.GradedSuggestion) *float64 {
 	if g.BuyTouchTS == nil {
 		return nil
 	}
-	v := round2(float64(*g.BuyTouchTS-g.Sug.RunID) / 3600.0)
+	v := round2(float64(*g.BuyTouchTS-g.RunCreatedAtMs/1000) / 3600.0)
 	return &v
 }
 
 func gradedRowToJSON(g grade.GradedSuggestion) jsonGradedRow {
 	s := g.Sug
 	return jsonGradedRow{
-		RunTS: s.RunID, Item: s.Name, ID: s.ItemID, Buy: s.BuyPrice, Sell: s.SellPrice, Qty: s.Qty,
+		RunID: s.RunID, CreatedAtMs: g.RunCreatedAtMs, Item: s.Name, ID: s.ItemID,
+		Buy: s.BuyPrice, Sell: s.SellPrice, Qty: s.Qty,
 		TierMinutes: grade.TierMinutesOf(s),
 		Status:      string(g.Status), PBuy: s.PBuy, PSell: s.PSell, PBuyLCB: s.PBuyLCB, PSellLCB: s.PSellLCB,
 		EssBuy: s.EssBuy, EssSell: s.EssSell, SellWindowHours: s.SellWindowHours, ExpectedHoldH: s.ExpectedHoldH,
@@ -184,6 +189,7 @@ func sortedDecisionCalibration(groups map[grade.DecisionCalibrationKey]grade.Dec
 
 func newGradeCmd() *cobra.Command {
 	var configPath string
+	var userID string
 	var sinceHours float64
 	var csvOut string
 	var jsonOutput bool
@@ -193,6 +199,7 @@ func newGradeCmd() *cobra.Command {
 		Short: "Score past journaled suggestions against collected 5m data",
 	}
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
+	addUserFlag(cmd, &userID)
 	cmd.Flags().Float64Var(&sinceHours, "since-hours", 0, "Only grade runs from the last N hours")
 	cmd.Flags().StringVar(&csvOut, "csv", "", "Also write per-suggestion grades to CSV")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON object instead of the report")
@@ -204,18 +211,24 @@ func newGradeCmd() *cobra.Command {
 			os.Exit(1)
 		}
 
-		var sinceHoursPtr *float64
-		if cmd.Flags().Changed("since-hours") {
-			sinceHoursPtr = &sinceHours
-		}
-
-		graded, pending, err := grade.GradeAll(cfg, sinceHoursPtr, clock.Now())
+		ownerID, err := resolveOwnerID(cfg, userID)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 
-		decisionByGroup, err := grade.DecisionCalibration(cfg, sinceHours, clock.Now())
+		var sinceHoursPtr *float64
+		if cmd.Flags().Changed("since-hours") {
+			sinceHoursPtr = &sinceHours
+		}
+
+		graded, pending, err := grade.GradeAll(cfg, ownerID, sinceHoursPtr, clock.Now())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
+		decisionByGroup, err := grade.DecisionCalibration(cfg, ownerID, sinceHours, clock.Now())
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -231,7 +244,7 @@ func newGradeCmd() *cobra.Command {
 		}
 
 		if jsonOutput {
-			byStratum, err := grade.CalibrationByStratum(cfg, graded)
+			byStratum, err := grade.CalibrationByStratum(cfg, ownerID, graded)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
@@ -265,14 +278,14 @@ func newGradeCmd() *cobra.Command {
 			fmt.Printf("Suggestion grades, %s tier (oldest first)\n", tierLabel(tier))
 			for _, g := range byTier[tier] {
 				s := g.Sug
-				dt := time.Unix(s.RunID, 0).UTC().Format("01-02 15:04")
+				dt := time.UnixMilli(g.RunCreatedAtMs).UTC().Format("01-02 15:04")
 				fmt.Printf("%s\t%s\t%d\t%d\t%d\t%s\t%.0f%%\t%.0f%%\t%s\t%s\t%.0f%%\n",
 					dt, s.Name, s.BuyPrice, s.SellPrice, s.Qty, g.Status, s.PBuy*100, s.PSell*100,
 					fmtGP(s.EProfit), realizedStr(g), g.Coverage*100)
 			}
 		}
 
-		byStratum, err := grade.CalibrationByStratum(cfg, graded)
+		byStratum, err := grade.CalibrationByStratum(cfg, ownerID, graded)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -361,7 +374,7 @@ func realizedStr(g grade.GradedSuggestion) string {
 	return fmtGP(g.RealizedProfit)
 }
 
-var gradeCSVHeader = []string{"run_ts", "item", "id", "buy", "sell", "qty", "status",
+var gradeCSVHeader = []string{"run_id", "created_at_ms", "item", "id", "buy", "sell", "qty", "status",
 	"p_buy", "p_sell", "p_buy_lcb", "p_sell_lcb",
 	"ess_buy", "ess_sell", "sell_window_hours", "expected_hold_h",
 	"realized_hold_h", "e_profit", "realized_profit", "coverage",
@@ -402,7 +415,8 @@ func writeGradeCSV(path string, graded []grade.GradedSuggestion) error {
 			realized = formatFloat(*h)
 		}
 		row := []string{
-			strconv.FormatInt(s.RunID, 10), s.Name, strconv.FormatInt(s.ItemID, 10),
+			strconv.FormatInt(s.RunID, 10), strconv.FormatInt(g.RunCreatedAtMs, 10),
+			s.Name, strconv.FormatInt(s.ItemID, 10),
 			strconv.FormatInt(s.BuyPrice, 10), strconv.FormatInt(s.SellPrice, 10), strconv.FormatInt(s.Qty, 10),
 			string(g.Status),
 			formatFloat(s.PBuy), formatFloat(s.PSell),

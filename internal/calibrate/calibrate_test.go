@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/store"
@@ -443,25 +444,22 @@ func TestRunUsesGlobalCoverageAndItemOnlyTouchedVolume(t *testing.T) {
 		t.Fatalf("close market store: %v", err)
 	}
 
-	j, err := journal.Open(cfg.JournalPath)
-	if err != nil {
-		t.Fatalf("open journal: %v", err)
-	}
+	j, owner := newOwnedJournal(t, cfg.JournalPath)
 	postedMs := base * 1000
 	completedMs := postedMs + 10*60*1000
-	offerStore := offers.NewOfferStore(j)
+	offerStore := offers.NewOfferStore(owner)
 	if _, err := offerStore.UpsertOffers([]offers.OfferRecord{{
 		UUID: "global-coverage", ItemID: targetItem, ItemName: "Target", IsBuy: true,
 		Price: 100, QtyFilled: 55, QtyTotal: 100, State: "COMPLETED",
 		PostedAtMs: &postedMs, CompletedAtMs: &completedMs,
-	}}, base); err != nil {
+	}}, base*1000); err != nil {
 		t.Fatalf("seed offer: %v", err)
 	}
 	if err := j.Close(); err != nil {
 		t.Fatalf("close journal: %v", err)
 	}
 
-	got, err := Run(&cfg, 1, 1, nil)
+	got, err := Run(&cfg, testOwnerID, 1, 1, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -493,10 +491,7 @@ func TestRunDoesNotReconstructDiscardedObservedParents(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	j, err := journal.Open(cfg.JournalPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	j, owner := newOwnedJournal(t, cfg.JournalPath)
 	postedMS := int64(1_700_001_600_000)
 	parents := []offers.OfferRecord{
 		{UUID: "missing-posted", ItemID: 1, IsBuy: true, QtyTotal: 10, State: "BUYING"},
@@ -506,14 +501,14 @@ func TestRunDoesNotReconstructDiscardedObservedParents(t *testing.T) {
 		{EventID: "missing-posted-0", OfferUUID: "missing-posted", OfferSeq: 0, ObservedAtMs: postedMS, QtyFilled: 0, State: "BUYING", Kind: "posted"},
 		{EventID: "invalid-total-0", OfferUUID: "invalid-total", OfferSeq: 0, ObservedAtMs: postedMS, QtyFilled: 0, State: "BUYING", Kind: "posted"},
 	}
-	if _, err := offers.NewOfferStore(j).UpsertObservationBatch(parents, observations, postedMS/1000); err != nil {
+	if _, err := offers.NewOfferStore(owner).UpsertObservationBatch(parents, observations, postedMS); err != nil {
 		t.Fatalf("seed observed discarded parents: %v", err)
 	}
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	got, err := Run(&cfg, 1, 1, nil)
+	got, err := Run(&cfg, testOwnerID, 1, 1, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -820,4 +815,31 @@ func TestZeroBiasIntervalUsesLiteralQuantityBounds(t *testing.T) {
 	if got == nil || !almostEqual(got.Low, 0.2, 1e-12) || !almostEqual(got.High, 0.6, 1e-12) {
 		t.Fatalf("zero-bias interval = %+v, want [0.2,0.6]", got)
 	}
+}
+
+// testOwnerID is the Account these journal-backed tests seed offers under:
+// fill calibration measures one Portfolio's realized behaviour, so the
+// repository it reads through carries an owner like every other.
+const testOwnerID = auth.UserID("55555555-5555-4555-8555-555555555555")
+
+// newOwnedJournal opens a journal at path and seeds testOwnerID, returning
+// the pool owner and that Account's repository. The caller closes the
+// journal.
+func newOwnedJournal(t *testing.T, path string) (*journal.Journal, *journal.UserJournal) {
+	t.Helper()
+	j, err := journal.Open(path)
+	if err != nil {
+		t.Fatalf("open journal: %v", err)
+	}
+	if _, err := j.DB().Exec(
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		 VALUES (?, 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1)`, string(testOwnerID),
+	); err != nil {
+		t.Fatalf("seed account: %v", err)
+	}
+	u, err := j.ForUser(testOwnerID)
+	if err != nil {
+		t.Fatalf("ForUser: %v", err)
+	}
+	return j, u
 }

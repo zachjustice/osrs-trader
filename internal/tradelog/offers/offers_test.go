@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
@@ -12,26 +13,106 @@ import (
 // pool without taking ownership of it: offer SQL can run, followed by journal
 // SQL through the same still-open pool.
 func TestOfferStoreBorrowsJournalPool(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "journal.db")
-	j, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("journal.Open: %v", err)
-	}
-	defer j.Close()
+	j, owner := newTestJournal(t)
 
-	store := NewOfferStore(j)
+	store := NewOfferStore(owner)
 	if store.db != j.DB() {
 		t.Fatal("OfferStore did not borrow the Journal connection pool")
+	}
+	if store.owner != testOwnerID {
+		t.Fatalf("OfferStore owner = %q, want the repository's account", store.owner)
 	}
 	if _, err := store.UpsertOffers([]OfferRecord{{
 		UUID: "borrowed-pool", ItemID: 1, ItemName: "Test", State: "BUYING",
 	}}, 1); err != nil {
 		t.Fatalf("UpsertOffers: %v", err)
 	}
-	if err := j.RecordRun(2, "test-sha", 1, map[string]any{}, nil); err != nil {
+	if _, err := owner.RecordRun(journal.RunRecord{
+		CreatedAtMs: 2, Source: journal.SourceCLI, GitSHA: "test-sha", Semantics: 1,
+	}, nil); err != nil {
 		t.Fatalf("RecordRun after OfferStore use: %v", err)
 	}
 }
+
+// TestTwoAccountsKeepSeparatePortfolios pins the ownership boundary at the
+// store level: the same offer uuid, imported for two Accounts, is two
+// independent rows, and neither store can read, price, or notify against the
+// other's.
+func TestTwoAccountsKeepSeparatePortfolios(t *testing.T) {
+	const otherOwnerID = "22222222-2222-4222-8222-222222222222"
+	j, alice := newTestJournalFor(t, testOwnerID, otherOwnerID)
+	bob, err := j.ForUser(auth.UserID(otherOwnerID))
+	if err != nil {
+		t.Fatalf("ForUser: %v", err)
+	}
+	aliceStore, bobStore := NewOfferStore(alice), NewOfferStore(bob)
+
+	shared := OfferRecord{
+		UUID: "shared-uuid", ItemID: 554, ItemName: "Fire rune", IsBuy: true,
+		Price: 100, QtyFilled: 10, QtyTotal: 10, State: "BOUGHT",
+		CompletedAtMs: i64(1_000),
+	}
+	if _, err := aliceStore.UpsertOffers([]OfferRecord{shared}, 1); err != nil {
+		t.Fatalf("alice UpsertOffers: %v", err)
+	}
+	bobsVersion := shared
+	bobsVersion.Price = 250
+	if _, err := bobStore.UpsertOffers([]OfferRecord{bobsVersion}, 1); err != nil {
+		t.Fatalf("bob UpsertOffers: %v", err)
+	}
+
+	aliceRows, err := aliceStore.AllOffers()
+	if err != nil {
+		t.Fatalf("alice AllOffers: %v", err)
+	}
+	if len(aliceRows) != 1 || aliceRows[0].Price != 100 {
+		t.Fatalf("alice sees %+v, want only her own 100gp offer", aliceRows)
+	}
+
+	price, err := aliceStore.LastBuyPrice(554)
+	if err != nil {
+		t.Fatalf("alice LastBuyPrice: %v", err)
+	}
+	if price == nil || *price != 100 {
+		t.Errorf("alice LastBuyPrice = %v, want her own 100", price)
+	}
+
+	recent, err := bobStore.RecentBuyQtyByItem(0)
+	if err != nil {
+		t.Fatalf("bob RecentBuyQtyByItem: %v", err)
+	}
+	if recent[554] != 10 {
+		t.Errorf("bob buy-limit usage = %d, want only his own 10 units", recent[554])
+	}
+
+	// Notification state is per Account: alice marking the uuid notified
+	// must not suppress bob's notification for his own offer.
+	if err := aliceStore.MarkNotified("shared-uuid", 5); err != nil {
+		t.Fatalf("alice MarkNotified: %v", err)
+	}
+	bobNotified, err := bobStore.AlreadyNotified([]string{"shared-uuid"})
+	if err != nil {
+		t.Fatalf("bob AlreadyNotified: %v", err)
+	}
+	if bobNotified["shared-uuid"] {
+		t.Error("alice's notification suppressed bob's")
+	}
+
+	// So are overrides.
+	notFlip := "not_flip"
+	if err := NewOverrideStore(alice).SetOverride("shared-uuid", &notFlip, 7); err != nil {
+		t.Fatalf("alice SetOverride: %v", err)
+	}
+	bobOverrides, err := NewOverrideStore(bob).AllOverrides()
+	if err != nil {
+		t.Fatalf("bob AllOverrides: %v", err)
+	}
+	if len(bobOverrides) != 0 {
+		t.Errorf("bob sees alice's overrides: %+v", bobOverrides)
+	}
+}
+
+func i64(v int64) *int64 { return &v }
 
 // TestImportOffersBackupCompanionOnlyForShapeParity proves the
 // .backup.json companion is read and its rows land in ge_offers just like
@@ -158,8 +239,17 @@ func TestLastBuyAndSellPrice(t *testing.T) {
 }
 
 // TestAlreadyNotifiedAndMarkNotified pins notified_fills's dedup contract.
+// The uuids are real offers because notified_fills is a same-owner child of
+// ge_offers now: a notification for an offer this Account does not have is
+// not a row the schema will accept.
 func TestAlreadyNotifiedAndMarkNotified(t *testing.T) {
 	store := newStore(t)
+	if _, err := store.UpsertOffers([]OfferRecord{
+		{UUID: "a", ItemID: 554, ItemName: "Fire rune", IsBuy: true, Price: 4, QtyTotal: 10, State: "BUYING"},
+		{UUID: "b", ItemID: 561, ItemName: "Nature rune", IsBuy: true, Price: 180, QtyTotal: 10, State: "BUYING"},
+	}, 1); err != nil {
+		t.Fatalf("seed parent offers: %v", err)
+	}
 	before, err := store.AlreadyNotified([]string{"a", "b"})
 	if err != nil {
 		t.Fatalf("AlreadyNotified: %v", err)

@@ -49,8 +49,16 @@ func (w *Workdir) StartServer(t *testing.T, apiBase string, now float64, extraAr
 	if len(bin) == 0 {
 		t.Fatalf("FLIP_BIN resolved to an empty command")
 	}
+	// The server serves one Account, named at startup. Seeding it here (and
+	// passing --user below) is what lets every API test stay about the API
+	// rather than about account setup; a test that wants to observe a
+	// missing or unknown owner starts `flip web` through Run instead.
+	w.SeedDefaultOwner(t)
 	args := append(append([]string{}, bin[1:]...), "web", "--port", strconv.Itoa(port))
 	args = append(args, extraArgs...)
+	if !namesAnOwner(extraArgs) {
+		args = append(args, "--user", DefaultOwnerID)
+	}
 
 	cmd := exec.Command(bin[0], args...)
 	cmd.Dir = w.Dir
