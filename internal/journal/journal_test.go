@@ -1240,6 +1240,19 @@ func TestForeignKeysEnforcedAcrossPooledConnections(t *testing.T) {
 	}
 }
 
+func TestOwnerMigrationTargetBlockersUseTypedCategory(t *testing.T) {
+	p := &OwnerMigrationPreflight{Blockers: []OwnerMigrationBlocker{{
+		Table: "runs", Key: "1", Reason: "human-facing text mentions target but is informational",
+	}}}
+	if hasTargetConstraintBlocker(p) {
+		t.Fatal("human-facing blocker text classified a target-schema failure")
+	}
+	addTargetBlocker(p, "runs", "1", "wording without the category name")
+	if !hasTargetConstraintBlocker(p) {
+		t.Fatal("typed target-schema blocker was not classified")
+	}
+}
+
 // -- opening: fresh, proof-of-concept, too new -------------------------------
 
 // v6Schema is the proof-of-concept personal schema exactly as version 6 left
