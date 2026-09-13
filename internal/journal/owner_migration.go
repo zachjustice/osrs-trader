@@ -147,6 +147,8 @@ type OwnerMigrationPreflight struct {
 	ReportPath           string
 	SelectedAccountID    auth.UserID
 	SourceVersion        int
+	SourceShapeChecked   bool
+	SourceShapeAccepted  bool
 	TargetVersion        int
 	Account              *User
 	Counts               map[string]OwnerMigrationCount
@@ -729,18 +731,23 @@ func inspectOwnerMigrationSourceShape(ctx context.Context, conn *sql.Conn, p *Ow
 	if err != nil {
 		return fmt.Errorf("owner migration: inspect source schema: %w", err)
 	}
+	p.SourceShapeChecked = true
+	p.SourceShapeAccepted = true
 	for key := range actual {
 		if _, ok := expected[key]; !ok {
+			p.SourceShapeAccepted = false
 			p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "schema", Key: safeDiagnosticText(key), Reason: "unsupported schema object for version 7; use the exact version-6 personal schema plus the Account identity foundation"})
 		}
 	}
 	for key, want := range expected {
 		got, ok := actual[key]
 		if !ok {
+			p.SourceShapeAccepted = false
 			p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "schema", Key: key, Reason: "required version-7 schema object is missing"})
 			continue
 		}
 		if got != want {
+			p.SourceShapeAccepted = false
 			p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "schema", Key: key, Reason: "schema object does not have the exact supported version-7 shape"})
 		}
 	}
@@ -768,7 +775,7 @@ func migrationSchemaDefinitions(ctx context.Context, db migrationSchemaQuerier) 
 			rows.Close()
 			return nil, err
 		}
-		definitions[objectType+":"+name] = normalizeMigrationDDL(ddl)
+		definitions[asciiLower(objectType)+":"+asciiLower(name)] = normalizeMigrationDDL(ddl)
 		if objectType == "table" {
 			tableNames = append(tableNames, name)
 		}
@@ -785,7 +792,7 @@ func migrationSchemaDefinitions(ctx context.Context, db migrationSchemaQuerier) 
 		if err != nil {
 			return nil, fmt.Errorf("inspect parsed columns for table %s: %w", safeDiagnosticText(name), err)
 		}
-		definitions["table:"+name] += "\x1e" + metadata
+		definitions["table:"+asciiLower(name)] += "\x1e" + metadata
 	}
 	return definitions, nil
 }
@@ -824,7 +831,7 @@ func migrationTableMetadata(ctx context.Context, db migrationSchemaQuerier, tabl
 			&defaultValue, &column.PrimaryKey, &column.Hidden); err != nil {
 			return "", err
 		}
-		column.Name = strings.ToLower(column.Name)
+		column.Name = asciiLower(column.Name)
 		column.DeclaredType = normalizeMigrationMetadataSQL(column.DeclaredType)
 		column.DefaultValid = defaultValue.Valid
 		if defaultValue.Valid {
@@ -957,7 +964,7 @@ func migrationDDLTokens(value string) []migrationDDLToken {
 					break
 				}
 				r, size := utf8.DecodeRuneInString(value[i:])
-				identifier.WriteRune(unicode.ToLower(r))
+				identifier.WriteRune(asciiLowerRune(r))
 				i += size
 			}
 			tokens = append(tokens, migrationDDLToken{text: identifier.String(), quoted: true})
@@ -970,7 +977,7 @@ func migrationDDLTokens(value string) []migrationDDLToken {
 				if !isMigrationDDLWordRune(r) {
 					break
 				}
-				word.WriteRune(unicode.ToLower(r))
+				word.WriteRune(asciiLowerRune(r))
 				i += size
 			}
 			tokens = append(tokens, migrationDDLToken{text: word.String()})
@@ -980,6 +987,24 @@ func migrationDDLTokens(value string) []migrationDDLToken {
 		i += size
 	}
 	return tokens
+}
+
+// SQLite recognizes identifier case only in the ASCII range. Keep every
+// non-ASCII code point untouched so Unicode-distinct identifiers remain
+// distinct during source-shape comparison.
+func asciiLower(value string) string {
+	var lower strings.Builder
+	for _, r := range value {
+		lower.WriteRune(asciiLowerRune(r))
+	}
+	return lower.String()
+}
+
+func asciiLowerRune(r rune) rune {
+	if r >= 'A' && r <= 'Z' {
+		return r + ('a' - 'A')
+	}
+	return r
 }
 
 func isMigrationDDLWordRune(r rune) bool {
@@ -1603,8 +1628,10 @@ func FormatOwnerMigrationPreflight(p *OwnerMigrationPreflight) string {
 	}
 	fmt.Fprintf(&b, "Ownership migration preflight: %s\n", status)
 	fmt.Fprintf(&b, "source journal: %s\n", p.JournalPath)
-	if p.SourceVersion == OwnerMigrationSourceVersion {
+	if p.SourceVersion == OwnerMigrationSourceVersion && p.SourceShapeAccepted {
 		fmt.Fprintf(&b, "source schema: version %d (supported proof-of-concept)\n", p.SourceVersion)
+	} else if p.SourceVersion == OwnerMigrationSourceVersion && p.SourceShapeChecked {
+		fmt.Fprintf(&b, "source schema: version %d (unsupported shape)\n", p.SourceVersion)
 	} else {
 		fmt.Fprintf(&b, "source schema: version %d (unsupported)\n", p.SourceVersion)
 	}

@@ -1273,6 +1273,17 @@ func TestOwnerMigrationDDLNormalizationPreservesLiteralSemantics(t *testing.T) {
 	}
 }
 
+func TestOwnerMigrationDDLNormalizationMatchesSQLiteASCIIIdentifierFolding(t *testing.T) {
+	if normalizeMigrationDDL(`CREATE TABLE sample (kind TEXT)`) !=
+		normalizeMigrationDDL(`CREATE TABLE SAMPLE (KIND TEXT)`) {
+		t.Fatal("ASCII identifier case changed the normalized schema")
+	}
+	if normalizeMigrationDDL(`CREATE TABLE sample (kind TEXT)`) ==
+		normalizeMigrationDDL(`CREATE TABLE sample (Kind TEXT)`) {
+		t.Fatal("Unicode-distinct SQLite identifiers normalized as equal")
+	}
+}
+
 func TestOwnerMigrationSchemaDefinitionsIncludeParsedColumnMetadata(t *testing.T) {
 	open := func(t *testing.T, ddl string) *sql.DB {
 		t.Helper()
@@ -1303,6 +1314,60 @@ func TestOwnerMigrationSchemaDefinitionsIncludeParsedColumnMetadata(t *testing.T
 	}
 	if want["table:sample"] == different["table:sample"] {
 		t.Fatal("parsed column metadata accepted different type/nullability")
+	}
+}
+
+func TestOwnerMigrationSchemaDefinitionsPreserveUnicodeDistinctColumnNames(t *testing.T) {
+	open := func(t *testing.T, ddl string) *sql.DB {
+		t.Helper()
+		db, err := sql.Open("sqlite", ":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		db.SetMaxOpenConns(1)
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatalf("create metadata fixture: %v", err)
+		}
+		return db
+	}
+	want, err := migrationSchemaDefinitions(t.Context(), open(t, `CREATE TABLE sample (kind TEXT)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	different, err := migrationSchemaDefinitions(t.Context(), open(t, `CREATE TABLE sample (Kind TEXT)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want["table:sample"] == different["table:sample"] {
+		t.Fatal("table_xinfo normalized Unicode-distinct SQLite column names as equal")
+	}
+}
+
+func TestOwnerMigrationSchemaDefinitionsMatchSQLiteASCIIObjectFolding(t *testing.T) {
+	open := func(t *testing.T, ddl string) *sql.DB {
+		t.Helper()
+		db, err := sql.Open("sqlite", ":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		db.SetMaxOpenConns(1)
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatalf("create metadata fixture: %v", err)
+		}
+		return db
+	}
+	want, err := migrationSchemaDefinitions(t.Context(), open(t, `CREATE TABLE sample (kind TEXT)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := migrationSchemaDefinitions(t.Context(), open(t, `CREATE TABLE SAMPLE (KIND TEXT)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(want, got) {
+		t.Fatalf("ASCII-cased SQLite schema definitions differ:\nwant=%#v\ngot=%#v", want, got)
 	}
 }
 

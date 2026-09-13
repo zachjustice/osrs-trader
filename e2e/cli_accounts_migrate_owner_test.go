@@ -217,6 +217,21 @@ func TestAccountsMigrateOwnerDryRunRejectsUnsupportedAndMalformedSources(t *test
 			},
 			want: "does not have the exact supported version-7 shape",
 		},
+		{
+			name: "Unicode-distinct column does not impersonate ASCII source column",
+			seed: func(t *testing.T, w *harness.Workdir) {
+				harness.SeedV7Journal(t, w.JournalPath())
+				db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+				if _, err := db.Exec(`PRAGMA writable_schema = ON`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec(`UPDATE sqlite_master SET sql = replace(sql, ?, ?) WHERE type='table' AND name='ge_offer_observations'`,
+					"kind           TEXT NOT NULL", "Kind           TEXT NOT NULL"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "does not have the exact supported version-7 shape",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := harness.NewWorkdir(t)
@@ -233,6 +248,13 @@ func TestAccountsMigrateOwnerDryRunRejectsUnsupportedAndMalformedSources(t *test
 			if !strings.Contains(res.Stdout, "source identity: not validated") ||
 				strings.Contains(res.Stdout, "source identity: existing Account retained") {
 				t.Fatalf("unsupported-shape report misstated source identity:\n%s", res.Stdout)
+			}
+			if strings.Contains(res.Stdout, "supported proof-of-concept") {
+				t.Fatalf("malformed source schema claimed support:\n%s", res.Stdout)
+			}
+			if tc.name != "older source" && tc.name != "newer source" && tc.name != "already owned source" &&
+				!strings.Contains(res.Stdout, "source schema: version 7 (unsupported shape)") {
+				t.Fatalf("malformed version-7 source did not report unsupported shape:\n%s", res.Stdout)
 			}
 			if after := snapshotDirectory(t, w.Dir); after != before {
 				t.Fatalf("unsupported source changed filesystem\nbefore:\n%s\nafter:\n%s", before, after)
