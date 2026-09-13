@@ -1265,6 +1265,7 @@ func TestOwnerMigrationDDLNormalizationPreservesLiteralSemantics(t *testing.T) {
 		"create table decisions(action text check(action in('ACCEPT','SKIP')))",
 		"create table decisions(action text check(action in('accept ','skip')))",
 		"create table decisions(action text check(action in('[accept]','skip')))",
+		`create table decisions(action text "if" "not" "exists" check(action in('accept','skip')))`,
 	} {
 		if normalizeMigrationDDL(want) == normalizeMigrationDDL(different) {
 			t.Errorf("different literal semantics normalized as equal: %s", different)
