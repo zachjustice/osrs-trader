@@ -50,6 +50,11 @@ go run ./cmd/misses
 printf '%s' "$PASSWORD" | bin/flip accounts bootstrap \
     --email operator@example.com --display-name Operator --password-stdin
 
+# Preview ownership conversion of an isolated version-7 journal. This reads
+# the source without creating the backup, report, or SQLite sidecar files.
+bin/flip accounts migrate-owner --user "$USER_ID" \
+    --backup /private/recovery/journal-before-owner.db --dry-run
+
 # Build, develop, lint, or preview the web trade log.
 (cd web && npm install && npm run build)
 (cd web && npm run dev)
@@ -70,3 +75,8 @@ go generate ./cmd/flip
 # Refresh e2e market fixtures from the live Wiki API; rewrites test data.
 (cd e2e && go run ./tools/capture)
 ```
+
+If migration preflight reports blockers, export the named table/key rows and
+repair an isolated copy. Rerun the dry-run against that copy until it is ready,
+then repeat it against the protected source. The converter does not drop,
+merge, or repair personal records automatically.
