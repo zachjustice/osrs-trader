@@ -83,7 +83,7 @@ func TestForUserRejectsAbsentIdentity(t *testing.T) {
 	for name, id := range map[string]auth.UserID{
 		"empty":             "",
 		"spaces":            "   ",
-		"unicode blanks":    "  ",
+		"unicode blanks":    "  ",
 		"tab and newline":   "\t\n",
 		"zero-value UserID": auth.UserID(""),
 	} {

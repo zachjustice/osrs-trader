@@ -193,7 +193,7 @@ func TestInsertDecisionRejectsInvalidDecisionIDs(t *testing.T) {
 		id   string
 	}{
 		{name: "empty", id: ""},
-		{name: "unicode whitespace", id: "  \n"},
+		{name: "unicode whitespace", id: "  \n"},
 		{name: "invalid utf8", id: string([]byte{0xff, 0xfe})},
 		{name: "over 128 bytes", id: strings.Repeat("x", 129)},
 	}
