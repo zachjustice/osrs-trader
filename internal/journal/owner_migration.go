@@ -1533,7 +1533,11 @@ func FormatOwnerMigrationPreflight(p *OwnerMigrationPreflight) string {
 			b.WriteString("selected Account state: unrecognized stored status or role (target validation will block conversion)\n")
 		}
 	}
-	fmt.Fprintf(&b, "source identity: existing Account retained; identity records are unchanged\n")
+	if p.Account != nil {
+		b.WriteString("source identity: existing Account retained; identity records are unchanged\n")
+	} else {
+		b.WriteString("source identity: not validated because source schema or selected Account validation did not complete\n")
+	}
 	fmt.Fprintf(&b, "backup: %s\nreport: %s\n", p.BackupPath, p.ReportPath)
 	fmt.Fprintf(&b, "source bytes: %d\nsimulated target bytes: %d\nexternal report allowance bytes: %d\nbackup filesystem required bytes: %d\nsource conversion-work bytes: %d\ncombined same-filesystem required free bytes: %d\nsource filesystem available bytes: %d\nbackup filesystem available bytes: %d\n",
 		p.SourceBytes, p.TargetBytes, p.ReportRequiredBytes, p.BackupRequiredBytes,
