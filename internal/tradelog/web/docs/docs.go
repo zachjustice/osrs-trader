@@ -638,7 +638,7 @@ const docTemplate = `{
         "offers.ImportResult": {
             "type": "object",
             "properties": {
-                "imported_at": {
+                "imported_at_ms": {
                     "type": "integer"
                 },
                 "live_offer_count": {
@@ -1164,7 +1164,7 @@ const docTemplate = `{
                 "completed_at_ms": {
                     "type": "integer"
                 },
-                "imported_at": {
+                "imported_at_ms": {
                     "type": "integer"
                 },
                 "is_buy": {

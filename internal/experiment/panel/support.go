@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
 // Env vars the experiment drivers read. They are env vars, not flags,
@@ -37,17 +39,25 @@ const (
 	// the coupled control.
 	EnvBuyRecencyHalfLifeH  = "PANEL_BUY_RECENCY_HALF_LIFE_H"
 	EnvSellRecencyHalfLifeH = "PANEL_SELL_RECENCY_HALF_LIFE_H"
+	// EnvUser names the Account whose journaled candidate sets the panel is
+	// built from. journal.db is shared, and a panel pooled across two
+	// Accounts would compare a scoring change against a record neither of
+	// them produced -- so this is required, exactly like the pinned end_ts,
+	// rather than defaulted to whichever account happens to be first.
+	EnvUser = "PANEL_USER"
 )
 
 // ErrNotConfigured means the experiment env vars are absent, i.e. this is
 // an ordinary test run and the driver should skip.
-var ErrNotConfigured = errors.New("panel: set PANEL_OUT and PANEL_END_TS to run experiments")
+var ErrNotConfigured = errors.New("panel: set PANEL_OUT, PANEL_END_TS and PANEL_USER to run experiments")
 
 // Settings is one experiment run's environment: where to write artefacts
 // and where the panel is pinned.
 type Settings struct {
 	OutDir string
 	EndTS  int64
+	// UserID is the Account the panel's ticks are read from (EnvUser).
+	UserID auth.UserID
 	// Root is the repo root, relative to a package directory two or three
 	// levels down. Config paths are resolved against it.
 	Root string
@@ -103,6 +113,10 @@ func Env() (Settings, error) {
 	if err != nil || endTS <= 0 {
 		return Settings{}, ErrNotConfigured
 	}
+	userID, err := auth.ParseUserID(os.Getenv(EnvUser))
+	if err != nil {
+		return Settings{}, ErrNotConfigured
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return Settings{}, err
 	}
@@ -115,7 +129,7 @@ func Env() (Settings, error) {
 		return Settings{}, err
 	}
 	return Settings{
-		OutDir: dir, EndTS: endTS, Root: filepath.Join("..", "..", ".."),
+		OutDir: dir, EndTS: endTS, UserID: userID, Root: filepath.Join("..", "..", ".."),
 		Build: BuildOptions{BuyRecencyHalfLifeH: buyHL, SellRecencyHalfLifeH: sellHL},
 	}, nil
 }

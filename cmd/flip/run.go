@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
@@ -70,7 +71,13 @@ type jsonRunOut struct {
 	Live      *jsonLive          `json:"live"`
 	Shortlist []jsonShortlistRow `json:"shortlist"`
 	Holdings  []jsonHolding      `json:"holdings"`
-	RunID     *int64             `json:"run_id"`
+	// RunID is the journaled run's opaque, database-allocated identity;
+	// CreatedAtMs is when the run happened. They are separate fields
+	// because they are separate facts: no consumer should ever have to read
+	// an identifier as a timestamp, which the old unix-second run id
+	// invited. Both are null when the run was not journaled.
+	RunID       *int64 `json:"run_id"`
+	CreatedAtMs *int64 `json:"created_at_ms"`
 }
 
 // planSourceJSON renders evaluate.PlanSource the way the CLI's JSON/prose
@@ -109,7 +116,7 @@ func liveSummaryToJSON(ls *liveSummary) *jsonLive {
 }
 
 func runToJSON(evaluated []evaluate.Evaluation, picks []evaluate.Pick, ls *liveSummary,
-	runID *int64, sells []evaluate.SellAdvice) jsonRunOut {
+	runID, createdAtMs *int64, sells []evaluate.SellAdvice) jsonRunOut {
 	passed := 0
 	for _, e := range evaluated {
 		if e.Rejected() == nil {
@@ -126,7 +133,7 @@ func runToJSON(evaluated []evaluate.Evaluation, picks []evaluate.Pick, ls *liveS
 	}
 	return jsonRunOut{
 		Evaluated: len(evaluated), Passed: passed, Live: liveSummaryToJSON(ls),
-		Shortlist: shortlist, Holdings: holdings, RunID: runID,
+		Shortlist: shortlist, Holdings: holdings, RunID: runID, CreatedAtMs: createdAtMs,
 	}
 }
 
@@ -203,8 +210,13 @@ func printShortlist(picks []evaluate.Pick, sells []evaluate.SellAdvice, cfg *con
 	}
 }
 
-func printCalibrationFooter(cfg *config.Config) {
-	graded, _, err := grade.GradeAll(cfg, nil, clock.Now())
+// printCalibrationFooter prints how this Account's own past suggestions
+// actually turned out. It reads only that Account's rows: a calibration
+// number pooled across a shared journal would describe nobody's strategy,
+// and would quietly tell one operator that somebody else's fills were
+// theirs.
+func printCalibrationFooter(cfg *config.Config, owner auth.UserID) {
+	graded, _, err := grade.GradeAll(cfg, owner, nil, clock.Now())
 	if err != nil || len(graded) == 0 {
 		return
 	}
@@ -281,6 +293,7 @@ func writeRunCSV(path string, picks []evaluate.Pick) error {
 // -- command ------------------------------------------------------------
 
 func newRunCmd() *cobra.Command {
+	var userID string
 	var csvOut string
 	var noJournal bool
 	var live bool
@@ -292,6 +305,7 @@ func newRunCmd() *cobra.Command {
 		Short: "Produce the ranked flip shortlist for this cycle",
 	}
 	cf := addCommonConfigFlags(cmd)
+	addUserFlag(cmd, &userID)
 	cmd.Flags().StringVar(&csvOut, "csv", "", "Also write shortlist to CSV")
 	cmd.Flags().BoolVar(&noJournal, "no-journal", false, "Do not journal the shortlist to journal.db")
 	cmd.Flags().BoolVar(&live, "live", false, "Session mode: size a real shopping list against gold/slots still free")
@@ -305,20 +319,33 @@ func newRunCmd() *cobra.Command {
 			os.Exit(1)
 		}
 
-		var remainingGold *int64
-		var remainingSlots *int
-		var ls *liveSummary
+		// `flip run` touches personal journal records in three places: the
+		// live import reads this Account's open offers, journaling writes
+		// its run, and the calibration footer reads its past ones. Any one
+		// of those makes an explicit owner mandatory, and it is resolved
+		// HERE -- before the market work, before anything is written --
+		// because failing after a two-minute pipeline run would be a
+		// miserable way to learn about a typo. A browse-only run that
+		// journals nothing needs no owner at all, and does not ask for one.
+		touchesJournal := live || !noJournal
 		var runJournal *journal.Journal
-		if live {
-			runJournal, err = journal.Open(cfg.JournalPath)
+		var owner *journal.UserJournal
+		if touchesJournal {
+			runJournal, owner, err = resolveOwner(cfg, userID)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
 			defer runJournal.Close()
+		}
+
+		var remainingGold *int64
+		var remainingSlots *int
+		var ls *liveSummary
+		if live {
 			// nil gate: `flip run --live` is one-shot, so it has no earlier
 			// import in this process to trust and must always re-read.
-			rg, rs, summ, err := liveRemaining(cfg, "", offers.DefaultLivePath, offers.DefaultBackupPath, nil, runJournal)
+			rg, rs, summ, err := liveRemaining(cfg, offers.DefaultLivePath, offers.DefaultBackupPath, nil, owner)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
@@ -330,7 +357,7 @@ func newRunCmd() *cobra.Command {
 			}
 			if rs == 0 {
 				if jsonOutput {
-					printJSON(runToJSON(nil, nil, ls, nil, nil))
+					printJSON(runToJSON(nil, nil, ls, nil, nil, nil))
 				} else {
 					fmt.Println("No GE slots free — every slot is already in an open offer.")
 				}
@@ -363,9 +390,8 @@ func newRunCmd() *cobra.Command {
 			printShortlist(result.Picks, result.Sells, cfg, ls)
 		}
 
-		var runID *int64
+		var runID, createdAtMs *int64
 		if !noJournal && len(result.Picks) > 0 {
-			rid := int64(clock.Now())
 			journaled := result.Picks
 			if len(journaled) > cfg.NSlots {
 				journaled = journaled[:cfg.NSlots]
@@ -389,25 +415,31 @@ func newRunCmd() *cobra.Command {
 					ExpectedBuyWaitH: p.Quote.BuyWaitH,
 				})
 			}
-			j := runJournal
-			if j == nil {
-				j, err = journal.Open(cfg.JournalPath)
-				if err != nil {
-					fmt.Fprintln(os.Stderr, err)
-					os.Exit(1)
-				}
-				defer j.Close()
-			}
-			err = j.RecordRun(rid, gitSHA(), int64(cliSemantics), config.ToJSONMap(cfg), rows)
+			// The invocation clock is the run's event time, and the
+			// database chooses its identity: two `flip run` calls in the
+			// same millisecond are two records, which is exactly what the
+			// old timestamp-as-identity scheme could not represent.
+			// score_generated_at_ms stays NULL -- this path scores and
+			// records in one breath, so there is no separate snapshot time
+			// to report, and inventing one would be a fact this run does
+			// not have.
+			created := nowMS()
+			rid, err := owner.RecordRun(journal.RunRecord{
+				CreatedAtMs: created,
+				Source:      journal.SourceCLI,
+				GitSHA:      gitSHA(),
+				Semantics:   int64(cliSemantics),
+				Config:      config.ToJSONMap(cfg),
+			}, rows)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
-			runID = &rid
+			runID, createdAtMs = &rid, &created
 			if !jsonOutput {
 				fmt.Printf("Journaled %d suggestions (run_id=%d); grade after %sh with `flip grade`.\n",
 					len(journaled), rid, trimFloat(cfg.HorizonHours))
-				printCalibrationFooter(cfg)
+				printCalibrationFooter(cfg, owner.UserID())
 			}
 		}
 
@@ -422,7 +454,7 @@ func newRunCmd() *cobra.Command {
 		}
 
 		if jsonOutput {
-			printJSON(runToJSON(result.Evaluated, result.Picks, ls, runID, result.Sells))
+			printJSON(runToJSON(result.Evaluated, result.Picks, ls, runID, createdAtMs, result.Sells))
 		}
 		return nil
 	}

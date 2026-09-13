@@ -1,18 +1,18 @@
 {
   "result_happy_malformed": {
-    "imported_at": 1787273000,
+    "imported_at_ms": 1787273000000,
     "live_offer_count": 4,
     "offers_processed": 5
   },
   "result_in_flight_partial": {
-    "imported_at": 1787273000,
+    "imported_at_ms": 1787273000000,
     "live_offer_count": 2,
     "offers_processed": 4
   },
   "rows": [
     {
       "completed_at_ms": 1787270000000,
-      "imported_at": 1787273000,
+      "imported_at_ms": 1787273000000,
       "is_buy": 1,
       "item_id": 554,
       "item_name": "Fire rune",
@@ -26,7 +26,7 @@
     },
     {
       "completed_at_ms": 1787270500000,
-      "imported_at": 1787273000,
+      "imported_at_ms": 1787273000000,
       "is_buy": 0,
       "item_id": 554,
       "item_name": "Fire rune",
@@ -40,7 +40,7 @@
     },
     {
       "completed_at_ms": 1787271000000,
-      "imported_at": 1787273000,
+      "imported_at_ms": 1787273000000,
       "is_buy": 1,
       "item_id": 561,
       "item_name": "Nature rune",
@@ -54,7 +54,7 @@
     },
     {
       "completed_at_ms": 1787271600000,
-      "imported_at": 1787273000,
+      "imported_at_ms": 1787273000000,
       "is_buy": 0,
       "item_id": 561,
       "item_name": "Nature rune",
@@ -68,7 +68,7 @@
     },
     {
       "completed_at_ms": null,
-      "imported_at": 1787273000,
+      "imported_at_ms": 1787273000000,
       "is_buy": 0,
       "item_id": 13190,
       "item_name": "Old school bond",
@@ -82,7 +82,7 @@
     },
     {
       "completed_at_ms": null,
-      "imported_at": 1787273000,
+      "imported_at_ms": 1787273000000,
       "is_buy": 1,
       "item_id": 9731,
       "item_name": "Mind shield",
@@ -96,7 +96,7 @@
     },
     {
       "completed_at_ms": 1787270200000,
-      "imported_at": 1787273000,
+      "imported_at_ms": 1787273000000,
       "is_buy": 1,
       "item_id": 555,
       "item_name": "Water rune",
@@ -110,7 +110,7 @@
     },
     {
       "completed_at_ms": 1787270000000,
-      "imported_at": 1787273000,
+      "imported_at_ms": 1787273000000,
       "is_buy": 1,
       "item_id": 4151,
       "item_name": "Abyssal whip",
@@ -124,7 +124,7 @@
     },
     {
       "completed_at_ms": 1787270400000,
-      "imported_at": 1787273000,
+      "imported_at_ms": 1787273000000,
       "is_buy": 0,
       "item_id": 4151,
       "item_name": "Abyssal whip",

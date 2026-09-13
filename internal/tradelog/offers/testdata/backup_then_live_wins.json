@@ -1,13 +1,13 @@
 {
   "result": {
-    "imported_at": 999,
+    "imported_at_ms": 999000,
     "live_offer_count": 2,
     "offers_processed": 4
   },
   "rows": [
     {
       "completed_at_ms": 50,
-      "imported_at": 999,
+      "imported_at_ms": 999000,
       "is_buy": 1,
       "item_id": 100,
       "item_name": "Dup item",
@@ -21,7 +21,7 @@
     },
     {
       "completed_at_ms": 10,
-      "imported_at": 999,
+      "imported_at_ms": 999000,
       "is_buy": 1,
       "item_id": 100,
       "item_name": "Dup item",
@@ -35,7 +35,7 @@
     },
     {
       "completed_at_ms": 60,
-      "imported_at": 999,
+      "imported_at_ms": 999000,
       "is_buy": 0,
       "item_id": 100,
       "item_name": "Dup item",

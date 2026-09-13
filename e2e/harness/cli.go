@@ -180,10 +180,74 @@ func (w *Workdir) RunStdin(t *testing.T, stdin []byte, apiBase string, now float
 	return result(t, cmd, cmd.Run(), stdout, stderr)
 }
 
+// ownerScopedCommands are the `flip` subcommands that read or write
+// personal journal records and therefore require an explicit `--user`.
+// Market-only commands (collect, backtest, explain) are absent on purpose:
+// the market cache has no owner, and adding one to those commands would be
+// inventing a requirement the product does not have.
+var ownerScopedCommands = map[string]bool{
+	"run":            true,
+	"grade":          true,
+	"calibrate-fill": true,
+	"web":            true,
+}
+
+// withDefaultOwner appends `--user DefaultOwnerID` to an owner-scoped
+// invocation that did not name an owner itself.
+//
+// Ordinary tests get the flag for free, so the suite reads as "what does
+// this command do", not "remember to pass --user". A test ABOUT owner
+// validation passes its own --user (including a malformed one) and this
+// leaves it alone, or uses RunRaw to send an argv with no owner at all.
+func withDefaultOwner(args []string) []string {
+	if len(args) == 0 || !ownerScopedCommands[args[0]] {
+		return args
+	}
+	if namesAnOwner(args) {
+		return args
+	}
+	return append(append([]string{}, args...), "--user", DefaultOwnerID)
+}
+
+// namesAnOwner reports whether an argv already carries a --user flag.
+func namesAnOwner(args []string) bool {
+	for _, a := range args {
+		if a == "--user" || strings.HasPrefix(a, "--user=") {
+			return true
+		}
+	}
+	return false
+}
+
+// RunRaw is Run with the argv passed through EXACTLY as given -- no default
+// owner appended. It is how a test observes what happens when a command
+// that needs an account is not given one.
+func (w *Workdir) RunRaw(t *testing.T, apiBase string, now float64, args ...string) Result {
+	t.Helper()
+	cmd, stdout, stderr := w.commandRaw(t, apiBase, now, args...)
+	cmd.Stdin = bytes.NewReader(nil)
+	return result(t, cmd, cmd.Run(), stdout, stderr)
+}
+
 // command builds the exec.Cmd one invocation runs, with cwd and env already
-// pointed at this workdir's sandbox and its output captured. Callers attach
+// pointed at this workdir's sandbox and its output captured, and with the
+// default owner supplied for owner-scoped subcommands. Callers attach
 // standard input and then either Run (RunStdin) or Start (StartStdinPipe) it.
 func (w *Workdir) command(t *testing.T, apiBase string, now float64, args ...string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
+	t.Helper()
+	owned := withDefaultOwner(args)
+	if len(owned) > len(args) {
+		// The owner this harness just supplied has to exist: the CLI
+		// validates --user against the journal before it does any personal
+		// work, exactly as an operator would want. Seeding it here keeps
+		// that validation real (a test CAN still pass an unknown id) while
+		// leaving ordinary tests free of account setup they are not about.
+		w.SeedDefaultOwner(t)
+	}
+	return w.commandRaw(t, apiBase, now, owned...)
+}
+
+func (w *Workdir) commandRaw(t *testing.T, apiBase string, now float64, args ...string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
 	t.Helper()
 	bin := flipBin()
 	if len(bin) == 0 {
