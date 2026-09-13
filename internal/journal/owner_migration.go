@@ -144,6 +144,7 @@ type OwnerMigrationPreflight struct {
 	JournalPath          string
 	BackupPath           string
 	ReportPath           string
+	SelectedAccountID    auth.UserID
 	SourceVersion        int
 	TargetVersion        int
 	Account              *User
@@ -215,11 +216,12 @@ func PreflightOwnerMigration(ctx context.Context, journalPath, backupPath string
 		return nil, fmt.Errorf("owner migration: resolve backup path: %w", err)
 	}
 	p := &OwnerMigrationPreflight{
-		JournalPath:   journalAbs,
-		BackupPath:    backupAbs,
-		ReportPath:    backupAbs + OwnerMigrationReportSuffix,
-		TargetVersion: SchemaVersion,
-		Counts:        make(map[string]OwnerMigrationCount, len(ownerMigrationTables)),
+		JournalPath:       journalAbs,
+		BackupPath:        backupAbs,
+		ReportPath:        backupAbs + OwnerMigrationReportSuffix,
+		SelectedAccountID: userID,
+		TargetVersion:     SchemaVersion,
+		Counts:            make(map[string]OwnerMigrationCount, len(ownerMigrationTables)),
 	}
 
 	if err := inspectOwnerMigrationDestinations(p); err != nil {
@@ -255,6 +257,9 @@ func PreflightOwnerMigration(ctx context.Context, journalPath, backupPath string
 		return nil, fmt.Errorf("owner migration: connect to source read-only: %w", err)
 	}
 	defer conn.Close()
+	if err := verifyOwnerMigrationMemoryTempStore(ctx, conn, "source"); err != nil {
+		return nil, err
+	}
 	if _, err := conn.ExecContext(ctx, "BEGIN DEFERRED"); err != nil {
 		return nil, fmt.Errorf("owner migration: begin source snapshot: %w", err)
 	}
@@ -326,20 +331,22 @@ type migrationSourceRow struct {
 	values map[string]any
 }
 
-// projected returns values in the named column order. Migration source rows
+// selected returns named values for the requested columns. Migration rows
 // deliberately keep SQLite's dynamic values as any: coercing malformed source
 // data into Go field types would hide the exact value from the target schema
-// simulation. Naming every value still prevents conversion logic from relying
-// on fragile positional indexes.
-func (r migrationSourceRow) projected(columns []string) []any {
-	values := make([]any, len(columns))
-	for i, column := range columns {
-		values[i] = r.values[column]
+// simulation. Target inserts also remain named so same-affinity values cannot
+// be silently transposed in a parallel column/value list.
+func (r migrationSourceRow) selected(columns []string) migrationTargetRow {
+	values := make(migrationTargetRow, len(columns))
+	for _, column := range columns {
+		values[column] = r.values[column]
 	}
 	return values
 }
 
 func (r migrationSourceRow) value(column string) any { return r.values[column] }
+
+type migrationTargetRow map[string]any
 
 // validateOwnerMigrationTarget creates the exact current target schema in
 // memory and inserts every planned record through it. The DDL is the same
@@ -349,12 +356,15 @@ func validateOwnerMigrationTarget(ctx context.Context, source *sql.Conn, p *Owne
 	if p.Account == nil {
 		return nil
 	}
-	target, err := sql.Open("sqlite", ":memory:?_foreign_keys=on")
+	target, err := sql.Open("sqlite", ":memory:?_foreign_keys=on&_pragma=temp_store(MEMORY)")
 	if err != nil {
 		return fmt.Errorf("owner migration: create target validator: %w", err)
 	}
 	defer target.Close()
 	target.SetMaxOpenConns(1)
+	if err := verifyOwnerMigrationMemoryTempStore(ctx, target, "target validator"); err != nil {
+		return err
+	}
 	var sourcePageSize int64
 	if err := source.QueryRowContext(ctx, "PRAGMA page_size").Scan(&sourcePageSize); err != nil {
 		return fmt.Errorf("owner migration: read source page size: %w", err)
@@ -387,7 +397,7 @@ func validateOwnerMigrationTarget(ctx context.Context, source *sql.Conn, p *Owne
 		}
 		for _, row := range rows {
 			columns := ownerMigrationSourceColumns[table]
-			insertTargetRow(ctx, target, p, table, row.key, columns, row.projected(columns))
+			insertTargetRow(ctx, target, p, table, row.key, row.selected(columns))
 		}
 	}
 
@@ -416,9 +426,13 @@ func validateOwnerMigrationTarget(ctx context.Context, source *sql.Conn, p *Owne
 			addTargetBlocker(p, "runs", row.key, "run_id has no planned target identity")
 			continue
 		}
-		insertTargetRow(ctx, target, p, "runs", row.key,
-			[]string{"run_id", "user_id", "created_at_ms", "score_generated_at_ms", "source", "git_sha", "semantics", "config_json", "request_key", "request_hash", "response_json", "preferences_version"},
-			[]any{mapping.NewRunID, owner, mapping.CreatedAtMS, mapping.ScoreGeneratedMS, SourceImport, row.value("git_sha"), row.value("semantics"), row.value("config_json"), nil, nil, nil, nil})
+		insertTargetRow(ctx, target, p, "runs", row.key, migrationTargetRow{
+			"run_id": mapping.NewRunID, "user_id": owner,
+			"created_at_ms": mapping.CreatedAtMS, "score_generated_at_ms": mapping.ScoreGeneratedMS,
+			"source": SourceImport, "git_sha": row.value("git_sha"), "semantics": row.value("semantics"),
+			"config_json": row.value("config_json"), "request_key": nil, "request_hash": nil,
+			"response_json": nil, "preferences_version": nil,
+		})
 	}
 
 	suggestions, err := loadMigrationRows(ctx, source, "suggestions", ownerMigrationSourceColumns["suggestions"], "")
@@ -435,9 +449,10 @@ func validateOwnerMigrationTarget(ctx context.Context, source *sql.Conn, p *Owne
 			mapping.NewRunID = -1
 		}
 		payloadColumns := ownerMigrationSourceColumns["suggestions"][1:]
-		values := append([]any{owner, mapping.NewRunID}, row.projected(payloadColumns)...)
-		columns := append([]string{"user_id", "run_id"}, payloadColumns...)
-		insertTargetRow(ctx, target, p, "suggestions", row.key, columns, values)
+		values := row.selected(payloadColumns)
+		values["user_id"] = owner
+		values["run_id"] = mapping.NewRunID
+		insertTargetRow(ctx, target, p, "suggestions", row.key, values)
 	}
 
 	offers, err := loadMigrationRows(ctx, source, "ge_offers", ownerMigrationSourceColumns["ge_offers"], "")
@@ -446,9 +461,13 @@ func validateOwnerMigrationTarget(ctx context.Context, source *sql.Conn, p *Owne
 	}
 	for _, row := range offers {
 		imported := secondToMillisecond(p, "ge_offers", row.key, "imported_at", row.value("imported_at"))
-		insertTargetRow(ctx, target, p, "ge_offers", row.key,
-			[]string{"user_id", "uuid", "device_id", "item_id", "item_name", "is_buy", "price", "qty_filled", "qty_total", "slot", "state", "completed_at_ms", "posted_at_ms", "imported_at_ms", "spent"},
-			[]any{owner, row.value("uuid"), nil, row.value("item_id"), row.value("item_name"), row.value("is_buy"), row.value("price"), row.value("qty_filled"), row.value("qty_total"), row.value("slot"), row.value("state"), row.value("completed_at_ms"), row.value("posted_at_ms"), imported, row.value("spent")})
+		insertTargetRow(ctx, target, p, "ge_offers", row.key, migrationTargetRow{
+			"user_id": owner, "uuid": row.value("uuid"), "device_id": nil,
+			"item_id": row.value("item_id"), "item_name": row.value("item_name"), "is_buy": row.value("is_buy"),
+			"price": row.value("price"), "qty_filled": row.value("qty_filled"), "qty_total": row.value("qty_total"),
+			"slot": row.value("slot"), "state": row.value("state"), "completed_at_ms": row.value("completed_at_ms"),
+			"posted_at_ms": row.value("posted_at_ms"), "imported_at_ms": imported, "spent": row.value("spent"),
+		})
 	}
 
 	observations, err := loadMigrationRows(ctx, source, "ge_offer_observations", ownerMigrationSourceColumns["ge_offer_observations"], "")
@@ -457,9 +476,13 @@ func validateOwnerMigrationTarget(ctx context.Context, source *sql.Conn, p *Owne
 	}
 	for _, row := range observations {
 		imported := secondToMillisecond(p, "ge_offer_observations", row.key, "imported_at", row.value("imported_at"))
-		insertTargetRow(ctx, target, p, "ge_offer_observations", row.key,
-			[]string{"user_id", "event_id", "device_id", "offer_uuid", "offer_seq", "observed_at_ms", "qty_filled", "spent", "state", "kind", "imported_at_ms"},
-			[]any{owner, row.value("event_id"), nil, row.value("offer_uuid"), row.value("offer_seq"), row.value("observed_at_ms"), row.value("qty_filled"), row.value("spent"), row.value("state"), row.value("kind"), imported})
+		insertTargetRow(ctx, target, p, "ge_offer_observations", row.key, migrationTargetRow{
+			"user_id": owner, "event_id": row.value("event_id"), "device_id": nil,
+			"offer_uuid": row.value("offer_uuid"), "offer_seq": row.value("offer_seq"),
+			"observed_at_ms": row.value("observed_at_ms"), "qty_filled": row.value("qty_filled"),
+			"spent": row.value("spent"), "state": row.value("state"), "kind": row.value("kind"),
+			"imported_at_ms": imported,
+		})
 	}
 
 	decisions, err := loadMigrationRows(ctx, source, "decisions", ownerMigrationSourceColumns["decisions"], "rowid")
@@ -477,9 +500,12 @@ func validateOwnerMigrationTarget(ctx context.Context, source *sql.Conn, p *Owne
 		if replacement, ok := decisionMap[rowID]; ok {
 			decisionID = replacement
 		}
-		insertTargetRow(ctx, target, p, "decisions", row.key,
-			[]string{"user_id", "device_id", "decided_at_ms", "run_id", "item_id", "action", "buy", "sell", "qty", "net_unit", "offer_uuid", "decision_id"},
-			[]any{owner, nil, row.value("decided_at"), mapping.NewRunID, row.value("item_id"), row.value("action"), row.value("buy"), row.value("sell"), row.value("qty"), row.value("net_unit"), row.value("offer_uuid"), decisionID})
+		insertTargetRow(ctx, target, p, "decisions", row.key, migrationTargetRow{
+			"user_id": owner, "device_id": nil, "decided_at_ms": row.value("decided_at"),
+			"run_id": mapping.NewRunID, "item_id": row.value("item_id"), "action": row.value("action"),
+			"buy": row.value("buy"), "sell": row.value("sell"), "qty": row.value("qty"),
+			"net_unit": row.value("net_unit"), "offer_uuid": row.value("offer_uuid"), "decision_id": decisionID,
+		})
 	}
 
 	overrides, err := loadMigrationRows(ctx, source, "flip_overrides", ownerMigrationSourceColumns["flip_overrides"], "")
@@ -488,9 +514,9 @@ func validateOwnerMigrationTarget(ctx context.Context, source *sql.Conn, p *Owne
 	}
 	for _, row := range overrides {
 		updated := secondToMillisecond(p, "flip_overrides", row.key, "updated_at", row.value("updated_at"))
-		insertTargetRow(ctx, target, p, "flip_overrides", row.key,
-			[]string{"user_id", "uuid", "override", "updated_at_ms"},
-			[]any{owner, row.value("uuid"), row.value("override"), updated})
+		insertTargetRow(ctx, target, p, "flip_overrides", row.key, migrationTargetRow{
+			"user_id": owner, "uuid": row.value("uuid"), "override": row.value("override"), "updated_at_ms": updated,
+		})
 	}
 
 	notifications, err := loadMigrationRows(ctx, source, "notified_fills", ownerMigrationSourceColumns["notified_fills"], "")
@@ -499,9 +525,9 @@ func validateOwnerMigrationTarget(ctx context.Context, source *sql.Conn, p *Owne
 	}
 	for _, row := range notifications {
 		notified := secondToMillisecond(p, "notified_fills", row.key, "notified_at", row.value("notified_at"))
-		insertTargetRow(ctx, target, p, "notified_fills", row.key,
-			[]string{"user_id", "uuid", "notified_at_ms"},
-			[]any{owner, row.value("uuid"), notified})
+		insertTargetRow(ctx, target, p, "notified_fills", row.key, migrationTargetRow{
+			"user_id": owner, "uuid": row.value("uuid"), "notified_at_ms": notified,
+		})
 	}
 	var targetPageCount, targetPageSize int64
 	if err := target.QueryRowContext(ctx, "PRAGMA page_count").Scan(&targetPageCount); err != nil {
@@ -606,12 +632,19 @@ func safeDiagnosticText(value string) string {
 	return fmt.Sprintf("sha256:%x", digest)
 }
 
-func insertTargetRow(ctx context.Context, target *sql.DB, p *OwnerMigrationPreflight, table, key string, columns []string, values []any) {
+func insertTargetRow(ctx context.Context, target *sql.DB, p *OwnerMigrationPreflight, table, key string, row migrationTargetRow) {
+	columns := make([]string, 0, len(row))
+	for column := range row {
+		columns = append(columns, column)
+	}
+	sort.Strings(columns)
 	quoted := make([]string, len(columns))
 	marks := make([]string, len(columns))
+	values := make([]any, len(columns))
 	for i, column := range columns {
 		quoted[i] = `"` + column + `"`
 		marks[i] = "?"
+		values[i] = row[column]
 	}
 	_, err := target.ExecContext(ctx, `INSERT INTO "`+table+`" (`+strings.Join(quoted, ",")+`) VALUES (`+strings.Join(marks, ",")+`)`, values...)
 	if err != nil {
@@ -740,26 +773,53 @@ func migrationSchemaDefinitions(ctx context.Context, db migrationSchemaQuerier) 
 
 func normalizeMigrationDDL(value string) string {
 	tokens := migrationDDLTokens(value)
-	withoutCreateGuard := tokens[:0]
-	for i := 0; i < len(tokens); {
-		if i+2 < len(tokens) && tokens[i] == "if" && tokens[i+1] == "not" && tokens[i+2] == "exists" {
-			i += 3
-			continue
-		}
-		withoutCreateGuard = append(withoutCreateGuard, tokens[i])
-		i++
+	if guard := migrationCreateGuardIndex(tokens); guard >= 0 {
+		tokens = append(tokens[:guard], tokens[guard+3:]...)
 	}
 	// A separator prevents token-boundary changes ("integer primary" versus
 	// "integerprimary") from comparing equal while still ignoring formatting.
-	return strings.Join(withoutCreateGuard, "\x1f")
+	parts := make([]string, len(tokens))
+	for i, token := range tokens {
+		parts[i] = token.text
+	}
+	return strings.Join(parts, "\x1f")
 }
+
+type migrationDDLToken struct {
+	text   string
+	quoted bool
+}
+
+// migrationCreateGuardIndex recognizes only SQLite's optional CREATE guard.
+// Token text elsewhere in the definition is schema content, even when three
+// quoted identifiers happen to spell "if", "not", and "exists".
+func migrationCreateGuardIndex(tokens []migrationDDLToken) int {
+	if len(tokens) < 5 || !tokens[0].keyword("create") {
+		return -1
+	}
+	i := 1
+	if i < len(tokens) && tokens[i].keyword("unique") {
+		i++
+	}
+	if i >= len(tokens) || !(tokens[i].keyword("table") || tokens[i].keyword("index") ||
+		tokens[i].keyword("trigger") || tokens[i].keyword("view")) {
+		return -1
+	}
+	i++
+	if i+2 < len(tokens) && tokens[i].keyword("if") && tokens[i+1].keyword("not") && tokens[i+2].keyword("exists") {
+		return i
+	}
+	return -1
+}
+
+func (t migrationDDLToken) keyword(value string) bool { return !t.quoted && t.text == value }
 
 // migrationDDLTokens ignores SQLite's insignificant formatting and identifier
 // quote style without ever rewriting a quoted string literal. String contents
 // are part of CHECK/default semantics, so changing their case or whitespace
 // must make the supported source shape compare different.
-func migrationDDLTokens(value string) []string {
-	var tokens []string
+func migrationDDLTokens(value string) []migrationDDLToken {
+	var tokens []migrationDDLToken
 	for i := 0; i < len(value); {
 		r := rune(value[i])
 		size := 1
@@ -791,7 +851,7 @@ func migrationDDLTokens(value string) []string {
 				}
 				break
 			}
-			tokens = append(tokens, value[start:i])
+			tokens = append(tokens, migrationDDLToken{text: value[start:i], quoted: true})
 			continue
 		}
 		if value[i] == '"' || value[i] == '`' || value[i] == '[' {
@@ -816,7 +876,7 @@ func migrationDDLTokens(value string) []string {
 				identifier.WriteRune(unicode.ToLower(r))
 				i += size
 			}
-			tokens = append(tokens, identifier.String())
+			tokens = append(tokens, migrationDDLToken{text: identifier.String(), quoted: true})
 			continue
 		}
 		if isMigrationDDLWordRune(r) {
@@ -829,10 +889,10 @@ func migrationDDLTokens(value string) []string {
 				word.WriteRune(unicode.ToLower(r))
 				i += size
 			}
-			tokens = append(tokens, word.String())
+			tokens = append(tokens, migrationDDLToken{text: word.String()})
 			continue
 		}
-		tokens = append(tokens, string(r))
+		tokens = append(tokens, migrationDDLToken{text: string(r)})
 		i += size
 	}
 	return tokens
@@ -852,17 +912,33 @@ func readOnlySQLiteDSN(path string) string {
 	// point, because immutable databases deliberately ignore WAL content.
 	q.Set("immutable", "1")
 	q.Set("_pragma", "query_only(1)")
+	q.Add("_pragma", "temp_store(MEMORY)")
 	q.Set("_busy_timeout", "5000")
 	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+type migrationPragmaQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func verifyOwnerMigrationMemoryTempStore(ctx context.Context, db migrationPragmaQuerier, label string) error {
+	var tempStore int
+	if err := db.QueryRowContext(ctx, "PRAGMA temp_store").Scan(&tempStore); err != nil {
+		return fmt.Errorf("owner migration: verify %s temporary storage: %w", label, err)
+	}
+	if tempStore != 2 {
+		return fmt.Errorf("owner migration: %s temporary storage is not memory-only", label)
+	}
+	return nil
 }
 
 func lookupMigrationAccount(ctx context.Context, conn *sql.Conn, id auth.UserID) (*User, error) {
 	var out User
 	var rawID, status, role string
 	err := conn.QueryRowContext(ctx,
-		`SELECT user_id, email, display_name, status, role FROM users WHERE user_id = ?`, string(id),
-	).Scan(&rawID, &out.Email, &out.DisplayName, &status, &role)
+		`SELECT user_id, status, role FROM users WHERE user_id = ?`, string(id),
+	).Scan(&rawID, &status, &role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -1247,6 +1323,17 @@ func inspectOwnerMigrationDestinations(p *OwnerMigrationPreflight) error {
 	if err != nil {
 		return fmt.Errorf("owner migration: resolve SQLite source sidecars: %w", err)
 	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		path := p.BackupPath + suffix
+		if _, err := os.Lstat(path); err == nil {
+			p.Blockers = append(p.Blockers, OwnerMigrationBlocker{
+				Table: "destination", Key: "backup" + suffix,
+				Reason: "backup SQLite sidecar already exists; choose a new backup path or remove the conflicting artifact safely",
+			})
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("owner migration: inspect backup SQLite sidecar %s: %w", suffix, err)
+		}
+	}
 	destinations := []struct {
 		label string
 		path  string
@@ -1438,8 +1525,13 @@ func FormatOwnerMigrationPreflight(p *OwnerMigrationPreflight) string {
 		fmt.Fprintf(&b, "source schema: version %d (unsupported)\n", p.SourceVersion)
 	}
 	fmt.Fprintf(&b, "target schema: version %d (Account-owned)\n", p.TargetVersion)
+	fmt.Fprintf(&b, "selected Account ID: %s\n", p.SelectedAccountID)
 	if p.Account != nil {
-		fmt.Fprintf(&b, "selected Account: %s (%s, %s)\n", p.Account.UserID, p.Account.Status, p.Account.Role)
+		if recognizedOwnerMigrationAccountState(p.Account.Status, p.Account.Role) {
+			fmt.Fprintf(&b, "selected Account state: %s, %s\n", p.Account.Status, p.Account.Role)
+		} else {
+			b.WriteString("selected Account state: unrecognized stored status or role (target validation will block conversion)\n")
+		}
 	}
 	fmt.Fprintf(&b, "source identity: existing Account retained; identity records are unchanged\n")
 	fmt.Fprintf(&b, "backup: %s\nreport: %s\n", p.BackupPath, p.ReportPath)
@@ -1516,4 +1608,11 @@ func FormatOwnerMigrationPreflight(p *OwnerMigrationPreflight) string {
 	}
 	b.WriteString("dry-run made no files; execution revalidates the source and every destination condition\n")
 	return b.String()
+}
+
+func recognizedOwnerMigrationAccountState(status auth.Status, role auth.Role) bool {
+	validStatus := status == auth.StatusPending || status == auth.StatusActive ||
+		status == auth.StatusDeactivated || status == auth.StatusDisabled
+	validRole := role == auth.RoleUser || role == auth.RoleAdmin
+	return validStatus && validRole
 }
