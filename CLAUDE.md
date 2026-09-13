@@ -24,15 +24,25 @@ go vet ./...
 cd e2e && go test ./...
 cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...
 
-bin/flip run
-bin/flip run -c config.yaml
+bin/flip accounts list
+bin/flip run --user "$USER_ID"
+bin/flip run --user "$USER_ID" -c config.yaml
+bin/flip run --no-journal                     # browse only: touches no record
 bin/flip explain "Nature rune"
 bin/flip collect
 bin/flip collect --status
-bin/flip grade
+bin/flip grade --user "$USER_ID"
+bin/flip calibrate-fill --user "$USER_ID"
 bin/flip backtest --source db --universe prefilter
-bin/flip web
+bin/flip web --user "$USER_ID"
+printf '%s' "$PASSWORD" | bin/flip accounts bootstrap \
+    --email operator@example.com --display-name Operator --password-stdin
 ```
+
+`journal.db` is shared and every personal row has an Account owner, so any
+command that reads or writes one requires an explicit `--user` (get ids from
+`flip accounts list`). Market-only work -- `collect`, `backtest`, `explain`,
+and `run --no-journal` -- has no owner and takes none.
 
 Never run `go build ./...` at the repository root: it would write a `flip`
 binary over the root `flip` directory. Build with `-o bin/flip` and use
@@ -47,6 +57,11 @@ binary over the root `flip` directory. Build with `-o bin/flip` and use
 - Package and file doc comments often record invariants and intentional
   divergences. Read them before editing the package.
 - Preserve the `market.db` cache versus `journal.db` operator-record boundary.
+  Ownership follows that same line: personal rows carry a `user_id` and are
+  reachable only through `journal.ForUser`; the market cache has no owner.
+- Run identity (`runs.run_id`) is an opaque database-allocated integer.
+  Ordering, `since` filters and grading windows read `created_at_ms`; never
+  add arithmetic that treats an id as a time.
 - Changes to CLI output, API shapes, or filter semantics require matching e2e
   coverage. Frozen numeric fixtures are contracts; regenerate them only from
   deliberately validated behavior.

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/store"
@@ -61,9 +62,17 @@ type fixtureSug struct {
 	ExpectedHoldH   *float64 `json:"expected_hold_h"`
 }
 
+// fixtureRunID is the opaque identity these in-memory fixture suggestions
+// carry. It is deliberately NOT derived from RunTS: run_ts is the run's
+// event time and reaches GradeSuggestion as its own explicit
+// runCreatedAtMs argument, and deriving one from the other here would
+// rebuild, in the tests that pin the separation, exactly the conflation the
+// owned schema removed.
+const fixtureRunID int64 = 7
+
 func (s fixtureSug) toSuggestion() journal.Suggestion {
 	return journal.Suggestion{
-		RunID: s.RunTS, ItemID: s.ItemID, Name: s.Name,
+		RunID: fixtureRunID, ItemID: s.ItemID, Name: s.Name,
 		BuyPrice: s.BuyPrice, SellPrice: s.SellPrice, Qty: s.Qty,
 		NetUnit: s.NetUnit, EProfit: s.EProfit, PBuy: s.PBuy, PSell: s.PSell,
 		Q: s.Q, HorizonHours: s.HorizonHours,
@@ -138,7 +147,10 @@ func TestGradeSuggestion(t *testing.T) {
 			for i, r := range c.SeriesRows {
 				rows[i] = r.toSeriesPoint()
 			}
-			got := GradeSuggestion(c.Sug.toSuggestion(), rows)
+			// run_ts in the fixture is the run's creation time in unix
+			// SECONDS, the unit the market series is in; the repository
+			// stores and this function takes milliseconds.
+			got := GradeSuggestion(c.Sug.toSuggestion(), c.Sug.RunTS*1000, rows)
 			if string(got.Status) != c.Want.Status {
 				t.Errorf("status: got %q want %q", got.Status, c.Want.Status)
 			}
@@ -208,8 +220,8 @@ func TestCalibrationSummarize(t *testing.T) {
 		return []GradedSuggestion{mkGraded(10, 0.5, 0.5, 5.0, nil, StatusNoFill, nil, nil, 0.0, 1.0)}
 	}
 	// buildBuyWaits exercises the buy-leg calibration specifically: every
-	// row shares run_id 1000, so the realized wait is just (buy_touch-1000)
-	// in hours. It pins the population rule -- a buy_only row DOES count
+	// row's run was created at unix second 1000, so the realized wait is
+	// just (buy_touch-1000) in hours. It pins the population rule -- a buy_only row DOES count
 	// (its buy was dated), a no_fill row does NOT (there is no wait to
 	// measure), so row 4's journaled 0.5h prediction must never reach the
 	// median -- and the pre-v4 NULL on row 3, which drops out of the
@@ -221,10 +233,11 @@ func TestCalibrationSummarize(t *testing.T) {
 			buyTS, sellTS *int64, realized, coverage float64, wait *float64) GradedSuggestion {
 			return GradedSuggestion{
 				Sug: journal.Suggestion{
-					RunID: 1000, ItemID: itemID, PBuy: pBuy, PSell: pSell, EProfit: eProfit,
+					RunID: 1, ItemID: itemID, PBuy: pBuy, PSell: pSell, EProfit: eProfit,
 					ExpectedHoldH: holdH, ExpectedBuyWaitH: wait,
 				},
-				Status: status, BuyTouchTS: buyTS, SellTouchTS: sellTS,
+				RunCreatedAtMs: 1_000_000,
+				Status:         status, BuyTouchTS: buyTS, SellTouchTS: sellTS,
 				RealizedProfit: realized, Coverage: coverage,
 			}
 		}
@@ -333,7 +346,11 @@ func TestGradeAllAndCalibrationByStratum(t *testing.T) {
 	marketPath := copyFixture(t, filepath.Join("testdata", "market_fixture.db"))
 
 	cfg := &config.Config{JournalPath: journalPath, DBPath: marketPath}
-	graded, pending, err := GradeAll(cfg, nil, float64(want.Now))
+	// See journalFixtureNote for what this fixture holds and how it was
+	// produced; run_ts in the expectations is each run's created_at_ms in
+	// seconds, never its opaque id.
+	owner := fixtureOwner(t, journalPath)
+	graded, pending, err := GradeAll(cfg, owner, nil, float64(want.Now))
 	if err != nil {
 		t.Fatalf("GradeAll: %v", err)
 	}
@@ -354,7 +371,7 @@ func TestGradeAllAndCalibrationByStratum(t *testing.T) {
 	}
 	gotByKey := map[key]GradedSuggestion{}
 	for _, g := range graded {
-		gotByKey[key{g.Sug.RunID, g.Sug.ItemID}] = g
+		gotByKey[key{g.RunCreatedAtMs / 1000, g.Sug.ItemID}] = g
 	}
 	var wantKeys []key
 	for _, w := range want.Graded {
@@ -386,7 +403,7 @@ func TestGradeAllAndCalibrationByStratum(t *testing.T) {
 		}
 	}
 
-	byStratum, err := CalibrationByStratum(cfg, graded)
+	byStratum, err := CalibrationByStratum(cfg, owner, graded)
 	if err != nil {
 		t.Fatalf("CalibrationByStratum: %v", err)
 	}
@@ -437,27 +454,20 @@ func TestGradeAllAndCalibrationByStratum(t *testing.T) {
 func TestDecisionCalibrationDedupCoverageAndConditionalTouches(t *testing.T) {
 	jPath := filepath.Join(t.TempDir(), "journal.db")
 	dbPath := filepath.Join(t.TempDir(), "market.db")
-	j, err := journal.Open(jPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer j.Close()
-	if err := j.InsertRun(1000, "sha", 7, map[string]any{"horizon_hours": 10.0 / 60, "sell_window_hours": 10.0 / 60}); err != nil {
-		t.Fatal(err)
-	}
+	j, u := newOwnedJournal(t, jPath)
 	pBuy, pSell := 0.8, 0.6
-	if err := j.InsertSuggestions(1000, []journal.Suggestion{{RunID: 1000, ItemID: 42, Name: "test", BuyPrice: 100, SellPrice: 110, PBuy: .9, PSell: .7, PBuyLCB: &pBuy, PSellLCB: &pSell, HorizonHours: 10.0 / 60}}); err != nil {
-		t.Fatal(err)
-	}
+	runID := recordRun(t, u, 1000, 7, map[string]any{"horizon_hours": 10.0 / 60, "sell_window_hours": 10.0 / 60},
+		[]journal.Suggestion{{ItemID: 42, Name: "test", BuyPrice: 100, SellPrice: 110, PBuy: .9, PSell: .7, PBuyLCB: &pBuy, PSellLCB: &pSell, HorizonHours: 10.0 / 60}})
 	offer := "offer-1"
+	seedOffer(t, j, offer)
 	decisionID := "skip-1"
 	for _, d := range []journal.Decision{
-		{DecidedAtMs: 1000000, RunID: 1000, ItemID: 42, Action: "accept", Buy: 100, Sell: 110, OfferUUID: &offer},
-		{DecidedAtMs: 1000001, RunID: 1000, ItemID: 42, Action: "accept", Buy: 100, Sell: 110, OfferUUID: &offer},
-		{DecidedAtMs: 1000002, RunID: 1000, ItemID: 42, Action: "skip", Buy: 100, Sell: 110, DecisionID: &decisionID},
-		{DecidedAtMs: 1000003, RunID: 1000, ItemID: 42, Action: "skip", Buy: 100, Sell: 110, DecisionID: &decisionID},
+		{DecidedAtMs: 1000000, RunID: runID, ItemID: 42, Action: "accept", Buy: 100, Sell: 110, OfferUUID: &offer},
+		{DecidedAtMs: 1000001, RunID: runID, ItemID: 42, Action: "accept", Buy: 100, Sell: 110, OfferUUID: &offer},
+		{DecidedAtMs: 1000002, RunID: runID, ItemID: 42, Action: "skip", Buy: 100, Sell: 110, DecisionID: &decisionID},
+		{DecidedAtMs: 1000003, RunID: runID, ItemID: 42, Action: "skip", Buy: 100, Sell: 110, DecisionID: &decisionID},
 	} {
-		if err := j.InsertDecision(d); err != nil {
+		if err := u.InsertDecision(d); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -481,7 +491,7 @@ func TestDecisionCalibrationDedupCoverageAndConditionalTouches(t *testing.T) {
 	}
 	// The decision is at t=1000, so the expected grid is 1200,1500 for buy
 	// and 1800,2100 for sell. The 1200 buy and 1500 sell touches are real.
-	got, err := DecisionCalibration(&config.Config{JournalPath: jPath, DBPath: dbPath})
+	got, err := DecisionCalibration(&config.Config{JournalPath: jPath, DBPath: dbPath}, auth.UserID(testOwnerID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,44 +515,34 @@ func TestDecisionCalibrationDedupCoverageAndConditionalTouches(t *testing.T) {
 func TestDecisionCalibrationPeriodCoverageAndLinkedPopulations(t *testing.T) {
 	jPath := filepath.Join(t.TempDir(), "journal.db")
 	dbPath := filepath.Join(t.TempDir(), "market.db")
-	j, err := journal.Open(jPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer j.Close()
+	j, u := newOwnedJournal(t, jPath)
 	windowH := 10.0 / 60.0
-	for _, runID := range []int64{1000, 2000} {
-		if err := j.InsertRun(runID, "sha", 7, map[string]any{
-			"horizon_hours": windowH, "sell_window_hours": windowH,
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
+	tierCfg := map[string]any{"horizon_hours": windowH, "sell_window_hours": windowH}
+	oldRun := recordRun(t, u, 1000, 7, tierCfg, nil)
 	pBuy, pSell := 0.8, 0.6
-	if err := j.InsertSuggestions(2000, []journal.Suggestion{{
-		RunID: 2000, ItemID: 42, Name: "linked", BuyPrice: 100, SellPrice: 110,
+	currentRun := recordRun(t, u, 2000, 7, tierCfg, []journal.Suggestion{{
+		ItemID: 42, Name: "linked", BuyPrice: 100, SellPrice: 110,
 		Qty: 10, NetUnit: 8, PBuy: .9, PSell: .7, PBuyLCB: &pBuy, PSellLCB: &pSell,
 		HorizonHours: windowH,
-	}}); err != nil {
-		t.Fatal(err)
-	}
+	}})
 	offer := "unlinked-offer"
+	seedOffer(t, j, offer)
 	skipID := "one-skip"
 	decisions := []journal.Decision{
 		// This old row must be removed by the explicit period window.
-		{DecidedAtMs: 1_000_000, RunID: 1000, ItemID: 43, Action: "skip", Buy: 100, Sell: 110},
-		{DecidedAtMs: 2_000_000, RunID: 2000, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
+		{DecidedAtMs: 1_000_000, RunID: oldRun, ItemID: 43, Action: "skip", Buy: 100, Sell: 110},
+		{DecidedAtMs: 2_000_000, RunID: currentRun, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
 		// No suggestion exists for item 43, so this is an unlinked market
 		// observation. The repeated decision ID must still count once.
-		{DecidedAtMs: 2_000_001, RunID: 2000, ItemID: 43, Action: "skip", Buy: 100, Sell: 110, DecisionID: &skipID},
-		{DecidedAtMs: 2_000_002, RunID: 2000, ItemID: 43, Action: "skip", Buy: 100, Sell: 110, DecisionID: &skipID},
+		{DecidedAtMs: 2_000_001, RunID: currentRun, ItemID: 43, Action: "skip", Buy: 100, Sell: 110, DecisionID: &skipID},
+		{DecidedAtMs: 2_000_002, RunID: currentRun, ItemID: 43, Action: "skip", Buy: 100, Sell: 110, DecisionID: &skipID},
 		// This accept is unlinked and deliberately has incomplete market
 		// coverage: its first buy bucket exists, but the next expected
 		// bucket is absent.
-		{DecidedAtMs: 2_000_003, RunID: 2000, ItemID: 44, Action: "accept", Buy: 100, Sell: 110, OfferUUID: &offer},
+		{DecidedAtMs: 2_000_003, RunID: currentRun, ItemID: 44, Action: "accept", Buy: 100, Sell: 110, OfferUUID: &offer},
 	}
 	for _, d := range decisions {
-		if err := j.InsertDecision(d); err != nil {
+		if err := u.InsertDecision(d); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -567,7 +567,7 @@ func TestDecisionCalibrationPeriodCoverageAndLinkedPopulations(t *testing.T) {
 
 	// now=2000 and since=0.25h gives a cutoff of 1100s, excluding the
 	// 1000s decision while retaining all three current decisions.
-	got, err := DecisionCalibration(&config.Config{JournalPath: jPath, DBPath: dbPath}, 0.25, 2000)
+	got, err := DecisionCalibration(&config.Config{JournalPath: jPath, DBPath: dbPath}, auth.UserID(testOwnerID), 0.25, 2000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -627,6 +627,112 @@ func copyFixture(t *testing.T, src string) string {
 	return dst
 }
 
+// journalFixtureNote records what testdata/journal_fixture.db is, because a
+// committed binary database is the one kind of fixture a reader cannot check
+// by reading it, and CLAUDE.md treats a frozen fixture as a contract that may
+// only be regenerated from deliberately validated behavior.
+//
+// It is a v8 (SchemaVersion) owned journal holding exactly ONE account --
+// 33333333-3333-4333-8333-333333333333, "Fixture operator" -- and three of
+// its runs, with 1, 4 and 1 suggestions under them respectively. No
+// decisions, offers, observations or overrides: this fixture exists to pin
+// GradeAll and CalibrationByStratum, and every other table would only be
+// state those two never read.
+//
+// Two properties are load-bearing and must survive any regeneration:
+//
+//   - run_id is opaque. The ids happen to be 1, 2, 3 (AUTOINCREMENT from a
+//     fresh file) and mean nothing. grade_all.json's `run_ts` is each run's
+//     created_at_ms in SECONDS -- 1699996200, 1699999800, 1700356200 -- and
+//     the tests key expectations by that, never by an id.
+//   - source is 'import', which is the honest value: these rows were
+//     converted from the pre-ownership fixture this file replaced, so their
+//     times were recovered rather than observed, and
+//     score_generated_at_ms is NULL for all three because that conversion
+//     genuinely did not know it.
+//
+// To regenerate: open a fresh journal with journal.Open, insert one `users`
+// row, and RecordRun each run with those created_at_ms values, semantics
+// (3, 6, 6) and git_sha "deadbeef"; then checkpoint (the tests copy only the
+// .db, so nothing may be left in a -wal) before committing. Regenerating
+// also means re-validating grade_all.json and calibration_summary.json
+// against it -- they are the contract, not the database.
+
+// fixtureOwner reads the one account the committed journal fixture was
+// converted under, rather than hard-coding its id in two places: the fixture
+// is regenerated from time to time, and a stale constant here would fail as
+// "no suggestions" rather than as "wrong owner".
+func fixtureOwner(t *testing.T, journalPath string) auth.UserID {
+	t.Helper()
+	j, err := journal.Open(journalPath)
+	if err != nil {
+		t.Fatalf("open fixture journal: %v", err)
+	}
+	defer j.Close()
+	users, err := j.AllUsers()
+	if err != nil {
+		t.Fatalf("read fixture accounts: %v", err)
+	}
+	if len(users) != 1 {
+		t.Fatalf("fixture journal has %d accounts, want exactly one", len(users))
+	}
+	return users[0].UserID
+}
+
+// testOwnerID is the Account these journal-backed tests record under. Every
+// personal row needs an owner now, and grading is deliberately per Account:
+// blending two operators' suggestions would report a calibration true of
+// neither.
+const testOwnerID = "44444444-4444-4444-8444-444444444444"
+
+// newOwnedJournal opens a journal at path and seeds testOwnerID, returning
+// the pool owner and that Account's repository.
+func newOwnedJournal(t *testing.T, path string) (*journal.Journal, *journal.UserJournal) {
+	t.Helper()
+	j, err := journal.Open(path)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	if _, err := j.DB().Exec(
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		 VALUES (?, 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1)`, testOwnerID,
+	); err != nil {
+		t.Fatalf("seed account: %v", err)
+	}
+	u, err := j.ForUser(auth.UserID(testOwnerID))
+	if err != nil {
+		t.Fatalf("ForUser: %v", err)
+	}
+	return j, u
+}
+
+// recordRun records one run at createdAtSec (unix SECONDS, the unit the
+// market series and these fixtures speak) and returns its allocated id.
+func recordRun(t *testing.T, u *journal.UserJournal, createdAtSec int64, semantics int64,
+	cfg map[string]any, rows []journal.Suggestion) int64 {
+	t.Helper()
+	id, err := u.RecordRun(journal.RunRecord{
+		CreatedAtMs: createdAtSec * 1000, Source: journal.SourceCLI,
+		GitSHA: "sha", Semantics: semantics, Config: cfg,
+	}, rows)
+	if err != nil {
+		t.Fatalf("RecordRun: %v", err)
+	}
+	return id
+}
+
+func seedOffer(t *testing.T, j *journal.Journal, uuid string) {
+	t.Helper()
+	if _, err := j.DB().Exec(
+		`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price, qty_filled,
+		                        qty_total, state, imported_at_ms)
+		 VALUES (?, ?, 42, 'Test item', 1, 100, 0, 10, 'BUYING', 1)`, testOwnerID, uuid,
+	); err != nil {
+		t.Fatalf("seed offer %s: %v", uuid, err)
+	}
+}
+
 // -- 4. trade-horizon tiers ----------------------------------------
 
 // TestTierMinutesOf pins the tier arithmetic: a tier is a round-trip
@@ -666,29 +772,20 @@ func TestTierMinutesOf(t *testing.T) {
 // a neighbour.
 func TestCalibrationByStratumSplitsTiers(t *testing.T) {
 	jPath := filepath.Join(t.TempDir(), "journal.db")
-	j, err := journal.Open(jPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := j.InsertRun(1000, "sha", 7, map[string]any{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.InsertRun(2000, "sha", 9, map[string]any{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Close(); err != nil {
-		t.Fatal(err)
-	}
+	_, u := newOwnedJournal(t, jPath)
+	runA := recordRun(t, u, 1000, 7, map[string]any{}, nil)
+	runB := recordRun(t, u, 2000, 9, map[string]any{}, nil)
 
-	mk := func(runID int64, itemID int64, horizonH float64, status Status) GradedSuggestion {
-		buy, sell := runID+300, runID+600
+	mk := func(runID int64, createdAtSec int64, itemID int64, horizonH float64, status Status) GradedSuggestion {
+		buy, sell := createdAtSec+300, createdAtSec+600
 		g := GradedSuggestion{
 			Sug: journal.Suggestion{
 				RunID: runID, ItemID: itemID, BuyPrice: 100, SellPrice: 110,
 				Qty: 10, NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9,
 				HorizonHours: horizonH,
 			},
-			Status: status, Coverage: 1,
+			RunCreatedAtMs: createdAtSec * 1000,
+			Status:         status, Coverage: 1,
 		}
 		if status == StatusFilled || status == StatusBuyOnly {
 			g.BuyTouchTS = &buy
@@ -701,15 +798,15 @@ func TestCalibrationByStratumSplitsTiers(t *testing.T) {
 	}
 
 	graded := []GradedSuggestion{
-		mk(1000, 41, 0.25, StatusFilled), // tier 30
-		mk(1000, 42, 0.25, StatusNoFill), // tier 30, same run
-		mk(1000, 43, 4.0, StatusFilled),  // tier 480, same run and semantics
-		mk(1000, 44, 1.5, StatusFilled),  // tier 180: configured nowhere
-		mk(2000, 45, 0.25, StatusFilled), // tier 30 under a DIFFERENT semantics
+		mk(runA, 1000, 41, 0.25, StatusFilled), // tier 30
+		mk(runA, 1000, 42, 0.25, StatusNoFill), // tier 30, same run
+		mk(runA, 1000, 43, 4.0, StatusFilled),  // tier 480, same run and semantics
+		mk(runA, 1000, 44, 1.5, StatusFilled),  // tier 180: configured nowhere
+		mk(runB, 2000, 45, 0.25, StatusFilled), // tier 30 under a DIFFERENT semantics
 	}
 
 	cfg := &config.Config{JournalPath: jPath}
-	got, err := CalibrationByStratum(cfg, graded)
+	got, err := CalibrationByStratum(cfg, auth.UserID(testOwnerID), graded)
 	if err != nil {
 		t.Fatalf("CalibrationByStratum: %v", err)
 	}
@@ -745,23 +842,15 @@ func TestCalibrationByStratumSplitsTiers(t *testing.T) {
 func TestDecisionCalibrationSplitsTiers(t *testing.T) {
 	jPath := filepath.Join(t.TempDir(), "journal.db")
 	dbPath := filepath.Join(t.TempDir(), "market.db")
-	j, err := journal.Open(jPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer j.Close()
-	// Run 1000 is a 20-minute tier, run 2000 a 40-minute one.
-	if err := j.InsertRun(1000, "sha", 7, map[string]any{"horizon_hours": 10.0 / 60, "sell_window_hours": 10.0 / 60}); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.InsertRun(2000, "sha", 7, map[string]any{"horizon_hours": 20.0 / 60, "sell_window_hours": 20.0 / 60}); err != nil {
-		t.Fatal(err)
-	}
+	_, u := newOwnedJournal(t, jPath)
+	// The first run is a 20-minute tier, the second a 40-minute one.
+	shortRun := recordRun(t, u, 1000, 7, map[string]any{"horizon_hours": 10.0 / 60, "sell_window_hours": 10.0 / 60}, nil)
+	longRun := recordRun(t, u, 2000, 7, map[string]any{"horizon_hours": 20.0 / 60, "sell_window_hours": 20.0 / 60}, nil)
 	for _, d := range []journal.Decision{
-		{DecidedAtMs: 1_000_000, RunID: 1000, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
-		{DecidedAtMs: 2_000_000, RunID: 2000, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
+		{DecidedAtMs: 1_000_000, RunID: shortRun, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
+		{DecidedAtMs: 2_000_000, RunID: longRun, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
 	} {
-		if err := j.InsertDecision(d); err != nil {
+		if err := u.InsertDecision(d); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -771,7 +860,7 @@ func TestDecisionCalibrationSplitsTiers(t *testing.T) {
 	}
 	defer st.Close()
 
-	got, err := DecisionCalibration(&config.Config{JournalPath: jPath, DBPath: dbPath})
+	got, err := DecisionCalibration(&config.Config{JournalPath: jPath, DBPath: dbPath}, auth.UserID(testOwnerID))
 	if err != nil {
 		t.Fatal(err)
 	}

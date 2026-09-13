@@ -5,206 +5,409 @@
 // in market.db has an author — every row can be re-fetched from the wiki API
 // given enough time, so that package is free to derive coverage on the fly
 // and never worries about losing a row. journal.db is the opposite: every
-// row here is a record of something this program itself did or observed —
-// a `flip run` invocation and the shortlist it produced, an imported GE
-// offer, an operator's manual reclassification of a trade — and none of it
+// row here is a record of something an operator's own account did or
+// observed — a `flip run` invocation and the shortlist it produced, an
+// imported GE offer, a manual reclassification of a trade — and none of it
 // can be reconstructed once lost. That distinction, not file layout, is why
 // runs/suggestions/ge_offers/flip_overrides live together in one file that
-// is never the target of a "just delete and rebuild" operation.
+// is never the target of a "just delete and rebuild" operation. It is also
+// why market data gained no Account owner in this schema: ownership belongs
+// to facts somebody produced, not to a cache anyone may rebuild.
 //
-// Two tables carry the run/shortlist record: `runs` (one row per `flip run`
-// invocation, keyed by its unix-timestamp run ID, carrying the git SHA, a
-// semantics version, and the full resolved operator config as JSON) and
-// `suggestions` (that run's shortlist, foreign-keyed to runs.run_id).
+// # Every personal row has an explicit Account owner
+//
+// journal.db is a SHARED journal, not one file per operator. Every personal
+// table carries a `user_id` column referencing users(user_id), every
+// relationship between two personal rows is a COMPOSITE foreign key
+// containing user_id at both ends, and every read and write goes through
+// UserJournal (see ForUser), which carries one Account identity and has no
+// default, first-Account, or global fallback. The composite keys are the
+// part that survives a bug: even hand-written SQL cannot attach one
+// Account's suggestion to another Account's run, because there is no
+// runs(run_id) key to point at any more — only runs(user_id, run_id).
+//
+// Two Accounts may legitimately reuse each other's client-chosen
+// identifiers — the same offer UUID, observation event id, or decision id —
+// so every uniqueness constraint and every conflict target is scoped by
+// user_id as well.
+//
+// UserJournal hands out typed records and nothing else: it has no method
+// that returns a connection pool, so the handle you get by NAMING an Account
+// cannot be turned into SQL of the caller's own. The single package that
+// needs to write such SQL (internal/tradelog/offers) borrows the pool
+// through Borrow, which cannot be called without a UserJournal and returns
+// the owner with it. Journal.DB() remains the unscoped pool, for the
+// identity tables that have no Account to scope by.
+//
+// # Run IDs are opaque; time lives in its own columns
+//
+// runs.run_id is a database-generated AUTOINCREMENT integer and carries no
+// time meaning whatsoever. The proof-of-concept schema used a Unix-second
+// run id as identity AND as event time, which silently merged two runs made
+// in the same second and forced the recommendation scheduler to offset ids
+// per tier — producing values that were not generation timestamps at all.
+// Instead:
+//
+//   - created_at_ms is the run's event time (the invocation clock for a
+//     `flip run`, the request time for a recommendation), and is what
+//     ordering, `since` filters, and grading readiness read.
+//   - score_generated_at_ms is the separate, nullable moment the scores
+//     themselves were computed. Unknown stays NULL; it is never inferred
+//     from an id.
+//   - allocation happens inside the same transaction that writes the run's
+//     suggestions, so an id is never chosen from a clock and never reused.
+//     Ids are constrained to the JSON safe-integer range, because they are
+//     serialized to JavaScript clients that cannot represent int64.
+//
+// # Tables
+//
+// The personal tables are runs (one row per scored invocation, carrying the
+// git SHA, a semantics version, and the full resolved operator config as
+// JSON), suggestions (that run's shortlist), decisions (the operator's own
+// accept/skip choices), ge_offers / ge_offer_observations (the imported
+// current GE offer state and the append-only history of what RuneLite
+// observed), flip_overrides and notified_fills (manual flip/not-flip
+// reclassifications and desktop-notification dedup), and plugin_devices.
 // Calibration queries must slice by runs.semantics, never by comparing run
 // timestamps against git history, so that suggestion rows whose column
 // *meaning* changed across a rewrite are never blended with newer ones.
-// `ge_offers`/`ge_offer_observations`/`flip_overrides` (the imported current
-// GE offer state, the append-only history of what RuneLite observed, and the
-// operator's manual flip/not-flip reclassifications) live in this same file
-// for the same reason: they are operator-observed facts, not re-derivable
-// cache.
 //
-// `decisions` (v3) is the operator's own half of the record: one row per
-// accept/skip choice the RuneLite plugin's panel produced, foreign-keyed to
-// runs.run_id like suggestions, plus the buy/sell/qty/net_unit numbers that
-// were actually on screen at the moment of the choice -- not re-derived
-// from suggestions afterward, because the operator's gold/skip state means
-// a live GET /api/recommendations response can size the same item
-// differently than what `suggestions` journaled for that run_id (see
+// plugin_devices exists here with no behavior attached to it on purpose: it
+// is the real parent every `device_id` provenance column points at, so that
+// a later ticket can add device authorization without rewriting the tables
+// that record which device a row arrived from. Local CLI and imported rows
+// have NULL device provenance, which is the honest value — they came from
+// the operator's own filesystem, not from a Linked device.
+//
+// decisions is the operator's own half of the record: one row per
+// accept/skip choice the RuneLite plugin's panel produced, tied to its
+// same-owner run like suggestions, plus the buy/sell/qty/net_unit numbers
+// that were actually on screen at the moment of the choice -- not
+// re-derived from suggestions afterward, because the operator's gold/skip
+// state means a live GET /api/recommendations response can size the same
+// item differently than what `suggestions` journaled for that run (see
 // journalScoreRun's own doc comment in internal/tradelog/web/shortlist.go
 // for why suggestions journals the SCORE, not any one caller's SIZE).
 // offer_uuid starts NULL and is filled in later by
 // BackfillDecisionOfferUUID once the accepted offer reaches a GE slot and
 // is pushed to POST /api/offers -- see that function's doc comment for the
-// exact match rule. A decisions row naming a run_id this database never
-// gained is refused the same way an orphan suggestions row is (see the FK
-// invariant below); InsertDecision's own doc comment explains the bounded
-// wait that exists because the row it's waiting on can genuinely still be
-// in flight when the decision arrives.
+// exact match rule.
+//
+// # Invariants
 //
 // A handful of invariants matter enough to restate here, because getting
 // any one of them wrong corrupts the record silently rather than loudly:
 //
-//   - runs rows are inserted with "ON CONFLICT(run_id) DO NOTHING" — a
-//     second `flip run` landing in the same wall-clock second as an earlier
-//     one reuses the existing row rather than erroring or silently
-//     overwriting a possibly-different config/semantics under the same ID.
 //   - Foreign keys must actually be enforced on every connection this
 //     package opens. SQLite defaults PRAGMA foreign_keys to OFF, and it is a
 //     per-connection setting, not a per-database one — a suggestions (or
-//     decisions) row naming a run_id that doesn't exist in runs must be
-//     rejected, not silently accepted as an orphan with no config, no git
-//     SHA, and no semantics to grade it under.
-//   - The only deliberate secondary index is
-//     ge_offer_observations(offer_uuid, observed_at_ms, offer_seq). The raw
-//     observation ledger can grow indefinitely, and reconstructing one
-//     offer in client-observation order is its primary read path. The other
-//     tables remain small or already cluster their reads by a primary key.
-//   - Migrations are additive ALTER TABLE ... ADD COLUMN at connect,
-//     guarded by PRAGMA user_version: an old binary opening a journal.db
-//     written by a newer one (a downgrade) must fail loudly with
-//     ErrSchemaTooNew, rather than silently reading a partial or
-//     misinterpreted view of a schema it doesn't fully understand.
+//     decisions) row naming a run this database never gained, or naming a
+//     run owned by a DIFFERENT Account, must be rejected rather than
+//     silently accepted.
+//   - The deliberate secondary indexes are runs(user_id, created_at_ms,
+//     run_id), for chronological traversal of one Account's runs now that
+//     ids are not time and two Accounts' runs interleave in id order;
+//     decisions(user_id, run_id); ge_offers(user_id, item_id,
+//     completed_at_ms); ge_offer_observations(user_id, offer_uuid,
+//     observed_at_ms, offer_seq), for reconstructing one offer in
+//     client-observation order; and security_events(occurred_at_ms,
+//     event_id), for chronological security audit traversal. There is
+//     deliberately no run-id-only index: no query looks up a run without
+//     knowing whose it is.
+//   - Ordinary opening creates the owned schema for a FRESH database and
+//     refuses a proof-of-concept one. A journal that still carries the old
+//     unowned personal tables is not silently upgraded at startup, because
+//     assigning an owner to existing rows is a decision an operator makes
+//     explicitly (with a backup and a report) through
+//     `flip accounts migrate-owner`, not a side effect of running any
+//     command. Open returns *OwnerMigrationRequiredError and mutates
+//     nothing.
+//   - An old binary opening a journal.db written by a newer one (a
+//     downgrade) must fail loudly with *SchemaVersionError, rather than
+//     silently reading a partial or misinterpreted view of a schema it
+//     doesn't fully understand.
 package journal
 
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
-// SchemaVersion is bumped whenever this package adds a migration. PRAGMA
+// SchemaVersion is bumped whenever this package changes the schema. PRAGMA
 // user_version on the database file is set to this value after every
 // connect. If the file's stored version is ever higher than SchemaVersion,
 // this code is older than the database it is opening (a downgrade) and
-// Open returns ErrSchemaTooNew rather than proceeding.
+// Open returns *SchemaVersionError rather than proceeding.
 //
-// v2 added ge_offers.spent (nullable) -- see migrate()'s v1->v2 step.
-// v3 added the decisions table (see the package doc comment and
-// InsertDecision) -- purely a new CREATE TABLE, so unlike v2 it needs no
-// gated ALTER TABLE step in migrate(): `schema` below applies
-// unconditionally, via CREATE TABLE IF NOT EXISTS, on every Open call
-// regardless of the database's prior stored version, so a v1 or v2 database
-// picks up `decisions` for free the same way a brand-new database does.
-// SchemaVersion is still bumped to 3 so PRAGMA user_version stamps it and an
-// old binary that doesn't know about `decisions` refuses to open a v3
-// database (SchemaVersionError) instead of silently running against a
-// schema it can't fully interpret.
-// v4 added suggestions.expected_buy_wait_h (nullable) -- see migrate()'s
-// v3->v4 step.
-// v5 added decisions.decision_id (nullable) -- see migrate()'s v4->v5 step.
-// v6 added ge_offer_observations and its reconstruction index -- see
-// migrate()'s v5->v6 step.
-const SchemaVersion = 6
+// Versions 1..6 were the proof-of-concept personal schema (unowned runs,
+// suggestions, decisions, ge_offers, ge_offer_observations, flip_overrides,
+// notified_fills). Version 7 added the identity/bootstrap tables (users,
+// password_credentials, security_events, bootstrap_state) beside them, and
+// is therefore the last and only dependency-complete proof-of-concept
+// shape: the one an operator's real journal is in today.
+//
+// v8 replaces all seven personal tables with their Account-owned shapes and
+// adds plugin_devices (see plans/userlogin/contracts/schema.md step 02).
+// There is no in-place v7 -> v8 migration at connect time, and deliberately
+// so: conversion has to choose an owner, preserve historical time meaning,
+// and produce a verified backup, which is `flip accounts migrate-owner`'s
+// job, not a startup side effect. Open creates v8 directly for a fresh
+// database and returns *OwnerMigrationRequiredError for a v1..v7 one.
+const SchemaVersion = 8
 
-const schema = `
-CREATE TABLE IF NOT EXISTS runs (
-    run_id      INTEGER PRIMARY KEY,   -- unix ts of the run
-    git_sha     TEXT NOT NULL,
-    semantics   INTEGER NOT NULL,      -- see plans/done/2026_08_08-rewrite.md Definitions
-    config_json TEXT NOT NULL          -- full resolved operator config
+// MaxSafeInteger is the largest integer a JSON number can carry without
+// losing precision in a JavaScript client (2^53 - 1). Database-generated
+// run and decision identities are constrained to it -- in the schema, so
+// raw SQL is bound by it too, and again at allocation for a legible error
+// -- because they are serialized to the browser SPA and the RuneLite
+// plugin, and an id that silently changes value in transit is worse than a
+// refused write.
+const MaxSafeInteger int64 = 9007199254740991
+
+// identitySchema is step 01 of plans/userlogin/contracts/schema.md: the
+// account identity and bootstrap tables. Every personal table's user_id
+// references users(user_id) from here.
+//
+// email is the display copy of whatever the operator typed (trimmed only);
+// email_key is internal/auth's normalized form (trimmed + lowercased, see
+// auth.NormalizeEmail) and is what UNIQUE and every login lookup use, so
+// two case- or whitespace-variant spellings of the same address can never
+// register two accounts.
+//
+// security_events.metadata_json is allowlisted structured context a caller
+// chooses to record (never raw request bodies, email addresses, credential
+// material, or IP/cookie values -- see the schema contract) and so is
+// validated with json_valid rather than trusted freeform text.
+const identitySchema = `
+CREATE TABLE IF NOT EXISTS users (
+    user_id              TEXT NOT NULL PRIMARY KEY,
+    email                TEXT NOT NULL,
+    email_key            TEXT NOT NULL UNIQUE,
+    display_name         TEXT NOT NULL,
+    status               TEXT NOT NULL CHECK (status IN ('pending', 'active', 'deactivated', 'disabled')),
+    role                 TEXT NOT NULL CHECK (role IN ('user', 'admin')),
+    email_verified_at_ms INTEGER,
+    created_at_ms        INTEGER NOT NULL,
+    updated_at_ms        INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS suggestions (
-    run_id        INTEGER NOT NULL REFERENCES runs(run_id),
-    item_id       INTEGER NOT NULL,
-    name          TEXT NOT NULL,
-    buy_price     INTEGER NOT NULL,
-    sell_price    INTEGER NOT NULL,
-    qty           INTEGER NOT NULL,
-    net_unit      REAL NOT NULL,
-    e_profit      REAL NOT NULL,
-    p_buy         REAL NOT NULL,        -- point estimate
-    p_sell        REAL NOT NULL,        -- point estimate
-    p_buy_lcb     REAL,
-    p_sell_lcb    REAL,
-    ess_buy       REAL,
-    ess_sell      REAL,
-    q             REAL NOT NULL,
-    horizon_hours REAL NOT NULL,
-    sell_window_hours REAL,
-    expected_hold_h   REAL,
-    PRIMARY KEY (run_id, item_id)
-) WITHOUT ROWID;
-
--- Added in v3 (see SchemaVersion). One row per operator accept/skip choice
--- (see the package doc comment and InsertDecision). Deliberately NOT
--- WITHOUT ROWID, unlike suggestions/ge_offers/flip_overrides above/below:
--- those all have a natural covering key (run_id+item_id, uuid), but a
--- decision has none -- the same item can legitimately be skipped more than
--- once across responses within one run_id, or skipped and later accepted --
--- so this table relies on its ordinary rowid, which
--- BackfillDecisionOfferUUID's subquery uses to pick exactly one row.
-CREATE TABLE IF NOT EXISTS decisions (
-    decided_at  INTEGER NOT NULL,   -- unix ms
-    run_id      INTEGER NOT NULL REFERENCES runs(run_id),
-    item_id     INTEGER NOT NULL,
-    action      TEXT NOT NULL CHECK (action IN ('accept', 'skip')),
-    buy         INTEGER NOT NULL,   -- on-screen numbers at the moment of the choice
-    sell        INTEGER NOT NULL,
-    qty         INTEGER NOT NULL,
-    net_unit    REAL NOT NULL,
-    offer_uuid  TEXT                -- filled in later; see BackfillDecisionOfferUUID
+CREATE TABLE IF NOT EXISTS password_credentials (
+    user_id       TEXT NOT NULL PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+    password_hash TEXT NOT NULL,
+    changed_at_ms INTEGER NOT NULL
 );
 
--- This is the v1 (baseline) shape deliberately, not v2: ge_offers.spent is
--- added by migrate()'s v1->v2 ALTER TABLE, never by editing this literal so
--- a fresh database and a migrated old one take the exact same code path to
--- gain the column (see migrate()'s comment).
-CREATE TABLE IF NOT EXISTS ge_offers (
-    uuid              TEXT PRIMARY KEY,
-    item_id           INTEGER NOT NULL,
-    item_name         TEXT NOT NULL,
-    is_buy            INTEGER NOT NULL,
-    price             INTEGER NOT NULL,
-    qty_filled        INTEGER NOT NULL,
-    qty_total         INTEGER NOT NULL,
-    slot              INTEGER,
-    state             TEXT NOT NULL,
-    completed_at_ms   INTEGER,
-    posted_at_ms      INTEGER,
-    imported_at       INTEGER NOT NULL
-) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS security_events (
+    event_id        TEXT NOT NULL PRIMARY KEY,
+    occurred_at_ms  INTEGER NOT NULL,
+    actor_user_id   TEXT REFERENCES users(user_id) ON DELETE SET NULL,
+    subject_user_id TEXT REFERENCES users(user_id) ON DELETE SET NULL,
+    event_type      TEXT NOT NULL,
+    outcome         TEXT NOT NULL,
+    request_id      TEXT,
+    metadata_json   TEXT NOT NULL CHECK (json_valid(metadata_json))
+);
 
-CREATE TABLE IF NOT EXISTS flip_overrides (
-    uuid        TEXT PRIMARY KEY,
-    override    TEXT NOT NULL CHECK (override IN ('not_flip', 'force_flip')),
-    updated_at  INTEGER NOT NULL
-) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS security_events_time
+    ON security_events (occurred_at_ms, event_id);
 
-CREATE TABLE IF NOT EXISTS notified_fills (
-    uuid          TEXT PRIMARY KEY,
-    notified_at   INTEGER NOT NULL
-) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS bootstrap_state (
+    singleton        INTEGER PRIMARY KEY CHECK (singleton = 1),
+    completed_at_ms  INTEGER NOT NULL,
+    initial_owner_id TEXT REFERENCES users(user_id) ON DELETE SET NULL
+);
 `
 
-const observationSchema = `
+// ownedSchema is step 02 of plans/userlogin/contracts/schema.md: every
+// personal table in its final Account-owned shape, plus the provenance-only
+// plugin_devices table.
+//
+// Three structural rules run through all of it, and each one is load-bearing
+// rather than stylistic:
+//
+//   - user_id REFERENCES users(user_id) ON DELETE CASCADE gives every row
+//     exactly one owner, and makes deleting an Account remove its record
+//     rather than orphan it.
+//   - every relationship between two personal rows is a COMPOSITE foreign
+//     key carrying user_id at both ends. suggestions do not reference
+//     runs(run_id); they reference runs(user_id, run_id). That is what makes
+//     cross-Account attachment impossible in SQL rather than merely absent
+//     from the Go code.
+//   - CHECK constraints restate the enum, boolean, range and JSON
+//     invariants the repository already validates, so a value that reached
+//     the file some other way (a migration, a repair, a future writer) is
+//     still refused by the database itself.
+//
+// plugin_devices is created here with no behavior: it exists so device
+// provenance columns point at a real parent from the first version that has
+// them. Local CLI and imported rows leave device_id NULL.
+const ownedSchema = `
+CREATE TABLE IF NOT EXISTS plugin_devices (
+    device_id       TEXT NOT NULL PRIMARY KEY,
+    user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    name            TEXT NOT NULL,
+    created_at_ms   INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    last_seen_at_ms INTEGER CHECK (last_seen_at_ms IS NULL OR last_seen_at_ms >= 0),
+    revoked_at_ms   INTEGER CHECK (revoked_at_ms IS NULL OR revoked_at_ms >= 0),
+    UNIQUE (user_id, device_id)
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+    run_id                INTEGER PRIMARY KEY AUTOINCREMENT
+                          CHECK (run_id > 0 AND run_id <= 9007199254740991),
+    user_id               TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    created_at_ms         INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    score_generated_at_ms INTEGER CHECK (score_generated_at_ms IS NULL OR score_generated_at_ms >= 0),
+    source                TEXT NOT NULL CHECK (source IN ('import', 'cli', 'recommendation')),
+    git_sha               TEXT NOT NULL,
+    semantics             INTEGER NOT NULL,
+    config_json           TEXT NOT NULL CHECK (json_valid(config_json)),
+    request_key           TEXT,
+    request_hash          TEXT,
+    response_json         TEXT CHECK (response_json IS NULL OR json_valid(response_json)),
+    preferences_version   INTEGER,
+    UNIQUE (user_id, run_id)
+);
+
+CREATE INDEX IF NOT EXISTS runs_user_time
+    ON runs (user_id, created_at_ms, run_id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS runs_user_request
+    ON runs (user_id, request_key) WHERE request_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS suggestions (
+    user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    run_id        INTEGER NOT NULL,
+    item_id       INTEGER NOT NULL,
+    name          TEXT NOT NULL,
+    buy_price     INTEGER NOT NULL CHECK (buy_price >= 0),
+    sell_price    INTEGER NOT NULL CHECK (sell_price >= 0),
+    qty           INTEGER NOT NULL CHECK (qty >= 0),
+    net_unit      REAL NOT NULL,
+    e_profit      REAL NOT NULL,
+    p_buy         REAL NOT NULL CHECK (p_buy BETWEEN 0 AND 1),
+    p_sell        REAL NOT NULL CHECK (p_sell BETWEEN 0 AND 1),
+    p_buy_lcb     REAL CHECK (p_buy_lcb IS NULL OR p_buy_lcb BETWEEN 0 AND 1),
+    p_sell_lcb    REAL CHECK (p_sell_lcb IS NULL OR p_sell_lcb BETWEEN 0 AND 1),
+    ess_buy       REAL CHECK (ess_buy IS NULL OR ess_buy >= 0),
+    ess_sell      REAL CHECK (ess_sell IS NULL OR ess_sell >= 0),
+    q             REAL NOT NULL,
+    horizon_hours REAL NOT NULL CHECK (horizon_hours > 0),
+    sell_window_hours   REAL CHECK (sell_window_hours IS NULL OR sell_window_hours > 0),
+    expected_hold_h     REAL CHECK (expected_hold_h IS NULL OR expected_hold_h >= 0),
+    expected_buy_wait_h REAL CHECK (expected_buy_wait_h IS NULL OR expected_buy_wait_h >= 0),
+    PRIMARY KEY (user_id, run_id, item_id),
+    FOREIGN KEY (user_id, run_id) REFERENCES runs (user_id, run_id) ON DELETE CASCADE
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS ge_offers (
+    user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    uuid            TEXT NOT NULL,
+    device_id       TEXT,
+    item_id         INTEGER NOT NULL,
+    item_name       TEXT NOT NULL,
+    is_buy          INTEGER NOT NULL CHECK (is_buy IN (0, 1)),
+    price           INTEGER NOT NULL CHECK (price >= 0),
+    qty_filled      INTEGER NOT NULL CHECK (qty_filled >= 0),
+    qty_total       INTEGER NOT NULL CHECK (qty_total >= 0),
+    slot            INTEGER,
+    state           TEXT NOT NULL,
+    completed_at_ms INTEGER CHECK (completed_at_ms IS NULL OR completed_at_ms >= 0),
+    posted_at_ms    INTEGER CHECK (posted_at_ms IS NULL OR posted_at_ms >= 0),
+    imported_at_ms  INTEGER NOT NULL CHECK (imported_at_ms >= 0),
+    spent           INTEGER CHECK (spent IS NULL OR spent >= 0),
+    PRIMARY KEY (user_id, uuid),
+    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS offers_user_item
+    ON ge_offers (user_id, item_id, completed_at_ms);
+
 CREATE TABLE IF NOT EXISTS ge_offer_observations (
-    event_id       TEXT PRIMARY KEY,
-    offer_uuid     TEXT NOT NULL REFERENCES ge_offers(uuid),
+    user_id        TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    event_id       TEXT NOT NULL,
+    device_id      TEXT,
+    offer_uuid     TEXT NOT NULL,
     offer_seq      INTEGER NOT NULL CHECK (offer_seq >= 0),
     observed_at_ms INTEGER NOT NULL CHECK (observed_at_ms >= 0),
     qty_filled     INTEGER NOT NULL CHECK (qty_filled >= 0),
-    spent          INTEGER,
+    spent          INTEGER CHECK (spent IS NULL OR spent >= 0),
     state          TEXT NOT NULL,
     kind           TEXT NOT NULL CHECK (kind IN ('posted', 'fill_change', 'snapshot', 'terminal')),
-    imported_at    INTEGER NOT NULL,
-    UNIQUE (offer_uuid, offer_seq)
+    imported_at_ms INTEGER NOT NULL CHECK (imported_at_ms >= 0),
+    PRIMARY KEY (user_id, event_id),
+    UNIQUE (user_id, offer_uuid, offer_seq),
+    FOREIGN KEY (user_id, offer_uuid) REFERENCES ge_offers (user_id, uuid) ON DELETE CASCADE,
+    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
 ) WITHOUT ROWID;
 
-CREATE INDEX IF NOT EXISTS ge_offer_observations_offer_time
-    ON ge_offer_observations (offer_uuid, observed_at_ms, offer_seq);
+CREATE INDEX IF NOT EXISTS observations_user_offer_time
+    ON ge_offer_observations (user_id, offer_uuid, observed_at_ms, offer_seq);
+
+CREATE TABLE IF NOT EXISTS decisions (
+    row_id        INTEGER PRIMARY KEY AUTOINCREMENT
+                  CHECK (row_id > 0 AND row_id <= 9007199254740991),
+    user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    device_id     TEXT,
+    decided_at_ms INTEGER NOT NULL CHECK (decided_at_ms >= 0),
+    run_id        INTEGER NOT NULL,
+    item_id       INTEGER NOT NULL,
+    action        TEXT NOT NULL CHECK (action IN ('accept', 'skip')),
+    buy           INTEGER NOT NULL CHECK (buy >= 0),
+    sell          INTEGER NOT NULL CHECK (sell >= 0),
+    qty           INTEGER NOT NULL CHECK (qty >= 0),
+    net_unit      REAL NOT NULL,
+    offer_uuid    TEXT,
+    decision_id   TEXT NOT NULL CHECK (length(decision_id) BETWEEN 1 AND 128),
+    FOREIGN KEY (user_id, run_id) REFERENCES runs (user_id, run_id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id, offer_uuid) REFERENCES ge_offers (user_id, uuid),
+    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS decisions_user_decision
+    ON decisions (user_id, decision_id);
+
+CREATE INDEX IF NOT EXISTS decisions_user_run
+    ON decisions (user_id, run_id);
+
+CREATE TABLE IF NOT EXISTS flip_overrides (
+    user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    uuid          TEXT NOT NULL,
+    override      TEXT NOT NULL CHECK (override IN ('not_flip', 'force_flip')),
+    updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0),
+    PRIMARY KEY (user_id, uuid),
+    FOREIGN KEY (user_id, uuid) REFERENCES ge_offers (user_id, uuid) ON DELETE CASCADE
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS notified_fills (
+    user_id        TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    uuid           TEXT NOT NULL,
+    notified_at_ms INTEGER NOT NULL CHECK (notified_at_ms >= 0),
+    PRIMARY KEY (user_id, uuid),
+    FOREIGN KEY (user_id, uuid) REFERENCES ge_offers (user_id, uuid) ON DELETE CASCADE
+) WITHOUT ROWID;
 `
+
+// legacyPersonalTables are the proof-of-concept personal tables whose
+// presence in a database stamped below SchemaVersion proves it holds
+// unowned operator records. They are named here rather than inferred from
+// `sqlite_master` shapes because detection has to be decidable without
+// interpreting any of the rows: this check runs on every ordinary open, and
+// the only thing it may conclude is "refuse and point at the converter".
+var legacyPersonalTables = []string{
+	"runs", "suggestions", "decisions", "ge_offers",
+	"ge_offer_observations", "flip_overrides", "notified_fills",
+}
 
 // SchemaVersionError is returned when journal.db's stored PRAGMA
 // user_version is newer than this code's SchemaVersion — i.e. this is an
@@ -224,7 +427,43 @@ func (e *SchemaVersionError) Error() string {
 	)
 }
 
+// OwnerMigrationRequiredError is returned when journal.db still holds the
+// proof-of-concept personal tables, whose rows have no Account owner.
+//
+// Ordinary opening refuses that database and changes NOTHING about it --
+// not one row, not the schema, not the stored version. Assigning an owner
+// to an existing operator record is a deliberate, backed-up, reported
+// conversion an operator runs once (`flip accounts migrate-owner`), never
+// something a `flip run` or a server start does on their behalf. The
+// alternative -- quietly stamping every legacy row with the only Account in
+// the file -- would be unrecoverable the moment it guessed wrong.
+type OwnerMigrationRequiredError struct {
+	JournalPath   string
+	StoredVersion int
+}
+
+func (e *OwnerMigrationRequiredError) Error() string {
+	return fmt.Sprintf(
+		"%s holds the proof-of-concept personal schema (user_version=%d), whose runs, "+
+			"suggestions, decisions, offers and overrides have no account owner. This code "+
+			"reads only the account-owned schema (SCHEMA_VERSION=%d) and will not assign an "+
+			"owner on its own. Convert it explicitly, with a backup:\n"+
+			"    flip accounts list\n"+
+			"    flip accounts migrate-owner --user <id> --backup <path> --dry-run\n"+
+			"    flip accounts migrate-owner --user <id> --backup <path>\n"+
+			"Nothing in the journal has been changed.",
+		e.JournalPath, e.StoredVersion, SchemaVersion,
+	)
+}
+
 // Journal is the connection and schema owner for journal.db.
+//
+// It deliberately exposes no personal read or write of its own: runs,
+// suggestions, decisions, offers and their relatives are reachable only
+// through ForUser, so that "which Account is this for?" is answered once,
+// at the edge, instead of being an argument every call site could forget.
+// What stays here is what has no owner to scope by -- schema, connection
+// lifetime, and the identity tables themselves.
 //
 // database/sql hands out a *pool* of physical connections, and PRAGMA
 // foreign_keys is a per-connection setting SQLite defaults to OFF — a
@@ -236,18 +475,56 @@ func (e *SchemaVersionError) Error() string {
 // (and `_journal_mode=WAL`) in the DSN itself: modernc.org/sqlite applies
 // DSN pragmas at physical-connection-open time, so every connection the
 // pool ever creates gets foreign_keys ON before this package's code can
-// touch it, not just the first one.
+// touch it, not just the first one. With composite ownership keys that
+// pragma is now what separates two Accounts, not merely what catches a
+// typo.
 type Journal struct {
 	JournalPath string
 	db          *sql.DB
 }
 
+// journalFileMode is the mode a journal.db this package CREATES is born
+// with. Since v7 this file holds password_credentials.password_hash, so the
+// default 0666&^umask (0644 on a typical machine) would leave an operator's
+// credential readable by every account on the host. Since v8 it also holds
+// several Accounts' trading records in one file, which sharpens the same
+// point. SQLite derives the -wal and -shm files' mode from the main
+// database file's, so setting it once here covers all three.
+const journalFileMode fs.FileMode = 0o600
+
 // Open opens (creating if absent) a journal.db at journalPath, applies this
-// package's schema, and runs the connect-time migration/version check. The
-// caller must Close it.
+// package's schema, and runs the connect-time version check. The caller
+// must Close it.
+//
+// A fresh database is created directly in the current owned schema. A
+// database holding the proof-of-concept personal schema is refused, without
+// modification, as *OwnerMigrationRequiredError; one written by a newer
+// binary is refused as *SchemaVersionError.
 func Open(journalPath string) (*Journal, error) {
 	if err := os.MkdirAll(filepath.Dir(journalPath), 0o755); err != nil {
 		return nil, fmt.Errorf("journal: mkdir %s: %w", filepath.Dir(journalPath), err)
+	}
+	// Claim the file before the driver can, so a journal this process brings
+	// into existence is private from its first byte rather than after a
+	// window in which it was readable. O_EXCL, and an EXIST that is not an
+	// error, are what keep this to creation only: an operator's existing
+	// journal.db keeps whatever mode they gave it -- silently re-permissioning
+	// a file this package did not create is not this function's call to make.
+	if f, err := os.OpenFile(journalPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, journalFileMode); err == nil {
+		if err := f.Close(); err != nil {
+			return nil, fmt.Errorf("journal: create %s: %w", journalPath, err)
+		}
+	} else if !errors.Is(err, fs.ErrExist) {
+		return nil, fmt.Errorf("journal: create %s: %w", journalPath, err)
+	}
+
+	// Decide whether this file may be opened AT ALL before opening it for
+	// real, because the real DSN below switches the database into WAL mode
+	// -- a durable change to the file header. A refusal has to leave a
+	// proof-of-concept journal exactly as it found it, down to its journal
+	// mode, so the version check cannot come after that switch.
+	if err := refuseUnopenableSchema(journalPath); err != nil {
+		return nil, err
 	}
 
 	// modernc.org/sqlite accepts the bare filesystem path (optionally
@@ -266,555 +543,78 @@ func Open(journalPath string) (*Journal, error) {
 	}
 
 	j := &Journal{JournalPath: journalPath, db: db}
-	if err := j.migrate(); err != nil {
+	if err := j.migrateWaitingOutContention(); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return j, nil
 }
 
-func (j *Journal) migrate() error {
-	var stored int
-	if err := j.db.QueryRow("PRAGMA user_version").Scan(&stored); err != nil {
-		return fmt.Errorf("journal: read user_version: %w", err)
-	}
-	if stored > SchemaVersion {
-		return &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
-	}
-	if _, err := j.db.Exec(schema); err != nil {
-		return fmt.Errorf("journal: apply schema: %w", err)
-	}
-	// Additive ALTER TABLE ... ADD COLUMN migrations go here as
-	// SchemaVersion increments, each gated on `stored` so it runs exactly
-	// once. `schema` above is always the v1 baseline shape, never edited to
-	// add a column directly -- SQLite errors on ADD COLUMN against a column
-	// that already exists, so if a later column were folded into `schema`
-	// itself, a brand-new database (which gets that column for free from
-	// CREATE TABLE) would hit that error the first time its gated ALTER ran.
-	// Keeping `schema` frozen means a fresh database and a migrated old one
-	// both reach the current shape via the exact same gated ALTER calls.
-	//
-	// v1 -> v2: ge_offers.spent (nullable) -- the gold
-	// GrandExchangeOffer.getSpent() reports as actually moved, distinct
-	// from ge_offers.price (the operator's typed offer price); see
-	// internal/tradelog/offers and internal/tradelog/matching's
-	// FillPrice(). NULL for every row written before this migration, since
-	// the plugin cannot reconstruct a real value for those. Purely
-	// additive, as journal.db (the irreplaceable operator record) requires:
-	// no existing column or row is rewritten or dropped.
-	if stored < 2 {
-		if _, err := j.db.Exec(`ALTER TABLE ge_offers ADD COLUMN spent INTEGER`); err != nil {
-			return fmt.Errorf("journal: migrate to schema version 2 (add ge_offers.spent): %w", err)
-		}
-	}
-	// v2 -> v3: no ALTER TABLE step. `decisions` is a whole new table (see
-	// schema above), and CREATE TABLE IF NOT EXISTS -- unlike ADD COLUMN --
-	// never errors against something that already exists, so the
-	// unconditional j.db.Exec(schema) call above already created it on a v1
-	// or v2 database exactly the way it would on a brand-new one. This
-	// branch is intentionally empty; it exists so the version history above
-	// stays legible and so a future ALTER-requiring change to `decisions`
-	// (e.g. a new column) has an obvious `stored < N` precedent to extend.
-	// v3 -> v4: suggestions.expected_buy_wait_h (nullable) -- the predicted
-	// BUY-leg time, the twin of the expected_hold_h column that has been
-	// here since v1. Both legs of the slot cost are per-item estimates now
-	// (internal/evaluate/quote.go), but only the sell leg's estimate was
-	// ever journaled, so `flip grade` could calibrate the hold and had
-	// nothing at all to calibrate the buy wait against. The REALIZED buy
-	// wait needs no column: internal/grade already dates the buy touch
-	// (Outcome.BuyTouchTS) and the run's own run_id is the start, so the
-	// two subtract. NULL for every row written before this migration --
-	// the value cannot be reconstructed after the fact, and grade skips a
-	// NULL rather than guessing. Purely additive, as journal.db (the
-	// irreplaceable operator record) requires.
-	if stored < 4 {
-		if _, err := j.db.Exec(`ALTER TABLE suggestions ADD COLUMN expected_buy_wait_h REAL`); err != nil {
-			return fmt.Errorf("journal: migrate to schema version 4 (add suggestions.expected_buy_wait_h): %w", err)
-		}
-	}
-	if stored < 5 {
-		// Some hermetic clients seed a v4-shaped database with the current
-		// table literal inline. Accept that equivalent shape and only ALTER
-		// genuinely old files.
-		var present int
-		if err := j.db.QueryRow(`SELECT count(*) FROM pragma_table_info('decisions') WHERE name='decision_id'`).Scan(&present); err != nil {
-			return fmt.Errorf("journal: inspect schema version 5 column: %w", err)
-		}
-		if present == 0 {
-			if _, err := j.db.Exec(`ALTER TABLE decisions ADD COLUMN decision_id TEXT`); err != nil {
-				return fmt.Errorf("journal: migrate to schema version 5 (add decisions.decision_id): %w", err)
-			}
-		}
-	}
-	// v5 -> v6: the append-only RuneLite observation ledger. This migration
-	// creates only a new table and index; it never rewrites ge_offers, whose
-	// current-state rows are the parents of the new foreign key. Keeping the
-	// DDL in this gated step makes a hand-built v5 database and a fresh file
-	// reach the same v6 shape through the same statements.
-	if stored < 6 {
-		if _, err := j.db.Exec(observationSchema); err != nil {
-			return fmt.Errorf("journal: migrate to schema version 6 (add ge_offer_observations): %w", err)
-		}
-	}
-	if _, err := j.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
-		return fmt.Errorf("journal: set user_version: %w", err)
-	}
-	return nil
-}
-
-// Close closes the underlying connection pool.
-func (j *Journal) Close() error {
-	return j.db.Close()
-}
-
-// DB returns the journal's borrowed connection pool. Callers may use it to
-// implement table-specific stores, but must not close it; Journal remains the
-// sole owner and Close is responsible for the pool's lifetime.
-func (j *Journal) DB() *sql.DB {
-	return j.db
-}
-
-// Run is one `runs` row.
-type Run struct {
-	RunID     int64
-	GitSHA    string
-	Semantics int64
-	Config    map[string]any
-}
-
-// Suggestion is one `suggestions` row. Pointer fields are the nullable
-// columns.
-type Suggestion struct {
-	RunID           int64
-	ItemID          int64
-	Name            string
-	BuyPrice        int64
-	SellPrice       int64
-	Qty             int64
-	NetUnit         float64
-	EProfit         float64
-	PBuy            float64
-	PSell           float64
-	PBuyLCB         *float64
-	PSellLCB        *float64
-	EssBuy          *float64
-	EssSell         *float64
-	Q               float64
-	HorizonHours    float64
-	SellWindowHours *float64
-	ExpectedHoldH   *float64
-	// ExpectedBuyWaitH is the predicted BUY-leg time in hours (evaluate's
-	// Quote.BuyWaitH): the recency-median wait until the buy offer is
-	// touched. nil when the item's history shows no touch at all, in which
-	// case the quote charged the full horizon instead. Added in schema v4;
-	// nil on every row journaled before it.
-	ExpectedBuyWaitH *float64
-}
-
-// suggestionColumns is the column set of `suggestions`, in insert order.
-var suggestionColumns = []string{
-	"run_id", "item_id", "name", "buy_price", "sell_price", "qty",
-	"net_unit", "e_profit", "p_buy", "p_sell", "p_buy_lcb", "p_sell_lcb",
-	"ess_buy", "ess_sell", "q", "horizon_hours", "sell_window_hours",
-	"expected_hold_h", "expected_buy_wait_h",
-}
-
-// InsertRun inserts one `runs` row. ON CONFLICT(run_id) DO NOTHING: a
-// re-run in the same second (same run_id) reuses the existing row rather
-// than erroring or overwriting a possibly-different config/semantics.
-// config is marshaled with sorted keys so the stored JSON is stable across
-// runs with an identical config.
-func (j *Journal) InsertRun(runID int64, gitSHA string, semantics int64, config map[string]any) error {
-	return j.insertRun(j.db, runID, gitSHA, semantics, config)
-}
-
-func (j *Journal) insertRun(exec execer, runID int64, gitSHA string, semantics int64, config map[string]any) error {
-	cfgJSON, err := marshalSorted(config)
-	if err != nil {
-		return fmt.Errorf("journal: marshal run config: %w", err)
-	}
-	_, err = exec.Exec(
-		`INSERT INTO runs (run_id, git_sha, semantics, config_json)
-		 VALUES (?, ?, ?, ?)
-		 ON CONFLICT(run_id) DO NOTHING`,
-		runID, gitSHA, semantics, cfgJSON,
-	)
-	if err != nil {
-		return fmt.Errorf("journal: insert run %d: %w", runID, err)
-	}
-	return nil
-}
-
-// GetRun loads one `runs` row by run_id, or (nil, nil) if it doesn't exist.
-func (j *Journal) GetRun(runID int64) (*Run, error) {
-	row := j.db.QueryRow(
-		"SELECT run_id, git_sha, semantics, config_json FROM runs WHERE run_id = ?",
-		runID,
-	)
-	var r Run
-	var cfgJSON string
-	if err := row.Scan(&r.RunID, &r.GitSHA, &r.Semantics, &cfgJSON); err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("journal: get run %d: %w", runID, err)
-	}
-	if err := json.Unmarshal([]byte(cfgJSON), &r.Config); err != nil {
-		return nil, fmt.Errorf("journal: unmarshal run %d config_json: %w", runID, err)
-	}
-	return &r, nil
-}
-
-// AllRuns loads every `runs` row, ordered by run_id ascending.
-func (j *Journal) AllRuns() ([]Run, error) {
-	rows, err := j.db.Query("SELECT run_id, git_sha, semantics, config_json FROM runs ORDER BY run_id ASC")
-	if err != nil {
-		return nil, fmt.Errorf("journal: all_runs: %w", err)
-	}
-	defer rows.Close()
-
-	var out []Run
-	for rows.Next() {
-		var r Run
-		var cfgJSON string
-		if err := rows.Scan(&r.RunID, &r.GitSHA, &r.Semantics, &cfgJSON); err != nil {
-			return nil, fmt.Errorf("journal: scan run row: %w", err)
-		}
-		if err := json.Unmarshal([]byte(cfgJSON), &r.Config); err != nil {
-			return nil, fmt.Errorf("journal: unmarshal run %d config_json: %w", r.RunID, err)
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
-// InsertSuggestions journals one run's shortlist. run_id must already exist
-// in runs (insert the run row first) — PRAGMA foreign_keys=ON rejects an
-// orphan insert. All rows go through a single transaction with one reused
-// prepared statement.
-func (j *Journal) InsertSuggestions(runID int64, rows []Suggestion) error {
-	tx, err := j.db.Begin()
-	if err != nil {
-		return fmt.Errorf("journal: begin insert_suggestions tx: %w", err)
-	}
-	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	if err := j.insertSuggestions(tx, runID, rows); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("journal: commit insert_suggestions tx: %w", err)
-	}
-	return nil
-}
-
-func (j *Journal) insertSuggestions(exec execer, runID int64, rows []Suggestion) error {
-	stmt, err := exec.Prepare(fmt.Sprintf(
-		`INSERT OR REPLACE INTO suggestions (%s) VALUES (%s)`,
-		joinColumns(suggestionColumns), placeholdersN(len(suggestionColumns)),
-	))
-	if err != nil {
-		return fmt.Errorf("journal: prepare insert_suggestions: %w", err)
-	}
-	defer stmt.Close()
-
-	for _, s := range rows {
-		s.RunID = runID
-		if _, err := stmt.Exec(
-			s.RunID, s.ItemID, s.Name, s.BuyPrice, s.SellPrice, s.Qty,
-			s.NetUnit, s.EProfit, s.PBuy, s.PSell, s.PBuyLCB, s.PSellLCB,
-			s.EssBuy, s.EssSell, s.Q, s.HorizonHours, s.SellWindowHours, s.ExpectedHoldH,
-			s.ExpectedBuyWaitH,
-		); err != nil {
-			return fmt.Errorf("journal: insert suggestion (run_id=%d item_id=%d): %w", s.RunID, s.ItemID, err)
-		}
-	}
-	return nil
-}
-
-// RecordRun inserts the run row and its suggestions in ONE transaction. A
-// failure while writing the suggestions rolls back the run too, so a `flip
-// run` invocation never leaves a runs row with no suggestions (atomic
-// journaling).
-func (j *Journal) RecordRun(runID int64, gitSHA string, semantics int64, config map[string]any, rows []Suggestion) error {
-	tx, err := j.db.Begin()
-	if err != nil {
-		return fmt.Errorf("journal: begin record_run tx: %w", err)
-	}
-	defer tx.Rollback() //nolint:errcheck // no-op once committed
-
-	if err := j.insertRun(tx, runID, gitSHA, semantics, config); err != nil {
-		return err
-	}
-	if err := j.insertSuggestions(tx, runID, rows); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("journal: commit record_run tx: %w", err)
-	}
-	return nil
-}
-
-// LoadSuggestions loads `suggestions` rows, optionally bounded by
-// [startRunID, endRunID] (either bound nil to omit it), ordered by run_id
-// ascending then e_profit descending.
-func (j *Journal) LoadSuggestions(startRunID, endRunID *int64) ([]Suggestion, error) {
-	query := "SELECT " + joinColumns(suggestionColumns) + " FROM suggestions WHERE 1=1"
-	var args []any
-	if startRunID != nil {
-		query += " AND run_id >= ?"
-		args = append(args, *startRunID)
-	}
-	if endRunID != nil {
-		query += " AND run_id <= ?"
-		args = append(args, *endRunID)
-	}
-	query += " ORDER BY run_id ASC, e_profit DESC"
-
-	rows, err := j.db.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("journal: load_suggestions: %w", err)
-	}
-	defer rows.Close()
-
-	var out []Suggestion
-	for rows.Next() {
-		var s Suggestion
-		if err := rows.Scan(
-			&s.RunID, &s.ItemID, &s.Name, &s.BuyPrice, &s.SellPrice, &s.Qty,
-			&s.NetUnit, &s.EProfit, &s.PBuy, &s.PSell, &s.PBuyLCB, &s.PSellLCB,
-			&s.EssBuy, &s.EssSell, &s.Q, &s.HorizonHours, &s.SellWindowHours, &s.ExpectedHoldH,
-			&s.ExpectedBuyWaitH,
-		); err != nil {
-			return nil, fmt.Errorf("journal: scan suggestion row: %w", err)
-		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
-}
-
-// -- decisions ---------------------------------------------------------------
-
-// Decision is one `decisions` row: the operator's accept/skip choice for one
-// item shown on one score run, with the numbers that were actually on
-// screen at that moment. OfferUUID is the nullable column, filled in later
-// by BackfillDecisionOfferUUID.
-type Decision struct {
-	DecidedAtMs int64
-	RunID       int64
-	ItemID      int64
-	Action      string // "accept" or "skip"
-	Buy         int64
-	Sell        int64
-	Qty         int64
-	NetUnit     float64
-	OfferUUID   *string
-	DecisionID  *string
-}
-
-// decisionRunWaitAttempts/decisionRunWaitInterval bound how long
-// InsertDecision waits for run_id's `runs` row to exist before giving up.
-// Total worst case: (decisionRunWaitAttempts-1) * decisionRunWaitInterval =
-// 80ms -- see InsertDecision's doc comment for why this wait exists and why
-// giving up after it is the right call, not a compromise.
+// openBusyTimeout and openBusyRetryDelay bound how long Open waits out
+// another process opening this same journal at the same moment.
+//
+// The DSN's _busy_timeout covers statements SQLite retries through its busy
+// handler, but NOT the DSN's own `PRAGMA journal_mode=WAL`: converting a
+// brand-new database to WAL needs an exclusive lock, and a contended attempt
+// is answered with SQLITE_BUSY straight away rather than waited out. That
+// makes the very first physical connection -- the one Conn() opens inside
+// migrate() -- the one place in this package a busy timeout does not protect.
+//
+// Independent `flip` processes do open this file at the same moment; several
+// concurrent `flip accounts bootstrap` invocations racing to create a fresh
+// journal is the case that found this. Waiting the contention out here is
+// what keeps that race resolvable by the bootstrap transaction (where one
+// contender wins and the rest are told the journal is already bootstrapped)
+// instead of surfacing a raw driver lock error to an operator.
 const (
-	decisionRunWaitAttempts = 5
-	decisionRunWaitInterval = 20 * time.Millisecond
+	openBusyTimeout    = 5 * time.Second
+	openBusyRetryDelay = 25 * time.Millisecond
 )
 
-// ErrRunNotFound is InsertDecision's error when run_id never appeared in
-// `runs` within decisionRunWaitAttempts retries. Callers (internal/
-// tradelog/web's POST /api/decisions handler) should log this distinctly
-// from a genuine write failure -- see InsertDecision's doc comment.
-var ErrRunNotFound = errors.New("journal: run_id not found for decision")
-
-// InsertDecision inserts one `decisions` row, first waiting briefly for
-// run_id's `runs` row to exist.
-//
-// That wait is not defensive padding; it closes a real ordering race.
-// internal/tradelog/web's RunPipelineTick publishes the live shortlist --
-// and with it, the run_id the plugin will send back on this very call --
-// BEFORE it journals that tick's `runs` row (see journalScoreRun's own doc
-// comment in shortlist.go for why: the journal write happens with the
-// server's lock already released, so a slow or failing write can never hold
-// up or lose the shortlist itself). The gap between those two moments is
-// normally a fraction of a millisecond, but it is real, and an operator
-// decision -- or a test -- fast enough can land inside it. A hard INSERT
-// with no wait would reject that decision purely on timing, even though the
-// run_id it names is about to exist.
-//
-// If the row never appears at all, decisionRunWaitAttempts is not "try a
-// little harder" -- it is the signal that journalScoreRun's own write
-// failed outright, a case that function already treats as logged and
-// swallowed rather than fatal (RunPipelineTick has no way to surface it,
-// and by design must not: the operator's shortlist must never be held up by
-// a journal problem). In that case there is nothing for a decision to
-// correlate with anyway -- that run's suggestions never landed either, so a
-// decisions row naming it would be exactly the "orphan with no config, no
-// git SHA, no semantics to grade it under" the foreign key exists to
-// prevent (see the package doc comment). Returning ErrRunNotFound and
-// dropping the decision matches a loss already accepted for the run it
-// belongs to, rather than inventing a worse failure mode -- silently
-// dropping the FK, or leaving a dangling reference. The caller logs this
-// distinctly so the loss is visible, exactly like journalScoreRun's own
-// swallowed failures are.
-func (j *Journal) InsertDecision(d Decision) error {
-	_, err := j.insertDecision(d, false)
-	return err
+func (j *Journal) migrateWaitingOutContention() error {
+	deadline := time.Now().Add(openBusyTimeout)
+	for {
+		err := j.migrate()
+		if err == nil || !busyError(err) || !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(openBusyRetryDelay)
+	}
 }
 
-// InsertDecisionRecorded inserts a decision and reports whether a row was written.
-func (j *Journal) InsertDecisionRecorded(d Decision) (bool, error) {
-	return j.insertDecision(d, true)
+// busyError reports whether err is SQLite saying another connection holds a
+// lock, read from the driver's numeric result code rather than by matching on
+// message text. The interface is declared here rather than importing the
+// driver package so this code stays driver-agnostic; SQLITE_BUSY (5) and
+// SQLITE_LOCKED (6) are the primary codes every extended variant is built
+// from.
+func busyError(err error) bool {
+	var coded interface{ Code() int }
+	if !errors.As(err, &coded) {
+		return false
+	}
+	switch coded.Code() & 0xFF {
+	case 5, 6:
+		return true
+	}
+	return false
 }
 
-func (j *Journal) insertDecision(d Decision, dedupeLegacy bool) (bool, error) {
-	if d.DecisionID != nil {
-		b := []byte(*d.DecisionID)
-		if len(b) == 0 || len(b) > 128 || !utf8.Valid(b) || strings.TrimSpace(*d.DecisionID) == "" {
-			return false, fmt.Errorf("journal: decision_id must be 1..128 UTF-8 bytes")
-		}
-	}
-	for attempt := 0; ; attempt++ {
-		var one int
-		err := j.db.QueryRow("SELECT 1 FROM runs WHERE run_id = ?", d.RunID).Scan(&one)
-		if err == nil {
-			break // run_id exists; proceed to the insert below.
-		}
-		if err != sql.ErrNoRows {
-			return false, fmt.Errorf("journal: check run_id %d exists before insert_decision: %w", d.RunID, err)
-		}
-		if attempt >= decisionRunWaitAttempts-1 {
-			return false, ErrRunNotFound
-		}
-		time.Sleep(decisionRunWaitInterval)
-	}
-	if d.DecisionID != nil {
-		// The duplicate check and insert must share the same write lock.
-		// A process-local mutex would not protect concurrent web requests in
-		// separate Journal instances, while BEGIN IMMEDIATE does.
-		conn, err := j.db.Conn(context.Background())
-		if err != nil {
-			return false, fmt.Errorf("journal: decision connection: %w", err)
-		}
-		defer conn.Close()
-		if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
-			return false, fmt.Errorf("journal: begin decision tx: %w", err)
-		}
-		committed := false
-		defer func() {
-			if !committed {
-				_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
-			}
-		}()
-		var one int
-		err = conn.QueryRowContext(context.Background(), "SELECT 1 FROM decisions WHERE decision_id = ? LIMIT 1", *d.DecisionID).Scan(&one)
-		if err == nil {
-			_, _ = conn.ExecContext(context.Background(), "COMMIT")
-			committed = true
-			return false, nil
-		}
-		if err != sql.ErrNoRows {
-			return false, fmt.Errorf("journal: check decision_id: %w", err)
-		}
-		_, err = conn.ExecContext(context.Background(), `INSERT INTO decisions (decided_at, run_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, d.DecidedAtMs, d.RunID, d.ItemID, d.Action, d.Buy, d.Sell, d.Qty, d.NetUnit, d.OfferUUID, d.DecisionID)
-		if err != nil {
-			return false, fmt.Errorf("journal: insert decision (run_id=%d item_id=%d): %w", d.RunID, d.ItemID, err)
-		}
-		if _, err = conn.ExecContext(context.Background(), "COMMIT"); err != nil {
-			return false, fmt.Errorf("journal: commit decision tx: %w", err)
-		}
-		committed = true
-		return true, nil
-	}
-	if dedupeLegacy && d.Action == "accept" {
-		var one int
-		err := j.db.QueryRow(`SELECT 1 FROM decisions WHERE run_id=? AND item_id=? AND action='accept' AND buy=? AND sell=? AND qty=? AND net_unit=? AND decided_at BETWEEN ? AND ? LIMIT 1`, d.RunID, d.ItemID, d.Buy, d.Sell, d.Qty, d.NetUnit, d.DecidedAtMs-2000, d.DecidedAtMs+2000).Scan(&one)
-		if err == nil {
-			return false, nil
-		}
-		if err != sql.ErrNoRows {
-			return false, fmt.Errorf("journal: check legacy accept duplicate: %w", err)
-		}
-	}
-
-	_, err := j.db.Exec(
-		`INSERT INTO decisions (decided_at, run_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		d.DecidedAtMs, d.RunID, d.ItemID, d.Action, d.Buy, d.Sell, d.Qty, d.NetUnit, d.OfferUUID, d.DecisionID,
-	)
+func (j *Journal) migrate() error {
+	ctx := context.Background()
+	conn, err := j.db.Conn(ctx)
 	if err != nil {
-		return false, fmt.Errorf("journal: insert decision (run_id=%d item_id=%d): %w", d.RunID, d.ItemID, err)
-	}
-	return true, nil
-}
-
-// decisionColumns is the column set of `decisions`, in select order for
-// AllDecisions.
-var decisionColumns = []string{
-	"decided_at", "run_id", "item_id", "action", "buy", "sell", "qty", "net_unit", "offer_uuid", "decision_id",
-}
-
-// AllDecisions loads every `decisions` row, ordered by decided_at ascending
-// then rowid ascending (insertion order) -- test/debugging use, mirroring
-// AllRuns/LoadSuggestions.
-func (j *Journal) AllDecisions() ([]Decision, error) {
-	rows, err := j.db.Query(
-		"SELECT " + joinColumns(decisionColumns) + " FROM decisions ORDER BY decided_at ASC, rowid ASC",
-	)
-	if err != nil {
-		return nil, fmt.Errorf("journal: all_decisions: %w", err)
-	}
-	defer rows.Close()
-
-	var out []Decision
-	for rows.Next() {
-		var d Decision
-		if err := rows.Scan(
-			&d.DecidedAtMs, &d.RunID, &d.ItemID, &d.Action, &d.Buy, &d.Sell, &d.Qty, &d.NetUnit, &d.OfferUUID, &d.DecisionID,
-		); err != nil {
-			return nil, fmt.Errorf("journal: scan decision row: %w", err)
-		}
-		out = append(out, d)
-	}
-	return out, rows.Err()
-}
-
-// BackfillDecisionOfferUUID fills offer_uuid on the newest `accept` decision
-// for itemID that doesn't have one yet.
-//
-// This two-step fill exists because the plugin doesn't know an offer's uuid
-// at the moment of the operator's click -- OfferTracker only assigns one
-// once the offer actually appears in a GE slot. So the plugin's next offer
-// push (POST /api/offers) after an accept carries the uuid, and this method
-// is the server-side match: called once per BUY offer record in that push
-// (see internal/tradelog/web's handlePushOffers).
-//
-// The match is precise on purpose, per all three of its WHERE clauses:
-// item_id must equal, so this can never steal a row belonging to a
-// different item; action must be 'accept', so a skip row is never touched;
-// offer_uuid must still be NULL, so an already-filled row is never
-// overwritten. Among rows that still satisfy all three, the subquery picks
-// exactly one -- the newest by decided_at, rowid as a tiebreak for two
-// decisions landing in the same millisecond -- and the outer UPDATE matches
-// that one row by rowid. Matching by a subquery-selected rowid, rather than
-// an UPDATE ... ORDER BY ... LIMIT 1, is what makes this portable: SQLite
-// only supports the latter when compiled with an extension modernc.org/
-// sqlite does not enable, while every SQLite build supports a scalar
-// subquery in a WHERE clause.
-//
-// Returns whether a row was actually updated. False is not an error -- it
-// just means there was no unmatched accept decision for this item right
-// now (a sell offer, an offer for an item the operator bought without ever
-// seeing a recommendation for it, or an accept whose uuid was already
-// filled by an earlier push).
-func (j *Journal) BackfillDecisionOfferUUID(itemID int64, offerUUID string) (bool, error) {
-	conn, err := j.db.Conn(context.Background())
-	if err != nil {
-		return false, fmt.Errorf("journal: backfill decision connection: %w", err)
+		return fmt.Errorf("journal: migration connection: %w", err)
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
-		return false, fmt.Errorf("journal: begin backfill decision tx: %w", err)
+
+	// The version read, every applicable DDL statement, and the version stamp
+	// share one immediate transaction on one physical connection. IMMEDIATE
+	// serializes concurrent Open calls before either reads user_version; a
+	// failure at any later statement rolls the whole schema change back, and
+	// a refusal below commits nothing at all.
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("journal: begin migration: %w", err)
 	}
 	committed := false
 	defer func() {
@@ -822,45 +622,218 @@ func (j *Journal) BackfillDecisionOfferUUID(itemID int64, offerUUID string) (boo
 			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
 		}
 	}()
-	var exists int
-	if err := conn.QueryRowContext(context.Background(), "SELECT 1 FROM decisions WHERE offer_uuid = ? LIMIT 1", offerUUID).Scan(&exists); err == nil {
-		_, _ = conn.ExecContext(context.Background(), "COMMIT")
-		committed = true
-		return false, nil
-	} else if err != sql.ErrNoRows {
-		return false, fmt.Errorf("journal: check offer uuid: %w", err)
+
+	var stored int
+	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&stored); err != nil {
+		return fmt.Errorf("journal: read user_version: %w", err)
 	}
-	res, err := conn.ExecContext(context.Background(),
-		`UPDATE decisions
-		 SET offer_uuid = ?
-		 WHERE rowid = (
-		     SELECT rowid FROM decisions
-		     WHERE item_id = ? AND action = 'accept' AND offer_uuid IS NULL
-		     ORDER BY decided_at DESC, rowid DESC
-		     LIMIT 1
-		 )`,
-		offerUUID, itemID,
-	)
-	if err != nil {
-		return false, fmt.Errorf("journal: backfill decision offer_uuid item_id=%d: %w", itemID, err)
+	if stored > SchemaVersion {
+		return &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("journal: backfill decision offer_uuid rows_affected item_id=%d: %w", itemID, err)
+	if stored < SchemaVersion {
+		legacy, err := hasLegacyPersonalSchema(ctx, conn)
+		if err != nil {
+			return err
+		}
+		if legacy {
+			return &OwnerMigrationRequiredError{JournalPath: j.JournalPath, StoredVersion: stored}
+		}
 	}
-	if _, err := conn.ExecContext(context.Background(), "COMMIT"); err != nil {
-		return false, fmt.Errorf("journal: commit backfill decision tx: %w", err)
+	if _, err := conn.ExecContext(ctx, identitySchema); err != nil {
+		return fmt.Errorf("journal: apply identity schema: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, ownedSchema); err != nil {
+		return fmt.Errorf("journal: apply owned schema: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
+		return fmt.Errorf("journal: set user_version: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return fmt.Errorf("journal: commit migration: %w", err)
 	}
 	committed = true
-	return n > 0, nil
+	return nil
 }
 
-// execer is the subset of *sql.DB / *sql.Tx that insertRun/insertSuggestions
-// need, so they can run standalone (autocommit) or inside RecordRun's shared
-// transaction.
+// refuseUnopenableSchema inspects an existing journal.db WITHOUT changing
+// it, and returns the typed refusal if this code must not open it.
+//
+// Its whole reason to exist is that a refusal has to be inert. The
+// connection Open uses for real carries `_journal_mode=WAL` in its DSN, and
+// modernc.org/sqlite applies DSN pragmas at physical-connection-open time --
+// so by the time migrate() could read user_version on that pool, a
+// delete-mode proof-of-concept journal would already have been rewritten
+// into a WAL one. That is a small change, and it is still a change to a
+// file this code has just decided it does not understand. This probe opens
+// with no journal-mode pragma and issues only reads.
+//
+// A fresh or already-current database returns nil here and is handled by
+// migrate(), which repeats both checks inside the schema transaction -- the
+// probe is a precondition, not the authority.
+func refuseUnopenableSchema(journalPath string) error {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", journalPath+"?_busy_timeout=5000")
+	if err != nil {
+		return fmt.Errorf("journal: inspect %s: %w", journalPath, err)
+	}
+	defer db.Close()
+
+	// One physical connection inside one read transaction, because the
+	// version and the table list must be read from ONE snapshot. Spread
+	// across a pool they are not: another process creating this journal
+	// right now can commit between the two reads, and the pair "version 0,
+	// tables present" reads exactly like a proof-of-concept journal while
+	// actually being a fresh one somebody else just finished.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("journal: inspect %s: %w", journalPath, err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN DEFERRED"); err != nil {
+		return fmt.Errorf("journal: inspect %s: %w", journalPath, err)
+	}
+	defer func() { _, _ = conn.ExecContext(context.Background(), "COMMIT") }()
+
+	var stored int
+	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&stored); err != nil {
+		return fmt.Errorf("journal: read user_version of %s: %w", journalPath, err)
+	}
+	if stored > SchemaVersion {
+		return &SchemaVersionError{JournalPath: journalPath, StoredVersion: stored}
+	}
+	if stored == SchemaVersion {
+		return nil
+	}
+	legacy, err := hasLegacyPersonalSchema(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if legacy {
+		return &OwnerMigrationRequiredError{JournalPath: journalPath, StoredVersion: stored}
+	}
+	return nil
+}
+
+// hasLegacyPersonalSchema reports whether this database already holds any of
+// the unowned proof-of-concept personal tables.
+//
+// The check is by table NAME only, and that is enough precisely because it
+// is paired with the version gate in migrate(): the owned schema uses the
+// same seven names, but a database carrying it is stamped at SchemaVersion
+// and never reaches here. A file stamped below it that nonetheless has a
+// `runs` table can only be the proof-of-concept shape.
+func hasLegacyPersonalSchema(ctx context.Context, conn *sql.Conn) (bool, error) {
+	for _, table := range legacyPersonalTables {
+		var name string
+		err := conn.QueryRowContext(ctx,
+			"SELECT name FROM sqlite_master WHERE type='table' AND name=?", table,
+		).Scan(&name)
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return false, fmt.Errorf("journal: inspect schema for %s: %w", table, err)
+		}
+	}
+	return false, nil
+}
+
+// Close closes the underlying connection pool.
+func (j *Journal) Close() error {
+	return j.db.Close()
+}
+
+// DB returns the journal's borrowed connection pool for the narrow set of
+// callers that operate on the whole file rather than on one Account's
+// records: schema tooling, backup and conversion, and the identity/bootstrap
+// write paths in internal/accounts. Personal data has no business being
+// read through it -- use ForUser, which cannot forget an owner. Callers must
+// not close the pool; Journal remains its sole owner.
+func (j *Journal) DB() *sql.DB {
+	return j.db
+}
+
+// User is the non-sensitive projection of one `users` row that
+// `flip accounts list --json` exposes: never password_credentials or
+// security_events, and never any other users column (email_verified_at_ms,
+// created_at_ms, updated_at_ms) that operator tooling has no business
+// seeing. UserID/Status/Role are internal/auth's typed identity concepts,
+// not raw strings, even though this package doesn't otherwise depend on
+// auth for anything beyond these three types -- see identitySchema's doc
+// comment for the full `users` column set this narrows.
+type User struct {
+	UserID      auth.UserID
+	Email       string
+	DisplayName string
+	Status      auth.Status
+	Role        auth.Role
+}
+
+// AllUsers loads every `users` row's non-sensitive User projection, ordered
+// by created_at_ms then user_id for a stable listing. Every status/role is
+// included, unfiltered -- a pending or disabled account lists exactly like
+// an active one, since this is the account list an operator picks an
+// explicit owner from, not a login-eligibility view.
+func (j *Journal) AllUsers() ([]User, error) {
+	rows, err := j.db.Query(
+		"SELECT user_id, email, display_name, status, role FROM users ORDER BY created_at_ms ASC, user_id ASC",
+	)
+	if err != nil {
+		return nil, fmt.Errorf("journal: all_users: %w", err)
+	}
+	defer rows.Close()
+
+	var out []User
+	for rows.Next() {
+		var u User
+		var userID, status, role string
+		if err := rows.Scan(&userID, &u.Email, &u.DisplayName, &status, &role); err != nil {
+			return nil, fmt.Errorf("journal: scan user row: %w", err)
+		}
+		u.UserID = auth.UserID(userID)
+		u.Status = auth.Status(status)
+		u.Role = auth.Role(role)
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// LookupUser returns the non-sensitive projection of one account, or
+// (nil, nil) when no account has that id. It is how a command edge turns an
+// operator-supplied `--user` value into a proven-existing owner before any
+// personal work begins: the composite foreign keys would refuse an unknown
+// owner at write time anyway, but a CLI that reported "FOREIGN KEY
+// constraint failed" for a mistyped id would be telling the operator
+// nothing.
+func (j *Journal) LookupUser(userID auth.UserID) (*User, error) {
+	if userID == "" {
+		return nil, nil
+	}
+	var u User
+	var id, status, role string
+	err := j.db.QueryRow(
+		"SELECT user_id, email, display_name, status, role FROM users WHERE user_id = ?",
+		string(userID),
+	).Scan(&id, &u.Email, &u.DisplayName, &status, &role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("journal: lookup user: %w", err)
+	}
+	u.UserID = auth.UserID(id)
+	u.Status = auth.Status(status)
+	u.Role = auth.Role(role)
+	return &u, nil
+}
+
+// execer is the subset of *sql.DB / *sql.Tx / *sql.Conn the scoped write
+// paths need, so a statement can run standalone (autocommit) or inside a
+// shared transaction.
 type execer interface {
-	Exec(query string, args ...any) (sql.Result, error)
-	Prepare(query string) (*sql.Stmt, error)
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 func joinColumns(cols []string) string {
@@ -883,16 +856,4 @@ func placeholdersN(n int) string {
 		out += "?"
 	}
 	return out
-}
-
-// marshalSorted marshals v with map keys in sorted order — Go's
-// encoding/json already sorts map[string]any keys when marshaling, so this
-// is a thin, explicitly-named wrapper to keep that behavioral requirement
-// visible at the call site rather than implicit.
-func marshalSorted(v map[string]any) (string, error) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
 }

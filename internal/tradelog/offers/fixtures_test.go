@@ -7,27 +7,18 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
 // This file holds test infrastructure shared by the store tests
-// (offers_test.go, observations_test.go) and the plugin-import tests
-// (plugin_test.go): a store constructor, the expected-output JSON fixture
-// shape both sides replay against, and the OfferRecord table builder the
-// monotonicity tests use.
+// (offers_test.go, observations_test.go, portfolio_test.go) and the
+// plugin-import tests (plugin_test.go): the Account every store here belongs
+// to, a store constructor, the expected-output JSON fixture shape both sides
+// replay against, and the OfferRecord table builder the monotonicity tests
+// use.
 
 const pluginDir = "../../../e2e/testdata/plugin"
-
-func newStore(t *testing.T) *OfferStore {
-	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "journal.db")
-	j, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("journal.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = j.Close() })
-	return NewOfferStore(j)
-}
 
 // row is the JSON shape one fixture's "rows" entries decode into --
 // matches OfferStore.all_offers()'s column set exactly, including SQLite's
@@ -44,7 +35,7 @@ type fixtureRow struct {
 	State         string `json:"state"`
 	CompletedAtMs *int64 `json:"completed_at_ms"`
 	PostedAtMs    *int64 `json:"posted_at_ms"`
-	ImportedAt    int64  `json:"imported_at"`
+	ImportedAtMs  int64  `json:"imported_at_ms"`
 }
 
 func loadFixture(t *testing.T, name string, v any) {
@@ -74,7 +65,7 @@ func rowsFromStore(t *testing.T, store *OfferStore) []fixtureRow {
 			UUID: o.UUID, ItemID: o.ItemID, ItemName: o.ItemName, IsBuy: isBuy,
 			Price: o.Price, QtyFilled: o.QtyFilled, QtyTotal: o.QtyTotal,
 			Slot: o.Slot, State: o.State, CompletedAtMs: o.CompletedAtMs,
-			PostedAtMs: o.PostedAtMs, ImportedAt: o.ImportedAt,
+			PostedAtMs: o.PostedAtMs, ImportedAtMs: o.ImportedAtMs,
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UUID < out[j].UUID })
@@ -99,10 +90,57 @@ func assertRowsEqual(t *testing.T, got, want []fixtureRow) {
 			g.IsBuy != w.IsBuy || g.Price != w.Price || g.QtyFilled != w.QtyFilled ||
 			g.QtyTotal != w.QtyTotal || !ptrEq(g.Slot, w.Slot) || g.State != w.State ||
 			!ptrEq(g.CompletedAtMs, w.CompletedAtMs) || !ptrEq(g.PostedAtMs, w.PostedAtMs) ||
-			g.ImportedAt != w.ImportedAt {
+			g.ImportedAtMs != w.ImportedAtMs {
 			t.Errorf("row %d mismatch:\n got:  %+v\n want: %+v", i, g, w)
 		}
 	}
+}
+
+// testOwnerID is the Account every store in these tests belongs to. The
+// offer tables are Account-owned, so a store cannot exist without one; tests
+// that care about two Portfolios seed a second account explicitly.
+const testOwnerID = "11111111-1111-4111-8111-111111111111"
+
+// newTestJournal opens a fresh journal and seeds one account, returning both
+// the pool owner and that account's repository.
+func newTestJournal(t *testing.T) (*journal.Journal, *journal.UserJournal) {
+	t.Helper()
+	return newTestJournalFor(t, testOwnerID)
+}
+
+func newTestJournalFor(t *testing.T, owners ...string) (*journal.Journal, *journal.UserJournal) {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "journal.db")
+	j, err := journal.Open(dbPath)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	for _, owner := range owners {
+		seedAccount(t, j, owner)
+	}
+	u, err := j.ForUser(auth.UserID(owners[0]))
+	if err != nil {
+		t.Fatalf("ForUser: %v", err)
+	}
+	return j, u
+}
+
+func seedAccount(t *testing.T, j *journal.Journal, userID string) {
+	t.Helper()
+	if _, err := j.DB().Exec(
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		 VALUES (?, ?, ?, 'Operator', 'active', 'user', 1, 1)`,
+		userID, userID+"@example.com", userID+"@example.com",
+	); err != nil {
+		t.Fatalf("seed account %s: %v", userID, err)
+	}
+}
+
+func newStore(t *testing.T) *OfferStore {
+	t.Helper()
+	_, u := newTestJournal(t)
+	return NewOfferStore(u)
 }
 
 // offer is a terse OfferRecord builder for the monotonicity table below:

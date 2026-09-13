@@ -140,7 +140,7 @@ func TestCleanImport(t *testing.T) {
 	loadFixture(t, "clean_import.json", &fixture)
 
 	store := newStore(t)
-	imported := int64(1787273000)
+	imported := int64(1787273000_000)
 
 	result, err := ImportOffers(store, filepath.Join(pluginDir, "happy.json"), filepath.Join(pluginDir, "malformed.json"), &imported)
 	if err != nil {
@@ -164,7 +164,7 @@ func TestCleanImport(t *testing.T) {
 }
 
 // TestIdempotentReimport proves a re-import of the same live file does not
-// duplicate rows -- only imported_at (and any changed fields) move, against
+// duplicate rows -- only imported_at_ms (and any changed fields) move, against
 // testdata/idempotent_reimport.json.
 func TestIdempotentReimport(t *testing.T) {
 	var fixture struct {
@@ -176,7 +176,7 @@ func TestIdempotentReimport(t *testing.T) {
 	loadFixture(t, "idempotent_reimport.json", &fixture)
 
 	store := newStore(t)
-	first := int64(1000)
+	first := int64(1_000_000)
 	if _, err := ImportOffers(store, filepath.Join(pluginDir, "happy.json"), "", &first); err != nil {
 		t.Fatalf("first ImportOffers: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestIdempotentReimport(t *testing.T) {
 		t.Fatalf("row count after first import = %d, want %d", len(firstRows), fixture.RowCountFirst)
 	}
 
-	second := int64(2000)
+	second := int64(2_000_000)
 	result, err := ImportOffers(store, filepath.Join(pluginDir, "happy.json"), "", &second)
 	if err != nil {
 		t.Fatalf("second ImportOffers: %v", err)
@@ -211,13 +211,13 @@ func TestMissingFiles(t *testing.T) {
 	loadFixture(t, "missing_files.json", &fixture)
 
 	store := newStore(t)
-	imported := int64(1234)
+	imported := int64(1_234_000)
 	dir := t.TempDir()
 	result, err := ImportOffers(store, filepath.Join(dir, "no-such-live.json"), filepath.Join(dir, "no-such-backup.json"), &imported)
 	if err != nil {
 		t.Fatalf("ImportOffers on missing files should not error: %v", err)
 	}
-	if result.OffersProcessed != 0 || result.LiveOfferCount != 0 || result.ImportedAt != fixture.Result.ImportedAt {
+	if result.OffersProcessed != 0 || result.LiveOfferCount != 0 || result.ImportedAtMs != fixture.Result.ImportedAtMs {
 		t.Errorf("result = %+v, want %+v", result, fixture.Result)
 	}
 	assertRowsEqual(t, rowsFromStore(t, store), fixture.Rows)
@@ -253,7 +253,7 @@ func TestBackupThenLiveWins(t *testing.T) {
 	}
 
 	store := newStore(t)
-	imported := int64(999)
+	imported := int64(999_000)
 	result, err := ImportOffers(store, livePath, backupPath, &imported)
 	if err != nil {
 		t.Fatalf("ImportOffers: %v", err)
@@ -276,7 +276,7 @@ func TestMalformedDropsBadRows(t *testing.T) {
 	loadFixture(t, "malformed_truncated.json", &fixture)
 
 	store := newStore(t)
-	imported := int64(42)
+	imported := int64(42_000)
 	result, err := ImportOffers(store, filepath.Join(pluginDir, "malformed.json"), "", &imported)
 	if err != nil {
 		t.Fatalf("ImportOffers: %v", err)
