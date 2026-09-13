@@ -79,4 +79,6 @@ go generate ./cmd/flip
 If migration preflight reports blockers, export the named table/key rows and
 repair an isolated copy. Rerun the dry-run against that copy until it is ready,
 then repeat it against the protected source. The converter does not drop,
-merge, or repair personal records automatically.
+merge, or repair personal records automatically. A legacy key containing text
+that is unsafe to print is shown as a `sha256:` reference; export that table on
+the isolated copy and match the key's SHA-256 digest locally.
