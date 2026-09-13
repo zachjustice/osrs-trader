@@ -47,9 +47,13 @@ it, so SQL itself cannot attach one Account's record to another's. Market
 observations gained no owner, because a cache anyone may rebuild has no
 author. Application code never reaches a personal row through a raw handle;
 it holds a `journal.UserJournal`, which cannot be constructed without an
-account and has no default, first-account, or global fallback. CLI commands
-that touch personal data require an explicit validated `--user`; no
-configuration key supplies one.
+account and has no default, first-account, or global fallback, and exposes no
+connection pool of its own. One package composes its own SQL over the offer
+tables (`internal/tradelog/offers`); it takes the pool through
+`journal.Borrow`, which requires a `UserJournal` and hands back the owner
+alongside it, so raw access is a named seam rather than a method every caller
+already holds. CLI commands that touch personal data require an explicit
+validated `--user`; no configuration key supplies one.
 
 `runs.run_id` is an opaque database-allocated integer with no time meaning.
 Event time is `created_at_ms` and score-generation time is the separate,
