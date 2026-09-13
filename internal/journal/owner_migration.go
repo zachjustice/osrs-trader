@@ -54,8 +54,9 @@ var ownerMigrationSourceColumns = map[string][]string{
 // ownerMigrationLegacySchema is the complete version-6 personal schema. The
 // supported version-7 source is this schema plus identitySchema. Preflight
 // builds that reference schema in memory and compares every table and explicit
-// index definition, so affinity, nullability, defaults, keys and constraints
-// are all part of the adapter contract.
+// index definition plus SQLite's parsed column metadata, so affinity,
+// nullability, defaults, keys and constraints are all part of the adapter
+// contract.
 const ownerMigrationLegacySchema = `
 CREATE TABLE runs (
     run_id INTEGER PRIMARY KEY,
@@ -759,16 +760,99 @@ func migrationSchemaDefinitions(ctx context.Context, db migrationSchemaQuerier) 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	definitions := map[string]string{}
+	var tableNames []string
 	for rows.Next() {
 		var objectType, name, ddl string
 		if err := rows.Scan(&objectType, &name, &ddl); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		definitions[objectType+":"+name] = normalizeMigrationDDL(ddl)
+		if objectType == "table" {
+			tableNames = append(tableNames, name)
+		}
 	}
-	return definitions, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for _, name := range tableNames {
+		metadata, err := migrationTableMetadata(ctx, db, name)
+		if err != nil {
+			return nil, fmt.Errorf("inspect parsed columns for table %s: %w", safeDiagnosticText(name), err)
+		}
+		definitions["table:"+name] += "\x1e" + metadata
+	}
+	return definitions, nil
+}
+
+type migrationColumnMetadata struct {
+	Ordinal      int    `json:"ordinal"`
+	Name         string `json:"name"`
+	DeclaredType string `json:"declared_type"`
+	NotNull      int    `json:"not_null"`
+	DefaultValid bool   `json:"default_valid"`
+	DefaultValue string `json:"default_value"`
+	PrimaryKey   int    `json:"primary_key"`
+	Hidden       int    `json:"hidden"`
+}
+
+// migrationTableMetadata asks SQLite to parse each table definition. This is
+// independent evidence for column affinity, nullability, defaults, key order,
+// and generated/hidden state. It closes the ambiguity left by normalizing
+// identifier quote style in DDL text: for example, TEXT "not" NULL and TEXT
+// NOT NULL have different parsed type and nullability even though their word
+// tokens are otherwise identical.
+func migrationTableMetadata(ctx context.Context, db migrationSchemaQuerier, table string) (string, error) {
+	rows, err := db.QueryContext(ctx, `
+		SELECT cid, name, type, "notnull", dflt_value, pk, hidden
+		FROM pragma_table_xinfo(?)
+		ORDER BY cid`, table)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var columns []migrationColumnMetadata
+	for rows.Next() {
+		var column migrationColumnMetadata
+		var defaultValue sql.NullString
+		if err := rows.Scan(&column.Ordinal, &column.Name, &column.DeclaredType, &column.NotNull,
+			&defaultValue, &column.PrimaryKey, &column.Hidden); err != nil {
+			return "", err
+		}
+		column.Name = strings.ToLower(column.Name)
+		column.DeclaredType = normalizeMigrationMetadataSQL(column.DeclaredType)
+		column.DefaultValid = defaultValue.Valid
+		if defaultValue.Valid {
+			column.DefaultValue = normalizeMigrationMetadataSQL(defaultValue.String)
+		}
+		columns = append(columns, column)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	encoded, err := json.Marshal(columns)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
+func normalizeMigrationMetadataSQL(value string) string {
+	tokens := migrationDDLTokens(value)
+	parts := make([]string, len(tokens))
+	for i, token := range tokens {
+		kind := "u:"
+		if token.quoted {
+			kind = "q:"
+		}
+		parts[i] = kind + token.text
+	}
+	return strings.Join(parts, "\x1f")
 }
 
 func normalizeMigrationDDL(value string) string {
