@@ -48,7 +48,10 @@ func newTestServer(t *testing.T, hooks Hooks, cfg *config.Config) *Server {
 
 // testOwnerID is the Account every test server serves. The personal tables
 // are Account-owned, so a server without one cannot read or write any of
-// them; tests that care about the missing-owner path set UserID themselves.
+// them -- which is why mustNewServer supplies an owner rather than leaving
+// every test to. The one test about a server with NO owner
+// (TestServerWithoutAnAccountServesNoPersonalData) calls NewServer directly
+// to get past that default.
 const testOwnerID = auth.UserID("77777777-7777-4777-8777-777777777777")
 
 func mustNewServer(t *testing.T, cfg Config) *Server {
@@ -203,6 +206,43 @@ func TestLastBuy(t *testing.T) {
 	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/last-buy/abc", nil))
 	if rr.Code != 422 {
 		t.Errorf("status = %d, want 422 for a non-integer path param", rr.Code)
+	}
+}
+
+// TestServerWithoutAnAccountServesNoPersonalData pins Config.UserID's
+// promise: a server built without an Account does not fall back to "the
+// operator", to the first account in the file, or to an unscoped read. It
+// fails, per request, on every journal-backed endpoint.
+//
+// This is the shape of the mistake a shared journal punishes hardest -- a
+// missing owner that degrades into serving whatever the file happens to
+// contain -- so it is worth a test even though `flip web` resolves --user
+// before it binds a port. NewServer is called directly here because
+// mustNewServer deliberately supplies the owner every other test wants.
+func TestServerWithoutAnAccountServesNoPersonalData(t *testing.T) {
+	dir := t.TempDir()
+	journalPath := filepath.Join(dir, "journal.db")
+	// A real account and a real offer exist: the refusal below must come
+	// from having no owner, not from having no data to serve.
+	seedAccount(t, journalPath, testOwnerID)
+
+	s := NewServer(Config{
+		JournalPath: journalPath,
+		LivePath:    filepath.Join(dir, "no-such-plugin.json"),
+		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
+		WebDist:     filepath.Join(dir, "no-such-dist"),
+	})
+	t.Cleanup(func() { _ = s.Close() })
+
+	for _, path := range []string{"/api/offers", "/api/last-buy/1"} {
+		rr := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+		if rr.Code != http.StatusInternalServerError {
+			t.Errorf("GET %s status = %d, want 500 from a server with no Account", path, rr.Code)
+		}
+		if !bytes.Contains(rr.Body.Bytes(), []byte("explicit account id")) {
+			t.Errorf("GET %s body = %s, want journal.ErrNoOwner's explanation", path, rr.Body.Bytes())
+		}
 	}
 }
 
