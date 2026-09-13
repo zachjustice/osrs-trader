@@ -34,6 +34,7 @@ func TestAccountsMigrateOwnerDryRunPreviewsCompleteConversionWithoutWriting(t *t
 		"target schema: version 8 (Account-owned)",
 		"selected Account ID: " + harness.V7OwnerID,
 		"selected Account state: pending, admin",
+		"source identity: existing Account retained; identity records are unchanged",
 		"backup: " + backup,
 		"report: " + report,
 		"simulated target bytes:",
@@ -95,6 +96,10 @@ func TestAccountsMigrateOwnerDryRunRejectsInvalidOwnerWithoutWriting(t *testing.
 			}
 			if !strings.Contains(res.Stdout+res.Stderr, tc.want) {
 				t.Fatalf("output missing %q\nstdout:\n%s\nstderr:\n%s", tc.want, res.Stdout, res.Stderr)
+			}
+			if tc.name == "nonexistent" && (!strings.Contains(res.Stdout, "source identity: not validated") ||
+				strings.Contains(res.Stdout, "source identity: existing Account retained")) {
+				t.Fatalf("missing-Account report misstated source identity:\n%s", res.Stdout)
 			}
 			if after := snapshotDirectory(t, w.Dir); after != before {
 				t.Fatalf("invalid owner changed filesystem\nbefore:\n%s\nafter:\n%s", before, after)
@@ -209,6 +214,10 @@ func TestAccountsMigrateOwnerDryRunRejectsUnsupportedAndMalformedSources(t *test
 			}
 			if !strings.Contains(res.Stdout, "selected Account ID: "+harness.V7OwnerID) {
 				t.Fatalf("unsupported-shape report omitted the requested Account ID:\n%s", res.Stdout)
+			}
+			if !strings.Contains(res.Stdout, "source identity: not validated") ||
+				strings.Contains(res.Stdout, "source identity: existing Account retained") {
+				t.Fatalf("unsupported-shape report misstated source identity:\n%s", res.Stdout)
 			}
 			if after := snapshotDirectory(t, w.Dir); after != before {
 				t.Fatalf("unsupported source changed filesystem\nbefore:\n%s\nafter:\n%s", before, after)
