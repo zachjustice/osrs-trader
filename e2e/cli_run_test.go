@@ -65,7 +65,11 @@ type runJSONOut struct {
 	Live      *runJSONLive     `json:"live"`
 	Shortlist []runJSONRow     `json:"shortlist"`
 	Holdings  []runJSONHolding `json:"holdings"`
-	RunID     *int64           `json:"run_id"`
+	// RunID is the journaled run's opaque identity and CreatedAtMs is when
+	// it happened -- two fields, because they are two facts. Both null when
+	// nothing was journaled.
+	RunID       *int64 `json:"run_id"`
+	CreatedAtMs *int64 `json:"created_at_ms"`
 }
 
 // parseRunJSON unmarshals `run --json`'s stdout, failing the test with the

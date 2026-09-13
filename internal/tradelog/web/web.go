@@ -40,6 +40,7 @@ import (
 
 	httpSwagger "github.com/swaggo/http-swagger"
 
+	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/journal"
@@ -57,12 +58,21 @@ import (
 // beside the compiled binary.
 type Config struct {
 	JournalPath string
-	LivePath    string
-	BackupPath  string
-	WebDist     string
-	Cfg         *config.Config
-	Hooks       Hooks
-	Logger      *log.Logger
+	// UserID is the Account every personal read and write this server makes
+	// is scoped to. It is required, and there is deliberately no default,
+	// no first-account fallback, and no per-request selector: journal.db is
+	// shared, and an unauthenticated caller choosing an owner is exactly the
+	// thing a shared service must never allow. Until browser authentication
+	// lands, `flip web` resolves it once from an explicit --user; every
+	// journal-backed endpoint reports a missing one as HTTP 500 rather than
+	// serving somebody's data by guess.
+	UserID     auth.UserID
+	LivePath   string
+	BackupPath string
+	WebDist    string
+	Cfg        *config.Config
+	Hooks      Hooks
+	Logger     *log.Logger
 
 	// GitSHA is the commit of the running binary -- cmd/flip's own gitSHA()
 	// helper (common.go), called once by the `flip web` command and handed
@@ -97,8 +107,10 @@ type Config struct {
 // guarded by mu.
 type Server struct {
 	journalPath string
+	userID      auth.UserID
 	journalMu   sync.Mutex
 	journal     *journal.Journal
+	scoped      *journal.UserJournal
 	livePath    string
 	backupPath  string
 	webDist     string
@@ -168,6 +180,7 @@ func NewServer(cfg Config) *Server {
 	}
 	s := &Server{
 		journalPath:        journalPath,
+		userID:             cfg.UserID,
 		livePath:           livePath,
 		backupPath:         backupPath,
 		webDist:            webDist,
@@ -190,21 +203,36 @@ func NewServer(cfg Config) *Server {
 	return s
 }
 
-// journalHandle returns the server's one retained journal pool, opening it on
-// first use. A failed open is not cached, so a temporary startup failure can
-// recover on a later request without creating parallel pools.
-func (s *Server) journalHandle() (*journal.Journal, error) {
+// journalHandle returns the server's one retained journal pool, scoped to
+// the Account this server serves, opening it on first use. A failed open is
+// not cached, so a temporary startup failure can recover on a later request
+// without creating parallel pools.
+//
+// It returns the SCOPED repository, not the pool, so no handler in this
+// package can reach a personal row without an owner. A server built without
+// one fails here -- loudly, per request -- rather than degrading into
+// serving whatever the journal happens to contain.
+func (s *Server) journalHandle() (*journal.UserJournal, error) {
 	s.journalMu.Lock()
 	defer s.journalMu.Unlock()
-	if s.journal != nil {
-		return s.journal, nil
+	if s.scoped != nil {
+		return s.scoped, nil
 	}
-	j, err := journal.Open(s.journalPath)
+	j := s.journal
+	if j == nil {
+		opened, err := journal.Open(s.journalPath)
+		if err != nil {
+			return nil, err
+		}
+		j = opened
+		s.journal = opened
+	}
+	u, err := j.ForUser(s.userID)
 	if err != nil {
 		return nil, err
 	}
-	s.journal = j
-	return j, nil
+	s.scoped = u
+	return u, nil
 }
 
 // Close closes the journal connection pool owned by the server. Call it only
@@ -217,6 +245,7 @@ func (s *Server) Close() error {
 	}
 	err := s.journal.Close()
 	s.journal = nil
+	s.scoped = nil
 	return err
 }
 
@@ -450,7 +479,7 @@ func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	store := offers.NewOfferStore(j)
-	accepted, err := store.UpsertOffers(records, int64(clock.Now()))
+	accepted, err := store.UpsertOffers(records, nowMS())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -558,7 +587,7 @@ func (s *Server) handleOfferObservations(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	store := offers.NewOfferStore(j)
-	result, err := store.UpsertObservationBatch(*payload.Offers, observations, int64(clock.Now()))
+	result, err := store.UpsertObservationBatch(*payload.Offers, observations, nowMS())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -633,7 +662,7 @@ type offerJSON struct {
 	State         string  `json:"state"`
 	CompletedAtMs *int64  `json:"completed_at_ms"`
 	PostedAtMs    *int64  `json:"posted_at_ms"`
-	ImportedAt    int64   `json:"imported_at"`
+	ImportedAtMs  int64   `json:"imported_at_ms"`
 	Override      *string `json:"override"`
 }
 
@@ -672,7 +701,7 @@ func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
 			UUID: o.UUID, ItemID: o.ItemID, ItemName: o.ItemName, IsBuy: o.IsBuy,
 			Price: o.Price, QtyFilled: o.QtyFilled, QtyTotal: o.QtyTotal, Slot: o.Slot,
 			State: o.State, CompletedAtMs: o.CompletedAtMs, PostedAtMs: o.PostedAtMs,
-			ImportedAt: o.ImportedAt, Override: override,
+			ImportedAtMs: o.ImportedAtMs, Override: override,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -733,7 +762,7 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ostore := offers.NewOverrideStore(j)
-	if err := ostore.SetOverride(uuid, override, int64(clock.Now())); err != nil {
+	if err := ostore.SetOverride(uuid, override, nowMS()); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -750,6 +779,13 @@ func isValidOverrideValue(v string) bool {
 }
 
 // -- helpers ------------------------------------------------------------------
+
+// nowMS is the wall clock in Unix milliseconds, through internal/clock's
+// FLIP_NOW seam. Every time column in the owned journal schema is
+// milliseconds, so seconds never reach a write path from here.
+func nowMS() int64 {
+	return int64(clock.Now() * 1000)
+}
 
 func parseIntPathParam(r *http.Request, name string) (int64, bool) {
 	raw := r.PathValue(name)

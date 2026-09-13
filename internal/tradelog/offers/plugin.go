@@ -180,7 +180,7 @@ func LoadPluginFile(path string) (map[string]any, error) {
 
 // ImportResult is the summary import_offers/ImportOffers returns.
 type ImportResult struct {
-	ImportedAt      int64 `json:"imported_at"`
+	ImportedAtMs    int64 `json:"imported_at_ms"`
 	OffersProcessed int   `json:"offers_processed"`
 	LiveOfferCount  int   `json:"live_offer_count"`
 }
@@ -189,11 +189,11 @@ type ImportResult struct {
 // conflicting uuids). Both paths are optional and silently skipped if
 // missing -- a fresh install (no trades yet, or a player who just added
 // the plugin) has neither file, and that must not be an error. Pass
-// importedAt to pin the stamp (used by tests); nil uses clock.Now().
-func ImportOffers(store *OfferStore, livePath, backupPath string, importedAt *int64) (ImportResult, error) {
+// importedAtMs to pin the stamp (used by tests); nil uses clock.Now().
+func ImportOffers(store *OfferStore, livePath, backupPath string, importedAtMs *int64) (ImportResult, error) {
 	ts := int64(clock.Now())
-	if importedAt != nil {
-		ts = *importedAt
+	if importedAtMs != nil {
+		ts = *importedAtMs
 	}
 
 	total := 0
@@ -225,7 +225,7 @@ func ImportOffers(store *OfferStore, livePath, backupPath string, importedAt *in
 		total += n
 	}
 
-	return ImportResult{ImportedAt: ts, OffersProcessed: total, LiveOfferCount: len(liveOffers)}, nil
+	return ImportResult{ImportedAtMs: ts, OffersProcessed: total, LiveOfferCount: len(liveOffers)}, nil
 }
 
 // -- value coercion for lenient key lookups with a default -----------------

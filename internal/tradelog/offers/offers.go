@@ -28,6 +28,17 @@
 // borrow that journal's connection pool and never open or close a connection
 // themselves.
 //
+// Every one of those tables is Account-owned, so a store here is built from
+// a journal.UserJournal and carries that Account's id into every statement
+// it writes: there is no store, and no query, without an owner. Two
+// Accounts may legitimately hold the same offer uuid -- the same plugin
+// build assigns uuids per offer lifecycle, not per operator -- so uuid
+// alone identifies nothing and every lookup, conflict target and delete
+// predicate includes user_id. Locally imported rows carry NULL device
+// provenance: they came off the operator's own filesystem, and a Linked
+// device is something later network ingestion supplies, never something
+// this path invents.
+//
 // "sp" (Spent) is an optional/nullable addition to that key alphabet: the
 // gold GrandExchangeOffer.getSpent() reports as actually moved, distinct
 // from "p" (Price, the operator's typed offer price) -- the GE fills a buy
@@ -77,7 +88,7 @@ func isValidOverride(v string) bool {
 const BuyLimitWindowHours = evaluate.BuyLimitWindowHours
 
 // OfferRecord is one flattened ge_offers row, prior to being assigned an
-// imported_at stamp by UpsertOffers.
+// owner and an imported_at_ms stamp by UpsertOffers.
 //
 // Spent mirrors ge_offers.spent: the gold GrandExchangeOffer.getSpent()
 // reports as actually moved, nil for a record with no "sp" key (every
@@ -99,14 +110,14 @@ type OfferRecord struct {
 }
 
 // OfferRow is one ge_offers row as read back from the database: an
-// OfferRecord plus the imported_at stamp it was written with.
+// OfferRecord plus the imported_at_ms stamp it was written with.
 type OfferRow struct {
 	OfferRecord
-	ImportedAt int64
+	ImportedAtMs int64
 }
 
 // ObservationRecord is one immutable RuneLite observation before the server
-// assigns imported_at. QtyFilled and Spent are cumulative values, not deltas;
+// assigns an owner and imported_at_ms. QtyFilled and Spent are cumulative values, not deltas;
 // OfferSeq defines the history order even when retries arrive out of order.
 type ObservationRecord struct {
 	EventID      string `json:"event_id"`
@@ -122,7 +133,7 @@ type ObservationRecord struct {
 // ObservationRow is one ge_offer_observations row read back unchanged.
 type ObservationRow struct {
 	ObservationRecord
-	ImportedAt int64 `json:"imported_at"`
+	ImportedAtMs int64 `json:"imported_at_ms"`
 }
 
 // RejectedEvent is a permanently invalid observation omitted from a partially
@@ -141,18 +152,24 @@ type ObservationBatchResult struct {
 
 // -- store plumbing ---------------------------------------------------------
 
-// OfferStore owns ge_offers, its append-only ge_offer_observations children,
-// and the notified_fills sidecar used by the not-yet-ported desktop-
-// notification dedup in journal.db.
+// OfferStore owns one Account's ge_offers, its append-only
+// ge_offer_observations children, and the notified_fills sidecar used by the
+// not-yet-ported desktop-notification dedup in journal.db.
+//
+// owner is carried on the store rather than passed per call for the same
+// reason journal.UserJournal exists: a store built for one Account cannot
+// address another's rows, so no query in this file can forget the predicate
+// that separates two Portfolios.
 type OfferStore struct {
-	db *sql.DB
+	db    *sql.DB
+	owner string
 }
 
-// NewOfferStore returns a store over j's ge_offers tables. The store borrows
-// the journal's pool; the caller must keep j open for the store's lifetime and
-// must close the journal, not the store.
-func NewOfferStore(j *journal.Journal) *OfferStore {
-	return &OfferStore{db: j.DB()}
+// NewOfferStore returns a store over one Account's offer tables. The store
+// borrows the journal's pool; the caller must keep the journal open for the
+// store's lifetime and must close the journal, not the store.
+func NewOfferStore(u *journal.UserJournal) *OfferStore {
+	return &OfferStore{db: u.DB(), owner: string(u.UserID())}
 }
 
 // openStateSQL is the SQL predicate for "this offer is still open" -- the
@@ -189,7 +206,7 @@ const openStateSQL = `IN ('BUYING', 'SELLING', '')`
 // re-observation still refreshes the mutable columns (price, item_name,
 // imported_at) -- and so BUYING(5) -> CANCELLED_BUY(5), a real transition
 // that leaves qty_filled untouched, still applies.
-func (s *OfferStore) UpsertOffers(records []OfferRecord, importedAt int64) (int, error) {
+func (s *OfferStore) UpsertOffers(records []OfferRecord, importedAtMs int64) (int, error) {
 	if len(records) == 0 {
 		return 0, nil
 	}
@@ -198,7 +215,7 @@ func (s *OfferStore) UpsertOffers(records []OfferRecord, importedAt int64) (int,
 		return 0, fmt.Errorf("offers: begin upsert tx: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	if err := upsertOffersTx(tx, records, importedAt); err != nil {
+	if err := s.upsertOffersTx(tx, records, importedAtMs); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -207,12 +224,16 @@ func (s *OfferStore) UpsertOffers(records []OfferRecord, importedAt int64) (int,
 	return len(records), nil
 }
 
-func upsertOffersTx(tx *sql.Tx, records []OfferRecord, importedAt int64) error {
+// upsertOffersTx writes this Account's rows. device_id is left NULL: a local
+// import came off the operator's own filesystem, not from a Linked device,
+// and inventing provenance it does not have would be worse than recording
+// that it is unknown.
+func (s *OfferStore) upsertOffersTx(tx *sql.Tx, records []OfferRecord, importedAtMs int64) error {
 	stmt, err := tx.Prepare(`INSERT INTO ge_offers
-		(uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,
-		 slot, state, completed_at_ms, posted_at_ms, imported_at, spent)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(uuid) DO UPDATE SET
+		(user_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,
+		 slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(user_id, uuid) DO UPDATE SET
 		  item_id = excluded.item_id,
 		  item_name = excluded.item_name,
 		  is_buy = excluded.is_buy,
@@ -223,7 +244,7 @@ func upsertOffersTx(tx *sql.Tx, records []OfferRecord, importedAt int64) error {
 		  state = excluded.state,
 		  completed_at_ms = excluded.completed_at_ms,
 		  posted_at_ms = excluded.posted_at_ms,
-		  imported_at = excluded.imported_at,
+		  imported_at_ms = excluded.imported_at_ms,
 		  spent = excluded.spent
 		WHERE (CASE WHEN excluded.state ` + openStateSQL + ` THEN 0 ELSE 1 END,
 		       excluded.qty_filled)
@@ -236,8 +257,8 @@ func upsertOffersTx(tx *sql.Tx, records []OfferRecord, importedAt int64) error {
 
 	for _, o := range records {
 		if _, err := stmt.Exec(
-			o.UUID, o.ItemID, o.ItemName, boolToInt(o.IsBuy), o.Price, o.QtyFilled,
-			o.QtyTotal, o.Slot, o.State, o.CompletedAtMs, o.PostedAtMs, importedAt, o.Spent,
+			s.owner, o.UUID, o.ItemID, o.ItemName, boolToInt(o.IsBuy), o.Price, o.QtyFilled,
+			o.QtyTotal, o.Slot, o.State, o.CompletedAtMs, o.PostedAtMs, importedAtMs, o.Spent,
 		); err != nil {
 			return fmt.Errorf("offers: upsert uuid=%s: %w", o.UUID, err)
 		}
@@ -274,7 +295,7 @@ type observationDisposition struct {
 func (s *OfferStore) UpsertObservationBatch(
 	parents []OfferRecord,
 	observations []ObservationRecord,
-	importedAt int64,
+	importedAtMs int64,
 ) (ObservationBatchResult, error) {
 	result := ObservationBatchResult{
 		AcknowledgedEventIDs: []string{},
@@ -286,7 +307,7 @@ func (s *OfferStore) UpsertObservationBatch(
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 
-	if err := upsertOffersTx(tx, parents, importedAt); err != nil {
+	if err := s.upsertOffersTx(tx, parents, importedAtMs); err != nil {
 		return result, err
 	}
 
@@ -307,7 +328,10 @@ func (s *OfferStore) UpsertObservationBatch(
 		seenEventIDs[observation.EventID] = struct{}{}
 
 		var existing int
-		err := tx.QueryRow(`SELECT 1 FROM ge_offer_observations WHERE event_id=?`, observation.EventID).Scan(&existing)
+		err := tx.QueryRow(
+			`SELECT 1 FROM ge_offer_observations WHERE user_id=? AND event_id=?`,
+			s.owner, observation.EventID,
+		).Scan(&existing)
 		if err == nil {
 			dispositions[observation.EventID] = observationDisposition{acknowledged: true}
 			continue
@@ -326,7 +350,9 @@ func (s *OfferStore) UpsertObservationBatch(
 	valid := make([]ObservationRecord, 0, len(observations))
 	for offerUUID, pending := range groups {
 		var qtyTotal int64
-		if err := tx.QueryRow(`SELECT qty_total FROM ge_offers WHERE uuid=?`, offerUUID).Scan(&qtyTotal); err != nil {
+		if err := tx.QueryRow(
+			`SELECT qty_total FROM ge_offers WHERE user_id=? AND uuid=?`, s.owner, offerUUID,
+		).Scan(&qtyTotal); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				for _, observation := range pending {
 					dispositions[observation.EventID] = observationDisposition{
@@ -338,7 +364,7 @@ func (s *OfferStore) UpsertObservationBatch(
 			return result, fmt.Errorf("offers: load parent offer_uuid=%s: %w", offerUUID, err)
 		}
 
-		history, err := observationHistoryTx(tx, offerUUID)
+		history, err := observationHistoryTx(tx, s.owner, offerUUID)
 		if err != nil {
 			return result, err
 		}
@@ -403,17 +429,17 @@ func (s *OfferStore) UpsertObservationBatch(
 	}
 
 	stmt, err := tx.Prepare(`INSERT INTO ge_offer_observations
-		(event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, imported_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, imported_at_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return result, fmt.Errorf("offers: prepare observation insert: %w", err)
 	}
 	defer stmt.Close()
 	for _, observation := range valid {
 		if _, err := stmt.Exec(
-			observation.EventID, observation.OfferUUID, observation.OfferSeq,
+			s.owner, observation.EventID, observation.OfferUUID, observation.OfferSeq,
 			observation.ObservedAtMs, observation.QtyFilled, observation.Spent,
-			observation.State, observation.Kind, importedAt,
+			observation.State, observation.Kind, importedAtMs,
 		); err != nil {
 			return result, fmt.Errorf("offers: insert observation event_id=%s: %w", observation.EventID, err)
 		}
@@ -467,9 +493,9 @@ func validateObservationShape(observation ObservationRecord) string {
 	return ""
 }
 
-func observationHistoryTx(tx *sql.Tx, offerUUID string) ([]observationPoint, error) {
+func observationHistoryTx(tx *sql.Tx, owner, offerUUID string) ([]observationPoint, error) {
 	rows, err := tx.Query(`SELECT offer_seq, observed_at_ms, qty_filled, event_id
-		FROM ge_offer_observations WHERE offer_uuid=? ORDER BY offer_seq`, offerUUID)
+		FROM ge_offer_observations WHERE user_id=? AND offer_uuid=? ORDER BY offer_seq`, owner, offerUUID)
 	if err != nil {
 		return nil, fmt.Errorf("offers: load observation history offer_uuid=%s: %w", offerUUID, err)
 	}
@@ -492,9 +518,9 @@ func observationHistoryTx(tx *sql.Tx, offerUUID string) ([]observationPoint, err
 // client time and then sequence, matching the v6 reconstruction index.
 func (s *OfferStore) ObservationsForOffer(offerUUID string) ([]ObservationRow, error) {
 	rows, err := s.db.Query(`SELECT event_id, offer_uuid, offer_seq, observed_at_ms,
-		qty_filled, spent, state, kind, imported_at
-		FROM ge_offer_observations WHERE offer_uuid=?
-		ORDER BY observed_at_ms, offer_seq`, offerUUID)
+		qty_filled, spent, state, kind, imported_at_ms
+		FROM ge_offer_observations WHERE user_id=? AND offer_uuid=?
+		ORDER BY observed_at_ms, offer_seq`, s.owner, offerUUID)
 	if err != nil {
 		return nil, fmt.Errorf("offers: observations for offer_uuid=%s: %w", offerUUID, err)
 	}
@@ -505,7 +531,7 @@ func (s *OfferStore) ObservationsForOffer(offerUUID string) ([]ObservationRow, e
 		if err := rows.Scan(
 			&observation.EventID, &observation.OfferUUID, &observation.OfferSeq,
 			&observation.ObservedAtMs, &observation.QtyFilled, &observation.Spent,
-			&observation.State, &observation.Kind, &observation.ImportedAt,
+			&observation.State, &observation.Kind, &observation.ImportedAtMs,
 		); err != nil {
 			return nil, fmt.Errorf("offers: scan observation offer_uuid=%s: %w", offerUUID, err)
 		}
@@ -523,9 +549,9 @@ func (s *OfferStore) ObservationsForOffer(offerUUID string) ([]ObservationRow, e
 // read to avoid issuing one query per historical offer.
 func (s *OfferStore) AllObservationsByOffer() (map[string][]ObservationRow, error) {
 	rows, err := s.db.Query(`SELECT event_id, offer_uuid, offer_seq, observed_at_ms,
-		qty_filled, spent, state, kind, imported_at
-		FROM ge_offer_observations
-		ORDER BY offer_uuid, observed_at_ms, offer_seq`)
+		qty_filled, spent, state, kind, imported_at_ms
+		FROM ge_offer_observations WHERE user_id=?
+		ORDER BY offer_uuid, observed_at_ms, offer_seq`, s.owner)
 	if err != nil {
 		return nil, fmt.Errorf("offers: all observations: %w", err)
 	}
@@ -536,7 +562,7 @@ func (s *OfferStore) AllObservationsByOffer() (map[string][]ObservationRow, erro
 		if err := rows.Scan(
 			&observation.EventID, &observation.OfferUUID, &observation.OfferSeq,
 			&observation.ObservedAtMs, &observation.QtyFilled, &observation.Spent,
-			&observation.State, &observation.Kind, &observation.ImportedAt,
+			&observation.State, &observation.Kind, &observation.ImportedAtMs,
 		); err != nil {
 			return nil, fmt.Errorf("offers: scan all observations: %w", err)
 		}
@@ -549,14 +575,14 @@ func (s *OfferStore) AllObservationsByOffer() (map[string][]ObservationRow, erro
 }
 
 const offerColumns = `uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,
-                      slot, state, completed_at_ms, posted_at_ms, imported_at, spent`
+                      slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent`
 
 func scanOfferRow(rows *sql.Rows) (OfferRow, error) {
 	var o OfferRow
 	var isBuy int64
 	if err := rows.Scan(
 		&o.UUID, &o.ItemID, &o.ItemName, &isBuy, &o.Price, &o.QtyFilled, &o.QtyTotal,
-		&o.Slot, &o.State, &o.CompletedAtMs, &o.PostedAtMs, &o.ImportedAt, &o.Spent,
+		&o.Slot, &o.State, &o.CompletedAtMs, &o.PostedAtMs, &o.ImportedAtMs, &o.Spent,
 	); err != nil {
 		return OfferRow{}, err
 	}
@@ -568,9 +594,9 @@ func scanOfferRow(rows *sql.Rows) (OfferRow, error) {
 // COALESCE(completed_at_ms, posted_at_ms, 0) descending (most recently
 // observed first).
 func (s *OfferStore) AllOffers() ([]OfferRow, error) {
-	rows, err := s.db.Query(`SELECT ` + offerColumns + `
-		FROM ge_offers
-		ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC`)
+	rows, err := s.db.Query(`SELECT `+offerColumns+`
+		FROM ge_offers WHERE user_id=?
+		ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC`, s.owner)
 	if err != nil {
 		return nil, fmt.Errorf("offers: all_offers: %w", err)
 	}
@@ -593,8 +619,8 @@ func (s *OfferStore) AllOffers() ([]OfferRow, error) {
 // open, last we knew" set a probable-fill notifier would poll for a
 // realized-price/volume check.
 func (s *OfferStore) OpenOffers() ([]OfferRow, error) {
-	rows, err := s.db.Query(`SELECT ` + offerColumns + `
-		FROM ge_offers WHERE state IN ('BUYING', 'SELLING')`)
+	rows, err := s.db.Query(`SELECT `+offerColumns+`
+		FROM ge_offers WHERE user_id=? AND state IN ('BUYING', 'SELLING')`, s.owner)
 	if err != nil {
 		return nil, fmt.Errorf("offers: open_offers: %w", err)
 	}
@@ -619,12 +645,13 @@ func (s *OfferStore) AlreadyNotified(uuids []string) (map[string]bool, error) {
 		return out, nil
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(uuids)), ",")
-	args := make([]any, len(uuids))
-	for i, u := range uuids {
-		args[i] = u
+	args := make([]any, 0, len(uuids)+1)
+	args = append(args, s.owner)
+	for _, u := range uuids {
+		args = append(args, u)
 	}
 	rows, err := s.db.Query(
-		"SELECT uuid FROM notified_fills WHERE uuid IN ("+placeholders+")", args...,
+		"SELECT uuid FROM notified_fills WHERE user_id=? AND uuid IN ("+placeholders+")", args...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("offers: already_notified: %w", err)
@@ -642,10 +669,10 @@ func (s *OfferStore) AlreadyNotified(uuids []string) (map[string]bool, error) {
 
 // MarkNotified records that a probable-fill notification has fired for
 // uuid. A second call for the same uuid is a no-op.
-func (s *OfferStore) MarkNotified(uuid string, notifiedAt int64) error {
+func (s *OfferStore) MarkNotified(uuid string, notifiedAtMs int64) error {
 	_, err := s.db.Exec(
-		"INSERT OR IGNORE INTO notified_fills (uuid, notified_at) VALUES (?, ?)",
-		uuid, notifiedAt,
+		"INSERT OR IGNORE INTO notified_fills (user_id, uuid, notified_at_ms) VALUES (?, ?, ?)",
+		s.owner, uuid, notifiedAtMs,
 	)
 	if err != nil {
 		return fmt.Errorf("offers: mark_notified uuid=%s: %w", uuid, err)
@@ -666,10 +693,10 @@ func (s *OfferStore) MarkNotified(uuid string, notifiedAt int64) error {
 func (s *OfferStore) RecentBuyQtyByItem(sinceMs int64) (map[int64]int64, error) {
 	rows, err := s.db.Query(
 		`SELECT item_id, SUM(qty_filled) FROM ge_offers
-		 WHERE is_buy = 1 AND qty_filled > 0
+		 WHERE user_id = ? AND is_buy = 1 AND qty_filled > 0
 		   AND COALESCE(completed_at_ms, posted_at_ms, 0) >= ?
 		 GROUP BY item_id`,
-		sinceMs,
+		s.owner, sinceMs,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("offers: recent_buy_qty_by_item: %w", err)
@@ -689,7 +716,7 @@ func (s *OfferStore) RecentBuyQtyByItem(sinceMs int64) (map[int64]int64, error) 
 // OfferExists reports whether a ge_offers row with this uuid exists.
 func (s *OfferStore) OfferExists(uuid string) (bool, error) {
 	var one int
-	err := s.db.QueryRow("SELECT 1 FROM ge_offers WHERE uuid = ? LIMIT 1", uuid).Scan(&one)
+	err := s.db.QueryRow("SELECT 1 FROM ge_offers WHERE user_id = ? AND uuid = ? LIMIT 1", s.owner, uuid).Scan(&one)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -728,10 +755,10 @@ func (s *OfferStore) lastOfferPrice(itemID int64, isBuy bool) (*int64, error) {
 	var price int64
 	err := s.db.QueryRow(
 		`SELECT price FROM ge_offers
-		 WHERE item_id = ? AND is_buy = ?
+		 WHERE user_id = ? AND item_id = ? AND is_buy = ?
 		 ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC
 		 LIMIT 1`,
-		itemID, boolToInt(isBuy),
+		s.owner, itemID, boolToInt(isBuy),
 	).Scan(&price)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -742,25 +769,27 @@ func (s *OfferStore) lastOfferPrice(itemID int64, isBuy bool) (*int64, error) {
 	return &price, nil
 }
 
-// OverrideStore owns the flip_overrides table in journal.db. Kept separate
-// from OfferStore so that import code (OfferStore-only) can never touch
+// OverrideStore owns one Account's flip_overrides rows. Kept separate from
+// OfferStore so that import code (OfferStore-only) can never touch
 // overrides -- they persist across re-imports and server restarts.
 type OverrideStore struct {
-	db *sql.DB
+	db    *sql.DB
+	owner string
 }
 
-// NewOverrideStore returns a store over j's flip_overrides table. Like
-// OfferStore, it borrows the journal's pool and has no independent lifetime.
-func NewOverrideStore(j *journal.Journal) *OverrideStore {
-	return &OverrideStore{db: j.DB()}
+// NewOverrideStore returns a store over one Account's flip_overrides rows.
+// Like OfferStore, it borrows the journal's pool and has no independent
+// lifetime.
+func NewOverrideStore(u *journal.UserJournal) *OverrideStore {
+	return &OverrideStore{db: u.DB(), owner: string(u.UserID())}
 }
 
 // SetOverride sets or clears an override. override == nil deletes the row
 // (restores the default heuristic classification). A non-nil value not in
 // ValidOverrides is rejected.
-func (s *OverrideStore) SetOverride(uuid string, override *string, updatedAt int64) error {
+func (s *OverrideStore) SetOverride(uuid string, override *string, updatedAtMs int64) error {
 	if override == nil {
-		if _, err := s.db.Exec("DELETE FROM flip_overrides WHERE uuid = ?", uuid); err != nil {
+		if _, err := s.db.Exec("DELETE FROM flip_overrides WHERE user_id = ? AND uuid = ?", s.owner, uuid); err != nil {
 			return fmt.Errorf("offers: clear override uuid=%s: %w", uuid, err)
 		}
 		return nil
@@ -769,12 +798,12 @@ func (s *OverrideStore) SetOverride(uuid string, override *string, updatedAt int
 		return fmt.Errorf("offers: invalid override %q; expected one of %v or null", *override, ValidOverrides)
 	}
 	_, err := s.db.Exec(
-		`INSERT INTO flip_overrides (uuid, override, updated_at)
-		 VALUES (?, ?, ?)
-		 ON CONFLICT(uuid) DO UPDATE SET
+		`INSERT INTO flip_overrides (user_id, uuid, override, updated_at_ms)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT(user_id, uuid) DO UPDATE SET
 		   override = excluded.override,
-		   updated_at = excluded.updated_at`,
-		uuid, *override, updatedAt,
+		   updated_at_ms = excluded.updated_at_ms`,
+		s.owner, uuid, *override, updatedAtMs,
 	)
 	if err != nil {
 		return fmt.Errorf("offers: set override uuid=%s: %w", uuid, err)
@@ -784,7 +813,7 @@ func (s *OverrideStore) SetOverride(uuid string, override *string, updatedAt int
 
 // AllOverrides returns {uuid: override} for every stored override.
 func (s *OverrideStore) AllOverrides() (map[string]string, error) {
-	rows, err := s.db.Query("SELECT uuid, override FROM flip_overrides")
+	rows, err := s.db.Query("SELECT uuid, override FROM flip_overrides WHERE user_id = ?", s.owner)
 	if err != nil {
 		return nil, fmt.Errorf("offers: all_overrides: %w", err)
 	}
@@ -803,7 +832,7 @@ func (s *OverrideStore) AllOverrides() (map[string]string, error) {
 // NotFlipUUIDs returns the uuids marked not_flip -- the exclusion set for
 // FIFO matching.
 func (s *OverrideStore) NotFlipUUIDs() (map[string]bool, error) {
-	rows, err := s.db.Query("SELECT uuid FROM flip_overrides WHERE override = 'not_flip'")
+	rows, err := s.db.Query("SELECT uuid FROM flip_overrides WHERE user_id = ? AND override = 'not_flip'", s.owner)
 	if err != nil {
 		return nil, fmt.Errorf("offers: not_flip_uuids: %w", err)
 	}

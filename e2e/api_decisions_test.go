@@ -18,8 +18,14 @@ func startDecisionsServer(t *testing.T) (*harness.Server, *harness.Workdir, int6
 	t.Helper()
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
-	const runID = int64(1787270000)
-	w.SeedRuns(t, []harness.Run{{RunID: runID, GitSHA: "test-sha", Semantics: 1, ConfigJSON: map[string]any{}}})
+	// An opaque identity and an explicit creation time, deliberately
+	// unrelated: a decision names the run's id, and nothing reads that id
+	// as a timestamp.
+	const runID = int64(9)
+	w.SeedRuns(t, []harness.Run{{
+		RunID: runID, CreatedAtMs: 1787270000_000, GitSHA: "test-sha", Semantics: 1,
+		Source: "recommendation", ConfigJSON: map[string]any{},
+	}})
 	srv := w.StartServer(t, fw.BaseURL(), 1787273002.0, "--plugin-file", w.Path("no-such-plugin.json"))
 	return srv, w, runID
 }
