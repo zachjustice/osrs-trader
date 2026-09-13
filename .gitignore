@@ -11,3 +11,14 @@ logs.txt
 # Go build output
 bin/
 /flip-go
+
+# SQLite write-ahead sidecars. Opening any .db in this repo -- including a
+# committed testdata fixture -- creates these beside it; they are transient
+# per-process state, never part of a fixture. A fixture must carry all of
+# its data in the .db itself (checkpointed), because the tests copy only
+# that file.
+*.db-wal
+*.db-shm
+
+# Local agent scratch space (issue drafts, throwaway scripts).
+.scratch/

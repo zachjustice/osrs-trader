@@ -219,29 +219,29 @@ func seedCalibrateFixture(t *testing.T, w *harness.Workdir) {
 	w.SeedOffers(t, []harness.GEOffer{
 		{UUID: "buy-clean", ItemID: 2001, ItemName: "BuyClean", IsBuy: true,
 			Price: 100, QtyFilled: 700, QtyTotal: 1000, State: "COMPLETED",
-			PostedAtMs: i64p(posted), CompletedAtMs: i64p(completed), ImportedAt: base},
+			PostedAtMs: i64p(posted), CompletedAtMs: i64p(completed), ImportedAtMs: base * 1000},
 		{UUID: "buy-outside", ItemID: 2002, ItemName: "BuyOutside", IsBuy: true,
 			Price: 100, QtyFilled: 200, QtyTotal: 500, State: "COMPLETED",
-			PostedAtMs: i64p(posted), CompletedAtMs: i64p(completed), ImportedAt: base},
+			PostedAtMs: i64p(posted), CompletedAtMs: i64p(completed), ImportedAtMs: base * 1000},
 		{UUID: "buy-zero-touch", ItemID: 2003, ItemName: "BuyZeroTouch", IsBuy: true,
 			Price: 100, QtyFilled: 200, QtyTotal: 500, State: "COMPLETED",
-			PostedAtMs: i64p(posted), CompletedAtMs: i64p(completed), ImportedAt: base},
+			PostedAtMs: i64p(posted), CompletedAtMs: i64p(completed), ImportedAtMs: base * 1000},
 		{UUID: "buy-missing-posted", ItemID: 2004, ItemName: "BuyMissingPosted", IsBuy: true,
 			Price: 100, QtyFilled: 100, QtyTotal: 500, State: "COMPLETED",
-			PostedAtMs: nil, CompletedAtMs: nil, ImportedAt: base},
+			PostedAtMs: nil, CompletedAtMs: nil, ImportedAtMs: base * 1000},
 
 		{UUID: "sell-clean", ItemID: 3001, ItemName: "SellClean", IsBuy: false,
 			Price: 110, QtyFilled: 700, QtyTotal: 1000, State: "COMPLETED",
-			PostedAtMs: i64p(posted), CompletedAtMs: i64p(completed), ImportedAt: base},
+			PostedAtMs: i64p(posted), CompletedAtMs: i64p(completed), ImportedAtMs: base * 1000},
 		{UUID: "sell-outside", ItemID: 3002, ItemName: "SellOutside", IsBuy: false,
 			Price: 110, QtyFilled: 200, QtyTotal: 500, State: "COMPLETED",
-			PostedAtMs: i64p(posted), CompletedAtMs: i64p(completed), ImportedAt: base},
+			PostedAtMs: i64p(posted), CompletedAtMs: i64p(completed), ImportedAtMs: base * 1000},
 		{UUID: "sell-zero-touch", ItemID: 3003, ItemName: "SellZeroTouch", IsBuy: false,
 			Price: 110, QtyFilled: 200, QtyTotal: 500, State: "COMPLETED",
-			PostedAtMs: i64p(posted), CompletedAtMs: i64p(completed), ImportedAt: base},
+			PostedAtMs: i64p(posted), CompletedAtMs: i64p(completed), ImportedAtMs: base * 1000},
 		{UUID: "sell-missing-posted", ItemID: 3004, ItemName: "SellMissingPosted", IsBuy: false,
 			Price: 110, QtyFilled: 100, QtyTotal: 500, State: "COMPLETED",
-			PostedAtMs: nil, CompletedAtMs: nil, ImportedAt: base},
+			PostedAtMs: nil, CompletedAtMs: nil, ImportedAtMs: base * 1000},
 	})
 }
 
@@ -437,13 +437,13 @@ func TestCalibrateFillReconstructsRawObservationCohorts(t *testing.T) {
 	}
 	w.SeedMarket(t, market)
 	w.SeedOffers(t, []harness.GEOffer{
-		{UUID: "raw-exact", ItemID: 4001, ItemName: "RawExact", IsBuy: true, Price: 100, QtyFilled: 100, QtyTotal: 100, State: "BOUGHT", PostedAtMs: i64p(postedMS), CompletedAtMs: i64p(completedMS), ImportedAt: base},
-		{UUID: "raw-bounded", ItemID: 4002, ItemName: "RawBounded", IsBuy: true, Price: 100, QtyFilled: 100, QtyTotal: 100, State: "BOUGHT", PostedAtMs: i64p(postedMS), CompletedAtMs: i64p(completedMS), ImportedAt: base},
-		{UUID: "raw-gap", ItemID: 4003, ItemName: "RawGap", IsBuy: true, Price: 100, QtyFilled: 80, QtyTotal: 100, State: "BUYING", PostedAtMs: i64p(postedMS), CompletedAtMs: nil, ImportedAt: base},
-		{UUID: "raw-cancel", ItemID: 4004, ItemName: "RawCancel", IsBuy: true, Price: 100, QtyFilled: 20, QtyTotal: 100, State: "CANCELLED_BUY", PostedAtMs: i64p(postedMS), CompletedAtMs: i64p(postedMS + 10*60*1000), ImportedAt: base},
+		{UUID: "raw-exact", ItemID: 4001, ItemName: "RawExact", IsBuy: true, Price: 100, QtyFilled: 100, QtyTotal: 100, State: "BOUGHT", PostedAtMs: i64p(postedMS), CompletedAtMs: i64p(completedMS), ImportedAtMs: base * 1000},
+		{UUID: "raw-bounded", ItemID: 4002, ItemName: "RawBounded", IsBuy: true, Price: 100, QtyFilled: 100, QtyTotal: 100, State: "BOUGHT", PostedAtMs: i64p(postedMS), CompletedAtMs: i64p(completedMS), ImportedAtMs: base * 1000},
+		{UUID: "raw-gap", ItemID: 4003, ItemName: "RawGap", IsBuy: true, Price: 100, QtyFilled: 80, QtyTotal: 100, State: "BUYING", PostedAtMs: i64p(postedMS), CompletedAtMs: nil, ImportedAtMs: base * 1000},
+		{UUID: "raw-cancel", ItemID: 4004, ItemName: "RawCancel", IsBuy: true, Price: 100, QtyFilled: 20, QtyTotal: 100, State: "CANCELLED_BUY", PostedAtMs: i64p(postedMS), CompletedAtMs: i64p(postedMS + 10*60*1000), ImportedAtMs: base * 1000},
 	})
 	obs := func(eventID, uuid string, seq, at, qty int64, kind, state string) harness.GEOfferObservation {
-		return harness.GEOfferObservation{EventID: eventID, OfferUUID: uuid, OfferSeq: seq, ObservedAtMs: at, QtyFilled: qty, Kind: kind, State: state, ImportedAt: base}
+		return harness.GEOfferObservation{EventID: eventID, OfferUUID: uuid, OfferSeq: seq, ObservedAtMs: at, QtyFilled: qty, Kind: kind, State: state, ImportedAtMs: base * 1000}
 	}
 	w.SeedOfferObservations(t, []harness.GEOfferObservation{
 		obs("exact-post", "raw-exact", 0, postedMS, 0, "posted", "BUYING"),

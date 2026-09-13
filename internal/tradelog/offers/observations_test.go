@@ -68,8 +68,8 @@ func TestObservationBatchRoundTripAcrossOffers(t *testing.T) {
 		t.Errorf("nullable spent did not round-trip: %+v", aRows)
 	}
 	for _, row := range aRows {
-		if row.ImportedAt != 9_999 {
-			t.Errorf("event %s imported_at=%d, want 9999", row.EventID, row.ImportedAt)
+		if row.ImportedAtMs != 9_999 {
+			t.Errorf("event %s imported_at=%d, want 9999", row.EventID, row.ImportedAtMs)
 		}
 	}
 	bRows, err := store.ObservationsForOffer("offer-b")
@@ -127,7 +127,7 @@ func TestObservationEventIDIsIdempotentAndImmutable(t *testing.T) {
 		t.Fatalf("retry duplicated event: %+v", rows)
 	}
 	if rows[0].ObservedAtMs != 1_000 || rows[0].QtyFilled != 0 || rows[0].Spent != nil ||
-		rows[0].State != "BUYING" || rows[0].Kind != "posted" || rows[0].ImportedAt != 10 {
+		rows[0].State != "BUYING" || rows[0].Kind != "posted" || rows[0].ImportedAtMs != 10 {
 		t.Errorf("retry rewrote accepted history: %+v", rows[0])
 	}
 }

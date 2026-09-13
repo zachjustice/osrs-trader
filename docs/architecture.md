@@ -21,7 +21,9 @@ for domain terms.
   against `journal.db`, composing `internal/auth`'s primitives with the
   identity tables.
 - `internal/journal` owns the durable `data/journal.db` run and suggestion
-  record.
+  record, and is the only way to reach a personal row: `Journal` owns schema
+  and connection lifetime, `Journal.ForUser` returns the Account-scoped
+  repository every read and write goes through.
 - `internal/grade` grades journaled suggestions against market observations.
 - `internal/backtest` performs causal historical replay.
 - `internal/tradelog` owns imported offers, matching, overrides, and the web
@@ -34,9 +36,41 @@ for domain terms.
 be rebuilt by collection. `data/journal.db` is the operator record and must
 not be treated as disposable. It contains runs, suggestions, operator
 decisions, imported offer snapshots, overrides, append-only offer
-observations, and the account identity, credential, security-event, and
-bootstrap-state tables. Trade-log code uses the journal path, never the
-market-cache path.
+observations, linked-device provenance, and the account identity, credential,
+security-event, and bootstrap-state tables. Trade-log code uses the journal
+path, never the market-cache path.
+
+`journal.db` is SHARED, and ownership follows the same line as durability:
+every personal table carries a `user_id` referencing `users`, and every
+relationship between two personal rows is a composite foreign key containing
+it, so SQL itself cannot attach one Account's record to another's. Market
+observations gained no owner, because a cache anyone may rebuild has no
+author. Application code never reaches a personal row through a raw handle;
+it holds a `journal.UserJournal`, which cannot be constructed without an
+account and has no default, first-account, or global fallback. CLI commands
+that touch personal data require an explicit validated `--user`; no
+configuration key supplies one.
+
+`runs.run_id` is an opaque database-allocated integer with no time meaning.
+Event time is `created_at_ms` and score-generation time is the separate,
+nullable `score_generated_at_ms`; unknown stays null rather than being
+inferred from an identifier. Ordering, `since` filters, grading readiness and
+market-series windows all read `created_at_ms`. All journal timestamps are
+Unix milliseconds with an `_ms` suffix.
+
+The deliberate journal indexes are `runs(user_id, created_at_ms, run_id)` --
+necessary because ids are no longer time and two Accounts' runs interleave in
+id order -- plus `decisions(user_id, run_id)`, `ge_offers(user_id, item_id,
+completed_at_ms)`, `ge_offer_observations(user_id, offer_uuid,
+observed_at_ms, offer_seq)`, and `security_events(occurred_at_ms, event_id)`.
+There is deliberately no run-id-only index: no query looks up a run without
+knowing whose it is.
+
+Ordinary opening creates the owned schema for a fresh database and REFUSES a
+proof-of-concept one with typed migration guidance, changing nothing about
+the file. Assigning owners to existing records is an explicit, backed-up,
+reported conversion (`flip accounts migrate-owner`), never a startup side
+effect. The too-new refusal is unchanged.
 
 The RuneLite plugin writes a compact offer-history file and a durable
 observation outbox. `flip web` imports the former and records the latter in

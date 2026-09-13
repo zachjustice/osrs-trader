@@ -26,6 +26,28 @@ func (e *InvalidEmailError) Error() string {
 	return fmt.Sprintf("auth: invalid email: %s", e.Reason)
 }
 
+// InvalidUserIDReason is the closed set of reasons ParseUserID rejects a
+// typed account id. Callers branch on these values rather than on message
+// text.
+type InvalidUserIDReason string
+
+const (
+	InvalidUserIDReasonEmpty     InvalidUserIDReason = "empty"
+	InvalidUserIDReasonMalformed InvalidUserIDReason = "malformed"
+)
+
+// InvalidUserIDError reports why a typed account id failed ParseUserID. It
+// carries no part of the offending value: an id is not a secret, but error
+// text ends up in logs, and echoing arbitrary operator input into them is a
+// habit worth not having.
+type InvalidUserIDError struct {
+	Reason InvalidUserIDReason
+}
+
+func (e *InvalidUserIDError) Error() string {
+	return fmt.Sprintf("auth: invalid account id: %s", e.Reason)
+}
+
 // UserIDGenerationError reports that the system could not obtain random bytes
 // for a new user identifier. It intentionally does not expose the entropy
 // source's error text to callers.

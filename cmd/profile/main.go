@@ -25,6 +25,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/estimators"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/taxes"
 )
 
@@ -90,6 +91,7 @@ func fail(format string, a ...any) {
 func main() {
 	dbPath := flag.String("db", "data/market.db", "market.db path")
 	journalPath := flag.String("journal", "data/journal.db", "journal.db path")
+	userID := flag.String("user", "", "account id whose shortlist history to read (required; see `flip accounts list`)")
 	mappingPath := flag.String("mapping", "", "path to a mapping JSON if not cached")
 	cacheDir := flag.String("cache-dir", "", "wiki disk cache dir (default: config default)")
 	days := flag.Float64("days", 7, "window, in days")
@@ -99,6 +101,22 @@ func main() {
 		fail("usage: profile [flags] <item name or id>")
 	}
 	item := flag.Arg(0)
+
+	// One account's shortlist history, never the shared journal's: "ever
+	// recommended" is only meaningful about the operator asking. The account
+	// is validated, not merely required -- an unchecked id would report this
+	// item as never recommended, which is a research card's headline answer
+	// delivered wrong rather than an error -- and journal.OpenForUser gives
+	// an unconverted or too-new journal the same typed guidance every other
+	// command does.
+	//
+	// It happens HERE, before the mapping fetch and the window scan, so a
+	// mistyped id costs a sentence rather than the whole analysis.
+	j, owner, err := journal.OpenForUser(*journalPath, "-user", *userID)
+	if err != nil {
+		fail("%v", err)
+	}
+	defer j.Close()
 
 	cfg := config.Default()
 	if *cacheDir == "" {
@@ -250,14 +268,15 @@ func main() {
 		}
 	}
 
-	jdb, err := sql.Open("sqlite", *journalPath)
+	sugs, err := owner.LoadSuggestions(nil, nil)
 	if err != nil {
 		fail("%v", err)
 	}
-	defer jdb.Close()
-	var recoCount int
-	if err := jdb.QueryRow("SELECT COUNT(*) FROM suggestions WHERE item_id=?", iid).Scan(&recoCount); err != nil {
-		fail("%v", err)
+	recoCount := 0
+	for _, s := range sugs {
+		if s.ItemID == iid {
+			recoCount++
+		}
 	}
 
 	limitStr := "unknown"

@@ -428,28 +428,17 @@ func (g *importGate) changed(paths ...string) bool {
 	return dirty
 }
 
-// liveRemaining resolves real remaining gold/slots from GE offers currently
-// open in the RuneLite plugin's own offer history, re-importing that
-// history first. journalPath empty uses cfg.JournalPath. A non-nil gate
-// skips the re-import when neither plugin file has changed since that
-// gate's last call; pass nil from one-shot paths that must always import.
-// A non-nil borrowed journal is used without closing it; one-shot callers
-// pass nil and this function owns a journal for the duration of the lookup.
-func liveRemaining(cfg *config.Config, journalPath, livePath, backupPath string, gate *importGate, borrowed *journal.Journal) (int64, int, liveSummary, error) {
-	jp := journalPath
-	if jp == "" {
-		jp = cfg.JournalPath
-	}
-	j := borrowed
-	if j == nil {
-		var err error
-		j, err = journal.Open(jp)
-		if err != nil {
-			return 0, 0, liveSummary{}, err
-		}
-		defer j.Close()
-	}
-	st := offers.NewOfferStore(j)
+// liveRemaining resolves ONE Account's real remaining gold/slots from the GE
+// offers currently open in the RuneLite plugin's own offer history,
+// re-importing that history first. A non-nil gate skips the re-import when
+// neither plugin file has changed since that gate's last call; pass nil from
+// one-shot paths that must always import.
+//
+// borrowed is the caller's already-scoped repository and is never closed
+// here: every command that reaches this point has already validated its
+// owner, so there is no path that could open a journal and pick one.
+func liveRemaining(cfg *config.Config, livePath, backupPath string, gate *importGate, borrowed *journal.UserJournal) (int64, int, liveSummary, error) {
+	st := offers.NewOfferStore(borrowed)
 
 	if gate.changed(livePath, backupPath) {
 		if _, err := offers.ImportOffers(st, livePath, backupPath, nil); err != nil {

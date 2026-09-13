@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/estimators"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
@@ -179,9 +180,24 @@ type Tick struct {
 	ItemIDs []int64
 }
 
-// LoadTicks reads the journaled candidate sets: every run at or above
-// minSemantics carrying at least minCandidates suggestions, ascending by
-// timestamp.
+// LoadTicks reads one Account's journaled candidate sets: one Tick per
+// scoring MOMENT, carrying every item any run at or above minSemantics
+// scored at that moment, ascending by timestamp.
+//
+// A tick is a moment and not a run because several runs legitimately share
+// one created_at_ms: `flip web`'s scheduler scores each trade-horizon tier
+// off ONE snapshot and journals all of them at that single instant (see
+// internal/tradelog/web's RunPipelineTick). The old schema could not say
+// that -- run ids were unix seconds, so each tier had to be nudged to its
+// own second -- and the rest of this package still assumes what that nudge
+// faked: panel.ByTick and validate both key candidates by Tick.RunTS, so
+// two ticks at one timestamp would double-count every item the tiers share
+// and would order nondeterministically against each other. Unioning them
+// here keeps one moment one tick, and makes the returned order total.
+//
+// userID is required. The panel harness compares scoring changes against a
+// record of what was actually scored, and two Accounts' shortlists are two
+// different records -- pooling them would measure nobody's strategy.
 //
 // The journal supplies ONLY the (run, item) pairs. Its stored p_buy/p_sell
 // columns are deliberately not read — see the package doc comment.
@@ -203,23 +219,31 @@ type Tick struct {
 // effect: it moved a window-3 control result by 9% between two builds an
 // hour apart. Any number meant to be compared against another must come from
 // a panel built with the same cap.
-func LoadTicks(cfg *config.Config, minSemantics int64, minCandidates int, outcomeSpanH float64, endTS int64) ([]Tick, error) {
+func LoadTicks(cfg *config.Config, userID auth.UserID, minSemantics int64, minCandidates int, outcomeSpanH float64, endTS int64) ([]Tick, error) {
 	j, err := journal.Open(cfg.JournalPath)
 	if err != nil {
 		return nil, err
 	}
 	defer j.Close()
-
-	runs, err := j.AllRuns()
+	u, err := j.ForUser(userID)
 	if err != nil {
 		return nil, err
 	}
+
+	runs, err := u.AllRuns()
+	if err != nil {
+		return nil, err
+	}
+	// A run's identity says nothing about when it happened, so semantics
+	// and the tick's own timestamp are both read off the run row.
 	sem := make(map[int64]int64, len(runs))
+	tickTS := make(map[int64]int64, len(runs))
 	for _, r := range runs {
 		sem[r.RunID] = r.Semantics
+		tickTS[r.RunID] = r.CreatedAtMs / 1000
 	}
 
-	sugs, err := j.LoadSuggestions(nil, nil)
+	sugs, err := u.LoadSuggestions(nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -227,22 +251,36 @@ func LoadTicks(cfg *config.Config, minSemantics int64, minCandidates int, outcom
 	if endTS > 0 {
 		cutoff = endTS - int64(outcomeSpanH*3600)
 	}
-	byRun := map[int64][]int64{}
+	// Keyed by the moment, not the run, and a SET rather than a slice: two
+	// tiers of one tick overlap heavily, and the same item scored twice at
+	// one instant is one candidate, not two.
+	byTickTS := map[int64]map[int64]struct{}{}
 	for _, s := range sugs {
-		if sem[s.RunID] < minSemantics || s.RunID > cutoff {
+		if sem[s.RunID] < minSemantics || tickTS[s.RunID] > cutoff {
 			continue
 		}
-		byRun[s.RunID] = append(byRun[s.RunID], s.ItemID)
+		ts := tickTS[s.RunID]
+		ids, ok := byTickTS[ts]
+		if !ok {
+			ids = map[int64]struct{}{}
+			byTickTS[ts] = ids
+		}
+		ids[s.ItemID] = struct{}{}
 	}
 
-	out := make([]Tick, 0, len(byRun))
-	for runTS, ids := range byRun {
-		if len(ids) < minCandidates {
+	out := make([]Tick, 0, len(byTickTS))
+	for ts, idSet := range byTickTS {
+		if len(idSet) < minCandidates {
 			continue
 		}
+		ids := make([]int64, 0, len(idSet))
+		for id := range idSet {
+			ids = append(ids, id)
+		}
 		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-		out = append(out, Tick{RunTS: runTS, ItemIDs: ids})
+		out = append(out, Tick{RunTS: ts, ItemIDs: ids})
 	}
+	// Total, because RunTS is now unique across the returned ticks.
 	sort.Slice(out, func(i, j int) bool { return out[i].RunTS < out[j].RunTS })
 	return out, nil
 }

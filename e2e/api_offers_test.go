@@ -156,13 +156,15 @@ func TestOfferObservationsBatch(t *testing.T) {
 	if count != 3 {
 		t.Errorf("observation rows=%d after whole-batch retry, want 3", count)
 	}
-	var qty, spent, importedAt int64
-	if err := db.QueryRow(`SELECT qty_filled, spent, imported_at FROM ge_offer_observations
-		WHERE event_id='buy-partial'`).Scan(&qty, &spent, &importedAt); err != nil {
+	var qty, spent, importedAtMs int64
+	if err := db.QueryRow(`SELECT qty_filled, spent, imported_at_ms FROM ge_offer_observations
+		WHERE event_id='buy-partial'`).Scan(&qty, &spent, &importedAtMs); err != nil {
 		t.Fatalf("read buy-partial: %v", err)
 	}
-	if qty != 25 || spent != 3500 || importedAt != 1787273002 {
-		t.Errorf("buy-partial row=(qty=%d spent=%d imported=%d)", qty, spent, importedAt)
+	// Import time is an explicit millisecond column now, stamped from the
+	// server's clock (FLIP_NOW=1787273002.0 in this test's environment).
+	if qty != 25 || spent != 3500 || importedAtMs != 1787273002_000 {
+		t.Errorf("buy-partial row=(qty=%d spent=%d imported_at_ms=%d)", qty, spent, importedAtMs)
 	}
 
 	status, body, err := srv.GetJSON("/api/offers")

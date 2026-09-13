@@ -51,9 +51,11 @@ type Hooks interface {
 	// LiveRemaining resolves the operator's real, current remaining
 	// gold/slots from GE offers currently open (per the RuneLite plugin's
 	// own offer history), re-importing that history first so the answer
-	// reflects the client's live state, not a stale snapshot. j is the
-	// server-owned journal pool; implementations must borrow, not close, it.
-	LiveRemaining(ctx context.Context, j *journal.Journal) (remainingGold int64, remainingSlots int, summary LiveRemainingSummary, err error)
+	// reflects the client's live state, not a stale snapshot. u is the
+	// server-owned journal pool already scoped to the Account being served;
+	// implementations must borrow, not close, it, and must not reach past
+	// it for another owner's Portfolio.
+	LiveRemaining(ctx context.Context, u *journal.UserJournal) (remainingGold int64, remainingSlots int, summary LiveRemainingSummary, err error)
 
 	// EvaluateItem resolves an item by name-or-id query string and runs
 	// the SAME Evaluate() path `flip explain`/`flip run` use, so
@@ -364,31 +366,48 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 		}
 		passedByTier[tier] = passed
 	}
-	tickTS := int64(clock.Now())
 	generatedAt := clock.Now()
+	tickMS := int64(generatedAt * 1000)
 	openOffers := summary.OpenOffers
 
-	// One `runs` row per tier, at run_id = tickTS + tierIndex. `suggestions`
-	// is PRIMARY KEY (run_id, item_id) WITHOUT ROWID, so several tiers under
-	// one run_id would COLLIDE on the primary key -- and SQLite cannot alter
-	// a primary key, while internal/journal's stated migration invariant is
-	// additive ADD COLUMN only. Nudging the id by the tier's index costs at
-	// most a few seconds against hour-scale grading readiness and needs no
-	// schema change at all; `grade` reads horizon_hours/sell_window_hours
-	// per SUGGESTION row, so it separates the tiers without ever being told
-	// about them. See plans/done/2026_08_29-trade-horizon-tiers.md, section 4.
-	runIDByTier := make(map[int]int64, len(tiers))
-	for i, tier := range tiers {
-		runIDByTier[tier] = tickTS + int64(i)
+	// One `runs` row per tier, and every one of them at the SAME
+	// created_at_ms -- this tick's moment. That used to be impossible: run
+	// ids were unix seconds and doubled as the primary key, so four tiers
+	// scored off one snapshot had to be nudged to four different seconds to
+	// avoid colliding, which made their stored "time" a small lie. Database-
+	// allocated identity separates them now, so the tick can record what
+	// actually happened: one snapshot, four scorings, one timestamp.
+	//
+	// Journaling therefore happens BEFORE publication, because the id a
+	// caller is handed is the one the database chose. A tier whose journal
+	// write fails still publishes, with a nil run id (see journalScoreRun),
+	// so the operator's shortlist is still never held up by, or lost to, a
+	// journal failure.
+	//
+	// The staleness guard is checked twice around that write, and neither
+	// check holds mu across it (RecordRun is a SQLite write, and mu must
+	// never guard a slow call -- see the Server doc comment). The first
+	// check is what keeps a tick that was overtaken during its own fetch --
+	// the case this race actually takes -- from journaling an evaluated set
+	// nobody will trade from. A tick overtaken during the write itself does
+	// leave its rows behind; they are a true record of scores it really
+	// computed, and the alternative is holding the lock across a write.
+	s.mu.Lock()
+	superseded := s.tickGen != startGen
+	s.mu.Unlock()
+	if superseded {
+		return nil
+	}
+
+	runIDByTier := make(map[int]*int64, len(tiers))
+	for _, tier := range tiers {
+		runIDByTier[tier] = s.journalScoreRun(j, tickMS, tier, passedByTier[tier])
 	}
 
 	s.mu.Lock()
 	if s.tickGen != startGen {
-		// A newer tick started while this one was fetching; its evaluated
-		// set supersedes ours, so don't publish stale scores over it -- and,
-		// by the same logic, don't journal it either: journalScoreRun below
-		// only ever runs for a tick that actually reaches publication, so a
-		// superseded tick's evaluated set never reaches journal.db at all.
+		// A newer tick started while this one was journaling; its evaluated
+		// set supersedes ours, so don't publish stale scores over it.
 		s.mu.Unlock()
 		return nil
 	}
@@ -397,37 +416,20 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 	s.liveShortlistPicks = passedByTier
 	s.liveShortlists = make(map[int]liveShortlistState, len(tiers))
 	for _, tier := range tiers {
-		runID := runIDByTier[tier]
 		s.liveShortlists[tier] = liveShortlistState{
-			RunID: &runID, GeneratedAt: &generatedAt, Items: itemsByTier[tier],
+			RunID: runIDByTier[tier], GeneratedAt: &generatedAt, Items: itemsByTier[tier],
 			RemainingGold: &remainingGold, RemainingSlots: &remainingSlots, OpenOffers: &openOffers,
 		}
 	}
 	s.mu.Unlock()
-
-	// Journal AFTER publishing and with mu already released: RecordRun is a
-	// SQLite write, and mu must never guard a slow call (see the Server doc
-	// comment). Publishing first means the operator's shortlist is never
-	// held up by, or lost to, a journal failure -- see journalScoreRun's own
-	// doc comment for why a failure here is logged and swallowed rather than
-	// surfaced.
-	//
-	// The server's journal handle serves every tier. RecordRun still wraps
-	// each tier's rows in its own transaction, so per-tier atomicity and
-	// per-tier error reporting are unchanged.
-	if len(tiers) > 0 {
-		for _, tier := range tiers {
-			s.journalScoreRun(j, runIDByTier[tier], tier, passedByTier[tier])
-		}
-	}
 	return nil
 }
 
 // journalScoreRun records this tick's SCORE -- not the size any particular
-// caller's allocation would give it -- as one journal.db `runs` row (keyed
-// by runID, the SAME id RunPipelineTick just published as
-// s.liveShortlist.RunID) plus one `suggestions` row per item in passed
-// (every item that cleared every evaluate() gate this tick).
+// caller's allocation would give it -- as one journal.db `runs` row plus one
+// `suggestions` row per item in passed (every item that cleared every
+// evaluate() gate this tick). The allocated run id is what RunPipelineTick
+// then publishes as s.liveShortlist.RunID.
 //
 // This deliberately runs BEFORE allocation ever touches the evaluated set.
 // evaluate.AllocateLive sizes qty against ONE caller's remaining gold/slots,
@@ -444,14 +446,20 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 // against.
 //
 // Callers must invoke this with mu already released -- RecordRun is a
-// SQLite write, and mu never guards a slow call in this
-// package. A failure here is logged and swallowed: by the time this runs,
-// RunPipelineTick has already published the shortlist the operator trades
-// from, so a lost journal row costs the improvement loop one data point,
-// never the operator's own advice.
-func (s *Server) journalScoreRun(j *journal.Journal, runID int64, tier int, passed []evaluate.Pick) {
+// SQLite write, and mu never guards a slow call in this package.
+//
+// It RETURNS the run id the database allocated, because under the owned
+// schema a run's identity is not something a caller can compute. That
+// inverts the old order: the tick used to publish a clock-derived id and
+// journal it afterwards. A failure here is still logged and swallowed, and
+// the tick still publishes -- with a nil run id, which the shortlist shape
+// already allows (it is nil before the first tick) and which the plugin
+// already treats as "no decisions to report against yet". A lost journal
+// row costs the improvement loop one data point, never the operator's own
+// advice.
+func (s *Server) journalScoreRun(u *journal.UserJournal, createdAtMs int64, tier int, passed []evaluate.Pick) *int64 {
 	if len(passed) == 0 {
-		return
+		return nil
 	}
 	// The run's config_json must record the tier these rows were priced
 	// under, not the server's default tier -- `flip grade` reads
@@ -460,8 +468,8 @@ func (s *Server) journalScoreRun(j *journal.Journal, runID int64, tier int, pass
 	// window.
 	tierCfg, err := s.cfg.TierConfig(tier)
 	if err != nil {
-		s.logger.Printf("flip web: journal scheduler tick run_id=%d: %v", runID, err)
-		return
+		s.logger.Printf("flip web: journal scheduler tick tier=%d: %v", tier, err)
+		return nil
 	}
 	rows := make([]journal.Suggestion, 0, len(passed))
 	for _, p := range passed {
@@ -491,12 +499,25 @@ func (s *Server) journalScoreRun(j *journal.Journal, runID int64, tier int, pass
 		})
 	}
 	if len(rows) == 0 {
-		return
+		return nil
 	}
 
-	if err := j.RecordRun(runID, s.gitSHA, s.semantics, config.ToJSONMap(tierCfg), rows); err != nil {
-		s.logger.Printf("flip web: journal scheduler tick run_id=%d: %v", runID, err)
+	runID, err := u.RecordRun(journal.RunRecord{
+		CreatedAtMs: createdAtMs,
+		// The scheduler scores from a snapshot it took itself, and here the
+		// request time and that snapshot are the same moment -- so both
+		// stamps are real, rather than one being inferred from the other.
+		ScoreGeneratedAtMs: &createdAtMs,
+		Source:             journal.SourceRecommendation,
+		GitSHA:             s.gitSHA,
+		Semantics:          s.semantics,
+		Config:             config.ToJSONMap(tierCfg),
+	}, rows)
+	if err != nil {
+		s.logger.Printf("flip web: journal scheduler tick tier=%d: %v", tier, err)
+		return nil
 	}
+	return &runID
 }
 
 // -- GET /api/quote/{item_id} -----------------------------------------------
