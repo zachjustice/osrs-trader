@@ -1,0 +1,397 @@
+package e2e
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/zachjustice/osrs-trader/e2e/harness"
+)
+
+func TestAccountsMigrateOwnerDryRunPreviewsCompleteConversionWithoutWriting(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	harness.SeedV7Journal(t, w.JournalPath())
+	backup := w.Path("recovery", "journal-before-owner.db")
+	if err := os.MkdirAll(filepath.Dir(backup), 0o700); err != nil {
+		t.Fatalf("mkdir recovery directory: %v", err)
+	}
+	report := backup + ".conversion-report.json"
+	before := snapshotDirectory(t, w.Dir)
+
+	res := w.RunRaw(t, "", 0, "accounts", "migrate-owner",
+		"--user", harness.V7OwnerID, "--backup", backup, "--dry-run")
+	if res.ExitCode != 0 {
+		t.Fatalf("dry-run exit=%d, want 0\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	for _, want := range []string{
+		"Ownership migration preflight: READY",
+		"source schema: version 7 (supported proof-of-concept)",
+		"target schema: version 8 (Account-owned)",
+		"selected Account: " + harness.V7OwnerID + " (pending, admin)",
+		"backup: " + backup,
+		"report: " + report,
+		"integrity_check: ok",
+		"foreign_key_check: ok",
+		"target-schema simulation: passed",
+		"plugin_devices: source=0 target=0",
+		"runs: source=2 target=2",
+		"suggestions: source=2 target=2",
+		"decisions: source=2 target=2",
+		"created_at_ms=1750000000000",
+		"score_generated_at_ms=unknown evidence=none",
+		"legacy Offer/observation imported_at: seconds -> milliseconds",
+		"Offer/observation/Decision event timestamps: milliseconds retained exactly",
+		"dry-run made no files; execution revalidates the source and every destination condition",
+	} {
+		if !strings.Contains(res.Stdout, want) {
+			t.Errorf("stdout missing %q:\n%s", want, res.Stdout)
+		}
+	}
+	if strings.Contains(res.Stdout, "operator@example.com") || strings.Contains(res.Stdout, "argon2id") {
+		t.Fatalf("dry-run disclosed personal or credential data:\n%s", res.Stdout)
+	}
+	if _, err := os.Stat(backup); !os.IsNotExist(err) {
+		t.Fatalf("backup artifact exists after dry-run: %v", err)
+	}
+	if _, err := os.Stat(report); !os.IsNotExist(err) {
+		t.Fatalf("report artifact exists after dry-run: %v", err)
+	}
+	if after := snapshotDirectory(t, w.Dir); after != before {
+		t.Fatalf("dry-run changed the source filesystem\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+func TestAccountsMigrateOwnerDryRunRejectsInvalidOwnerWithoutWriting(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"missing", nil, "--user is required"},
+		{"malformed", []string{"--user", "not-an-account"}, "not a valid Account UUID"},
+		{"nonexistent", []string{"--user", "99999999-9999-4999-8999-999999999999"}, "selected Account does not exist"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := harness.NewWorkdir(t)
+			harness.SeedV7Journal(t, w.JournalPath())
+			backup := w.Path("backup.db")
+			before := snapshotDirectory(t, w.Dir)
+			args := append([]string{"accounts", "migrate-owner"}, tc.args...)
+			args = append(args, "--backup", backup, "--dry-run")
+			res := w.RunRaw(t, "", 0, args...)
+			if res.ExitCode == 0 {
+				t.Fatalf("expected failure\nstdout:\n%s", res.Stdout)
+			}
+			if !strings.Contains(res.Stdout+res.Stderr, tc.want) {
+				t.Fatalf("output missing %q\nstdout:\n%s\nstderr:\n%s", tc.want, res.Stdout, res.Stderr)
+			}
+			if after := snapshotDirectory(t, w.Dir); after != before {
+				t.Fatalf("invalid owner changed filesystem\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+		})
+	}
+}
+
+func TestAccountsMigrateOwnerDryRunRejectsUnsupportedAndMalformedSources(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		seed func(*testing.T, *harness.Workdir)
+		want string
+	}{
+		{
+			name: "older source",
+			seed: func(t *testing.T, w *harness.Workdir) { harness.SeedV6Journal(t, w.JournalPath()) },
+			want: "accepts version 7 only",
+		},
+		{
+			name: "newer source",
+			seed: func(t *testing.T, w *harness.Workdir) {
+				harness.SeedV7Journal(t, w.JournalPath())
+				db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+				if _, err := db.Exec("PRAGMA user_version = 99"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "newer than this binary supports",
+		},
+		{
+			name: "already owned source",
+			seed: func(t *testing.T, w *harness.Workdir) { w.SeedDefaultOwner(t) },
+			want: "already Account-owned",
+		},
+		{
+			name: "version lies about shape",
+			seed: func(t *testing.T, w *harness.Workdir) {
+				harness.SeedV7Journal(t, w.JournalPath())
+				db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+				if _, err := db.Exec("CREATE TABLE unexpected_personal_facts (secret TEXT)"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "unsupported table set",
+		},
+		{
+			name: "version lacks required constraint shape",
+			seed: func(t *testing.T, w *harness.Workdir) {
+				harness.SeedV7Journal(t, w.JournalPath())
+				db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+				if _, err := db.Exec("DROP INDEX security_events_time"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "required version-7 index is missing",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := harness.NewWorkdir(t)
+			tc.seed(t, w)
+			before := snapshotDirectory(t, w.Dir)
+			res := w.RunRaw(t, "", 0, "accounts", "migrate-owner", "--user", harness.V7OwnerID,
+				"--backup", w.Path("backup.db"), "--dry-run")
+			if res.ExitCode == 0 || !strings.Contains(res.Stdout+res.Stderr, tc.want) {
+				t.Fatalf("want blocked output containing %q\nexit=%d\nstdout:\n%s\nstderr:\n%s", tc.want, res.ExitCode, res.Stdout, res.Stderr)
+			}
+			if after := snapshotDirectory(t, w.Dir); after != before {
+				t.Fatalf("unsupported source changed filesystem\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+		})
+	}
+}
+
+func TestAccountsMigrateOwnerDryRunReportsSafeRecordBlockers(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	harness.SeedV7Journal(t, w.JournalPath())
+	db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+	if _, err := db.Exec("PRAGMA foreign_keys = OFF"); err != nil {
+		t.Fatal(err)
+	}
+	statements := []string{
+		`INSERT INTO suggestions (run_id,item_id,name,buy_price,sell_price,qty,net_unit,e_profit,p_buy,p_sell,q,horizon_hours)
+		 VALUES (999,999,'PRIVATE ITEM NAME',1,2,1,1,1,0.5,0.5,0.5,1)`,
+		`INSERT INTO suggestions (run_id,item_id,name,buy_price,sell_price,qty,net_unit,e_profit,p_buy,p_sell,q,horizon_hours)
+		 VALUES (1750000000,998,'PRIVATE PROBABILITY ITEM',1,2,1,1,1,1.5,0.5,0.5,1)`,
+		`INSERT INTO decisions (decided_at,run_id,item_id,action,buy,sell,qty,net_unit,offer_uuid,decision_id)
+		 VALUES (1,999,999,'accept',1,2,1,1,'missing-decision-offer','33333333-3333-4333-8333-333333333333')`,
+		`INSERT INTO ge_offers (uuid,item_id,item_name,is_buy,price,qty_filled,qty_total,state,imported_at)
+		 VALUES ('negative-price',999,'PRIVATE NEGATIVE ITEM',1,-1,0,1,'BUYING',1)`,
+		`INSERT INTO ge_offer_observations (event_id,offer_uuid,offer_seq,observed_at_ms,qty_filled,state,kind,imported_at)
+		 VALUES ('orphan-observation','missing-observation-offer',0,1,0,'BUYING','snapshot',1)`,
+		`INSERT INTO flip_overrides (uuid,override,updated_at) VALUES ('orphan-override','not_flip',1)`,
+		`INSERT INTO notified_fills (uuid,notified_at) VALUES ('orphan-notification',1)`,
+		`INSERT INTO decisions (decided_at,run_id,item_id,action,buy,sell,qty,net_unit,decision_id)
+		 VALUES (1,1750000000,999,'accept',1,2,1,1,'malformed-unique-id')`,
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("seed blocking row: %v", err)
+		}
+	}
+	before := snapshotDirectory(t, w.Dir)
+	res := w.RunRaw(t, "", 0, "accounts", "migrate-owner", "--user", harness.V7OwnerID,
+		"--backup", w.Path("backup.db"), "--dry-run")
+	if res.ExitCode == 0 {
+		t.Fatalf("expected blockers\nstdout:\n%s", res.Stdout)
+	}
+	for _, want := range []string{
+		"table=suggestions key=(run_id=999,item_id=999) reason=missing run parent",
+		"table=decisions key=rowid=3 reason=missing run parent",
+		"table=decisions key=rowid=3 reason=Decision-to-Offer link has no Offer parent",
+		"table=ge_offer_observations key=orphan-observation reason=missing Offer parent",
+		"table=flip_overrides key=orphan-override reason=missing Offer parent",
+		"table=notified_fills key=orphan-notification reason=missing Offer parent",
+		"table=ge_offers key=negative-price reason=price violates target nonnegative constraint",
+		"table=suggestions key=(run_id=1750000000,item_id=998) reason=does not satisfy actual target schema: CHECK constraint failed: p_buy BETWEEN 0 AND 1",
+		"unique nonmissing decision_id is not a valid hyphenated UUID",
+		"repair workflow: export the identified rows, repair only a copy",
+	} {
+		if !strings.Contains(res.Stdout, want) {
+			t.Errorf("stdout missing %q:\n%s", want, res.Stdout)
+		}
+	}
+	if strings.Contains(res.Stdout, "PRIVATE") {
+		t.Fatalf("diagnostic leaked unrestricted personal field values:\n%s", res.Stdout)
+	}
+	if after := snapshotDirectory(t, w.Dir); after != before {
+		t.Fatalf("blocked dry-run changed filesystem\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+func TestAccountsMigrateOwnerDryRunRejectsDestinationAliasAndUnavailableLocation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		backup func(*harness.Workdir) string
+		setup  func(*testing.T, string)
+		want   string
+	}{
+		{"source alias", func(w *harness.Workdir) string { return w.JournalPath() }, nil, "destination aliases the source journal"},
+		{"unavailable parent", func(w *harness.Workdir) string { return w.Path("missing", "backup.db") }, nil, "parent directory is unavailable"},
+		{"existing report", func(w *harness.Workdir) string { return w.Path("backup.db") }, func(t *testing.T, backup string) {
+			if err := os.WriteFile(backup+".conversion-report.json", []byte("existing"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "destination already exists"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := harness.NewWorkdir(t)
+			harness.SeedV7Journal(t, w.JournalPath())
+			backup := tc.backup(w)
+			if tc.setup != nil {
+				tc.setup(t, backup)
+			}
+			before := snapshotDirectory(t, w.Dir)
+			res := w.RunRaw(t, "", 0, "accounts", "migrate-owner", "--user", harness.V7OwnerID,
+				"--backup", backup, "--dry-run")
+			if res.ExitCode == 0 || !strings.Contains(res.Stdout+res.Stderr, tc.want) {
+				t.Fatalf("want %q\nexit=%d\nstdout:\n%s\nstderr:\n%s", tc.want, res.ExitCode, res.Stdout, res.Stderr)
+			}
+			if after := snapshotDirectory(t, w.Dir); after != before {
+				t.Fatalf("destination refusal changed filesystem\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+		})
+	}
+}
+
+func TestAccountsMigrateOwnerDryRunDoesNotCreateAMissingSource(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	before := snapshotDirectory(t, w.Dir)
+	res := w.RunRaw(t, "", 0, "accounts", "migrate-owner", "--user", harness.V7OwnerID,
+		"--backup", w.Path("backup.db"), "--dry-run")
+	if res.ExitCode == 0 || !strings.Contains(res.Stderr, "source journal does not exist") {
+		t.Fatalf("missing source response\nexit=%d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if after := snapshotDirectory(t, w.Dir); after != before {
+		t.Fatalf("missing-source preflight created a file\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+func TestAccountsMigrateOwnerDryRunPlansEveryDuplicateAndMissingDecisionID(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	harness.SeedV7Journal(t, w.JournalPath())
+	db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+	duplicate := "44444444-4444-4444-8444-444444444444"
+	for i := 0; i < 2; i++ {
+		if _, err := db.Exec(`INSERT INTO decisions
+			(decided_at,run_id,item_id,action,buy,sell,qty,net_unit,decision_id)
+			VALUES (?,?,?,?,?,?,?,?,?)`, 1750000060000+int64(i), 1750000000, 600+i,
+			"skip", 1, 2, 1, 1.0, duplicate); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := snapshotDirectory(t, w.Dir)
+	res := w.RunRaw(t, "", 0, "accounts", "migrate-owner", "--user", harness.V7OwnerID,
+		"--backup", w.Path("backup.db"), "--dry-run")
+	if res.ExitCode != 0 {
+		t.Fatalf("duplicate and missing ids should be remappable\nstdout:\n%s\nstderr:\n%s", res.Stdout, res.Stderr)
+	}
+	if got := strings.Count(res.Stdout, "reason=duplicate"); got != 2 {
+		t.Errorf("duplicate remaps=%d, want 2 (every row in the group)\n%s", got, res.Stdout)
+	}
+	if got := strings.Count(res.Stdout, "reason=missing"); got != 1 {
+		t.Errorf("missing remaps=%d, want 1\n%s", got, res.Stdout)
+	}
+	if got := strings.Count(res.Stdout, "new_id="); got != 3 {
+		t.Errorf("fresh UUID plans=%d, want 3\n%s", got, res.Stdout)
+	}
+	if after := snapshotDirectory(t, w.Dir); after != before {
+		t.Fatal("Decision ID planning changed the source or created an artifact")
+	}
+}
+
+func TestAccountsMigrateOwnerDryRunRecoversOnlyIndependentlyProvenScoreTimes(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	harness.SeedV7Journal(t, w.JournalPath())
+	db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+	for _, table := range []string{"suggestions", "decisions", "ge_offer_observations", "flip_overrides", "notified_fills", "ge_offers", "runs"} {
+		if _, err := db.Exec(`DELETE FROM "` + table + `"`); err != nil {
+			t.Fatalf("clear %s: %v", table, err)
+		}
+	}
+	configs := []struct {
+		runID   int64
+		horizon float64
+	}{
+		{1800000000, 0.25}, // complete scheduler tick, tier index 0
+		{1800000001, 0.5},  // complete scheduler tick, tier index 1
+		{1900000001, 0.5},  // looks offset, but its tier-0 sibling is absent
+	}
+	for _, row := range configs {
+		config := fmt.Sprintf(`{"trade_horizon_minutes":[30,60],"default_trade_horizon_minutes":30,"horizon_hours":%g,"sell_window_hours":%g,"available_gold":5000000}`, row.horizon, row.horizon)
+		if _, err := db.Exec(`INSERT INTO runs (run_id,git_sha,semantics,config_json) VALUES (?,?,14,?)`, row.runID, "score-fixture", config); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res := w.RunRaw(t, "", 0, "accounts", "migrate-owner", "--user", harness.V7OwnerID,
+		"--backup", w.Path("backup.db"), "--dry-run")
+	if res.ExitCode != 0 {
+		t.Fatalf("score-time fixture should be valid\nstdout:\n%s\nstderr:\n%s", res.Stdout, res.Stderr)
+	}
+	for _, want := range []string{
+		"old_run_id=1800000000 new_run_id=1 created_at_ms=1800000000000 score_generated_at_ms=1800000000000 evidence=established_tick_tier_group",
+		"old_run_id=1800000001 new_run_id=2 created_at_ms=1800000001000 score_generated_at_ms=1800000000000 evidence=established_tick_tier_group",
+		"old_run_id=1900000001 new_run_id=3 created_at_ms=1900000001000 score_generated_at_ms=unknown evidence=none",
+	} {
+		if !strings.Contains(res.Stdout, want) {
+			t.Errorf("stdout missing %q:\n%s", want, res.Stdout)
+		}
+	}
+}
+
+func TestAccountsMigrateOwnerDryRunBlocksTimestampOverflow(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	harness.SeedV7Journal(t, w.JournalPath())
+	db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+	const overflowingSeconds = int64(9223372036854776)
+	if _, err := db.Exec(`INSERT INTO runs (run_id,git_sha,semantics,config_json) VALUES (?,'overflow',14,'{}')`, overflowingSeconds); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO ge_offers (uuid,item_id,item_name,is_buy,price,qty_filled,qty_total,state,imported_at)
+		VALUES ('overflow-offer',1,'PRIVATE',1,1,0,1,'BUYING',?)`, overflowingSeconds); err != nil {
+		t.Fatal(err)
+	}
+	res := w.RunRaw(t, "", 0, "accounts", "migrate-owner", "--user", harness.V7OwnerID,
+		"--backup", w.Path("backup.db"), "--dry-run")
+	if res.ExitCode == 0 {
+		t.Fatal("timestamp overflow was accepted")
+	}
+	for _, want := range []string{
+		"run_id cannot be converted to created_at_ms without overflow",
+		"imported_at cannot be converted from seconds to milliseconds",
+	} {
+		if !strings.Contains(res.Stdout, want) {
+			t.Errorf("stdout missing %q:\n%s", want, res.Stdout)
+		}
+	}
+}
+
+func snapshotDirectory(t *testing.T, root string) string {
+	t.Helper()
+	var lines []string
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			lines = append(lines, rel+"/")
+			return nil
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		lines = append(lines, fmt.Sprintf("%s %x", rel, sha256.Sum256(body)))
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("snapshot %s: %v", root, err)
+	}
+	sort.Strings(lines)
+	return strings.Join(lines, "\n")
+}
