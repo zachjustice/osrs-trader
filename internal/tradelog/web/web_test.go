@@ -76,9 +76,14 @@ func seedAccount(t *testing.T, journalPath string, userID auth.UserID) {
 		return
 	}
 	defer j.Close()
+	// The email is derived from the id rather than fixed: it is unique in
+	// the schema, so a fixed one would silently seed only the FIRST account
+	// a test asks for -- and a test about two Portfolios would then fail on
+	// a foreign key rather than on what it meant to assert.
+	email := string(userID) + "@example.com"
 	if _, err := j.DB().Exec(
 		`INSERT OR IGNORE INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		 VALUES (?, 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1)`, string(userID),
+		 VALUES (?, ?, ?, 'Owner', 'active', 'user', 1, 1)`, string(userID), email, email,
 	); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}

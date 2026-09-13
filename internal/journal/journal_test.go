@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -114,6 +115,49 @@ func TestForUserCarriesItsOwner(t *testing.T) {
 	u := newTestAccount(t, j, "u1")
 	if u.UserID() != auth.UserID("u1") {
 		t.Errorf("UserID() = %q, want u1", u.UserID())
+	}
+}
+
+// TestScopedRepositoryExposesNoRawPool guards the property that makes "there
+// is no unscoped query to write" true rather than merely intended.
+//
+// UserJournal is what handlers and commands hold to reach PERSONAL rows. If
+// it ever hands one of them the connection pool, every guarantee in this
+// package's doc comment becomes a convention: the caller can write whatever
+// SQL it likes, against whatever owner it likes, and nothing in the type
+// system notices. The one package that genuinely needs the pool
+// (internal/tradelog/offers, which composes its own SQL over the offer
+// tables) takes it through journal.Borrow -- a named seam, greppable in
+// full, rather than a method every caller of every personal API can reach.
+//
+// What this does NOT claim: Journal.DB() still exists and still returns the
+// unscoped pool, because the identity tables (users, credentials, bootstrap
+// state) have no Account to scope by and internal/accounts is built on it.
+// The property guarded here is narrower and is the one that matters for
+// ownership: the handle you get by NAMING an Account gives you typed records
+// and nothing else.
+//
+// A method on UserJournal returning *sql.DB, *sql.Tx, *sql.Conn or *sql.Stmt
+// fails this test. That is the intended outcome: put it on Borrowed instead.
+// A method that smuggles the pool inside some other struct would slip past,
+// which is the limit of a reflection guard -- it catches the accident, not
+// somebody determined to work around it.
+func TestScopedRepositoryExposesNoRawPool(t *testing.T) {
+	raw := map[reflect.Type]bool{
+		reflect.TypeOf((*sql.DB)(nil)):   true,
+		reflect.TypeOf((*sql.Tx)(nil)):   true,
+		reflect.TypeOf((*sql.Conn)(nil)): true,
+		reflect.TypeOf((*sql.Stmt)(nil)): true,
+	}
+	repo := reflect.TypeOf((*UserJournal)(nil))
+	for i := 0; i < repo.NumMethod(); i++ {
+		m := repo.Method(i)
+		for out := 0; out < m.Type.NumOut(); out++ {
+			if raw[m.Type.Out(out)] {
+				t.Errorf("UserJournal.%s returns %s: the scoped repository must not hand out raw database access (see journal.Borrow)",
+					m.Name, m.Type.Out(out))
+			}
+		}
 	}
 }
 
@@ -713,6 +757,74 @@ func TestDeletingAnAccountRemovesItsRecordAndNobodyElses(t *testing.T) {
 	}
 	if len(bobRuns) != 1 || bobRuns[0].RunID != bobRun {
 		t.Errorf("bob's record did not survive another account's deletion: %+v", bobRuns)
+	}
+}
+
+// TestDeletingAnOfferTakesOnlyItsOwnersDependentRows pins the other
+// lifecycle the ownership keys install, one level down from the account.
+//
+// An offer's observations, override and notification row hang off it by a
+// COMPOSITE key, so "delete this offer's dependents" and "leave that
+// operator's identically-named offer alone" are the same statement: there
+// is no ge_offers(uuid) key for a cascade to follow across the boundary.
+// The two Accounts here hold the same uuid with a full set of dependents
+// each, which is the only arrangement in which a cascade could get it wrong.
+func TestDeletingAnOfferTakesOnlyItsOwnersDependentRows(t *testing.T) {
+	j := newTestJournal(t)
+	newTestAccount(t, j, "alice")
+	newTestAccount(t, j, "bob")
+
+	for _, owner := range []string{"alice", "bob"} {
+		seedOffer(t, j, owner, "shared-uuid")
+		if _, err := j.db.Exec(
+			`INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq, observed_at_ms,
+			                                    qty_filled, state, kind, imported_at_ms)
+			 VALUES (?, 'shared-event', 'shared-uuid', 0, 1, 0, 'BUYING', 'posted', 1)`, owner,
+		); err != nil {
+			t.Fatalf("seed observation for %s: %v", owner, err)
+		}
+		if _, err := j.db.Exec(
+			`INSERT INTO flip_overrides (user_id, uuid, override, updated_at_ms)
+			 VALUES (?, 'shared-uuid', 'not_flip', 1)`, owner,
+		); err != nil {
+			t.Fatalf("seed override for %s: %v", owner, err)
+		}
+		if _, err := j.db.Exec(
+			`INSERT INTO notified_fills (user_id, uuid, notified_at_ms) VALUES (?, 'shared-uuid', 1)`, owner,
+		); err != nil {
+			t.Fatalf("seed notified fill for %s: %v", owner, err)
+		}
+	}
+
+	if _, err := j.db.Exec(`DELETE FROM ge_offers WHERE user_id = 'alice' AND uuid = 'shared-uuid'`); err != nil {
+		t.Fatalf("delete offer: %v", err)
+	}
+
+	for _, table := range []string{"ge_offer_observations", "flip_overrides", "notified_fills"} {
+		var alice, bob int
+		if err := j.db.QueryRow(
+			`SELECT count(*) FROM `+table+` WHERE user_id = ?`, "alice",
+		).Scan(&alice); err != nil {
+			t.Fatalf("count alice's %s: %v", table, err)
+		}
+		if err := j.db.QueryRow(
+			`SELECT count(*) FROM `+table+` WHERE user_id = ?`, "bob",
+		).Scan(&bob); err != nil {
+			t.Fatalf("count bob's %s: %v", table, err)
+		}
+		if alice != 0 {
+			t.Errorf("%s kept %d of alice's rows after her offer was deleted", table, alice)
+		}
+		if bob != 1 {
+			t.Errorf("%s has %d of bob's rows, want the 1 he started with -- alice's delete reached his uuid", table, bob)
+		}
+	}
+	var bobOffers int
+	if err := j.db.QueryRow(`SELECT count(*) FROM ge_offers WHERE user_id = 'bob'`).Scan(&bobOffers); err != nil {
+		t.Fatalf("count bob's offers: %v", err)
+	}
+	if bobOffers != 1 {
+		t.Errorf("bob has %d offers, want his own 1", bobOffers)
 	}
 }
 

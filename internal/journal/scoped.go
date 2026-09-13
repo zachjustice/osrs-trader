@@ -143,12 +143,44 @@ func OpenForUser(journalPath, flagName, raw string) (*Journal, *UserJournal, err
 // UserID is the Account every operation on this repository is scoped to.
 func (u *UserJournal) UserID() auth.UserID { return u.userID }
 
-// DB returns the borrowed connection pool for the table-specific stores
-// that still compose their own SQL over this journal (internal/tradelog/
-// offers). They are handed a UserJournal rather than a Journal so the owner
-// travels with the handle and every statement they write includes it; see
-// that package's doc comment. Callers must not close the pool.
-func (u *UserJournal) DB() *sql.DB { return u.j.db }
+// Borrowed is the handle the table-specific stores that compose their own
+// SQL over this journal (internal/tradelog/offers) are built from: the
+// connection pool, and the Account every statement they write must name.
+//
+// It exists so that UserJournal -- the repository every application-facing
+// caller holds -- exposes no raw pool at all. A handler or command that
+// wants a personal row has typed methods and nothing else; reaching the
+// pool is a deliberate act with a name of its own, and `grep -r
+// journal.Borrow` is the complete list of the places that take it.
+//
+// That last claim is checked rather than asserted: TestBorrowHasExactlyOneCaller
+// runs exactly that grep over the repository on every test run, so a second
+// caller has to be added to a list on purpose instead of appearing by
+// accident.
+//
+// The owner travels WITH the pool rather than beside it, because the whole
+// risk of lending a pool out is a statement that forgets whose rows it is
+// addressing. A store built from one of these cannot be built without an
+// Account to name. The pool is borrowed, never owned: the holder must keep
+// the Journal open for the store's lifetime and must close the Journal, not
+// the pool.
+type Borrowed struct {
+	pool  *sql.DB
+	owner auth.UserID
+}
+
+// Pool is the borrowed connection pool. Do not close it.
+func (b Borrowed) Pool() *sql.DB { return b.pool }
+
+// Owner is the Account every statement run on Pool must be scoped to.
+func (b Borrowed) Owner() auth.UserID { return b.owner }
+
+// Borrow lends this Account's journal pool to a store in another package.
+// See Borrowed for why this is a named function rather than a method on the
+// repository.
+func Borrow(u *UserJournal) Borrowed {
+	return Borrowed{pool: u.j.db, owner: u.userID}
+}
 
 // -- runs and suggestions ---------------------------------------------------
 
