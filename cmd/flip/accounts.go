@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -54,6 +55,51 @@ func newAccountsCmd() *cobra.Command {
 	}
 	cmd.AddCommand(newAccountsBootstrapCmd())
 	cmd.AddCommand(newAccountsListCmd())
+	cmd.AddCommand(newAccountsMigrateOwnerCmd())
+	return cmd
+}
+
+func newAccountsMigrateOwnerCmd() *cobra.Command {
+	var configPath, rawUserID, backupPath string
+	var dryRun bool
+	cmd := &cobra.Command{
+		Use:   "migrate-owner",
+		Short: "Preflight assignment of a proof-of-concept journal to one Account",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !dryRun {
+				return errors.New("flip accounts migrate-owner: this build supports preflight only; pass --dry-run")
+			}
+			userID, err := auth.ParseUserID(rawUserID)
+			if err != nil {
+				var invalid *auth.InvalidUserIDError
+				if errors.As(err, &invalid) && invalid.Reason == auth.InvalidUserIDReasonEmpty {
+					return errors.New("--user is required; list Accounts with `flip accounts list` and pass an existing id")
+				}
+				return errors.New("--user is not a valid Account UUID; list Accounts with `flip accounts list`")
+			}
+			if strings.TrimSpace(backupPath) == "" {
+				return errors.New("--backup is required and must name a new recovery artifact")
+			}
+			cfg, err := resolveConfigOnly(configPath)
+			if err != nil {
+				return err
+			}
+			preflight, err := journal.PreflightOwnerMigration(cmd.Context(), cfg.JournalPath, backupPath, userID)
+			if err != nil {
+				return err
+			}
+			fmt.Fprint(cmd.OutOrStdout(), journal.FormatOwnerMigrationPreflight(preflight))
+			if !preflight.Ready() {
+				return fmt.Errorf("ownership migration preflight is blocked by %d condition(s); repair a copy and rerun --dry-run", len(preflight.Blockers))
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
+	cmd.Flags().StringVar(&rawUserID, "user", "", "Existing Account UUID that will own every legacy personal row")
+	cmd.Flags().StringVar(&backupPath, "backup", "", "New path for the consistent pre-conversion SQLite backup")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Validate and preview without creating or changing any file")
 	return cmd
 }
 
