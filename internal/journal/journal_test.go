@@ -1273,6 +1273,39 @@ func TestOwnerMigrationDDLNormalizationPreservesLiteralSemantics(t *testing.T) {
 	}
 }
 
+func TestOwnerMigrationSchemaDefinitionsIncludeParsedColumnMetadata(t *testing.T) {
+	open := func(t *testing.T, ddl string) *sql.DB {
+		t.Helper()
+		db, err := sql.Open("sqlite", ":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		db.SetMaxOpenConns(1)
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatalf("create metadata fixture: %v", err)
+		}
+		return db
+	}
+	wantDB := open(t, `CREATE TABLE sample (x TEXT NOT NULL)`)
+	differentDB := open(t, `CREATE TABLE sample (x TEXT "not" NULL)`)
+	if normalizeMigrationDDL(`CREATE TABLE sample (x TEXT NOT NULL)`) !=
+		normalizeMigrationDDL(`CREATE TABLE sample (x TEXT "not" NULL)`) {
+		t.Fatal("fixture no longer exercises the quoted-token DDL ambiguity")
+	}
+	want, err := migrationSchemaDefinitions(t.Context(), wantDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	different, err := migrationSchemaDefinitions(t.Context(), differentDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want["table:sample"] == different["table:sample"] {
+		t.Fatal("parsed column metadata accepted different type/nullability")
+	}
+}
+
 func TestOwnerMigrationDiagnosticReferencesDoNotRenderUnrestrictedText(t *testing.T) {
 	const hostile = "PRIVATE\n\x1b[31moperator@example.com"
 	for name, got := range map[string]string{

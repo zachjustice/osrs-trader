@@ -202,6 +202,21 @@ func TestAccountsMigrateOwnerDryRunRejectsUnsupportedAndMalformedSources(t *test
 			},
 			want: "does not have the exact supported version-7 shape",
 		},
+		{
+			name: "quoted keyword does not impersonate nullability",
+			seed: func(t *testing.T, w *harness.Workdir) {
+				harness.SeedV7Journal(t, w.JournalPath())
+				db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+				if _, err := db.Exec(`PRAGMA writable_schema = ON`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec(`UPDATE sqlite_master SET sql = replace(sql, ?, ?) WHERE type='table' AND name='runs'`,
+					"git_sha     TEXT NOT NULL", `git_sha     TEXT "not" NULL`); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "does not have the exact supported version-7 shape",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := harness.NewWorkdir(t)
