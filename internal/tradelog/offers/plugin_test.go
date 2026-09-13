@@ -1,109 +1,129 @@
 package offers
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
-	"sort"
 	"testing"
-
-	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
-// This file pins ImportOffers/OfferStore/OverrideStore's behavior against
+// This file pins ImportOffers/FlattenOfferRecord's behavior against
 // expected-output JSON fixtures in testdata/. Every scenario replays the
 // exact plugin JSON bytes in e2e/testdata/plugin/ (or, where a
 // scenario needs two dump files at once, hand-built JSON matching the same
 // wire shape), so a mismatch here is a real behavioral regression, not a
 // fixture-authoring artifact.
 
-const pluginDir = "../../../e2e/testdata/plugin"
+// TestImportOffersBackupCompanionOnlyForShapeParity proves the
+// .backup.json companion is read and its rows land in ge_offers just like
+// the live file (root CLAUDE.md: "kept for shape-parity only -- nothing
+// writes it yet" describes what currently produces the file, not that this
+// importer should ignore it).
+func TestImportOffersBackupCompanionOnlyForShapeParity(t *testing.T) {
+	dir := t.TempDir()
+	backupPath := filepath.Join(dir, "trades.backup.json")
+	writeFile(t, backupPath, `{"trades":[{"id":1,"name":"Backup item","h":{"sO":[
+		{"uuid":"backup-1","id":1,"b":true,"p":5,"t":10,"cQIT":1,"tQIT":1,"s":0,"st":"BOUGHT"}
+	]}}]}`)
 
-// row is the JSON shape one fixture's "rows" entries decode into --
-// matches OfferStore.all_offers()'s column set exactly, including SQLite's
-// dynamically-typed is_buy (0/1) rather than a bool.
-type fixtureRow struct {
-	UUID          string `json:"uuid"`
-	ItemID        int64  `json:"item_id"`
-	ItemName      string `json:"item_name"`
-	IsBuy         int64  `json:"is_buy"`
-	Price         int64  `json:"price"`
-	QtyFilled     int64  `json:"qty_filled"`
-	QtyTotal      int64  `json:"qty_total"`
-	Slot          *int64 `json:"slot"`
-	State         string `json:"state"`
-	CompletedAtMs *int64 `json:"completed_at_ms"`
-	PostedAtMs    *int64 `json:"posted_at_ms"`
-	ImportedAt    int64  `json:"imported_at"`
-}
-
-func loadFixture(t *testing.T, name string, v any) {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", name))
+	store := newStore(t)
+	imported := int64(1)
+	// No live file at all -- only the backup companion.
+	result, err := ImportOffers(store, filepath.Join(dir, "no-live.json"), backupPath, &imported)
 	if err != nil {
-		t.Fatalf("read fixture %s: %v", name, err)
+		t.Fatalf("ImportOffers: %v", err)
 	}
-	if err := json.Unmarshal(data, v); err != nil {
-		t.Fatalf("decode fixture %s: %v", name, err)
+	if result.OffersProcessed != 1 || result.LiveOfferCount != 0 {
+		t.Errorf("result = %+v, want OffersProcessed=1 LiveOfferCount=0", result)
+	}
+	exists, err := store.OfferExists("backup-1")
+	if err != nil {
+		t.Fatalf("OfferExists: %v", err)
+	}
+	if !exists {
+		t.Error("expected the backup-only offer to be imported")
 	}
 }
 
-func rowsFromStore(t *testing.T, store *OfferStore) []fixtureRow {
-	t.Helper()
-	all, err := store.AllOffers()
+// TestUpsertOffersMonotonicAcrossImport is the end-to-end shape of the
+// same guard: the plugin pushes a terminal offer, then ImportOffers reads
+// a trades.json that the plugin has not compacted since the offer was
+// still open. The pushed row must survive.
+func TestUpsertOffersMonotonicAcrossImport(t *testing.T) {
+	dir := t.TempDir()
+	livePath := filepath.Join(dir, "trades.json")
+	writeFile(t, livePath, `{"trades":[{"id":561,"name":"Nature rune","h":{"sO":[
+		{"uuid":"u1","b":true,"p":100,"cQIT":5,"tQIT":100,"s":0,"st":"BUYING","t":1000}]}}]}`)
+
+	store := newStore(t)
+	if _, err := store.UpsertOffers([]OfferRecord{offer("u1", "BOUGHT", 100, 100)}, 2000); err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	if _, err := ImportOffers(store, livePath, "", nil); err != nil {
+		t.Fatalf("ImportOffers: %v", err)
+	}
+
+	rows, err := store.AllOffers()
 	if err != nil {
 		t.Fatalf("AllOffers: %v", err)
 	}
-	out := make([]fixtureRow, len(all))
-	for i, o := range all {
-		isBuy := int64(0)
-		if o.IsBuy {
-			isBuy = 1
-		}
-		out[i] = fixtureRow{
-			UUID: o.UUID, ItemID: o.ItemID, ItemName: o.ItemName, IsBuy: isBuy,
-			Price: o.Price, QtyFilled: o.QtyFilled, QtyTotal: o.QtyTotal,
-			Slot: o.Slot, State: o.State, CompletedAtMs: o.CompletedAtMs,
-			PostedAtMs: o.PostedAtMs, ImportedAt: o.ImportedAt,
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].UUID < out[j].UUID })
-	return out
-}
-
-func ptrEq(a, b *int64) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
-
-func assertRowsEqual(t *testing.T, got, want []fixtureRow) {
-	t.Helper()
-	if len(got) != len(want) {
-		t.Fatalf("row count = %d, want %d\ngot:  %+v\nwant: %+v", len(got), len(want), got, want)
-	}
-	for i := range want {
-		g, w := got[i], want[i]
-		if g.UUID != w.UUID || g.ItemID != w.ItemID || g.ItemName != w.ItemName ||
-			g.IsBuy != w.IsBuy || g.Price != w.Price || g.QtyFilled != w.QtyFilled ||
-			g.QtyTotal != w.QtyTotal || !ptrEq(g.Slot, w.Slot) || g.State != w.State ||
-			!ptrEq(g.CompletedAtMs, w.CompletedAtMs) || !ptrEq(g.PostedAtMs, w.PostedAtMs) ||
-			g.ImportedAt != w.ImportedAt {
-			t.Errorf("row %d mismatch:\n got:  %+v\n want: %+v", i, g, w)
-		}
+	if rows[0].State != "BOUGHT" || rows[0].QtyFilled != 100 {
+		t.Errorf("stale snapshot reverted a pushed offer: state=%q qty_filled=%d, want BOUGHT/100",
+			rows[0].State, rows[0].QtyFilled)
 	}
 }
 
-func newStore(t *testing.T) *OfferStore {
-	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "journal.db")
-	j, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("journal.Open: %v", err)
+// TestFlattenOfferRecordSpentPresentAndAbsent pins Change 6's parsing rule
+// for "sp" (spent): present and coercible -> a non-nil OfferRecord.Spent;
+// absent (every record written by a plugin build before this field
+// existed) -> nil, not a dropped record and not a zero value that would be
+// mistaken for a real 0-gp fill.
+func TestFlattenOfferRecordSpentPresentAndAbsent(t *testing.T) {
+	withSpent := map[string]any{
+		"uuid": "u1", "id": float64(554), "b": true, "p": float64(100),
+		"cQIT": float64(10), "tQIT": float64(10), "s": float64(0), "st": "BOUGHT",
+		"sp": float64(800),
 	}
-	t.Cleanup(func() { _ = j.Close() })
-	return NewOfferStore(j)
+	rec, ok := FlattenOfferRecord(nil, "Fire rune", withSpent)
+	if !ok {
+		t.Fatal("expected FlattenOfferRecord to accept a record with a numeric sp")
+	}
+	if rec.Spent == nil || *rec.Spent != 800 {
+		t.Errorf("Spent = %v, want 800", rec.Spent)
+	}
+
+	withoutSpent := map[string]any{
+		"uuid": "u2", "id": float64(554), "b": true, "p": float64(100),
+		"cQIT": float64(10), "tQIT": float64(10), "s": float64(0), "st": "BOUGHT",
+	}
+	rec2, ok := FlattenOfferRecord(nil, "Fire rune", withoutSpent)
+	if !ok {
+		t.Fatal("expected FlattenOfferRecord to accept a record with no sp key")
+	}
+	if rec2.Spent != nil {
+		t.Errorf("Spent = %v, want nil for a record with no sp key", *rec2.Spent)
+	}
+
+	explicitNull := map[string]any{
+		"uuid": "u3", "id": float64(554), "b": true, "p": float64(100),
+		"cQIT": float64(10), "tQIT": float64(10), "s": float64(0), "st": "BOUGHT",
+		"sp": nil,
+	}
+	rec3, ok := FlattenOfferRecord(nil, "Fire rune", explicitNull)
+	if !ok {
+		t.Fatal("expected FlattenOfferRecord to accept a record with an explicit null sp")
+	}
+	if rec3.Spent != nil {
+		t.Errorf("Spent = %v, want nil for an explicit null sp", *rec3.Spent)
+	}
+
+	uncoercible := map[string]any{
+		"uuid": "u4", "id": float64(554), "b": true, "p": float64(100),
+		"cQIT": float64(10), "tQIT": float64(10), "s": float64(0), "st": "BOUGHT",
+		"sp": "not-a-number",
+	}
+	if _, ok := FlattenOfferRecord(nil, "Fire rune", uncoercible); ok {
+		t.Error("expected FlattenOfferRecord to drop a record with an uncoercible sp")
+	}
 }
 
 // TestCleanImport replays happy.json + malformed.json (as one
@@ -285,136 +305,5 @@ func TestTruncatedJSONErrors(t *testing.T) {
 	}
 	if _, ok := err.(*ImportError); !ok {
 		t.Errorf("expected *ImportError, got %T: %v", err, err)
-	}
-}
-
-// TestOverrideSurvivesReimport proves an override set on an offer's uuid
-// survives a re-import of that same offer -- against
-// testdata/override_survives_reimport.json.
-func TestOverrideSurvivesReimport(t *testing.T) {
-	var fixture struct {
-		BeforeOverrides map[string]string `json:"before_overrides"`
-		AfterOverrides  map[string]string `json:"after_overrides"`
-		Rows            []fixtureRow      `json:"rows"`
-	}
-	loadFixture(t, "override_survives_reimport.json", &fixture)
-
-	dbPath := filepath.Join(t.TempDir(), "journal.db")
-	j, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("journal.Open: %v", err)
-	}
-	defer j.Close()
-	store := NewOfferStore(j)
-	ostore := NewOverrideStore(j)
-
-	imported1 := int64(1)
-	if _, err := ImportOffers(store, filepath.Join(pluginDir, "happy.json"), "", &imported1); err != nil {
-		t.Fatalf("first ImportOffers: %v", err)
-	}
-	notFlip := "not_flip"
-	if err := ostore.SetOverride("happy-554-buy-1", &notFlip, 100); err != nil {
-		t.Fatalf("SetOverride: %v", err)
-	}
-	before, err := ostore.AllOverrides()
-	if err != nil {
-		t.Fatalf("AllOverrides: %v", err)
-	}
-	if len(before) != len(fixture.BeforeOverrides) || before["happy-554-buy-1"] != fixture.BeforeOverrides["happy-554-buy-1"] {
-		t.Errorf("before overrides = %+v, want %+v", before, fixture.BeforeOverrides)
-	}
-
-	imported2 := int64(2)
-	if _, err := ImportOffers(store, filepath.Join(pluginDir, "happy.json"), "", &imported2); err != nil {
-		t.Fatalf("second ImportOffers: %v", err)
-	}
-	after, err := ostore.AllOverrides()
-	if err != nil {
-		t.Fatalf("AllOverrides: %v", err)
-	}
-	if len(after) != len(fixture.AfterOverrides) || after["happy-554-buy-1"] != fixture.AfterOverrides["happy-554-buy-1"] {
-		t.Errorf("after overrides = %+v, want %+v (override must survive a re-import)", after, fixture.AfterOverrides)
-	}
-	assertRowsEqual(t, rowsFromStore(t, store), fixture.Rows)
-}
-
-// TestOverrideSetClearInvalid pins set/clear-via-nil/invalid-value behavior
-// for OverrideStore against testdata/override_set_clear_invalid.json.
-func TestOverrideSetClearInvalid(t *testing.T) {
-	var fixture struct {
-		Mid           map[string]string `json:"mid"`
-		NotFlipUUIDs  []string          `json:"not_flip_uuids"`
-		AfterClear    map[string]string `json:"after_clear"`
-		InvalidRaised bool              `json:"invalid_raised"`
-	}
-	loadFixture(t, "override_set_clear_invalid.json", &fixture)
-
-	dbPath := filepath.Join(t.TempDir(), "journal.db")
-	j, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("journal.Open: %v", err)
-	}
-	defer j.Close()
-	store := NewOfferStore(j)
-	ostore := NewOverrideStore(j)
-
-	imported := int64(1)
-	if _, err := ImportOffers(store, filepath.Join(pluginDir, "happy.json"), "", &imported); err != nil {
-		t.Fatalf("ImportOffers: %v", err)
-	}
-
-	notFlip, forceFlip := "not_flip", "force_flip"
-	if err := ostore.SetOverride("happy-554-buy-1", &notFlip, 10); err != nil {
-		t.Fatalf("SetOverride not_flip: %v", err)
-	}
-	if err := ostore.SetOverride("happy-561-buy-1", &forceFlip, 20); err != nil {
-		t.Fatalf("SetOverride force_flip: %v", err)
-	}
-	mid, err := ostore.AllOverrides()
-	if err != nil {
-		t.Fatalf("AllOverrides: %v", err)
-	}
-	if len(mid) != len(fixture.Mid) {
-		t.Errorf("mid overrides = %+v, want %+v", mid, fixture.Mid)
-	}
-	for k, v := range fixture.Mid {
-		if mid[k] != v {
-			t.Errorf("mid overrides[%s] = %v, want %v", k, mid[k], v)
-		}
-	}
-
-	notFlipUUIDs, err := ostore.NotFlipUUIDs()
-	if err != nil {
-		t.Fatalf("NotFlipUUIDs: %v", err)
-	}
-	if len(notFlipUUIDs) != len(fixture.NotFlipUUIDs) {
-		t.Errorf("not_flip_uuids = %+v, want %+v", notFlipUUIDs, fixture.NotFlipUUIDs)
-	}
-	for _, u := range fixture.NotFlipUUIDs {
-		if !notFlipUUIDs[u] {
-			t.Errorf("expected %s in not_flip_uuids", u)
-		}
-	}
-
-	if err := ostore.SetOverride("happy-554-buy-1", nil, 30); err != nil {
-		t.Fatalf("SetOverride clear: %v", err)
-	}
-	afterClear, err := ostore.AllOverrides()
-	if err != nil {
-		t.Fatalf("AllOverrides: %v", err)
-	}
-	if len(afterClear) != len(fixture.AfterClear) {
-		t.Errorf("after_clear overrides = %+v, want %+v", afterClear, fixture.AfterClear)
-	}
-	for k, v := range fixture.AfterClear {
-		if afterClear[k] != v {
-			t.Errorf("after_clear overrides[%s] = %v, want %v", k, afterClear[k], v)
-		}
-	}
-
-	bogus := "bogus"
-	invalidErr := ostore.SetOverride("happy-561-buy-1", &bogus, 40)
-	if (invalidErr != nil) != fixture.InvalidRaised {
-		t.Errorf("SetOverride with invalid value: err=%v, want raised=%v", invalidErr, fixture.InvalidRaised)
 	}
 }

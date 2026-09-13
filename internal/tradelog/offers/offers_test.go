@@ -1,7 +1,6 @@
 package offers
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -40,37 +39,6 @@ func TestOfferStoreBorrowsJournalPool(t *testing.T) {
 		UUID: "after-close", ItemID: 1, ItemName: "Test", State: "BUYING",
 	}}, 1); err == nil {
 		t.Fatal("UpsertOffers succeeded after Journal.Close; OfferStore did not borrow the Journal connection pool")
-	}
-}
-
-// TestImportOffersBackupCompanionOnlyForShapeParity proves the
-// .backup.json companion is read and its rows land in ge_offers just like
-// the live file (root CLAUDE.md: "kept for shape-parity only -- nothing
-// writes it yet" describes what currently produces the file, not that this
-// importer should ignore it).
-func TestImportOffersBackupCompanionOnlyForShapeParity(t *testing.T) {
-	dir := t.TempDir()
-	backupPath := filepath.Join(dir, "trades.backup.json")
-	writeFile(t, backupPath, `{"trades":[{"id":1,"name":"Backup item","h":{"sO":[
-		{"uuid":"backup-1","id":1,"b":true,"p":5,"t":10,"cQIT":1,"tQIT":1,"s":0,"st":"BOUGHT"}
-	]}}]}`)
-
-	store := newStore(t)
-	imported := int64(1)
-	// No live file at all -- only the backup companion.
-	result, err := ImportOffers(store, filepath.Join(dir, "no-live.json"), backupPath, &imported)
-	if err != nil {
-		t.Fatalf("ImportOffers: %v", err)
-	}
-	if result.OffersProcessed != 1 || result.LiveOfferCount != 0 {
-		t.Errorf("result = %+v, want OffersProcessed=1 LiveOfferCount=0", result)
-	}
-	exists, err := store.OfferExists("backup-1")
-	if err != nil {
-		t.Fatalf("OfferExists: %v", err)
-	}
-	if !exists {
-		t.Error("expected the backup-only offer to be imported")
 	}
 }
 
@@ -204,16 +172,6 @@ func TestUpsertOffersEmptyIsNoop(t *testing.T) {
 	}
 }
 
-// offer is a terse OfferRecord builder for the monotonicity table below:
-// only uuid/state/qty_filled/price actually participate in the upsert's
-// conflict resolution, so everything else is held constant.
-func offer(uuid, state string, qtyFilled, price int64) OfferRecord {
-	return OfferRecord{
-		UUID: uuid, ItemID: 561, ItemName: "Nature rune", IsBuy: true,
-		Price: price, QtyFilled: qtyFilled, QtyTotal: 100, State: state,
-	}
-}
-
 // TestUpsertOffersIsMonotonic pins the guard that keeps a stale
 // trades.json snapshot from reverting an offer the plugin already pushed:
 // a conflicting row wins only when it is at least as advanced as the
@@ -305,34 +263,6 @@ func TestUpsertOffersIsMonotonic(t *testing.T) {
 	}
 }
 
-// TestUpsertOffersMonotonicAcrossImport is the end-to-end shape of the
-// same guard: the plugin pushes a terminal offer, then ImportOffers reads
-// a trades.json that the plugin has not compacted since the offer was
-// still open. The pushed row must survive.
-func TestUpsertOffersMonotonicAcrossImport(t *testing.T) {
-	dir := t.TempDir()
-	livePath := filepath.Join(dir, "trades.json")
-	writeFile(t, livePath, `{"trades":[{"id":561,"name":"Nature rune","h":{"sO":[
-		{"uuid":"u1","b":true,"p":100,"cQIT":5,"tQIT":100,"s":0,"st":"BUYING","t":1000}]}}]}`)
-
-	store := newStore(t)
-	if _, err := store.UpsertOffers([]OfferRecord{offer("u1", "BOUGHT", 100, 100)}, 2000); err != nil {
-		t.Fatalf("push: %v", err)
-	}
-	if _, err := ImportOffers(store, livePath, "", nil); err != nil {
-		t.Fatalf("ImportOffers: %v", err)
-	}
-
-	rows, err := store.AllOffers()
-	if err != nil {
-		t.Fatalf("AllOffers: %v", err)
-	}
-	if rows[0].State != "BOUGHT" || rows[0].QtyFilled != 100 {
-		t.Errorf("stale snapshot reverted a pushed offer: state=%q qty_filled=%d, want BOUGHT/100",
-			rows[0].State, rows[0].QtyFilled)
-	}
-}
-
 // TestLastOfferPriceCountsStillOpenOffers pins the recency convention
 // lastOfferPrice shares with AllOffers: a still-open buy (no
 // completed_at_ms, only a posted_at_ms) is the operator's last buy price
@@ -365,67 +295,6 @@ func TestLastOfferPriceCountsStillOpenOffers(t *testing.T) {
 	}
 }
 
-func writeFile(t *testing.T, path, contents string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
-}
-
-// TestFlattenOfferRecordSpentPresentAndAbsent pins Change 6's parsing rule
-// for "sp" (spent): present and coercible -> a non-nil OfferRecord.Spent;
-// absent (every record written by a plugin build before this field
-// existed) -> nil, not a dropped record and not a zero value that would be
-// mistaken for a real 0-gp fill.
-func TestFlattenOfferRecordSpentPresentAndAbsent(t *testing.T) {
-	withSpent := map[string]any{
-		"uuid": "u1", "id": float64(554), "b": true, "p": float64(100),
-		"cQIT": float64(10), "tQIT": float64(10), "s": float64(0), "st": "BOUGHT",
-		"sp": float64(800),
-	}
-	rec, ok := FlattenOfferRecord(nil, "Fire rune", withSpent)
-	if !ok {
-		t.Fatal("expected FlattenOfferRecord to accept a record with a numeric sp")
-	}
-	if rec.Spent == nil || *rec.Spent != 800 {
-		t.Errorf("Spent = %v, want 800", rec.Spent)
-	}
-
-	withoutSpent := map[string]any{
-		"uuid": "u2", "id": float64(554), "b": true, "p": float64(100),
-		"cQIT": float64(10), "tQIT": float64(10), "s": float64(0), "st": "BOUGHT",
-	}
-	rec2, ok := FlattenOfferRecord(nil, "Fire rune", withoutSpent)
-	if !ok {
-		t.Fatal("expected FlattenOfferRecord to accept a record with no sp key")
-	}
-	if rec2.Spent != nil {
-		t.Errorf("Spent = %v, want nil for a record with no sp key", *rec2.Spent)
-	}
-
-	explicitNull := map[string]any{
-		"uuid": "u3", "id": float64(554), "b": true, "p": float64(100),
-		"cQIT": float64(10), "tQIT": float64(10), "s": float64(0), "st": "BOUGHT",
-		"sp": nil,
-	}
-	rec3, ok := FlattenOfferRecord(nil, "Fire rune", explicitNull)
-	if !ok {
-		t.Fatal("expected FlattenOfferRecord to accept a record with an explicit null sp")
-	}
-	if rec3.Spent != nil {
-		t.Errorf("Spent = %v, want nil for an explicit null sp", *rec3.Spent)
-	}
-
-	uncoercible := map[string]any{
-		"uuid": "u4", "id": float64(554), "b": true, "p": float64(100),
-		"cQIT": float64(10), "tQIT": float64(10), "s": float64(0), "st": "BOUGHT",
-		"sp": "not-a-number",
-	}
-	if _, ok := FlattenOfferRecord(nil, "Fire rune", uncoercible); ok {
-		t.Error("expected FlattenOfferRecord to drop a record with an uncoercible sp")
-	}
-}
-
 // TestSpentRoundTripsThroughUpsertAndAllOffers pins the nullable ge_offers.spent
 // column end to end: a record with Spent set and one without both survive
 // UpsertOffers -> AllOffers unchanged.
@@ -452,5 +321,136 @@ func TestSpentRoundTripsThroughUpsertAndAllOffers(t *testing.T) {
 	}
 	if got := byUUID["u2"].Spent; got != nil {
 		t.Errorf("u2.Spent = %v, want nil", *got)
+	}
+}
+
+// TestOverrideSurvivesReimport proves an override set on an offer's uuid
+// survives a re-import of that same offer -- against
+// testdata/override_survives_reimport.json.
+func TestOverrideSurvivesReimport(t *testing.T) {
+	var fixture struct {
+		BeforeOverrides map[string]string `json:"before_overrides"`
+		AfterOverrides  map[string]string `json:"after_overrides"`
+		Rows            []fixtureRow      `json:"rows"`
+	}
+	loadFixture(t, "override_survives_reimport.json", &fixture)
+
+	dbPath := filepath.Join(t.TempDir(), "journal.db")
+	j, err := journal.Open(dbPath)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	defer j.Close()
+	store := NewOfferStore(j)
+	ostore := NewOverrideStore(j)
+
+	imported1 := int64(1)
+	if _, err := ImportOffers(store, filepath.Join(pluginDir, "happy.json"), "", &imported1); err != nil {
+		t.Fatalf("first ImportOffers: %v", err)
+	}
+	notFlip := "not_flip"
+	if err := ostore.SetOverride("happy-554-buy-1", &notFlip, 100); err != nil {
+		t.Fatalf("SetOverride: %v", err)
+	}
+	before, err := ostore.AllOverrides()
+	if err != nil {
+		t.Fatalf("AllOverrides: %v", err)
+	}
+	if len(before) != len(fixture.BeforeOverrides) || before["happy-554-buy-1"] != fixture.BeforeOverrides["happy-554-buy-1"] {
+		t.Errorf("before overrides = %+v, want %+v", before, fixture.BeforeOverrides)
+	}
+
+	imported2 := int64(2)
+	if _, err := ImportOffers(store, filepath.Join(pluginDir, "happy.json"), "", &imported2); err != nil {
+		t.Fatalf("second ImportOffers: %v", err)
+	}
+	after, err := ostore.AllOverrides()
+	if err != nil {
+		t.Fatalf("AllOverrides: %v", err)
+	}
+	if len(after) != len(fixture.AfterOverrides) || after["happy-554-buy-1"] != fixture.AfterOverrides["happy-554-buy-1"] {
+		t.Errorf("after overrides = %+v, want %+v (override must survive a re-import)", after, fixture.AfterOverrides)
+	}
+	assertRowsEqual(t, rowsFromStore(t, store), fixture.Rows)
+}
+
+// TestOverrideSetClearInvalid pins set/clear-via-nil/invalid-value behavior
+// for OverrideStore against testdata/override_set_clear_invalid.json.
+func TestOverrideSetClearInvalid(t *testing.T) {
+	var fixture struct {
+		Mid           map[string]string `json:"mid"`
+		NotFlipUUIDs  []string          `json:"not_flip_uuids"`
+		AfterClear    map[string]string `json:"after_clear"`
+		InvalidRaised bool              `json:"invalid_raised"`
+	}
+	loadFixture(t, "override_set_clear_invalid.json", &fixture)
+
+	dbPath := filepath.Join(t.TempDir(), "journal.db")
+	j, err := journal.Open(dbPath)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	defer j.Close()
+	store := NewOfferStore(j)
+	ostore := NewOverrideStore(j)
+
+	imported := int64(1)
+	if _, err := ImportOffers(store, filepath.Join(pluginDir, "happy.json"), "", &imported); err != nil {
+		t.Fatalf("ImportOffers: %v", err)
+	}
+
+	notFlip, forceFlip := "not_flip", "force_flip"
+	if err := ostore.SetOverride("happy-554-buy-1", &notFlip, 10); err != nil {
+		t.Fatalf("SetOverride not_flip: %v", err)
+	}
+	if err := ostore.SetOverride("happy-561-buy-1", &forceFlip, 20); err != nil {
+		t.Fatalf("SetOverride force_flip: %v", err)
+	}
+	mid, err := ostore.AllOverrides()
+	if err != nil {
+		t.Fatalf("AllOverrides: %v", err)
+	}
+	if len(mid) != len(fixture.Mid) {
+		t.Errorf("mid overrides = %+v, want %+v", mid, fixture.Mid)
+	}
+	for k, v := range fixture.Mid {
+		if mid[k] != v {
+			t.Errorf("mid overrides[%s] = %v, want %v", k, mid[k], v)
+		}
+	}
+
+	notFlipUUIDs, err := ostore.NotFlipUUIDs()
+	if err != nil {
+		t.Fatalf("NotFlipUUIDs: %v", err)
+	}
+	if len(notFlipUUIDs) != len(fixture.NotFlipUUIDs) {
+		t.Errorf("not_flip_uuids = %+v, want %+v", notFlipUUIDs, fixture.NotFlipUUIDs)
+	}
+	for _, u := range fixture.NotFlipUUIDs {
+		if !notFlipUUIDs[u] {
+			t.Errorf("expected %s in not_flip_uuids", u)
+		}
+	}
+
+	if err := ostore.SetOverride("happy-554-buy-1", nil, 30); err != nil {
+		t.Fatalf("SetOverride clear: %v", err)
+	}
+	afterClear, err := ostore.AllOverrides()
+	if err != nil {
+		t.Fatalf("AllOverrides: %v", err)
+	}
+	if len(afterClear) != len(fixture.AfterClear) {
+		t.Errorf("after_clear overrides = %+v, want %+v", afterClear, fixture.AfterClear)
+	}
+	for k, v := range fixture.AfterClear {
+		if afterClear[k] != v {
+			t.Errorf("after_clear overrides[%s] = %v, want %v", k, afterClear[k], v)
+		}
+	}
+
+	bogus := "bogus"
+	invalidErr := ostore.SetOverride("happy-561-buy-1", &bogus, 40)
+	if (invalidErr != nil) != fixture.InvalidRaised {
+		t.Errorf("SetOverride with invalid value: err=%v, want raised=%v", invalidErr, fixture.InvalidRaised)
 	}
 }
