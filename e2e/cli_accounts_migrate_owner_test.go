@@ -32,7 +32,8 @@ func TestAccountsMigrateOwnerDryRunPreviewsCompleteConversionWithoutWriting(t *t
 		"Ownership migration preflight: READY",
 		"source schema: version 7 (supported proof-of-concept)",
 		"target schema: version 8 (Account-owned)",
-		"selected Account: " + harness.V7OwnerID + " (pending, admin)",
+		"selected Account ID: " + harness.V7OwnerID,
+		"selected Account state: pending, admin",
 		"backup: " + backup,
 		"report: " + report,
 		"simulated target bytes:",
@@ -181,6 +182,21 @@ func TestAccountsMigrateOwnerDryRunRejectsUnsupportedAndMalformedSources(t *test
 			},
 			want: "does not have the exact supported version-7 shape",
 		},
+		{
+			name: "quoted identifiers do not impersonate create guard",
+			seed: func(t *testing.T, w *harness.Workdir) {
+				harness.SeedV7Journal(t, w.JournalPath())
+				db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+				if _, err := db.Exec(`PRAGMA writable_schema = ON`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec(`UPDATE sqlite_master SET sql = replace(sql, ?, ?) WHERE type='table' AND name='runs'`,
+					"git_sha     TEXT NOT NULL", `git_sha     TEXT "if" "not" "exists" NOT NULL`); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "does not have the exact supported version-7 shape",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := harness.NewWorkdir(t)
@@ -191,10 +207,74 @@ func TestAccountsMigrateOwnerDryRunRejectsUnsupportedAndMalformedSources(t *test
 			if res.ExitCode == 0 || !strings.Contains(res.Stdout+res.Stderr, tc.want) {
 				t.Fatalf("want blocked output containing %q\nexit=%d\nstdout:\n%s\nstderr:\n%s", tc.want, res.ExitCode, res.Stdout, res.Stderr)
 			}
+			if !strings.Contains(res.Stdout, "selected Account ID: "+harness.V7OwnerID) {
+				t.Fatalf("unsupported-shape report omitted the requested Account ID:\n%s", res.Stdout)
+			}
 			if after := snapshotDirectory(t, w.Dir); after != before {
 				t.Fatalf("unsupported source changed filesystem\nbefore:\n%s\nafter:\n%s", before, after)
 			}
 		})
+	}
+}
+
+func TestAccountsMigrateOwnerDryRunRedactsMalformedAccountState(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	harness.SeedV7Journal(t, w.JournalPath())
+	db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+	if _, err := db.Exec(`PRAGMA ignore_check_constraints = ON`); err != nil {
+		t.Fatal(err)
+	}
+	hostile := "PRIVATE\n\x1b[31moperator@example.com"
+	if _, err := db.Exec(`UPDATE users SET status=?, role=? WHERE user_id=?`, hostile, hostile, harness.V7OwnerID); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotDirectory(t, w.Dir)
+	res := w.RunRaw(t, "", 0, "accounts", "migrate-owner", "--user", harness.V7OwnerID,
+		"--backup", w.Path("backup.db"), "--dry-run")
+	if res.ExitCode == 0 {
+		t.Fatalf("malformed Account state should block conversion:\n%s", res.Stdout)
+	}
+	for _, want := range []string{
+		"selected Account ID: " + harness.V7OwnerID,
+		"selected Account state: unrecognized stored status or role",
+		"does not satisfy actual target schema",
+	} {
+		if !strings.Contains(res.Stdout, want) {
+			t.Errorf("stdout missing %q:\n%s", want, res.Stdout)
+		}
+	}
+	if strings.Contains(res.Stdout, "PRIVATE") || strings.Contains(res.Stdout, "operator@example.com") || strings.ContainsRune(res.Stdout, '\x1b') {
+		t.Fatalf("malformed Account state escaped diagnostic safety:\n%s", res.Stdout)
+	}
+	if after := snapshotDirectory(t, w.Dir); after != before {
+		t.Fatal("malformed Account state preflight changed the source or created an artifact")
+	}
+}
+
+func TestAccountsMigrateOwnerDryRunKeepsSQLiteTemporaryStorageInMemory(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	harness.SeedV7Journal(t, w.JournalPath())
+	tempDir := w.Path("sqlite-temp")
+	if err := os.Mkdir(tempDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotDirectoryMetadata(t, tempDir)
+	beforeInfo, err := os.Stat(tempDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := w.RunRawEnv(t, map[string]string{"SQLITE_TMPDIR": tempDir, "TMPDIR": tempDir}, "", 0,
+		"accounts", "migrate-owner", "--user", harness.V7OwnerID,
+		"--backup", w.Path("backup.db"), "--dry-run")
+	if res.ExitCode != 0 {
+		t.Fatalf("memory-temp preflight exit=%d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	afterInfo, err := os.Stat(tempDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after := snapshotDirectoryMetadata(t, tempDir); after != before || !afterInfo.ModTime().Equal(beforeInfo.ModTime()) {
+		t.Fatalf("SQLite touched the monitored temporary directory\nbefore:\n%s\nafter:\n%s", before, after)
 	}
 }
 
@@ -317,6 +397,21 @@ func TestAccountsMigrateOwnerDryRunRejectsDestinationAliasAndUnavailableLocation
 				t.Fatal(err)
 			}
 		}, "destination already exists"},
+		{"existing backup WAL", func(w *harness.Workdir) string { return w.Path("backup.db") }, func(t *testing.T, backup string) {
+			if err := os.WriteFile(backup+"-wal", []byte("existing"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "backup SQLite sidecar already exists"},
+		{"existing backup SHM", func(w *harness.Workdir) string { return w.Path("backup.db") }, func(t *testing.T, backup string) {
+			if err := os.WriteFile(backup+"-shm", []byte("existing"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "backup SQLite sidecar already exists"},
+		{"existing backup rollback journal", func(w *harness.Workdir) string { return w.Path("backup.db") }, func(t *testing.T, backup string) {
+			if err := os.WriteFile(backup+"-journal", []byte("existing"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "backup SQLite sidecar already exists"},
 		{"unsafe shared parent", func(w *harness.Workdir) string { return w.Path("shared", "backup.db") }, func(t *testing.T, backup string) {
 			parent := filepath.Dir(backup)
 			if err := os.MkdirAll(parent, 0o700); err != nil {
