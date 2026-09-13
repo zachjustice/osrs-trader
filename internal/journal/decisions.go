@@ -1,0 +1,292 @@
+package journal
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+)
+
+// ErrRunNotFound is InsertDecision's error when the decision's run never
+// appeared in `runs` within the bounded wait -- see InsertDecision's doc
+// comment for why that wait exists and why giving up after it is the right
+// call. Callers (internal/tradelog/web's POST /api/decisions handler) log
+// this distinctly from a genuine write failure.
+var ErrRunNotFound = errors.New("journal: run_id not found for decision")
+
+// -- decisions ---------------------------------------------------------------
+
+// Decision is one `decisions` row: this Account's accept/skip choice for one
+// item shown on one of its runs, with the numbers that were actually on
+// screen at that moment. OfferUUID is filled in later by
+// BackfillDecisionOfferUUID.
+//
+// DecisionID is nil for a client that has no identity of its own to send
+// (the pre-decision-id plugin builds). The column itself is NOT NULL and
+// unique per Account, so the repository mints a UUID for those rows --
+// which gives every row a stable identity without pretending the client
+// supplied one, and without letting one Account's chosen id collide with
+// another's.
+type Decision struct {
+	RowID       int64
+	DecidedAtMs int64
+	RunID       int64
+	ItemID      int64
+	Action      string // "accept" or "skip"
+	Buy         int64
+	Sell        int64
+	Qty         int64
+	NetUnit     float64
+	OfferUUID   *string
+	DecisionID  *string
+	DeviceID    *string
+}
+
+// decisionRunWaitAttempts/decisionRunWaitInterval bound how long
+// InsertDecision waits for the decision's `runs` row to exist before giving
+// up. Total worst case: (decisionRunWaitAttempts-1) * decisionRunWaitInterval
+// = 80ms -- see InsertDecision's doc comment for why this wait exists and
+// why giving up after it is the right call, not a compromise.
+const (
+	decisionRunWaitAttempts = 5
+	decisionRunWaitInterval = 20 * time.Millisecond
+)
+
+// InsertDecision inserts one `decisions` row, first waiting briefly for its
+// run to exist within this Account.
+//
+// That wait is not defensive padding; it closes a real ordering race.
+// internal/tradelog/web's RunPipelineTick publishes the live shortlist --
+// and with it, the run id the plugin will send back on this very call --
+// around the same moment it journals that tick's `runs` row. The gap is
+// normally a fraction of a millisecond, but it is real, and an operator
+// decision -- or a test -- fast enough can land inside it. A hard INSERT
+// with no wait would reject that decision purely on timing, even though the
+// run it names is about to exist.
+//
+// If the row never appears at all, decisionRunWaitAttempts is not "try a
+// little harder" -- it is the signal that the tick's own journal write
+// failed outright, a case that path already treats as logged and swallowed
+// rather than fatal (the operator's shortlist must never be held up by a
+// journal problem). In that case there is nothing for a decision to
+// correlate with anyway -- that run's suggestions never landed either, so a
+// decisions row naming it would be exactly the orphan the foreign key
+// exists to prevent. Returning ErrRunNotFound and dropping the decision
+// matches a loss already accepted for the run it belongs to.
+func (u *UserJournal) InsertDecision(d Decision) error {
+	_, err := u.insertDecision(d, false)
+	return err
+}
+
+// InsertDecisionRecorded inserts a decision and reports whether a row was
+// written, applying the legacy accept-deduplication rule for clients that
+// send no decision id of their own.
+func (u *UserJournal) InsertDecisionRecorded(d Decision) (bool, error) {
+	return u.insertDecision(d, true)
+}
+
+func (u *UserJournal) insertDecision(d Decision, dedupeLegacy bool) (bool, error) {
+	ctx := context.Background()
+	clientSuppliedID := d.DecisionID != nil
+	if clientSuppliedID {
+		b := []byte(*d.DecisionID)
+		if len(b) == 0 || len(b) > 128 || !utf8.Valid(b) || strings.TrimSpace(*d.DecisionID) == "" {
+			return false, fmt.Errorf("journal: decision_id must be 1..128 UTF-8 bytes")
+		}
+	}
+	for attempt := 0; ; attempt++ {
+		var one int
+		err := u.j.db.QueryRowContext(ctx,
+			"SELECT 1 FROM runs WHERE user_id = ? AND run_id = ?", string(u.userID), d.RunID,
+		).Scan(&one)
+		if err == nil {
+			break // the run exists for this Account; proceed to the insert below.
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return false, fmt.Errorf("journal: check run_id %d exists before insert_decision: %w", d.RunID, err)
+		}
+		if attempt >= decisionRunWaitAttempts-1 {
+			return false, ErrRunNotFound
+		}
+		time.Sleep(decisionRunWaitInterval)
+	}
+
+	if clientSuppliedID {
+		// The duplicate check and insert must share the same write lock.
+		// A process-local mutex would not protect concurrent web requests in
+		// separate Journal instances, while BEGIN IMMEDIATE does.
+		recorded := false
+		err := u.withImmediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+			var one int
+			err := conn.QueryRowContext(ctx,
+				"SELECT 1 FROM decisions WHERE user_id = ? AND decision_id = ? LIMIT 1",
+				string(u.userID), *d.DecisionID,
+			).Scan(&one)
+			if err == nil {
+				return nil // already recorded for this Account.
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("journal: check decision_id: %w", err)
+			}
+			if err := u.execInsertDecision(ctx, conn, d, *d.DecisionID); err != nil {
+				return err
+			}
+			recorded = true
+			return nil
+		})
+		if err != nil {
+			return false, err
+		}
+		return recorded, nil
+	}
+
+	if dedupeLegacy && d.Action == "accept" {
+		var one int
+		err := u.j.db.QueryRowContext(ctx,
+			`SELECT 1 FROM decisions
+			 WHERE user_id=? AND run_id=? AND item_id=? AND action='accept'
+			   AND buy=? AND sell=? AND qty=? AND net_unit=?
+			   AND decided_at_ms BETWEEN ? AND ? LIMIT 1`,
+			string(u.userID), d.RunID, d.ItemID, d.Buy, d.Sell, d.Qty, d.NetUnit,
+			d.DecidedAtMs-2000, d.DecidedAtMs+2000,
+		).Scan(&one)
+		if err == nil {
+			return false, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return false, fmt.Errorf("journal: check legacy accept duplicate: %w", err)
+		}
+	}
+
+	mintedID, err := uuid.NewRandom()
+	if err != nil {
+		return false, fmt.Errorf("journal: mint decision id: %w", err)
+	}
+	if err := u.execInsertDecision(ctx, u.j.db, d, mintedID.String()); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (u *UserJournal) execInsertDecision(ctx context.Context, exec execer, d Decision, decisionID string) error {
+	_, err := exec.ExecContext(ctx,
+		`INSERT INTO decisions (user_id, device_id, decided_at_ms, run_id, item_id, action,
+		                        buy, sell, qty, net_unit, offer_uuid, decision_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		string(u.userID), d.DeviceID, d.DecidedAtMs, d.RunID, d.ItemID, d.Action,
+		d.Buy, d.Sell, d.Qty, d.NetUnit, d.OfferUUID, decisionID,
+	)
+	if err != nil {
+		return fmt.Errorf("journal: insert decision (run_id=%d item_id=%d): %w", d.RunID, d.ItemID, err)
+	}
+	return nil
+}
+
+// decisionColumns is the column set of `decisions`, in select order for
+// AllDecisions.
+var decisionColumns = []string{
+	"row_id", "decided_at_ms", "run_id", "item_id", "action", "buy", "sell",
+	"qty", "net_unit", "offer_uuid", "decision_id", "device_id",
+}
+
+// AllDecisions loads this Account's decisions, ordered by decided_at_ms
+// ascending then row_id ascending (allocation order within one millisecond).
+func (u *UserJournal) AllDecisions() ([]Decision, error) {
+	rows, err := u.j.db.Query(
+		"SELECT "+joinColumns(decisionColumns)+` FROM decisions WHERE user_id = ?
+		 ORDER BY decided_at_ms ASC, row_id ASC`,
+		string(u.userID),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("journal: all_decisions: %w", err)
+	}
+	defer rows.Close()
+
+	var out []Decision
+	for rows.Next() {
+		var d Decision
+		if err := rows.Scan(
+			&d.RowID, &d.DecidedAtMs, &d.RunID, &d.ItemID, &d.Action, &d.Buy, &d.Sell,
+			&d.Qty, &d.NetUnit, &d.OfferUUID, &d.DecisionID, &d.DeviceID,
+		); err != nil {
+			return nil, fmt.Errorf("journal: scan decision row: %w", err)
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// BackfillDecisionOfferUUID fills offer_uuid on this Account's newest
+// `accept` decision for itemID that doesn't have one yet.
+//
+// This two-step fill exists because the plugin doesn't know an offer's uuid
+// at the moment of the operator's click -- OfferTracker only assigns one
+// once the offer actually appears in a GE slot. So the plugin's next offer
+// push (POST /api/offers) after an accept carries the uuid, and this method
+// is the server-side match: called once per BUY offer record in that push
+// (see internal/tradelog/web's handlePushOffers).
+//
+// The match is precise on purpose, per all four of its WHERE clauses:
+// user_id must equal, so a decision belonging to another Account is
+// unreachable even though the two may hold the same offer uuid; item_id
+// must equal, so this can never steal a row belonging to a different item;
+// action must be 'accept', so a skip row is never touched; offer_uuid must
+// still be NULL, so an already-filled row is never overwritten. Among rows
+// that still satisfy all four, the subquery picks exactly one -- the newest
+// by decided_at_ms, row_id as a tiebreak for two decisions landing in the
+// same millisecond -- and the outer UPDATE matches that one row by row_id.
+// Matching by a subquery-selected key, rather than an UPDATE ... ORDER BY
+// ... LIMIT 1, is what makes this portable: SQLite only supports the latter
+// when compiled with an extension modernc.org/sqlite does not enable, while
+// every SQLite build supports a scalar subquery in a WHERE clause.
+//
+// Returns whether a row was actually updated. False is not an error -- it
+// just means there was no unmatched accept decision for this item right
+// now (a sell offer, an offer for an item the operator bought without ever
+// seeing a recommendation for it, or an accept whose uuid was already
+// filled by an earlier push).
+func (u *UserJournal) BackfillDecisionOfferUUID(itemID int64, offerUUID string) (bool, error) {
+	updated := false
+	err := u.withImmediateTx(context.Background(), func(ctx context.Context, conn *sql.Conn) error {
+		var exists int
+		err := conn.QueryRowContext(ctx,
+			"SELECT 1 FROM decisions WHERE user_id = ? AND offer_uuid = ? LIMIT 1",
+			string(u.userID), offerUUID,
+		).Scan(&exists)
+		if err == nil {
+			return nil // this Account already linked that offer.
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("journal: check offer uuid: %w", err)
+		}
+		res, err := conn.ExecContext(ctx,
+			`UPDATE decisions
+			 SET offer_uuid = ?
+			 WHERE user_id = ? AND row_id = (
+			     SELECT row_id FROM decisions
+			     WHERE user_id = ? AND item_id = ? AND action = 'accept' AND offer_uuid IS NULL
+			     ORDER BY decided_at_ms DESC, row_id DESC
+			     LIMIT 1
+			 )`,
+			offerUUID, string(u.userID), string(u.userID), itemID,
+		)
+		if err != nil {
+			return fmt.Errorf("journal: backfill decision offer_uuid item_id=%d: %w", itemID, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("journal: backfill decision offer_uuid rows_affected item_id=%d: %w", itemID, err)
+		}
+		updated = n > 0
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return updated, nil
+}
