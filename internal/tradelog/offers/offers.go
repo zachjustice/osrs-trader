@@ -30,7 +30,11 @@
 //
 // Every one of those tables is Account-owned, so a store here is built from
 // a journal.UserJournal and carries that Account's id into every statement
-// it writes: there is no store, and no query, without an owner. Two
+// it writes: there is no store, and no query, without an owner. This is the
+// one package that borrows the journal's pool to write its own SQL, and it
+// takes it through journal.Borrow -- a named seam, not a method on the
+// repository handlers and commands hold, so the places with raw access are
+// the places that say the word. Two
 // Accounts may legitimately hold the same offer uuid -- the same plugin
 // build assigns uuids per offer lifecycle, not per operator -- so uuid
 // alone identifies nothing and every lookup, conflict target and delete
@@ -189,7 +193,8 @@ type OfferStore struct {
 // borrows the journal's pool; the caller must keep the journal open for the
 // store's lifetime and must close the journal, not the store.
 func NewOfferStore(u *journal.UserJournal) *OfferStore {
-	return &OfferStore{db: u.DB(), owner: string(u.UserID())}
+	b := journal.Borrow(u)
+	return &OfferStore{db: b.Pool(), owner: string(b.Owner())}
 }
 
 // openStateSQL is the SQL predicate for "this offer is still open" -- the
@@ -801,7 +806,8 @@ type OverrideStore struct {
 // Like OfferStore, it borrows the journal's pool and has no independent
 // lifetime.
 func NewOverrideStore(u *journal.UserJournal) *OverrideStore {
-	return &OverrideStore{db: u.DB(), owner: string(u.UserID())}
+	b := journal.Borrow(u)
+	return &OverrideStore{db: b.Pool(), owner: string(b.Owner())}
 }
 
 // SetOverride sets or clears an override. override == nil deletes the row

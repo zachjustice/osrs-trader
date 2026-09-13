@@ -31,6 +31,14 @@
 // so every uniqueness constraint and every conflict target is scoped by
 // user_id as well.
 //
+// UserJournal hands out typed records and nothing else: it has no method
+// that returns a connection pool, so the handle you get by NAMING an Account
+// cannot be turned into SQL of the caller's own. The single package that
+// needs to write such SQL (internal/tradelog/offers) borrows the pool
+// through Borrow, which cannot be called without a UserJournal and returns
+// the owner with it. Journal.DB() remains the unscoped pool, for the
+// identity tables that have no Account to scope by.
+//
 // # Run IDs are opaque; time lives in its own columns
 //
 // runs.run_id is a database-generated AUTOINCREMENT integer and carries no
