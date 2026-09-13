@@ -10,7 +10,8 @@ import (
 
 // TestOfferStoreBorrowsJournalPool proves the offer store uses the journal's
 // pool without taking ownership of it: offer SQL can run, followed by journal
-// SQL through the same still-open pool.
+// SQL through the same still-open pool, and then closing the Journal breaks
+// the store's queries too -- a separately owned connection would not notice.
 func TestOfferStoreBorrowsJournalPool(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "journal.db")
 	j, err := journal.Open(dbPath)
@@ -20,9 +21,6 @@ func TestOfferStoreBorrowsJournalPool(t *testing.T) {
 	defer j.Close()
 
 	store := NewOfferStore(j)
-	if store.db != j.DB() {
-		t.Fatal("OfferStore did not borrow the Journal connection pool")
-	}
 	if _, err := store.UpsertOffers([]OfferRecord{{
 		UUID: "borrowed-pool", ItemID: 1, ItemName: "Test", State: "BUYING",
 	}}, 1); err != nil {
@@ -30,6 +28,18 @@ func TestOfferStoreBorrowsJournalPool(t *testing.T) {
 	}
 	if err := j.RecordRun(2, "test-sha", 1, map[string]any{}, nil); err != nil {
 		t.Fatalf("RecordRun after OfferStore use: %v", err)
+	}
+
+	// If OfferStore held a separate connection instead of borrowing the
+	// Journal's pool, closing the Journal would leave the store's queries
+	// still working.
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := store.UpsertOffers([]OfferRecord{{
+		UUID: "after-close", ItemID: 1, ItemName: "Test", State: "BUYING",
+	}}, 1); err == nil {
+		t.Fatal("UpsertOffers succeeded after Journal.Close; OfferStore did not borrow the Journal connection pool")
 	}
 }
 
