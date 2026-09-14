@@ -114,10 +114,8 @@ func TestForUserCarriesItsOwner(t *testing.T) {
 // it ever hands one of them the connection pool, every guarantee in this
 // package's doc comment becomes a convention: the caller can write whatever
 // SQL it likes, against whatever owner it likes, and nothing in the type
-// system notices. The one package that genuinely needs the pool
-// (internal/tradelog/offers, which composes its own SQL over the offer
-// tables) takes it through journal.Borrow -- a named seam, greppable in
-// full, rather than a method every caller of every personal API can reach.
+// system notices. Offer and override persistence lives in this package behind
+// Account-bound repositories, so callers have no reason to reach the pool.
 //
 // What this does NOT claim: Journal.DB() still exists and still returns the
 // unscoped pool, because the identity tables (users, credentials, bootstrap
@@ -127,10 +125,9 @@ func TestForUserCarriesItsOwner(t *testing.T) {
 // and nothing else.
 //
 // A method on UserJournal returning *sql.DB, *sql.Tx, *sql.Conn or *sql.Stmt
-// fails this test. That is the intended outcome: put it on Borrowed instead.
-// A method that smuggles the pool inside some other struct would slip past,
-// which is the limit of a reflection guard -- it catches the accident, not
-// somebody determined to work around it.
+// fails this test. A method that smuggles the pool inside some other struct
+// would slip past, which is the limit of a reflection guard -- it catches the
+// accident, not somebody determined to work around it.
 func TestScopedRepositoryExposesNoRawPool(t *testing.T) {
 	raw := map[reflect.Type]bool{
 		reflect.TypeOf((*sql.DB)(nil)):   true,
@@ -143,7 +140,7 @@ func TestScopedRepositoryExposesNoRawPool(t *testing.T) {
 		m := repo.Method(i)
 		for out := 0; out < m.Type.NumOut(); out++ {
 			if raw[m.Type.Out(out)] {
-				t.Errorf("UserJournal.%s returns %s: the scoped repository must not hand out raw database access (see journal.Borrow)",
+				t.Errorf("UserJournal.%s returns %s: the scoped repository must not hand out raw database access",
 					m.Name, m.Type.Out(out))
 			}
 		}
