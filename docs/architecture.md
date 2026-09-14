@@ -48,12 +48,14 @@ observations gained no owner, because a cache anyone may rebuild has no
 author. Application code never reaches a personal row through a raw handle;
 it holds a `journal.UserJournal`, which cannot be constructed without an
 account and has no default, first-account, or global fallback, and exposes no
-connection pool of its own. One package composes its own SQL over the offer
-tables (`internal/tradelog/offers`); it takes the pool through
-`journal.Borrow`, which requires a `UserJournal` and hands back the owner
-alongside it, so raw access is a named seam rather than a method every caller
-already holds. CLI commands that touch personal data require an explicit
-validated `--user`; no configuration key supplies one.
+connection pool of its own. Every query against the offer, override, and
+observation tables lives in `internal/journal` alongside the rest of the
+journal's SQL; no other package holds a `*sql.DB` over `journal.db`.
+`internal/tradelog/flipcopilot` reads and parses the Flip Copilot plugin's
+own offer-history files and hands the resulting records to a caller-supplied
+repository -- it has no SQL and no database handle of its own. CLI commands
+that touch personal data require an explicit validated `--user`; no
+configuration key supplies one.
 
 `runs.run_id` is an opaque database-allocated integer with no time meaning.
 Event time is `created_at_ms` and score-generation time is the separate,
