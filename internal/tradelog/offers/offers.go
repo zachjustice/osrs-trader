@@ -28,6 +28,7 @@ type (
 	ObservationRow         = journal.Observation
 	RejectedEvent          = journal.RejectedEvent
 	ObservationBatchResult = journal.ObservationBatchResult
+	ImportResult           = journal.ImportResult
 )
 
 // OfferStore is the compatibility shim for the journal's Offers repository.

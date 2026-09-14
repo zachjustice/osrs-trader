@@ -8,7 +8,6 @@ import (
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
 )
 
 // secondOwnerID is the other Account on the shared journal these tests use.
@@ -276,7 +275,7 @@ func TestOverridingAnOfferThisAccountDoesNotHoldIs404(t *testing.T) {
 	if err != nil {
 		t.Fatalf("journal handle: %v", err)
 	}
-	aliceOverrides, err := offers.NewOverrideStore(scoped).AllOverrides()
+	aliceOverrides, err := scoped.Overrides().AllOverrides()
 	if err != nil {
 		t.Fatalf("AllOverrides: %v", err)
 	}
