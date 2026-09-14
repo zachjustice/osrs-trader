@@ -17,7 +17,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/grade"
 	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
+	"github.com/zachjustice/osrs-trader/internal/tradelog/flipcopilot"
 )
 
 // -- run --json contract --
@@ -345,7 +345,7 @@ func newRunCmd() *cobra.Command {
 		if live {
 			// nil gate: `flip run --live` is one-shot, so it has no earlier
 			// import in this process to trust and must always re-read.
-			rg, rs, summ, err := liveRemaining(cfg, offers.DefaultLivePath, offers.DefaultBackupPath, nil, owner)
+			rg, rs, summ, err := liveRemaining(cfg, flipcopilot.DefaultLivePath, flipcopilot.DefaultBackupPath, nil, owner)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)

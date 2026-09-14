@@ -119,3 +119,107 @@ func TestOffersQueriesAgainstSQLite(t *testing.T) {
 		t.Fatalf("AlreadyNotified = %+v, %v; want only buy-open", notified, err)
 	}
 }
+
+// monotonicOffer is a terse OfferRecord builder for TestUpsertOffersIsMonotonic:
+// only uuid/state/qty_filled/price actually participate in the upsert's
+// conflict resolution, so everything else is held constant.
+func monotonicOffer(uuid, state string, qtyFilled, price int64) OfferRecord {
+	return OfferRecord{
+		UUID: uuid, ItemID: 561, ItemName: "Nature rune", IsBuy: true,
+		Price: price, QtyFilled: qtyFilled, QtyTotal: 100, State: state,
+	}
+}
+
+// TestUpsertOffersIsMonotonic pins the guard that keeps a stale trades.json
+// snapshot from reverting an offer the plugin already pushed: a conflicting
+// row wins only when it is at least as advanced as the stored one, ordered
+// by (still-open? 0 : 1, qty_filled).
+//
+// The regression this exists for is silent, not loud -- the stale row
+// reverts a finished flip to "still buying", and the ledger heals itself at
+// the plugin's next compaction -- so it is exactly the kind of bug that
+// reads as flakiness rather than as breakage.
+func TestUpsertOffersIsMonotonic(t *testing.T) {
+	cases := []struct {
+		name      string
+		stored    OfferRecord
+		incoming  OfferRecord
+		wantState string
+		wantQty   int64
+		wantPrice int64
+	}{
+		{
+			name:      "stale open snapshot cannot revert a pushed terminal offer",
+			stored:    monotonicOffer("u1", "BOUGHT", 100, 100),
+			incoming:  monotonicOffer("u1", "BUYING", 5, 100),
+			wantState: "BOUGHT", wantQty: 100, wantPrice: 100,
+		},
+		{
+			name:      "qty_filled never decreases within one state",
+			stored:    monotonicOffer("u1", "BUYING", 40, 100),
+			incoming:  monotonicOffer("u1", "BUYING", 5, 999),
+			wantState: "BUYING", wantQty: 40, wantPrice: 100,
+		},
+		{
+			name:      "a genuine fill still advances",
+			stored:    monotonicOffer("u1", "BUYING", 5, 100),
+			incoming:  monotonicOffer("u1", "BUYING", 40, 101),
+			wantState: "BUYING", wantQty: 40, wantPrice: 101,
+		},
+		{
+			name:      "open -> terminal applies even at equal qty_filled (a cancel)",
+			stored:    monotonicOffer("u1", "BUYING", 5, 100),
+			incoming:  monotonicOffer("u1", "CANCELLED_BUY", 5, 100),
+			wantState: "CANCELLED_BUY", wantQty: 5, wantPrice: 100,
+		},
+		{
+			name:      "same-progress re-observation still refreshes mutable columns",
+			stored:    monotonicOffer("u1", "BOUGHT", 100, 100),
+			incoming:  monotonicOffer("u1", "BOUGHT", 100, 999),
+			wantState: "BOUGHT", wantQty: 100, wantPrice: 999,
+		},
+		{
+			// A record with no "st" key at all flattens to state "", which
+			// openStateSQL counts as open -- so it must not outrank a
+			// terminal row either.
+			name:      "a stateless record ranks as open, not terminal",
+			stored:    monotonicOffer("u1", "SOLD", 100, 100),
+			incoming:  monotonicOffer("u1", "", 100, 999),
+			wantState: "SOLD", wantQty: 100, wantPrice: 100,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			j := newTestJournal(t)
+			u := newTestAccount(t, j, "operator")
+			repository := u.Offers()
+
+			if _, err := repository.UpsertOffers([]OfferRecord{tc.stored}, 1000); err != nil {
+				t.Fatalf("seed upsert: %v", err)
+			}
+			// The return value counts records PROCESSED, so it stays at 1
+			// whether or not the row actually moved.
+			n, err := repository.UpsertOffers([]OfferRecord{tc.incoming}, 2000)
+			if err != nil {
+				t.Fatalf("conflicting upsert: %v", err)
+			}
+			if n != 1 {
+				t.Errorf("UpsertOffers = %d, want 1 (records processed, not rows written)", n)
+			}
+
+			rows, err := repository.AllOffers()
+			if err != nil {
+				t.Fatalf("AllOffers: %v", err)
+			}
+			if len(rows) != 1 {
+				t.Fatalf("got %d rows, want exactly 1 (upsert must never duplicate a uuid)", len(rows))
+			}
+			got := rows[0]
+			if got.State != tc.wantState || got.QtyFilled != tc.wantQty || got.Price != tc.wantPrice {
+				t.Errorf("after upsert: state=%q qty_filled=%d price=%d, want state=%q qty_filled=%d price=%d",
+					got.State, got.QtyFilled, got.Price, tc.wantState, tc.wantQty, tc.wantPrice)
+			}
+		})
+	}
+}

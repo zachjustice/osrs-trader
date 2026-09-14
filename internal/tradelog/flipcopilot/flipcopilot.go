@@ -1,4 +1,9 @@
-package offers
+// Package flipcopilot reads the Flip Copilot RuneLite plugin's offer-history
+// files: flattening one plugin offer record, parsing the plugin JSON,
+// loading the file, and orchestrating a backup+live import. It holds no SQL
+// and no database handle -- callers supply the repository their parsed
+// records are upserted through.
+package flipcopilot
 
 import (
 	"encoding/json"
@@ -9,6 +14,8 @@ import (
 	"strings"
 
 	"github.com/zachjustice/osrs-trader/internal/clock"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
 // DefaultLivePath and DefaultBackupPath are the Flip Copilot plugin's own
@@ -18,6 +25,9 @@ const (
 	DefaultLivePath   = "~/.runelite/flipcopilot/trades.json"
 	DefaultBackupPath = "~/.runelite/flipcopilot/trades.backup.json"
 )
+
+// BuyLimitWindowHours is OSRS's fixed GE buy-limit reset window.
+const BuyLimitWindowHours = evaluate.BuyLimitWindowHours
 
 // ImportError is returned when the plugin JSON can't be read or parsed.
 type ImportError struct {
@@ -56,7 +66,7 @@ func (e *ImportError) Error() string { return e.msg }
 // rejecting the record, a deliberate (and, on real plugin data,
 // unreachable) choice to keep the ge_offers columns typed in Go's stricter
 // database/sql binding.
-func FlattenOfferRecord(itemID any, itemName string, offer map[string]any) (*OfferRecord, bool) {
+func FlattenOfferRecord(itemID any, itemName string, offer map[string]any) (*journal.OfferRecord, bool) {
 	uuid, ok := offer["uuid"].(string)
 	if !ok || uuid == "" {
 		// A malformed/incomplete offer with no stable id can't be
@@ -105,7 +115,7 @@ func FlattenOfferRecord(itemID any, itemName string, offer map[string]any) (*Off
 
 	state, _ := offer["st"].(string) // default "" when missing or non-string
 
-	return &OfferRecord{
+	return &journal.OfferRecord{
 		UUID:          uuid,
 		ItemID:        offerItemID,
 		ItemName:      itemName,
@@ -125,8 +135,8 @@ func FlattenOfferRecord(itemID any, itemName string, offer map[string]any) (*Off
 // records. trades is a list of per-item entries; each carries "id" (item
 // id), "name", and "h.sO" (a list of individual offer records, see
 // FlattenOfferRecord).
-func ParsePluginJSON(raw map[string]any) []OfferRecord {
-	var out []OfferRecord
+func ParsePluginJSON(raw map[string]any) []journal.OfferRecord {
+	var out []journal.OfferRecord
 	trades, _ := raw["trades"].([]any)
 	for _, tv := range trades {
 		trade, ok := tv.(map[string]any)
@@ -179,7 +189,7 @@ func LoadPluginFile(path string) (map[string]any, error) {
 }
 
 type offerRepository interface {
-	UpsertOffers(records []OfferRecord, importedAtMs int64) (int, error)
+	UpsertOffers(records []journal.OfferRecord, importedAtMs int64) (int, error)
 }
 
 // ImportOffers imports backup then live plugin JSON (live wins on
@@ -192,7 +202,7 @@ type offerRepository interface {
 // every other time column in the owned schema; the proof-of-concept
 // journal's seconds-based imported_at is a conversion input, not a unit this
 // path still writes.
-func ImportOffers(repository offerRepository, livePath, backupPath string, importedAtMs *int64) (ImportResult, error) {
+func ImportOffers(repository offerRepository, livePath, backupPath string, importedAtMs *int64) (journal.ImportResult, error) {
 	ts := int64(clock.Now() * 1000)
 	if importedAtMs != nil {
 		ts = *importedAtMs
@@ -203,31 +213,31 @@ func ImportOffers(repository offerRepository, livePath, backupPath string, impor
 		if _, err := os.Stat(ExpandUser(backupPath)); err == nil {
 			backupRaw, err := LoadPluginFile(backupPath)
 			if err != nil {
-				return ImportResult{}, err
+				return journal.ImportResult{}, err
 			}
 			n, err := repository.UpsertOffers(ParsePluginJSON(backupRaw), ts)
 			if err != nil {
-				return ImportResult{}, err
+				return journal.ImportResult{}, err
 			}
 			total += n
 		}
 	}
 
-	var liveOffers []OfferRecord
+	var liveOffers []journal.OfferRecord
 	if _, err := os.Stat(ExpandUser(livePath)); err == nil {
 		liveRaw, err := LoadPluginFile(livePath)
 		if err != nil {
-			return ImportResult{}, err
+			return journal.ImportResult{}, err
 		}
 		liveOffers = ParsePluginJSON(liveRaw)
 		n, err := repository.UpsertOffers(liveOffers, ts)
 		if err != nil {
-			return ImportResult{}, err
+			return journal.ImportResult{}, err
 		}
 		total += n
 	}
 
-	return ImportResult{ImportedAtMs: ts, OffersProcessed: total, LiveOfferCount: len(liveOffers)}, nil
+	return journal.ImportResult{ImportedAtMs: ts, OffersProcessed: total, LiveOfferCount: len(liveOffers)}, nil
 }
 
 // -- value coercion for lenient key lookups with a default -----------------

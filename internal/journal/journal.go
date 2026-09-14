@@ -34,10 +34,11 @@
 // UserJournal hands out typed, Account-bound repositories and nothing else: it
 // has no method that returns a connection pool, so the handle you get by NAMING
 // an Account cannot be turned into SQL of the caller's own. Offer, observation,
-// notified-fill, and override SQL lives here behind Offers and Overrides;
-// callers in internal/tradelog/offers retain only compatibility shims while they
-// migrate to those repositories. Journal.DB() remains the unscoped pool for the
-// identity tables that have no Account to scope by.
+// notified-fill, and override SQL lives here behind Offers and Overrides, and
+// no other package holds a *sql.DB over this file; internal/tradelog/flipcopilot
+// parses the Flip Copilot plugin's own files and hands the resulting records to
+// these repositories. Journal.DB() remains the unscoped pool for the identity
+// tables that have no Account to scope by.
 //
 // # Run IDs are opaque; time lives in its own columns
 //

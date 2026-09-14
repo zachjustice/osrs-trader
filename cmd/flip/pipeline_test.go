@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
+	"github.com/zachjustice/osrs-trader/internal/tradelog/flipcopilot"
 )
 
 func touch(t *testing.T, path, contents string) {
@@ -112,8 +112,8 @@ func TestImportGate(t *testing.T) {
 		touch(t, real, `{"trades":[]}`)
 
 		tilde := "~/.flip-import-gate-test.json"
-		if offers.ExpandUser(tilde) != real {
-			t.Fatalf("ExpandUser(%q) = %q, want %q", tilde, offers.ExpandUser(tilde), real)
+		if flipcopilot.ExpandUser(tilde) != real {
+			t.Fatalf("ExpandUser(%q) = %q, want %q", tilde, flipcopilot.ExpandUser(tilde), real)
 		}
 
 		g := &importGate{}
