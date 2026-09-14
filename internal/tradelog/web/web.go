@@ -3,10 +3,12 @@
 //
 // journal.db is the irreplaceable operator record (see internal/journal's
 // doc comment), never market.db -- so a Server owns one journal connection
-// pool for its whole lifetime, and every endpoint borrows that pool through
-// the table-specific offer/override stores. On construction the
+// pool for its whole lifetime and caches its Account-scoped journal handle;
+// every endpoint reaches personal tables through that handle's repositories.
+// On construction the
 // server imports the Flip Copilot RuneLite plugin's own offer-history JSON
-// (live + backup) into ge_offers; the Refresh button (POST /api/import)
+// (live + backup) into ge_offers through Account-scoped journal repositories;
+// the Refresh button (POST /api/import)
 // re-runs the same import on demand. A missing or unreadable plugin file at
 // startup is logged and swallowed, not fatal -- the ledger is viewable
 // (likely empty) and the operator can fix the path and hit Refresh, which
@@ -51,7 +53,7 @@ import (
 )
 
 // Config is everything NewServer needs to build a Server. JournalPath
-// defaults to offers.DefaultJournalPath; LivePath/BackupPath default to the
+// defaults to journal.DefaultJournalPath; LivePath/BackupPath default to the
 // plugin's own real file locations. Cfg and Hooks are both optional
 // (nil is a legal, deliberately degraded mode -- see the package doc
 // comment); WebDist defaults to defaultWebDist(), the repo's built SPA
@@ -156,7 +158,7 @@ type Server struct {
 func NewServer(cfg Config) *Server {
 	journalPath := cfg.JournalPath
 	if journalPath == "" {
-		journalPath = offers.DefaultJournalPath
+		journalPath = journal.DefaultJournalPath
 	}
 	livePath := cfg.LivePath
 	if livePath == "" {
@@ -374,8 +376,8 @@ func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	store := offers.NewOfferStore(j)
-	price, err := store.LastBuyPrice(itemID)
+	offersRepo := j.Offers()
+	price, err := offersRepo.LastBuyPrice(itemID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -389,18 +391,17 @@ func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
 // re-fits the cached live shortlist to whatever gold/slots that leaves
 // right now: a world hop, a manual Refresh, or the plugin catching up
 // after a crash can all change which offers are open.
-func (s *Server) importOffers() (offers.ImportResult, error) {
+func (s *Server) importOffers() (journal.ImportResult, error) {
 	j, err := s.journalHandle()
 	if err != nil {
-		return offers.ImportResult{}, fmt.Errorf("Import failed: %w", err)
+		return journal.ImportResult{}, fmt.Errorf("Import failed: %w", err)
 	}
-	store := offers.NewOfferStore(j)
-	result, err := offers.ImportOffers(store, s.livePath, s.backupPath, nil)
+	result, err := offers.ImportOffers(j.Offers(), s.livePath, s.backupPath, nil)
 	if err != nil {
 		if _, ok := err.(*offers.ImportError); ok {
-			return offers.ImportResult{}, err
+			return journal.ImportResult{}, err
 		}
-		return offers.ImportResult{}, fmt.Errorf("Import failed: %w", err)
+		return journal.ImportResult{}, fmt.Errorf("Import failed: %w", err)
 	}
 	s.refreshLiveBudget()
 	return result, nil
@@ -418,7 +419,7 @@ func (s *Server) importOffers() (offers.ImportResult, error) {
 // @Description  Backs the Refresh button. Re-runs the plugin offer-history import (live + backup JSON) into journal.db. No request body.
 // @Tags         offers
 // @Produce      json
-// @Success      200  {object}  offers.ImportResult
+// @Success      200  {object}  journal.ImportResult
 // @Failure      400  {object}  ErrorDetail  "plugin file missing, unreadable, or not JSON"
 // @Failure      500  {object}  ErrorDetail
 // @Router       /api/import [post]
@@ -455,7 +456,7 @@ func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "body must be a JSON array")
 		return
 	}
-	var records []offers.OfferRecord
+	var records []journal.OfferRecord
 	for _, ev := range payload {
 		entry, ok := ev.(map[string]any)
 		if !ok {
@@ -478,8 +479,8 @@ func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	store := offers.NewOfferStore(j)
-	accepted, err := store.UpsertOffers(records, nowMS())
+	offersRepo := j.Offers()
+	accepted, err := offersRepo.UpsertOffers(records, nowMS())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -494,16 +495,16 @@ func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
 // -- POST /api/offer-observations -------------------------------------------
 
 type offerObservationBatchRequest struct {
-	BatchID      string                `json:"batch_id"`
-	SentAtMs     *int64                `json:"sent_at_ms"`
-	Offers       *[]offers.OfferRecord `json:"offers"`
-	Observations *[]json.RawMessage    `json:"observations"`
+	BatchID      string                 `json:"batch_id"`
+	SentAtMs     *int64                 `json:"sent_at_ms"`
+	Offers       *[]journal.OfferRecord `json:"offers"`
+	Observations *[]json.RawMessage     `json:"observations"`
 }
 
 type offerObservationBatchResponse struct {
-	BatchID              string                 `json:"batch_id"`
-	AcknowledgedEventIDs []string               `json:"acknowledged_event_ids"`
-	RejectedEvents       []offers.RejectedEvent `json:"rejected_events"`
+	BatchID              string                  `json:"batch_id"`
+	AcknowledgedEventIDs []string                `json:"acknowledged_event_ids"`
+	RejectedEvents       []journal.RejectedEvent `json:"rejected_events"`
 }
 
 // @Summary      Store a batch of raw GE offer observations
@@ -556,8 +557,8 @@ func (s *Server) handleOfferObservations(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	observations := make([]offers.ObservationRecord, 0, len(*payload.Observations))
-	decodeRejected := make([]offers.RejectedEvent, 0)
+	observations := make([]journal.ObservationRecord, 0, len(*payload.Observations))
+	decodeRejected := make([]journal.RejectedEvent, 0)
 	seenEventIDs := make(map[string]struct{}, len(*payload.Observations))
 	for _, raw := range *payload.Observations {
 		var identity struct {
@@ -570,9 +571,9 @@ func (s *Server) handleOfferObservations(w http.ResponseWriter, r *http.Request)
 			}
 			seenEventIDs[identity.EventID] = struct{}{}
 		}
-		var observation offers.ObservationRecord
+		var observation journal.ObservationRecord
 		if err := json.Unmarshal(raw, &observation); err != nil {
-			decodeRejected = append(decodeRejected, offers.RejectedEvent{
+			decodeRejected = append(decodeRejected, journal.RejectedEvent{
 				EventID: identity.EventID,
 				Reason:  "observation must use the normalized JSON field types",
 			})
@@ -586,8 +587,8 @@ func (s *Server) handleOfferObservations(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	store := offers.NewOfferStore(j)
-	result, err := store.UpsertObservationBatch(*payload.Offers, observations, nowMS())
+	offersRepo := j.Offers()
+	result, err := offersRepo.UpsertObservationBatch(*payload.Offers, observations, nowMS())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -624,8 +625,8 @@ func (s *Server) handleOfferObservations(w http.ResponseWriter, r *http.Request)
 // the operator's offer is already recorded in ge_offers by the time this
 // runs, and losing one decision's uuid link costs the improvement loop a
 // join, never the ledger itself.
-func (s *Server) backfillDecisionOfferUUIDs(records []offers.OfferRecord) {
-	var buys []offers.OfferRecord
+func (s *Server) backfillDecisionOfferUUIDs(records []journal.OfferRecord) {
+	var buys []journal.OfferRecord
 	for _, rec := range records {
 		if rec.IsBuy {
 			buys = append(buys, rec)
@@ -678,14 +679,14 @@ func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	store := offers.NewOfferStore(j)
-	rows, err := store.AllOffers()
+	offersRepo := j.Offers()
+	rows, err := offersRepo.AllOffers()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	ostore := offers.NewOverrideStore(j)
-	overrideMap, err := ostore.AllOverrides()
+	overridesRepo := j.Overrides()
+	overrideMap, err := overridesRepo.AllOverrides()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -739,7 +740,7 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 		str, ok := raw.(string)
 		if !ok || !isValidOverrideValue(str) {
 			writeError(w, http.StatusUnprocessableEntity,
-				fmt.Sprintf("Invalid override %v; expected one of %v or null", raw, offers.ValidOverrides))
+				fmt.Sprintf("Invalid override %v; expected one of %v or null", raw, journal.ValidOverrides))
 			return
 		}
 		override = &str
@@ -750,8 +751,8 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	store := offers.NewOfferStore(j)
-	exists, err := store.OfferExists(uuid)
+	offersRepo := j.Offers()
+	exists, err := offersRepo.OfferExists(uuid)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -761,8 +762,8 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ostore := offers.NewOverrideStore(j)
-	if err := ostore.SetOverride(uuid, override, nowMS()); err != nil {
+	overridesRepo := j.Overrides()
+	if err := overridesRepo.SetOverride(uuid, override, nowMS()); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -770,7 +771,7 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 }
 
 func isValidOverrideValue(v string) bool {
-	for _, o := range offers.ValidOverrides {
+	for _, o := range journal.ValidOverrides {
 		if v == o {
 			return true
 		}

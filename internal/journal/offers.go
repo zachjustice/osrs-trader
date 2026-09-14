@@ -71,6 +71,14 @@ type ObservationBatchResult struct {
 	RejectedEvents       []RejectedEvent `json:"rejected_events"`
 }
 
+// ImportResult is the summary returned after importing a plugin offer-history
+// file into this Account's journal.
+type ImportResult struct {
+	ImportedAtMs    int64 `json:"imported_at_ms"`
+	OffersProcessed int   `json:"offers_processed"`
+	LiveOfferCount  int   `json:"live_offer_count"`
+}
+
 // -- repository plumbing ----------------------------------------------------
 
 // Offers owns one Account's ge_offers, its append-only

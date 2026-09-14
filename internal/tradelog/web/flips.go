@@ -5,7 +5,6 @@ import (
 	"strconv"
 
 	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
 )
 
 // loadOffersAndOverrides reads the ledger and every override once, and
@@ -18,14 +17,14 @@ func (s *Server) loadOffersAndOverrides() ([]matching.OfferRow, map[string]struc
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	store := offers.NewOfferStore(j)
-	rows, err := store.AllOffers()
+	offersRepo := j.Offers()
+	rows, err := offersRepo.AllOffers()
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
-	ostore := offers.NewOverrideStore(j)
-	overrideMap, err := ostore.AllOverrides()
+	overridesRepo := j.Overrides()
+	overrideMap, err := overridesRepo.AllOverrides()
 	if err != nil {
 		return nil, nil, nil, err
 	}

@@ -1,5 +1,14 @@
 basePath: /
 definitions:
+  journal.ImportResult:
+    properties:
+      imported_at_ms:
+        type: integer
+      live_offer_count:
+        type: integer
+      offers_processed:
+        type: integer
+    type: object
   matching.Day:
     properties:
       date:
@@ -26,15 +35,6 @@ definitions:
           is a defensive edge, not a common case.
         type: integer
       unrecognized_spend:
-        type: integer
-    type: object
-  offers.ImportResult:
-    properties:
-      imported_at_ms:
-        type: integer
-      live_offer_count:
-        type: integer
-      offers_processed:
         type: integer
     type: object
   web.DecisionRequestDoc:
@@ -518,7 +518,7 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/offers.ImportResult'
+            $ref: '#/definitions/journal.ImportResult'
         "400":
           description: plugin file missing, unreadable, or not JSON
           schema:

@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
 )
 
 // -- GET /api/recommendations ------------------------------------------------
@@ -118,8 +117,8 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	}
 	picks := evaluate.AllocateLive(evals, tierCfg, gold, slots, summary.RecentBuys)
 
-	store := offers.NewOfferStore(j)
-	items, err := serializeShortlist(picks, store, summary.RecentBuys)
+	offersRepo := j.Offers()
+	items, err := serializeShortlist(picks, offersRepo, summary.RecentBuys)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
