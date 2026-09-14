@@ -20,7 +20,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/series"
 	"github.com/zachjustice/osrs-trader/internal/store"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
+	"github.com/zachjustice/osrs-trader/internal/tradelog/flipcopilot"
 	"github.com/zachjustice/osrs-trader/internal/wiki"
 )
 
@@ -417,7 +417,7 @@ func (g *importGate) changed(paths ...string) bool {
 			continue
 		}
 		var stamp fileStamp
-		if info, err := os.Stat(offers.ExpandUser(p)); err == nil {
+		if info, err := os.Stat(flipcopilot.ExpandUser(p)); err == nil {
 			stamp = fileStamp{modTime: info.ModTime(), size: info.Size()}
 		}
 		if prev, ok := g.seen[p]; !ok || prev != stamp {
@@ -439,7 +439,7 @@ func (g *importGate) changed(paths ...string) bool {
 // owner, so there is no path that could open a journal and pick one.
 func liveRemaining(cfg *config.Config, livePath, backupPath string, gate *importGate, userJournal *journal.UserJournal) (int64, int, liveSummary, error) {
 	if gate.changed(livePath, backupPath) {
-		if _, err := offers.ImportOffers(userJournal.Offers(), livePath, backupPath, nil); err != nil {
+		if _, err := flipcopilot.ImportOffers(userJournal.Offers(), livePath, backupPath, nil); err != nil {
 			return 0, 0, liveSummary{}, err
 		}
 	}
@@ -447,7 +447,7 @@ func liveRemaining(cfg *config.Config, livePath, backupPath string, gate *import
 	if err != nil {
 		return 0, 0, liveSummary{}, err
 	}
-	sinceMs := int64((clock.Now() - offers.BuyLimitWindowHours*3600) * 1000)
+	sinceMs := int64((clock.Now() - flipcopilot.BuyLimitWindowHours*3600) * 1000)
 	recentBuys, err := userJournal.Offers().RecentBuyQtyByItem(sinceMs)
 	if err != nil {
 		return 0, 0, liveSummary{}, err

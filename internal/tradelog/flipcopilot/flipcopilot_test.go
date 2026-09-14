@@ -1,9 +1,11 @@
-package offers
+package flipcopilot
 
 import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
 // This file pins ImportOffers/FlattenOfferRecord's behavior against
@@ -11,7 +13,9 @@ import (
 // exact plugin JSON bytes in e2e/testdata/plugin/ (or, where a
 // scenario needs two dump files at once, hand-built JSON matching the same
 // wire shape), so a mismatch here is a real behavioral regression, not a
-// fixture-authoring artifact.
+// fixture-authoring artifact. UpsertOffers's own monotonic conflict
+// resolution is journal.Offers's invariant, not this package's, and is
+// pinned by internal/journal's tests instead of here.
 
 // TestImportOffersBackupCompanionOnlyForShapeParity proves the
 // .backup.json companion is read and its rows land in ge_offers just like
@@ -25,50 +29,18 @@ func TestImportOffersBackupCompanionOnlyForShapeParity(t *testing.T) {
 		{"uuid":"backup-1","id":1,"b":true,"p":5,"t":10,"cQIT":1,"tQIT":1,"s":0,"st":"BOUGHT"}
 	]}}]}`)
 
-	store := newStore(t)
+	repo := newFakeOfferRepository()
 	imported := int64(1)
 	// No live file at all -- only the backup companion.
-	result, err := ImportOffers(store, filepath.Join(dir, "no-live.json"), backupPath, &imported)
+	result, err := ImportOffers(repo, filepath.Join(dir, "no-live.json"), backupPath, &imported)
 	if err != nil {
 		t.Fatalf("ImportOffers: %v", err)
 	}
 	if result.OffersProcessed != 1 || result.LiveOfferCount != 0 {
 		t.Errorf("result = %+v, want OffersProcessed=1 LiveOfferCount=0", result)
 	}
-	exists, err := store.OfferExists("backup-1")
-	if err != nil {
-		t.Fatalf("OfferExists: %v", err)
-	}
-	if !exists {
+	if !repo.OfferExists("backup-1") {
 		t.Error("expected the backup-only offer to be imported")
-	}
-}
-
-// TestUpsertOffersMonotonicAcrossImport is the end-to-end shape of the
-// same guard: the plugin pushes a terminal offer, then ImportOffers reads
-// a trades.json that the plugin has not compacted since the offer was
-// still open. The pushed row must survive.
-func TestUpsertOffersMonotonicAcrossImport(t *testing.T) {
-	dir := t.TempDir()
-	livePath := filepath.Join(dir, "trades.json")
-	writeFile(t, livePath, `{"trades":[{"id":561,"name":"Nature rune","h":{"sO":[
-		{"uuid":"u1","b":true,"p":100,"cQIT":5,"tQIT":100,"s":0,"st":"BUYING","t":1000}]}}]}`)
-
-	store := newStore(t)
-	if _, err := store.UpsertOffers([]OfferRecord{offer("u1", "BOUGHT", 100, 100)}, 2000); err != nil {
-		t.Fatalf("push: %v", err)
-	}
-	if _, err := ImportOffers(store, livePath, "", nil); err != nil {
-		t.Fatalf("ImportOffers: %v", err)
-	}
-
-	rows, err := store.AllOffers()
-	if err != nil {
-		t.Fatalf("AllOffers: %v", err)
-	}
-	if rows[0].State != "BOUGHT" || rows[0].QtyFilled != 100 {
-		t.Errorf("stale snapshot reverted a pushed offer: state=%q qty_filled=%d, want BOUGHT/100",
-			rows[0].State, rows[0].QtyFilled)
 	}
 }
 
@@ -133,16 +105,16 @@ func TestFlattenOfferRecordSpentPresentAndAbsent(t *testing.T) {
 // testdata/clean_import.json.
 func TestCleanImport(t *testing.T) {
 	var fixture struct {
-		ResultHappyMalformed  ImportResult `json:"result_happy_malformed"`
-		ResultInFlightPartial ImportResult `json:"result_in_flight_partial"`
-		Rows                  []fixtureRow `json:"rows"`
+		ResultHappyMalformed  journal.ImportResult `json:"result_happy_malformed"`
+		ResultInFlightPartial journal.ImportResult `json:"result_in_flight_partial"`
+		Rows                  []fixtureRow         `json:"rows"`
 	}
 	loadFixture(t, "clean_import.json", &fixture)
 
-	store := newStore(t)
+	repo := newFakeOfferRepository()
 	imported := int64(1787273000_000)
 
-	result, err := ImportOffers(store, filepath.Join(pluginDir, "happy.json"), filepath.Join(pluginDir, "malformed.json"), &imported)
+	result, err := ImportOffers(repo, filepath.Join(pluginDir, "happy.json"), filepath.Join(pluginDir, "malformed.json"), &imported)
 	if err != nil {
 		t.Fatalf("ImportOffers (happy+malformed): %v", err)
 	}
@@ -151,7 +123,7 @@ func TestCleanImport(t *testing.T) {
 		t.Errorf("result = %+v, want %+v", result, fixture.ResultHappyMalformed)
 	}
 
-	result2, err := ImportOffers(store, filepath.Join(pluginDir, "in_flight.json"), filepath.Join(pluginDir, "partial_fill.json"), &imported)
+	result2, err := ImportOffers(repo, filepath.Join(pluginDir, "in_flight.json"), filepath.Join(pluginDir, "partial_fill.json"), &imported)
 	if err != nil {
 		t.Fatalf("ImportOffers (in_flight+partial_fill): %v", err)
 	}
@@ -160,7 +132,7 @@ func TestCleanImport(t *testing.T) {
 		t.Errorf("result2 = %+v, want %+v", result2, fixture.ResultInFlightPartial)
 	}
 
-	assertRowsEqual(t, rowsFromStore(t, store), fixture.Rows)
+	assertRowsEqual(t, repo.rows(), fixture.Rows)
 }
 
 // TestIdempotentReimport proves a re-import of the same live file does not
@@ -168,25 +140,25 @@ func TestCleanImport(t *testing.T) {
 // testdata/idempotent_reimport.json.
 func TestIdempotentReimport(t *testing.T) {
 	var fixture struct {
-		RowCountFirst  int          `json:"row_count_first"`
-		RowCountSecond int          `json:"row_count_second"`
-		ResultSecond   ImportResult `json:"result_second"`
-		Rows           []fixtureRow `json:"rows"`
+		RowCountFirst  int                  `json:"row_count_first"`
+		RowCountSecond int                  `json:"row_count_second"`
+		ResultSecond   journal.ImportResult `json:"result_second"`
+		Rows           []fixtureRow         `json:"rows"`
 	}
 	loadFixture(t, "idempotent_reimport.json", &fixture)
 
-	store := newStore(t)
+	repo := newFakeOfferRepository()
 	first := int64(1_000_000)
-	if _, err := ImportOffers(store, filepath.Join(pluginDir, "happy.json"), "", &first); err != nil {
+	if _, err := ImportOffers(repo, filepath.Join(pluginDir, "happy.json"), "", &first); err != nil {
 		t.Fatalf("first ImportOffers: %v", err)
 	}
-	firstRows := rowsFromStore(t, store)
+	firstRows := repo.rows()
 	if len(firstRows) != fixture.RowCountFirst {
 		t.Fatalf("row count after first import = %d, want %d", len(firstRows), fixture.RowCountFirst)
 	}
 
 	second := int64(2_000_000)
-	result, err := ImportOffers(store, filepath.Join(pluginDir, "happy.json"), "", &second)
+	result, err := ImportOffers(repo, filepath.Join(pluginDir, "happy.json"), "", &second)
 	if err != nil {
 		t.Fatalf("second ImportOffers: %v", err)
 	}
@@ -194,7 +166,7 @@ func TestIdempotentReimport(t *testing.T) {
 		t.Errorf("second result = %+v, want %+v", result, fixture.ResultSecond)
 	}
 
-	secondRows := rowsFromStore(t, store)
+	secondRows := repo.rows()
 	if len(secondRows) != fixture.RowCountSecond {
 		t.Fatalf("row count after second import = %d, want %d (re-import must not duplicate rows)", len(secondRows), fixture.RowCountSecond)
 	}
@@ -205,22 +177,22 @@ func TestIdempotentReimport(t *testing.T) {
 // no-op (not an error), against testdata/missing_files.json.
 func TestMissingFiles(t *testing.T) {
 	var fixture struct {
-		Result ImportResult `json:"result"`
-		Rows   []fixtureRow `json:"rows"`
+		Result journal.ImportResult `json:"result"`
+		Rows   []fixtureRow         `json:"rows"`
 	}
 	loadFixture(t, "missing_files.json", &fixture)
 
-	store := newStore(t)
+	repo := newFakeOfferRepository()
 	imported := int64(1_234_000)
 	dir := t.TempDir()
-	result, err := ImportOffers(store, filepath.Join(dir, "no-such-live.json"), filepath.Join(dir, "no-such-backup.json"), &imported)
+	result, err := ImportOffers(repo, filepath.Join(dir, "no-such-live.json"), filepath.Join(dir, "no-such-backup.json"), &imported)
 	if err != nil {
 		t.Fatalf("ImportOffers on missing files should not error: %v", err)
 	}
 	if result.OffersProcessed != 0 || result.LiveOfferCount != 0 || result.ImportedAtMs != fixture.Result.ImportedAtMs {
 		t.Errorf("result = %+v, want %+v", result, fixture.Result)
 	}
-	assertRowsEqual(t, rowsFromStore(t, store), fixture.Rows)
+	assertRowsEqual(t, repo.rows(), fixture.Rows)
 }
 
 // TestBackupThenLiveWins hand-builds a backup+live pair sharing a
@@ -229,8 +201,8 @@ func TestMissingFiles(t *testing.T) {
 // offers_processed -- against testdata/backup_then_live_wins.json.
 func TestBackupThenLiveWins(t *testing.T) {
 	var fixture struct {
-		Result ImportResult `json:"result"`
-		Rows   []fixtureRow `json:"rows"`
+		Result journal.ImportResult `json:"result"`
+		Rows   []fixtureRow         `json:"rows"`
 	}
 	loadFixture(t, "backup_then_live_wins.json", &fixture)
 
@@ -252,16 +224,16 @@ func TestBackupThenLiveWins(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store := newStore(t)
+	repo := newFakeOfferRepository()
 	imported := int64(999_000)
-	result, err := ImportOffers(store, livePath, backupPath, &imported)
+	result, err := ImportOffers(repo, livePath, backupPath, &imported)
 	if err != nil {
 		t.Fatalf("ImportOffers: %v", err)
 	}
 	if result.OffersProcessed != fixture.Result.OffersProcessed || result.LiveOfferCount != fixture.Result.LiveOfferCount {
 		t.Errorf("result = %+v, want %+v", result, fixture.Result)
 	}
-	assertRowsEqual(t, rowsFromStore(t, store), fixture.Rows)
+	assertRowsEqual(t, repo.rows(), fixture.Rows)
 }
 
 // TestMalformedDropsBadRows replays malformed.json alone: a row missing
@@ -270,21 +242,21 @@ func TestBackupThenLiveWins(t *testing.T) {
 // sO[] are handled -- against testdata/malformed_truncated.json.
 func TestMalformedDropsBadRows(t *testing.T) {
 	var fixture struct {
-		Result ImportResult `json:"result"`
-		Rows   []fixtureRow `json:"rows"`
+		Result journal.ImportResult `json:"result"`
+		Rows   []fixtureRow         `json:"rows"`
 	}
 	loadFixture(t, "malformed_truncated.json", &fixture)
 
-	store := newStore(t)
+	repo := newFakeOfferRepository()
 	imported := int64(42_000)
-	result, err := ImportOffers(store, filepath.Join(pluginDir, "malformed.json"), "", &imported)
+	result, err := ImportOffers(repo, filepath.Join(pluginDir, "malformed.json"), "", &imported)
 	if err != nil {
 		t.Fatalf("ImportOffers: %v", err)
 	}
 	if result.OffersProcessed != fixture.Result.OffersProcessed || result.LiveOfferCount != fixture.Result.LiveOfferCount {
 		t.Errorf("result = %+v, want %+v", result, fixture.Result)
 	}
-	assertRowsEqual(t, rowsFromStore(t, store), fixture.Rows)
+	assertRowsEqual(t, repo.rows(), fixture.Rows)
 }
 
 // TestTruncatedJSONErrors proves a genuinely truncated/invalid JSON file
@@ -297,9 +269,9 @@ func TestTruncatedJSONErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store := newStore(t)
+	repo := newFakeOfferRepository()
 	imported := int64(1)
-	_, err := ImportOffers(store, truncatedPath, "", &imported)
+	_, err := ImportOffers(repo, truncatedPath, "", &imported)
 	if err == nil {
 		t.Fatal("expected an error importing truncated/invalid JSON")
 	}

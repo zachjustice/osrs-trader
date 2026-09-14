@@ -48,7 +48,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/taxes"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
+	"github.com/zachjustice/osrs-trader/internal/tradelog/flipcopilot"
 	_ "github.com/zachjustice/osrs-trader/internal/tradelog/web/docs"
 )
 
@@ -162,11 +162,11 @@ func NewServer(cfg Config) *Server {
 	}
 	livePath := cfg.LivePath
 	if livePath == "" {
-		livePath = offers.DefaultLivePath
+		livePath = flipcopilot.DefaultLivePath
 	}
 	backupPath := cfg.BackupPath
 	if backupPath == "" {
-		backupPath = offers.DefaultBackupPath
+		backupPath = flipcopilot.DefaultBackupPath
 	}
 	webDist := cfg.WebDist
 	if webDist == "" {
@@ -396,9 +396,9 @@ func (s *Server) importOffers() (journal.ImportResult, error) {
 	if err != nil {
 		return journal.ImportResult{}, fmt.Errorf("Import failed: %w", err)
 	}
-	result, err := offers.ImportOffers(j.Offers(), s.livePath, s.backupPath, nil)
+	result, err := flipcopilot.ImportOffers(j.Offers(), s.livePath, s.backupPath, nil)
 	if err != nil {
-		if _, ok := err.(*offers.ImportError); ok {
+		if _, ok := err.(*flipcopilot.ImportError); ok {
 			return journal.ImportResult{}, err
 		}
 		return journal.ImportResult{}, fmt.Errorf("Import failed: %w", err)
@@ -408,7 +408,7 @@ func (s *Server) importOffers() (journal.ImportResult, error) {
 }
 
 // handleImport splits the two ways an import can fail, because they ask
-// the operator for opposite things. An *offers.ImportError means the
+// the operator for opposite things. A *flipcopilot.ImportError means the
 // plugin file itself is missing, unreadable, or not JSON -- the operator's
 // own path/config to fix, so 400. Anything else is this server failing:
 // an unwritable journal.db, or a *journal.SchemaVersionError from a
@@ -427,7 +427,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	result, err := s.importOffers()
 	if err != nil {
 		status := http.StatusInternalServerError
-		var importErr *offers.ImportError
+		var importErr *flipcopilot.ImportError
 		if errors.As(err, &importErr) {
 			status = http.StatusBadRequest
 		}
@@ -467,7 +467,7 @@ func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		name, _ := entry["name"].(string)
-		rec, ok := offers.FlattenOfferRecord(entry["id"], name, offerMap)
+		rec, ok := flipcopilot.FlattenOfferRecord(entry["id"], name, offerMap)
 		if !ok {
 			continue
 		}

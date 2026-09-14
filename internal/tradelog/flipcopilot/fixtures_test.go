@@ -1,4 +1,4 @@
-package offers
+package flipcopilot
 
 import (
 	"encoding/json"
@@ -7,22 +7,17 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
-// This file holds test infrastructure shared by the store tests
-// (offers_test.go, observations_test.go, portfolio_test.go) and the
-// plugin-import tests (plugin_test.go): the Account every store here belongs
-// to, a store constructor, the expected-output JSON fixture shape both sides
-// replay against, and the OfferRecord table builder the monotonicity tests
-// use.
+// This file holds test infrastructure shared across the package's tests: the
+// expected-output JSON fixture shape ImportOffers's scenarios replay
+// against, a fake offerRepository that records upserts in memory (so these
+// tests never open a database), and small OfferRecord/file builders.
 
 const pluginDir = "../../../e2e/testdata/plugin"
 
-// row is the JSON shape one fixture's "rows" entries decode into --
-// matches OfferStore.all_offers()'s column set exactly, including SQLite's
-// dynamically-typed is_buy (0/1) rather than a bool.
+// fixtureRow is the JSON shape one fixture's "rows" entries decode into.
 type fixtureRow struct {
 	UUID          string `json:"uuid"`
 	ItemID        int64  `json:"item_id"`
@@ -49,29 +44,6 @@ func loadFixture(t *testing.T, name string, v any) {
 	}
 }
 
-func rowsFromStore(t *testing.T, store *OfferStore) []fixtureRow {
-	t.Helper()
-	all, err := store.AllOffers()
-	if err != nil {
-		t.Fatalf("AllOffers: %v", err)
-	}
-	out := make([]fixtureRow, len(all))
-	for i, o := range all {
-		isBuy := int64(0)
-		if o.IsBuy {
-			isBuy = 1
-		}
-		out[i] = fixtureRow{
-			UUID: o.UUID, ItemID: o.ItemID, ItemName: o.ItemName, IsBuy: isBuy,
-			Price: o.Price, QtyFilled: o.QtyFilled, QtyTotal: o.QtyTotal,
-			Slot: o.Slot, State: o.State, CompletedAtMs: o.CompletedAtMs,
-			PostedAtMs: o.PostedAtMs, ImportedAtMs: o.ImportedAtMs,
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].UUID < out[j].UUID })
-	return out
-}
-
 func ptrEq(a, b *int64) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -96,61 +68,53 @@ func assertRowsEqual(t *testing.T, got, want []fixtureRow) {
 	}
 }
 
-// testOwnerID is the Account every store in these tests belongs to. The
-// offer tables are Account-owned, so a store cannot exist without one; tests
-// that care about two Portfolios seed a second account explicitly.
-const testOwnerID = "11111111-1111-4111-8111-111111111111"
-
-// newTestJournal opens a fresh journal and seeds one account, returning both
-// the pool owner and that account's repository.
-func newTestJournal(t *testing.T) (*journal.Journal, *journal.UserJournal) {
-	t.Helper()
-	return newTestJournalFor(t, testOwnerID)
+// fakeOfferRepository is an in-memory stand-in for the real journal.Offers
+// repository: it satisfies offerRepository (just UpsertOffers) so
+// ImportOffers's file/parsing orchestration can be exercised without a
+// database. It applies a plain last-write-wins upsert by uuid -- the
+// monotonic conflict-resolution guard is journal.Offers.UpsertOffers's own
+// invariant and is pinned by internal/journal's tests, not duplicated here.
+type fakeOfferRepository struct {
+	byUUID       map[string]journal.OfferRecord
+	importedAtMs map[string]int64
 }
 
-func newTestJournalFor(t *testing.T, owners ...string) (*journal.Journal, *journal.UserJournal) {
-	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "journal.db")
-	j, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("journal.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = j.Close() })
-	for _, owner := range owners {
-		seedAccount(t, j, owner)
-	}
-	u, err := j.ForUser(auth.UserID(owners[0]))
-	if err != nil {
-		t.Fatalf("ForUser: %v", err)
-	}
-	return j, u
-}
-
-func seedAccount(t *testing.T, j *journal.Journal, userID string) {
-	t.Helper()
-	if _, err := j.DB().Exec(
-		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		 VALUES (?, ?, ?, 'Operator', 'active', 'user', 1, 1)`,
-		userID, userID+"@example.com", userID+"@example.com",
-	); err != nil {
-		t.Fatalf("seed account %s: %v", userID, err)
+func newFakeOfferRepository() *fakeOfferRepository {
+	return &fakeOfferRepository{
+		byUUID:       map[string]journal.OfferRecord{},
+		importedAtMs: map[string]int64{},
 	}
 }
 
-func newStore(t *testing.T) *OfferStore {
-	t.Helper()
-	_, u := newTestJournal(t)
-	return NewOfferStore(u)
+func (f *fakeOfferRepository) UpsertOffers(records []journal.OfferRecord, importedAtMs int64) (int, error) {
+	for _, r := range records {
+		f.byUUID[r.UUID] = r
+		f.importedAtMs[r.UUID] = importedAtMs
+	}
+	return len(records), nil
 }
 
-// offer is a terse OfferRecord builder for the monotonicity table below:
-// only uuid/state/qty_filled/price actually participate in the upsert's
-// conflict resolution, so everything else is held constant.
-func offer(uuid, state string, qtyFilled, price int64) OfferRecord {
-	return OfferRecord{
-		UUID: uuid, ItemID: 561, ItemName: "Nature rune", IsBuy: true,
-		Price: price, QtyFilled: qtyFilled, QtyTotal: 100, State: state,
+func (f *fakeOfferRepository) OfferExists(uuid string) bool {
+	_, ok := f.byUUID[uuid]
+	return ok
+}
+
+func (f *fakeOfferRepository) rows() []fixtureRow {
+	out := make([]fixtureRow, 0, len(f.byUUID))
+	for uuid, r := range f.byUUID {
+		isBuy := int64(0)
+		if r.IsBuy {
+			isBuy = 1
+		}
+		out = append(out, fixtureRow{
+			UUID: r.UUID, ItemID: r.ItemID, ItemName: r.ItemName, IsBuy: isBuy,
+			Price: r.Price, QtyFilled: r.QtyFilled, QtyTotal: r.QtyTotal,
+			Slot: r.Slot, State: r.State, CompletedAtMs: r.CompletedAtMs,
+			PostedAtMs: r.PostedAtMs, ImportedAtMs: f.importedAtMs[uuid],
+		})
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].UUID < out[j].UUID })
+	return out
 }
 
 func writeFile(t *testing.T, path, contents string) {
