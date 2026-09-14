@@ -17,7 +17,6 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/store"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
 )
 
 // CandidateRates is the diagnostic grid printed for each cohort. The lower
@@ -235,7 +234,7 @@ func cancelledState(state string) bool {
 // stamped exactly on the UTC edge: the plugin records the first real game tick
 // after it. What matters is that their UTC five-minute bucket indices are no
 // more than one apart.
-func observationGap(before, after *offers.ObservationRow, series []derivedFillBucket) bool {
+func observationGap(before, after *journal.Observation, series []derivedFillBucket) bool {
 	if before == nil || after == nil {
 		return true
 	}
@@ -257,10 +256,10 @@ func observationGap(before, after *offers.ObservationRow, series []derivedFillBu
 // boundary is excluded for incomplete exposure. A non-cancelled terminal seen
 // by the boundary proves the final quantity exactly. Later terminal rows are
 // only upper bounds: they never acquire an invented completion time.
-func reconstructObservedHorizon(o offers.OfferRow, rows []offers.ObservationRow, horizonMS int64) horizonOutcome {
+func reconstructObservedHorizon(o journal.Offer, rows []journal.Observation, horizonMS int64) horizonOutcome {
 	boundary := *o.PostedAtMs + horizonMS
 	fillSeries := deriveFiveMinuteFillSeries(rows)
-	var before, after *offers.ObservationRow
+	var before, after *journal.Observation
 	for i := range rows {
 		row := &rows[i]
 		if row.Kind == "terminal" && cancelledState(row.State) && row.ObservedAtMs < boundary {
@@ -312,7 +311,7 @@ func reconstructObservedHorizon(o offers.OfferRow, rows []offers.ObservationRow,
 	}
 }
 
-func observationForOffer(o offers.OfferRow, qtyFilled int64) observation {
+func observationForOffer(o journal.Offer, qtyFilled int64) observation {
 	postedTS := *o.PostedAtMs / millisecondsPerSecond
 	return observation{
 		itemID: o.ItemID, day: postedTS / 86400,
@@ -344,7 +343,7 @@ func reconstructLegacyHorizon(c classified) horizonOutcome {
 // every bucket it could belong to is unknown; no uniform interpolation is
 // performed. ObservationGap remains set even when equal cumulative endpoints
 // prove that the intervening fill total was zero.
-func deriveFiveMinuteFillSeries(rows []offers.ObservationRow) []derivedFillBucket {
+func deriveFiveMinuteFillSeries(rows []journal.Observation) []derivedFillBucket {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -449,7 +448,7 @@ type classified struct {
 // classifyOffer requires global collection coverage for every complete bucket
 // in the calibration window, then measures touches from the target item's rows.
 // A window containing no complete bucket is insufficiently covered.
-func classifyOfferMillis(o offers.OfferRow, pts []store.SeriesPoint, coverage marketCoverage, horizonMS int64, endTS *int64) classified {
+func classifyOfferMillis(o journal.Offer, pts []store.SeriesPoint, coverage marketCoverage, horizonMS int64, endTS *int64) classified {
 	if o.PostedAtMs == nil {
 		return classified{reason: ReasonMissingPostedAt}
 	}
@@ -498,7 +497,7 @@ func classifyOfferMillis(o offers.OfferRow, pts []store.SeriesPoint, coverage ma
 
 // classifyOffer retains the whole-second package seam while production keeps
 // exact millisecond lifecycle boundaries through classifyOfferMillis.
-func classifyOffer(o offers.OfferRow, pts []store.SeriesPoint, coverage marketCoverage, horizonSeconds int64, endTS *int64) classified {
+func classifyOffer(o journal.Offer, pts []store.SeriesPoint, coverage marketCoverage, horizonSeconds int64, endTS *int64) classified {
 	return classifyOfferMillis(o, pts, coverage, horizonSeconds*millisecondsPerSecond, endTS)
 }
 
@@ -813,12 +812,12 @@ func Run(cfg *config.Config, userID auth.UserID, buyHorizonHours, sellHorizonHou
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: %w", err)
 	}
-	os := offers.NewOfferStore(u)
-	all, err := os.AllOffers()
+	offers := u.Offers()
+	all, err := offers.AllOffers()
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: load offers: %w", err)
 	}
-	observationsByOffer, err := os.AllObservationsByOffer()
+	observationsByOffer, err := offers.AllObservationsByOffer()
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: load offer observations: %w", err)
 	}
