@@ -229,6 +229,30 @@ func (w *Workdir) RunRaw(t *testing.T, apiBase string, now float64, args ...stri
 	return result(t, cmd, cmd.Run(), stdout, stderr)
 }
 
+// RunRawEnv is RunRaw with explicit environment overrides. It is reserved for
+// black-box cases that need to trap an operating-system integration seam such
+// as SQLite's temporary-file directory.
+func (w *Workdir) RunRawEnv(t *testing.T, overrides map[string]string, apiBase string, now float64, args ...string) Result {
+	t.Helper()
+	cmd, stdout, stderr := w.commandRaw(t, apiBase, now, args...)
+	for key, value := range overrides {
+		cmd.Env = replaceEnv(cmd.Env, key, value)
+	}
+	cmd.Stdin = bytes.NewReader(nil)
+	return result(t, cmd, cmd.Run(), stdout, stderr)
+}
+
+func replaceEnv(env []string, key, value string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, prefix) {
+			out = append(out, entry)
+		}
+	}
+	return append(out, prefix+value)
+}
+
 // command builds the exec.Cmd one invocation runs, with cwd and env already
 // pointed at this workdir's sandbox and its output captured, and with the
 // default owner supplied for owner-scoped subcommands. Callers attach

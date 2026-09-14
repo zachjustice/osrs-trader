@@ -715,6 +715,182 @@ func TestForeignKeysEnforcedAcrossPooledConnections(t *testing.T) {
 	}
 }
 
+func TestOwnerMigrationTargetBlockersUseTypedCategory(t *testing.T) {
+	p := &OwnerMigrationPreflight{Blockers: []OwnerMigrationBlocker{{
+		Table: "runs", Key: "1", Reason: "human-facing text mentions target but is informational",
+	}}}
+	if hasTargetConstraintBlocker(p) {
+		t.Fatal("human-facing blocker text classified a target-schema failure")
+	}
+	addTargetBlocker(p, "runs", "1", "wording without the category name")
+	if !hasTargetConstraintBlocker(p) {
+		t.Fatal("typed target-schema blocker was not classified")
+	}
+}
+
+func TestOwnerMigrationDDLNormalizationPreservesLiteralSemantics(t *testing.T) {
+	want := `CREATE TABLE IF NOT EXISTS "decisions" (
+		action TEXT CHECK (action IN ('accept', 'skip'))
+	)`
+	equivalentFormatting := "create table decisions(action text check(action in('accept','skip')))"
+	if normalizeMigrationDDL(want) != normalizeMigrationDDL(equivalentFormatting) {
+		t.Fatal("formatting and identifier quotes changed the normalized schema")
+	}
+	for _, different := range []string{
+		"create table decisions(action text check(action in('ACCEPT','SKIP')))",
+		"create table decisions(action text check(action in('accept ','skip')))",
+		"create table decisions(action text check(action in('[accept]','skip')))",
+		`create table decisions(action text "if" "not" "exists" check(action in('accept','skip')))`,
+	} {
+		if normalizeMigrationDDL(want) == normalizeMigrationDDL(different) {
+			t.Errorf("different literal semantics normalized as equal: %s", different)
+		}
+	}
+}
+
+func TestOwnerMigrationDDLNormalizationMatchesSQLiteASCIIIdentifierFolding(t *testing.T) {
+	if normalizeMigrationDDL(`CREATE TABLE sample (kind TEXT)`) !=
+		normalizeMigrationDDL(`CREATE TABLE SAMPLE (KIND TEXT)`) {
+		t.Fatal("ASCII identifier case changed the normalized schema")
+	}
+	if normalizeMigrationDDL(`CREATE TABLE sample (kind TEXT)`) ==
+		normalizeMigrationDDL(`CREATE TABLE sample (Kind TEXT)`) {
+		t.Fatal("Unicode-distinct SQLite identifiers normalized as equal")
+	}
+}
+
+func TestOwnerMigrationSchemaDefinitionsIncludeParsedColumnMetadata(t *testing.T) {
+	open := func(t *testing.T, ddl string) *sql.DB {
+		t.Helper()
+		db, err := sql.Open("sqlite", ":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		db.SetMaxOpenConns(1)
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatalf("create metadata fixture: %v", err)
+		}
+		return db
+	}
+	wantDB := open(t, `CREATE TABLE sample (x TEXT NOT NULL)`)
+	differentDB := open(t, `CREATE TABLE sample (x TEXT "not" NULL)`)
+	if normalizeMigrationDDL(`CREATE TABLE sample (x TEXT NOT NULL)`) !=
+		normalizeMigrationDDL(`CREATE TABLE sample (x TEXT "not" NULL)`) {
+		t.Fatal("fixture no longer exercises the quoted-token DDL ambiguity")
+	}
+	want, err := migrationSchemaDefinitions(t.Context(), wantDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	different, err := migrationSchemaDefinitions(t.Context(), differentDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want["table:sample"] == different["table:sample"] {
+		t.Fatal("parsed column metadata accepted different type/nullability")
+	}
+}
+
+func TestOwnerMigrationSchemaDefinitionsPreserveUnicodeDistinctColumnNames(t *testing.T) {
+	open := func(t *testing.T, ddl string) *sql.DB {
+		t.Helper()
+		db, err := sql.Open("sqlite", ":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		db.SetMaxOpenConns(1)
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatalf("create metadata fixture: %v", err)
+		}
+		return db
+	}
+	want, err := migrationSchemaDefinitions(t.Context(), open(t, `CREATE TABLE sample (kind TEXT)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	different, err := migrationSchemaDefinitions(t.Context(), open(t, `CREATE TABLE sample (Kind TEXT)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want["table:sample"] == different["table:sample"] {
+		t.Fatal("table_xinfo normalized Unicode-distinct SQLite column names as equal")
+	}
+}
+
+func TestOwnerMigrationSchemaDefinitionsMatchSQLiteASCIIObjectFolding(t *testing.T) {
+	open := func(t *testing.T, ddl string) *sql.DB {
+		t.Helper()
+		db, err := sql.Open("sqlite", ":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		db.SetMaxOpenConns(1)
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatalf("create metadata fixture: %v", err)
+		}
+		return db
+	}
+	want, err := migrationSchemaDefinitions(t.Context(), open(t, `CREATE TABLE sample (kind TEXT)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := migrationSchemaDefinitions(t.Context(), open(t, `CREATE TABLE SAMPLE (KIND TEXT)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(want, got) {
+		t.Fatalf("ASCII-cased SQLite schema definitions differ:\nwant=%#v\ngot=%#v", want, got)
+	}
+}
+
+func TestOwnerMigrationDiagnosticReferencesDoNotRenderUnrestrictedText(t *testing.T) {
+	const hostile = "PRIVATE\n\x1b[31moperator@example.com"
+	for name, got := range map[string]string{
+		"record key":  safeDiagnosticText(hostile),
+		"Decision ID": safeDecisionIDReference(hostile),
+	} {
+		if strings.Contains(got, "PRIVATE") || strings.ContainsAny(got, "\n\x1b") {
+			t.Errorf("%s rendered unrestricted text: %q", name, got)
+		}
+		if !strings.HasPrefix(got, "sha256:") {
+			t.Errorf("%s = %q, want a stable digest reference", name, got)
+		}
+	}
+	if got := safeDiagnosticText("offer-123_ok"); got != "offer-123_ok" {
+		t.Errorf("safe record key = %q", got)
+	}
+	const id = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
+	if got := safeDecisionIDReference(id); got != id {
+		t.Errorf("valid Decision UUID reference = %q", got)
+	}
+}
+
+func TestOwnerMigrationStoragePlanAccountsForTargetAndEveryMapping(t *testing.T) {
+	p := &OwnerMigrationPreflight{
+		SourceBytes:      100,
+		TargetBytes:      400,
+		RunMappings:      make([]OwnerMigrationRunMapping, 2),
+		DecisionMappings: make([]OwnerMigrationDecisionMapping, 3),
+	}
+	planOwnerMigrationStorageRequirements(p)
+	wantReport := ownerMigrationSpaceMarginBytes + 5*ownerMigrationReportMappingUpperBound
+	if p.ReportRequiredBytes != wantReport {
+		t.Errorf("report allowance = %d, want %d", p.ReportRequiredBytes, wantReport)
+	}
+	if want := p.SourceBytes + wantReport; p.BackupRequiredBytes != want {
+		t.Errorf("backup requirement = %d, want %d", p.BackupRequiredBytes, want)
+	}
+	if want := ownerMigrationSpaceMarginBytes + p.SourceBytes + 2*p.TargetBytes; p.SourceWorkBytes != want {
+		t.Errorf("source work = %d, want %d", p.SourceWorkBytes, want)
+	}
+	if p.RequiredFreeBytes != p.BackupRequiredBytes+p.SourceWorkBytes {
+		t.Errorf("combined requirement = %d, components total %d", p.RequiredFreeBytes, p.BackupRequiredBytes+p.SourceWorkBytes)
+	}
+}
+
 // -- opening: fresh, proof-of-concept, too new -------------------------------
 
 // v6Schema is the proof-of-concept personal schema exactly as version 6 left

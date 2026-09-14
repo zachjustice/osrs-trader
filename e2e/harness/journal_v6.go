@@ -9,6 +9,11 @@ import (
 	"testing"
 )
 
+// V7OwnerID is the Account selected by SeedV7Journal. It is a fixed UUID so
+// compiled-binary tests can pass it through --user without learning anything
+// about the implementation's identifier generator.
+const V7OwnerID = "11111111-1111-4111-8111-111111111111"
+
 // v6JournalSchema is the proof-of-concept journal exactly as schema version 6
 // left it -- every column ALTER TABLE ever added, in the shape a real
 // operator's data lives in today, and NOT the current journalSchema with its
@@ -128,7 +133,7 @@ INSERT INTO ge_offer_observations (event_id, offer_uuid, offer_seq, observed_at_
     ('event-2', 'offer-nature-buy', 1, 1750001800000, 12000, 1128000, 'BOUGHT', 'terminal', 1750002000);
 INSERT INTO decisions (decided_at, run_id, item_id, action, buy, sell, qty, net_unit,
     offer_uuid, decision_id) VALUES
-    (1750000050000, 1750000000, 561, 'accept', 94, 99, 12000, 3.5, 'offer-nature-buy', 'decision-1'),
+    (1750000050000, 1750000000, 561, 'accept', 94, 99, 12000, 3.5, 'offer-nature-buy', '22222222-2222-4222-8222-222222222222'),
     (1750003650000, 1750003600, 565, 'skip', 310, 322, 4000, 6.1, NULL, NULL);
 INSERT INTO flip_overrides (uuid, override, updated_at) VALUES
     ('offer-nature-buy', 'force_flip', 1750002100);
@@ -172,6 +177,67 @@ func SeedV6Journal(t *testing.T, path string) {
 	}
 	if _, err := db.Exec("PRAGMA user_version = 6"); err != nil {
 		t.Fatalf("stamp v6 user_version: %v", err)
+	}
+}
+
+// SeedV7Journal writes the dependency-complete ownership-conversion source:
+// the exact version-6 personal tables plus the version-7 Account identity
+// foundation. The selected Account is pending on purpose; pending email
+// verification is unrelated to owning the historical Portfolio.
+func SeedV7Journal(t *testing.T, path string) {
+	t.Helper()
+	SeedV6Journal(t, path)
+	db := OpenJournalDBAsIs(t, path)
+	const identitySchema = `
+CREATE TABLE users (
+    user_id TEXT NOT NULL PRIMARY KEY,
+    email TEXT NOT NULL,
+    email_key TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'active', 'deactivated', 'disabled')),
+    role TEXT NOT NULL CHECK (role IN ('user', 'admin')),
+    email_verified_at_ms INTEGER,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE TABLE password_credentials (
+    user_id TEXT NOT NULL PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+    password_hash TEXT NOT NULL,
+    changed_at_ms INTEGER NOT NULL
+);
+CREATE TABLE security_events (
+    event_id TEXT NOT NULL PRIMARY KEY,
+    occurred_at_ms INTEGER NOT NULL,
+    actor_user_id TEXT REFERENCES users(user_id) ON DELETE SET NULL,
+    subject_user_id TEXT REFERENCES users(user_id) ON DELETE SET NULL,
+    event_type TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    request_id TEXT,
+    metadata_json TEXT NOT NULL CHECK (json_valid(metadata_json))
+);
+CREATE INDEX security_events_time ON security_events (occurred_at_ms, event_id);
+CREATE TABLE bootstrap_state (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    completed_at_ms INTEGER NOT NULL,
+    initial_owner_id TEXT REFERENCES users(user_id) ON DELETE SET NULL
+);`
+	if _, err := db.Exec(identitySchema); err != nil {
+		t.Fatalf("apply v7 identity schema: %v", err)
+	}
+	if _, err := db.Exec(`
+INSERT INTO users (user_id, email, email_key, display_name, status, role,
+    email_verified_at_ms, created_at_ms, updated_at_ms)
+VALUES (?, 'operator@example.com', 'operator@example.com', 'Operator',
+    'pending', 'admin', NULL, 1749990000000, 1749990000000);
+INSERT INTO password_credentials (user_id, password_hash, changed_at_ms)
+VALUES (?, 'argon2id-redacted-fixture', 1749990000000);
+INSERT INTO security_events (event_id, occurred_at_ms, actor_user_id,
+    subject_user_id, event_type, outcome, request_id, metadata_json)
+VALUES ('event-bootstrap', 1749990000000, ?, ?, 'bootstrap', 'success', NULL, '{}');
+INSERT INTO bootstrap_state (singleton, completed_at_ms, initial_owner_id)
+VALUES (1, 1749990000000, ?);
+PRAGMA user_version = 7;`, V7OwnerID, V7OwnerID, V7OwnerID, V7OwnerID, V7OwnerID); err != nil {
+		t.Fatalf("seed v7 identity rows: %v", err)
 	}
 }
 
