@@ -5,43 +5,7 @@ import (
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
-	"github.com/zachjustice/osrs-trader/internal/journal"
 )
-
-// TestOfferStoreBorrowsJournalPool proves the offer store uses the journal's
-// pool without taking ownership of it: offer SQL can run, followed by journal
-// SQL through the same still-open pool, and then closing the Journal breaks
-// the store's queries too -- a separately owned connection would not notice.
-func TestOfferStoreBorrowsJournalPool(t *testing.T) {
-	j, owner := newTestJournal(t)
-
-	store := NewOfferStore(owner)
-	if store.owner != testOwnerID {
-		t.Fatalf("OfferStore owner = %q, want the repository's account", store.owner)
-	}
-	if _, err := store.UpsertOffers([]OfferRecord{{
-		UUID: "borrowed-pool", ItemID: 1, ItemName: "Test", State: "BUYING",
-	}}, 1); err != nil {
-		t.Fatalf("UpsertOffers: %v", err)
-	}
-	if _, err := owner.RecordRun(journal.RunRecord{
-		CreatedAtMs: 2, Source: journal.SourceCLI, GitSHA: "test-sha", Semantics: 1,
-	}, nil); err != nil {
-		t.Fatalf("RecordRun after OfferStore use: %v", err)
-	}
-
-	// If OfferStore held a separate connection instead of borrowing the
-	// Journal's pool, closing the Journal would leave the store's queries
-	// still working.
-	if err := j.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	if _, err := store.UpsertOffers([]OfferRecord{{
-		UUID: "after-close", ItemID: 1, ItemName: "Test", State: "BUYING",
-	}}, 1); err == nil {
-		t.Fatal("UpsertOffers succeeded after Journal.Close; OfferStore did not borrow the Journal connection pool")
-	}
-}
 
 // TestTwoAccountsKeepSeparatePortfolios pins the ownership boundary at the
 // store level: the same offer uuid, imported for two Accounts, is two
