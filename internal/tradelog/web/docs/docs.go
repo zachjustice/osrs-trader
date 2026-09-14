@@ -120,7 +120,7 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/offers.ImportResult"
+                            "$ref": "#/definitions/journal.ImportResult"
                         }
                     },
                     "400": {
@@ -600,6 +600,20 @@ const docTemplate = `{
         }
     },
     "definitions": {
+        "journal.ImportResult": {
+            "type": "object",
+            "properties": {
+                "imported_at_ms": {
+                    "type": "integer"
+                },
+                "live_offer_count": {
+                    "type": "integer"
+                },
+                "offers_processed": {
+                    "type": "integer"
+                }
+            }
+        },
         "matching.Day": {
             "type": "object",
             "properties": {
@@ -631,20 +645,6 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "unrecognized_spend": {
-                    "type": "integer"
-                }
-            }
-        },
-        "offers.ImportResult": {
-            "type": "object",
-            "properties": {
-                "imported_at_ms": {
-                    "type": "integer"
-                },
-                "live_offer_count": {
-                    "type": "integer"
-                },
-                "offers_processed": {
                     "type": "integer"
                 }
             }
