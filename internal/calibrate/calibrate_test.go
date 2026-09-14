@@ -10,7 +10,6 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/store"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
 )
 
 func almostEqual(a, b, eps float64) bool {
@@ -182,9 +181,9 @@ func ptrI(v int64) *int64 { return &v }
 
 // -- classifyOffer: clean vs. censored split -----------------------------
 
-func mkOffer(itemID int64, isBuy bool, price, qtyFilled, qtyTotal int64, postedS int64, completedS *int64) offers.OfferRow {
+func mkOffer(itemID int64, isBuy bool, price, qtyFilled, qtyTotal int64, postedS int64, completedS *int64) journal.Offer {
 	postedMs := postedS * 1000
-	rec := offers.OfferRecord{
+	rec := journal.OfferRecord{
 		ItemID: itemID, IsBuy: isBuy, Price: price,
 		QtyFilled: qtyFilled, QtyTotal: qtyTotal, PostedAtMs: &postedMs,
 	}
@@ -192,7 +191,7 @@ func mkOffer(itemID int64, isBuy bool, price, qtyFilled, qtyTotal int64, postedS
 		cMs := *completedS * 1000
 		rec.CompletedAtMs = &cMs
 	}
-	return offers.OfferRow{OfferRecord: rec}
+	return journal.Offer{OfferRecord: rec}
 }
 
 func seriesFullyPresent(start, end int64, low, high int64, lowVol, highVol int64) []store.SeriesPoint {
@@ -447,8 +446,8 @@ func TestRunUsesGlobalCoverageAndItemOnlyTouchedVolume(t *testing.T) {
 	j, owner := newOwnedJournal(t, cfg.JournalPath)
 	postedMs := base * 1000
 	completedMs := postedMs + 10*60*1000
-	offerStore := offers.NewOfferStore(owner)
-	if _, err := offerStore.UpsertOffers([]offers.OfferRecord{{
+	offers := owner.Offers()
+	if _, err := offers.UpsertOffers([]journal.OfferRecord{{
 		UUID: "global-coverage", ItemID: targetItem, ItemName: "Target", IsBuy: true,
 		Price: 100, QtyFilled: 55, QtyTotal: 100, State: "COMPLETED",
 		PostedAtMs: &postedMs, CompletedAtMs: &completedMs,
@@ -493,15 +492,15 @@ func TestRunDoesNotReconstructDiscardedObservedParents(t *testing.T) {
 
 	j, owner := newOwnedJournal(t, cfg.JournalPath)
 	postedMS := int64(1_700_001_600_000)
-	parents := []offers.OfferRecord{
+	parents := []journal.OfferRecord{
 		{UUID: "missing-posted", ItemID: 1, IsBuy: true, QtyTotal: 10, State: "BUYING"},
 		{UUID: "invalid-total", ItemID: 2, IsBuy: true, QtyTotal: 0, PostedAtMs: &postedMS, State: "BUYING"},
 	}
-	observations := []offers.ObservationRecord{
+	observations := []journal.ObservationRecord{
 		{EventID: "missing-posted-0", OfferUUID: "missing-posted", OfferSeq: 0, ObservedAtMs: postedMS, QtyFilled: 0, State: "BUYING", Kind: "posted"},
 		{EventID: "invalid-total-0", OfferUUID: "invalid-total", OfferSeq: 0, ObservedAtMs: postedMS, QtyFilled: 0, State: "BUYING", Kind: "posted"},
 	}
-	if _, err := offers.NewOfferStore(owner).UpsertObservationBatch(parents, observations, postedMS); err != nil {
+	if _, err := owner.Offers().UpsertObservationBatch(parents, observations, postedMS); err != nil {
 		t.Fatalf("seed observed discarded parents: %v", err)
 	}
 	if err := j.Close(); err != nil {
@@ -611,14 +610,14 @@ func TestBiasBoundsContainEveryCensoredHorizonOutcome(t *testing.T) {
 	}
 }
 
-func observationRow(ts, qty int64, kind, state string) offers.ObservationRow {
-	return offers.ObservationRow{ObservationRecord: offers.ObservationRecord{
+func observationRow(ts, qty int64, kind, state string) journal.Observation {
+	return journal.Observation{ObservationRecord: journal.ObservationRecord{
 		ObservedAtMs: ts, QtyFilled: qty, Kind: kind, State: state,
 	}}
 }
 
-func observedOffer(postedMS, completedMS, filled, total int64, state string) offers.OfferRow {
-	return offers.OfferRow{OfferRecord: offers.OfferRecord{
+func observedOffer(postedMS, completedMS, filled, total int64, state string) journal.Offer {
+	return journal.Offer{OfferRecord: journal.OfferRecord{
 		UUID: "observed", ItemID: 42, IsBuy: true, QtyFilled: filled, QtyTotal: total,
 		PostedAtMs: &postedMS, CompletedAtMs: &completedMS, State: state,
 	}}
@@ -633,7 +632,7 @@ func TestReconstructObservedHorizonBounds(t *testing.T) {
 
 	t.Run("equal observations are exact partial quantity", func(t *testing.T) {
 		o := observedOffer(posted, completed, 40, 100, "BUYING")
-		got := reconstructObservedHorizon(o, []offers.ObservationRow{
+		got := reconstructObservedHorizon(o, []journal.Observation{
 			observationRow(posted+5*60*1000+1, 40, "snapshot", "BUYING"),
 			observationRow(posted+10*60*1000+1, 40, "snapshot", "BUYING"),
 		}, horizon)
@@ -644,7 +643,7 @@ func TestReconstructObservedHorizonBounds(t *testing.T) {
 
 	t.Run("different observations preserve literal interval", func(t *testing.T) {
 		o := observedOffer(posted, completed, 75, 100, "BOUGHT")
-		got := reconstructObservedHorizon(o, []offers.ObservationRow{
+		got := reconstructObservedHorizon(o, []journal.Observation{
 			observationRow(posted+5*60*1000, 25, "snapshot", "BUYING"),
 			observationRow(posted+10*60*1000+1, 60, "fill_change", "BUYING"),
 		}, horizon)
@@ -655,7 +654,7 @@ func TestReconstructObservedHorizonBounds(t *testing.T) {
 
 	t.Run("equal observations across missing buckets stay exact but expose the gap", func(t *testing.T) {
 		o := observedOffer(posted, completed, 40, 100, "BUYING")
-		got := reconstructObservedHorizon(o, []offers.ObservationRow{
+		got := reconstructObservedHorizon(o, []journal.Observation{
 			observationRow(posted+5*60*1000, 40, "snapshot", "BUYING"),
 			observationRow(posted+20*60*1000, 40, "snapshot", "BUYING"),
 		}, horizon)
@@ -673,7 +672,7 @@ func TestReconstructObservedHorizonBounds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := observedOffer(posted, completed, tc.qty, 100, "BUYING")
-			got := reconstructObservedHorizon(o, []offers.ObservationRow{
+			got := reconstructObservedHorizon(o, []journal.Observation{
 				observationRow(posted+5*60*1000, tc.qty, "snapshot", "BUYING"),
 				observationRow(posted+10*60*1000+1, tc.qty, "snapshot", "BUYING"),
 			}, horizon)
@@ -693,7 +692,7 @@ func TestReconstructObservedHorizonTerminalAndGapRules(t *testing.T) {
 	t.Run("terminal observed before boundary is exact", func(t *testing.T) {
 		completed := posted + 8*60*1000
 		o := observedOffer(posted, completed, 100, 100, "BOUGHT")
-		got := reconstructObservedHorizon(o, []offers.ObservationRow{
+		got := reconstructObservedHorizon(o, []journal.Observation{
 			observationRow(posted, 0, "posted", "BUYING"),
 			observationRow(completed, 100, "terminal", "BOUGHT"),
 		}, horizon)
@@ -705,7 +704,7 @@ func TestReconstructObservedHorizonTerminalAndGapRules(t *testing.T) {
 	t.Run("terminal first observed after offline gap stays bounded", func(t *testing.T) {
 		completed := posted + 30*60*1000
 		o := observedOffer(posted, completed, 100, 100, "BOUGHT")
-		got := reconstructObservedHorizon(o, []offers.ObservationRow{
+		got := reconstructObservedHorizon(o, []journal.Observation{
 			observationRow(posted+5*60*1000, 20, "snapshot", "BUYING"),
 			observationRow(completed, 100, "terminal", "BOUGHT"),
 		}, horizon)
@@ -717,7 +716,7 @@ func TestReconstructObservedHorizonTerminalAndGapRules(t *testing.T) {
 	t.Run("late terminal does not become horizon quantity", func(t *testing.T) {
 		completed := posted + 11*60*1000
 		o := observedOffer(posted, completed, 100, 100, "BOUGHT")
-		got := reconstructObservedHorizon(o, []offers.ObservationRow{
+		got := reconstructObservedHorizon(o, []journal.Observation{
 			observationRow(posted+5*60*1000, 10, "snapshot", "BUYING"),
 			observationRow(completed, 100, "terminal", "BOUGHT"),
 		}, horizon)
@@ -729,7 +728,7 @@ func TestReconstructObservedHorizonTerminalAndGapRules(t *testing.T) {
 	t.Run("gap is visible and not converted to zero fill", func(t *testing.T) {
 		completed := posted + 30*60*1000
 		o := observedOffer(posted, completed, 70, 100, "BUYING")
-		got := reconstructObservedHorizon(o, []offers.ObservationRow{
+		got := reconstructObservedHorizon(o, []journal.Observation{
 			observationRow(posted, 5, "fill_change", "BUYING"),
 			observationRow(posted+20*60*1000, 70, "snapshot", "BUYING"),
 		}, horizon)
@@ -741,7 +740,7 @@ func TestReconstructObservedHorizonTerminalAndGapRules(t *testing.T) {
 	t.Run("early cancellation is excluded", func(t *testing.T) {
 		completed := posted + 9*60*1000
 		o := observedOffer(posted, completed, 30, 100, "CANCELLED_BUY")
-		got := reconstructObservedHorizon(o, []offers.ObservationRow{
+		got := reconstructObservedHorizon(o, []journal.Observation{
 			observationRow(posted, 0, "posted", "BUYING"),
 			observationRow(completed, 30, "terminal", "CANCELLED_BUY"),
 		}, horizon)
@@ -761,7 +760,7 @@ func TestLegacyHorizonRetainsWideCensoringBounds(t *testing.T) {
 
 func TestDerivedFiveMinuteFillSeriesUsesUTCHalfOpenBuckets(t *testing.T) {
 	const base = int64(1_700_001_600_000)
-	rows := []offers.ObservationRow{
+	rows := []journal.Observation{
 		observationRow(base+60_000, 0, "posted", "BUYING"),
 		observationRow(base+299_999, 10, "fill_change", "BUYING"),
 		observationRow(base+300_001, 25, "fill_change", "BUYING"),
