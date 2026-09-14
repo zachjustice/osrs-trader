@@ -178,13 +178,6 @@ func LoadPluginFile(path string) (map[string]any, error) {
 	return m, nil
 }
 
-// ImportResult is the summary import_offers/ImportOffers returns.
-type ImportResult struct {
-	ImportedAtMs    int64 `json:"imported_at_ms"`
-	OffersProcessed int   `json:"offers_processed"`
-	LiveOfferCount  int   `json:"live_offer_count"`
-}
-
 type offerRepository interface {
 	UpsertOffers(records []OfferRecord, importedAtMs int64) (int, error)
 }

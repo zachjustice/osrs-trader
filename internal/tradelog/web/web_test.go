@@ -23,7 +23,6 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/estimators"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
 )
 
 // -- test setup helpers ------------------------------------------------------
@@ -124,20 +123,19 @@ func (s *Server) defaultShortlist() liveShortlistState {
 	return s.liveShortlists[s.cfg.DefaultTradeHorizonMinutes]
 }
 
-func seedOffers(t *testing.T, s *Server, records ...offers.OfferRecord) {
+func seedOffers(t *testing.T, s *Server, records ...journal.OfferRecord) {
 	t.Helper()
 	scoped, err := s.journalHandle()
 	if err != nil {
 		t.Fatalf("journal handle: %v", err)
 	}
-	store := offers.NewOfferStore(scoped)
-	if _, err := store.UpsertOffers(records, 1_000_000); err != nil {
+	if _, err := scoped.Offers().UpsertOffers(records, 1_000_000); err != nil {
 		t.Fatalf("seed offers: %v", err)
 	}
 }
 
-func offerRecord(uuid string, isBuy bool, price, qtyFilled int64, state string, completedAtMs *int64, itemID int64, itemName string) offers.OfferRecord {
-	return offers.OfferRecord{
+func offerRecord(uuid string, isBuy bool, price, qtyFilled int64, state string, completedAtMs *int64, itemID int64, itemName string) journal.OfferRecord {
+	return journal.OfferRecord{
 		UUID: uuid, ItemID: itemID, ItemName: itemName, IsBuy: isBuy,
 		Price: price, QtyFilled: qtyFilled, QtyTotal: qtyFilled, State: state,
 		CompletedAtMs: completedAtMs,
@@ -374,12 +372,11 @@ func TestOfferObservationBatchAPI(t *testing.T) {
 		}
 	}
 
-	store := offers.NewOfferStore(ownerOf(t, s.journalPath))
-	aRows, err := store.ObservationsForOffer("offer-a")
+	aRows, err := ownerOf(t, s.journalPath).Offers().ObservationsForOffer("offer-a")
 	if err != nil || len(aRows) != 1 || aRows[0].EventID != "event-a" {
 		t.Fatalf("offer-a committed observations=%+v err=%v", aRows, err)
 	}
-	bRows, err := store.ObservationsForOffer("offer-b")
+	bRows, err := ownerOf(t, s.journalPath).Offers().ObservationsForOffer("offer-b")
 	if err != nil || len(bRows) != 1 || bRows[0].EventID != "event-b" || bRows[0].Spent == nil || *bRows[0].Spent != 300 {
 		t.Fatalf("offer-b committed observations=%+v err=%v", bRows, err)
 	}

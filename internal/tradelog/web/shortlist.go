@@ -11,7 +11,6 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
 )
 
 // LiveRemainingSummary is the caller-visible half of cmd/flip's
@@ -165,17 +164,17 @@ type liveShortlistState struct {
 // recentBuys is the same trailing-4h buy-limit map LiveRemaining/handleQuote
 // use, so remaining_buy_limit here matches /api/quote's own figure for the
 // same item.
-func serializeShortlist(picks []evaluate.Pick, store *offers.OfferStore, recentBuys map[int64]int64) ([]shortlistItem, error) {
+func serializeShortlist(picks []evaluate.Pick, offersRepo *journal.Offers, recentBuys map[int64]int64) ([]shortlistItem, error) {
 	out := make([]shortlistItem, 0, len(picks))
 	for _, p := range picks {
 		var lastBuy, lastSell *int64
-		if store != nil {
+		if offersRepo != nil {
 			var err error
-			lastBuy, err = store.LastBuyPrice(p.Eval.Item.ID)
+			lastBuy, err = offersRepo.LastBuyPrice(p.Eval.Item.ID)
 			if err != nil {
 				return nil, err
 			}
-			lastSell, err = store.LastSellPrice(p.Eval.Item.ID)
+			lastSell, err = offersRepo.LastSellPrice(p.Eval.Item.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -267,7 +266,7 @@ func (s *Server) refreshLiveBudget() {
 		return
 	}
 
-	store := offers.NewOfferStore(j)
+	offersRepo := j.Offers()
 
 	// EVERY tier is re-allocated, not just the default one: each tier has
 	// its own cached passing set and its own answer to "what fits in what
@@ -285,7 +284,7 @@ func (s *Server) refreshLiveBudget() {
 			evals[i] = p.Eval
 		}
 		picks := evaluate.AllocateLive(evals, tierCfg, remainingGold, remainingSlots, summary.RecentBuys)
-		items, err := serializeShortlist(picks, store, summary.RecentBuys)
+		items, err := serializeShortlist(picks, offersRepo, summary.RecentBuys)
 		if err != nil {
 			s.logger.Printf("flip web: serialize shortlist during budget refresh: %v", err)
 			return
@@ -345,7 +344,7 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 		return err
 	}
 
-	store := offers.NewOfferStore(j)
+	offersRepo := j.Offers()
 	itemsByTier := make(map[int][]shortlistItem, len(tiers))
 	passedByTier := make(map[int][]pickWithEval, len(tiers))
 	for _, tier := range tiers {
@@ -353,7 +352,7 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 		if !ok {
 			return fmt.Errorf("pipeline returned no result for trade-horizon tier %d", tier)
 		}
-		items, err := serializeShortlist(ts.Picks, store, summary.RecentBuys)
+		items, err := serializeShortlist(ts.Picks, offersRepo, summary.RecentBuys)
 		if err != nil {
 			return err
 		}
@@ -615,9 +614,9 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		buy, sell, netUnit = &bb, &ss, &nn
 	}
 
-	store := offers.NewOfferStore(j)
-	lastBuy, err1 := store.LastBuyPrice(ev.Item.ID)
-	lastSell, err2 := store.LastSellPrice(ev.Item.ID)
+	offersRepo := j.Offers()
+	lastBuy, err1 := offersRepo.LastBuyPrice(ev.Item.ID)
+	lastSell, err2 := offersRepo.LastSellPrice(ev.Item.ID)
 	if err1 != nil {
 		writeError(w, http.StatusInternalServerError, err1.Error())
 		return
