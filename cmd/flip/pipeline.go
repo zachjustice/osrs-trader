@@ -434,23 +434,21 @@ func (g *importGate) changed(paths ...string) bool {
 // neither plugin file has changed since that gate's last call; pass nil from
 // one-shot paths that must always import.
 //
-// borrowed is the caller's already-scoped repository and is never closed
+// userJournal is the caller's already-scoped journal and is never closed
 // here: every command that reaches this point has already validated its
 // owner, so there is no path that could open a journal and pick one.
-func liveRemaining(cfg *config.Config, livePath, backupPath string, gate *importGate, borrowed *journal.UserJournal) (int64, int, liveSummary, error) {
-	st := offers.NewOfferStore(borrowed)
-
+func liveRemaining(cfg *config.Config, livePath, backupPath string, gate *importGate, userJournal *journal.UserJournal) (int64, int, liveSummary, error) {
 	if gate.changed(livePath, backupPath) {
-		if _, err := offers.ImportOffers(st, livePath, backupPath, nil); err != nil {
+		if _, err := offers.ImportOffers(userJournal.Offers(), livePath, backupPath, nil); err != nil {
 			return 0, 0, liveSummary{}, err
 		}
 	}
-	all, err := st.AllOffers()
+	all, err := userJournal.Offers().AllOffers()
 	if err != nil {
 		return 0, 0, liveSummary{}, err
 	}
 	sinceMs := int64((clock.Now() - offers.BuyLimitWindowHours*3600) * 1000)
-	recentBuys, err := st.RecentBuyQtyByItem(sinceMs)
+	recentBuys, err := userJournal.Offers().RecentBuyQtyByItem(sinceMs)
 	if err != nil {
 		return 0, 0, liveSummary{}, err
 	}
@@ -461,7 +459,7 @@ func liveRemaining(cfg *config.Config, livePath, backupPath string, gate *import
 	// Keep only the latest row per physical slot (offers already sorted
 	// newest-first); rows with no slot number are judged individually.
 	seen := make(map[string]bool, len(all))
-	var latestPerSlot []offers.OfferRow
+	var latestPerSlot []journal.Offer
 	for _, o := range all {
 		var key string
 		if o.Slot != nil {
@@ -476,7 +474,7 @@ func liveRemaining(cfg *config.Config, livePath, backupPath string, gate *import
 		latestPerSlot = append(latestPerSlot, o)
 	}
 
-	var openOffers []offers.OfferRow
+	var openOffers []journal.Offer
 	for _, o := range latestPerSlot {
 		if openOfferStates[o.State] {
 			openOffers = append(openOffers, o)
