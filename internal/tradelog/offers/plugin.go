@@ -185,6 +185,10 @@ type ImportResult struct {
 	LiveOfferCount  int   `json:"live_offer_count"`
 }
 
+type offerRepository interface {
+	UpsertOffers(records []OfferRecord, importedAtMs int64) (int, error)
+}
+
 // ImportOffers imports backup then live plugin JSON (live wins on
 // conflicting uuids). Both paths are optional and silently skipped if
 // missing -- a fresh install (no trades yet, or a player who just added
@@ -195,7 +199,7 @@ type ImportResult struct {
 // every other time column in the owned schema; the proof-of-concept
 // journal's seconds-based imported_at is a conversion input, not a unit this
 // path still writes.
-func ImportOffers(store *OfferStore, livePath, backupPath string, importedAtMs *int64) (ImportResult, error) {
+func ImportOffers(repository offerRepository, livePath, backupPath string, importedAtMs *int64) (ImportResult, error) {
 	ts := int64(clock.Now() * 1000)
 	if importedAtMs != nil {
 		ts = *importedAtMs
@@ -208,7 +212,7 @@ func ImportOffers(store *OfferStore, livePath, backupPath string, importedAtMs *
 			if err != nil {
 				return ImportResult{}, err
 			}
-			n, err := store.UpsertOffers(ParsePluginJSON(backupRaw), ts)
+			n, err := repository.UpsertOffers(ParsePluginJSON(backupRaw), ts)
 			if err != nil {
 				return ImportResult{}, err
 			}
@@ -223,7 +227,7 @@ func ImportOffers(store *OfferStore, livePath, backupPath string, importedAtMs *
 			return ImportResult{}, err
 		}
 		liveOffers = ParsePluginJSON(liveRaw)
-		n, err := store.UpsertOffers(liveOffers, ts)
+		n, err := repository.UpsertOffers(liveOffers, ts)
 		if err != nil {
 			return ImportResult{}, err
 		}
