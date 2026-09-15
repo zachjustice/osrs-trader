@@ -203,19 +203,19 @@ func TestPrepareBootstrapReportsEntropyFailureWithoutLeakingIt(t *testing.T) {
 }
 
 func TestNewIdentifierMintsDistinctValues(t *testing.T) {
-	first, err := NewIdentifier()
+	first, err := newIdentifier()
 	if err != nil {
-		t.Fatalf("NewIdentifier: %v", err)
+		t.Fatalf("newIdentifier: %v", err)
 	}
-	second, err := NewIdentifier()
+	second, err := newIdentifier()
 	if err != nil {
-		t.Fatalf("NewIdentifier: %v", err)
+		t.Fatalf("newIdentifier: %v", err)
 	}
 	if first == second {
-		t.Errorf("NewIdentifier returned %q twice", first)
+		t.Errorf("newIdentifier returned %q twice", first)
 	}
 	if _, err := uuid.Parse(first); err != nil {
-		t.Errorf("NewIdentifier returned %q, which is not a UUID: %v", first, err)
+		t.Errorf("newIdentifier returned %q, which is not a UUID: %v", first, err)
 	}
 }
 

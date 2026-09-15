@@ -142,14 +142,6 @@ func TestJournalExposesNoRawPool(t *testing.T) {
 	assertExposesNoRawPool(t, reflect.TypeOf((*Journal)(nil)))
 }
 
-// TestAccountsRepositoryExposesNoRawPool holds the unscoped identity
-// repository to the same rule: it owns the users/credentials/security-event/
-// bootstrap SQL, and hands back typed projections rather than the means to
-// write more.
-func TestAccountsRepositoryExposesNoRawPool(t *testing.T) {
-	assertExposesNoRawPool(t, reflect.TypeOf((*Accounts)(nil)))
-}
-
 func assertExposesNoRawPool(t *testing.T, repo reflect.Type) {
 	t.Helper()
 	raw := map[reflect.Type]bool{

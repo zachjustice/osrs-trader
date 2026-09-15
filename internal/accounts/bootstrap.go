@@ -94,7 +94,7 @@ func PrepareBootstrap(req BootstrapRequest) (BootstrapWrite, error) {
 	if err != nil {
 		return BootstrapWrite{}, err
 	}
-	eventID, err := NewIdentifier()
+	eventID, err := newIdentifier()
 	if err != nil {
 		return BootstrapWrite{}, err
 	}
