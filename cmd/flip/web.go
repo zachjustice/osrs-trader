@@ -14,7 +14,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/offers"
+	"github.com/zachjustice/osrs-trader/internal/tradelog/flipcopilot"
 	tlweb "github.com/zachjustice/osrs-trader/internal/tradelog/web"
 )
 
@@ -107,9 +107,9 @@ func newWebCmd() *cobra.Command {
 		}
 		live := pluginFile
 		if live == "" {
-			live = offers.DefaultLivePath
+			live = flipcopilot.DefaultLivePath
 		}
-		backup := offers.DefaultBackupPath
+		backup := flipcopilot.DefaultBackupPath
 		if cmd.Flags().Changed("backup-file") {
 			backup = backupFile
 		}
