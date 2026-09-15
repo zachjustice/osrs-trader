@@ -44,8 +44,14 @@ be rebuilt by collection. `data/journal.db` is the operator record and must
 not be treated as disposable. It contains runs, suggestions, operator
 decisions, imported offer snapshots, overrides, append-only offer
 observations, linked-device provenance, and the account identity, credential,
-security-event, and bootstrap-state tables. Trade-log code uses the journal
-path, never the market-cache path.
+security-event, and bootstrap-state tables. The boundary is the database,
+not the table or the aggregate: `internal/store` owns every query against
+`market.db`, `internal/journal` owns every query against `journal.db`, and no
+other package composes SQL against a database it does not own. Trade-log
+code uses the journal path, never the market-cache path. `cmd/misses`
+(`main.go:138`) and `cmd/profile` (`main.go:152`) open `market.db` directly
+instead of going through `internal/store`; this is known tech debt, not a
+pattern to extend.
 
 `journal.db` is SHARED, and ownership follows the same line as durability:
 every personal table carries a `user_id` referencing `users`, and every
@@ -55,7 +61,10 @@ observations gained no owner, because a cache anyone may rebuild has no
 author. Application code never reaches a personal row through a raw handle;
 it holds a `journal.UserJournal`, which cannot be constructed without an
 account and has no default, first-account, or global fallback, and exposes no
-connection pool of its own. Every query against the offer, override, and
+connection pool of its own; no method on it takes an owner argument, so there
+is no unscoped query to write. Cross-owner reads may legitimately be needed
+someday -- that seam does not exist yet, and should be designed when a real
+caller needs it rather than speculatively. Every query against the offer, override, and
 observation tables lives in `internal/journal` alongside the rest of the
 journal's SQL; no application package holds a `*sql.DB` over `journal.db`,
 and `Journal` exposes no accessor that would hand one out. Tests that need to
@@ -67,9 +76,13 @@ are the one aggregate with no owner to scope by -- an account list must be
 readable before an operator can name an owner, and the bootstrap write
 creates the very row a scoped handle would need -- so they are reached
 through the unscoped `Journal.Accounts` repository rather than through a raw
-pool. That write is one method and one transaction over all four identity
-tables: an account, its credential, an allowlisted audit event, and the
-singleton completion marker land together or not at all.
+pool. A repository method is a transaction: no caller outside `internal/journal`
+ever begins or commits one, and a write spanning several tables is a single
+method on the repository that owns the invariant, not several calls
+coordinated by the caller. The bootstrap write is the clearest example --
+one method, one transaction, over all four identity tables: an account, its
+credential, an allowlisted audit event, and the singleton completion marker
+land together or not at all.
 `internal/tradelog/flipcopilot` reads and parses the Flip Copilot plugin's
 own offer-history files and hands the resulting records to a caller-supplied
 repository -- it has no SQL and no database handle of its own. CLI commands
@@ -128,3 +141,11 @@ compare order and numerical tolerance, not byte-identical floating point.
 
 The hermetic e2e seams are `FLIP_API_BASE`, `FLIP_NOW`, and JSON output flags;
 they are test seams, not configuration options.
+
+`internal/journal` and `internal/store` export concrete repository types;
+a consumer that needs a narrower seam declares its own interface rather than
+the producing package pre-cutting one. Their tests run against real SQLite
+rather than a fake repository, because the guarantees under test -- composite
+foreign keys, the per-connection `_foreign_keys` pragma, and conflict targets
+scoped by owner -- are only provable against the real engine. A fake would
+let a handler test pass while owner scoping was silently broken.
