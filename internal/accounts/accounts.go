@@ -1,8 +1,16 @@
-// Package accounts owns the POLICY half of creating an operator account:
-// what a bootstrap request must contain, what a display name may be, what a
-// new row identifier looks like, and what a caller is told when any of that
-// is wrong. It holds no SQL and no database handle, so every rule here is
-// testable without a database.
+// Package accounts owns what an operator SUPPLIES when creating an account,
+// and what they are told when any of it is wrong: what a bootstrap request
+// must contain, what a display name may be, what a new row identifier looks
+// like, and the typed refusals for each. It holds no SQL and no database
+// handle, so every rule here is testable without a database.
+//
+// It does NOT own the fixed vocabulary of the rows themselves. The initial
+// administrator's role and status, the audit event's type and outcome, and
+// the closed allowlist of what that event's metadata may contain are
+// constants beside the INSERT that writes them, in internal/journal: they
+// are never caller-supplied, so putting them next to the columns they fill
+// is what keeps "nothing else can arrive here" checkable by reading one
+// statement.
 //
 // The durable half lives in internal/journal, which owns every query against
 // journal.db including the identity tables (users, password_credentials,
@@ -39,11 +47,11 @@ import "github.com/google/uuid"
 // newRandomUUID is a test seam for the operating system entropy failure path.
 var newRandomUUID = uuid.NewRandom
 
-// NewIdentifier mints a random UUID text identifier for a row whose primary
+// newIdentifier mints a random UUID text identifier for a row whose primary
 // key is not a user id (security_events.event_id today). Entropy failures
 // become a typed domain error rather than a panic through uuid.NewString's
 // must-succeed API -- the same treatment auth.NewUserID gives user ids.
-func NewIdentifier() (string, error) {
+func newIdentifier() (string, error) {
 	id, err := newRandomUUID()
 	if err != nil {
 		return "", &IdentifierGenerationError{}

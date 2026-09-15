@@ -663,9 +663,9 @@ func TestBootstrapConcurrentlyLeavesExactlyOneAdministrator(t *testing.T) {
 	var arrived sync.WaitGroup
 	arrived.Add(contenders)
 	release := make(chan struct{})
-	t.Cleanup(func() { stageHook = nil })
-	stageHook = func(s stage) error {
-		if s == stageBeforeBegin {
+	t.Cleanup(func() { bootstrapStageHook = nil })
+	bootstrapStageHook = func(s bootstrapStage) error {
+		if s == bootstrapStageBeforeBegin {
 			arrived.Done()
 			<-release
 		}
@@ -738,13 +738,13 @@ func bootstrapRetryingBusy(t *testing.T, j *Journal, req accounts.BootstrapReque
 }
 
 func TestBootstrapRollsBackEveryStage(t *testing.T) {
-	for _, failAt := range allStages {
+	for _, failAt := range allBootstrapStages {
 		t.Run(string(failAt), func(t *testing.T) {
 			j := newTestJournal(t)
 
 			injected := errors.New("injected failure")
-			t.Cleanup(func() { stageHook = nil })
-			stageHook = func(s stage) error {
+			t.Cleanup(func() { bootstrapStageHook = nil })
+			bootstrapStageHook = func(s bootstrapStage) error {
 				if s == failAt {
 					return injected
 				}
@@ -768,8 +768,12 @@ func TestBootstrapRollsBackEveryStage(t *testing.T) {
 // refusals themselves, without a database.
 func TestBootstrapRejectsInvalidInputBeforeWriting(t *testing.T) {
 	cases := map[string]func(*accounts.BootstrapRequest){
+		"empty email":        func(r *accounts.BootstrapRequest) { r.Email = "   " },
 		"malformed email":    func(r *accounts.BootstrapRequest) { r.Email = "not-an-email" },
 		"empty display name": func(r *accounts.BootstrapRequest) { r.DisplayName = "  " },
+		"long display name": func(r *accounts.BootstrapRequest) {
+			r.DisplayName = strings.Repeat("n", accounts.MaxDisplayNameBytes+1)
+		},
 		"empty password":     func(r *accounts.BootstrapRequest) { r.Password = nil },
 		"oversized password": func(r *accounts.BootstrapRequest) { r.Password = make([]byte, auth.MaxPasswordBytes+1) },
 	}

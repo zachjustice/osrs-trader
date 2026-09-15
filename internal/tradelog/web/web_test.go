@@ -74,9 +74,7 @@ func seedAccount(t *testing.T, journalPath string, userID auth.UserID) {
 	if err != nil {
 		return
 	}
-	if err := j.Close(); err != nil {
-		t.Fatalf("close after schema creation: %v", err)
-	}
+	defer j.Close()
 	// The email is derived from the id rather than fixed: it is unique in
 	// the schema, so a fixed one would silently seed only the FIRST account
 	// a test asks for -- and a test about two Portfolios would then fail on
