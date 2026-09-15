@@ -1,7 +1,6 @@
 package store
 
 import (
-	"reflect"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/dbboundary"
@@ -26,9 +25,11 @@ import (
 // added for a test. The walk covers exported fields as well as methods, so
 // both fail here.
 func TestStoreExposesNoRawDatabaseAccess(t *testing.T) {
-	for _, v := range dbboundary.Violations(reflect.TypeOf((*Store)(nil))) {
-		t.Errorf("%s\n\tthis breaks the invariant that %s", v,
-			"every query against market.db lives in internal/store: "+
-				"no exported surface of this package may hand a caller a database handle of its own")
-	}
+	dbboundary.AssertNoRawAccess(t, (*Store)(nil), storeInvariant)
 }
+
+// storeInvariant is the sentence the test above protects, quoted back on
+// failure so the failure explains itself to somebody who has never read
+// this file.
+const storeInvariant = "every query against market.db lives in internal/store: " +
+	"no exported surface of this package may hand a caller a database handle of its own"

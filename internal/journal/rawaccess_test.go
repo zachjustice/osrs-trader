@@ -1,7 +1,6 @@
 package journal
 
 import (
-	"reflect"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/dbboundary"
@@ -30,7 +29,7 @@ const journalInvariant = "every query against journal.db lives in internal/journ
 // through one of THEM is a pool reachable from every handler that holds a
 // UserJournal.
 func TestScopedRepositoryExposesNoRawDatabaseAccess(t *testing.T) {
-	assertNoRawDatabaseAccess(t, reflect.TypeOf((*UserJournal)(nil)))
+	dbboundary.AssertNoRawAccess(t, (*UserJournal)(nil), journalInvariant)
 }
 
 // TestJournalExposesNoRawDatabaseAccess extends the same guard to the
@@ -45,12 +44,5 @@ func TestScopedRepositoryExposesNoRawDatabaseAccess(t *testing.T) {
 // one owns the schema for. Accounts is reached through Journal, so the same
 // walk covers it.
 func TestJournalExposesNoRawDatabaseAccess(t *testing.T) {
-	assertNoRawDatabaseAccess(t, reflect.TypeOf((*Journal)(nil)))
-}
-
-func assertNoRawDatabaseAccess(t *testing.T, root reflect.Type) {
-	t.Helper()
-	for _, v := range dbboundary.Violations(root) {
-		t.Errorf("%s\n\tthis breaks the invariant that %s", v, journalInvariant)
-	}
+	dbboundary.AssertNoRawAccess(t, (*Journal)(nil), journalInvariant)
 }

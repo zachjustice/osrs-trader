@@ -54,6 +54,25 @@ func (c *containerLeak) Cursors() map[string]*sql.Rows     { return nil }
 func (c *containerLeak) Opener() func() (*sql.DB, error)   { return nil }
 func (c *containerLeak) Safe() (map[int64][]record, error) { return nil, nil }
 
+// callbackLeak is the shape a "a repository method is a transaction" rule
+// is most likely to be broken by: the handle never appears in a result, so
+// a walk that read only results would call this clean.
+type callbackLeak struct{}
+
+func (c *callbackLeak) InTx(fn func(*sql.Tx) error) error { return nil }
+func (c *callbackLeak) Scan(fn func(record) error) error  { return nil }
+func (c *callbackLeak) Accept(tx *sql.Tx) error           { return nil }
+
+// Nested hands out a function that will itself feed a connection to a
+// callback the caller supplies later -- a leak two flips deep.
+func (c *callbackLeak) Nested() func(func(*sql.Conn) error) error { return nil }
+
+// anonymousLeak returns a struct written inline, which belongs to no named
+// package and so needs its own locality rule.
+type anonymousLeak struct{}
+
+func (a *anonymousLeak) Handles() struct{ DB *sql.DB } { return struct{ DB *sql.DB }{} }
+
 type valueReceiverLeak struct{}
 
 func (v *valueReceiverLeak) Pool() *sql.DB { return nil }
@@ -66,8 +85,8 @@ func (b *byValue) Leaky() valueReceiverLeak { return valueReceiverLeak{} }
 // repository that keeps its pool unexported and hands out only typed
 // records and sub-repositories must report nothing. A guard that fired on
 // ordinary repository shapes would be turned off, not fixed.
-func TestCleanRepositoryHasNoViolations(t *testing.T) {
-	if got := Violations(reflect.TypeOf((*cleanRepo)(nil))); len(got) != 0 {
+func TestCleanRepositoryHasNoviolations(t *testing.T) {
+	if got := violations(reflect.TypeOf((*cleanRepo)(nil))); len(got) != 0 {
 		t.Errorf("clean repository reported violations: %v", got)
 	}
 }
@@ -103,19 +122,32 @@ func TestViolationsCatchesEachShapeOfLeak(t *testing.T) {
 			},
 		},
 		{
+			name: "a transaction passed to a caller-supplied callback",
+			root: reflect.TypeOf((*callbackLeak)(nil)),
+			want: []string{
+				"callbackLeak.InTx(...)'s callback hands out a transaction (*sql.Tx)",
+				"callbackLeak.Nested()'s callback's callback hands out a connection (*sql.Conn)",
+			},
+		},
+		{
+			name: "handle inside an anonymous struct",
+			root: reflect.TypeOf((*anonymousLeak)(nil)),
+			want: []string{"anonymousLeak.Handles().DB hands out a connection pool (*sql.DB)"},
+		},
+		{
 			name: "struct returned by value whose pointer method leaks",
 			root: reflect.TypeOf((*byValue)(nil)),
 			want: []string{"byValue.Leaky().Pool() hands out a connection pool (*sql.DB)"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := Violations(tc.root)
+			got := violations(tc.root)
 			if len(got) != len(tc.want) {
-				t.Fatalf("Violations() = %v, want %v", got, tc.want)
+				t.Fatalf("violations() = %v, want %v", got, tc.want)
 			}
 			for i := range got {
 				if !strings.HasSuffix(got[i], tc.want[i]) {
-					t.Errorf("Violations()[%d] = %q, want it to end with %q", i, got[i], tc.want[i])
+					t.Errorf("violations()[%d] = %q, want it to end with %q", i, got[i], tc.want[i])
 				}
 			}
 		})
@@ -126,8 +158,8 @@ func TestViolationsCatchesEachShapeOfLeak(t *testing.T) {
 // reference back to itself -- or to a type that holds it -- is walked once
 // rather than forever.
 func TestViolationsTerminatesOnRecursiveTypes(t *testing.T) {
-	if got := Violations(reflect.TypeOf((*recursive)(nil))); len(got) != 1 {
-		t.Fatalf("Violations() = %v, want exactly the one leak", got)
+	if got := violations(reflect.TypeOf((*recursive)(nil))); len(got) != 1 {
+		t.Fatalf("violations() = %v, want exactly the one leak", got)
 	}
 }
 

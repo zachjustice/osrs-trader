@@ -4,34 +4,40 @@
 // Two packages in this tree own SQL: internal/journal owns journal.db and
 // internal/store owns market.db. Everything the rest of the program is
 // promised about those files -- that every personal row is reached through
-// an Account-scoped handle, that the market cache stays re-derivable,
-// that the schema has exactly one author -- holds only while no caller can
+// an Account-scoped handle, that the market cache stays re-derivable, that
+// the schema has exactly one author -- holds only while no caller can
 // obtain a *sql.DB, *sql.Tx, *sql.Conn, *sql.Stmt or *sql.Rows of its own.
 // A single accessor handing one out reduces all of it to a convention: the
 // caller may then write whatever SQL it likes, against whatever owner it
 // likes, and nothing in the type system notices.
 //
-// Violations walks the exported surface reachable from a root type and
-// reports each way one of those handles escapes. The walk is by REFLECTION
-// rather than by grepping the tree for a named accessor, so it survives
-// renames, needs no allow-list of blessed call sites, and covers an
-// accessor nobody has thought of yet.
+// AssertNoRawAccess walks the exported surface reachable from one of those
+// handles and fails the test if any of it yields a database handle. The
+// walk is by REFLECTION rather than by grepping the tree for a named
+// accessor, so it survives renames, needs no allow-list of blessed call
+// sites, and covers an accessor nobody has thought of yet.
 //
-// # What the walk covers
+// # What counts as handing one out
 //
-// From the root type it follows, transitively:
+// Direction is the whole question. A method that TAKES a *sql.Tx demands
+// one the caller had to obtain elsewhere; a method that takes a
+// func(*sql.Tx) error hands one over, because the package is what calls
+// that callback. So the walk tracks which side of the call each position is
+// on, flipping at every function boundary, and reports only the positions
+// the package itself fills:
 //
-//   - exported methods, through every result they return;
-//   - exported struct fields;
-//   - the element and key types of returned pointers, slices, arrays, maps
-//     and channels, and the results of returned functions.
+//   - results of exported methods, and exported struct fields;
+//   - arguments the package passes to a caller-supplied callback, however
+//     deeply that callback is nested;
+//   - the element and key types of any pointer, slice, array, map or
+//     channel in one of those positions.
 //
-// It recurses only into types declared in the root's own package, which is
-// what keeps the walk finite and the question meaningful: "does THIS
-// package hand out access to the database IT owns". Reaching a sub-
-// repository matters, and is why the walk is transitive rather than a scan
-// of one method set -- a handle that returns a typed repository has handed
-// out that repository's exported surface too, so
+// It follows those positions transitively through types declared in the
+// root's own package, which is what keeps the walk finite and the question
+// meaningful: "does THIS package hand out access to the database IT owns".
+// Reaching a sub-repository matters, and is why the walk is transitive
+// rather than a scan of one method set -- a handle that returns a typed
+// repository has handed out that repository's exported surface too, so
 // UserJournal.Offers().DB() escapes just as surely as UserJournal.DB().
 //
 // # What it cannot cover
@@ -41,6 +47,10 @@
 // of a reflection guard: it catches the accident -- and the accident is the
 // realistic failure, a helper added under deadline -- not somebody
 // determined to work around it.
+//
+// Each escaping type is reported once, by the first route the walk found to
+// it, rather than once per route. The question being asked is pass or fail;
+// a second route to a handle that is already a failure adds nothing.
 package dbboundary
 
 import (
@@ -48,6 +58,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"testing"
 )
 
 // rawHandles are the database/sql types that constitute raw access, named
@@ -60,48 +71,88 @@ var rawHandles = map[reflect.Type]string{
 	reflect.TypeOf((*sql.Rows)(nil)): "an open result cursor",
 }
 
-// Violations reports every path from root's exported surface to a raw
-// database handle, sorted, one human-readable sentence each. An empty
-// result is the proof: nothing this package exports can be turned into SQL
-// of the caller's own.
+// AssertNoRawAccess fails t once per way handle's exported surface yields a
+// database handle, quoting invariant so the failure explains itself to
+// somebody who has never read the test.
 //
-// root is normally a pointer type, as method sets usually are:
+// handle is a typed nil of the repository being guarded, and invariant is
+// the sentence the caller is protecting:
 //
-//	dbboundary.Violations(reflect.TypeOf((*journal.Journal)(nil)))
-func Violations(root reflect.Type) []string {
+//	dbboundary.AssertNoRawAccess(t, (*Journal)(nil),
+//		"every query against journal.db lives in internal/journal")
+func AssertNoRawAccess(t testing.TB, handle any, invariant string) {
+	t.Helper()
+	for _, v := range violations(reflect.TypeOf(handle)) {
+		t.Errorf("%s\n\tthis breaks the invariant that %s", v, invariant)
+	}
+}
+
+// violations reports each way root's exported surface yields a database
+// handle, sorted, one human-readable sentence each. An empty result is the
+// proof: nothing this package exports can be turned into SQL of the
+// caller's own.
+func violations(root reflect.Type) []string {
 	w := walker{
 		pkgPath: declaringPackage(root),
-		seen:    map[reflect.Type]bool{},
+		seen:    map[position]bool{},
 	}
-	w.walkType(root, typeLabel(root))
+	w.walkType(root, typeLabel(root), handedOut)
 	sort.Strings(w.found)
 	return w.found
 }
 
+// side is which end of a call a value arrives from: handedOut positions are
+// filled by the package under test, supplied ones by its caller. Only a
+// handedOut database handle is a leak.
+type side bool
+
+const (
+	handedOut side = true
+	supplied  side = false
+)
+
+// position is a type reached at one side. Both are part of the key because
+// the same type can legitimately appear on either -- a repository passed in
+// and handed back -- and the two visits ask different questions.
+type position struct {
+	t    reflect.Type
+	from side
+}
+
 type walker struct {
 	pkgPath string
-	seen    map[reflect.Type]bool
+	seen    map[position]bool
 	found   []string
 }
 
-// walkType covers one package-local type: its exported methods and, if it
-// is a struct, its exported fields.
-func (w *walker) walkType(t reflect.Type, path string) {
+// walkType covers one package-local type. On the handedOut side that is its
+// exported methods and exported fields; on the supplied side only its
+// fields, because the package does not call the methods of a value its
+// caller constructed -- but it may well call a func stored in one.
+func (w *walker) walkType(t reflect.Type, path string, from side) {
 	// A struct reached by value is normalized to its pointer: a caller can
 	// take the address of anything it was handed, so the pointer method set
 	// is the surface that actually escaped.
 	if t.Kind() == reflect.Struct {
 		t = reflect.PointerTo(t)
 	}
-	if w.seen[t] {
+	p := position{t, from}
+	if w.seen[p] {
 		return
 	}
-	w.seen[t] = true
+	w.seen[p] = true
 
-	for i := 0; i < t.NumMethod(); i++ {
-		m := t.Method(i)
-		for out := 0; out < m.Type.NumOut(); out++ {
-			w.inspect(m.Type.Out(out), path+"."+m.Name+"()")
+	if from == handedOut {
+		for i := 0; i < t.NumMethod(); i++ {
+			m := t.Method(i)
+			for out := 0; out < m.Type.NumOut(); out++ {
+				w.inspect(m.Type.Out(out), path+"."+m.Name+"()", handedOut)
+			}
+			// In(0) is the receiver on a concrete type's method value, and
+			// is the type we are already walking.
+			for in := receiverArgs(t); in < m.Type.NumIn(); in++ {
+				w.inspect(m.Type.In(in), path+"."+m.Name+"(...)", supplied)
+			}
 		}
 	}
 
@@ -117,60 +168,84 @@ func (w *walker) walkType(t reflect.Type, path string) {
 		if !f.IsExported() {
 			continue
 		}
-		w.inspect(f.Type, path+"."+f.Name)
+		w.inspect(f.Type, path+"."+f.Name, from)
 	}
 }
 
-// inspect decides what one reachable type means: a raw handle is a
-// violation, a container is unwrapped, and a package-local type is walked
-// in turn. Anything else -- a string, a time, a type from another package
-// -- is a dead end for this question.
-func (w *walker) inspect(t reflect.Type, path string) {
+// inspect decides what one reachable type means: a handle the package fills
+// in is a violation, a container is unwrapped, a function flips the side,
+// and a package-local type is walked in turn. Anything else -- a string, a
+// time, a type from another package -- is a dead end for this question.
+func (w *walker) inspect(t reflect.Type, path string, from side) {
 	if handle, ok := rawHandles[t]; ok {
-		w.found = append(w.found, fmt.Sprintf("%s hands out %s (%s)", path, handle, t))
+		if from == handedOut {
+			w.found = append(w.found, fmt.Sprintf("%s hands out %s (%s)", path, handle, t))
+		}
 		return
 	}
 	switch t.Kind() {
 	case reflect.Slice, reflect.Array, reflect.Chan:
-		w.inspect(t.Elem(), path+"[]")
+		w.inspect(t.Elem(), path+"[]", from)
 	case reflect.Map:
-		w.inspect(t.Key(), path+"[key]")
-		w.inspect(t.Elem(), path+"[]")
+		w.inspect(t.Key(), path+"[key]", from)
+		w.inspect(t.Elem(), path+"[]", from)
 	case reflect.Func:
+		// Whoever supplies the function receives its arguments and
+		// supplies its results, so both roles swap for the arguments.
+		for in := 0; in < t.NumIn(); in++ {
+			w.inspect(t.In(in), path+"'s callback", !from)
+		}
 		for out := 0; out < t.NumOut(); out++ {
-			w.inspect(t.Out(out), path+"()")
+			w.inspect(t.Out(out), path+"()", from)
 		}
 	case reflect.Pointer:
 		if w.local(t) {
-			w.walkType(t, path)
+			w.walkType(t, path, from)
 			return
 		}
-		w.inspect(t.Elem(), path)
+		w.inspect(t.Elem(), path, from)
 	case reflect.Struct, reflect.Interface:
 		if w.local(t) {
-			w.walkType(t, path)
+			w.walkType(t, path, from)
 		}
 	}
 }
 
-// local reports whether t is declared in the package under test. A pointer
-// is judged by what it points at, so *Offers counts as journal's own.
+// local reports whether t belongs to the package under test. A pointer is
+// judged by what it points at, so *Offers counts as journal's own. An
+// anonymous struct has no package at all and counts too: it was written
+// inline in this package's own signature, so its fields are this package's
+// surface.
 func (w *walker) local(t reflect.Type) bool {
-	return declaringPackage(t) == w.pkgPath
+	pkg := declaringPackage(t)
+	if pkg == "" {
+		return deref(t).Kind() == reflect.Struct
+	}
+	return pkg == w.pkgPath
 }
 
-func declaringPackage(t reflect.Type) string {
+// receiverArgs is the number of leading parameters of a method value that
+// are the receiver rather than arguments: one for a concrete type, none for
+// an interface.
+func receiverArgs(t reflect.Type) int {
+	if t.Kind() == reflect.Interface {
+		return 0
+	}
+	return 1
+}
+
+func deref(t reflect.Type) reflect.Type {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	return t.PkgPath()
+	return t
 }
+
+func declaringPackage(t reflect.Type) string { return deref(t).PkgPath() }
 
 func typeLabel(t reflect.Type) string {
-	star := ""
-	for t.Kind() == reflect.Pointer {
-		star = "*"
-		t = t.Elem()
+	if t.Kind() == reflect.Pointer {
+		return "*" + deref(t).String()
 	}
-	return star + t.String()
+	return t.String()
 }
