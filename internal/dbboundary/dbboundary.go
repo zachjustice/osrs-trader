@@ -6,7 +6,8 @@
 // promised about those files -- that every personal row is reached through
 // an Account-scoped handle, that the market cache stays re-derivable, that
 // the schema has exactly one author -- holds only while no caller can
-// obtain a *sql.DB, *sql.Tx, *sql.Conn, *sql.Stmt or *sql.Rows of its own.
+// obtain a *sql.DB, *sql.Tx, *sql.Conn, *sql.Stmt, *sql.Rows or *sql.Row
+// of its own.
 // A single accessor handing one out reduces all of it to a convention: the
 // caller may then write whatever SQL it likes, against whatever owner it
 // likes, and nothing in the type system notices.
@@ -26,9 +27,11 @@
 // on, flipping at every function boundary, and reports only the positions
 // the package itself fills:
 //
-//   - results of exported methods, and exported struct fields;
+//   - results of exported methods, and exported struct fields -- including
+//     the exported fields an embedded unexported type promotes into one;
 //   - arguments the package passes to a caller-supplied callback, however
-//     deeply that callback is nested;
+//     deeply that callback is nested, whether that callback arrives as a
+//     func or as an interface whose methods the package calls;
 //   - the element and key types of any pointer, slice, array, map or
 //     channel in one of those positions.
 //
@@ -48,9 +51,13 @@
 // realistic failure, a helper added under deadline -- not somebody
 // determined to work around it.
 //
-// Each escaping type is reported once, by the first route the walk found to
-// it, rather than once per route. The question being asked is pass or fail;
-// a second route to a handle that is already a failure adds nothing.
+// A violation is reported per ROUTE the walk takes, so two accessors that
+// each return a pool are two lines and two things to delete. What is
+// visited only once is a TYPE at a side: a handle reachable through the
+// same intermediate type by two different paths is named by whichever
+// route reached it first. That is what keeps the walk finite, and the
+// first route is enough to act on -- the question being asked is pass or
+// fail.
 package dbboundary
 
 import (
@@ -69,6 +76,7 @@ var rawHandles = map[reflect.Type]string{
 	reflect.TypeOf((*sql.Conn)(nil)): "a connection",
 	reflect.TypeOf((*sql.Stmt)(nil)): "a prepared statement",
 	reflect.TypeOf((*sql.Rows)(nil)): "an open result cursor",
+	reflect.TypeOf((*sql.Row)(nil)):  "a single-row result",
 }
 
 // AssertNoRawAccess fails t once per way handle's exported surface yields a
@@ -125,10 +133,16 @@ type walker struct {
 	found   []string
 }
 
-// walkType covers one package-local type. On the handedOut side that is its
-// exported methods and exported fields; on the supplied side only its
-// fields, because the package does not call the methods of a value its
-// caller constructed -- but it may well call a func stored in one.
+// walkType covers one package-local type: its exported methods, its
+// exported fields, and the promoted members of anything it embeds.
+//
+// Methods are walked on the handedOut side always, and on the supplied side
+// only for an INTERFACE. That asymmetry is the whole point: the methods of
+// a concrete type the caller constructed are this package's own code, so
+// calling them proves nothing about the caller. An interface is the
+// reverse -- the caller implements the methods and the package calls them,
+// filling the arguments itself -- which makes an interface parameter an
+// object-shaped callback, and the argument a handout.
 func (w *walker) walkType(t reflect.Type, path string, from side) {
 	// A struct reached by value is normalized to its pointer: a caller can
 	// take the address of anything it was handed, so the pointer method set
@@ -142,16 +156,19 @@ func (w *walker) walkType(t reflect.Type, path string, from side) {
 	}
 	w.seen[p] = true
 
-	if from == handedOut {
+	if from == handedOut || t.Kind() == reflect.Interface {
 		for i := 0; i < t.NumMethod(); i++ {
 			m := t.Method(i)
+			// Whoever owns the method fills its results and receives its
+			// arguments, so the arguments belong to the other side -- the
+			// same flip a plain func gets in inspect.
 			for out := 0; out < m.Type.NumOut(); out++ {
-				w.inspect(m.Type.Out(out), path+"."+m.Name+"()", handedOut)
+				w.inspect(m.Type.Out(out), path+"."+m.Name+"()", from)
 			}
 			// In(0) is the receiver on a concrete type's method value, and
 			// is the type we are already walking.
 			for in := receiverArgs(t); in < m.Type.NumIn(); in++ {
-				w.inspect(m.Type.In(in), path+"."+m.Name+"(...)", supplied)
+				w.inspect(m.Type.In(in), path+"."+m.Name+"(...)", !from)
 			}
 		}
 	}
@@ -165,6 +182,15 @@ func (w *walker) walkType(t reflect.Type, path string, from side) {
 	}
 	for i := 0; i < s.NumField(); i++ {
 		f := s.Field(i)
+		// An embedded unexported type is unspellable from outside, but Go
+		// promotes its exported fields to this struct, so a caller reaches
+		// them anyway. Descend without naming it, exactly as the caller
+		// writes the promoted selector. (Promoted METHODS need no such
+		// case: they are already in the outer type's method set.)
+		if f.Anonymous && !f.IsExported() {
+			w.inspect(f.Type, path, from)
+			continue
+		}
 		if !f.IsExported() {
 			continue
 		}
@@ -213,13 +239,17 @@ func (w *walker) inspect(t reflect.Type, path string, from side) {
 
 // local reports whether t belongs to the package under test. A pointer is
 // judged by what it points at, so *Offers counts as journal's own. An
-// anonymous struct has no package at all and counts too: it was written
-// inline in this package's own signature, so its fields are this package's
-// surface.
+// anonymous struct or interface has no package at all and counts too: it
+// was written inline in this package's own signature, so its fields and
+// methods are this package's surface.
 func (w *walker) local(t reflect.Type) bool {
 	pkg := declaringPackage(t)
 	if pkg == "" {
-		return deref(t).Kind() == reflect.Struct
+		switch deref(t).Kind() {
+		case reflect.Struct, reflect.Interface:
+			return true
+		}
+		return false
 	}
 	return pkg == w.pkgPath
 }

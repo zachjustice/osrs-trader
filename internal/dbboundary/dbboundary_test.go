@@ -33,7 +33,8 @@ func (s *cleanSub) Count() (int, error) { return 0, nil }
 
 type methodLeak struct{ db *sql.DB }
 
-func (m *methodLeak) DB() *sql.DB { return m.db }
+func (m *methodLeak) DB() *sql.DB   { return m.db }
+func (m *methodLeak) Row() *sql.Row { return nil }
 
 type fieldLeak struct {
 	Tx *sql.Tx
@@ -81,6 +82,33 @@ type byValue struct{}
 
 func (b *byValue) Leaky() valueReceiverLeak { return valueReceiverLeak{} }
 
+// migratorLeak is the object-shaped callback: the package calls a method on
+// a value the CALLER implemented, so the package is what fills the argument.
+// It is the same handout as func(*sql.Tx) error, wearing an interface.
+type migratorLeak struct{}
+
+type migrator interface{ Apply(*sql.Tx) error }
+
+func (m *migratorLeak) Migrate(mig migrator) error                         { return nil }
+func (m *migratorLeak) Inline(fn interface{ Open(*sql.Conn) error }) error { return nil }
+
+// embeddedLeak reaches a handle through an embedded UNEXPORTED type. Go
+// promotes such a type's exported fields to the outer struct, so a caller
+// writes o.Hook and c.DB without ever naming the embedded type -- which is
+// why the walk must descend into a field it cannot spell.
+type embeddedLeak struct{}
+
+func (e *embeddedLeak) Register(o options) error { return nil }
+func (e *embeddedLeak) Config() settings         { return settings{} }
+
+type options struct{ callbacks }
+
+type callbacks struct{ Hook func(*sql.Tx) error }
+
+type settings struct{ connection }
+
+type connection struct{ DB *sql.DB }
+
 // TestCleanRepositoryHasNoViolations pins the other half of the guard: a
 // repository that keeps its pool unexported and hands out only typed
 // records and sub-repositories must report nothing. A guard that fired on
@@ -98,9 +126,12 @@ func TestViolationsCatchesEachShapeOfLeak(t *testing.T) {
 		want []string
 	}{
 		{
-			name: "exported method returning the pool",
+			name: "exported methods returning a handle",
 			root: reflect.TypeOf((*methodLeak)(nil)),
-			want: []string{"methodLeak.DB() hands out a connection pool (*sql.DB)"},
+			want: []string{
+				"methodLeak.DB() hands out a connection pool (*sql.DB)",
+				"methodLeak.Row() hands out a single-row result (*sql.Row)",
+			},
 		},
 		{
 			name: "exported field holding a transaction",
@@ -138,6 +169,22 @@ func TestViolationsCatchesEachShapeOfLeak(t *testing.T) {
 			name: "struct returned by value whose pointer method leaks",
 			root: reflect.TypeOf((*byValue)(nil)),
 			want: []string{"byValue.Leaky().Pool() hands out a connection pool (*sql.DB)"},
+		},
+		{
+			name: "a handle passed to a method of a caller-supplied interface",
+			root: reflect.TypeOf((*migratorLeak)(nil)),
+			want: []string{
+				"migratorLeak.Inline(...).Open(...) hands out a connection (*sql.Conn)",
+				"migratorLeak.Migrate(...).Apply(...) hands out a transaction (*sql.Tx)",
+			},
+		},
+		{
+			name: "a handle promoted from an embedded unexported type",
+			root: reflect.TypeOf((*embeddedLeak)(nil)),
+			want: []string{
+				"embeddedLeak.Config().DB hands out a connection pool (*sql.DB)",
+				"embeddedLeak.Register(...).Hook's callback hands out a transaction (*sql.Tx)",
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
