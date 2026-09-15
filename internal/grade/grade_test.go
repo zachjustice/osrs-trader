@@ -1,6 +1,7 @@
 package grade
 
 import (
+	"database/sql"
 	"encoding/json"
 	"math"
 	"os"
@@ -8,6 +9,8 @@ import (
 	"sort"
 	"strconv"
 	"testing"
+
+	_ "modernc.org/sqlite"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
@@ -454,12 +457,12 @@ func TestGradeAllAndCalibrationByStratum(t *testing.T) {
 func TestDecisionCalibrationDedupCoverageAndConditionalTouches(t *testing.T) {
 	jPath := filepath.Join(t.TempDir(), "journal.db")
 	dbPath := filepath.Join(t.TempDir(), "market.db")
-	j, u := newOwnedJournal(t, jPath)
+	_, u := newOwnedJournal(t, jPath)
 	pBuy, pSell := 0.8, 0.6
 	runID := recordRun(t, u, 1000, 7, map[string]any{"horizon_hours": 10.0 / 60, "sell_window_hours": 10.0 / 60},
 		[]journal.Suggestion{{ItemID: 42, Name: "test", BuyPrice: 100, SellPrice: 110, PBuy: .9, PSell: .7, PBuyLCB: &pBuy, PSellLCB: &pSell, HorizonHours: 10.0 / 60}})
 	offer := "offer-1"
-	seedOffer(t, j, offer)
+	seedOffer(t, jPath, offer)
 	decisionID := "skip-1"
 	for _, d := range []journal.Decision{
 		{DecidedAtMs: 1000000, RunID: runID, ItemID: 42, Action: "accept", Buy: 100, Sell: 110, OfferUUID: &offer},
@@ -515,7 +518,7 @@ func TestDecisionCalibrationDedupCoverageAndConditionalTouches(t *testing.T) {
 func TestDecisionCalibrationPeriodCoverageAndLinkedPopulations(t *testing.T) {
 	jPath := filepath.Join(t.TempDir(), "journal.db")
 	dbPath := filepath.Join(t.TempDir(), "market.db")
-	j, u := newOwnedJournal(t, jPath)
+	_, u := newOwnedJournal(t, jPath)
 	windowH := 10.0 / 60.0
 	tierCfg := map[string]any{"horizon_hours": windowH, "sell_window_hours": windowH}
 	oldRun := recordRun(t, u, 1000, 7, tierCfg, nil)
@@ -526,7 +529,7 @@ func TestDecisionCalibrationPeriodCoverageAndLinkedPopulations(t *testing.T) {
 		HorizonHours: windowH,
 	}})
 	offer := "unlinked-offer"
-	seedOffer(t, j, offer)
+	seedOffer(t, jPath, offer)
 	skipID := "one-skip"
 	decisions := []journal.Decision{
 		// This old row must be removed by the explicit period window.
@@ -669,7 +672,7 @@ func fixtureOwner(t *testing.T, journalPath string) auth.UserID {
 		t.Fatalf("open fixture journal: %v", err)
 	}
 	defer j.Close()
-	users, err := j.AllUsers()
+	users, err := j.Accounts().AllUsers()
 	if err != nil {
 		t.Fatalf("read fixture accounts: %v", err)
 	}
@@ -694,7 +697,7 @@ func newOwnedJournal(t *testing.T, path string) (*journal.Journal, *journal.User
 		t.Fatalf("journal.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = j.Close() })
-	if _, err := j.DB().Exec(
+	if _, err := openJournalFile(t, path).Exec(
 		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
 		 VALUES (?, 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1)`, testOwnerID,
 	); err != nil {
@@ -722,15 +725,34 @@ func recordRun(t *testing.T, u *journal.UserJournal, createdAtSec int64, semanti
 	return id
 }
 
-func seedOffer(t *testing.T, j *journal.Journal, uuid string) {
+func seedOffer(t *testing.T, journalPath, uuid string) {
 	t.Helper()
-	if _, err := j.DB().Exec(
+	if _, err := openJournalFile(t, journalPath).Exec(
 		`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price, qty_filled,
 		                        qty_total, state, imported_at_ms)
 		 VALUES (?, ?, 42, 'Test item', 1, 100, 0, 10, 'BUYING', 1)`, testOwnerID, uuid,
 	); err != nil {
 		t.Fatalf("seed offer %s: %v", uuid, err)
 	}
+}
+
+// openJournalFile opens a test-owned connection to an already-created
+// journal file, for the seeding these tests do outside internal/journal's
+// repositories. internal/journal owns the pool the code under test uses and
+// hands out no raw handle, so a test that wants one opens its own.
+//
+// _foreign_keys=on is not optional: SQLite defaults the pragma OFF per
+// connection, so an offer seeded through a bare connection would be accepted
+// even when it names an owner that does not exist -- and grading would then
+// be measured against a row the real import path could never have written.
+func openJournalFile(t *testing.T, journalPath string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", journalPath+"?_foreign_keys=on&_busy_timeout=5000")
+	if err != nil {
+		t.Fatalf("open journal file: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
 }
 
 // -- 4. trade-horizon tiers ----------------------------------------

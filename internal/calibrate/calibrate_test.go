@@ -1,10 +1,13 @@
 package calibrate
 
 import (
+	"database/sql"
 	"math"
 	"math/rand"
 	"path/filepath"
 	"testing"
+
+	_ "modernc.org/sqlite"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
@@ -830,15 +833,34 @@ func newOwnedJournal(t *testing.T, path string) (*journal.Journal, *journal.User
 	if err != nil {
 		t.Fatalf("open journal: %v", err)
 	}
-	if _, err := j.DB().Exec(
-		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		 VALUES (?, 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1)`, string(testOwnerID),
-	); err != nil {
-		t.Fatalf("seed account: %v", err)
-	}
+	seedAccount(t, path, testOwnerID)
 	u, err := j.ForUser(testOwnerID)
 	if err != nil {
 		t.Fatalf("ForUser: %v", err)
 	}
 	return j, u
+}
+
+// seedAccount inserts one `users` row through a test-owned connection to the
+// journal file. internal/journal creates the schema and owns the pool the
+// code under test uses, but hands out no raw handle, so a test that wants to
+// write a row no repository writes opens its own connection.
+//
+// _foreign_keys=on is not optional: SQLite defaults the pragma OFF per
+// connection, so rows seeded through a bare connection would be accepted even
+// when they name an owner that does not exist, and the assertions below would
+// run against data the real code could never have produced.
+func seedAccount(t *testing.T, journalPath string, userID auth.UserID) {
+	t.Helper()
+	db, err := sql.Open("sqlite", journalPath+"?_foreign_keys=on&_busy_timeout=5000")
+	if err != nil {
+		t.Fatalf("open journal file: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		 VALUES (?, 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1)`, string(userID),
+	); err != nil {
+		t.Fatalf("seed account: %v", err)
+	}
 }
