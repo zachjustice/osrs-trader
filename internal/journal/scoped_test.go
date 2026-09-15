@@ -25,9 +25,12 @@ func newTestJournal(t *testing.T) *Journal {
 	return j
 }
 
-// seedUser inserts one `users` row directly (bypassing internal/accounts'
-// bootstrap write path, which this package has no dependency on) so the
-// read and ownership paths here are tested against the raw table shape.
+// seedUser inserts one `users` row directly, bypassing the bootstrap write
+// path in accounts.go -- which is exactly-once, so it can mint at most one
+// account and cannot furnish the two Portfolios most of these tests need.
+// Seeding the raw table also keeps the read and ownership paths tested
+// against the table shape rather than against another of this package's
+// writers.
 func seedUser(t *testing.T, j *Journal, userID, email, displayName, status, role string, createdAtMs int64) {
 	t.Helper()
 	if _, err := j.db.Exec(
@@ -117,31 +120,42 @@ func TestForUserCarriesItsOwner(t *testing.T) {
 // system notices. Offer and override persistence lives in this package behind
 // Account-bound repositories, so callers have no reason to reach the pool.
 //
-// What this does NOT claim: Journal.DB() still exists and still returns the
-// unscoped pool, because the identity tables (users, credentials, bootstrap
-// state) have no Account to scope by and internal/accounts is built on it.
-// The property guarded here is narrower and is the one that matters for
-// ownership: the handle you get by NAMING an Account gives you typed records
-// and nothing else.
-//
 // A method on UserJournal returning *sql.DB, *sql.Tx, *sql.Conn or *sql.Stmt
 // fails this test. A method that smuggles the pool inside some other struct
 // would slip past, which is the limit of a reflection guard -- it catches the
 // accident, not somebody determined to work around it.
 func TestScopedRepositoryExposesNoRawPool(t *testing.T) {
+	assertExposesNoRawPool(t, reflect.TypeOf((*UserJournal)(nil)))
+}
+
+// TestJournalExposesNoRawPool extends the same guard to the UNSCOPED handle,
+// which is what makes "every query against journal.db lives in this package"
+// mechanical rather than conventional.
+//
+// Journal used to hand out its connection pool for the callers that operate
+// on the whole file rather than on one Account's records -- the identity
+// tables having no Account to scope by. Those queries live here now, behind
+// Accounts, so there is nothing left for a raw handle to be needed FOR, and
+// no way for a second package to start composing SQL against tables this one
+// owns the schema for.
+func TestJournalExposesNoRawPool(t *testing.T) {
+	assertExposesNoRawPool(t, reflect.TypeOf((*Journal)(nil)))
+}
+
+func assertExposesNoRawPool(t *testing.T, repo reflect.Type) {
+	t.Helper()
 	raw := map[reflect.Type]bool{
 		reflect.TypeOf((*sql.DB)(nil)):   true,
 		reflect.TypeOf((*sql.Tx)(nil)):   true,
 		reflect.TypeOf((*sql.Conn)(nil)): true,
 		reflect.TypeOf((*sql.Stmt)(nil)): true,
 	}
-	repo := reflect.TypeOf((*UserJournal)(nil))
 	for i := 0; i < repo.NumMethod(); i++ {
 		m := repo.Method(i)
 		for out := 0; out < m.Type.NumOut(); out++ {
 			if raw[m.Type.Out(out)] {
-				t.Errorf("UserJournal.%s returns %s: the scoped repository must not hand out raw database access",
-					m.Name, m.Type.Out(out))
+				t.Errorf("%s.%s returns %s: this package must not hand out raw database access",
+					repo.Elem().Name(), m.Name, m.Type.Out(out))
 			}
 		}
 	}

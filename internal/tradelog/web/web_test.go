@@ -80,12 +80,32 @@ func seedAccount(t *testing.T, journalPath string, userID auth.UserID) {
 	// a test asks for -- and a test about two Portfolios would then fail on
 	// a foreign key rather than on what it meant to assert.
 	email := string(userID) + "@example.com"
-	if _, err := j.DB().Exec(
+	db := openJournalFile(t, journalPath)
+	if _, err := db.Exec(
 		`INSERT OR IGNORE INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
 		 VALUES (?, ?, ?, 'Owner', 'active', 'user', 1, 1)`, string(userID), email, email,
 	); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}
+}
+
+// openJournalFile opens a test-owned connection to an already-created
+// journal file, for the seeding these tests do outside internal/journal's
+// repositories. internal/journal owns the pool the SERVER uses and hands out
+// no raw handle, so a test that wants one opens its own.
+//
+// _foreign_keys=on is not optional: SQLite defaults the pragma OFF per
+// connection, so a seed inserted through a bare connection would be accepted
+// even when it names an owner that does not exist -- and the test would then
+// assert against a row the real code could never have written.
+func openJournalFile(t *testing.T, journalPath string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", journalPath+"?_foreign_keys=on&_busy_timeout=5000")
+	if err != nil {
+		t.Fatalf("open journal file: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
 }
 
 // seedRun records one run for the test server's Account and returns the id
