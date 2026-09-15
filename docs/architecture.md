@@ -17,12 +17,14 @@ for domain terms.
 - `internal/taxes` is the single implementation of GE tax data and arithmetic.
 - `internal/auth` owns identity typing, email normalization, and Argon2id
   password hashing, with no database handle of its own.
-- `internal/accounts` owns account-creation policy -- the bootstrap request
-  and result types, display-name normalization, identifier generation, and
-  the validation errors -- composed from `internal/auth`'s primitives. It
-  holds no SQL and no database handle, and `PrepareBootstrap` is its seam to
-  storage: it returns an already-hashed write, so the Argon2id cost lands
-  outside anyone's transaction.
+- `internal/accounts` owns what an operator supplies to create an account --
+  the bootstrap request and result types, display-name normalization,
+  identifier generation, and the validation errors -- composed from
+  `internal/auth`'s primitives. It holds no SQL and no database handle, and
+  `PrepareBootstrap` is its seam to storage: it returns an already-hashed
+  write, so the Argon2id cost lands outside anyone's transaction. The fixed
+  row vocabulary the write fills in (role, status, audit classification)
+  lives beside the INSERT in `internal/journal`.
 - `internal/journal` owns the durable `data/journal.db` run and suggestion
   record, and is the only way to reach a personal row: `Journal` owns schema
   and connection lifetime, `Journal.ForUser` returns the Account-scoped
@@ -55,8 +57,12 @@ it holds a `journal.UserJournal`, which cannot be constructed without an
 account and has no default, first-account, or global fallback, and exposes no
 connection pool of its own. Every query against the offer, override, and
 observation tables lives in `internal/journal` alongside the rest of the
-journal's SQL; no other package holds a `*sql.DB` over `journal.db`, and
-`Journal` exposes no accessor that would hand one out. The identity tables
+journal's SQL; no application package holds a `*sql.DB` over `journal.db`,
+and `Journal` exposes no accessor that would hand one out. Tests that need to
+seed a row no repository writes open their own connection against the same
+path, with `_foreign_keys=on` -- the pragma is per-connection and defaults
+off, so a bare connection would accept a seed naming an owner that does not
+exist. The identity tables
 are the one aggregate with no owner to scope by -- an account list must be
 readable before an operator can name an owner, and the bootstrap write
 creates the very row a scoped handle would need -- so they are reached

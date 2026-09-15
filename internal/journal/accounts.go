@@ -131,41 +131,46 @@ type bootstrapMetadata struct {
 	Status string `json:"status"`
 }
 
-// stage names a boundary inside the bootstrap write, for stageHook.
-type stage string
+// bootstrapStage names a boundary inside the bootstrap write, for
+// bootstrapStageHook. Every name here is bootstrap-prefixed because these
+// are package-level identifiers in a package with eleven other files: an
+// unqualified `stage` would read as a journal-wide concept rather than as
+// this one transaction's fault-injection points.
+type bootstrapStage string
 
 const (
-	stageBeforeBegin     stage = "before-begin"
-	stageAfterAccount    stage = "after-account"
-	stageAfterCredential stage = "after-credential"
-	stageAfterEvent      stage = "after-event"
-	stageAfterSetupMark  stage = "after-setup-mark"
+	bootstrapStageBeforeBegin     bootstrapStage = "before-begin"
+	bootstrapStageAfterAccount    bootstrapStage = "after-account"
+	bootstrapStageAfterCredential bootstrapStage = "after-credential"
+	bootstrapStageAfterEvent      bootstrapStage = "after-event"
+	bootstrapStageAfterSetupMark  bootstrapStage = "after-setup-mark"
 )
 
-// allStages is every hooked boundary, in execution order. The atomicity test
+// allBootstrapStages is every hooked boundary, in execution order. The atomicity test
 // iterates it, so adding a step to the transaction and forgetting to list it
 // here means the new gap simply goes untested -- keep the two together.
-var allStages = []stage{
-	stageBeforeBegin, stageAfterAccount, stageAfterCredential,
-	stageAfterEvent, stageAfterSetupMark,
+var allBootstrapStages = []bootstrapStage{
+	bootstrapStageBeforeBegin, bootstrapStageAfterAccount, bootstrapStageAfterCredential,
+	bootstrapStageAfterEvent, bootstrapStageAfterSetupMark,
 }
 
-// stageHook is a test seam at each boundary of the bootstrap write. It is
+// bootstrapStageHook is a test seam at each boundary of the bootstrap write.
+// It is
 // nil in production, and tests use it two ways: returning an error from one
 // stage proves the transaction rolls every earlier insert back, and BLOCKING
-// at stageBeforeBegin lets concurrent contenders be released onto the
+// at bootstrapStageBeforeBegin lets concurrent contenders be released onto the
 // transaction boundary together, so the race under test is a real one rather
 // than an accident of goroutine scheduling.
 //
 // It is one mutable package-level variable, so a test that sets it must not
 // call t.Parallel and must restore it with t.Cleanup.
-var stageHook func(stage) error
+var bootstrapStageHook func(bootstrapStage) error
 
-func reach(s stage) error {
-	if stageHook == nil {
+func reachBootstrapStage(s bootstrapStage) error {
+	if bootstrapStageHook == nil {
 		return nil
 	}
-	return stageHook(s)
+	return bootstrapStageHook(s)
 }
 
 // StorageOp names one step of a durable write, for a StorageError to report
@@ -257,7 +262,7 @@ func (a *Accounts) writeBootstrap(ctx context.Context, w accounts.BootstrapWrite
 		return &StorageError{Op: StorageOpRecordEvent}
 	}
 
-	if err := reach(stageBeforeBegin); err != nil {
+	if err := reachBootstrapStage(bootstrapStageBeforeBegin); err != nil {
 		return err
 	}
 	// One physical connection for the whole transaction: BEGIN IMMEDIATE is
@@ -305,7 +310,7 @@ func (a *Accounts) writeBootstrap(ctx context.Context, w accounts.BootstrapWrite
 	); err != nil {
 		return &StorageError{Op: StorageOpCreateAccount}
 	}
-	if err := reach(stageAfterAccount); err != nil {
+	if err := reachBootstrapStage(bootstrapStageAfterAccount); err != nil {
 		return err
 	}
 
@@ -315,7 +320,7 @@ func (a *Accounts) writeBootstrap(ctx context.Context, w accounts.BootstrapWrite
 	); err != nil {
 		return &StorageError{Op: StorageOpStoreCredential}
 	}
-	if err := reach(stageAfterCredential); err != nil {
+	if err := reachBootstrapStage(bootstrapStageAfterCredential); err != nil {
 		return err
 	}
 
@@ -331,7 +336,7 @@ func (a *Accounts) writeBootstrap(ctx context.Context, w accounts.BootstrapWrite
 	); err != nil {
 		return &StorageError{Op: StorageOpRecordEvent}
 	}
-	if err := reach(stageAfterEvent); err != nil {
+	if err := reachBootstrapStage(bootstrapStageAfterEvent); err != nil {
 		return err
 	}
 
@@ -347,7 +352,7 @@ func (a *Accounts) writeBootstrap(ctx context.Context, w accounts.BootstrapWrite
 		}
 		return &StorageError{Op: StorageOpMarkSetup}
 	}
-	if err := reach(stageAfterSetupMark); err != nil {
+	if err := reachBootstrapStage(bootstrapStageAfterSetupMark); err != nil {
 		return err
 	}
 
