@@ -58,11 +58,25 @@ account and has no default, first-account, or global fallback, and exposes no
 connection pool of its own. Every query against the offer, override, and
 observation tables lives in `internal/journal` alongside the rest of the
 journal's SQL; no application package holds a `*sql.DB` over `journal.db`,
-and `Journal` exposes no accessor that would hand one out. Tests that need to
-seed a row no repository writes open their own connection against the same
-path, with `_foreign_keys=on` -- the pragma is per-connection and defaults
-off, so a bare connection would accept a seed naming an owner that does not
-exist. The identity tables
+and `Journal` exposes no accessor that would hand one out.
+
+That last claim is mechanical rather than review-enforced.
+`internal/dbboundary` walks the exported surface reachable from a root type
+by reflection -- methods, exported fields, and the types they return, followed
+transitively through the package's own types -- and reports every path to a
+`*sql.DB`, `*sql.Tx`, `*sql.Conn`, `*sql.Stmt` or `*sql.Rows`. Both
+SQL-owning packages assert it finds nothing: `journal.Journal` and
+`journal.UserJournal` in `internal/journal/rawaccess_test.go`, and
+`store.Store` -- which owns `market.db` and its derived-coverage design the
+same way -- in `internal/store/rawaccess_test.go`. Being reflective, it
+needs no allow-list of blessed call sites and survives renames; it cannot
+see a handle smuggled inside an unexported field, which is the accepted
+limit.
+
+Tests that need to seed a row no repository writes open their own connection
+against the same path, with `_foreign_keys=on` -- the pragma is
+per-connection and defaults off, so a bare connection would accept a seed
+naming an owner that does not exist. The identity tables
 are the one aggregate with no owner to scope by -- an account list must be
 readable before an operator can name an owner, and the bootstrap write
 creates the very row a scoped handle would need -- so they are reached

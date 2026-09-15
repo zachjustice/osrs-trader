@@ -1,10 +1,8 @@
 package journal
 
 import (
-	"database/sql"
 	"errors"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -107,56 +105,5 @@ func TestForUserCarriesItsOwner(t *testing.T) {
 	u := newTestAccount(t, j, "u1")
 	if u.UserID() != auth.UserID("u1") {
 		t.Errorf("UserID() = %q, want u1", u.UserID())
-	}
-}
-
-// TestScopedRepositoryExposesNoRawPool guards the property that makes "there
-// is no unscoped query to write" true rather than merely intended.
-//
-// UserJournal is what handlers and commands hold to reach PERSONAL rows. If
-// it ever hands one of them the connection pool, every guarantee in this
-// package's doc comment becomes a convention: the caller can write whatever
-// SQL it likes, against whatever owner it likes, and nothing in the type
-// system notices. Offer and override persistence lives in this package behind
-// Account-bound repositories, so callers have no reason to reach the pool.
-//
-// A method on UserJournal returning *sql.DB, *sql.Tx, *sql.Conn or *sql.Stmt
-// fails this test. A method that smuggles the pool inside some other struct
-// would slip past, which is the limit of a reflection guard -- it catches the
-// accident, not somebody determined to work around it.
-func TestScopedRepositoryExposesNoRawPool(t *testing.T) {
-	assertExposesNoRawPool(t, reflect.TypeOf((*UserJournal)(nil)))
-}
-
-// TestJournalExposesNoRawPool extends the same guard to the UNSCOPED handle,
-// which is what makes "every query against journal.db lives in this package"
-// mechanical rather than conventional.
-//
-// Journal used to hand out its connection pool for the callers that operate
-// on the whole file rather than on one Account's records -- the identity
-// tables having no Account to scope by. Those queries live here now, behind
-// Accounts, so there is nothing left for a raw handle to be needed FOR, and
-// no way for a second package to start composing SQL against tables this one
-// owns the schema for.
-func TestJournalExposesNoRawPool(t *testing.T) {
-	assertExposesNoRawPool(t, reflect.TypeOf((*Journal)(nil)))
-}
-
-func assertExposesNoRawPool(t *testing.T, repo reflect.Type) {
-	t.Helper()
-	raw := map[reflect.Type]bool{
-		reflect.TypeOf((*sql.DB)(nil)):   true,
-		reflect.TypeOf((*sql.Tx)(nil)):   true,
-		reflect.TypeOf((*sql.Conn)(nil)): true,
-		reflect.TypeOf((*sql.Stmt)(nil)): true,
-	}
-	for i := 0; i < repo.NumMethod(); i++ {
-		m := repo.Method(i)
-		for out := 0; out < m.Type.NumOut(); out++ {
-			if raw[m.Type.Out(out)] {
-				t.Errorf("%s.%s returns %s: this package must not hand out raw database access",
-					repo.Elem().Name(), m.Name, m.Type.Out(out))
-			}
-		}
 	}
 }
