@@ -37,8 +37,9 @@
 // notified-fill, and override SQL lives here behind Offers and Overrides, and
 // no other package holds a *sql.DB over this file; internal/tradelog/flipcopilot
 // parses the Flip Copilot plugin's own files and hands the resulting records to
-// these repositories. Journal.DB() remains the unscoped pool for the identity
-// tables that have no Account to scope by.
+// these repositories. The identity tables have no Account to scope by, so they
+// are reached through the unscoped Accounts repository (see Journal.Accounts),
+// which owns their SQL too; this package exposes no connection pool at all.
 //
 // # Run IDs are opaque; time lives in its own columns
 //
@@ -744,14 +745,4 @@ func hasLegacyPersonalSchema(ctx context.Context, conn *sql.Conn) (bool, error) 
 // Close closes the underlying connection pool.
 func (j *Journal) Close() error {
 	return j.db.Close()
-}
-
-// DB returns the journal's borrowed connection pool for the narrow set of
-// callers that operate on the whole file rather than on one Account's
-// records: schema tooling, backup and conversion, and the identity/bootstrap
-// write paths in internal/accounts. Personal data has no business being
-// read through it -- use ForUser, which cannot forget an owner. Callers must
-// not close the pool; Journal remains its sole owner.
-func (j *Journal) DB() *sql.DB {
-	return j.db
 }

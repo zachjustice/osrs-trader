@@ -128,7 +128,7 @@ func newAccountsListCmd() *cobra.Command {
 		}
 		defer j.Close()
 
-		users, err := j.AllUsers()
+		users, err := j.Accounts().AllUsers()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -228,7 +228,7 @@ old schemas.`,
 			}
 			defer j.Close()
 
-			res, err := accounts.Bootstrap(context.Background(), j.DB(), accounts.BootstrapRequest{
+			res, err := j.Accounts().Bootstrap(context.Background(), accounts.BootstrapRequest{
 				Email:       email,
 				DisplayName: displayName,
 				Password:    password,
