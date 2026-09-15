@@ -11,9 +11,10 @@
 // password is proven. It also does not touch internal/journal or any
 // database handle directly -- its functions and package-level types are
 // database-independent, so they can be tested (and reasoned about) without
-// a database at all. internal/accounts is the separately testable layer
-// that composes these primitives transactionally against journal.db's
-// users/password_credentials tables.
+// a database at all. internal/accounts composes these primitives into
+// account-creation policy -- also without a database -- and internal/journal
+// is where the resulting write meets journal.db's
+// users/password_credentials tables, transactionally.
 package auth
 
 import (

@@ -41,7 +41,7 @@ type UserJournal struct {
 //
 // It deliberately does not check that the account exists. Existence is the
 // job of the command edge, which can say something useful about a mistyped
-// id (see Journal.LookupUser), and of the composite foreign keys, which
+// id (see Accounts.LookupUser), and of the composite foreign keys, which
 // refuse an unknown owner at write time no matter which code path got
 // there. Making construction itself a database round trip would only add a
 // check that both of those already make redundant.
@@ -89,7 +89,7 @@ func OpenForUser(journalPath, flagName, raw string) (*Journal, *UserJournal, err
 	if err != nil {
 		return nil, nil, err
 	}
-	account, err := j.LookupUser(userID)
+	account, err := j.Accounts().LookupUser(userID)
 	if err != nil {
 		j.Close()
 		return nil, nil, err
