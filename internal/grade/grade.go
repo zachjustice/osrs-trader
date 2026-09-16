@@ -166,6 +166,13 @@ type GradedSuggestion struct {
 	// moment its buy window opens. It is carried on the result because
 	// Sug.RunID is opaque identity and cannot be read as a time.
 	RunCreatedAtMs int64
+	// ScoreGeneratedAtMs is the run's own score-generation time, nil when
+	// unknown. It is a separate fact from RunCreatedAtMs (the run's event
+	// time) and from RunID (opaque identity) -- never inferred from either.
+	// GradeSuggestion (which only ever sees a bare runCreatedAtMs, not the
+	// whole Run) leaves this nil; GradeAll fills it in from the run row
+	// after grading, the same way it already does for RunCreatedAtMs.
+	ScoreGeneratedAtMs *int64
 	// Status is the outcome bucket (see the Status constants).
 	Status Status
 	// BuyTouchTS/SellTouchTS are unix-second timestamps, nil when that
@@ -372,7 +379,7 @@ func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now f
 		v := int64((now - *sinceHours*3600) * 1000)
 		sinceMs = &v
 	}
-	createdAtByRun, err := runCreationTimes(u)
+	runTimes, err := runTimesByRun(u)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -383,14 +390,14 @@ func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now f
 
 	var pending, ready []journal.Suggestion
 	for _, s := range rows {
-		createdAt, ok := createdAtByRun[s.RunID]
+		rt, ok := runTimes[s.RunID]
 		if !ok {
 			// Unreachable while the composite foreign key stands: a
 			// suggestion cannot outlive its run. Skipping beats grading it
 			// from a start time this code would have to invent.
 			continue
 		}
-		if readyTS(s, createdAt) > now {
+		if readyTS(s, rt.CreatedAtMs) > now {
 			pending = append(pending, s)
 		} else {
 			ready = append(ready, s)
@@ -406,10 +413,10 @@ func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now f
 	seriesByItem := map[int64][]store.SeriesPoint{}
 	if len(ready) > 0 {
 		itemIDSet := map[int64]struct{}{}
-		minRunTS := createdAtByRun[ready[0].RunID] / 1000
+		minRunTS := runTimes[ready[0].RunID].CreatedAtMs / 1000
 		for _, s := range ready {
 			itemIDSet[s.ItemID] = struct{}{}
-			if ts := createdAtByRun[s.RunID] / 1000; ts < minRunTS {
+			if ts := runTimes[s.RunID].CreatedAtMs / 1000; ts < minRunTS {
 				minRunTS = ts
 			}
 		}
@@ -427,26 +434,36 @@ func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now f
 
 	graded := make([]GradedSuggestion, 0, len(ready))
 	for _, s := range ready {
-		createdAt := createdAtByRun[s.RunID]
-		g := GradeSuggestion(s, createdAt, seriesByItem[s.ItemID])
+		rt := runTimes[s.RunID]
+		g := GradeSuggestion(s, rt.CreatedAtMs, seriesByItem[s.ItemID])
 		if g.Status != StatusNoData && g.Coverage < MinCoverage {
-			g = GradedSuggestion{Sug: s, RunCreatedAtMs: createdAt, Status: StatusNoData, Coverage: g.Coverage}
+			g = GradedSuggestion{Sug: s, RunCreatedAtMs: rt.CreatedAtMs, Status: StatusNoData, Coverage: g.Coverage}
 		}
+		g.ScoreGeneratedAtMs = rt.ScoreGeneratedAtMs
 		graded = append(graded, g)
 	}
 	return graded, pending, nil
 }
 
-// runCreationTimes indexes one Account's runs by id so a suggestion can be
-// dated without asking its opaque identity to mean a time.
-func runCreationTimes(u *journal.UserJournal) (map[int64]int64, error) {
+// runTimes is the pair of a run's time facts that a suggestion needs to be
+// dated without asking its opaque identity to mean a time: created_at_ms is
+// the run's event time, score_generated_at_ms its separate, nullable
+// score-generation time. The two always travel together, so runTimesByRun
+// indexes them as one value rather than two parallel maps that could drift.
+type runTimes struct {
+	CreatedAtMs        int64
+	ScoreGeneratedAtMs *int64
+}
+
+// runTimesByRun indexes one Account's runs by id.
+func runTimesByRun(u *journal.UserJournal) (map[int64]runTimes, error) {
 	runs, err := u.AllRuns()
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[int64]int64, len(runs))
+	out := make(map[int64]runTimes, len(runs))
 	for _, r := range runs {
-		out[r.RunID] = r.CreatedAtMs
+		out[r.RunID] = runTimes{CreatedAtMs: r.CreatedAtMs, ScoreGeneratedAtMs: r.ScoreGeneratedAtMs}
 	}
 	return out, nil
 }
