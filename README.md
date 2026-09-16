@@ -7,6 +7,8 @@ produces recommendations for manual offers; it does not automate play.
 
 - [Agent guide](AGENTS.md): repository conventions, development commands, and
   verification expectations.
+- [Contributing](CONTRIBUTING.md): how to land a change — verification, the
+  contracts a change owes, and pull-request expectations.
 - [Context map](CONTEXT-MAP.md): domain boundaries and their relationships.
 - [Market-intelligence glossary](CONTEXT.md): the core domain language.
 - [Flip model](docs/model.md): market data, evaluation, allocation, and

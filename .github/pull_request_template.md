@@ -1,0 +1,14 @@
+## Summary
+
+<!-- What changes, and the motive in plain, flat language using simple example(s) if necessary. -->
+
+Closes [issue](https://github.com/zachjustice/osrs-trader/issues/NN)
+
+## Verification
+
+<!-- Which checks you ran, and anything CI cannot see: a command's output
+before and after, a screenshot of web UI, a backtest comparison. -->
+
+- [ ] `gofmt -l .`, `go vet ./...`, `go test ./internal/... ./cmd/...`
+- [ ] e2e suite against a fresh `bin/flip`
+- [ ] `npm run lint && npm run build` (web changes)
