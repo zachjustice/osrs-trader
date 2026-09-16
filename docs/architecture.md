@@ -104,6 +104,19 @@ the file. Assigning owners to existing records is an explicit, backed-up,
 reported conversion (`flip accounts migrate-owner`), never a startup side
 effect. The too-new refusal is unchanged.
 
+That converter is the only code that reads a legacy schema, and it runs in one
+ordered window: it takes exclusive maintenance access on a dedicated
+connection, repeats every dry-run judgement under that access, writes and
+independently verifies a SQLite backup, converts all seven personal tables in
+a single transaction, persists its external JSON report, and only then
+commits. Preparing the report before the commit is what makes the legacy
+identities the commit discards traceable afterwards; the report's
+prepared/committed/rolled-back status, read together with the source's schema
+version, is how an interrupted run's outcome is established. The target it
+produces is the same schema `Open` creates for a fresh journal -- no renamed
+tables, no compatibility columns, and no table remembering a legacy id. See
+[`owner-migration.md`](owner-migration.md) for the operator procedure.
+
 The RuneLite plugin writes a compact offer-history file and a durable
 observation outbox. `flip web` imports the former and records the latter in
 the journal ledger. A compact parent offer is not a replacement for the
@@ -133,8 +146,12 @@ module executes the real binary and HTTP server; when CLI output, API shape,
 or filter semantics change, update it in the same change. Its parity checks
 compare order and numerical tolerance, not byte-identical floating point.
 
-The hermetic e2e seams are `FLIP_API_BASE`, `FLIP_NOW`, and JSON output flags;
-they are test seams, not configuration options.
+The hermetic e2e seams are `FLIP_API_BASE`, `FLIP_NOW`,
+`FLIP_OWNER_MIGRATION_FAIL_AT`, and JSON output flags; they are test seams,
+not configuration options. The last one fails or interrupts one named stage of
+an ownership conversion, because "a precommit failure leaves the complete
+legacy journal" and "an interruption after commit leaves the complete owned
+journal" cannot be observed by a suite that can only ask for success.
 
 `internal/journal` and `internal/store` export concrete repository types;
 a consumer that needs a narrower seam declares its own interface rather than

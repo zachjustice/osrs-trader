@@ -13,6 +13,9 @@ produces recommendations for manual offers; it does not automate play.
   feedback behavior.
 - [Architecture](docs/architecture.md): packages, storage, configuration, and
   interfaces.
+- [Ownership conversion](docs/owner-migration.md): converting a
+  proof-of-concept journal to the Account-owned schema, and recovering from an
+  interrupted attempt.
 - [Architecture decisions](docs/adr/): durable design decisions.
 - [Web UI](web/README.md): frontend-specific development notes.
 
@@ -48,10 +51,19 @@ go run ./cmd/misses
 printf '%s' "$PASSWORD" | bin/flip accounts bootstrap \
     --email operator@example.com --display-name Operator --password-stdin
 
-# Preview ownership conversion of an isolated version-7 journal. This reads
-# the source without creating the backup, report, or SQLite sidecar files.
+# Convert an isolated version-7 journal to the Account-owned schema. The
+# dry-run reads the source without creating the backup, report, or SQLite
+# sidecar files; execution takes exclusive access to the journal, so stop
+# every other `flip` command and `flip web` server first. See
+# docs/owner-migration.md.
 bin/flip accounts migrate-owner --user "$USER_ID" \
     --backup /private/recovery/journal-before-owner.db --dry-run
+bin/flip accounts migrate-owner --user "$USER_ID" \
+    --backup /private/recovery/journal-before-owner.db
+
+# Finish the report an interrupted conversion left prepared. Converts nothing.
+bin/flip accounts migrate-owner \
+    --backup /private/recovery/journal-before-owner.db --finish-report
 
 # Build, develop, lint, or preview the web trade log.
 (cd web && npm install && npm run build)
@@ -80,3 +92,12 @@ then repeat it against the protected source. The converter does not drop,
 merge, or repair personal records automatically. A legacy key containing text
 that is unsafe to print is shown as a `sha256:` reference; export that table on
 the isolated copy and match the key's SHA-256 digest locally.
+
+A conversion that fails before committing leaves the complete legacy journal
+and records `"status": "rolled_back"` in its report. Retain the verified
+backup after a successful conversion: it is the only complete copy of the
+legacy journal, including the Decision identifiers the owned schema no longer
+stores. A report still reading `"prepared"` means a run was interrupted, not
+that it rolled back — read `PRAGMA user_version` on the journal to establish
+the outcome, then finish the report with `--finish-report`. See
+[docs/owner-migration.md](docs/owner-migration.md).
