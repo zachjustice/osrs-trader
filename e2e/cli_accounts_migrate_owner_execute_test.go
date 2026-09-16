@@ -447,8 +447,23 @@ func TestAccountsMigrateOwnerFailedBackupVerificationLeavesTheSourceUnchanged(t 
 	if after := snapshotDirectory(t, w.Path("data")); after != before {
 		t.Error("a failed backup verification changed the source")
 	}
-	if _, err := os.Stat(backup + migrationReportSuffix); err == nil {
-		t.Error("a failed backup verification wrote a conversion report")
+	// The unusable artifact is kept and identified by durable evidence beside
+	// it, rather than by an error message on a terminal somebody has closed.
+	if _, err := os.Stat(backup); err != nil {
+		t.Errorf("the unverified backup was discarded rather than identified: %v", err)
+	}
+	decoded := decodeReport(t, readReport(t, backup+migrationReportSuffix))
+	if decoded["status"] != "rolled_back" {
+		t.Errorf("report status = %v, want rolled_back", decoded["status"])
+	}
+	verification, _ := decoded["backup_verification"].(map[string]any)
+	if verification["verified"] != false {
+		t.Errorf("report claims an unusable backup was verified: %v", verification)
+	}
+	// The journal is still legacy, which the binary proves by refusing it.
+	list := w.RunRaw(t, "", 0, "accounts", "list")
+	if list.ExitCode == 0 || !strings.Contains(list.Stdout+list.Stderr, "proof-of-concept personal schema") {
+		t.Errorf("source is not recognizably the untouched legacy journal\n%s\n%s", list.Stdout, list.Stderr)
 	}
 }
 

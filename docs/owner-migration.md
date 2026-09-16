@@ -143,8 +143,17 @@ jq '{status, finalized_by, owner_account_id, source_schema_version,
 ```
 
 The report is written with owner-only permissions and holds no credentials,
-email addresses, item names, prices, or configuration documents. Identifiers
-that are not plain text appear as `sha256:` references.
+email addresses, display names, item names, prices, or configuration
+documents. Record identifiers that are not plain text appear as `sha256:`
+references. It does record the journal and backup paths verbatim, because
+recovery needs them — treat it like any other operational log rather than
+pasting it into a public issue.
+
+If a conversion ever reports that the backup could not be verified, it leaves
+the artifact in place and writes a `rolled_back` report beside it whose
+`backup_verification.verified` is `false`. That file is **not** a restore
+path: the source is untouched, so retry with a new backup path rather than
+restoring anything.
 
 Then confirm the converted journal opens as an ordinary owned one:
 
@@ -164,7 +173,7 @@ Read the report's `status`:
 
 | `status` | What it means | What to do |
 | --- | --- | --- |
-| `rolled_back` | The attempt failed before committing. The source is the complete legacy journal, unchanged. | Fix the cause and retry with **new** backup and report paths (or move the old artifacts aside first). |
+| `rolled_back` | The attempt failed before committing. The source is the complete legacy journal, unchanged. | Fix the cause and retry with **new** backup and report paths (or move the old artifacts aside first). Check `backup_verification.verified` before trusting any backup left beside it. |
 | `committed` | The conversion happened. The source is the owned journal. | Nothing. Do not rerun the conversion. |
 | `prepared` | The attempt was validated and its evidence persisted, but the run did not confirm the commit. | Establish the outcome — see below. |
 
@@ -200,9 +209,19 @@ flip accounts migrate-owner \
 ```
 
 That mode converts nothing and restores nothing. It reads the prepared report
-and the source's schema version, records the outcome it establishes, and marks
-the report `finalized_by: recovery`. A report that already reached `committed`
-or `rolled_back` is left alone.
+and the source's schema version, re-verifies the backup the report names,
+records the outcome it establishes, and marks the report
+`finalized_by: recovery`. A report that already reached `committed` or
+`rolled_back` is left alone.
+
+A missing or damaged backup does not stop the diagnosis — the source's schema
+version is what establishes the outcome — but it is reported as its own fact:
+
+```
+backup re-verification: verified=false schema_version=0 integrity_check= foreign_key_check=
+WARNING: the backup is no longer usable (backup is missing or unreadable at
+the path this report names); this journal has no verified restore path
+```
 
 The same command surfaces the outcome when a run reports that it committed but
 could not finalize:

@@ -10,32 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/zachjustice/osrs-trader/internal/auth"
-)
-
-// OwnerMigrationReportVersion identifies the external conversion report's
-// shape. It is a recovery artifact an operator (and a later diagnostic) reads
-// long after the binary that wrote it is gone, so the format announces itself
-// rather than being inferred from which fields happen to be present.
-const OwnerMigrationReportVersion = "flip.owner-migration.report/1"
-
-// The three durable states an attempt can be found in. They exist because the
-// interesting failure is not "the conversion broke" -- that rolls back -- but
-// "the process vanished", and the artifact left behind has to say which side
-// of the commit that happened on.
-//
-//   - prepared: the conversion transaction was fully validated and the
-//     evidence was persisted, but the commit had not been confirmed. The
-//     source schema version decides what actually happened.
-//   - committed: the source is the owned journal this report describes.
-//   - rolled_back: the attempt failed before commit; the source is still the
-//     complete legacy journal.
-const (
-	OwnerMigrationStatusPrepared   = "prepared"
-	OwnerMigrationStatusCommitted  = "committed"
-	OwnerMigrationStatusRolledBack = "rolled_back"
 )
 
 // ownerMigrationLegacyPrefix names the legacy tables while they are being
@@ -76,82 +51,6 @@ type OwnerMigrationExecution struct {
 	BackupPath string
 }
 
-// OwnerMigrationReport is the external recovery evidence written beside the
-// verified backup.
-//
-// Every field here is allowlisted. Identifiers appear only through
-// safeDiagnosticValue's restricted alphabet (anything else becomes a SHA-256
-// reference), and no field carries a credential, an email address, an item
-// name, a price, or an operator configuration document. The report has to be
-// safe to attach to a bug report; that constraint is stronger than "it would
-// be convenient to see the row".
-type OwnerMigrationReport struct {
-	ReportVersion string `json:"report_version"`
-	Status        string `json:"status"`
-	StatusDetail  string `json:"status_detail"`
-	// FinalizedBy distinguishes the converter finishing its own report from a
-	// later recovery run finishing an interrupted one.
-	FinalizedBy   string `json:"finalized_by,omitempty"`
-	PreparedAtMS  int64  `json:"prepared_at_ms"`
-	FinalizedAtMS *int64 `json:"finalized_at_ms"`
-
-	JournalPath   string `json:"journal_path"`
-	BackupPath    string `json:"backup_path"`
-	SourceVersion int    `json:"source_schema_version"`
-	TargetVersion int    `json:"target_schema_version"`
-	OwnerID       string `json:"owner_account_id"`
-
-	TableCounts      []OwnerMigrationReportCount `json:"table_counts"`
-	SourceIntegrity  OwnerMigrationIntegrity     `json:"source_integrity"`
-	TargetIntegrity  OwnerMigrationIntegrity     `json:"target_integrity"`
-	BackupVerified   OwnerMigrationBackupReport  `json:"backup_verification"`
-	RunMappings      []OwnerMigrationReportRun   `json:"run_mappings"`
-	DecisionMappings []OwnerMigrationReportID    `json:"decision_mappings"`
-
-	RetainedDecisionIDs  int64            `json:"retained_decision_ids"`
-	RecoveredScoreTimes  int              `json:"recovered_score_times"`
-	ScoreTimeEvidence    map[string]int   `json:"score_time_evidence_categories"`
-	NullDeviceProvenance map[string]int64 `json:"null_device_provenance"`
-	NormalizedUnits      []string         `json:"normalized_timestamp_units"`
-}
-
-type OwnerMigrationReportCount struct {
-	Table     string `json:"table"`
-	Source    int64  `json:"source"`
-	Converted int64  `json:"converted"`
-	Unchanged bool   `json:"unchanged,omitempty"`
-}
-
-type OwnerMigrationIntegrity struct {
-	IntegrityCheck  string `json:"integrity_check"`
-	ForeignKeyCheck string `json:"foreign_key_check"`
-}
-
-type OwnerMigrationBackupReport struct {
-	Verified        bool   `json:"verified"`
-	SchemaVersion   int    `json:"schema_version"`
-	ShapeMatched    bool   `json:"shape_matched"`
-	CountsMatched   bool   `json:"counts_matched"`
-	IntegrityCheck  string `json:"integrity_check"`
-	ForeignKeyCheck string `json:"foreign_key_check"`
-	Detail          string `json:"detail,omitempty"`
-}
-
-type OwnerMigrationReportRun struct {
-	SourceRunID       int64  `json:"source_run_id"`
-	TargetRunID       int64  `json:"target_run_id"`
-	CreatedAtMS       int64  `json:"created_at_ms"`
-	ScoreGeneratedMS  *int64 `json:"score_generated_at_ms"`
-	ScoreTimeEvidence string `json:"score_time_evidence"`
-}
-
-type OwnerMigrationReportID struct {
-	SourceRowID    int64  `json:"source_row_id"`
-	OldIDReference string `json:"old_decision_id"`
-	NewID          string `json:"new_decision_id"`
-	Reason         string `json:"reason"`
-}
-
 // ExecuteOwnerMigration converts one supported legacy journal into the
 // Account-owned schema, leaving a verified backup and an external report.
 //
@@ -187,9 +86,6 @@ func ExecuteOwnerMigration(ctx context.Context, journalPath, backupPath string, 
 	if err != nil {
 		return nil, err
 	}
-	if err := inspectOwnerMigrationDestinations(p); err != nil {
-		return nil, err
-	}
 
 	db, conn, err := openOwnerMigrationMaintenance(ctx, p.JournalPath)
 	if err != nil {
@@ -198,16 +94,13 @@ func ExecuteOwnerMigration(ctx context.Context, journalPath, backupPath string, 
 	defer db.Close()
 	defer conn.Close()
 
-	if err := measureOwnerMigrationSource(p); err != nil {
-		return nil, err
-	}
-	planOwnerMigrationStorageRequirements(p)
 	if err := revalidateOwnerMigrationSource(ctx, conn, p); err != nil {
 		return nil, err
 	}
 
 	report := newOwnerMigrationReport(p, nowMS)
-	if err := createOwnerMigrationBackup(ctx, conn, p, report); err != nil {
+	reportFile := &ownerMigrationReportFile{path: p.ReportPath}
+	if err := createOwnerMigrationBackup(ctx, conn, p, report, reportFile, nowMS); err != nil {
 		return nil, err
 	}
 
@@ -215,7 +108,7 @@ func ExecuteOwnerMigration(ctx context.Context, journalPath, backupPath string, 
 		Preflight: p, Report: report,
 		ReportPath: p.ReportPath, BackupPath: p.BackupPath,
 	}
-	if err := convertOwnerMigration(ctx, conn, p, report, nowMS); err != nil {
+	if err := convertOwnerMigration(ctx, conn, p, report, reportFile, nowMS); err != nil {
 		// A failure AFTER the commit is a reporting gap, not a rollback. The
 		// prepared evidence on disk already describes a conversion that
 		// happened; rewriting it as rolled back here would turn a recoverable
@@ -229,7 +122,7 @@ func ExecuteOwnerMigration(ctx context.Context, journalPath, backupPath string, 
 		report.StatusDetail = "conversion failed before commit; the source is the complete legacy journal"
 		report.FinalizedBy = "converter"
 		report.FinalizedAtMS = &nowMS
-		if writeErr := persistOwnerMigrationReport(p.ReportPath, report); writeErr != nil {
+		if writeErr := reportFile.persist(report); writeErr != nil {
 			return execution, fmt.Errorf("%w (and the rolled-back attempt could not be recorded: %v)", err, writeErr)
 		}
 		return execution, err
@@ -367,7 +260,22 @@ func measureOwnerMigrationSource(p *OwnerMigrationPreflight) error {
 
 // revalidateOwnerMigrationSource repeats every dry-run judgement against the
 // protected source and refuses the conversion unless all of them still pass.
+//
+// The destination and free-space checks are deliberately made HERE, inside the
+// maintenance window, rather than on the way to it. A destination that was
+// free a moment ago is not the fact the conversion needs; the fact it needs is
+// that the destination is free now, while it holds the source and is about to
+// write. (These are all path-metadata calls -- Lstat, Stat, statfs, symlink
+// resolution -- none of which opens the source journal, so none of them can
+// drop the POSIX lock this window rests on.)
 func revalidateOwnerMigrationSource(ctx context.Context, conn *sql.Conn, p *OwnerMigrationPreflight) error {
+	if err := inspectOwnerMigrationDestinations(p); err != nil {
+		return err
+	}
+	if err := measureOwnerMigrationSource(p); err != nil {
+		return err
+	}
+	planOwnerMigrationStorageRequirements(p)
 	if _, err := conn.ExecContext(ctx, "BEGIN DEFERRED"); err != nil {
 		return fmt.Errorf("owner migration: begin revalidation snapshot: %w", err)
 	}
@@ -402,31 +310,42 @@ func (e *OwnerMigrationBlockedError) Error() string {
 //
 // VACUUM INTO is SQLite's own backup facility and reads through this
 // connection's normal read path, so committed write-ahead-log content is part
-// of the copy rather than being left behind in a sidecar. It refuses to
-// overwrite an existing file, which is a second lock on the rule that a
-// recovery artifact is never clobbered.
-func createOwnerMigrationBackup(ctx context.Context, conn *sql.Conn, p *OwnerMigrationPreflight, report *OwnerMigrationReport) error {
+// of the copy rather than being left behind in a sidecar.
+//
+// The destination is claimed first, with O_EXCL and owner-only permissions,
+// and VACUUM INTO then fills that file in place. Both halves of that matter.
+// VACUUM INTO will happily write over an existing non-empty file, so the
+// exclusive create -- not SQLite -- is what enforces the rule that a recovery
+// artifact is never clobbered, at the instant of writing rather than at the
+// instant of checking. And the backup holds the same credential hashes and
+// personal records as the source, so being born 0600 is what keeps it private;
+// a chmod afterwards would leave a window in which it was not, and setting the
+// process umask around the call would reach outside this function to do it.
+func createOwnerMigrationBackup(ctx context.Context, conn *sql.Conn, p *OwnerMigrationPreflight, report *OwnerMigrationReport, reportFile *ownerMigrationReportFile, nowMS int64) error {
+	claim, err := os.OpenFile(p.BackupPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, journalFileMode)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("owner migration: a recovery artifact already exists at %s; choose a new backup path or move the existing one aside (the source is unchanged)", p.BackupPath)
+		}
+		return fmt.Errorf("owner migration: claim backup destination: %w (the source is unchanged)", err)
+	}
+	if err := claim.Close(); err != nil {
+		return fmt.Errorf("owner migration: claim backup destination: %w (the source is unchanged)", err)
+	}
+
 	// An injected creation failure joins the real one here, so the test seam
 	// exercises this function's recovery path rather than bypassing it.
-	err := injectedOwnerMigrationFault(ownerMigrationFaultBackupCreate)
+	err = injectedOwnerMigrationFault(ownerMigrationFaultBackupCreate)
 	if err == nil {
-		// The backup holds the same credential hashes and personal records as
-		// the source, so it must be private from its first byte. A chmod
-		// afterwards would leave a window in which it was not.
-		previous := unix.Umask(0o177)
 		_, err = conn.ExecContext(ctx, "VACUUM INTO ?", p.BackupPath)
-		unix.Umask(previous)
 	}
 	if err != nil {
-		// Only an artifact this run created can be removed: the destination
-		// checks above proved nothing was there beforehand.
+		// Removing this is safe precisely because the O_EXCL above proved the
+		// file did not exist a moment ago: it is this run's own leavings.
 		if removeErr := os.Remove(p.BackupPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
 			return fmt.Errorf("owner migration: create backup: %w (an unusable partial artifact remains at %s)", err, p.BackupPath)
 		}
 		return fmt.Errorf("owner migration: create backup: %w (the source is unchanged)", err)
-	}
-	if err := os.Chmod(p.BackupPath, journalFileMode); err != nil {
-		return fmt.Errorf("owner migration: restrict backup permissions: %w", err)
 	}
 	if err := syncPathAndParent(p.BackupPath); err != nil {
 		return fmt.Errorf("owner migration: flush backup to storage: %w", err)
@@ -437,11 +356,25 @@ func createOwnerMigrationBackup(ctx context.Context, conn *sql.Conn, p *OwnerMig
 		return err
 	}
 	report.BackupVerified = verification
-	if !verification.Verified {
-		return fmt.Errorf("owner migration: the backup at %s is unusable (%s); the source is unchanged. Remove that artifact and its report path before retrying",
-			p.BackupPath, verification.Detail)
+	if verification.Verified {
+		return nil
 	}
-	return nil
+	// The unusable artifact stays: deleting a copy of an operator's journal on
+	// the strength of a failed check is not this command's call to make. What
+	// it can do is leave durable evidence BESIDE it saying why it must not be
+	// trusted, so the file is identified by something more lasting than the
+	// error text on somebody's terminal.
+	completeOwnerMigrationReport(p, report)
+	report.Status = OwnerMigrationStatusRolledBack
+	report.StatusDetail = "backup verification failed; the backup is unusable and the source is unchanged"
+	report.FinalizedBy = "converter"
+	report.FinalizedAtMS = &nowMS
+	failure := fmt.Errorf("owner migration: the backup at %s is unusable (%s); the source is unchanged. Do not restore it. Retry with a new backup path, or move that artifact and its report aside first",
+		p.BackupPath, verification.Detail)
+	if writeErr := reportFile.persist(report); writeErr != nil {
+		return fmt.Errorf("%w (and the failure could not be recorded: %v)", failure, writeErr)
+	}
+	return failure
 }
 
 // verifyOwnerMigrationBackup reopens the finished artifact as an independent
@@ -495,11 +428,12 @@ func verifyOwnerMigrationBackup(ctx context.Context, p *OwnerMigrationPreflight)
 			return out, nil
 		}
 	}
-	out.IntegrityCheck, out.ForeignKeyCheck, err = checkDatabaseConsistency(ctx, conn)
+	consistency, err := checkDatabaseConsistency(ctx, conn)
 	if err != nil {
 		return out, fmt.Errorf("owner migration: verify backup consistency: %w", err)
 	}
-	if out.IntegrityCheck != "ok" || out.ForeignKeyCheck != "ok" {
+	out.IntegrityCheck, out.ForeignKeyCheck = consistency.IntegrityCheck, consistency.ForeignKeyCheck
+	if !consistency.OK() {
 		out.Detail = fmt.Sprintf("backup consistency check failed (integrity_check=%s foreign_key_check=%s)", out.IntegrityCheck, out.ForeignKeyCheck)
 		return out, nil
 	}
@@ -513,16 +447,17 @@ func verifyOwnerMigrationBackup(ctx context.Context, p *OwnerMigrationPreflight)
 
 // checkDatabaseConsistency runs SQLite's own two whole-database audits and
 // renders each as "ok" or a bounded, safe summary.
-func checkDatabaseConsistency(ctx context.Context, conn *sql.Conn) (integrity, foreignKeys string, err error) {
-	if err := conn.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity); err != nil {
-		return "", "", fmt.Errorf("run integrity_check: %w", err)
+func checkDatabaseConsistency(ctx context.Context, conn *sql.Conn) (OwnerMigrationIntegrity, error) {
+	var out OwnerMigrationIntegrity
+	if err := conn.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&out.IntegrityCheck); err != nil {
+		return out, fmt.Errorf("run integrity_check: %w", err)
 	}
-	if integrity != "ok" {
-		integrity = "failed"
+	if out.IntegrityCheck != "ok" {
+		out.IntegrityCheck = "failed"
 	}
 	rows, err := conn.QueryContext(ctx, "PRAGMA foreign_key_check")
 	if err != nil {
-		return "", "", fmt.Errorf("run foreign_key_check: %w", err)
+		return out, fmt.Errorf("run foreign_key_check: %w", err)
 	}
 	defer rows.Close()
 	violations := 0
@@ -530,18 +465,23 @@ func checkDatabaseConsistency(ctx context.Context, conn *sql.Conn) (integrity, f
 		violations++
 	}
 	if err := rows.Err(); err != nil {
-		return "", "", fmt.Errorf("scan foreign_key_check: %w", err)
+		return out, fmt.Errorf("scan foreign_key_check: %w", err)
 	}
-	foreignKeys = "ok"
+	out.ForeignKeyCheck = "ok"
 	if violations > 0 {
-		foreignKeys = fmt.Sprintf("failed (%d violation(s))", violations)
+		out.ForeignKeyCheck = fmt.Sprintf("failed (%d violation(s))", violations)
 	}
-	return integrity, foreignKeys, nil
+	return out, nil
+}
+
+// OK reports whether both whole-database audits passed.
+func (i OwnerMigrationIntegrity) OK() bool {
+	return i.IntegrityCheck == "ok" && i.ForeignKeyCheck == "ok"
 }
 
 // convertOwnerMigration performs the conversion, persists the report, and
 // commits -- in that order, and all of the database work in one transaction.
-func convertOwnerMigration(ctx context.Context, conn *sql.Conn, p *OwnerMigrationPreflight, report *OwnerMigrationReport, nowMS int64) error {
+func convertOwnerMigration(ctx context.Context, conn *sql.Conn, p *OwnerMigrationPreflight, report *OwnerMigrationReport, reportFile *ownerMigrationReportFile, nowMS int64) error {
 	if err := createOwnerMigrationMaps(ctx, conn); err != nil {
 		return err
 	}
@@ -584,13 +524,14 @@ func convertOwnerMigration(ctx context.Context, conn *sql.Conn, p *OwnerMigratio
 	if err := injectedOwnerMigrationFault(ownerMigrationFaultFinalValidation); err != nil {
 		return err
 	}
-	integrity, foreignKeys, err := checkDatabaseConsistency(ctx, conn)
+	consistency, err := checkDatabaseConsistency(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("owner migration: %w", err)
 	}
-	report.TargetIntegrity = OwnerMigrationIntegrity{IntegrityCheck: integrity, ForeignKeyCheck: foreignKeys}
-	if integrity != "ok" || foreignKeys != "ok" {
-		return fmt.Errorf("owner migration: converted journal failed its final consistency check (integrity_check=%s foreign_key_check=%s); the conversion was rolled back", integrity, foreignKeys)
+	report.TargetIntegrity = consistency
+	if !consistency.OK() {
+		return fmt.Errorf("owner migration: converted journal failed its final consistency check (integrity_check=%s foreign_key_check=%s); the conversion was rolled back",
+			consistency.IntegrityCheck, consistency.ForeignKeyCheck)
 	}
 	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
 		return fmt.Errorf("owner migration: advance schema version: %w", err)
@@ -605,7 +546,7 @@ func convertOwnerMigration(ctx context.Context, conn *sql.Conn, p *OwnerMigratio
 	if err := injectedOwnerMigrationFault(ownerMigrationFaultReportPrepare); err != nil {
 		return err
 	}
-	if err := persistOwnerMigrationReport(p.ReportPath, report); err != nil {
+	if err := reportFile.persist(report); err != nil {
 		return fmt.Errorf("owner migration: could not persist recovery evidence before commit, so the conversion was rolled back: %w", err)
 	}
 
@@ -622,7 +563,7 @@ func convertOwnerMigration(ctx context.Context, conn *sql.Conn, p *OwnerMigratio
 	report.FinalizedAtMS = &nowMS
 	err = injectedOwnerMigrationFault(ownerMigrationFaultReportFinalize)
 	if err == nil {
-		err = persistOwnerMigrationReport(p.ReportPath, report)
+		err = reportFile.persist(report)
 	}
 	if err != nil {
 		// Say what is true on disk rather than what this struct now holds:
@@ -1053,12 +994,22 @@ func FinishOwnerMigrationReport(ctx context.Context, backupPath string, userID a
 	if err != nil {
 		return nil, reportPath, err
 	}
-	if userID != "" && report.OwnerID != string(userID) {
+	// Compare like with like: the report stores the owner through the same
+	// diagnostic-safety filter every other identifier goes through, so the
+	// supplied id has to be put through it too before it can match.
+	if userID != "" && report.OwnerID != safeDiagnosticText(string(userID)) {
 		return nil, reportPath, fmt.Errorf("owner migration: report at %s records a different owner than --user names", reportPath)
 	}
 	if report.Status != OwnerMigrationStatusPrepared {
 		return report, reportPath, fmt.Errorf("owner migration: the report at %s is already %s; it does not need finishing", reportPath, report.Status)
 	}
+
+	// Re-verify the backup as part of the diagnosis. Whatever the outcome
+	// turns out to be, the operator is about to rely on this artifact -- as
+	// the restore path if the attempt rolled back, and as the only copy of
+	// the legacy journal if it committed -- so "is it still usable?" is part
+	// of the question, not a separate errand.
+	report.BackupVerified = recheckOwnerMigrationBackup(ctx, report)
 
 	version, err := readSchemaVersionAsIs(ctx, report.JournalPath)
 	if err != nil {
@@ -1077,10 +1028,35 @@ func FinishOwnerMigrationReport(ctx context.Context, backupPath string, userID a
 	}
 	report.FinalizedBy = "recovery"
 	report.FinalizedAtMS = &nowMS
-	if err := persistOwnerMigrationReport(reportPath, report); err != nil {
+	if err := rewriteOwnerMigrationReport(reportPath, report); err != nil {
 		return report, reportPath, err
 	}
 	return report, reportPath, nil
+}
+
+// recheckOwnerMigrationBackup re-runs the backup verification during recovery,
+// from the counts the prepared report recorded.
+//
+// It never fails the recovery: the source's schema version is what establishes
+// what happened, and that answer is just as true when the backup has since
+// been moved or damaged. An unusable backup is reported, loudly, as its own
+// fact -- the operator needs to know their restore path is gone.
+func recheckOwnerMigrationBackup(ctx context.Context, report *OwnerMigrationReport) OwnerMigrationBackupReport {
+	p := &OwnerMigrationPreflight{
+		BackupPath: report.BackupPath,
+		Counts:     make(map[string]OwnerMigrationCount, len(report.TableCounts)),
+	}
+	for _, count := range report.TableCounts {
+		p.Counts[count.Table] = OwnerMigrationCount{Source: count.Source}
+	}
+	if _, err := os.Stat(report.BackupPath); err != nil {
+		return OwnerMigrationBackupReport{Detail: "backup is missing or unreadable at the path this report names"}
+	}
+	verification, err := verifyOwnerMigrationBackup(ctx, p)
+	if err != nil {
+		return OwnerMigrationBackupReport{Detail: "backup could not be reopened for verification"}
+	}
+	return verification
 }
 
 // readSchemaVersionAsIs reads one database's stored schema version without
@@ -1180,6 +1156,13 @@ func FormatOwnerMigrationReportStatus(report *OwnerMigrationReport, reportPath s
 	fmt.Fprintf(&b, "source journal: %s\n", report.JournalPath)
 	fmt.Fprintf(&b, "verified backup: %s\n", report.BackupPath)
 	fmt.Fprintf(&b, "owner Account ID: %s\n", report.OwnerID)
+	fmt.Fprintf(&b, "backup re-verification: verified=%t schema_version=%d integrity_check=%s foreign_key_check=%s\n",
+		report.BackupVerified.Verified, report.BackupVerified.SchemaVersion,
+		report.BackupVerified.IntegrityCheck, report.BackupVerified.ForeignKeyCheck)
+	if !report.BackupVerified.Verified {
+		fmt.Fprintf(&b, "WARNING: the backup is no longer usable (%s); this journal has no verified restore path\n",
+			report.BackupVerified.Detail)
+	}
 	if report.FinalizedBy != "" {
 		fmt.Fprintf(&b, "finalized by: %s\n", report.FinalizedBy)
 	}
@@ -1189,6 +1172,11 @@ func FormatOwnerMigrationReportStatus(report *OwnerMigrationReport, reportPath s
 // syncPathAndParent forces a file and the directory entry naming it out to
 // storage. A recovery artifact that is only in the page cache is not recovery
 // evidence: the very failures it exists for are the ones that lose it.
+//
+// Only ever call this on an artifact this package is writing. Opening a file
+// takes a descriptor, and closing any descriptor on a file drops every POSIX
+// lock this process holds on it -- so pointing it at the source journal during
+// the maintenance window would quietly hand that journal to another writer.
 func syncPathAndParent(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -1201,10 +1189,19 @@ func syncPathAndParent(path string) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	parent, err := os.Open(filepath.Dir(path))
+	return syncDirectory(filepath.Dir(path))
+}
+
+// syncDirectory forces a directory's entries out to storage, which is what
+// makes a rename or a create durable rather than merely visible.
+func syncDirectory(dir string) error {
+	parent, err := os.Open(dir)
 	if err != nil {
-		return err
+		return fmt.Errorf("owner migration: flush directory %s: %w", dir, err)
 	}
 	defer parent.Close()
-	return parent.Sync()
+	if err := parent.Sync(); err != nil {
+		return fmt.Errorf("owner migration: flush directory %s: %w", dir, err)
+	}
+	return nil
 }
