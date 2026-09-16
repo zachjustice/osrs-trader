@@ -214,6 +214,26 @@ records the outcome it establishes, and marks the report
 `finalized_by: recovery`. A report that already reached `committed` or
 `rolled_back` is left alone.
 
+### Known gap: `--finish-report` can misread a WAL journal
+
+On a journal in WAL mode — which is how `flip` opens the real one —
+`--finish-report` can record `rolled_back` for a conversion that actually
+committed. It reads the schema version through an immutable connection
+(`readSchemaVersionAsIs` via `readOnlySQLiteDSN`), and immutable connections
+deliberately ignore `-wal` contents. A commit still sitting in the `-wal` is
+invisible to it, so it sees version 7 and concludes the conversion never
+happened. That precondition holds for `--dry-run`, which refuses a nonempty
+WAL; recovery runs precisely when the `-wal` holds the answer.
+
+The `sqlite3 'PRAGMA user_version;'` reading above honors the `-wal` and is
+authoritative. **Trust it over the report status.**
+
+The consequence is bounded but real. Restoring the backup after this
+misdiagnosis returns the complete legacy journal, so re-running the conversion
+loses nothing — *unless* you recorded new rows into the converted journal
+before you discovered the mistake. Establish the outcome with `sqlite3` before
+you use a journal whose report says `rolled_back`.
+
 A missing or damaged backup does not stop the diagnosis — the source's schema
 version is what establishes the outcome — but it is reported as its own fact:
 
