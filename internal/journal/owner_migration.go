@@ -268,8 +268,29 @@ func PreflightOwnerMigration(ctx context.Context, journalPath, backupPath string
 	}
 	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
 
+	if err := inspectOwnerMigrationSource(ctx, conn, p); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// inspectOwnerMigrationSource is every judgement the converter makes about a
+// source, run against one already-established snapshot of it.
+//
+// It is deliberately the WHOLE decision and not a preflight-only convenience:
+// `--dry-run` calls it through an immutable read-only connection, and
+// execution calls it again through the exclusive maintenance connection that
+// then performs the conversion. Sharing the function is what makes "preflight
+// said READY" and "execution agreed" the same sentence rather than two
+// implementations that have to be kept in step by review.
+//
+// The caller owns the connection, its transaction, and everything outside the
+// database file: destination safety, source size, and free-space limits are
+// inspected around this call, because those facts live on the filesystem
+// rather than in the snapshot.
+func inspectOwnerMigrationSource(ctx context.Context, conn *sql.Conn, p *OwnerMigrationPreflight) error {
 	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&p.SourceVersion); err != nil {
-		return nil, fmt.Errorf("owner migration: read source schema version: %w", err)
+		return fmt.Errorf("owner migration: read source schema version: %w", err)
 	}
 	if p.SourceVersion != OwnerMigrationSourceVersion {
 		reason := fmt.Sprintf("unsupported source schema version %d; this command accepts version %d only", p.SourceVersion, OwnerMigrationSourceVersion)
@@ -279,25 +300,22 @@ func PreflightOwnerMigration(ctx context.Context, journalPath, backupPath string
 			reason = fmt.Sprintf("source schema version %d is newer than this binary supports (version %d); upgrade the binary", p.SourceVersion, SchemaVersion)
 		}
 		p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "schema", Key: "user_version", Reason: reason})
-		return p, nil
+		return nil
 	}
 	if err := inspectOwnerMigrationSourceShape(ctx, conn, p); err != nil {
-		return nil, err
+		return err
 	}
 	if len(p.Blockers) > 0 {
-		if err := inspectOwnerMigrationStorage(p); err != nil {
-			return nil, err
-		}
-		return p, nil
+		return inspectOwnerMigrationStorage(p)
 	}
 
-	account, err := lookupMigrationAccount(ctx, conn, userID)
+	account, err := lookupMigrationAccount(ctx, conn, p.SelectedAccountID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if account == nil {
 		p.Blockers = append(p.Blockers, OwnerMigrationBlocker{
-			Table: "users", Key: string(userID),
+			Table: "users", Key: string(p.SelectedAccountID),
 			Reason: "selected Account does not exist; run `flip accounts list` and pass an existing id",
 		})
 	} else {
@@ -305,28 +323,25 @@ func PreflightOwnerMigration(ctx context.Context, journalPath, backupPath string
 	}
 
 	if err := inspectIntegrity(ctx, conn, p); err != nil {
-		return nil, err
+		return err
 	}
 	if err := countMigrationRows(ctx, conn, p); err != nil {
-		return nil, err
+		return err
 	}
 	if err := inspectBlockingRows(ctx, conn, p); err != nil {
-		return nil, err
+		return err
 	}
 	if err := planRunMappings(ctx, conn, p); err != nil {
-		return nil, err
+		return err
 	}
 	if err := planDecisionMappings(ctx, conn, p); err != nil {
-		return nil, err
+		return err
 	}
 	if err := validateOwnerMigrationTarget(ctx, conn, p); err != nil {
-		return nil, err
+		return err
 	}
 	planOwnerMigrationStorageRequirements(p)
-	if err := inspectOwnerMigrationStorage(p); err != nil {
-		return nil, err
-	}
-	return p, nil
+	return inspectOwnerMigrationStorage(p)
 }
 
 type migrationSourceRow struct {
@@ -1398,18 +1413,42 @@ func planDecisionMappings(ctx context.Context, conn *sql.Conn, p *OwnerMigration
 			continue
 		}
 		if reason != "" {
-			fresh, err := uuid.NewRandom()
+			fresh, err := freshDecisionID(counts)
 			if err != nil {
-				return fmt.Errorf("owner migration: allocate Decision preview id: %w", err)
+				return err
 			}
 			p.DecisionMappings = append(p.DecisionMappings, OwnerMigrationDecisionMapping{
-				SourceRowID: rowID, OldIDReference: safeDecisionIDReference(old), NewID: fresh.String(), Reason: reason,
+				SourceRowID: rowID, OldIDReference: safeDecisionIDReference(old), NewID: fresh, Reason: reason,
 			})
 		} else {
 			p.RetainedDecisionIDs++
 		}
 	}
 	return rows.Err()
+}
+
+// freshDecisionID allocates a replacement Decision identifier and records it
+// in taken, the set of identifiers this journal already spends.
+//
+// A random UUID colliding with an existing one is not a realistic risk, and
+// the target's per-Account UNIQUE index would roll the conversion back rather
+// than merge two Decisions if it ever happened. Claiming the value anyway is
+// what keeps this function honest about the one case it CAN cause: two
+// replacements drawn in the same pass must not be handed the same id.
+func freshDecisionID(taken map[string]int64) (string, error) {
+	for attempt := 0; attempt < 8; attempt++ {
+		fresh, err := uuid.NewRandom()
+		if err != nil {
+			return "", fmt.Errorf("owner migration: allocate Decision id: %w", err)
+		}
+		id := fresh.String()
+		if _, clash := taken[id]; clash {
+			continue
+		}
+		taken[id] = 1
+		return id, nil
+	}
+	return "", errors.New("owner migration: could not allocate an unused Decision id")
 }
 
 func safeDecisionIDReference(value string) string {
