@@ -496,7 +496,7 @@ func TestBacktestAPISourceReplays(t *testing.T) {
 // comfortably inside the fixture's ~30.3h span (see
 // TestBacktestAPISourceReplays). Assertions are deliberately structural
 // (cycle count, timestamp ordering, a max window inside the replay
-	// boundary) rather than pinned values: docs/model.md notes a short tier can be
+// boundary) rather than pinned values: docs/model.md notes a short tier can be
 // data-starved, so a trade-shaped oracle here would confuse valid model
 // output with command availability, which is the only thing this test is
 // about. That is why MaxWindowTS is only required to be nonzero when
