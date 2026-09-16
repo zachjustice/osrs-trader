@@ -37,7 +37,12 @@ bin/flip backtest --source db --universe prefilter
 bin/flip web --user "$USER_ID"
 printf '%s' "$PASSWORD" | bin/flip accounts bootstrap \
     --email operator@example.com --display-name Operator --password-stdin
+bin/flip accounts migrate-owner --user "$USER_ID" --backup "$PATH" --dry-run
+bin/flip accounts migrate-owner --user "$USER_ID" --backup "$PATH"
 ```
+
+Rehearse `accounts migrate-owner` only against isolated fixtures or copies,
+never the operator's real journal. See [`docs/owner-migration.md`](docs/owner-migration.md).
 
 `journal.db` is shared and every personal row has an Account owner, so any
 command that reads or writes one requires an explicit `--user` (get ids from
