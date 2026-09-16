@@ -56,7 +56,7 @@ printf '%s' "$PASSWORD" | bin/flip accounts bootstrap \
 # Convert an isolated version-7 journal to the Account-owned schema. The
 # dry-run reads the source without creating the backup, report, or SQLite
 # sidecar files; execution takes exclusive access to the journal, so stop
-# every other `flip` command and `flip web` server first. See
+# every other `flip` command and anything else holding the file first. See
 # docs/owner-migration.md.
 bin/flip accounts migrate-owner --user "$USER_ID" \
     --backup /private/recovery/journal-before-owner.db --dry-run
@@ -67,12 +67,14 @@ bin/flip accounts migrate-owner --user "$USER_ID" \
 bin/flip accounts migrate-owner \
     --backup /private/recovery/journal-before-owner.db --finish-report
 
-# Build, develop, lint, or preview the web trade log.
+# Build, develop, lint, or preview the web trade log's frontend. `flip web`
+# itself refuses to start: every route it serves is one Account's Portfolio
+# and this build cannot authenticate a caller. Run it to see the full
+# explanation.
 (cd web && npm install && npm run build)
 (cd web && npm run dev)
 (cd web && npm run lint)
 (cd web && npm run preview)
-bin/flip web
 
 # Verify Go changes.
 go test ./internal/...

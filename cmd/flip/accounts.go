@@ -78,7 +78,7 @@ func newAccountsMigrateOwnerCmd() *cobra.Command {
 
 Run the journal's owning services down first: the conversion takes exclusive
 maintenance access and refuses to start while another ` + "`flip`" + ` command or
-` + "`flip web`" + ` server holds the file.
+any other process holds the file.
 
     flip accounts migrate-owner --user <id> --backup <path> --dry-run
     flip accounts migrate-owner --user <id> --backup <path>

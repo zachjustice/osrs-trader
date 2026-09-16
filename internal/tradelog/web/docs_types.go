@@ -114,6 +114,9 @@ type OfferObservationBatchResponseDoc struct {
 // DecisionRequestDoc documents POST /api/decisions's request body.
 // decided_at is stamped server-side and offer_uuid is never accepted here.
 type DecisionRequestDoc struct {
+	// RunID is the opaque run identity the shortlist response carried, echoed
+	// back unchanged. It is a database-allocated integer with no time
+	// meaning; never derive a timestamp from it.
 	RunID   int64   `json:"run_id"`
 	ItemID  int64   `json:"item_id"`
 	Action  string  `json:"action" example:"accept"`

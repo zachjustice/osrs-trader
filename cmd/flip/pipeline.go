@@ -1,18 +1,18 @@
 package main
 
 // pipeline.go is the fetch/prefilter/evaluate/allocate pipeline shared by
-// `flip run`, `flip explain`, and `flip web`'s Hooks implementation
-// (web.go). Keeping one copy here, instead of duplicating it per command,
-// means one fetch/evaluate path, no parallel logic to drift.
+// `flip run` and `flip explain`. Keeping one copy here, instead of
+// duplicating it per command, means one fetch/evaluate path, no parallel
+// logic to drift. It is also what an authenticated web server would score
+// from, through internal/tradelog/web's Hooks seam, once there is a caller
+// to authenticate (see tradelog/web.ErrAuthenticationRequired).
 
 import (
 	"context"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/config"
@@ -104,8 +104,8 @@ type seriesPair struct {
 // against market.db, the per-item timeseries fetch, and series
 // construction. logf, if non-nil, receives the prefilter progress line
 // (plain text, no rich markup) instead of this function writing to stdout,
-// so it has no CLI-coupled side effects when called from `flip web`'s
-// background scheduler.
+// so it has no CLI-coupled side effects when called from a background
+// scheduler rather than a terminal.
 //
 // cfg is read only for horizon-INDEPENDENT keys here (paths, user agent,
 // concurrency, members, blacklist, margin floors, holdings). Passing a tier
@@ -375,73 +375,17 @@ type liveSummary struct {
 // slot right now".
 var openOfferStates = map[string]bool{"BUYING": true, "SELLING": true}
 
-// importGate suppresses a re-import of plugin history whose files have not
-// changed since the last one. `flip web` calls liveRemaining on every
-// /api/quote poll, every offer push, and every manual Refresh; without a
-// gate each of those re-reads trades.json and re-upserts every row it
-// holds, so a read-shaped endpoint the plugin polls on a timer turns into
-// a whole-table write against the operator's irreplaceable journal.db.
-//
-// Deliberately keyed on (mtime, size) rather than a content hash: the
-// point is to skip work, and a file the plugin has not rewritten is the
-// overwhelmingly common case. The zero value is a gate that has seen
-// nothing, so the first call through it always imports. A nil *importGate
-// disables gating entirely -- what one-shot CLI paths want, since they
-// have no earlier import in the same process to trust.
-type importGate struct {
-	mu   sync.Mutex
-	seen map[string]fileStamp
-}
-
-type fileStamp struct {
-	modTime time.Time
-	size    int64
-}
-
-// changed reports whether any of paths differs from what this gate last
-// recorded, and records the current stamps either way. A path that cannot
-// be stat'ed (the usual case: a fresh install with no trades.json yet)
-// stamps as the zero fileStamp, so its appearance later reads as a change.
-func (g *importGate) changed(paths ...string) bool {
-	if g == nil {
-		return true
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.seen == nil {
-		g.seen = map[string]fileStamp{}
-	}
-	dirty := false
-	for _, p := range paths {
-		if p == "" {
-			continue
-		}
-		var stamp fileStamp
-		if info, err := os.Stat(flipcopilot.ExpandUser(p)); err == nil {
-			stamp = fileStamp{modTime: info.ModTime(), size: info.Size()}
-		}
-		if prev, ok := g.seen[p]; !ok || prev != stamp {
-			dirty = true
-		}
-		g.seen[p] = stamp
-	}
-	return dirty
-}
-
 // liveRemaining resolves ONE Account's real remaining gold/slots from the GE
 // offers currently open in the RuneLite plugin's own offer history,
-// re-importing that history first. A non-nil gate skips the re-import when
-// neither plugin file has changed since that gate's last call; pass nil from
-// one-shot paths that must always import.
+// re-importing that history first so the answer reflects the client's live
+// state rather than a stale snapshot.
 //
 // userJournal is the caller's already-scoped journal and is never closed
 // here: every command that reaches this point has already validated its
 // owner, so there is no path that could open a journal and pick one.
-func liveRemaining(cfg *config.Config, livePath, backupPath string, gate *importGate, userJournal *journal.UserJournal) (int64, int, liveSummary, error) {
-	if gate.changed(livePath, backupPath) {
-		if _, err := flipcopilot.ImportOffers(userJournal.Offers(), livePath, backupPath, nil); err != nil {
-			return 0, 0, liveSummary{}, err
-		}
+func liveRemaining(cfg *config.Config, livePath, backupPath string, userJournal *journal.UserJournal) (int64, int, liveSummary, error) {
+	if _, err := flipcopilot.ImportOffers(userJournal.Offers(), livePath, backupPath, nil); err != nil {
+		return 0, 0, liveSummary{}, err
 	}
 	all, err := userJournal.Offers().AllOffers()
 	if err != nil {

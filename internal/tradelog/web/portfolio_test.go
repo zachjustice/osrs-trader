@@ -1,13 +1,17 @@
 package web
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
 // secondOwnerID is the other Account on the shared journal these tests use.
@@ -34,6 +38,110 @@ func twoServers(t *testing.T) (*Server, *Server) {
 		})
 	}
 	return build(testOwnerID), build(secondOwnerID)
+}
+
+// portfolioHooks records what the server handed it: which Account the
+// repository was scoped to, and which offers that repository could actually
+// reach. It is the seam's own witness -- LiveRemaining is the one place a
+// pipeline implementation is given a journal, so this is where a handle
+// scoped to the wrong Account (or to none) would show up.
+type portfolioHooks struct {
+	mu     sync.Mutex
+	owner  auth.UserID
+	prices []int64
+}
+
+func (h *portfolioHooks) RunPipelineTiers(ctx context.Context, remainingGold int64, remainingSlots int,
+	recentBuys map[int64]int64, tiers []int) (map[int]TierScored, error) {
+	out := make(map[int]TierScored, len(tiers))
+	for _, tier := range tiers {
+		out[tier] = TierScored{}
+	}
+	return out, nil
+}
+
+func (h *portfolioHooks) LiveRemaining(ctx context.Context, u *journal.UserJournal) (int64, int, LiveRemainingSummary, error) {
+	rows, err := u.Offers().AllOffers()
+	if err != nil {
+		return 0, 0, LiveRemainingSummary{}, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.owner = u.UserID()
+	h.prices = nil
+	for _, row := range rows {
+		h.prices = append(h.prices, row.Price)
+	}
+	return 0, 0, LiveRemainingSummary{RecentBuys: map[int64]int64{}}, nil
+}
+
+func (h *portfolioHooks) EvaluateItem(ctx context.Context, query string, horizonMinutes int) (*evaluate.Evaluation, error) {
+	return nil, nil
+}
+
+// TestLivePortfolioSummaryIsScopedToItsOwnAccount pins the seam every
+// remaining personal service reaches the journal through.
+//
+// A live Portfolio summary -- what gold is committed, which slots are busy,
+// what was bought in the trailing buy-limit window -- is read from the
+// Account's own open offers, and the pipeline that reads it lives outside
+// this package (see Hooks). So the question is not whether that pipeline
+// filters correctly; it is whether it is ever handed anything it could
+// filter WRONG. It is not: it receives an already-scoped repository and no
+// owner argument, so there is no unscoped query for it to write.
+//
+// Both Accounts hold the same offer uuid at different prices, which is what
+// makes the check falsifiable: a handle scoped to the wrong Account returns
+// the same row shape with the other operator's numbers in it.
+func TestLivePortfolioSummaryIsScopedToItsOwnAccount(t *testing.T) {
+	dir := t.TempDir()
+	journalPath := dir + "/journal.db"
+	cfg := config.Default()
+
+	build := func(owner auth.UserID) (*Server, *portfolioHooks) {
+		seedAccount(t, journalPath, owner)
+		hooks := &portfolioHooks{}
+		return mustNewServer(t, Config{
+			JournalPath: journalPath,
+			LivePath:    dir + "/no-such-plugin.json",
+			BackupPath:  dir + "/no-such-backup.json",
+			WebDist:     dir + "/no-such-dist",
+			UserID:      owner,
+			Cfg:         &cfg,
+			Hooks:       hooks,
+		}), hooks
+	}
+	alice, aliceHooks := build(testOwnerID)
+	bob, bobHooks := build(secondOwnerID)
+
+	seedOffers(t, alice, offerRecord("slot-0", true, 100, 10, "BUYING", nil, 1, "Fire rune"))
+	seedOffers(t, bob, offerRecord("slot-0", true, 9_000, 10, "BUYING", nil, 1, "Fire rune"))
+
+	for _, tc := range []struct {
+		name      string
+		server    *Server
+		hooks     *portfolioHooks
+		wantOwner auth.UserID
+		wantPrice int64
+	}{
+		{"alice", alice, aliceHooks, testOwnerID, 100},
+		{"bob", bob, bobHooks, secondOwnerID, 9_000},
+	} {
+		if err := tc.server.RunPipelineTick(context.Background()); err != nil {
+			t.Fatalf("%s: RunPipelineTick: %v", tc.name, err)
+		}
+		tc.hooks.mu.Lock()
+		owner, prices := tc.hooks.owner, tc.hooks.prices
+		tc.hooks.mu.Unlock()
+
+		if owner != tc.wantOwner {
+			t.Errorf("%s: pipeline received a repository scoped to %q, want %q", tc.name, owner, tc.wantOwner)
+		}
+		if len(prices) != 1 || prices[0] != tc.wantPrice {
+			t.Errorf("%s: pipeline saw open offers priced %v, want only its own [%d] -- the other Portfolio holds "+
+				"the same uuid at a different price", tc.name, prices, tc.wantPrice)
+		}
+	}
 }
 
 func getJSON[T any](t *testing.T, s *Server, path string) T {

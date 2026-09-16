@@ -57,6 +57,10 @@ definitions:
       qty:
         type: integer
       run_id:
+        description: |-
+          RunID is the opaque run identity the shortlist response carried, echoed
+          back unchanged. It is a database-allocated integer with no time
+          meaning; never derive a timestamp from it.
         type: integer
       sell:
         type: integer
@@ -365,6 +369,9 @@ definitions:
   web.liveShortlistState:
     properties:
       generated_at:
+        description: |-
+          GeneratedAt is when the scores in items were computed, in Unix
+          seconds. It is the only staleness signal on this response.
         type: number
       items:
         items:
@@ -377,6 +384,10 @@ definitions:
       remaining_slots:
         type: integer
       run_id:
+        description: |-
+          RunID is opaque identity: the integer the database allocated for the
+          `runs` row these scores were journaled under. It carries no time
+          meaning and must never be read as one -- generated_at is the time.
         type: integer
     type: object
   web.offerJSON:
