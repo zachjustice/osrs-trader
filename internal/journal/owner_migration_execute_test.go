@@ -545,13 +545,27 @@ func TestExecuteOwnerMigrationRollsBackEveryInjectedFailure(t *testing.T) {
 	}
 }
 
+// TestExecuteOwnerMigrationLeavesTheSourceUnchangedWhenTheBackupFails covers
+// both backup failures, which differ in what they leave behind. A creation
+// failure removes its own partial artifact, so the paths stay free for a
+// retry. A verification failure keeps the artifact -- deleting a copy of an
+// operator's journal on the strength of a failed check is not this command's
+// call -- and records durable evidence beside it saying it must not be
+// restored.
 func TestExecuteOwnerMigrationLeavesTheSourceUnchangedWhenTheBackupFails(t *testing.T) {
-	for _, stage := range []string{ownerMigrationFaultBackupCreate, ownerMigrationFaultBackupVerify} {
-		t.Run(stage, func(t *testing.T) {
+	for _, tc := range []struct {
+		stage        string
+		keepsBackup  bool
+		writesReport bool
+	}{
+		{ownerMigrationFaultBackupCreate, false, false},
+		{ownerMigrationFaultBackupVerify, true, true},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
 			source := seedConversionSource(t)
 			backup := conversionBackupPath(t)
 			before := snapshotJournalFile(t, source)
-			t.Setenv(OwnerMigrationFaultEnv, stage)
+			t.Setenv(OwnerMigrationFaultEnv, tc.stage)
 
 			_, err := ExecuteOwnerMigration(context.Background(), source, backup, migrationFixtureOwner, 1)
 			if err == nil {
@@ -563,8 +577,62 @@ func TestExecuteOwnerMigrationLeavesTheSourceUnchangedWhenTheBackupFails(t *test
 			if after := snapshotJournalFile(t, source); after != before {
 				t.Error("a failed backup changed the source")
 			}
-			if _, err := os.Stat(backup + OwnerMigrationReportSuffix); err == nil {
-				t.Error("a failed backup wrote a conversion report")
+
+			_, statErr := os.Stat(backup)
+			if tc.keepsBackup && statErr != nil {
+				t.Errorf("an unverified backup was discarded rather than identified: %v", statErr)
+			}
+			if !tc.keepsBackup && statErr == nil {
+				t.Error("a failed creation left its partial artifact behind")
+			}
+
+			report, reportErr := readOwnerMigrationReport(backup + OwnerMigrationReportSuffix)
+			if !tc.writesReport {
+				if reportErr == nil {
+					t.Error("a failed creation wrote a conversion report for an artifact that does not exist")
+				}
+				return
+			}
+			if reportErr != nil {
+				t.Fatalf("an unverified backup left no durable evidence: %v", reportErr)
+			}
+			if report.Status != OwnerMigrationStatusRolledBack {
+				t.Errorf("report status = %q, want %q", report.Status, OwnerMigrationStatusRolledBack)
+			}
+			if report.BackupVerified.Verified {
+				t.Error("the report claims an unusable backup was verified")
+			}
+		})
+	}
+}
+
+// TestExecuteOwnerMigrationNeverOverwritesAnExistingArtifact pins the claim
+// that makes the destination checks trustworthy: the artifacts are taken
+// exclusively at the moment of writing, not merely looked for beforehand.
+// SQLite's VACUUM INTO will happily write over an existing non-empty file, so
+// this guarantee is the converter's own, not one it inherits.
+func TestExecuteOwnerMigrationNeverOverwritesAnExistingArtifact(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path func(string) string
+	}{
+		{"backup", func(backup string) string { return backup }},
+		{"report", func(backup string) string { return backup + OwnerMigrationReportSuffix }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := seedConversionSource(t)
+			backup := conversionBackupPath(t)
+			existing := tc.path(backup)
+			const body = "somebody else's recovery evidence"
+			if err := os.WriteFile(existing, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ExecuteOwnerMigration(context.Background(), source, backup, migrationFixtureOwner, 1); err == nil {
+				t.Fatal("conversion proceeded over an existing recovery artifact")
+			}
+			got, err := os.ReadFile(existing)
+			if err != nil || string(got) != body {
+				t.Errorf("existing artifact was modified: %q (%v)", got, err)
 			}
 		})
 	}
@@ -729,7 +797,7 @@ func TestFinishOwnerMigrationReportEstablishesTheOutcomeFromTheSource(t *testing
 		prepared.StatusDetail = "conversion validated and ready to commit"
 		prepared.FinalizedBy = ""
 		prepared.FinalizedAtMS = nil
-		if err := persistOwnerMigrationReport(execution.ReportPath, prepared); err != nil {
+		if err := rewriteOwnerMigrationReport(execution.ReportPath, prepared); err != nil {
 			t.Fatal(err)
 		}
 
@@ -755,7 +823,7 @@ func TestFinishOwnerMigrationReportEstablishesTheOutcomeFromTheSource(t *testing
 		stale.Status = OwnerMigrationStatusPrepared
 		stale.FinalizedBy = ""
 		stale.FinalizedAtMS = nil
-		if err := persistOwnerMigrationReport(execution.ReportPath, stale); err != nil {
+		if err := rewriteOwnerMigrationReport(execution.ReportPath, stale); err != nil {
 			t.Fatal(err)
 		}
 		report, _, err := FinishOwnerMigrationReport(context.Background(), backup, "", 2)
@@ -764,6 +832,41 @@ func TestFinishOwnerMigrationReportEstablishesTheOutcomeFromTheSource(t *testing
 		}
 		if report.Status != OwnerMigrationStatusRolledBack {
 			t.Errorf("status = %q, want %q", report.Status, OwnerMigrationStatusRolledBack)
+		}
+	})
+
+	t.Run("recovery re-verifies the backup it names", func(t *testing.T) {
+		source := seedConversionSource(t)
+		backup := conversionBackupPath(t)
+		execution, err := ExecuteOwnerMigration(context.Background(), source, backup, migrationFixtureOwner, 1)
+		if err != nil {
+			t.Fatalf("ExecuteOwnerMigration: %v", err)
+		}
+		prepared := execution.Report
+		prepared.Status = OwnerMigrationStatusPrepared
+		prepared.FinalizedBy = ""
+		prepared.FinalizedAtMS = nil
+		if err := rewriteOwnerMigrationReport(execution.ReportPath, prepared); err != nil {
+			t.Fatal(err)
+		}
+		// The operator's restore path is gone. The outcome is still knowable
+		// from the source, but the diagnosis has to say the backup is not.
+		if err := os.Remove(backup); err != nil {
+			t.Fatal(err)
+		}
+
+		report, _, err := FinishOwnerMigrationReport(context.Background(), backup, migrationFixtureOwner, 2)
+		if err != nil {
+			t.Fatalf("recovery failed because the backup was gone: %v", err)
+		}
+		if report.Status != OwnerMigrationStatusCommitted {
+			t.Errorf("status = %q, want the outcome the source establishes (%q)", report.Status, OwnerMigrationStatusCommitted)
+		}
+		if report.BackupVerified.Verified {
+			t.Error("recovery reported a missing backup as verified")
+		}
+		if !strings.Contains(FormatOwnerMigrationReportStatus(report, execution.ReportPath), "WARNING") {
+			t.Error("recovery did not warn that the journal has no verified restore path")
 		}
 	})
 
