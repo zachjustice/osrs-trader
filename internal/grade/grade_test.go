@@ -899,3 +899,109 @@ func TestDecisionCalibrationSplitsTiers(t *testing.T) {
 		}
 	}
 }
+
+// TestGradeAllIsolatesOverlappingAccounts proves that GradeAll,
+// CalibrationByStratum and DecisionCalibration for one Account never read
+// another Account's rows, even when both journaled the exact same item at
+// the exact same moment and reused the exact same client-supplied decision
+// id. run_id itself is a global AUTOINCREMENT and cannot collide across
+// Accounts, so the identifiers worth colliding on purpose are the ones
+// that genuinely can: item id and decision id.
+func TestGradeAllIsolatesOverlappingAccounts(t *testing.T) {
+	const otherAccount = auth.UserID("77777777-7777-4777-8777-777777777777")
+
+	jPath := filepath.Join(t.TempDir(), "journal.db")
+	dbPath := filepath.Join(t.TempDir(), "market.db")
+	j, u := newOwnedJournal(t, jPath)
+
+	if _, err := openJournalFile(t, jPath).Exec(
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		 VALUES (?, 'other@example.com', 'other@example.com', 'Other', 'active', 'user', 1, 1)`, string(otherAccount),
+	); err != nil {
+		t.Fatalf("seed other account: %v", err)
+	}
+	u2, err := j.ForUser(otherAccount)
+	if err != nil {
+		t.Fatalf("ForUser(other): %v", err)
+	}
+
+	cfg := map[string]any{"horizon_hours": 10.0 / 60, "sell_window_hours": 10.0 / 60}
+	ourRun := recordRun(t, u, 1000, 7, cfg, []journal.Suggestion{{
+		ItemID: 42, Name: "ours", BuyPrice: 50, SellPrice: 60, Qty: 10, NetUnit: 8, EProfit: 80,
+		PBuy: .9, PSell: .7, HorizonHours: 10.0 / 60,
+	}})
+	theirRun := recordRun(t, u2, 1000, 7, cfg, []journal.Suggestion{{
+		ItemID: 42, Name: "theirs", BuyPrice: 50, SellPrice: 60, Qty: 999, NetUnit: 800, EProfit: 8000,
+		PBuy: .9, PSell: .7, HorizonHours: 10.0 / 60,
+	}})
+	// Same client-supplied decision id, reused across two Accounts on
+	// purpose: decision_id is unique per-Account (decisions_user_decision),
+	// not globally, so this is a legitimate coincidence a leak would blend.
+	skipID := "shared-skip"
+	if err := u.InsertDecision(journal.Decision{
+		DecidedAtMs: 1_000_000, RunID: ourRun, ItemID: 42, Action: "skip", Buy: 50, Sell: 60, DecisionID: &skipID,
+	}); err != nil {
+		t.Fatalf("insert our decision: %v", err)
+	}
+	if err := u2.InsertDecision(journal.Decision{
+		DecidedAtMs: 1_000_000, RunID: theirRun, ItemID: 42, Action: "skip", Buy: 50, Sell: 60, DecisionID: &skipID,
+	}); err != nil {
+		t.Fatalf("insert their decision: %v", err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatalf("close journal: %v", err)
+	}
+
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The item structurally never fills (avg_low pinned at 100, always
+	// above the 50 buy price on every suggestion above), with dense
+	// coverage across the whole searched span -- so a leaked row is
+	// distinguishable purely by COUNT and by its own carried fields, not by
+	// a touch-timing coincidence.
+	low := int64(100)
+	for ts := int64(900); ts <= 2400; ts += 300 {
+		if _, err := st.InsertWindow(ts, map[int64]store.Row{42: {AvgLowPrice: &low, LowPriceVolume: 1}}); err != nil {
+			t.Fatalf("insert market window %d: %v", ts, err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgPaths := &config.Config{JournalPath: jPath, DBPath: dbPath}
+	graded, pending, err := GradeAll(cfgPaths, auth.UserID(testOwnerID), nil, 100000)
+	if err != nil {
+		t.Fatalf("GradeAll: %v", err)
+	}
+	if len(graded)+len(pending) != 1 {
+		t.Fatalf("graded+pending = %d, want exactly 1 (our own suggestion for item 42, not the other Account's)", len(graded)+len(pending))
+	}
+	if len(graded) == 1 && (graded[0].Sug.Name != "ours" || graded[0].Sug.Qty != 10) {
+		t.Errorf("graded row = %+v, want our own suggestion (name=ours qty=10)", graded[0].Sug)
+	}
+
+	byStratum, err := CalibrationByStratum(cfgPaths, auth.UserID(testOwnerID), graded)
+	if err != nil {
+		t.Fatalf("CalibrationByStratum: %v", err)
+	}
+	key := CalibrationKey{Semantics: 7, TierMinutes: tierMinutesFromHours(10.0 / 60)}
+	if summ := byStratum[key]; summ.N+summ.NoData != 1 {
+		t.Errorf("calibration stratum %+v: N+NoData = %d, want 1 (never blended with the other Account's row)", key, summ.N+summ.NoData)
+	}
+
+	decisionByGroup, err := DecisionCalibration(cfgPaths, auth.UserID(testOwnerID))
+	if err != nil {
+		t.Fatalf("DecisionCalibration: %v", err)
+	}
+	dKey := DecisionCalibrationKey{Semantics: 7, TierMinutes: 20, Action: "skip"}
+	s, ok := decisionByGroup[dKey]
+	if !ok {
+		t.Fatalf("missing our skip cohort %+v; have %v", dKey, decisionByGroup)
+	}
+	if s.N != 1 {
+		t.Errorf("skip cohort N = %d, want 1 (the other Account's decision under the same decision_id must not be counted)", s.N)
+	}
+}
