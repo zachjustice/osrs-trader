@@ -120,6 +120,58 @@ func TestOffersQueriesAgainstSQLite(t *testing.T) {
 	}
 }
 
+// TestNotificationStateIsPerPortfolio pins the dedup guard's owner.
+//
+// notified_fills answers "have I already told this operator their offer
+// probably filled?", and the uuid it answers about comes from the plugin,
+// which numbers offers per install -- so two Accounts holding the same uuid
+// is ordinary, not a collision. Pooled, the first Account to be notified
+// would silence the second: the other operator's own fill, on their own
+// offer, would read as already handled and they would never hear about it.
+// Nothing errors in that failure; a notification simply does not arrive.
+func TestNotificationStateIsPerPortfolio(t *testing.T) {
+	j := newTestJournal(t)
+	alice := newTestAccount(t, j, "alice")
+	bob := newTestAccount(t, j, "bob")
+
+	shared := OfferRecord{
+		UUID: "slot-0", ItemID: 561, ItemName: "Nature rune", IsBuy: true,
+		Price: 100, QtyFilled: 10, QtyTotal: 10, State: "BOUGHT",
+	}
+	for _, u := range []*UserJournal{alice, bob} {
+		if _, err := u.Offers().UpsertOffers([]OfferRecord{shared}, 1_000); err != nil {
+			t.Fatalf("UpsertOffers: %v", err)
+		}
+	}
+
+	if err := alice.Offers().MarkNotified("slot-0", 2_000); err != nil {
+		t.Fatalf("alice MarkNotified: %v", err)
+	}
+
+	bobState, err := bob.Offers().AlreadyNotified([]string{"slot-0"})
+	if err != nil {
+		t.Fatalf("bob AlreadyNotified: %v", err)
+	}
+	if bobState["slot-0"] {
+		t.Error("alice's notification suppressed bob's: bob would never be told his own offer filled")
+	}
+
+	// And bob can record his own, on the same uuid, without colliding with
+	// hers -- the flip side of the same boundary.
+	if err := bob.Offers().MarkNotified("slot-0", 3_000); err != nil {
+		t.Fatalf("bob MarkNotified on a uuid alice already notified: %v", err)
+	}
+	for name, u := range map[string]*UserJournal{"alice": alice, "bob": bob} {
+		state, err := u.Offers().AlreadyNotified([]string{"slot-0"})
+		if err != nil {
+			t.Fatalf("%s AlreadyNotified: %v", name, err)
+		}
+		if !state["slot-0"] {
+			t.Errorf("%s lost their own notification record", name)
+		}
+	}
+}
+
 // monotonicOffer is a terse OfferRecord builder for TestUpsertOffersIsMonotonic:
 // only uuid/state/qty_filled/price actually participate in the upsert's
 // conflict resolution, so everything else is held constant.

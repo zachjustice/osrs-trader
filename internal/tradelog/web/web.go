@@ -1,5 +1,14 @@
 // Package web serves the flip trade-log SPA and its JSON API over
-// journal.db, and is what `flip web` binds to a port.
+// journal.db.
+//
+// Nothing binds it to a port today. Every route here is one Account's
+// Portfolio, and this build cannot authenticate the caller of a request, so
+// `flip web` refuses to start rather than exposing them -- see
+// ErrAuthenticationRequired for the full argument, and cmd/flip/web.go for
+// where the refusal is reported. What follows describes the server as it is
+// built and tested here, and as it will run once there is an authenticated
+// principal to scope a request to; the seams below are all already
+// Account-scoped, so what that feature adds is the principal, not a rewrite.
 //
 // journal.db is the irreplaceable operator record (see internal/journal's
 // doc comment), never market.db -- so a Server owns one journal connection
@@ -19,9 +28,11 @@
 // journaled shortlist from `flip run`. Running the fetch/evaluate pipeline
 // behind those recommendations means talking to the live wiki API, which
 // belongs to cmd/flip, not this package -- importing it here would create
-// an import cycle. Server instead takes a Hooks value: cmd/flip constructs
-// one closing over its own pipeline/config and hands it to NewServer, so
-// this package depends on cmd/flip in neither direction. A Server built
+// an import cycle. Server instead takes a Hooks value, closing over that
+// pipeline, so this package depends on cmd/flip in neither direction --
+// which is also why the refusal above cost no rewiring: LiveRemaining is
+// handed an already-scoped repository, not a journal and an owner. A Server
+// built
 // with nil Hooks (a bare offer-ledger viewer, used by tests that have no
 // need to talk to the wiki) serves every ledger-derived endpoint normally
 // and answers /api/quote and /api/recommendations both with 503.

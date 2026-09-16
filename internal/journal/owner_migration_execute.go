@@ -21,7 +21,8 @@ const ownerMigrationLegacyPrefix = "owner_migration_legacy_"
 
 // ownerMigrationMaintenanceWaitMS bounds how long execution waits for
 // exclusive maintenance access. A converter that waited forever would hang
-// behind a running `flip web` instead of telling the operator to stop it. It
+// behind whatever else holds the file instead of telling the operator to
+// stop it. It
 // matches the busy timeout the rest of this package opens journals with.
 const ownerMigrationMaintenanceWaitMS = 5000
 
@@ -206,7 +207,7 @@ func openOwnerMigrationMaintenance(ctx context.Context, journalPath string) (*sq
 	// mode the COMMIT does not give it back.
 	if _, err := conn.ExecContext(ctx, "BEGIN EXCLUSIVE"); err != nil {
 		if busyError(err) {
-			return fail(errors.New("owner migration: another process is using this journal; stop every `flip` command and `flip web` server against it and rerun (nothing was changed)"))
+			return fail(errors.New("owner migration: another process is using this journal; stop every `flip` command and any other process holding it, then rerun (nothing was changed)"))
 		}
 		return fail(fmt.Errorf("owner migration: acquire exclusive maintenance access: %w", err))
 	}

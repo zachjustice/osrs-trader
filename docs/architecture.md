@@ -118,9 +118,22 @@ tables, no compatibility columns, and no table remembering a legacy id. See
 [`owner-migration.md`](owner-migration.md) for the operator procedure.
 
 The RuneLite plugin writes a compact offer-history file and a durable
-observation outbox. `flip web` imports the former and records the latter in
-the journal ledger. A compact parent offer is not a replacement for the
+observation outbox. The web server imports the former and records the latter
+in the journal ledger. A compact parent offer is not a replacement for the
 time-stamped observation history.
+
+That server does not run. Every route it exposes is one Account's Portfolio,
+and no code here can yet establish whose request a given call is, so `flip
+web` refuses at startup -- before it opens a journal, imports an offer
+history, schedules a personal write, or binds a port -- and names the missing
+authentication stage. The refusal is a constant
+(`internal/tradelog/web.ErrAuthenticationRequired`), not a check over the
+journal file: the gap is the authentication boundary, not a property of any
+database. Nothing reopens it with a flag, header, query parameter, or config
+key naming an owner, because an owned row is not an authorized request. The
+handlers, the scheduler, and the pipeline seam behind them stay compiled and
+Account-scoped, so the authentication feature supplies a principal rather
+than rebuilding them.
 
 ## Configuration and interfaces
 
@@ -135,15 +148,22 @@ through `flip explain`.
 
 The web scheduler scores on its cadence; recommendation requests resize and
 filter that scored set for the caller but do not independently fetch or score.
-Handler/API changes require updated Swagger annotations and regenerated files
-under `internal/tradelog/web/docs/`.
+A scheduler tick allocates each tier's run id through the database and stamps
+the request time and the snapshot time as separate columns -- it never offsets
+an id per tier, and never presents an id as a time. Handler/API changes
+require updated Swagger annotations and regenerated files under
+`internal/tradelog/web/docs/`.
 
 ## Verification contracts
 
 The internal tests include frozen numerical fixtures. Change a fixture only
 after deliberately validating the changed behavior. The separate `e2e` Go
-module executes the real binary and HTTP server; when CLI output, API shape,
-or filter semantics change, update it in the same change. Its parity checks
+module executes the real binary; when CLI output or filter semantics change,
+update it in the same change. It covers the web server only as a startup
+refusal that leaves the journal untouched -- there is no server for it to
+drive -- so HTTP handler behavior, including the two-Account isolation cases,
+is proven by `internal/tradelog/web`'s own httptest tests against real
+SQLite. Its parity checks
 compare order and numerical tolerance, not byte-identical floating point.
 
 The hermetic e2e seams are `FLIP_API_BASE`, `FLIP_NOW`,
