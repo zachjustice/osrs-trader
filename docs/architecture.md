@@ -18,19 +18,15 @@ for domain terms.
 - `internal/auth` owns identity typing, email normalization, and Argon2id
   password hashing, with no database handle of its own.
 - `internal/accounts` owns what an operator supplies to create an account --
-  the bootstrap request and result types, display-name normalization,
-  identifier generation, and the validation errors -- composed from
-  `internal/auth`'s primitives. It holds no SQL and no database handle, and
-  `PrepareBootstrap` is its seam to storage: it returns an already-hashed
-  write, so the Argon2id cost lands outside anyone's transaction. The fixed
-  row vocabulary the write fills in (role, status, audit classification)
-  lives beside the INSERT in `internal/journal`.
+  the bootstrap request/result types, display-name normalization, identifier
+  generation, and validation errors -- built on `internal/auth`'s primitives,
+  with no SQL or database handle of its own.
 - `internal/journal` owns the durable `data/journal.db` run and suggestion
-  record, and is the only way to reach a personal row: `Journal` owns schema
-  and connection lifetime, `Journal.ForUser` returns the Account-scoped
-  repository every read and write goes through, and `Journal.Accounts`
-  returns the unscoped identity repository that owns the users, credential,
-  security-event, and bootstrap-state SQL.
+  record and is the only way to reach a personal row, via `Journal.ForUser`
+  (Account-scoped) and `Journal.Accounts` (the unscoped identity repository).
+- `internal/dbboundary` is the reflection guard behind the rule that a
+  database handle never leaves its owning package; it has no production
+  caller, only test-time assertions in `internal/journal` and `internal/store`.
 - `internal/grade` grades journaled suggestions against market observations.
 - `internal/backtest` performs causal historical replay.
 - `internal/tradelog` owns imported offers, matching, overrides, and the web
@@ -47,11 +43,9 @@ observations, linked-device provenance, and the account identity, credential,
 security-event, and bootstrap-state tables. The boundary is the database,
 not the table or the aggregate: `internal/store` owns every query against
 `market.db`, `internal/journal` owns every query against `journal.db`, and no
-other package composes SQL against a database it does not own. Trade-log
-code uses the journal path, never the market-cache path. `cmd/misses`
-(`main.go:138`) and `cmd/profile` (`main.go:152`) open `market.db` directly
-instead of going through `internal/store`; this is known tech debt, not a
-pattern to extend.
+other package composes SQL against a database it does not own. `cmd/misses`
+and `cmd/profile` open `market.db` directly instead of going through
+`internal/store`; this is known tech debt, not a pattern to extend.
 
 `journal.db` is SHARED, and ownership follows the same line as durability:
 every personal table carries a `user_id` referencing `users`, and every
@@ -62,27 +56,30 @@ author. Application code never reaches a personal row through a raw handle;
 it holds a `journal.UserJournal`, which cannot be constructed without an
 account and has no default, first-account, or global fallback, and exposes no
 connection pool of its own; no method on it takes an owner argument, so there
-is no unscoped query to write. Cross-owner reads may legitimately be needed
-someday -- that seam does not exist yet, and should be designed when a real
-caller needs it rather than speculatively. Every query against the offer, override, and
-observation tables lives in `internal/journal` alongside the rest of the
-journal's SQL; no application package holds a `*sql.DB` over `journal.db`,
-and `Journal` exposes no accessor that would hand one out. Tests that need to
-seed a row no repository writes open their own connection against the same
-path, with `_foreign_keys=on` -- the pragma is per-connection and defaults
-off, so a bare connection would accept a seed naming an owner that does not
-exist. The identity tables
-are the one aggregate with no owner to scope by -- an account list must be
-readable before an operator can name an owner, and the bootstrap write
-creates the very row a scoped handle would need -- so they are reached
-through the unscoped `Journal.Accounts` repository rather than through a raw
-pool. A repository method is a transaction: no caller outside `internal/journal`
+is no unscoped query to write.
+
+The identity tables are the one aggregate with no owner to scope by -- an
+account list must be readable before an operator can name an owner, and the
+bootstrap write creates the very row a scoped handle would need -- so they
+are reached through the unscoped `Journal.Accounts` repository rather than
+through a raw pool.
+
+Every query against the offer, override, and observation tables lives in
+`internal/journal` alongside the rest of the journal's SQL; no application
+package holds a `*sql.DB` over `journal.db`, and `Journal` exposes no
+accessor that would hand one out. Tests that need to seed a row no
+repository writes open their own connection against the same path, with
+`_foreign_keys=on` -- the pragma is per-connection and defaults off, so a
+bare connection would accept a seed naming an owner that does not exist.
+
+A repository method is a transaction: no caller outside `internal/journal`
 ever begins or commits one, and a write spanning several tables is a single
 method on the repository that owns the invariant, not several calls
 coordinated by the caller. The bootstrap write is the clearest example --
 one method, one transaction, over all four identity tables: an account, its
 credential, an allowlisted audit event, and the singleton completion marker
 land together or not at all.
+
 `internal/tradelog/flipcopilot` reads and parses the Flip Copilot plugin's
 own offer-history files and hands the resulting records to a caller-supplied
 repository -- it has no SQL and no database handle of its own. CLI commands
@@ -96,13 +93,10 @@ inferred from an identifier. Ordering, `since` filters, grading readiness and
 market-series windows all read `created_at_ms`. All journal timestamps are
 Unix milliseconds with an `_ms` suffix.
 
-The deliberate journal indexes are `runs(user_id, created_at_ms, run_id)` --
-necessary because ids are no longer time and two Accounts' runs interleave in
-id order -- plus `decisions(user_id, run_id)`, `ge_offers(user_id, item_id,
-completed_at_ms)`, `ge_offer_observations(user_id, offer_uuid,
-observed_at_ms, offer_seq)`, and `security_events(occurred_at_ms, event_id)`.
-There is deliberately no run-id-only index: no query looks up a run without
-knowing whose it is.
+The deliberate journal indexes exist because ids are no longer time and two
+Accounts' runs interleave in id order; see the `CREATE INDEX` statements in
+`internal/journal/journal.go` for the current set. There is deliberately no
+run-id-only index: no query looks up a run without knowing whose it is.
 
 Ordinary opening creates the owned schema for a fresh database and REFUSES a
 proof-of-concept one with typed migration guidance, changing nothing about
