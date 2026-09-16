@@ -452,11 +452,15 @@ definitions:
     type: object
 info:
   contact: {}
-  description: JSON API served by `flip web` (internal/tradelog/web), backing the
-    trade-log SPA and the RuneLite plugin's recommendation polling. Reads/writes data/journal.db;
-    GET /api/recommendations and GET /api/quote/{item_id} additionally drive the live
-    evaluate() pipeline via internal/evaluate.
-  title: flip web API
+  description: 'JSON API of internal/tradelog/web, backing the trade-log SPA and the
+    RuneLite plugin''s recommendation polling. Reads/writes data/journal.db; GET /api/recommendations
+    and GET /api/quote/{item_id} additionally drive the live evaluate() pipeline via
+    internal/evaluate. NOT CURRENTLY SERVED: every route below is one Account''s Portfolio,
+    and `flip web` refuses to start until browser authentication can establish whose
+    request a call is (see internal/tradelog/web.ErrAuthenticationRequired). This
+    specification is the contract those routes are written and tested against, not
+    a description of a reachable endpoint.'
+  title: flip trade-log API
   version: "1.0"
 paths:
   /api/decisions:

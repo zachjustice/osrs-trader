@@ -76,9 +76,12 @@ binary over the root `flip` directory. Build with `-o bin/flip` and use
 - Changes to CLI output or filter semantics require matching e2e coverage.
   Frozen numeric fixtures are contracts; regenerate them only from
   deliberately validated behavior. The e2e module runs the CLI only: with
-  `flip web` refusing to start, HTTP handler coverage is
+  `flip web` refusing to start, API shape and handler coverage is
   `internal/tradelog/web`'s own httptest tests, including the two-Account
-  cases in `portfolio_test.go`.
+  cases in `portfolio_test.go` and the tier semantics in `horizon_test.go`.
+  One thing has no replacement: the guard that compared live JSON responses
+  against the RuneLite plugin's Java DTOs, which needed a running server.
+  Restore it with the authentication feature.
 - For web API changes, update Swagger annotations and regenerate the checked-in
   spec with `go generate ./cmd/flip` when the `swag` CLI is available.
 - `web/dist` is generated and gitignored. Build the frontend when visual web
