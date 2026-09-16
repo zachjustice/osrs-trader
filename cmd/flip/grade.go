@@ -18,13 +18,14 @@ type jsonGradedRow struct {
 	// RunID is the run's opaque identity; CreatedAtMs is when it happened.
 	// They are separate fields because they are separate facts -- a
 	// consumer must never have to read an identifier as a time.
-	RunID       int64  `json:"run_id"`
-	CreatedAtMs int64  `json:"created_at_ms"`
-	Item        string `json:"item"`
-	ID          int64  `json:"id"`
-	Buy         int64  `json:"buy"`
-	Sell        int64  `json:"sell"`
-	Qty         int64  `json:"qty"`
+	RunID              int64  `json:"run_id"`
+	CreatedAtMs        int64  `json:"created_at_ms"`
+	ScoreGeneratedAtMs *int64 `json:"score_generated_at_ms"`
+	Item               string `json:"item"`
+	ID                 int64  `json:"id"`
+	Buy                int64  `json:"buy"`
+	Sell               int64  `json:"sell"`
+	Qty                int64  `json:"qty"`
 	// TierMinutes is the round-trip deadline this suggestion was scored
 	// under (grade.TierMinutesOf), derived from its own stored
 	// horizon_hours -- so a journal spanning several tiers stays readable
@@ -120,7 +121,7 @@ func realizedBuyWaitH(g grade.GradedSuggestion) *float64 {
 func gradedRowToJSON(g grade.GradedSuggestion) jsonGradedRow {
 	s := g.Sug
 	return jsonGradedRow{
-		RunID: s.RunID, CreatedAtMs: g.RunCreatedAtMs, Item: s.Name, ID: s.ItemID,
+		RunID: s.RunID, CreatedAtMs: g.RunCreatedAtMs, ScoreGeneratedAtMs: g.ScoreGeneratedAtMs, Item: s.Name, ID: s.ItemID,
 		Buy: s.BuyPrice, Sell: s.SellPrice, Qty: s.Qty,
 		TierMinutes: grade.TierMinutesOf(s),
 		Status:      string(g.Status), PBuy: s.PBuy, PSell: s.PSell, PBuyLCB: s.PBuyLCB, PSellLCB: s.PSellLCB,
@@ -389,7 +390,12 @@ var gradeCSVHeader = []string{"run_id", "created_at_ms", "item", "id", "buy", "s
 	// exactly the artifact that lets an analysis pool them and never
 	// notice. Appended at the end for the same index-stability reason as
 	// the v4 columns above.
-	"tier_minutes"}
+	"tier_minutes",
+	// score_generated_at_ms is the run's separate, nullable
+	// score-generation time -- distinct from both run_id (opaque
+	// identity) and created_at_ms (the run's event time). Appended at the
+	// end for the same index-stability reason as the columns above.
+	"score_generated_at_ms"}
 
 func writeGradeCSV(path string, graded []grade.GradedSuggestion) error {
 	f, err := os.Create(path)
@@ -407,6 +413,12 @@ func writeGradeCSV(path string, graded []grade.GradedSuggestion) error {
 			return ""
 		}
 		return formatFloat(*v)
+	}
+	optI := func(v *int64) string {
+		if v == nil {
+			return ""
+		}
+		return strconv.FormatInt(*v, 10)
 	}
 	for _, g := range graded {
 		s := g.Sug
@@ -428,6 +440,7 @@ func writeGradeCSV(path string, graded []grade.GradedSuggestion) error {
 			formatFloat(round3(g.Coverage)),
 			optF(s.ExpectedBuyWaitH), optF(realizedBuyWaitH(g)),
 			strconv.Itoa(grade.TierMinutesOf(s)),
+			optI(g.ScoreGeneratedAtMs),
 		}
 		if err := w.Write(row); err != nil {
 			return err

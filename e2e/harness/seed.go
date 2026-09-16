@@ -435,6 +435,9 @@ type Run struct {
 	Owner       string
 	RunID       int64
 	CreatedAtMs int64
+	// ScoreGeneratedAtMs is the run's separate, nullable score-generation
+	// time; nil means NULL (unknown), matching an ordinary CLI run.
+	ScoreGeneratedAtMs *int64
 	// Source is 'import', 'cli' or 'recommendation'; empty means 'cli'.
 	Source     string
 	GitSHA     string
@@ -578,8 +581,8 @@ func SeedRunsRows(t *testing.T, db *sql.DB, runs []Run) {
 	t.Helper()
 	ensureDefaultOwner(t, db)
 	stmt, err := db.Prepare(`INSERT INTO runs
-		(run_id, user_id, created_at_ms, source, git_sha, semantics, config_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(run_id) DO NOTHING`)
+		(run_id, user_id, created_at_ms, score_generated_at_ms, source, git_sha, semantics, config_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(run_id) DO NOTHING`)
 	if err != nil {
 		t.Fatalf("prepare runs insert: %v", err)
 	}
@@ -599,7 +602,7 @@ func SeedRunsRows(t *testing.T, db *sql.DB, runs []Run) {
 		owner := ownerOr(r.Owner)
 		SeedAccountRow(t, db, owner)
 		if _, err := stmt.Exec(
-			r.RunID, owner, r.CreatedAtMs, source, r.GitSHA, r.Semantics, string(cfgJSON),
+			r.RunID, owner, r.CreatedAtMs, r.ScoreGeneratedAtMs, source, r.GitSHA, r.Semantics, string(cfgJSON),
 		); err != nil {
 			t.Fatalf("insert run %+v: %v", r, err)
 		}
