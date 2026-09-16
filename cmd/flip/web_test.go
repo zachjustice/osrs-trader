@@ -12,9 +12,12 @@ import (
 )
 
 // runWebIn executes `flip web` with args, from dir as the working directory,
-// and returns the error it reported. Working directory matters: the command
-// resolves config.yaml and data/journal.db relative to it, so running from a
-// scratch directory is what makes "created nothing" observable.
+// and returns the error it reported.
+//
+// The working directory is what makes "created nothing" observable. A
+// command that got as far as resolving config or opening a journal would
+// resolve ./config.yaml and ./data/journal.db against it, so anything this
+// one touched would land in dir -- which the caller can then inspect.
 func runWebIn(t *testing.T, dir string, args ...string) error {
 	t.Helper()
 	prev, err := os.Getwd()
