@@ -151,7 +151,12 @@ type shortlistItem struct {
 // always a non-nil (possibly empty) slice so a caller never sees a JSON
 // null there.
 type liveShortlistState struct {
-	RunID          *int64          `json:"run_id"`
+	// RunID is opaque identity: the integer the database allocated for the
+	// `runs` row these scores were journaled under. It carries no time
+	// meaning and must never be read as one -- generated_at is the time.
+	RunID *int64 `json:"run_id"`
+	// GeneratedAt is when the scores in items were computed, in Unix
+	// seconds. It is the only staleness signal on this response.
 	GeneratedAt    *float64        `json:"generated_at"`
 	Items          []shortlistItem `json:"items"`
 	RemainingGold  *int64          `json:"remaining_gold"`

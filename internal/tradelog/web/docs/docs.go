@@ -674,6 +674,7 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "run_id": {
+                    "description": "RunID is the opaque run identity the shortlist response carried, echoed\nback unchanged. It is a database-allocated integer with no time\nmeaning; never derive a timestamp from it.",
                     "type": "integer"
                 },
                 "sell": {
@@ -1136,6 +1137,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "generated_at": {
+                    "description": "GeneratedAt is when the scores in items were computed, in Unix\nseconds. It is the only staleness signal on this response.",
                     "type": "number"
                 },
                 "items": {
@@ -1154,6 +1156,7 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "run_id": {
+                    "description": "RunID is opaque identity: the integer the database allocated for the\n` + "`" + `runs` + "`" + ` row these scores were journaled under. It carries no time\nmeaning and must never be read as one -- generated_at is the time.",
                     "type": "integer"
                 }
             }

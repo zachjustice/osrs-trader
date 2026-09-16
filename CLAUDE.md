@@ -34,7 +34,6 @@ bin/flip collect --status
 bin/flip grade --user "$USER_ID"
 bin/flip calibrate-fill --user "$USER_ID"
 bin/flip backtest --source db --universe prefilter
-bin/flip web --user "$USER_ID"
 printf '%s' "$PASSWORD" | bin/flip accounts bootstrap \
     --email operator@example.com --display-name Operator --password-stdin
 bin/flip accounts migrate-owner --user "$USER_ID" --backup "$PATH" --dry-run
@@ -48,6 +47,13 @@ never the operator's real journal. See [`docs/owner-migration.md`](docs/owner-mi
 command that reads or writes one requires an explicit `--user` (get ids from
 `flip accounts list`). Market-only work -- `collect`, `backtest`, `explain`,
 and `run --no-journal` -- has no owner and takes none.
+
+`flip web` is absent from that list because it refuses to start. Every route
+it serves is one Account's Portfolio and this build cannot authenticate a
+caller, so the command reports which stage is missing and exits. Do not
+reopen it with a flag, header, query parameter, or config key naming an
+owner: an owned row is not an authorized request. See
+`internal/tradelog/web.ErrAuthenticationRequired`.
 
 Never run `go build ./...` at the repository root: it would write a `flip`
 binary over the root `flip` directory. Build with `-o bin/flip` and use
@@ -67,13 +73,16 @@ binary over the root `flip` directory. Build with `-o bin/flip` and use
 - Run identity (`runs.run_id`) is an opaque database-allocated integer; never
   add arithmetic that treats an id as a time. See `docs/architecture.md` for
   the full timestamp model.
-- Changes to CLI output, API shapes, or filter semantics require matching e2e
-  coverage. Frozen numeric fixtures are contracts; regenerate them only from
-  deliberately validated behavior.
+- Changes to CLI output or filter semantics require matching e2e coverage.
+  Frozen numeric fixtures are contracts; regenerate them only from
+  deliberately validated behavior. The e2e module runs the CLI only: with
+  `flip web` refusing to start, HTTP handler coverage is
+  `internal/tradelog/web`'s own httptest tests, including the two-Account
+  cases in `portfolio_test.go`.
 - For web API changes, update Swagger annotations and regenerate the checked-in
   spec with `go generate ./cmd/flip` when the `swag` CLI is available.
 - `web/dist` is generated and gitignored. Build the frontend when visual web
-  behavior is in scope; without it, `flip web` starts but the root page fails.
+  behavior is in scope; nothing serves it until authentication lands.
 
 ## Agent skills
 

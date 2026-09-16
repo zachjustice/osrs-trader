@@ -179,6 +179,56 @@ func TestRecordRunRoundTripsEveryRunField(t *testing.T) {
 	}
 }
 
+// TestRecommendationRunKeepsRequestTimeAndScoreTimeApart pins the timing
+// contract a per-Account recommendation workflow will be built on, ahead of
+// the endpoint that needs it.
+//
+// A recommendation answers a request from scores computed earlier: the
+// scheduler takes one market snapshot and many requests are served from it,
+// so the moment the caller asked and the moment the numbers were computed
+// are two different facts, and "how stale was this advice?" is only
+// answerable if the row keeps both. The proof-of-concept schema had one
+// column for the pair and derived it from the run id, which is how a
+// tier-offset id came to be read as an observation time it never was.
+//
+// Recording them a full minute apart and reading them back unchanged is the
+// whole assertion -- no endpoint, no scheduler, just the storage contract.
+func TestRecommendationRunKeepsRequestTimeAndScoreTimeApart(t *testing.T) {
+	j := newTestJournal(t)
+	u := newTestAccount(t, j, "u1")
+
+	requestedAt := int64(1_700_000_060_000)
+	scoredAt := int64(1_700_000_000_000)
+	runID := mustRecordRun(t, u, RunRecord{
+		CreatedAtMs:        requestedAt,
+		ScoreGeneratedAtMs: &scoredAt,
+		Source:             SourceRecommendation,
+		GitSHA:             "sha",
+		Semantics:          6,
+		Config:             map[string]any{},
+	}, mkSuggestion(561, "Nature rune"))
+
+	run, err := u.GetRun(runID)
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if run.CreatedAtMs != requestedAt {
+		t.Errorf("created_at_ms = %d, want the request time %d", run.CreatedAtMs, requestedAt)
+	}
+	if run.ScoreGeneratedAtMs == nil || *run.ScoreGeneratedAtMs != scoredAt {
+		t.Errorf("score_generated_at_ms = %v, want the snapshot time %d", run.ScoreGeneratedAtMs, scoredAt)
+	}
+	if run.Source != SourceRecommendation {
+		t.Errorf("source = %q, want %q", run.Source, SourceRecommendation)
+	}
+	// Neither timestamp may be recoverable from the identity, in either
+	// direction -- that equality is precisely the confusion this schema
+	// exists to end.
+	if run.RunID == run.CreatedAtMs || run.RunID == scoredAt {
+		t.Errorf("run_id %d equals a timestamp; identity carries no time", run.RunID)
+	}
+}
+
 func TestSuggestionNullableFieldsRoundTrip(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
