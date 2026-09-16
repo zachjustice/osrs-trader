@@ -59,9 +59,9 @@ binary over the root `flip` directory. Build with `-o bin/flip` and use
 - Preserve the `market.db` cache versus `journal.db` operator-record boundary.
   Ownership follows that same line: personal rows carry a `user_id` and are
   reachable only through `journal.ForUser`; the market cache has no owner.
-- Run identity (`runs.run_id`) is an opaque database-allocated integer.
-  Ordering, `since` filters and grading windows read `created_at_ms`; never
-  add arithmetic that treats an id as a time.
+- Run identity (`runs.run_id`) is an opaque database-allocated integer; never
+  add arithmetic that treats an id as a time. See `docs/architecture.md` for
+  the full timestamp model.
 - Changes to CLI output, API shapes, or filter semantics require matching e2e
   coverage. Frozen numeric fixtures are contracts; regenerate them only from
   deliberately validated behavior.
