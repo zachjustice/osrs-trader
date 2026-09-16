@@ -1,0 +1,93 @@
+package panel_test
+
+import (
+	"database/sql"
+	"path/filepath"
+	"testing"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/experiment/panel"
+	"github.com/zachjustice/osrs-trader/internal/journal"
+)
+
+// seedIsolationAccount inserts one `users` row through a test-owned
+// connection to the journal file, bypassing the bootstrap write path (which
+// is exactly-once and cannot furnish the two Portfolios this test needs).
+func seedIsolationAccount(t *testing.T, journalPath string, userID auth.UserID, email string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", journalPath+"?_foreign_keys=on&_busy_timeout=5000")
+	if err != nil {
+		t.Fatalf("open journal file: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		 VALUES (?, ?, ?, ?, 'active', 'user', 1, 1)`, string(userID), email, email, email,
+	); err != nil {
+		t.Fatalf("seed account %s: %v", userID, err)
+	}
+}
+
+// TestLoadTicksIsolatesOverlappingAccounts proves that LoadTicks for one
+// Account never reads another Account's suggestions, even when both
+// journaled a recommendation for the exact same item at the exact same
+// tick. run_id is a global AUTOINCREMENT and cannot collide across
+// Accounts, so the coincidence worth exercising on purpose is the one that
+// genuinely can: two Accounts scoring the same item at the same instant.
+func TestLoadTicksIsolatesOverlappingAccounts(t *testing.T) {
+	const ourAccount = auth.UserID("11111111-1111-4111-8111-111111111111")
+	const otherAccount = auth.UserID("99999999-9999-4999-8999-999999999999")
+
+	journalPath := filepath.Join(t.TempDir(), "journal.db")
+	j, err := journal.Open(journalPath)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	defer j.Close()
+
+	seedIsolationAccount(t, journalPath, ourAccount, "ours@example.com")
+	seedIsolationAccount(t, journalPath, otherAccount, "theirs@example.com")
+
+	u, err := j.ForUser(ourAccount)
+	if err != nil {
+		t.Fatalf("ForUser(ours): %v", err)
+	}
+	u2, err := j.ForUser(otherAccount)
+	if err != nil {
+		t.Fatalf("ForUser(theirs): %v", err)
+	}
+
+	if _, err := u.RecordRun(journal.RunRecord{
+		CreatedAtMs: 1_000_000, Source: journal.SourceCLI, GitSHA: "ours", Semantics: 6,
+	}, []journal.Suggestion{
+		{ItemID: 42, Name: "ours", BuyPrice: 100, SellPrice: 110, Qty: 10, HorizonHours: 4},
+	}); err != nil {
+		t.Fatalf("record our run: %v", err)
+	}
+	// The other Account scores the SAME item at the SAME instant, plus an
+	// item we never touched -- a leak would either merge item 42's
+	// candidate or let item 43 leak into our tick's item set.
+	if _, err := u2.RecordRun(journal.RunRecord{
+		CreatedAtMs: 1_000_000, Source: journal.SourceCLI, GitSHA: "theirs", Semantics: 6,
+	}, []journal.Suggestion{
+		{ItemID: 42, Name: "theirs", BuyPrice: 999, SellPrice: 999, Qty: 999, HorizonHours: 4},
+		{ItemID: 43, Name: "theirs-only", BuyPrice: 1, SellPrice: 2, Qty: 1, HorizonHours: 4},
+	}); err != nil {
+		t.Fatalf("record their run: %v", err)
+	}
+
+	cfg := &config.Config{JournalPath: journalPath}
+	ticks, err := panel.LoadTicks(cfg, ourAccount, 6, 1, 8, 0)
+	if err != nil {
+		t.Fatalf("LoadTicks: %v", err)
+	}
+	if len(ticks) != 1 {
+		t.Fatalf("ticks = %d, want 1 (one tick at second 1000, ours alone)", len(ticks))
+	}
+	if len(ticks[0].ItemIDs) != 1 || ticks[0].ItemIDs[0] != 42 {
+		t.Fatalf("tick item ids = %v, want [42] -- not the other Account's item 43, and not a merged candidate set", ticks[0].ItemIDs)
+	}
+}

@@ -522,6 +522,86 @@ func TestRunDoesNotReconstructDiscardedObservedParents(t *testing.T) {
 	}
 }
 
+// TestRunIsolatesOverlappingOfferUUIDAcrossAccounts proves that Run for one
+// Account never reads another Account's offer, even when both journaled an
+// offer under the exact same client-supplied uuid. ge_offers' primary key
+// is (user_id, uuid) precisely so two Accounts can legitimately share a
+// uuid string; a query that forgot the user_id half of that key would
+// silently blend them.
+func TestRunIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
+	const otherAccount = auth.UserID("88888888-8888-4888-8888-888888888888")
+
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.DBPath = filepath.Join(dir, "market.db")
+	cfg.JournalPath = filepath.Join(dir, "journal.db")
+	marketStore, err := store.Open(cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := int64(1_700_001_600)
+	for i := 0; i < 12; i++ {
+		if _, err := marketStore.InsertWindow(base+int64(i)*store.BucketSeconds, map[int64]store.Row{
+			1: {AvgLowPrice: ptrI(90), LowPriceVolume: 10},
+		}); err != nil {
+			t.Fatalf("insert market window %d: %v", i, err)
+		}
+	}
+	if err := marketStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	j, owner := newOwnedJournal(t, cfg.JournalPath)
+	db, err := sql.Open("sqlite", cfg.JournalPath+"?_foreign_keys=on&_busy_timeout=5000")
+	if err != nil {
+		t.Fatalf("open journal file: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		 VALUES (?, 'other@example.com', 'other@example.com', 'Other', 'active', 'user', 1, 1)`, string(otherAccount),
+	); err != nil {
+		t.Fatalf("seed other account: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	other, err := j.ForUser(otherAccount)
+	if err != nil {
+		t.Fatalf("ForUser(other): %v", err)
+	}
+
+	postedMs := int64(1_700_001_600_000)
+	completedMs := postedMs + 10*60*1000
+	if _, err := owner.Offers().UpsertOffers([]journal.OfferRecord{{
+		UUID: "shared-uuid", ItemID: 1, ItemName: "Ours", IsBuy: true,
+		Price: 100, QtyFilled: 55, QtyTotal: 100, State: "COMPLETED",
+		PostedAtMs: &postedMs, CompletedAtMs: &completedMs,
+	}}, postedMs); err != nil {
+		t.Fatalf("seed our offer: %v", err)
+	}
+	// The SAME uuid, for a DIFFERENT Account, with a wildly different
+	// qty_filled: if this leaked into our cohort it would change both N and
+	// the discard/cohort counts below.
+	if _, err := other.Offers().UpsertOffers([]journal.OfferRecord{{
+		UUID: "shared-uuid", ItemID: 1, ItemName: "Theirs", IsBuy: true,
+		Price: 100, QtyFilled: 999, QtyTotal: 1000, State: "COMPLETED",
+		PostedAtMs: &postedMs, CompletedAtMs: &completedMs,
+	}}, postedMs); err != nil {
+		t.Fatalf("seed their offer: %v", err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := Run(&cfg, testOwnerID, 1, 1, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got.Buy.N != 1 || got.Buy.Cohorts.CompletedWithin != 1 {
+		t.Fatalf("buy cohort = N %d, counts %+v; want exactly our own offer, not the other Account's", got.Buy.N, got.Buy.Cohorts)
+	}
+}
+
 // -- sweepLeg / buildLegResult sanity ------------------------------------
 
 func TestSweepLegMAEAndBiasAtExactCapture(t *testing.T) {

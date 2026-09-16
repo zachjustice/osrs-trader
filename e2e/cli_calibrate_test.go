@@ -539,3 +539,96 @@ func absF(v float64) float64 {
 	}
 	return v
 }
+
+// -- explicit owner validation and cross-account isolation -----------------
+
+// TestCalibrateFillRequiresAnExplicitAccount pins the three ways of getting
+// --user wrong for `calibrate-fill`, mirroring TestRunRequiresAnExplicitAccount
+// (cli_run_owner_test.go): omitted, malformed, and naming an account that
+// does not exist all fail with a distinct message, before calibration reads
+// any personal offer.
+func TestCalibrateFillRequiresAnExplicitAccount(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "omitted", args: []string{"calibrate-fill"}, want: "--user is required"},
+		{name: "malformed", args: []string{"calibrate-fill", "--user", "not-an-account"}, want: "is not an account id"},
+		{name: "nonexistent", args: []string{"calibrate-fill", "--user", "11111111-2222-4333-8444-555555555555"}, want: "no account"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := harness.NewWorkdir(t)
+			w.WriteConfig(t, harness.Config{})
+			w.SeedDefaultOwner(t) // a real account exists; none of these name it
+
+			res := w.RunRaw(t, "", 0, tc.args...)
+			if res.ExitCode == 0 {
+				t.Fatalf("expected a nonzero exit, got 0\nstdout:\n%s", res.Stdout)
+			}
+			if !contains(res.Stderr, tc.want) {
+				t.Errorf("stderr = %q, want it to contain %q", res.Stderr, tc.want)
+			}
+			if !contains(res.Stderr, "flip accounts list") {
+				t.Errorf("stderr = %q, want it to point at `flip accounts list`", res.Stderr)
+			}
+		})
+	}
+}
+
+// TestCalibrateFillIsolatesOverlappingOfferUUIDAcrossAccounts proves that
+// calibrating one Account never reads another Account's offer, even when
+// both journaled an offer under the exact same client-supplied uuid.
+// ge_offers' primary key is (user_id, uuid) precisely so two Accounts can
+// legitimately share a uuid string; an analysis service that forgot the
+// user_id half of that key would silently blend them.
+func TestCalibrateFillIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
+	const otherAccount = "66666666-6666-4666-8666-666666666666"
+	base := calibrateBase
+	posted := base * 1000
+	completed := posted + 600_000 // 10 minutes later, well inside the 1h window
+
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+
+	// One clean buy offer's coverage: V=2000 in bucket 0 (all buckets
+	// present), qty_total 1000. At qty_filled 700 the zero-bias solution is
+	// the same 0.35 pinned by seedCalibrateFixture's own "clean" buy case
+	// (realized 0.7, R=V/qty_total=2).
+	w.SeedMarket(t, calibWindowRows(9001, base, 100, 200, map[int]int64{0: 2000}, nil))
+
+	// SeedOffers only auto-creates the DEFAULT owner; the other Account
+	// needs its own users row before a composite FK will accept its offer.
+	w.SeedUsers(t, []harness.User{{
+		UserID: otherAccount, Email: "other@example.com", DisplayName: "Other",
+		Status: "active", Role: "user", CreatedAtMs: 1, UpdatedAtMs: 1,
+	}})
+	w.SeedOffers(t, []harness.GEOffer{
+		{
+			UUID: "shared-uuid", ItemID: 9001, ItemName: "Ours", IsBuy: true, Price: 100,
+			QtyFilled: 700, QtyTotal: 1000, State: "COMPLETED",
+			PostedAtMs: &posted, CompletedAtMs: &completed,
+		},
+		// The same uuid, for a different Account, with a wildly different
+		// realized fraction (999/1000): if this leaked into our cohort, both
+		// N and the zero-bias rate below would move.
+		{
+			Owner: otherAccount, UUID: "shared-uuid", ItemID: 9001, ItemName: "Theirs", IsBuy: true, Price: 100,
+			QtyFilled: 999, QtyTotal: 1000, State: "COMPLETED",
+			PostedAtMs: &posted, CompletedAtMs: &completed,
+		},
+	})
+
+	res := w.MustRun(t, "", 0, "calibrate-fill", "--horizon", "1", "--json")
+	var out calibOutJSON
+	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+		t.Fatalf("calibrate-fill --json did not parse: %v\nstdout: %s", err, res.Stdout)
+	}
+	if out.Buy.N != 1 {
+		t.Fatalf("buy.n = %d, want 1 (the other Account's offer, sharing this uuid, must not be counted)", out.Buy.N)
+	}
+	if out.Buy.ExactZeroBias == nil || absF(*out.Buy.ExactZeroBias-0.35) > 0.0001 {
+		t.Fatalf("exact zero-bias rate = %v, want 0.35 from OUR offer's fill=.7 and V/qty=2 (a blended rate would be far higher)", out.Buy.ExactZeroBias)
+	}
+}

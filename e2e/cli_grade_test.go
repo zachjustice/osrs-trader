@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
@@ -43,15 +44,16 @@ func genGradeRows(itemID int, start, end int64, bid, ask int64, skipEvery int) [
 }
 
 type gradedRowJSON struct {
-	RunID          int64    `json:"run_id"`
-	CreatedAtMs    int64    `json:"created_at_ms"`
-	Item           string   `json:"item"`
-	ID             int      `json:"id"`
-	Status         string   `json:"status"`
-	RealizedHoldH  *float64 `json:"realized_hold_h"`
-	EProfit        float64  `json:"e_profit"`
-	RealizedProfit float64  `json:"realized_profit"`
-	Coverage       float64  `json:"coverage"`
+	RunID              int64    `json:"run_id"`
+	CreatedAtMs        int64    `json:"created_at_ms"`
+	ScoreGeneratedAtMs *int64   `json:"score_generated_at_ms"`
+	Item               string   `json:"item"`
+	ID                 int      `json:"id"`
+	Status             string   `json:"status"`
+	RealizedHoldH      *float64 `json:"realized_hold_h"`
+	EProfit            float64  `json:"e_profit"`
+	RealizedProfit     float64  `json:"realized_profit"`
+	Coverage           float64  `json:"coverage"`
 }
 
 type calibrationJSON struct {
@@ -137,8 +139,12 @@ func TestGradeStatuses(t *testing.T) {
 	// (~33% coverage), below grade_all's min_coverage=0.5 floor.
 	w.SeedMarket(t, genGradeRows(996, runTS, runTS+horizonS+sellWinS, 95, 115, 3))
 
+	// A non-null score_generated_at_ms, deliberately distinct from both
+	// run_id and created_at_ms, so the JSON round trip below can only pass
+	// by reading the run's own column, never one of the other two.
+	scoreGeneratedAtMs := runTS*1000 - 5000
 	w.SeedRuns(t, []harness.Run{
-		{RunID: runID, CreatedAtMs: runTS * 1000, GitSHA: "deadbeef", Semantics: 6,
+		{RunID: runID, CreatedAtMs: runTS * 1000, ScoreGeneratedAtMs: &scoreGeneratedAtMs, GitSHA: "deadbeef", Semantics: 6,
 			ConfigJSON: map[string]any{"available_gold": 50000000}},
 	})
 	mkSug := func(itemID int, name string) harness.Suggestion {
@@ -168,6 +174,23 @@ func TestGradeStatuses(t *testing.T) {
 	byID := map[int]gradedRowJSON{}
 	for _, r := range out.Rows {
 		byID[r.ID] = r
+	}
+
+	for _, id := range []int{999, 998, 997, 996} {
+		r, ok := byID[id]
+		if !ok {
+			continue
+		}
+		if r.RunID != runID {
+			t.Errorf("item %d: run_id = %d, want %d", id, r.RunID, runID)
+		}
+		if r.CreatedAtMs != runTS*1000 {
+			t.Errorf("item %d: created_at_ms = %d, want %d", id, r.CreatedAtMs, runTS*1000)
+		}
+		if r.ScoreGeneratedAtMs == nil || *r.ScoreGeneratedAtMs != scoreGeneratedAtMs {
+			t.Errorf("item %d: score_generated_at_ms = %v, want %d (its own run column, distinct from run_id and created_at_ms)",
+				id, r.ScoreGeneratedAtMs, scoreGeneratedAtMs)
+		}
 	}
 
 	if r, ok := byID[999]; !ok || r.Status != "filled" {
@@ -308,7 +331,7 @@ func TestGradeCalibrationStratifiedBySemantics(t *testing.T) {
 	}
 }
 
-// TestGradeCSVHeader: the --csv writer's 23 columns, exact names and order
+// TestGradeCSVHeader: the --csv writer's 24 columns, exact names and order
 // (cmd/flip/grade.go's `writeGradeCSV`) -- this is the machine contract
 // external tooling (and this e2e suite's own future consumers) can
 // rely on staying stable across the Go rewrite.
@@ -321,7 +344,8 @@ func TestGradeCSVHeader(t *testing.T) {
 	horizonS := int64(4 * 3600)
 	sellWinS := int64(36 * 3600)
 	w.SeedMarket(t, genGradeRows(993, runTS, runTS+horizonS+sellWinS, 95, 115, 0))
-	w.SeedRuns(t, []harness.Run{{RunID: runID, CreatedAtMs: runTS * 1000, GitSHA: "a", Semantics: 6, ConfigJSON: map[string]any{}}})
+	scoreGeneratedAtMs := runTS*1000 - 5000
+	w.SeedRuns(t, []harness.Run{{RunID: runID, CreatedAtMs: runTS * 1000, ScoreGeneratedAtMs: &scoreGeneratedAtMs, GitSHA: "a", Semantics: 6, ConfigJSON: map[string]any{}}})
 	sw := 36.0
 	w.SeedSuggestions(t, []harness.Suggestion{{
 		RunID: runID, ItemID: 993, Name: "CSV item", BuyPrice: 100, SellPrice: 110, Qty: 10,
@@ -345,9 +369,13 @@ func TestGradeCSVHeader(t *testing.T) {
 		// The tier a row was scored under. Rows from different tiers are
 		// different measurements; without this column a consumer cannot
 		// separate them and will silently pool them.
-		"tier_minutes"}
-	if len(header) != 23 {
-		t.Fatalf("expected 23 columns, got %d: %v", len(header), header)
+		"tier_minutes",
+		// The run's separate, nullable score-generation time -- distinct
+		// from both run_id (opaque identity) and created_at_ms (the run's
+		// event time).
+		"score_generated_at_ms"}
+	if len(header) != 24 {
+		t.Fatalf("expected 24 columns, got %d: %v", len(header), header)
 	}
 	for i, col := range want {
 		if header[i] != col {
@@ -364,6 +392,106 @@ func TestGradeCSVHeader(t *testing.T) {
 	}
 	if got := rows[0]["tier_minutes"]; got != "480" {
 		t.Errorf("tier_minutes: got %q, want \"480\" (horizon_hours=4 -> a 480m tier)", got)
+	}
+	if want := strconv.FormatInt(scoreGeneratedAtMs, 10); rows[0]["score_generated_at_ms"] != want {
+		t.Errorf("score_generated_at_ms: got %q, want %q (the run's own column, not run_id or created_at_ms)",
+			rows[0]["score_generated_at_ms"], want)
+	}
+}
+
+// -- explicit owner validation and cross-account isolation -----------------
+
+// TestGradeRequiresAnExplicitAccount pins the three ways of getting --user
+// wrong for `grade`, mirroring TestRunRequiresAnExplicitAccount
+// (cli_run_owner_test.go): omitted, malformed, and naming an account that
+// does not exist all fail with a distinct message, before grading reads any
+// personal row.
+func TestGradeRequiresAnExplicitAccount(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "omitted", args: []string{"grade"}, want: "--user is required"},
+		{name: "malformed", args: []string{"grade", "--user", "not-an-account"}, want: "is not an account id"},
+		{name: "nonexistent", args: []string{"grade", "--user", "11111111-2222-4333-8444-555555555555"}, want: "no account"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := harness.NewWorkdir(t)
+			w.WriteConfig(t, harness.Config{})
+			w.SeedDefaultOwner(t) // a real account exists; none of these name it
+
+			// RunRaw: the ordinary Run/MustRun helper supplies the very
+			// flag these cases are about (withDefaultOwner).
+			res := w.RunRaw(t, "", float64(gradeNow), tc.args...)
+			if res.ExitCode == 0 {
+				t.Fatalf("expected a nonzero exit, got 0\nstdout:\n%s", res.Stdout)
+			}
+			if !contains(res.Stderr, tc.want) {
+				t.Errorf("stderr = %q, want it to contain %q", res.Stderr, tc.want)
+			}
+			if !contains(res.Stderr, "flip accounts list") {
+				t.Errorf("stderr = %q, want it to point at `flip accounts list`", res.Stderr)
+			}
+			if res.Stdout != "" {
+				t.Errorf("stdout = %q, want nothing printed before an owner is validated", res.Stdout)
+			}
+		})
+	}
+}
+
+// TestGradeIsolatesOverlappingItemIDsAcrossAccounts proves that grading one
+// Account never reads another Account's suggestions, even when both
+// journaled a recommendation for the exact same item at the exact same
+// moment. run_id itself cannot collide across Accounts (an AUTOINCREMENT
+// primary key over the whole table), so the identifier that can genuinely
+// coincide -- and the one an analysis service must not blend on -- is the
+// item id.
+func TestGradeIsolatesOverlappingItemIDsAcrossAccounts(t *testing.T) {
+	const otherAccount = "33333333-3333-4333-8333-333333333333"
+	const itemID = 977
+
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+
+	runTS := gradeNow - 41*3600
+	horizonS := int64(4 * 3600)
+	sellWinS := int64(36 * 3600)
+	// Dense coverage that fills both legs for every price used below, so a
+	// difference in the graded outcome can only come from which account's
+	// suggestion for item 977 actually got read.
+	w.SeedMarket(t, genGradeRows(itemID, runTS, runTS+horizonS+sellWinS, 95, 115, 0))
+
+	w.SeedRuns(t, []harness.Run{
+		{RunID: 601, CreatedAtMs: runTS * 1000, GitSHA: "ours", Semantics: 6, ConfigJSON: map[string]any{}},
+		{Owner: otherAccount, RunID: 602, CreatedAtMs: runTS * 1000, GitSHA: "theirs", Semantics: 6, ConfigJSON: map[string]any{}},
+	})
+	sw := 36.0
+	w.SeedSuggestions(t, []harness.Suggestion{
+		{
+			RunID: 601, ItemID: itemID, Name: "Ours", BuyPrice: 100, SellPrice: 110, Qty: 10,
+			NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &sw,
+		},
+		// The other Account's row for the SAME item, at the SAME moment,
+		// with numbers deliberately different enough (qty, net_unit) that
+		// any blending would show up in realized_profit below.
+		{
+			Owner: otherAccount, RunID: 602, ItemID: itemID, Name: "Theirs", BuyPrice: 100, SellPrice: 110, Qty: 999,
+			NetUnit: 800, EProfit: 8000, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &sw,
+		},
+	})
+
+	res := w.MustRun(t, "", float64(gradeNow), "grade", "--json")
+	var out gradeJSONOut
+	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+		t.Fatalf("parse grade --json: %v\nstdout: %s", err, res.Stdout)
+	}
+	if len(out.Rows) != 1 {
+		t.Fatalf("graded %d rows for item %d shared by two Accounts, want exactly 1 (our own): %+v", len(out.Rows), itemID, out.Rows)
+	}
+	if out.Rows[0].RealizedProfit != 80 {
+		t.Errorf("realized_profit = %v, want 80 (our own net_unit(8)*qty(10)); got the other Account's numbers instead", out.Rows[0].RealizedProfit)
 	}
 }
 
