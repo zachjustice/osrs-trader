@@ -11,8 +11,16 @@ else.
 
 **Status**: the decision module and its tests are landed and run in
 `pr-ci.yml`'s `scripts` job. `.github/workflows/pr-reviewer.yml` and
-`pr-fixer.yml`, the JSON output schema, and the Codex prompts are not landed
-yet — this doc describes the design they implement.
+`pr-fixer.yml`, the JSON output schema
+(`.github/scripts/review-findings.schema.json`), and the Codex prompts
+(`.github/prompts/pr-review.md`, `.github/prompts/pr-fix.md`) are landed with
+merge authority disabled — `pr-reviewer.yml` comments "would merge here"
+instead of calling `gh pr merge` (`PR_AUTOMATION_MERGE_ENABLED: "false"`),
+per rollout step 3. The `needs-fix` label, the runner, and
+`PR_AUTOMATION_TOKEN` are still outstanding (rollout step 0), and the three
+dry runs plus enabling merge authority are rollout step 4 — none of that has
+executed against a real PR yet, so treat the workflow layer as unverified
+until those runs happen.
 
 ## State diagram
 

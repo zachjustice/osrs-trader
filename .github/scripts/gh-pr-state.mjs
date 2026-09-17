@@ -1,0 +1,161 @@
+// Gathers the `gh`-shaped state object that is the boundary described in
+// docs/agents/pr-workflow.md: this script's only job is turning `gh`/GraphQL
+// output into the plain object pr-automation.mjs's decideReview and
+// selectNextFix expect. No decision logic lives here - a thread's marker is
+// parsed, never interpreted, and the fail-safe (anything but an exact
+// `agent-fixable` marker counts as needing a human) lives in
+// pr-automation.mjs's classifyThreads, not in this file.
+import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const MARKER_RE = /<!--\s*pr-automation:\s*(agent-fixable model=(\S+) effort=(\S+)|needs-human)\s*-->/;
+const ATTEMPTS_RE = /<!--\s*pr-automation:\s*fixer-attempts:(\d+)\s*-->/;
+
+function gh(args) {
+  return execFileSync("gh", args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+}
+
+function ghJson(args) {
+  return JSON.parse(gh(args));
+}
+
+function parseMarker(body = "") {
+  const match = MARKER_RE.exec(body);
+  if (!match) return {};
+  if (match[1] === "needs-human") return { marker: "needs-human" };
+  return { marker: "agent-fixable", model: match[2], effort: match[3] };
+}
+
+// `gh pr checks --json` reports a `bucket` (pass|fail|pending|cancel|skipping),
+// which maps far more directly onto pr-automation.mjs's conclusion vocabulary
+// than the raw check-run `state` string does.
+const BUCKET_TO_CONCLUSION = {
+  pass: "success",
+  skipping: "skipped",
+  pending: null,
+  fail: "failure",
+  cancel: "failure",
+};
+
+function fetchChecks(prNumber) {
+  let checks;
+  try {
+    checks = ghJson(["pr", "checks", String(prNumber), "--json", "name,bucket"]);
+  } catch (err) {
+    // `gh pr checks` exits non-zero when checks are failing/pending, but
+    // still prints the JSON we asked for on stdout.
+    if (err.stdout) {
+      checks = JSON.parse(err.stdout);
+    } else {
+      throw err;
+    }
+  }
+  return checks.map((check) => ({
+    name: check.name,
+    conclusion: BUCKET_TO_CONCLUSION[check.bucket] ?? "failure",
+  }));
+}
+
+function fetchThreads(owner, repo, prNumber) {
+  const query = `
+    query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
+      repository(owner: $owner, name: $repo) {
+        pullRequest(number: $pr) {
+          reviewThreads(first: 100, after: $cursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              id
+              isResolved
+              comments(first: 1) {
+                nodes { body path line }
+              }
+            }
+          }
+        }
+      }
+    }
+  `;
+
+  const threads = [];
+  let cursor = null;
+  for (;;) {
+    const args = [
+      "api",
+      "graphql",
+      "-f",
+      `query=${query}`,
+      "-f",
+      `owner=${owner}`,
+      "-f",
+      `repo=${repo}`,
+      "-F",
+      `pr=${prNumber}`,
+    ];
+    if (cursor) args.push("-f", `cursor=${cursor}`);
+    const data = ghJson(args);
+    const page = data.repository.pullRequest.reviewThreads;
+    for (const node of page.nodes) {
+      const comment = node.comments.nodes[0] ?? {};
+      const { marker, model, effort } = parseMarker(comment.body);
+      threads.push({
+        id: node.id,
+        isResolved: node.isResolved,
+        marker,
+        model,
+        effort,
+        body: comment.body,
+        isInline: comment.path != null,
+      });
+    }
+    if (!page.pageInfo.hasNextPage) break;
+    cursor = page.pageInfo.endCursor;
+  }
+  return threads;
+}
+
+function fetchAttempts(comments) {
+  let attempts = 0;
+  for (const comment of comments) {
+    const match = ATTEMPTS_RE.exec(comment.body ?? "");
+    if (match) attempts = Math.max(attempts, Number(match[1]));
+  }
+  return attempts;
+}
+
+export function gatherState(prNumber, { owner, repo }) {
+  const pr = ghJson([
+    "pr",
+    "view",
+    String(prNumber),
+    "--json",
+    "isDraft,isCrossRepository,labels,comments",
+  ]);
+
+  return {
+    isDraft: pr.isDraft,
+    isFork: pr.isCrossRepository,
+    // Forks are the only push-ineligibility this script detects up front.
+    // A protected or foreign branch within the same repo is caught at
+    // runtime when the fixer's push is rejected, per docs/agents/pr-workflow.md.
+    canPush: true,
+    checks: fetchChecks(prNumber),
+    threads: fetchThreads(owner, repo, prNumber),
+    labels: pr.labels.map((label) => label.name),
+    attempts: fetchAttempts(pr.comments),
+  };
+}
+
+function main() {
+  const [, , prNumber, ownerRepo] = process.argv;
+  if (!prNumber || !ownerRepo) {
+    throw new Error("usage: node gh-pr-state.mjs <pr-number> <owner>/<repo>");
+  }
+  const [owner, repo] = ownerRepo.split("/");
+  const state = gatherState(prNumber, { owner, repo });
+  process.stdout.write(`${JSON.stringify(state, null, 2)}\n`);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main();
+}

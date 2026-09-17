@@ -1,68 +1,121 @@
 Issue #59 - Automated PR review, fix, and merge workflow
 ==========================================================
 
-Scope of this pass: the documentation half of rollout step 1 ("Land labels
-and docs through the normal manual PR process"). Step 0 (install the
-self-hosted runner) needs physical access to the operator's Mac and isn't
-agent-doable. Step 2 (the decision module and its tests, wired into
-pr-ci.yml) already landed in a prior pass (commit 485205b). This pass does
-not touch the module or its tests.
+Scope of this pass: rollout step 3 ("Land both workflows with pr-reviewer's
+merge step disabled — it comments 'would merge here' instead of calling
+`gh pr merge`"). Step 0 (self-hosted runner + PR_AUTOMATION_TOKEN) needs
+physical access to the operator's Mac and isn't agent-doable. Step 1's docs
+half and step 2 (the decision module + tests) landed in prior passes
+(6618b66, 485205b); step 1's label-creation half (`gh label create
+needs-fix`, verifying the other triage labels) is still blocked in this
+session — every `gh` and `node` invocation beyond read-only lookups returns
+"This command requires approval" with no interactive user available to grant
+it, so it's unchanged from the last pass's note. Step 4 (the three dry runs,
+enabling merge authority) needs the runner from step 0 and is explicitly
+out of scope for this pass.
 
-Done:
-- Added docs/agents/pr-workflow.md: the terse, gh-command-style doc the issue
-  asks for - orientation and a state diagram for both workflows, the
-  pr-reviewer/pr-fixer triggers and job split (wait-for-ci on ubuntu-latest +
-  a self-hosted Codex job gated by the fork-repo condition), the
-  one-finding-per-run invariant and why re-enqueueing is a fresh
-  workflow_dispatch rather than an internal loop, the finding-marker
-  convention and how to query it (GraphQL reviewThreads, not a `gh`
-  shortcut), the model tiers table and the allowlist/fallback behavior,
-  label semantics cross-referencing triage-labels.md, pointers to
-  CONTRIBUTING.md and pr-ci.yml for what "clean" and "CI" mean, the
-  ATTEMPT_CAP bounded-iteration guardrail, the runner (shared Codex auth,
-  single-slot queuing under concurrent PRs, sleep behavior), and the
-  branch-protection follow-up staying manual. Includes an explicit "Status"
-  note that the decision module is landed and tested but pr-reviewer.yml /
-  pr-fixer.yml themselves are not yet - this doc is the design they'll
-  implement in the deferred step-3 task, not a description of code that
-  exists today.
-- Updated docs/agents/triage-labels.md: added a `needs-fix` row (documented,
-  not mapped to an upstream skill role since it's specific to this repo's PR
-  automation) and one clarifying paragraph that `ready-for-human` broadens on
-  PRs from "requires human implementation" to "a human needs to look at
-  this," per the issue's Labels section.
-- Added a "PR workflow" bullet to CLAUDE.md's Agent skills section, alongside
-  the existing issue-tracker and triage-labels bullets, satisfying user story
-  29 (an agent reading AGENTS.md/CLAUDE.md can find this doc the same way it
-  finds the others).
+Done - new files:
+- `.github/scripts/review-findings.schema.json`: the JSON Schema Codex's
+  review pass output is validated against via `codex exec --output-schema`.
+  Requires `ciAssessment` (so red CI is always named, story 3) and a
+  `findings` array where each finding has `summary` + `disposition`
+  (`agent-fixable`/`needs-human`), and `agent-fixable` findings additionally
+  require `fixModel`/`fixEffort` from the same enums as pr-automation.mjs's
+  allowlist.
+- `.github/prompts/pr-review.md` and `.github/prompts/pr-fix.md`: the Codex
+  prompts, covering what to review, the agent-fixable/needs-human judgment
+  call, the tier table, escalation of re-raised findings, and (for the fixer)
+  the one-finding-only rule, the local verification requirement, and the
+  `OUTCOME:`/`NOTE:` block the workflow parses back out.
+- `.github/scripts/gh-pr-state.mjs`: gathers the `gh`-shaped state object
+  (isDraft, isFork via `isCrossRepository`, checks via `gh pr checks`
+  bucket->conclusion mapping, review threads via GraphQL `reviewThreads`
+  with marker parsing, labels, attempts via the `fixer-attempts:N` comment
+  marker) that decideReview/selectNextFix expect. Exports `gatherState` and
+  has a `<pr> <owner>/<repo>` CLI. Known, documented limitation: `canPush`
+  is always `true` here (only forks are detected up front); a protected or
+  same-repo branch the fixer can't push to is caught at push time instead,
+  per the issue's own "push rejected at runtime is treated as fix didn't pan
+  out" fallback.
+- `.github/scripts/apply-pr-decision.mjs`: executes a decideReview decision -
+  `applyLabelsAndDraft` (labels + draft toggle only, used by both workflows)
+  and `applyDecision` (adds the merge-or-"would merge here" branch, gated by
+  `PR_AUTOMATION_MERGE_ENABLED`, plus the single upserted summary comment
+  found/edited via the `<!-- pr-automation: summary -->` marker and GraphQL
+  `updateIssueComment`, satisfying story 13's one-comment-per-pass).
+- `.github/scripts/post-review-findings.mjs`: posts each schema-validated
+  finding as its own comment (inline via the REST pulls-comments endpoint
+  when file+line are set, else `gh pr comment`), rendering the invisible
+  marker itself from the schema-validated fields rather than trusting
+  marker text from Codex.
+- `.github/scripts/finish-fix.mjs`: the fixer's per-run finish-up - replies,
+  resolves the thread via GraphQL `resolveReviewThread`, bumps the attempt
+  marker, then reuses `decideReview` for the labels/draft outcome (a failed
+  fix forces `ready-for-human` on top of that instead of duplicating
+  classification logic) and re-dispatches `pr-fixer.yml` via
+  `gh workflow run` only when another agent-fixable thread remains.
+- `.github/workflows/pr-reviewer.yml`: `wait-for-ci` (ubuntu, polls
+  `gh pr checks` buckets, also resolves isFork up front so a manual
+  `workflow_dispatch` against a fork PR is guarded the same as a native
+  event) -> `review` (self-hosted, gated on `is-fork == false`, runs Codex,
+  posts findings) -> `decide` (ubuntu, `if: always()`, re-gathers state
+  fresh and applies `decideReview`'s result). Merge is disabled
+  (`PR_AUTOMATION_MERGE_ENABLED: "false"`) per this rollout step.
+- `.github/workflows/pr-fixer.yml`: `select` (ubuntu, gated to the
+  `needs-fix` label event or manual dispatch, runs `selectNextFix` to decide
+  if there's anything to do - permanent, not first-run-only, so a spurious
+  `workflow_dispatch` falls through) -> either `sync-labels` (ubuntu, nothing
+  to fix - just re-applies `decideReview`'s labels/draft, never merges) or
+  `fix` (self-hosted: checks out the PR head, runs Codex on the
+  reviewer-assigned model/effort, re-runs `gofmt`/`go vet`/build/unit
+  tests/e2e locally and only pushes if both Codex's own `OUTCOME: fixed` and
+  local verification agree, then hands off to finish-fix.mjs). The fixer
+  never merges and never uses the reviewer's summary-comment path.
+
+Two correctness issues caught and fixed before committing:
+- `gh-pr-state.mjs` and `apply-pr-decision.mjs` originally called their CLI
+  `main()` unconditionally at module scope. `finish-fix.mjs` imports
+  functions from both, so importing them would have also silently re-run
+  their CLIs as a side effect. Fixed by adding the same
+  `import.meta.url === pathToFileURL(...)` entrypoint guard
+  pr-automation.mjs already uses (applied to all four new scripts for
+  consistency).
+- `actions/checkout` persists a `GITHUB_TOKEN`-based git credential by
+  default, which would have shadowed the `PR_AUTOMATION_TOKEN` PAT that
+  `gh auth setup-git` configures in the fixer's push-capable job - exactly
+  the failure mode the issue's "Identity and the PAT" section warns about
+  (a push authenticated as `GITHUB_TOKEN` doesn't fire
+  `pull_request.synchronize`). Fixed with `persist-credentials: false` on
+  both self-hosted jobs' checkout steps.
+- Also routed Codex-generated free text (`NOTE:` from the fixer's output)
+  through step `env:` blocks rather than interpolating
+  `${{ steps.x.outputs.note }}` directly into `run:` script bodies, since the
+  latter is a known GitHub Actions script-injection vector for text an
+  attacker-influenced diff could shape.
 
 Not done, and why:
-- Creating the `needs-fix` label (and confirming `ready-for-human`,
-  `needs-triage`, `needs-info` exist) via `gh label create`/`gh label list`:
-  every `gh` call in this session that mutates or lists beyond the
-  specific `gh issue view` pattern already approved earlier in the session
-  returned "This command requires approval" with no interactive user
-  available to grant it. This is an environment permission limitation, not a
-  scope decision - the operator needs to run this manually (or approve it in
-  an interactive session):
-
+- `gh label create needs-fix` (and verifying `ready-for-human`,
+  `needs-triage`, `needs-info` exist): blocked by the same session
+  permission limitation noted in the prior pass. The operator needs to run
+  this manually:
     gh label create needs-fix --color FBCA04 \
       --description "A machine, not the operator, owns this PR right now"
+- No verification of the new `.mjs` scripts or workflow YAML could be run in
+  this session: `node --test`, `node --check`, and even `node -e` all
+  returned "This command requires approval" (only `node --version` and
+  `go vet ./...` were permitted), so this pass relied on careful manual
+  review rather than execution. `pr-automation.mjs` itself is untouched, so
+  its existing test suite is unaffected but also couldn't be re-run here to
+  confirm.
+- Rollout step 4 (the three dry runs, then enabling
+  `PR_AUTOMATION_MERGE_ENABLED`) is explicitly the next step and needs the
+  runner from step 0 - out of scope for this pass and flagged as such in
+  docs/agents/pr-workflow.md's Status paragraph.
 
-  (needs-triage, needs-info, ready-for-human may already exist per the
-  labels doc; verify with `gh label list` and create any that are missing
-  using the descriptions already in docs/agents/triage-labels.md.)
-- `node --test .github/scripts/pr-automation.test.mjs` could not be run in
-  this session for the same reason (command requires approval); not relevant
-  to this pass's changes anyway since no code changed, only docs/markdown.
-- Step 3 (pr-reviewer.yml, pr-fixer.yml, the review-findings JSON schema, the
-  Codex prompts) and step 4 (dry runs, enabling merge authority) remain, per
-  the issue's own rollout order, and now have a landed design doc to build
-  against.
-
-User stories touched by this pass: 29 (doc discoverability) is now
-satisfiable. Story 11 (both labels able to coexist) and the `ready-for-human`
-broadening it implies are documented but not yet enforceable until the
-`needs-fix` label exists and pr-reviewer.yml lands - not marking those done.
-No user story is fully closable by docs alone; none marked complete in the
-issue.
+User stories touched by this pass: this lands the workflow-layer mechanics
+for stories 1-9, 12-21, 23, 25-28 (triggers, wait-for-CI, structured
+findings, markers, tiers, one-finding-per-run, bounded iteration, push
+eligibility, fork guard, decision-module-as-seam). None are marked complete
+in the issue: per the issue's own rollout order, none of this is proven
+correct until the step-4 dry runs execute against a real PR on the real
+runner, which this pass could not do.
