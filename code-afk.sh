@@ -101,7 +101,7 @@ If there is no actionable task left, output <promise>STOP</promise>.
 If you are blocked and cannot safely unblock yourself, state the blocker, then output <promise>STOP</promise>."
 
 run_claude() {
-  local args=(--permission-mode acceptEdits)
+  local args=(--permission-mode auto)
   [[ -n "$MODEL" ]] && args+=(--model "$MODEL")
   [[ -n "$EFFORT" ]] && args+=(--effort "$EFFORT")
   claude "${args[@]}" -p "$TASK_PROMPT"
