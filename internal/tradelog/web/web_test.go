@@ -891,15 +891,6 @@ func TestOverrides(t *testing.T) {
 }
 
 // -- quote with nil Hooks ---------------------------------------------------
-//
-// The two shapes of GET /api/recommendations with nothing to serve are
-// covered separately, because they are different conditions with different
-// answers: TestRecommendationsWithoutHooksIs503 is "no pipeline at all"
-// (recommendations.go checks s.hooks == nil before ever touching the cached
-// liveShortlistState), and TestRecommendationsBeforeTheFirstTick is "a
-// pipeline that has not run yet", which is a 200 with an empty item list.
-// Only the second one happens against a real binary: cmd/flip always builds
-// a real cliHooks -- see the package doc comment.
 
 func TestQuote503WithoutHooks(t *testing.T) {
 	s := newTestServer(t, nil, nil)
@@ -1131,14 +1122,11 @@ func TestQuoteRejectedItemStillPriced(t *testing.T) {
 
 // TestRunPipelineTickAndRefreshLiveBudget pins RunPipelineTick's publish and
 // refreshLiveBudget's later re-fit of the SAME cached state
-// (Server.liveShortlist) -- read directly here (this is an in-package,
-// white-box test) since nothing outside this package observes that cache's
-// Items/RemainingGold fields anymore: /api/recommendations (the only
-// surviving HTTP window onto any of this) recomputes items/remaining_gold
-// fresh per request from the CALLER's own gold and only ever reuses the
-// cache's RunID/GeneratedAt (see handleRecommendations's doc comment).
-// refreshLiveBudget itself is triggered here by calling it directly, the
-// same way an offer push (POST /api/offers) or import would in production.
+// (Server.liveShortlists) -- read directly here (this is an in-package,
+// white-box test), since no HTTP route currently exposes it (see
+// policy.go: every route that would is denied). refreshLiveBudget itself is
+// triggered here by calling it directly, the same way an offer push
+// (POST /api/offers) or import would in production.
 func TestRunPipelineTickAndRefreshLiveBudget(t *testing.T) {
 	ev := makeEval(561, "Nature rune", 18000, 145, 149, 100)
 	hooks := &fakeHooks{
@@ -1184,13 +1172,11 @@ func TestRunPipelineTickAndRefreshLiveBudget(t *testing.T) {
 }
 
 // cachedShortlistItemIDs reads the item ids RunPipelineTick/refreshLiveBudget
-// last published to the internal Server.liveShortlist cache. White-box (same
-// package) on purpose: nothing outside this package can observe that cache
-// directly anymore -- /api/recommendations recomputes its own items fresh
-// per request from s.liveShortlistPicks instead of reading this cache (see
-// handleRecommendations's doc comment) -- but the ordering guard this cache
-// exists to protect (see TestRefreshLiveBudgetCannotPublishOverANewerTick)
-// is still worth pinning directly.
+// last published to the internal Server.liveShortlists cache. White-box
+// (same package) on purpose: no HTTP route currently exposes this cache
+// (see policy.go), but the ordering guard it exists to protect (see
+// TestRefreshLiveBudgetCannotPublishOverANewerTick) is still worth pinning
+// directly.
 func cachedShortlistItemIDs(s *Server) []int64 {
 	s.mu.Lock()
 	items := s.defaultShortlist().Items
