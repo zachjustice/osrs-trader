@@ -81,30 +81,24 @@ PLAN_SOURCE="${POSITIONAL[1]:-$ROOT_DIR/plans}"
   exit 1
 }
 
-if [[ -d "$PLAN_SOURCE" ]]; then
-  PLAN_SOURCE="$(cd "$PLAN_SOURCE" && pwd)"
-elif [[ -f "$PLAN_SOURCE" ]]; then
-  PLAN_SOURCE="$(cd "$(dirname "$PLAN_SOURCE")" && pwd)/$(basename "$PLAN_SOURCE")"
-else
-  echo "Error: plan source does not exist: $PLAN_SOURCE" >&2
-  exit 1
-fi
-
 command -v "$TOOL" >/dev/null 2>&1 || {
   echo "Error: $TOOL is not installed or is not on PATH." >&2
   exit 1
 }
 
-TASK_PROMPT="Read AGENTS.md, docs/model.md, and the relevant ADRs before making changes. The task source is: $PLAN_SOURCE
+TASK_PROMPT="/implement $PLAN_SOURCE
 
-1. Inspect the selected plan source. Treat plans/*-log.md as a progress log.
-2. Choose the highest-priority task described by the selected plan source and implement only that one task. Do not work outside its stated scope.
-3. Preserve unrelated work already in the working tree. Follow the repository's testing and documentation conventions, and run the relevant verification.
-4. Update the selected plan's status or its existing companion *-log.md with the decision and verification evidence.
+1. Treat progress.txt as a progress log.
+2. Choose the highest-priority task described by the issue and implement only that one task. Do not work outside its stated scope.
+3. Follow the repository's testing and documentation conventions, and run the relevant verification.
+4. Mark user stories and acceptance criteria as complete if and only if they are finished.
 5. Commit only the changes for this one completed task.
+6. Provide a simple, concise summary of the work that was completed in progress.txt
 
-If there is no actionable task left in the selected plan source, output <promise>STOP</promise>.
-If you are blocked and cannot safely unblock yourself, state the blocker in the relevant plan or its existing companion log, then output <promise>STOP</promise>."
+NOTE: /implement requires a code-review, however code review will be ran at the completion of the issue and you DO NOT NEED TO RUN CODE REVIEW.
+
+If there is no actionable task left, output <promise>STOP</promise>.
+If you are blocked and cannot safely unblock yourself, state the blocker, then output <promise>STOP</promise>."
 
 run_claude() {
   local args=(--permission-mode acceptEdits)
