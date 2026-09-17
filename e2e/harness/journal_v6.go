@@ -186,9 +186,35 @@ func SeedV6Journal(t *testing.T, path string) {
 // verification is unrelated to owning the historical Portfolio.
 func SeedV7Journal(t *testing.T, path string) {
 	t.Helper()
-	SeedV6Journal(t, path)
+	SeedV7JournalWithoutAccount(t, path)
 	db := OpenJournalDBAsIs(t, path)
-	const identitySchema = `
+	if _, err := db.Exec(`
+INSERT INTO users (user_id, email, email_key, display_name, status, role,
+    email_verified_at_ms, created_at_ms, updated_at_ms)
+VALUES (?, 'operator@example.com', 'operator@example.com', 'Operator',
+    'pending', 'admin', NULL, 1749990000000, 1749990000000);
+INSERT INTO password_credentials (user_id, password_hash, changed_at_ms)
+VALUES (?, 'argon2id-redacted-fixture', 1749990000000);
+INSERT INTO security_events (event_id, occurred_at_ms, actor_user_id,
+    subject_user_id, event_type, outcome, request_id, metadata_json)
+VALUES ('event-bootstrap', 1749990000000, ?, ?, 'bootstrap', 'success', NULL, '{}');
+INSERT INTO bootstrap_state (singleton, completed_at_ms, initial_owner_id)
+VALUES (1, 1749990000000, ?);
+PRAGMA user_version = 7;`, V7OwnerID, V7OwnerID, V7OwnerID, V7OwnerID, V7OwnerID); err != nil {
+		t.Fatalf("seed v7 identity rows: %v", err)
+	}
+}
+
+// v7IdentitySchema is the Account identity foundation exactly as schema
+// version 7 left it. Its twin is internal/journal's identitySchema, and the
+// two are deliberately written independently -- a fixture that imported the
+// product's own constant could not notice the product changing it.
+//
+// TestConvertedJournalIsAnOrdinaryOwnedJournal is what keeps the two honest:
+// a conversion carries these tables through unchanged, so if this fixture
+// has drifted from what the identity feature now writes, the converted
+// journal stops matching a freshly created one and that test says so.
+const v7IdentitySchema = `
 CREATE TABLE users (
     user_id TEXT NOT NULL PRIMARY KEY,
     email TEXT NOT NULL,
@@ -221,23 +247,110 @@ CREATE TABLE bootstrap_state (
     completed_at_ms INTEGER NOT NULL,
     initial_owner_id TEXT REFERENCES users(user_id) ON DELETE SET NULL
 );`
-	if _, err := db.Exec(identitySchema); err != nil {
+
+// V7IdentityTables are the four Account identity tables schema version 7
+// added, in the order a writer has to fill them: every one after the first
+// references `users`.
+var V7IdentityTables = []string{
+	"users",
+	"password_credentials",
+	"security_events",
+	"bootstrap_state",
+}
+
+// SeedV7JournalWithAccount writes the same conversion source SeedV7Journal
+// does, except that its Account is transplanted from identitySource -- a
+// journal some other writer produced -- rather than hand-written here.
+//
+// It exists for the one question a hand-written fixture cannot answer. The
+// Account identity feature and the ownership conversion were built
+// separately: one writes the identity tables, the other reads them, carries
+// them through unchanged, and hands the result to every ordinary command.
+// A fixture that spells the identity rows itself tests the conversion
+// against the harness's belief about identity, which is exactly the belief
+// an integration gate is supposed to stop trusting. Passing a journal that
+// `flip accounts bootstrap` actually created makes the real Account -- its
+// generated identifier, its Argon2id credential, its security event, its
+// bootstrap marker -- the thing that has to survive.
+//
+// The transplant is by column name against the source's own column list, so
+// a column the identity feature adds arrives here automatically; if the two
+// schemas have diverged in a way that makes the copy impossible, the insert
+// fails and names the column rather than quietly seeding less.
+//
+// Returns the transplanted Account's id, for passing to --user.
+func SeedV7JournalWithAccount(t *testing.T, path string, identitySource *sql.DB) string {
+	t.Helper()
+	SeedV7JournalWithoutAccount(t, path)
+	target := OpenJournalDBAsIs(t, path)
+	if _, err := target.Exec("PRAGMA foreign_keys = ON"); err != nil {
+		t.Fatalf("enable foreign keys on the transplant target: %v", err)
+	}
+	for _, table := range V7IdentityTables {
+		columns := tableColumns(t, identitySource, table)
+		quoted := make([]string, len(columns))
+		marks := make([]string, len(columns))
+		for i, c := range columns {
+			quoted[i] = `"` + strings.ReplaceAll(c, `"`, `""`) + `"`
+			marks[i] = "?"
+		}
+		rows, err := identitySource.Query(
+			`SELECT ` + strings.Join(quoted, ", ") + ` FROM "` + table + `"`)
+		if err != nil {
+			t.Fatalf("read %s from the identity source: %v", table, err)
+		}
+		var batch [][]any
+		for rows.Next() {
+			values := make([]any, len(columns))
+			dest := make([]any, len(columns))
+			for i := range values {
+				dest[i] = &values[i]
+			}
+			if err := rows.Scan(dest...); err != nil {
+				rows.Close()
+				t.Fatalf("scan %s from the identity source: %v", table, err)
+			}
+			batch = append(batch, values)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			t.Fatalf("iterate %s from the identity source: %v", table, err)
+		}
+		rows.Close()
+		if table == "users" && len(batch) != 1 {
+			t.Fatalf("identity source holds %d Accounts, want exactly the one bootstrap creates", len(batch))
+		}
+		insert := `INSERT INTO "` + table + `" (` + strings.Join(quoted, ", ") +
+			`) VALUES (` + strings.Join(marks, ", ") + `)`
+		for _, values := range batch {
+			if _, err := target.Exec(insert, values...); err != nil {
+				t.Fatalf("transplant %s row into the version-7 source: %v", table, err)
+			}
+		}
+	}
+	var userID string
+	if err := target.QueryRow(`SELECT user_id FROM users`).Scan(&userID); err != nil {
+		t.Fatalf("read the transplanted Account id: %v", err)
+	}
+	if _, err := target.Exec("PRAGMA user_version = 7"); err != nil {
+		t.Fatalf("stamp v7 user_version: %v", err)
+	}
+	return userID
+}
+
+// SeedV7JournalWithoutAccount writes the version-6 personal tables plus the
+// version-7 identity TABLES with no rows in them, for a caller that supplies
+// its own Account (SeedV7JournalWithAccount) or is testing what happens when
+// the selected one is absent.
+func SeedV7JournalWithoutAccount(t *testing.T, path string) {
+	t.Helper()
+	SeedV6Journal(t, path)
+	db := OpenJournalDBAsIs(t, path)
+	if _, err := db.Exec(v7IdentitySchema); err != nil {
 		t.Fatalf("apply v7 identity schema: %v", err)
 	}
-	if _, err := db.Exec(`
-INSERT INTO users (user_id, email, email_key, display_name, status, role,
-    email_verified_at_ms, created_at_ms, updated_at_ms)
-VALUES (?, 'operator@example.com', 'operator@example.com', 'Operator',
-    'pending', 'admin', NULL, 1749990000000, 1749990000000);
-INSERT INTO password_credentials (user_id, password_hash, changed_at_ms)
-VALUES (?, 'argon2id-redacted-fixture', 1749990000000);
-INSERT INTO security_events (event_id, occurred_at_ms, actor_user_id,
-    subject_user_id, event_type, outcome, request_id, metadata_json)
-VALUES ('event-bootstrap', 1749990000000, ?, ?, 'bootstrap', 'success', NULL, '{}');
-INSERT INTO bootstrap_state (singleton, completed_at_ms, initial_owner_id)
-VALUES (1, 1749990000000, ?);
-PRAGMA user_version = 7;`, V7OwnerID, V7OwnerID, V7OwnerID, V7OwnerID, V7OwnerID); err != nil {
-		t.Fatalf("seed v7 identity rows: %v", err)
+	if _, err := db.Exec("PRAGMA user_version = 7"); err != nil {
+		t.Fatalf("stamp v7 user_version: %v", err)
 	}
 }
 

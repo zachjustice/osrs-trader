@@ -35,6 +35,17 @@ const (
 func seedConversionSource(t *testing.T, w *harness.Workdir) {
 	t.Helper()
 	harness.SeedV7Journal(t, w.JournalPath())
+	seedConversionExtras(t, w)
+}
+
+// seedConversionExtras adds the two cases the shared version-7 fixture does
+// not carry to whatever version-7 journal already exists at w's journal
+// path. It is separate from seedConversionSource so the integration
+// rehearsal can put the same personal record under an Account that `flip
+// accounts bootstrap` created rather than under the fixture's hand-written
+// one (see harness.SeedV7JournalWithAccount).
+func seedConversionExtras(t *testing.T, w *harness.Workdir) {
+	t.Helper()
 	db := harness.OpenJournalDBAsIs(t, w.JournalPath())
 	for index, hours := range []float64{0.25, 0.5} {
 		runID := migrationTierGroupRunID + int64(index)

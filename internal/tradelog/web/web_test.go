@@ -973,12 +973,14 @@ func TestOverrides(t *testing.T) {
 
 // -- quote with nil Hooks ---------------------------------------------------
 //
-// The pre-tick/nil-Hooks shape of GET /api/recommendations itself is
-// covered by TestRecommendationsWithoutHooksIs503 (recommendations.go
-// checks s.hooks == nil before ever touching the cached liveShortlistState)
-// and TestRecommendationsBeforeFirstTick's e2e-level counterpart
-// (nil Hooks never happens against a real `flip web` binary, since cmd/flip
-// always builds a real cliHooks -- see the package doc comment).
+// The two shapes of GET /api/recommendations with nothing to serve are
+// covered separately, because they are different conditions with different
+// answers: TestRecommendationsWithoutHooksIs503 is "no pipeline at all"
+// (recommendations.go checks s.hooks == nil before ever touching the cached
+// liveShortlistState), and TestRecommendationsBeforeTheFirstTick is "a
+// pipeline that has not run yet", which is a 200 with an empty item list.
+// Only the second one happens against a real binary: cmd/flip always builds
+// a real cliHooks -- see the package doc comment.
 
 func TestQuote503WithoutHooks(t *testing.T) {
 	s := newTestServer(t, nil, nil)
@@ -1448,6 +1450,57 @@ func TestRecommendationsWithoutHooksIs503(t *testing.T) {
 	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/recommendations?gold=1000", nil))
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503, body=%s", rr.Code, rr.Body.String())
+	}
+}
+
+// TestRecommendationsBeforeTheFirstTick pins what a caller gets in the
+// window between the server being ready to answer and the scheduler having
+// anything to answer with.
+//
+// It is a real window, not a contrived one: the first pipeline tick pays for
+// a wiki fetch and a full evaluate() pass, and a plugin that polls on its own
+// cadence will hit /api/recommendations before that finishes. The shape has
+// to be an empty, well-formed answer -- `items: []`, and a null run_id and
+// generated_at saying "allocated from no scored set" -- because every
+// alternative is worse. An error would make a caller retry-loop through
+// normal startup; a non-null run_id over an empty item list would claim
+// scores that do not exist; and `items: null` would make a caller that
+// iterates the array crash on the one response it is guaranteed to see.
+//
+// The hooks here are real, so this is not the nil-Hooks 503 path (see
+// TestRecommendationsWithoutHooksIs503): the pipeline exists, it simply has
+// not run yet. That distinction is the whole case. It moved to this seam
+// when `flip web` stopped starting; the suite that used to hold it raced a
+// real HTTP request against a deliberately stalled first tick, which is not
+// something a handler test needs to reproduce to pin the shape.
+func TestRecommendationsBeforeTheFirstTick(t *testing.T) {
+	ev := makeEval(561, "Nature rune", 18000, 145, 149, 100)
+	hooks := &fakeHooks{
+		remainingGold:  50_000_000,
+		remainingSlots: 8,
+		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
+		pipelineEvals:  []evaluate.Evaluation{ev},
+		pipelinePicks:  []evaluate.Pick{{Eval: ev, Quote: *ev.Best}},
+	}
+	cfg := config.Default()
+	s := newTestServer(t, hooks, &cfg)
+	// Deliberately no RunPipelineTick.
+
+	got := getRecommendations(t, s, "?gold=1000000")
+	if got["run_id"] != nil {
+		t.Errorf("run_id = %v, want null before the first scheduler tick -- "+
+			"a response allocated from no scored set must not name one", got["run_id"])
+	}
+	if got["generated_at"] != nil {
+		t.Errorf("generated_at = %v, want null before the first scheduler tick", got["generated_at"])
+	}
+	items, ok := got["items"].([]any)
+	if !ok {
+		t.Fatalf("items = %v, want an empty array and never null: a caller that ranges "+
+			"over it must survive the one response every startup produces", got["items"])
+	}
+	if len(items) != 0 {
+		t.Errorf("items = %v, want empty: nothing has been scored yet", items)
 	}
 }
 
