@@ -185,11 +185,14 @@ func (w *Workdir) RunStdin(t *testing.T, stdin []byte, apiBase string, now float
 // Market-only commands (collect, backtest, explain) are absent on purpose:
 // the market cache has no owner, and adding one to those commands would be
 // inventing a requirement the product does not have.
+//
+// `web` is absent for a third reason: it serves no personal record because
+// it refuses to start at all (see cli_web_test.go), so it has no owner to
+// take and appending one here would hide that from every test that runs it.
 var ownerScopedCommands = map[string]bool{
 	"run":            true,
 	"grade":          true,
 	"calibrate-fill": true,
-	"web":            true,
 }
 
 // withDefaultOwner appends `--user DefaultOwnerID` to an owner-scoped

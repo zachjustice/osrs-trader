@@ -674,6 +674,7 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "run_id": {
+                    "description": "RunID is the opaque run identity the shortlist response carried, echoed\nback unchanged. It is a database-allocated integer with no time\nmeaning; never derive a timestamp from it.",
                     "type": "integer"
                 },
                 "sell": {
@@ -1136,6 +1137,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "generated_at": {
+                    "description": "GeneratedAt is when the scores in items were computed, in Unix\nseconds. It is the only staleness signal on this response.",
                     "type": "number"
                 },
                 "items": {
@@ -1154,6 +1156,7 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "run_id": {
+                    "description": "RunID is opaque identity: the integer the database allocated for the\n` + "`" + `runs` + "`" + ` row these scores were journaled under. It carries no time\nmeaning and must never be read as one -- generated_at is the time.",
                     "type": "integer"
                 }
             }
@@ -1258,8 +1261,8 @@ var SwaggerInfo = &swag.Spec{
 	Host:             "",
 	BasePath:         "/",
 	Schemes:          []string{},
-	Title:            "flip web API",
-	Description:      "JSON API served by `flip web` (internal/tradelog/web), backing the trade-log SPA and the RuneLite plugin's recommendation polling. Reads/writes data/journal.db; GET /api/recommendations and GET /api/quote/{item_id} additionally drive the live evaluate() pipeline via internal/evaluate.",
+	Title:            "flip trade-log API",
+	Description:      "JSON API of internal/tradelog/web, backing the trade-log SPA and the RuneLite plugin's recommendation polling. Reads/writes data/journal.db; GET /api/recommendations and GET /api/quote/{item_id} additionally drive the live evaluate() pipeline via internal/evaluate. NOT CURRENTLY SERVED: every route below is one Account's Portfolio, and `flip web` refuses to start until browser authentication can establish whose request a call is (see internal/tradelog/web.ErrAuthenticationRequired). This specification is the contract those routes are written and tested against, not a description of a reachable endpoint.",
 	InfoInstanceName: "swagger",
 	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",

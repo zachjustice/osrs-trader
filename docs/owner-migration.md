@@ -13,8 +13,8 @@ flip accounts migrate-owner --user <id> --backup <path> --dry-run   # preview
 flip accounts migrate-owner --user <id> --backup <path>             # convert
 ```
 
-Nothing upgrades a version-7 journal on its own. Starting `flip web` or
-running `flip run` against one changes nothing about it.
+Nothing upgrades a version-7 journal on its own. Running `flip run` or any
+other command against one changes nothing about it.
 
 ## What the conversion does
 
@@ -61,13 +61,13 @@ The conversion takes exclusive access to the journal file and holds it from
 the backup through the commit, so nothing can change the source between the
 snapshot and the conversion that describes it.
 
-Stop everything that opens the journal first — any `flip web` server, any
-other `flip` command, any editor or SQLite shell you left open. If something
-still holds the file, the conversion refuses it:
+Stop everything that opens the journal first — any `flip` command, any editor
+or SQLite shell you left open, any server an older build left running. If
+something still holds the file, the conversion refuses it:
 
 ```
 owner migration: another process is using this journal; stop every `flip`
-command and `flip web` server against it and rerun (nothing was changed)
+command and any other process holding it, then rerun (nothing was changed)
 ```
 
 Choose a destination for the recovery artifacts in a directory you own that is

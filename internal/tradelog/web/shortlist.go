@@ -54,6 +54,19 @@ type Hooks interface {
 	// server-owned journal pool already scoped to the Account being served;
 	// implementations must borrow, not close, it, and must not reach past
 	// it for another owner's Portfolio.
+	//
+	// A server calls this on every /api/quote poll, every offer push, and
+	// every manual Refresh, so a naive implementation re-reads trades.json
+	// and re-upserts every row it holds on each one: a read-shaped endpoint
+	// the plugin polls on a timer becomes a whole-table write against the
+	// operator's irreplaceable journal.db. The implementation this package
+	// used to be given gated that on the plugin files' (mtime, size), which
+	// is cheap because a file the plugin has not rewritten is the
+	// overwhelmingly common case. It was deleted along with the rest of the
+	// unauthenticated server's wiring; whoever implements this for an
+	// authenticated server needs the gate back. cmd/flip's own one-shot
+	// `flip run --live` deliberately has none -- it has no earlier import in
+	// the process to trust.
 	LiveRemaining(ctx context.Context, u *journal.UserJournal) (remainingGold int64, remainingSlots int, summary LiveRemainingSummary, err error)
 
 	// EvaluateItem resolves an item by name-or-id query string and runs
@@ -151,7 +164,12 @@ type shortlistItem struct {
 // always a non-nil (possibly empty) slice so a caller never sees a JSON
 // null there.
 type liveShortlistState struct {
-	RunID          *int64          `json:"run_id"`
+	// RunID is opaque identity: the integer the database allocated for the
+	// `runs` row these scores were journaled under. It carries no time
+	// meaning and must never be read as one -- generated_at is the time.
+	RunID *int64 `json:"run_id"`
+	// GeneratedAt is when the scores in items were computed, in Unix
+	// seconds. It is the only staleness signal on this response.
 	GeneratedAt    *float64        `json:"generated_at"`
 	Items          []shortlistItem `json:"items"`
 	RemainingGold  *int64          `json:"remaining_gold"`

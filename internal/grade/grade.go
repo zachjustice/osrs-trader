@@ -44,9 +44,10 @@
 // trade-horizon TIER a suggestion was scored under. A 30-minute round trip
 // and an 8-hour round trip are asking the market different questions, and
 // their fill rates are different measurements — pooling them yields a
-// number that describes no tier. Since the web scheduler journals one runs
-// row per configured tier on every tick, journal.db holds four tiers
-// interleaved in time, so this is not a hypothetical. Grouping is therefore
+// number that describes no tier. A scheduler tick journals one runs row per
+// configured tier, so a journal that has served a running web app holds four
+// tiers interleaved in time; this is history in the operator's own database,
+// not a hypothetical. Grouping is therefore
 // by the (semantics, tier) pair: semantics for what a row's columns MEAN,
 // tier for what deadline they were measured against. Neither dimension
 // substitutes for the other.
