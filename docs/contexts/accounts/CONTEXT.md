@@ -33,3 +33,25 @@ _Avoid_: strategy configuration, live budget
 The minimal retained record that an Account was deleted, used to prevent a
 restore from resurrecting it.
 _Avoid_: account archive, backup
+
+## Ownership conversion
+
+**Ownership conversion**:
+The one-time, deliberate operation that gives an existing unowned trading
+record an Account owner. It is an operator action with a backup and a report,
+never a startup upgrade, and it runs once per journal.
+_Avoid_: migration, upgrade
+
+**Verified backup**:
+The copy of the pre-conversion record that an Ownership conversion writes and
+then independently reopens to confirm. It stays in the legacy shape on
+purpose: that is what makes it a restore path.
+_Avoid_: snapshot, export
+
+**Conversion report**:
+The external record of what an Ownership conversion planned, did, and could
+not do — including the mapping from each replaced legacy identifier back to
+its source row. It is the only surviving record of the identifiers the
+converted record no longer stores, and its status is read together with the
+record's own schema version to establish an interrupted attempt's outcome.
+_Avoid_: log, receipt
