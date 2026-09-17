@@ -2,23 +2,34 @@ package main
 
 import (
 	"bytes"
-	"errors"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
 	"io/fs"
+	"math/big"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
-
-	tlweb "github.com/zachjustice/osrs-trader/internal/tradelog/web"
+	"time"
 )
 
 // runWebIn executes `flip web` with args, from dir as the working directory,
-// and returns the error it reported.
+// with ctx as the command's context (so a caller can cancel it to trigger
+// graceful shutdown), and returns the error it reported.
 //
 // The working directory is what makes "created nothing" observable. A
-// command that got as far as resolving config or opening a journal would
-// resolve ./config.yaml and ./data/journal.db against it, so anything this
-// one touched would land in dir -- which the caller can then inspect.
-func runWebIn(t *testing.T, dir string, args ...string) error {
+// command that got as far as opening a journal or starting the scheduler
+// would leave evidence on disk -- which the caller can then inspect.
+func runWebIn(t *testing.T, ctx context.Context, dir string, args ...string) error {
 	t.Helper()
 	prev, err := os.Getwd()
 	if err != nil {
@@ -33,25 +44,43 @@ func runWebIn(t *testing.T, dir string, args ...string) error {
 	cmd.SetArgs(args)
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetContext(ctx)
 	return cmd.Execute()
 }
 
-// TestWebRefusesBeforeDoingAnything is the structural half of the startup
-// refusal: not just that `flip web` fails, but that it fails before it has
-// done anything at all.
+// clearWebSecurityEnv sets every FLIP_WEB_* variable to "" for the
+// duration of the test (t.Setenv restores the previous value afterwards),
+// so a developer's own shell environment can never make a test pass or
+// fail differently than CI.
+func clearWebSecurityEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{
+		"FLIP_WEB_ADDR", "FLIP_WEB_ORIGIN", "FLIP_WEB_TLS_CERT_FILE", "FLIP_WEB_TLS_KEY_FILE",
+		"FLIP_WEB_COOKIE_HASH_KEY", "FLIP_WEB_CSRF_KEY", "FLIP_WEB_TRUSTED_PROXIES",
+	} {
+		t.Setenv(name, "")
+	}
+}
+
+// TestWebFailsClosedWithoutSecurityConfig is the structural half of issue
+// #28's startup fail-closed requirement: not just that `flip web` fails
+// without a deployment configuration, but that it fails before it has done
+// anything at all -- no journal, no listener.
 //
-// The assertion is the empty directory. Opening a journal, importing the
-// plugin's Offer History File, or starting the scheduler all leave evidence
-// on disk (journal.db at minimum), so a refusal that had been moved even one
-// step later -- after config resolution, after the owner lookup that used to
-// live here -- would show up as a file. This is the same guarantee the e2e
-// suite checks against a real, populated journal; here it is checked where a
-// reordering would be introduced.
-func TestWebRefusesBeforeDoingAnything(t *testing.T) {
+// The assertion is the empty directory. Opening a journal or starting a
+// listener would both leave evidence (journal.db at minimum, or a bound
+// port); this test only needs the filesystem half, since a bound port
+// cannot be observed the same way, but tlweb.LoadSecurityConfig running as
+// runWeb's first statement (see web.go) makes both true by construction.
+func TestWebFailsClosedWithoutSecurityConfig(t *testing.T) {
+	clearWebSecurityEnv(t)
 	dir := t.TempDir()
-	err := runWebIn(t, dir)
-	if !errors.Is(err, tlweb.ErrAuthenticationRequired) {
-		t.Fatalf("`flip web` error = %v, want the authentication refusal", err)
+	err := runWebIn(t, context.Background(), dir)
+	if err == nil {
+		t.Fatal("`flip web` with no FLIP_WEB_* configuration succeeded, want a fail-closed error")
+	}
+	if !strings.Contains(err.Error(), "FLIP_WEB_ADDR") {
+		t.Errorf("error = %v, want it to name the missing setting", err)
 	}
 
 	var created []string
@@ -68,30 +97,150 @@ func TestWebRefusesBeforeDoingAnything(t *testing.T) {
 		t.Fatalf("walk %s: %v", dir, walkErr)
 	}
 	if len(created) != 0 {
-		t.Errorf("a refused `flip web` created %v; the refusal must come before any journal, "+
-			"import, or scheduler work", created)
+		t.Errorf("a failed `flip web` created %v; the fail-closed check must come before any journal "+
+			"or listener work", created)
 	}
 }
 
-// TestWebTakesNoOwnerSelector pins the absence of the `--user` flag this
-// command used to carry. An argv naming an account must not be the
-// difference between refusing and serving, so the command accepts the
-// argument shape without letting it mean anything -- and still refuses.
-//
-// Rejecting it as an unknown flag instead would swap the guidance an
-// operator needs for a parse error, and would leave the flag's absence
-// resting on cobra's error text rather than on this command's own behavior.
-func TestWebTakesNoOwnerSelector(t *testing.T) {
-	for _, args := range [][]string{
-		{"--user", "00000000-0000-4000-8000-000000000001"},
-		{"--user=00000000-0000-4000-8000-000000000001"},
-		{"--port", "8123"},
-	} {
-		if err := runWebIn(t, t.TempDir(), args...); !errors.Is(err, tlweb.ErrAuthenticationRequired) {
-			t.Errorf("`flip web %v` error = %v, want the authentication refusal", args, err)
+// TestWebDeclaresNoLegacyFlags pins the absence of the --user/--host/--port
+// flags this command used to carry (or refuse to carry) before issue #28.
+// There is no owner or bind address to select on the command line at all
+// now -- both come from FLIP_WEB_* environment variables (web.go) -- so an
+// argv naming one is simply an unknown-flag parse error, not a case this
+// command's own RunE needs to special-case.
+func TestWebDeclaresNoLegacyFlags(t *testing.T) {
+	for _, name := range []string{"user", "host", "port"} {
+		if flag := newWebCmd().Flags().Lookup(name); flag != nil {
+			t.Errorf("`flip web` still declares a --%s flag", name)
 		}
 	}
-	if flag := newWebCmd().Flags().Lookup("user"); flag != nil {
-		t.Error("`flip web` still declares a --user flag; there is no owner to select without authentication")
+	clearWebSecurityEnv(t)
+	err := runWebIn(t, context.Background(), t.TempDir(), "--user", "00000000-0000-4000-8000-000000000001")
+	if err == nil || !strings.Contains(err.Error(), "unknown flag") {
+		t.Errorf("`flip web --user ...` error = %v, want an unknown-flag parse error", err)
 	}
+}
+
+// TestWebStartsServesPublicRoutesAndShutsDownCleanly is the positive case:
+// given a complete, valid FLIP_WEB_* configuration, the command actually
+// binds, serves the two PolicyPublic routes over HTTPS, and shuts down
+// cleanly (RunE returns nil) when its context is canceled. Denial of every
+// non-Public route, forwarded-header handling, and the compiled-binary
+// process boundary are e2e's job (e2e/cli_web_test.go); this only proves
+// runWeb's own wiring -- LoadSecurityConfig into NewServer into a real
+// *http.Server -- is correct.
+func TestWebStartsServesPublicRoutesAndShutsDownCleanly(t *testing.T) {
+	dir := t.TempDir()
+	addr := freeLoopbackAddr(t)
+	certFile, keyFile := writeSelfSignedCert(t, dir, "127.0.0.1")
+
+	t.Setenv("FLIP_WEB_ADDR", addr)
+	t.Setenv("FLIP_WEB_ORIGIN", "https://"+addr)
+	t.Setenv("FLIP_WEB_TLS_CERT_FILE", certFile)
+	t.Setenv("FLIP_WEB_TLS_KEY_FILE", keyFile)
+	t.Setenv("FLIP_WEB_COOKIE_HASH_KEY", hex.EncodeToString(bytes32(0x11)))
+	t.Setenv("FLIP_WEB_CSRF_KEY", hex.EncodeToString(bytes32(0x22)))
+	t.Setenv("FLIP_WEB_TRUSTED_PROXIES", "")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runWebIn(t, ctx, dir) }()
+
+	client := &http.Client{Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}}
+	url := "https://" + addr + "/api/tax-config"
+	var resp *http.Response
+	var err error
+	for i := 0; i < 100; i++ {
+		resp, err = client.Get(url)
+		if err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("GET %s: %v (server never came up)", url, err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /api/tax-config = %d, want 200", resp.StatusCode)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("runWeb after shutdown = %v, want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("runWeb did not return within 5s of cancellation")
+	}
+}
+
+// freeLoopbackAddr reserves an ephemeral loopback port and returns its
+// "host:port" address, closing the listener immediately -- there is a
+// narrow race with anything else grabbing the same port before the real
+// server binds it, acceptable for a test.
+func freeLoopbackAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve a free port: %v", err)
+	}
+	addr := ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close reserved listener: %v", err)
+	}
+	return addr
+}
+
+// writeSelfSignedCert writes a throwaway self-signed ECDSA certificate/key
+// pair for host into dir, returning both file paths.
+func writeSelfSignedCert(t *testing.T, dir, host string) (certFile, keyFile string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: host},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		template.IPAddresses = []net.IP{ip}
+	} else {
+		template.DNSNames = []string{host}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	certFile = filepath.Join(dir, "test-cert.pem")
+	keyFile = filepath.Join(dir, "test-key.pem")
+	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatalf("write cert: %v", err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatalf("marshal key: %v", err)
+	}
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+	return certFile, keyFile
+}
+
+// bytes32 fills a 32-byte slice with a repeated marker byte, for a
+// deterministic (never real) CSRF/cookie-hash test key.
+func bytes32(marker byte) []byte {
+	b := make([]byte, 32)
+	for i := range b {
+		b[i] = marker
+	}
+	return b
 }

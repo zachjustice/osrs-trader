@@ -15,6 +15,32 @@ const docTemplate = `{
     "host": "{{.Host}}",
     "basePath": "{{.BasePath}}",
     "paths": {
+        "/api/auth/csrf": {
+            "get": {
+                "description": "Public. Accepts no query or body. Returns a CSRF token and sets a separately named, secure CSRF cookie. Does not create a browser session or reveal account state.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "auth"
+                ],
+                "summary": "Issue pre-authentication CSRF state",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.csrfTokenResponse"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
         "/api/decisions": {
             "post": {
                 "description": "decided_at is stamped server-side at request receipt; offer_uuid is never set here.",
@@ -95,38 +121,6 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/web.SummaryResultDoc"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
-                        }
-                    }
-                }
-            }
-        },
-        "/api/import": {
-            "post": {
-                "description": "Backs the Refresh button. Re-runs the plugin offer-history import (live + backup JSON) into journal.db. No request body.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "offers"
-                ],
-                "summary": "Re-import the Flip Copilot plugin's offer-history file",
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/journal.ImportResult"
-                        }
-                    },
-                    "400": {
-                        "description": "plugin file missing, unreadable, or not JSON",
-                        "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
                         }
                     },
                     "500": {
@@ -424,83 +418,6 @@ const docTemplate = `{
                 }
             }
         },
-        "/api/recommendations": {
-            "get": {
-                "description": "Never re-fetches or re-scores on its own -- only the scheduler's periodic tick does that. Drops items the caller reports as skipped/held and re-sizes the rest against the caller's own gold/slot numbers.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "shortlist"
-                ],
-                "summary": "Get the current live shortlist, sized against the caller's gold/slots",
-                "parameters": [
-                    {
-                        "type": "integer",
-                        "description": "Caller's current gold, non-negative",
-                        "name": "gold",
-                        "in": "query",
-                        "required": true
-                    },
-                    {
-                        "type": "integer",
-                        "description": "Override for remaining GE slots (defaults to live-computed value)",
-                        "name": "slots",
-                        "in": "query"
-                    },
-                    {
-                        "type": "string",
-                        "description": "Comma-separated item ids to exclude",
-                        "name": "skip",
-                        "in": "query"
-                    },
-                    {
-                        "type": "string",
-                        "description": "Comma-separated item ids to exclude (merged with skip)",
-                        "name": "holding",
-                        "in": "query"
-                    },
-                    {
-                        "enum": [
-                            30,
-                            60,
-                            240,
-                            480
-                        ],
-                        "type": "integer",
-                        "description": "Trade-horizon tier in minutes, covering both legs (config's trade_horizon_minutes; shipped list 30, 60, 240, 480). Absent means the configured default tier; a value that is not a configured tier is a 422, never snapped to the nearest.",
-                        "name": "horizon",
-                        "in": "query"
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/web.liveShortlistState"
-                        }
-                    },
-                    "422": {
-                        "description": "Unprocessable Entity",
-                        "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
-                        }
-                    },
-                    "503": {
-                        "description": "no evaluate() pipeline available",
-                        "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
-                        }
-                    }
-                }
-            }
-        },
         "/api/tax-config": {
             "get": {
                 "produces": [
@@ -600,20 +517,6 @@ const docTemplate = `{
         }
     },
     "definitions": {
-        "journal.ImportResult": {
-            "type": "object",
-            "properties": {
-                "imported_at_ms": {
-                    "type": "integer"
-                },
-                "live_offer_count": {
-                    "type": "integer"
-                },
-                "offers_processed": {
-                    "type": "integer"
-                }
-            }
-        },
         "matching.Day": {
             "type": "object",
             "properties": {
@@ -1133,31 +1036,22 @@ const docTemplate = `{
                 }
             }
         },
-        "web.liveShortlistState": {
+        "web.csrfTokenResponse": {
             "type": "object",
             "properties": {
-                "generated_at": {
-                    "description": "GeneratedAt is when the scores in items were computed, in Unix\nseconds. It is the only staleness signal on this response.",
-                    "type": "number"
+                "csrf_token": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.errorBody": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string"
                 },
-                "items": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/web.shortlistItem"
-                    }
-                },
-                "open_offers": {
-                    "type": "integer"
-                },
-                "remaining_gold": {
-                    "type": "integer"
-                },
-                "remaining_slots": {
-                    "type": "integer"
-                },
-                "run_id": {
-                    "description": "RunID is opaque identity: the integer the database allocated for the\n` + "`" + `runs` + "`" + ` row these scores were journaled under. It carries no time\nmeaning and must never be read as one -- generated_at is the time.",
-                    "type": "integer"
+                "detail": {
+                    "type": "string"
                 }
             }
         },
@@ -1204,53 +1098,6 @@ const docTemplate = `{
                     "type": "string"
                 }
             }
-        },
-        "web.shortlistItem": {
-            "type": "object",
-            "properties": {
-                "buy": {
-                    "type": "integer"
-                },
-                "e_profit": {
-                    "type": "number"
-                },
-                "full_qty": {
-                    "type": "integer"
-                },
-                "insta_buy": {
-                    "type": "integer"
-                },
-                "insta_sell": {
-                    "type": "integer"
-                },
-                "item_id": {
-                    "type": "integer"
-                },
-                "last_buy_price": {
-                    "type": "integer"
-                },
-                "last_sell_price": {
-                    "type": "integer"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "net_unit": {
-                    "type": "number"
-                },
-                "qty": {
-                    "type": "integer"
-                },
-                "remaining_buy_limit": {
-                    "type": "integer"
-                },
-                "score": {
-                    "type": "number"
-                },
-                "sell": {
-                    "type": "integer"
-                }
-            }
         }
     }
 }`
@@ -1262,7 +1109,7 @@ var SwaggerInfo = &swag.Spec{
 	BasePath:         "/",
 	Schemes:          []string{},
 	Title:            "flip trade-log API",
-	Description:      "JSON API of internal/tradelog/web, backing the trade-log SPA and the RuneLite plugin's recommendation polling. Reads/writes data/journal.db; GET /api/recommendations and GET /api/quote/{item_id} additionally drive the live evaluate() pipeline via internal/evaluate. NOT CURRENTLY SERVED: every route below is one Account's Portfolio, and `flip web` refuses to start until browser authentication can establish whose request a call is (see internal/tradelog/web.ErrAuthenticationRequired). This specification is the contract those routes are written and tested against, not a description of a reachable endpoint.",
+	Description:      "JSON API of internal/tradelog/web. `flip web` now serves GET /api/tax-config and GET /api/auth/csrf publicly; every other route below is one Account's Portfolio (or, for GET /api/quote/{item_id}, a Plugin-scoped caller) and stays denied until a later feature adds a browser session or bearer-token check for it to pass (see internal/tradelog/web/policy.go). This specification is the contract those routes are written and tested against, not a description of what an unauthenticated caller can reach today.",
 	InfoInstanceName: "swagger",
 	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",

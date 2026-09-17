@@ -1,0 +1,341 @@
+package web
+
+// security.go is the deployment/transport boundary issue #28 establishes
+// for every later slice: a canonical HTTPS origin, the secure-cookie and
+// CSRF signing keys, and the set of immediate peers this process trusts to
+// supply forwarded-header data. None of it belongs in config.OperatorKeys
+// (root CLAUDE.md "Config surface" -- that surface is fixed trading-strategy
+// knobs, not deployment secrets), so it is its own type, sourced from
+// environment variables the operator sets outside any checked-in file, and
+// validated once at startup: missing or malformed settings fail closed,
+// before a listener binds, exactly like the refusal this replaces used to
+// fail before opening a journal.
+//
+// "Explicit loopback development cannot relax production checks" (issue
+// #28's acceptance criteria) is why there is exactly one validation path
+// here, not a --dev flag that skips it. Binding 127.0.0.1 does not change
+// which environment variables are required or how they are checked; an
+// operator who wants to run this locally sets a real (self-signed is fine)
+// certificate, a real origin naming that address, and real random keys,
+// the same as production. See e2e's web harness for how tests do this.
+import (
+	"crypto/tls"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+)
+
+// SecurityConfig is every deployment/transport setting a real `flip web`
+// process needs before it may bind a listener. LoadSecurityConfig is the
+// only constructor; there is no zero-value-is-fine default for any field,
+// because there is no safe default for a canonical origin, a signing key,
+// or a trusted-proxy list -- guessing any of them is exactly the
+// authorization-shaped hole root CLAUDE.md and the old
+// ErrAuthenticationRequired refusal both warn about.
+type SecurityConfig struct {
+	// Addr is the listener bind address, e.g. "127.0.0.1:8443" or
+	// ":8443". Not itself a security setting, but required alongside the
+	// ones that are: there is no meaningful "valid security config, no
+	// address to bind it to" state.
+	Addr string
+
+	// Origin is the canonical scheme+host[:port] this deployment is
+	// reachable at, e.g. "https://flip.example.com". Every request's
+	// effective host/scheme (see effectiveOrigin) must match it exactly.
+	Origin string
+	scheme string
+	host   string
+
+	// TLSCertFile/TLSKeyFile are PEM file paths. HTTPS is mandatory (api.md
+	// "Common rules": "HTTPS and same-origin web deployment") -- there is no
+	// plaintext bind mode.
+	TLSCertFile string
+	TLSKeyFile  string
+
+	// CookieHashKey signs the future browser-session cookie (step 03's T2,
+	// plans/userlogin/README.md: github.com/alexedwards/scs/v2). T1 does not
+	// issue that cookie yet, but validates the key's presence and shape now
+	// so deployment configuration is established once, not re-litigated by
+	// every later slice that needs it.
+	CookieHashKey []byte
+
+	// CSRFKey is gorilla/csrf's 32-byte authentication key (see csrf.go).
+	// Unlike CookieHashKey, T1 uses this one directly: GET /api/auth/csrf.
+	CSRFKey []byte
+
+	// TrustedProxies are the immediate peers (by exact address or CIDR)
+	// whose X-Forwarded-* headers this process trusts. Empty is valid and
+	// explicit: it means "trust nobody", i.e. every request is treated as
+	// direct regardless of what it claims. See resolveOrigin/resolveClientAddr.
+	TrustedProxies []netip.Prefix
+}
+
+// SecurityConfigError is a fail-closed startup error: which setting is
+// missing or malformed, and why. Its Error() never includes the offending
+// secret value.
+type SecurityConfigError struct {
+	Field  string
+	Reason string
+}
+
+func (e *SecurityConfigError) Error() string {
+	return fmt.Sprintf("flip web: invalid deployment configuration for %s: %s", e.Field, e.Reason)
+}
+
+// Environment variable names for LoadSecurityConfig. Deliberately not CLI
+// flags: flags are visible in a process listing (`ps`), and the acceptance
+// criteria require secret values to never appear in command output.
+const (
+	envAddr           = "FLIP_WEB_ADDR"
+	envOrigin         = "FLIP_WEB_ORIGIN"
+	envTLSCertFile    = "FLIP_WEB_TLS_CERT_FILE"
+	envTLSKeyFile     = "FLIP_WEB_TLS_KEY_FILE"
+	envCookieHashKey  = "FLIP_WEB_COOKIE_HASH_KEY"
+	envCSRFKey        = "FLIP_WEB_CSRF_KEY"
+	envTrustedProxies = "FLIP_WEB_TRUSTED_PROXIES"
+)
+
+// securityKeyLen is the required decoded length, in bytes, of
+// FLIP_WEB_COOKIE_HASH_KEY and FLIP_WEB_CSRF_KEY (64 hex characters each).
+// gorilla/csrf documents 32 bytes for its authentication key; the
+// not-yet-used cookie-hash key is held to the same bar so both keys are
+// validated identically and a future consumer inherits no surprise.
+const securityKeyLen = 32
+
+// LoadSecurityConfig reads and validates every FLIP_WEB_* environment
+// variable via get (os.Getenv in production; tests inject a map lookup).
+// It returns a *SecurityConfigError, never a partially-valid SecurityConfig,
+// on any missing or malformed setting.
+func LoadSecurityConfig(get func(string) string) (SecurityConfig, error) {
+	cfg := SecurityConfig{}
+
+	cfg.Addr = strings.TrimSpace(get(envAddr))
+	if cfg.Addr == "" {
+		return SecurityConfig{}, &SecurityConfigError{envAddr, "required, e.g. \"127.0.0.1:8443\""}
+	}
+
+	origin := strings.TrimSpace(get(envOrigin))
+	if origin == "" {
+		return SecurityConfig{}, &SecurityConfigError{envOrigin, "required, e.g. \"https://flip.example.com\""}
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return SecurityConfig{}, &SecurityConfigError{envOrigin,
+			"must be an https:// origin with no path, query, fragment or userinfo, e.g. \"https://flip.example.com\""}
+	}
+	cfg.Origin = origin
+	cfg.scheme = u.Scheme
+	cfg.host = u.Host
+
+	cfg.TLSCertFile = strings.TrimSpace(get(envTLSCertFile))
+	cfg.TLSKeyFile = strings.TrimSpace(get(envTLSKeyFile))
+	if cfg.TLSCertFile == "" || cfg.TLSKeyFile == "" {
+		return SecurityConfig{}, &SecurityConfigError{envTLSCertFile + "/" + envTLSKeyFile,
+			"both are required PEM file paths"}
+	}
+	if _, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile); err != nil {
+		return SecurityConfig{}, &SecurityConfigError{envTLSCertFile + "/" + envTLSKeyFile,
+			"could not load as a matching certificate/key pair"}
+	}
+
+	cfg.CookieHashKey, err = decodeSecurityKey(get(envCookieHashKey))
+	if err != nil {
+		return SecurityConfig{}, &SecurityConfigError{envCookieHashKey, err.Error()}
+	}
+	cfg.CSRFKey, err = decodeSecurityKey(get(envCSRFKey))
+	if err != nil {
+		return SecurityConfig{}, &SecurityConfigError{envCSRFKey, err.Error()}
+	}
+
+	cfg.TrustedProxies, err = parseTrustedProxies(get(envTrustedProxies))
+	if err != nil {
+		return SecurityConfig{}, &SecurityConfigError{envTrustedProxies, err.Error()}
+	}
+
+	return cfg, nil
+}
+
+// decodeSecurityKey requires exactly securityKeyLen bytes of lowercase- or
+// uppercase-hex, so a truncated or accidentally-base64 value fails loudly
+// rather than silently hashing to a weaker key.
+func decodeSecurityKey(raw string) ([]byte, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, fmt.Errorf("required, %d bytes hex-encoded (%d hex characters)", securityKeyLen, securityKeyLen*2)
+	}
+	key, err := hex.DecodeString(raw)
+	if err != nil || len(key) != securityKeyLen {
+		return nil, fmt.Errorf("must be exactly %d bytes hex-encoded (%d hex characters)", securityKeyLen, securityKeyLen*2)
+	}
+	return key, nil
+}
+
+// parseTrustedProxies parses a comma-separated list of IPs/CIDRs. An empty
+// string is valid (no trusted proxies, i.e. every peer is untrusted); any
+// entry that fails to parse fails the whole list rather than silently
+// dropping it, per "malformed trusted forwarding data is rejected safely".
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	var out []netip.Prefix
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		prefix, err := parseAddrOrCIDR(entry)
+		if err != nil {
+			return nil, fmt.Errorf("invalid entry %q: not an IP address or CIDR", entry)
+		}
+		out = append(out, prefix)
+	}
+	return out, nil
+}
+
+func parseAddrOrCIDR(s string) (netip.Prefix, error) {
+	if prefix, err := netip.ParsePrefix(s); err == nil {
+		return prefix, nil
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
+}
+
+// isTrustedPeer reports whether addr matches one of the configured trusted
+// proxies.
+func (cfg SecurityConfig) isTrustedPeer(addr netip.Addr) bool {
+	for _, prefix := range cfg.TrustedProxies {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// canonicalOriginMiddleware rejects any request whose effective
+// scheme+host does not match cfg.Origin exactly. It runs before the policy
+// check (wrapping it, see SecureHandler) because an origin mismatch is a
+// transport-level problem, not an authorization one: every route, public or
+// not, is only ever served at the one canonical origin this process was
+// configured for.
+func (s *Server) canonicalOriginMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scheme, host, ok := s.security.resolveOrigin(r)
+		if !ok {
+			writeErrorCode(w, http.StatusBadRequest, "invalid_forwarding",
+				"Request forwarding information is malformed.")
+			return
+		}
+		if scheme != s.security.scheme || !strings.EqualFold(host, s.security.host) {
+			writeErrorCode(w, http.StatusBadRequest, "origin_mismatch",
+				"Request does not match this deployment's canonical origin.")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// resolveOrigin determines the effective scheme+host for r: request-line
+// values (r.Host, whether the connection carried TLS) UNLESS the immediate
+// TCP peer (r.RemoteAddr) is a trusted proxy, in which case
+// X-Forwarded-Proto/X-Forwarded-Host from that trusted hop are used
+// instead. An untrusted peer's forwarded headers are ignored outright,
+// never partially honored -- direct untrusted headers cannot alter
+// authority.
+func (cfg SecurityConfig) resolveOrigin(r *http.Request) (scheme, host string, ok bool) {
+	peer, peerOK := hostAddr(r.RemoteAddr)
+	if !peerOK || !cfg.isTrustedPeer(peer) {
+		scheme = "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		return scheme, r.Host, true
+	}
+
+	scheme = strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))
+	if scheme == "" {
+		scheme = "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+	} else if scheme != "http" && scheme != "https" {
+		return "", "", false
+	}
+
+	host = strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if host == "" {
+		host = r.Host
+	}
+	if host == "" {
+		return "", "", false
+	}
+	return scheme, host, true
+}
+
+// resolveClientAddr is the "nearest untrusted hop" client-address
+// resolver, exported for the forwarded-header e2e/unit coverage AC5
+// requires. It is not currently consulted by any handler in this build
+// (rate limiting and abuse logging are later steps), but the algorithm is
+// part of the transport boundary this issue establishes, so it is proven
+// here rather than deferred.
+//
+// Algorithm: if the immediate peer (r.RemoteAddr) is untrusted, its address
+// IS the client -- forwarded headers from an untrusted peer are never
+// consulted. If the peer is trusted, walk X-Forwarded-For from the
+// right (nearest to this process) leftward: each trusted entry is another
+// hop inside the trusted chain, and the first entry that is NOT trusted is
+// the real client, because anything left of it could have been forged by
+// that untrusted party. If every entry in the chain claims to be trusted,
+// the leftmost (oldest) entry is used. Any unparsable entry anywhere in a
+// trusted chain's X-Forwarded-For rejects the whole request rather than
+// guessing.
+func (cfg SecurityConfig) resolveClientAddr(remoteAddr, xForwardedFor string) (netip.Addr, bool) {
+	peer, ok := hostAddr(remoteAddr)
+	if !ok {
+		return netip.Addr{}, false
+	}
+	if !cfg.isTrustedPeer(peer) {
+		return peer, true
+	}
+	xForwardedFor = strings.TrimSpace(xForwardedFor)
+	if xForwardedFor == "" {
+		return peer, true
+	}
+	parts := strings.Split(xForwardedFor, ",")
+	addrs := make([]netip.Addr, len(parts))
+	for i, part := range parts {
+		addr, err := netip.ParseAddr(strings.TrimSpace(part))
+		if err != nil {
+			return netip.Addr{}, false
+		}
+		addrs[i] = addr
+	}
+	for i := len(addrs) - 1; i >= 0; i-- {
+		if !cfg.isTrustedPeer(addrs[i]) {
+			return addrs[i], true
+		}
+	}
+	return addrs[0], true
+}
+
+// hostAddr strips a "host:port" (or bare host) string down to its
+// netip.Addr, as produced by net/http's r.RemoteAddr.
+func hostAddr(hostport string) (netip.Addr, bool) {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr, true
+}

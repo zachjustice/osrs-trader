@@ -13,7 +13,7 @@ import (
 
 // @title flip trade-log API
 // @version 1.0
-// @description JSON API of internal/tradelog/web, backing the trade-log SPA and the RuneLite plugin's recommendation polling. Reads/writes data/journal.db; GET /api/recommendations and GET /api/quote/{item_id} additionally drive the live evaluate() pipeline via internal/evaluate. NOT CURRENTLY SERVED: every route below is one Account's Portfolio, and `flip web` refuses to start until browser authentication can establish whose request a call is (see internal/tradelog/web.ErrAuthenticationRequired). This specification is the contract those routes are written and tested against, not a description of a reachable endpoint.
+// @description JSON API of internal/tradelog/web. `flip web` now serves GET /api/tax-config and GET /api/auth/csrf publicly; every other route below is one Account's Portfolio (or, for GET /api/quote/{item_id}, a Plugin-scoped caller) and stays denied until a later feature adds a browser session or bearer-token check for it to pass (see internal/tradelog/web/policy.go). This specification is the contract those routes are written and tested against, not a description of what an unauthenticated caller can reach today.
 // @BasePath /
 //
 //go:generate swag init -g cmd/flip/main.go -d ../.. --parseInternal -o ../../internal/tradelog/web/docs --exclude ../../web,../../e2e,../../runelite-plugin,../../plans

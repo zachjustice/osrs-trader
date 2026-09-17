@@ -4,8 +4,8 @@ package main
 // `flip run` and `flip explain`. Keeping one copy here, instead of
 // duplicating it per command, means one fetch/evaluate path, no parallel
 // logic to drift. It is also what an authenticated web server would score
-// from, through internal/tradelog/web's Hooks seam, once there is a caller
-// to authenticate (see tradelog/web.ErrAuthenticationRequired).
+// from, through internal/tradelog/web's Hooks seam, once a later step adds
+// a Plugin-scoped caller for GET /api/quote (see policy.go's PolicyPlugin).
 
 import (
 	"context"
