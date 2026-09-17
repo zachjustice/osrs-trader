@@ -132,12 +132,10 @@ func TestUnconfiguredHorizonIsRefusedNotSnapped(t *testing.T) {
 	}
 }
 
-// TestQuoteRequiresAnExplicitHorizon is where the two handlers deliberately
-// differ. /api/recommendations has a legitimate "whatever you normally
-// advise" case, so an absent tier means the operator's configured default.
-// /api/quote prices one item on demand, and a quote priced under an
-// unasked-for window is indistinguishable from a correct one at the call
-// site -- so absent is a refusal there, never a default.
+// TestQuoteRequiresAnExplicitHorizon pins that /api/quote never falls back
+// to a configured default tier: it prices one item on demand, and a quote
+// priced under an unasked-for window is indistinguishable from a correct
+// one at the call site, so an absent `horizon` is always a refusal there.
 func TestQuoteRequiresAnExplicitHorizon(t *testing.T) {
 	s, _ := tieredServer(t)
 

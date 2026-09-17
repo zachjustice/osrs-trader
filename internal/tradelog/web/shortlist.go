@@ -18,8 +18,8 @@ import (
 // count of GE offers currently open. Server never needs
 // liveRemaining's committed-gold/remaining-gold/remaining-slots return
 // values directly (Hooks.LiveRemaining returns those as its own first two
-// results instead), only what's needed to reproduce
-// /api/quote's/recommendations's own JSON shape.
+// results instead), only what's needed to reproduce /api/quote's own JSON
+// shape.
 type LiveRemainingSummary struct {
 	RecentBuys map[int64]int64
 	OpenOffers int
@@ -29,8 +29,7 @@ type LiveRemainingSummary struct {
 // import directly -- see the package doc comment for why (avoiding an
 // import cycle with cmd/flip, which is what implements this interface in
 // production). A nil Hooks is a legal, deliberately degraded mode: the
-// background scheduler never starts, and /api/recommendations and
-// /api/quote both always 503.
+// background scheduler never starts, and /api/quote always 503s.
 type Hooks interface {
 	// RunPipelineTiers runs ONE full fetch/prefilter pass and scores it at
 	// every tier in tiers (trade-horizon deadlines in minutes), sized in
@@ -86,19 +85,17 @@ type TierScored struct {
 }
 
 // parseHorizonQuery resolves the `horizon` query parameter to a configured
-// trade-horizon tier in minutes. allowEmpty=true makes an absent parameter
-// mean the config's default tier (what /api/recommendations wants); with
-// allowEmpty=false an absent parameter is a failure (what /api/quote
-// wants). A value that is not a configured tier ALWAYS fails -- it is never
-// snapped to the nearest one, because the caller would then silently
-// receive data priced under a window it did not ask for. This mirrors
-// parseGoldQuery, which likewise never guesses.
-func (s *Server) parseHorizonQuery(raw string, allowEmpty bool) (int, bool) {
+// trade-horizon tier in minutes. An absent parameter is a failure --
+// /api/quote prices a single item on demand, and a quote priced under an
+// unasked-for window is indistinguishable from a correct one at the call
+// site, so there is no default to fall back to. A value that is not a
+// configured tier ALWAYS fails -- it is never snapped to the nearest one,
+// because the caller would then silently receive data priced under a
+// window it did not ask for. This mirrors parseGoldQuery, which likewise
+// never guesses.
+func (s *Server) parseHorizonQuery(raw string) (int, bool) {
 	if raw == "" {
-		if !allowEmpty {
-			return 0, false
-		}
-		return s.cfg.DefaultTradeHorizonMinutes, true
+		return 0, false
 	}
 	n, err := strconv.Atoi(raw)
 	if err != nil || !s.cfg.HasTier(n) {
@@ -123,7 +120,9 @@ func (s *Server) horizonErrorMessage() string {
 // bookkeeping doesn't leak into this cache by accident.
 type pickWithEval = evaluate.Pick
 
-// shortlistItem is one row of GET /api/recommendations's "items" array:
+// shortlistItem is one row of the live shortlist's "items" array (the
+// cached shape RunPipelineTick/refreshLiveBudget maintain -- see
+// liveShortlistState -- for whichever future caller polls it):
 // insta_buy/insta_sell are the wiki's own last-trade prices
 // (Evaluation.LatestHigh/LatestLow), not the fitted buy/sell suggestion;
 // last_buy_price/last_sell_price are the operator's own most recent offers
@@ -149,19 +148,14 @@ type shortlistItem struct {
 	RemainingBuyLimit int64   `json:"remaining_buy_limit"`
 }
 
-// liveShortlistState is GET /api/recommendations's response shape, and also
-// what Server.liveShortlist caches between scheduler ticks (RunPipelineTick/
-// refreshLiveBudget). Of the cache's fields, /api/recommendations only ever
-// reuses RunID/GeneratedAt -- so the caller can see how old the last full
-// pipeline run is -- since Items/RemainingGold/RemainingSlots/OpenOffers on
-// the response are always recomputed fresh per request against the
-// caller's own gold/skip/holding (see handleRecommendations); the same
-// fields on the CACHE are still maintained by every tick/refresh for
-// internal consistency even though nothing currently reads them back out.
-// RunID/GeneratedAt are null until the scheduler's first tick lands (or
-// forever, for a Server built with nil Hooks, though that case 503s before
-// this shape is ever serialized -- see Hooks's own doc comment) -- Items is
-// always a non-nil (possibly empty) slice so a caller never sees a JSON
+// liveShortlistState is what Server.liveShortlists caches per trade-horizon
+// tier between scheduler ticks (RunPipelineTick/refreshLiveBudget): the
+// tier's current scored set, plus the run/budget bookkeeping a future
+// caller (the RuneLite plugin, once it can be authenticated -- see
+// PolicyPlugin in policy.go) would need alongside it. RunID/GeneratedAt are
+// null until the scheduler's first tick lands (or forever, for a Server
+// built with nil Hooks -- see Hooks's own doc comment) -- Items is always a
+// non-nil (possibly empty) slice so a future JSON consumer never sees a
 // null there.
 type liveShortlistState struct {
 	// RunID is opaque identity: the integer the database allocated for the
@@ -450,10 +444,10 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 //
 // This deliberately runs BEFORE allocation ever touches the evaluated set.
 // evaluate.AllocateLive sizes qty against ONE caller's remaining gold/slots,
-// and since GET /api/recommendations exists, the SAME score run now answers
-// many requests, each from a different plugin poll with its own gold
-// figure -- there is no single "the size" a tick could journal, only a
-// score. So every row here is built from p.Eval.Best: the buy-limit-bound
+// and a single score run is meant to answer many callers, each polling with
+// its own gold figure -- there is no single "the size" a tick could
+// journal, only a score. So every row here is built from p.Eval.Best: the
+// buy-limit-bound
 // but budget-UNCAPPED best Quote evaluate() itself picked for the item --
 // the same quantity /api/quote calls "full_qty" before CapQuoteToBudget
 // ever touches it -- never from an allocated Pick.Quote. This mirrors what
@@ -560,10 +554,7 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "item_id must be an integer")
 		return
 	}
-	// REQUIRED here, unlike /api/recommendations: this endpoint prices a
-	// single item on demand, and a quote priced under an unasked-for window
-	// is indistinguishable from a correct one at the call site.
-	tier, ok := s.parseHorizonQuery(r.URL.Query().Get("horizon"), false)
+	tier, ok := s.parseHorizonQuery(r.URL.Query().Get("horizon"))
 	if !ok {
 		writeError(w, http.StatusUnprocessableEntity, s.horizonErrorMessage())
 		return
@@ -672,8 +663,9 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 // -- background scheduler ---------------------------------------------------
 
 // LiveShortlistIntervalSeconds is how often the background scheduler
-// reruns the full fetch/evaluate pipeline that backs GET /api/recommendations.
-// `flip collect`'s own cadence is the freshness ceiling for market.db, so
+// reruns the full fetch/evaluate pipeline that backs the live shortlist
+// cache (liveShortlistState). `flip collect`'s own cadence is the
+// freshness ceiling for market.db, so
 // matching it here means the shortlist's ITEM SCORES never refresh faster
 // than their own data can move. This does NOT throttle remaining_gold/
 // remaining_slots/recent_buys -- those are cheap (no wiki fetch) and are
