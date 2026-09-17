@@ -1,0 +1,179 @@
+# PR workflow: automated review, fix, and merge
+
+Opened PRs are reviewed, fixed, and merged by two decoupled GitHub Actions
+workflows running Codex non-interactively on a self-hosted runner, not by an
+agent working the PR by hand. The entire label/draft/merge decision is a pure
+function, `.github/scripts/pr-automation.mjs` (`decideReview`,
+`selectNextFix`), tested by `.github/scripts/pr-automation.test.mjs`. Read
+that module before changing PR-automation behavior; nothing about labels,
+draft status, CI conclusions, forks, or the attempt cap should branch anywhere
+else.
+
+**Status**: the decision module and its tests are landed and run in
+`pr-ci.yml`'s `scripts` job. `.github/workflows/pr-reviewer.yml` and
+`pr-fixer.yml`, the JSON output schema, and the Codex prompts are not landed
+yet — this doc describes the design they implement.
+
+## State diagram
+
+```
+PR opened / ready_for_review
+        |
+        v
+   pr-reviewer  --(CI pending)--> noop, wait
+        |
+        |--(fork | can't push | attempt cap | review failed)--> ready-for-human, draft
+        |
+        |--(CI red | human-judgment findings)--> ready-for-human [+ needs-fix], draft
+        |
+        |--(agent-fixable findings only)--> needs-fix, draft
+        |
+        `--(CI green, no findings)--> merge (undraft first if needed)
+
+PR labeled needs-fix
+        |
+        v
+    pr-fixer  --(fixed one finding, more remain)--> re-dispatch itself
+        |
+        |--(fixed one finding, nothing left)--> drop needs-fix, mark ready --> pr-reviewer re-fires
+        |
+        `--(fix didn't land: push rejected, verification failed, ...)--> ready-for-human, draft
+```
+
+Draft status is the interlock: GitHub refuses to merge a draft PR, so a PR
+mid-fix or awaiting judgment cannot merge regardless of what a comment or the
+diff claims.
+
+## The two workflows
+
+- **`pr-reviewer.yml`**: triggers on `pull_request: [opened, ready_for_review]`
+  and `workflow_dispatch` (manual re-run / dry run). Waits on PR CI, runs
+  Codex against the diff, posts each finding as its own review comment with an
+  invisible marker, then calls `decideReview` and executes the result: merge,
+  label, or noop. Re-reads PR state immediately before merging, so a stale
+  pass or duplicate event can't merge a PR that has since changed. Runs on a
+  pinned model (`gpt-5.6-sol`, `model_reasoning_effort=high`) so a model
+  default changing elsewhere never changes how a PR is judged.
+- **`pr-fixer.yml`**: triggers on `pull_request: [labeled]` gated to
+  `needs-fix`, plus `workflow_dispatch` (how it re-enqueues itself for a
+  multi-finding PR — always a fresh run, never an internal loop). Calls
+  `selectNextFix`, fixes exactly that one finding on the model/effort the
+  marker names, runs the full local verification suite (build, vet, unit
+  tests, e2e) and refuses to push a fix it can't get green, replies, resolves
+  the thread, then hands back to `decideReview`'s effective logic to decide
+  whether to re-dispatch itself or mark the PR ready for review.
+
+Each workflow splits into a `wait-for-ci` job on `ubuntu-latest` and a Codex
+job on the self-hosted runner (`needs: wait-for-ci`), so a long CI wait never
+occupies the runner's single slot. Both Codex jobs carry
+`if: github.event.pull_request.head.repo.full_name == github.repository`, so
+fork PRs never execute on the runner regardless of what the decision module
+returns — `decideReview`/`selectNextFix` route forks to a human, but the
+workflow condition is what makes it structurally impossible. Every job carries
+`timeout-minutes`, turning an offline runner into a red job rather than
+GitHub's 24-hour silent queue.
+
+## One finding per run
+
+The fixer fixes exactly one agent-fixable finding per invocation and merely
+mentions anything else it notices. A failed run therefore has a small,
+attributable blast radius, and re-enqueueing (a fresh `workflow_dispatch`, not
+a loop inside the job) keeps that invariant from being quietly violated by a
+multi-finding PR. The fixer never merges, never touches human-judgment
+findings, and never clears `ready-for-human` — those stay `pr-reviewer`'s job,
+keeping the two workflows genuinely decoupled.
+
+## Finding markers
+
+Each review finding ends with exactly one invisible HTML-comment marker (the
+`pr-automation:` prefix avoids collision with other bots' markers):
+
+```
+<!-- pr-automation: agent-fixable model=gpt-5.6-luna effort=medium -->
+<!-- pr-automation: needs-human -->
+```
+
+Query outstanding findings via the GraphQL `reviewThreads` query (thread
+resolution needs the thread's node id, not the REST comment id — there is no
+`gh` shortcut for `resolveReviewThread`). An unresolved thread with the
+`agent-fixable` marker is fixable; anything else — `needs-human`, an
+unrecognized marker, a missing one — is fail-safe treated as needing a human.
+`selectNextFix` picks the oldest unresolved agent-fixable thread and ignores
+the rest.
+
+An attempt count rides in a PR comment marker
+(`<!-- pr-automation: fixer-attempts:N -->`), bumped each fixer run. Past
+`ATTEMPT_CAP` (5, in `pr-automation.mjs`) the module forces `ready-for-human`
+and stops, so the review-fix cycle always terminates even if a finding keeps
+recurring.
+
+## Model tiers
+
+The reviewer assigns each agent-fixable finding a tier, since the review pass
+is the only point in the cycle that has read the diff, the surrounding code,
+and the finding together:
+
+| Tier | Model | For |
+| --- | --- | --- |
+| `cheap` | `gpt-5.6-luna` | Mechanical, single-site fixes: gofmt, a lint nit, a typo, a rename, one more table-test case. |
+| `standard` | `gpt-5.6-terra` | Default. Ordinary changes spanning a few files: a missing error path, a new test, a small refactor. |
+| `deep` | `gpt-5.6-sol` | Domain reasoning or cross-package invariants: scoring, filtering, allocation, replay, concurrency, the `market.db`/`journal.db` boundary. |
+
+Effort is `low | medium | high | xhigh`, defaulting to `high`; `max` and
+`ultra` are excluded. The assigned tier appears in the reviewer's summary
+comment and the tier actually used appears in the fixer's reply, so routing is
+auditable without reading the HTML markers directly. A re-raised finding whose
+prior fix attempt is visible in the thread gets escalated to a higher tier
+than the one that already failed — that's the review prompt's job, not the
+decision module's; there is no separate escalation state.
+
+The model name in a marker is untrusted input (a comment anyone with write
+access can edit) that reaches `codex exec -m` as a command argument.
+`pr-automation.mjs`'s `MODEL_TIERS` allowlist is the single point that
+constrains it: an absent, unrecognized, or malformed model or effort falls
+back to `standard` at `high` silently, never the raw value and never an
+error. The review's own output schema also restricts `fixModel`/`fixEffort`
+to the same enums at generation time, but the module re-checks at consumption
+time because the schema governs what the reviewer wrote, not what the thread
+says by the time the fixer reads it.
+
+## Labels
+
+`needs-fix` means a machine (the fixer) owns the PR next; `ready-for-human`
+means the operator does. Both can be present at once on a mixed PR — a
+human-judgment finding and an agent-fixable one on the same PR get both
+labels, and the PR stays in draft until both are cleared. See
+[`docs/agents/triage-labels.md`](triage-labels.md) for the canonical label set
+and how `ready-for-human`'s meaning broadens on PRs.
+
+## Checks, verification, and merge conventions
+
+`pr-ci.yml` is the source of truth for what "CI" means; the workflows poll
+`gh pr checks` rather than re-deriving the command list. `pr-ci.yml`
+path-filters its jobs, so `skipped`/`neutral` count as green — only an actual
+failure or a still-pending check blocks a merge. See
+[`CONTRIBUTING.md`](../../CONTRIBUTING.md) for what counts as a clean PR and
+the merge conventions the automation follows (squash-merge on a clean pass).
+
+## The runner and concurrent PRs
+
+Codex runs on a self-hosted runner on the operator's Mac (`self-hosted,
+macOS, ARM64, codex`), using the operator's interactive Codex subscription
+auth (`~/.codex/auth.json`) rather than a metered API key — `CODEX_HOME` is
+set explicitly since launchd gives services a reduced environment. That auth
+is shared with the operator's interactive sessions; if Codex misbehaves in
+one place, check for activity in the other. Every Codex job in both workflows
+competes for that single runner slot, so with several PRs in flight the
+reviewer and fixer passes queue rather than run in parallel — expect a queue
+depth, not a stall, when multiple PRs are mid-cycle. If the Mac is asleep,
+jobs queue in GitHub rather than running; a PR opened during that window
+needs a manual `workflow_dispatch` once the runner is back.
+
+## Not automated
+
+Branch protection on `main` (required status checks, no required approvals —
+approvals would block self-merge, since every PR here shares one author) is
+recommended to the operator and applied by hand, never by an agent. This
+doc's "PRs as a request surface" question is a separate flag, owned by
+[`docs/agents/issue-tracker.md`](issue-tracker.md); this workflow doesn't
+change it.

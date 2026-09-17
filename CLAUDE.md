@@ -70,6 +70,12 @@ The canonical labels are `needs-triage`, `needs-info`, `ready-for-agent`,
 `ready-for-human`, and `wontfix`. See
 [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md).
 
+### PR workflow
+
+Opened PRs are reviewed, fixed, and merged by two decoupled automation
+workflows rather than by an agent working the PR by hand. See
+[`docs/agents/pr-workflow.md`](docs/agents/pr-workflow.md).
+
 ### Domain docs
 
 Read `CONTEXT-MAP.md` when present to locate each context's glossary and ADRs.
