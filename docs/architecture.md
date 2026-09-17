@@ -114,8 +114,15 @@ identities the commit discards traceable afterwards; the report's
 prepared/committed/rolled-back status, read together with the source's schema
 version, is how an interrupted run's outcome is established. The target it
 produces is the same schema `Open` creates for a fresh journal -- no renamed
-tables, no compatibility columns, and no table remembering a legacy id. See
-[`owner-migration.md`](owner-migration.md) for the operator procedure.
+tables, no compatibility columns, and no table remembering a legacy id. That
+last claim is checked rather than assumed: the converter builds the personal
+tables from the owned-schema constant but carries the identity tables over
+from the version-7 writer, where `CREATE TABLE IF NOT EXISTS` would not
+correct a shape that had since changed, so a converted journal's normalized
+DDL is compared against a journal the ordinary create path produced. See
+[`owner-migration.md`](owner-migration.md) for the operator procedure and
+[`owned-journal-cutover.md`](owned-journal-cutover.md) for what the cutover
+verified before it landed.
 
 The RuneLite plugin writes a compact offer-history file and a durable
 observation outbox. The web server imports the former and records the latter
@@ -172,6 +179,14 @@ not configuration options. The last one fails or interrupts one named stage of
 an ownership conversion, because "a precommit failure leaves the complete
 legacy journal" and "an interruption after commit leaves the complete owned
 journal" cannot be observed by a suite that can only ask for success.
+
+The rule that personal SQL lives only in `internal/journal` is enforced from
+the source rather than by review: `consumers_test.go` parses every non-test
+file in the module and fails on a string literal that queries a personal table
+from anywhere else, or that names one of the legacy second-granularity
+timestamp columns outside the offline conversion. A package that reaches past
+the repository has not broken any behavior test -- it has reintroduced the
+unowned query, and would keep passing until two Accounts shared a journal.
 
 `internal/journal` and `internal/store` export concrete repository types;
 a consumer that needs a narrower seam declares its own interface rather than

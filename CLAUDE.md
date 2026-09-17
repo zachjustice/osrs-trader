@@ -41,7 +41,17 @@ bin/flip accounts migrate-owner --user "$USER_ID" --backup "$PATH"
 ```
 
 Rehearse `accounts migrate-owner` only against isolated fixtures or copies,
-never the operator's real journal. See [`docs/owner-migration.md`](docs/owner-migration.md).
+never the operator's real journal. See [`docs/owner-migration.md`](docs/owner-migration.md)
+for the procedure and [`docs/owned-journal-cutover.md`](docs/owned-journal-cutover.md)
+for what the cutover verified and what it left to the operator.
+
+The ancillary research commands read one Account's shortlist history and take
+the same validated owner:
+
+```sh
+go run ./cmd/profile -user "$USER_ID" "Nature rune"
+go run ./cmd/misses -user "$USER_ID"
+```
 
 `journal.db` is shared and every personal row has an Account owner, so any
 command that reads or writes one requires an explicit `--user` (get ids from
@@ -70,6 +80,10 @@ binary over the root `flip` directory. Build with `-o bin/flip` and use
 - Preserve the `market.db` cache versus `journal.db` operator-record boundary.
   Ownership follows that same line: personal rows carry a `user_id` and are
   reachable only through `journal.ForUser`; the market cache has no owner.
+  Do not write SQL against a personal table outside `internal/journal`, and do
+  not name a legacy seconds-granularity timestamp column (`imported_at`,
+  `updated_at`, `notified_at`, `decided_at`) outside the offline conversion.
+  `internal/journal/consumers_test.go` enforces both from the source.
 - Run identity (`runs.run_id`) is an opaque database-allocated integer; never
   add arithmetic that treats an id as a time. See `docs/architecture.md` for
   the full timestamp model.

@@ -18,6 +18,8 @@ produces recommendations for manual offers; it does not automate play.
 - [Ownership conversion](docs/owner-migration.md): converting a
   proof-of-concept journal to the Account-owned schema, and recovering from an
   interrupted attempt.
+- [Owned-journal cutover record](docs/owned-journal-cutover.md): what the
+  cutover verified before it landed, and what remains an operator action.
 - [Architecture decisions](docs/adr/): durable design decisions.
 - [Web UI](web/README.md): frontend-specific development notes.
 
@@ -29,25 +31,33 @@ Use `flip --help` and `flip <command> --help` to discover the CLI.
 # Build the CLI.
 go build -o bin/flip ./cmd/flip
 
+# List the accounts on this journal, to get the id every personal command
+# needs. `journal.db` is shared and every personal row has an owner, so any
+# command that reads or writes one takes an explicit --user.
+bin/flip accounts list
+
 # Get recommendations, or inspect one item's evaluation.
-bin/flip run
-bin/flip run -c config.yaml
+bin/flip run --user "$USER_ID"
+bin/flip run --user "$USER_ID" -c config.yaml
+bin/flip run --no-journal              # browse only: touches no record, takes no owner
 bin/flip explain "Nature rune"
 
-# Collect market history and inspect its coverage.
+# Collect market history and inspect its coverage. Market-only work has no
+# owner, so collect, backtest and explain take none.
 bin/flip collect
 bin/flip collect --status
 
 # Replay the model against market data, or grade recorded suggestions.
 bin/flip backtest --source db
-bin/flip grade
+bin/flip grade --user "$USER_ID"
 
 # Audit fill-model capture rates using recorded offers and market coverage.
-bin/flip calibrate-fill
+bin/flip calibrate-fill --user "$USER_ID"
 
 # Investigate one collected item, or find strong items the shortlist missed.
-go run ./cmd/profile "Nature rune"
-go run ./cmd/misses
+# Both read one account's shortlist history, so both need that account.
+go run ./cmd/profile -user "$USER_ID" "Nature rune"
+go run ./cmd/misses -user "$USER_ID"
 
 # Create this journal's one initial administrator (setup, run once).
 printf '%s' "$PASSWORD" | bin/flip accounts bootstrap \
