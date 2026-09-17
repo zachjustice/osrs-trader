@@ -30,9 +30,6 @@ func twoServers(t *testing.T) (*Server, *Server) {
 		seedAccount(t, journalPath, owner)
 		return mustNewServer(t, Config{
 			JournalPath: journalPath,
-			LivePath:    dir + "/no-such-plugin.json",
-			BackupPath:  dir + "/no-such-backup.json",
-			WebDist:     dir + "/no-such-dist",
 			UserID:      owner,
 			Cfg:         (*config.Config)(nil),
 		})
@@ -103,9 +100,6 @@ func TestLivePortfolioSummaryIsScopedToItsOwnAccount(t *testing.T) {
 		hooks := &portfolioHooks{}
 		return mustNewServer(t, Config{
 			JournalPath: journalPath,
-			LivePath:    dir + "/no-such-plugin.json",
-			BackupPath:  dir + "/no-such-backup.json",
-			WebDist:     dir + "/no-such-dist",
 			UserID:      owner,
 			Cfg:         &cfg,
 			Hooks:       hooks,

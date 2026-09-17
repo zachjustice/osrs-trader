@@ -186,9 +186,10 @@ func (w *Workdir) RunStdin(t *testing.T, stdin []byte, apiBase string, now float
 // the market cache has no owner, and adding one to those commands would be
 // inventing a requirement the product does not have.
 //
-// `web` is absent for a third reason: it serves no personal record because
-// it refuses to start at all (see cli_web_test.go), so it has no owner to
-// take and appending one here would hide that from every test that runs it.
+// `web` is absent for a third reason: it takes no `--user` at all and
+// never will (see cli_web_test.go and web.go's StartWeb) -- it is
+// configured through FLIP_WEB_* environment variables, and every personal
+// route it registers is denied regardless of any argv it is given.
 var ownerScopedCommands = map[string]bool{
 	"run":            true,
 	"grade":          true,

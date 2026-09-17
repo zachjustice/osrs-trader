@@ -1,0 +1,186 @@
+package web
+
+import (
+	"crypto/tls"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+// secureTestServer builds a Server with a SecurityConfig whose canonical
+// origin matches how the requests below are constructed (Host: example.com,
+// TLS non-nil, direct/untrusted peer), so SecureHandler's origin check
+// passes and the policy layer is what these tests actually exercise.
+func secureTestServer(t *testing.T) *Server {
+	t.Helper()
+	s := newTestServer(t, nil, nil)
+	s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com"}
+	return s
+}
+
+// secureRequest builds a request that passes canonicalOriginMiddleware for
+// secureTestServer: same Host, TLS present, and an untrusted (default
+// httptest) remote peer so no forwarded header is ever consulted.
+func secureRequest(method, target string) *http.Request {
+	r := httptest.NewRequest(method, target, nil)
+	r.Host = "example.com"
+	r.TLS = &tls.ConnectionState{}
+	return r
+}
+
+func TestRegisterPanicsOnUnsetPolicy(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("register with an unset policy did not panic")
+		}
+	}()
+	s := &Server{mux: http.NewServeMux()}
+	s.register("GET /nope", policyUnset, func(w http.ResponseWriter, r *http.Request) {})
+}
+
+// TestEveryRegisteredRouteHasAnExplicitPolicy is the completeness check
+// issue #28's acceptance criteria require: every pattern routes() adds to
+// s.policies must resolve to one of the five named policies, never the
+// zero value. Since NewServer calls routes() unconditionally, this would
+// already fail loudly (register's panic) the moment any test in this
+// package builds a server -- this test additionally pins the SET of
+// routes and their policies directly, so a future route added straight to
+// routes() without register() (bypassing the panic) is still caught here.
+func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	want := map[string]RoutePolicy{
+		"GET /api/tax-config":          PolicyPublic,
+		"GET /api/auth/csrf":           PolicyPublic,
+		"GET /":                        PolicyBrowser,
+		"GET /api/last-buy/{item_id}":  PolicyVerifiedBrowser,
+		"GET /api/offers":              PolicyVerifiedBrowser,
+		"GET /api/flips":               PolicyVerifiedBrowser,
+		"GET /api/timeseries":          PolicyVerifiedBrowser,
+		"GET /api/top-items":           PolicyVerifiedBrowser,
+		"PUT /api/overrides/{uuid}":    PolicyVerifiedBrowser,
+		"GET /api/quote/{item_id}":     PolicyPlugin,
+		"POST /api/offers":             PolicyPlugin,
+		"POST /api/offer-observations": PolicyPlugin,
+		"POST /api/decisions":          PolicyPlugin,
+		"GET /swagger/":                PolicyAdmin,
+	}
+	if len(s.policies) != len(want) {
+		t.Errorf("registered %d routes, want %d: %v", len(s.policies), len(want), s.policies)
+	}
+	for pattern, wantPolicy := range want {
+		got, ok := s.policies[pattern]
+		if !ok {
+			t.Errorf("route %q not registered", pattern)
+			continue
+		}
+		if got != wantPolicy {
+			t.Errorf("route %q policy = %v, want %v", pattern, got, wantPolicy)
+		}
+	}
+	// Explicitly gone, not merely reclassified: AC7 requires these removed
+	// outright, including compatibility registrations.
+	for _, removed := range []string{"POST /api/import", "GET /api/recommendations"} {
+		if _, ok := s.policies[removed]; ok {
+			t.Errorf("route %q is still registered; issue #28 requires it removed", removed)
+		}
+	}
+}
+
+func TestSecureHandlerAllowsPublicRoutes(t *testing.T) {
+	s := secureTestServer(t)
+	rr := httptest.NewRecorder()
+	s.SecureHandler().ServeHTTP(rr, secureRequest(http.MethodGet, "/api/tax-config"))
+	if rr.Code != http.StatusOK {
+		t.Errorf("GET /api/tax-config through SecureHandler = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+}
+
+// TestSecureHandlerDeniesEveryNonPublicPolicy is the acceptance
+// criterion's core: every route classified Browser/VerifiedBrowser/Plugin/
+// Admin is unreachable through the real, production entry point, because
+// this build has no session, token or administrator check to satisfy any
+// of them yet.
+func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
+	s := secureTestServer(t)
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/"},
+		{http.MethodGet, "/api/offers"},
+		{http.MethodGet, "/api/flips"},
+		{http.MethodGet, "/api/timeseries"},
+		{http.MethodGet, "/api/top-items"},
+		{http.MethodGet, "/api/last-buy/1"},
+		{http.MethodPut, "/api/overrides/some-uuid"},
+		{http.MethodGet, "/api/quote/561"},
+		{http.MethodPost, "/api/offers"},
+		{http.MethodPost, "/api/offer-observations"},
+		{http.MethodPost, "/api/decisions"},
+		{http.MethodGet, "/swagger/index.html"},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			s.SecureHandler().ServeHTTP(rr, secureRequest(tc.method, tc.path))
+			if rr.Code != http.StatusUnauthorized {
+				t.Errorf("status = %d, want 401: %s", rr.Code, rr.Body.String())
+			}
+			body := decode[errorBody](t, rr.Body.Bytes())
+			if body.Code != "authentication_required" {
+				t.Errorf("code = %q, want %q", body.Code, "authentication_required")
+			}
+		})
+	}
+}
+
+// TestSecureHandlerDeniesUnknownRoute pins that a path matching nothing
+// registered -- not even the "/" catch-all's own pattern, e.g. a path
+// under a never-registered prefix that ServeMux would still route to "/"
+// -- is denied the same as a known personal route, never served by an
+// unclassified fallback.
+func TestSecureHandlerDeniesUnknownRoute(t *testing.T) {
+	s := secureTestServer(t)
+	rr := httptest.NewRecorder()
+	s.SecureHandler().ServeHTTP(rr, secureRequest(http.MethodGet, "/api/totally-unknown-path"))
+	if rr.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401", rr.Code)
+	}
+}
+
+func TestSecureHandlerRejectsSimultaneousCookieAndBearer(t *testing.T) {
+	s := secureTestServer(t)
+	req := secureRequest(http.MethodGet, "/api/tax-config")
+	req.Header.Set("Authorization", "Bearer sometoken")
+	req.AddCookie(&http.Cookie{Name: browserSessionCookieName, Value: "sessionvalue"})
+	rr := httptest.NewRecorder()
+	s.SecureHandler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 for simultaneous cookie+bearer credentials: %s", rr.Code, rr.Body.String())
+	}
+	body := decode[errorBody](t, rr.Body.Bytes())
+	if body.Code != "ambiguous_credentials" {
+		t.Errorf("code = %q, want %q", body.Code, "ambiguous_credentials")
+	}
+}
+
+func TestSecureHandlerSetsNoStoreAndVaryOnSensitiveResponses(t *testing.T) {
+	s := secureTestServer(t)
+
+	rr := httptest.NewRecorder()
+	s.SecureHandler().ServeHTTP(rr, secureRequest(http.MethodGet, "/api/auth/csrf"))
+	if got := rr.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("GET /api/auth/csrf Cache-Control = %q, want %q", got, "no-store")
+	}
+	if got := rr.Header().Get("Vary"); got != "Cookie, Authorization" {
+		t.Errorf("GET /api/auth/csrf Vary = %q, want %q", got, "Cookie, Authorization")
+	}
+
+	rr = httptest.NewRecorder()
+	s.SecureHandler().ServeHTTP(rr, secureRequest(http.MethodGet, "/api/offers"))
+	if got := rr.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("GET /api/offers (denied) Cache-Control = %q, want %q", got, "no-store")
+	}
+
+	rr = httptest.NewRecorder()
+	s.SecureHandler().ServeHTTP(rr, secureRequest(http.MethodGet, "/api/tax-config"))
+	if got := rr.Header().Get("Cache-Control"); got != "" {
+		t.Errorf("GET /api/tax-config Cache-Control = %q, want unset (not personal/auth)", got)
+	}
+}

@@ -78,9 +78,10 @@ bin/flip accounts migrate-owner \
     --backup /private/recovery/journal-before-owner.db --finish-report
 
 # Build, develop, lint, or preview the web trade log's frontend. `flip web`
-# itself refuses to start: every route it serves is one Account's Portfolio
-# and this build cannot authenticate a caller. Run it to see the full
-# explanation.
+# itself runs, but serves only GET /api/tax-config and GET /api/auth/csrf:
+# every other route is one Account's Portfolio and this build cannot yet
+# authenticate a caller, so it stays denied. Configure it with FLIP_WEB_*
+# environment variables (see internal/tradelog/web.LoadSecurityConfig).
 (cd web && npm install && npm run build)
 (cd web && npm run dev)
 (cd web && npm run lint)

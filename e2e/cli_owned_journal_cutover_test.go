@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"database/sql"
+	"net/http"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -447,24 +448,47 @@ func TestConvertedJournalServesEveryScopedCommand(t *testing.T) {
 	}
 }
 
-// TestConvertedJournalStillRefusesUnprotectedWebStartup pins the boundary
-// the cutover must not quietly reopen. A converted journal is exactly the
+// TestConvertedJournalStillDeniesUnprotectedWebAccess pins the boundary the
+// cutover must not quietly reopen. A converted journal is exactly the
 // database `flip web` used to serve without asking who was calling, and the
 // conversion is what makes the ownership visible -- which is the argument
-// for the refusal, not against it.
-func TestConvertedJournalStillRefusesUnprotectedWebStartup(t *testing.T) {
+// for keeping it denied, not against it.
+//
+// `flip web` no longer refuses to start outright (issue #28 replaced that
+// blanket refusal with a route registry that denies every personal route
+// by policy -- see internal/tradelog/web/policy.go); what this test pins
+// instead is that starting it for real, with the operator's own converted
+// journal sitting right there, still never exposes it: every personal
+// route the old server used to serve for this exact Account answers 401,
+// and the journal file itself is byte-identical afterwards, proving those
+// requests never even opened it (see NewServer's doc comment on why a
+// healthy T1 deployment never touches journal.db at all).
+func TestConvertedJournalStillDeniesUnprotectedWebAccess(t *testing.T) {
 	r := rehearseCutover(t)
 	before := snapshotDirectory(t, r.w.Path("data"))
 
-	res := r.w.RunRaw(t, "", cutoverNow, "web")
-	if res.ExitCode == 0 {
-		t.Fatalf("`flip web` started against a converted journal:\n%s", res.Stdout)
+	proc := r.w.StartWeb(t, nil)
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/api/offers"},
+		{http.MethodGet, "/api/flips"},
+		{http.MethodGet, "/api/last-buy/1"},
+	} {
+		req, err := http.NewRequest(tc.method, proc.BaseURL+tc.path, nil)
+		if err != nil {
+			t.Fatalf("build request: %v", err)
+		}
+		resp, err := proc.Client.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", tc.method, tc.path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s %s against the converted journal = %d, want 401", tc.method, tc.path, resp.StatusCode)
+		}
 	}
-	if !strings.Contains(res.Stdout+res.Stderr, "authentication") {
-		t.Errorf("the refusal does not name the missing stage:\n%s\n%s", res.Stdout, res.Stderr)
-	}
+
 	if after := snapshotDirectory(t, r.w.Path("data")); after != before {
-		t.Error("a refused `flip web` changed the converted journal")
+		t.Error("requesting `flip web`'s denied personal routes changed the converted journal")
 	}
 }
 
