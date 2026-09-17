@@ -75,14 +75,17 @@ required to be one complete database and never a mixture of the two schemas:
 
 | Injected at | Required outcome |
 | --- | --- |
-| `target_created`, `copying`, `before_replacement` | Source is the complete legacy journal; the binary still refuses to open it |
-| `after_replacement` | Committed; the source is the complete owned journal |
-| `final_validation`, `report_prepare` | Rolled back, complete legacy source |
+| `backup_create`, `target_created`, `copying`, `before_replacement`, `after_replacement`, `final_validation`, `report_prepare` | Rolled back. The source is the complete legacy journal — legacy columns intact, no ownership column, no scratch object left behind — the binary still refuses to open it, and the report reads `rolled_back`. Every one of these stages fires before the commit, `after_replacement` included: the table swap is inside the transaction |
+| `interrupt_after_commit` | Committed. The source is the complete owned journal while the report still reads `prepared`; a rerun is refused, and `--finish-report` establishes the committed outcome from durable evidence |
+| `report_finalize` | Committed but unfinalized. The run says so plainly and names `--finish-report`, rather than reporting a rollback it did not perform |
 | backup verification failure | Source unchanged, artifact left in place, report marked not verified |
 | maintenance contention | Refused before anything was written |
 | unsafe or unavailable destination, insufficient storage | Refused before anything was written |
 
-A rerun against an already-converted journal is refused and changes nothing.
+The distinction in the first three rows is the one an operator's recovery
+depends on, which is why each is injected and inspected rather than reasoned
+about: a `prepared` report is not evidence of a rollback, and the source's own
+schema version is what settles it.
 
 ## Owner isolation
 
@@ -99,9 +102,11 @@ recorded in the same millisecond are required to be two records.
 
 `internal/journal/consumers_test.go` re-derives the inventory from the source
 on every run rather than trusting a list: no package outside
-`internal/journal` may build a query against a personal table, and no
-consumer outside the offline conversion may name a legacy
-second-granularity timestamp column. `cmd/profile` and `cmd/misses` take a
+`internal/journal` may build a query against a personal table, and no such
+query outside the offline conversion may name a legacy second-granularity
+timestamp column. It reads string literals rather than file text, so prose
+about the old spellings — which the conversion's own doc comments need — is
+not mistaken for a use of them. `cmd/profile` and `cmd/misses` take a
 validated `--user` and open the journal through `journal.OpenForUser`, so
 they give an unconverted journal the same guidance every other command does.
 

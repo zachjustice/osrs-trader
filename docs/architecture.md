@@ -183,8 +183,10 @@ journal" cannot be observed by a suite that can only ask for success.
 The rule that personal SQL lives only in `internal/journal` is enforced from
 the source rather than by review: `consumers_test.go` parses every non-test
 file in the module and fails on a string literal that queries a personal table
-from anywhere else, or that names one of the legacy second-granularity
-timestamp columns outside the offline conversion. A package that reaches past
+from anywhere else, or on a personal-table query that names one of the legacy
+second-granularity timestamp columns outside the offline conversion. It reads
+literals, not comments -- discussing the old spellings is not using them, and
+a guard that could not tell the difference would be turned off. A package that reaches past
 the repository has not broken any behavior test -- it has reintroduced the
 unowned query, and would keep passing until two Accounts shared a journal.
 
