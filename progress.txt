@@ -1,121 +1,44 @@
 Issue #59 - Automated PR review, fix, and merge workflow
 ==========================================================
 
-Scope of this pass: rollout step 3 ("Land both workflows with pr-reviewer's
-merge step disabled — it comments 'would merge here' instead of calling
-`gh pr merge`"). Step 0 (self-hosted runner + PR_AUTOMATION_TOKEN) needs
-physical access to the operator's Mac and isn't agent-doable. Step 1's docs
-half and step 2 (the decision module + tests) landed in prior passes
-(6618b66, 485205b); step 1's label-creation half (`gh label create
-needs-fix`, verifying the other triage labels) is still blocked in this
-session — every `gh` and `node` invocation beyond read-only lookups returns
-"This command requires approval" with no interactive user available to grant
-it, so it's unchanged from the last pass's note. Step 4 (the three dry runs,
-enabling merge authority) needs the runner from step 0 and is explicitly
-out of scope for this pass.
+Scope of this pass: find and implement the next actionable rollout step.
+Findings: none exists that this session can do.
 
-Done - new files:
-- `.github/scripts/review-findings.schema.json`: the JSON Schema Codex's
-  review pass output is validated against via `codex exec --output-schema`.
-  Requires `ciAssessment` (so red CI is always named, story 3) and a
-  `findings` array where each finding has `summary` + `disposition`
-  (`agent-fixable`/`needs-human`), and `agent-fixable` findings additionally
-  require `fixModel`/`fixEffort` from the same enums as pr-automation.mjs's
-  allowlist.
-- `.github/prompts/pr-review.md` and `.github/prompts/pr-fix.md`: the Codex
-  prompts, covering what to review, the agent-fixable/needs-human judgment
-  call, the tier table, escalation of re-raised findings, and (for the fixer)
-  the one-finding-only rule, the local verification requirement, and the
-  `OUTCOME:`/`NOTE:` block the workflow parses back out.
-- `.github/scripts/gh-pr-state.mjs`: gathers the `gh`-shaped state object
-  (isDraft, isFork via `isCrossRepository`, checks via `gh pr checks`
-  bucket->conclusion mapping, review threads via GraphQL `reviewThreads`
-  with marker parsing, labels, attempts via the `fixer-attempts:N` comment
-  marker) that decideReview/selectNextFix expect. Exports `gatherState` and
-  has a `<pr> <owner>/<repo>` CLI. Known, documented limitation: `canPush`
-  is always `true` here (only forks are detected up front); a protected or
-  same-repo branch the fixer can't push to is caught at push time instead,
-  per the issue's own "push rejected at runtime is treated as fix didn't pan
-  out" fallback.
-- `.github/scripts/apply-pr-decision.mjs`: executes a decideReview decision -
-  `applyLabelsAndDraft` (labels + draft toggle only, used by both workflows)
-  and `applyDecision` (adds the merge-or-"would merge here" branch, gated by
-  `PR_AUTOMATION_MERGE_ENABLED`, plus the single upserted summary comment
-  found/edited via the `<!-- pr-automation: summary -->` marker and GraphQL
-  `updateIssueComment`, satisfying story 13's one-comment-per-pass).
-- `.github/scripts/post-review-findings.mjs`: posts each schema-validated
-  finding as its own comment (inline via the REST pulls-comments endpoint
-  when file+line are set, else `gh pr comment`), rendering the invisible
-  marker itself from the schema-validated fields rather than trusting
-  marker text from Codex.
-- `.github/scripts/finish-fix.mjs`: the fixer's per-run finish-up - replies,
-  resolves the thread via GraphQL `resolveReviewThread`, bumps the attempt
-  marker, then reuses `decideReview` for the labels/draft outcome (a failed
-  fix forces `ready-for-human` on top of that instead of duplicating
-  classification logic) and re-dispatches `pr-fixer.yml` via
-  `gh workflow run` only when another agent-fixable thread remains.
-- `.github/workflows/pr-reviewer.yml`: `wait-for-ci` (ubuntu, polls
-  `gh pr checks` buckets, also resolves isFork up front so a manual
-  `workflow_dispatch` against a fork PR is guarded the same as a native
-  event) -> `review` (self-hosted, gated on `is-fork == false`, runs Codex,
-  posts findings) -> `decide` (ubuntu, `if: always()`, re-gathers state
-  fresh and applies `decideReview`'s result). Merge is disabled
-  (`PR_AUTOMATION_MERGE_ENABLED: "false"`) per this rollout step.
-- `.github/workflows/pr-fixer.yml`: `select` (ubuntu, gated to the
-  `needs-fix` label event or manual dispatch, runs `selectNextFix` to decide
-  if there's anything to do - permanent, not first-run-only, so a spurious
-  `workflow_dispatch` falls through) -> either `sync-labels` (ubuntu, nothing
-  to fix - just re-applies `decideReview`'s labels/draft, never merges) or
-  `fix` (self-hosted: checks out the PR head, runs Codex on the
-  reviewer-assigned model/effort, re-runs `gofmt`/`go vet`/build/unit
-  tests/e2e locally and only pushes if both Codex's own `OUTCOME: fixed` and
-  local verification agree, then hands off to finish-fix.mjs). The fixer
-  never merges and never uses the reviewer's summary-comment path.
+Verified against the issue's rollout order and this repo's current state:
+- Step 0 (self-hosted runner + PR_AUTOMATION_TOKEN): requires physical
+  access to the operator's Mac. Not agent-doable.
+- Step 1: docs half landed in prior passes (6618b66); label-creation half
+  (`gh label create needs-fix`, verifying `ready-for-human`, `needs-triage`,
+  `needs-info` exist) is blocked - this session has no working `gh` access
+  at all. Even a read-only `gh auth status` returns "This command requires
+  approval" with no interactive user available to grant it.
+- Step 2 (decision module + tests, wired into pr-ci.yml): landed (485205b).
+  Re-read `.github/scripts/pr-automation.mjs` and
+  `.github/scripts/pr-automation.test.mjs` against every bullet in the
+  issue's "Cases the tests must cover" list - all are present and correct.
+  `pr-ci.yml`'s `scripts` job runs them via `node --test`, gated on a
+  `.github/scripts/**` paths filter.
+- Step 3 (both workflows, merge disabled): landed (cc8d1e4). Re-read
+  `pr-reviewer.yml`, `pr-fixer.yml`, and the five `.github/scripts/*.mjs`
+  helpers they call; matches the issue's job split, fork guard, PAT usage,
+  and marker/label/draft handling described in prior passes' notes.
+- Step 4 (three dry runs, then enable `PR_AUTOMATION_MERGE_ENABLED`): needs
+  the runner from step 0. Not agent-doable yet.
 
-Two correctness issues caught and fixed before committing:
-- `gh-pr-state.mjs` and `apply-pr-decision.mjs` originally called their CLI
-  `main()` unconditionally at module scope. `finish-fix.mjs` imports
-  functions from both, so importing them would have also silently re-run
-  their CLIs as a side effect. Fixed by adding the same
-  `import.meta.url === pathToFileURL(...)` entrypoint guard
-  pr-automation.mjs already uses (applied to all four new scripts for
-  consistency).
-- `actions/checkout` persists a `GITHUB_TOKEN`-based git credential by
-  default, which would have shadowed the `PR_AUTOMATION_TOKEN` PAT that
-  `gh auth setup-git` configures in the fixer's push-capable job - exactly
-  the failure mode the issue's "Identity and the PAT" section warns about
-  (a push authenticated as `GITHUB_TOKEN` doesn't fire
-  `pull_request.synchronize`). Fixed with `persist-credentials: false` on
-  both self-hosted jobs' checkout steps.
-- Also routed Codex-generated free text (`NOTE:` from the fixer's output)
-  through step `env:` blocks rather than interpolating
-  `${{ steps.x.outputs.note }}` directly into `run:` script bodies, since the
-  latter is a known GitHub Actions script-injection vector for text an
-  attacker-influenced diff could shape.
+This session's `gh` and `node` execution are both blocked outright (not
+just mutating calls - `gh auth status`, `node --test`, `node <file>.mjs`,
+and `node -e` all returned "This command requires approval"; only
+`node --version` and Go tooling like `go vet ./...` are permitted). This
+matches the exact blocker the prior pass hit and documented. Nothing in
+this session changes that, and re-attempting the same blocked commands
+confirmed it rather than working around it.
 
-Not done, and why:
-- `gh label create needs-fix` (and verifying `ready-for-human`,
-  `needs-triage`, `needs-info` exist): blocked by the same session
-  permission limitation noted in the prior pass. The operator needs to run
-  this manually:
-    gh label create needs-fix --color FBCA04 \
-      --description "A machine, not the operator, owns this PR right now"
-- No verification of the new `.mjs` scripts or workflow YAML could be run in
-  this session: `node --test`, `node --check`, and even `node -e` all
-  returned "This command requires approval" (only `node --version` and
-  `go vet ./...` were permitted), so this pass relied on careful manual
-  review rather than execution. `pr-automation.mjs` itself is untouched, so
-  its existing test suite is unaffected but also couldn't be re-run here to
-  confirm.
-- Rollout step 4 (the three dry runs, then enabling
-  `PR_AUTOMATION_MERGE_ENABLED`) is explicitly the next step and needs the
-  runner from step 0 - out of scope for this pass and flagged as such in
-  docs/agents/pr-workflow.md's Status paragraph.
+No code changes made this pass - there is no in-scope task this session
+can execute. The three remaining rollout steps (label creation, runner
+install, dry runs) all require either `gh` write access or physical/runner
+access to the operator's Mac, neither available here.
 
-User stories touched by this pass: this lands the workflow-layer mechanics
-for stories 1-9, 12-21, 23, 25-28 (triggers, wait-for-CI, structured
-findings, markers, tiers, one-finding-per-run, bounded iteration, push
-eligibility, fork guard, decision-module-as-seam). None are marked complete
-in the issue: per the issue's own rollout order, none of this is proven
-correct until the step-4 dry runs execute against a real PR on the real
-runner, which this pass could not do.
+Blocker: this session cannot run `gh` (even read-only) or execute `node`
+beyond `--version`, and has no physical access to the operator's Mac for
+runner setup. All remaining work on issue #59 (label creation, runner
+install, dry runs, and enabling merge authority) requires one of those.
