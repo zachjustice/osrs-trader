@@ -58,12 +58,20 @@ command that reads or writes one requires an explicit `--user` (get ids from
 `flip accounts list`). Market-only work -- `collect`, `backtest`, `explain`,
 and `run --no-journal` -- has no owner and takes none.
 
-`flip web` is absent from that list because it refuses to start. Every route
-it serves is one Account's Portfolio and this build cannot authenticate a
-caller, so the command reports which stage is missing and exits. Do not
-reopen it with a flag, header, query parameter, or config key naming an
-owner: an owned row is not an authorized request. See
-`internal/tradelog/web.ErrAuthenticationRequired`.
+`flip web` is absent from that list because it takes no `--user` at all, and
+never will: it is configured entirely through `FLIP_WEB_*` environment
+variables (deployment origin, TLS cert/key, CSRF/cookie keys, trusted
+proxies -- see `internal/tradelog/web.LoadSecurityConfig`), fails closed
+before binding a port if any of them is missing or malformed, and once
+running serves only `GET /api/tax-config` and `GET /api/auth/csrf`. Every
+other route -- the offer ledger, decisions, overrides, realized flips, the
+live budget behind recommendations -- is one Account's Portfolio and this
+build still cannot authenticate a caller, so its centralized route registry
+denies all of them (`internal/tradelog/web/policy.go`). Do not reopen one
+with a flag, header, query parameter, or config key naming an owner: an
+owned row is not an authorized request. A later feature lifts each denial by
+adding a real session/token check for it to pass, not by relaxing the
+registry.
 
 Never run `go build ./...` at the repository root: it would write a `flip`
 binary over the root `flip` directory. Build with `-o bin/flip` and use
@@ -97,13 +105,19 @@ binary over the root `flip` directory. Build with `-o bin/flip` and use
   `docs/architecture.md` for the full timestamp model.
 - Changes to CLI output or filter semantics require matching e2e coverage.
   Frozen numeric fixtures are contracts; regenerate them only from
-  deliberately validated behavior. The e2e module runs the CLI only: with
-  `flip web` refusing to start, API shape and handler coverage is
-  `internal/tradelog/web`'s own httptest tests, including the two-Account
-  cases in `portfolio_test.go` and the tier semantics in `horizon_test.go`.
-  One thing has no replacement: the guard that compared live JSON responses
-  against the RuneLite plugin's Java DTOs, which needed a running server.
-  Restore it with the authentication feature.
+  deliberately validated behavior. `e2e/cli_web_test.go` drives a real,
+  compiled `flip web` process over HTTPS (see `e2e/harness/web.go`'s
+  `StartWeb`) to pin the public surface and the route-registry denial
+  boundary at the process level, but personal-handler CORRECTNESS --
+  Account scoping, FIFO matching, tier semantics -- is still
+  `internal/tradelog/web`'s own httptest tests against the raw,
+  policy-free `Handler()`, including the two-Account cases in
+  `portfolio_test.go` and the tier semantics in `horizon_test.go`; those
+  routes are denied by `SecureHandler()`'s policy layer until their owning
+  feature adds a real session/token check. One thing has no replacement:
+  the guard that compared live JSON responses against the RuneLite
+  plugin's Java DTOs. Restore it once a route actually serves that JSON to
+  an authenticated caller.
 - For web API changes, update Swagger annotations and regenerate the checked-in
   spec with `go generate ./cmd/flip` when the `swag` CLI is available.
 - `web/dist` is generated and gitignored. Build the frontend when visual web

@@ -37,13 +37,18 @@ func newTestServer(t *testing.T, hooks Hooks, cfg *config.Config) *Server {
 	journalPath := filepath.Join(dir, "journal.db")
 	return mustNewServer(t, Config{
 		JournalPath: journalPath,
-		LivePath:    filepath.Join(dir, "no-such-plugin.json"),
-		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
-		WebDist:     filepath.Join(dir, "no-such-dist"),
 		Cfg:         cfg,
 		Hooks:       hooks,
 	})
 }
+
+// testCSRFKey is the fixed 32-byte gorilla/csrf authentication key every
+// test server gets by default (mustNewServer), so the ~50 call sites in
+// this package that exercise unrelated handlers through the raw Handler()
+// do not each need to name a key just to keep GET /api/auth/csrf usable.
+// Tests about SecurityConfig/CSRF behavior itself (security_test.go,
+// csrf_test.go) set their own.
+var testCSRFKey = bytes.Repeat([]byte{0x42}, 32)
 
 // testOwnerID is the Account every test server serves. The personal tables
 // are Account-owned, so a server without one cannot read or write any of
@@ -58,6 +63,9 @@ func mustNewServer(t *testing.T, cfg Config) *Server {
 	if cfg.UserID == "" {
 		cfg.UserID = testOwnerID
 		seedAccount(t, cfg.JournalPath, testOwnerID)
+	}
+	if cfg.Security.CSRFKey == nil {
+		cfg.Security.CSRFKey = testCSRFKey
 	}
 	s := NewServer(cfg)
 	t.Cleanup(func() { _ = s.Close() })
@@ -251,9 +259,6 @@ func TestServerWithoutAnAccountServesNoPersonalData(t *testing.T) {
 
 	s := NewServer(Config{
 		JournalPath: journalPath,
-		LivePath:    filepath.Join(dir, "no-such-plugin.json"),
-		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
-		WebDist:     filepath.Join(dir, "no-such-dist"),
 	})
 	t.Cleanup(func() { _ = s.Close() })
 
@@ -669,86 +674,6 @@ func TestPushOffersBackfillsAcceptDecisionOfferUUID(t *testing.T) {
 	}
 }
 
-// -- POST /api/import -------------------------------------------------------
-
-func TestImportMissingPluginFileIsOK(t *testing.T) {
-	s := newTestServer(t, nil, nil)
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/import", nil))
-	if rr.Code != 200 {
-		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
-	}
-	got := decode[map[string]any](t, rr.Body.Bytes())
-	if got["offers_processed"] != float64(0) || got["live_offer_count"] != float64(0) {
-		t.Errorf("expected a no-op import, got %+v", got)
-	}
-	if got["imported_at_ms"] == nil {
-		t.Error("imported_at_ms must always be present")
-	}
-}
-
-func TestImportMalformedJSON(t *testing.T) {
-	dir := t.TempDir()
-	livePath := filepath.Join(dir, "trades.json")
-	if err := os.WriteFile(livePath, []byte("not json{{"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	s := mustNewServer(t, Config{
-		JournalPath: filepath.Join(dir, "journal.db"),
-		LivePath:    livePath,
-		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
-		WebDist:     filepath.Join(dir, "no-such-dist"),
-	})
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/import", nil))
-	if rr.Code != 400 {
-		t.Fatalf("status = %d, want 400, body=%s", rr.Code, rr.Body.String())
-	}
-	got := decode[map[string]any](t, rr.Body.Bytes())
-	detail, _ := got["detail"].(string)
-	if detail == "" {
-		t.Error("expected a detail message")
-	}
-}
-
-// TestImportInfrastructureFailureIs500 pins that a journal failure is not
-// misreported as bad plugin input, while non-journal endpoints stay available.
-func TestImportInfrastructureFailureIs500(t *testing.T) {
-	dir := t.TempDir()
-	journalPath := filepath.Join(dir, "journal.db")
-
-	j, err := journal.Open(journalPath)
-	if err != nil {
-		t.Fatalf("journal.Open: %v", err)
-	}
-	if err := j.Close(); err != nil {
-		t.Fatalf("close: %v", err)
-	}
-	db, err := sql.Open("sqlite", journalPath)
-	if err != nil {
-		t.Fatalf("open for stamping: %v", err)
-	}
-	if _, err := db.Exec("PRAGMA user_version = 999"); err != nil {
-		t.Fatalf("stamp user_version: %v", err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatalf("close stamping connection: %v", err)
-	}
-
-	s := mustNewServer(t, Config{
-		JournalPath: journalPath,
-		LivePath:    filepath.Join(dir, "no-such-plugin.json"),
-		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
-		WebDist:     filepath.Join(dir, "no-such-dist"),
-		Logger:      log.New(io.Discard, "", 0),
-	})
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/import", nil))
-	if rr.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500, body=%s", rr.Code, rr.Body.String())
-	}
-}
-
 // -- request body limits ------------------------------------------------
 
 // TestWriteEndpointsCapBodySize pins that the endpoints which decode a
@@ -770,21 +695,15 @@ func TestWriteEndpointsCapBodySize(t *testing.T) {
 			rr := httptest.NewRecorder()
 			req := httptest.NewRequest(tc.method, tc.path, newBodyReader(huge))
 			s.Handler().ServeHTTP(rr, req)
-			if rr.Code != 422 {
-				t.Errorf("status = %d, want 422 for a body over the cap", rr.Code)
+			if rr.Code != http.StatusRequestEntityTooLarge {
+				t.Errorf("status = %d, want 413 for a body over the cap", rr.Code)
 			}
-			var response map[string]string
+			var response errorBody
 			if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 				t.Fatalf("decode error response: %v; body=%s", err, rr.Body.String())
 			}
-			want := map[string]string{
-				"/api/offers":              "body must be a JSON array",
-				"/api/offer-observations":  "body must be a JSON observation batch object",
-				"/api/overrides/some-uuid": "Body must include 'override'",
-				"/api/decisions":           "body must be a JSON object",
-			}[tc.path]
-			if response["detail"] != want {
-				t.Errorf("detail=%q, want %q", response["detail"], want)
+			if response.Code != "payload_too_large" {
+				t.Errorf("code=%q, want %q", response.Code, "payload_too_large")
 			}
 		})
 	}
@@ -995,37 +914,18 @@ func TestQuote503WithoutHooks(t *testing.T) {
 
 // -- GET / -----------------------------------------------------------------
 
-func TestServeSPAMissingBuild(t *testing.T) {
+// TestRootPathIsNotFound pins handleRoot's own behavior through the raw,
+// policy-free Handler(): it never serves a filesystem listing or a built
+// SPA (issue #28 removed that entirely -- CLAUDE.md: "nothing serves
+// [web/dist] until authentication lands"). Root's actual DENIAL for a real
+// deployment is a SecureHandler()-layer concern; see
+// TestSecureHandlerDeniesEveryNonPublicPolicy in policy_test.go.
+func TestRootPathIsNotFound(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 	rr := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rr.Code != 500 {
-		t.Errorf("status = %d, want 500 when web/dist is missing", rr.Code)
-	}
-	got := decode[map[string]any](t, rr.Body.Bytes())
-	if got["detail"] == nil {
-		t.Error("expected a detail message naming the missing build")
-	}
-}
-
-func TestServeSPAPresent(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(`<div id="root"></div>`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	s := mustNewServer(t, Config{
-		JournalPath: filepath.Join(dir, "journal.db"),
-		LivePath:    filepath.Join(dir, "no-such-plugin.json"),
-		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
-		WebDist:     dir,
-	})
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rr.Code != 200 {
-		t.Fatalf("status = %d, want 200", rr.Code)
-	}
-	if !bytes.Contains(rr.Body.Bytes(), []byte(`<div id="root">`)) {
-		t.Errorf("expected the built SPA's index.html shell, got: %s", rr.Body.String())
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", rr.Code)
 	}
 }
 
@@ -1283,36 +1183,6 @@ func TestRunPipelineTickAndRefreshLiveBudget(t *testing.T) {
 	}
 }
 
-func TestRecommendationsItemsCarryFullQtyAndBuyLimit(t *testing.T) {
-	ev := makeEval(561, "Nature rune", 18000, 145, 149, 11929)
-	hooks := &fakeHooks{
-		remainingGold:  50_000_000,
-		remainingSlots: 8,
-		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{561: 17990}, OpenOffers: 0},
-		pipelineEvals:  []evaluate.Evaluation{ev},
-		pipelinePicks:  []evaluate.Pick{{Eval: ev, Quote: *ev.Best}},
-	}
-	cfg := config.Default()
-	cfg.MinProfitPerSlot = 0
-	s := newTestServer(t, hooks, &cfg)
-
-	if err := s.RunPipelineTick(context.Background()); err != nil {
-		t.Fatalf("RunPipelineTick: %v", err)
-	}
-
-	items := recommendationItems(t, s, "?gold=50000000")
-	if len(items) != 1 {
-		t.Fatalf("expected 1 recommendation item, got %+v", items)
-	}
-	item := items[0]
-	if item["full_qty"] != float64(11929) {
-		t.Errorf("full_qty = %v, want 11929 (uncapped Eval.Best.Qty)", item["full_qty"])
-	}
-	if item["remaining_buy_limit"] != float64(10) {
-		t.Errorf("remaining_buy_limit = %v, want 10 (18000 limit - 17990 recent buys)", item["remaining_buy_limit"])
-	}
-}
-
 // cachedShortlistItemIDs reads the item ids RunPipelineTick/refreshLiveBudget
 // last published to the internal Server.liveShortlist cache. White-box (same
 // package) on purpose: nothing outside this package can observe that cache
@@ -1401,367 +1271,6 @@ func TestRefreshLiveBudgetCannotPublishOverANewerTick(t *testing.T) {
 	}
 }
 
-// -- GET /api/recommendations ------------------------------------------------
-
-// pickFor builds a minimal pickWithEval for a given item id, for testing
-// filterEvaluated directly without going through a full evaluate.Evaluation.
-func pickFor(itemID int64) pickWithEval {
-	return evaluate.Pick{Eval: evaluate.Evaluation{Item: evaluate.ItemMeta{ID: itemID}}}
-}
-
-func TestFilterEvaluatedRemovesExcludedItems(t *testing.T) {
-	passed := []pickWithEval{pickFor(1), pickFor(2), pickFor(3)}
-	got := filterEvaluated(passed, map[int64]bool{2: true})
-	if len(got) != 2 || got[0].Item.ID != 1 || got[1].Item.ID != 3 {
-		t.Fatalf("filterEvaluated = %+v, want items [1, 3]", got)
-	}
-}
-
-func TestFilterEvaluatedNoExclusionsReturnsEverything(t *testing.T) {
-	passed := []pickWithEval{pickFor(1), pickFor(2)}
-	got := filterEvaluated(passed, map[int64]bool{})
-	if len(got) != 2 {
-		t.Fatalf("filterEvaluated = %+v, want both items unfiltered", got)
-	}
-}
-
-// TestFilterEvaluatedEmptyGuardKeepsFullSet pins Change 2's guard: if
-// skip+holding would remove every evaluated item, the filter is ignored
-// entirely rather than returning an empty portfolio -- an empty panel is
-// worse than a repeated suggestion.
-func TestFilterEvaluatedEmptyGuardKeepsFullSet(t *testing.T) {
-	passed := []pickWithEval{pickFor(1), pickFor(2)}
-	got := filterEvaluated(passed, map[int64]bool{1: true, 2: true})
-	if len(got) != 2 {
-		t.Fatalf("filterEvaluated with every item excluded = %+v, want the full unfiltered set", got)
-	}
-}
-
-func TestFilterEvaluatedEmptyGuardIsNoOpOnAlreadyEmptyInput(t *testing.T) {
-	got := filterEvaluated(nil, map[int64]bool{1: true})
-	if len(got) != 0 {
-		t.Fatalf("filterEvaluated(nil, ...) = %+v, want empty (nothing to fall back to)", got)
-	}
-}
-
-func TestRecommendationsWithoutHooksIs503(t *testing.T) {
-	s := newTestServer(t, nil, nil)
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/recommendations?gold=1000", nil))
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503, body=%s", rr.Code, rr.Body.String())
-	}
-}
-
-// TestRecommendationsBeforeTheFirstTick pins what a caller gets in the
-// window between the server being ready to answer and the scheduler having
-// anything to answer with.
-//
-// It is a real window, not a contrived one: the first pipeline tick pays for
-// a wiki fetch and a full evaluate() pass, and a plugin that polls on its own
-// cadence will hit /api/recommendations before that finishes. The shape has
-// to be an empty, well-formed answer -- `items: []`, and a null run_id and
-// generated_at saying "allocated from no scored set" -- because every
-// alternative is worse. An error would make a caller retry-loop through
-// normal startup; a non-null run_id over an empty item list would claim
-// scores that do not exist; and `items: null` would make a caller that
-// iterates the array crash on the one response it is guaranteed to see.
-//
-// The hooks here are real, so this is not the nil-Hooks 503 path (see
-// TestRecommendationsWithoutHooksIs503): the pipeline exists, it simply has
-// not run yet. That distinction is the whole case. It moved to this seam
-// when `flip web` stopped starting; the suite that used to hold it raced a
-// real HTTP request against a deliberately stalled first tick, which is not
-// something a handler test needs to reproduce to pin the shape.
-func TestRecommendationsBeforeTheFirstTick(t *testing.T) {
-	ev := makeEval(561, "Nature rune", 18000, 145, 149, 100)
-	hooks := &fakeHooks{
-		remainingGold:  50_000_000,
-		remainingSlots: 8,
-		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
-		pipelineEvals:  []evaluate.Evaluation{ev},
-		pipelinePicks:  []evaluate.Pick{{Eval: ev, Quote: *ev.Best}},
-	}
-	cfg := config.Default()
-	s := newTestServer(t, hooks, &cfg)
-	// Deliberately no RunPipelineTick.
-
-	got := getRecommendations(t, s, "?gold=1000000")
-	if got["run_id"] != nil {
-		t.Errorf("run_id = %v, want null before the first scheduler tick -- "+
-			"a response allocated from no scored set must not name one", got["run_id"])
-	}
-	if got["generated_at"] != nil {
-		t.Errorf("generated_at = %v, want null before the first scheduler tick", got["generated_at"])
-	}
-	items, ok := got["items"].([]any)
-	if !ok {
-		t.Fatalf("items = %v, want an empty array and never null: a caller that ranges "+
-			"over it must survive the one response every startup produces", got["items"])
-	}
-	if len(items) != 0 {
-		t.Errorf("items = %v, want empty: nothing has been scored yet", items)
-	}
-}
-
-func TestRecommendationsRequiresGold(t *testing.T) {
-	ev := makeEval(561, "Nature rune", 18000, 145, 149, 100)
-	hooks := &fakeHooks{
-		remainingGold:  50_000_000,
-		remainingSlots: 8,
-		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
-		pipelineEvals:  []evaluate.Evaluation{ev},
-		pipelinePicks:  []evaluate.Pick{{Eval: ev, Quote: *ev.Best}},
-	}
-	cfg := config.Default()
-	s := newTestServer(t, hooks, &cfg)
-	if err := s.RunPipelineTick(context.Background()); err != nil {
-		t.Fatalf("tick: %v", err)
-	}
-
-	for _, query := range []string{"/api/recommendations", "/api/recommendations?gold=not-a-number", "/api/recommendations?gold=-5"} {
-		rr := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, query, nil))
-		if rr.Code != http.StatusUnprocessableEntity {
-			t.Errorf("GET %s: status = %d, want 422 (gold missing/invalid must never be guessed), body=%s",
-				query, rr.Code, rr.Body.String())
-		}
-	}
-}
-
-// getRecommendations issues a GET against /api/recommendations+query and
-// decodes the response body as a liveShortlistState-shaped map.
-func getRecommendations(t *testing.T, s *Server, query string) map[string]any {
-	t.Helper()
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/recommendations"+query, nil))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("GET /api/recommendations%s: status=%d body=%s", query, rr.Code, rr.Body.String())
-	}
-	return decode[map[string]any](t, rr.Body.Bytes())
-}
-
-func recommendationItems(t *testing.T, s *Server, query string) []map[string]any {
-	t.Helper()
-	got := getRecommendations(t, s, query)
-	rawItems, ok := got["items"].([]any)
-	if !ok {
-		t.Fatalf("items is not an array (or is null): %+v", got)
-	}
-	out := make([]map[string]any, len(rawItems))
-	for i, it := range rawItems {
-		out[i] = it.(map[string]any)
-	}
-	return out
-}
-
-// twoItemPipeline builds a two-item evaluated set where item 561 (Nature
-// rune) scores far above item 554 (Fire rune), so item 561 ranks first by
-// default. Both items pass every evaluate() gate.
-func twoItemPipeline() (evaluate.Evaluation, evaluate.Evaluation) {
-	ev1 := makeEval(561, "Nature rune", 18000, 145, 149, 11929)
-	ev2 := makeEval(554, "Fire rune", 25000, 4, 5, 5319)
-	return ev1, ev2
-}
-
-func TestRecommendationsGoldGrowthIncreasesQty(t *testing.T) {
-	ev, _ := twoItemPipeline()
-	hooks := &fakeHooks{
-		remainingGold:  50_000_000,
-		remainingSlots: 8,
-		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
-		pipelineEvals:  []evaluate.Evaluation{ev},
-		pipelinePicks:  []evaluate.Pick{{Eval: ev, Quote: *ev.Best}},
-	}
-	cfg := config.Default()
-	cfg.MinProfitPerSlot = 0
-	s := newTestServer(t, hooks, &cfg)
-	if err := s.RunPipelineTick(context.Background()); err != nil {
-		t.Fatalf("tick: %v", err)
-	}
-
-	small := recommendationItems(t, s, "?gold=10000")
-	large := recommendationItems(t, s, "?gold=5000000")
-	if len(small) != 1 || len(large) != 1 {
-		t.Fatalf("expected 1 item back in both responses, got small=%+v large=%+v", small, large)
-	}
-	smallQty, _ := small[0]["qty"].(float64)
-	largeQty, _ := large[0]["qty"].(float64)
-	if !(largeQty > smallQty) {
-		t.Errorf("qty did not grow with gold: small-gold qty=%v, large-gold qty=%v", smallQty, largeQty)
-	}
-}
-
-// TestRecommendationsSkipMovesNextItemUp exercises Change 2's core promise:
-// removing the top-ranked item from the evaluated set before allocation
-// lets the next item claim the freed gold, so its size can only grow, not
-// shrink.
-func TestRecommendationsSkipMovesNextItemUp(t *testing.T) {
-	ev1, ev2 := twoItemPipeline()
-	// Gold covers item 561 in full (145*11929=1,729,705) plus a small
-	// remainder -- not enough to also cover item 554 in full
-	// (4*5319=21,276) unless 561 is skipped and frees the whole budget.
-	const gold = 1_739_705
-	hooks := &fakeHooks{
-		remainingGold:  50_000_000,
-		remainingSlots: 8,
-		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
-		pipelineEvals:  []evaluate.Evaluation{ev1, ev2},
-		pipelinePicks:  []evaluate.Pick{{Eval: ev1, Quote: *ev1.Best}, {Eval: ev2, Quote: *ev2.Best}},
-	}
-	cfg := config.Default()
-	cfg.MinProfitPerSlot = 0
-	s := newTestServer(t, hooks, &cfg)
-	if err := s.RunPipelineTick(context.Background()); err != nil {
-		t.Fatalf("tick: %v", err)
-	}
-
-	before := recommendationItems(t, s, fmt.Sprintf("?gold=%d", gold))
-	if len(before) != 2 {
-		t.Fatalf("expected both items back before any skip, got %+v", before)
-	}
-	if id, _ := before[0]["item_id"].(float64); int64(id) != 561 {
-		t.Fatalf("expected item 561 ranked first, got %+v", before[0])
-	}
-	if id, _ := before[1]["item_id"].(float64); int64(id) != 554 {
-		t.Fatalf("expected item 554 ranked second, got %+v", before[1])
-	}
-	secondQtyBefore, _ := before[1]["qty"].(float64)
-
-	after := recommendationItems(t, s, fmt.Sprintf("?gold=%d&skip=561", gold))
-	if len(after) != 1 {
-		t.Fatalf("expected only item 554 back once 561 is skipped, got %+v", after)
-	}
-	if id, _ := after[0]["item_id"].(float64); int64(id) != 554 {
-		t.Fatalf("expected item 554 to move to the front, got %+v", after[0])
-	}
-	afterQty, _ := after[0]["qty"].(float64)
-	if afterQty < secondQtyBefore {
-		t.Errorf("item 554's qty shrank after freeing 561's budget: before=%v, after=%v", secondQtyBefore, afterQty)
-	}
-}
-
-// TestRecommendationsEmptyGuardWhenAllSkipped exercises the same guard as
-// TestFilterEvaluatedEmptyGuardKeepsFullSet, but end-to-end through the
-// HTTP handler: skipping every returned item must not produce an empty
-// response.
-func TestRecommendationsEmptyGuardWhenAllSkipped(t *testing.T) {
-	ev1, ev2 := twoItemPipeline()
-	hooks := &fakeHooks{
-		remainingGold:  50_000_000,
-		remainingSlots: 8,
-		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
-		pipelineEvals:  []evaluate.Evaluation{ev1, ev2},
-		pipelinePicks:  []evaluate.Pick{{Eval: ev1, Quote: *ev1.Best}, {Eval: ev2, Quote: *ev2.Best}},
-	}
-	cfg := config.Default()
-	cfg.MinProfitPerSlot = 0
-	s := newTestServer(t, hooks, &cfg)
-	if err := s.RunPipelineTick(context.Background()); err != nil {
-		t.Fatalf("tick: %v", err)
-	}
-
-	items := recommendationItems(t, s, "?gold=5000000&skip=561,554")
-	if len(items) == 0 {
-		t.Fatal("response was empty after skipping every returned item; the empty-panel guard must fall back to the full set")
-	}
-}
-
-// TestRecommendationsHoldingExcludesLikeSkip pins that `holding` behaves
-// exactly like `skip` for filtering purposes -- the plugin sends
-// already-buying items there instead of hiding them client-side.
-func TestRecommendationsHoldingExcludesLikeSkip(t *testing.T) {
-	ev1, ev2 := twoItemPipeline()
-	hooks := &fakeHooks{
-		remainingGold:  50_000_000,
-		remainingSlots: 8,
-		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
-		pipelineEvals:  []evaluate.Evaluation{ev1, ev2},
-		pipelinePicks:  []evaluate.Pick{{Eval: ev1, Quote: *ev1.Best}, {Eval: ev2, Quote: *ev2.Best}},
-	}
-	cfg := config.Default()
-	cfg.MinProfitPerSlot = 0
-	s := newTestServer(t, hooks, &cfg)
-	if err := s.RunPipelineTick(context.Background()); err != nil {
-		t.Fatalf("tick: %v", err)
-	}
-
-	items := recommendationItems(t, s, "?gold=5000000&holding=561")
-	if len(items) != 1 {
-		t.Fatalf("expected only item 554 back once 561 is held, got %+v", items)
-	}
-	if id, _ := items[0]["item_id"].(float64); int64(id) != 554 {
-		t.Fatalf("expected item 554, got %+v", items[0])
-	}
-}
-
-// TestRecommendationsDefaultSlotsFromLiveRemaining pins that an absent
-// `slots` query param falls back to the slot count Hooks.LiveRemaining
-// derives from open offers, not a guessed or hardcoded value.
-func TestRecommendationsDefaultSlotsFromLiveRemaining(t *testing.T) {
-	ev, _ := twoItemPipeline()
-	hooks := &fakeHooks{
-		remainingGold:  50_000_000,
-		remainingSlots: 0, // no free slots
-		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 8},
-		pipelineEvals:  []evaluate.Evaluation{ev},
-		pipelinePicks:  []evaluate.Pick{{Eval: ev, Quote: *ev.Best}},
-	}
-	cfg := config.Default()
-	cfg.MinProfitPerSlot = 0
-	s := newTestServer(t, hooks, &cfg)
-	if err := s.RunPipelineTick(context.Background()); err != nil {
-		t.Fatalf("tick: %v", err)
-	}
-
-	items := recommendationItems(t, s, "?gold=5000000")
-	if len(items) != 0 {
-		t.Fatalf("expected no items with 0 free slots (the LiveRemaining default), got %+v", items)
-	}
-
-	items = recommendationItems(t, s, "?gold=5000000&slots=1")
-	if len(items) != 1 {
-		t.Fatalf("expected 1 item once slots=1 overrides the default, got %+v", items)
-	}
-}
-
-// TestRecommendationsRunIDMatchesCachedTick pins that run_id/generated_at
-// come from the cached tick state (the last scheduler tick), not something
-// derived fresh per request -- so the caller can see how old the scores
-// are, per the endpoint's own doc comment.
-func TestRecommendationsRunIDMatchesCachedTick(t *testing.T) {
-	ev, _ := twoItemPipeline()
-	hooks := &fakeHooks{
-		remainingGold:  50_000_000,
-		remainingSlots: 8,
-		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
-		pipelineEvals:  []evaluate.Evaluation{ev},
-		pipelinePicks:  []evaluate.Pick{{Eval: ev, Quote: *ev.Best}},
-	}
-	cfg := config.Default()
-	cfg.MinProfitPerSlot = 0
-	s := newTestServer(t, hooks, &cfg)
-	if err := s.RunPipelineTick(context.Background()); err != nil {
-		t.Fatalf("tick: %v", err)
-	}
-
-	s.mu.Lock()
-	wantRunID := s.defaultShortlist().RunID
-	wantGeneratedAt := s.defaultShortlist().GeneratedAt
-	s.mu.Unlock()
-
-	recs := getRecommendations(t, s, "?gold=5000000")
-	if recs["run_id"] == nil {
-		t.Fatal("expected run_id to be populated after a tick")
-	}
-	if wantRunID == nil || recs["run_id"] != float64(*wantRunID) {
-		t.Errorf("run_id = %v, want the cached tick's run_id %v", recs["run_id"], wantRunID)
-	}
-	if wantGeneratedAt == nil || recs["generated_at"] != *wantGeneratedAt {
-		t.Errorf("generated_at = %v, want the cached tick's generated_at %v", recs["generated_at"], wantGeneratedAt)
-	}
-}
-
 // -- RunPipelineTick journals the live path (Change 5) ----------------------
 
 // newJournalingTestServer is like newTestServer but also sets GitSHA/
@@ -1774,9 +1283,6 @@ func newJournalingTestServer(t *testing.T, hooks Hooks, cfg *config.Config) *Ser
 	journalPath := filepath.Join(dir, "journal.db")
 	return mustNewServer(t, Config{
 		JournalPath: journalPath,
-		LivePath:    filepath.Join(dir, "no-such-plugin.json"),
-		BackupPath:  filepath.Join(dir, "no-such-backup.json"),
-		WebDist:     filepath.Join(dir, "no-such-dist"),
 		Cfg:         cfg,
 		Hooks:       hooks,
 		Logger:      log.New(io.Discard, "", 0),

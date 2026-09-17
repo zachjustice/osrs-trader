@@ -55,7 +55,8 @@ func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 	dec.UseNumber()
 	var payload map[string]any
 	if err := dec.Decode(&payload); err != nil {
-		writeError(w, http.StatusUnprocessableEntity, "body must be a JSON object")
+		status, detail := decodeErrorResponse(err, "body must be a JSON object")
+		writeError(w, status, detail)
 		return
 	}
 

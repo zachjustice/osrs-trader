@@ -135,9 +135,12 @@ These are known and deliberately not closed by this feature:
 - **The operational cutover is a separate action.** Scheduling a maintenance
   window, converting the real journal, and restarting anything that uses it
   are operator steps outside this tooling and outside its tests.
-- **`flip web` stays closed.** It refuses at startup until the authentication
-  feature supplies a caller identity. HTTP acceptance for authenticated access
-  belongs to that feature.
+- **`flip web` stays closed.** At the time this feature landed it refused to
+  start outright; issue #28 (`internal/tradelog/web/policy.go`) replaced that
+  blanket refusal with a route registry that runs the server but denies every
+  personal route by policy, leaving the same gap this line describes:
+  authenticated access to a Portfolio belongs to a later feature, not this
+  one or #28.
 - **The RuneLite DTO parity guard has no replacement.** The check that
   compared live JSON responses against the plugin's Java DTOs needed a running
   server. Handler behavior is covered at `internal/tradelog/web`'s httptest

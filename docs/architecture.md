@@ -129,18 +129,40 @@ observation outbox. The web server imports the former and records the latter
 in the journal ledger. A compact parent offer is not a replacement for the
 time-stamped observation history.
 
-That server does not run. Every route it exposes is one Account's Portfolio,
-and no code here can yet establish whose request a given call is, so `flip
-web` refuses at startup -- before it opens a journal, imports an offer
-history, schedules a personal write, or binds a port -- and names the missing
-authentication stage. The refusal is a constant
-(`internal/tradelog/web.ErrAuthenticationRequired`), not a check over the
-journal file: the gap is the authentication boundary, not a property of any
-database. Nothing reopens it with a flag, header, query parameter, or config
-key naming an owner, because an owned row is not an authorized request. The
-handlers, the scheduler, and the pipeline seam behind them stay compiled and
-Account-scoped, so the authentication feature supplies a principal rather
-than rebuilding them.
+That server runs now, but almost nothing on it is reachable. Every personal
+route it exposes is one Account's Portfolio, and no code here can yet
+establish whose request a given call is, so `internal/tradelog/web`'s route
+registry (`policy.go`) denies every route except two: `GET /api/tax-config`
+and `GET /api/auth/csrf`. Each registered route carries an explicit
+`RoutePolicy` (`Public`, `Browser`, `VerifiedBrowser`, `Plugin`, `Admin`);
+`register()` panics on the zero value, so an unclassified route fails the
+moment any test constructs a `Server`, and `SecureHandler()` -- the entry
+point `cmd/flip/web.go` binds to a real listener -- denies every
+non-`Public` policy unconditionally, because no session store, bearer-token
+verifier, or administrator check exists yet to satisfy any of them. Nothing
+reopens a denial with a flag, header, query parameter, or config key naming
+an owner, because an owned row is not an authorized request. The handlers,
+the scheduler, and the pipeline seam behind them stay compiled and
+Account-scoped, so each later feature supplies a principal (and lifts its
+own routes' policy) rather than rebuilding them; `internal/tradelog/web`'s
+own `Handler()` (no policy layer) is what this package's tests still
+exercise directly for that reason.
+
+A production `flip web` process is configured entirely by `FLIP_WEB_*`
+environment variables (`internal/tradelog/web.LoadSecurityConfig`): a
+canonical HTTPS origin, a CSRF signing key, a (not yet consumed)
+cookie-hash key, and an explicit trusted-proxy list, plus the TLS
+certificate/key and bind address. Every setting is required and validated
+before anything else runs -- no journal open, no listener bind -- and
+binding to loopback does not relax any check; there is no development mode
+that skips one. A trusted immediate peer's `X-Forwarded-Host`/
+`X-Forwarded-Proto`/`X-Forwarded-For` are honored (nearest-untrusted-hop
+selection for the client address); an untrusted peer's forwarded headers
+are never consulted, and malformed forwarding data from a trusted peer is
+rejected rather than guessed at. Every response's `{detail, code}` JSON
+error shape, the `Cache-Control: no-store`/`Vary: Cookie, Authorization`
+headers on personal and auth responses, and the 413-on-oversized-body
+behavior are shared across every handler (`errors.go`).
 
 ## Configuration and interfaces
 
@@ -166,11 +188,15 @@ require updated Swagger annotations and regenerated files under
 The internal tests include frozen numerical fixtures. Change a fixture only
 after deliberately validating the changed behavior. The separate `e2e` Go
 module executes the real binary; when CLI output or filter semantics change,
-update it in the same change. It covers the web server only as a startup
-refusal that leaves the journal untouched -- there is no server for it to
-drive -- so HTTP handler behavior, including the two-Account isolation cases,
-is proven by `internal/tradelog/web`'s own httptest tests against real
-SQLite. Its parity checks
+update it in the same change. `e2e/cli_web_test.go` drives a real, compiled
+`flip web` process over HTTPS (`e2e/harness/web.go`'s `StartWeb`: a
+throwaway self-signed certificate, a free loopback port, a cookie-jar HTTP
+client) to prove the public surface, the fail-closed startup checks, the
+canonical-origin guard, and trusted-proxy forwarded-header handling at the
+process boundary -- but every denied route's underlying handler behavior,
+including the two-Account isolation cases, is still proven by
+`internal/tradelog/web`'s own httptest tests against real SQLite, since
+`SecureHandler()` denies them before they run. Its parity checks
 compare order and numerical tolerance, not byte-identical floating point.
 
 The hermetic e2e seams are `FLIP_API_BASE`, `FLIP_NOW`,

@@ -4,10 +4,13 @@ Black-box acceptance suite for the `flip` CLI. It execs a `flip` binary —
 never a Go import — so it exercises the real binary a user would run,
 compiled fresh or prebuilt via `FLIP_BIN`.
 
-It no longer drives an HTTP server. `flip web` refuses to start until the
-authentication feature lands, so this suite covers it as a startup refusal
-that leaves the journal byte-identical; handler behavior lives in
-`internal/tradelog/web`'s own httptest tests against real SQLite.
+It drives `flip web` as a real HTTPS process (`harness.Workdir.StartWeb`,
+`e2e/harness/web.go`: a throwaway self-signed certificate, a free loopback
+port, a cookie-jar client) to cover the public surface, the fail-closed
+deployment-configuration checks, and the route-registry denial boundary at
+the process level. Every denied route's own handler behavior -- everything
+personal -- is still proven by `internal/tradelog/web`'s own httptest tests
+against real SQLite, since the registry denies them before they run.
 
 This is its own Go module, sibling to `cmd/flip`. It has one dependency,
 `modernc.org/sqlite` (pure Go, no cgo), so `go test ./...` needs nothing

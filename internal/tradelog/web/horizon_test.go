@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -64,37 +63,43 @@ func tieredServer(t *testing.T) (*Server, *config.Config) {
 	return s, &cfg
 }
 
-// soleItemID reads the one item id out of a recommendations response.
-func soleItemID(t *testing.T, s *Server, query string) int64 {
+// soleCachedItemID reads the one item id RunPipelineTick cached for tier,
+// directly off Server.liveShortlists -- the same white-box cache read
+// web_test.go's cachedShortlistItemIDs uses (see its doc comment for why:
+// GET /api/recommendations, this suite's original HTTP surface for the
+// question "which tier did this response come from", was removed by issue
+// #28 alongside every other route this build cannot yet authenticate a
+// caller for). The tier-resolution logic under test (parseHorizonQuery,
+// and RunPipelineTick fetching+caching one scored set per configured tier)
+// is otherwise unchanged, and GET /api/quote/{item_id}?horizon=... still
+// covers this same resolution end to end for a single item -- see
+// TestUnconfiguredHorizonIsRefusedNotSnapped and TestQuoteRequiresAnExplicitHorizon.
+func soleCachedItemID(t *testing.T, s *Server, tier int) int64 {
 	t.Helper()
-	items := recommendationItems(t, s, query)
+	s.mu.Lock()
+	items := s.liveShortlists[tier].Items
+	s.mu.Unlock()
 	if len(items) != 1 {
-		t.Fatalf("GET /api/recommendations%s returned %d items, want exactly 1: %+v", query, len(items), items)
+		t.Fatalf("tier %d cached %d items, want exactly 1: %+v", tier, len(items), items)
 	}
-	id, ok := items[0]["item_id"].(float64)
-	if !ok {
-		t.Fatalf("item_id is not a number: %+v", items[0])
-	}
-	return int64(id)
+	return items[0].ItemID
 }
 
-// TestRecommendationsResolveTheRequestedTier pins the two halves of the
-// optional `horizon` parameter: absent means the operator's CONFIGURED
-// default (not the first tier, not the shortest), and a named tier is served
-// from that tier's own scored set.
-func TestRecommendationsResolveTheRequestedTier(t *testing.T) {
+// TestPipelineTickCachesPerTierScoredSet pins that RunPipelineTick caches a
+// DISTINCT scored set per configured trade-horizon tier -- the configured
+// default tier is not privileged over any other, and each tier's cache
+// holds only that tier's own item.
+func TestPipelineTickCachesPerTierScoredSet(t *testing.T) {
 	s, cfg := tieredServer(t)
 
-	if got, want := soleItemID(t, s, "?gold=50000000"), tierItems[cfg.DefaultTradeHorizonMinutes]; got != want {
-		t.Errorf("an absent horizon served item %d, want %d -- the configured default tier (%d minutes)",
-			got, want, cfg.DefaultTradeHorizonMinutes)
+	if got, want := soleCachedItemID(t, s, cfg.DefaultTradeHorizonMinutes), tierItems[cfg.DefaultTradeHorizonMinutes]; got != want {
+		t.Errorf("default tier (%d minutes) cached item %d, want %d",
+			cfg.DefaultTradeHorizonMinutes, got, want)
 	}
 
 	for _, tier := range cfg.TradeHorizonMinutes {
-		query := "?gold=50000000&horizon=" + strconv.Itoa(tier)
-		if got, want := soleItemID(t, s, query), tierItems[tier]; got != want {
-			t.Errorf("horizon=%d served item %d, want %d -- each tier answers from its own scored set",
-				tier, got, want)
+		if got, want := soleCachedItemID(t, s, tier), tierItems[tier]; got != want {
+			t.Errorf("tier %d cached item %d, want %d -- each tier caches its own scored set", tier, got, want)
 		}
 	}
 }
@@ -108,9 +113,8 @@ func TestUnconfiguredHorizonIsRefusedNotSnapped(t *testing.T) {
 	s, cfg := tieredServer(t)
 
 	for _, path := range []string{
-		"/api/recommendations?gold=50000000&horizon=120",
-		"/api/recommendations?gold=50000000&horizon=notanumber",
 		"/api/quote/561?horizon=120",
+		"/api/quote/561?horizon=notanumber",
 	} {
 		rr := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))

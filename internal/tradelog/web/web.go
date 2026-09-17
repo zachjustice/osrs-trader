@@ -1,41 +1,42 @@
-// Package web serves the flip trade-log SPA and its JSON API over
-// journal.db.
+// Package web serves the flip trade-log JSON API over journal.db.
 //
-// Nothing binds it to a port today. Every route here is one Account's
-// Portfolio, and this build cannot authenticate the caller of a request, so
-// `flip web` refuses to start rather than exposing them -- see
-// ErrAuthenticationRequired for the full argument, and cmd/flip/web.go for
-// where the refusal is reported. What follows describes the server as it is
-// built and tested here, and as it will run once there is an authenticated
-// principal to scope a request to; the seams below are all already
-// Account-scoped, so what that feature adds is the principal, not a rewrite.
+// Every route here is one Account's Portfolio, and this build's route
+// registry (policy.go) still cannot authenticate the caller of most of
+// them -- browser login is a later step (plans/userlogin/README.md step
+// 03's T2). So SecureHandler(), the entry point cmd/flip/web.go binds to a
+// real listener, denies everything except the routes explicitly classified
+// PolicyPublic in routes(): GET /api/tax-config and GET /api/auth/csrf.
+// Every other handler below stays compiled, registered, and directly
+// tested through the raw s.Handler() (no policy layer) that this package's
+// own test suite has always used -- what a later step adds is the
+// principal a Browser/VerifiedBrowser/Plugin/Admin policy needs to check
+// against, not a rewrite of these handlers. See policy.go's package doc
+// comment for the full argument, and docs/architecture.md for how this
+// replaced the previous blanket startup refusal
+// (internal/tradelog/web.ErrAuthenticationRequired, removed by issue #28).
 //
 // journal.db is the irreplaceable operator record (see internal/journal's
 // doc comment), never market.db -- so a Server owns one journal connection
 // pool for its whole lifetime and caches its Account-scoped journal handle;
-// every endpoint reaches personal tables through that handle's repositories.
-// On construction the
-// server imports the Flip Copilot RuneLite plugin's own offer-history JSON
-// (live + backup) into ge_offers through Account-scoped journal repositories;
-// the Refresh button (POST /api/import)
-// re-runs the same import on demand. A missing or unreadable plugin file at
-// startup is logged and swallowed, not fatal -- the ledger is viewable
-// (likely empty) and the operator can fix the path and hit Refresh, which
-// surfaces the same failure as a 400 instead.
+// every endpoint reaches personal tables through that handle's
+// repositories. A production SecureHandler() server never opens it at all
+// in this build: no publicly-reachable route touches the journal, and
+// there is deliberately no startup import of the RuneLite plugin's local
+// Offer History File or background scheduler tick -- both require an
+// authenticated owner to scope to, which this build cannot supply (see
+// issue #28's acceptance criteria on removing implicit single-user
+// startup behavior).
 //
-// This package also serves the recommendations the RuneLite plugin polls
-// (GET /api/recommendations) -- a different thing from the CLI's own
-// journaled shortlist from `flip run`. Running the fetch/evaluate pipeline
-// behind those recommendations means talking to the live wiki API, which
-// belongs to cmd/flip, not this package -- importing it here would create
-// an import cycle. Server instead takes a Hooks value, closing over that
-// pipeline, so this package depends on cmd/flip in neither direction --
-// which is also why the refusal above cost no rewiring: LiveRemaining is
-// handed an already-scoped repository, not a journal and an owner. A Server
-// built
-// with nil Hooks (a bare offer-ledger viewer, used by tests that have no
-// need to talk to the wiki) serves every ledger-derived endpoint normally
-// and answers /api/quote and /api/recommendations both with 503.
+// This package also serves the shortlist quote the RuneLite plugin will
+// poll once a caller can be scoped (GET /api/quote/{item_id}) -- a
+// different thing from the CLI's own journaled shortlist from `flip run`.
+// Running the fetch/evaluate pipeline behind it means talking to the live
+// wiki API, which belongs to cmd/flip, not this package -- importing it
+// here would create an import cycle. Server instead takes a Hooks value,
+// closing over that pipeline, so this package depends on cmd/flip in
+// neither direction. A Server built with nil Hooks (a bare offer-ledger
+// viewer, used by tests that have no need to talk to the wiki) serves
+// every ledger-derived endpoint normally and answers /api/quote with 503.
 package web
 
 import (
@@ -45,8 +46,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -58,34 +57,41 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/taxes"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/flipcopilot"
+	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
 	_ "github.com/zachjustice/osrs-trader/internal/tradelog/web/docs"
 )
 
 // Config is everything NewServer needs to build a Server. JournalPath
-// defaults to journal.DefaultJournalPath; LivePath/BackupPath default to the
-// plugin's own real file locations. Cfg and Hooks are both optional
+// defaults to journal.DefaultJournalPath. Cfg and Hooks are both optional
 // (nil is a legal, deliberately degraded mode -- see the package doc
-// comment); WebDist defaults to defaultWebDist(), the repo's built SPA
-// beside the compiled binary.
+// comment).
 type Config struct {
 	JournalPath string
 	// UserID is the Account every personal read and write this server makes
-	// is scoped to. It is required, and there is deliberately no default,
-	// no first-account fallback, and no per-request selector: journal.db is
-	// shared, and an unauthenticated caller choosing an owner is exactly the
-	// thing a shared service must never allow. Until browser authentication
-	// lands, `flip web` resolves it once from an explicit --user; every
-	// journal-backed endpoint reports a missing one as HTTP 500 rather than
-	// serving somebody's data by guess.
-	UserID     auth.UserID
-	LivePath   string
-	BackupPath string
-	WebDist    string
-	Cfg        *config.Config
-	Hooks      Hooks
-	Logger     *log.Logger
+	// is scoped to. There is deliberately no first-account fallback and no
+	// per-request selector: journal.db is shared, and an unauthenticated
+	// caller choosing an owner is exactly the thing a shared service must
+	// never allow. It stays a Config field -- rather than disappearing --
+	// because this package's own handler-correctness tests need a concrete
+	// owner to scope fixtures to (see web_test.go/mustNewServer); a real
+	// SecureHandler() deployment in this build never sets it, because no
+	// route it actually exposes touches the journal (see the package doc
+	// comment). Every journal-backed endpoint reports a missing owner as
+	// HTTP 500 rather than serving somebody's data by guess.
+	UserID auth.UserID
+	Cfg    *config.Config
+	Hooks  Hooks
+	Logger *log.Logger
+
+	// Security is the deployment/transport configuration SecureHandler()
+	// enforces: canonical origin, CSRF/cookie keys, trusted proxies (see
+	// security.go). The zero value is safe -- every check it drives fails
+	// closed on an empty setting -- but only a Server never asked to serve
+	// SecureHandler() (i.e. every test using the raw Handler()) should
+	// leave it unset; cmd/flip/web.go always resolves a real one via
+	// LoadSecurityConfig before constructing a Server.
+	Security SecurityConfig
 
 	// GitSHA is the commit of the running binary -- cmd/flip's own gitSHA()
 	// helper (common.go), called once by the `flip web` command and handed
@@ -124,13 +130,19 @@ type Server struct {
 	journalMu   sync.Mutex
 	journal     *journal.Journal
 	scoped      *journal.UserJournal
-	livePath    string
-	backupPath  string
-	webDist     string
 	cfg         *config.Config
 	hooks       Hooks
 	logger      *log.Logger
 	taxRules    matching.TaxRules
+
+	// security/policies/csrf back SecureHandler() (policy.go, security.go,
+	// csrf.go): the deployment origin/keys/trusted-proxy configuration, the
+	// per-pattern policy table register() builds, and the constructed
+	// gorilla/csrf middleware. Unused by the raw Handler() this package's
+	// own behavioral tests exercise.
+	security SecurityConfig
+	policies map[string]RoutePolicy
+	csrf     func(http.Handler) http.Handler
 	// gitSHA/semantics are what RunPipelineTick stamps on every `runs` row
 	// it journals -- see Config.GitSHA/Config.Semantics for where they come
 	// from and why they're resolved once at construction rather than per
@@ -161,27 +173,19 @@ type Server struct {
 	mux *http.ServeMux
 }
 
-// NewServer builds a Server and runs the startup offer import. The journal
-// pool is opened lazily and retained for the server's lifetime. This keeps
-// non-journal endpoints available when the database is temporarily
-// inaccessible; journal-backed endpoints report that failure as HTTP 500.
-// The caller must Close the server on shutdown.
+// NewServer builds a Server. The journal pool is opened lazily and retained
+// for the server's lifetime, on first use by a handler that needs it. This
+// keeps non-journal endpoints available when the database is temporarily
+// inaccessible, and -- deliberately -- means a Server whose SecureHandler()
+// never routes a request to a journal-backed handler never opens journal.db
+// at all: no startup import, no background scheduler tick, matching issue
+// #28's acceptance criteria that web startup and background work never read
+// the local Offer History File or create personal runs without an
+// authenticated owner. The caller must Close the server on shutdown.
 func NewServer(cfg Config) *Server {
 	journalPath := cfg.JournalPath
 	if journalPath == "" {
 		journalPath = journal.DefaultJournalPath
-	}
-	livePath := cfg.LivePath
-	if livePath == "" {
-		livePath = flipcopilot.DefaultLivePath
-	}
-	backupPath := cfg.BackupPath
-	if backupPath == "" {
-		backupPath = flipcopilot.DefaultBackupPath
-	}
-	webDist := cfg.WebDist
-	if webDist == "" {
-		webDist = defaultWebDist()
 	}
 	logger := cfg.Logger
 	if logger == nil {
@@ -194,9 +198,6 @@ func NewServer(cfg Config) *Server {
 	s := &Server{
 		journalPath:        journalPath,
 		userID:             cfg.UserID,
-		livePath:           livePath,
-		backupPath:         backupPath,
-		webDist:            webDist,
 		cfg:                cfg.Cfg,
 		hooks:              cfg.Hooks,
 		logger:             logger,
@@ -205,10 +206,8 @@ func NewServer(cfg Config) *Server {
 		semantics:          cfg.Semantics,
 		liveShortlists:     map[int]liveShortlistState{},
 		liveShortlistPicks: map[int][]pickWithEval{},
-	}
-
-	if _, err := s.importOffers(); err != nil {
-		s.logger.Printf("flip web: startup import failed: %v", err)
+		security:           cfg.Security,
+		csrf:               newCSRFMiddleware(cfg.Security.CSRFKey),
 	}
 
 	s.mux = http.NewServeMux()
@@ -266,64 +265,81 @@ func (s *Server) Close() error {
 // real http.Server.
 func (s *Server) Handler() http.Handler { return s.mux }
 
+// routes is the ONE centralized route registry issue #28 requires: every
+// pattern below is classified through register() (policy.go) with an
+// explicit RoutePolicy, and there is no other call to s.mux.HandleFunc/
+// s.mux.Handle anywhere in this package. See policy.go's package doc
+// comment for how SecureHandler() enforces these policies and why the raw
+// Handler() this package's tests use does not.
+//
+// GET /api/tax-config and GET /api/auth/csrf are the only two routes
+// classified PolicyPublic -- exactly the "tax configuration and explicit
+// authentication entry points" issue #28's acceptance criteria name as
+// public. GET / (the personal root / future Account navigation shell,
+// api.md's common rules) is classified PolicyBrowser and denied until issue
+// #33 applies its approved policy; there is deliberately no static-asset or
+// SPA-serving fallback registered under it in this build (CLAUDE.md: "web/
+// dist is generated and gitignored ... nothing serves it until
+// authentication lands").
+//
+// POST /api/import and GET /api/recommendations are gone outright (issue
+// #28's acceptance criteria: "Remove ... including compatibility
+// registrations") -- see recommendations.go's removal. Every other
+// previously-personal handler (offers, flips, timeseries, top-items,
+// last-buy, overrides, decisions, quote, offer-observations, swagger)
+// stays registered, at its target policy, so the registry's completeness
+// covers them too -- they are simply unreachable through SecureHandler()
+// until their owning step (see each policy's doc comment in policy.go)
+// gives that policy something to check.
 func (s *Server) routes() {
-	s.mux.HandleFunc("GET /api/tax-config", s.handleTaxConfig)
-	s.mux.HandleFunc("GET /api/last-buy/{item_id}", s.handleLastBuy)
-	s.mux.HandleFunc("GET /api/recommendations", s.handleRecommendations)
-	s.mux.HandleFunc("GET /api/quote/{item_id}", s.handleQuote)
-	s.mux.HandleFunc("POST /api/import", s.handleImport)
-	s.mux.HandleFunc("POST /api/offers", s.handlePushOffers)
-	s.mux.HandleFunc("POST /api/offer-observations", s.handleOfferObservations)
-	s.mux.HandleFunc("POST /api/decisions", s.handleDecisions)
-	s.mux.HandleFunc("GET /api/offers", s.handleGetOffers)
-	s.mux.HandleFunc("GET /api/flips", s.handleFlips)
-	s.mux.HandleFunc("GET /api/timeseries", s.handleTimeseries)
-	s.mux.HandleFunc("GET /api/top-items", s.handleTopItems)
-	s.mux.HandleFunc("PUT /api/overrides/{uuid}", s.handleSetOverride)
+	s.register("GET /api/tax-config", PolicyPublic, s.handleTaxConfig)
+	s.register("GET /api/auth/csrf", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleCSRFToken))
+
+	s.register("GET /", PolicyBrowser, s.handleRoot)
+
+	s.register("GET /api/last-buy/{item_id}", PolicyVerifiedBrowser, s.handleLastBuy)
+	s.register("GET /api/offers", PolicyVerifiedBrowser, s.handleGetOffers)
+	s.register("GET /api/flips", PolicyVerifiedBrowser, s.handleFlips)
+	s.register("GET /api/timeseries", PolicyVerifiedBrowser, s.handleTimeseries)
+	s.register("GET /api/top-items", PolicyVerifiedBrowser, s.handleTopItems)
+	s.register("PUT /api/overrides/{uuid}", PolicyVerifiedBrowser, s.handleSetOverride)
+
+	s.register("GET /api/quote/{item_id}", PolicyPlugin, s.handleQuote)
+	s.register("POST /api/offers", PolicyPlugin, s.handlePushOffers)
+	s.register("POST /api/offer-observations", PolicyPlugin, s.handleOfferObservations)
+	s.register("POST /api/decisions", PolicyPlugin, s.handleDecisions)
 
 	// GET /swagger/index.html renders the OpenAPI spec (generated from the
 	// @-annotations above each handler by `swag init`, see
 	// internal/tradelog/web/docs) as a browsable UI on this same process/
 	// port -- no separate viewer or hand-maintained spec file to drift.
-	s.mux.HandleFunc("GET /swagger/", httpSwagger.WrapHandler)
-
-	if info, err := os.Stat(s.webDist); err == nil && info.IsDir() {
-		s.mux.Handle("/", http.FileServer(http.Dir(s.webDist)))
-	} else {
-		detail := fmt.Sprintf("Frontend build not found at %s. Run `npm run build` in web/.", s.webDist)
-		s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-			writeError(w, http.StatusInternalServerError, detail)
-		})
-	}
+	// PolicyAdmin: issue #28's acceptance criteria keep Swagger denied
+	// until its owning slice (issue #33) implements administrator
+	// authorization.
+	s.register("GET /swagger/", PolicyAdmin, httpSwagger.WrapHandler)
 }
 
-// defaultWebDist locates the built SPA beside the compiled binary:
-// <repo>/bin/flip -> <repo>/web/dist (see "Build with `go build -o
-// bin/flip ./cmd/flip`" in plans/done/2026_08_22-go-migration.md). os.Executable() gives
-// the path to where this code physically lives, not the caller's current
-// working directory (which, under the e2e harness, is a throwaway
-// per-test sandbox that never contains a web/ directory at all) -- get this
-// relative path wrong and every request to `/` silently 500s.
-func defaultWebDist() string {
-	exe, err := os.Executable()
-	if err != nil {
-		return filepath.Join("web", "dist")
-	}
-	return filepath.Join(filepath.Dir(exe), "..", "web", "dist")
+// handleRoot is the personal root's placeholder handler: directly testable
+// through the raw Handler() (see TestRootPathIsNotFound), and never reached
+// through SecureHandler() in this build because GET / is PolicyBrowser,
+// which denies unconditionally (policy.go). It answers 404, not 500 or a
+// filesystem listing, so a raw-Handler() caller learns nothing about the
+// host filesystem either way.
+func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
+	writeError(w, http.StatusNotFound, "not found")
+}
+
+// wrapHandlerFunc composes an http.HandlerFunc through a
+// func(http.Handler) http.Handler middleware (gorilla/csrf's shape) and
+// returns the result as an http.HandlerFunc, so it can pass through
+// register() like every other route.
+func wrapHandlerFunc(mw func(http.Handler) http.Handler, h http.HandlerFunc) http.HandlerFunc {
+	wrapped := mw(h)
+	return func(w http.ResponseWriter, r *http.Request) { wrapped.ServeHTTP(w, r) }
 }
 
 // -- small response helpers --------------------------------------------------
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-// writeError mirrors FastAPI's HTTPException JSON body: {"detail": "..."}.
-func writeError(w http.ResponseWriter, status int, detail string) {
-	writeJSON(w, status, map[string]string{"detail": detail})
-}
+// writeJSON/writeError/writeErrorCode live in errors.go.
 
 // maxRequestBody caps every write endpoint's body. Generous on purpose --
 // the largest legitimate body here is one POST /api/offers batch, which is
@@ -396,58 +412,6 @@ func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"item_id": itemID, "last_buy_price": price})
 }
 
-// -- import / offer ledger --------------------------------------------------
-
-// importOffers imports the plugin's live+backup JSON into journal.db, then
-// re-fits the cached live shortlist to whatever gold/slots that leaves
-// right now: a world hop, a manual Refresh, or the plugin catching up
-// after a crash can all change which offers are open.
-func (s *Server) importOffers() (journal.ImportResult, error) {
-	j, err := s.journalHandle()
-	if err != nil {
-		return journal.ImportResult{}, fmt.Errorf("Import failed: %w", err)
-	}
-	result, err := flipcopilot.ImportOffers(j.Offers(), s.livePath, s.backupPath, nil)
-	if err != nil {
-		if _, ok := err.(*flipcopilot.ImportError); ok {
-			return journal.ImportResult{}, err
-		}
-		return journal.ImportResult{}, fmt.Errorf("Import failed: %w", err)
-	}
-	s.refreshLiveBudget()
-	return result, nil
-}
-
-// handleImport splits the two ways an import can fail, because they ask
-// the operator for opposite things. A *flipcopilot.ImportError means the
-// plugin file itself is missing, unreadable, or not JSON -- the operator's
-// own path/config to fix, so 400. Anything else is this server failing:
-// an unwritable journal.db, or a *journal.SchemaVersionError from a
-// journal stamped by a newer binary. Reporting those as 400 tells the
-// operator to go fix a plugin file that is perfectly fine.
-//
-// @Summary      Re-import the Flip Copilot plugin's offer-history file
-// @Description  Backs the Refresh button. Re-runs the plugin offer-history import (live + backup JSON) into journal.db. No request body.
-// @Tags         offers
-// @Produce      json
-// @Success      200  {object}  journal.ImportResult
-// @Failure      400  {object}  ErrorDetail  "plugin file missing, unreadable, or not JSON"
-// @Failure      500  {object}  ErrorDetail
-// @Router       /api/import [post]
-func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
-	result, err := s.importOffers()
-	if err != nil {
-		status := http.StatusInternalServerError
-		var importErr *flipcopilot.ImportError
-		if errors.As(err, &importErr) {
-			status = http.StatusBadRequest
-		}
-		writeError(w, status, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
-}
-
 // -- POST /api/offers ---------------------------------------------------------
 
 // @Summary      Upsert raw GE offer records
@@ -464,7 +428,8 @@ func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
 	limitBody(w, r)
 	var payload []any
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		writeError(w, http.StatusUnprocessableEntity, "body must be a JSON array")
+		status, detail := decodeErrorResponse(err, "body must be a JSON array")
+		writeError(w, status, detail)
 		return
 	}
 	var records []journal.OfferRecord
@@ -533,7 +498,8 @@ func (s *Server) handleOfferObservations(w http.ResponseWriter, r *http.Request)
 	var payload offerObservationBatchRequest
 	decoder := json.NewDecoder(r.Body)
 	if err := decoder.Decode(&payload); err != nil {
-		writeError(w, http.StatusUnprocessableEntity, "body must be a JSON observation batch object")
+		status, detail := decodeErrorResponse(err, "body must be a JSON observation batch object")
+		writeError(w, status, detail)
 		return
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
@@ -738,7 +704,8 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 
 	var payload map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		writeError(w, http.StatusUnprocessableEntity, "Body must include 'override'")
+		status, detail := decodeErrorResponse(err, "Body must include 'override'")
+		writeError(w, status, detail)
 		return
 	}
 	raw, present := payload["override"]
