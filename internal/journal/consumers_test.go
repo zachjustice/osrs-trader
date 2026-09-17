@@ -33,12 +33,21 @@ import (
 // personal for the same reason even though nothing writes it yet.
 var personalTables = append(append([]string{}, legacyPersonalTables...), "plugin_devices")
 
-// personalSQL matches a SQL statement that names a personal table directly.
-// It deliberately looks for the clause keyword too: "decisions" and
-// "suggestions" are ordinary English words that appear in plenty of honest
-// strings, and only `FROM decisions` is a query.
+// personalSQL matches a statement that names a personal table directly,
+// through any of the clauses that can reach one.
+//
+// It deliberately requires the clause keyword: "decisions" and "suggestions"
+// are ordinary English words that appear in plenty of honest strings, and
+// only `FROM decisions` is a query.
+//
+// Two limits are worth naming rather than discovering. A table name built by
+// concatenation or fmt.Sprintf is invisible here, because the literal never
+// contains it; and a schema-qualified name (`main.ge_offers`) would slip the
+// quote-optional table group. Both are conspicuous enough in review that a
+// guard aimed at the ordinary case is worth more than one aimed at evasion.
 var personalSQL = regexp.MustCompile(
-	`(?i)\b(FROM|INTO|UPDATE|JOIN)\s+"?(` + strings.Join(personalTables, "|") + `)"?\b`)
+	`(?i)\b(FROM|INTO|UPDATE|JOIN|ALTER\s+TABLE|DROP\s+TABLE|CREATE\s+TABLE|ON)\s+"?(` +
+		strings.Join(personalTables, "|") + `)"?\b`)
 
 // legacyTimeColumn matches the proof-of-concept second-granularity
 // timestamp column names. The owned schema renamed every one of them to an
@@ -69,13 +78,22 @@ func TestPersonalSQLLivesOnlyInOwnedStorage(t *testing.T) {
 	})
 }
 
-// TestNoConsumerStillNamesALegacyTimestampColumn pins the other half of the
+// TestNoQueryStillNamesALegacyTimestampColumn pins the other half of the
 // port. The owned schema has no `imported_at`, `updated_at`, `notified_at`
-// or `decided_at`; it has the `_ms` fields those became. A consumer still
+// or `decided_at`; it has the `_ms` fields those became. A query still
 // naming one is reading a column that does not exist, and the only place
 // the old spellings may appear is the offline conversion that translates
 // them.
-func TestNoConsumerStillNamesALegacyTimestampColumn(t *testing.T) {
+//
+// Its scope is queries, not every mention: it checks a literal only once
+// personalSQL has already recognized it as a statement against a personal
+// table. Prose is deliberately out of scope -- several doc comments discuss
+// the legacy spellings precisely because the conversion has to, and a guard
+// that could not tell a query from a sentence about one would be disabled
+// within a week. The cost is that a fragment assembled separately
+// ("ORDER BY imported_at" concatenated onto a SELECT elsewhere) is not
+// caught here.
+func TestNoQueryStillNamesALegacyTimestampColumn(t *testing.T) {
 	conversion := map[string]bool{
 		filepath.Join("internal", "journal", "owner_migration.go"):         true,
 		filepath.Join("internal", "journal", "owner_migration_execute.go"): true,
@@ -105,39 +123,59 @@ func forEachSourceLiteral(t *testing.T, visit func(t *testing.T, path, literal s
 	t.Helper()
 	root := moduleRoot(t)
 	fset := token.NewFileSet()
-	for _, dir := range []string{"cmd", "internal"} {
-		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+	files := 0
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		// Walk the whole module rather than a list of directories, so a
+		// package added somewhere new is covered without anyone
+		// remembering to add it here. A directory with its own go.mod is a
+		// different module (e2e/) and not this one's to police.
+		if d.IsDir() {
+			if path == root {
 				return nil
 			}
-			file, err := parser.ParseFile(fset, path, nil, 0)
-			if err != nil {
-				return err
+			if name := d.Name(); strings.HasPrefix(name, ".") || name == "testdata" {
+				return filepath.SkipDir
 			}
-			rel, err := filepath.Rel(root, path)
-			if err != nil {
-				return err
+			if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+				return filepath.SkipDir
 			}
-			ast.Inspect(file, func(node ast.Node) bool {
-				lit, ok := node.(*ast.BasicLit)
-				if !ok || lit.Kind != token.STRING {
-					return true
-				}
-				value, err := strconv.Unquote(lit.Value)
-				if err != nil {
-					return true
-				}
-				visit(t, rel, value, fset.Position(lit.Pos()).Line)
-				return true
-			})
 			return nil
-		})
-		if err != nil {
-			t.Fatalf("walk %s: %v", dir, err)
 		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		files++
+		ast.Inspect(file, func(node ast.Node) bool {
+			lit, ok := node.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			value, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				return true
+			}
+			visit(t, rel, value, fset.Position(lit.Pos()).Line)
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	// A walk that silently found nothing would make both guards vacuous.
+	if files < 20 {
+		t.Fatalf("scanned only %d source files under %s; the walk is not reaching the module", files, root)
 	}
 }
 

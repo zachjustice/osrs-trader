@@ -37,15 +37,11 @@ import (
 // timestamps cli_accounts_bootstrap_test.go pins.
 const cutoverNow = bootstrapNow
 
-// conversionTables are the personal tables the conversion reports on, in
-// the order it prints them. plugin_devices is included because "source=0
-// converted=0" is a real claim -- the target gains the table and no row
-// invents a device that never existed.
-var conversionTables = []string{
-	"runs", "suggestions", "decisions", "ge_offers",
-	"ge_offer_observations", "flip_overrides", "notified_fills",
-	"plugin_devices",
-}
+// conversionTables are the personal tables the conversion reports on: the
+// seven the source holds, plus plugin_devices, which is reported because
+// "source=0 converted=0" is a real claim -- the target gains the table and
+// no row invents a device that never existed.
+var conversionTables = append(append([]string{}, harness.V6PersonalTables...), "plugin_devices")
 
 // rehearsal is one completed operator rehearsal: the Account the identity
 // feature created, the legacy source it owned, and the two recovery
@@ -367,9 +363,17 @@ func TestConvertedJournalIsAnOrdinaryOwnedJournal(t *testing.T) {
 // `calibrate-fill` are the two historical-analysis commands, and they read
 // the converted rows through the millisecond time fields the conversion
 // wrote -- a command that still believed a run id was a timestamp would
-// produce output here, just wrong output. `run` is the write path, and
-// proves the target's database-allocated identity accepts a new record
-// beside the imported ones.
+// produce output here, just wrong output. `run --live` is both write paths
+// at once: it imports the plugin's dump onto the converted Offer ledger and
+// journals a new run beside the imported ones.
+//
+// The import is the part worth doing on a CONVERTED journal specifically
+// rather than a fresh one. Its dump names an Offer the conversion itself
+// produced, so the upsert has to find a row whose `imported_at_ms` was
+// written by the converter out of a legacy seconds column -- which is
+// exactly where a half-ported reader or a rename the import path never
+// learned about would surface, and would surface as a duplicate row rather
+// than an error.
 func TestConvertedJournalServesEveryScopedCommand(t *testing.T) {
 	r := rehearseCutover(t)
 	w := r.w
@@ -394,18 +398,45 @@ func TestConvertedJournalServesEveryScopedCommand(t *testing.T) {
 		}
 	}
 
+	// The plugin reports the converted journal's still-open Blood rune buy
+	// as filled. It is the same uuid the conversion wrote.
+	w.WriteTrades(t, harness.PluginJSON([]harness.TradeOffers{{
+		ItemID: 565, Name: "Blood rune",
+		Offers: []map[string]any{harness.PluginOffer(
+			"offer-blood-open", true, 310, 4000, "BOUGHT", i64p(1787260000000),
+			harness.PluginOfferOpts{TQIT: i64p(4000)},
+		)},
+	}}))
+
 	// The historical record has four runs; a new one is the fifth, and its
 	// identity is allocated rather than derived from the clock.
 	before := queryInt64(t, harness.OpenJournalDBAsIs(t, w.JournalPath()), `SELECT count(*) FROM runs`)
-	run := w.RunRaw(t, fw.BaseURL(), cutoverNow, "run", "--user", r.userID)
+	run := w.RunRaw(t, fw.BaseURL(), cutoverNow, "run", "--live", "--user", r.userID)
 	if run.ExitCode != 0 {
-		t.Fatalf("flip run on a converted journal exit=%d\nstdout:\n%s\nstderr:\n%s",
+		t.Fatalf("flip run --live on a converted journal exit=%d\nstdout:\n%s\nstderr:\n%s",
 			run.ExitCode, run.Stdout, run.Stderr)
 	}
 	after := harness.OpenJournalDBAsIs(t, w.JournalPath())
 	if got := queryInt64(t, after, `SELECT count(*) FROM runs`); got != before+1 {
 		t.Errorf("runs = %d after one run, want %d", got, before+1)
 	}
+
+	// The import advanced the converted row in place. A second row for the
+	// same uuid would mean the import could not see what the conversion
+	// wrote -- two Offers where the operator has one.
+	if got := queryInt64(t, after, `SELECT count(*) FROM ge_offers`); got != 2 {
+		t.Errorf("ge_offers holds %d rows, want the converted 2: the import did not "+
+			"recognize the Offer the conversion produced", got)
+	}
+	assertRow(t, after, `SELECT state, qty_filled, imported_at_ms, completed_at_ms
+		FROM ge_offers WHERE uuid = 'offer-blood-open'`,
+		"BOUGHT", int64(4000), int64(cutoverNow)*1000, int64(1787260000000))
+
+	// And it touched only what the plugin reported: the Offer absent from
+	// the dump still carries the millisecond the converter derived from its
+	// legacy seconds column.
+	assertRow(t, after, `SELECT state, imported_at_ms FROM ge_offers WHERE uuid = 'offer-nature-buy'`,
+		"BOUGHT", int64(1750002000000))
 	if got := queryInt64(t, after,
 		`SELECT count(*) FROM runs WHERE source = 'cli' AND created_at_ms = ?`,
 		int64(cutoverNow)*1000); got != 1 {
