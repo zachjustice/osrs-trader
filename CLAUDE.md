@@ -41,7 +41,17 @@ bin/flip accounts migrate-owner --user "$USER_ID" --backup "$PATH"
 ```
 
 Rehearse `accounts migrate-owner` only against isolated fixtures or copies,
-never the operator's real journal. See [`docs/owner-migration.md`](docs/owner-migration.md).
+never the operator's real journal. See [`docs/owner-migration.md`](docs/owner-migration.md)
+for the procedure and [`docs/owned-journal-cutover.md`](docs/owned-journal-cutover.md)
+for what the cutover verified and what it left to the operator.
+
+The ancillary research commands read one Account's shortlist history and take
+the same validated owner:
+
+```sh
+go run ./cmd/profile -user "$USER_ID" "Nature rune"
+go run ./cmd/misses -user "$USER_ID"
+```
 
 `journal.db` is shared and every personal row has an Account owner, so any
 command that reads or writes one requires an explicit `--user` (get ids from
@@ -70,9 +80,21 @@ binary over the root `flip` directory. Build with `-o bin/flip` and use
 - Preserve the `market.db` cache versus `journal.db` operator-record boundary.
   Ownership follows that same line: personal rows carry a `user_id` and are
   reachable only through `journal.ForUser`; the market cache has no owner.
+  Do not write SQL against a personal table outside `internal/journal`, and no
+  query may name a legacy seconds-granularity timestamp column (`imported_at`,
+  `updated_at`, `notified_at`, `decided_at`) outside the offline conversion --
+  the owned schema has only the `_ms` fields those became.
+  `internal/journal/consumers_test.go` enforces both against the module's
+  string literals; prose about the old spellings is fine, a query is not.
 - Run identity (`runs.run_id`) is an opaque database-allocated integer; never
-  add arithmetic that treats an id as a time. See `docs/architecture.md` for
-  the full timestamp model.
+  add arithmetic that treats an id as a time. Every journal timestamp is an
+  explicit Unix-millisecond column with an `_ms` suffix, and a run carries its
+  request time (`created_at_ms`) and its scoring time
+  (`score_generated_at_ms`, nullable) separately -- unknown stays null rather
+  than being inferred from an identifier. The journal's indexes are keyed by
+  Account and time for that reason, and there is deliberately no
+  run-id-only index: no query looks up a run without knowing whose it is. See
+  `docs/architecture.md` for the full timestamp model.
 - Changes to CLI output or filter semantics require matching e2e coverage.
   Frozen numeric fixtures are contracts; regenerate them only from
   deliberately validated behavior. The e2e module runs the CLI only: with

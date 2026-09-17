@@ -1,9 +1,13 @@
 # e2e
 
-Black-box acceptance suite for `flip` (the CLI) and `flip web` (its HTTP
-server). It execs a `flip` binary and speaks HTTP to a running server —
+Black-box acceptance suite for the `flip` CLI. It execs a `flip` binary —
 never a Go import — so it exercises the real binary a user would run,
 compiled fresh or prebuilt via `FLIP_BIN`.
+
+It no longer drives an HTTP server. `flip web` refuses to start until the
+authentication feature lands, so this suite covers it as a startup refusal
+that leaves the journal byte-identical; handler behavior lives in
+`internal/tradelog/web`'s own httptest tests against real SQLite.
 
 This is its own Go module, sibling to `cmd/flip`. It has one dependency,
 `modernc.org/sqlite` (pure Go, no cgo), so `go test ./...` needs nothing
@@ -41,8 +45,8 @@ table at 80 chars otherwise), `NO_COLOR=1`, `TERM=dumb`, and `HOME=<workdir>`
 
 `Workdir.Env` also *removes* `FORCE_COLOR`, `CLICOLOR_FORCE`, `CLICOLOR`, and
 `COLORTERM` from the inherited environment, and `Result.Stdout`/`Stderr` have
-ANSI escapes stripped (`RawStdout`/`RawStderr` keep the original bytes). Both
-matter: Rich checks `FORCE_COLOR` *before* `NO_COLOR`, so a developer with it
+ANSI escapes stripped. Both matter: Rich checks `FORCE_COLOR` *before*
+`NO_COLOR`, so a developer with it
 set in their shell would otherwise get different results from one without —
 and Rich styles numbers separately from surrounding words, so `700 committed`
 arrives as `\x1b[1;2m700\x1b[0m\x1b[2m committed`, failing a
@@ -66,13 +70,31 @@ immediately as a wrong prefilter count and a blown golden.
 
 - `harness/` — the reusable machinery: `Workdir` (sandboxed CWD + config.yaml
   + trades.json), `FakeWiki` (httptest server serving `testdata/wiki/`, with
-  fault-injection knobs), `Run`/`StartServer` (subprocess exec + HTTP
-  client), `SeedMarket`/`SeedRuns`/`SeedSuggestions`/`SeedOffers`/
-  `SeedOverrides` (direct SQLite writes matching `internal/store` and
-  `internal/journal`'s DDL verbatim), `PluginOffer`/`PluginJSON`/`OfferRow`
+  fault-injection knobs), `Run`/`RunRaw`/`RunStdin`/`StartStdinPipe`
+  (subprocess exec, with and without a default owner), `SeedMarket`/
+  `SeedRuns`/`SeedSuggestions`/`SeedOffers`/`SeedOverrides`/`SeedUsers`
+  (direct SQLite writes matching `internal/store` and `internal/journal`'s
+  DDL verbatim), `PluginOffer`/`PluginJSON`/`OfferRow`
   (fixture builders), and `ApproxEqual`/`SameOrder`/`ParseCSV` (numeric
   assertions with an epsilon rather than byte-equality, since quantile/
   estimator arithmetic can legitimately differ in the last few bits).
+- Owner-aware helpers: `journal.db` is shared and every personal row has an
+  Account, so `Run` appends `--user DefaultOwnerID` to an owner-scoped
+  subcommand that did not name one (and seeds that account), while `RunRaw`
+  passes argv through untouched — that is how a test observes what a command
+  does with no owner at all. `SeedAccountRow` adds a second Account for
+  cross-owner cases.
+- Legacy fixtures live in `harness/journal_v6.go`: `SeedV6Journal` (the
+  proof-of-concept schema every ordinary command must refuse),
+  `SeedV7Journal` (that plus the identity foundation — the supported
+  conversion source), `SeedV7JournalWithAccount` (the same source, but owned
+  by an Account `flip accounts bootstrap` actually created), and
+  `PersonalRowSnapshot` (SQLite `quote()` rendering, so "unchanged" means
+  the bytes).
+- `harness/schema.go` renders a database's normalized DDL (`SchemaDDL`), for
+  comparing two journals that must be the same schema — a converted one
+  against a fresh one, or the harness's hand-maintained replica against what
+  the binary creates.
 - `testdata/wiki/` — the recorded wiki-API corpus (`tools/capture`'s
   output). `mapping.json`, `latest.json`, `1h.json`,
   `timeseries/{id}-{5m,1h}.json`, `5m/{latest,<ts>}.json`, `meta.json`
