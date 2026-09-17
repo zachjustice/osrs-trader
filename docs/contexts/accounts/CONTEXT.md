@@ -39,8 +39,11 @@ _Avoid_: account archive, backup
 **Ownership conversion**:
 The one-time, deliberate operation that gives an existing unowned trading
 record an Account owner. It is an operator action with a backup and a report,
-never a startup upgrade, and it runs once per journal.
-_Avoid_: migration, upgrade
+never a startup upgrade, and it runs once per journal. The command that
+performs it is named `accounts migrate-owner` and reports itself as an
+"ownership migration"; that spelling is the shipped interface, not a second
+term for a second thing.
+_Avoid_: upgrade, schema migration
 
 **Verified backup**:
 The copy of the pre-conversion record that an Ownership conversion writes and

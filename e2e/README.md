@@ -45,8 +45,8 @@ table at 80 chars otherwise), `NO_COLOR=1`, `TERM=dumb`, and `HOME=<workdir>`
 
 `Workdir.Env` also *removes* `FORCE_COLOR`, `CLICOLOR_FORCE`, `CLICOLOR`, and
 `COLORTERM` from the inherited environment, and `Result.Stdout`/`Stderr` have
-ANSI escapes stripped. Both
-matter: Rich checks `FORCE_COLOR` *before* `NO_COLOR`, so a developer with it
+ANSI escapes stripped. Both matter: Rich checks `FORCE_COLOR` *before*
+`NO_COLOR`, so a developer with it
 set in their shell would otherwise get different results from one without —
 and Rich styles numbers separately from surrounding words, so `700 committed`
 arrives as `\x1b[1;2m700\x1b[0m\x1b[2m committed`, failing a

@@ -26,6 +26,12 @@ var ddlIfNotExists = regexp.MustCompile(`(?i)\s+IF\s+NOT\s+EXISTS\b`)
 // two journals this way is that the comparison does not get a vote. CHECK
 // constraints in particular survive here and are invisible to every table
 // PRAGMA, which is why this compares text rather than pragma output.
+//
+// Both substitutions are blind to string literals and trigger bodies: a
+// DEFAULT 'if not exists', or a literal carrying meaningful whitespace,
+// would be rewritten. Neither appears in this schema, and the failure mode
+// is a false MATCH rather than a false difference, so the guard would go
+// quiet rather than cry wolf -- worth knowing before adding either.
 func normalizeDDL(statement string) string {
 	statement = ddlIfNotExists.ReplaceAllString(statement, "")
 	return strings.TrimSpace(ddlWhitespace.ReplaceAllString(statement, " "))

@@ -186,7 +186,7 @@ func SeedV6Journal(t *testing.T, path string) {
 // verification is unrelated to owning the historical Portfolio.
 func SeedV7Journal(t *testing.T, path string) {
 	t.Helper()
-	SeedV7JournalWithoutAccount(t, path)
+	seedV7JournalWithoutAccount(t, path)
 	db := OpenJournalDBAsIs(t, path)
 	if _, err := db.Exec(`
 INSERT INTO users (user_id, email, email_key, display_name, status, role,
@@ -248,10 +248,10 @@ CREATE TABLE bootstrap_state (
     initial_owner_id TEXT REFERENCES users(user_id) ON DELETE SET NULL
 );`
 
-// V7IdentityTables are the four Account identity tables schema version 7
+// v7IdentityTables are the four Account identity tables schema version 7
 // added, in the order a writer has to fill them: every one after the first
 // references `users`.
-var V7IdentityTables = []string{
+var v7IdentityTables = []string{
 	"users",
 	"password_credentials",
 	"security_events",
@@ -281,12 +281,12 @@ var V7IdentityTables = []string{
 // Returns the transplanted Account's id, for passing to --user.
 func SeedV7JournalWithAccount(t *testing.T, path string, identitySource *sql.DB) string {
 	t.Helper()
-	SeedV7JournalWithoutAccount(t, path)
+	seedV7JournalWithoutAccount(t, path)
 	target := OpenJournalDBAsIs(t, path)
 	if _, err := target.Exec("PRAGMA foreign_keys = ON"); err != nil {
 		t.Fatalf("enable foreign keys on the transplant target: %v", err)
 	}
-	for _, table := range V7IdentityTables {
+	for _, table := range v7IdentityTables {
 		columns := tableColumns(t, identitySource, table)
 		quoted := make([]string, len(columns))
 		marks := make([]string, len(columns))
@@ -338,11 +338,11 @@ func SeedV7JournalWithAccount(t *testing.T, path string, identitySource *sql.DB)
 	return userID
 }
 
-// SeedV7JournalWithoutAccount writes the version-6 personal tables plus the
-// version-7 identity TABLES with no rows in them, for a caller that supplies
-// its own Account (SeedV7JournalWithAccount) or is testing what happens when
-// the selected one is absent.
-func SeedV7JournalWithoutAccount(t *testing.T, path string) {
+// seedV7JournalWithoutAccount writes the version-6 personal tables plus the
+// version-7 identity TABLES with no rows in them -- the half SeedV7Journal
+// and SeedV7JournalWithAccount share, differing only in where the Account
+// then comes from.
+func seedV7JournalWithoutAccount(t *testing.T, path string) {
 	t.Helper()
 	SeedV6Journal(t, path)
 	db := OpenJournalDBAsIs(t, path)
