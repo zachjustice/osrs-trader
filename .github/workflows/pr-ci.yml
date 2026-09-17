@@ -18,6 +18,7 @@ jobs:
       go: ${{ steps.filter.outputs.go }}
       web: ${{ steps.filter.outputs.web }}
       runelite: ${{ steps.filter.outputs.runelite }}
+      scripts: ${{ steps.filter.outputs.scripts }}
     steps:
       - uses: actions/checkout@v6
       - uses: dorny/paths-filter@v3
@@ -36,6 +37,9 @@ jobs:
               - '.github/workflows/pr-ci.yml'
             runelite:
               - 'runelite-plugin/**'
+              - '.github/workflows/pr-ci.yml'
+            scripts:
+              - '.github/scripts/**'
               - '.github/workflows/pr-ci.yml'
 
   go:
@@ -127,3 +131,18 @@ jobs:
 
       - name: Build and test
         run: ./gradlew build
+
+  scripts:
+    needs: changes
+    if: needs.changes.outputs.scripts == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: PR automation decision module tests
+        run: node --test .github/scripts/pr-automation.test.mjs

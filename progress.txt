@@ -1,0 +1,47 @@
+Issue #59 - Automated PR review, fix, and merge workflow
+==========================================================
+
+Scope of this pass: rollout step 2 only ("Land the decision module and its
+tests, wired into pr-ci.yml"). Step 0 (install the self-hosted runner) needs
+physical access to the operator's Mac and isn't agent-doable. Step 1 (create
+the needs-fix/ready-for-human/needs-triage/needs-info labels and write
+docs/agents/pr-workflow.md) is deferred to a follow-up task.
+
+Done:
+- Added .github/scripts/pr-automation.mjs: the pure decision module
+  (decideReview, selectNextFix) that is the single seam for all
+  label/draft/merge logic described in the issue - CI-conclusion handling
+  (pending/failed/skipped-as-green), finding classification with the
+  agent-fixable/needs-human markers (fail-safe: unknown or malformed markers
+  count as needing a human), the fork and unpushable-branch guard, the
+  ATTEMPT_CAP=5 bounded-iteration guard, the reviewFailed hard-error path,
+  and model/effort normalization against the MODEL_TIERS allowlist
+  (gpt-5.6-luna/terra/sol) with standard-at-high fallback for anything
+  invalid. Includes a thin stdin/stdout CLI entry point matching the prior
+  art in generate-pages-data.mjs.
+- Added .github/scripts/pr-automation.test.mjs covering every case listed in
+  the issue's Testing Decisions section (merge/no-op/label paths, skipped
+  checks as green, resolved-thread exclusion, fork/unpushable routing,
+  attempt cap, malformed markers, model/effort normalization, fork/cannot
+  push, spurious fixer fire, each tier's model round-tripping verbatim).
+- Wired a new `scripts` job into .github/workflows/pr-ci.yml, gated by a new
+  `.github/scripts/**` paths-filter entry, running
+  `node --test .github/scripts/pr-automation.test.mjs`.
+
+Verification:
+- go vet / go build / go test are unaffected (no Go changes).
+- Could not execute `node --test` locally in this session - the sandbox's
+  non-interactive permission policy only allows `node --version` from this
+  session, not arbitrary node invocations, and there was no interactive user
+  to approve a one-off exception. Verified the module and every test case by
+  manual trace against the implementation instead. The new `scripts` CI job
+  will run the suite for real on the next push/PR.
+
+Not done (left for later tasks, per the issue's own rollout order):
+- Step 0: install/verify the self-hosted runner.
+- Step 1: create the needs-fix/ready-for-human/needs-triage/needs-info
+  labels, write docs/agents/pr-workflow.md, add the triage-labels.md row,
+  and the CLAUDE.md Agent skills bullet.
+- Step 3: the pr-reviewer.yml / pr-fixer.yml workflows, review-findings JSON
+  schema, and prompts.
+- Step 4: the three dry runs and enabling merge authority.
