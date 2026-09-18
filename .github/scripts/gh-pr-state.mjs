@@ -44,9 +44,15 @@ function fetchChecks(prNumber) {
     checks = ghJson(["pr", "checks", String(prNumber), "--json", "name,bucket"]);
   } catch (err) {
     // `gh pr checks` exits non-zero when checks are failing/pending, but
-    // still prints the JSON we asked for on stdout.
+    // still prints the JSON we asked for on stdout. A PR with no checks
+    // configured at all is a third case: stdout is empty and a plain-text
+    // message goes to stderr instead - treat that as zero checks (green,
+    // per checksStatus's vacuous case in pr-automation.mjs) rather than
+    // crashing the decide job.
     if (err.stdout) {
       checks = JSON.parse(err.stdout);
+    } else if (/no checks reported/.test(err.stderr ?? "")) {
+      checks = [];
     } else {
       throw err;
     }
@@ -93,8 +99,8 @@ function fetchThreads(owner, repo, prNumber) {
       `pr=${prNumber}`,
     ];
     if (cursor) args.push("-f", `cursor=${cursor}`);
-    const data = ghJson(args);
-    const page = data.repository.pullRequest.reviewThreads;
+    const envelope = ghJson(args);
+    const page = envelope.data.repository.pullRequest.reviewThreads;
     for (const node of page.nodes) {
       const comment = node.comments.nodes[0] ?? {};
       const { marker, model, effort } = parseMarker(comment.body);
