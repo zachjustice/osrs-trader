@@ -22,6 +22,12 @@ jobs:
     env:
       CODEX_HOME: /Users/zach/.codex
     steps:
+      # codex exec refuses to run outside a trusted git directory; the real
+      # workflows never hit this because they run inside `gh pr checkout`.
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
       - name: codex exec smoke test
         run: |
           codex exec -m "${{ matrix.model }}" \
