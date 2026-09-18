@@ -1,0 +1,31 @@
+# Manual smoke test for the PR-automation runner (issue #59, rollout step 0):
+# confirms `codex exec` actually runs on the self-hosted runner, under its
+# shared subscription auth, for every model MODEL_TIERS in
+# `.github/scripts/pr-automation.mjs` can select. Not fired by any PR event -
+# trigger by hand (Actions tab -> "Verify Codex runner" -> Run workflow, or
+# `gh workflow run verify-codex-runner.yml`) after (re)installing the runner
+# or if a tier starts failing in pr-reviewer/pr-fixer, to tell an
+# entitlement/auth gap apart from a workflow bug.
+name: Verify Codex runner (manual)
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  verify:
+    runs-on: [self-hosted, macOS, ARM64, codex]
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [gpt-5.6-luna, gpt-5.6-terra, gpt-5.6-sol]
+    env:
+      CODEX_HOME: /Users/zach/.codex
+    steps:
+      - name: codex exec smoke test
+        run: |
+          codex exec -m "${{ matrix.model }}" \
+            -c model_reasoning_effort="low" \
+            -s read-only \
+            -c approval_policy="never" \
+            - <<< "Reply with exactly this text and nothing else: codex-runner-ok ${{ matrix.model }}"
