@@ -1144,6 +1144,100 @@ func TestOpenRefusesTheProofOfConceptSchemaWithoutMutating(t *testing.T) {
 	}
 }
 
+// seedOwnedV8Journal builds a database in the v8 owned shape (identitySchema
+// + ownedSchema, stamped user_version=8, no browser_sessions) with one real
+// account and one owned run -- what a real operator's journal looked like
+// after the issue #27 cutover, before issue #29's v9 sessionSchema existed.
+// It deliberately does NOT go through Open/migrate, the same way
+// seedProofOfConceptJournal doesn't: this is the fixture Open's own upgrade
+// path is tested against, so it must be built independently of that path.
+func seedOwnedV8Journal(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open for seeding: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("PRAGMA foreign_keys = ON"); err != nil {
+		t.Fatalf("enable foreign keys: %v", err)
+	}
+	if _, err := db.Exec(identitySchema); err != nil {
+		t.Fatalf("apply identity schema: %v", err)
+	}
+	if _, err := db.Exec(ownedSchema); err != nil {
+		t.Fatalf("apply owned schema: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		 VALUES ('owned-owner', 'op@example.com', 'op@example.com', 'Operator', 'active', 'user', 1, 1)`,
+	); err != nil {
+		t.Fatalf("seed v8 user: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO runs (run_id, user_id, created_at_ms, source, git_sha, semantics, config_json)
+		 VALUES (1, 'owned-owner', 1700000000000, 'cli', 'old-sha', 6, '{}')`,
+	); err != nil {
+		t.Fatalf("seed v8 run: %v", err)
+	}
+	if _, err := db.Exec("PRAGMA user_version = 8"); err != nil {
+		t.Fatalf("stamp v8: %v", err)
+	}
+	return path
+}
+
+// TestOpenTreatsAnOlderOwnedSchemaAsAnOrdinaryUpgrade is the regression this
+// package's version-bump history found the hard way: a v8 journal (the
+// owned schema issue #27 shipped) reuses the SAME seven table names the
+// v1..v6 proof-of-concept schema used (see hasLegacyPersonalSchema's doc
+// comment), so a naive "stored < SchemaVersion -> check for legacy names"
+// gate would misreport a real, already-converted operator journal as
+// needing `accounts migrate-owner` all over again the moment SchemaVersion
+// advances past its first owned value. Open must instead apply v9's purely
+// additive sessionSchema and move on, preserving every existing row.
+func TestOpenTreatsAnOlderOwnedSchemaAsAnOrdinaryUpgrade(t *testing.T) {
+	path := seedOwnedV8Journal(t)
+
+	j, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open on a v8 owned journal returned an error, want an ordinary upgrade: %v", err)
+	}
+	defer j.Close()
+
+	var stored int
+	if err := j.db.QueryRow("PRAGMA user_version").Scan(&stored); err != nil {
+		t.Fatalf("read user_version: %v", err)
+	}
+	if stored != SchemaVersion {
+		t.Errorf("user_version = %d, want %d", stored, SchemaVersion)
+	}
+
+	var sessionTableCount int
+	if err := j.db.QueryRow(
+		`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='browser_sessions'`,
+	).Scan(&sessionTableCount); err != nil {
+		t.Fatalf("check for browser_sessions: %v", err)
+	}
+	if sessionTableCount != 1 {
+		t.Error("browser_sessions was not created by the v8->v9 upgrade")
+	}
+
+	var email string
+	if err := j.db.QueryRow(`SELECT email FROM users WHERE user_id = 'owned-owner'`).Scan(&email); err != nil {
+		t.Fatalf("read pre-existing v8 user: %v", err)
+	}
+	if email != "op@example.com" {
+		t.Errorf("email = %q, want the pre-existing v8 account preserved", email)
+	}
+	var runCount int
+	if err := j.db.QueryRow(`SELECT count(*) FROM runs WHERE user_id = 'owned-owner'`).Scan(&runCount); err != nil {
+		t.Fatalf("count runs: %v", err)
+	}
+	if runCount != 1 {
+		t.Errorf("runs for owned-owner = %d, want 1 (pre-existing row preserved)", runCount)
+	}
+}
+
 // TestOpenAcceptsAnEmptyFileFromAnUnstampedJournal covers the ordinary
 // fresh-install case that must NOT be mistaken for a legacy journal: an
 // empty file (created by Open itself, or by a wrapper that touched the path

@@ -504,6 +504,14 @@ func convertOwnerMigration(ctx context.Context, conn *sql.Conn, p *OwnerMigratio
 	if _, err := conn.ExecContext(ctx, ownedSchema); err != nil {
 		return fmt.Errorf("owner migration: create target schema: %w", err)
 	}
+	// The source v7 file already carries identitySchema's tables (v7 added
+	// them), but never browser_sessions -- that arrived in v9's sessionSchema,
+	// after this conversion path was written. Applying it here, alongside
+	// ownedSchema, is what keeps a converted journal identical to one Open
+	// creates fresh (see TestExecuteOwnerMigrationConvertsEveryFactIntoTheFreshTargetSchema).
+	if _, err := conn.ExecContext(ctx, sessionSchema); err != nil {
+		return fmt.Errorf("owner migration: create session schema: %w", err)
+	}
 	if err := injectedOwnerMigrationFault(ownerMigrationFaultTargetCreated); err != nil {
 		return err
 	}

@@ -56,11 +56,16 @@ type SecurityConfig struct {
 	TLSCertFile string
 	TLSKeyFile  string
 
-	// CookieHashKey signs the future browser-session cookie (step 03's T2,
-	// plans/userlogin/README.md: github.com/alexedwards/scs/v2). T1 does not
-	// issue that cookie yet, but validates the key's presence and shape now
-	// so deployment configuration is established once, not re-litigated by
-	// every later slice that needs it.
+	// CookieHashKey is a general-purpose 32-byte deployment secret reserved
+	// by T1 (issue #28) for step 03's T2 (issue #29) to put to its first
+	// real use. The Browser session cookie itself needs no signing key --
+	// github.com/alexedwards/scs/v2's tokens are opaque random values
+	// authenticated by a server-side lookup, not a signed cookie -- so T2
+	// instead uses this key as the keyed-hash secret for the login rate
+	// limiter's "server-keyed hash of normalized email" identity (see
+	// limits.go's hashedEmailKey): a limiter keyed by that hash can never be
+	// reversed back to a raw address without this key, so limiter state
+	// never retains one.
 	CookieHashKey []byte
 
 	// CSRFKey is gorilla/csrf's 32-byte authentication key (see csrf.go).

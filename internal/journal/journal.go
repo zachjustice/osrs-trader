@@ -167,7 +167,30 @@ const DefaultJournalPath = "data/journal.db"
 // and produce a verified backup, which is `flip accounts migrate-owner`'s
 // job, not a startup side effect. Open creates v8 directly for a fresh
 // database and returns *OwnerMigrationRequiredError for a v1..v7 one.
-const SchemaVersion = 8
+//
+// v9 adds browser_sessions (plans/userlogin/contracts/schema.md step 03):
+// durable, cookie-backed Browser sessions for issue #29 (T2). Unlike v7->v8,
+// this is a plain additive CREATE TABLE with no existing rows to reinterpret,
+// so it applies at connect time like any other ordinary migration -- there is
+// nothing here for an operator to back up or convert first.
+const SchemaVersion = 9
+
+// firstOwnedSchemaVersion is the lowest stored user_version that already
+// carries the Account-owned personal schema (v8, see SchemaVersion's doc
+// comment). Every legacy-detection check below (hasLegacyPersonalSchema)
+// only means anything for a database stamped BELOW this: the owned schema
+// intentionally reuses the same seven table names the v1..v6
+// proof-of-concept schema used (see hasLegacyPersonalSchema's own doc
+// comment), so table-name presence alone cannot tell "genuinely legacy" and
+// "owned, just older than today's SchemaVersion" apart. Before this
+// constant existed, that distinction was implicit in "a database at
+// SchemaVersion never reaches the check" -- true only as long as
+// SchemaVersion never advanced past its very first owned value. Issue #29's
+// v8->v9 bump (a purely additive browser_sessions table, nothing to do with
+// ownership) is what exposed that: a real v8 journal, opened by v9 code,
+// used to be misreported as needing `accounts migrate-owner` all over
+// again. See TestOpenTreatsAnOlderOwnedSchemaAsAnOrdinaryUpgrade.
+const firstOwnedSchemaVersion = 8
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -402,6 +425,56 @@ CREATE TABLE IF NOT EXISTS notified_fills (
 ) WITHOUT ROWID;
 `
 
+// sessionSchema is step 03 of plans/userlogin/contracts/schema.md:
+// browser_sessions, the durable store behind issue #29's Browser login.
+//
+// token_hash, never a usable token, is what every lookup and write goes
+// through: the SQLite store adapter (internal/tradelog/web/sessions.go)
+// asks SCS to hash the presented cookie value before it ever reaches this
+// table (scs.SessionManager.HashTokenInStore), so a stolen copy of
+// journal.db contains nothing that can authenticate a request. session_id
+// is a separate, safe-to-display identifier for a future session-listing
+// endpoint (issue #30, T3) -- it is generated once at creation and never
+// derived from the token.
+//
+// user_id is nullable ONLY for the short-lived pre-authentication state a
+// caller accumulates before login (CSRF token issuance, an abandoned login
+// attempt): a save that attaches an owner must also carry
+// authenticated_at_ms in the same statement, so a row can never claim
+// authenticated status without recording when that happened, and never the
+// reverse.
+//
+// revoked_at_ms is a tombstone, not a delete: logout and login's own
+// pre-auth rotation both revoke through the same column, and the store
+// adapter's Commit refuses to clear it, so a save racing a revocation can
+// never resurrect the row it lost the race to (see that file's doc
+// comment). The two indexes are what the store's own capacity check
+// (COUNT active sessions for one Account) and expiry sweep need --
+// (user_id, expires_at_ms) for the former, (expires_at_ms) alone for a
+// future owner-agnostic cleanup job.
+const sessionSchema = `
+CREATE TABLE IF NOT EXISTS browser_sessions (
+    session_id          TEXT NOT NULL PRIMARY KEY,
+    user_id              TEXT REFERENCES users(user_id) ON DELETE CASCADE,
+    token_hash           TEXT NOT NULL UNIQUE,
+    data                 BLOB NOT NULL,
+    created_at_ms        INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    last_seen_at_ms      INTEGER NOT NULL CHECK (last_seen_at_ms >= 0),
+    expires_at_ms        INTEGER NOT NULL CHECK (expires_at_ms >= 0),
+    authenticated_at_ms  INTEGER CHECK (authenticated_at_ms IS NULL OR authenticated_at_ms >= 0),
+    revoked_at_ms        INTEGER CHECK (revoked_at_ms IS NULL OR revoked_at_ms >= 0),
+    user_agent_label     TEXT NOT NULL,
+    CHECK ((user_id IS NULL AND authenticated_at_ms IS NULL)
+        OR (user_id IS NOT NULL AND authenticated_at_ms IS NOT NULL))
+);
+
+CREATE INDEX IF NOT EXISTS browser_sessions_user_expiry
+    ON browser_sessions (user_id, expires_at_ms);
+
+CREATE INDEX IF NOT EXISTS browser_sessions_expiry
+    ON browser_sessions (expires_at_ms);
+`
+
 // legacyPersonalTables are the proof-of-concept personal tables whose
 // presence in a database stamped below SchemaVersion proves it holds
 // unowned operator records. They are named here rather than inferred from
@@ -634,7 +707,7 @@ func (j *Journal) migrate() error {
 	if stored > SchemaVersion {
 		return &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
 	}
-	if stored < SchemaVersion {
+	if stored < firstOwnedSchemaVersion {
 		legacy, err := hasLegacyPersonalSchema(ctx, conn)
 		if err != nil {
 			return err
@@ -648,6 +721,9 @@ func (j *Journal) migrate() error {
 	}
 	if _, err := conn.ExecContext(ctx, ownedSchema); err != nil {
 		return fmt.Errorf("journal: apply owned schema: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, sessionSchema); err != nil {
+		return fmt.Errorf("journal: apply session schema: %w", err)
 	}
 	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
 		return fmt.Errorf("journal: set user_version: %w", err)
@@ -705,7 +781,7 @@ func refuseUnopenableSchema(journalPath string) error {
 	if stored > SchemaVersion {
 		return &SchemaVersionError{JournalPath: journalPath, StoredVersion: stored}
 	}
-	if stored == SchemaVersion {
+	if stored >= firstOwnedSchemaVersion {
 		return nil
 	}
 	legacy, err := hasLegacyPersonalSchema(ctx, conn)

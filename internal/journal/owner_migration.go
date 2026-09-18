@@ -276,7 +276,13 @@ func inspectOwnerMigrationSource(ctx context.Context, conn *sql.Conn, p *OwnerMi
 	}
 	if p.SourceVersion != OwnerMigrationSourceVersion {
 		reason := fmt.Sprintf("unsupported source schema version %d; this command accepts version %d only", p.SourceVersion, OwnerMigrationSourceVersion)
-		if p.SourceVersion == SchemaVersion {
+		if p.SourceVersion >= firstOwnedSchemaVersion && p.SourceVersion <= SchemaVersion {
+			// Any already-owned version, not only today's SchemaVersion --
+			// see firstOwnedSchemaVersion's doc comment: v8 and v9 are both
+			// "already converted", ownership-wise, even though v9 additionally
+			// carries browser_sessions. This conversion is a one-time
+			// ownership assignment, never re-run for a purely additive
+			// schema bump.
 			reason = fmt.Sprintf("schema version %d is already Account-owned; no ownership conversion is needed", p.SourceVersion)
 		} else if p.SourceVersion > SchemaVersion {
 			reason = fmt.Sprintf("source schema version %d is newer than this binary supports (version %d); upgrade the binary", p.SourceVersion, SchemaVersion)

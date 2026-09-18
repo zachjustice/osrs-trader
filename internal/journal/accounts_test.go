@@ -297,6 +297,94 @@ func TestLookupUser(t *testing.T) {
 	}
 }
 
+func TestLookupUserEmailVerified(t *testing.T) {
+	j := newTestJournal(t)
+	seedUser(t, j, "u1", "unverified@example.com", "Unverified", "pending", "user", 100)
+	seedUser(t, j, "u2", "verified@example.com", "Verified", "active", "user", 200)
+	if _, err := j.db.Exec(`UPDATE users SET email_verified_at_ms = 250 WHERE user_id = 'u2'`); err != nil {
+		t.Fatalf("mark u2 verified: %v", err)
+	}
+
+	unverified, err := j.Accounts().LookupUser(auth.UserID("u1"))
+	if err != nil {
+		t.Fatalf("LookupUser(u1): %v", err)
+	}
+	if unverified.EmailVerified {
+		t.Error("LookupUser(u1).EmailVerified = true, want false")
+	}
+
+	verified, err := j.Accounts().LookupUser(auth.UserID("u2"))
+	if err != nil {
+		t.Fatalf("LookupUser(u2): %v", err)
+	}
+	if !verified.EmailVerified {
+		t.Error("LookupUser(u2).EmailVerified = false, want true")
+	}
+
+	all, err := j.Accounts().AllUsers()
+	if err != nil {
+		t.Fatalf("AllUsers: %v", err)
+	}
+	for _, u := range all {
+		want := u.UserID == "u2"
+		if u.EmailVerified != want {
+			t.Errorf("AllUsers: %s EmailVerified = %v, want %v", u.UserID, u.EmailVerified, want)
+		}
+	}
+}
+
+func TestLookupCredentialByEmail(t *testing.T) {
+	j := newTestJournal(t)
+	seedUser(t, j, "u1", "Login@Example.com", "Login", "active", "user", 100)
+	if _, err := j.db.Exec(
+		`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES ('u1', 'argon2id-hash', 100)`,
+	); err != nil {
+		t.Fatalf("seed password_credentials: %v", err)
+	}
+	seedUser(t, j, "u2", "no-password@example.com", "NoPassword", "pending", "user", 200)
+
+	t.Run("known email with a credential", func(t *testing.T) {
+		cred, err := j.Accounts().LookupCredentialByEmail("login@example.com")
+		if err != nil {
+			t.Fatalf("LookupCredentialByEmail: %v", err)
+		}
+		if cred == nil {
+			t.Fatal("LookupCredentialByEmail returned nil for a known email_key")
+		}
+		if cred.User.UserID != "u1" || cred.User.Email != "Login@Example.com" {
+			t.Errorf("cred.User = %+v, want the seeded account (display email preserved)", cred.User)
+		}
+		if cred.Hash != "argon2id-hash" {
+			t.Errorf("cred.Hash = %q, want the stored hash", cred.Hash)
+		}
+	})
+
+	t.Run("known email with no credential row yet", func(t *testing.T) {
+		cred, err := j.Accounts().LookupCredentialByEmail("no-password@example.com")
+		if err != nil {
+			t.Fatalf("LookupCredentialByEmail: %v", err)
+		}
+		if cred == nil {
+			t.Fatal("LookupCredentialByEmail returned nil for a known email_key")
+		}
+		if cred.Hash != "" {
+			t.Errorf("cred.Hash = %q, want empty for an account with no password_credentials row", cred.Hash)
+		}
+	})
+
+	for name, key := range map[string]string{"unknown email": "nobody@example.com", "empty email": ""} {
+		t.Run(name, func(t *testing.T) {
+			cred, err := j.Accounts().LookupCredentialByEmail(key)
+			if err != nil {
+				t.Fatalf("LookupCredentialByEmail(%q): %v", key, err)
+			}
+			if cred != nil {
+				t.Errorf("LookupCredentialByEmail(%q) = %+v, want nil", key, cred)
+			}
+		})
+	}
+}
+
 // -- the bootstrap write -----------------------------------------------------
 //
 // These tests moved here with the transaction itself: the four-table write

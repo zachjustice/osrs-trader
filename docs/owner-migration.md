@@ -178,9 +178,9 @@ Read the report's `status`:
 | `prepared` | The attempt was validated and its evidence persisted, but the run did not confirm the commit. | Establish the outcome — see below. |
 
 A retry is safe whenever the source journal is still at version 7. Rerunning
-against an already-converted journal is refused (`schema version 8 is already
-Account-owned`) and changes nothing, so a mistaken retry is not dangerous — it
-simply does not run.
+against an already-converted journal is refused (`schema version 9 is already
+Account-owned`, naming whatever version the target actually is) and changes
+nothing, so a mistaken retry is not dangerous — it simply does not run.
 
 Never restore the backup over a journal that converted successfully. That
 would discard everything recorded since.

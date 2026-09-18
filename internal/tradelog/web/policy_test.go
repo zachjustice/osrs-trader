@@ -51,6 +51,9 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 	want := map[string]RoutePolicy{
 		"GET /api/tax-config":          PolicyPublic,
 		"GET /api/auth/csrf":           PolicyPublic,
+		"POST /api/auth/login":         PolicyPublic,
+		"POST /api/auth/logout":        PolicyBrowser,
+		"GET /api/me":                  PolicyBrowser,
 		"GET /":                        PolicyBrowser,
 		"GET /api/last-buy/{item_id}":  PolicyVerifiedBrowser,
 		"GET /api/offers":              PolicyVerifiedBrowser,
@@ -58,10 +61,11 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /api/timeseries":          PolicyVerifiedBrowser,
 		"GET /api/top-items":           PolicyVerifiedBrowser,
 		"PUT /api/overrides/{uuid}":    PolicyVerifiedBrowser,
-		"GET /api/quote/{item_id}":     PolicyPlugin,
+		"GET /api/quote/{item_id}":     PolicyVerifiedUnavailable,
+		"POST /api/decisions":          PolicyVerifiedUnavailable,
+		"POST /api/recommendations":    PolicyVerifiedUnavailable,
 		"POST /api/offers":             PolicyPlugin,
 		"POST /api/offer-observations": PolicyPlugin,
-		"POST /api/decisions":          PolicyPlugin,
 		"GET /swagger/":                PolicyAdmin,
 	}
 	if len(s.policies) != len(want) {
@@ -114,6 +118,9 @@ func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
 		{http.MethodPost, "/api/offers"},
 		{http.MethodPost, "/api/offer-observations"},
 		{http.MethodPost, "/api/decisions"},
+		{http.MethodPost, "/api/recommendations"},
+		{http.MethodGet, "/api/me"},
+		{http.MethodPost, "/api/auth/logout"},
 		{http.MethodGet, "/swagger/index.html"},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {

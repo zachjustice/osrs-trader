@@ -25,6 +25,11 @@ type User struct {
 	DisplayName string
 	Status      auth.Status
 	Role        auth.Role
+	// EmailVerified is users.email_verified_at_ms IS NOT NULL, not the
+	// timestamp itself: every current reader (the CLI account list, and
+	// issue #29's login/`/api/me`) only ever needs the boolean "may this
+	// Account reach Verified-Browser routes", never the moment it happened.
+	EmailVerified bool
 }
 
 // Accounts owns every query against the identity tables: users,
@@ -58,7 +63,7 @@ func (j *Journal) Accounts() *Accounts {
 // explicit owner from, not a login-eligibility view.
 func (a *Accounts) AllUsers() ([]User, error) {
 	rows, err := a.db.Query(
-		"SELECT user_id, email, display_name, status, role FROM users ORDER BY created_at_ms ASC, user_id ASC",
+		"SELECT user_id, email, display_name, status, role, email_verified_at_ms FROM users ORDER BY created_at_ms ASC, user_id ASC",
 	)
 	if err != nil {
 		return nil, fmt.Errorf("journal: all_users: %w", err)
@@ -69,12 +74,14 @@ func (a *Accounts) AllUsers() ([]User, error) {
 	for rows.Next() {
 		var u User
 		var userID, status, role string
-		if err := rows.Scan(&userID, &u.Email, &u.DisplayName, &status, &role); err != nil {
+		var verifiedAtMs sql.NullInt64
+		if err := rows.Scan(&userID, &u.Email, &u.DisplayName, &status, &role, &verifiedAtMs); err != nil {
 			return nil, fmt.Errorf("journal: scan user row: %w", err)
 		}
 		u.UserID = auth.UserID(userID)
 		u.Status = auth.Status(status)
 		u.Role = auth.Role(role)
+		u.EmailVerified = verifiedAtMs.Valid
 		out = append(out, u)
 	}
 	return out, rows.Err()
@@ -93,10 +100,11 @@ func (a *Accounts) LookupUser(userID auth.UserID) (*User, error) {
 	}
 	var u User
 	var id, status, role string
+	var verifiedAtMs sql.NullInt64
 	err := a.db.QueryRow(
-		"SELECT user_id, email, display_name, status, role FROM users WHERE user_id = ?",
+		"SELECT user_id, email, display_name, status, role, email_verified_at_ms FROM users WHERE user_id = ?",
 		string(userID),
-	).Scan(&id, &u.Email, &u.DisplayName, &status, &role)
+	).Scan(&id, &u.Email, &u.DisplayName, &status, &role, &verifiedAtMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -106,7 +114,57 @@ func (a *Accounts) LookupUser(userID auth.UserID) (*User, error) {
 	u.UserID = auth.UserID(id)
 	u.Status = auth.Status(status)
 	u.Role = auth.Role(role)
+	u.EmailVerified = verifiedAtMs.Valid
 	return &u, nil
+}
+
+// Credential is what login needs to verify a presented password against and,
+// on success, authenticate as: the User projection plus the stored Argon2id
+// hash. LookupCredentialByEmail is the only reader in this package that
+// returns password_credentials.password_hash -- every other caller reaches
+// an Account through User, which never carries it.
+type Credential struct {
+	User User
+	Hash auth.EncodedHash
+}
+
+// LookupCredentialByEmail returns the Account and stored password hash for
+// emailKey (internal/auth.NormalizeEmail's lookup form), or (nil, nil) if no
+// Account has that email_key. A LEFT JOIN against password_credentials
+// deliberately never fails this lookup outright -- password_credentials has
+// no row until step 04 backs a self-registered Account with one -- so a
+// found User with a nil Hash is a real, distinguishable state; login treats
+// it exactly like a wrong password rather than a lookup error, per
+// api.md's rule that absent credentials must not be observable.
+func (a *Accounts) LookupCredentialByEmail(emailKey string) (*Credential, error) {
+	if emailKey == "" {
+		return nil, nil
+	}
+	var u User
+	var id, status, role string
+	var verifiedAtMs sql.NullInt64
+	var hash sql.NullString
+	err := a.db.QueryRow(
+		`SELECT u.user_id, u.email, u.display_name, u.status, u.role, u.email_verified_at_ms, p.password_hash
+		 FROM users u LEFT JOIN password_credentials p ON p.user_id = u.user_id
+		 WHERE u.email_key = ?`,
+		emailKey,
+	).Scan(&id, &u.Email, &u.DisplayName, &status, &role, &verifiedAtMs, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("journal: lookup credential: %w", err)
+	}
+	u.UserID = auth.UserID(id)
+	u.Status = auth.Status(status)
+	u.Role = auth.Role(role)
+	u.EmailVerified = verifiedAtMs.Valid
+	cred := &Credential{User: u}
+	if hash.Valid {
+		cred.Hash = auth.EncodedHash(hash.String)
+	}
+	return cred, nil
 }
 
 // -- bootstrap --------------------------------------------------------------

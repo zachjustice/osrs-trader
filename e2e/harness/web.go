@@ -160,6 +160,13 @@ func (w *Workdir) StartWeb(t *testing.T, env map[string]string) *WebProcess {
 	return nil
 }
 
+// Stop terminates the process early (a test that wants to start a SECOND
+// `flip web` instance over the same journal.db -- e.g. a restart/durability
+// test -- calls this before its own w.StartWeb). It is safe to call more
+// than once; t.Cleanup still calls the same underlying stop automatically,
+// so a test that stops a process itself does not need to skip cleanup.
+func (p *WebProcess) Stop() { p.stop() }
+
 // stop terminates the process gracefully (SIGTERM, matching web.go's own
 // signal.NotifyContext shutdown path) and waits for it to exit, falling
 // back to Kill if it does not exit promptly.

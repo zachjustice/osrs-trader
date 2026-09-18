@@ -186,8 +186,8 @@ func TestOwnedJournalCutoverRehearsal(t *testing.T) {
 	assertNoSecrets(t, "conversion report", string(readReport(t, r.report)))
 
 	// -- every personal row is owned, and owned by this Account -----------
-	if version := queryInt(t, converted, "PRAGMA user_version"); version != 8 {
-		t.Fatalf("converted user_version = %d, want 8", version)
+	if version := queryInt(t, converted, "PRAGMA user_version"); version != 9 {
+		t.Fatalf("converted user_version = %d, want 9", version)
 	}
 	for _, table := range harness.V6PersonalTables {
 		if got := queryInt64(t, converted,
