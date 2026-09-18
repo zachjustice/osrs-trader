@@ -75,6 +75,34 @@ func (s *Sessions) Find(ctx context.Context, tokenHash string, nowMs int64) (dat
 	return b, true, nil
 }
 
+// HasCapacity reports whether userID has room for one more active session
+// without yet creating it: a plain, non-transactional read of the same
+// count Commit itself re-checks atomically before ever attaching an owner.
+//
+// It exists so a caller (login) can refuse a request that would obviously
+// fail BEFORE taking any destructive action of its own -- specifically,
+// before rotating away whatever session the request's cookie already named.
+// Session rotation (scs.SessionManager.RenewToken, called from
+// internal/tradelog/web's login handler) revokes that prior session
+// unconditionally, and that prior session may belong to a different Account
+// entirely (a shared browser still signed in as someone else). Calling
+// HasCapacity first means a login that will be refused for capacity never
+// destroys a session it had no reason to touch. Commit's own atomic check
+// remains the authoritative guard against the residual race two concurrent
+// logins for the SAME target Account create; this is a cheap, honest
+// pre-check, not a replacement for it -- see Commit's doc comment.
+func (s *Sessions) HasCapacity(ctx context.Context, userID auth.UserID, nowMs int64) (bool, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM browser_sessions
+		 WHERE user_id = ? AND revoked_at_ms IS NULL AND expires_at_ms > ?`,
+		string(userID), nowMs,
+	).Scan(&count); err != nil {
+		return false, fmt.Errorf("journal: count active sessions: %w", err)
+	}
+	return count < MaxActiveSessionsPerAccount, nil
+}
+
 // SessionOwner is who a session Commit attaches, once login has verified
 // credentials for it. AuthenticatedAtMs is required alongside UserID: the
 // schema's CHECK constraint (journal.go's sessionSchema) makes a row with

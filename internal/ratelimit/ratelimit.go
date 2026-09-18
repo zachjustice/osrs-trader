@@ -56,7 +56,7 @@ type entry struct {
 // NewRegistry builds a Registry from cfg. Every field of cfg must be
 // positive; NewRegistry does not validate it, because every caller in this
 // codebase constructs Config from fixed, reviewed literals (see
-// internal/tradelog/web/ratelimit.go), never from operator or request input.
+// internal/tradelog/web/limits.go), never from operator or request input.
 func NewRegistry(cfg Config) *Registry {
 	return &Registry{cfg: cfg, limiters: make(map[string]*entry)}
 }

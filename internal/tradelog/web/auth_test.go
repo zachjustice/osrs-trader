@@ -347,6 +347,70 @@ func TestLoginRefusesAtSessionCapacityWithoutEvicting(t *testing.T) {
 	}
 }
 
+// TestLoginRefusedAtCapacityDoesNotEvictAnUnrelatedSession is the scenario
+// the capacity check must not create as a side effect: a shared browser
+// already holds a VALID session for one Account (e.g. a kiosk, or a second
+// tab), and the caller then attempts to log in as a DIFFERENT Account that
+// happens to be at its session cap. That second login must be refused
+// without disturbing the first Account's still-valid session -- checking
+// capacity before ever rotating away whatever session the request's cookie
+// already named is what makes that true (see handleLogin's HasCapacity
+// call and journal.Sessions.HasCapacity's doc comment).
+func TestLoginRefusedAtCapacityDoesNotEvictAnUnrelatedSession(t *testing.T) {
+	s := secureTestServer(t)
+	bystanderID := auth.UserID("66666666-bbbb-4666-8666-666666666bb1")
+	atCapacityID := auth.UserID("66666666-cccc-4666-8666-666666666cc1")
+	seedCredential(t, s.journalPath, bystanderID, "bystander@example.com", authTestPassword, "active", true)
+	seedCredential(t, s.journalPath, atCapacityID, "atcapacity@example.com", authTestPassword, "active", true)
+
+	j := openJournal(t, s.journalPath)
+	sessions := j.Sessions()
+	farFuture := nowMS() + int64(30*24*time.Hour/time.Millisecond)
+	for i := 0; i < journal.MaxActiveSessionsPerAccount; i++ {
+		owner := &journal.SessionOwner{UserID: atCapacityID, AuthenticatedAtMs: nowMS()}
+		tokenHash := "capacity-bystander-fixture-" + string(rune('a'+i))
+		if err := sessions.Commit(t.Context(), tokenHash, []byte("x"), nowMS(), farFuture, owner, ""); err != nil {
+			t.Fatalf("seed session #%d: %v", i, err)
+		}
+	}
+
+	// One client, one cookie jar: log in as the bystander Account first.
+	c := newAuthClient(t, s)
+	if rr := c.postCSRF("/api/auth/login", loginBody("bystander@example.com", authTestPassword)); rr.Code != http.StatusOK {
+		t.Fatalf("bystander login = %d: %s", rr.Code, rr.Body.String())
+	}
+	bystanderCookie, ok := c.sessionCookie()
+	if !ok {
+		t.Fatal("no session cookie after bystander login")
+	}
+
+	// The SAME browser now attempts to log in as the at-capacity Account --
+	// its cookie jar presents the bystander's live session cookie on this
+	// request.
+	rr := c.postCSRF("/api/auth/login", loginBody("atcapacity@example.com", authTestPassword))
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("login at capacity = %d, want 403: %s", rr.Code, rr.Body.String())
+	}
+	if body := decode[errorBody](t, rr.Body.Bytes()); body.Code != "session_limit_reached" {
+		t.Errorf("code = %q, want session_limit_reached", body.Code)
+	}
+
+	// The bystander's session must be completely undisturbed: same cookie
+	// value, still authenticated as the bystander.
+	afterCookie, ok := c.sessionCookie()
+	if !ok || afterCookie.Value != bystanderCookie.Value {
+		t.Fatalf("bystander cookie changed after the refused login: before=%+v after=%+v (ok=%v)", bystanderCookie, afterCookie, ok)
+	}
+	meRR := c.do(http.MethodGet, "/api/me", nil, nil)
+	if meRR.Code != http.StatusOK {
+		t.Fatalf("GET /api/me for the bystander after the refused login = %d, want 200: %s", meRR.Code, meRR.Body.String())
+	}
+	me := decode[meResponse](t, meRR.Body.Bytes())
+	if me.User.UserID != string(bystanderID) {
+		t.Errorf("me.User.UserID = %q after the refused login, want the bystander %q (session must be untouched)", me.User.UserID, bystanderID)
+	}
+}
+
 // -- GET /api/me ------------------------------------------------------------
 
 func TestMeReturnsCurrentAccountForPendingAndActive(t *testing.T) {
