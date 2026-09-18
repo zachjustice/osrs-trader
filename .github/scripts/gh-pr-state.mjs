@@ -53,6 +53,21 @@ function fetchChecks(prNumber) {
       checks = JSON.parse(err.stdout);
     } else if (/no checks reported/.test(err.stderr ?? "")) {
       checks = [];
+    } else if (/Resource not accessible by (personal access token|integration)/.test(err.stderr ?? "")) {
+      // `gh pr checks` resolves via GraphQL's statusCheckRollup, which needs
+      // a permission the workflow's PR_AUTOMATION_TOKEN may not have (e.g. a
+      // fine-grained PAT missing "Checks: Read", or a classic PAT missing
+      // `repo`). Left uncaught, this crashes with Node's generic
+      // "Command failed" stack trace, and the decide job's shell pipeline
+      // (gh-pr-state.mjs | jq | pr-automation.mjs) still feeds the empty
+      // stdout to the next stage, which fails again with an unrelated
+      // "Unexpected end of JSON input". Surface the actionable cause once,
+      // here, instead.
+      throw new Error(
+        `gh pr checks: PR_AUTOMATION_TOKEN cannot read check status (GraphQL statusCheckRollup ` +
+          `permission denied). Grant it the "Checks" read permission (fine-grained PAT) or the ` +
+          `repo scope (classic PAT).\n\nOriginal error:\n${err.stderr}`,
+      );
     } else {
       throw err;
     }
