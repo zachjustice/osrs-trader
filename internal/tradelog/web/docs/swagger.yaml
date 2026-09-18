@@ -369,6 +369,27 @@ definitions:
       detail:
         type: string
     type: object
+  web.loginRequest:
+    properties:
+      email:
+        type: string
+      password:
+        type: string
+    type: object
+  web.loginResponse:
+    properties:
+      user:
+        $ref: '#/definitions/web.userJSON'
+    type: object
+  web.meResponse:
+    properties:
+      auth_kind:
+        type: string
+      device_id:
+        type: string
+      user:
+        $ref: '#/definitions/web.userJSON'
+    type: object
   web.offerJSON:
     properties:
       completed_at_ms:
@@ -396,6 +417,21 @@ definitions:
       state:
         type: string
       uuid:
+        type: string
+    type: object
+  web.userJSON:
+    properties:
+      display_name:
+        type: string
+      email:
+        type: string
+      email_verified:
+        type: boolean
+      role:
+        type: string
+      status:
+        type: string
+      user_id:
         type: string
     type: object
 info:
@@ -427,6 +463,56 @@ paths:
           schema:
             $ref: '#/definitions/web.errorBody'
       summary: Issue pre-authentication CSRF state
+      tags:
+      - auth
+  /api/auth/login:
+    post:
+      consumes:
+      - application/json
+      description: Public, requires X-CSRF-Token. No query parameters. Accepts pending
+        Accounts; disabled/deactivated/unknown/wrong-password all answer the same
+        generic 401.
+      parameters:
+      - description: email and password
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.loginRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.loginResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      summary: Log in with email and password
+      tags:
+      - auth
+  /api/auth/logout:
+    post:
+      description: Browser, requires X-CSRF-Token. No query or body. Revokes the durable
+        session and expires the cookie atomically.
+      responses:
+        "204":
+          description: no content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      summary: Log out the current Browser session
       tags:
       - auth
   /api/decisions:
@@ -515,6 +601,23 @@ paths:
       summary: Get the last recorded buy price for an item
       tags:
       - offers
+  /api/me:
+    get:
+      description: Browser (pending Accounts included). No query or body.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.meResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      summary: Inspect the current authenticated identity
+      tags:
+      - auth
   /api/offer-observations:
     post:
       consumes:

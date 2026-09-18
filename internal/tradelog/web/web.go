@@ -50,6 +50,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/alexedwards/scs/v2"
 	httpSwagger "github.com/swaggo/http-swagger"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
@@ -143,6 +144,25 @@ type Server struct {
 	security SecurityConfig
 	policies map[string]RoutePolicy
 	csrf     func(http.Handler) http.Handler
+	// sessions/limiters back issue #29's Browser login (sessions.go,
+	// limits.go): the SCS session manager over browser_sessions, and the
+	// bounded login/Account-mutation rate-limiter registries. Both are
+	// constructed once in NewServer and live for the server's lifetime,
+	// like csrf above.
+	sessions *scs.SessionManager
+	limits   *limiters
+	// recommendationsUnavailable/decisionsUnavailable/quoteUnavailable are
+	// the precomputed safe-503 responders policy.go's PolicyVerifiedUnavailable
+	// case dispatches to for a verified caller -- precomputed once here
+	// (the CSRF-wrapped ones cannot be built per-request without repeatedly
+	// re-wrapping s.csrf) rather than reached through s.mux, so a verified
+	// caller for these three routes NEVER invokes the legacy handler that
+	// pattern is ALSO registered to for this package's own raw-Handler()
+	// regression suite (see policy.go's PolicyVerifiedUnavailable doc
+	// comment for why the two must stay separate).
+	recommendationsUnavailable http.HandlerFunc
+	decisionsUnavailable       http.HandlerFunc
+	quoteUnavailable           http.HandlerFunc
 	// gitSHA/semantics are what RunPipelineTick stamps on every `runs` row
 	// it journals -- see Config.GitSHA/Config.Semantics for where they come
 	// from and why they're resolved once at construction rather than per
@@ -181,7 +201,13 @@ type Server struct {
 // at all: no startup import, no background scheduler tick, matching issue
 // #28's acceptance criteria that web startup and background work never read
 // the local Offer History File or create personal runs without an
-// authenticated owner. The caller must Close the server on shutdown.
+// authenticated owner. Issue #29 (T2) is the first feature that changes this
+// for a real deployment: GET /api/auth/csrf, POST /api/auth/login,
+// GET /api/me and POST /api/auth/logout all reach the unscoped identity/
+// session tables (see rawJournal), so a `flip web` process actually serving
+// login opens journal.db from its first such request -- there is still no
+// startup-time open, and a build that never reaches one of those four routes
+// still opens nothing. The caller must Close the server on shutdown.
 func NewServer(cfg Config) *Server {
 	journalPath := cfg.JournalPath
 	if journalPath == "" {
@@ -208,7 +234,14 @@ func NewServer(cfg Config) *Server {
 		liveShortlistPicks: map[int][]pickWithEval{},
 		security:           cfg.Security,
 		csrf:               newCSRFMiddleware(cfg.Security.CSRFKey),
+		limits:             newLimiters(cfg.Security.CookieHashKey),
 	}
+	s.sessions = newSessionManager(newSessionStore(s))
+	s.recommendationsUnavailable = wrapHandlerFunc(s.csrf, handleUnavailable(
+		"Recommendation creation is not implemented in this build."))
+	s.decisionsUnavailable = wrapHandlerFunc(s.csrf, handleUnavailable(
+		"Decision recording is not implemented in this build."))
+	s.quoteUnavailable = handleUnavailable("On-demand quotes are not implemented in this build.")
 
 	s.mux = http.NewServeMux()
 	s.routes()
@@ -230,14 +263,9 @@ func (s *Server) journalHandle() (*journal.UserJournal, error) {
 	if s.scoped != nil {
 		return s.scoped, nil
 	}
-	j := s.journal
-	if j == nil {
-		opened, err := journal.Open(s.journalPath)
-		if err != nil {
-			return nil, err
-		}
-		j = opened
-		s.journal = opened
+	j, err := s.openJournalLocked()
+	if err != nil {
+		return nil, err
 	}
 	u, err := j.ForUser(s.userID)
 	if err != nil {
@@ -245,6 +273,33 @@ func (s *Server) journalHandle() (*journal.UserJournal, error) {
 	}
 	s.scoped = u
 	return u, nil
+}
+
+// rawJournal opens (if needed) and returns the server's raw *journal.Journal,
+// unscoped to any Account. It is what issue #29's login/session/identity
+// code reaches: Accounts and Sessions have no single owner to bind, unlike
+// every personal repository journalHandle hands out. Both methods share the
+// same lazily-opened pool (openJournalLocked) and the same journalMu, so a
+// server never opens journal.db twice regardless of which one a handler
+// calls first.
+func (s *Server) rawJournal() (*journal.Journal, error) {
+	s.journalMu.Lock()
+	defer s.journalMu.Unlock()
+	return s.openJournalLocked()
+}
+
+// openJournalLocked opens the pool on first use and caches it on s.journal.
+// Callers must hold s.journalMu.
+func (s *Server) openJournalLocked() (*journal.Journal, error) {
+	if s.journal != nil {
+		return s.journal, nil
+	}
+	opened, err := journal.Open(s.journalPath)
+	if err != nil {
+		return nil, err
+	}
+	s.journal = opened
+	return opened, nil
 }
 
 // Close closes the journal connection pool owned by the server. Call it only
@@ -294,6 +349,9 @@ func (s *Server) Handler() http.Handler { return s.mux }
 func (s *Server) routes() {
 	s.register("GET /api/tax-config", PolicyPublic, s.handleTaxConfig)
 	s.register("GET /api/auth/csrf", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleCSRFToken))
+	s.register("POST /api/auth/login", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleLogin))
+	s.register("POST /api/auth/logout", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleLogout))
+	s.register("GET /api/me", PolicyBrowser, s.handleMe)
 
 	s.register("GET /", PolicyBrowser, s.handleRoot)
 
@@ -304,10 +362,23 @@ func (s *Server) routes() {
 	s.register("GET /api/top-items", PolicyVerifiedBrowser, s.handleTopItems)
 	s.register("PUT /api/overrides/{uuid}", PolicyVerifiedBrowser, s.handleSetOverride)
 
-	s.register("GET /api/quote/{item_id}", PolicyPlugin, s.handleQuote)
+	// PolicyVerifiedUnavailable: a verified Browser caller (or, once issue #6
+	// lands, a scoped Plugin bearer caller) is answered by a safe 503, never
+	// by these patterns' registered handler -- see policy.go's
+	// PolicyVerifiedUnavailable and dispatchUnavailable doc comments.
+	// handleQuote/handleDecisions stay registered here, unchanged, because
+	// this package's own raw-Handler() regression suite (web_test.go,
+	// horizon_test.go) still exercises their real behavior directly.
+	s.register("GET /api/quote/{item_id}", PolicyVerifiedUnavailable, s.handleQuote)
+	s.register("POST /api/decisions", PolicyVerifiedUnavailable, s.handleDecisions)
+	s.register("POST /api/recommendations", PolicyVerifiedUnavailable, s.recommendationsUnavailable)
+
+	// POST /api/offers and POST /api/offer-observations stay PolicyPlugin,
+	// unlike quote/decisions/recommendations above -- see
+	// PolicyVerifiedUnavailable's doc comment for why: api.md scopes both to
+	// Plugin bearer credentials only, and no verifier exists until issue #6.
 	s.register("POST /api/offers", PolicyPlugin, s.handlePushOffers)
 	s.register("POST /api/offer-observations", PolicyPlugin, s.handleOfferObservations)
-	s.register("POST /api/decisions", PolicyPlugin, s.handleDecisions)
 
 	// GET /swagger/index.html renders the OpenAPI spec (generated from the
 	// @-annotations above each handler by `swag init`, see

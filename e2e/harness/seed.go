@@ -358,6 +358,27 @@ CREATE TABLE IF NOT EXISTS notified_fills (
     PRIMARY KEY (user_id, uuid),
     FOREIGN KEY (user_id, uuid) REFERENCES ge_offers (user_id, uuid) ON DELETE CASCADE
 ) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS browser_sessions (
+    session_id          TEXT NOT NULL PRIMARY KEY,
+    user_id              TEXT REFERENCES users(user_id) ON DELETE CASCADE,
+    token_hash           TEXT NOT NULL UNIQUE,
+    data                 BLOB NOT NULL,
+    created_at_ms        INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    last_seen_at_ms      INTEGER NOT NULL CHECK (last_seen_at_ms >= 0),
+    expires_at_ms        INTEGER NOT NULL CHECK (expires_at_ms >= 0),
+    authenticated_at_ms  INTEGER CHECK (authenticated_at_ms IS NULL OR authenticated_at_ms >= 0),
+    revoked_at_ms        INTEGER CHECK (revoked_at_ms IS NULL OR revoked_at_ms >= 0),
+    user_agent_label     TEXT NOT NULL,
+    CHECK ((user_id IS NULL AND authenticated_at_ms IS NULL)
+        OR (user_id IS NOT NULL AND authenticated_at_ms IS NOT NULL))
+);
+
+CREATE INDEX IF NOT EXISTS browser_sessions_user_expiry
+    ON browser_sessions (user_id, expires_at_ms);
+
+CREATE INDEX IF NOT EXISTS browser_sessions_expiry
+    ON browser_sessions (expires_at_ms);
 `
 
 // DefaultOwnerID is the Account every personal row this harness seeds
@@ -520,7 +541,7 @@ type FlipOverride struct {
 
 // journalSchemaVersion is journal.SchemaVersion, replicated. Bumping the
 // real one without bumping this is the drift OpenJournalDB refuses.
-const journalSchemaVersion = 8
+const journalSchemaVersion = 9
 
 // OpenJournalDB opens (creating if absent) a journal.db at path with
 // internal/journal's schema applied, foreign_keys ON (internal/journal sets this on

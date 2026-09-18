@@ -13,19 +13,20 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/zachjustice/osrs-trader/internal/journal"
 	tlweb "github.com/zachjustice/osrs-trader/internal/tradelog/web"
 )
 
-// newWebCmd starts the public-only web server issue #28 (T1: Secure server
-// entry points and deny unclassified routes) replaces the old blanket
-// startup refusal with. See internal/tradelog/web's package doc comment and
-// policy.go for what actually answers a request now: everything except
-// GET /api/tax-config and GET /api/auth/csrf is denied, because this build
-// still has no browser session, bearer-token, or administrator check --
-// those are later steps (plans/userlogin/README.md). Nothing here reads
-// the local Offer History File, opens a journal, or starts the live
-// scheduler: no route this command exposes needs one (see NewServer's doc
-// comment).
+// newWebCmd starts the web server. Issue #28 (T1) replaced the old blanket
+// startup refusal with a centralized, default-deny route policy
+// (internal/tradelog/web/policy.go); issue #29 (T2) is the first slice to
+// give that policy a real credential to check, so this command now serves
+// GET /api/tax-config, GET /api/auth/csrf, POST /api/auth/login, GET /api/me
+// and POST /api/auth/logout. Every other route stays denied until its own
+// owning slice lands (plans/userlogin/README.md). Login/me/logout are also
+// the first routes that make this command open journal.db, lazily, on their
+// first request -- see tlweb.NewServer's doc comment; there is still no
+// startup-time open, local-file import, or background scheduler tick.
 //
 // Every setting that used to be a flag (--host, --port, --user, the
 // plugin's file paths) is gone. What replaces it is
@@ -40,12 +41,13 @@ import (
 func newWebCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "web",
-		Short: "Start the flip web server's public-only surface",
+		Short: "Start the flip web server",
 		Long: "Start the flip web server.\n\n" +
-			"Serves only GET /api/tax-config and GET /api/auth/csrf; every other " +
-			"route is denied until a later feature adds browser authentication. " +
-			"Configured entirely through FLIP_WEB_* environment variables -- see " +
-			"docs/architecture.md.",
+			"Serves GET /api/tax-config, GET /api/auth/csrf, POST /api/auth/login, " +
+			"GET /api/me and POST /api/auth/logout; every other route is denied " +
+			"until its own owning feature lands. Configured entirely through " +
+			"FLIP_WEB_* environment variables -- see docs/architecture.md. " +
+			"Reads and writes the shared journal.db at its default location.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runWeb(cmd)
@@ -60,8 +62,9 @@ func runWeb(cmd *cobra.Command) error {
 	}
 
 	srv := tlweb.NewServer(tlweb.Config{
-		GitSHA:   gitSHA(),
-		Security: secCfg,
+		GitSHA:      gitSHA(),
+		Security:    secCfg,
+		JournalPath: journal.DefaultJournalPath,
 	})
 	defer srv.Close()
 

@@ -20,16 +20,21 @@ package web
 // because of it; new tests here and in e2e exercise SecureHandler()
 // directly to pin denial.
 //
-// T1 has no session store, no bearer-token verifier and no administrator
-// check -- those are later steps (see plans/userlogin/README.md). So the
-// policy check below is intentionally simple: PolicyPublic passes,
-// everything else is unconditionally denied. That is not a placeholder to
-// special-case later; it is the correct behavior for "no authentication
-// mechanism exists yet", and later steps change it by supplying a real
-// Principal to check against, not by rewriting this file.
+// T1 shipped with no session store, no bearer-token verifier and no
+// administrator check, so every protected policy denied unconditionally.
+// Issue #29 (T2) supplies the first real Principal check -- authenticateBrowser,
+// backed by the Browser session store (sessions.go) -- and switches
+// PolicyBrowser and PolicyVerifiedUnavailable over to it below.
+// PolicyVerifiedBrowser, PolicyPlugin and PolicyAdmin remain exactly as T1
+// left them (unconditional denial): each is owned by a later slice that
+// ports or writes the handler a real check would newly expose (see their
+// switch case's own comment).
 import (
 	"fmt"
 	"net/http"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
 // RoutePolicy is who may reach a route. The zero value (policyUnset) is
@@ -64,6 +69,41 @@ const (
 	// PolicyAdmin requires a verified session with the administrator role
 	// (step 06/T6 of this epic, issue #33). Denied unconditionally.
 	PolicyAdmin
+
+	// PolicyVerifiedUnavailable is issue #29 (T2)'s policy for the five
+	// target routes api.md names as "authenticate, then safe 503":
+	// POST /api/recommendations, GET /api/quote/{item_id},
+	// POST /api/decisions, POST /api/offers, POST /api/offer-observations.
+	// It requires the same live, verified Browser session as
+	// PolicyVerifiedBrowser (missing/invalid/revoked/ineligible session ->
+	// 401; a valid but pending session -> 403 email_verification_required),
+	// but a caller that clears both checks NEVER reaches next(): the
+	// policyMiddleware case for this value dispatches straight to one of
+	// Server's precomputed safe-503 responders (see web.go's
+	// recommendationsUnavailable/decisionsUnavailable/quoteUnavailable and
+	// dispatchUnavailable below) instead of the pattern's registered mux
+	// handler.
+	//
+	// That split matters because GET /api/quote/{item_id} and
+	// POST /api/decisions are ALSO registered (same pattern) to this
+	// package's existing handleQuote/handleDecisions -- real
+	// implementations this package's own httptest suite exercises directly
+	// through the raw, policy-free Handler() (see web_test.go/horizon_test.go).
+	// Those tests must keep working unchanged, so the mux registration for
+	// those two patterns is untouched; only their entry in s.policies moves
+	// off PolicyPlugin. A caller that reaches them through SecureHandler,
+	// even fully verified, is answered by the 503 responder and the mux's
+	// registered handler is never invoked -- "requests never invoke legacy
+	// implementations or write journal records" (issue #29's acceptance
+	// criteria) holds by construction, not by the handler's own behavior.
+	//
+	// POST /api/offers and POST /api/offer-observations keep PolicyPlugin
+	// unchanged rather than moving here: api.md's target contract scopes
+	// both to Plugin bearer credentials only (no Browser alternative), and
+	// no bearer verifier exists in this build (see PolicyPlugin above), so
+	// "verified caller" can never occur for them until issue #6 (step 05)
+	// lands -- there is nothing this slice could newly enforce.
+	PolicyVerifiedUnavailable
 )
 
 func (p RoutePolicy) String() string {
@@ -78,6 +118,8 @@ func (p RoutePolicy) String() string {
 		return "Plugin"
 	case PolicyAdmin:
 		return "Admin"
+	case PolicyVerifiedUnavailable:
+		return "VerifiedUnavailable"
 	default:
 		return "Unset"
 	}
@@ -106,7 +148,7 @@ func (s *Server) register(pattern string, policy RoutePolicy, handler http.Handl
 // cmd/flip/web.go is the only production caller; tests use it directly to
 // pin denial without spinning up a TCP listener.
 func (s *Server) SecureHandler() http.Handler {
-	return s.canonicalOriginMiddleware(s.policyMiddleware(s.Handler()))
+	return s.canonicalOriginMiddleware(s.sessionLoadMiddleware(s.policyMiddleware(s.Handler())))
 }
 
 // policyMiddleware looks up which pattern s.mux would have dispatched to
@@ -139,11 +181,53 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 		switch policy {
 		case PolicyPublic:
 			next.ServeHTTP(w, r)
-		case PolicyBrowser, PolicyVerifiedBrowser, PolicyPlugin, PolicyAdmin:
-			// No session store, bearer verifier or administrator check
-			// exists in this build (see the package doc comment above), so
-			// every protected policy denies unconditionally: there is no
-			// credential this build could ever accept.
+		case PolicyBrowser:
+			principal, err := s.authenticateBrowser(r.Context())
+			if err != nil {
+				s.logger.Printf("flip web: resolve browser principal: %v", err)
+				writeError(w, http.StatusInternalServerError, "could not resolve session")
+				return
+			}
+			if principal == nil {
+				writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
+					"A valid Browser session is required.")
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
+		case PolicyVerifiedUnavailable:
+			principal, err := s.authenticateBrowser(r.Context())
+			if err != nil {
+				s.logger.Printf("flip web: resolve browser principal: %v", err)
+				writeError(w, http.StatusInternalServerError, "could not resolve session")
+				return
+			}
+			if principal == nil {
+				writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
+					"A valid Browser session is required.")
+				return
+			}
+			if !isVerifiedActive(principal) {
+				writeErrorCode(w, http.StatusForbidden, "email_verification_required",
+					"This capability requires a verified account.")
+				return
+			}
+			// Deliberately never next.ServeHTTP: see PolicyVerifiedUnavailable's
+			// doc comment for why an authorized caller is answered by a
+			// precomputed safe-503 responder instead of this pattern's
+			// registered mux handler.
+			s.dispatchUnavailable(pattern, w, r)
+		case PolicyVerifiedBrowser, PolicyPlugin, PolicyAdmin:
+			// Verified-Account authorization for personal trading routes
+			// (PolicyVerifiedBrowser), any Plugin bearer token
+			// (PolicyPlugin), and administrator access (PolicyAdmin) are
+			// each owned by a later slice (issue #31/T4, issue #6/step 05,
+			// and issue #33/T6 respectively) that ports or writes the
+			// handlers those checks would newly expose. Denying
+			// unconditionally here, unchanged from issue #28, is what keeps
+			// this slice from exposing a handler that still reads/writes
+			// through this Server's single configured Config.UserID instead
+			// of the caller's own Principal -- see web.go's Config.UserID
+			// doc comment.
 			writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
 				"Authentication is not available in this build.")
 		default:
@@ -152,6 +236,32 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 				"Authentication is not available in this build.")
 		}
 	})
+}
+
+// isVerifiedActive is api.md step 03's "verified active Account" gate: an
+// active, email-verified Account, and nothing else -- pending, disabled and
+// deactivated all fail it, exactly like PolicyVerifiedUnavailable and (once
+// issue #31 wires it up for real) PolicyVerifiedBrowser both require.
+func isVerifiedActive(u *journal.User) bool {
+	return u.Status == auth.StatusActive && u.EmailVerified
+}
+
+// dispatchUnavailable answers a verified caller's request to one of the
+// five target-but-unimplemented routes with the matching safe 503, by
+// pattern -- see PolicyVerifiedUnavailable's doc comment. A pattern with no
+// dedicated responder still gets a generic safe 503, never a 500 or a
+// fallthrough to next().
+func (s *Server) dispatchUnavailable(pattern string, w http.ResponseWriter, r *http.Request) {
+	switch pattern {
+	case "POST /api/recommendations":
+		s.recommendationsUnavailable(w, r)
+	case "POST /api/decisions":
+		s.decisionsUnavailable(w, r)
+	case "GET /api/quote/{item_id}":
+		s.quoteUnavailable(w, r)
+	default:
+		writeErrorCode(w, http.StatusServiceUnavailable, "unavailable", "Not implemented in this build.")
+	}
 }
 
 // isAuthPath marks the explicit authentication entry points (currently

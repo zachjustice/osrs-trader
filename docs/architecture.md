@@ -129,30 +129,48 @@ observation outbox. The web server imports the former and records the latter
 in the journal ledger. A compact parent offer is not a replacement for the
 time-stamped observation history.
 
-That server runs now, but almost nothing on it is reachable. Every personal
-route it exposes is one Account's Portfolio, and no code here can yet
-establish whose request a given call is, so `internal/tradelog/web`'s route
-registry (`policy.go`) denies every route except two: `GET /api/tax-config`
-and `GET /api/auth/csrf`. Each registered route carries an explicit
-`RoutePolicy` (`Public`, `Browser`, `VerifiedBrowser`, `Plugin`, `Admin`);
-`register()` panics on the zero value, so an unclassified route fails the
-moment any test constructs a `Server`, and `SecureHandler()` -- the entry
-point `cmd/flip/web.go` binds to a real listener -- denies every
-non-`Public` policy unconditionally, because no session store, bearer-token
-verifier, or administrator check exists yet to satisfy any of them. Nothing
-reopens a denial with a flag, header, query parameter, or config key naming
-an owner, because an owned row is not an authorized request. The handlers,
-the scheduler, and the pipeline seam behind them stay compiled and
-Account-scoped, so each later feature supplies a principal (and lifts its
-own routes' policy) rather than rebuilding them; `internal/tradelog/web`'s
-own `Handler()` (no policy layer) is what this package's tests still
-exercise directly for that reason.
+That server runs now, and issue #29 (T2) gave it its first real credential:
+a durable, cookie-backed Browser session over `browser_sessions`
+(`github.com/alexedwards/scs/v2` with a SQLite store adapter,
+`internal/tradelog/web/sessions.go`, on `internal/journal`'s
+`Sessions` repository). `internal/tradelog/web`'s route registry
+(`policy.go`) now serves `GET /api/tax-config`, `GET /api/auth/csrf`,
+`POST /api/auth/login`, `GET /api/me`, and `POST /api/auth/logout`. Each
+registered route carries an explicit `RoutePolicy` (`Public`, `Browser`,
+`VerifiedBrowser`, `Plugin`, `Admin`, `VerifiedUnavailable`); `register()`
+panics on the zero value, so an unclassified route fails the moment any test
+constructs a `Server`. `SecureHandler()` -- the entry point `cmd/flip/web.go`
+binds to a real listener -- now resolves a real Principal for `Browser` and
+`VerifiedUnavailable` (reloading current Account status/role/verification on
+every request, never trusting session-cached claims), and answers a
+verified `VerifiedUnavailable` caller with a safe, precomputed 503 rather
+than that pattern's registered handler (`POST /api/recommendations`,
+`GET /api/quote/{item_id}`, `POST /api/decisions` -- see `dispatchUnavailable`).
+`VerifiedBrowser`, `Plugin`, and `Admin` remain unconditionally denied,
+unchanged from T1: each is owned by a later slice (issue #31 for the ledger
+routes read/written through the caller's own Principal-bound repository,
+issue #6 for a Plugin bearer verifier, issue #33 for administrator/Swagger
+access) that ports or writes the handler a real check would newly expose.
+Nothing reopens a denial with a flag, header, query parameter, or config key
+naming an owner, because an owned row is not an authorized request. The
+handlers, the scheduler, and the pipeline seam behind the still-denied
+routes stay compiled and Account-scoped, so each later feature supplies a
+principal (and lifts its own routes' policy) rather than rebuilding them;
+`internal/tradelog/web`'s own `Handler()` (no policy layer) is what this
+package's tests still exercise directly for that reason. Login is rate
+limited independently by client address and a keyed hash of normalized
+email (`internal/ratelimit`, `internal/tradelog/web/limits.go`), and
+`internal/auth`'s own bounded Argon2id work queue (four concurrent jobs,
+real and dummy alike) makes login timing-indistinguishable between an
+absent Account and a wrong password.
 
 A production `flip web` process is configured entirely by `FLIP_WEB_*`
 environment variables (`internal/tradelog/web.LoadSecurityConfig`): a
-canonical HTTPS origin, a CSRF signing key, a (not yet consumed)
-cookie-hash key, and an explicit trusted-proxy list, plus the TLS
-certificate/key and bind address. Every setting is required and validated
+canonical HTTPS origin, a CSRF signing key, a general-purpose cookie-hash
+key (its first real use is the login rate limiter's keyed email hash, not
+signing the session cookie itself -- SCS's tokens are opaque and
+server-verified, not signed), and an explicit trusted-proxy list, plus the
+TLS certificate/key and bind address. Every setting is required and validated
 before anything else runs -- no journal open, no listener bind -- and
 binding to loopback does not relax any check; there is no development mode
 that skips one. A trusted immediate peer's `X-Forwarded-Host`/
@@ -188,13 +206,20 @@ require updated Swagger annotations and regenerated files under
 The internal tests include frozen numerical fixtures. Change a fixture only
 after deliberately validating the changed behavior. The separate `e2e` Go
 module executes the real binary; when CLI output or filter semantics change,
-update it in the same change. `e2e/cli_web_test.go` drives a real, compiled
+update it in the same change. `e2e/cli_web_test.go` and `e2e/cli_web_login_test.go` drive a real, compiled
 `flip web` process over HTTPS (`e2e/harness/web.go`'s `StartWeb`: a
 throwaway self-signed certificate, a free loopback port, a cookie-jar HTTP
 client) to prove the public surface, the fail-closed startup checks, the
-canonical-origin guard, and trusted-proxy forwarded-header handling at the
-process boundary -- but every denied route's underlying handler behavior,
-including the two-Account isolation cases, is still proven by
+canonical-origin guard, trusted-proxy forwarded-header handling, and now the
+full login/`/api/me`/logout lifecycle -- cookie attributes, indistinguishable
+credential failures, pending-Account access, session durability across a
+restart, CSRF enforcement, and client-address rate limiting -- at the process
+boundary. `e2e/harness/seed.go`'s `journalSchema`/`journalSchemaVersion` is a
+hand-maintained replica of `internal/journal`'s real schema (e2e is a
+separate module that cannot import `internal/journal`);
+`TestHarnessOwnedSchemaReplicaMatchesTheBinary` fails loudly the moment the
+two drift, naming exactly what to update. Every denied route's underlying
+handler behavior, including the two-Account isolation cases, is still proven by
 `internal/tradelog/web`'s own httptest tests against real SQLite, since
 `SecureHandler()` denies them before they run. Its parity checks
 compare order and numerical tolerance, not byte-identical floating point.

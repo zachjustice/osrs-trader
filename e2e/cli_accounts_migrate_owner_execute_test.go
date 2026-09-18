@@ -98,7 +98,7 @@ func TestAccountsMigrateOwnerConvertsToACompleteOwnedJournal(t *testing.T) {
 	for _, want := range []string{
 		"Ownership migration: COMMITTED",
 		"source schema: version 7 (supported proof-of-concept)",
-		"target schema: version 8 (Account-owned)",
+		"target schema: version 9 (Account-owned)",
 		"owner Account ID: " + harness.V7OwnerID,
 		"verified backup: " + backup,
 		"conversion report: " + report,
@@ -133,8 +133,8 @@ func TestAccountsMigrateOwnerConvertsToACompleteOwnedJournal(t *testing.T) {
 	}
 
 	converted := harness.OpenJournalDBAsIs(t, w.JournalPath())
-	if version := queryInt(t, converted, "PRAGMA user_version"); version != 8 {
-		t.Fatalf("converted user_version = %d, want 8", version)
+	if version := queryInt(t, converted, "PRAGMA user_version"); version != 9 {
+		t.Fatalf("converted user_version = %d, want 9", version)
 	}
 	for table, want := range map[string]int64{
 		"runs": 4, "suggestions": 4, "decisions": 4, "ge_offers": 2,
@@ -376,7 +376,7 @@ func TestAccountsMigrateOwnerRecoversAnInterruptedCommit(t *testing.T) {
 			res.ExitCode, migrationInterruptCode, res.Stdout, res.Stderr)
 	}
 	source := harness.OpenJournalDBAsIs(t, w.JournalPath())
-	if version := queryInt(t, source, "PRAGMA user_version"); version != 8 {
+	if version := queryInt(t, source, "PRAGMA user_version"); version != 9 {
 		t.Fatalf("interrupted run left user_version=%d; the commit was lost", version)
 	}
 	prepared := decodeReport(t, readReport(t, report))
@@ -432,8 +432,8 @@ func TestAccountsMigrateOwnerReportsACommitItCouldNotFinalize(t *testing.T) {
 		t.Errorf("a committed conversion was reported as rolled back:\n%s", res.Stdout)
 	}
 	source := harness.OpenJournalDBAsIs(t, w.JournalPath())
-	if version := queryInt(t, source, "PRAGMA user_version"); version != 8 {
-		t.Fatalf("source user_version = %d, want the committed 8", version)
+	if version := queryInt(t, source, "PRAGMA user_version"); version != 9 {
+		t.Fatalf("source user_version = %d, want the committed 9", version)
 	}
 	decoded := decodeReport(t, readReport(t, backup+migrationReportSuffix))
 	if decoded["status"] != "prepared" {

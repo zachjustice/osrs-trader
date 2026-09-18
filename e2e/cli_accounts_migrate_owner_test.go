@@ -31,7 +31,7 @@ func TestAccountsMigrateOwnerDryRunPreviewsCompleteConversionWithoutWriting(t *t
 	for _, want := range []string{
 		"Ownership migration preflight: READY",
 		"source schema: version 7 (supported proof-of-concept)",
-		"target schema: version 8 (Account-owned)",
+		"target schema: version 9 (Account-owned)",
 		"selected Account ID: " + harness.V7OwnerID,
 		"selected Account state: pending, admin",
 		"source identity: existing Account retained; identity records are unchanged",

@@ -1,0 +1,242 @@
+package journal
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
+)
+
+// MaxActiveSessionsPerAccount is the cap plans/userlogin/contracts/api.md's
+// step 03 fixes for Browser sessions (and, once it exists, Plugin credential
+// families) per Account: "Limit session lists by a maximum 20 active
+// browser/plugin families per account". Commit enforces it atomically
+// against concurrent logins for the same Account; it never evicts an
+// existing session to make room.
+const MaxActiveSessionsPerAccount = 20
+
+// ErrSessionLimitReached is Commit's refusal when an Account already holds
+// MaxActiveSessionsPerAccount unexpired, unrevoked sessions and a NEW one
+// (one attaching an owner to a token this table has never seen) would push
+// it over. It is returned only after the caller has already verified
+// credentials -- callers must not use it to decide whether an Account
+// exists.
+var ErrSessionLimitReached = errors.New("journal: account already holds the maximum number of active sessions")
+
+// ErrSessionRevoked is Commit's refusal when tokenHash names a row this
+// table has already tombstoned. See Commit's doc comment for why a save can
+// never clear that tombstone.
+var ErrSessionRevoked = errors.New("journal: session has been revoked")
+
+// Sessions owns every query against browser_sessions, the durable store
+// behind issue #29's Browser login (plans/userlogin/contracts/schema.md step
+// 03). Like Accounts, it is unscoped: a session's owner is exactly what a
+// caller is trying to establish by presenting a token, so there is no
+// Account to bind it to in advance.
+//
+// It never returns a token or its hash to a caller; nothing here is a
+// generic key-value store. Its three operations mirror
+// github.com/alexedwards/scs/v2's Store interface almost exactly (Find,
+// Commit, Revoke~Delete), because internal/tradelog/web/sessions.go adapts
+// this repository directly into that interface -- see that file's doc
+// comment for why the split lives there and not here: this package owns the
+// SQL, that package owns the session-library lifecycle (token generation,
+// idle/absolute expiry arithmetic, cookie writing).
+type Sessions struct {
+	db *sql.DB
+}
+
+// Sessions returns a fresh repository over browser_sessions.
+func (j *Journal) Sessions() *Sessions {
+	return &Sessions{db: j.db}
+}
+
+// Find returns the stored data blob for tokenHash, or found=false when no
+// row matches, the row is revoked, or its stored expiry has already passed
+// as of nowMs. All three cases collapse to the same found=false: a caller
+// (the session-library adapter) that gets false always starts a fresh
+// session, exactly as it would for a token it had never seen.
+func (s *Sessions) Find(ctx context.Context, tokenHash string, nowMs int64) (data []byte, found bool, err error) {
+	var b []byte
+	err = s.db.QueryRowContext(ctx, `SELECT data FROM browser_sessions
+		WHERE token_hash = ? AND revoked_at_ms IS NULL AND expires_at_ms > ?`,
+		tokenHash, nowMs,
+	).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("journal: find session: %w", err)
+	}
+	return b, true, nil
+}
+
+// SessionOwner is who a session Commit attaches, once login has verified
+// credentials for it. AuthenticatedAtMs is required alongside UserID: the
+// schema's CHECK constraint (journal.go's sessionSchema) makes a row with
+// one but not the other physically unrepresentable.
+type SessionOwner struct {
+	UserID            auth.UserID
+	AuthenticatedAtMs int64
+}
+
+// Commit atomically upserts one browser_sessions row: the opaque data blob,
+// its refreshed last_seen_at_ms/expires_at_ms, and -- exactly once, the
+// moment a token is first attached to an Account -- its owner and
+// authenticated_at_ms, all in the same statement (schema.md step 03:
+// "authenticated saves require Account ownership and authentication time
+// together").
+//
+// Three cases, decided by what already exists for tokenHash:
+//
+//   - No row at all: a plain INSERT. If owner is non-nil this is a brand
+//     new authenticated session (normal login always rotates to a fresh
+//     token before attaching one -- see web/sessions.go's RenewToken call --
+//     so this is the ordinary path, not the defensive one below), and the
+//     capacity cap is enforced first, inside this same transaction, so two
+//     concurrent logins for the same Account cannot both slip past a stale
+//     count.
+//   - A row exists and is revoked: refused with ErrSessionRevoked,
+//     unconditionally. This is what makes a save that raced a logout unable
+//     to resurrect the session it lost the race to -- the row this
+//     transaction sees already carries the tombstone, so there is nothing
+//     for it to do but refuse.
+//   - A row exists, is not revoked, and has no owner yet: attaching one here
+//     is the defensive twin of the brand-new-row case (same capacity check),
+//     for a token that was somehow committed pre-auth and then authenticated
+//     in place rather than rotated. Normal login never takes this branch.
+//   - Otherwise (row exists, not revoked, already owned or intentionally
+//     staying unowned): an ordinary idle-timeout refresh -- data and the two
+//     timestamps are updated, ownership is left untouched.
+func (s *Sessions) Commit(ctx context.Context, tokenHash string, data []byte, nowMs, expiresAtMs int64, owner *SessionOwner, userAgentLabel string) error {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("journal: session commit: %w", err)
+	}
+	defer conn.Close()
+
+	// BEGIN IMMEDIATE, matching Accounts.writeBootstrap: the capacity count
+	// below must be read under the write lock, or two concurrent logins for
+	// the same Account can both count 19 and both insert a 20th.
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("journal: session commit: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+		}
+	}()
+
+	var existingRevoked sql.NullInt64
+	var existingUserID sql.NullString
+	err = conn.QueryRowContext(ctx,
+		`SELECT revoked_at_ms, user_id FROM browser_sessions WHERE token_hash = ?`, tokenHash,
+	).Scan(&existingRevoked, &existingUserID)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if owner != nil {
+			if err := requireSessionCapacity(ctx, conn, owner.UserID, nowMs); err != nil {
+				return err
+			}
+		}
+		sessionID, err := newSessionID()
+		if err != nil {
+			return err
+		}
+		var uid any
+		var authAtMs any
+		if owner != nil {
+			uid, authAtMs = string(owner.UserID), owner.AuthenticatedAtMs
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO browser_sessions
+			(session_id, user_id, token_hash, data, created_at_ms, last_seen_at_ms,
+			 expires_at_ms, authenticated_at_ms, user_agent_label)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			sessionID, uid, tokenHash, data, nowMs, nowMs, expiresAtMs, authAtMs, userAgentLabel,
+		); err != nil {
+			return fmt.Errorf("journal: insert session: %w", err)
+		}
+	case err != nil:
+		return fmt.Errorf("journal: read session: %w", err)
+	case existingRevoked.Valid:
+		return ErrSessionRevoked
+	case owner != nil && !existingUserID.Valid:
+		if err := requireSessionCapacity(ctx, conn, owner.UserID, nowMs); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE browser_sessions
+			SET data = ?, last_seen_at_ms = ?, expires_at_ms = ?, user_id = ?, authenticated_at_ms = ?
+			WHERE token_hash = ?`,
+			data, nowMs, expiresAtMs, string(owner.UserID), owner.AuthenticatedAtMs, tokenHash,
+		); err != nil {
+			return fmt.Errorf("journal: attach session owner: %w", err)
+		}
+	default:
+		if _, err := conn.ExecContext(ctx, `UPDATE browser_sessions
+			SET data = ?, last_seen_at_ms = ?, expires_at_ms = ?
+			WHERE token_hash = ?`,
+			data, nowMs, expiresAtMs, tokenHash,
+		); err != nil {
+			return fmt.Errorf("journal: refresh session: %w", err)
+		}
+	}
+
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return fmt.Errorf("journal: commit session: %w", err)
+	}
+	committed = true
+	return nil
+}
+
+// requireSessionCapacity counts userID's currently active (unexpired,
+// unrevoked) sessions and returns ErrSessionLimitReached at the cap. Callers
+// run it inside the same transaction/connection as the insert or attach it
+// guards, under BEGIN IMMEDIATE's write lock, so the count it reads cannot go
+// stale before that write commits.
+func requireSessionCapacity(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int64) error {
+	var count int
+	if err := conn.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM browser_sessions
+		 WHERE user_id = ? AND revoked_at_ms IS NULL AND expires_at_ms > ?`,
+		string(userID), nowMs,
+	).Scan(&count); err != nil {
+		return fmt.Errorf("journal: count active sessions: %w", err)
+	}
+	if count >= MaxActiveSessionsPerAccount {
+		return ErrSessionLimitReached
+	}
+	return nil
+}
+
+// Revoke tombstones tokenHash: revoked_at_ms is set to nowMs if and only if
+// it was not already set, so revoking an already-revoked or nonexistent
+// token is a no-op success -- matching scs.Store.Delete's documented
+// contract ("If the token does not exist then Delete should be a no-op").
+// The row and its data are retained (a tombstone, not a delete) until the
+// database's own retention/cleanup removes it, per schema.md step 03: "Use a
+// revocation tombstone until absolute expiry."
+func (s *Sessions) Revoke(ctx context.Context, tokenHash string, nowMs int64) error {
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE browser_sessions SET revoked_at_ms = COALESCE(revoked_at_ms, ?) WHERE token_hash = ?`,
+		nowMs, tokenHash,
+	); err != nil {
+		return fmt.Errorf("journal: revoke session: %w", err)
+	}
+	return nil
+}
+
+// newSessionID mints the safe-to-display identifier a future session-listing
+// endpoint (issue #30, T3) will expose -- never the token or its hash.
+func newSessionID() (string, error) {
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return "", fmt.Errorf("journal: generate session id: %w", err)
+	}
+	return id.String(), nil
+}
