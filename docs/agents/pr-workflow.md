@@ -1,13 +1,14 @@
 # PR workflow: automated review, fix, and merge
 
 Opened PRs are reviewed, fixed, and merged by two decoupled GitHub Actions
-workflows running Codex non-interactively on a self-hosted runner, not by an
-agent working the PR by hand. The entire label/draft/merge decision is a pure
-function, `.github/scripts/pr-automation.mjs` (`decideReview`,
-`selectNextFix`), tested by `.github/scripts/pr-automation.test.mjs`. Read
-that module before changing PR-automation behavior; nothing about labels,
-draft status, CI conclusions, forks, or the attempt cap should branch anywhere
-else.
+workflows running Codex non-interactively on a self-hosted runner (falling
+back to Claude when Codex's subscription usage limit is hit - see "Codex/
+Claude fallback" below), not by an agent working the PR by hand. The entire
+label/draft/merge decision is a pure function,
+`.github/scripts/pr-automation.mjs` (`decideReview`, `selectNextFix`), tested
+by `.github/scripts/pr-automation.test.mjs`. Read that module before changing
+PR-automation behavior; nothing about labels, draft status, CI conclusions,
+forks, or the attempt cap should branch anywhere else.
 
 **Status**: the decision module and its tests are landed and run in
 `pr-ci.yml`'s `scripts` job. `.github/workflows/pr-reviewer.yml` and
@@ -20,7 +21,8 @@ per rollout step 3. The `needs-fix` label, the runner, and
 `PR_AUTOMATION_TOKEN` are still outstanding (rollout step 0), and the three
 dry runs plus enabling merge authority are rollout step 4 — none of that has
 executed against a real PR yet, so treat the workflow layer as unverified
-until those runs happen.
+until those runs happen. The Codex/Claude fallback (below) rides on top of
+this same unverified rollout and does not change the merge-authority gating.
 
 ## State diagram
 
@@ -176,6 +178,63 @@ reviewer and fixer passes queue rather than run in parallel — expect a queue
 depth, not a stall, when multiple PRs are mid-cycle. If the Mac is asleep,
 jobs queue in GitHub rather than running; a PR opened during that window
 needs a manual `workflow_dispatch` once the runner is back.
+
+## Codex/Claude fallback
+
+Codex's subscription has a usage ceiling (`verify-agent-runner.yml`'s first
+real run hit it directly: `You've hit your usage limit ... try again at
+<date>`), and the review-fix cycle would otherwise stall until that window
+resets. `.github/scripts/run-agent.sh` wraps every Codex invocation in both
+workflows: it runs `codex exec` exactly as before, and only if Codex's own
+output matches a recognized usage-limit signature (`"usage limit"`,
+`"purchase more credits"`, `"upgrade to (pro|plan)"`, case-insensitively)
+does it retry the same prompt with `claude -p`. Any other Codex failure — a
+real bug, a timeout, a schema-validation failure — is left alone and still
+fails the step exactly as it did before this fallback existed, so a genuine
+bug keeps routing to `ready-for-human` instead of being silently retried on
+a different model.
+
+This is deliberately a runner-side execution concern, not a PR-state
+decision: `pr-automation.mjs`, `review-findings.schema.json`, the marker
+format, and the prompts are all untouched. The three Codex model names a
+marker can carry (`gpt-5.6-luna|terra|sol`) are treated purely as tier
+tokens end-to-end; `run-agent.sh` owns a static tier→model lookup and only
+resolves a Claude model at the moment a fallback actually fires:
+
+| Codex model | Claude model | Tier |
+| --- | --- | --- |
+| `gpt-5.6-luna` | `claude-haiku-4-5` | cheap |
+| `gpt-5.6-terra` | `claude-sonnet-5` | standard |
+| `gpt-5.6-sol` | `claude-opus-5` | deep |
+
+Pinned versions, not aliases, for the same reason the Codex model is pinned
+in `pr-reviewer.yml`: a model default changing elsewhere must never change
+how a PR is judged.
+
+Auth is a `CLAUDE_CODE_OAUTH_TOKEN` GitHub secret (generated once via
+`claude setup-token` off a Claude Pro/Max seat) rather than a metered API
+key — subscription-based, like Codex's `~/.codex/auth.json`, so "Claude also
+ran out" is the same kind of event as today's Codex error rather than a
+runaway bill.
+
+Since Claude's CLI has no confirmed direct equivalent to Codex's
+`--output-schema` enforcement, a Claude-produced review is passed through
+`.github/scripts/validate-review-findings.mjs` — a small structural check
+(not a general JSON Schema validator) that reads `review-findings.schema.json`'s
+own required-field lists before treating the result as a clean pass. A
+malformed Claude response fails the review step the same way a
+Codex schema-validation failure already does.
+
+Whichever engine actually ran is recorded to `agent-provider.txt` in
+`RUNNER_TEMP` and surfaced for auditability: an `::notice::` in both
+workflows' logs, and — in the fixer — appended to the commit message (e.g.
+`pr-automation fix: gpt-5.6-terra (claude fallback: claude-sonnet-5)`).
+
+`verify-agent-runner.yml` (renamed from `verify-codex-runner.yml`) matrixes
+over both providers' models directly (not through `run-agent.sh`, since its
+job is testing each provider's raw CLI path, not the fallback logic), so an
+operator can tell "Codex is out, but the Claude fallback is ready" apart from
+"both providers are broken" with one manual run.
 
 ## Not automated
 

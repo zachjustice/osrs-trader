@@ -79,6 +79,7 @@ jobs:
       review-failed: ${{ steps.result.outputs.review-failed }}
     env:
       CODEX_HOME: /Users/zach/.codex
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
     steps:
       - name: Resolve PR number
         id: pr
@@ -94,20 +95,21 @@ jobs:
       - name: Check out PR head
         run: gh pr checkout "${{ steps.pr.outputs.number }}"
 
-      - name: Run Codex review
-        id: codex
+      # Runs Codex first; falls back to Claude only if Codex's own output
+      # reports its subscription usage limit was hit (see
+      # docs/agents/pr-workflow.md's Codex/Claude fallback section). Any
+      # other failure - a real bug, a timeout, a schema-validation failure -
+      # is left alone and still fails this step, same as before this script
+      # existed.
+      - name: Run review (Codex, falling back to Claude on a usage limit)
+        id: agent
         continue-on-error: true
         run: |
-          codex exec -m gpt-5.6-sol \
-            -c model_reasoning_effort="high" \
-            -s workspace-write \
-            -c approval_policy="never" \
-            --output-schema .github/scripts/review-findings.schema.json \
-            -o "${RUNNER_TEMP}/findings.json" \
-            - < .github/prompts/pr-review.md
+          .github/scripts/run-agent.sh review gpt-5.6-sol high \
+            .github/prompts/pr-review.md "${RUNNER_TEMP}/findings.json"
 
       - name: Post findings
-        if: steps.codex.outcome == 'success'
+        if: steps.agent.outcome == 'success'
         run: |
           node .github/scripts/post-review-findings.mjs \
             "${{ steps.pr.outputs.number }}" \
@@ -117,10 +119,12 @@ jobs:
       - name: Record review outcome
         id: result
         run: |
-          if [ "${{ steps.codex.outcome }}" = "success" ]; then
+          provider="$(cat "${RUNNER_TEMP}/agent-provider.txt" 2>/dev/null || echo 'unknown unknown')"
+          echo "::notice::Review ran via ${provider}."
+          if [ "${{ steps.agent.outcome }}" = "success" ]; then
             echo "review-failed=false" >> "$GITHUB_OUTPUT"
           else
-            echo "::error::Codex review failed or produced output that failed schema validation."
+            echo "::error::Review failed (via ${provider}) or produced output that failed schema validation."
             echo "review-failed=true" >> "$GITHUB_OUTPUT"
           fi
 

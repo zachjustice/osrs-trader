@@ -90,6 +90,7 @@ jobs:
     timeout-minutes: 45
     env:
       CODEX_HOME: /Users/zach/.codex
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
     steps:
       - name: Resolve PR number
         id: pr
@@ -126,20 +127,22 @@ jobs:
       - name: Compose the fix prompt
         run: cat .github/prompts/pr-fix.md "${RUNNER_TEMP}/finding-body.md" > "${RUNNER_TEMP}/fix-prompt.md"
 
-      - name: Run Codex fix
-        id: codex
+      # Runs Codex first; falls back to Claude only if Codex's own output
+      # reports its subscription usage limit was hit (see
+      # docs/agents/pr-workflow.md's Codex/Claude fallback section). Any
+      # other failure - a real bug, a timeout - is left alone and still
+      # fails this step, same as before this script existed.
+      - name: Run fix (Codex, falling back to Claude on a usage limit)
+        id: agent
         continue-on-error: true
         run: |
-          codex exec -m "${{ steps.select.outputs.model }}" \
-            -c model_reasoning_effort="${{ steps.select.outputs.effort }}" \
-            -s workspace-write \
-            -c approval_policy="never" \
-            - < "${RUNNER_TEMP}/fix-prompt.md" \
-            | tee "${RUNNER_TEMP}/codex-fix-output.txt"
+          .github/scripts/run-agent.sh fix "${{ steps.select.outputs.model }}" \
+            "${{ steps.select.outputs.effort }}" \
+            "${RUNNER_TEMP}/fix-prompt.md" "${RUNNER_TEMP}/codex-fix-output.txt"
 
       - name: Verify (build, vet, unit tests, e2e)
         id: verify
-        if: steps.codex.outcome == 'success'
+        if: steps.agent.outcome == 'success'
         continue-on-error: true
         run: |
           if ! grep -q '^OUTCOME: fixed' "${RUNNER_TEMP}/codex-fix-output.txt"; then
@@ -159,13 +162,15 @@ jobs:
       - name: Determine outcome
         id: outcome
         run: |
+          provider="$(cat "${RUNNER_TEMP}/agent-provider.txt" 2>/dev/null || echo 'unknown unknown')"
+          echo "::notice::Fix ran via ${provider}."
           note="$(grep '^NOTE:' "${RUNNER_TEMP}/codex-fix-output.txt" | head -n1 | sed 's/^NOTE:[[:space:]]*//')"
-          if [ "${{ steps.codex.outcome }}" != "success" ]; then
+          if [ "${{ steps.agent.outcome }}" != "success" ]; then
             echo "result=failed" >> "$GITHUB_OUTPUT"
-            echo "note=Codex exited without completing the fix." >> "$GITHUB_OUTPUT"
+            echo "note=The agent (${provider}) exited without completing the fix." >> "$GITHUB_OUTPUT"
           elif ! grep -q '^OUTCOME: fixed' "${RUNNER_TEMP}/codex-fix-output.txt"; then
             echo "result=failed" >> "$GITHUB_OUTPUT"
-            { echo "note<<PR_AUTOMATION_EOF"; echo "${note:-Codex reported it could not fix this finding.}"; echo "PR_AUTOMATION_EOF"; } >> "$GITHUB_OUTPUT"
+            { echo "note<<PR_AUTOMATION_EOF"; echo "${note:-The agent reported it could not fix this finding.}"; echo "PR_AUTOMATION_EOF"; } >> "$GITHUB_OUTPUT"
           elif [ "${{ steps.verify.outcome }}" != "success" ]; then
             echo "result=failed" >> "$GITHUB_OUTPUT"
             echo "note=Local verification (build/vet/tests) did not pass, so the fix was not pushed." >> "$GITHUB_OUTPUT"
@@ -180,11 +185,17 @@ jobs:
         continue-on-error: true
         run: |
           if [ -z "$(git status --porcelain)" ]; then
-            echo "::error::Codex reported success but produced no changes."
+            echo "::error::The agent reported success but produced no changes."
             exit 1
           fi
+          provider_line="$(cat "${RUNNER_TEMP}/agent-provider.txt" 2>/dev/null || echo "codex ${{ steps.select.outputs.model }}")"
+          read -r engine engine_model <<< "$provider_line"
+          message="pr-automation fix: ${{ steps.select.outputs.model }}"
+          if [ "$engine" != "codex" ]; then
+            message="${message} (${engine} fallback: ${engine_model})"
+          fi
           git add -A
-          git commit -m "pr-automation fix: ${{ steps.select.outputs.model }}"
+          git commit -m "$message"
           git push
 
       # steps.*.outputs values below are read from $OUTCOME_RESULT / $OUTCOME_NOTE
