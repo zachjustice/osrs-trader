@@ -244,18 +244,44 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	nowMs := nowMS()
+
+	// Checked BEFORE touching the session at all, and deliberately not
+	// folded into the rotate/commit sequence below: RenewToken (next)
+	// unconditionally revokes whatever session the request's cookie
+	// already named, which may belong to a completely different Account
+	// (a shared browser still signed in as someone else). A login that is
+	// about to be refused for capacity must not destroy a session it had
+	// no reason to touch. journal.Sessions.Commit still re-checks this
+	// atomically before attaching an owner (see its doc comment) -- this
+	// is a cheap early refusal, not a replacement for that guard. j is the
+	// same journal handle already opened above for the credential lookup.
+	if hasCapacity, err := j.Sessions().HasCapacity(ctx, cred.User.UserID, nowMs); err != nil {
+		s.logger.Printf("flip web: check session capacity: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not process login")
+		return
+	} else if !hasCapacity {
+		writeErrorCode(w, http.StatusForbidden, "session_limit_reached",
+			"This account already has the maximum number of active sessions. Sign out of another session and try again.")
+		return
+	}
+
 	if err := s.sessions.RenewToken(ctx); err != nil {
 		s.logger.Printf("flip web: renew session token: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not create session")
 		return
 	}
 	_ = s.sessions.Clear(ctx)
-	nowMs := nowMS()
 	s.sessions.Put(ctx, sessionValueUserID, string(cred.User.UserID))
 	s.sessions.Put(ctx, sessionValueAuthenticatedAtMs, nowMs)
 
 	if err := s.commitSession(ctx, w); err != nil {
 		if errors.Is(err, journal.ErrSessionLimitReached) {
+			// The narrow residual race HasCapacity's doc comment
+			// describes: another login for this SAME Account won
+			// concurrently, between the check above and this commit. Rare
+			// enough, and the capacity check above already declined the
+			// common case before rotating anything away.
 			writeErrorCode(w, http.StatusForbidden, "session_limit_reached",
 				"This account already has the maximum number of active sessions. Sign out of another session and try again.")
 			return

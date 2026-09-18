@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -321,5 +322,81 @@ func TestWebLoginRateLimitedByClientAddress(t *testing.T) {
 	}
 	if last.Header.Get("Retry-After") == "" {
 		t.Error("429 response missing Retry-After")
+	}
+}
+
+// maxActiveSessionsPerAccount mirrors internal/journal.MaxActiveSessionsPerAccount.
+// e2e cannot import that internal package (see this file's package doc
+// comment), so this is a literal kept in step with it deliberately, the
+// same way journalSchema/journalSchemaVersion in e2e/harness/seed.go are
+// kept in step with internal/journal's real schema.
+const maxActiveSessionsPerAccount = 20
+
+// seedFullSessionCapacity directly inserts maxActiveSessionsPerAccount
+// distinct, far-future, unrevoked browser_sessions rows for userID -- the
+// same technique e2e/harness/seed.go already uses to seed other personal
+// tables directly, avoiding needing 20 real logins (each a real Argon2id
+// verification) just to reach the boundary this test is actually about.
+func seedFullSessionCapacity(t *testing.T, w *harness.Workdir, userID string) {
+	t.Helper()
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	defer db.Close()
+	const farFutureMs = 4_102_444_800_000 // 2100-01-01, well past any real test's runtime
+	for i := 0; i < maxActiveSessionsPerAccount; i++ {
+		sessionID := fmt.Sprintf("capacity-fixture-session-%02d", i)
+		tokenHash := fmt.Sprintf("capacity-fixture-token-hash-%02d", i)
+		if _, err := db.Exec(
+			`INSERT INTO browser_sessions
+			 (session_id, user_id, token_hash, data, created_at_ms, last_seen_at_ms, expires_at_ms, authenticated_at_ms, user_agent_label)
+			 VALUES (?, ?, ?, X'00', 1700000000000, 1700000000000, ?, 1700000000000, '')`,
+			sessionID, userID, tokenHash, farFutureMs,
+		); err != nil {
+			t.Fatalf("seed session #%d: %v", i, err)
+		}
+	}
+}
+
+// TestWebLoginRefusesAtSessionCapacityThenAllowsAReplacement is the
+// capacity/replacement e2e coverage plans/userlogin/README.md's shared
+// acceptance rules and issue #29's own testing decisions call for at the
+// compiled-server boundary: a login for an Account already at
+// maxActiveSessionsPerAccount active sessions is refused with a generic
+// recoverable error (never evicting an existing session), and revoking one
+// of them permits a normal replacement login to succeed.
+func TestWebLoginRefusesAtSessionCapacityThenAllowsAReplacement(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	userID := "e0000000-0000-4000-8000-000000000009"
+	seedLoginFixture(t, w, userID, "capacity@example.com", "active", true)
+	seedFullSessionCapacity(t, w, userID)
+	proc := w.StartWeb(t, nil)
+
+	atCapacity := e2eLogin(t, proc, "capacity@example.com", loginFixturePassword)
+	body := readAndClose(t, atCapacity)
+	if atCapacity.StatusCode != http.StatusForbidden {
+		t.Fatalf("login at capacity = %d, want 403: %s", atCapacity.StatusCode, body)
+	}
+	var eb e2eErrorBody
+	if err := json.Unmarshal([]byte(body), &eb); err != nil {
+		t.Fatalf("decode error body: %v: %s", err, body)
+	}
+	if eb.Code != "session_limit_reached" {
+		t.Errorf("code = %q, want session_limit_reached", eb.Code)
+	}
+	for _, c := range atCapacity.Cookies() {
+		if c.Name == "__Host-flip_session" {
+			t.Error("a refused login must not set a session cookie")
+		}
+	}
+
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	if _, err := db.Exec(`UPDATE browser_sessions SET revoked_at_ms = 1700000000001 WHERE session_id = 'capacity-fixture-session-00'`); err != nil {
+		t.Fatalf("revoke one seeded session: %v", err)
+	}
+	db.Close()
+
+	replacement := e2eLogin(t, proc, "capacity@example.com", loginFixturePassword)
+	replacementBody := readAndClose(t, replacement)
+	if replacement.StatusCode != http.StatusOK {
+		t.Fatalf("replacement login after revoking one session = %d, want 200: %s", replacement.StatusCode, replacementBody)
 	}
 }
