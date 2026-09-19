@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "PR review findings",
-  "description": "Structured output for the pr-reviewer.yml Codex pass (issue #59). Validated via `codex exec --output-schema`; a payload that fails this schema is a hard error, never a clean pass.",
+  "description": "Structured output for the pr-reviewer.yml Codex pass (issue #59). Validated via `codex exec --output-schema`; a payload that fails this schema is a hard error, never a clean pass. Codex's structured-output mode forbids `allOf`/`if`/`then` and requires every property to be listed in `required`, so optional fields are modeled as nullable (`type: [\"string\", \"null\"]`) and set to `null` rather than omitted; `disposition: agent-fixable` requiring `fixModel`/`fixEffort` is enforced by validate-review-findings.mjs instead of by this schema.",
   "type": "object",
   "additionalProperties": false,
   "required": ["ciAssessment", "findings"],
@@ -19,7 +19,7 @@
     "finding": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["summary", "disposition"],
+      "required": ["summary", "file", "line", "disposition", "fixModel", "fixEffort"],
       "properties": {
         "summary": {
           "type": "string",
@@ -27,35 +27,29 @@
           "description": "The finding, in clean prose. No markers or routing metadata belong here - those are separate fields the workflow renders into the invisible HTML comment."
         },
         "file": {
-          "type": "string",
-          "description": "Repo-relative path the finding is anchored to. Omit for a PR-level finding with no single line."
+          "type": ["string", "null"],
+          "description": "Repo-relative path the finding is anchored to. Set to null for a PR-level finding with no single line."
         },
         "line": {
-          "type": "integer",
+          "type": ["integer", "null"],
           "minimum": 1,
-          "description": "1-indexed line in the file's new diff side. Omit for a PR-level finding."
+          "description": "1-indexed line in the file's new diff side. Set to null for a PR-level finding."
         },
         "disposition": {
           "type": "string",
           "enum": ["agent-fixable", "needs-human"]
         },
         "fixModel": {
-          "type": "string",
-          "enum": ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"],
-          "description": "Required when disposition is agent-fixable. Ignored, and re-validated against the same allowlist, by pr-automation.mjs at fix time."
+          "type": ["string", "null"],
+          "enum": ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol", null],
+          "description": "Required (non-null) when disposition is agent-fixable; null otherwise. Ignored, and re-validated against the same allowlist, by pr-automation.mjs at fix time."
         },
         "fixEffort": {
-          "type": "string",
-          "enum": ["low", "medium", "high", "xhigh"],
-          "description": "Required when disposition is agent-fixable."
+          "type": ["string", "null"],
+          "enum": ["low", "medium", "high", "xhigh", null],
+          "description": "Required (non-null) when disposition is agent-fixable; null otherwise."
         }
-      },
-      "allOf": [
-        {
-          "if": { "properties": { "disposition": { "const": "agent-fixable" } } },
-          "then": { "required": ["fixModel", "fixEffort"] }
-        }
-      ]
+      }
     }
   }
 }

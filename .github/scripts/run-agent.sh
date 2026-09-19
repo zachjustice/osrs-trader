@@ -84,6 +84,19 @@ else
 fi
 
 if [[ $codex_status -eq 0 ]]; then
+  if [[ "$MODE" == "review" ]]; then
+    # Codex's --output-schema enforces review-findings.schema.json's shape
+    # at the API level, but that schema can't express "fixModel/fixEffort
+    # required when disposition is agent-fixable" (see
+    # review-findings.schema.json's description) - check that here so a
+    # Codex payload gets the same conditional check as the Claude fallback
+    # path below.
+    node "$SCRIPT_DIR/validate-review-findings.mjs" "$SCHEMA_FILE" "$OUT_FILE"
+    codex_status=$?
+  fi
+fi
+
+if [[ $codex_status -eq 0 ]]; then
   echo "codex $CODEX_MODEL" > "$PROVIDER_FILE"
   exit 0
 fi

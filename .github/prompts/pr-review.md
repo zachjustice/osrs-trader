@@ -65,8 +65,11 @@ rerun on the same model.
 ## Findings anchoring
 
 Set `file` and `line` (1-indexed, on the new side of the diff) when a finding
-is about a specific line. Omit both for a PR-level finding with no single
-anchor point (e.g. "this PR needs an e2e test for the new endpoint").
+is about a specific line. Set both to `null` for a PR-level finding with no
+single anchor point (e.g. "this PR needs an e2e test for the new endpoint").
+
+`fixModel` and `fixEffort` must be set (non-null) when `disposition` is
+`agent-fixable`, and `null` when it is `needs-human`.
 
 Zero findings and green CI is a valid, common outcome — do not invent
 findings to have something to say.
