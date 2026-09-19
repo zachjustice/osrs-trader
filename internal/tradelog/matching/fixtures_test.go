@@ -7,7 +7,25 @@ import (
 	"reflect"
 	"sort"
 	"testing"
+	"time"
 )
+
+// TestMain pins the process's local zone before any test runs. The fixture
+// JSON's "date" fields are calendar days computed from raw epoch-ms offer
+// timestamps at localDayKey (matching.go) validation time; that computation
+// is deliberately TZ-dependent (see localDayKey's doc comment), so the
+// fixture is only a valid contract under the specific zone it was validated
+// against. Pinning it here makes the suite deterministic across dev
+// machines and CI (which otherwise defaults to UTC) instead of silently
+// depending on the ambient TZ of whoever runs `go test`.
+func TestMain(m *testing.M) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		panic(err)
+	}
+	time.Local = loc
+	os.Exit(m.Run())
+}
 
 // fixtureScenario mirrors one entry of testdata/matching_scenarios.json.
 // Offers unmarshal straight into []OfferRow since OfferRow's json tags
