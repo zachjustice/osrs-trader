@@ -107,6 +107,7 @@ if [[ "$MODE" == "review" ]]; then
   cat "$RUNNER_TEMP/claude-agent.log" >&2
   if [[ $claude_status -eq 0 ]]; then
     jq -r '.result' "$RUNNER_TEMP/claude-review.json" > "$OUT_FILE"
+    node "$SCRIPT_DIR/strip-code-fence.mjs" "$OUT_FILE"
     node "$SCRIPT_DIR/validate-review-findings.mjs" "$SCHEMA_FILE" "$OUT_FILE"
     claude_status=$?
   fi

@@ -8,8 +8,10 @@ counts as a defect here.
 Your input is the PR's diff and the surrounding repository at the PR's head
 commit. Your output is validated against
 `.github/scripts/review-findings.schema.json` — produce exactly that shape,
-nothing else. Do not write markers, HTML comments, or routing metadata into
-`summary`; the workflow renders those separately from the schema fields.
+nothing else. Output raw JSON only: no markdown code fences, no explanatory
+prose before or after the JSON. Do not write markers, HTML comments, or
+routing metadata into `summary`; the workflow renders those separately from
+the schema fields.
 
 ## What to review
 
