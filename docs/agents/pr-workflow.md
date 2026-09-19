@@ -75,13 +75,17 @@ diff claims.
 
 Each workflow splits into a `wait-for-ci` job on `ubuntu-latest` and a Codex
 job on the self-hosted runner (`needs: wait-for-ci`), so a long CI wait never
-occupies the runner's single slot. Both Codex jobs carry
-`if: github.event.pull_request.head.repo.full_name == github.repository`, so
-fork PRs never execute on the runner regardless of what the decision module
-returns — `decideReview`/`selectNextFix` route forks to a human, but the
-workflow condition is what makes it structurally impossible. Every job carries
-`timeout-minutes`, turning an offline runner into a red job rather than
-GitHub's 24-hour silent queue.
+occupies the runner's single slot. Fork PRs are kept off the runner, but the
+two workflows do it differently: `pr-reviewer.yml`'s `review` job carries
+`if: needs.wait-for-ci.outputs.is-fork == 'false'`, a job-level condition
+computed from `gh pr view --json isCrossRepository` in `wait-for-ci`.
+`pr-fixer.yml` has no equivalent job-level fork condition; its `fix` job runs
+whenever `select` reports `has-fix == 'true'`, and `has-fix` can only become
+true if `selectNextFix` returned a result — `selectNextFix`/`decideReview`
+never let that happen for a fork PR (`routeToHuman` only ever adds
+`ready-for-human`), so the exclusion lives in the decision module rather than
+the workflow YAML for that path. Every job carries `timeout-minutes`, turning
+an offline runner into a red job rather than GitHub's 24-hour silent queue.
 
 ## One finding per run
 

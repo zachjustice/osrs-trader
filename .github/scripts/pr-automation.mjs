@@ -68,10 +68,10 @@ function classifyThreads(threads = []) {
 }
 
 function normalizeModelEffort(model, effort) {
-  return {
-    model: MODEL_ALLOWLIST.has(model) ? model : DEFAULT_MODEL,
-    effort: EFFORT_ALLOWLIST.has(effort) ? effort : DEFAULT_EFFORT,
-  };
+  if (MODEL_ALLOWLIST.has(model) && EFFORT_ALLOWLIST.has(effort)) {
+    return { model, effort };
+  }
+  return { model: DEFAULT_MODEL, effort: DEFAULT_EFFORT };
 }
 
 function labelDelta(labels, wantsNeedsFix, wantsReadyForHuman) {

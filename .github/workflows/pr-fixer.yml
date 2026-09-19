@@ -165,6 +165,12 @@ jobs:
           provider="$(cat "${RUNNER_TEMP}/agent-provider.txt" 2>/dev/null || echo 'unknown unknown')"
           echo "::notice::Fix ran via ${provider}."
           note="$(grep '^NOTE:' "${RUNNER_TEMP}/codex-fix-output.txt" | head -n1 | sed 's/^NOTE:[[:space:]]*//')"
+          # pr-fix.md's example blocks show the NOTE line as a <...>
+          # placeholder; an agent that echoes the example without filling it
+          # in must not have that literal placeholder posted to the PR.
+          case "$note" in
+            '<'*'>') note="" ;;
+          esac
           if [ "${{ steps.agent.outcome }}" != "success" ]; then
             echo "result=failed" >> "$GITHUB_OUTPUT"
             echo "note=The agent (${provider}) exited without completing the fix." >> "$GITHUB_OUTPUT"

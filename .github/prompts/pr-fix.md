@@ -34,9 +34,13 @@ NOTE: <one sentence a human or the reviewer would want in the PR thread>
 
 ```
 OUTCOME: failed
-NOTE: <one sentence on why it couldn't land — verification failure, the fix
-turned out to need a judgment call, a push was rejected, etc.>
+NOTE: <one sentence on why it couldn't land: verification failure, needs a judgment call, push rejected, etc.>
 ```
+
+The `<...>` text is a placeholder for you to replace with your own sentence —
+never reproduce it verbatim. If there's nothing worth adding, omit the
+`NOTE:` line entirely rather than leave the placeholder in; the workflow
+posts a generic message in that case.
 
 The workflow parses this block to decide whether to commit/push your change,
 reply to the finding's thread, and resolve it. Nothing else in your response
