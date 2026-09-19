@@ -15,6 +15,34 @@ function gh(args) {
   execFileSync("gh", args, { stdio: "inherit" });
 }
 
+// Same as gh(), but captures rather than inheriting stdio, so a caller can
+// inspect a failure before deciding whether to surface it or recover from
+// it. Only used for the one call site (the line-comment attempt below) that
+// needs to tell an unresolvable-anchor 422 apart from every other failure.
+function ghCapture(args) {
+  try {
+    const stdout = execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    return { ok: true, stdout };
+  } catch (err) {
+    return { ok: false, stdout: err.stdout ?? "", stderr: err.stderr ?? String(err.message) };
+  }
+}
+
+// GitHub's pull-request review-comment API only accepts a `line` that falls
+// within the PR's diff context; a finding anchored to a real file/line the
+// PR doesn't actually touch (e.g. a stale doc comment a few lines from the
+// real change) gets rejected with exactly this 422 rather than posted. That
+// is a routine reviewer miss, not a bug in this script, so it should fall
+// back to a general comment rather than aborting every other finding in the
+// batch. `gh api` on a non-2xx response writes the diagnostic
+// ("gh: Validation Failed (HTTP 422)") to stderr but the actual JSON error
+// body - the only place `pull_request_review_thread.line` appears - to
+// stdout, so both streams have to be checked here.
+export function isUnresolvableLineError(stdout, stderr) {
+  const combined = `${stdout}\n${stderr}`;
+  return /pull_request_review_thread\.line/.test(combined) && /could not be resolved/i.test(combined);
+}
+
 function renderMarker(finding) {
   if (finding.disposition === "agent-fixable") {
     return `<!-- pr-automation: agent-fixable model=${finding.fixModel} effort=${finding.fixEffort} -->`;
@@ -22,27 +50,48 @@ function renderMarker(finding) {
   return "<!-- pr-automation: needs-human -->";
 }
 
+function postGeneralComment(prNumber, body) {
+  gh(["pr", "comment", String(prNumber), "--body", body]);
+}
+
 function postFinding(prNumber, commitSha, finding) {
   const body = `${finding.summary}\n\n${renderMarker(finding)}`;
 
-  if (finding.file && finding.line) {
-    gh([
-      "api",
-      `repos/{owner}/{repo}/pulls/${prNumber}/comments`,
-      "-f",
-      `body=${body}`,
-      "-f",
-      `commit_id=${commitSha}`,
-      "-f",
-      `path=${finding.file}`,
-      "-F",
-      `line=${finding.line}`,
-      "-f",
-      "side=RIGHT",
-    ]);
-  } else {
-    gh(["pr", "comment", String(prNumber), "--body", body]);
+  if (!(finding.file && finding.line)) {
+    postGeneralComment(prNumber, body);
+    return;
   }
+
+  const result = ghCapture([
+    "api",
+    `repos/{owner}/{repo}/pulls/${prNumber}/comments`,
+    "-f",
+    `body=${body}`,
+    "-f",
+    `commit_id=${commitSha}`,
+    "-f",
+    `path=${finding.file}`,
+    "-F",
+    `line=${finding.line}`,
+    "-f",
+    "side=RIGHT",
+  ]);
+
+  if (result.ok) {
+    process.stdout.write(result.stdout);
+    return;
+  }
+
+  if (!isUnresolvableLineError(result.stdout, result.stderr)) {
+    process.stdout.write(result.stdout);
+    process.stderr.write(result.stderr);
+    throw new Error(`gh api pulls/comments failed for ${finding.file}:${finding.line}`);
+  }
+
+  console.warn(
+    `::warning::${finding.file}:${finding.line} isn't part of PR #${prNumber}'s diff; posting as a general comment instead.`,
+  );
+  postGeneralComment(prNumber, `_(${finding.file}:${finding.line}, outside the diff)_\n\n${body}`);
 }
 
 function main() {
