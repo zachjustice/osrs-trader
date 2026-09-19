@@ -23,6 +23,30 @@ function ghGraphql(args) {
   return ghJson(["api", "graphql", ...args]);
 }
 
+// `gh pr edit --add-label`/`--remove-label` first fetches the PR through a
+// GraphQL query wide enough to diff every editable field (assignees,
+// projects, milestone, and team reviewRequests), and resolving a team
+// reviewer's login/name/slug needs `read:org`/`read:discussion` even when
+// this PR has no team reviewers. PR_AUTOMATION_TOKEN is a fine-grained PAT
+// (see docs/agents/pr-workflow.md), which cannot be granted those org-level
+// scopes, so `gh pr edit` 400s here even though the actual mutation is just
+// "add a label". The REST issues/labels endpoints only touch the label list
+// itself and avoid the wider query.
+function ghAddLabels(prNumber, labels) {
+  gh([
+    "api",
+    `repos/{owner}/{repo}/issues/${prNumber}/labels`,
+    ...labels.flatMap((label) => ["-f", `labels[]=${label}`]),
+  ]);
+}
+
+// REST only removes one label per call; decideReview's labelDelta only ever
+// puts a label here when it already read that label as present on the PR,
+// so there's no not-currently-applied case to tolerate.
+function ghRemoveLabel(prNumber, label) {
+  gh(["api", "-X", "DELETE", `repos/{owner}/{repo}/issues/${prNumber}/labels/${encodeURIComponent(label)}`]);
+}
+
 function upsertSummaryComment(prNumber, summary) {
   const body = `${summary}\n\n${SUMMARY_MARKER}`;
   const pr = ghJson(["pr", "view", String(prNumber), "--json", "comments"]);
@@ -47,11 +71,11 @@ function upsertSummaryComment(prNumber, summary) {
 // directly, since the fixer must never merge and posts its own per-finding
 // replies rather than the reviewer's one-per-pass summary comment.
 export function applyLabelsAndDraft(prNumber, decision) {
-  if (decision.removeLabels.length) {
-    gh(["pr", "edit", String(prNumber), "--remove-label", decision.removeLabels.join(",")]);
+  for (const label of decision.removeLabels) {
+    ghRemoveLabel(prNumber, label);
   }
   if (decision.addLabels.length) {
-    gh(["pr", "edit", String(prNumber), "--add-label", decision.addLabels.join(",")]);
+    ghAddLabels(prNumber, decision.addLabels);
   }
 
   if (decision.setDraft === true) {
