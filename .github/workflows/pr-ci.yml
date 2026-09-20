@@ -145,5 +145,8 @@ jobs:
         with:
           node-version: '22'
 
-      - name: PR automation decision module tests
-        run: node --test .github/scripts/pr-automation.test.mjs
+      # Every *.test.mjs, not one named file: post-review-findings,
+      # strip-code-fence, validate-review-findings and finish-fix all ship
+      # tests that no workflow was running.
+      - name: PR automation script tests
+        run: node --test '.github/scripts/*.test.mjs'

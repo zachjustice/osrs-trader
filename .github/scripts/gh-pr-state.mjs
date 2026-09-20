@@ -101,7 +101,7 @@ function fetchThreads(owner, repo, prNumber) {
             nodes {
               id
               isResolved
-              comments(first: 1) {
+              comments(first: 100) {
                 nodes { body path line }
               }
             }
@@ -140,6 +140,11 @@ function fetchThreads(owner, repo, prNumber) {
         effort,
         body: comment.body,
         isInline: comment.path != null,
+        // Every comment in the thread, not just the finding: the fixer's
+        // reply carries the fixer-attempts marker, and it lives in-thread
+        // (under the finding it answers) rather than as a standalone
+        // top-level comment that renders as an empty box on the PR.
+        comments: node.comments.nodes.map((entry) => ({ body: entry.body })),
       });
     }
     if (!page.pageInfo.hasNextPage) break;
@@ -148,7 +153,12 @@ function fetchThreads(owner, repo, prNumber) {
   return threads;
 }
 
-function fetchAttempts(comments) {
+// The fixer-attempts marker is written into the fixer's in-thread reply, so
+// review-thread comments are scanned alongside the PR's top-level comments.
+// Top-level comments are still read because runs before that change wrote the
+// marker as its own (visually empty) PR comment; counting both keeps the cap
+// correct on a PR that straddles the change.
+export function fetchAttempts(comments) {
   let attempts = 0;
   for (const comment of comments) {
     const match = ATTEMPTS_RE.exec(comment.body ?? "");
@@ -166,6 +176,9 @@ export function gatherState(prNumber, { owner, repo }) {
     "isDraft,isCrossRepository,labels,comments",
   ]);
 
+  const threads = fetchThreads(owner, repo, prNumber);
+  const threadComments = threads.flatMap((thread) => thread.comments ?? []);
+
   return {
     isDraft: pr.isDraft,
     isFork: pr.isCrossRepository,
@@ -174,9 +187,9 @@ export function gatherState(prNumber, { owner, repo }) {
     // runtime when the fixer's push is rejected, per docs/agents/pr-workflow.md.
     canPush: true,
     checks: fetchChecks(prNumber),
-    threads: fetchThreads(owner, repo, prNumber),
+    threads,
     labels: pr.labels.map((label) => label.name),
-    attempts: fetchAttempts(pr.comments),
+    attempts: Math.max(fetchAttempts(pr.comments), fetchAttempts(threadComments)),
   };
 }
 

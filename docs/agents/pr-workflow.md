@@ -115,8 +115,18 @@ unrecognized marker, a missing one — is fail-safe treated as needing a human.
 `selectNextFix` picks the oldest unresolved agent-fixable thread and ignores
 the rest.
 
-An attempt count rides in a PR comment marker
-(`<!-- pr-automation: fixer-attempts:N -->`), bumped each fixer run. Past
+The fixer answers a finding by replying *inside that finding's review
+thread* (GraphQL `addPullRequestReviewThreadReply`), not with a top-level PR
+comment — "Fixed using `<model>`" only means something next to the finding it
+answers. The reply names the concrete change: the agent's required `NOTE:`
+line, plus the list of files the fix touched.
+
+An attempt count rides in a marker on that reply
+(`<!-- pr-automation: fixer-attempts:N -->`), bumped each fixer run. It is
+appended to the reply rather than posted as its own comment, because a
+comment whose entire body is an HTML comment renders as an empty box on the
+PR. `gatherState` reads the marker from review-thread comments *and* from
+top-level PR comments, so PRs from before that change still count. Past
 `ATTEMPT_CAP` (5, in `pr-automation.mjs`) the module forces `ready-for-human`
 and stops, so the review-fix cycle always terminates even if a finding keeps
 recurring.
