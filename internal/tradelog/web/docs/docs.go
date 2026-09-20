@@ -235,17 +235,23 @@ const docTemplate = `{
         },
         "/api/last-buy/{item_id}": {
             "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser. Positive integer item id; no query parameters or body. The price comes from the authenticated Account's own Portfolio: an item another Account bought, but this one never did, answers 200 with a null price -- never the other Account's number, and never a market quote.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "offers"
                 ],
-                "summary": "Get the last recorded buy price for an item",
+                "summary": "Get the caller's last recorded buy price for an item",
                 "parameters": [
                     {
                         "type": "integer",
-                        "description": "Item id",
+                        "description": "Item id (positive integer)",
                         "name": "item_id",
                         "in": "path",
                         "required": true
@@ -258,16 +264,28 @@ const docTemplate = `{
                             "$ref": "#/definitions/web.LastBuyDoc"
                         }
                     },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
                     "422": {
                         "description": "Unprocessable Entity",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     }
                 }
@@ -358,27 +376,51 @@ const docTemplate = `{
         },
         "/api/offers": {
             "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser. No query parameters or body. Returns only the authenticated Account's own ge_offers rows, each with its current flip-classification override. An empty ledger is []. Timestamps are Unix milliseconds; ` + "`" + `spent` + "`" + ` is the stored observation, including zero and null.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "offers"
                 ],
-                "summary": "List all imported GE offers",
+                "summary": "List the caller's GE offers",
                 "responses": {
                     "200": {
                         "description": "OK",
                         "schema": {
                             "type": "array",
                             "items": {
-                                "$ref": "#/definitions/web.offerJSON"
+                                "$ref": "#/definitions/web.OfferDoc"
                             }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     }
                 }
@@ -434,6 +476,12 @@ const docTemplate = `{
         },
         "/api/overrides/{uuid}": {
             "put": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser, requires X-CSRF-Token. Nonempty Offer UUID path, no query parameters, body exactly {\"override\": \"not_flip\" | \"force_flip\" | null}. The target is resolved in the caller's own Portfolio BEFORE the body is read, so a UUID this Account does not hold answers the same 404 whether it is missing entirely or held by another Account -- including when the body is malformed. Unknown fields, wrong types, extra JSON values, and any attempt to name an owner are 422.",
                 "consumes": [
                     "application/json"
                 ],
@@ -443,13 +491,20 @@ const docTemplate = `{
                 "tags": [
                     "offers"
                 ],
-                "summary": "Set or clear a manual flip-classification override on an offer",
+                "summary": "Set or clear a flip-classification override on the caller's offer",
                 "parameters": [
                     {
                         "type": "string",
                         "description": "Offer uuid",
                         "name": "uuid",
                         "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "token issued by GET /api/auth/csrf",
+                        "name": "X-CSRF-Token",
+                        "in": "header",
                         "required": true
                     },
                     {
@@ -469,22 +524,46 @@ const docTemplate = `{
                             "$ref": "#/definitions/web.SetOverrideResultDoc"
                         }
                     },
-                    "404": {
-                        "description": "unknown offer uuid",
+                    "401": {
+                        "description": "Unauthorized",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "missing or foreign-owned offer (indistinguishable)",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     },
                     "422": {
-                        "description": "missing/invalid override field",
+                        "description": "Unprocessable Entity",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     }
                 }
@@ -899,12 +978,17 @@ const docTemplate = `{
         },
         "web.LastBuyDoc": {
             "type": "object",
+            "required": [
+                "item_id",
+                "last_buy_price"
+            ],
             "properties": {
                 "item_id": {
                     "type": "integer"
                 },
                 "last_buy_price": {
-                    "type": "integer"
+                    "type": "integer",
+                    "x-nullable": true
                 }
             }
         },
@@ -955,6 +1039,78 @@ const docTemplate = `{
                 },
                 "tax": {
                     "type": "integer"
+                }
+            }
+        },
+        "web.OfferDoc": {
+            "type": "object",
+            "required": [
+                "completed_at_ms",
+                "imported_at_ms",
+                "is_buy",
+                "item_id",
+                "item_name",
+                "override",
+                "posted_at_ms",
+                "price",
+                "qty_filled",
+                "qty_total",
+                "slot",
+                "spent",
+                "state",
+                "uuid"
+            ],
+            "properties": {
+                "completed_at_ms": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "imported_at_ms": {
+                    "type": "integer"
+                },
+                "is_buy": {
+                    "type": "boolean"
+                },
+                "item_id": {
+                    "type": "integer"
+                },
+                "item_name": {
+                    "type": "string"
+                },
+                "override": {
+                    "type": "string",
+                    "enum": [
+                        "not_flip",
+                        "force_flip"
+                    ],
+                    "x-nullable": true
+                },
+                "posted_at_ms": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "price": {
+                    "type": "integer"
+                },
+                "qty_filled": {
+                    "type": "integer"
+                },
+                "qty_total": {
+                    "type": "integer"
+                },
+                "slot": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "spent": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "state": {
+                    "type": "string"
+                },
+                "uuid": {
+                    "type": "string"
                 }
             }
         },
@@ -1244,18 +1400,35 @@ const docTemplate = `{
         },
         "web.SetOverrideRequestDoc": {
             "type": "object",
+            "required": [
+                "override"
+            ],
             "properties": {
                 "override": {
                     "type": "string",
+                    "enum": [
+                        "not_flip",
+                        "force_flip"
+                    ],
+                    "x-nullable": true,
                     "example": "not_flip"
                 }
             }
         },
         "web.SetOverrideResultDoc": {
             "type": "object",
+            "required": [
+                "override",
+                "uuid"
+            ],
             "properties": {
                 "override": {
-                    "type": "string"
+                    "type": "string",
+                    "enum": [
+                        "not_flip",
+                        "force_flip"
+                    ],
+                    "x-nullable": true
                 },
                 "uuid": {
                     "type": "string"
@@ -1411,50 +1584,6 @@ const docTemplate = `{
                 }
             }
         },
-        "web.offerJSON": {
-            "type": "object",
-            "properties": {
-                "completed_at_ms": {
-                    "type": "integer"
-                },
-                "imported_at_ms": {
-                    "type": "integer"
-                },
-                "is_buy": {
-                    "type": "boolean"
-                },
-                "item_id": {
-                    "type": "integer"
-                },
-                "item_name": {
-                    "type": "string"
-                },
-                "override": {
-                    "type": "string"
-                },
-                "posted_at_ms": {
-                    "type": "integer"
-                },
-                "price": {
-                    "type": "integer"
-                },
-                "qty_filled": {
-                    "type": "integer"
-                },
-                "qty_total": {
-                    "type": "integer"
-                },
-                "slot": {
-                    "type": "integer"
-                },
-                "state": {
-                    "type": "string"
-                },
-                "uuid": {
-                    "type": "string"
-                }
-            }
-        },
         "web.userJSON": {
             "type": "object",
             "properties": {
@@ -1481,7 +1610,7 @@ const docTemplate = `{
     },
     "securityDefinitions": {
         "BrowserSession": {
-            "description": "Send the __Host-flip_session cookie issued by POST /api/auth/login. Browser mutations also require the documented X-CSRF-Token header.",
+            "description": "Send the __Host-flip_session cookie issued by POST /api/auth/login. Swagger 2.0 cannot express a cookie natively, so it is documented as an apiKey in the Cookie header; a future Plugin bearer credential (step 05) is an alternative to it on the routes that accept one, and is added as its own scheme then. Routes marked Verified Browser additionally require an active, email-verified Account (403 email_verification_required otherwise). Browser mutations also require the separately documented X-CSRF-Token header.",
             "type": "apiKey",
             "name": "Cookie",
             "in": "header"
@@ -1496,7 +1625,7 @@ var SwaggerInfo = &swag.Spec{
 	BasePath:         "/",
 	Schemes:          []string{},
 	Title:            "flip trade-log API",
-	Description:      "JSON API of internal/tradelog/web. Public authentication entry points establish durable Browser sessions; Browser-authorized identity and session-management routes accept pending Accounts. Portfolio, Plugin, and administrator routes remain denied until their owning authorization slices land (see internal/tradelog/web/policy.go).",
+	Description:      "JSON API of internal/tradelog/web. Public authentication entry points establish durable Browser sessions; Browser-authorized identity and session-management routes accept pending Accounts. The owned Offer ledger (GET /api/offers, GET /api/last-buy/{item_id}, PUT /api/overrides/{uuid}) additionally requires a verified active Account and serves only that caller Portfolio. Derived-history, Plugin, and administrator routes remain denied until their owning authorization slices land (see internal/tradelog/web/policy.go).",
 	InfoInstanceName: "swagger",
 	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",

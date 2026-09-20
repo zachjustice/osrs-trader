@@ -93,6 +93,10 @@ definitions:
         type: integer
       last_buy_price:
         type: integer
+        x-nullable: true
+    required:
+    - item_id
+    - last_buy_price
     type: object
   web.MatchedLotDoc:
     properties:
@@ -126,6 +130,60 @@ definitions:
         type: integer
       tax:
         type: integer
+    type: object
+  web.OfferDoc:
+    properties:
+      completed_at_ms:
+        type: integer
+        x-nullable: true
+      imported_at_ms:
+        type: integer
+      is_buy:
+        type: boolean
+      item_id:
+        type: integer
+      item_name:
+        type: string
+      override:
+        enum:
+        - not_flip
+        - force_flip
+        type: string
+        x-nullable: true
+      posted_at_ms:
+        type: integer
+        x-nullable: true
+      price:
+        type: integer
+      qty_filled:
+        type: integer
+      qty_total:
+        type: integer
+      slot:
+        type: integer
+        x-nullable: true
+      spent:
+        type: integer
+        x-nullable: true
+      state:
+        type: string
+      uuid:
+        type: string
+    required:
+    - completed_at_ms
+    - imported_at_ms
+    - is_buy
+    - item_id
+    - item_name
+    - override
+    - posted_at_ms
+    - price
+    - qty_filled
+    - qty_total
+    - slot
+    - spent
+    - state
+    - uuid
     type: object
   web.OfferObservationBatchRequestDoc:
     properties:
@@ -326,15 +384,28 @@ definitions:
   web.SetOverrideRequestDoc:
     properties:
       override:
+        enum:
+        - not_flip
+        - force_flip
         example: not_flip
         type: string
+        x-nullable: true
+    required:
+    - override
     type: object
   web.SetOverrideResultDoc:
     properties:
       override:
+        enum:
+        - not_flip
+        - force_flip
         type: string
+        x-nullable: true
       uuid:
         type: string
+    required:
+    - override
+    - uuid
     type: object
   web.SummaryResultDoc:
     properties:
@@ -432,35 +503,6 @@ definitions:
       user:
         $ref: '#/definitions/web.userJSON'
     type: object
-  web.offerJSON:
-    properties:
-      completed_at_ms:
-        type: integer
-      imported_at_ms:
-        type: integer
-      is_buy:
-        type: boolean
-      item_id:
-        type: integer
-      item_name:
-        type: string
-      override:
-        type: string
-      posted_at_ms:
-        type: integer
-      price:
-        type: integer
-      qty_filled:
-        type: integer
-      qty_total:
-        type: integer
-      slot:
-        type: integer
-      state:
-        type: string
-      uuid:
-        type: string
-    type: object
   web.userJSON:
     properties:
       display_name:
@@ -480,8 +522,10 @@ info:
   contact: {}
   description: JSON API of internal/tradelog/web. Public authentication entry points
     establish durable Browser sessions; Browser-authorized identity and session-management
-    routes accept pending Accounts. Portfolio, Plugin, and administrator routes remain
-    denied until their owning authorization slices land (see internal/tradelog/web/policy.go).
+    routes accept pending Accounts. The owned Offer ledger (GET /api/offers, GET /api/last-buy/{item_id},
+    PUT /api/overrides/{uuid}) additionally requires a verified active Account and
+    serves only that caller Portfolio. Derived-history, Plugin, and administrator
+    routes remain denied until their owning authorization slices land (see internal/tradelog/web/policy.go).
   title: flip trade-log API
   version: "1.0"
 paths:
@@ -634,8 +678,12 @@ paths:
       - flips
   /api/last-buy/{item_id}:
     get:
+      description: 'Verified Browser. Positive integer item id; no query parameters
+        or body. The price comes from the authenticated Account''s own Portfolio:
+        an item another Account bought, but this one never did, answers 200 with a
+        null price -- never the other Account''s number, and never a market quote.'
       parameters:
-      - description: Item id
+      - description: Item id (positive integer)
         in: path
         name: item_id
         required: true
@@ -647,15 +695,25 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/web.LastBuyDoc'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/web.errorBody'
         "422":
           description: Unprocessable Entity
           schema:
-            $ref: '#/definitions/web.ErrorDetail'
+            $ref: '#/definitions/web.errorBody'
         "500":
           description: Internal Server Error
           schema:
-            $ref: '#/definitions/web.ErrorDetail'
-      summary: Get the last recorded buy price for an item
+            $ref: '#/definitions/web.errorBody'
+      security:
+      - BrowserSession: []
+      summary: Get the caller's last recorded buy price for an item
       tags:
       - offers
   /api/me:
@@ -716,6 +774,10 @@ paths:
       - offers
   /api/offers:
     get:
+      description: Verified Browser. No query parameters or body. Returns only the
+        authenticated Account's own ge_offers rows, each with its current flip-classification
+        override. An empty ledger is []. Timestamps are Unix milliseconds; `spent`
+        is the stored observation, including zero and null.
       produces:
       - application/json
       responses:
@@ -723,13 +785,27 @@ paths:
           description: OK
           schema:
             items:
-              $ref: '#/definitions/web.offerJSON'
+              $ref: '#/definitions/web.OfferDoc'
             type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
         "500":
           description: Internal Server Error
           schema:
-            $ref: '#/definitions/web.ErrorDetail'
-      summary: List all imported GE offers
+            $ref: '#/definitions/web.errorBody'
+      security:
+      - BrowserSession: []
+      summary: List the caller's GE offers
       tags:
       - offers
     post:
@@ -769,10 +845,22 @@ paths:
     put:
       consumes:
       - application/json
+      description: 'Verified Browser, requires X-CSRF-Token. Nonempty Offer UUID path,
+        no query parameters, body exactly {"override": "not_flip" | "force_flip" |
+        null}. The target is resolved in the caller''s own Portfolio BEFORE the body
+        is read, so a UUID this Account does not hold answers the same 404 whether
+        it is missing entirely or held by another Account -- including when the body
+        is malformed. Unknown fields, wrong types, extra JSON values, and any attempt
+        to name an owner are 422.'
       parameters:
       - description: Offer uuid
         in: path
         name: uuid
+        required: true
+        type: string
+      - description: token issued by GET /api/auth/csrf
+        in: header
+        name: X-CSRF-Token
         required: true
         type: string
       - description: 'override: \'
@@ -788,19 +876,37 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/web.SetOverrideResultDoc'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/web.errorBody'
         "404":
-          description: unknown offer uuid
+          description: missing or foreign-owned offer (indistinguishable)
           schema:
-            $ref: '#/definitions/web.ErrorDetail'
+            $ref: '#/definitions/web.errorBody'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/web.errorBody'
         "422":
-          description: missing/invalid override field
+          description: Unprocessable Entity
           schema:
-            $ref: '#/definitions/web.ErrorDetail'
+            $ref: '#/definitions/web.errorBody'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/web.errorBody'
         "500":
           description: Internal Server Error
           schema:
-            $ref: '#/definitions/web.ErrorDetail'
-      summary: Set or clear a manual flip-classification override on an offer
+            $ref: '#/definitions/web.errorBody'
+      security:
+      - BrowserSession: []
+      summary: Set or clear a flip-classification override on the caller's offer
       tags:
       - offers
   /api/quote/{item_id}:
@@ -1001,7 +1107,12 @@ paths:
 securityDefinitions:
   BrowserSession:
     description: Send the __Host-flip_session cookie issued by POST /api/auth/login.
-      Browser mutations also require the documented X-CSRF-Token header.
+      Swagger 2.0 cannot express a cookie natively, so it is documented as an apiKey
+      in the Cookie header; a future Plugin bearer credential (step 05) is an alternative
+      to it on the routes that accept one, and is added as its own scheme then. Routes
+      marked Verified Browser additionally require an active, email-verified Account
+      (403 email_verification_required otherwise). Browser mutations also require
+      the separately documented X-CSRF-Token header.
     in: header
     name: Cookie
     type: apiKey

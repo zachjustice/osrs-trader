@@ -141,27 +141,56 @@ the latter two routes on the same Principal and durable-session lifecycle:
 pending Accounts may inspect only their active session metadata and revoke
 one by opaque id, with owner scoping inside `internal/journal`. Each
 registered route carries an explicit `RoutePolicy` (`Public`, `Browser`,
-`VerifiedBrowser`, `Plugin`, `Admin`, `VerifiedUnavailable`); `register()`
-panics on the zero value, so an unclassified route fails the moment any test
-constructs a `Server`. `SecureHandler()` -- the entry point `cmd/flip/web.go`
-binds to a real listener -- now resolves a real Principal for `Browser` and
+`VerifiedBrowser`, `VerifiedDeferred`, `Plugin`, `Admin`,
+`VerifiedUnavailable`); `register()` panics on the zero value, so an
+unclassified route fails the moment any test constructs a `Server`.
+`SecureHandler()` -- the entry point `cmd/flip/web.go` binds to a real
+listener -- resolves a real Principal for `Browser`, `VerifiedBrowser` and
 `VerifiedUnavailable` (reloading current Account status/role/verification on
 every request, never trusting session-cached claims), and answers a
 verified `VerifiedUnavailable` caller with a safe, precomputed 503 rather
 than that pattern's registered handler (`POST /api/recommendations`,
 `GET /api/quote/{item_id}`, `POST /api/decisions` -- see `dispatchUnavailable`).
-`VerifiedBrowser`, `Plugin`, and `Admin` remain unconditionally denied,
-unchanged from T1: each is owned by a later slice (issue #31 for the ledger
-routes read/written through the caller's own Principal-bound repository,
+
+Issue #31 (T4) is the first slice to make a personal route genuinely
+reachable. `VerifiedBrowser` requires a live Browser session **and** an
+active, email-verified Account (401 for a missing/expired/revoked/ineligible
+session, 403 `email_verification_required` for a pending one), and it
+carries the owned offer ledger: `GET /api/offers`,
+`GET /api/last-buy/{item_id}` and `PUT /api/overrides/{uuid}`
+(`internal/tradelog/web/offers_api.go`). Those handlers obtain their
+repository from `journalForPrincipal` -- `journal.ForUser` over the
+**authenticated caller's** id, per request -- never from the server's
+`Config.UserID`, which a production process does not set at all. So no path,
+query, header or body field can select an owner. Two orderings there are
+contract rather than style: authentication precedes personal-resource
+parsing, and the override write resolves its target inside the caller's
+Portfolio **before** decoding the body, so a missing UUID and one held only
+by another Account produce byte-identical 404s whatever the body contained.
+Writes additionally take the shared gorilla/csrf protection (composed
+innermost, so eligibility is checked before the token), a 4 KiB body cap,
+and the shared 30/minute/Account mutation limiter.
+
+`VerifiedDeferred`, `Plugin`, and `Admin` remain unconditionally denied,
+unchanged from T1: each is owned by a later slice (issue #32 for the
+derived-history reads -- `GET /api/flips`, `GET /api/timeseries`,
+`GET /api/top-items` -- whose handlers still read through `Config.UserID`,
 issue #6 for a Plugin bearer verifier, issue #33 for administrator/Swagger
 access) that ports or writes the handler a real check would newly expose.
-Nothing reopens a denial with a flag, header, query parameter, or config key
-naming an owner, because an owned row is not an authorized request. The
-handlers, the scheduler, and the pipeline seam behind the still-denied
-routes stay compiled and Account-scoped, so each later feature supplies a
-principal (and lifts its own routes' policy) rather than rebuilding them;
-`internal/tradelog/web`'s own `Handler()` (no policy layer) is what this
-package's tests still exercise directly for that reason. Login is rate
+`VerifiedDeferred` exists for exactly that reason: once `VerifiedBrowser`
+became a real check it admitted every route carrying it, so the three
+not-yet-ported reads needed a policy of their own rather than a shared one
+that would have exposed them. Nothing reopens a denial with a flag, header,
+query parameter, or config key naming an owner, because an owned row is not
+an authorized request. The handlers, the scheduler, and the pipeline seam
+behind the still-denied routes stay compiled and Account-scoped, so each
+later feature supplies a principal (and lifts its own routes' policy) rather
+than rebuilding them; `internal/tradelog/web`'s own `Handler()` (no policy
+layer) is what this package's tests still exercise directly for that reason,
+while the routes a verified caller can now actually reach are additionally
+tested through `SecureHandler()` with real cookie-backed sessions
+(`offers_api_test.go`) and against the compiled binary over HTTPS
+(`e2e/cli_web_offers_test.go`). Login is rate
 limited independently by client address and a keyed hash of normalized
 email (`internal/ratelimit`, `internal/tradelog/web/limits.go`), and
 `internal/auth`'s own bounded Argon2id work queue (four concurrent jobs,

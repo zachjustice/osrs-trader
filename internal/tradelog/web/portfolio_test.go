@@ -138,12 +138,26 @@ func TestLivePortfolioSummaryIsScopedToItsOwnAccount(t *testing.T) {
 	}
 }
 
+// getJSON drives a Config.UserID-scoped read (the derived-history routes
+// issue #32 still owns) through the raw Handler().
 func getJSON[T any](t *testing.T, s *Server, path string) T {
 	t.Helper()
 	rr := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET %s = %d, body=%s", path, rr.Code, rr.Body.String())
+	}
+	return decode[T](t, rr.Body.Bytes())
+}
+
+// getOwnedJSON drives a read on the owned Offer ledger, whose owner is the
+// CALLER's Principal rather than the server's Config.UserID.
+func getOwnedJSON[T any](t *testing.T, s *Server, path string, owner auth.UserID) T {
+	t.Helper()
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, path, nil, owner))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET %s as %s = %d, body=%s", path, owner, rr.Code, rr.Body.String())
 	}
 	return decode[T](t, rr.Body.Bytes())
 }
@@ -226,20 +240,23 @@ func TestTwoPortfoliosNeverCombine(t *testing.T) {
 		}
 	}
 
-	// Offer histories: each Account's ledger holds its own two rows at its
-	// own prices, even though the uuids are identical.
+	// Offer histories: each Account's ledger holds its own three rows at its
+	// own prices, even though the uuids are identical. These reads are
+	// scoped to the CALLER, so both run against the SAME server -- if the
+	// handler ever fell back to Config.UserID, both callers would see
+	// alice's numbers.
 	for _, tc := range []struct {
 		name      string
-		server    *Server
+		owner     auth.UserID
 		wantPrice map[string]int64
 	}{
-		{"alice", alice, map[string]int64{"buy-1": 100, "sell-1": 300, "held-1": 50}},
-		{"bob", bob, map[string]int64{"buy-1": 1_000, "sell-1": 1_100, "held-1": 500}},
+		{"alice", testOwnerID, map[string]int64{"buy-1": 100, "sell-1": 300, "held-1": 50}},
+		{"bob", secondOwnerID, map[string]int64{"buy-1": 1_000, "sell-1": 1_100, "held-1": 500}},
 	} {
-		rows := getJSON[[]struct {
+		rows := getOwnedJSON[[]struct {
 			UUID  string `json:"uuid"`
 			Price int64  `json:"price"`
-		}](t, tc.server, "/api/offers")
+		}](t, alice, "/api/offers", tc.owner)
 		if len(rows) != 3 {
 			t.Fatalf("%s: offer history has %d rows, want 3: %+v", tc.name, len(rows), rows)
 		}
@@ -250,16 +267,17 @@ func TestTwoPortfoliosNeverCombine(t *testing.T) {
 		}
 	}
 
-	// Last-buy price: the plugin's repricing hint is per Portfolio too.
+	// Last-buy price: the plugin's repricing hint is per Portfolio too, and
+	// likewise chosen by the caller, not the server.
 	for _, tc := range []struct {
-		name   string
-		server *Server
-		want   float64
+		name  string
+		owner auth.UserID
+		want  float64
 	}{
-		{"alice", alice, 100},
-		{"bob", bob, 1_000},
+		{"alice", testOwnerID, 100},
+		{"bob", secondOwnerID, 1_000},
 	} {
-		got := getJSON[map[string]any](t, tc.server, "/api/last-buy/1")
+		got := getOwnedJSON[map[string]any](t, alice, "/api/last-buy/1", tc.owner)
 		if got["last_buy_price"] != tc.want {
 			t.Errorf("%s: last_buy_price = %v, want its own %v", tc.name, got["last_buy_price"], tc.want)
 		}
@@ -324,10 +342,8 @@ func TestOverridesCannotReachAnotherPortfolio(t *testing.T) {
 		offerRecord("sell-1", false, 300, 10, "SOLD", i64(2_000_000), 1, "Fire rune"),
 	)
 
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPut, "/api/overrides/buy-1",
-		newBodyReader([]byte(`{"override":"not_flip"}`)))
-	alice.Handler().ServeHTTP(rr, req)
+	rr := ownedCSRFRequest(t, alice, http.MethodPut, "/api/overrides/buy-1",
+		[]byte(`{"override":"not_flip"}`), testOwnerID)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("alice PUT override = %d, body=%s", rr.Code, rr.Body.String())
 	}
@@ -341,10 +357,10 @@ func TestOverridesCannotReachAnotherPortfolio(t *testing.T) {
 	}
 
 	// Bob's own ledger reports no override on that uuid.
-	rows := getJSON[[]struct {
+	rows := getOwnedJSON[[]struct {
 		UUID     string  `json:"uuid"`
 		Override *string `json:"override"`
-	}](t, bob, "/api/offers")
+	}](t, bob, "/api/offers", secondOwnerID)
 	for _, row := range rows {
 		if row.Override != nil {
 			t.Errorf("bob's offer %s carries override %q from alice", row.UUID, *row.Override)
@@ -363,14 +379,16 @@ func TestOverridingAnOfferThisAccountDoesNotHoldIs404(t *testing.T) {
 		offerRecord("alice-only", true, 100, 10, "BOUGHT", i64(1_000_000), 1, "Fire rune"),
 	)
 
-	rr := httptest.NewRecorder()
-	bob.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPut, "/api/overrides/alice-only",
-		newBodyReader([]byte(`{"override":"not_flip"}`))))
+	rr := ownedCSRFRequest(t, bob, http.MethodPut, "/api/overrides/alice-only",
+		[]byte(`{"override":"not_flip"}`), secondOwnerID)
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("bob PUT override on alice's uuid = %d, want 404\nbody: %s", rr.Code, rr.Body.String())
 	}
-	if !strings.Contains(rr.Body.String(), "alice-only") {
-		t.Errorf("404 body does not name the uuid: %s", rr.Body.String())
+	// The refusal says nothing beyond "not found" -- in particular it does
+	// not echo the uuid back, so a caller probing another operator's ledger
+	// gets a response byte-identical to one for a uuid nobody has ever held.
+	if strings.Contains(rr.Body.String(), "alice-only") {
+		t.Errorf("404 body echoes the probed uuid: %s", rr.Body.String())
 	}
 
 	scoped, err := alice.journalHandle()

@@ -1,0 +1,383 @@
+package web
+
+// offers_api.go is issue #31 (T4)'s owned Offer ledger: the three step-03
+// routes a verified Browser caller reaches through SecureHandler --
+// GET /api/offers, GET /api/last-buy/{item_id} and
+// PUT /api/overrides/{uuid} (plans/userlogin/contracts/api.md step 03).
+//
+// Every handler here resolves its journal through journalForPrincipal (see
+// web.go), so the Account whose rows it touches is the one policy.go's
+// PolicyVerifiedBrowser case authenticated -- never Config.UserID, and never
+// anything a caller could put in a path, query, header or body. The
+// repositories underneath are Account-scoped by construction
+// (journal.UserJournal), so there is no unscoped query for a handler here to
+// write even by accident.
+//
+// Two orderings in this file are contract, not style:
+//
+//   - Authentication precedes personal-resource parsing. The policy layer
+//     runs before any handler, and each handler checks its Principal before
+//     it looks at a path parameter. So a caller with no session learns
+//     nothing about whether an item id or Offer UUID exists.
+//
+//   - For the override write, the target is resolved in the CALLER's
+//     Portfolio before the body is read at all. A UUID this Account does not
+//     hold -- whether nobody holds it or another Account does -- gets the
+//     same 404, with the same message, whatever the body contained. Validating
+//     first would have made a malformed body answer 422 for a foreign UUID and
+//     404 for a missing one, which is a membership oracle for another
+//     operator's ledger.
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/zachjustice/osrs-trader/internal/journal"
+)
+
+// -- GET /api/offers ---------------------------------------------------------
+
+// offerJSON is api.md step 03's Offer type: one ge_offers row of the
+// caller's Portfolio flattened with its current override (null if none).
+//
+// The field set is exact and closed. Nullable columns are always PRESENT as
+// null rather than omitted (no omitempty anywhere below), timestamps are the
+// owned schema's millisecond columns under their `_ms` names, and there is
+// no ownership field -- GET /api/me identifies whose ledger this is, so
+// repeating a user id on every row would only invite a client to treat it as
+// authority.
+//
+// Spent is the stored ge_offers.spent verbatim, including zero and null: it
+// is what the RuneLite plugin observed actually leaving (or entering) the
+// operator's gold, which is NOT price*qty_filled for a partially filled
+// offer, an offer that filled under its typed price, or a pre-v2 row that
+// predates the plugin sending it at all. Deriving it here would silently
+// replace an observation with an estimate.
+type offerJSON struct {
+	UUID          string  `json:"uuid"`
+	ItemID        int64   `json:"item_id"`
+	ItemName      string  `json:"item_name"`
+	IsBuy         bool    `json:"is_buy"`
+	Price         int64   `json:"price"`
+	QtyFilled     int64   `json:"qty_filled"`
+	QtyTotal      int64   `json:"qty_total"`
+	Slot          *int64  `json:"slot"`
+	State         string  `json:"state"`
+	CompletedAtMs *int64  `json:"completed_at_ms"`
+	PostedAtMs    *int64  `json:"posted_at_ms"`
+	ImportedAtMs  int64   `json:"imported_at_ms"`
+	Spent         *int64  `json:"spent"`
+	Override      *string `json:"override"`
+}
+
+// @Summary      List the caller's GE offers
+// @Description  Verified Browser. No query parameters or body. Returns only the authenticated Account's own ge_offers rows, each with its current flip-classification override. An empty ledger is []. Timestamps are Unix milliseconds; `spent` is the stored observation, including zero and null.
+// @Tags         offers
+// @Produce      json
+// @Security     BrowserSession
+// @Success      200  {array}   OfferDoc
+// @Failure      401  {object}  errorBody
+// @Failure      403  {object}  errorBody
+// @Failure      422  {object}  errorBody
+// @Failure      500  {object}  errorBody
+// @Router       /api/offers [get]
+func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery != "" {
+		writeError(w, http.StatusUnprocessableEntity, "GET /api/offers accepts no query parameters")
+		return
+	}
+	if requestHasBody(r) {
+		writeError(w, http.StatusUnprocessableEntity, "GET /api/offers accepts no request body")
+		return
+	}
+	j, ok := s.ownedJournal(w, r, "could not read offers")
+	if !ok {
+		return
+	}
+
+	rows, err := j.Offers().AllOffers()
+	if err != nil {
+		s.logger.Printf("flip web: list offers: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not read offers")
+		return
+	}
+	overrideMap, err := j.Overrides().AllOverrides()
+	if err != nil {
+		s.logger.Printf("flip web: list overrides: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not read offers")
+		return
+	}
+
+	out := make([]offerJSON, 0, len(rows))
+	for _, o := range rows {
+		var override *string
+		if v, ok := overrideMap[o.UUID]; ok {
+			override = &v
+		}
+		out = append(out, offerJSON{
+			UUID: o.UUID, ItemID: o.ItemID, ItemName: o.ItemName, IsBuy: o.IsBuy,
+			Price: o.Price, QtyFilled: o.QtyFilled, QtyTotal: o.QtyTotal, Slot: o.Slot,
+			State: o.State, CompletedAtMs: o.CompletedAtMs, PostedAtMs: o.PostedAtMs,
+			ImportedAtMs: o.ImportedAtMs, Spent: o.Spent, Override: override,
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// -- GET /api/last-buy/{item_id} ---------------------------------------------
+
+// lastBuyResponse is api.md step 03's exact body: the echoed item id and a
+// nullable price, nothing else.
+type lastBuyResponse struct {
+	ItemID       int64  `json:"item_id"`
+	LastBuyPrice *int64 `json:"last_buy_price"`
+}
+
+// @Summary      Get the caller's last recorded buy price for an item
+// @Description  Verified Browser. Positive integer item id; no query parameters or body. The price comes from the authenticated Account's own Portfolio: an item another Account bought, but this one never did, answers 200 with a null price -- never the other Account's number, and never a market quote.
+// @Tags         offers
+// @Produce      json
+// @Security     BrowserSession
+// @Param        item_id  path      int  true  "Item id (positive integer)"
+// @Success      200      {object}  LastBuyDoc
+// @Failure      401      {object}  errorBody
+// @Failure      403      {object}  errorBody
+// @Failure      422      {object}  errorBody
+// @Failure      500      {object}  errorBody
+// @Router       /api/last-buy/{item_id} [get]
+func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery != "" {
+		writeError(w, http.StatusUnprocessableEntity, "GET /api/last-buy/{item_id} accepts no query parameters")
+		return
+	}
+	if requestHasBody(r) {
+		writeError(w, http.StatusUnprocessableEntity, "GET /api/last-buy/{item_id} accepts no request body")
+		return
+	}
+	j, ok := s.ownedJournal(w, r, "could not read the last buy price")
+	if !ok {
+		return
+	}
+	// Parsed only after the caller is known to be authorized: an
+	// unauthenticated request must not be able to tell a malformed item id
+	// from a well-formed one.
+	itemID, ok := positiveItemIDPathParam(r)
+	if !ok {
+		writeError(w, http.StatusUnprocessableEntity, "item_id must be a positive integer")
+		return
+	}
+
+	price, err := j.Offers().LastBuyPrice(itemID)
+	if err != nil {
+		s.logger.Printf("flip web: last buy price: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not read the last buy price")
+		return
+	}
+	writeJSON(w, http.StatusOK, lastBuyResponse{ItemID: itemID, LastBuyPrice: price})
+}
+
+// -- PUT /api/overrides/{uuid} ------------------------------------------------
+
+// setOverrideRequest is the complete override body grammar: exactly one
+// JSON object with exactly one field. Decoded with DisallowUnknownFields,
+// so `user_id`, `owner` or any other attempt to supply authority is a 422
+// rather than a silently ignored extra key (api.md's common rule:
+// "`user_id` or `device_id` in a body/query never supplies authority.
+// Reject them on new write DTOs").
+//
+// Override is json.RawMessage rather than *string so the handler can tell
+// apart the three cases a plain *string -- or even a *json.RawMessage --
+// collapses into one: field absent (nil), field present and explicitly null
+// ([]byte("null"), because encoding/json calls an Unmarshaler even for a
+// null input), and field present with a value. Absent and null mean
+// different things here: null CLEARS the override, absent is a malformed
+// request.
+type setOverrideRequest struct {
+	Override json.RawMessage `json:"override"`
+}
+
+// setOverrideResponse is api.md step 03's exact body: the target UUID and
+// the accepted nullable override, nothing else.
+type setOverrideResponse struct {
+	UUID     string  `json:"uuid"`
+	Override *string `json:"override"`
+}
+
+// maxOverrideBodyBytes is independent of and far smaller than
+// maxRequestBody: a legitimate override body is one short object, so a
+// generous-but-small cap keeps an oversized one from reaching decode at
+// all. Over it, the 413 comes from decodeErrorResponse, not folded into a
+// 422 "malformed JSON".
+const maxOverrideBodyBytes = 4 << 10
+
+// @Summary      Set or clear a flip-classification override on the caller's offer
+// @Description  Verified Browser, requires X-CSRF-Token. Nonempty Offer UUID path, no query parameters, body exactly {"override": "not_flip" | "force_flip" | null}. The target is resolved in the caller's own Portfolio BEFORE the body is read, so a UUID this Account does not hold answers the same 404 whether it is missing entirely or held by another Account -- including when the body is malformed. Unknown fields, wrong types, extra JSON values, and any attempt to name an owner are 422.
+// @Tags         offers
+// @Accept       json
+// @Produce      json
+// @Security     BrowserSession
+// @Param        uuid          path      string                 true  "Offer uuid"
+// @Param        X-CSRF-Token  header    string                 true  "token issued by GET /api/auth/csrf"
+// @Param        body          body      SetOverrideRequestDoc  true  "override: \"not_flip\" | \"force_flip\" | null"
+// @Success      200   {object}  SetOverrideResultDoc
+// @Failure      401   {object}  errorBody
+// @Failure      403   {object}  errorBody
+// @Failure      404   {object}  errorBody  "missing or foreign-owned offer (indistinguishable)"
+// @Failure      413   {object}  errorBody
+// @Failure      422   {object}  errorBody
+// @Failure      429   {object}  errorBody
+// @Failure      500   {object}  errorBody
+// @Router       /api/overrides/{uuid} [put]
+func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery != "" {
+		writeError(w, http.StatusUnprocessableEntity, "PUT /api/overrides/{uuid} accepts no query parameters")
+		return
+	}
+	j, ok := s.ownedJournal(w, r, "could not update the override")
+	if !ok {
+		return
+	}
+	// The shared authenticated-Account mutation limiter, keyed by the
+	// Principal ownedJournal just proved exists -- the same registry logout
+	// and session revocation share (limits.go).
+	if res := s.limits.accountMuts.Take(string(j.UserID()), time.Now()); !res.Allowed {
+		writeRetryAfter(w, res.RetryAfter)
+		return
+	}
+
+	uuid := r.PathValue("uuid")
+	if uuid == "" {
+		writeError(w, http.StatusUnprocessableEntity, "An offer uuid is required")
+		return
+	}
+	// The ownership gate, ahead of every byte of the body: see this file's
+	// doc comment on why the order is part of the contract.
+	owned, err := j.Offers().OfferExists(uuid)
+	if err != nil {
+		s.logger.Printf("flip web: resolve offer for override: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not update the override")
+		return
+	}
+	if !owned {
+		writeErrorCode(w, http.StatusNotFound, "not_found", "Offer not found.")
+		return
+	}
+
+	override, status, detail := decodeOverrideBody(w, r)
+	if status != 0 {
+		writeError(w, status, detail)
+		return
+	}
+
+	if err := j.Overrides().SetOverride(uuid, override, nowMS()); err != nil {
+		s.logger.Printf("flip web: set override: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not update the override")
+		return
+	}
+	writeJSON(w, http.StatusOK, setOverrideResponse{UUID: uuid, Override: override})
+}
+
+// decodeOverrideBody reads and validates the one-field override body,
+// returning either the accepted value (status 0) or the status/detail to
+// answer with. It is deliberately total about the body grammar: a missing
+// field, an unknown field, a non-string value, a string outside
+// journal.ValidOverrides, and a second JSON value after the object are each
+// a distinct 422, and an oversized body is a 413.
+func decodeOverrideBody(w http.ResponseWriter, r *http.Request) (override *string, status int, detail string) {
+	const malformed = `Body must be exactly {"override": "not_flip" | "force_flip" | null}.`
+	r.Body = http.MaxBytesReader(w, r.Body, maxOverrideBodyBytes)
+
+	var req setOverrideRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		status, detail := decodeErrorResponse(err, malformed)
+		return nil, status, detail
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return nil, http.StatusUnprocessableEntity, "Body must contain exactly one JSON object."
+	}
+	if len(req.Override) == 0 {
+		return nil, http.StatusUnprocessableEntity, `Body must include "override".`
+	}
+
+	var raw any
+	if err := json.Unmarshal(req.Override, &raw); err != nil {
+		return nil, http.StatusUnprocessableEntity, malformed
+	}
+	if raw == nil {
+		// Present and explicitly null: clear the override.
+		return nil, 0, ""
+	}
+	value, isString := raw.(string)
+	if !isString || !isValidOverrideValue(value) {
+		return nil, http.StatusUnprocessableEntity, fmt.Sprintf(
+			"Invalid override; expected one of %s or null.", validOverrideList())
+	}
+	return &value, 0, ""
+}
+
+// -- shared helpers -----------------------------------------------------------
+
+// ownedJournal is the one place these handlers obtain a repository. It
+// answers the request itself on failure -- 401 when nothing authorized the
+// request (unreachable through SecureHandler, see errNoPrincipal), a generic
+// 500 otherwise -- so no handler below can proceed with a nil or
+// wrongly-scoped handle. failureDetail is the route's own safe message; the
+// underlying error goes to the log, never to the caller, since it can carry
+// filesystem paths and SQL text.
+func (s *Server) ownedJournal(w http.ResponseWriter, r *http.Request, failureDetail string) (*journal.UserJournal, bool) {
+	j, err := s.journalForPrincipal(r.Context())
+	if err != nil {
+		if errors.Is(err, errNoPrincipal) {
+			writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
+				"A valid Browser session is required.")
+			return nil, false
+		}
+		s.logger.Printf("flip web: open owned journal: %v", err)
+		writeError(w, http.StatusInternalServerError, failureDetail)
+		return nil, false
+	}
+	return j, true
+}
+
+// isValidOverrideValue reports whether v is one of the override values the
+// journal's own CHECK constraint allows (journal.ValidOverrides). Checked
+// here as well as there so an invalid value is a 422 about the request
+// rather than a 500 carrying repository error text.
+func isValidOverrideValue(v string) bool {
+	for _, o := range journal.ValidOverrides {
+		if v == o {
+			return true
+		}
+	}
+	return false
+}
+
+// validOverrideList renders journal.ValidOverrides for an error detail --
+// quoted and comma-separated, so the message names exactly what the caller
+// may send.
+func validOverrideList() string {
+	quoted := make([]string, 0, len(journal.ValidOverrides))
+	for _, o := range journal.ValidOverrides {
+		quoted = append(quoted, strconv.Quote(o))
+	}
+	return strings.Join(quoted, ", ")
+}
+
+// positiveItemIDPathParam parses api.md's "positive integer path" item id:
+// base-10 digits only, no sign, no leading-zero or trailing-garbage
+// tolerance, and strictly greater than zero.
+func positiveItemIDPathParam(r *http.Request) (int64, bool) {
+	raw := r.PathValue("item_id")
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n <= 0 || strconv.FormatInt(n, 10) != raw {
+		return 0, false
+	}
+	return n, true
+}

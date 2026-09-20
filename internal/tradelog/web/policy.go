@@ -26,10 +26,13 @@ package web
 // backed by the Browser session store (sessions.go) -- and switches
 // PolicyBrowser and PolicyVerifiedUnavailable over to it below. Issue #30
 // uses that Browser policy for session listing and targeted revocation.
-// PolicyVerifiedBrowser, PolicyPlugin and PolicyAdmin remain exactly as T1
-// left them (unconditional denial): each is owned by a later slice that
-// ports or writes the handler a real check would newly expose (see their
-// switch case's own comment).
+// Issue #31 (T4) makes PolicyVerifiedBrowser real for the owned Offer
+// ledger (GET /api/offers, GET /api/last-buy/{item_id},
+// PUT /api/overrides/{uuid}), whose handlers now read and write through the
+// CALLER's Principal (offers_api.go). PolicyVerifiedDeferred, PolicyPlugin
+// and PolicyAdmin remain exactly as T1 left them (unconditional denial):
+// each is owned by a later slice that ports or writes the handler a real
+// check would newly expose (see their switch case's own comment).
 import (
 	"fmt"
 	"net/http"
@@ -58,9 +61,37 @@ const (
 	PolicyBrowser
 
 	// PolicyVerifiedBrowser requires a live browser session AND a verified,
-	// active account. Its portfolio handlers remain denied until issue #31
-	// binds them to the caller's Principal.
+	// active Account: a missing/expired/revoked/ineligible session is 401,
+	// and a valid but PENDING session is 403 email_verification_required
+	// (api.md step 03: "Personal trading APIs ... require an active verified
+	// account"). Both checks reload the current Account row on every request
+	// (authenticateBrowser), so a verification or status change takes effect
+	// on the caller's next request without touching the session.
+	//
+	// A caller that clears both reaches the pattern's registered handler with
+	// its Principal attached to the request context, and that Principal --
+	// never Config.UserID, never anything parsed out of the request -- is the
+	// owner every personal repository the handler opens is scoped to (see
+	// journalForPrincipal in web.go). Issue #31 (T4) carries the owned Offer
+	// ledger: GET /api/offers, GET /api/last-buy/{item_id} and
+	// PUT /api/overrides/{uuid}.
 	PolicyVerifiedBrowser
+
+	// PolicyVerifiedDeferred is the interim policy for personal routes whose
+	// TARGET policy is Verified Browser but whose handler still reads through
+	// this Server's single configured Config.UserID rather than the caller's
+	// Principal: GET /api/flips, GET /api/timeseries and GET /api/top-items,
+	// the derived-history reads owned by issue #32 (T5).
+	//
+	// It exists because issue #31 made PolicyVerifiedBrowser a REAL check,
+	// and a real check admits every route carrying that policy. Leaving these
+	// three on it would have exposed three handlers this slice does not port
+	// -- each of which would answer a verified caller with whatever Account
+	// Config.UserID happens to name. Denying them unconditionally, exactly as
+	// issue #28 left them, is what keeps "one slice lifts one denial by
+	// adding the check it needs" true in both directions. Issue #32 deletes
+	// this constant by moving its three routes onto PolicyVerifiedBrowser.
+	PolicyVerifiedDeferred
 
 	// PolicyPlugin requires a bearer access token with the route's scope
 	// (RuneLite plugin, step 05). Denied unconditionally: no token verifier
@@ -115,6 +146,8 @@ func (p RoutePolicy) String() string {
 		return "Browser"
 	case PolicyVerifiedBrowser:
 		return "VerifiedBrowser"
+	case PolicyVerifiedDeferred:
+		return "VerifiedDeferred"
 	case PolicyPlugin:
 		return "Plugin"
 	case PolicyAdmin:
@@ -216,21 +249,14 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
+		case PolicyVerifiedBrowser:
+			principal, ok := s.authorizeVerified(w, r)
+			if !ok {
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
 		case PolicyVerifiedUnavailable:
-			principal, err := s.authenticateBrowser(r.Context())
-			if err != nil {
-				s.logger.Printf("flip web: resolve browser principal: %v", err)
-				writeError(w, http.StatusInternalServerError, "could not resolve session")
-				return
-			}
-			if principal == nil {
-				writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
-					"A valid Browser session is required.")
-				return
-			}
-			if !isVerifiedActive(principal) {
-				writeErrorCode(w, http.StatusForbidden, "email_verification_required",
-					"This capability requires a verified account.")
+			if _, ok := s.authorizeVerified(w, r); !ok {
 				return
 			}
 			// Deliberately never next.ServeHTTP: see PolicyVerifiedUnavailable's
@@ -238,11 +264,11 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 			// precomputed safe-503 responder instead of this pattern's
 			// registered mux handler.
 			s.dispatchUnavailable(pattern, w, r)
-		case PolicyVerifiedBrowser, PolicyPlugin, PolicyAdmin:
-			// Verified-Account authorization for personal trading routes
-			// (PolicyVerifiedBrowser), any Plugin bearer token
+		case PolicyVerifiedDeferred, PolicyPlugin, PolicyAdmin:
+			// Verified-Account authorization for the derived-history reads
+			// (PolicyVerifiedDeferred), any Plugin bearer token
 			// (PolicyPlugin), and administrator access (PolicyAdmin) are
-			// each owned by a later slice (issue #31/T4, issue #6/step 05,
+			// each owned by a later slice (issue #32/T5, issue #6/step 05,
 			// and issue #33/T6 respectively) that ports or writes the
 			// handlers those checks would newly expose. Denying
 			// unconditionally here, unchanged from issue #28, is what keeps
@@ -260,10 +286,43 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// authorizeVerified is the shared "live Browser session belonging to a
+// verified active Account" gate PolicyVerifiedBrowser and
+// PolicyVerifiedUnavailable both require. It writes the refusal itself and
+// reports ok=false, so a caller can neither forget to answer nor accidentally
+// continue past a denial.
+//
+// The three outcomes are exactly api.md step 03's: a missing, expired,
+// revoked or Account-ineligible session is an indistinguishable 401 (see
+// authenticateBrowser, which collapses all of those to a nil Principal); a
+// live session whose Account is still pending is 403
+// email_verification_required; and a failure to REACH the Account row is a
+// generic 500, never a denial that a caller could mistake for a real
+// authorization decision.
+func (s *Server) authorizeVerified(w http.ResponseWriter, r *http.Request) (*journal.User, bool) {
+	principal, err := s.authenticateBrowser(r.Context())
+	if err != nil {
+		s.logger.Printf("flip web: resolve browser principal: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not resolve session")
+		return nil, false
+	}
+	if principal == nil {
+		writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
+			"A valid Browser session is required.")
+		return nil, false
+	}
+	if !isVerifiedActive(principal) {
+		writeErrorCode(w, http.StatusForbidden, "email_verification_required",
+			"This capability requires a verified account.")
+		return nil, false
+	}
+	return principal, true
+}
+
 // isVerifiedActive is api.md step 03's "verified active Account" gate: an
 // active, email-verified Account, and nothing else -- pending, disabled and
-// deactivated all fail it, exactly like PolicyVerifiedUnavailable and (once
-// issue #31 wires it up for real) PolicyVerifiedBrowser both require.
+// deactivated all fail it, exactly like PolicyVerifiedBrowser and
+// PolicyVerifiedUnavailable both require.
 func isVerifiedActive(u *journal.User) bool {
 	return u.Status == auth.StatusActive && u.EmailVerified
 }

@@ -534,6 +534,11 @@ type GEOfferObservation struct {
 
 // FlipOverride is one journal.db `flip_overrides` row.
 type FlipOverride struct {
+	// Owner is the Account whose judgment this override records; empty
+	// means DefaultOwnerID. An override belongs to one Portfolio, exactly
+	// like the GEOffer it classifies, so a test about two Accounts holding
+	// the same offer uuid must be able to say whose is whose.
+	Owner     string
 	UUID      string
 	Override  string // "not_flip" | "force_flip"
 	UpdatedAt int64
@@ -746,7 +751,7 @@ func SeedOverridesRows(t *testing.T, db *sql.DB, overrides []FlipOverride) {
 		if o.Override != "not_flip" && o.Override != "force_flip" {
 			t.Fatalf("invalid override value %q (must be not_flip or force_flip)", o.Override)
 		}
-		if _, err := stmt.Exec(DefaultOwnerID, o.UUID, o.Override, o.UpdatedAt); err != nil {
+		if _, err := stmt.Exec(ownerOr(o.Owner), o.UUID, o.Override, o.UpdatedAt); err != nil {
 			t.Fatalf("insert flip_override %+v: %v", o, err)
 		}
 	}

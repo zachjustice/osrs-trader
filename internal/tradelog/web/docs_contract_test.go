@@ -136,6 +136,56 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 	if len(required) != len(wantSessionProperties) {
 		t.Errorf("SessionDoc required fields = %v, want all %v", required, wantSessionProperties)
 	}
+	// The owned Offer ledger (issue #31): its three operations, the exact
+	// Offer wire type, and the separately documented CSRF header on the one
+	// mutation.
+	offersPath, ok := paths["/api/offers"].(map[string]any)
+	if !ok || offersPath["get"] == nil {
+		t.Fatal("swagger paths are missing GET /api/offers")
+	}
+	if _, ok := paths["/api/last-buy/{item_id}"].(map[string]any)["get"]; !ok {
+		t.Fatal("swagger paths are missing GET /api/last-buy/{item_id}")
+	}
+	overridePath, ok := paths["/api/overrides/{uuid}"].(map[string]any)
+	if !ok || overridePath["put"] == nil {
+		t.Fatal("swagger paths are missing PUT /api/overrides/{uuid}")
+	}
+	offerSchema, ok := definitions["web.OfferDoc"].(map[string]any)
+	if !ok {
+		t.Fatal("swagger definitions are missing the Offer type served by GET /api/offers")
+	}
+	offerProperties := offerSchema["properties"].(map[string]any)
+	wantOfferProperties := []string{
+		"uuid", "item_id", "item_name", "is_buy", "price", "qty_filled", "qty_total",
+		"slot", "state", "completed_at_ms", "posted_at_ms", "imported_at_ms", "spent", "override",
+	}
+	for _, property := range wantOfferProperties {
+		if _, ok := offerProperties[property]; !ok {
+			t.Errorf("OfferDoc is missing %s", property)
+		}
+	}
+	if len(offerProperties) != len(wantOfferProperties) {
+		t.Errorf("OfferDoc has %d properties, want exactly %d (%v); the wire shape is closed",
+			len(offerProperties), len(wantOfferProperties), wantOfferProperties)
+	}
+	if required, _ := offerSchema["required"].([]any); len(required) != len(wantOfferProperties) {
+		t.Errorf("OfferDoc required fields = %v, want all %v -- a nullable field is present as null, never omitted",
+			required, wantOfferProperties)
+	}
+	// api.md step 13: "separate CSRF header documentation". The mutation
+	// documents X-CSRF-Token as its own parameter, not folded into the
+	// cookie scheme.
+	var sawCSRFHeader bool
+	for _, parameter := range overridePath["put"].(map[string]any)["parameters"].([]any) {
+		p, _ := parameter.(map[string]any)
+		if p["in"] == "header" && p["name"] == "X-CSRF-Token" {
+			sawCSRFHeader = true
+		}
+	}
+	if !sawCSRFHeader {
+		t.Error("PUT /api/overrides/{uuid} does not document its X-CSRF-Token header parameter")
+	}
+
 	securityDefinitions, ok := checkedIn.(map[string]any)["securityDefinitions"].(map[string]any)
 	if !ok || securityDefinitions["BrowserSession"] == nil {
 		t.Fatal("swagger securityDefinitions are missing BrowserSession")
@@ -157,10 +207,17 @@ const browserSessionRegenerateHint = "add `// @Security BrowserSession` above th
 // checks that the DEFINITION exists, which is exactly why that drift went
 // unnoticed; this test checks that it is APPLIED, in both directions.
 //
-// Deliberately scoped to BrowserSession: the VerifiedBrowser, Plugin and
-// Admin policies have no securityDefinition in this build because no
-// verifier accepts their credentials yet (issues #31, #6, #33). Each of
-// those slices adds its own definition and extends this test when it lands.
+// Scoped to BrowserSession, which is now the documented requirement of TWO
+// policies: PolicyBrowser (a live cookie session, pending Accounts
+// included) and, since issue #31, PolicyVerifiedBrowser (the same cookie
+// plus a verified active Account -- an additional constraint on the same
+// credential, spelled out in each operation's @Description rather than as a
+// second Swagger 2.0 scheme, which cannot express it). The policies that
+// still deny unconditionally -- VerifiedDeferred, Plugin, Admin -- have no
+// securityDefinition in this build, because no verifier accepts their
+// credentials yet (issues #32, #6, #33), and must therefore document none:
+// the spec must never promise a credential the registry does not check.
+// Each of those slices adds its own definition and extends this test.
 func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
 	_, thisFile, _, ok := runtime.Caller(0)
 	if !ok {
@@ -213,24 +270,25 @@ func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
 			t.Errorf("route pattern %q is not %q", pattern, "METHOD /path")
 			continue
 		}
+		cookieChecked := policy == PolicyBrowser || policy == PolicyVerifiedBrowser
 		secured, documented := documentsBrowserSession(method, path)
 		switch {
-		case policy == PolicyBrowser && !documented:
+		case cookieChecked && !documented:
 			undocumented = append(undocumented, pattern)
-		case policy == PolicyBrowser && !secured:
-			t.Errorf("route %q is PolicyBrowser but its swagger operation documents no BrowserSession requirement; %s", pattern, browserSessionRegenerateHint)
-		case policy != PolicyBrowser && secured:
+		case cookieChecked && !secured:
+			t.Errorf("route %q is %v but its swagger operation documents no BrowserSession requirement; %s", pattern, policy, browserSessionRegenerateHint)
+		case !cookieChecked && secured:
 			t.Errorf("route %q is %v but its swagger operation documents a BrowserSession requirement; the spec must not promise credentials the policy registry does not check", pattern, policy)
 		}
 	}
 
 	// GET / is the personal navigation shell (web.go's handleRoot), not a
 	// JSON API route, so it carries no swagger annotations. Pinning the
-	// exception as an exact set means a NEW Browser API route that ships
-	// without annotations fails here, instead of escaping both checks above
-	// by being absent from the spec entirely.
+	// exception as an exact set means a NEW cookie-authenticated API route
+	// that ships without annotations fails here, instead of escaping both
+	// checks above by being absent from the spec entirely.
 	slices.Sort(undocumented)
 	if want := []string{"GET /"}; !slices.Equal(undocumented, want) {
-		t.Errorf("PolicyBrowser routes absent from swagger.json = %v, want exactly %v; %s", undocumented, want, browserSessionRegenerateHint)
+		t.Errorf("cookie-authenticated routes absent from swagger.json = %v, want exactly %v; %s", undocumented, want, browserSessionRegenerateHint)
 	}
 }
