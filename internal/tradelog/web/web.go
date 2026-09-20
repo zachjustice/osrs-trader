@@ -21,17 +21,20 @@
 //
 // journal.db is the irreplaceable operator record (see internal/journal's
 // doc comment), never market.db -- so a Server owns one journal connection
-// pool for its whole lifetime. There are two ways a handler reaches it, and
-// the difference is the ownership boundary: journalForPrincipal scopes to
-// the AUTHENTICATED CALLER (every route in offers_api.go), while
-// journalHandle scopes to the server's own Config.UserID and backs only the
-// not-yet-ported handlers and the CLI-driven pipeline tick. A production
-// server sets no Config.UserID at all, so the latter fails closed there.
-// There is deliberately no startup import of the RuneLite plugin's local
-// Offer History File or background scheduler tick -- both require an
-// authenticated owner to scope to, which a `flip web` process has no way to
-// choose (see issue #28's acceptance criteria on removing implicit
-// single-user startup behavior).
+// pool for its whole lifetime. There are three ways a handler reaches it,
+// and the difference is the ownership boundary: journalForPrincipal scopes
+// to the AUTHENTICATED CALLER (every route in offers_api.go); journalHandle
+// scopes to the server's own Config.UserID and backs only the not-yet-ported
+// handlers and the CLI-driven pipeline tick -- a production server sets no
+// Config.UserID at all, so this fails closed there; and rawJournal is
+// unscoped to any Account, which is what the identity/session repositories
+// issue #29 (T2) added reach for auth.go's login/logout and session_api.go's
+// session listing/revocation -- Accounts and Sessions have no single owner
+// to bind, unlike a personal row. There is deliberately no startup import of
+// the RuneLite plugin's local Offer History File or background scheduler
+// tick -- both require an authenticated owner to scope to, which a `flip
+// web` process has no way to choose (see issue #28's acceptance criteria on
+// removing implicit single-user startup behavior).
 //
 // This package also serves the shortlist quote the RuneLite plugin will
 // poll once a caller can be scoped (GET /api/quote/{item_id}) -- a

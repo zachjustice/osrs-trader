@@ -32,11 +32,13 @@ import (
 // Deliberately absent, still: any --user flag. The ledger routes above read
 // and write ONE Account's personal rows, and the Account they choose is the
 // authenticated caller's, resolved per request from its Browser session --
-// never a process-wide owner this command could be pointed at. So these
-// routes are what first make this command open journal.db (lazily, on the
-// first request that needs it -- see tlweb.NewServer's doc comment); there is
-// still no startup-time open, local-file import, or background scheduler
-// tick.
+// never a process-wide owner this command could be pointed at. Login, me,
+// logout, and session listing/revocation are already what first make this
+// command open journal.db, lazily, on their first request -- see
+// tlweb.NewServer's doc comment; the ledger routes above are the first
+// CALLER-SCOPED PERSONAL ledger routes, not the first to touch journal.db at
+// all. There is still no startup-time open, local-file import, or
+// background scheduler tick.
 //
 // Every setting that used to be a flag (--host, --port, --user, the
 // plugin's file paths) is gone. What replaces it is
