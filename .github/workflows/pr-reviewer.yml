@@ -57,8 +57,12 @@ jobs:
             # `gh pr checks` exits non-zero whenever any check isn't a plain
             # pass (pending or failed alike), but still prints the requested
             # --json to stdout either way - capture it regardless of exit
-            # status and only use it to detect "still pending".
-            buckets="$(gh pr checks "$pr" --json bucket --jq '[.[].bucket]')" || true
+            # status and only use it to detect "still pending". Scoped to
+            # the "PR CI" workflow only: this job's own check-run (and its
+            # needs-blocked siblings below) are pending for as long as this
+            # very step is running, so polling the unfiltered check list
+            # would wait on itself forever.
+            buckets="$(gh pr checks "$pr" --json bucket,workflow --jq '[.[] | select(.workflow == "PR CI") | .bucket]')" || true
             if ! printf '%s' "${buckets}" | grep -q '"pending"'; then
               break
             fi

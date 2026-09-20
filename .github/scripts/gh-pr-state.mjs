@@ -38,10 +38,18 @@ const BUCKET_TO_CONCLUSION = {
   cancel: "failure",
 };
 
+// Only pr-ci.yml's own checks count as "CI" - pr-ci.yml is the source of
+// truth for what CI means (see docs/agents/pr-workflow.md). `gh pr checks`
+// otherwise returns every check-run on the PR, including PR Reviewer's and
+// PR Fixer's own jobs (they register as check-runs too), which would let
+// this workflow's own in-progress or failed run poison its read of "is CI
+// green" with itself.
+const CI_WORKFLOW_NAME = "PR CI";
+
 function fetchChecks(prNumber) {
   let checks;
   try {
-    checks = ghJson(["pr", "checks", String(prNumber), "--json", "name,bucket"]);
+    checks = ghJson(["pr", "checks", String(prNumber), "--json", "name,bucket,workflow"]);
   } catch (err) {
     // `gh pr checks` exits non-zero when checks are failing/pending, but
     // still prints the JSON we asked for on stdout. A PR with no checks
@@ -75,10 +83,12 @@ function fetchChecks(prNumber) {
       throw err;
     }
   }
-  return checks.map((check) => ({
-    name: check.name,
-    conclusion: BUCKET_TO_CONCLUSION[check.bucket] ?? "failure",
-  }));
+  return checks
+    .filter((check) => check.workflow === CI_WORKFLOW_NAME)
+    .map((check) => ({
+      name: check.name,
+      conclusion: BUCKET_TO_CONCLUSION[check.bucket] ?? "failure",
+    }));
 }
 
 function fetchThreads(owner, repo, prNumber) {
