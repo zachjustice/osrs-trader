@@ -639,6 +639,7 @@ func TestOverrideBodyGrammarIsExact(t *testing.T) {
 		{"absent field", []byte(`{}`)},
 		{"unknown field only", []byte(`{"flip":"not_flip"}`)},
 		{"extra field alongside", []byte(`{"override":"not_flip","user_id":"someone-else"}`)},
+		{"duplicate override field", []byte(`{"override":"not_flip","override":"force_flip"}`)},
 		{"authority field", []byte(`{"override":"not_flip","owner":"someone-else"}`)},
 		{"wrong value", []byte(`{"override":"bogus"}`)},
 		{"wrong case", []byte(`{"override":"NOT_FLIP"}`)},
