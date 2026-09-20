@@ -157,7 +157,10 @@ const maxLoginBodyBytes = 4 << 10
 // @Produce      json
 // @Param        body  body      loginRequest  true  "email and password"
 // @Success      200   {object}  loginResponse
+// @Failure      400   {object}  errorBody
 // @Failure      401   {object}  errorBody
+// @Failure      403   {object}  errorBody
+// @Failure      413   {object}  errorBody
 // @Failure      422   {object}  errorBody
 // @Failure      429   {object}  errorBody
 // @Router       /api/auth/login [post]
@@ -319,6 +322,7 @@ type meResponse struct {
 // @Produce      json
 // @Success      200  {object}  meResponse
 // @Failure      401  {object}  errorBody
+// @Failure      422  {object}  errorBody
 // @Router       /api/me [get]
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	if r.URL.RawQuery != "" {
@@ -356,6 +360,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 // @Tags         auth
 // @Success      204  "no content"
 // @Failure      401  {object}  errorBody
+// @Failure      429  {object}  errorBody
 // @Router       /api/auth/logout [post]
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if r.URL.RawQuery != "" {
