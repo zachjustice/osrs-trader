@@ -1,6 +1,6 @@
 // Package ratelimit is the bounded, keyed token-bucket registry behind
 // issue #29's login and Account-mutation limits
-// (plans/userlogin/contracts/api.md step 03: "Limit login independently by
+// (issue #29 acceptance criteria: "Limit login independently by
 // client address and a server-keyed hash of normalized email ... Provide the
 // shared authenticated Account/session-mutation limiter"). It wraps
 // golang.org/x/time/rate (the pinned choice, plans/userlogin/README.md)
