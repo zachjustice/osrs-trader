@@ -1,31 +1,36 @@
 // Package web serves the flip trade-log JSON API over journal.db.
 //
-// Every route here is one Account's Portfolio, and this build's route
-// registry (policy.go) still cannot authenticate the caller of most of
-// them -- browser login is a later step (plans/userlogin/README.md step
-// 03's T2). So SecureHandler(), the entry point cmd/flip/web.go binds to a
-// real listener, denies everything except the routes explicitly classified
-// PolicyPublic in routes(): GET /api/tax-config and GET /api/auth/csrf.
-// Every other handler below stays compiled, registered, and directly
-// tested through the raw s.Handler() (no policy layer) that this package's
-// own test suite has always used -- what a later step adds is the
-// principal a Browser/VerifiedBrowser/Plugin/Admin policy needs to check
-// against, not a rewrite of these handlers. See policy.go's package doc
-// comment for the full argument, and docs/architecture.md for how this
-// replaced the previous blanket startup refusal
-// (internal/tradelog/web.ErrAuthenticationRequired, removed by issue #28).
+// Most routes here are one Account's Portfolio, and this build's route
+// registry (policy.go) authenticates the caller of only some of them.
+// SecureHandler(), the entry point cmd/flip/web.go binds to a real
+// listener, serves the PolicyPublic routes (GET /api/tax-config,
+// GET /api/auth/csrf, POST /api/auth/login), the Browser identity/session
+// routes issues #29 and #30 added, and -- since issue #31 (T4) -- the owned
+// Offer ledger in offers_api.go (GET /api/offers,
+// GET /api/last-buy/{item_id}, PUT /api/overrides/{uuid}) to a verified
+// Browser caller. Every other handler below stays compiled, registered, and
+// directly tested through the raw s.Handler() (no policy layer) that this
+// package's own test suite has always used -- what a later step adds is the
+// principal a VerifiedDeferred/Plugin/Admin policy needs to check against,
+// plus the handler rewrite that binds it to the caller instead of
+// Config.UserID. See policy.go's package doc comment for the full argument,
+// and docs/architecture.md for how this replaced the previous blanket
+// startup refusal (internal/tradelog/web.ErrAuthenticationRequired, removed
+// by issue #28).
 //
 // journal.db is the irreplaceable operator record (see internal/journal's
 // doc comment), never market.db -- so a Server owns one journal connection
-// pool for its whole lifetime and caches its Account-scoped journal handle;
-// every endpoint reaches personal tables through that handle's
-// repositories. A production SecureHandler() server never opens it at all
-// in this build: no publicly-reachable route touches the journal, and
-// there is deliberately no startup import of the RuneLite plugin's local
+// pool for its whole lifetime. There are two ways a handler reaches it, and
+// the difference is the ownership boundary: journalForPrincipal scopes to
+// the AUTHENTICATED CALLER (every route in offers_api.go), while
+// journalHandle scopes to the server's own Config.UserID and backs only the
+// not-yet-ported handlers and the CLI-driven pipeline tick. A production
+// server sets no Config.UserID at all, so the latter fails closed there.
+// There is deliberately no startup import of the RuneLite plugin's local
 // Offer History File or background scheduler tick -- both require an
-// authenticated owner to scope to, which this build cannot supply (see
-// issue #28's acceptance criteria on removing implicit single-user
-// startup behavior).
+// authenticated owner to scope to, which a `flip web` process has no way to
+// choose (see issue #28's acceptance criteria on removing implicit
+// single-user startup behavior).
 //
 // This package also serves the shortlist quote the RuneLite plugin will
 // poll once a caller can be scoped (GET /api/quote/{item_id}) -- a
@@ -40,6 +45,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,17 +75,24 @@ import (
 // comment).
 type Config struct {
 	JournalPath string
-	// UserID is the Account every personal read and write this server makes
-	// is scoped to. There is deliberately no first-account fallback and no
-	// per-request selector: journal.db is shared, and an unauthenticated
-	// caller choosing an owner is exactly the thing a shared service must
-	// never allow. It stays a Config field -- rather than disappearing --
-	// because this package's own handler-correctness tests need a concrete
-	// owner to scope fixtures to (see web_test.go/mustNewServer); a real
-	// SecureHandler() deployment in this build never sets it, because no
-	// route it actually exposes touches the journal (see the package doc
-	// comment). Every journal-backed endpoint reports a missing owner as
-	// HTTP 500 rather than serving somebody's data by guess.
+	// UserID is the Account the NOT-YET-PORTED personal handlers and the
+	// pipeline tick are scoped to -- everything that still reaches
+	// journalHandle rather than journalForPrincipal. There is deliberately
+	// no first-account fallback and no per-request selector: journal.db is
+	// shared, and a caller choosing an owner is exactly the thing a shared
+	// service must never allow.
+	//
+	// It is NOT how an authenticated request's owner is chosen. Since issue
+	// #31 the routes SecureHandler actually exposes (offers_api.go) scope to
+	// the caller's Principal, so this field has no influence on them at all;
+	// a real deployment leaves it unset (cmd/flip/web.go), and the remaining
+	// journalHandle-backed endpoints therefore fail closed with HTTP 500
+	// rather than serving somebody's data by guess. It stays a Config field
+	// -- rather than disappearing -- because this package's own
+	// handler-correctness tests need a concrete owner to scope fixtures to
+	// (see web_test.go/mustNewServer), and because `flip run`'s pipeline
+	// tick genuinely has one. Issue #32 (T5) removes the last handler that
+	// reads it.
 	UserID auth.UserID
 	Cfg    *config.Config
 	Hooks  Hooks
@@ -275,6 +288,43 @@ func (s *Server) journalHandle() (*journal.UserJournal, error) {
 	return u, nil
 }
 
+// journalForPrincipal returns the Account-scoped repository for the CALLER
+// of this request -- the Principal policy.go attached to the context after
+// authorizing the request -- not for the server's configured Config.UserID.
+//
+// That distinction is the whole of issue #31's ownership contract. A `flip
+// web` process serves every Account from one journal.db and is started with
+// no --user at all (cmd/flip/web.go sets no Config.UserID), so a personal
+// handler that reached journalHandle() in production would fail with
+// ErrNoOwner -- and one that reached it in a test would quietly serve the
+// test server's own owner to whoever asked. Resolving the owner here, from
+// an already-authenticated Principal, means HTTP input never selects an
+// owner: there is no path from a query parameter, header, body field or
+// path segment to the identity this scopes to.
+//
+// The handle is built per request rather than cached like journalHandle's:
+// ForUser is a pure constructor over the shared pool (no round trip, see
+// journal.Journal.ForUser), and a per-request value cannot outlive the
+// request that authorized it.
+func (s *Server) journalForPrincipal(ctx context.Context) (*journal.UserJournal, error) {
+	u := principalFromContext(ctx)
+	if u == nil {
+		return nil, errNoPrincipal
+	}
+	j, err := s.rawJournal()
+	if err != nil {
+		return nil, err
+	}
+	return j.ForUser(u.UserID)
+}
+
+// errNoPrincipal is journalForPrincipal's refusal when nothing authorized
+// the request. Through SecureHandler this is unreachable (the policy layer
+// answers first), but the raw, policy-free Handler() this package's own
+// regression suite uses has no such layer, so a personal handler must fail
+// closed rather than dereference a nil Principal or fall back to an owner.
+var errNoPrincipal = errors.New("web: this request has no authenticated Account")
+
 // rawJournal opens (if needed) and returns the server's raw *journal.Journal,
 // unscoped to any Account. It is what issue #29's login/session/identity
 // code reaches: Accounts and Sessions have no single owner to bind, unlike
@@ -338,13 +388,18 @@ func (s *Server) Handler() http.Handler { return s.mux }
 //
 // POST /api/import and GET /api/recommendations are gone outright (issue
 // #28's acceptance criteria: "Remove ... including compatibility
-// registrations") -- see recommendations.go's removal. Every other
-// previously-personal handler (offers, flips, timeseries, top-items,
-// last-buy, overrides, decisions, quote, offer-observations, swagger)
-// stays registered, at its target policy, so the registry's completeness
-// covers them too -- they are simply unreachable through SecureHandler()
-// until their owning step (see each policy's doc comment in policy.go)
-// gives that policy something to check.
+// registrations") -- see recommendations.go's removal.
+//
+// The owned Offer ledger (GET /api/offers, GET /api/last-buy/{item_id},
+// PUT /api/overrides/{uuid}) is the first group of personal routes issue
+// #31 made genuinely reachable: PolicyVerifiedBrowser authenticates the
+// caller and their handlers scope to that Principal (offers_api.go). Every
+// OTHER previously-personal handler (flips, timeseries, top-items,
+// decisions, quote, offer-observations, swagger) stays registered, at the
+// policy that still denies it, so the registry's completeness covers them
+// too -- they are simply unreachable through SecureHandler() until their
+// owning step (see each policy's doc comment in policy.go) gives that
+// policy something to check.
 func (s *Server) routes() {
 	s.register("GET /api/tax-config", PolicyPublic, s.handleTaxConfig)
 	s.register("GET /api/auth/csrf", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleCSRFToken))
@@ -356,12 +411,22 @@ func (s *Server) routes() {
 
 	s.register("GET /", PolicyBrowser, s.handleRoot)
 
+	// The owned Offer ledger (issue #31/T4, offers_api.go): a verified
+	// Browser caller reaches these three through SecureHandler, and each
+	// reads or writes ONLY the Portfolio of the Principal that policy layer
+	// authorized. The override write is CSRF-protected here, innermost of
+	// the policy middleware, so authentication and current Account
+	// eligibility are checked before the token is (see csrf.go).
 	s.register("GET /api/last-buy/{item_id}", PolicyVerifiedBrowser, s.handleLastBuy)
 	s.register("GET /api/offers", PolicyVerifiedBrowser, s.handleGetOffers)
-	s.register("GET /api/flips", PolicyVerifiedBrowser, s.handleFlips)
-	s.register("GET /api/timeseries", PolicyVerifiedBrowser, s.handleTimeseries)
-	s.register("GET /api/top-items", PolicyVerifiedBrowser, s.handleTopItems)
-	s.register("PUT /api/overrides/{uuid}", PolicyVerifiedBrowser, s.handleSetOverride)
+	s.register("PUT /api/overrides/{uuid}", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleSetOverride))
+
+	// The derived-history reads stay denied: their handlers still read
+	// through Config.UserID, and issue #32 (T5) is the slice that ports them
+	// to the caller's Principal -- see PolicyVerifiedDeferred in policy.go.
+	s.register("GET /api/flips", PolicyVerifiedDeferred, s.handleFlips)
+	s.register("GET /api/timeseries", PolicyVerifiedDeferred, s.handleTimeseries)
+	s.register("GET /api/top-items", PolicyVerifiedDeferred, s.handleTopItems)
 
 	// PolicyVerifiedUnavailable: a verified Browser caller (or, once issue #6
 	// lands, a scoped Plugin bearer caller) is answered by a safe 503, never
@@ -452,36 +517,6 @@ func (s *Server) handleTaxConfig(w http.ResponseWriter, r *http.Request) {
 		"tax_min_price":    taxes.TaxMinPrice,
 		"exempt_item_ids":  ids,
 	})
-}
-
-// -- /api/last-buy/{item_id} ----------------------------------------------
-
-// @Summary      Get the last recorded buy price for an item
-// @Tags         offers
-// @Produce      json
-// @Param        item_id  path      int  true  "Item id"
-// @Success      200      {object}  LastBuyDoc
-// @Failure      422      {object}  ErrorDetail
-// @Failure      500      {object}  ErrorDetail
-// @Router       /api/last-buy/{item_id} [get]
-func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
-	itemID, ok := parseIntPathParam(r, "item_id")
-	if !ok {
-		writeError(w, http.StatusUnprocessableEntity, "item_id must be an integer")
-		return
-	}
-	j, err := s.journalHandle()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	offersRepo := j.Offers()
-	price, err := offersRepo.LastBuyPrice(itemID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"item_id": itemID, "last_buy_price": price})
 }
 
 // -- POST /api/offers ---------------------------------------------------------
@@ -694,139 +729,6 @@ func (s *Server) backfillDecisionOfferUUIDs(records []journal.OfferRecord) {
 			s.logger.Printf("flip web: backfill decision offer_uuid item_id=%d uuid=%s: %v", rec.ItemID, rec.UUID, err)
 		}
 	}
-}
-
-// -- GET /api/offers ----------------------------------------------------------
-
-// offerJSON is one GET /api/offers row: an OfferRow flattened with its
-// current override (nil if none).
-type offerJSON struct {
-	UUID          string  `json:"uuid"`
-	ItemID        int64   `json:"item_id"`
-	ItemName      string  `json:"item_name"`
-	IsBuy         bool    `json:"is_buy"`
-	Price         int64   `json:"price"`
-	QtyFilled     int64   `json:"qty_filled"`
-	QtyTotal      int64   `json:"qty_total"`
-	Slot          *int64  `json:"slot"`
-	State         string  `json:"state"`
-	CompletedAtMs *int64  `json:"completed_at_ms"`
-	PostedAtMs    *int64  `json:"posted_at_ms"`
-	ImportedAtMs  int64   `json:"imported_at_ms"`
-	Override      *string `json:"override"`
-}
-
-// @Summary      List all imported GE offers
-// @Tags         offers
-// @Produce      json
-// @Success      200  {array}   offerJSON
-// @Failure      500  {object}  ErrorDetail
-// @Router       /api/offers [get]
-func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
-	j, err := s.journalHandle()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	offersRepo := j.Offers()
-	rows, err := offersRepo.AllOffers()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	overridesRepo := j.Overrides()
-	overrideMap, err := overridesRepo.AllOverrides()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	out := make([]offerJSON, 0, len(rows))
-	for _, o := range rows {
-		var override *string
-		if v, ok := overrideMap[o.UUID]; ok {
-			override = &v
-		}
-		out = append(out, offerJSON{
-			UUID: o.UUID, ItemID: o.ItemID, ItemName: o.ItemName, IsBuy: o.IsBuy,
-			Price: o.Price, QtyFilled: o.QtyFilled, QtyTotal: o.QtyTotal, Slot: o.Slot,
-			State: o.State, CompletedAtMs: o.CompletedAtMs, PostedAtMs: o.PostedAtMs,
-			ImportedAtMs: o.ImportedAtMs, Override: override,
-		})
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
-// -- PUT /api/overrides/{uuid} ------------------------------------------------
-
-// @Summary      Set or clear a manual flip-classification override on an offer
-// @Tags         offers
-// @Accept       json
-// @Produce      json
-// @Param        uuid  path      string                  true  "Offer uuid"
-// @Param        body  body      SetOverrideRequestDoc    true  "override: \"not_flip\" | \"force_flip\" | null"
-// @Success      200   {object}  SetOverrideResultDoc
-// @Failure      404   {object}  ErrorDetail  "unknown offer uuid"
-// @Failure      422   {object}  ErrorDetail  "missing/invalid override field"
-// @Failure      500   {object}  ErrorDetail
-// @Router       /api/overrides/{uuid} [put]
-func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
-	uuid := r.PathValue("uuid")
-	limitBody(w, r)
-
-	var payload map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		status, detail := decodeErrorResponse(err, "Body must include 'override'")
-		writeError(w, status, detail)
-		return
-	}
-	raw, present := payload["override"]
-	if !present {
-		writeError(w, http.StatusUnprocessableEntity, "Body must include 'override'")
-		return
-	}
-	var override *string
-	if raw != nil {
-		str, ok := raw.(string)
-		if !ok || !isValidOverrideValue(str) {
-			writeError(w, http.StatusUnprocessableEntity,
-				fmt.Sprintf("Invalid override %v; expected one of %v or null", raw, journal.ValidOverrides))
-			return
-		}
-		override = &str
-	}
-
-	j, err := s.journalHandle()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	offersRepo := j.Offers()
-	exists, err := offersRepo.OfferExists(uuid)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if !exists {
-		writeError(w, http.StatusNotFound, fmt.Sprintf("Unknown offer uuid: %s", uuid))
-		return
-	}
-
-	overridesRepo := j.Overrides()
-	if err := overridesRepo.SetOverride(uuid, override, nowMS()); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"uuid": uuid, "override": override})
-}
-
-func isValidOverrideValue(v string) bool {
-	for _, o := range journal.ValidOverrides {
-		if v == o {
-			return true
-		}
-	}
-	return false
 }
 
 // -- helpers ------------------------------------------------------------------

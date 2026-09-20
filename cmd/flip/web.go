@@ -20,13 +20,23 @@ import (
 // newWebCmd starts the web server. Issue #28 (T1) replaced the old blanket
 // startup refusal with a centralized, default-deny route policy
 // (internal/tradelog/web/policy.go); issue #29 (T2) is the first slice to
-// give that policy a real credential to check, so this command now serves
-// GET /api/tax-config, GET /api/auth/csrf, POST /api/auth/login, GET /api/me
-// and POST /api/auth/logout. Every other route stays denied until its own
-// owning slice lands (plans/userlogin/README.md). Login/me/logout are also
-// the first routes that make this command open journal.db, lazily, on their
-// first request -- see tlweb.NewServer's doc comment; there is still no
-// startup-time open, local-file import, or background scheduler tick.
+// give that policy a real credential to check, and issues #30 and #31 are
+// the next. This command now serves GET /api/tax-config, GET /api/auth/csrf,
+// POST /api/auth/login, GET /api/me, POST /api/auth/logout, GET /api/sessions,
+// DELETE /api/sessions/{id}, and -- to a caller whose Account is active and
+// email-verified -- the owned Offer ledger: GET /api/offers,
+// GET /api/last-buy/{item_id} and PUT /api/overrides/{uuid}. Every other
+// route stays denied until its own owning slice lands
+// (plans/userlogin/README.md).
+//
+// Deliberately absent, still: any --user flag. The ledger routes above read
+// and write ONE Account's personal rows, and the Account they choose is the
+// authenticated caller's, resolved per request from its Browser session --
+// never a process-wide owner this command could be pointed at. So these
+// routes are what first make this command open journal.db (lazily, on the
+// first request that needs it -- see tlweb.NewServer's doc comment); there is
+// still no startup-time open, local-file import, or background scheduler
+// tick.
 //
 // Every setting that used to be a flag (--host, --port, --user, the
 // plugin's file paths) is gone. What replaces it is
@@ -43,9 +53,12 @@ func newWebCmd() *cobra.Command {
 		Use:   "web",
 		Short: "Start the flip web server",
 		Long: "Start the flip web server.\n\n" +
-			"Serves GET /api/tax-config, GET /api/auth/csrf, POST /api/auth/login, " +
-			"GET /api/me and POST /api/auth/logout; every other route is denied " +
-			"until its own owning feature lands. Configured entirely through " +
+			"Serves the public and Browser authentication surface (tax config, CSRF, " +
+			"login, identity, logout, session listing and revocation) plus the signed-in " +
+			"Account's own offer ledger: its offers, its last buy prices, and its " +
+			"flip-classification overrides. Every other route is denied until its own " +
+			"owning feature lands. Personal routes serve the authenticated caller's " +
+			"Account only, so this command takes no --user. Configured entirely through " +
 			"FLIP_WEB_* environment variables -- see docs/architecture.md. " +
 			"Reads and writes the shared journal.db at its default location.",
 		Args: cobra.NoArgs,

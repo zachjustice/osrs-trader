@@ -59,10 +59,10 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /":                        PolicyBrowser,
 		"GET /api/last-buy/{item_id}":  PolicyVerifiedBrowser,
 		"GET /api/offers":              PolicyVerifiedBrowser,
-		"GET /api/flips":               PolicyVerifiedBrowser,
-		"GET /api/timeseries":          PolicyVerifiedBrowser,
-		"GET /api/top-items":           PolicyVerifiedBrowser,
 		"PUT /api/overrides/{uuid}":    PolicyVerifiedBrowser,
+		"GET /api/flips":               PolicyVerifiedDeferred,
+		"GET /api/timeseries":          PolicyVerifiedDeferred,
+		"GET /api/top-items":           PolicyVerifiedDeferred,
 		"GET /api/quote/{item_id}":     PolicyVerifiedUnavailable,
 		"POST /api/decisions":          PolicyVerifiedUnavailable,
 		"POST /api/recommendations":    PolicyVerifiedUnavailable,
@@ -102,10 +102,13 @@ func TestSecureHandlerAllowsPublicRoutes(t *testing.T) {
 }
 
 // TestSecureHandlerDeniesEveryNonPublicPolicy is the acceptance
-// criterion's core: every route classified Browser/VerifiedBrowser/Plugin/
-// Admin is unreachable through the real, production entry point, because
-// this build has no session, token or administrator check to satisfy any
-// of them yet.
+// criterion's core, kept current as each slice lands: every non-public
+// route is unreachable through the real production entry point to a caller
+// presenting NO credentials at all. Routes whose policy now has a real
+// check (Browser, VerifiedBrowser) reach it and are refused 401 because
+// there is no session; routes whose policy still denies unconditionally
+// (VerifiedDeferred, Plugin, Admin) are refused the same way without one.
+// Both must look identical from outside, which is what this asserts.
 func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
 	s := secureTestServer(t)
 	for _, tc := range []struct{ method, path string }{

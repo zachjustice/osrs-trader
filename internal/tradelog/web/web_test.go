@@ -162,6 +162,96 @@ func seedOffers(t *testing.T, s *Server, records ...journal.OfferRecord) {
 	}
 }
 
+// seedOffersFor writes records into an ARBITRARY Account's Portfolio on the
+// server's journal, rather than the server's own Config.UserID. Tests about
+// the owned Offer ledger (offers_api.go) need this because the Account a
+// request is scoped to is the caller's Principal, which routinely is not --
+// and, in a real deployment, never is -- the server's configured owner.
+func seedOffersFor(t *testing.T, s *Server, owner auth.UserID, records ...journal.OfferRecord) {
+	t.Helper()
+	seedAccount(t, s.journalPath, owner)
+	raw, err := s.rawJournal()
+	if err != nil {
+		t.Fatalf("open journal: %v", err)
+	}
+	scoped, err := raw.ForUser(owner)
+	if err != nil {
+		t.Fatalf("ForUser(%s): %v", owner, err)
+	}
+	if _, err := scoped.Offers().UpsertOffers(records, 1_000_000); err != nil {
+		t.Fatalf("seed offers for %s: %v", owner, err)
+	}
+}
+
+// asPrincipal returns req carrying the Principal an authenticated request
+// would arrive with, for the raw, policy-free Handler() this package's
+// handler-correctness suite drives (see policy.go's package doc comment on
+// why that suite deliberately has no policy layer). Through SecureHandler
+// the policy middleware attaches exactly this; here the test plays that
+// part, so a handler's OWNER-SCOPING stays observable without standing up a
+// login flow for every ledger assertion.
+//
+// The Account it names is active and verified, because every route that
+// reads a Principal today is PolicyVerifiedBrowser.
+func asPrincipal(req *http.Request, owner auth.UserID) *http.Request {
+	return req.WithContext(withPrincipal(req.Context(), &journal.User{
+		UserID:        owner,
+		Email:         string(owner) + "@example.com",
+		DisplayName:   "Owner",
+		Status:        auth.StatusActive,
+		Role:          auth.RoleUser,
+		EmailVerified: true,
+	}))
+}
+
+// ownedRequest builds a raw-Handler request for path already carrying
+// owner's Principal -- the common case for the owned Offer ledger's tests.
+func ownedRequest(method, path string, body []byte, owner auth.UserID) *http.Request {
+	var req *http.Request
+	if body == nil {
+		req = httptest.NewRequest(method, path, nil)
+	} else {
+		req = httptest.NewRequest(method, path, newBodyReader(body))
+	}
+	return asPrincipal(req, owner)
+}
+
+// ownedCSRFRequest is ownedRequest for a route whose registered handler is
+// CSRF-wrapped (PUT /api/overrides/{uuid}). The wrapper is part of the mux
+// registration, not of SecureHandler's middleware stack (see csrf.go on why
+// it is composed innermost), so even the raw Handler() enforces it -- these
+// tests therefore establish real pre-authentication CSRF state through the
+// public GET /api/auth/csrf and replay it, exactly as a browser would.
+func ownedCSRFRequest(t *testing.T, s *Server, method, path string, body []byte, owner auth.UserID) *httptest.ResponseRecorder {
+	t.Helper()
+	req := ownedRequest(method, path, body, owner)
+	attachCSRF(t, s, req)
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, req)
+	return rr
+}
+
+// attachCSRF establishes real pre-authentication CSRF state through the
+// public GET /api/auth/csrf and replays it on req, exactly as a browser
+// would: the issued token as X-CSRF-Token, plus the cookie it was minted
+// against.
+func attachCSRF(t *testing.T, s *Server, req *http.Request) {
+	t.Helper()
+	tokenRR := httptest.NewRecorder()
+	s.Handler().ServeHTTP(tokenRR, httptest.NewRequest(http.MethodGet, "/api/auth/csrf", nil))
+	if tokenRR.Code != http.StatusOK {
+		t.Fatalf("GET /api/auth/csrf = %d: %s", tokenRR.Code, tokenRR.Body.String())
+	}
+	req.Header.Set("X-CSRF-Token", decode[csrfTokenResponse](t, tokenRR.Body.Bytes()).CSRFToken)
+	// gorilla/csrf v1.7 treats every request as HTTPS unless told otherwise,
+	// so an unsafe method with no Origin header must carry a same-host
+	// Referer. httptest.NewRequest's default Host is example.com.
+	req.Header.Set("Referer", "https://"+req.Host+"/")
+	for _, ck := range tokenRR.Result().Cookies() {
+		req.AddCookie(&http.Cookie{Name: ck.Name, Value: ck.Value})
+	}
+}
+
 func offerRecord(uuid string, isBuy bool, price, qtyFilled int64, state string, completedAtMs *int64, itemID int64, itemName string) journal.OfferRecord {
 	return journal.OfferRecord{
 		UUID: uuid, ItemID: itemID, ItemName: itemName, IsBuy: isBuy,
@@ -220,56 +310,95 @@ func TestLastBuy(t *testing.T) {
 	)
 
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/last-buy/1", nil))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/last-buy/1", nil, testOwnerID))
 	got := decode[map[string]any](t, rr.Body.Bytes())
 	if got["last_buy_price"] != float64(200) {
 		t.Errorf("last_buy_price = %v, want 200 (most recent by completed_at_ms)", got["last_buy_price"])
 	}
 
 	rr = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/last-buy/999", nil))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/last-buy/999", nil, testOwnerID))
 	got = decode[map[string]any](t, rr.Body.Bytes())
 	if got["last_buy_price"] != nil {
 		t.Errorf("last_buy_price = %v, want null for an item never bought", got["last_buy_price"])
 	}
 
-	rr = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/last-buy/abc", nil))
-	if rr.Code != 422 {
-		t.Errorf("status = %d, want 422 for a non-integer path param", rr.Code)
+	for _, raw := range []string{"abc", "0", "-1", "1.5", "01", "1abc", "%20"} {
+		rr = httptest.NewRecorder()
+		s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/last-buy/"+raw, nil, testOwnerID))
+		if rr.Code != http.StatusUnprocessableEntity {
+			t.Errorf("GET /api/last-buy/%q = %d, want 422 for a non-positive-integer path param: %s",
+				raw, rr.Code, rr.Body.String())
+		}
 	}
 }
 
-// TestServerWithoutAnAccountServesNoPersonalData pins Config.UserID's
-// promise: a server built without an Account does not fall back to "the
-// operator", to the first account in the file, or to an unscoped read. It
-// fails, per request, on every journal-backed endpoint.
+// TestServerWithoutAnAccountServesNoPersonalData pins both halves of the
+// "nobody is the default owner" rule on a server built with no
+// Config.UserID -- the shape `flip web` actually runs in, since
+// cmd/flip/web.go sets none.
 //
-// This is the shape of the mistake a shared journal punishes hardest -- a
-// missing owner that degrades into serving whatever the file happens to
-// contain -- so it is worth a test even though `flip web` resolves --user
-// before it binds a port. NewServer is called directly here because
-// mustNewServer deliberately supplies the owner every other test wants.
+// A route still scoped to Config.UserID (GET /api/flips, whose port to the
+// caller's Principal belongs to issue #32) must fail loudly per request
+// rather than fall back to "the operator", to the first account in the
+// file, or to an unscoped read: that is the mistake a shared journal
+// punishes hardest.
+//
+// The owned Offer ledger is scoped to the CALLER instead, so the same
+// missing Config.UserID is irrelevant to it -- what it must refuse is a
+// request that nothing authorized. Through SecureHandler the policy layer
+// answers first; this drives the raw, policy-free Handler() directly to
+// prove the handler itself fails closed rather than dereferencing a nil
+// Principal or reaching for an owner of its own.
 func TestServerWithoutAnAccountServesNoPersonalData(t *testing.T) {
 	dir := t.TempDir()
 	journalPath := filepath.Join(dir, "journal.db")
-	// A real account and a real offer exist: the refusal below must come
-	// from having no owner, not from having no data to serve.
+	// A real account and a real offer exist: the refusals below must come
+	// from having no owner/caller, not from having no data to serve.
 	seedAccount(t, journalPath, testOwnerID)
 
 	s := NewServer(Config{
 		JournalPath: journalPath,
+		Security:    SecurityConfig{CSRFKey: testCSRFKey},
 	})
 	t.Cleanup(func() { _ = s.Close() })
 
-	for _, path := range []string{"/api/offers", "/api/last-buy/1"} {
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/flips", nil))
+	if rr.Code != http.StatusInternalServerError {
+		t.Errorf("GET /api/flips status = %d, want 500 from a server with no Account", rr.Code)
+	}
+	if !bytes.Contains(rr.Body.Bytes(), []byte("explicit account id")) {
+		t.Errorf("GET /api/flips body = %s, want journal.ErrNoOwner's explanation", rr.Body.Bytes())
+	}
+
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/api/offers"},
+		{http.MethodGet, "/api/last-buy/1"},
+		{http.MethodPut, "/api/overrides/some-uuid"},
+	} {
 		rr := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
-		if rr.Code != http.StatusInternalServerError {
-			t.Errorf("GET %s status = %d, want 500 from a server with no Account", path, rr.Code)
+		var body []byte
+		if tc.method == http.MethodPut {
+			body = []byte(`{"override":"not_flip"}`)
 		}
-		if !bytes.Contains(rr.Body.Bytes(), []byte("explicit account id")) {
-			t.Errorf("GET %s body = %s, want journal.ErrNoOwner's explanation", path, rr.Body.Bytes())
+		var req *http.Request
+		if body == nil {
+			req = httptest.NewRequest(tc.method, tc.path, nil)
+		} else {
+			req = httptest.NewRequest(tc.method, tc.path, newBodyReader(body))
+			// A valid CSRF token, so the refusal below can only come from
+			// the missing caller -- not from the CSRF wrapper answering
+			// first and hiding what this test is about.
+			attachCSRF(t, s, req)
+		}
+		s.Handler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s status = %d, want 401 with no authenticated caller: %s",
+				tc.method, tc.path, rr.Code, rr.Body.String())
+		}
+		if got := decode[errorBody](t, rr.Body.Bytes()).Code; got != "authentication_required" {
+			t.Errorf("%s %s code = %q, want authentication_required", tc.method, tc.path, got)
 		}
 	}
 }
@@ -305,7 +434,7 @@ func TestPushAndGetOffers(t *testing.T) {
 	}
 
 	rr = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/offers", nil))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/offers", nil, testOwnerID))
 	offerRows := decode[[]map[string]any](t, rr.Body.Bytes())
 	if len(offerRows) != 2 {
 		t.Fatalf("expected 2 offers visible with no import step, got %d: %+v", len(offerRows), offerRows)
@@ -323,7 +452,7 @@ func TestPushAndGetOffers(t *testing.T) {
 		t.Fatalf("repost status = %d", rr.Code)
 	}
 	rr = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/offers", nil))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/offers", nil, testOwnerID))
 	offerRows = decode[[]map[string]any](t, rr.Body.Bytes())
 	if len(offerRows) != 2 {
 		t.Fatalf("repost must upsert, not duplicate: got %d rows", len(offerRows))
@@ -407,7 +536,7 @@ func TestOfferObservationBatchAPI(t *testing.T) {
 	}
 
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/offers", nil))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/offers", nil, testOwnerID))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET /api/offers status=%d body=%s", rr.Code, rr.Body.String())
 	}
@@ -661,7 +790,7 @@ func TestPushOffersBackfillsAcceptDecisionOfferUUID(t *testing.T) {
 	// acceptance check ("the join must return one row") holds through the
 	// real HTTP surface.
 	rr = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/offers", nil))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/offers", nil, testOwnerID))
 	offerRows := decode[[]map[string]any](t, rr.Body.Bytes())
 	found := false
 	for _, o := range offerRows {
@@ -684,17 +813,25 @@ func TestPushOffersBackfillsAcceptDecisionOfferUUID(t *testing.T) {
 func TestWriteEndpointsCapBodySize(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 
+	// PUT /api/overrides/{uuid} names an offer this Account really holds:
+	// its ownership gate runs BEFORE the body is read at all (offers_api.go),
+	// so an unowned uuid would answer 404 and never reach the cap under test.
+	seedOffers(t, s, offerRecord("owned-1", true, 100, 10, "BOUGHT", i64(1000), 1, "Fire rune"))
+
 	for _, tc := range []struct{ method, path, validBody string }{
 		{http.MethodPost, "/api/offers", `[]`},
 		{http.MethodPost, "/api/offer-observations", `{}`},
-		{http.MethodPut, "/api/overrides/some-uuid", `{"override":null}`},
+		{http.MethodPut, "/api/overrides/owned-1", `{"override":null}`},
 		{http.MethodPost, "/api/decisions", `{}`},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			huge := append(bytes.Repeat([]byte(" "), maxRequestBody+1024), []byte(tc.validBody)...)
 			rr := httptest.NewRecorder()
-			req := httptest.NewRequest(tc.method, tc.path, newBodyReader(huge))
-			s.Handler().ServeHTTP(rr, req)
+			if tc.method == http.MethodPut {
+				rr = ownedCSRFRequest(t, s, tc.method, tc.path, huge, testOwnerID)
+			} else {
+				s.Handler().ServeHTTP(rr, httptest.NewRequest(tc.method, tc.path, newBodyReader(huge)))
+			}
 			if rr.Code != http.StatusRequestEntityTooLarge {
 				t.Errorf("status = %d, want 413 for a body over the cap", rr.Code)
 			}
@@ -850,8 +987,7 @@ func TestOverrides(t *testing.T) {
 
 	set := func(uuid string, body any) (int, map[string]any) {
 		b, _ := json.Marshal(body)
-		rr := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPut, "/api/overrides/"+uuid, newBodyReader(b)))
+		rr := ownedCSRFRequest(t, s, http.MethodPut, "/api/overrides/"+uuid, b, testOwnerID)
 		if rr.Code >= 300 {
 			return rr.Code, nil
 		}
@@ -883,10 +1019,13 @@ func TestOverrides(t *testing.T) {
 		t.Errorf("code = %d, want 422 for invalid override value", code)
 	}
 
-	// validation runs before existence check
+	// Ownership is resolved BEFORE the body is read, so an invalid override
+	// against a uuid this Account does not hold answers 404, not 422. The
+	// inverse order would tell a caller which uuids exist in somebody else's
+	// Portfolio by the status code alone -- see offers_api.go's doc comment.
 	code, _ = set("also-does-not-exist", map[string]any{"override": "bogus"})
-	if code != 422 {
-		t.Errorf("code = %d, want 422 (validation before existence)", code)
+	if code != 404 {
+		t.Errorf("code = %d, want 404 (ownership before body validation)", code)
 	}
 }
 

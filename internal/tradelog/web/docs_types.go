@@ -43,10 +43,35 @@ type SessionsResponseDoc struct {
 	Sessions []SessionDoc `json:"sessions" binding:"required"`
 }
 
-// LastBuyDoc documents GET /api/last-buy/{item_id}'s response.
+// LastBuyDoc documents GET /api/last-buy/{item_id}'s exact response: the
+// echoed item id and a nullable price, and nothing else.
 type LastBuyDoc struct {
-	ItemID       int64  `json:"item_id"`
-	LastBuyPrice *int64 `json:"last_buy_price"`
+	ItemID       int64  `json:"item_id" binding:"required"`
+	LastBuyPrice *int64 `json:"last_buy_price" binding:"required" extensions:"x-nullable"`
+}
+
+// OfferDoc documents one GET /api/offers row -- api.md step 03's Offer
+// type. Every field is required in the sense that matters on the wire: a
+// nullable column is PRESENT as null, never omitted. spent is the stored
+// observation (zero and null both meaningful), independent of price and
+// qty_filled; timestamps are Unix milliseconds under their owned-schema
+// `_ms` names. No ownership field appears: GET /api/me identifies whose
+// ledger this is.
+type OfferDoc struct {
+	UUID          string  `json:"uuid" binding:"required"`
+	ItemID        int64   `json:"item_id" binding:"required"`
+	ItemName      string  `json:"item_name" binding:"required"`
+	IsBuy         bool    `json:"is_buy" binding:"required"`
+	Price         int64   `json:"price" binding:"required"`
+	QtyFilled     int64   `json:"qty_filled" binding:"required"`
+	QtyTotal      int64   `json:"qty_total" binding:"required"`
+	Slot          *int64  `json:"slot" binding:"required" extensions:"x-nullable"`
+	State         string  `json:"state" binding:"required"`
+	CompletedAtMs *int64  `json:"completed_at_ms" binding:"required" extensions:"x-nullable"`
+	PostedAtMs    *int64  `json:"posted_at_ms" binding:"required" extensions:"x-nullable"`
+	ImportedAtMs  int64   `json:"imported_at_ms" binding:"required"`
+	Spent         *int64  `json:"spent" binding:"required" extensions:"x-nullable"`
+	Override      *string `json:"override" binding:"required" enums:"not_flip,force_flip" extensions:"x-nullable"`
 }
 
 // QuoteDoc documents GET /api/quote/{item_id}'s response.
@@ -153,15 +178,18 @@ type DecisionResultDoc struct {
 	Recorded bool `json:"recorded"`
 }
 
-// SetOverrideRequestDoc documents PUT /api/overrides/{uuid}'s request body.
+// SetOverrideRequestDoc documents PUT /api/overrides/{uuid}'s request body:
+// exactly one object with exactly one required field. Unknown fields --
+// including any attempt to name an owner -- are rejected, not ignored.
 type SetOverrideRequestDoc struct {
-	Override *string `json:"override" example:"not_flip"`
+	Override *string `json:"override" binding:"required" enums:"not_flip,force_flip" extensions:"x-nullable" example:"not_flip"`
 }
 
-// SetOverrideResultDoc documents PUT /api/overrides/{uuid}'s response.
+// SetOverrideResultDoc documents PUT /api/overrides/{uuid}'s exact response:
+// the target uuid and the accepted nullable override.
 type SetOverrideResultDoc struct {
-	UUID     string  `json:"uuid"`
-	Override *string `json:"override"`
+	UUID     string  `json:"uuid" binding:"required"`
+	Override *string `json:"override" binding:"required" enums:"not_flip,force_flip" extensions:"x-nullable"`
 }
 
 // MatchedLotDoc mirrors matching.MatchedLot's actual wire shape (its
