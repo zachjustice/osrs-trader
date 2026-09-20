@@ -356,7 +356,11 @@ func decodeOverrideBody(r *http.Request) (override *string, status int, detail s
 		return nil, status, detail
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return nil, http.StatusUnprocessableEntity, "Body must contain exactly one JSON object."
+		if err == nil {
+			return nil, http.StatusUnprocessableEntity, "Body must contain exactly one JSON object."
+		}
+		status, detail := decodeErrorResponse(err, "Body must contain exactly one JSON object.")
+		return nil, status, detail
 	}
 	if len(req.Override) == 0 {
 		return nil, http.StatusUnprocessableEntity, `Body must include "override".`

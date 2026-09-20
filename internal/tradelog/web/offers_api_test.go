@@ -713,6 +713,35 @@ func oversizedOverrideBody() []byte {
 	return b.Bytes()
 }
 
+// oversizedOverrideBodyTrailingWhitespace is a COMPLETE, otherwise valid
+// override object followed by enough trailing whitespace to exceed
+// maxOverrideBodyBytes. decodeOverrideBody's second Decode call -- the one
+// checking for a stray value after the object -- is what reads that
+// whitespace, so it is the one that must map http.MaxBytesError to 413
+// rather than folding it into the "trailing JSON value" 422.
+func oversizedOverrideBodyTrailingWhitespace() []byte {
+	var b bytes.Buffer
+	b.WriteString(`{"override":"not_flip"}`)
+	b.Write(bytes.Repeat([]byte(" "), maxOverrideBodyBytes+1024))
+	return b.Bytes()
+}
+
+// TestDecodeOverrideBodyTrailingWhitespaceOverCapIs413 unit-tests
+// decodeOverrideBody directly against the same http.MaxBytesReader-capped
+// body the handler installs, isolating the second Decode call (the
+// trailing-value check) from routing, ownership and rate-limit concerns.
+func TestDecodeOverrideBodyTrailingWhitespaceOverCapIs413(t *testing.T) {
+	body := oversizedOverrideBodyTrailingWhitespace()
+	req := httptest.NewRequest(http.MethodPut, "/api/overrides/x", bytes.NewReader(body))
+	rr := httptest.NewRecorder()
+	req.Body = http.MaxBytesReader(rr, req.Body, maxOverrideBodyBytes)
+
+	_, status, detail := decodeOverrideBody(req)
+	if status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413: %s", status, detail)
+	}
+}
+
 // TestOverrideBodyGrammarIsExact walks every way the one-field body can be
 // wrong. All of them are 422 against a target the caller genuinely owns --
 // which is the only situation in which body validation runs at all.
@@ -774,6 +803,20 @@ func TestOverrideRejectsQueryParametersAndOversizedBodies(t *testing.T) {
 	}
 	if row := rowByUUID(ledgerRows(t, a), "shared-1"); row["override"] != nil {
 		t.Errorf("a refused oversized body still wrote override = %#v", row["override"])
+	}
+
+	// A valid object followed by trailing whitespace that pushes the body
+	// past the cap must still be 413, not the 422 "trailing JSON value"
+	// grammar violation -- the cap, not the grammar, is why it's refused.
+	rr = a.putCSRF("/api/overrides/shared-1", oversizedOverrideBodyTrailingWhitespace())
+	if rr.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized trailing whitespace = %d, want 413: %s", rr.Code, rr.Body.String())
+	}
+	if got := decode[errorBody](t, rr.Body.Bytes()).Code; got != "payload_too_large" {
+		t.Errorf("code = %q, want payload_too_large", got)
+	}
+	if row := rowByUUID(ledgerRows(t, a), "shared-1"); row["override"] != nil {
+		t.Errorf("a refused oversized trailing whitespace still wrote override = %#v", row["override"])
 	}
 }
 
