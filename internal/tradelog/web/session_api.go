@@ -34,12 +34,7 @@ type sessionsResponse struct {
 // @Security     BrowserSession
 // @Router       /api/sessions [get]
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
-	if r.URL.RawQuery != "" {
-		writeError(w, http.StatusUnprocessableEntity, "GET /api/sessions accepts no query parameters")
-		return
-	}
-	if requestHasBody(r) {
-		writeError(w, http.StatusUnprocessableEntity, "GET /api/sessions accepts no request body")
+	if rejectQueryAndBody(w, r, "GET /api/sessions") {
 		return
 	}
 	u := principalFromContext(r.Context())
@@ -99,12 +94,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 // @Security     BrowserSession
 // @Router       /api/sessions/{id} [delete]
 func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
-	if r.URL.RawQuery != "" {
-		writeError(w, http.StatusUnprocessableEntity, "DELETE /api/sessions/{id} accepts no query parameters")
-		return
-	}
-	if requestHasBody(r) {
-		writeError(w, http.StatusUnprocessableEntity, "DELETE /api/sessions/{id} accepts no request body")
+	if rejectQueryAndBody(w, r, "DELETE /api/sessions/{id}") {
 		return
 	}
 	u := principalFromContext(r.Context())

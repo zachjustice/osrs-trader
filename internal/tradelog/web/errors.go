@@ -69,6 +69,28 @@ func writeErrorCode(w http.ResponseWriter, status int, code, detail string) {
 	writeJSON(w, status, errorBody{Detail: detail, Code: code})
 }
 
+// rejectQueryAndBody answers the request and reports true when a route that
+// takes neither a query string nor a body was given one. api.md's common
+// rule is that unlisted query parameters are not supported, and several
+// routes here have no body grammar at all, so the same two checks open every
+// such handler; route is the caller's own "METHOD /path" spelling, for a
+// message that names what the client actually called.
+//
+// It deliberately runs AFTER a personal route has authenticated its caller:
+// an unauthenticated request must get the same 401 whatever it put in its
+// query string.
+func rejectQueryAndBody(w http.ResponseWriter, r *http.Request, route string) bool {
+	if r.URL.RawQuery != "" {
+		writeError(w, http.StatusUnprocessableEntity, route+" accepts no query parameters")
+		return true
+	}
+	if requestHasBody(r) {
+		writeError(w, http.StatusUnprocessableEntity, route+" accepts no request body")
+		return true
+	}
+	return false
+}
+
 // bodyTooLarge reports whether err is the sentinel http.MaxBytesReader
 // returns once limitBody's cap is exceeded, so a handler can answer 413
 // instead of folding an oversized body into its own 422 "malformed JSON"

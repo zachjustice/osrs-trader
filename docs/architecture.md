@@ -141,7 +141,7 @@ the latter two routes on the same Principal and durable-session lifecycle:
 pending Accounts may inspect only their active session metadata and revoke
 one by opaque id, with owner scoping inside `internal/journal`. Each
 registered route carries an explicit `RoutePolicy` (`Public`, `Browser`,
-`VerifiedBrowser`, `VerifiedDeferred`, `Plugin`, `Admin`,
+`VerifiedBrowser`, `VerifiedBrowserDeferred`, `Plugin`, `Admin`,
 `VerifiedUnavailable`); `register()` panics on the zero value, so an
 unclassified route fails the moment any test constructs a `Server`.
 `SecureHandler()` -- the entry point `cmd/flip/web.go` binds to a real
@@ -171,13 +171,13 @@ Writes additionally take the shared gorilla/csrf protection (composed
 innermost, so eligibility is checked before the token), a 4 KiB body cap,
 and the shared 30/minute/Account mutation limiter.
 
-`VerifiedDeferred`, `Plugin`, and `Admin` remain unconditionally denied,
+`VerifiedBrowserDeferred`, `Plugin`, and `Admin` remain unconditionally denied,
 unchanged from T1: each is owned by a later slice (issue #32 for the
 derived-history reads -- `GET /api/flips`, `GET /api/timeseries`,
 `GET /api/top-items` -- whose handlers still read through `Config.UserID`,
 issue #6 for a Plugin bearer verifier, issue #33 for administrator/Swagger
 access) that ports or writes the handler a real check would newly expose.
-`VerifiedDeferred` exists for exactly that reason: once `VerifiedBrowser`
+`VerifiedBrowserDeferred` exists for exactly that reason: once `VerifiedBrowser`
 became a real check it admitted every route carrying it, so the three
 not-yet-ported reads needed a policy of their own rather than a shared one
 that would have exposed them. Nothing reopens a denial with a flag, header,
