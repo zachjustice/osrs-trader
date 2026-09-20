@@ -18,6 +18,8 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
+type sessionLoadedContextKey struct{}
+
 // sessionLoadMiddleware loads the presented Browser session (if any) into
 // the request context before the policy check runs, so
 // authenticateBrowser -- called both by policy.go's switch and by the
@@ -41,8 +43,14 @@ func (s *Server) sessionLoadMiddleware(next http.Handler) http.Handler {
 			writeError(w, http.StatusInternalServerError, "could not load session")
 			return
 		}
+		ctx = context.WithValue(ctx, sessionLoadedContextKey{}, true)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func sessionLoaded(ctx context.Context) bool {
+	loaded, _ := ctx.Value(sessionLoadedContextKey{}).(bool)
+	return loaded
 }
 
 // authenticateBrowser resolves ctx's loaded session (see

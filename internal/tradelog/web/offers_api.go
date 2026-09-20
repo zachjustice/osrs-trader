@@ -126,6 +126,7 @@ func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
 			ImportedAtMs: o.ImportedAtMs, Spent: o.Spent, Override: override,
 		})
 	}
+	s.refreshLedgerSession(r, w)
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -174,6 +175,7 @@ func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not read the last buy price")
 		return
 	}
+	s.refreshLedgerSession(r, w)
 	writeJSON(w, http.StatusOK, lastBuyResponse{ItemID: itemID, LastBuyPrice: price})
 }
 
@@ -330,6 +332,7 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not update the override")
 		return
 	}
+	s.refreshLedgerSession(r, w)
 	writeJSON(w, http.StatusOK, setOverrideResponse{UUID: uuid, Override: override})
 }
 
@@ -376,6 +379,18 @@ func decodeOverrideBody(r *http.Request) (override *string, status int, detail s
 }
 
 // -- shared helpers -----------------------------------------------------------
+
+// refreshLedgerSession advances a real Browser session's idle deadline before
+// a successful ledger response. Raw Handler tests inject a Principal without
+// sessionLoadMiddleware; they exercise handler behavior, not session lifecycle.
+func (s *Server) refreshLedgerSession(r *http.Request, w http.ResponseWriter) {
+	if !sessionLoaded(r.Context()) {
+		return
+	}
+	if err := s.commitSession(r.Context(), w); err != nil {
+		s.logger.Printf("flip web: refresh session before ledger response: %v", err)
+	}
+}
 
 // ownedJournal is the one place these handlers obtain a repository. It
 // answers the request itself on failure -- 401 when nothing authorized the
