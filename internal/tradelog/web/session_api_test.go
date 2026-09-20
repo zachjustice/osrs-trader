@@ -1,6 +1,7 @@
 package web
 
 import (
+	"crypto/tls"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -330,6 +331,60 @@ func TestSessionMutationRateLimitIsSharedAcrossAccountSessions(t *testing.T) {
 		map[string]string{"X-CSRF-Token": tokens[0]})
 	if rr.Code != http.StatusTooManyRequests || rr.Header().Get("Retry-After") == "" {
 		t.Fatalf("31st shared mutation = %d Retry-After=%q, want 429 with header: %s", rr.Code, rr.Header().Get("Retry-After"), rr.Body.String())
+	}
+}
+
+// TestSessionListSurvivesConcurrentRevocationOfItsOwnSession reproduces the
+// race PR #68's review (discussion_r4057383310) identified: a session
+// revoked (e.g. from another tab) after sessionLoadMiddleware has already
+// loaded it for this request, but before the handler's own commitSession
+// idle-timeout refresh runs, makes journal.Sessions.Commit return
+// ErrSessionRevoked. handleMe treats that as harmless (see its comment);
+// handleSessions must now do the same rather than 500 an already-authorized
+// read. The revoke is spliced into the pipeline at the exact point a
+// concurrent request would land it, rather than raced with goroutines,
+// so the test is deterministic.
+func TestSessionListSurvivesConcurrentRevocationOfItsOwnSession(t *testing.T) {
+	s := secureTestServer(t)
+	userID := auth.UserID("62626262-6262-4626-8626-626262626262")
+	seedCredential(t, s.journalPath, userID, "race-sessions@example.com", authTestPassword, "active", true)
+	c := newAuthClient(t, s)
+	c.postCSRF("/api/auth/login", loginBody("race-sessions@example.com", authTestPassword))
+	cookie, ok := c.sessionCookie()
+	if !ok {
+		t.Fatal("no session cookie after login")
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	req.Host = "example.com"
+	req.TLS = &tls.ConnectionState{}
+	req.AddCookie(&http.Cookie{Name: cookie.Name, Value: cookie.Value})
+
+	// Mirrors policy.go's PolicyBrowser case (authenticateBrowser +
+	// withPrincipal) so the spliced chain matches production, with the
+	// revoke landed exactly between sessionLoadMiddleware's Load and this
+	// request's own commitSession call.
+	revoked := false
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !revoked {
+			db := openJournalFile(t, s.journalPath)
+			if _, err := db.Exec(`UPDATE browser_sessions SET revoked_at_ms = 1`); err != nil {
+				t.Fatal(err)
+			}
+			revoked = true
+		}
+		principal, err := s.authenticateBrowser(r.Context())
+		if err != nil || principal == nil {
+			t.Fatalf("authenticateBrowser after revoke race = %v, %v", principal, err)
+		}
+		s.handleSessions(w, r.WithContext(withPrincipal(r.Context(), principal)))
+	})
+
+	rr := httptest.NewRecorder()
+	s.sessionLoadMiddleware(inner).ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/sessions racing its own revocation = %d, want 200: %s", rr.Code, rr.Body.String())
 	}
 }
 

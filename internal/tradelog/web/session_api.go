@@ -52,9 +52,12 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	// read refreshes the current Browser session before returning its freshly
 	// persisted timestamps in the list.
 	if err := s.commitSession(r.Context(), w); err != nil {
+		// Mirrors handleMe's handling of this exact race (see its comment
+		// and journal.Sessions.Commit's doc comment): a benign concurrent
+		// revocation of THIS session losing the idle-refresh race must not
+		// fail an already-authorized read. The next request re-authenticates
+		// from scratch and will correctly see the revocation.
 		s.logger.Printf("flip web: refresh session before listing: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not list sessions")
-		return
 	}
 	j, err := s.rawJournal()
 	if err != nil {
