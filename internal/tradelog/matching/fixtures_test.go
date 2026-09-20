@@ -7,7 +7,25 @@ import (
 	"reflect"
 	"sort"
 	"testing"
+	"time"
+
+	_ "time/tzdata"
 )
+
+// TestMain pins time.Local to the timezone the fixture golden values were
+// generated against. BuildTimeseries buckets by local day (intentionally --
+// see its doc comment), so the frozen "date" values in
+// testdata/matching_scenarios.json are only reproducible under that specific
+// offset. Without pinning it here, the fixtures pass or fail depending on
+// the machine's or CI runner's system timezone rather than on behavior.
+func TestMain(m *testing.M) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		panic(err)
+	}
+	time.Local = loc
+	os.Exit(m.Run())
+}
 
 // fixtureScenario mirrors one entry of testdata/matching_scenarios.json.
 // Offers unmarshal straight into []OfferRow since OfferRow's json tags
