@@ -113,6 +113,11 @@ const docTemplate = `{
         },
         "/api/auth/logout": {
             "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
                 "description": "Browser, requires X-CSRF-Token. No query or body. Revokes the durable session and expires the cookie atomically.",
                 "tags": [
                     "auth"
@@ -270,6 +275,11 @@ const docTemplate = `{
         },
         "/api/me": {
             "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
                 "description": "Browser (pending Accounts included). No query or body.",
                 "produces": [
                     "application/json"

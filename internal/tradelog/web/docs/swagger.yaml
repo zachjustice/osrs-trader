@@ -567,6 +567,8 @@ paths:
           description: Too Many Requests
           schema:
             $ref: '#/definitions/web.errorBody'
+      security:
+      - BrowserSession: []
       summary: Log out the current Browser session
       tags:
       - auth
@@ -674,6 +676,8 @@ paths:
           description: Unprocessable Entity
           schema:
             $ref: '#/definitions/web.errorBody'
+      security:
+      - BrowserSession: []
       summary: Inspect the current authenticated identity
       tags:
       - auth
