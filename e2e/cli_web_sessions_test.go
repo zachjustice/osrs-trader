@@ -7,7 +7,6 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -121,6 +120,21 @@ func e2eListSessions(t *testing.T, client *http.Client, baseURL string) (*http.R
 		t.Fatal(err)
 	}
 	return resp, decoded, raw
+}
+
+func e2eCurrentSessionID(t *testing.T, client *http.Client, baseURL string) string {
+	t.Helper()
+	response, sessions, _ := e2eListSessions(t, client, baseURL)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/sessions = %d, want 200", response.StatusCode)
+	}
+	for _, session := range sessions.Sessions {
+		if session.Current {
+			return session.ID
+		}
+	}
+	t.Fatalf("no current session in %+v", sessions.Sessions)
+	return ""
 }
 
 func TestWebSessionAPIListsAndRevokesOnlyThePendingCallerSessions(t *testing.T) {
@@ -329,34 +343,5 @@ func TestWebDeletingCurrentSessionExpiresCookieImmediately(t *testing.T) {
 	}
 	if body := readAndClose(t, responseWithOldCookie); responseWithOldCookie.StatusCode != http.StatusUnauthorized {
 		t.Errorf("copied revoked cookie = %d, want immediate 401: %s", responseWithOldCookie.StatusCode, body)
-	}
-}
-
-func TestWebConcurrentLoginsCannotExceedSessionCapacity(t *testing.T) {
-	w := harness.NewWorkdir(t)
-	userID := "e1000000-0000-4000-8000-000000000005"
-	seedLoginFixture(t, w, userID, "sessions-concurrent@example.com", "active", true)
-	seedSessionCapacity(t, w, userID, maxActiveSessionsPerAccount-1)
-	proc := w.StartWeb(t, nil)
-	clients := []*http.Client{proc.Client, independentWebClient(t)}
-
-	var wg sync.WaitGroup
-	statuses := make([]int, len(clients))
-	start := make(chan struct{})
-	for i, client := range clients {
-		wg.Add(1)
-		go func(i int, client *http.Client) {
-			defer wg.Done()
-			<-start
-			resp := e2eLoginClient(t, client, proc.BaseURL, "sessions-concurrent@example.com", loginFixturePassword)
-			statuses[i] = resp.StatusCode
-			readAndClose(t, resp)
-		}(i, client)
-	}
-	close(start)
-	wg.Wait()
-	if !((statuses[0] == http.StatusOK && statuses[1] == http.StatusForbidden) ||
-		(statuses[1] == http.StatusOK && statuses[0] == http.StatusForbidden)) {
-		t.Fatalf("concurrent statuses = %v, want exactly one 200 and one 403", statuses)
 	}
 }

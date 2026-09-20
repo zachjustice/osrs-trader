@@ -54,7 +54,6 @@ type Sessions struct {
 // encoded library data, network address, or raw user agent.
 type BrowserSession struct {
 	ID           string
-	Label        string
 	CreatedAtMs  int64
 	LastSeenAtMs *int64
 	ExpiresAtMs  int64
@@ -119,8 +118,8 @@ func (s *Sessions) HasCapacity(ctx context.Context, userID auth.UserID, nowMs in
 // never leaves this repository; exactly the row authenticated by the caller
 // is marked Current when it remains active.
 func (s *Sessions) ListActive(ctx context.Context, userID auth.UserID, currentTokenHash string, nowMs int64) ([]BrowserSession, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT session_id, user_agent_label,
-		created_at_ms, last_seen_at_ms, expires_at_ms, token_hash = ?
+	rows, err := s.db.QueryContext(ctx, `SELECT session_id, created_at_ms,
+		last_seen_at_ms, expires_at_ms, token_hash = ?
 		FROM browser_sessions
 		WHERE user_id = ? AND revoked_at_ms IS NULL AND expires_at_ms > ?
 		ORDER BY created_at_ms DESC, session_id`, currentTokenHash, string(userID), nowMs)
@@ -133,7 +132,7 @@ func (s *Sessions) ListActive(ctx context.Context, userID auth.UserID, currentTo
 	for rows.Next() {
 		var session BrowserSession
 		var lastSeenAtMs int64
-		if err := rows.Scan(&session.ID, &session.Label, &session.CreatedAtMs, &lastSeenAtMs, &session.ExpiresAtMs, &session.Current); err != nil {
+		if err := rows.Scan(&session.ID, &session.CreatedAtMs, &lastSeenAtMs, &session.ExpiresAtMs, &session.Current); err != nil {
 			return nil, fmt.Errorf("journal: list active sessions: %w", err)
 		}
 		session.LastSeenAtMs = &lastSeenAtMs

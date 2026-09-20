@@ -393,8 +393,8 @@ func TestSessionListActiveReturnsOnlyTheOwnersLiveSessionsAndMarksCurrent(t *tes
 	if current == nil {
 		t.Fatalf("no current session in %+v", got)
 	}
-	if current.Label != "Browser" || current.CreatedAtMs != 100 || current.LastSeenAtMs == nil || *current.LastSeenAtMs != 100 || current.ExpiresAtMs != 1_000 {
-		t.Errorf("current session metadata = %+v, want Browser/100/100/1000", current)
+	if current.CreatedAtMs != 100 || current.LastSeenAtMs == nil || *current.LastSeenAtMs != 100 || current.ExpiresAtMs != 1_000 {
+		t.Errorf("current session metadata = %+v, want 100/100/1000", current)
 	}
 	if got[0].ID == "" || got[1].ID == "" || got[0].ID == got[1].ID {
 		t.Errorf("session ids must be distinct nonempty opaque values: %+v", got)

@@ -195,3 +195,40 @@ func TestSecureHandlerSetsNoStoreAndVaryOnSensitiveResponses(t *testing.T) {
 		t.Errorf("GET /api/tax-config Cache-Control = %q, want unset (not personal/auth)", got)
 	}
 }
+
+func TestSecureHandlerSetsSensitiveHeadersBeforeOriginAndSessionLoading(t *testing.T) {
+	t.Run("origin rejection", func(t *testing.T) {
+		s := secureTestServer(t)
+		req := secureRequest(http.MethodGet, "/api/sessions")
+		req.Host = "attacker.example.com"
+		rr := httptest.NewRecorder()
+		s.SecureHandler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400: %s", rr.Code, rr.Body.String())
+		}
+		assertSensitiveResponseHeaders(t, rr)
+	})
+
+	t.Run("session load failure", func(t *testing.T) {
+		s := secureTestServer(t)
+		s.journalPath = t.TempDir() // a directory cannot be opened as journal.db
+		req := secureRequest(http.MethodGet, "/api/sessions")
+		req.AddCookie(&http.Cookie{Name: browserSessionCookieName, Value: "presented-token"})
+		rr := httptest.NewRecorder()
+		s.SecureHandler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500: %s", rr.Code, rr.Body.String())
+		}
+		assertSensitiveResponseHeaders(t, rr)
+	})
+}
+
+func assertSensitiveResponseHeaders(t *testing.T, rr *httptest.ResponseRecorder) {
+	t.Helper()
+	if got := rr.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want %q", got, "no-store")
+	}
+	if got := rr.Header().Get("Vary"); got != "Cookie, Authorization" {
+		t.Errorf("Vary = %q, want %q", got, "Cookie, Authorization")
+	}
+}

@@ -146,10 +146,31 @@ func (s *Server) register(pattern string, policy RoutePolicy, handler http.Handl
 // SecureHandler returns the http.Handler a real deployment binds to a
 // listener: s.Handler() (the raw mux) wrapped with the policy check, the
 // canonical-origin/forwarded-header guard, and the shared response headers.
+// The response-header wrapper is outermost so even an origin or session-load
+// failure on a personal route cannot accidentally become cacheable.
 // cmd/flip/web.go is the only production caller; tests use it directly to
 // pin denial without spinning up a TCP listener.
 func (s *Server) SecureHandler() http.Handler {
-	return s.canonicalOriginMiddleware(s.sessionLoadMiddleware(s.policyMiddleware(s.Handler())))
+	return s.securityResponseHeadersMiddleware(
+		s.canonicalOriginMiddleware(s.sessionLoadMiddleware(s.policyMiddleware(s.Handler()))),
+	)
+}
+
+// securityResponseHeadersMiddleware classifies the route without dispatching
+// it and applies the credential-varying response headers before any inner
+// middleware can reject the request. policyMiddleware deliberately repeats
+// this at the authorization boundary: keeping that local assertion means a
+// future change to the wrapper stack cannot silently weaken its contract.
+func (s *Server) securityResponseHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, pattern := s.mux.Handler(r)
+		policy, known := s.policies[pattern]
+		if !known {
+			policy = policyUnset
+		}
+		applySecurityResponseHeaders(w, policy != PolicyPublic || isAuthPath(r.URL.Path))
+		next.ServeHTTP(w, r)
+	})
 }
 
 // policyMiddleware looks up which pattern s.mux would have dispatched to
