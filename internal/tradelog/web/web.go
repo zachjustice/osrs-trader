@@ -11,7 +11,8 @@
 // Browser caller. Every other handler below stays compiled, registered, and
 // directly tested through the raw s.Handler() (no policy layer) that this
 // package's own test suite has always used -- what a later step adds is the
-// principal a VerifiedDeferred/Plugin/Admin policy needs to check against,
+// principal a VerifiedBrowserDeferred/Plugin/Admin policy needs to check
+// against,
 // plus the handler rewrite that binds it to the caller instead of
 // Config.UserID. See policy.go's package doc comment for the full argument,
 // and docs/architecture.md for how this replaced the previous blanket
@@ -423,10 +424,10 @@ func (s *Server) routes() {
 
 	// The derived-history reads stay denied: their handlers still read
 	// through Config.UserID, and issue #32 (T5) is the slice that ports them
-	// to the caller's Principal -- see PolicyVerifiedDeferred in policy.go.
-	s.register("GET /api/flips", PolicyVerifiedDeferred, s.handleFlips)
-	s.register("GET /api/timeseries", PolicyVerifiedDeferred, s.handleTimeseries)
-	s.register("GET /api/top-items", PolicyVerifiedDeferred, s.handleTopItems)
+	// to the caller's Principal -- see PolicyVerifiedBrowserDeferred in policy.go.
+	s.register("GET /api/flips", PolicyVerifiedBrowserDeferred, s.handleFlips)
+	s.register("GET /api/timeseries", PolicyVerifiedBrowserDeferred, s.handleTimeseries)
+	s.register("GET /api/top-items", PolicyVerifiedBrowserDeferred, s.handleTopItems)
 
 	// PolicyVerifiedUnavailable: a verified Browser caller (or, once issue #6
 	// lands, a scoped Plugin bearer caller) is answered by a safe 503, never

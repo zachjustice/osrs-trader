@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -213,7 +214,8 @@ const browserSessionRegenerateHint = "add `// @Security BrowserSession` above th
 // plus a verified active Account -- an additional constraint on the same
 // credential, spelled out in each operation's @Description rather than as a
 // second Swagger 2.0 scheme, which cannot express it). The policies that
-// still deny unconditionally -- VerifiedDeferred, Plugin, Admin -- have no
+// still deny unconditionally -- VerifiedBrowserDeferred, Plugin, Admin --
+// have no
 // securityDefinition in this build, because no verifier accepts their
 // credentials yet (issues #32, #6, #33), and must therefore document none:
 // the spec must never promise a credential the registry does not check.
@@ -290,5 +292,45 @@ func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
 	slices.Sort(undocumented)
 	if want := []string{"GET /"}; !slices.Equal(undocumented, want) {
 		t.Errorf("cookie-authenticated routes absent from swagger.json = %v, want exactly %v; %s", undocumented, want, browserSessionRegenerateHint)
+	}
+}
+
+// TestOfferDocMirrorsTheServedOfferShape closes the one gap the generated
+// spec cannot close by itself. docs_types.go's types exist to be reflected
+// on by swag, and OfferDoc mirrors offerJSON -- the struct GET /api/offers
+// actually serializes -- field for field. Nothing but this test connects
+// them, so a field added, renamed or retyped on one side would leave the
+// published contract quietly describing a response the server no longer
+// sends.
+//
+// It compares json tags in ORDER: the two are meant to be read side by
+// side, and a reviewer checking that they agree should not have to sort
+// them mentally first.
+func TestOfferDocMirrorsTheServedOfferShape(t *testing.T) {
+	jsonTags := func(v any) []string {
+		typ := reflect.TypeOf(v)
+		tags := make([]string, 0, typ.NumField())
+		for i := 0; i < typ.NumField(); i++ {
+			name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+			tags = append(tags, name)
+		}
+		return tags
+	}
+	served, documented := jsonTags(offerJSON{}), jsonTags(OfferDoc{})
+	if !slices.Equal(served, documented) {
+		t.Errorf("OfferDoc fields = %v, but GET /api/offers serializes %v;\n"+
+			"the documentation type must mirror offerJSON exactly, then regenerate with go generate ./cmd/flip",
+			documented, served)
+	}
+
+	// The wire shape is closed: an omitempty on a nullable field would make
+	// it disappear from a response instead of appearing as null, which
+	// api.md forbids ("nullable fields are present as null").
+	offerType := reflect.TypeOf(offerJSON{})
+	for i := 0; i < offerType.NumField(); i++ {
+		field := offerType.Field(i)
+		if strings.Contains(field.Tag.Get("json"), ",omitempty") {
+			t.Errorf("offerJSON.%s is omitempty; every Offer field must be present, null included", field.Name)
+		}
 	}
 }

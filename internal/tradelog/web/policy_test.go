@@ -60,9 +60,9 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /api/last-buy/{item_id}":  PolicyVerifiedBrowser,
 		"GET /api/offers":              PolicyVerifiedBrowser,
 		"PUT /api/overrides/{uuid}":    PolicyVerifiedBrowser,
-		"GET /api/flips":               PolicyVerifiedDeferred,
-		"GET /api/timeseries":          PolicyVerifiedDeferred,
-		"GET /api/top-items":           PolicyVerifiedDeferred,
+		"GET /api/flips":               PolicyVerifiedBrowserDeferred,
+		"GET /api/timeseries":          PolicyVerifiedBrowserDeferred,
+		"GET /api/top-items":           PolicyVerifiedBrowserDeferred,
 		"GET /api/quote/{item_id}":     PolicyVerifiedUnavailable,
 		"POST /api/decisions":          PolicyVerifiedUnavailable,
 		"POST /api/recommendations":    PolicyVerifiedUnavailable,
@@ -107,7 +107,8 @@ func TestSecureHandlerAllowsPublicRoutes(t *testing.T) {
 // presenting NO credentials at all. Routes whose policy now has a real
 // check (Browser, VerifiedBrowser) reach it and are refused 401 because
 // there is no session; routes whose policy still denies unconditionally
-// (VerifiedDeferred, Plugin, Admin) are refused the same way without one.
+// (VerifiedBrowserDeferred, Plugin, Admin) are refused the same way
+// without one.
 // Both must look identical from outside, which is what this asserts.
 func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
 	s := secureTestServer(t)

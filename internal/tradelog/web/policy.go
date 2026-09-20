@@ -29,10 +29,10 @@ package web
 // Issue #31 (T4) makes PolicyVerifiedBrowser real for the owned Offer
 // ledger (GET /api/offers, GET /api/last-buy/{item_id},
 // PUT /api/overrides/{uuid}), whose handlers now read and write through the
-// CALLER's Principal (offers_api.go). PolicyVerifiedDeferred, PolicyPlugin
-// and PolicyAdmin remain exactly as T1 left them (unconditional denial):
-// each is owned by a later slice that ports or writes the handler a real
-// check would newly expose (see their switch case's own comment).
+// CALLER's Principal (offers_api.go). PolicyVerifiedBrowserDeferred,
+// PolicyPlugin and PolicyAdmin remain exactly as T1 left them (unconditional
+// denial): each is owned by a later slice that ports or writes the handler a
+// real check would newly expose (see their switch case's own comment).
 import (
 	"fmt"
 	"net/http"
@@ -43,8 +43,8 @@ import (
 
 // RoutePolicy is who may reach a route. The zero value (policyUnset) is
 // deliberately invalid -- every call to register() must name one of the
-// five below explicitly, matching the acceptance criterion that one
-// centralized registry requires an explicit policy for every route.
+// named policies below explicitly, matching the acceptance criterion that
+// one centralized registry requires an explicit policy for every route.
 type RoutePolicy int
 
 const (
@@ -77,11 +77,12 @@ const (
 	// PUT /api/overrides/{uuid}.
 	PolicyVerifiedBrowser
 
-	// PolicyVerifiedDeferred is the interim policy for personal routes whose
-	// TARGET policy is Verified Browser but whose handler still reads through
-	// this Server's single configured Config.UserID rather than the caller's
-	// Principal: GET /api/flips, GET /api/timeseries and GET /api/top-items,
-	// the derived-history reads owned by issue #32 (T5).
+	// PolicyVerifiedBrowserDeferred is PolicyVerifiedBrowser, deferred: the
+	// interim policy for personal routes whose TARGET policy is Verified
+	// Browser but whose handler still reads through this Server's single
+	// configured Config.UserID rather than the caller's Principal --
+	// GET /api/flips, GET /api/timeseries and GET /api/top-items, the
+	// derived-history reads owned by issue #32 (T5).
 	//
 	// It exists because issue #31 made PolicyVerifiedBrowser a REAL check,
 	// and a real check admits every route carrying that policy. Leaving these
@@ -91,7 +92,7 @@ const (
 	// issue #28 left them, is what keeps "one slice lifts one denial by
 	// adding the check it needs" true in both directions. Issue #32 deletes
 	// this constant by moving its three routes onto PolicyVerifiedBrowser.
-	PolicyVerifiedDeferred
+	PolicyVerifiedBrowserDeferred
 
 	// PolicyPlugin requires a bearer access token with the route's scope
 	// (RuneLite plugin, step 05). Denied unconditionally: no token verifier
@@ -146,8 +147,8 @@ func (p RoutePolicy) String() string {
 		return "Browser"
 	case PolicyVerifiedBrowser:
 		return "VerifiedBrowser"
-	case PolicyVerifiedDeferred:
-		return "VerifiedDeferred"
+	case PolicyVerifiedBrowserDeferred:
+		return "VerifiedBrowserDeferred"
 	case PolicyPlugin:
 		return "Plugin"
 	case PolicyAdmin:
@@ -264,9 +265,9 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 			// precomputed safe-503 responder instead of this pattern's
 			// registered mux handler.
 			s.dispatchUnavailable(pattern, w, r)
-		case PolicyVerifiedDeferred, PolicyPlugin, PolicyAdmin:
+		case PolicyVerifiedBrowserDeferred, PolicyPlugin, PolicyAdmin:
 			// Verified-Account authorization for the derived-history reads
-			// (PolicyVerifiedDeferred), any Plugin bearer token
+			// (PolicyVerifiedBrowserDeferred), any Plugin bearer token
 			// (PolicyPlugin), and administrator access (PolicyAdmin) are
 			// each owned by a later slice (issue #32/T5, issue #6/step 05,
 			// and issue #33/T6 respectively) that ports or writes the

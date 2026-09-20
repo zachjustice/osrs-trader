@@ -15,10 +15,13 @@ package web
 //
 // Two orderings in this file are contract, not style:
 //
-//   - Authentication precedes personal-resource parsing. The policy layer
-//     runs before any handler, and each handler checks its Principal before
-//     it looks at a path parameter. So a caller with no session learns
-//     nothing about whether an item id or Offer UUID exists.
+//   - Authentication precedes ALL request parsing. The policy layer runs
+//     before any handler, and each handler below resolves its Principal
+//     (ownedJournal) as its very first statement -- ahead of the query
+//     string, the body, and any path parameter. So a caller with no session
+//     gets the same 401 whatever it sent, and learns nothing about whether an
+//     item id or Offer UUID exists. This matters for the raw, policy-free
+//     Handler() too, where no middleware would answer first.
 //
 //   - For the override write, the target is resolved in the CALLER's
 //     Portfolio before the body is read at all. A UUID this Account does not
@@ -87,16 +90,11 @@ type offerJSON struct {
 // @Failure      500  {object}  errorBody
 // @Router       /api/offers [get]
 func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
-	if r.URL.RawQuery != "" {
-		writeError(w, http.StatusUnprocessableEntity, "GET /api/offers accepts no query parameters")
-		return
-	}
-	if requestHasBody(r) {
-		writeError(w, http.StatusUnprocessableEntity, "GET /api/offers accepts no request body")
-		return
-	}
 	j, ok := s.ownedJournal(w, r, "could not read offers")
 	if !ok {
+		return
+	}
+	if rejectQueryAndBody(w, r, "GET /api/offers") {
 		return
 	}
 
@@ -151,16 +149,11 @@ type lastBuyResponse struct {
 // @Failure      500      {object}  errorBody
 // @Router       /api/last-buy/{item_id} [get]
 func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
-	if r.URL.RawQuery != "" {
-		writeError(w, http.StatusUnprocessableEntity, "GET /api/last-buy/{item_id} accepts no query parameters")
-		return
-	}
-	if requestHasBody(r) {
-		writeError(w, http.StatusUnprocessableEntity, "GET /api/last-buy/{item_id} accepts no request body")
-		return
-	}
 	j, ok := s.ownedJournal(w, r, "could not read the last buy price")
 	if !ok {
+		return
+	}
+	if rejectQueryAndBody(w, r, "GET /api/last-buy/{item_id}") {
 		return
 	}
 	// Parsed only after the caller is known to be authorized: an
@@ -208,11 +201,14 @@ type setOverrideResponse struct {
 	Override *string `json:"override"`
 }
 
-// maxOverrideBodyBytes is independent of and far smaller than
-// maxRequestBody: a legitimate override body is one short object, so a
-// generous-but-small cap keeps an oversized one from reaching decode at
-// all. Over it, the 413 comes from decodeErrorResponse, not folded into a
-// 422 "malformed JSON".
+// maxOverrideBodyBytes is a per-route cap far smaller than the package-wide
+// maxRequestBody (8 MiB), exactly like maxLoginBodyBytes in auth.go and for
+// the same reason: maxRequestBody is sized for the largest legitimate body
+// this package accepts, one POST /api/offers batch, and applying it to a
+// route whose entire grammar is one short object would let an oversized body
+// reach decode for no reason. A route with a small fixed body gets a small
+// fixed cap. Over it, the 413 comes from decodeErrorResponse, never folded
+// into a 422 "malformed JSON".
 const maxOverrideBodyBytes = 4 << 10
 
 // @Summary      Set or clear a flip-classification override on the caller's offer
@@ -234,12 +230,13 @@ const maxOverrideBodyBytes = 4 << 10
 // @Failure      500   {object}  errorBody
 // @Router       /api/overrides/{uuid} [put]
 func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
-	if r.URL.RawQuery != "" {
-		writeError(w, http.StatusUnprocessableEntity, "PUT /api/overrides/{uuid} accepts no query parameters")
-		return
-	}
 	j, ok := s.ownedJournal(w, r, "could not update the override")
 	if !ok {
+		return
+	}
+	if r.URL.RawQuery != "" {
+		writeError(w, http.StatusUnprocessableEntity,
+			"PUT /api/overrides/{uuid} accepts no query parameters")
 		return
 	}
 	// The shared authenticated-Account mutation limiter, keyed by the
@@ -250,11 +247,12 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// api.md requires a nonempty UUID path, and net/http's {uuid} wildcard
+	// is what enforces it: the pattern does not match an empty path segment,
+	// so "/api/overrides/" never reaches this handler at all. There is
+	// deliberately no empty-string branch here -- it would be unreachable,
+	// and therefore untestable, code.
 	uuid := r.PathValue("uuid")
-	if uuid == "" {
-		writeError(w, http.StatusUnprocessableEntity, "An offer uuid is required")
-		return
-	}
 	// The ownership gate, ahead of every byte of the body: see this file's
 	// doc comment on why the order is part of the contract.
 	owned, err := j.Offers().OfferExists(uuid)
@@ -268,7 +266,8 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	override, status, detail := decodeOverrideBody(w, r)
+	r.Body = http.MaxBytesReader(w, r.Body, maxOverrideBodyBytes)
+	override, status, detail := decodeOverrideBody(r)
 	if status != 0 {
 		writeError(w, status, detail)
 		return
@@ -282,16 +281,18 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, setOverrideResponse{UUID: uuid, Override: override})
 }
 
-// decodeOverrideBody reads and validates the one-field override body,
-// returning either the accepted value (status 0) or the status/detail to
-// answer with. It is deliberately total about the body grammar: a missing
-// field, an unknown field, a non-string value, a string outside
-// journal.ValidOverrides, and a second JSON value after the object are each
-// a distinct 422, and an oversized body is a 413.
-func decodeOverrideBody(w http.ResponseWriter, r *http.Request) (override *string, status int, detail string) {
+// decodeOverrideBody reads and validates the one-field override body from an
+// ALREADY-CAPPED r.Body (the handler installs the cap, so this function
+// needs no ResponseWriter). status 0 means the body was accepted, and the
+// returned override is then the value to store -- nil for an explicit null,
+// which clears it. A nonzero status is the refusal to answer with.
+//
+// It is deliberately total about the body grammar: a missing field, an
+// unknown field, a non-string value, a string outside journal.ValidOverrides,
+// and a second JSON value after the object are each a distinct 422, and a
+// body over the cap is a 413.
+func decodeOverrideBody(r *http.Request) (override *string, status int, detail string) {
 	const malformed = `Body must be exactly {"override": "not_flip" | "force_flip" | null}.`
-	r.Body = http.MaxBytesReader(w, r.Body, maxOverrideBodyBytes)
-
 	var req setOverrideRequest
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
@@ -370,13 +371,14 @@ func validOverrideList() string {
 	return strings.Join(quoted, ", ")
 }
 
-// positiveItemIDPathParam parses api.md's "positive integer path" item id:
-// base-10 digits only, no sign, no leading-zero or trailing-garbage
-// tolerance, and strictly greater than zero.
+// positiveItemIDPathParam parses api.md's "positive integer path" item id.
+// It is parseIntPathParam (web.go) plus the one thing this route's contract
+// adds: strictly greater than zero. Delegating rather than re-parsing keeps
+// the two agreeing about everything else -- no sign, no leading zeros, no
+// trailing garbage -- so a future fix to that parsing reaches both.
 func positiveItemIDPathParam(r *http.Request) (int64, bool) {
-	raw := r.PathValue("item_id")
-	n, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || n <= 0 || strconv.FormatInt(n, 10) != raw {
+	n, ok := parseIntPathParam(r, "item_id")
+	if !ok || n <= 0 {
 		return 0, false
 	}
 	return n, true
