@@ -85,6 +85,7 @@ type offerJSON struct {
 // @Produce      json
 // @Security     BrowserSession
 // @Success      200  {array}   OfferDoc
+// @Failure      400  {object}  errorBody
 // @Failure      401  {object}  errorBody
 // @Failure      403  {object}  errorBody
 // @Failure      422  {object}  errorBody
@@ -144,6 +145,7 @@ type lastBuyResponse struct {
 // @Security     BrowserSession
 // @Param        item_id  path      int  true  "Item id (positive integer)"
 // @Success      200      {object}  LastBuyDoc
+// @Failure      400      {object}  errorBody
 // @Failure      401      {object}  errorBody
 // @Failure      403      {object}  errorBody
 // @Failure      422      {object}  errorBody
@@ -270,6 +272,7 @@ const maxOverrideBodyBytes = 4 << 10
 // @Param        X-CSRF-Token  header    string                 true  "token issued by GET /api/auth/csrf"
 // @Param        body          body      SetOverrideRequestDoc  true  "override: \"not_flip\" | \"force_flip\" | null"
 // @Success      200   {object}  SetOverrideResultDoc
+// @Failure      400   {object}  errorBody
 // @Failure      401   {object}  errorBody
 // @Failure      403   {object}  errorBody
 // @Failure      404   {object}  errorBody  "missing or foreign-owned offer (indistinguishable)"

@@ -695,6 +695,10 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/web.LastBuyDoc'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/web.errorBody'
         "401":
           description: Unauthorized
           schema:
@@ -787,6 +791,10 @@ paths:
             items:
               $ref: '#/definitions/web.OfferDoc'
             type: array
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/web.errorBody'
         "401":
           description: Unauthorized
           schema:
@@ -876,6 +884,10 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/web.SetOverrideResultDoc'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/web.errorBody'
         "401":
           description: Unauthorized
           schema:
