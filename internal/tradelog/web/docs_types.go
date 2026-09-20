@@ -24,6 +24,25 @@ type TaxConfigDoc struct {
 	ExemptItemIDs []int   `json:"exempt_item_ids"`
 }
 
+// SessionDoc documents the shared Session response type. This increment
+// emits Browser sessions, so kind is always "browser" and device_id is
+// always present as null; later Plugin credentials reuse this same shape.
+type SessionDoc struct {
+	ID           string  `json:"id" binding:"required"`
+	Kind         string  `json:"kind" binding:"required" enums:"browser,plugin"`
+	DeviceID     *string `json:"device_id" binding:"required" extensions:"x-nullable"`
+	Label        string  `json:"label" binding:"required"`
+	CreatedAtMs  int64   `json:"created_at_ms" binding:"required"`
+	LastSeenAtMs *int64  `json:"last_seen_at_ms" binding:"required" extensions:"x-nullable"`
+	ExpiresAtMs  int64   `json:"expires_at_ms" binding:"required"`
+	Current      bool    `json:"current" binding:"required"`
+}
+
+// SessionsResponseDoc documents GET /api/sessions's exact response wrapper.
+type SessionsResponseDoc struct {
+	Sessions []SessionDoc `json:"sessions" binding:"required"`
+}
+
 // LastBuyDoc documents GET /api/last-buy/{item_id}'s response.
 type LastBuyDoc struct {
 	ItemID       int64  `json:"item_id"`

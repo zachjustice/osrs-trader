@@ -16,6 +16,8 @@ package web
 // other's internals beyond that boundary.
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"net/http"
 	"time"
 
@@ -139,7 +141,7 @@ func (st *sessionStore) CommitCtx(ctx context.Context, tokenHash string, data []
 	if err != nil {
 		return err
 	}
-	return sessions.Commit(ctx, tokenHash, data, nowMS(), expiry.UnixMilli(), owner, "")
+	return sessions.Commit(ctx, tokenHash, data, nowMS(), expiry.UnixMilli(), owner, "Browser")
 }
 
 func (st *sessionStore) Delete(tokenHash string) error {
@@ -187,4 +189,13 @@ func decodeSessionOwner(data []byte) (*journal.SessionOwner, error) {
 		return nil, nil
 	}
 	return &journal.SessionOwner{UserID: auth.UserID(userID), AuthenticatedAtMs: authAtMs}, nil
+}
+
+// sessionTokenHash mirrors SCS's documented HashTokenInStore transform so
+// the session-management API can identify the current metadata row without
+// exposing either the usable cookie token or its hash outside the lifecycle
+// adapter/repository boundary.
+func sessionTokenHash(token string) string {
+	hash := sha256.Sum256([]byte(token))
+	return base64.RawURLEncoding.EncodeToString(hash[:])
 }

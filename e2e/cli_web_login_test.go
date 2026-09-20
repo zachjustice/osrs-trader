@@ -2,9 +2,9 @@ package e2e
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
@@ -332,71 +332,143 @@ func TestWebLoginRateLimitedByClientAddress(t *testing.T) {
 // kept in step with internal/journal's real schema.
 const maxActiveSessionsPerAccount = 20
 
-// seedFullSessionCapacity directly inserts maxActiveSessionsPerAccount
-// distinct, far-future, unrevoked browser_sessions rows for userID -- the
-// same technique e2e/harness/seed.go already uses to seed other personal
-// tables directly, avoiding needing 20 real logins (each a real Argon2id
-// verification) just to reach the boundary this test is actually about.
-func seedFullSessionCapacity(t *testing.T, w *harness.Workdir, userID string) {
-	t.Helper()
-	db := harness.OpenJournalDB(t, w.JournalPath())
-	defer db.Close()
-	const farFutureMs = 4_102_444_800_000 // 2100-01-01, well past any real test's runtime
-	for i := 0; i < maxActiveSessionsPerAccount; i++ {
-		sessionID := fmt.Sprintf("capacity-fixture-session-%02d", i)
-		tokenHash := fmt.Sprintf("capacity-fixture-token-hash-%02d", i)
-		if _, err := db.Exec(
-			`INSERT INTO browser_sessions
-			 (session_id, user_id, token_hash, data, created_at_ms, last_seen_at_ms, expires_at_ms, authenticated_at_ms, user_agent_label)
-			 VALUES (?, ?, ?, X'00', 1700000000000, 1700000000000, ?, 1700000000000, '')`,
-			sessionID, userID, tokenHash, farFutureMs,
-		); err != nil {
-			t.Fatalf("seed session #%d: %v", i, err)
-		}
-	}
-}
-
 // TestWebLoginRefusesAtSessionCapacityThenAllowsAReplacement is the
-// capacity/replacement e2e coverage plans/userlogin/README.md's shared
-// acceptance rules and issue #29's own testing decisions call for at the
-// compiled-server boundary: a login for an Account already at
-// maxActiveSessionsPerAccount active sessions is refused with a generic
-// recoverable error (never evicting an existing session), and revoking one
-// of them permits a normal replacement login to succeed.
+// complete issue #30 capacity contract at the compiled-server boundary. It
+// creates real cookie-backed credentials (never fabricated database rows),
+// uses process restarts to reset only the in-memory login limiter, races two
+// creations for the final slot, proves a later cap refusal evicts nobody,
+// and recovers capacity from both API revocation and expiry.
 func TestWebLoginRefusesAtSessionCapacityThenAllowsAReplacement(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	userID := "e0000000-0000-4000-8000-000000000009"
 	seedLoginFixture(t, w, userID, "capacity@example.com", "active", true)
-	seedFullSessionCapacity(t, w, userID)
-	proc := w.StartWeb(t, nil)
 
-	atCapacity := e2eLogin(t, proc, "capacity@example.com", loginFixturePassword)
-	body := readAndClose(t, atCapacity)
+	// Login limiters admit five attempts per process. Four batches create 19
+	// real Browser sessions while preserving every cookie jar across restarts.
+	clients := make([]*http.Client, 0, maxActiveSessionsPerAccount+3)
+	var proc *harness.WebProcess
+	for i := 0; i < maxActiveSessionsPerAccount-1; i++ {
+		if i%5 == 0 {
+			if proc != nil {
+				proc.Stop()
+			}
+			proc = w.StartWeb(t, nil)
+		}
+		client := independentWebClient(t)
+		response := e2eLoginClient(t, client, proc.BaseURL, "capacity@example.com", loginFixturePassword)
+		if body := readAndClose(t, response); response.StatusCode != http.StatusOK {
+			t.Fatalf("create real session %d = %d: %s", i+1, response.StatusCode, body)
+		}
+		clients = append(clients, client)
+	}
+
+	// A fresh process resets only limiter memory. Two simultaneous valid
+	// logins race for the twentieth slot; Commit's transaction must admit one.
+	proc.Stop()
+	proc = w.StartWeb(t, nil)
+	contenders := []*http.Client{independentWebClient(t), independentWebClient(t)}
+	type loginResult struct {
+		status int
+		body   string
+	}
+	results := make([]loginResult, len(contenders))
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, client := range contenders {
+		wg.Add(1)
+		go func(i int, client *http.Client) {
+			defer wg.Done()
+			<-start
+			response := e2eLoginClient(t, client, proc.BaseURL, "capacity@example.com", loginFixturePassword)
+			results[i] = loginResult{status: response.StatusCode, body: readAndClose(t, response)}
+		}(i, client)
+	}
+	close(start)
+	wg.Wait()
+	winner := -1
+	for i, result := range results {
+		switch result.status {
+		case http.StatusOK:
+			if winner != -1 {
+				t.Fatalf("both contenders filled the final slot: %+v", results)
+			}
+			winner = i
+		case http.StatusForbidden:
+			var body e2eErrorBody
+			if err := json.Unmarshal([]byte(result.body), &body); err != nil || body.Code != "session_limit_reached" {
+				t.Fatalf("losing contender = %d %q, want session_limit_reached", result.status, result.body)
+			}
+		default:
+			t.Fatalf("concurrent contender %d = %d: %s", i, result.status, result.body)
+		}
+	}
+	if winner == -1 {
+		t.Fatalf("no contender filled the final slot: %+v", results)
+	}
+	clients = append(clients, contenders[winner])
+	manager := clients[0]
+
+	// A later valid login sees the full set and fails generically. The exact
+	// list remains twenty and every credential that existed before the refusal
+	// still authenticates, proving there was no implicit eviction.
+	overflow := independentWebClient(t)
+	atCapacity := e2eLoginClient(t, overflow, proc.BaseURL, "capacity@example.com", loginFixturePassword)
+	capacityBody := readAndClose(t, atCapacity)
 	if atCapacity.StatusCode != http.StatusForbidden {
-		t.Fatalf("login at capacity = %d, want 403: %s", atCapacity.StatusCode, body)
+		t.Fatalf("login at capacity = %d, want 403: %s", atCapacity.StatusCode, capacityBody)
 	}
-	var eb e2eErrorBody
-	if err := json.Unmarshal([]byte(body), &eb); err != nil {
-		t.Fatalf("decode error body: %v: %s", err, body)
+	var capacityError e2eErrorBody
+	if err := json.Unmarshal([]byte(capacityBody), &capacityError); err != nil || capacityError.Code != "session_limit_reached" {
+		t.Fatalf("capacity error = %q, want session_limit_reached", capacityBody)
 	}
-	if eb.Code != "session_limit_reached" {
-		t.Errorf("code = %q, want session_limit_reached", eb.Code)
+	_, fullList, _ := e2eListSessions(t, manager, proc.BaseURL)
+	if len(fullList.Sessions) != maxActiveSessionsPerAccount {
+		t.Fatalf("active sessions after refusal = %d, want %d", len(fullList.Sessions), maxActiveSessionsPerAccount)
 	}
-	for _, c := range atCapacity.Cookies() {
-		if c.Name == "__Host-flip_session" {
-			t.Error("a refused login must not set a session cookie")
+	for i, client := range clients {
+		response, err := client.Get(proc.BaseURL + "/api/me")
+		if err != nil {
+			t.Fatalf("existing session %d: %v", i, err)
+		}
+		if body := readAndClose(t, response); response.StatusCode != http.StatusOK {
+			t.Fatalf("existing session %d was evicted: %d %s", i, response.StatusCode, body)
 		}
 	}
 
+	// Revoke one real non-current credential through the API and fill exactly
+	// that recovered slot with the previously refused browser.
+	revokedClient := clients[1]
+	revokeID := e2eCurrentSessionID(t, revokedClient, proc.BaseURL)
+	revocation := e2eDeleteSession(t, manager, proc.BaseURL, revokeID)
+	if body := readAndClose(t, revocation); revocation.StatusCode != http.StatusNoContent {
+		t.Fatalf("revoke one session through API = %d: %s", revocation.StatusCode, body)
+	}
+	replacement := e2eLoginClient(t, overflow, proc.BaseURL, "capacity@example.com", loginFixturePassword)
+	if body := readAndClose(t, replacement); replacement.StatusCode != http.StatusOK {
+		t.Fatalf("replacement after revocation = %d, want 200: %s", replacement.StatusCode, body)
+	}
+	if response, err := revokedClient.Get(proc.BaseURL + "/api/me"); err != nil {
+		t.Fatal(err)
+	} else if body := readAndClose(t, response); response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("revoked capacity credential = %d, want 401: %s", response.StatusCode, body)
+	}
+
+	// Expire a different real credential and prove that it also stops counting
+	// by successfully creating one more replacement.
+	expiredClient := clients[2]
+	expiredID := e2eCurrentSessionID(t, expiredClient, proc.BaseURL)
 	db := harness.OpenJournalDB(t, w.JournalPath())
-	if _, err := db.Exec(`UPDATE browser_sessions SET revoked_at_ms = 1700000000001 WHERE session_id = 'capacity-fixture-session-00'`); err != nil {
-		t.Fatalf("revoke one seeded session: %v", err)
+	if _, err := db.Exec(`UPDATE browser_sessions SET expires_at_ms = 0 WHERE session_id = ?`, expiredID); err != nil {
+		t.Fatal(err)
 	}
 	db.Close()
-
-	replacement := e2eLogin(t, proc, "capacity@example.com", loginFixturePassword)
-	replacementBody := readAndClose(t, replacement)
-	if replacement.StatusCode != http.StatusOK {
-		t.Fatalf("replacement login after revoking one session = %d, want 200: %s", replacement.StatusCode, replacementBody)
+	expiredReplacement := independentWebClient(t)
+	response := e2eLoginClient(t, expiredReplacement, proc.BaseURL, "capacity@example.com", loginFixturePassword)
+	if body := readAndClose(t, response); response.StatusCode != http.StatusOK {
+		t.Fatalf("replacement after expiry = %d, want 200: %s", response.StatusCode, body)
+	}
+	_, restoredList, _ := e2eListSessions(t, manager, proc.BaseURL)
+	if len(restoredList.Sessions) != maxActiveSessionsPerAccount {
+		t.Fatalf("active sessions after both replacements = %d, want %d", len(restoredList.Sessions), maxActiveSessionsPerAccount)
 	}
 }

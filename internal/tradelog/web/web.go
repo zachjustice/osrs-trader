@@ -203,11 +203,11 @@ type Server struct {
 // the local Offer History File or create personal runs without an
 // authenticated owner. Issue #29 (T2) is the first feature that changes this
 // for a real deployment: GET /api/auth/csrf, POST /api/auth/login,
-// GET /api/me and POST /api/auth/logout all reach the unscoped identity/
-// session tables (see rawJournal), so a `flip web` process actually serving
-// login opens journal.db from its first such request -- there is still no
-// startup-time open, and a build that never reaches one of those four routes
-// still opens nothing. The caller must Close the server on shutdown.
+// GET /api/me, POST /api/auth/logout, GET /api/sessions, and DELETE
+// /api/sessions/{id} all reach the unscoped identity/session tables (see
+// rawJournal), so a `flip web` process actually serving login opens journal.db
+// from its first such request -- there is still no startup-time open. The
+// caller must Close the server on shutdown.
 func NewServer(cfg Config) *Server {
 	journalPath := cfg.JournalPath
 	if journalPath == "" {
@@ -327,10 +327,9 @@ func (s *Server) Handler() http.Handler { return s.mux }
 // comment for how SecureHandler() enforces these policies and why the raw
 // Handler() this package's tests use does not.
 //
-// GET /api/tax-config and GET /api/auth/csrf are the only two routes
-// classified PolicyPublic -- exactly the "tax configuration and explicit
-// authentication entry points" issue #28's acceptance criteria name as
-// public. GET / (the personal root / future Account navigation shell,
+// GET /api/tax-config and the login/CSRF entry points are PolicyPublic;
+// identity and session-management routes are PolicyBrowser. GET / (the
+// personal root / future Account navigation shell,
 // api.md's common rules) is classified PolicyBrowser and denied until issue
 // #33 applies its approved policy; there is deliberately no static-asset or
 // SPA-serving fallback registered under it in this build (CLAUDE.md: "web/
@@ -352,6 +351,8 @@ func (s *Server) routes() {
 	s.register("POST /api/auth/login", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleLogin))
 	s.register("POST /api/auth/logout", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleLogout))
 	s.register("GET /api/me", PolicyBrowser, s.handleMe)
+	s.register("GET /api/sessions", PolicyBrowser, s.handleSessions)
+	s.register("DELETE /api/sessions/{id}", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleDeleteSession))
 
 	s.register("GET /", PolicyBrowser, s.handleRoot)
 

@@ -54,6 +54,8 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"POST /api/auth/login":         PolicyPublic,
 		"POST /api/auth/logout":        PolicyBrowser,
 		"GET /api/me":                  PolicyBrowser,
+		"GET /api/sessions":            PolicyBrowser,
+		"DELETE /api/sessions/{id}":    PolicyBrowser,
 		"GET /":                        PolicyBrowser,
 		"GET /api/last-buy/{item_id}":  PolicyVerifiedBrowser,
 		"GET /api/offers":              PolicyVerifiedBrowser,
@@ -121,6 +123,8 @@ func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
 		{http.MethodPost, "/api/recommendations"},
 		{http.MethodGet, "/api/me"},
 		{http.MethodPost, "/api/auth/logout"},
+		{http.MethodGet, "/api/sessions"},
+		{http.MethodDelete, "/api/sessions/some-id"},
 		{http.MethodGet, "/swagger/index.html"},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
@@ -189,5 +193,42 @@ func TestSecureHandlerSetsNoStoreAndVaryOnSensitiveResponses(t *testing.T) {
 	s.SecureHandler().ServeHTTP(rr, secureRequest(http.MethodGet, "/api/tax-config"))
 	if got := rr.Header().Get("Cache-Control"); got != "" {
 		t.Errorf("GET /api/tax-config Cache-Control = %q, want unset (not personal/auth)", got)
+	}
+}
+
+func TestSecureHandlerSetsSensitiveHeadersBeforeOriginAndSessionLoading(t *testing.T) {
+	t.Run("origin rejection", func(t *testing.T) {
+		s := secureTestServer(t)
+		req := secureRequest(http.MethodGet, "/api/sessions")
+		req.Host = "attacker.example.com"
+		rr := httptest.NewRecorder()
+		s.SecureHandler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400: %s", rr.Code, rr.Body.String())
+		}
+		assertSensitiveResponseHeaders(t, rr)
+	})
+
+	t.Run("session load failure", func(t *testing.T) {
+		s := secureTestServer(t)
+		s.journalPath = t.TempDir() // a directory cannot be opened as journal.db
+		req := secureRequest(http.MethodGet, "/api/sessions")
+		req.AddCookie(&http.Cookie{Name: browserSessionCookieName, Value: "presented-token"})
+		rr := httptest.NewRecorder()
+		s.SecureHandler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500: %s", rr.Code, rr.Body.String())
+		}
+		assertSensitiveResponseHeaders(t, rr)
+	})
+}
+
+func assertSensitiveResponseHeaders(t *testing.T, rr *httptest.ResponseRecorder) {
+	t.Helper()
+	if got := rr.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want %q", got, "no-store")
+	}
+	if got := rr.Header().Get("Vary"); got != "Cookie, Authorization" {
+		t.Errorf("Vary = %q, want %q", got, "Cookie, Authorization")
 	}
 }

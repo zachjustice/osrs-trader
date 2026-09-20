@@ -66,18 +66,18 @@ before binding a port if any of them is missing or malformed, and reads/
 writes the shared `journal.db` only through the unscoped identity/session
 repositories issue #29 (T2) added -- never through a `--user`-selected
 owner. It serves `GET /api/tax-config`, `GET /api/auth/csrf`,
-`POST /api/auth/login`, `GET /api/me` and `POST /api/auth/logout`. Every
-other route -- the offer ledger, decisions, overrides, realized flips, the
-live budget behind recommendations, session listing/revocation, protected
-page navigation, and Swagger -- is one Account's Portfolio (or a capability
-whose owning slice hasn't landed) and this build still cannot authorize a
-caller for it, so its centralized route registry denies all of them
+`POST /api/auth/login`, `GET /api/me`, `POST /api/auth/logout`,
+`GET /api/sessions`, and `DELETE /api/sessions/{id}`. Every other route --
+the offer ledger, decisions, overrides, realized flips, the live budget
+behind recommendations, protected page navigation, and Swagger -- is one
+Account's Portfolio (or a capability whose owning slice hasn't landed) and
+this build still cannot authorize a caller for it, so its centralized route
+registry denies all of them
 (`internal/tradelog/web/policy.go`). Do not reopen one with a flag, header,
 query parameter, or config key naming an owner: an owned row is not an
 authorized request. A later feature lifts each remaining denial by adding a
-real check for it to pass (issue #30 for sessions, #31 for the ledger routes,
-#33 for navigation/Swagger, #6 for Plugin bearer), not by relaxing the
-registry.
+real check for it to pass (issue #31 for the ledger routes, #33 for
+navigation/Swagger, #6 for Plugin bearer), not by relaxing the registry.
 
 Never run `go build ./...` at the repository root: it would write a `flip`
 binary over the root `flip` directory. Build with `-o bin/flip` and use

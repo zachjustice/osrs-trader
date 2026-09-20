@@ -433,8 +433,8 @@ CREATE TABLE IF NOT EXISTS notified_fills (
 // asks SCS to hash the presented cookie value before it ever reaches this
 // table (scs.SessionManager.HashTokenInStore), so a stolen copy of
 // journal.db contains nothing that can authenticate a request. session_id
-// is a separate, safe-to-display identifier for a future session-listing
-// endpoint (issue #30, T3) -- it is generated once at creation and never
+// is a separate, safe-to-display identifier for the session-listing endpoint
+// (issue #30, T3) -- it is generated once at creation and never
 // derived from the token.
 //
 // user_id is nullable ONLY for the short-lived pre-authentication state a

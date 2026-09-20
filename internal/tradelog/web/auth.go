@@ -319,6 +319,7 @@ type meResponse struct {
 // @Description  Browser (pending Accounts included). No query or body.
 // @Tags         auth
 // @Produce      json
+// @Security     BrowserSession
 // @Success      200  {object}  meResponse
 // @Failure      401  {object}  errorBody
 // @Failure      422  {object}  errorBody
@@ -357,6 +358,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 // @Summary      Log out the current Browser session
 // @Description  Browser, requires X-CSRF-Token. No query or body. Revokes the durable session and expires the cookie atomically.
 // @Tags         auth
+// @Security     BrowserSession
 // @Success      204  "no content"
 // @Failure      401  {object}  errorBody
 // @Failure      429  {object}  errorBody

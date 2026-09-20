@@ -20,11 +20,12 @@ package web
 // because of it; new tests here and in e2e exercise SecureHandler()
 // directly to pin denial.
 //
-// T1 shipped with no session store, no bearer-token verifier and no
-// administrator check, so every protected policy denied unconditionally.
+// T1 shipped with no session store, bearer-token verifier, or administrator
+// check, so every protected policy initially denied unconditionally.
 // Issue #29 (T2) supplies the first real Principal check -- authenticateBrowser,
 // backed by the Browser session store (sessions.go) -- and switches
-// PolicyBrowser and PolicyVerifiedUnavailable over to it below.
+// PolicyBrowser and PolicyVerifiedUnavailable over to it below. Issue #30
+// uses that Browser policy for session listing and targeted revocation.
 // PolicyVerifiedBrowser, PolicyPlugin and PolicyAdmin remain exactly as T1
 // left them (unconditional denial): each is owned by a later slice that
 // ports or writes the handler a real check would newly expose (see their
@@ -51,14 +52,14 @@ const (
 	// is no session to read one from anyway in this build.
 	PolicyPublic
 
-	// PolicyBrowser requires a live browser cookie session. No session
-	// mechanism exists yet (that is step 03's T2, plans/userlogin/README.md),
-	// so every PolicyBrowser route is denied unconditionally until one does.
+	// PolicyBrowser requires a live browser cookie session and admits pending
+	// as well as verified active Accounts. Current Account eligibility is
+	// reloaded on every request.
 	PolicyBrowser
 
 	// PolicyVerifiedBrowser requires a live browser session AND a verified,
-	// active account. Denied unconditionally for the same reason as
-	// PolicyBrowser.
+	// active account. Its portfolio handlers remain denied until issue #31
+	// binds them to the caller's Principal.
 	PolicyVerifiedBrowser
 
 	// PolicyPlugin requires a bearer access token with the route's scope
@@ -145,10 +146,31 @@ func (s *Server) register(pattern string, policy RoutePolicy, handler http.Handl
 // SecureHandler returns the http.Handler a real deployment binds to a
 // listener: s.Handler() (the raw mux) wrapped with the policy check, the
 // canonical-origin/forwarded-header guard, and the shared response headers.
+// The response-header wrapper is outermost so even an origin or session-load
+// failure on a personal route cannot accidentally become cacheable.
 // cmd/flip/web.go is the only production caller; tests use it directly to
 // pin denial without spinning up a TCP listener.
 func (s *Server) SecureHandler() http.Handler {
-	return s.canonicalOriginMiddleware(s.sessionLoadMiddleware(s.policyMiddleware(s.Handler())))
+	return s.securityResponseHeadersMiddleware(
+		s.canonicalOriginMiddleware(s.sessionLoadMiddleware(s.policyMiddleware(s.Handler()))),
+	)
+}
+
+// securityResponseHeadersMiddleware classifies the route without dispatching
+// it and applies the credential-varying response headers before any inner
+// middleware can reject the request. policyMiddleware deliberately repeats
+// this at the authorization boundary: keeping that local assertion means a
+// future change to the wrapper stack cannot silently weaken its contract.
+func (s *Server) securityResponseHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, pattern := s.mux.Handler(r)
+		policy, known := s.policies[pattern]
+		if !known {
+			policy = policyUnset
+		}
+		applySecurityResponseHeaders(w, policy != PolicyPublic || isAuthPath(r.URL.Path))
+		next.ServeHTTP(w, r)
+	})
 }
 
 // policyMiddleware looks up which pattern s.mux would have dispatched to
@@ -288,10 +310,8 @@ func checkCredentialConflict(r *http.Request) (status int, code, detail string) 
 	return 0, "", ""
 }
 
-// browserSessionCookieName is the future session cookie's name (see
-// plans/userlogin/contracts/api.md step 03: "__Host-flip_session"). No code
-// in this build sets it yet -- checkCredentialConflict only needs to
-// recognize it on an incoming request.
+// browserSessionCookieName is the Browser session cookie's name (see
+// plans/userlogin/contracts/api.md step 03: "__Host-flip_session").
 const browserSessionCookieName = "__Host-flip_session"
 
 // applySecurityResponseHeaders sets Cache-Control: no-store and
