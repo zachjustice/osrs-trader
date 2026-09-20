@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/journal"
@@ -62,6 +63,92 @@ func ledgerServer(t *testing.T) (*Server, *authClient, *authClient) {
 	seedCredential(t, s.journalPath, ledgerOwnerB, "ledger-b@example.com", authTestPassword, "active", true)
 	seedLedgerFixtures(t, s)
 	return s, loginAs(t, s, "ledger-a@example.com"), loginAs(t, s, "ledger-b@example.com")
+}
+
+func TestLedgerSuccessesRefreshIdleExpiryWithoutExtendingAbsoluteDeadline(t *testing.T) {
+	for _, route := range []struct {
+		name   string
+		method string
+		path   string
+		body   []byte
+	}{
+		{"offers", http.MethodGet, "/api/offers", nil},
+		{"last buy", http.MethodGet, "/api/last-buy/1", nil},
+		{"override", http.MethodPut, "/api/overrides/shared-1", []byte(`{"override":"not_flip"}`)},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			s, client, _ := ledgerServer(t)
+			headers := map[string]string(nil)
+			if route.method == http.MethodPut {
+				headers = map[string]string{"X-CSRF-Token": client.csrfToken()}
+			}
+
+			cookie, ok := client.sessionCookie()
+			if !ok {
+				t.Fatal("no Browser session cookie after login")
+			}
+			db := openJournalFile(t, s.journalPath)
+			tokenHash := sessionTokenHash(cookie.Value)
+			var data []byte
+			if err := db.QueryRow(`SELECT data FROM browser_sessions WHERE token_hash = ?`, tokenHash).Scan(&data); err != nil {
+				t.Fatalf("read Browser session data: %v", err)
+			}
+			_, values, err := s.sessions.Codec.Decode(data)
+			if err != nil {
+				t.Fatalf("decode Browser session data: %v", err)
+			}
+
+			// Put the session five minutes from its current idle expiry, with
+			// an absolute deadline one hour away. A successful ledger request
+			// must refresh the idle expiry, but SCS must clamp it to this
+			// encoded absolute deadline rather than adding another 24 hours.
+			absoluteDeadline := time.Now().Add(time.Hour).UTC().Truncate(time.Millisecond)
+			data, err = s.sessions.Codec.Encode(absoluteDeadline, values)
+			if err != nil {
+				t.Fatalf("encode Browser session data: %v", err)
+			}
+			staleLastSeen := time.Now().Add(-5 * time.Minute).UnixMilli()
+			nearIdleExpiry := time.Now().Add(5 * time.Minute).UnixMilli()
+			if _, err := db.Exec(
+				`UPDATE browser_sessions SET data = ?, last_seen_at_ms = ?, expires_at_ms = ? WHERE token_hash = ?`,
+				data, staleLastSeen, nearIdleExpiry, tokenHash,
+			); err != nil {
+				t.Fatalf("shorten Browser session idle expiry: %v", err)
+			}
+
+			rr := client.do(route.method, route.path, route.body, headers)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("%s %s = %d, want 200: %s", route.method, route.path, rr.Code, rr.Body.String())
+			}
+
+			var gotLastSeen, gotExpiry int64
+			if err := db.QueryRow(
+				`SELECT last_seen_at_ms, expires_at_ms FROM browser_sessions WHERE token_hash = ?`, tokenHash,
+			).Scan(&gotLastSeen, &gotExpiry); err != nil {
+				t.Fatalf("read refreshed Browser session: %v", err)
+			}
+			if gotLastSeen <= staleLastSeen {
+				t.Errorf("last_seen_at_ms = %d, want later than stale value %d", gotLastSeen, staleLastSeen)
+			}
+			if gotExpiry != absoluteDeadline.UnixMilli() {
+				t.Errorf("expires_at_ms = %d, want absolute deadline %d", gotExpiry, absoluteDeadline.UnixMilli())
+			}
+
+			var refreshedCookie *http.Cookie
+			for _, candidate := range rr.Result().Cookies() {
+				if candidate.Name == browserSessionCookieName {
+					refreshedCookie = candidate
+					break
+				}
+			}
+			if refreshedCookie == nil {
+				t.Fatalf("successful ledger response did not refresh %s", browserSessionCookieName)
+			}
+			if refreshedCookie.Expires.Before(absoluteDeadline) || refreshedCookie.Expires.After(absoluteDeadline.Add(time.Second)) {
+				t.Errorf("cookie expiry = %v, want absolute deadline %v rounded up by at most one second", refreshedCookie.Expires, absoluteDeadline)
+			}
+		})
+	}
 }
 
 func loginAs(t *testing.T, s *Server, email string) *authClient {
