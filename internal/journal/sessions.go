@@ -246,8 +246,9 @@ func requireSessionCapacity(ctx context.Context, conn *sql.Conn, userID auth.Use
 // it was not already set, so revoking an already-revoked or nonexistent
 // token is a no-op success -- matching scs.Store.Delete's documented
 // contract ("If the token does not exist then Delete should be a no-op").
-// The row and its data are retained (a tombstone, not a delete) until the
-// database's own retention/cleanup removes it, per schema.md step 03: "Use a
+// The row and its data are retained (a tombstone, not a delete) through
+// absolute expiry. Nothing reclaims these rows yet; the future owner-agnostic
+// expiry-sweep slice will remove them, per schema.md step 03: "Use a
 // revocation tombstone until absolute expiry."
 func (s *Sessions) Revoke(ctx context.Context, tokenHash string, nowMs int64) error {
 	if _, err := s.db.ExecContext(ctx,
