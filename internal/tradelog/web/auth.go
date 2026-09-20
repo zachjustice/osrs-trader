@@ -95,13 +95,12 @@ func principalFromContext(ctx context.Context) *journal.User {
 	return u
 }
 
-// commitSession persists ctx's current session data (if scs.SessionManager
-// considers it Modified -- Commit is a no-op cost-wise otherwise beyond the
-// check) and writes the resulting Set-Cookie. Every handler that changes
-// session state (login, logout) or wants to extend the idle window on a
-// successful read (handleMe) calls this exactly once, before writing its
-// own response body -- see this file's package doc comment on why nothing
-// here relies on scs.SessionManager.LoadAndSave's automatic deferred commit.
+// commitSession persists ctx's current session data and writes the resulting
+// Set-Cookie. scs.SessionManager.Commit always encodes the values and calls
+// the store, including for sessions loaded with an idle timeout, so every
+// handler that changes session state (login, logout) or wants to extend the
+// idle window on a successful read (handleMe) calls this exactly once before
+// writing its own response body.
 func (s *Server) commitSession(ctx context.Context, w http.ResponseWriter) error {
 	token, expiry, err := s.sessions.Commit(ctx)
 	if err != nil {
