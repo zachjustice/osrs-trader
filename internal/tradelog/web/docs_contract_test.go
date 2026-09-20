@@ -144,12 +144,36 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 	if !ok || offersPath["get"] == nil {
 		t.Fatal("swagger paths are missing GET /api/offers")
 	}
-	if _, ok := paths["/api/last-buy/{item_id}"].(map[string]any)["get"]; !ok {
+	lastBuyPath, ok := paths["/api/last-buy/{item_id}"].(map[string]any)
+	if !ok || lastBuyPath["get"] == nil {
 		t.Fatal("swagger paths are missing GET /api/last-buy/{item_id}")
 	}
 	overridePath, ok := paths["/api/overrides/{uuid}"].(map[string]any)
 	if !ok || overridePath["put"] == nil {
 		t.Fatal("swagger paths are missing PUT /api/overrides/{uuid}")
+	}
+	// SecureHandler can reject each operation before dispatch with a 400 for
+	// malformed forwarding/origin information or conflicting credentials.
+	// Keep those transport-level failures visible in the public contract.
+	for _, operation := range []struct {
+		name string
+		doc  any
+	}{
+		{"GET /api/offers", offersPath["get"]},
+		{"GET /api/last-buy/{item_id}", lastBuyPath["get"]},
+		{"PUT /api/overrides/{uuid}", overridePath["put"]},
+	} {
+		doc, ok := operation.doc.(map[string]any)
+		if !ok {
+			t.Fatalf("swagger operation %s is malformed", operation.name)
+		}
+		responses, ok := doc["responses"].(map[string]any)
+		if !ok {
+			t.Fatalf("swagger operation %s has no responses", operation.name)
+		}
+		if _, ok := responses["400"]; !ok {
+			t.Errorf("swagger operation %s does not document its possible 400 response", operation.name)
+		}
 	}
 	offerSchema, ok := definitions["web.OfferDoc"].(map[string]any)
 	if !ok {
