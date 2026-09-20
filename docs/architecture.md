@@ -135,7 +135,11 @@ a durable, cookie-backed Browser session over `browser_sessions`
 `internal/tradelog/web/sessions.go`, on `internal/journal`'s
 `Sessions` repository). `internal/tradelog/web`'s route registry
 (`policy.go`) now serves `GET /api/tax-config`, `GET /api/auth/csrf`,
-`POST /api/auth/login`, `GET /api/me`, and `POST /api/auth/logout`. Each
+`POST /api/auth/login`, `GET /api/me`, `POST /api/auth/logout`,
+`GET /api/sessions`, and `DELETE /api/sessions/{id}`. Issue #30 (T3) added
+the latter two routes on the same Principal and durable-session lifecycle:
+pending Accounts may inspect only their active session metadata and revoke
+one by opaque id, with owner scoping inside `internal/journal`. Each
 registered route carries an explicit `RoutePolicy` (`Public`, `Browser`,
 `VerifiedBrowser`, `Plugin`, `Admin`, `VerifiedUnavailable`); `register()`
 panics on the zero value, so an unclassified route fails the moment any test
@@ -206,15 +210,17 @@ require updated Swagger annotations and regenerated files under
 The internal tests include frozen numerical fixtures. Change a fixture only
 after deliberately validating the changed behavior. The separate `e2e` Go
 module executes the real binary; when CLI output or filter semantics change,
-update it in the same change. `e2e/cli_web_test.go` and `e2e/cli_web_login_test.go` drive a real, compiled
-`flip web` process over HTTPS (`e2e/harness/web.go`'s `StartWeb`: a
+update it in the same change. `e2e/cli_web_test.go`,
+`e2e/cli_web_login_test.go`, and `e2e/cli_web_sessions_test.go` drive a real,
+compiled `flip web` process over HTTPS (`e2e/harness/web.go`'s `StartWeb`: a
 throwaway self-signed certificate, a free loopback port, a cookie-jar HTTP
 client) to prove the public surface, the fail-closed startup checks, the
 canonical-origin guard, trusted-proxy forwarded-header handling, and now the
-full login/`/api/me`/logout lifecycle -- cookie attributes, indistinguishable
-credential failures, pending-Account access, session durability across a
-restart, CSRF enforcement, and client-address rate limiting -- at the process
-boundary. `e2e/harness/seed.go`'s `journalSchema`/`journalSchemaVersion` is a
+full login/identity/session lifecycle -- cookie attributes,
+indistinguishable credential failures, pending-Account access, active-session
+listing and targeted revocation, durability across a restart, CSRF
+enforcement, capacity recovery, and rate limiting -- at the process boundary.
+`e2e/harness/seed.go`'s `journalSchema`/`journalSchemaVersion` is a
 hand-maintained replica of `internal/journal`'s real schema (e2e is a
 separate module that cannot import `internal/journal`);
 `TestHarnessOwnedSchemaReplicaMatchesTheBinary` fails loudly the moment the

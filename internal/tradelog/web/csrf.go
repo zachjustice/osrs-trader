@@ -1,21 +1,21 @@
 package web
 
-// csrf.go is the one route issue #28 (T1) actually implements end to end:
-// GET /api/auth/csrf. It is Public (see policy.go) and must stay safe to
+// csrf.go owns GET /api/auth/csrf and the shared mutation middleware. The
+// token endpoint is Public (see policy.go) and must stay safe to
 // call from anywhere without ever creating an authenticated session or
 // revealing account state (plans/userlogin/contracts/api.md step 03) -- it
 // only establishes pre-authentication CSRF state.
 //
 // gorilla/csrf (plans/userlogin/README.md's pinned choice) is wrapped
-// around this ONE handler, not the whole mux. That is deliberate: a later
-// protected mutation route must check authentication and current
-// verification BEFORE CSRF (api.md step 03's ordering rule), and
+// around each cookie-mutation handler, not the whole mux. That is deliberate:
+// protected mutation routes must check authentication and current
+// eligibility BEFORE CSRF (api.md step 03's ordering rule), and
 // gorilla/csrf's middleware validates the token unconditionally for every
 // unsafe method it wraps. Wrapping the whole mux would put CSRF outside
 // (i.e. before) this package's own auth check for every future protected
-// write, backwards from the required order. Composing csrf.Protect
-// per-route, innermost of the two, is what keeps that order available to
-// whichever step adds the first real protected mutation.
+// write, backwards from the required order. Composing csrf.Protect per-route,
+// innermost of the policy middleware, keeps that order for login, logout, and
+// targeted session revocation.
 import (
 	"net/http"
 
@@ -39,6 +39,9 @@ func newCSRFMiddleware(key []byte) func(http.Handler) http.Handler {
 		csrf.Secure(true),
 		csrf.HttpOnly(true),
 		csrf.SameSite(csrf.SameSiteLaxMode),
+		csrf.ErrorHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeErrorCode(w, http.StatusForbidden, "forbidden", "A valid CSRF token is required.")
+		})),
 	)
 }
 

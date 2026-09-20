@@ -4,11 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
 var expectedSessionColumns = map[string][]columnSpec{
@@ -336,5 +339,235 @@ func TestSessionCommitConcurrentLoginsCannotExceedCapacity(t *testing.T) {
 	}
 	if count != MaxActiveSessionsPerAccount {
 		t.Errorf("active session count = %d, want exactly %d", count, MaxActiveSessionsPerAccount)
+	}
+}
+
+func TestSessionListActiveReturnsOnlyTheOwnersLiveSessionsAndMarksCurrent(t *testing.T) {
+	j := newTestJournal(t)
+	seedUser(t, j, "u1", "owner@example.com", "Owner", "active", "user", 1)
+	seedUser(t, j, "u2", "other@example.com", "Other", "active", "user", 1)
+	sessions := j.Sessions()
+	ctx := context.Background()
+
+	for _, fixture := range []struct {
+		tokenHash string
+		userID    auth.UserID
+		nowMs     int64
+		expiresMs int64
+		label     string
+	}{
+		{"current-hash", "u1", 100, 1_000, "Browser"},
+		{"other-hash", "u1", 200, 1_000, "Laptop"},
+		{"expired-hash", "u1", 100, 300, "Expired"},
+		{"foreign-hash", "u2", 100, 1_000, "Foreign"},
+	} {
+		owner := &SessionOwner{UserID: fixture.userID, AuthenticatedAtMs: fixture.nowMs}
+		if err := sessions.Commit(ctx, fixture.tokenHash, []byte("data"), fixture.nowMs, fixture.expiresMs, owner, fixture.label); err != nil {
+			t.Fatalf("Commit(%s): %v", fixture.tokenHash, err)
+		}
+	}
+	if err := sessions.Commit(ctx, "revoked-hash", []byte("data"), 100, 1_000,
+		&SessionOwner{UserID: "u1", AuthenticatedAtMs: 100}, "Revoked"); err != nil {
+		t.Fatalf("Commit(revoked): %v", err)
+	}
+	if err := sessions.Revoke(ctx, "revoked-hash", 250); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+
+	got, err := sessions.ListActive(ctx, "u1", "current-hash", 500)
+	if err != nil {
+		t.Fatalf("ListActive: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("ListActive returned %d sessions, want 2: %+v", len(got), got)
+	}
+	var current *BrowserSession
+	for i := range got {
+		if got[i].Current {
+			if current != nil {
+				t.Fatalf("more than one current session: %+v", got)
+			}
+			current = &got[i]
+		}
+	}
+	if current == nil {
+		t.Fatalf("no current session in %+v", got)
+	}
+	if current.Label != "Browser" || current.CreatedAtMs != 100 || current.LastSeenAtMs == nil || *current.LastSeenAtMs != 100 || current.ExpiresAtMs != 1_000 {
+		t.Errorf("current session metadata = %+v, want Browser/100/100/1000", current)
+	}
+	if got[0].ID == "" || got[1].ID == "" || got[0].ID == got[1].ID {
+		t.Errorf("session ids must be distinct nonempty opaque values: %+v", got)
+	}
+}
+
+func TestSessionRevokeActiveByIDIsOwnerScopedAndReportsCurrent(t *testing.T) {
+	j := newTestJournal(t)
+	seedUser(t, j, "u1", "owner@example.com", "Owner", "active", "user", 1)
+	seedUser(t, j, "u2", "other@example.com", "Other", "active", "user", 1)
+	sessions := j.Sessions()
+	ctx := context.Background()
+
+	for _, fixture := range []struct {
+		tokenHash string
+		userID    auth.UserID
+	}{
+		{"current-hash", "u1"},
+		{"other-hash", "u1"},
+		{"foreign-hash", "u2"},
+	} {
+		if err := sessions.Commit(ctx, fixture.tokenHash, []byte("data"), 100, 1_000,
+			&SessionOwner{UserID: fixture.userID, AuthenticatedAtMs: 100}, "Browser"); err != nil {
+			t.Fatalf("Commit(%s): %v", fixture.tokenHash, err)
+		}
+	}
+
+	ownerSessions, err := sessions.ListActive(ctx, "u1", "current-hash", 200)
+	if err != nil {
+		t.Fatalf("ListActive(owner): %v", err)
+	}
+	foreignSessions, err := sessions.ListActive(ctx, "u2", "", 200)
+	if err != nil {
+		t.Fatalf("ListActive(foreign): %v", err)
+	}
+
+	var currentID, otherID string
+	for _, session := range ownerSessions {
+		if session.Current {
+			currentID = session.ID
+		} else {
+			otherID = session.ID
+		}
+	}
+	if currentID == "" || otherID == "" {
+		t.Fatalf("owner sessions do not contain one current and one other session: %+v", ownerSessions)
+	}
+
+	revoked, current, err := sessions.RevokeActiveByID(ctx, "u1", otherID, "current-hash", 250)
+	if err != nil || !revoked || current {
+		t.Fatalf("revoke other = revoked=%v current=%v err=%v, want true/false/nil", revoked, current, err)
+	}
+	if _, found, err := sessions.Find(ctx, "other-hash", 300); err != nil || found {
+		t.Fatalf("Find(revoked other) = found=%v err=%v, want false/nil", found, err)
+	}
+
+	for name, id := range map[string]string{"foreign": foreignSessions[0].ID, "missing": "missing-session-id"} {
+		revoked, current, err := sessions.RevokeActiveByID(ctx, "u1", id, "current-hash", 300)
+		if err != nil || revoked || current {
+			t.Errorf("revoke %s = revoked=%v current=%v err=%v, want false/false/nil", name, revoked, current, err)
+		}
+	}
+	if _, found, err := sessions.Find(ctx, "foreign-hash", 300); err != nil || !found {
+		t.Fatalf("foreign session changed: found=%v err=%v, want true/nil", found, err)
+	}
+
+	revoked, current, err = sessions.RevokeActiveByID(ctx, "u1", currentID, "current-hash", 350)
+	if err != nil || !revoked || !current {
+		t.Fatalf("revoke current = revoked=%v current=%v err=%v, want true/true/nil", revoked, current, err)
+	}
+}
+
+func TestSessionTargetedRevocationWinsAgainstAStaleSaveAcrossConnections(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	writer, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedUser(t, writer, "u1", "race@example.com", "Owner", "active", "user", 1)
+	revoker, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = revoker.Close() })
+
+	ctx := context.Background()
+	owner := &SessionOwner{UserID: "u1", AuthenticatedAtMs: 100}
+	if err := writer.Sessions().Commit(ctx, "stale-save-hash", []byte("before"), 100, 1_000, owner, "Browser"); err != nil {
+		t.Fatalf("initial Commit: %v", err)
+	}
+	listed, err := revoker.Sessions().ListActive(ctx, "u1", "stale-save-hash", 200)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("ListActive through second connection = %+v, err=%v", listed, err)
+	}
+
+	loaded := make(chan struct{})
+	allowSave := make(chan struct{})
+	saveResult := make(chan error, 1)
+	go func() {
+		if _, found, err := writer.Sessions().Find(ctx, "stale-save-hash", 200); err != nil || !found {
+			saveResult <- fmt.Errorf("stale request Find: found=%v err=%w", found, err)
+			return
+		}
+		close(loaded)
+		<-allowSave
+		saveResult <- writer.Sessions().Commit(ctx, "stale-save-hash", []byte("after"), 300, 1_300, owner, "Browser")
+	}()
+
+	<-loaded
+	revoked, current, err := revoker.Sessions().RevokeActiveByID(ctx, "u1", listed[0].ID, "stale-save-hash", 250)
+	if err != nil || !revoked || !current {
+		t.Fatalf("RevokeActiveByID = revoked=%v current=%v err=%v", revoked, current, err)
+	}
+	close(allowSave)
+	if err := <-saveResult; !errors.Is(err, ErrSessionRevoked) {
+		t.Fatalf("stale Commit after targeted revoke = %v, want ErrSessionRevoked", err)
+	}
+
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	if _, found, err := reopened.Sessions().Find(ctx, "stale-save-hash", 400); err != nil || found {
+		t.Fatalf("Find after reopen = found=%v err=%v, want false/nil", found, err)
+	}
+	if err := reopened.Sessions().Commit(ctx, "stale-save-hash", []byte("resurrect"), 400, 1_400, owner, "Browser"); !errors.Is(err, ErrSessionRevoked) {
+		t.Fatalf("Commit after reopen = %v, want ErrSessionRevoked", err)
+	}
+}
+
+func TestSessionListAcrossConnectionsObservesCreateAndRefresh(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	writer, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	seedUser(t, writer, "u1", "list-race@example.com", "Owner", "active", "user", 1)
+	reader, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+
+	created := make(chan struct{})
+	listed := make(chan struct{})
+	writeResult := make(chan error, 1)
+	owner := &SessionOwner{UserID: "u1", AuthenticatedAtMs: 100}
+	go func() {
+		if err := writer.Sessions().Commit(context.Background(), "interleaved-hash", []byte("v1"), 100, 1_000, owner, "Browser"); err != nil {
+			writeResult <- err
+			return
+		}
+		close(created)
+		<-listed
+		writeResult <- writer.Sessions().Commit(context.Background(), "interleaved-hash", []byte("v2"), 300, 1_300, owner, "Browser")
+	}()
+
+	<-created
+	got, err := reader.Sessions().ListActive(context.Background(), "u1", "interleaved-hash", 200)
+	if err != nil || len(got) != 1 || !got[0].Current {
+		t.Fatalf("ListActive between create and refresh = %+v, err=%v", got, err)
+	}
+	close(listed)
+	if err := <-writeResult; err != nil {
+		t.Fatalf("refresh Commit: %v", err)
+	}
+	got, err = reader.Sessions().ListActive(context.Background(), "u1", "interleaved-hash", 400)
+	if err != nil || len(got) != 1 || got[0].LastSeenAtMs == nil || *got[0].LastSeenAtMs != 300 || got[0].ExpiresAtMs != 1_300 {
+		t.Fatalf("ListActive after refresh = %+v, err=%v", got, err)
 	}
 }

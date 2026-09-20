@@ -111,4 +111,31 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 			t.Errorf("OfferObservationBatchResponseDoc is missing %s", property)
 		}
 	}
+	sessionsPath, ok := paths["/api/sessions"].(map[string]any)
+	if !ok || sessionsPath["get"] == nil {
+		t.Fatal("swagger paths are missing GET /api/sessions")
+	}
+	sessionPath, ok := paths["/api/sessions/{id}"].(map[string]any)
+	if !ok || sessionPath["delete"] == nil {
+		t.Fatal("swagger paths are missing DELETE /api/sessions/{id}")
+	}
+	sessionSchema, ok := definitions["web.SessionDoc"].(map[string]any)
+	if !ok {
+		t.Fatal("swagger definitions are missing the shared SessionDoc")
+	}
+	sessionProperties := sessionSchema["properties"].(map[string]any)
+	wantSessionProperties := []string{"id", "kind", "device_id", "label", "created_at_ms", "last_seen_at_ms", "expires_at_ms", "current"}
+	for _, property := range wantSessionProperties {
+		if _, ok := sessionProperties[property]; !ok {
+			t.Errorf("SessionDoc is missing %s", property)
+		}
+	}
+	required := sessionSchema["required"].([]any)
+	if len(required) != len(wantSessionProperties) {
+		t.Errorf("SessionDoc required fields = %v, want all %v", required, wantSessionProperties)
+	}
+	securityDefinitions, ok := checkedIn.(map[string]any)["securityDefinitions"].(map[string]any)
+	if !ok || securityDefinitions["BrowserSession"] == nil {
+		t.Fatal("swagger securityDefinitions are missing BrowserSession")
+	}
 }

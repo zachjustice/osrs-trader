@@ -13,8 +13,12 @@ import (
 
 // @title flip trade-log API
 // @version 1.0
-// @description JSON API of internal/tradelog/web. `flip web` now serves GET /api/tax-config and GET /api/auth/csrf publicly; every other route below is one Account's Portfolio (or, for GET /api/quote/{item_id}, a Plugin-scoped caller) and stays denied until a later feature adds a browser session or bearer-token check for it to pass (see internal/tradelog/web/policy.go). This specification is the contract those routes are written and tested against, not a description of what an unauthenticated caller can reach today.
+// @description JSON API of internal/tradelog/web. Public authentication entry points establish durable Browser sessions; Browser-authorized identity and session-management routes accept pending Accounts. Portfolio, Plugin, and administrator routes remain denied until their owning authorization slices land (see internal/tradelog/web/policy.go).
 // @BasePath /
+// @securityDefinitions.apikey BrowserSession
+// @in header
+// @name Cookie
+// @description Send the __Host-flip_session cookie issued by POST /api/auth/login. Browser mutations also require the documented X-CSRF-Token header.
 //
 //go:generate swag init -g cmd/flip/main.go -d ../.. --parseInternal -o ../../internal/tradelog/web/docs --exclude ../../web,../../e2e,../../runelite-plugin,../../plans
 func main() {

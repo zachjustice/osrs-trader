@@ -39,15 +39,26 @@ var ErrSessionRevoked = errors.New("journal: session has been revoked")
 // Account to bind it to in advance.
 //
 // It never returns a token or its hash to a caller; nothing here is a
-// generic key-value store. Its three operations mirror
-// github.com/alexedwards/scs/v2's Store interface almost exactly (Find,
-// Commit, Revoke~Delete), because internal/tradelog/web/sessions.go adapts
-// this repository directly into that interface -- see that file's doc
-// comment for why the split lives there and not here: this package owns the
-// SQL, that package owns the session-library lifecycle (token generation,
-// idle/absolute expiry arithmetic, cookie writing).
+// generic key-value store. Find, Commit, and Revoke mirror
+// github.com/alexedwards/scs/v2's Store interface; ListActive and
+// RevokeActiveByID add Account-scoped management without bypassing that
+// lifecycle. See internal/tradelog/web/sessions.go for why the split lives
+// here: this package owns SQL and transactional invariants, while web owns
+// token generation, idle/absolute expiry arithmetic, and cookie writing.
 type Sessions struct {
 	db *sql.DB
+}
+
+// BrowserSession is the safe metadata an Account may inspect for one of
+// its active Browser sessions. It deliberately has no token, token hash,
+// encoded library data, network address, or raw user agent.
+type BrowserSession struct {
+	ID           string
+	Label        string
+	CreatedAtMs  int64
+	LastSeenAtMs *int64
+	ExpiresAtMs  int64
+	Current      bool
 }
 
 // Sessions returns a fresh repository over browser_sessions.
@@ -101,6 +112,37 @@ func (s *Sessions) HasCapacity(ctx context.Context, userID auth.UserID, nowMs in
 		return false, fmt.Errorf("journal: count active sessions: %w", err)
 	}
 	return count < MaxActiveSessionsPerAccount, nil
+}
+
+// ListActive returns only userID's unexpired, unrevoked Browser-session
+// metadata. currentTokenHash is compared inside the query so the token hash
+// never leaves this repository; exactly the row authenticated by the caller
+// is marked Current when it remains active.
+func (s *Sessions) ListActive(ctx context.Context, userID auth.UserID, currentTokenHash string, nowMs int64) ([]BrowserSession, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT session_id, user_agent_label,
+		created_at_ms, last_seen_at_ms, expires_at_ms, token_hash = ?
+		FROM browser_sessions
+		WHERE user_id = ? AND revoked_at_ms IS NULL AND expires_at_ms > ?
+		ORDER BY created_at_ms DESC, session_id`, currentTokenHash, string(userID), nowMs)
+	if err != nil {
+		return nil, fmt.Errorf("journal: list active sessions: %w", err)
+	}
+	defer rows.Close()
+
+	result := make([]BrowserSession, 0)
+	for rows.Next() {
+		var session BrowserSession
+		var lastSeenAtMs int64
+		if err := rows.Scan(&session.ID, &session.Label, &session.CreatedAtMs, &lastSeenAtMs, &session.ExpiresAtMs, &session.Current); err != nil {
+			return nil, fmt.Errorf("journal: list active sessions: %w", err)
+		}
+		session.LastSeenAtMs = &lastSeenAtMs
+		result = append(result, session)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("journal: list active sessions: %w", err)
+	}
+	return result, nil
 }
 
 // SessionOwner is who a session Commit attaches, once login has verified
@@ -260,8 +302,26 @@ func (s *Sessions) Revoke(ctx context.Context, tokenHash string, nowMs int64) er
 	return nil
 }
 
-// newSessionID mints the safe-to-display identifier a future session-listing
-// endpoint (issue #30, T3) will expose -- never the token or its hash.
+// RevokeActiveByID tombstones one active Browser session only when id belongs
+// to userID. Missing, foreign, expired, and already-revoked identifiers all
+// return revoked=false, keeping the ownership boundary indistinguishable to
+// callers. currentTokenHash is compared in SQLite and is never returned.
+func (s *Sessions) RevokeActiveByID(ctx context.Context, userID auth.UserID, id, currentTokenHash string, nowMs int64) (revoked, current bool, err error) {
+	err = s.db.QueryRowContext(ctx, `UPDATE browser_sessions
+		SET revoked_at_ms = ?
+		WHERE session_id = ? AND user_id = ? AND revoked_at_ms IS NULL AND expires_at_ms > ?
+		RETURNING token_hash = ?`, nowMs, id, string(userID), nowMs, currentTokenHash).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("journal: revoke active session: %w", err)
+	}
+	return true, current, nil
+}
+
+// newSessionID mints the safe-to-display identifier the session-listing
+// endpoint exposes -- never the token or its hash.
 func newSessionID() (string, error) {
 	id, err := uuid.NewRandom()
 	if err != nil {

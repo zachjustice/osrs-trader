@@ -38,10 +38,8 @@ var (
 
 // limiters is the three independent registries a Server holds for its whole
 // lifetime: two for login (client address, keyed email hash -- "both must
-// admit the attempt") and one for authenticated Account/session mutations,
-// exercised in this slice by logout (issue #29 acceptance criteria:
-// "requiring subsequent session
-// mutations to use it").
+// admit the attempt") and one shared by authenticated Account/session
+// mutations, currently logout and targeted session revocation.
 type limiters struct {
 	loginIP      *ratelimit.Registry
 	loginEmail   *ratelimit.Registry

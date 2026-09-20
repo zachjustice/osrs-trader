@@ -332,17 +332,17 @@ func TestWebLoginRateLimitedByClientAddress(t *testing.T) {
 // kept in step with internal/journal's real schema.
 const maxActiveSessionsPerAccount = 20
 
-// seedFullSessionCapacity directly inserts maxActiveSessionsPerAccount
-// distinct, far-future, unrevoked browser_sessions rows for userID -- the
+// seedSessionCapacity directly inserts count distinct, far-future,
+// unrevoked browser_sessions rows for userID -- the
 // same technique e2e/harness/seed.go already uses to seed other personal
 // tables directly, avoiding needing 20 real logins (each a real Argon2id
 // verification) just to reach the boundary this test is actually about.
-func seedFullSessionCapacity(t *testing.T, w *harness.Workdir, userID string) {
+func seedSessionCapacity(t *testing.T, w *harness.Workdir, userID string, count int) {
 	t.Helper()
 	db := harness.OpenJournalDB(t, w.JournalPath())
 	defer db.Close()
 	const farFutureMs = 4_102_444_800_000 // 2100-01-01, well past any real test's runtime
-	for i := 0; i < maxActiveSessionsPerAccount; i++ {
+	for i := 0; i < count; i++ {
 		sessionID := fmt.Sprintf("capacity-fixture-session-%02d", i)
 		tokenHash := fmt.Sprintf("capacity-fixture-token-hash-%02d", i)
 		if _, err := db.Exec(
@@ -367,10 +367,32 @@ func TestWebLoginRefusesAtSessionCapacityThenAllowsAReplacement(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	userID := "e0000000-0000-4000-8000-000000000009"
 	seedLoginFixture(t, w, userID, "capacity@example.com", "active", true)
-	seedFullSessionCapacity(t, w, userID)
+	seedSessionCapacity(t, w, userID, maxActiveSessionsPerAccount-1)
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	for _, fixture := range []struct {
+		id, hash string
+		expires  int64
+		revoked  any
+	}{
+		{"capacity-expired", "capacity-expired-hash", 0, nil},
+		{"capacity-revoked", "capacity-revoked-hash", 4_102_444_800_000, int64(1)},
+	} {
+		if _, err := db.Exec(`INSERT INTO browser_sessions
+			(session_id, user_id, token_hash, data, created_at_ms, last_seen_at_ms, expires_at_ms, authenticated_at_ms, revoked_at_ms, user_agent_label)
+			VALUES (?, ?, ?, X'00', 0, 0, ?, 0, ?, 'Browser')`,
+			fixture.id, userID, fixture.hash, fixture.expires, fixture.revoked); err != nil {
+			t.Fatalf("seed inactive session: %v", err)
+		}
+	}
+	db.Close()
 	proc := w.StartWeb(t, nil)
+	manager := e2eLogin(t, proc, "capacity@example.com", loginFixturePassword)
+	if managerBody := readAndClose(t, manager); manager.StatusCode != http.StatusOK {
+		t.Fatalf("management login = %d, want 200: %s", manager.StatusCode, managerBody)
+	}
+	replacementClient := independentWebClient(t)
 
-	atCapacity := e2eLogin(t, proc, "capacity@example.com", loginFixturePassword)
+	atCapacity := e2eLoginClient(t, replacementClient, proc.BaseURL, "capacity@example.com", loginFixturePassword)
 	body := readAndClose(t, atCapacity)
 	if atCapacity.StatusCode != http.StatusForbidden {
 		t.Fatalf("login at capacity = %d, want 403: %s", atCapacity.StatusCode, body)
@@ -388,13 +410,23 @@ func TestWebLoginRefusesAtSessionCapacityThenAllowsAReplacement(t *testing.T) {
 		}
 	}
 
-	db := harness.OpenJournalDB(t, w.JournalPath())
-	if _, err := db.Exec(`UPDATE browser_sessions SET revoked_at_ms = 1700000000001 WHERE session_id = 'capacity-fixture-session-00'`); err != nil {
-		t.Fatalf("revoke one seeded session: %v", err)
+	_, sessions, _ := e2eListSessions(t, proc.Client, proc.BaseURL)
+	var revokeID string
+	for _, session := range sessions.Sessions {
+		if !session.Current {
+			revokeID = session.ID
+			break
+		}
 	}
-	db.Close()
+	if revokeID == "" {
+		t.Fatal("capacity list contains no non-current session to revoke")
+	}
+	revocation := e2eDeleteSession(t, proc.Client, proc.BaseURL, revokeID)
+	if revocationBody := readAndClose(t, revocation); revocation.StatusCode != http.StatusNoContent {
+		t.Fatalf("revoke one session through API = %d: %s", revocation.StatusCode, revocationBody)
+	}
 
-	replacement := e2eLogin(t, proc, "capacity@example.com", loginFixturePassword)
+	replacement := e2eLoginClient(t, replacementClient, proc.BaseURL, "capacity@example.com", loginFixturePassword)
 	replacementBody := readAndClose(t, replacement)
 	if replacement.StatusCode != http.StatusOK {
 		t.Fatalf("replacement login after revoking one session = %d, want 200: %s", replacement.StatusCode, replacementBody)
