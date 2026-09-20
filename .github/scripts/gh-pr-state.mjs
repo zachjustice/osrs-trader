@@ -9,7 +9,12 @@ import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const MARKER_RE = /<!--\s*pr-automation:\s*(agent-fixable model=(\S+) effort=(\S+)|needs-human)\s*-->/;
+export const MARKER_RE = /<!--\s*pr-automation:\s*(agent-fixable model=(\S+) effort=(\S+)|needs-human)\s*-->/;
+
+// Shared with finish-fix.mjs, which strips this prefix back off to recover
+// the comment's GraphQL id for markGeneralCommentSpent - a single source of
+// truth for the id shape keeps producer and consumer from drifting apart.
+export const GENERAL_COMMENT_ID_PREFIX = "comment:";
 const ATTEMPTS_RE = /<!--\s*pr-automation:\s*fixer-attempts:(\d+)\s*-->/;
 
 function gh(args) {
@@ -153,6 +158,34 @@ function fetchThreads(owner, repo, prNumber) {
   return threads;
 }
 
+// postFinding (post-review-findings.mjs) falls back to a plain top-level PR
+// comment when a finding has no file/line, or when GitHub rejects its
+// file/line as outside the diff. Those findings carry a marker but live
+// outside reviewThreads entirely, so fetchThreads never sees them; without
+// this, they're invisible to selectNextFix and to decideReview's merge gate
+// (issue #66). Each markered top-level comment becomes a synthetic thread
+// alongside the real ones. It is never "resolved" the way a review thread
+// is - finish-fix.mjs marks it handled by editing its marker to a spent
+// form instead, which is why isResolved is always false here.
+export function parseGeneralFindings(comments) {
+  const findings = [];
+  for (const comment of comments) {
+    const { marker, model, effort } = parseMarker(comment.body);
+    if (!marker) continue;
+    findings.push({
+      id: `${GENERAL_COMMENT_ID_PREFIX}${comment.id}`,
+      isResolved: false,
+      marker,
+      model,
+      effort,
+      body: comment.body,
+      isInline: false,
+      comments: [{ body: comment.body }],
+    });
+  }
+  return findings;
+}
+
 // The fixer-attempts marker is written into the fixer's in-thread reply, so
 // review-thread comments are scanned alongside the PR's top-level comments.
 // Top-level comments are still read because runs before that change wrote the
@@ -176,7 +209,7 @@ export function gatherState(prNumber, { owner, repo }) {
     "isDraft,isCrossRepository,labels,comments",
   ]);
 
-  const threads = fetchThreads(owner, repo, prNumber);
+  const threads = [...fetchThreads(owner, repo, prNumber), ...parseGeneralFindings(pr.comments)];
   const threadComments = threads.flatMap((thread) => thread.comments ?? []);
 
   return {

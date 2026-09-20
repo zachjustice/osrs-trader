@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildReplyBody } from "./finish-fix.mjs";
+import { buildReplyBody, spendMarker } from "./finish-fix.mjs";
 
 const base = { model: "gpt-5.6-terra", effort: "high", attempts: 2 };
 
@@ -66,4 +66,27 @@ test("buildReplyBody: every reply ends with exactly one attempts marker", () => 
 test("buildReplyBody: the reply carries no disposition marker", () => {
   const body = buildReplyBody({ ...base, outcome: "fixed", note: "x", files: ["a.go"] });
   assert.doesNotMatch(body, /agent-fixable|needs-human/);
+});
+
+// spendMarker is how finish-fix.mjs marks a general-comment finding (issue
+// #66) handled - a review thread gets resolveReviewThread instead. Whatever
+// this produces must stop gh-pr-state.mjs's parseGeneralFindings from
+// treating the comment as an outstanding finding again.
+test("spendMarker: replaces an agent-fixable marker with the spent form", () => {
+  const body = spendMarker(
+    "Fix this.\n\n<!-- pr-automation: agent-fixable model=gpt-5.6-terra effort=high -->",
+  );
+  assert.match(body, /<!-- pr-automation: fixed -->$/);
+  assert.doesNotMatch(body, /agent-fixable/);
+});
+
+test("spendMarker: replaces a needs-human marker with the spent form", () => {
+  const body = spendMarker("Needs a human.\n\n<!-- pr-automation: needs-human -->");
+  assert.match(body, /<!-- pr-automation: fixed -->$/);
+  assert.doesNotMatch(body, /needs-human/);
+});
+
+test("spendMarker: everything but the marker itself is preserved", () => {
+  const body = spendMarker("_(a.go:1, outside the diff)_\n\nSummary text.\n\n<!-- pr-automation: needs-human -->");
+  assert.match(body, /^_\(a\.go:1, outside the diff\)_\n\nSummary text\./);
 });

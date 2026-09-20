@@ -115,6 +115,17 @@ unrecognized marker, a missing one — is fail-safe treated as needing a human.
 `selectNextFix` picks the oldest unresolved agent-fixable thread and ignores
 the rest.
 
+A finding with no file/line, or one whose file/line falls outside the PR's
+diff, can't be posted as a review comment at all — `post-review-findings.mjs`
+falls back to a plain top-level PR comment carrying the same marker. Those
+never show up in `reviewThreads`, so `gh-pr-state.mjs`'s `parseGeneralFindings`
+scans the same top-level comments `gatherState` already fetches for the
+attempts marker and turns each markered one into a synthetic thread (id
+`comment:<graphql-id>`, always unresolved). `decideReview` and `selectNextFix`
+see it exactly like a review-thread finding. It has no thread to resolve, so
+the fixer marks it handled by rewriting its own marker to a spent form
+(`<!-- pr-automation: fixed -->`) instead of calling `resolveReviewThread`.
+
 The fixer answers a finding by replying *inside that finding's review
 thread* (GraphQL `addPullRequestReviewThreadReply`), not with a top-level PR
 comment — "Fixed using `<model>`" only means something next to the finding it

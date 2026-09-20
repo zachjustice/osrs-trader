@@ -180,6 +180,31 @@ test("decideReview: a review payload that failed schema validation is never a cl
   assert.equal(decision.setDraft, true);
 });
 
+// gh-pr-state.mjs's parseGeneralFindings (issue #66) synthesizes threads for
+// findings that landed as plain top-level PR comments instead of review
+// threads. decideReview and selectNextFix must treat them exactly like a
+// review-thread finding: same marker, same isResolved semantics, only the id
+// shape and isInline differ.
+function generalCommentThread(overrides = {}) {
+  return thread({ id: "comment:IC_kwDOfinding1", isInline: false, ...overrides });
+}
+
+test("decideReview: a needs-human finding posted as a general comment blocks the merge and asks for a human", () => {
+  const decision = decideReview({
+    isDraft: false,
+    checks: [{ conclusion: "success" }],
+    threads: [generalCommentThread({ marker: "needs-human" })],
+  });
+  assert.notEqual(decision.action, "merge");
+  assert.deepEqual(decision.addLabels, [LABEL_READY_FOR_HUMAN]);
+});
+
+test("selectNextFix: an agent-fixable finding posted as a general comment is selected like any other", () => {
+  const fix = selectNextFix({ threads: [generalCommentThread({ marker: "agent-fixable" })] });
+  assert.equal(fix.threadId, "comment:IC_kwDOfinding1");
+  assert.equal(fix.isInline, false);
+});
+
 test("selectNextFix: returns the oldest unresolved agent-fixable thread, ignoring resolved and human-judgment ones", () => {
   const fix = selectNextFix({
     threads: [

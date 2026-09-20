@@ -16,11 +16,15 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { applyLabelsAndDraft } from "./apply-pr-decision.mjs";
-import { gatherState } from "./gh-pr-state.mjs";
+import { GENERAL_COMMENT_ID_PREFIX, MARKER_RE, gatherState } from "./gh-pr-state.mjs";
 import { LABEL_READY_FOR_HUMAN, decideReview, selectNextFix } from "./pr-automation.mjs";
 
 function gh(args) {
   execFileSync("gh", args, { stdio: "inherit" });
+}
+
+function ghGraphql(args) {
+  execFileSync("gh", ["api", "graphql", ...args], { stdio: "inherit" });
 }
 
 function resolveThread(threadId) {
@@ -36,6 +40,27 @@ function resolveThread(threadId) {
     ],
     { stdio: "inherit" },
   );
+}
+
+// A general-comment finding (gh-pr-state.mjs's parseGeneralFindings; issue
+// #66) has no thread and so nothing resolveReviewThread can resolve. It's
+// marked handled by editing its own marker to a spent form instead - which
+// keeps parseGeneralFindings/selectNextFix's parseMarker-based scan from
+// picking it a second time, without needing a distinct "resolved" concept
+// for general comments.
+export function spendMarker(body) {
+  return body.replace(MARKER_RE, "<!-- pr-automation: fixed -->");
+}
+
+function markGeneralCommentSpent(commentGraphqlId, body) {
+  ghGraphql([
+    "-f",
+    "query=mutation($id: ID!, $body: String!) { updateIssueComment(input: { id: $id, body: $body }) { clientMutationId } }",
+    "-f",
+    `id=${commentGraphqlId}`,
+    "-f",
+    `body=${spendMarker(body)}`,
+  ]);
 }
 
 // Replies inside the review thread the finding lives in. Falls back to a
@@ -121,20 +146,31 @@ function main() {
   const note = noteParts.join(" ");
   const [owner, repo] = ownerRepo.split("/");
 
-  // Read attempts before replying: the reply carries the bumped marker, so
-  // the count has to be settled first.
-  const attempts = gatherState(prNumber, { owner, repo }).attempts + 1;
+  // Read attempts (and the finding's own state) before replying: the reply
+  // carries the bumped marker, so the count has to be settled first.
+  const priorState = gatherState(prNumber, { owner, repo });
+  const attempts = priorState.attempts + 1;
+  const replyBody = buildReplyBody({ model, effort, outcome, note, files: changedFiles(), attempts });
 
-  replyInThread(
-    prNumber,
-    threadId,
-    buildReplyBody({ model, effort, outcome, note, files: changedFiles(), attempts }),
-  );
-  // Resolved on failure too: selectNextFix picks the oldest *unresolved*
-  // agent-fixable thread, so leaving a failed finding open would make the
-  // next run re-pick the same one until the attempt cap. ready-for-human
-  // below is what routes it to a person.
-  resolveThread(threadId);
+  if (threadId.startsWith(GENERAL_COMMENT_ID_PREFIX)) {
+    // No thread to reply into or resolve - post the reply as its own
+    // top-level comment and spend the finding's marker directly (see
+    // markGeneralCommentSpent). Spent on failure too, for the same reason
+    // resolveThread runs on failure below: selectNextFix must not re-pick
+    // the same finding every run until the attempt cap.
+    gh(["pr", "comment", String(prNumber), "--body", replyBody]);
+    const finding = priorState.threads.find((candidate) => candidate.id === threadId);
+    if (finding) {
+      markGeneralCommentSpent(threadId.slice(GENERAL_COMMENT_ID_PREFIX.length), finding.body);
+    }
+  } else {
+    replyInThread(prNumber, threadId, replyBody);
+    // Resolved on failure too: selectNextFix picks the oldest *unresolved*
+    // agent-fixable thread, so leaving a failed finding open would make the
+    // next run re-pick the same one until the attempt cap. ready-for-human
+    // below is what routes it to a person.
+    resolveThread(threadId);
+  }
 
   const state = gatherState(prNumber, { owner, repo });
   state.attempts = attempts;
