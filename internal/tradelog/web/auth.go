@@ -27,7 +27,7 @@ import (
 // revoked, or otherwise unmatched token all collapse to the SAME outcome
 // here (an empty, brand-new session), by SCS's own Load contract -- which
 // is exactly right, because every one of those cases must be
-// indistinguishable to a caller (api.md: "Missing, malformed, expired,
+// indistinguishable to a caller (issue #29 acceptance criteria: "Missing, malformed, expired,
 // revoked, or Account-ineligible session cookies return 401").
 func (s *Server) sessionLoadMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -48,12 +48,12 @@ func (s *Server) sessionLoadMiddleware(next http.Handler) http.Handler {
 // authenticateBrowser resolves ctx's loaded session (see
 // sessionLoadMiddleware) to its CURRENT Account row, reloaded from the
 // journal on every call rather than trusted from session-cached claims
-// (api.md: "Browser-session authorization reloads the current Account
+// (issue #29 acceptance criteria: "Authentication middleware reloads the current Account
 // status, role, and verification state on every request"). It returns
 // (nil, nil) -- not an error -- for every case that must answer 401
 // indistinguishably: no session, a session with no attached owner (a
 // pre-auth CSRF/login session), an owner the journal no longer has, or an
-// owner whose status is disabled/deactivated (schema.md: "Account-ineligible
+// owner whose status is disabled/deactivated (issue #29 acceptance criteria: "Account-ineligible
 // session cookies return 401"). A PENDING account is eligible here; the
 // distinct pending-vs-verified gate is isVerifiedActive, checked separately
 // by callers that need it.
@@ -385,7 +385,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	// Destroy revokes durable metadata/library state (through this
 	// package's Store.DeleteCtx, which tombstones -- see sessions.go)
-	// BEFORE the cookie is expired below, matching schema.md step 03:
+	// BEFORE the cookie is expired below, matching issue #29 acceptance criteria:
 	// "Logout atomically revokes durable metadata and library state before
 	// expiring the cookie."
 	if err := s.sessions.Destroy(ctx); err != nil {

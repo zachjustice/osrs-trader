@@ -61,7 +61,7 @@ func newSessionManager(store scs.Store) *scs.SessionManager {
 	// HashTokenInStore is SCS's own reviewed hashing (SHA-256, see
 	// github.com/alexedwards/scs/v2's data.go hashToken): every Find/Commit/
 	// Delete this adapter receives is already given the hash, never the
-	// presented cookie value, satisfying schema.md step 03's "Hash every
+	// presented cookie value, satisfying issue #29's "Hash every
 	// presented token before lookup/write" without this codebase inventing
 	// its own token protocol.
 	m.HashTokenInStore = true
@@ -126,7 +126,7 @@ func (st *sessionStore) Commit(tokenHash string, data []byte, expiry time.Time) 
 // reaching past an abstraction boundary it didn't intend to expose.
 //
 // This is what makes the owner attach ATOMIC with the data/expiry write
-// (schema.md step 03's "authenticated saves require Account ownership and
+// (issue #29 acceptance criteria: "authenticated saves require Account ownership and
 // authentication time together"): both arrive in the same []byte, decoded
 // and written in the one SQL statement journal.Sessions.Commit executes,
 // rather than a second UPDATE issued afterward from here.

@@ -35,7 +35,7 @@ func TestSessionManagerIsConfiguredToApiMdsFixedBounds(t *testing.T) {
 		t.Errorf("Lifetime = %v, want exactly 30d per api.md step 03", s.sessions.Lifetime)
 	}
 	if !s.sessions.HashTokenInStore {
-		t.Error("HashTokenInStore = false, want true (schema.md: hash every presented token before lookup/write)")
+		t.Error("HashTokenInStore = false, want true (issue #29: hash every presented token before lookup/write)")
 	}
 	if s.sessions.Cookie.Name != browserSessionCookieName {
 		t.Errorf("Cookie.Name = %q, want %q", s.sessions.Cookie.Name, browserSessionCookieName)

@@ -115,7 +115,7 @@ type SessionOwner struct {
 // Commit atomically upserts one browser_sessions row: the opaque data blob,
 // its refreshed last_seen_at_ms/expires_at_ms, and -- exactly once, the
 // moment a token is first attached to an Account -- its owner and
-// authenticated_at_ms, all in the same statement (schema.md step 03:
+// authenticated_at_ms, all in the same statement (issue #29 acceptance criteria:
 // "authenticated saves require Account ownership and authentication time
 // together").
 //
