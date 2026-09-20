@@ -485,6 +485,7 @@ func TestWebOverrideMutationStaysWithinItsAccount(t *testing.T) {
 		{"absent field", `{}`},
 		{"unknown field", `{"flip":"not_flip"}`},
 		{"authority field alongside", `{"override":"not_flip","user_id":"` + ledgerUserB + `"}`},
+		{"duplicate override field", `{"override":"not_flip","override":"force_flip"}`},
 		{"invalid value", `{"override":"bogus"}`},
 		{"numeric value", `{"override":1}`},
 		{"array body", `[{"override":"not_flip"}]`},

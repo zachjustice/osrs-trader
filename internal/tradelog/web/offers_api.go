@@ -31,6 +31,7 @@ package web
 //     404 for a missing one, which is a membership oracle for another
 //     operator's ledger.
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -177,9 +178,10 @@ func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
 // -- PUT /api/overrides/{uuid} ------------------------------------------------
 
 // setOverrideRequest is the complete override body grammar: exactly one
-// JSON object with exactly one field. Decoded with DisallowUnknownFields,
-// so `user_id`, `owner` or any other attempt to supply authority is a 422
-// rather than a silently ignored extra key (api.md's common rule:
+// JSON object with exactly one field. UnmarshalJSON rejects unknown and
+// duplicate fields, while DisallowUnknownFields retains the same rule at the
+// outer decoder, so `user_id`, `owner` or any other attempt to supply
+// authority is a 422 rather than a silently ignored extra key (api.md's common rule:
 // "`user_id` or `device_id` in a body/query never supplies authority.
 // Reject them on new write DTOs").
 //
@@ -192,6 +194,53 @@ func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
 // request.
 type setOverrideRequest struct {
 	Override json.RawMessage `json:"override"`
+}
+
+// UnmarshalJSON preserves the object grammar that encoding/json's usual
+// struct decoding cannot: duplicate object members. The standard decoder
+// silently keeps the final value for duplicate struct fields, but this DTO
+// must contain exactly one `override` member.
+func (r *setOverrideRequest) UnmarshalJSON(data []byte) error {
+	r.Override = nil
+	dec := json.NewDecoder(bytes.NewReader(data))
+	token, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if delim, ok := token.(json.Delim); !ok || delim != '{' {
+		return errors.New("override body must be a JSON object")
+	}
+
+	seenOverride := false
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		field, ok := token.(string)
+		if !ok {
+			return errors.New("override body field must be a string")
+		}
+		if field != "override" {
+			return fmt.Errorf("json: unknown field %q", field)
+		}
+		if seenOverride {
+			return fmt.Errorf("json: duplicate field %q", field)
+		}
+		if err := dec.Decode(&r.Override); err != nil {
+			return err
+		}
+		seenOverride = true
+	}
+
+	token, err = dec.Token()
+	if err != nil {
+		return err
+	}
+	if delim, ok := token.(json.Delim); !ok || delim != '}' {
+		return errors.New("override body must be a JSON object")
+	}
+	return nil
 }
 
 // setOverrideResponse is api.md step 03's exact body: the target UUID and
@@ -288,9 +337,9 @@ func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 // which clears it. A nonzero status is the refusal to answer with.
 //
 // It is deliberately total about the body grammar: a missing field, an
-// unknown field, a non-string value, a string outside journal.ValidOverrides,
-// and a second JSON value after the object are each a distinct 422, and a
-// body over the cap is a 413.
+// unknown or duplicate field, a non-string value, a string outside
+// journal.ValidOverrides, and a second JSON value after the object are each
+// a distinct 422, and a body over the cap is a 413.
 func decodeOverrideBody(r *http.Request) (override *string, status int, detail string) {
 	const malformed = `Body must be exactly {"override": "not_flip" | "force_flip" | null}.`
 	var req setOverrideRequest
