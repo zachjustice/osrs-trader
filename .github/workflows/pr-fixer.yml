@@ -200,6 +200,7 @@ jobs:
           if [ "$engine" != "codex" ]; then
             message="${message} (${engine} fallback: ${engine_model})"
           fi
+          git status --porcelain=v1 | awk '{ print $NF }' | sort -u > "${RUNNER_TEMP}/fix-files.txt"
           git add -A
           git commit -m "$message"
           git push
@@ -225,11 +226,15 @@ jobs:
             { echo "note<<PR_AUTOMATION_EOF"; echo "${OUTCOME_NOTE}"; echo "PR_AUTOMATION_EOF"; } >> "$GITHUB_OUTPUT"
           fi
 
+      # FIX_FILES reaches finish-fix.mjs as an env var for the same reason
+      # OUTCOME_NOTE does: it is derived from the working tree the agent
+      # produced, so it must never be templated into the script text.
       - name: Reply, resolve, and hand back to the state machine
         env:
           FINAL_RESULT: ${{ steps.final.outputs.result }}
           FINAL_NOTE: ${{ steps.final.outputs.note }}
         run: |
+          FIX_FILES="$(cat "${RUNNER_TEMP}/fix-files.txt" 2>/dev/null || true)" \
           node .github/scripts/finish-fix.mjs \
             "${{ steps.pr.outputs.number }}" \
             "${{ github.repository }}" \

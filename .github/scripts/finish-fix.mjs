@@ -5,6 +5,12 @@
 // initiative (story 21) - decideReview computes the label/draft outcome the
 // same way it would for pr-reviewer, and a failed fix only ever adds
 // ready-for-human on top of that, never removes it.
+//
+// The reply is posted as a reply *in the finding's own review thread*, not as
+// a top-level PR comment: "Fixed using <model>" is only meaningful next to
+// the finding it answers. The fixer-attempts marker rides along in that same
+// reply rather than being posted on its own, because a comment whose whole
+// body is an HTML comment renders as an empty box on the PR.
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -32,6 +38,79 @@ function resolveThread(threadId) {
   );
 }
 
+// Replies inside the review thread the finding lives in. Falls back to a
+// top-level comment so that a reply failure never silently drops the
+// attempts marker with it - losing the marker would reset the attempt cap
+// and let the review-fix cycle spin past it.
+function replyInThread(prNumber, threadId, body) {
+  try {
+    execFileSync(
+      "gh",
+      [
+        "api",
+        "graphql",
+        "-f",
+        "query=mutation($id: ID!, $body: String!) { addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $id, body: $body }) { comment { id } } }",
+        "-f",
+        `id=${threadId}`,
+        "-f",
+        `body=${body}`,
+      ],
+      { stdio: "inherit" },
+    );
+  } catch {
+    console.warn(`::warning::Could not reply in thread ${threadId}; posting a top-level comment instead.`);
+    gh(["pr", "comment", String(prNumber), "--body", body]);
+  }
+}
+
+/**
+ * Renders the fixer's in-thread reply.
+ *
+ * `note` is the agent's own NOTE line and may be empty; `files` is the list
+ * of paths the fix actually touched. When the agent said nothing useful, the
+ * file list is what makes the reply reviewable at all - "Verified locally."
+ * on its own tells a reader nothing about what changed.
+ *
+ * @param {object} args
+ * @param {string} args.model
+ * @param {string} args.effort
+ * @param {"fixed"|"failed"} args.outcome
+ * @param {string} [args.note]
+ * @param {string[]} [args.files]
+ * @param {number} args.attempts
+ * @returns {string} the comment body, ending in the fixer-attempts marker.
+ */
+export function buildReplyBody({ model, effort, outcome, note = "", files = [], attempts }) {
+  const trimmedNote = note.trim();
+  const lines = [];
+
+  if (outcome === "fixed") {
+    lines.push(`**Fixed** using \`${model}\` at \`${effort}\` effort.`);
+    if (trimmedNote) lines.push("", trimmedNote);
+    if (files.length > 0) {
+      lines.push("", `Changed ${files.length === 1 ? "file" : "files"}:`);
+      for (const file of files) lines.push(`- \`${file}\``);
+    } else if (!trimmedNote) {
+      lines.push("", "_The agent reported no detail about the change._");
+    }
+  } else {
+    lines.push(`**Not fixed** - attempted using \`${model}\` at \`${effort}\` effort.`);
+    lines.push("", trimmedNote || "The agent reported it could not fix this finding.");
+    lines.push("", "Routed to a human via the `ready-for-human` label.");
+  }
+
+  lines.push("", `<!-- pr-automation: fixer-attempts:${attempts} -->`);
+  return lines.join("\n");
+}
+
+function changedFiles() {
+  return (process.env.FIX_FILES ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
 function main() {
   const [, , prNumber, ownerRepo, threadId, model, effort, outcome, ...noteParts] = process.argv;
   if (!prNumber || !ownerRepo || !threadId || !model || !effort || !outcome) {
@@ -42,16 +121,20 @@ function main() {
   const note = noteParts.join(" ");
   const [owner, repo] = ownerRepo.split("/");
 
-  const replyBody =
-    outcome === "fixed"
-      ? `Fixed using \`${model}\` at \`${effort}\` effort.${note ? ` ${note}` : ""}`
-      : `Attempted using \`${model}\` at \`${effort}\` effort, but the fix did not land: ${note}. Routed to a human.`;
-  gh(["pr", "comment", String(prNumber), "--body", replyBody]);
-  resolveThread(threadId);
+  // Read attempts before replying: the reply carries the bumped marker, so
+  // the count has to be settled first.
+  const attempts = gatherState(prNumber, { owner, repo }).attempts + 1;
 
-  const priorAttempts = gatherState(prNumber, { owner, repo }).attempts;
-  const attempts = priorAttempts + 1;
-  gh(["pr", "comment", String(prNumber), "--body", `<!-- pr-automation: fixer-attempts:${attempts} -->`]);
+  replyInThread(
+    prNumber,
+    threadId,
+    buildReplyBody({ model, effort, outcome, note, files: changedFiles(), attempts }),
+  );
+  // Resolved on failure too: selectNextFix picks the oldest *unresolved*
+  // agent-fixable thread, so leaving a failed finding open would make the
+  // next run re-pick the same one until the attempt cap. ready-for-human
+  // below is what routes it to a person.
+  resolveThread(threadId);
 
   const state = gatherState(prNumber, { owner, repo });
   state.attempts = attempts;

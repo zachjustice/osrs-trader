@@ -29,18 +29,25 @@ End your response with exactly one of:
 
 ```
 OUTCOME: fixed
-NOTE: <one sentence a human or the reviewer would want in the PR thread>
+NOTE: <what you changed and why it answers the finding>
 ```
 
 ```
 OUTCOME: failed
-NOTE: <one sentence on why it couldn't land: verification failure, needs a judgment call, push rejected, etc.>
+NOTE: <why it couldn't land: verification failure, needs a judgment call, push rejected, etc.>
 ```
 
-The `<...>` text is a placeholder for you to replace with your own sentence —
-never reproduce it verbatim. If there's nothing worth adding, omit the
-`NOTE:` line entirely rather than leave the placeholder in; the workflow
-posts a generic message in that case.
+The `NOTE:` line is **required**, on both outcomes, and must be on one line.
+The `<...>` text is a placeholder for your own words — never reproduce it
+verbatim. "Fixed it" and "Verified locally" are not acceptable notes: the
+note is posted as a reply under the finding itself, where the reader already
+knows a fix ran and wants to know *what changed*. Name the concrete edit —
+the function, file, or behaviour you altered, and how it satisfies the
+finding. Two sentences is fine; zero is not.
+
+Good: `NOTE: Added the 403 email_verification_required and 503 responses to handleLogout's Swagger block and regenerated the spec, so the checked-in docs now match what the handler returns.`
+
+Bad: `NOTE: Fixed the issue.`
 
 The workflow parses this block to decide whether to commit/push your change,
 reply to the finding's thread, and resolve it. Nothing else in your response
