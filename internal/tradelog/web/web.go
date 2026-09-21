@@ -8,11 +8,12 @@
 // routes issues #29 and #30 added, and -- since issue #31 (T4) -- the owned
 // Offer ledger in offers_api.go (GET /api/offers,
 // GET /api/last-buy/{item_id}, PUT /api/overrides/{uuid}) to a verified
-// Browser caller. Every other handler below stays compiled, registered, and
-// directly tested through the raw s.Handler() (no policy layer) that this
+// Browser caller. Issue #33 also exposes only the explicit, data-free page
+// shells and administrator-only Swagger routes registered in routes. The
+// remaining derived-history and Plugin handlers stay compiled, registered,
+// and directly tested through the raw s.Handler() (no policy layer) that this
 // package's own test suite has always used -- what a later step adds is the
-// principal a VerifiedBrowserDeferred/Plugin/Admin policy needs to check
-// against,
+// principal a VerifiedBrowserDeferred or Plugin policy needs to check against,
 // plus the handler rewrite that binds it to the caller instead of
 // Config.UserID. See policy.go's package doc comment for the full argument,
 // and docs/architecture.md for how this replaced the previous blanket

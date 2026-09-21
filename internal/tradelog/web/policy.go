@@ -263,55 +263,31 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 		case PolicyPublic:
 			next.ServeHTTP(w, r)
 		case PolicyBrowser:
-			principal, err := s.authenticateBrowser(r.Context())
-			if err != nil {
-				s.logger.Printf("flip web: resolve browser principal: %v", err)
-				writeError(w, http.StatusInternalServerError, "could not resolve session")
-				return
-			}
-			if principal == nil {
-				writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
-					"A valid Browser session is required.")
+			principal, ok := s.authorizeBrowser(w, r, denyWithJSON)
+			if !ok {
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
 		case PolicyBrowserPage:
-			principal, err := s.authenticateBrowser(r.Context())
-			if err != nil {
-				s.logger.Printf("flip web: resolve browser principal: %v", err)
-				writeError(w, http.StatusInternalServerError, "could not resolve session")
-				return
-			}
-			if principal == nil {
-				redirectToLogin(w, r)
+			principal, ok := s.authorizeBrowser(w, r, denyWithLoginRedirect)
+			if !ok {
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
 		case PolicyVerifiedBrowser:
-			principal, ok := s.authorizeVerified(w, r)
+			principal, ok := s.authorizeVerified(w, r, denyWithJSON)
 			if !ok {
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
 		case PolicyVerifiedBrowserPage:
-			principal, err := s.authenticateBrowser(r.Context())
-			if err != nil {
-				s.logger.Printf("flip web: resolve browser principal: %v", err)
-				writeError(w, http.StatusInternalServerError, "could not resolve session")
-				return
-			}
-			if principal == nil {
-				redirectToLogin(w, r)
-				return
-			}
-			if !isVerifiedActive(principal) {
-				writeErrorCode(w, http.StatusForbidden, "email_verification_required",
-					"This capability requires a verified account.")
+			principal, ok := s.authorizeVerified(w, r, denyWithLoginRedirect)
+			if !ok {
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
 		case PolicyVerifiedUnavailable:
-			if _, ok := s.authorizeVerified(w, r); !ok {
+			if _, ok := s.authorizeVerified(w, r, denyWithJSON); !ok {
 				return
 			}
 			// Deliberately never next.ServeHTTP: see PolicyVerifiedUnavailable's
@@ -320,13 +296,13 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 			// registered mux handler.
 			s.dispatchUnavailable(pattern, w, r)
 		case PolicyAdmin:
-			principal, ok := s.authorizeAdmin(w, r, false)
+			principal, ok := s.authorizeAdmin(w, r, denyWithJSON)
 			if !ok {
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
 		case PolicyAdminPage:
-			principal, ok := s.authorizeAdmin(w, r, true)
+			principal, ok := s.authorizeAdmin(w, r, denyWithLoginRedirect)
 			if !ok {
 				return
 			}
@@ -352,7 +328,17 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) authorizeAdmin(w http.ResponseWriter, r *http.Request, page bool) (*journal.User, bool) {
+// authenticationDenial names how a route answers only the unauthenticated
+// case. Authorization failures for an authenticated Principal remain JSON
+// 403 responses for both APIs and pages, which prevents redirect loops.
+type authenticationDenial int
+
+const (
+	denyWithJSON authenticationDenial = iota
+	denyWithLoginRedirect
+)
+
+func (s *Server) authorizeBrowser(w http.ResponseWriter, r *http.Request, denial authenticationDenial) (*journal.User, bool) {
 	principal, err := s.authenticateBrowser(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: resolve browser principal: %v", err)
@@ -360,7 +346,7 @@ func (s *Server) authorizeAdmin(w http.ResponseWriter, r *http.Request, page boo
 		return nil, false
 	}
 	if principal == nil {
-		if page {
+		if denial == denyWithLoginRedirect {
 			redirectToLogin(w, r)
 		} else {
 			writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
@@ -368,9 +354,29 @@ func (s *Server) authorizeAdmin(w http.ResponseWriter, r *http.Request, page boo
 		}
 		return nil, false
 	}
+	return principal, true
+}
+
+// authorizeVerified is the shared "live Browser session belonging to a
+// verified active Account" gate. The denial mode changes only a missing
+// session's response; authenticated-but-ineligible callers always receive a
+// JSON 403 that a page cannot turn into a login loop.
+func (s *Server) authorizeVerified(w http.ResponseWriter, r *http.Request, denial authenticationDenial) (*journal.User, bool) {
+	principal, ok := s.authorizeBrowser(w, r, denial)
+	if !ok {
+		return nil, false
+	}
 	if !isVerifiedActive(principal) {
 		writeErrorCode(w, http.StatusForbidden, "email_verification_required",
 			"This capability requires a verified account.")
+		return nil, false
+	}
+	return principal, true
+}
+
+func (s *Server) authorizeAdmin(w http.ResponseWriter, r *http.Request, denial authenticationDenial) (*journal.User, bool) {
+	principal, ok := s.authorizeVerified(w, r, denial)
+	if !ok {
 		return nil, false
 	}
 	if principal.Role != auth.RoleAdmin {
@@ -401,11 +407,17 @@ func safeReturnDestination(raw string) bool {
 	if raw == "" || strings.ContainsAny(raw, "\r\n") {
 		return false
 	}
+	u, err := url.Parse(raw)
+	if err != nil || u.IsAbs() || u.Host != "" || u.Opaque != "" || u.Fragment != "" {
+		return false
+	}
 	rawPath := raw
 	if query := strings.IndexByte(rawPath, '?'); query >= 0 {
 		rawPath = rawPath[:query]
 	}
-	for range 3 {
+	const maxDecodePasses = 16
+	stable := false
+	for range maxDecodePasses {
 		if strings.Contains(rawPath, "\\") {
 			return false
 		}
@@ -418,52 +430,19 @@ func safeReturnDestination(raw string) bool {
 			return false
 		}
 		if decoded == rawPath {
+			stable = true
 			break
 		}
 		rawPath = decoded
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.IsAbs() || u.Host != "" || u.Opaque != "" || u.Fragment != "" {
+	if !stable {
 		return false
 	}
-	if !strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") {
+	if !strings.HasPrefix(rawPath, "/") || strings.HasPrefix(rawPath, "//") {
 		return false
 	}
-	clean := path.Clean(u.Path)
-	return clean == u.Path || (u.Path != "/" && clean+"/" == u.Path)
-}
-
-// authorizeVerified is the shared "live Browser session belonging to a
-// verified active Account" gate PolicyVerifiedBrowser and
-// PolicyVerifiedUnavailable both require. It writes the refusal itself and
-// reports ok=false, so a caller can neither forget to answer nor accidentally
-// continue past a denial.
-//
-// The three outcomes are exactly api.md step 03's: a missing, expired,
-// revoked or Account-ineligible session is an indistinguishable 401 (see
-// authenticateBrowser, which collapses all of those to a nil Principal); a
-// live session whose Account is still pending is 403
-// email_verification_required; and a failure to REACH the Account row is a
-// generic 500, never a denial that a caller could mistake for a real
-// authorization decision.
-func (s *Server) authorizeVerified(w http.ResponseWriter, r *http.Request) (*journal.User, bool) {
-	principal, err := s.authenticateBrowser(r.Context())
-	if err != nil {
-		s.logger.Printf("flip web: resolve browser principal: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not resolve session")
-		return nil, false
-	}
-	if principal == nil {
-		writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
-			"A valid Browser session is required.")
-		return nil, false
-	}
-	if !isVerifiedActive(principal) {
-		writeErrorCode(w, http.StatusForbidden, "email_verification_required",
-			"This capability requires a verified account.")
-		return nil, false
-	}
-	return principal, true
+	clean := path.Clean(rawPath)
+	return clean == rawPath || (rawPath != "/" && clean+"/" == rawPath)
 }
 
 // isVerifiedActive is api.md step 03's "verified active Account" gate: an

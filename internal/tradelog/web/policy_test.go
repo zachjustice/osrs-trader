@@ -108,12 +108,20 @@ func TestSafeReturnDestinationRejectsAmbiguousOrCrossOriginTargets(t *testing.T)
 	for _, target := range []string{
 		"", "account", "https://attacker.example/", "https:attacker.example",
 		"//attacker.example/path", `%2F%2Fattacker.example`, `/account%2Fsessions`, `/account%252Fsessions`,
+		`/account%2525252Fsessions`, `/account%2525255csessions`,
 		`/account%5csessions`, `/account\sessions`, "/account/../login",
 		"/account/./sessions", "/account//sessions", "/account\r\nSet-Cookie: bad=1",
 	} {
 		if safeReturnDestination(target) {
 			t.Errorf("safeReturnDestination(%q) = true, want false", target)
 		}
+	}
+	overEncoded := "/account%2Fsessions"
+	for range 17 {
+		overEncoded = strings.ReplaceAll(overEncoded, "%", "%25")
+	}
+	if safeReturnDestination(overEncoded) {
+		t.Errorf("safeReturnDestination(over-encoded path) = true, want bounded rejection")
 	}
 }
 

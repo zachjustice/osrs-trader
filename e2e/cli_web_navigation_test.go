@@ -58,6 +58,19 @@ func e2eLoginWithClient(t *testing.T, proc *harness.WebProcess, client *http.Cli
 	}
 }
 
+func TestWebHelpDescribesProtectedSurface(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	result := w.Run(t, "", 0, "web", "--help")
+	if result.ExitCode != 0 {
+		t.Fatalf("flip web --help exit = %d; stderr: %s", result.ExitCode, result.Stderr)
+	}
+	for _, want := range []string{"protected page shells", "administrator-only Swagger", "takes no --user"} {
+		if !strings.Contains(result.Stdout, want) {
+			t.Errorf("flip web --help missing %q:\n%s", want, result.Stdout)
+		}
+	}
+}
+
 func TestWebPageNavigationUsesBuiltPublicShellsAndSafeReturns(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	proc := w.StartWeb(t, nil)
@@ -95,6 +108,8 @@ func TestWebPageNavigationUsesBuiltPublicShellsAndSafeReturns(t *testing.T) {
 		"/login?return_to=%2F%2Fattacker.example%2Fsteal",
 		"/login?return_to=%2Faccount%252Fsessions",
 		"/login?return_to=%2Faccount%255Csessions",
+		"/login?return_to=%2Faccount%252525252Fsessions",
+		"/login?return_to=%2Faccount%252525255Csessions",
 	} {
 		resp := mustGet(t, proc, target)
 		body := readAndClose(t, resp)
