@@ -20,13 +20,15 @@ import (
 // newWebCmd starts the web server. Issue #28 (T1) replaced the old blanket
 // startup refusal with a centralized, default-deny route policy
 // (internal/tradelog/web/policy.go); issue #29 (T2) is the first slice to
-// give that policy a real credential to check, and issues #30 and #31 are
-// the next. This command now serves GET /api/tax-config, GET /api/auth/csrf,
+// give that policy a real credential to check; issues #30, #31 and #33 add
+// sessions, owned offers, and protected page/Swagger navigation. This command
+// now serves GET /api/tax-config, GET /api/auth/csrf,
 // POST /api/auth/login, GET /api/me, POST /api/auth/logout, GET /api/sessions,
 // DELETE /api/sessions/{id}, and -- to a caller whose Account is active and
 // email-verified -- the owned Offer ledger: GET /api/offers,
-// GET /api/last-buy/{item_id} and PUT /api/overrides/{uuid}. Every other
-// route stays denied until its own owning slice lands
+// GET /api/last-buy/{item_id} and PUT /api/overrides/{uuid}. It also serves
+// the approved data-free page shells and administrator-only Swagger. Every
+// other route stays denied until its own owning slice lands
 // (plans/userlogin/README.md).
 //
 // Deliberately absent, still: any --user flag. The ledger routes above read
@@ -58,7 +60,7 @@ func newWebCmd() *cobra.Command {
 			"Serves the public and Browser authentication surface (tax config, CSRF, " +
 			"login, identity, logout, session listing and revocation) plus the signed-in " +
 			"Account's own offer ledger: its offers, its last buy prices, and its " +
-			"flip-classification overrides. Every other route is denied until its own " +
+			"flip-classification overrides, protected page shells, and administrator-only Swagger. Every other route is denied until its own " +
 			"owning feature lands. Personal routes serve the authenticated caller's " +
 			"Account only, so this command takes no --user. Configured entirely through " +
 			"FLIP_WEB_* environment variables -- see docs/architecture.md. " +

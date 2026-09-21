@@ -77,11 +77,11 @@ bin/flip accounts migrate-owner --user "$USER_ID" \
 bin/flip accounts migrate-owner \
     --backup /private/recovery/journal-before-owner.db --finish-report
 
-# Build, develop, lint, or preview the web trade log's frontend. `flip web`
-# itself runs, but serves only GET /api/tax-config and GET /api/auth/csrf:
-# every other route is one Account's Portfolio and this build cannot yet
-# authenticate a caller, so it stays denied. Configure it with FLIP_WEB_*
-# environment variables (see internal/tradelog/web.LoadSecurityConfig).
+# Build, develop, lint, or preview the web frontend. `flip web` serves the
+# built data-free login/account/trading shells under their explicit route
+# policies; build web/dist before compiling or exercising those pages.
+# Configure the server with FLIP_WEB_* environment variables (see
+# internal/tradelog/web.LoadSecurityConfig).
 (cd web && npm install && npm run build)
 (cd web && npm run dev)
 (cd web && npm run lint)

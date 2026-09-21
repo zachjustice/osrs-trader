@@ -13,7 +13,7 @@ import (
 
 // @title flip trade-log API
 // @version 1.0
-// @description JSON API of internal/tradelog/web. Public authentication entry points establish durable Browser sessions; Browser-authorized identity and session-management routes accept pending Accounts. The owned Offer ledger (GET /api/offers, GET /api/last-buy/{item_id}, PUT /api/overrides/{uuid}) additionally requires a verified active Account and serves only that caller Portfolio. Derived-history, Plugin, and administrator routes remain denied until their owning authorization slices land (see internal/tradelog/web/policy.go).
+// @description JSON API of internal/tradelog/web. Public authentication entry points establish durable Browser sessions; Browser-authorized identity and session-management routes accept pending Accounts. The owned Offer ledger (GET /api/offers, GET /api/last-buy/{item_id}, PUT /api/overrides/{uuid}) additionally requires a verified active Account and serves only that caller Portfolio. The operational Swagger UI/document require a verified active administrator Browser session. Derived-history and Plugin routes remain denied until their owning authorization slices land (see internal/tradelog/web/policy.go).
 // @BasePath /
 // @securityDefinitions.apikey BrowserSession
 // @in header

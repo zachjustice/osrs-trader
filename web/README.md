@@ -1,16 +1,18 @@
-# React + Vite
+# flip page shells
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+This Vite app builds the data-free page shells served by `flip web` at the
+explicitly registered `/login`, `/`, `/account`, and `/account/sessions`
+routes. It does not authenticate a caller, inspect `return_to`, or fetch
+Account, Portfolio, credential, or session data. Those interfaces belong to
+later features.
 
-Currently, two official plugins are available:
+```sh
+npm ci
+npm run lint
+npm run build
+```
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+The generated `dist/` directory is gitignored. Build it before compiling and
+running the compiled-server page-navigation e2e tests. The server locates it
+beside `bin/flip` and exposes only `index.html`, `/assets/*`, and the favicon;
+it never mounts `dist/` as a catch-all filesystem.

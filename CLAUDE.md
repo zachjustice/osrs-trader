@@ -73,18 +73,20 @@ It serves `GET /api/tax-config`, `GET /api/auth/csrf`,
 `GET /api/sessions`, `DELETE /api/sessions/{id}`, and -- to a caller whose
 Account is active and email-verified -- the owned offer ledger issue #31
 (T4) restored: `GET /api/offers`, `GET /api/last-buy/{item_id}` and
-`PUT /api/overrides/{uuid}`. Every other route -- decisions, realized flips,
-daily cashflow, top items, the live budget behind recommendations, plugin
-uploads, protected page navigation, and Swagger -- is one Account's
-Portfolio (or a capability whose owning slice hasn't landed) and this build
-still cannot authorize a caller for it, so its centralized route registry
-denies all of them (`internal/tradelog/web/policy.go`). Do not reopen one
+`PUT /api/overrides/{uuid}`. It also serves the public `/login` shell and
+static assets, pending-capable `/account` and `/account/sessions` shells, the
+verified trading shell at `/`, and administrator-only Swagger UI/document.
+Every other route -- decisions, realized flips, daily cashflow, top items,
+the live budget behind recommendations, and plugin uploads -- is one
+Account's Portfolio (or a capability whose owning slice hasn't landed) and
+remains denied by the centralized registry (`internal/tradelog/web/policy.go`).
+Do not reopen one
 with a flag, header, query parameter, or config key naming an owner: an
 owned row is not an authorized request, and HTTP input must never select an
 owner. A later feature lifts each remaining denial by adding a real check
 for it to pass, plus the handler rewrite that binds it to the caller instead
-of `Config.UserID` (issue #32 for the derived-history reads, #33 for
-navigation/Swagger, #6 for Plugin bearer), not by relaxing the registry.
+of `Config.UserID` (issue #32 for the derived-history reads and #6 for Plugin
+bearer), not by relaxing the registry.
 
 Never run `go build ./...` at the repository root: it would write a `flip`
 binary over the root `flip` directory. Build with `-o bin/flip` and use
@@ -134,7 +136,8 @@ binary over the root `flip` directory. Build with `-o bin/flip` and use
 - For web API changes, update Swagger annotations and regenerate the checked-in
   spec with `go generate ./cmd/flip` when the `swag` CLI is available.
 - `web/dist` is generated and gitignored. Build the frontend when visual web
-  behavior is in scope; nothing serves it until authentication lands.
+  behavior is in scope; `flip web` serves only its explicitly registered page
+  shells and `/assets/*`, never a catch-all filesystem view.
 
 ## Agent skills
 
