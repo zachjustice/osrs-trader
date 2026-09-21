@@ -35,12 +35,20 @@ var ownerMigrationPersonalTables = []string{
 	"decisions", "flip_overrides", "notified_fills",
 }
 
-// ownerMigrationIdentityTables are the authoritative Account records. The
-// converter reads them and never writes them: an ownership conversion chooses
-// an owner from this set, it does not create, alter, or reinterpret one.
+// ownerMigrationIdentityTables are the authoritative Account records. Their
+// values are copied unchanged into the current identity schema so a supported
+// historical v7 layout cannot leave an older constraint behind in the target.
 var ownerMigrationIdentityTables = []string{
 	"users", "password_credentials", "security_events", "bootstrap_state",
 }
+
+// ownerMigrationSourceTables is in parent-before-child order. The converter
+// stages every source table so both the personal and identity definitions in
+// the committed file are the exact schemas a fresh Open creates.
+var ownerMigrationSourceTables = append(
+	append([]string{}, ownerMigrationIdentityTables...),
+	ownerMigrationPersonalTables...,
+)
 
 // OwnerMigrationExecution is one real conversion attempt: what was
 // revalidated under maintenance access, where the recovery artifacts are, and
@@ -498,8 +506,16 @@ func convertOwnerMigration(ctx context.Context, conn *sql.Conn, p *OwnerMigratio
 		}
 	}()
 
-	if err := renameOwnerMigrationLegacyTables(ctx, conn); err != nil {
+	if err := renameOwnerMigrationSourceTables(ctx, conn); err != nil {
 		return err
+	}
+	// The index moved with the staged historical security_events table. Free
+	// its stable name before identitySchema creates the target counterpart.
+	if _, err := conn.ExecContext(ctx, `DROP INDEX security_events_time`); err != nil {
+		return fmt.Errorf("owner migration: retire source security-events index: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, identitySchema); err != nil {
+		return fmt.Errorf("owner migration: create target identity schema: %w", err)
 	}
 	if _, err := conn.ExecContext(ctx, ownedSchema); err != nil {
 		return fmt.Errorf("owner migration: create target schema: %w", err)
@@ -515,6 +531,9 @@ func convertOwnerMigration(ctx context.Context, conn *sql.Conn, p *OwnerMigratio
 	if err := injectedOwnerMigrationFault(ownerMigrationFaultTargetCreated); err != nil {
 		return err
 	}
+	if err := copyOwnerMigrationIdentityRows(ctx, conn); err != nil {
+		return err
+	}
 	if err := copyOwnerMigrationRows(ctx, conn, p); err != nil {
 		return err
 	}
@@ -524,7 +543,7 @@ func convertOwnerMigration(ctx context.Context, conn *sql.Conn, p *OwnerMigratio
 	if err := injectedOwnerMigrationFault(ownerMigrationFaultBeforeReplacement); err != nil {
 		return err
 	}
-	if err := dropOwnerMigrationLegacyTables(ctx, conn); err != nil {
+	if err := dropOwnerMigrationSourceTables(ctx, conn); err != nil {
 		return err
 	}
 	if err := injectedOwnerMigrationFault(ownerMigrationFaultAfterReplacement); err != nil {
@@ -629,8 +648,8 @@ func dropOwnerMigrationMaps(conn *sql.Conn) {
 		 DROP TABLE IF EXISTS temp.owner_migration_decision_map;`)
 }
 
-// renameOwnerMigrationLegacyTables moves the legacy personal tables aside so
-// the fresh schema can be created under its real names.
+// renameOwnerMigrationSourceTables moves every source table aside so the
+// fresh identity and owned schemas can be created under their real names.
 //
 // SQLite rewrites the references between renamed tables as it goes, so the
 // legacy set stays internally consistent and foreign keys remain enforced for
@@ -638,8 +657,8 @@ func dropOwnerMigrationMaps(conn *sql.Conn) {
 // target tables and renaming them afterwards -- would leave the committed
 // schema carrying SQLite's rewritten DDL rather than the exact text a fresh
 // journal is created from.
-func renameOwnerMigrationLegacyTables(ctx context.Context, conn *sql.Conn) error {
-	for _, table := range ownerMigrationPersonalTables {
+func renameOwnerMigrationSourceTables(ctx context.Context, conn *sql.Conn) error {
+	for _, table := range ownerMigrationSourceTables {
 		statement := fmt.Sprintf(`ALTER TABLE "%s" RENAME TO "%s%s"`, table, ownerMigrationLegacyPrefix, table)
 		if _, err := conn.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("owner migration: set %s aside for conversion: %w", table, err)
@@ -648,19 +667,39 @@ func renameOwnerMigrationLegacyTables(ctx context.Context, conn *sql.Conn) error
 	return nil
 }
 
-func dropOwnerMigrationLegacyTables(ctx context.Context, conn *sql.Conn) error {
+func dropOwnerMigrationSourceTables(ctx context.Context, conn *sql.Conn) error {
 	// Reverse order: children before the parents they reference, so no drop
 	// is performed against a table something still points at.
-	for i := len(ownerMigrationPersonalTables) - 1; i >= 0; i-- {
-		table := ownerMigrationLegacyPrefix + ownerMigrationPersonalTables[i]
+	for i := len(ownerMigrationSourceTables) - 1; i >= 0; i-- {
+		table := ownerMigrationLegacyPrefix + ownerMigrationSourceTables[i]
 		if _, err := conn.ExecContext(ctx, fmt.Sprintf(`DROP TABLE "%s"`, table)); err != nil {
-			return fmt.Errorf("owner migration: retire legacy %s: %w", ownerMigrationPersonalTables[i], err)
+			return fmt.Errorf("owner migration: retire source %s: %w", ownerMigrationSourceTables[i], err)
 		}
 	}
 	return nil
 }
 
 func legacyTable(name string) string { return `"` + ownerMigrationLegacyPrefix + name + `"` }
+
+// copyOwnerMigrationIdentityRows preserves the Account records before the
+// personal rows need their selected owner. This is a structural rewrite only:
+// preflight has already inserted the same values into the current identity
+// schema in memory, and conversion copies every column unchanged.
+func copyOwnerMigrationIdentityRows(ctx context.Context, conn *sql.Conn) error {
+	for _, table := range ownerMigrationIdentityTables {
+		columns := ownerMigrationSourceColumns[table]
+		quoted := make([]string, len(columns))
+		for i, column := range columns {
+			quoted[i] = `"` + column + `"`
+		}
+		statement := fmt.Sprintf(`INSERT INTO "%s" (%s) SELECT %s FROM %s`,
+			table, strings.Join(quoted, ", "), strings.Join(quoted, ", "), legacyTable(table))
+		if _, err := conn.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("owner migration: preserve identity %s: %w", table, err)
+		}
+	}
+	return nil
+}
 
 // copyOwnerMigrationRows moves every legacy personal row into the owned
 // schema under the selected Account.
@@ -819,12 +858,15 @@ func validateOwnerMigrationConversion(ctx context.Context, conn *sql.Conn, p *Ow
 		}
 	}
 	for _, table := range ownerMigrationIdentityTables {
-		var n int64
-		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM "`+table+`"`).Scan(&n); err != nil {
-			return fmt.Errorf("owner migration: count %s: %w", table, err)
+		var source, target int64
+		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM `+legacyTable(table)).Scan(&source); err != nil {
+			return fmt.Errorf("owner migration: recount source identity %s: %w", table, err)
 		}
-		if n != p.Counts[table].Source {
-			return fmt.Errorf("owner migration: identity table %s changed from %d to %d rows; the conversion was rolled back", table, p.Counts[table].Source, n)
+		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM "`+table+`"`).Scan(&target); err != nil {
+			return fmt.Errorf("owner migration: count target identity %s: %w", table, err)
+		}
+		if source != target || source != p.Counts[table].Source {
+			return fmt.Errorf("owner migration: identity table %s changed from %d to %d rows; the conversion was rolled back", table, source, target)
 		}
 	}
 	var devices int64

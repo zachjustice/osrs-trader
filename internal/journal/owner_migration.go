@@ -52,11 +52,11 @@ var ownerMigrationSourceColumns = map[string][]string{
 }
 
 // ownerMigrationLegacySchema is the complete version-6 personal schema. The
-// supported version-7 source is this schema plus identitySchema. Preflight
-// builds that reference schema in memory and compares every table and explicit
-// index definition plus SQLite's parsed column metadata, so affinity,
-// nullability, defaults, keys and constraints are all part of the adapter
-// contract.
+// supported version-7 source is this schema plus one of the narrow identity
+// layouts below. Preflight builds those references in memory and compares every
+// table and explicit index definition plus SQLite's parsed column metadata, so
+// affinity, nullability, defaults, keys and constraints are all part of the
+// adapter contract.
 const ownerMigrationLegacySchema = `
 CREATE TABLE runs (
     run_id INTEGER PRIMARY KEY,
@@ -136,6 +136,52 @@ CREATE TABLE ge_offer_observations (
 ) WITHOUT ROWID;
 CREATE INDEX ge_offer_observations_offer_time
     ON ge_offer_observations (offer_uuid, observed_at_ms, offer_seq);
+`
+
+// ownerMigrationHistoricalIdentitySchema is a historically written v7 identity
+// layout. SQLite permits NULL in a non-INTEGER PRIMARY KEY unless
+// NOT NULL is explicit, so it is intentionally not treated as equivalent to
+// identitySchema. It is a narrowly supported source layout only: preflight
+// still puts every value through the current target schema, and conversion
+// rebuilds it with identitySchema before committing.
+const ownerMigrationHistoricalIdentitySchema = `
+CREATE TABLE IF NOT EXISTS users (
+    user_id              TEXT PRIMARY KEY,
+    email                TEXT NOT NULL,
+    email_key            TEXT NOT NULL UNIQUE,
+    display_name         TEXT NOT NULL,
+    status               TEXT NOT NULL CHECK (status IN ('pending', 'active', 'deactivated', 'disabled')),
+    role                 TEXT NOT NULL CHECK (role IN ('user', 'admin')),
+    email_verified_at_ms INTEGER,
+    created_at_ms        INTEGER NOT NULL,
+    updated_at_ms        INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS password_credentials (
+    user_id       TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+    password_hash TEXT NOT NULL,
+    changed_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS security_events (
+    event_id        TEXT PRIMARY KEY,
+    occurred_at_ms  INTEGER NOT NULL,
+    actor_user_id   TEXT REFERENCES users(user_id) ON DELETE SET NULL,
+    subject_user_id TEXT REFERENCES users(user_id) ON DELETE SET NULL,
+    event_type      TEXT NOT NULL,
+    outcome         TEXT NOT NULL,
+    request_id      TEXT,
+    metadata_json   TEXT NOT NULL CHECK (json_valid(metadata_json))
+);
+
+CREATE INDEX IF NOT EXISTS security_events_time
+    ON security_events (occurred_at_ms, event_id);
+
+CREATE TABLE IF NOT EXISTS bootstrap_state (
+    singleton        INTEGER PRIMARY KEY CHECK (singleton = 1),
+    completed_at_ms  INTEGER NOT NULL,
+    initial_owner_id TEXT REFERENCES users(user_id) ON DELETE SET NULL
+);
 `
 
 // OwnerMigrationPreflight describes a conversion without changing any file.
@@ -713,22 +759,9 @@ func int64Value(value any) (int64, bool) {
 }
 
 func inspectOwnerMigrationSourceShape(ctx context.Context, conn *sql.Conn, p *OwnerMigrationPreflight) error {
-	reference, err := sql.Open("sqlite", ":memory:")
+	expected, err := ownerMigrationSourceShapeDefinitions(ctx)
 	if err != nil {
-		return fmt.Errorf("owner migration: create source schema reference: %w", err)
-	}
-	defer reference.Close()
-	reference.SetMaxOpenConns(1)
-	if _, err := reference.ExecContext(ctx, ownerMigrationLegacySchema); err != nil {
-		return fmt.Errorf("owner migration: create legacy schema reference: %w", err)
-	}
-	if _, err := reference.ExecContext(ctx, identitySchema); err != nil {
-		return fmt.Errorf("owner migration: create identity schema reference: %w", err)
-	}
-
-	expected, err := migrationSchemaDefinitions(ctx, reference)
-	if err != nil {
-		return fmt.Errorf("owner migration: inspect source schema reference: %w", err)
+		return err
 	}
 	actual, err := migrationSchemaDefinitions(ctx, conn)
 	if err != nil {
@@ -736,25 +769,63 @@ func inspectOwnerMigrationSourceShape(ctx context.Context, conn *sql.Conn, p *Ow
 	}
 	p.SourceShapeChecked = true
 	p.SourceShapeAccepted = true
-	for key := range actual {
-		if _, ok := expected[key]; !ok {
+	for key, got := range actual {
+		layouts, ok := expected[key]
+		if !ok {
 			p.SourceShapeAccepted = false
 			p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "schema", Key: safeDiagnosticText(key), Reason: "unsupported schema object for version 7; use the exact version-6 personal schema plus the Account identity foundation"})
+			continue
+		}
+		if _, ok := layouts[got]; !ok {
+			p.SourceShapeAccepted = false
+			p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "schema", Key: key, Reason: "schema object does not have a supported version-7 shape"})
 		}
 	}
-	for key, want := range expected {
-		got, ok := actual[key]
+	for key := range expected {
+		_, ok := actual[key]
 		if !ok {
 			p.SourceShapeAccepted = false
 			p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "schema", Key: key, Reason: "required version-7 schema object is missing"})
-			continue
-		}
-		if got != want {
-			p.SourceShapeAccepted = false
-			p.Blockers = append(p.Blockers, OwnerMigrationBlocker{Table: "schema", Key: key, Reason: "schema object does not have the exact supported version-7 shape"})
 		}
 	}
 	return nil
+}
+
+// ownerMigrationSourceShapeDefinitions returns the exact source objects the
+// converter understands. A key may have more than one historical definition,
+// but each is still exact after insignificant whitespace, identifier quoting,
+// and comments are removed.
+func ownerMigrationSourceShapeDefinitions(ctx context.Context) (map[string]map[string]struct{}, error) {
+	layouts := [][]string{
+		{ownerMigrationLegacySchema, identitySchema},
+		{ownerMigrationLegacySchema, ownerMigrationHistoricalIdentitySchema},
+	}
+	expected := map[string]map[string]struct{}{}
+	for _, schema := range layouts {
+		reference, err := sql.Open("sqlite", ":memory:")
+		if err != nil {
+			return nil, fmt.Errorf("owner migration: create source schema reference: %w", err)
+		}
+		reference.SetMaxOpenConns(1)
+		for _, statement := range schema {
+			if _, err := reference.ExecContext(ctx, statement); err != nil {
+				reference.Close()
+				return nil, fmt.Errorf("owner migration: create source schema reference: %w", err)
+			}
+		}
+		definitions, err := migrationSchemaDefinitions(ctx, reference)
+		reference.Close()
+		if err != nil {
+			return nil, fmt.Errorf("owner migration: inspect source schema reference: %w", err)
+		}
+		for key, definition := range definitions {
+			if expected[key] == nil {
+				expected[key] = map[string]struct{}{}
+			}
+			expected[key][definition] = struct{}{}
+		}
+	}
+	return expected, nil
 }
 
 type migrationSchemaQuerier interface {
@@ -928,6 +999,27 @@ func migrationDDLTokens(value string) []migrationDDLToken {
 		}
 		if unicode.IsSpace(r) {
 			i++
+			continue
+		}
+		// Schema comments are not part of SQLite's parsed definition. Historical
+		// v7 journals retain explanatory comments in sqlite_master, while later
+		// references do not, so compare the SQL SQLite executes rather than its
+		// source commentary.
+		if i+1 < len(value) && value[i] == '-' && value[i+1] == '-' {
+			i += 2
+			for i < len(value) && value[i] != '\n' && value[i] != '\r' {
+				i++
+			}
+			continue
+		}
+		if i+1 < len(value) && value[i] == '/' && value[i+1] == '*' {
+			i += 2
+			for i+1 < len(value) && !(value[i] == '*' && value[i+1] == '/') {
+				i++
+			}
+			if i+1 < len(value) {
+				i += 2
+			}
 			continue
 		}
 		if value[i] == '\'' {
@@ -1680,7 +1772,7 @@ func FormatOwnerMigrationPreflight(p *OwnerMigrationPreflight) string {
 		}
 	}
 	if p.Account != nil {
-		b.WriteString("source identity: existing Account retained; identity records are unchanged\n")
+		b.WriteString("source identity: existing Account retained; identity records preserved\n")
 	} else {
 		b.WriteString("source identity: not validated because source schema or selected Account validation did not complete\n")
 	}

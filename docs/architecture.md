@@ -115,11 +115,10 @@ prepared/committed/rolled-back status, read together with the source's schema
 version, is how an interrupted run's outcome is established. The target it
 produces is the same schema `Open` creates for a fresh journal -- no renamed
 tables, no compatibility columns, and no table remembering a legacy id. That
-last claim is checked rather than assumed: the converter builds the personal
-tables from the owned-schema constant but carries the identity tables over
-from the version-7 writer, where `CREATE TABLE IF NOT EXISTS` would not
-correct a shape that had since changed, so a converted journal's normalized
-DDL is compared against a journal the ordinary create path produced. See
+last claim is checked rather than assumed: the converter rebuilds both the
+personal and identity tables from the current schema constants, after copying
+every identity value unchanged, and compares the converted journal's
+normalized DDL against a journal the ordinary create path produced. See
 [`owner-migration.md`](owner-migration.md) for the operator procedure and
 [`owned-journal-cutover.md`](owned-journal-cutover.md) for what the cutover
 verified before it landed.

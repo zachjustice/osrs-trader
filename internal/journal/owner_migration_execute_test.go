@@ -313,6 +313,103 @@ func TestExecuteOwnerMigrationConvertsEveryFactIntoTheFreshTargetSchema(t *testi
 	assertPrivateFile(t, execution.ReportPath)
 }
 
+func TestExecuteOwnerMigrationCanonicalizesHistoricalIdentitySchema(t *testing.T) {
+	source := seedConversionSource(t)
+	rewriteIdentityAsHistoricalV7(t, source)
+
+	preview, err := PreflightOwnerMigration(context.Background(), source, conversionBackupPath(t), migrationFixtureOwner)
+	if err != nil {
+		t.Fatalf("PreflightOwnerMigration: %v", err)
+	}
+	if !preview.Ready() {
+		t.Fatalf("preflight rejected the historical v7 identity layout: %+v", preview.Blockers)
+	}
+
+	execution, err := ExecuteOwnerMigration(context.Background(), source, conversionBackupPath(t), migrationFixtureOwner, 1800000000000)
+	if err != nil {
+		t.Fatalf("ExecuteOwnerMigration: %v", err)
+	}
+	if !execution.Report.BackupVerified.Verified {
+		t.Fatalf("backup verification failed for historical layout: %+v", execution.Report.BackupVerified)
+	}
+
+	converted := openAsIs(t, source)
+	freshPath := filepath.Join(t.TempDir(), "fresh.db")
+	fresh, err := Open(freshPath)
+	if err != nil {
+		t.Fatalf("open fresh journal: %v", err)
+	}
+	defer fresh.Close()
+	if got, want := schemaDefinitions(t, converted), schemaDefinitions(t, openAsIs(t, freshPath)); got != want {
+		t.Errorf("historical source converted to a non-canonical schema\nconverted:\n%s\nfresh:\n%s", got, want)
+	}
+}
+
+// rewriteIdentityAsHistoricalV7 recreates a historical v7 identity layout
+// whose TEXT primary keys did not spell NOT NULL explicitly. It is a
+// fixture-only reproduction of the layout a converter must canonicalize.
+func rewriteIdentityAsHistoricalV7(t *testing.T, path string) {
+	t.Helper()
+	db := openAsIs(t, path)
+	if _, err := db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+		t.Fatalf("disable fixture foreign keys: %v", err)
+	}
+	_, err := db.Exec(`
+		BEGIN;
+		ALTER TABLE users RENAME TO old_users;
+		ALTER TABLE password_credentials RENAME TO old_password_credentials;
+		ALTER TABLE security_events RENAME TO old_security_events;
+		ALTER TABLE bootstrap_state RENAME TO old_bootstrap_state;
+
+		CREATE TABLE users (
+			user_id TEXT PRIMARY KEY, email TEXT NOT NULL, email_key TEXT NOT NULL UNIQUE,
+			display_name TEXT NOT NULL,
+			status TEXT NOT NULL CHECK (status IN ('pending', 'active', 'deactivated', 'disabled')),
+			role TEXT NOT NULL CHECK (role IN ('user', 'admin')), email_verified_at_ms INTEGER,
+			created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL
+		);
+		CREATE TABLE password_credentials (
+			user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+			password_hash TEXT NOT NULL, changed_at_ms INTEGER NOT NULL
+		);
+		CREATE TABLE security_events (
+			event_id TEXT PRIMARY KEY, occurred_at_ms INTEGER NOT NULL,
+			actor_user_id TEXT REFERENCES users(user_id) ON DELETE SET NULL,
+			subject_user_id TEXT REFERENCES users(user_id) ON DELETE SET NULL,
+			event_type TEXT NOT NULL, outcome TEXT NOT NULL, request_id TEXT,
+			metadata_json TEXT NOT NULL CHECK (json_valid(metadata_json))
+		);
+		CREATE TABLE bootstrap_state (
+			singleton INTEGER PRIMARY KEY CHECK (singleton = 1), completed_at_ms INTEGER NOT NULL,
+			initial_owner_id TEXT REFERENCES users(user_id) ON DELETE SET NULL
+		);
+
+		INSERT INTO users SELECT * FROM old_users;
+		INSERT INTO password_credentials SELECT * FROM old_password_credentials;
+		INSERT INTO security_events SELECT * FROM old_security_events;
+		INSERT INTO bootstrap_state SELECT * FROM old_bootstrap_state;
+		DROP TABLE old_password_credentials;
+		DROP TABLE old_security_events;
+		DROP TABLE old_bootstrap_state;
+		DROP TABLE old_users;
+		CREATE INDEX security_events_time ON security_events (occurred_at_ms, event_id);
+		COMMIT;`)
+	if err != nil {
+		t.Fatalf("rebuild historical identity fixture: %v", err)
+	}
+}
+
+func TestNormalizeMigrationDDLIgnoresSchemaComments(t *testing.T) {
+	plain := normalizeMigrationDDL(`CREATE TABLE sample (id INTEGER, value TEXT)`)
+	commented := normalizeMigrationDDL(`CREATE TABLE sample (
+		id INTEGER, -- historical annotation
+		/* another historical annotation */ value TEXT
+	)`)
+	if commented != plain {
+		t.Fatalf("commented DDL = %q, want %q", commented, plain)
+	}
+}
+
 func TestExecuteOwnerMigrationWritesAllowlistedRecoveryEvidence(t *testing.T) {
 	source := seedConversionSource(t)
 	backup := conversionBackupPath(t)

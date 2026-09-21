@@ -20,9 +20,11 @@ other command against one changes nothing about it.
 
 All seven personal tables move into the owned schema in **one transaction**:
 runs, suggestions, decisions, offers, offer observations, overrides, and
-notified fills. The provenance-only `plugin_devices` table is created empty,
-and the Account identity tables (`users`, `password_credentials`,
-`security_events`, `bootstrap_state`) are read and left exactly as they are.
+notified fills. The provenance-only `plugin_devices` table is created empty.
+The Account identity records (`users`, `password_credentials`,
+`security_events`, `bootstrap_state`) retain every value; their tables are
+rebuilt into the current canonical identity schema as part of the same
+transaction.
 
 Some facts are renamed or renormalized on the way. These are the ones worth
 knowing before you review a report:
@@ -107,6 +109,10 @@ Blockers are never repaired automatically. Export the named rows, repair a
 ready, and only then repeat against the protected source. A key that contains
 text unsafe to print appears as a `sha256:` reference — match it by computing
 the digest of the value locally on your copy.
+
+The converter recognizes both supported version-7 identity layouts, including
+a historical layout that did not explicitly spell `NOT NULL` on its text
+primary keys. It still rejects any other constraint or column variation.
 
 ## 3. Convert
 

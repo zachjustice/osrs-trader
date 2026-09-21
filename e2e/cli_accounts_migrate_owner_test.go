@@ -34,7 +34,7 @@ func TestAccountsMigrateOwnerDryRunPreviewsCompleteConversionWithoutWriting(t *t
 		"target schema: version 9 (Account-owned)",
 		"selected Account ID: " + harness.V7OwnerID,
 		"selected Account state: pending, admin",
-		"source identity: existing Account retained; identity records are unchanged",
+		"source identity: existing Account retained; identity records preserved",
 		"backup: " + backup,
 		"report: " + report,
 		"simulated target bytes:",
@@ -170,7 +170,7 @@ func TestAccountsMigrateOwnerDryRunRejectsUnsupportedAndMalformedSources(t *test
 					t.Fatal(err)
 				}
 			},
-			want: "does not have the exact supported version-7 shape",
+			want: "does not have a supported version-7 shape",
 		},
 		{
 			name: "constraint literal differs from exact shape",
@@ -185,7 +185,7 @@ func TestAccountsMigrateOwnerDryRunRejectsUnsupportedAndMalformedSources(t *test
 					t.Fatal(err)
 				}
 			},
-			want: "does not have the exact supported version-7 shape",
+			want: "does not have a supported version-7 shape",
 		},
 		{
 			name: "quoted identifiers do not impersonate create guard",
@@ -200,7 +200,7 @@ func TestAccountsMigrateOwnerDryRunRejectsUnsupportedAndMalformedSources(t *test
 					t.Fatal(err)
 				}
 			},
-			want: "does not have the exact supported version-7 shape",
+			want: "does not have a supported version-7 shape",
 		},
 		{
 			name: "quoted keyword does not impersonate nullability",
@@ -215,7 +215,7 @@ func TestAccountsMigrateOwnerDryRunRejectsUnsupportedAndMalformedSources(t *test
 					t.Fatal(err)
 				}
 			},
-			want: "does not have the exact supported version-7 shape",
+			want: "does not have a supported version-7 shape",
 		},
 		{
 			name: "Unicode-distinct column does not impersonate ASCII source column",
@@ -230,7 +230,7 @@ func TestAccountsMigrateOwnerDryRunRejectsUnsupportedAndMalformedSources(t *test
 					t.Fatal(err)
 				}
 			},
-			want: "does not have the exact supported version-7 shape",
+			want: "does not have a supported version-7 shape",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
