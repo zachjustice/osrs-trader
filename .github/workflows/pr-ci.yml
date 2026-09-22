@@ -30,6 +30,7 @@ jobs:
               - 'cmd/**'
               - 'internal/**'
               - 'e2e/**'
+              - 'web/**'
               - 'go.mod'
               - 'go.sum'
               - '.github/workflows/pr-ci.yml'
