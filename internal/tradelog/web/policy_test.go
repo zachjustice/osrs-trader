@@ -4,7 +4,12 @@ import (
 	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
 // secureTestServer builds a Server with a SecurityConfig whose canonical
@@ -28,6 +33,193 @@ func secureRequest(method, target string) *http.Request {
 	return r
 }
 
+// securePageTestServer gives page-policy tests a deliberately tiny built
+// frontend. Production points at web/dist; these tests care about the HTTP
+// boundary, not Vite's output formatting.
+func securePageTestServer(t *testing.T) *Server {
+	t.Helper()
+	dist := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dist, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dist, "index.html"), []byte(`<!doctype html><title>flip shell</title><div id="root"></div>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dist, "assets", "shell.js"), []byte(`document.title = "flip shell"`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := mustNewServer(t, Config{JournalPath: filepath.Join(t.TempDir(), "journal.db"), WebDist: dist})
+	s.security = SecurityConfig{Origin: "https://example.com", scheme: "https", host: "example.com"}
+	return s
+}
+
+func TestPagePoliciesServeOnlyApprovedPublicShellsAndRedirectProtectedNavigation(t *testing.T) {
+	s := securePageTestServer(t)
+	h := s.SecureHandler()
+
+	for _, path := range []string{"/login", "/assets/shell.js"} {
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, secureRequest(http.MethodGet, path))
+		if rr.Code != http.StatusOK {
+			t.Errorf("GET %s = %d, want 200: %s", path, rr.Code, rr.Body.String())
+		}
+	}
+
+	for _, path := range []string{"/", "/account", "/account/sessions"} {
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, secureRequest(http.MethodGet, path+"?tab=current"))
+		if rr.Code != http.StatusSeeOther {
+			t.Errorf("GET %s = %d, want 303: %s", path, rr.Code, rr.Body.String())
+			continue
+		}
+		wantLocation := "/login?return_to=" + strings.NewReplacer("/", "%2F", "?", "%3F", "=", "%3D").Replace(path+"?tab=current")
+		if got := rr.Header().Get("Location"); got != wantLocation {
+			t.Errorf("GET %s Location = %q, want %q", path, got, wantLocation)
+		}
+	}
+
+	for _, path := range []string{"/totally-unknown", "/src/main.jsx", "/assets/missing.js"} {
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, secureRequest(http.MethodGet, path))
+		if rr.Code == http.StatusOK {
+			t.Errorf("GET %s unexpectedly exposed a frontend file/page: %s", path, rr.Body.String())
+		}
+	}
+
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, secureRequest(http.MethodGet, "/login?return_to=https://attacker.example/steal"))
+	if rr.Code != http.StatusSeeOther || rr.Header().Get("Location") != "/login" {
+		t.Fatalf("unsafe login return_to = %d Location %q, want 303 to clean /login: %s", rr.Code, rr.Header().Get("Location"), rr.Body.String())
+	}
+	if strings.Contains(rr.Body.String(), "attacker.example") {
+		t.Error("login shell embedded an unsafe return_to")
+	}
+	if got := rr.Header().Get("Referrer-Policy"); got != "no-referrer" {
+		t.Errorf("login Referrer-Policy = %q, want no-referrer", got)
+	}
+}
+
+func TestSafeReturnDestinationRejectsAmbiguousOrCrossOriginTargets(t *testing.T) {
+	for _, target := range []string{"/", "/swagger/", "/account", "/account/sessions?tab=current", "/account?note=two%20words", "/account?next=%2Foffers"} {
+		if !safeReturnDestination(target) {
+			t.Errorf("safeReturnDestination(%q) = false, want true", target)
+		}
+	}
+	for _, target := range []string{
+		"", "account", "https://attacker.example/", "https:attacker.example",
+		"//attacker.example/path", `%2F%2Fattacker.example`, `/account%2Fsessions`, `/account%252Fsessions`,
+		`/account%2525252Fsessions`, `/account%2525255csessions`,
+		`/account%5csessions`, `/account\sessions`, "/account/../login",
+		"/account/./sessions", "/account//sessions", "/account\r\nSet-Cookie: bad=1",
+	} {
+		if safeReturnDestination(target) {
+			t.Errorf("safeReturnDestination(%q) = true, want false", target)
+		}
+	}
+	overEncoded := "/account%2Fsessions"
+	for range 17 {
+		overEncoded = strings.ReplaceAll(overEncoded, "%", "%25")
+	}
+	if safeReturnDestination(overEncoded) {
+		t.Errorf("safeReturnDestination(over-encoded path) = true, want bounded rejection")
+	}
+}
+
+func TestPagePoliciesReloadCurrentAccountEligibility(t *testing.T) {
+	s := securePageTestServer(t)
+	userID := auth.UserID("34343434-3434-4434-8434-343434343434")
+	seedCredential(t, s.journalPath, userID, "page-state@example.com", authTestPassword, "pending", false)
+	c := newAuthClient(t, s)
+	if rr := c.postCSRF("/api/auth/login", loginBody("page-state@example.com", authTestPassword)); rr.Code != http.StatusOK {
+		t.Fatalf("login = %d: %s", rr.Code, rr.Body.String())
+	}
+
+	for _, page := range []string{"/account", "/account/sessions"} {
+		if rr := c.do(http.MethodGet, page, nil, nil); rr.Code != http.StatusOK {
+			t.Errorf("pending GET %s = %d, want 200: %s", page, rr.Code, rr.Body.String())
+		}
+	}
+	rr := c.do(http.MethodGet, "/", nil, nil)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("pending GET / = %d, want 403: %s", rr.Code, rr.Body.String())
+	}
+	if got := decode[errorBody](t, rr.Body.Bytes()).Code; got != "email_verification_required" {
+		t.Errorf("pending GET / code = %q, want email_verification_required", got)
+	}
+
+	db := openJournalFile(t, s.journalPath)
+	if _, err := db.Exec(`UPDATE users SET status='active', email_verified_at_ms=1700000000001 WHERE user_id=?`, string(userID)); err != nil {
+		t.Fatal(err)
+	}
+	if rr := c.do(http.MethodGet, "/", nil, nil); rr.Code != http.StatusOK {
+		t.Fatalf("verified GET / = %d, want 200 on same session: %s", rr.Code, rr.Body.String())
+	}
+
+	if _, err := db.Exec(`UPDATE users SET status='disabled' WHERE user_id=?`, string(userID)); err != nil {
+		t.Fatal(err)
+	}
+	rr = c.do(http.MethodGet, "/account", nil, nil)
+	if rr.Code != http.StatusSeeOther || rr.Header().Get("Location") != "/login?return_to=%2Faccount" {
+		t.Errorf("disabled GET /account = %d Location %q, want 303 to login", rr.Code, rr.Header().Get("Location"))
+	}
+}
+
+func TestSwaggerRequiresCurrentVerifiedAdministrator(t *testing.T) {
+	s := securePageTestServer(t)
+
+	seed := func(id auth.UserID, email, status string, verified bool, role auth.Role) *authClient {
+		t.Helper()
+		seedCredential(t, s.journalPath, id, email, authTestPassword, status, verified)
+		db := openJournalFile(t, s.journalPath)
+		if _, err := db.Exec(`UPDATE users SET role=? WHERE user_id=?`, string(role), string(id)); err != nil {
+			t.Fatal(err)
+		}
+		c := newAuthClient(t, s)
+		if rr := c.postCSRF("/api/auth/login", loginBody(email, authTestPassword)); rr.Code != http.StatusOK {
+			t.Fatalf("login %s = %d: %s", email, rr.Code, rr.Body.String())
+		}
+		return c
+	}
+
+	anon := newAuthClient(t, s)
+	for _, target := range []string{"/swagger/", "/swagger/index.html", "/swagger/swagger-ui.css"} {
+		rr := anon.do(http.MethodGet, target, nil, nil)
+		if rr.Code != http.StatusSeeOther || !strings.HasPrefix(rr.Header().Get("Location"), "/login?return_to=") {
+			t.Errorf("anonymous GET %s = %d Location %q, want protected page redirect", target, rr.Code, rr.Header().Get("Location"))
+		}
+	}
+	rr := anon.do(http.MethodGet, "/swagger/doc.json", nil, map[string]string{"Accept": "text/html"})
+	if rr.Code != http.StatusUnauthorized || decode[errorBody](t, rr.Body.Bytes()).Code != "authentication_required" {
+		t.Errorf("anonymous Swagger document = %d %s, want JSON 401 even with HTML Accept", rr.Code, rr.Body.String())
+	}
+
+	pending := seed(auth.UserID("35353535-3535-4535-8535-353535353535"), "swagger-pending@example.com", "pending", false, auth.RoleAdmin)
+	user := seed(auth.UserID("36363636-3636-4636-8636-363636363636"), "swagger-user@example.com", "active", true, auth.RoleUser)
+	adminID := auth.UserID("37373737-3737-4737-8737-373737373737")
+	admin := seed(adminID, "swagger-admin@example.com", "active", true, auth.RoleAdmin)
+
+	for _, target := range []string{"/swagger/index.html", "/swagger/doc.json"} {
+		if rr := pending.do(http.MethodGet, target, nil, nil); rr.Code != http.StatusForbidden || decode[errorBody](t, rr.Body.Bytes()).Code != "email_verification_required" {
+			t.Errorf("pending GET %s = %d %s, want email_verification_required", target, rr.Code, rr.Body.String())
+		}
+		if rr := user.do(http.MethodGet, target, nil, nil); rr.Code != http.StatusForbidden || decode[errorBody](t, rr.Body.Bytes()).Code != "administrator_required" {
+			t.Errorf("user GET %s = %d %s, want administrator_required", target, rr.Code, rr.Body.String())
+		}
+		if rr := admin.do(http.MethodGet, target, nil, nil); rr.Code != http.StatusOK {
+			t.Errorf("admin GET %s = %d, want 200: %s", target, rr.Code, rr.Body.String())
+		}
+	}
+
+	db := openJournalFile(t, s.journalPath)
+	if _, err := db.Exec(`UPDATE users SET role='user' WHERE user_id=?`, string(adminID)); err != nil {
+		t.Fatal(err)
+	}
+	rr = admin.do(http.MethodGet, "/swagger/doc.json", nil, nil)
+	if rr.Code != http.StatusForbidden || decode[errorBody](t, rr.Body.Bytes()).Code != "administrator_required" {
+		t.Errorf("demoted admin document = %d %s, want immediate role denial", rr.Code, rr.Body.String())
+	}
+}
+
 func TestRegisterPanicsOnUnsetPolicy(t *testing.T) {
 	defer func() {
 		if recover() == nil {
@@ -40,7 +232,7 @@ func TestRegisterPanicsOnUnsetPolicy(t *testing.T) {
 
 // TestEveryRegisteredRouteHasAnExplicitPolicy is the completeness check
 // issue #28's acceptance criteria require: every pattern routes() adds to
-// s.policies must resolve to one of the five named policies, never the
+// s.policies must resolve to one of the named policies, never the
 // zero value. Since NewServer calls routes() unconditionally, this would
 // already fail loudly (register's panic) the moment any test in this
 // package builds a server -- this test additionally pins the SET of
@@ -56,7 +248,12 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /api/me":                  PolicyBrowser,
 		"GET /api/sessions":            PolicyBrowser,
 		"DELETE /api/sessions/{id}":    PolicyBrowser,
-		"GET /":                        PolicyBrowser,
+		"GET /login":                   PolicyPublic,
+		"GET /assets/{path...}":        PolicyPublic,
+		"GET /favicon.svg":             PolicyPublic,
+		"GET /{$}":                     PolicyVerifiedBrowserPage,
+		"GET /account":                 PolicyBrowserPage,
+		"GET /account/sessions":        PolicyBrowserPage,
 		"GET /api/last-buy/{item_id}":  PolicyVerifiedBrowser,
 		"GET /api/offers":              PolicyVerifiedBrowser,
 		"PUT /api/overrides/{uuid}":    PolicyVerifiedBrowser,
@@ -68,7 +265,9 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"POST /api/recommendations":    PolicyVerifiedUnavailable,
 		"POST /api/offers":             PolicyPlugin,
 		"POST /api/offer-observations": PolicyPlugin,
-		"GET /swagger/":                PolicyAdmin,
+		"GET /swagger/doc.json":        PolicyAdmin,
+		"GET /swagger/index.html":      PolicyAdminPage,
+		"GET /swagger/":                PolicyAdminPage,
 	}
 	if len(s.policies) != len(want) {
 		t.Errorf("registered %d routes, want %d: %v", len(s.policies), len(want), s.policies)
@@ -105,15 +304,14 @@ func TestSecureHandlerAllowsPublicRoutes(t *testing.T) {
 // criterion's core, kept current as each slice lands: every non-public
 // route is unreachable through the real production entry point to a caller
 // presenting NO credentials at all. Routes whose policy now has a real
-// check (Browser, VerifiedBrowser) reach it and are refused 401 because
+// check (Browser, VerifiedBrowser, Admin) reach it and are refused 401 because
 // there is no session; routes whose policy still denies unconditionally
-// (VerifiedBrowserDeferred, Plugin, Admin) are refused the same way
+// (VerifiedBrowserDeferred, Plugin) are refused the same way
 // without one.
 // Both must look identical from outside, which is what this asserts.
 func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
 	s := secureTestServer(t)
 	for _, tc := range []struct{ method, path string }{
-		{http.MethodGet, "/"},
 		{http.MethodGet, "/api/offers"},
 		{http.MethodGet, "/api/flips"},
 		{http.MethodGet, "/api/timeseries"},
@@ -129,7 +327,7 @@ func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
 		{http.MethodPost, "/api/auth/logout"},
 		{http.MethodGet, "/api/sessions"},
 		{http.MethodDelete, "/api/sessions/some-id"},
-		{http.MethodGet, "/swagger/index.html"},
+		{http.MethodGet, "/swagger/doc.json"},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			rr := httptest.NewRecorder()
