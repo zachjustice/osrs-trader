@@ -328,9 +328,10 @@ func (a *AccountActions) Redeem(
 		var createdAtMs, expiresAtMs int64
 		err := conn.QueryRowContext(ctx, `UPDATE account_actions
 			SET consumed_at_ms = ?
-			WHERE token_hash = ? AND purpose = ? AND consumed_at_ms IS NULL AND expires_at_ms > ?
+			WHERE token_hash = ? AND purpose = ? AND consumed_at_ms IS NULL
+				AND created_at_ms <= ? AND expires_at_ms > ?
 			RETURNING action_id, user_id, target_email, target_email_key, created_at_ms, expires_at_ms`,
-			nowMs, string(token.Hash()), string(purpose), nowMs,
+			nowMs, string(token.Hash()), string(purpose), nowMs, nowMs,
 		).Scan(&id, &userID, &target, &targetKey, &createdAtMs, &expiresAtMs)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrInvalidAction

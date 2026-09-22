@@ -499,6 +499,18 @@ func TestEndingAnActionSurvivesAClockThatMovedBackwards(t *testing.T) {
 				name, expiresAtMs, createdAtMs)
 		}
 	}
+
+	for name, ended := range map[string]struct {
+		action   IssuedAction
+		redeemAt int64
+	}{
+		"the superseded action": {fromTheFuture, 9_001},
+		"the revoked action":    {replacement, 8_001},
+	} {
+		if _, err := actions.Redeem(ctx, ended.action.Purpose, string(ended.action.Token), ended.redeemAt, ConsumeOnly{}); !errors.Is(err, ErrInvalidAction) {
+			t.Errorf("%s survived a clock-regressed end: error = %v, want ErrInvalidAction", name, err)
+		}
+	}
 }
 
 // TestIssueSupersedesOlderActionsOfTheSamePurpose covers the whole
