@@ -29,13 +29,16 @@ package web
 // Issue #31 (T4) makes PolicyVerifiedBrowser real for the owned Offer
 // ledger (GET /api/offers, GET /api/last-buy/{item_id},
 // PUT /api/overrides/{uuid}), whose handlers now read and write through the
-// CALLER's Principal (offers_api.go). PolicyVerifiedBrowserDeferred,
-// PolicyPlugin and PolicyAdmin remain exactly as T1 left them (unconditional
-// denial): each is owned by a later slice that ports or writes the handler a
-// real check would newly expose (see their switch case's own comment).
+// CALLER's Principal (offers_api.go). Issue #33 makes the page policies and
+// administrator policy real for the approved page shells and Swagger.
+// PolicyVerifiedBrowserDeferred and PolicyPlugin remain unconditional
+// denials until their owning slices land.
 import (
 	"fmt"
 	"net/http"
+	"net/url"
+	"path"
+	"strings"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/journal"
@@ -60,6 +63,11 @@ const (
 	// reloaded on every request.
 	PolicyBrowser
 
+	// PolicyBrowserPage is PolicyBrowser for an HTML navigation shell. A
+	// missing or invalid session redirects to login with a validated relative
+	// return path; authenticated pending Accounts are admitted.
+	PolicyBrowserPage
+
 	// PolicyVerifiedBrowser requires a live browser session AND a verified,
 	// active Account: a missing/expired/revoked/ineligible session is 401,
 	// and a valid but PENDING session is 403 email_verification_required
@@ -76,6 +84,12 @@ const (
 	// ledger: GET /api/offers, GET /api/last-buy/{item_id} and
 	// PUT /api/overrides/{uuid}.
 	PolicyVerifiedBrowser
+
+	// PolicyVerifiedBrowserPage is the trading-page form of
+	// PolicyVerifiedBrowser. Missing authentication redirects to login, while
+	// an authenticated pending Account receives the same JSON 403
+	// email_verification_required as the API policy (never a login loop).
+	PolicyVerifiedBrowserPage
 
 	// PolicyVerifiedBrowserDeferred is PolicyVerifiedBrowser, deferred: the
 	// interim policy for personal routes whose TARGET policy is Verified
@@ -99,9 +113,14 @@ const (
 	// exists yet.
 	PolicyPlugin
 
-	// PolicyAdmin requires a verified session with the administrator role
-	// (step 06/T6 of this epic, issue #33). Denied unconditionally.
+	// PolicyAdmin requires a verified, active Browser session with the current
+	// administrator role and returns API-style JSON denials.
 	PolicyAdmin
+
+	// PolicyAdminPage applies the same live authorization to HTML navigation.
+	// Only missing/invalid authentication redirects to login; pending and
+	// non-administrator Accounts receive JSON 403 denials without a loop.
+	PolicyAdminPage
 
 	// PolicyVerifiedUnavailable is issue #29 (T2)'s policy for the five
 	// target routes api.md names as "authenticate, then safe 503":
@@ -145,14 +164,20 @@ func (p RoutePolicy) String() string {
 		return "Public"
 	case PolicyBrowser:
 		return "Browser"
+	case PolicyBrowserPage:
+		return "BrowserPage"
 	case PolicyVerifiedBrowser:
 		return "VerifiedBrowser"
+	case PolicyVerifiedBrowserPage:
+		return "VerifiedBrowserPage"
 	case PolicyVerifiedBrowserDeferred:
 		return "VerifiedBrowserDeferred"
 	case PolicyPlugin:
 		return "Plugin"
 	case PolicyAdmin:
 		return "Admin"
+	case PolicyAdminPage:
+		return "AdminPage"
 	case PolicyVerifiedUnavailable:
 		return "VerifiedUnavailable"
 	default:
@@ -238,26 +263,31 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 		case PolicyPublic:
 			next.ServeHTTP(w, r)
 		case PolicyBrowser:
-			principal, err := s.authenticateBrowser(r.Context())
-			if err != nil {
-				s.logger.Printf("flip web: resolve browser principal: %v", err)
-				writeError(w, http.StatusInternalServerError, "could not resolve session")
+			principal, ok := s.authorizeBrowser(w, r, denyWithJSON)
+			if !ok {
 				return
 			}
-			if principal == nil {
-				writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
-					"A valid Browser session is required.")
+			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
+		case PolicyBrowserPage:
+			principal, ok := s.authorizeBrowser(w, r, denyWithLoginRedirect)
+			if !ok {
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
 		case PolicyVerifiedBrowser:
-			principal, ok := s.authorizeVerified(w, r)
+			principal, ok := s.authorizeVerified(w, r, denyWithJSON)
+			if !ok {
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
+		case PolicyVerifiedBrowserPage:
+			principal, ok := s.authorizeVerified(w, r, denyWithLoginRedirect)
 			if !ok {
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
 		case PolicyVerifiedUnavailable:
-			if _, ok := s.authorizeVerified(w, r); !ok {
+			if _, ok := s.authorizeVerified(w, r, denyWithJSON); !ok {
 				return
 			}
 			// Deliberately never next.ServeHTTP: see PolicyVerifiedUnavailable's
@@ -265,12 +295,23 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 			// precomputed safe-503 responder instead of this pattern's
 			// registered mux handler.
 			s.dispatchUnavailable(pattern, w, r)
-		case PolicyVerifiedBrowserDeferred, PolicyPlugin, PolicyAdmin:
+		case PolicyAdmin:
+			principal, ok := s.authorizeAdmin(w, r, denyWithJSON)
+			if !ok {
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
+		case PolicyAdminPage:
+			principal, ok := s.authorizeAdmin(w, r, denyWithLoginRedirect)
+			if !ok {
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
+		case PolicyVerifiedBrowserDeferred, PolicyPlugin:
 			// Verified-Account authorization for the derived-history reads
-			// (PolicyVerifiedBrowserDeferred), any Plugin bearer token
-			// (PolicyPlugin), and administrator access (PolicyAdmin) are
-			// each owned by a later slice (issue #32/T5, issue #6/step 05,
-			// and issue #33/T6 respectively) that ports or writes the
+			// (PolicyVerifiedBrowserDeferred) and any Plugin bearer token
+			// (PolicyPlugin) are each owned by a later slice (issue #32/T5
+			// and issue #6/step 05 respectively) that ports or writes the
 			// handlers those checks would newly expose. Denying
 			// unconditionally here, unchanged from issue #28, is what keeps
 			// this slice from exposing a handler that still reads/writes
@@ -287,20 +328,17 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// authorizeVerified is the shared "live Browser session belonging to a
-// verified active Account" gate PolicyVerifiedBrowser and
-// PolicyVerifiedUnavailable both require. It writes the refusal itself and
-// reports ok=false, so a caller can neither forget to answer nor accidentally
-// continue past a denial.
-//
-// The three outcomes are exactly api.md step 03's: a missing, expired,
-// revoked or Account-ineligible session is an indistinguishable 401 (see
-// authenticateBrowser, which collapses all of those to a nil Principal); a
-// live session whose Account is still pending is 403
-// email_verification_required; and a failure to REACH the Account row is a
-// generic 500, never a denial that a caller could mistake for a real
-// authorization decision.
-func (s *Server) authorizeVerified(w http.ResponseWriter, r *http.Request) (*journal.User, bool) {
+// authenticationDenial names how a route answers only the unauthenticated
+// case. Authorization failures for an authenticated Principal remain JSON
+// 403 responses for both APIs and pages, which prevents redirect loops.
+type authenticationDenial int
+
+const (
+	denyWithJSON authenticationDenial = iota
+	denyWithLoginRedirect
+)
+
+func (s *Server) authorizeBrowser(w http.ResponseWriter, r *http.Request, denial authenticationDenial) (*journal.User, bool) {
 	principal, err := s.authenticateBrowser(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: resolve browser principal: %v", err)
@@ -308,8 +346,24 @@ func (s *Server) authorizeVerified(w http.ResponseWriter, r *http.Request) (*jou
 		return nil, false
 	}
 	if principal == nil {
-		writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
-			"A valid Browser session is required.")
+		if denial == denyWithLoginRedirect {
+			redirectToLogin(w, r)
+		} else {
+			writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
+				"A valid Browser session is required.")
+		}
+		return nil, false
+	}
+	return principal, true
+}
+
+// authorizeVerified is the shared "live Browser session belonging to a
+// verified active Account" gate. The denial mode changes only a missing
+// session's response; authenticated-but-ineligible callers always receive a
+// JSON 403 that a page cannot turn into a login loop.
+func (s *Server) authorizeVerified(w http.ResponseWriter, r *http.Request, denial authenticationDenial) (*journal.User, bool) {
+	principal, ok := s.authorizeBrowser(w, r, denial)
+	if !ok {
 		return nil, false
 	}
 	if !isVerifiedActive(principal) {
@@ -318,6 +372,77 @@ func (s *Server) authorizeVerified(w http.ResponseWriter, r *http.Request) (*jou
 		return nil, false
 	}
 	return principal, true
+}
+
+func (s *Server) authorizeAdmin(w http.ResponseWriter, r *http.Request, denial authenticationDenial) (*journal.User, bool) {
+	principal, ok := s.authorizeVerified(w, r, denial)
+	if !ok {
+		return nil, false
+	}
+	if principal.Role != auth.RoleAdmin {
+		writeErrorCode(w, http.StatusForbidden, "administrator_required",
+			"This capability requires an administrator account.")
+		return nil, false
+	}
+	return principal, true
+}
+
+func redirectToLogin(w http.ResponseWriter, r *http.Request) {
+	target := r.URL.EscapedPath()
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	location := "/login"
+	if safeReturnDestination(target) {
+		location += "?return_to=" + url.QueryEscape(target)
+	}
+	http.Redirect(w, r, location, http.StatusSeeOther)
+}
+
+// safeReturnDestination accepts only a normalized same-origin absolute path
+// ("relative" to this deployment origin). Encoded separators are rejected
+// before parsing because different proxy/router decoding orders can otherwise
+// turn a checked value into a protocol-relative or traversal target later.
+func safeReturnDestination(raw string) bool {
+	if raw == "" || strings.ContainsAny(raw, "\r\n") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.IsAbs() || u.Host != "" || u.Opaque != "" || u.Fragment != "" {
+		return false
+	}
+	rawPath := raw
+	if query := strings.IndexByte(rawPath, '?'); query >= 0 {
+		rawPath = rawPath[:query]
+	}
+	const maxDecodePasses = 16
+	stable := false
+	for range maxDecodePasses {
+		if strings.Contains(rawPath, "\\") {
+			return false
+		}
+		lowerPath := strings.ToLower(rawPath)
+		if strings.Contains(lowerPath, "%2f") || strings.Contains(lowerPath, "%5c") {
+			return false
+		}
+		decoded, err := url.PathUnescape(rawPath)
+		if err != nil {
+			return false
+		}
+		if decoded == rawPath {
+			stable = true
+			break
+		}
+		rawPath = decoded
+	}
+	if !stable {
+		return false
+	}
+	if !strings.HasPrefix(rawPath, "/") || strings.HasPrefix(rawPath, "//") {
+		return false
+	}
+	clean := path.Clean(rawPath)
+	return clean == rawPath || (rawPath != "/" && clean+"/" == rawPath)
 }
 
 // isVerifiedActive is api.md step 03's "verified active Account" gate: an

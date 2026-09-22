@@ -30,6 +30,7 @@ jobs:
               - 'cmd/**'
               - 'internal/**'
               - 'e2e/**'
+              - 'web/**'
               - 'go.mod'
               - 'go.sum'
               - '.github/workflows/pr-ci.yml'
@@ -58,6 +59,19 @@ jobs:
           cache-dependency-path: |
             go.sum
             e2e/go.sum
+
+      - name: Set up Node for compiled-server page tests
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build frontend assets used by flip web
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
 
       - name: gofmt
         run: |
