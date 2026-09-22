@@ -71,6 +71,26 @@ func TestWebFailsClosedWithNoConfigurationAndCreatesNoJournal(t *testing.T) {
 	}
 }
 
+// The temporary local RuneLite bridge is selected only by an explicit,
+// validated Account id. This compiled-binary check pins the env switch at the
+// command edge without starting its live Wiki scheduler.
+func TestWebLocalCompatibilityRejectsMalformedOwner(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	res := w.RunRawEnv(t, map[string]string{
+		"FLIP_WEB_LOCAL_USER_ID": "not-an-account-id",
+	}, "", 0, "web")
+	if res.ExitCode == 0 {
+		t.Fatalf("local compatibility mode accepted a malformed owner\nstdout:\n%s\nstderr:\n%s", res.Stdout, res.Stderr)
+	}
+	if !contains(res.Stderr, "not an account id") {
+		t.Errorf("stderr does not explain the malformed local owner:\n%s", res.Stderr)
+	}
+	if contains(res.Stdout, "Serving on") {
+		t.Errorf("local compatibility mode announced a listener before owner validation:\n%s", res.Stdout)
+	}
+}
+
 // TestWebFailsClosedOnEachMissingOrMalformedSetting is the acceptance
 // criterion that this is not one flag away from being lifted: every
 // individual required setting, missing or malformed on its own (with every

@@ -62,7 +62,8 @@ and `run --no-journal` -- has no owner and takes none.
 never will: it is configured entirely through `FLIP_WEB_*` environment
 variables (deployment origin, TLS cert/key, CSRF/cookie keys, trusted
 proxies -- see `internal/tradelog/web.LoadSecurityConfig`), and fails closed
-before binding a port if any of them is missing or malformed. It reaches the
+before binding a port if any of them is missing or malformed, except for the
+explicit insecure-local adapter documented below. It reaches the
 shared `journal.db` two ways, neither of them a `--user`-selected owner: the
 unscoped identity/session repositories issue #29 (T2) added, and -- for a
 personal route -- a repository scoped to the **authenticated caller's**
@@ -87,6 +88,15 @@ owner. A later feature lifts each remaining denial by adding a real check
 for it to pass, plus the handler rewrite that binds it to the caller instead
 of `Config.UserID` (issue #32 for the derived-history reads and #6 for Plugin
 bearer), not by relaxing the registry.
+
+Temporary localhost exception: setting `FLIP_WEB_LOCAL_USER_ID` to an
+existing Account id selects the deliberately insecure RuneLite compatibility
+adapter. It binds plain HTTP only to a numeric loopback address (default
+`127.0.0.1:8000`), hardcodes that Account as the Principal, starts the legacy
+scheduler, and restores `GET /api/recommendations` outside the production
+route registry. Unset the variable for the normal HTTPS/authenticated server.
+Do not widen this mode beyond loopback or treat it as part of the target API;
+its TODO is removal with issues #6, #9, and #11.
 
 Never run `go build ./...` at the repository root: it would write a `flip`
 binary over the root `flip` directory. Build with `-o bin/flip` and use

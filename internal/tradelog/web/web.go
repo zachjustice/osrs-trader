@@ -31,11 +31,12 @@
 // unscoped to any Account, which is what the identity/session repositories
 // issue #29 (T2) added reach for auth.go's login/logout and session_api.go's
 // session listing/revocation -- Accounts and Sessions have no single owner
-// to bind, unlike a personal row. There is deliberately no startup import of
-// the RuneLite plugin's local Offer History File or background scheduler
-// tick -- both require an authenticated owner to scope to, which a `flip
-// web` process has no way to choose (see issue #28's acceptance criteria on
-// removing implicit single-user startup behavior).
+// to bind, unlike a personal row. There is deliberately no production
+// startup import of the RuneLite plugin's local Offer History File or
+// background scheduler tick -- both require an authenticated owner to scope
+// to. The temporary localhost-only adapter in insecure_local.go is the
+// explicit exception: process configuration supplies one validated owner
+// while issues #6, #9, and #11 remain unfinished.
 //
 // This package also serves the shortlist quote the RuneLite plugin will
 // poll once a caller can be scoped (GET /api/quote/{item_id}) -- a
@@ -233,8 +234,10 @@ type Server struct {
 // GET /api/me, POST /api/auth/logout, GET /api/sessions, and DELETE
 // /api/sessions/{id} all reach the unscoped identity/session tables (see
 // rawJournal), so a `flip web` process actually serving login opens journal.db
-// from its first such request -- there is still no startup-time open. The
-// caller must Close the server on shutdown.
+// from its first such request -- there is still no production startup-time
+// open. InsecureLocalHandler's caller deliberately starts the scheduler and
+// opens the configured Account's journal. The caller must Close the server
+// on shutdown.
 func NewServer(cfg Config) *Server {
 	journalPath := cfg.JournalPath
 	if journalPath == "" {
@@ -313,7 +316,7 @@ func (s *Server) journalHandle() (*journal.UserJournal, error) {
 //
 // That distinction is the whole of issue #31's ownership contract. A `flip
 // web` process serves every Account from one journal.db and is started with
-// no --user at all (cmd/flip/web.go sets no Config.UserID), so a personal
+// no --user at all (normal cmd/flip/web.go sets no Config.UserID), so a personal
 // handler that reached journalHandle() in production would fail with
 // ErrNoOwner -- and one that reached it in a test would quietly serve the
 // test server's own owner to whoever asked. Resolving the owner here, from
