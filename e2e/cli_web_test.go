@@ -132,12 +132,12 @@ func selfContainedValidWebEnv(t *testing.T, dir string) map[string]string {
 	return harness.ValidWebEnv(t, dir, harness.FreeLoopbackAddr(t))
 }
 
-// -- a valid deployment: public surface served, everything else denied ------
+// -- a valid deployment: public APIs served, personal APIs denied -----------
 
 // TestWebServesOnlyThePublicSurface starts a real `flip web` instance with
 // a complete, valid deployment configuration and drives it with a real TLS
 // client: GET /api/tax-config and GET /api/auth/csrf answer normally,
-// every other route this build used to serve -- including the two removed
+// every personal API this build used to serve -- including the two removed
 // outright (POST /api/import, GET /api/recommendations) -- is denied, and
 // the denial responses carry the shared error contract (generic JSON
 // detail/code, no-store).
@@ -171,11 +171,9 @@ func TestWebServesOnlyThePublicSurface(t *testing.T) {
 	}
 
 	for _, tc := range []struct{ method, path string }{
-		{http.MethodGet, "/"},
 		{http.MethodGet, "/api/offers"},
 		{http.MethodGet, "/api/flips"},
 		{http.MethodGet, "/api/last-buy/1"},
-		{http.MethodGet, "/swagger/index.html"},
 		{http.MethodGet, "/api/quote/561"},
 		// Removed outright by issue #28 -- absent, not merely denied, but
 		// unauthenticated either way answers the same 401 as any other

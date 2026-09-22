@@ -8,11 +8,12 @@
 // routes issues #29 and #30 added, and -- since issue #31 (T4) -- the owned
 // Offer ledger in offers_api.go (GET /api/offers,
 // GET /api/last-buy/{item_id}, PUT /api/overrides/{uuid}) to a verified
-// Browser caller. Every other handler below stays compiled, registered, and
-// directly tested through the raw s.Handler() (no policy layer) that this
+// Browser caller. Issue #33 also exposes only the explicit, data-free page
+// shells and administrator-only Swagger routes registered in routes. The
+// remaining derived-history and Plugin handlers stay compiled, registered,
+// and directly tested through the raw s.Handler() (no policy layer) that this
 // package's own test suite has always used -- what a later step adds is the
-// principal a VerifiedBrowserDeferred/Plugin/Admin policy needs to check
-// against,
+// principal a VerifiedBrowserDeferred or Plugin policy needs to check against,
 // plus the handler rewrite that binds it to the caller instead of
 // Config.UserID. See policy.go's package doc comment for the full argument,
 // and docs/architecture.md for how this replaced the previous blanket
@@ -57,6 +58,9 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -80,6 +84,11 @@ import (
 // comment).
 type Config struct {
 	JournalPath string
+	// WebDist is the Vite production build directory. Production leaves it
+	// empty and NewServer locates web/dist beside bin/flip; tests may point at
+	// an isolated build fixture. Only the explicitly registered page and asset
+	// handlers below can read it.
+	WebDist string
 	// UserID is the Account the NOT-YET-PORTED personal handlers and the
 	// pipeline tick are scoped to -- everything that still reaches
 	// journalHandle rather than journalForPrincipal. There is deliberately
@@ -145,6 +154,7 @@ type Config struct {
 // guarded by mu.
 type Server struct {
 	journalPath string
+	webDist     string
 	userID      auth.UserID
 	journalMu   sync.Mutex
 	journal     *journal.Journal
@@ -233,6 +243,10 @@ func NewServer(cfg Config) *Server {
 	if journalPath == "" {
 		journalPath = journal.DefaultJournalPath
 	}
+	webDist := cfg.WebDist
+	if webDist == "" {
+		webDist = defaultWebDist()
+	}
 	logger := cfg.Logger
 	if logger == nil {
 		logger = log.Default()
@@ -243,6 +257,7 @@ func NewServer(cfg Config) *Server {
 	}
 	s := &Server{
 		journalPath:        journalPath,
+		webDist:            webDist,
 		userID:             cfg.UserID,
 		cfg:                cfg.Cfg,
 		hooks:              cfg.Hooks,
@@ -384,14 +399,10 @@ func (s *Server) Handler() http.Handler { return s.mux }
 // comment for how SecureHandler() enforces these policies and why the raw
 // Handler() this package's tests use does not.
 //
-// GET /api/tax-config and the login/CSRF entry points are PolicyPublic;
-// identity and session-management routes are PolicyBrowser. GET / (the
-// personal root / future Account navigation shell,
-// api.md's common rules) is classified PolicyBrowser and denied until issue
-// #33 applies its approved policy; there is deliberately no static-asset or
-// SPA-serving fallback registered under it in this build (CLAUDE.md: "web/
-// dist is generated and gitignored ... nothing serves it until
-// authentication lands").
+// GET /api/tax-config, the login/CSRF entry points, /login and the Vite
+// assets are PolicyPublic. The approved page shells use page-specific
+// policies so missing authentication redirects only browser navigation;
+// API routes continue to return JSON errors regardless of Accept headers.
 //
 // POST /api/import and GET /api/recommendations are gone outright (issue
 // #28's acceptance criteria: "Remove ... including compatibility
@@ -416,7 +427,16 @@ func (s *Server) routes() {
 	s.register("GET /api/sessions", PolicyBrowser, s.handleSessions)
 	s.register("DELETE /api/sessions/{id}", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleDeleteSession))
 
-	s.register("GET /", PolicyBrowser, s.handleRoot)
+	// Issue #33's intentionally small page map. There is no catch-all SPA
+	// route: a future page must be registered and classified here before the
+	// build can serve it. Likewise, only Vite's /assets subtree and favicon
+	// are public; source files and arbitrary web/dist paths are unreachable.
+	s.register("GET /login", PolicyPublic, s.handlePageShell)
+	s.register("GET /assets/{path...}", PolicyPublic, s.handleAsset)
+	s.register("GET /favicon.svg", PolicyPublic, s.handleFavicon)
+	s.register("GET /{$}", PolicyVerifiedBrowserPage, s.handlePageShell)
+	s.register("GET /account", PolicyBrowserPage, s.handlePageShell)
+	s.register("GET /account/sessions", PolicyBrowserPage, s.handlePageShell)
 
 	// The owned Offer ledger (issue #31/T4, offers_api.go): a verified
 	// Browser caller reaches these three through SecureHandler, and each
@@ -453,24 +473,60 @@ func (s *Server) routes() {
 	s.register("POST /api/offers", PolicyPlugin, s.handlePushOffers)
 	s.register("POST /api/offer-observations", PolicyPlugin, s.handleOfferObservations)
 
-	// GET /swagger/index.html renders the OpenAPI spec (generated from the
-	// @-annotations above each handler by `swag init`, see
-	// internal/tradelog/web/docs) as a browsable UI on this same process/
-	// port -- no separate viewer or hand-maintained spec file to drift.
-	// PolicyAdmin: issue #28's acceptance criteria keep Swagger denied
-	// until its owning slice (issue #33) implements administrator
-	// authorization.
-	s.register("GET /swagger/", PolicyAdmin, httpSwagger.WrapHandler)
+	// Swagger is operational administration data, not a public API catalog.
+	// The UI entry points use page navigation semantics, while doc.json is a
+	// data request and therefore always receives JSON 401/403 errors. The
+	// subtree registration protects the UI's own assets and any alternate
+	// path the upstream handler recognizes; exact entries make the two public
+	// contract paths independently auditable in the policy inventory.
+	s.register("GET /swagger/doc.json", PolicyAdmin, httpSwagger.WrapHandler)
+	s.register("GET /swagger/index.html", PolicyAdminPage, httpSwagger.WrapHandler)
+	s.register("GET /swagger/", PolicyAdminPage, httpSwagger.WrapHandler)
 }
 
-// handleRoot is the personal root's placeholder handler: directly testable
-// through the raw Handler() (see TestRootPathIsNotFound), and never reached
-// through SecureHandler() in this build because GET / is PolicyBrowser,
-// which denies unconditionally (policy.go). It answers 404, not 500 or a
-// filesystem listing, so a raw-Handler() caller learns nothing about the
-// host filesystem either way.
-func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
-	writeError(w, http.StatusNotFound, "not found")
+// handlePageShell serves one data-free Vite shell for every explicitly
+// registered page. The shell contains no Account/session state; later React
+// features may resolve it through authenticated APIs after the page loads.
+// An unsafe return_to is stripped before the login shell is served so client
+// code can never accidentally consume an attacker-controlled destination.
+func (s *Server) handlePageShell(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/login" {
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		values, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(values["return_to"]) > 1 ||
+			(len(values["return_to"]) == 1 && !safeReturnDestination(values["return_to"][0])) {
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	http.ServeFile(w, r, filepath.Join(s.webDist, "index.html"))
+}
+
+func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("path")
+	clean := filepath.Clean(filepath.FromSlash(name))
+	if name == "" || clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		http.NotFound(w, r)
+		return
+	}
+	http.ServeFile(w, r, filepath.Join(s.webDist, "assets", clean))
+}
+
+func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
+	http.ServeFile(w, r, filepath.Join(s.webDist, "favicon.svg"))
+}
+
+// defaultWebDist locates Vite's generated build beside the compiled binary:
+// <repo>/bin/flip -> <repo>/web/dist. This is deliberately based on the
+// executable rather than the process working directory; compiled-server e2e
+// runs from an isolated workdir.
+func defaultWebDist() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return filepath.Join("web", "dist")
+	}
+	return filepath.Join(filepath.Dir(exe), "..", "web", "dist")
 }
 
 // wrapHandlerFunc composes an http.HandlerFunc through a

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -1044,18 +1045,15 @@ func TestQuote503WithoutHooks(t *testing.T) {
 
 // -- GET / -----------------------------------------------------------------
 
-// TestRootPathIsNotFound pins handleRoot's own behavior through the raw,
-// policy-free Handler(): it never serves a filesystem listing or a built
-// SPA (issue #28 removed that entirely -- CLAUDE.md: "nothing serves
-// [web/dist] until authentication lands"). Root's actual DENIAL for a real
-// deployment is a SecureHandler()-layer concern; see
-// TestSecureHandlerDeniesEveryNonPublicPolicy in policy_test.go.
-func TestRootPathIsNotFound(t *testing.T) {
-	s := newTestServer(t, nil, nil)
+// TestRootPathServesTheDataFreeShell pins the page handler independently of
+// policy. Authorization is covered through SecureHandler in policy_test.go;
+// this raw-handler test proves an admitted caller receives the built shell.
+func TestRootPathServesTheDataFreeShell(t *testing.T) {
+	s := securePageTestServer(t)
 	rr := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rr.Code != http.StatusNotFound {
-		t.Errorf("status = %d, want 404", rr.Code)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "flip shell") {
+		t.Errorf("status = %d, want built shell: %s", rr.Code, rr.Body.String())
 	}
 }
 

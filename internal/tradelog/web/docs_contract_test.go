@@ -215,6 +215,31 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 	if !ok || securityDefinitions["BrowserSession"] == nil {
 		t.Fatal("swagger securityDefinitions are missing BrowserSession")
 	}
+	browserSession, ok := securityDefinitions["BrowserSession"].(map[string]any)
+	if !ok || browserSession["type"] != "apiKey" || browserSession["in"] != "header" || browserSession["name"] != "Cookie" {
+		t.Errorf("BrowserSession = %v, want Swagger 2.0 Cookie-header apiKey", browserSession)
+	}
+	description, _ := browserSession["description"].(string)
+	if !strings.Contains(description, "future Plugin bearer credential") || !strings.Contains(description, "added as its own scheme then") {
+		t.Errorf("BrowserSession description does not make the bearer alternative future-only: %q", description)
+	}
+	if _, present := securityDefinitions["PluginBearer"]; present {
+		t.Error("Swagger advertises PluginBearer before this build accepts bearer authentication")
+	}
+
+	// Generated operations may describe only paths actually present in this
+	// build's centralized route registry. This prevents a future/final API
+	// inventory from leaking into today's document merely because it appears
+	// in plans/userlogin/contracts/api.md.
+	s := newTestServer(t, nil, nil)
+	for route, methods := range paths {
+		for method := range methods.(map[string]any) {
+			pattern := strings.ToUpper(method) + " " + route
+			if _, registered := s.policies[pattern]; !registered {
+				t.Errorf("swagger documents %s, but this build does not register it", pattern)
+			}
+		}
+	}
 }
 
 // browserSessionRegenerateHint is the one fix for every failure below: the
@@ -232,18 +257,14 @@ const browserSessionRegenerateHint = "add `// @Security BrowserSession` above th
 // checks that the DEFINITION exists, which is exactly why that drift went
 // unnoticed; this test checks that it is APPLIED, in both directions.
 //
-// Scoped to BrowserSession, which is now the documented requirement of TWO
+// Scoped to BrowserSession, which is now the documented requirement of
 // policies: PolicyBrowser (a live cookie session, pending Accounts
 // included) and, since issue #31, PolicyVerifiedBrowser (the same cookie
 // plus a verified active Account -- an additional constraint on the same
 // credential, spelled out in each operation's @Description rather than as a
-// second Swagger 2.0 scheme, which cannot express it). The policies that
-// still deny unconditionally -- VerifiedBrowserDeferred, Plugin, Admin --
-// have no
-// securityDefinition in this build, because no verifier accepts their
-// credentials yet (issues #32, #6, #33), and must therefore document none:
-// the spec must never promise a credential the registry does not check.
-// Each of those slices adds its own definition and extends this test.
+// second Swagger 2.0 scheme, which cannot express it). Page policies are not
+// JSON API operations and Swagger's own operational routes do not describe
+// themselves in the generated document, so neither belongs in this check.
 func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
 	_, thisFile, _, ok := runtime.Caller(0)
 	if !ok {
@@ -286,9 +307,9 @@ func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
 
 	s := newTestServer(t, nil, nil)
 
-	// undocumented collects the PolicyBrowser patterns the spec does not
-	// describe at all. Exactly one is legitimate today -- see the check
-	// below the loop.
+	// undocumented collects cookie-authenticated JSON API patterns the spec
+	// does not describe at all. Page and Swagger-serving policies are excluded
+	// above by design, so the legitimate set is empty.
 	var undocumented []string
 	for pattern, policy := range s.policies {
 		method, path, ok := strings.Cut(pattern, " ")
@@ -308,13 +329,8 @@ func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
 		}
 	}
 
-	// GET / is the personal navigation shell (web.go's handleRoot), not a
-	// JSON API route, so it carries no swagger annotations. Pinning the
-	// exception as an exact set means a NEW cookie-authenticated API route
-	// that ships without annotations fails here, instead of escaping both
-	// checks above by being absent from the spec entirely.
 	slices.Sort(undocumented)
-	if want := []string{"GET /"}; !slices.Equal(undocumented, want) {
+	if want := []string{}; !slices.Equal(undocumented, want) {
 		t.Errorf("cookie-authenticated routes absent from swagger.json = %v, want exactly %v; %s", undocumented, want, browserSessionRegenerateHint)
 	}
 }
