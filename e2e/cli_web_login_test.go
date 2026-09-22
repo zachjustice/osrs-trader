@@ -328,7 +328,7 @@ func TestWebLoginRateLimitedByClientAddress(t *testing.T) {
 // maxActiveSessionsPerAccount mirrors internal/journal.MaxActiveSessionsPerAccount.
 // e2e cannot import that internal package (see this file's package doc
 // comment), so this is a literal kept in step with it deliberately, the
-// same way journalSchema/journalSchemaVersion in e2e/harness/seed.go are
+// same way journalSchema/JournalSchemaVersion in e2e/harness/seed.go are
 // kept in step with internal/journal's real schema.
 const maxActiveSessionsPerAccount = 20
 

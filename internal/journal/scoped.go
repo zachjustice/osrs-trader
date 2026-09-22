@@ -122,8 +122,19 @@ type execer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// withImmediateTx runs fn inside BEGIN IMMEDIATE over this Account's
+// journal. It is the scoped spelling of withImmediateTx below, which every
+// repository in this package that needs the same transaction shares.
+func (u *UserJournal) withImmediateTx(ctx context.Context, fn func(context.Context, *sql.Conn) error) error {
+	return withImmediateTx(ctx, u.j.db, fn)
+}
+
 // withImmediateTx runs fn inside BEGIN IMMEDIATE on one dedicated physical
 // connection, committing when fn returns nil and rolling back otherwise.
+//
+// One physical connection for the whole transaction, because BEGIN
+// IMMEDIATE is a connection-scoped statement and database/sql's pool would
+// otherwise be free to run the statements that follow on a different one.
 //
 // IMMEDIATE rather than database/sql's deferred Begin: these transactions
 // read a uniqueness or ordering fact and then write based on it, so two of
@@ -131,8 +142,8 @@ type execer interface {
 // busy timeout waits that out) instead of discovering the conflict during
 // an upgrade, which SQLite answers with an immediate SQLITE_BUSY that no
 // busy handler retries.
-func (u *UserJournal) withImmediateTx(ctx context.Context, fn func(context.Context, *sql.Conn) error) error {
-	conn, err := u.j.db.Conn(ctx)
+func withImmediateTx(ctx context.Context, db *sql.DB, fn func(context.Context, *sql.Conn) error) error {
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("journal: connection: %w", err)
 	}
@@ -143,6 +154,8 @@ func (u *UserJournal) withImmediateTx(ctx context.Context, fn func(context.Conte
 	committed := false
 	defer func() {
 		if !committed {
+			// context.Background(), not ctx: a cancelled ctx must still be
+			// able to roll back, or the write lock outlives the failure.
 			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
 		}
 	}()

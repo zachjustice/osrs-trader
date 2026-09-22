@@ -275,7 +275,29 @@ func constraintViolation(err error) bool {
 	return errors.As(err, &coded) && coded.Code()&0xFF == sqliteConstraint
 }
 
-const sqliteConstraint = 19
+// constraintViolationIs reports whether err is the ONE constraint failure
+// named by extended, rather than any constraint failure.
+//
+// It exists because "a constraint refused this" and "THIS constraint refused
+// this" are different facts, and a caller that maps the first to a
+// user-facing meaning is asserting something it did not check. A redemption
+// that treats a contested unique email as a stale link, for instance, must
+// not give that same answer to a CHECK failure, which is a bug in this
+// process rather than a race with another Account.
+func constraintViolationIs(err error, extended int) bool {
+	var coded interface{ Code() int }
+	return errors.As(err, &coded) && coded.Code() == extended
+}
+
+// The SQLite result codes this package distinguishes. Extended codes are the
+// primary code in the low byte plus a discriminator above it, so
+// SQLITE_CONSTRAINT_FOREIGNKEY is 19 | 3<<8 and SQLITE_CONSTRAINT_UNIQUE is
+// 19 | 8<<8.
+const (
+	sqliteConstraint           = 19
+	sqliteConstraintForeignKey = 19 | 3<<8
+	sqliteConstraintUnique     = 19 | 8<<8
+)
 
 // Bootstrap creates this journal's one initial administrator: an `admin`
 // account in `pending` status with no verified email, its password

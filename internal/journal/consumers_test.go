@@ -29,9 +29,18 @@ import (
 // So these tests re-derive the inventory from the source on every run.
 
 // personalTables are the tables whose rows belong to one Account. They are
-// the same set legacyPersonalTables names, plus plugin_devices, which is
-// personal for the same reason even though nothing writes it yet.
-var personalTables = append(append([]string{}, legacyPersonalTables...), "plugin_devices")
+// the same set legacyPersonalTables names, plus plugin_devices (personal for
+// the same reason even though nothing writes it yet) and the two credential
+// stores, browser_sessions and account_actions.
+//
+// Those last two are reached through UNSCOPED repositories rather than
+// through ForUser, because the owner is exactly what a caller presenting a
+// credential is trying to establish -- and that is precisely why they belong
+// in this list. Ownership is not something their repositories can be
+// constructed with, so the guard below is what keeps "the SQL lives in
+// internal/journal" true for them.
+var personalTables = append(append([]string{}, legacyPersonalTables...),
+	"plugin_devices", "browser_sessions", "account_actions")
 
 // personalSQL matches a statement that names a personal table directly,
 // through any of the clauses that can reach one.
