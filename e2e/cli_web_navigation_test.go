@@ -185,6 +185,8 @@ func TestWebPageNavigationReloadsAccountState(t *testing.T) {
 }
 
 func TestWebSwaggerRequiresCurrentVerifiedAdministrator(t *testing.T) {
+	const alternateDocumentPath = "/swagger/nested/doc.json"
+
 	w := harness.NewWorkdir(t)
 	seedLoginFixture(t, w, "39393939-3939-4939-8939-393939393939", "swagger-pending@example.com", "pending", false)
 	seedLoginFixture(t, w, "40404040-4040-4040-8040-404040404040", "swagger-user@example.com", "active", true)
@@ -202,7 +204,7 @@ func TestWebSwaggerRequiresCurrentVerifiedAdministrator(t *testing.T) {
 	if anonUI.StatusCode != http.StatusSeeOther || anonUI.Header.Get("Location") != "/login?return_to=%2Fswagger%2Findex.html" {
 		t.Errorf("anonymous Swagger UI = %d Location %q, want page redirect", anonUI.StatusCode, anonUI.Header.Get("Location"))
 	}
-	req, _ := http.NewRequest(http.MethodGet, proc.BaseURL+"/swagger/doc.json", nil)
+	req, _ := http.NewRequest(http.MethodGet, proc.BaseURL+alternateDocumentPath, nil)
 	req.Header.Set("Accept", "text/html")
 	anonDoc, err := proc.Client.Do(req)
 	if err != nil {
@@ -210,7 +212,7 @@ func TestWebSwaggerRequiresCurrentVerifiedAdministrator(t *testing.T) {
 	}
 	anonDocBody := readAndClose(t, anonDoc)
 	if anonDoc.StatusCode != http.StatusUnauthorized || anonDoc.Header.Get("Location") != "" || !contains(anonDocBody, `"code":"authentication_required"`) {
-		t.Errorf("anonymous Swagger doc = %d Location %q %s, want JSON 401", anonDoc.StatusCode, anonDoc.Header.Get("Location"), anonDocBody)
+		t.Errorf("anonymous alternate Swagger doc = %d Location %q %s, want JSON 401", anonDoc.StatusCode, anonDoc.Header.Get("Location"), anonDocBody)
 	}
 
 	pending := isolatedWebClient(t, proc)
@@ -237,7 +239,7 @@ func TestWebSwaggerRequiresCurrentVerifiedAdministrator(t *testing.T) {
 			t.Errorf("denied GET %s Cache-Control = %q, want no-store", target, resp.Header.Get("Cache-Control"))
 		}
 	}
-	for _, target := range []string{"/swagger/index.html", "/swagger/doc.json"} {
+	for _, target := range []string{"/swagger/index.html", "/swagger/doc.json", alternateDocumentPath} {
 		assertDenied(pending, target, "email_verification_required")
 		assertDenied(user, target, "administrator_required")
 		resp, err := admin.Get(proc.BaseURL + target)
@@ -248,7 +250,7 @@ func TestWebSwaggerRequiresCurrentVerifiedAdministrator(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Errorf("admin GET %s = %d: %s", target, resp.StatusCode, body)
 		}
-		if target == "/swagger/doc.json" {
+		if strings.HasSuffix(target, "/doc.json") {
 			var document struct {
 				Swagger string `json:"swagger"`
 			}
@@ -261,5 +263,5 @@ func TestWebSwaggerRequiresCurrentVerifiedAdministrator(t *testing.T) {
 	if _, err := db.Exec(`UPDATE users SET role='user' WHERE user_id=?`, adminID); err != nil {
 		t.Fatal(err)
 	}
-	assertDenied(admin, "/swagger/doc.json", "administrator_required")
+	assertDenied(admin, alternateDocumentPath, "administrator_required")
 }

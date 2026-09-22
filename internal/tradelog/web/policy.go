@@ -222,14 +222,28 @@ func (s *Server) SecureHandler() http.Handler {
 // future change to the wrapper stack cannot silently weaken its contract.
 func (s *Server) securityResponseHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, pattern := s.mux.Handler(r)
-		policy, known := s.policies[pattern]
-		if !known {
-			policy = policyUnset
-		}
+		_, policy := s.routePolicy(r)
 		applySecurityResponseHeaders(w, policy != PolicyPublic || isAuthPath(r.URL.Path))
 		next.ServeHTTP(w, r)
 	})
+}
+
+// routePolicy returns the mux pattern and the policy that applies to this
+// particular request. http-swagger uses the final path component as the
+// resource name, so its document is available beneath arbitrary nested
+// prefixes that all match the page-oriented /swagger/ subtree. Keep those
+// document requests API-style: an unauthenticated caller must receive JSON
+// rather than a login redirect, regardless of the alternate prefix used.
+func (s *Server) routePolicy(r *http.Request) (string, RoutePolicy) {
+	_, pattern := s.mux.Handler(r)
+	policy, known := s.policies[pattern]
+	if !known {
+		return pattern, policyUnset
+	}
+	if pattern == "GET /swagger/" && path.Base(r.URL.Path) == "doc.json" {
+		return pattern, PolicyAdmin
+	}
+	return pattern, policy
 }
 
 // policyMiddleware looks up which pattern s.mux would have dispatched to
@@ -250,11 +264,7 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		_, pattern := s.mux.Handler(r)
-		policy, known := s.policies[pattern]
-		if !known {
-			policy = policyUnset
-		}
+		pattern, policy := s.routePolicy(r)
 
 		personal := policy != PolicyPublic
 		applySecurityResponseHeaders(w, personal || isAuthPath(r.URL.Path))
