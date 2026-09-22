@@ -79,6 +79,7 @@ func ValidWebEnv(t *testing.T, dir, addr string) map[string]string {
 		"FLIP_WEB_COOKIE_HASH_KEY": hex.EncodeToString(repeatByte(0x11, 32)),
 		"FLIP_WEB_CSRF_KEY":        hex.EncodeToString(repeatByte(0x22, 32)),
 		"FLIP_WEB_TRUSTED_PROXIES": "",
+		"FLIP_WEB_LOCAL_USER_ID":   "",
 	}
 }
 

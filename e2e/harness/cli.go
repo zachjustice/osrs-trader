@@ -103,7 +103,7 @@ func dirExists(path string) bool {
 // display/locale pins (COLUMNS, NO_COLOR) and HOME repointed at the workdir
 // (the plugin's Offer History File resolves under $HOME/.runelite/flipcopilot/).
 func (w *Workdir) Env(apiBase string, now float64) []string {
-	env := filterEnv(os.Environ(), colorForcingVars)
+	env := filterEnv(os.Environ(), isolatedEnvVars)
 	env = append(env,
 		"FLIP_API_BASE="+apiBase,
 		"FLIP_NOW="+formatNow(now),
@@ -123,9 +123,15 @@ func (w *Workdir) Env(apiBase string, now float64) []string {
 	return env
 }
 
-// colorForcingVars are dropped from the inherited environment so the suite's
+// isolatedEnvVars are dropped from the inherited environment so the suite's
 // result never depends on the developer's shell. See Env.
-var colorForcingVars = []string{"FORCE_COLOR", "CLICOLOR_FORCE", "CLICOLOR", "COLORTERM"}
+var isolatedEnvVars = []string{
+	"FORCE_COLOR", "CLICOLOR_FORCE", "CLICOLOR", "COLORTERM",
+	// Never let a developer's temporary localhost compatibility mode turn an
+	// unrelated compiled-server test into the insecure adapter. A test that
+	// exercises it supplies the variable explicitly through RunRawEnv.
+	"FLIP_WEB_LOCAL_USER_ID",
+}
 
 // filterEnv returns env with every KEY=VALUE entry whose key is in drop removed.
 func filterEnv(env []string, drop []string) []string {

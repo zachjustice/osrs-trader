@@ -37,8 +37,9 @@ import (
 // command open journal.db, lazily, on their first request -- see
 // tlweb.NewServer's doc comment; the ledger routes above are the first
 // CALLER-SCOPED PERSONAL ledger routes, not the first to touch journal.db at
-// all. There is still no startup-time open, local-file import, or
-// background scheduler tick.
+// all. In normal production mode there is still no startup-time open,
+// local-file import, or background scheduler tick. The temporary
+// FLIP_WEB_LOCAL_USER_ID adapter is isolated in web_local.go.
 //
 // Every setting that used to be a flag (--host, --port, --user, the
 // plugin's file paths) is gone. What replaces it is
@@ -48,8 +49,8 @@ import (
 // never appear in command output. LoadSecurityConfig fails closed --
 // before this command opens anything or binds a port -- on any missing or
 // malformed setting, and does so identically whether FLIP_WEB_ADDR names a
-// loopback address or a public one: there is no development mode that
-// relaxes it.
+// loopback address or a public one. The explicitly insecure localhost
+// compatibility adapter branches before this production configuration path.
 func newWebCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "web",
@@ -62,7 +63,10 @@ func newWebCmd() *cobra.Command {
 			"owning feature lands. Personal routes serve the authenticated caller's " +
 			"Account only, so this command takes no --user. Configured entirely through " +
 			"FLIP_WEB_* environment variables -- see docs/architecture.md. " +
-			"Reads and writes the shared journal.db at its default location.",
+			"Reads and writes the shared journal.db at its default location. " +
+			"Temporary local RuneLite compatibility can be enabled by setting " +
+			"FLIP_WEB_LOCAL_USER_ID to an existing Account id; this bypasses authentication " +
+			"and serves plain HTTP on numeric loopback only.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runWeb(cmd)
@@ -71,6 +75,10 @@ func newWebCmd() *cobra.Command {
 }
 
 func runWeb(cmd *cobra.Command) error {
+	if userID := localWebUserID(); userID != "" {
+		return runInsecureLocalWeb(cmd, userID)
+	}
+
 	secCfg, err := tlweb.LoadSecurityConfig(os.Getenv)
 	if err != nil {
 		return err

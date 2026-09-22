@@ -87,6 +87,13 @@ bin/flip accounts migrate-owner \
 (cd web && npm run lint)
 (cd web && npm run preview)
 
+# Temporary localhost bridge for the current unauthenticated RuneLite plugin.
+# Setting this variable bypasses auth, restores the legacy GET recommendation
+# route and scheduler, and serves plain HTTP on 127.0.0.1:8000. Unset it to
+# return to the normal HTTPS/authenticated server. FLIP_WEB_ADDR may override
+# the listener, but local mode accepts numeric loopback addresses only.
+FLIP_WEB_LOCAL_USER_ID="$USER_ID" bin/flip web
+
 # Verify Go changes.
 go test ./internal/...
 go test ./...                    # full root-module suite, including cmd tests

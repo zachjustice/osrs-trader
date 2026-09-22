@@ -205,7 +205,7 @@ server-verified, not signed), and an explicit trusted-proxy list, plus the
 TLS certificate/key and bind address. Every setting is required and validated
 before anything else runs -- no journal open, no listener bind -- and
 binding to loopback does not relax any check; there is no development mode
-that skips one. A trusted immediate peer's `X-Forwarded-Host`/
+inside this production adapter that skips one. A trusted immediate peer's `X-Forwarded-Host`/
 `X-Forwarded-Proto`/`X-Forwarded-For` are honored (nearest-untrusted-hop
 selection for the client address); an untrusted peer's forwarded headers
 are never consulted, and malformed forwarding data from a trusted peer is
@@ -213,6 +213,17 @@ rejected rather than guessed at. Every response's `{detail, code}` JSON
 error shape, the `Cache-Control: no-store`/`Vary: Cookie, Authorization`
 headers on personal and auth responses, and the 413-on-oversized-body
 behavior are shared across every handler (`errors.go`).
+
+One explicitly temporary exception exists for the unfinished RuneLite port.
+Setting `FLIP_WEB_LOCAL_USER_ID` selects a separate insecure-local adapter:
+the value is validated as an existing Account before binding, the listener is
+forced to a numeric loopback address, transport is plain HTTP, and every
+personal request is scoped to that configured Account. The adapter restores
+the legacy `GET /api/recommendations` route and scheduler for the current
+plugin; it never passes through `SecureHandler` and is not part of the shared
+service contract. Unsetting the variable restores the production path above.
+Delete the adapter when issues #6, #9, and #11 provide Plugin credentials,
+personal recommendations, and the RuneLite login/storage port.
 
 ## Configuration and interfaces
 
