@@ -164,7 +164,7 @@ func LoadMarketJSONL(t *testing.T, path string) []FiveMinuteRow {
 // not an import because this is a separate module that must exercise the
 // real binary, never link the package (see CLAUDE.md). That makes it
 // drift-prone, so every table in the real schema must appear below and
-// journalSchemaVersion must equal journal.SchemaVersion; OpenJournalDB
+// JournalSchemaVersion must equal journal.SchemaVersion; OpenJournalDB
 // fails loudly rather than silently when it detects the two have diverged.
 //
 // v8 is the Account-owned schema: every personal table carries a user_id,
@@ -379,6 +379,24 @@ CREATE INDEX IF NOT EXISTS browser_sessions_user_expiry
 
 CREATE INDEX IF NOT EXISTS browser_sessions_expiry
     ON browser_sessions (expires_at_ms);
+
+CREATE TABLE IF NOT EXISTS account_actions (
+    action_id        TEXT NOT NULL PRIMARY KEY,
+    user_id          TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    token_hash       TEXT NOT NULL UNIQUE,
+    purpose          TEXT NOT NULL CHECK (purpose IN
+                         ('verify_email', 'reset_password', 'change_email', 'reactivate')),
+    target_email     TEXT,
+    target_email_key TEXT,
+    created_at_ms    INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    expires_at_ms    INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
+    consumed_at_ms   INTEGER CHECK (consumed_at_ms IS NULL OR consumed_at_ms >= 0),
+    CHECK ((target_email IS NULL) = (target_email_key IS NULL)),
+    CHECK ((purpose IN ('verify_email', 'change_email')) = (target_email IS NOT NULL))
+);
+
+CREATE INDEX IF NOT EXISTS account_actions_user_purpose_expiry
+    ON account_actions (user_id, purpose, expires_at_ms);
 `
 
 // DefaultOwnerID is the Account every personal row this harness seeds
@@ -544,14 +562,17 @@ type FlipOverride struct {
 	UpdatedAt int64
 }
 
-// journalSchemaVersion is journal.SchemaVersion, replicated. Bumping the
-// real one without bumping this is the drift OpenJournalDB refuses.
-const journalSchemaVersion = 9
+// JournalSchemaVersion is journal.SchemaVersion, replicated. Bumping the
+// real one without bumping this is the drift OpenJournalDB refuses. It is
+// exported so a test that asserts on a journal's stamped version names this
+// replica rather than a literal that has to be found and edited by hand at
+// every schema bump.
+const JournalSchemaVersion = 10
 
 // OpenJournalDB opens (creating if absent) a journal.db at path with
 // internal/journal's schema applied, foreign_keys ON (internal/journal sets this on
 // every connect since SQLite defaults it OFF), and user_version stamped to
-// journalSchemaVersion. Caller must Close it.
+// JournalSchemaVersion. Caller must Close it.
 //
 // The stamp is monotonic. This helper is routinely called mid-test against
 // a journal.db a running server already owns and has already migrated, so
@@ -580,13 +601,13 @@ func OpenJournalDB(t *testing.T, path string) *sql.DB {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&stored); err != nil {
 		t.Fatalf("read user_version on journal.db: %v", err)
 	}
-	if stored > journalSchemaVersion {
+	if stored > JournalSchemaVersion {
 		t.Fatalf("journal.db at %s is at user_version %d, ahead of e2e/harness's replica (%d): "+
 			"internal/journal.SchemaVersion was bumped without updating journalSchema and "+
-			"journalSchemaVersion in e2e/harness/seed.go", path, stored, journalSchemaVersion)
+			"JournalSchemaVersion in e2e/harness/seed.go", path, stored, JournalSchemaVersion)
 	}
-	if stored < journalSchemaVersion {
-		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", journalSchemaVersion)); err != nil {
+	if stored < JournalSchemaVersion {
+		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", JournalSchemaVersion)); err != nil {
 			t.Fatalf("set user_version on journal.db: %v", err)
 		}
 	}

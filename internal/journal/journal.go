@@ -19,12 +19,13 @@
 // journal.db is a SHARED journal, not one file per operator. Every personal
 // table carries a `user_id` column referencing users(user_id), every
 // relationship between two personal rows is a COMPOSITE foreign key
-// containing user_id at both ends, and every read and write goes through
-// UserJournal (see ForUser), which carries one Account identity and has no
-// default, first-Account, or global fallback. The composite keys are the
-// part that survives a bug: even hand-written SQL cannot attach one
-// Account's suggestion to another Account's run, because there is no
-// runs(run_id) key to point at any more — only runs(user_id, run_id).
+// containing user_id at both ends, and the ordinary personal read and write
+// paths go through UserJournal (see ForUser), which carries one Account
+// identity and has no default, first-Account, or global fallback. The
+// composite keys are the part that survives a bug: even hand-written SQL
+// cannot attach one Account's suggestion to another Account's run, because
+// there is no runs(run_id) key to point at any more — only runs(user_id,
+// run_id).
 //
 // Two Accounts may legitimately reuse each other's client-chosen
 // identifiers — the same offer UUID, observation event id, or decision id —
@@ -37,9 +38,12 @@
 // notified-fill, and override SQL lives here behind Offers and Overrides, and
 // no other package holds a *sql.DB over this file; internal/tradelog/flipcopilot
 // parses the Flip Copilot plugin's own files and hands the resulting records to
-// these repositories. The identity tables have no Account to scope by, so they
-// are reached through the unscoped Accounts repository (see Journal.Accounts),
-// which owns their SQL too; this package exposes no connection pool at all.
+// these repositories. Three deliberately unscoped repositories are the
+// exception: Accounts reaches identity data before an Account can be named;
+// Sessions and AccountActions resolve a presented credential to the Account it
+// names, so cannot be scoped until after that lookup. They are exposed only as
+// Journal.Accounts, Journal.Sessions, and Journal.AccountActions, respectively;
+// each owns its SQL and this package exposes no connection pool at all.
 //
 // # Run IDs are opaque; time lives in its own columns
 //
@@ -173,7 +177,12 @@ const DefaultJournalPath = "data/journal.db"
 // this is a plain additive CREATE TABLE with no existing rows to reinterpret,
 // so it applies at connect time like any other ordinary migration -- there is
 // nothing here for an operator to back up or convert first.
-const SchemaVersion = 9
+//
+// v10 adds account_actions (plans/userlogin/contracts/schema.md step 04):
+// single-use, purpose-scoped Account actions for issue #71. Additive in the
+// same way v9 was -- a new table, no existing row reinterpreted -- so it too
+// is an ordinary connect-time upgrade.
+const SchemaVersion = 10
 
 // firstOwnedSchemaVersion is the lowest stored user_version that already
 // carries the Account-owned personal schema (v8, see SchemaVersion's doc
@@ -475,6 +484,71 @@ CREATE INDEX IF NOT EXISTS browser_sessions_expiry
     ON browser_sessions (expires_at_ms);
 `
 
+// actionSchema is step 04 of plans/userlogin/contracts/schema.md:
+// account_actions, the single-use credential behind every Account lifecycle
+// transition that has to be proven through email -- verifying an address,
+// resetting a forgotten password, adopting a new one.
+//
+// Like browser_sessions this table stores token_hash and never a token, so
+// a stolen copy of journal.db redeems nothing. The difference is that a
+// session token is minted and presented by the same browser, while an
+// action token leaves the system entirely: it travels through mail, sits in
+// an inbox, and comes back days later. Everything unusual about this shape
+// follows from that.
+//
+//   - purpose is the token's whole authority, and it is a column rather
+//     than an implication of the target fields so that redemption can be
+//     scoped by it: a verification link submitted to the password-reset
+//     endpoint matches no row at all. The CHECK lists all four values
+//     internal/auth declares, including the reactivate the privacy feature
+//     will issue, so the shared table reaches its final shape once instead
+//     of being altered per lifecycle feature.
+//   - target_email/target_email_key say WHICH address an action is about,
+//     and are constrained to the purposes that have one: an email change is
+//     defined by its proposed target, and a verification by the address it
+//     was sent to, so a link issued for an address that has since changed
+//     cannot verify the new one. A password reset and a reactivation act on
+//     the identity that already exists and must carry no target. The pair
+//     is all-or-nothing for the same reason users.email/email_key are: a
+//     display form without its lookup key is an address nothing can compare.
+//   - there is no superseded or revoked column, and that is deliberate
+//     rather than an omission. Superseding an older action and revoking
+//     every outstanding one both collapse expires_at_ms to the moment it
+//     happened (never later than it already was), which leaves consumed_at_ms
+//     meaning exactly one thing -- a bearer redeemed this -- and leaves a
+//     superseded token immediately eligible for the same post-expiry purge
+//     as any other dead one. Redemption treats expired, superseded and
+//     revoked identically anyway; api.md step 04 requires a submitter not be
+//     able to tell them apart.
+//   - expires_at_ms >= created_at_ms is what keeps that collapse honest. An
+//     action may be ended the instant it was created, but never earlier: a
+//     clock that ran backwards between creating an action and ending it is
+//     refused loudly here rather than stored as a row whose own history
+//     does not make sense.
+//
+// The (user_id, purpose, expires_at_ms) index is the one schema.md names,
+// and it is what supersession and revocation read: both select one
+// Account's live actions, either of one purpose or of all of them.
+const actionSchema = `
+CREATE TABLE IF NOT EXISTS account_actions (
+    action_id        TEXT NOT NULL PRIMARY KEY,
+    user_id          TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    token_hash       TEXT NOT NULL UNIQUE,
+    purpose          TEXT NOT NULL CHECK (purpose IN
+                         ('verify_email', 'reset_password', 'change_email', 'reactivate')),
+    target_email     TEXT,
+    target_email_key TEXT,
+    created_at_ms    INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    expires_at_ms    INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
+    consumed_at_ms   INTEGER CHECK (consumed_at_ms IS NULL OR consumed_at_ms >= 0),
+    CHECK ((target_email IS NULL) = (target_email_key IS NULL)),
+    CHECK ((purpose IN ('verify_email', 'change_email')) = (target_email IS NOT NULL))
+);
+
+CREATE INDEX IF NOT EXISTS account_actions_user_purpose_expiry
+    ON account_actions (user_id, purpose, expires_at_ms);
+`
+
 // legacyPersonalTables are the proof-of-concept personal tables whose
 // presence in a database stamped below SchemaVersion proves it holds
 // unowned operator records. They are named here rather than inferred from
@@ -724,6 +798,9 @@ func (j *Journal) migrate() error {
 	}
 	if _, err := conn.ExecContext(ctx, sessionSchema); err != nil {
 		return fmt.Errorf("journal: apply session schema: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, actionSchema); err != nil {
+		return fmt.Errorf("journal: apply action schema: %w", err)
 	}
 	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
 		return fmt.Errorf("journal: set user_version: %w", err)

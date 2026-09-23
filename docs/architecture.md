@@ -15,15 +15,19 @@ for domain terms.
   primitives.
 - `internal/evaluate` owns prefiltering, quotes, checks, sizing, and allocation.
 - `internal/taxes` is the single implementation of GE tax data and arithmetic.
-- `internal/auth` owns identity typing, email normalization, and Argon2id
-  password hashing, with no database handle of its own.
+- `internal/auth` owns identity typing, email normalization, Argon2id password
+  hashing, and the database-independent `ActionPurpose` and `ActionToken`
+  primitives for single-use Account credentials, with no database handle of
+  its own.
 - `internal/accounts` owns what an operator supplies to create an account --
   the bootstrap request/result types, display-name normalization, identifier
   generation, and validation errors -- built on `internal/auth`'s primitives,
   with no SQL or database handle of its own.
 - `internal/journal` owns the durable `data/journal.db` run and suggestion
   record and is the only way to reach a personal row, via `Journal.ForUser`
-  (Account-scoped) and `Journal.Accounts` (the unscoped identity repository).
+  (Account-scoped), or its deliberately unscoped `Journal.Accounts`,
+  `Journal.Sessions`, and `Journal.AccountActions` credential/identity
+  repositories.
 - `internal/dbboundary` is the reflection guard behind the rule that a
   database handle never leaves its owning package; it has no production
   caller, only test-time assertions in `internal/journal` and `internal/store`.
@@ -39,13 +43,15 @@ for domain terms.
 be rebuilt by collection. `data/journal.db` is the operator record and must
 not be treated as disposable. It contains runs, suggestions, operator
 decisions, imported offer snapshots, overrides, append-only offer
-observations, linked-device provenance, and the account identity, credential,
-security-event, and bootstrap-state tables. The boundary is the database,
-not the table or the aggregate: `internal/store` owns every query against
-`market.db`, `internal/journal` owns every query against `journal.db`, and no
-other package composes SQL against a database it does not own. `cmd/misses`
-and `cmd/profile` open `market.db` directly instead of going through
-`internal/store`; this is known tech debt, not a pattern to extend.
+observations, linked-device provenance, the account identity, credential,
+security-event, and bootstrap-state tables, and the two credential stores
+built on them: durable Browser sessions and single-use Account actions. The
+boundary is the database, not the table or the aggregate: `internal/store`
+owns every query against `market.db`, `internal/journal` owns every query
+against `journal.db`, and no other package composes SQL against a database it
+does not own. `cmd/misses` and `cmd/profile` open `market.db` directly instead
+of going through `internal/store`; this is known tech debt, not a pattern to
+extend.
 
 `journal.db` is SHARED, and ownership follows the same line as durability:
 every personal table carries a `user_id` referencing `users`, and every
@@ -58,11 +64,17 @@ account and has no default, first-account, or global fallback, and exposes no
 connection pool of its own; no method on it takes an owner argument, so there
 is no unscoped query to write.
 
-The identity tables are the one aggregate with no owner to scope by -- an
-account list must be readable before an operator can name an owner, and the
-bootstrap write creates the very row a scoped handle would need -- so they
-are reached through the unscoped `Journal.Accounts` repository rather than
-through a raw pool.
+Three aggregates have no owner to bind a repository to in advance, and are
+reached through unscoped repositories rather than through a raw pool. The
+identity tables are the first -- an account list must be readable before an
+operator can name an owner, and the bootstrap write creates the very row a
+scoped handle would need (`Journal.Accounts`). `browser_sessions` and
+`account_actions` are the other two, for one shared reason: the owner is
+exactly what a caller is trying to establish by presenting a credential, so
+there is none to scope by until the presented token names one
+(`Journal.Sessions`, `Journal.AccountActions`). Both tables are personal all
+the same, so both are named in `internal/journal`'s consumer guard, which
+fails the moment any package outside it composes SQL against one.
 
 Every query against the offer, override, and observation tables lives in
 `internal/journal` alongside the rest of the journal's SQL; no application
@@ -79,6 +91,27 @@ coordinated by the caller. The bootstrap write is the clearest example --
 one method, one transaction, over all four identity tables: an account, its
 credential, an allowlisted audit event, and the singleton completion marker
 land together or not at all.
+
+`account_actions` (issue #71) is the second such invariant, and the reason
+the rule is phrased about transactions rather than about tables. A single-use
+Account action is a credential that leaves the system through email and comes
+back days later, so `internal/journal` stores only `auth.ActionToken.Hash()`
+and never a redeemable token, scopes every redemption by the expected purpose
+as well as the digest, and collapses malformed, unknown, wrong-purpose,
+expired, superseded, revoked and already-consumed tokens into one
+`ErrInvalidAction` so a submitter cannot probe Account state with a link.
+Issuing supersedes the Account's older live actions of that purpose in the
+same transaction that writes the replacement; redeeming consumes the token
+and commits the Account or credential change it authorizes in one
+transaction, so neither side can stand alone. The change is named
+declaratively -- `ActivateVerifiedAccount`, `ReplacePasswordHash`,
+`ReplaceEmailWithTarget`, `ConsumeOnly` -- from a closed set this package
+implements, rather than through a callback holding a transaction, because
+lending out a `*sql.Tx` would put statements against `users` and
+`password_credentials` back into whichever handler called it. Supersession
+and revocation carry no column of their own: both collapse `expires_at_ms`
+(never later than it already was), which leaves `consumed_at_ms` meaning
+exactly one thing, that a bearer redeemed it.
 
 `internal/tradelog/flipcopilot` reads and parses the Flip Copilot plugin's
 own offer-history files and hands the resulting records to a caller-supplied

@@ -1,0 +1,636 @@
+package journal
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
+)
+
+// AccountActions owns every query against account_actions: the single-use,
+// purpose-scoped credentials behind the Account lifecycle transitions that
+// have to be proven through email (plans/userlogin/contracts/schema.md step
+// 04).
+//
+// Like Sessions it is unscoped, and for the same reason: an action's owner
+// is precisely what a bearer is trying to establish by presenting a token,
+// so there is no Account to bind the repository to in advance. Redeem
+// therefore takes no owner at all -- the token names one -- and the two
+// operations that DO know whose Account they are for (Issue, RevokeAll) take
+// it as an explicit argument that is refused when empty. What keeps that
+// from becoming a hole is that nothing outside this package reaches the
+// table at all: account_actions is a personal table, and consumers_test.go
+// fails the moment any package outside internal/journal composes SQL
+// against one.
+//
+// Nothing here returns a stored token or a digest to a caller. Issue mints a
+// plaintext, hands it back exactly once for the message that will carry it,
+// and persists only auth.ActionToken.Hash(); Redeem takes a presented
+// string and returns only the safe Action projection.
+type AccountActions struct {
+	db *sql.DB
+}
+
+// AccountActions returns a fresh repository over account_actions.
+func (j *Journal) AccountActions() *AccountActions {
+	return &AccountActions{db: j.db}
+}
+
+// Action is the safe projection of one account_actions row: who it belongs
+// to, what it authorizes, which address it is about, and when it lives.
+// It deliberately carries no token, no digest, and no consumption timestamp
+// -- a caller holding an Action has already been told the redemption
+// succeeded, and nothing downstream has a use for the digest.
+type Action struct {
+	// ID is action_id: a random UUID, opaque, and never published through
+	// an API, a log line, or security-event metadata.
+	ID      string
+	UserID  auth.UserID
+	Purpose auth.ActionPurpose
+	// Target is the address this action is about, present exactly for the
+	// purposes that have one (auth.ActionPurpose.RequiresTarget).
+	Target      *auth.NormalizedEmail
+	CreatedAtMs int64
+	ExpiresAtMs int64
+}
+
+// IssuedAction is what Issue returns, and the only place a plaintext action
+// token exists in this system: in memory, in the caller that will compose
+// the message carrying it. Nothing stores it, and auth.ActionToken refuses
+// to render or serialize itself, so it cannot reach a log or a response
+// body by accident.
+type IssuedAction struct {
+	Action
+	Token auth.ActionToken
+}
+
+// NewAction is one request to mint an action. Expiry is not a field: it
+// follows from Purpose (auth.ActionPurpose.Lifetime) and NowMs, so two
+// features cannot disagree about how long a verification link lives.
+type NewAction struct {
+	UserID  auth.UserID
+	Purpose auth.ActionPurpose
+	// Target is required for the purposes that name an address and refused
+	// for those that do not -- see auth.ActionPurpose.RequiresTarget.
+	Target *auth.NormalizedEmail
+	// NowMs is the caller's clock, as Unix milliseconds: the creation time,
+	// and the basis for the expiry this action is born with.
+	NowMs int64
+}
+
+// ErrInvalidAction is the ONE failure every unusable redemption returns:
+// malformed, unknown, wrong-purpose, expired, superseded, revoked, already
+// consumed, and "the Account is no longer eligible for what this token
+// authorizes" all collapse into it.
+//
+// That collapse is the contract, not a convenience. api.md step 04 requires
+// a submitter to be unable to tell those cases apart, because each
+// distinction is a probe: whether an address is registered, whether an
+// Account is disabled, whether a link has been used. Callers must map it to
+// one generic response and must not branch on anything finer, because there
+// is deliberately nothing finer here to branch on.
+var ErrInvalidAction = errors.New("journal: invalid account action")
+
+// ErrActionPurposeUnsupported is Issue's and Redeem's refusal of a purpose
+// this feature does not mint or redeem: an unknown value, or the reserved
+// auth.ActionReactivate the privacy feature will own. Unlike
+// ErrInvalidAction it reports a programming mistake at the call site, not a
+// bearer's failed attempt, so it is deliberately distinguishable.
+var ErrActionPurposeUnsupported = errors.New("journal: unsupported account action purpose")
+
+// ErrActionTargetRequired and ErrActionTargetForbidden are the two halves of
+// the purpose/target pairing the schema also enforces. They are checked here
+// so the caller gets a legible error instead of a CHECK constraint failure.
+var (
+	ErrActionTargetRequired  = errors.New("journal: this account action purpose requires a target email")
+	ErrActionTargetForbidden = errors.New("journal: this account action purpose takes no target email")
+)
+
+// ErrNoSuchAccount is Issue's refusal of an owner this journal has no
+// `users` row for. It is the owner foreign key reported as what it means,
+// rather than as an opaque storage failure -- the same reason
+// Accounts.LookupUser exists for the CLI edge.
+var ErrNoSuchAccount = errors.New("journal: no such account")
+
+// ErrActionTimeOutOfRange refuses a negative NowMs before it reaches the
+// schema's own CHECK. Every journal timestamp is Unix milliseconds; a
+// negative one is a caller passing something that is not a clock reading.
+var ErrActionTimeOutOfRange = errors.New("journal: account action time must be a non-negative unix millisecond value")
+
+// ErrActionMutationUnauthorized is Redeem's refusal when the mutation it was
+// asked to commit is not one the presented action's purpose authorizes -- a
+// verification token asked to replace a password, say. It is a caller bug
+// rather than a bearer's attempt, so it is not folded into ErrInvalidAction:
+// silently answering "invalid action" would hide a wiring mistake behind the
+// same response a stale link produces.
+var ErrActionMutationUnauthorized = errors.New("journal: this account action does not authorize that mutation")
+
+// ErrActionMutationIncomplete is Redeem's refusal when a mutation is missing
+// a value it cannot invent -- a password replacement with no hash. Like
+// ErrActionMutationUnauthorized it names a caller bug.
+var ErrActionMutationIncomplete = errors.New("journal: the requested account mutation is missing a required value")
+
+// actionStage names a boundary inside one of this file's transactions, for
+// actionStageHook.
+type actionStage string
+
+const (
+	actionStageAfterSupersede actionStage = "after-supersede"
+	actionStageAfterInsert    actionStage = "after-insert"
+	actionStageAfterConsume   actionStage = "after-consume"
+	actionStageAfterMutation  actionStage = "after-mutation"
+)
+
+// issueActionStages and redeemActionStages are the hooked boundaries of this
+// file's two transactions, in execution order and listed separately because
+// a stage only exists inside the one it belongs to. The atomicity tests
+// iterate them, so a step added to either transaction without a stage here
+// simply goes untested -- keep each list beside its transaction.
+var (
+	issueActionStages  = []actionStage{actionStageAfterSupersede, actionStageAfterInsert}
+	redeemActionStages = []actionStage{actionStageAfterConsume, actionStageAfterMutation}
+)
+
+// actionStageHook is a test seam at each boundary of the action writes,
+// mirroring bootstrapStageHook in accounts.go. It is nil in production;
+// returning an error from one stage proves the surrounding transaction rolls
+// every earlier statement back.
+//
+// It is one mutable package-level variable, so a test that sets it must not
+// call t.Parallel and must restore it with t.Cleanup.
+var actionStageHook func(actionStage) error
+
+func reachActionStage(s actionStage) error {
+	if actionStageHook == nil {
+		return nil
+	}
+	return actionStageHook(s)
+}
+
+// Issue mints one action for userID, supersedes every older live action of
+// the same purpose, and returns the plaintext token exactly once.
+//
+// Both halves are in one transaction on purpose. "Resending" a verification
+// link is not two operations a caller sequences -- it is one change of which
+// link is the live one, and a crash between them would leave an Account with
+// either two redeemable links or none. Supersession is by Account and
+// purpose only, never by target. api.md step 04 puts the general rule as
+// "Resending supersedes older unconsumed tokens of the same purpose", and
+// issue #5 sharpens the email case to "regardless of target": a second
+// request naming a different address must still kill the first, or a person
+// who mistyped an address once could later be talked into confirming it.
+//
+// The expiry an action is born with comes from its purpose, and the caller's
+// NowMs is the only clock involved: there is no time.Now() in this package,
+// so a test with a controllable clock exercises the same arithmetic
+// production does.
+func (a *AccountActions) Issue(ctx context.Context, req NewAction) (IssuedAction, error) {
+	if strings.TrimSpace(string(req.UserID)) == "" {
+		return IssuedAction{}, ErrNoOwner
+	}
+	if !req.Purpose.Issuable() {
+		return IssuedAction{}, fmt.Errorf("%w: %q", ErrActionPurposeUnsupported, req.Purpose)
+	}
+	if req.Purpose.RequiresTarget() && req.Target == nil {
+		return IssuedAction{}, fmt.Errorf("%w: %q", ErrActionTargetRequired, req.Purpose)
+	}
+	if !req.Purpose.RequiresTarget() && req.Target != nil {
+		return IssuedAction{}, fmt.Errorf("%w: %q", ErrActionTargetForbidden, req.Purpose)
+	}
+	if req.NowMs < 0 {
+		return IssuedAction{}, ErrActionTimeOutOfRange
+	}
+
+	actionID, err := uuid.NewRandom()
+	if err != nil {
+		return IssuedAction{}, fmt.Errorf("journal: generate action id: %w", err)
+	}
+	token, err := auth.NewActionToken()
+	if err != nil {
+		return IssuedAction{}, err
+	}
+	issued := IssuedAction{
+		Action: Action{
+			ID:          actionID.String(),
+			UserID:      req.UserID,
+			Purpose:     req.Purpose,
+			Target:      req.Target,
+			CreatedAtMs: req.NowMs,
+			ExpiresAtMs: req.NowMs + req.Purpose.Lifetime().Milliseconds(),
+		},
+		Token: token,
+	}
+
+	if err := withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
+		return writeIssuedAction(ctx, conn, issued)
+	}); err != nil {
+		return IssuedAction{}, err
+	}
+	return issued, nil
+}
+
+// writeIssuedAction supersedes and inserts on a connection the CALLER has
+// already opened a transaction on. Issue is the standalone form, which is
+// the whole of what this slice needs; the seam exists because the next one
+// does not stop here. Issue #77's registration must create an Account, its
+// password credential, and its first verification action in ONE transaction,
+// so it cannot call a method that begins a second.
+func writeIssuedAction(ctx context.Context, conn *sql.Conn, issued IssuedAction) error {
+	if err := expireLiveActions(ctx, conn, issued.UserID, &issued.Purpose, issued.CreatedAtMs); err != nil {
+		return err
+	}
+	if err := reachActionStage(actionStageAfterSupersede); err != nil {
+		return err
+	}
+	var targetEmail, targetKey any
+	if issued.Target != nil {
+		targetEmail, targetKey = issued.Target.Display, issued.Target.Key
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO account_actions
+		(action_id, user_id, token_hash, purpose, target_email, target_email_key,
+		 created_at_ms, expires_at_ms, consumed_at_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+		issued.ID, string(issued.UserID), string(issued.Token.Hash()), string(issued.Purpose),
+		targetEmail, targetKey, issued.CreatedAtMs, issued.ExpiresAtMs,
+	); err != nil {
+		if constraintViolationIs(err, sqliteConstraintForeignKey) {
+			// The owner foreign key is the only one a caller can trip here:
+			// action_id and token_hash are freshly minted from 122 and 256
+			// random bits respectively. Say which, rather than reporting a
+			// storage fault for an Account that simply is not there.
+			return fmt.Errorf("%w: %s", ErrNoSuchAccount, issued.UserID)
+		}
+		return fmt.Errorf("journal: insert account action: %w", err)
+	}
+	return reachActionStage(actionStageAfterInsert)
+}
+
+// Redeem consumes the action named by presented, for the expected purpose,
+// and commits mutation in the SAME transaction as that consumption.
+//
+// The expected purpose is a parameter rather than something read back out of
+// the row because it is an authorization check, not a lookup detail: a
+// verification link submitted to the password-reset endpoint must match
+// nothing, and the way to guarantee that is to make purpose part of what
+// identifies the row. Every way this can fail for a bearer -- a typo, an
+// unknown token, the wrong endpoint, a stale link, a used one, a superseded
+// one, an Account that has since been disabled -- returns ErrInvalidAction
+// with no other observable difference.
+//
+// Locating and consuming are one UPDATE ... RETURNING rather than a SELECT
+// followed by an UPDATE, so there is no window between "this token is live"
+// and "this token is now mine" for a second bearer to occupy. The
+// surrounding BEGIN IMMEDIATE serializes concurrent redemptions from the
+// first statement; whichever one arrives second finds consumed_at_ms
+// already set and is refused like any other used token.
+//
+// mutation is the authorized Account or credential change. It runs after the
+// consumption and before the commit, so the two are inseparable in both
+// directions: a mutation that fails its own preconditions rolls the
+// consumption back (the token is not burned by a refusal), and a commit that
+// fails leaves neither. That is the whole reason this is one method rather
+// than a "consume" a caller composes with a write of its own.
+func (a *AccountActions) Redeem(
+	ctx context.Context,
+	purpose auth.ActionPurpose,
+	presented string,
+	nowMs int64,
+	mutation ActionMutation,
+) (Action, error) {
+	if !purpose.Issuable() {
+		return Action{}, fmt.Errorf("%w: %q", ErrActionPurposeUnsupported, purpose)
+	}
+	if mutation == nil {
+		return Action{}, fmt.Errorf("%w: no mutation", ErrActionMutationIncomplete)
+	}
+	if !mutation.authorizedBy(purpose) {
+		return Action{}, fmt.Errorf("%w: %q", ErrActionMutationUnauthorized, purpose)
+	}
+	if nowMs < 0 {
+		return Action{}, ErrActionTimeOutOfRange
+	}
+	// A token that is not even this system's spelling never reaches the
+	// database. It is still exactly as invalid as one that does.
+	token, err := auth.ParseActionToken(presented)
+	if err != nil {
+		return Action{}, ErrInvalidAction
+	}
+
+	var action Action
+	if err := withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
+		var id, userID string
+		var target, targetKey sql.NullString
+		var createdAtMs, expiresAtMs int64
+		err := conn.QueryRowContext(ctx, `UPDATE account_actions
+			SET consumed_at_ms = ?
+			WHERE token_hash = ? AND purpose = ? AND consumed_at_ms IS NULL
+				AND created_at_ms <= ? AND expires_at_ms > ?
+			RETURNING action_id, user_id, target_email, target_email_key, created_at_ms, expires_at_ms`,
+			nowMs, string(token.Hash()), string(purpose), nowMs, nowMs,
+		).Scan(&id, &userID, &target, &targetKey, &createdAtMs, &expiresAtMs)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrInvalidAction
+		}
+		if err != nil {
+			return fmt.Errorf("journal: consume account action: %w", err)
+		}
+		action = Action{
+			ID:          id,
+			UserID:      auth.UserID(userID),
+			Purpose:     purpose,
+			CreatedAtMs: createdAtMs,
+			ExpiresAtMs: expiresAtMs,
+		}
+		if target.Valid {
+			action.Target = &auth.NormalizedEmail{Display: target.String, Key: targetKey.String}
+		}
+		if err := reachActionStage(actionStageAfterConsume); err != nil {
+			return err
+		}
+		if err := mutation.apply(ctx, conn, action, nowMs); err != nil {
+			return err
+		}
+		return reachActionStage(actionStageAfterMutation)
+	}); err != nil {
+		return Action{}, err
+	}
+	return action, nil
+}
+
+// RevokeAll makes every one of userID's outstanding actions unusable, of
+// every purpose, as of nowMs.
+//
+// It is what issue #5 requires after a password change, a password reset,
+// and a confirmed email change -- "invalidate all other outstanding Account
+// actions" -- so an identity link issued before a credential moved cannot be
+// redeemed after it. Revoking is not consuming -- nobody redeemed these --
+// so consumed_at_ms is left null and the expiry is collapsed instead; see
+// actionSchema's doc comment for why that is the representation.
+//
+// This is the STANDALONE form, and it takes a transaction of its own. The
+// lifecycle mutations that must revoke as part of one atomic credential
+// change (issue #72's revoker registry, and the resets and confirmations
+// built on it) call expireLiveActions directly on the redemption's
+// connection instead, which is why that helper takes a *sql.Conn rather
+// than opening anything.
+func (a *AccountActions) RevokeAll(ctx context.Context, userID auth.UserID, nowMs int64) error {
+	if strings.TrimSpace(string(userID)) == "" {
+		return ErrNoOwner
+	}
+	if nowMs < 0 {
+		return ErrActionTimeOutOfRange
+	}
+	return withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
+		return expireLiveActions(ctx, conn, userID, nil, nowMs)
+	})
+}
+
+// expireLiveActions collapses the expiry of userID's live (unconsumed,
+// unexpired) actions to nowMs -- of one purpose when purpose is non-nil,
+// of every purpose when it is nil. It is the single implementation behind
+// both supersession and revocation, which differ only in that scope.
+//
+// MIN rather than a plain assignment says the invariant out loud: an expiry
+// this statement writes is never LATER than the one it replaces, so ending
+// an action can never be the thing that keeps it alive. The predicate
+// already guarantees that today; the function does not depend on the
+// predicate to stay that way.
+//
+// MAX(created_at_ms, ...) is the other guard, and it is about a clock that
+// moved backwards. The schema refuses expires_at_ms < created_at_ms, so
+// collapsing an expiry to a nowMs that predates the action's own creation
+// would abort the whole surrounding transaction -- a resend failing outright
+// because two timestamps disagreed by a millisecond. Clamping to
+// created_at_ms instead ends the action at the earliest instant its own
+// history allows, which is the honest answer and never a later one than it
+// already had.
+func expireLiveActions(ctx context.Context, conn *sql.Conn, userID auth.UserID, purpose *auth.ActionPurpose, nowMs int64) error {
+	query := `UPDATE account_actions
+		SET expires_at_ms = MAX(created_at_ms, MIN(expires_at_ms, ?))
+		WHERE user_id = ? AND consumed_at_ms IS NULL AND expires_at_ms > ?`
+	args := []any{nowMs, string(userID), nowMs}
+	if purpose != nil {
+		query += ` AND purpose = ?`
+		args = append(args, string(*purpose))
+	}
+	if _, err := conn.ExecContext(ctx, query, args...); err != nil {
+		return fmt.Errorf("journal: expire account actions: %w", err)
+	}
+	return nil
+}
+
+// -- the mutations a redemption may commit ----------------------------------
+
+// ActionMutation is the Account or credential change one redemption commits
+// together with its token.
+//
+// It is a CLOSED set -- the interface's methods are unexported, so only this
+// package can implement one -- rather than a callback a caller supplies.
+// That is the difference between a repository that owns its SQL and one that
+// lends out a transaction: a `func(*sql.Tx) error` parameter would put
+// hand-written statements against users and password_credentials back into
+// whichever HTTP handler called it, which is exactly the arrangement the
+// owned-journal cutover removed. A caller here names WHAT the token
+// authorizes; this package decides how that is written.
+//
+// Each implementation re-checks its own preconditions inside the redemption
+// transaction and returns ErrInvalidAction when they no longer hold. That
+// placement is the point: an Account's status can change between the moment
+// a link is issued and the moment it is redeemed, and only a check under the
+// same write lock as the consumption can refuse the stale case without
+// burning the token.
+type ActionMutation interface {
+	// authorizedBy reports whether an action of this purpose may commit
+	// this mutation.
+	authorizedBy(purpose auth.ActionPurpose) bool
+	// apply writes the mutation on the redemption's connection, inside its
+	// transaction.
+	apply(ctx context.Context, conn *sql.Conn, action Action, nowMs int64) error
+}
+
+// ConsumeOnly redeems a token and changes nothing else.
+//
+// It is not a placeholder: a purpose whose effect is entirely outside this
+// table still has to consume its token exactly once, and a caller that only
+// needs the proof ("this bearer controls the Account this action belongs
+// to") should not have to name a mutation it does not want. It is
+// authorized by every purpose precisely because it asserts nothing.
+//
+// Asserting nothing includes asserting nothing about the Account: unlike
+// the mutations below it does not re-check status, so a redemption whose
+// outcome must depend on the Account still being eligible belongs in a
+// mutation rather than in a ConsumeOnly redemption followed by a separate
+// write, which would not be the same transaction.
+type ConsumeOnly struct{}
+
+func (ConsumeOnly) authorizedBy(auth.ActionPurpose) bool { return true }
+
+func (ConsumeOnly) apply(context.Context, *sql.Conn, Action, int64) error { return nil }
+
+// ActivateVerifiedAccount is what a verify_email token authorizes: a pending
+// Account whose authoritative address still matches the one the link was
+// sent to becomes active, with the verification time recorded.
+//
+// Both preconditions are in the UPDATE's WHERE clause rather than in a
+// preceding SELECT, so they are evaluated against the same row version the
+// write touches. The address check is what stops a link issued for an old
+// address from verifying a new one: the token proves control of the address
+// it was mailed to, and nothing else.
+type ActivateVerifiedAccount struct{}
+
+func (ActivateVerifiedAccount) authorizedBy(purpose auth.ActionPurpose) bool {
+	return purpose == auth.ActionVerifyEmail
+}
+
+func (ActivateVerifiedAccount) apply(ctx context.Context, conn *sql.Conn, action Action, nowMs int64) error {
+	if action.Target == nil {
+		return fmt.Errorf("%w: no verified address", ErrActionMutationIncomplete)
+	}
+	result, err := conn.ExecContext(ctx, `UPDATE users
+		SET status = ?, email_verified_at_ms = ?, updated_at_ms = ?
+		WHERE user_id = ? AND status = ? AND email_key = ?`,
+		string(auth.StatusActive), nowMs, nowMs,
+		string(action.UserID), string(auth.StatusPending), action.Target.Key,
+	)
+	if err != nil {
+		return fmt.Errorf("journal: activate verified account: %w", err)
+	}
+	return requireOneRow(result, "journal: activate verified account")
+}
+
+// ReplacePasswordHash is what a reset_password token authorizes: the
+// Account's stored credential becomes Hash.
+//
+// Hash is an already-encoded auth.EncodedHash because Argon2id at this
+// product's profile costs tens of milliseconds and 64 MiB, and holding
+// SQLite's write lock across that would turn every concurrent contender's
+// wait into a busy timeout -- the same reason accounts.PrepareBootstrap
+// hashes before the bootstrap transaction opens. The caller hashes first,
+// then redeems.
+//
+// The write is an upsert because an Account may legitimately have no
+// credential row yet, and a reset that failed for that reason would be a
+// permanently unrecoverable Account.
+type ReplacePasswordHash struct {
+	Hash auth.EncodedHash
+}
+
+func (ReplacePasswordHash) authorizedBy(purpose auth.ActionPurpose) bool {
+	return purpose == auth.ActionResetPassword
+}
+
+func (m ReplacePasswordHash) apply(ctx context.Context, conn *sql.Conn, action Action, nowMs int64) error {
+	if m.Hash == "" {
+		return fmt.Errorf("%w: no password hash", ErrActionMutationIncomplete)
+	}
+	if err := requireLiveAccount(ctx, conn, action.UserID); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO password_credentials
+		(user_id, password_hash, changed_at_ms) VALUES (?, ?, ?)
+		ON CONFLICT(user_id) DO UPDATE SET
+			password_hash = excluded.password_hash,
+			changed_at_ms = excluded.changed_at_ms`,
+		string(action.UserID), string(m.Hash), nowMs,
+	); err != nil {
+		return fmt.Errorf("journal: replace password credential: %w", err)
+	}
+	return nil
+}
+
+// ReplaceEmailWithTarget is what a change_email token authorizes: the
+// address the action names becomes the Account's authoritative identity.
+//
+// It takes no address of its own, and that is the safety property: the only
+// address it can install is the one the redeemed action carries, so no
+// caller can commit an email the bearer did not prove control of.
+//
+// users.email_key's UNIQUE constraint is the authority on a contested
+// address, not a lookup this code performs first. Two Accounts confirming
+// the same free address at the same moment are resolved by the database;
+// the loser's statement fails, which rolls its whole redemption back --
+// old identity intact, token unconsumed -- and reports the same
+// ErrInvalidAction every other unusable action gets, so a submitter learns
+// nothing about who holds the address.
+//
+// Status and verification state are deliberately untouched: proving a new
+// address is not a verification of the Account's registration, and the
+// lifecycle feature that adopts this decides what else a change implies.
+type ReplaceEmailWithTarget struct{}
+
+func (ReplaceEmailWithTarget) authorizedBy(purpose auth.ActionPurpose) bool {
+	return purpose == auth.ActionChangeEmail
+}
+
+func (ReplaceEmailWithTarget) apply(ctx context.Context, conn *sql.Conn, action Action, nowMs int64) error {
+	if action.Target == nil {
+		return fmt.Errorf("%w: no target address", ErrActionMutationIncomplete)
+	}
+	if err := requireLiveAccount(ctx, conn, action.UserID); err != nil {
+		return err
+	}
+	result, err := conn.ExecContext(ctx, `UPDATE users
+		SET email = ?, email_key = ?, updated_at_ms = ?
+		WHERE user_id = ?`,
+		action.Target.Display, action.Target.Key, nowMs, string(action.UserID),
+	)
+	if err != nil {
+		if constraintViolationIs(err, sqliteConstraintUnique) {
+			// Somebody else holds this address. Indistinguishable, by
+			// contract, from every other unusable action. Only the UNIQUE
+			// failure means that: any other constraint refusing this write
+			// is a bug here, and must not be reported as a stale link.
+			return ErrInvalidAction
+		}
+		return fmt.Errorf("journal: replace account email: %w", err)
+	}
+	return requireOneRow(result, "journal: replace account email")
+}
+
+// requireLiveAccount refuses a mutation whose Account is no longer one a
+// lifecycle action may act on.
+//
+// Pending and active are the two eligible states, and the exclusions are
+// deliberate in both directions: a deactivated Account must not be able to
+// walk back in through a link issued before it left, and an
+// administrator-disabled one must not be able to at all. Issue #5 states it
+// as "Password reset checks the current Account status again during
+// redemption" -- again, because the status may have changed since the link
+// was sent.
+func requireLiveAccount(ctx context.Context, conn *sql.Conn, userID auth.UserID) error {
+	var status string
+	err := conn.QueryRowContext(ctx,
+		`SELECT status FROM users WHERE user_id = ?`, string(userID)).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrInvalidAction
+	}
+	if err != nil {
+		return fmt.Errorf("journal: read account status: %w", err)
+	}
+	switch auth.Status(status) {
+	case auth.StatusPending, auth.StatusActive:
+		return nil
+	default:
+		return ErrInvalidAction
+	}
+}
+
+// requireOneRow turns "the WHERE clause matched nothing" into
+// ErrInvalidAction. Every precondition this file expresses as a WHERE clause
+// -- rather than as a separate read -- reports its failure this way, so a
+// changed precondition and a stale token are the same answer.
+func requireOneRow(result sql.Result, op string) error {
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	if affected != 1 {
+		return ErrInvalidAction
+	}
+	return nil
+}
