@@ -19,12 +19,13 @@
 // journal.db is a SHARED journal, not one file per operator. Every personal
 // table carries a `user_id` column referencing users(user_id), every
 // relationship between two personal rows is a COMPOSITE foreign key
-// containing user_id at both ends, and every read and write goes through
-// UserJournal (see ForUser), which carries one Account identity and has no
-// default, first-Account, or global fallback. The composite keys are the
-// part that survives a bug: even hand-written SQL cannot attach one
-// Account's suggestion to another Account's run, because there is no
-// runs(run_id) key to point at any more — only runs(user_id, run_id).
+// containing user_id at both ends, and the ordinary personal read and write
+// paths go through UserJournal (see ForUser), which carries one Account
+// identity and has no default, first-Account, or global fallback. The
+// composite keys are the part that survives a bug: even hand-written SQL
+// cannot attach one Account's suggestion to another Account's run, because
+// there is no runs(run_id) key to point at any more — only runs(user_id,
+// run_id).
 //
 // Two Accounts may legitimately reuse each other's client-chosen
 // identifiers — the same offer UUID, observation event id, or decision id —
@@ -37,9 +38,12 @@
 // notified-fill, and override SQL lives here behind Offers and Overrides, and
 // no other package holds a *sql.DB over this file; internal/tradelog/flipcopilot
 // parses the Flip Copilot plugin's own files and hands the resulting records to
-// these repositories. The identity tables have no Account to scope by, so they
-// are reached through the unscoped Accounts repository (see Journal.Accounts),
-// which owns their SQL too; this package exposes no connection pool at all.
+// these repositories. Three deliberately unscoped repositories are the
+// exception: Accounts reaches identity data before an Account can be named;
+// Sessions and AccountActions resolve a presented credential to the Account it
+// names, so cannot be scoped until after that lookup. They are exposed only as
+// Journal.Accounts, Journal.Sessions, and Journal.AccountActions, respectively;
+// each owns its SQL and this package exposes no connection pool at all.
 //
 // # Run IDs are opaque; time lives in its own columns
 //

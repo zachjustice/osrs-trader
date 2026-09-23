@@ -15,15 +15,19 @@ for domain terms.
   primitives.
 - `internal/evaluate` owns prefiltering, quotes, checks, sizing, and allocation.
 - `internal/taxes` is the single implementation of GE tax data and arithmetic.
-- `internal/auth` owns identity typing, email normalization, and Argon2id
-  password hashing, with no database handle of its own.
+- `internal/auth` owns identity typing, email normalization, Argon2id password
+  hashing, and the database-independent `ActionPurpose` and `ActionToken`
+  primitives for single-use Account credentials, with no database handle of
+  its own.
 - `internal/accounts` owns what an operator supplies to create an account --
   the bootstrap request/result types, display-name normalization, identifier
   generation, and validation errors -- built on `internal/auth`'s primitives,
   with no SQL or database handle of its own.
 - `internal/journal` owns the durable `data/journal.db` run and suggestion
   record and is the only way to reach a personal row, via `Journal.ForUser`
-  (Account-scoped) and `Journal.Accounts` (the unscoped identity repository).
+  (Account-scoped), or its deliberately unscoped `Journal.Accounts`,
+  `Journal.Sessions`, and `Journal.AccountActions` credential/identity
+  repositories.
 - `internal/dbboundary` is the reflection guard behind the rule that a
   database handle never leaves its owning package; it has no production
   caller, only test-time assertions in `internal/journal` and `internal/store`.
