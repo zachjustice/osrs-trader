@@ -127,6 +127,40 @@ mkdir -p "$LOG_DIR"
 say() { printf '%s\n' "$*"; }
 
 # ---------------------------------------------------------------------------
+# gh wrapper
+#
+# GitHub's GraphQL endpoint, which `gh issue list` and `gh pr list` use, is
+# intermittently unreachable from here (observed: `dial tcp ...: i/o timeout`
+# after ~30s, succeeding again seconds later on retry). Every gh call the
+# frontier decision depends on goes through this retrying wrapper, and its
+# callers check its exit status explicitly: frontier_candidates used to feed
+# a process substitution, where a bare gh failure is invisible to `set -e`
+# and reads as "zero candidates" -- indistinguishable from a genuinely empty
+# frontier. A network blip should abort loudly, not hand a ticket back to a
+# human or silently stop the loop.
+# ---------------------------------------------------------------------------
+GH_RETRIES=4
+GH_RETRY_DELAY=5
+
+gh_retry() {
+  local attempt=1 out status
+  while :; do
+    if out="$(gh "$@" 2>&1)"; then
+      printf '%s' "$out"
+      return 0
+    fi
+    status=$?
+    if [[ $attempt -ge $GH_RETRIES ]]; then
+      printf '%s\n' "$out" >&2
+      return "$status"
+    fi
+    echo "gh $* failed (attempt $attempt/$GH_RETRIES), retrying in ${GH_RETRY_DELAY}s..." >&2
+    sleep "$GH_RETRY_DELAY"
+    attempt=$((attempt + 1))
+  done
+}
+
+# ---------------------------------------------------------------------------
 # Frontier
 #
 # #36's children are NOT native GitHub sub-issues -- the parent link lives only
@@ -135,7 +169,7 @@ say() { printf '%s\n' "$*"; }
 # rather than from parsing the "## Blocked by" list.
 # ---------------------------------------------------------------------------
 frontier_candidates() {
-  gh issue list --repo "$REPO" --state open --label ready-for-agent \
+  gh_retry issue list --repo "$REPO" --state open --label ready-for-agent \
     --limit 100 --json number,title,body,assignees \
     --jq "[.[]
            | select(.number != $EPIC)
@@ -146,14 +180,23 @@ frontier_candidates() {
 }
 
 open_blockers() {
-  gh api "repos/$REPO/issues/$1" \
-    --jq '.issue_dependencies_summary.blocked_by // 0'
+  local out
+  if ! out="$(gh_retry api "repos/$REPO/issues/$1" \
+      --jq '.issue_dependencies_summary.blocked_by // 0')"; then
+    echo "Error: could not fetch #$1's blocker count from GitHub." >&2
+    exit 1
+  fi
+  printf '%s' "$out"
 }
 
 DRY_SEEN=" "
 
 next_ticket() {
-  local n
+  local n candidates
+  if ! candidates="$(frontier_candidates)"; then
+    echo "Error: could not list frontier candidates from GitHub." >&2
+    exit 1
+  fi
   while read -r n; do
     [[ -z "$n" ]] && continue
     # A dry run claims nothing, so without this a multi-iteration preview would
@@ -163,21 +206,30 @@ next_ticket() {
       printf '%s' "$n"
       return 0
     fi
-  done < <(frontier_candidates)
+  done <<< "$candidates"
   return 1
 }
 
 ticket_field() {
-  gh issue view "$1" --repo "$REPO" --json "$2" --jq ".$2"
+  local out
+  if ! out="$(gh_retry issue view "$1" --repo "$REPO" --json "$2" --jq ".$2")"; then
+    echo "Error: could not fetch #$1's $2 from GitHub." >&2
+    exit 1
+  fi
+  printf '%s' "$out"
 }
 
 # Read "**Opus 5, high effort.**" out of the ticket's own Model and effort
-# section. Falls back to the tool default when a ticket carries no annotation.
+# section. Falls back to the tool default when a ticket carries no annotation
+# -- which, unannotated grep failure under `pipefail`, would otherwise make
+# the function return non-zero and (via `VAR="${X:-$(fn)}"` at the top level)
+# silently kill the whole script under `set -e`: "no annotation" is a normal
+# result here, not an error.
 ticket_model() {
   local body="$1" name
   name="$(printf '%s' "$body" \
     | sed -n '/## Model and effort/,/^## /p' \
-    | grep -oE '\*\*(Opus|Sonnet|Haiku)[^*]*\*\*' | head -1)"
+    | grep -oE '\*\*(Opus|Sonnet|Haiku)[^*]*\*\*' | head -1 || true)"
   case "$name" in
     *Opus*)   printf 'opus' ;;
     *Sonnet*) printf 'sonnet' ;;
@@ -189,7 +241,7 @@ ticket_model() {
 ticket_effort() {
   printf '%s' "$1" \
     | sed -n '/## Model and effort/,/^## /p' \
-    | grep -oE '(low|medium|high) effort' | head -1 | awk '{print $1}'
+    | grep -oE '(low|medium|high) effort' | head -1 | awk '{print $1}' || true
 }
 
 # ---------------------------------------------------------------------------
@@ -401,8 +453,11 @@ for ((i = 1; i <= ITERATIONS; i++)); do
   # dependency graph correctly says neither blocks the other, but branching
   # both off main earns a rebase. Refuse to stack unmerged work by default.
   if [[ $PARALLEL -eq 0 ]]; then
-    inflight="$(gh pr list --repo "$REPO" --state open --json headRefName \
-      --jq '[.[] | select(.headRefName | startswith("ticket/"))] | length')"
+    if ! inflight="$(gh_retry pr list --repo "$REPO" --state open --json headRefName \
+        --jq '[.[] | select(.headRefName | startswith("ticket/"))] | length')"; then
+      echo "Error: could not list open PRs from GitHub." >&2
+      exit 1
+    fi
     if [[ "$inflight" != "0" ]]; then
       say "Refusing to start: $inflight ticket/* PR(s) still open."
       say "Merge them (so the next ticket branches off their work), or pass --parallel."
