@@ -8,7 +8,8 @@ name: PR Reviewer
 
 on:
   pull_request:
-    types: [opened, ready_for_review]
+    # Commenting out due to too much usage
+    types: [] # [opened, ready_for_review]
   workflow_dispatch:
     inputs:
       pr:
