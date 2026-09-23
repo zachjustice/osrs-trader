@@ -184,7 +184,7 @@ Read the report's `status`:
 | `prepared` | The attempt was validated and its evidence persisted, but the run did not confirm the commit. | Establish the outcome — see below. |
 
 A retry is safe whenever the source journal is still at version 7. Rerunning
-against an already-converted journal is refused (`schema version 9 is already
+against an already-converted journal is refused (`schema version 10 is already
 Account-owned`, naming whatever version the target actually is) and changes
 nothing, so a mistaken retry is not dangerous — it simply does not run.
 
@@ -203,7 +203,9 @@ Ask the source journal, which cannot be wrong about its own schema:
 sqlite3 data/journal.db 'PRAGMA user_version;'
 ```
 
-- `8` — the conversion committed.
+- `8` or above — the conversion committed. (The conversion produces whatever
+  Account-owned version this build creates; later additive tables have
+  raised it since, so read "not 7" rather than one number.)
 - `7` — it never committed; the journal is the complete legacy source.
 
 Then finish the report from that durable evidence rather than converting

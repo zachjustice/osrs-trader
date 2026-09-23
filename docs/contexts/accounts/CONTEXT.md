@@ -24,6 +24,19 @@ An authenticated access period for a Linked device. Revoking it does not remove
 the device's recorded provenance.
 _Avoid_: linked device, capture epoch
 
+**Account action**:
+A single-use permission, proven by a link sent to an email address, that
+authorizes one Account transition: verifying an address, resetting a
+forgotten password, adopting a proposed address. It has one purpose and
+authorizes nothing else, it can be redeemed at most once, and it expires.
+_Avoid_: token, session, invitation
+
+**Supersession**:
+What issuing a replacement Account action does to the Account's older live
+actions of the same purpose: it ends them. A person who asks for a second
+verification link has exactly one usable link afterwards, not two.
+_Avoid_: revocation, expiry
+
 **Personal preferences**:
 The Account's saved choices for how market results are filtered or displayed.
 They are distinct from global market strategy and from live session inputs.
