@@ -20,7 +20,7 @@ func validMessage(t *testing.T) Message {
 	if err != nil {
 		t.Fatalf("Link: %v", err)
 	}
-	return Message{To: "user@example.com", Kind: auth.ActionVerifyEmail, Link: link}
+	return Message{To: "user@example.com", Kind: KindVerifyEmail, Link: link}
 }
 
 func TestSinkRecordsRecipientKindAndLink(t *testing.T) {
@@ -52,7 +52,7 @@ func TestSinkMessagesReturnsACopy(t *testing.T) {
 
 func TestSinkRejectsInvalidMessages(t *testing.T) {
 	sink := &Sink{}
-	bad := Message{To: "not-an-email", Kind: auth.ActionVerifyEmail, Link: "https://x/#t"}
+	bad := Message{To: "not-an-email", Kind: KindVerifyEmail, Link: "https://x/#t"}
 	if err := sink.Send(context.Background(), bad); !errors.Is(err, ErrInvalidRecipient) {
 		t.Errorf("Send(invalid recipient) = %v, want ErrInvalidRecipient", err)
 	}

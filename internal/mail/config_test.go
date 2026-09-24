@@ -2,11 +2,21 @@ package mail
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func validMailEnv() map[string]string {
@@ -182,5 +192,128 @@ func TestConfigErrorNeverIncludesTheSecretValue(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "s3cr3t-password") {
 		t.Errorf("error %q leaks the configured secret", err.Error())
+	}
+}
+
+// -- FLIP_MAIL_SMTP_CA_FILE, the one optional setting ------------------------
+
+// TestLoadConfigLeavesRootCAsNilWithoutABundle pins that the ordinary
+// deployment -- a relay with a publicly-issued certificate -- configures no
+// trust anchor of its own, and that nil is what reaches crypto/tls as "use
+// the platform roots".
+func TestLoadConfigLeavesRootCAsNilWithoutABundle(t *testing.T) {
+	cfg, err := LoadConfig(getenvFromMap(validMailEnv()))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.rootCAs != nil {
+		t.Error("rootCAs is non-nil without FLIP_MAIL_SMTP_CA_FILE; the platform roots would be replaced")
+	}
+}
+
+func TestLoadConfigAcceptsAPEMCertificateBundle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(path, selfSignedCAPEM(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := validMailEnv()
+	env["FLIP_MAIL_SMTP_CA_FILE"] = path
+	cfg, err := LoadConfig(getenvFromMap(env))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.rootCAs == nil {
+		t.Fatal("rootCAs is nil after a valid bundle was configured")
+	}
+}
+
+// TestLoadConfigFailsClosedOnAnUnusableBundle covers both ways the setting
+// can be wrong -- a path that is not there, and a file that holds no
+// certificate -- and proves neither degrades quietly into "platform roots
+// only", which would leave an operator debugging a TLS failure from the
+// wrong end.
+func TestLoadConfigFailsClosedOnAnUnusableBundle(t *testing.T) {
+	notPEM := filepath.Join(t.TempDir(), "not-a-bundle.pem")
+	if err := os.WriteFile(notPEM, []byte("this is not a certificate\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{
+		"missing file": filepath.Join(t.TempDir(), "absent.pem"),
+		"not a bundle": notPEM,
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := validMailEnv()
+			env["FLIP_MAIL_SMTP_CA_FILE"] = path
+			_, err := LoadConfig(getenvFromMap(env))
+			var configErr *ConfigError
+			if !errors.As(err, &configErr) {
+				t.Fatalf("LoadConfig = %v, want a *ConfigError", err)
+			}
+			if configErr.Field != "FLIP_MAIL_SMTP_CA_FILE" {
+				t.Errorf("ConfigError.Field = %q", configErr.Field)
+			}
+			if strings.Contains(err.Error(), path) {
+				t.Errorf("error %q echoes the configured path", err.Error())
+			}
+		})
+	}
+}
+
+// selfSignedCAPEM mints a throwaway CA certificate, so this test needs no
+// fixture file and no network.
+func selfSignedCAPEM(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "flip test CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+// -- LoadOptionalConfig ------------------------------------------------------
+
+// TestLoadOptionalConfigDistinguishesUnsetFromMisconfigured pins the
+// difference a deployment depends on: no FLIP_MAIL_* variable at all is a
+// choice (no mail, and the lifecycle routes answer 503), while a partial
+// environment is a mistake that must fail startup rather than quietly
+// disable email.
+func TestLoadOptionalConfigDistinguishesUnsetFromMisconfigured(t *testing.T) {
+	cfg, configured, err := LoadOptionalConfig(getenvFromMap(map[string]string{}))
+	if err != nil || configured {
+		t.Fatalf("LoadOptionalConfig(empty) = (%v, %v, %v), want an unconfigured, error-free result", cfg, configured, err)
+	}
+
+	full := validMailEnv()
+	if _, configured, err = LoadOptionalConfig(getenvFromMap(full)); err != nil || !configured {
+		t.Fatalf("LoadOptionalConfig(complete) configured = %v, err = %v", configured, err)
+	}
+
+	for _, only := range []string{"FLIP_MAIL_SMTP_HOST", "FLIP_MAIL_SENDER", "FLIP_MAIL_SMTP_CA_FILE"} {
+		t.Run("only "+only, func(t *testing.T) {
+			partial := map[string]string{only: full[only]}
+			if partial[only] == "" {
+				partial[only] = "/some/path.pem"
+			}
+			_, configured, err := LoadOptionalConfig(getenvFromMap(partial))
+			if err == nil {
+				t.Fatalf("a partial environment loaded without error (configured = %v)", configured)
+			}
+			if configured {
+				t.Error("a failed load reported itself configured")
+			}
+		})
 	}
 }

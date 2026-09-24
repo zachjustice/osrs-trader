@@ -17,6 +17,7 @@ package mail
 // internals.
 import (
 	"context"
+	"crypto/tls"
 	"time"
 
 	gomail "github.com/wneessen/go-mail"
@@ -92,6 +93,17 @@ func sendViaSMTP(ctx context.Context, cfg Config, msg Message) error {
 		gomail.WithSMTPAuth(gomail.SMTPAuthAutoDiscover),
 		gomail.WithUsername(cfg.SMTPUsername),
 		gomail.WithPassword(cfg.SMTPPassword),
+		// Restates go-mail's own defaults (server name = the configured
+		// host, TLS 1.2 minimum) because WithTLSConfig REPLACES that
+		// default wholesale rather than merging into it -- leaving either
+		// out would silently drop certificate hostname checking or accept
+		// TLS 1.0. RootCAs is nil unless FLIP_MAIL_SMTP_CA_FILE named a
+		// bundle, and nil is crypto/tls's "use the platform roots".
+		gomail.WithTLSConfig(&tls.Config{
+			ServerName: cfg.SMTPHost,
+			MinVersion: tls.VersionTLS12,
+			RootCAs:    cfg.rootCAs,
+		}),
 	)
 	if err != nil {
 		return err

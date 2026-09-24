@@ -1124,6 +1124,64 @@ func TestRevokeAllSweepsOneAccountsOutstandingActions(t *testing.T) {
 	}
 }
 
+// TestSupersedeEndsOnePurposeWithoutMintingAReplacement covers the form
+// issue #75's claimed-address answer needs: a request that declines to mint
+// still has to end the earlier change_email action, or its survival reports
+// what the generic 202 withheld. Narrower than RevokeAll, which a decision
+// about one email address has no business reaching.
+func TestSupersedeEndsOnePurposeWithoutMintingAReplacement(t *testing.T) {
+	j := newTestJournal(t)
+	seedUser(t, j, "u1", "super@example.com", "Owner", "active", "user", 1)
+	seedUser(t, j, "u2", "other@example.com", "Other", "active", "user", 1)
+	actions := j.AccountActions()
+	ctx := context.Background()
+
+	change := mustIssue(t, actions, NewAction{UserID: "u1", Purpose: auth.ActionChangeEmail,
+		Target: verifyTarget(t, "target@example.com"), NowMs: 1_000})
+	reset := mustIssue(t, actions, NewAction{UserID: "u1", Purpose: auth.ActionResetPassword, NowMs: 1_000})
+	othersChange := mustIssue(t, actions, NewAction{UserID: "u2", Purpose: auth.ActionChangeEmail,
+		Target: verifyTarget(t, "elsewhere@example.com"), NowMs: 1_000})
+
+	if err := actions.Supersede(ctx, "u1", auth.ActionChangeEmail, 1_100); err != nil {
+		t.Fatalf("Supersede: %v", err)
+	}
+	if _, err := actions.Redeem(ctx, auth.ActionChangeEmail, string(change.Token), 1_200, ConsumeOnly{}); !errors.Is(err, ErrInvalidAction) {
+		t.Errorf("the superseded change survived: error = %v, want ErrInvalidAction", err)
+	}
+	if _, err := actions.Redeem(ctx, auth.ActionResetPassword, string(reset.Token), 1_200, ConsumeOnly{}); err != nil {
+		t.Errorf("another purpose was ended too: %v", err)
+	}
+	if _, err := actions.Redeem(ctx, auth.ActionChangeEmail, string(othersChange.Token), 1_200, ConsumeOnly{}); err != nil {
+		t.Errorf("another Account's action was ended too: %v", err)
+	}
+
+	// Ending is not consuming: nobody redeemed this one.
+	var consumed sql.NullInt64
+	if err := j.db.QueryRow(
+		`SELECT consumed_at_ms FROM account_actions WHERE action_id = ?`, change.ID,
+	).Scan(&consumed); err != nil {
+		t.Fatalf("read the superseded action: %v", err)
+	}
+	if consumed.Valid {
+		t.Error("supersession marked an action consumed; nobody redeemed it")
+	}
+
+	// Superseding nothing is not an error: the claimed-address path cannot
+	// branch on whether the caller happened to have a link outstanding.
+	if err := actions.Supersede(ctx, "u1", auth.ActionChangeEmail, 1_300); err != nil {
+		t.Errorf("Supersede with nothing outstanding: %v", err)
+	}
+	if err := actions.Supersede(ctx, "", auth.ActionChangeEmail, 1_300); !errors.Is(err, ErrNoOwner) {
+		t.Errorf("Supersede with no owner: error = %v, want ErrNoOwner", err)
+	}
+	if err := actions.Supersede(ctx, "u1", auth.ActionPurpose("nonsense"), 1_300); !errors.Is(err, ErrActionPurposeUnsupported) {
+		t.Errorf("Supersede with an unmintable purpose: error = %v, want ErrActionPurposeUnsupported", err)
+	}
+	if err := actions.Supersede(ctx, "u1", auth.ActionChangeEmail, -1); !errors.Is(err, ErrActionTimeOutOfRange) {
+		t.Errorf("Supersede with a negative time: error = %v, want ErrActionTimeOutOfRange", err)
+	}
+}
+
 // -- atomicity ---------------------------------------------------------------
 
 // failActionStage installs the package's stage hook so that reaching stage

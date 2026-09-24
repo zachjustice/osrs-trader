@@ -63,7 +63,14 @@ never will: it is configured entirely through `FLIP_WEB_*` environment
 variables (deployment origin, TLS cert/key, CSRF/cookie keys, trusted
 proxies -- see `internal/tradelog/web.LoadSecurityConfig`), and fails closed
 before binding a port if any of them is missing or malformed, except for the
-explicit insecure-local adapter documented below. It reaches the
+explicit insecure-local adapter documented below. Account lifecycle mail is
+configured separately through `FLIP_MAIL_*` (`internal/mail.LoadOptionalConfig`)
+and is optional at startup and mandatory per route: setting none of those
+variables starts normally and answers the email-dependent routes 503, while
+setting some but not all of the required ones fails closed like any other
+malformed setting (`FLIP_MAIL_SMTP_CA_FILE`, which adds a private CA to the
+SMTP trust store, is the only optional member; there is deliberately no
+setting that skips certificate verification). It reaches the
 shared `journal.db` two ways, neither of them a `--user`-selected owner: the
 unscoped identity/session repositories issue #29 (T2) added, and -- for a
 personal route -- a repository scoped to the **authenticated caller's**
@@ -71,7 +78,9 @@ Principal, resolved per request (`journalForPrincipal`).
 
 It serves `GET /api/tax-config`, `GET /api/auth/csrf`,
 `POST /api/auth/login`, `GET /api/me`, `POST /api/auth/logout`,
-`GET /api/sessions`, `DELETE /api/sessions/{id}`, and -- to a caller whose
+`GET /api/sessions`, `DELETE /api/sessions/{id}`, `PUT /api/me/profile`,
+`POST /api/me/email`, the public `POST /api/auth/email/change-confirm`,
+and -- to a caller whose
 Account is active and email-verified -- the owned offer ledger issue #31
 (T4) restored: `GET /api/offers`, `GET /api/last-buy/{item_id}` and
 `PUT /api/overrides/{uuid}`. It also serves the public `/login` shell and

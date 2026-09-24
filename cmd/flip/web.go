@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/mail"
 	tlweb "github.com/zachjustice/osrs-trader/internal/tradelog/web"
 )
 
@@ -24,11 +25,12 @@ import (
 // sessions, owned offers, and protected page/Swagger navigation. This command
 // now serves GET /api/tax-config, GET /api/auth/csrf,
 // POST /api/auth/login, GET /api/me, POST /api/auth/logout, GET /api/sessions,
-// DELETE /api/sessions/{id}, and -- to a caller whose Account is active and
-// email-verified -- the owned Offer ledger: GET /api/offers,
-// GET /api/last-buy/{item_id} and PUT /api/overrides/{uuid}. It also serves
-// the approved data-free page shells and administrator-only Swagger. Every
-// other route stays denied until its own owning slice lands
+// DELETE /api/sessions/{id}, PUT /api/me/profile, POST /api/me/email,
+// the public POST /api/auth/email/change-confirm, and -- to a caller whose
+// Account is active and email-verified -- the owned Offer ledger:
+// GET /api/offers, GET /api/last-buy/{item_id} and PUT /api/overrides/{uuid}.
+// It also serves the approved data-free page shells and administrator-only
+// Swagger. Every other route stays denied until its own owning slice lands
 // (plans/userlogin/README.md).
 //
 // Deliberately absent, still: any --user flag. The ledger routes above read
@@ -53,6 +55,12 @@ import (
 // malformed setting, and does so identically whether FLIP_WEB_ADDR names a
 // loopback address or a public one. The explicitly insecure localhost
 // compatibility adapter branches before this production configuration path.
+//
+// Account lifecycle mail (issue #75) reads its own FLIP_MAIL_* variables
+// through mail.LoadOptionalConfig, which is optional at startup and
+// mandatory per route: setting none of them starts normally and answers the
+// email-dependent routes 503 after saying so on stdout, while setting only
+// some of them fails closed here like any other malformed setting.
 func newWebCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "web",
@@ -60,11 +68,15 @@ func newWebCmd() *cobra.Command {
 		Long: "Start the flip web server.\n\n" +
 			"Serves the public and Browser authentication surface (tax config, CSRF, " +
 			"login, identity, logout, session listing and revocation) plus the signed-in " +
-			"Account's own offer ledger: its offers, its last buy prices, and its " +
+			"Account's own profile and email-address change, and its offer ledger: its " +
+			"offers, its last buy prices, and its " +
 			"flip-classification overrides, protected page shells, and administrator-only Swagger. Every other route is denied until its own " +
 			"owning feature lands. Personal routes serve the authenticated caller's " +
 			"Account only, so this command takes no --user. Configured entirely through " +
 			"FLIP_WEB_* environment variables -- see docs/architecture.md. " +
+			"Account lifecycle mail is configured separately through FLIP_MAIL_*; " +
+			"setting none of those variables starts normally and answers the " +
+			"email-dependent routes 503. " +
 			"Reads and writes the shared journal.db at its default location. " +
 			"Temporary local RuneLite compatibility can be enabled by setting " +
 			"FLIP_WEB_LOCAL_USER_ID to an existing Account id; this bypasses authentication " +
@@ -86,9 +98,26 @@ func runWeb(cmd *cobra.Command) error {
 		return err
 	}
 
+	// Mail is optional at startup and mandatory per route: a deployment
+	// that sets no FLIP_MAIL_* variable at all runs normally and answers
+	// 503 on the Account lifecycle routes that must prove something through
+	// email (api.md step 04), while one that sets SOME of them fails closed
+	// here like every other malformed deployment setting.
+	mailCfg, mailConfigured, err := mail.LoadOptionalConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
+	var mailService mail.Service
+	if mailConfigured {
+		if mailService, err = mail.NewService(mailCfg); err != nil {
+			return err
+		}
+	}
+
 	srv := tlweb.NewServer(tlweb.Config{
 		GitSHA:      gitSHA(),
 		Security:    secCfg,
+		Mail:        mailService,
 		JournalPath: journal.DefaultJournalPath,
 	})
 	defer srv.Close()
@@ -108,6 +137,10 @@ func runWeb(cmd *cobra.Command) error {
 		_ = httpServer.Shutdown(shutdownCtx)
 	}()
 
+	if !mailConfigured {
+		fmt.Fprintln(cmd.OutOrStdout(),
+			"Mail delivery is not configured (FLIP_MAIL_*); Account email routes answer 503.")
+	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Serving on %s\n", secCfg.Addr)
 	err = httpServer.ListenAndServeTLS(secCfg.TLSCertFile, secCfg.TLSKeyFile)
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {

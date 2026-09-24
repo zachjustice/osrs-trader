@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -289,12 +290,19 @@ func mustGet(t *testing.T, proc *harness.WebProcess, path string) *http.Response
 	return resp
 }
 
+// readAndClose reads a response body in full. It used to take one 64 KiB
+// Read, which silently truncated any larger body -- and the generated
+// Swagger document crossed that line as the API grew, turning a working
+// endpoint into a JSON decode failure in the test rather than in the
+// server.
 func readAndClose(t *testing.T, resp *http.Response) string {
 	t.Helper()
 	defer resp.Body.Close()
-	buf := make([]byte, 64*1024)
-	n, _ := resp.Body.Read(buf)
-	return string(buf[:n])
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response body: %v", err)
+	}
+	return string(body)
 }
 
 func int64Ptr(v int64) *int64 { return &v }

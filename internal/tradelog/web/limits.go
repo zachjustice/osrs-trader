@@ -34,16 +34,34 @@ var (
 		Rate: rate.Every(time.Minute / 30), Burst: 30,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
+	// actionRedeemLimiterConfig bounds the PUBLIC endpoints that consume a
+	// single-use Account action token, keyed by trusted client address
+	// (issue #75's POST /api/auth/email/change-confirm; the verification
+	// and reset redemptions of issues #77 and #78 join it). It is looser
+	// than login's because a person following a mailed link may legitimately
+	// retry a few times, and because the token's own 256 bits -- not this
+	// limiter -- are what put forging one out of reach.
+	actionRedeemLimiterConfig = ratelimit.Config{
+		Rate: rate.Every(time.Minute / 10), Burst: 10,
+		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
+	}
 )
 
-// limiters is the three independent registries a Server holds for its whole
+// limiters is the independent registries a Server holds for its whole
 // lifetime: two for login (client address, keyed email hash -- "both must
-// admit the attempt") and one shared by authenticated Account/session
-// mutations, currently logout and targeted session revocation.
+// admit the attempt"), one shared by authenticated Account/session
+// mutations (logout, targeted session revocation, profile and email-change
+// requests), and one for the public action-token redemptions.
+//
+// The per-message send budgets an outgoing lifecycle mail must also pass
+// are deliberately NOT here: they belong to the delivery boundary that
+// owns what "a send attempt" means (internal/mail's Limiters, reached
+// through Server.mail).
 type limiters struct {
 	loginIP      *ratelimit.Registry
 	loginEmail   *ratelimit.Registry
 	accountMuts  *ratelimit.Registry
+	actionRedeem *ratelimit.Registry
 	emailHashKey []byte
 }
 
@@ -52,6 +70,7 @@ func newLimiters(emailHashKey []byte) *limiters {
 		loginIP:      ratelimit.NewRegistry(loginIPLimiterConfig),
 		loginEmail:   ratelimit.NewRegistry(loginEmailLimiterConfig),
 		accountMuts:  ratelimit.NewRegistry(accountLimiterConfig),
+		actionRedeem: ratelimit.NewRegistry(actionRedeemLimiterConfig),
 		emailHashKey: emailHashKey,
 	}
 }
