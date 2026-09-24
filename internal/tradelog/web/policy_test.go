@@ -249,6 +249,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"PUT /api/me/profile":                 PolicyBrowser,
 		"POST /api/me/email":                  PolicyBrowser,
 		"POST /api/auth/email/change-confirm": PolicyPublic,
+		"PUT /api/me/password":                PolicyBrowser,
 		"GET /api/sessions":                   PolicyBrowser,
 		"DELETE /api/sessions/{id}":           PolicyBrowser,
 		"GET /login":                          PolicyPublic,

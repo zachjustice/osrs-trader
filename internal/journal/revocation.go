@@ -146,11 +146,10 @@ func revokeAccountAccess(ctx context.Context, conn *sql.Conn, userID auth.UserID
 // password reset (#78), the password change (#76), and the confirmed email
 // change (#75).
 //
-// Only the two a REDEMPTION can classify are declared here -- the reset and
-// the confirmed email change -- because those are the two whose purposes
-// exist. The Browser-session password change of issue #76 redeems no token,
-// so its event type arrives with the transaction that can emit it rather
-// than sitting here unusable.
+// The Browser-session password change (#76) redeems no action, but uses the
+// same event writer inside its own journal-owned transaction, so its event is
+// declared alongside the two redemption events rather than using an ad-hoc
+// audit path.
 //
 // Email verification is deliberately absent for a different reason.
 // Activating a pending Account (#77) establishes no new credential and
@@ -158,14 +157,16 @@ func revokeAccountAccess(ctx context.Context, conn *sql.Conn, userID auth.UserID
 type LifecycleEventType string
 
 const (
-	EventTypeAccountPasswordReset LifecycleEventType = "account.password_reset"
-	EventTypeAccountEmailChanged  LifecycleEventType = "account.email_changed"
+	EventTypeAccountPasswordReset   LifecycleEventType = "account.password_reset"
+	EventTypeAccountPasswordChanged LifecycleEventType = "account.password_changed"
+	EventTypeAccountEmailChanged    LifecycleEventType = "account.email_changed"
 )
 
 // lifecycleEventTypes is the closed set recordLifecycleEvent accepts.
 var lifecycleEventTypes = map[LifecycleEventType]bool{
-	EventTypeAccountPasswordReset: true,
-	EventTypeAccountEmailChanged:  true,
+	EventTypeAccountPasswordReset:   true,
+	EventTypeAccountPasswordChanged: true,
+	EventTypeAccountEmailChanged:    true,
 }
 
 // ErrUnknownLifecycleEvent refuses an event_type outside that set. Like
