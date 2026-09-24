@@ -778,6 +778,54 @@ func SeedOverridesRows(t *testing.T, db *sql.DB, overrides []FlipOverride) {
 	}
 }
 
+// AccountAction is one journal.db `account_actions` row, seeded directly so
+// a test can prove a lifecycle change left an outstanding action alone
+// without ever redeeming it through the API. The token itself is never
+// exercised by these fixtures -- only the row's presence and
+// ConsumedAtMs -- so TokenHash need not be a real
+// internal/auth.ActionToken digest, just something UNIQUE.
+type AccountAction struct {
+	ActionID string
+	Owner    string
+	Purpose  string // "verify_email" | "reset_password" | "change_email" | "reactivate"
+	// TargetEmail is required for verify_email/change_email and refused for
+	// the other two purposes, matching account_actions' own CHECK.
+	TargetEmail string
+	CreatedAtMs int64
+	ExpiresAtMs int64
+}
+
+// SeedAccountActions opens (or creates) journal.db at the workdir's default
+// path and inserts account_actions rows.
+func (w *Workdir) SeedAccountActions(t *testing.T, actions []AccountAction) {
+	t.Helper()
+	db := OpenJournalDB(t, w.JournalPath())
+	defer db.Close()
+	SeedAccountActionsRows(t, db, actions)
+}
+
+func SeedAccountActionsRows(t *testing.T, db *sql.DB, actions []AccountAction) {
+	t.Helper()
+	stmt, err := db.Prepare(`INSERT INTO account_actions
+		(action_id, user_id, token_hash, purpose, target_email, target_email_key, created_at_ms, expires_at_ms, consumed_at_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`)
+	if err != nil {
+		t.Fatalf("prepare account_actions insert: %v", err)
+	}
+	defer stmt.Close()
+	for _, a := range actions {
+		var targetEmail, targetEmailKey any
+		if a.TargetEmail != "" {
+			targetEmail = a.TargetEmail
+			targetEmailKey = strings.ToLower(a.TargetEmail)
+		}
+		if _, err := stmt.Exec(a.ActionID, a.Owner, "seed-hash-"+a.ActionID, a.Purpose,
+			targetEmail, targetEmailKey, a.CreatedAtMs, a.ExpiresAtMs); err != nil {
+			t.Fatalf("insert account_actions %+v: %v", a, err)
+		}
+	}
+}
+
 // User is one journal.db `users` row (step 01 of
 // plans/userlogin/contracts/schema.md), seeded directly at the DB level so
 // CLI tests over `flip accounts list` exercise the read path independent
