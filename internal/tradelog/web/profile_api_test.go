@@ -102,6 +102,34 @@ func TestUpdateProfileTwoAccountIsolation(t *testing.T) {
 	}
 }
 
+// TestUpdateProfileAllowsDuplicateNamesAcrossAccounts pins api.md/issue #74's
+// "remain non-unique presentation labels rather than identifiers": two
+// distinct Accounts choosing the identical display name is not an error,
+// unlike email's UNIQUE constraint.
+func TestUpdateProfileAllowsDuplicateNamesAcrossAccounts(t *testing.T) {
+	s, _, _ := profileTestServer(t)
+	owner := loggedIn(t, s, "profile-owner@example.com")
+	foreign := loggedIn(t, s, "profile-foreign@example.com")
+
+	if rr := owner.putProfileCSRF("/api/me/profile", profileBody("Same Name")); rr.Code != http.StatusOK {
+		t.Fatalf("owner update = %d: %s", rr.Code, rr.Body.String())
+	}
+	rr := foreign.putProfileCSRF("/api/me/profile", profileBody("Same Name"))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("foreign update to the same display name = %d, want 200 (not unique): %s", rr.Code, rr.Body.String())
+	}
+
+	ownerMe := decode[meResponse](t, owner.do(http.MethodGet, "/api/me", nil, nil).Body.Bytes())
+	foreignMe := decode[meResponse](t, foreign.do(http.MethodGet, "/api/me", nil, nil).Body.Bytes())
+	if ownerMe.User.DisplayName != "Same Name" || foreignMe.User.DisplayName != "Same Name" {
+		t.Fatalf("both accounts should carry the shared display name: owner=%q foreign=%q",
+			ownerMe.User.DisplayName, foreignMe.User.DisplayName)
+	}
+	if ownerMe.User.UserID == foreignMe.User.UserID {
+		t.Fatalf("test fixture bug: owner and foreign resolved to the same account")
+	}
+}
+
 func TestUpdateProfileBoundaries(t *testing.T) {
 	s, _, _ := profileTestServer(t)
 
