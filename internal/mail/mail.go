@@ -1,0 +1,124 @@
+// Package mail is the bounded Account-lifecycle mail delivery boundary
+// issue #73 establishes ahead of the lifecycle endpoints (issue #5) that
+// will call it. It defines one narrow Transport a lifecycle handler sends
+// through, a hermetic Sink double that lets tests inspect an intended
+// recipient, message kind, and rendered link without contacting a real
+// mailbox, and the production adapter (SMTPTransport) that speaks
+// authenticated TLS SMTP through go-mail.
+//
+// This package knows nothing about journal.db, HTTP, or the account_actions
+// table: it composes no SQL and takes no *sql.DB, the same isolation
+// internal/auth keeps (see that package's doc comment). A Message names a
+// recipient, an auth.ActionPurpose, and an already-rendered link -- it does
+// not carry a plaintext auth.ActionToken as a durable field, because the
+// only place a token may exist in memory is the brief composition of the
+// outgoing message body (see internal/auth's ActionToken doc comment on
+// why the type itself refuses to be logged or serialized).
+//
+// The lifecycle feature that calls this package owns the ordering
+// contract this package cannot enforce by itself: the referenced action's
+// commit must land before Transport.Send is ever called, because a
+// Transport has no way to undo a message once accepted, and a rolled-back
+// transaction must never be described by an email that already left the
+// process. Sink.Observe exists so a test standing in for that feature can
+// verify the order was actually followed (see sink.go's doc comment).
+package mail
+
+import (
+	"context"
+	"errors"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
+)
+
+// Kind identifies which lifecycle purpose a Message serves. It is exactly
+// auth.ActionPurpose: a message that carries an action link is a rendering
+// of that action's purpose, not a separate vocabulary this package would
+// have to keep in sync with it.
+type Kind = auth.ActionPurpose
+
+// Message is one lifecycle email ready to hand to a Transport: a recipient
+// address (already normalized by the caller), the lifecycle purpose it
+// serves, and its already-rendered canonical link (see LinkBuilder). It
+// carries no raw auth.ActionToken field -- only LinkBuilder ever sees one,
+// and only long enough to render it into Link.
+type Message struct {
+	To   string
+	Kind Kind
+	Link string
+}
+
+// maxLinkBytes bounds a rendered link: origin + fixed page path + "#" +
+// a 43-character token is under 200 bytes for every purpose this package
+// renders, so anything past this bound is malformed input, not a
+// legitimate link, and maxMessageBodyBytes bounds the composed
+// subject+body this package will attempt to send -- both exist so a
+// caller's mistake cannot become an unbounded SMTP payload.
+const (
+	maxLinkBytes        = 2048
+	maxMessageBodyBytes = 8192
+)
+
+// Errors Message.validate and the two Transport implementations return.
+// None of them include the rejected recipient address, token, or
+// credential material -- issue #5's own logging rules exclude tokens,
+// passwords, and raw email addresses from logs, and these errors hold to
+// the same bar for error text, not only for logs.
+var (
+	// ErrInvalidRecipient means Message.To failed the same email format
+	// policy every other identity boundary in this codebase applies.
+	ErrInvalidRecipient = errors.New("mail: invalid recipient address")
+	// ErrInvalidMessageKind means Message.Kind is not one of the issuable
+	// purposes this package knows how to render.
+	ErrInvalidMessageKind = errors.New("mail: invalid message kind")
+	// ErrMessageMissingLink means Message.Link is empty.
+	ErrMessageMissingLink = errors.New("mail: message has no link")
+	// ErrMessageTooLarge means the rendered link or composed body exceeds
+	// this package's fixed size bound.
+	ErrMessageTooLarge = errors.New("mail: message exceeds size bound")
+	// ErrMailBusy means every reviewed concurrent-send slot is occupied.
+	// The rejected send never began; callers should treat this as a
+	// transient capacity failure, exactly like auth.ErrPasswordHashBusy.
+	ErrMailBusy = errors.New("mail: send capacity exhausted")
+	// ErrMailUnavailable means the underlying transport could not deliver
+	// the message (a dial, authentication, or timeout failure). It
+	// deliberately does not wrap or expose the underlying error's text,
+	// which could otherwise carry a mail-provider banner or diagnostic
+	// string into a log line.
+	ErrMailUnavailable = errors.New("mail: transport unavailable")
+)
+
+// validate checks the fixed, narrow contract every Transport requires of a
+// Message before attempting delivery. Both Sink and SMTPTransport call it,
+// so a test against the hermetic double observes the same rejections
+// production would.
+func (m Message) validate() error {
+	if _, err := auth.NormalizeEmail(m.To); err != nil {
+		return ErrInvalidRecipient
+	}
+	if !m.Kind.Valid() || !m.Kind.Issuable() {
+		return ErrInvalidMessageKind
+	}
+	if m.Link == "" {
+		return ErrMessageMissingLink
+	}
+	if len(m.Link) > maxLinkBytes {
+		return ErrMessageTooLarge
+	}
+	if len(subjectFor(m.Kind))+len(bodyFor(m.Kind, m.Link)) > maxMessageBodyBytes {
+		return ErrMessageTooLarge
+	}
+	return nil
+}
+
+// Transport is the narrow seam every lifecycle message is sent through.
+// Sink (a hermetic test double) and SMTPTransport (the production
+// authenticated-TLS-SMTP adapter) are its only two implementations.
+type Transport interface {
+	// Send delivers msg, or fails with ErrInvalidRecipient,
+	// ErrInvalidMessageKind, ErrMessageMissingLink, ErrMessageTooLarge,
+	// ErrMailBusy, or ErrMailUnavailable. A caller must not invoke Send for
+	// an action that has not already committed durably -- see the package
+	// doc comment.
+	Send(ctx context.Context, msg Message) error
+}

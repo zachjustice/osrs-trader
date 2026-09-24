@@ -9,6 +9,7 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/swaggo/http-swagger v1.3.4
 	github.com/swaggo/swag v1.16.6
+	github.com/wneessen/go-mail v0.8.1
 	golang.org/x/crypto v0.55.0
 	golang.org/x/sys v0.48.0
 	golang.org/x/term v0.46.0
@@ -33,12 +34,34 @@ require (
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/spf13/pflag v1.0.9 // indirect
 	github.com/swaggo/files v0.0.0-20220610200504-28940afbdbfe // indirect
-	golang.org/x/mod v0.37.0 // indirect
+	golang.org/x/mod v0.38.0 // indirect
 	golang.org/x/net v0.58.0 // indirect
-	golang.org/x/sync v0.21.0 // indirect
-	golang.org/x/tools v0.47.0 // indirect
+	golang.org/x/sync v0.22.0 // indirect
+	golang.org/x/text v0.41.0 // indirect
+	golang.org/x/tools v0.48.0 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 	modernc.org/libc v1.74.4 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
 )
+
+// Hold x/tools at the version main already built with. Adding go-mail put
+// golang.org/x/text into the build graph for the first time (go-mail/smtp ->
+// x/text/secure/precis); MVS then raises x/text to v0.41.0, because
+// x/crypto v0.55.0 requires it, and x/text v0.41.0 in turn requires
+// x/tools v0.48.0.
+//
+// That bump is not inert. In v0.48.0 golang.org/x/tools/imports -- which
+// `flip` links through swaggo/swag -- started pulling in internal/modindex,
+// whose package-level IndexDir initializer runs
+// os.MkdirAll(os.UserCacheDir()/"goimports") at process start. Every `flip`
+// invocation would then create $HOME/Library/Caches/goimports before doing
+// any work, which is wrong for a CLI on its own terms and breaks the e2e
+// assertions that a refused or --dry-run `accounts migrate-owner` leaves the
+// filesystem byte-identical (the harness points HOME at the test workdir).
+//
+// Pinning the version instead of replacing it would mean downgrading
+// x/crypto to v0.54.0, below what main builds with; that trade is worse.
+// Remove this once x/tools no longer links the index cache into
+// x/tools/imports, or once `flip` stops linking swag's parser.
+replace golang.org/x/tools => golang.org/x/tools v0.47.0

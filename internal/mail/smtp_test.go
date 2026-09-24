@@ -1,0 +1,136 @@
+package mail
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
+)
+
+func testSMTPConfig(t *testing.T, maxConcurrent int) Config {
+	t.Helper()
+	sender, err := auth.NormalizeEmail("no-reply@flip.example.com")
+	if err != nil {
+		t.Fatalf("NormalizeEmail: %v", err)
+	}
+	return Config{
+		SMTPHost:           "smtp.example.com",
+		SMTPPort:           587,
+		SMTPUsername:       "flip-mailer",
+		SMTPPassword:       "s3cr3t-password",
+		Sender:             sender,
+		Origin:             "https://flip.example.com",
+		EmailHashKey:       testHashKey(),
+		MaxConcurrentSends: maxConcurrent,
+	}
+}
+
+func TestSMTPTransportRejectsInvalidMessages(t *testing.T) {
+	transport := NewSMTPTransport(testSMTPConfig(t, 4))
+	bad := Message{To: "not-an-email", Kind: auth.ActionVerifyEmail, Link: "https://x/#t"}
+	if err := transport.Send(context.Background(), bad); !errors.Is(err, ErrInvalidRecipient) {
+		t.Errorf("Send(invalid recipient) = %v, want ErrInvalidRecipient", err)
+	}
+}
+
+// TestSMTPTransportBoundsConcurrency is the concurrency-bound test: filling
+// every slot with a blocked send must make the next Send fail immediately
+// with ErrMailBusy rather than queueing or blocking, and releasing a slot
+// must let a subsequent Send through.
+func TestSMTPTransportBoundsConcurrency(t *testing.T) {
+	const slots = 2
+	transport := NewSMTPTransport(testSMTPConfig(t, slots))
+
+	release := make(chan struct{})
+	started := make(chan struct{}, slots)
+	transport.dial = func(ctx context.Context, cfg Config, msg Message) error {
+		started <- struct{}{}
+		<-release
+		return nil
+	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, slots)
+	for i := 0; i < slots; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = transport.Send(context.Background(), validMessage(t))
+		}(i)
+	}
+	for i := 0; i < slots; i++ {
+		<-started
+	}
+
+	// Every slot is occupied now; one more Send must be refused immediately
+	// (non-blocking), not queued behind the two in flight.
+	busyErr := transport.Send(context.Background(), validMessage(t))
+	if !errors.Is(busyErr, ErrMailBusy) {
+		t.Fatalf("Send while saturated = %v, want ErrMailBusy", busyErr)
+	}
+
+	close(release)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("in-flight send %d failed: %v", i, err)
+		}
+	}
+
+	// A slot is free again.
+	transport.dial = func(ctx context.Context, cfg Config, msg Message) error { return nil }
+	if err := transport.Send(context.Background(), validMessage(t)); err != nil {
+		t.Errorf("Send after release = %v, want nil", err)
+	}
+}
+
+// TestSMTPTransportWrapsDialFailuresAsUnavailable is the transport-failures
+// test: dial, authentication, and timeout failures from the underlying
+// sender all surface as the one safe typed ErrMailUnavailable, never the
+// underlying error's own text.
+func TestSMTPTransportWrapsDialFailuresAsUnavailable(t *testing.T) {
+	underlying := errors.New("dial tcp smtp.example.com:587: connection refused, user=flip-mailer pass=s3cr3t-password")
+	transport := NewSMTPTransport(testSMTPConfig(t, 4))
+	transport.dial = func(ctx context.Context, cfg Config, msg Message) error { return underlying }
+
+	err := transport.Send(context.Background(), validMessage(t))
+	if !errors.Is(err, ErrMailUnavailable) {
+		t.Fatalf("Send = %v, want ErrMailUnavailable", err)
+	}
+	if strings.Contains(err.Error(), "s3cr3t-password") || strings.Contains(err.Error(), "connection refused") {
+		t.Errorf("error %q leaks the underlying transport error text", err.Error())
+	}
+}
+
+func TestSMTPTransportPassesTheSendTimeoutContext(t *testing.T) {
+	transport := NewSMTPTransport(testSMTPConfig(t, 4))
+	var sawDeadline bool
+	transport.dial = func(ctx context.Context, cfg Config, msg Message) error {
+		_, sawDeadline = ctx.Deadline()
+		return nil
+	}
+	if err := transport.Send(context.Background(), validMessage(t)); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if !sawDeadline {
+		t.Error("dial was not given a bounded context deadline")
+	}
+}
+
+func TestSMTPTransportTimeoutFailureIsSafe(t *testing.T) {
+	transport := NewSMTPTransport(testSMTPConfig(t, 4))
+	transport.dial = func(ctx context.Context, cfg Config, msg Message) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	err := transport.Send(ctx, validMessage(t))
+	if !errors.Is(err, ErrMailUnavailable) {
+		t.Fatalf("Send after timeout = %v, want ErrMailUnavailable", err)
+	}
+}
