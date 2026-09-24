@@ -28,6 +28,8 @@ Options:
   --model MODEL         Override the per-ticket model from its body
   --effort LEVEL        Override the per-ticket effort from its body
   --epic N              Epic issue number (same as the positional form)
+  --base-branch BRANCH  Branch tickets are cut from, gated against, and PR'd
+                        into (default: main)
   --worktree-dir DIR    Parent directory for per-ticket worktrees
   --parallel            Don't refuse to start while a ticket/* PR is open
   --keep-going          Continue to the next ticket after a failed gate
@@ -57,6 +59,7 @@ TOOL="claude"
 MODEL=""
 EFFORT=""
 EPIC="36"
+BASE_BRANCH="main"
 WORKTREE_PARENT="$(dirname "$ROOT_DIR")"
 PARALLEL=0
 KEEP_GOING=0
@@ -78,6 +81,9 @@ while [[ $# -gt 0 ]]; do
     --epic)
       [[ $# -ge 2 ]] || { echo "Error: --epic requires a value." >&2; exit 1; }
       EPIC="$2"; shift 2 ;;
+    --base-branch)
+      [[ $# -ge 2 ]] || { echo "Error: --base-branch requires a value." >&2; exit 1; }
+      BASE_BRANCH="$2"; shift 2 ;;
     --worktree-dir)
       [[ $# -ge 2 ]] || { echo "Error: --worktree-dir requires a value." >&2; exit 1; }
       WORKTREE_PARENT="$2"; shift 2 ;;
@@ -292,10 +298,10 @@ run_gate() {
     # harness is excluded rather than the whole tree.
     if [[ ! -s "$marker" ]]; then
       say "--- e2e files unmodified (excluding harness) ---"
-      if ! (cd "$wt" && git diff --quiet "origin/main...HEAD" -- \
+      if ! (cd "$wt" && git diff --quiet "origin/$BASE_BRANCH...HEAD" -- \
             e2e ':(exclude)e2e/harness'); then
         say "e2e test files or frozen fixtures were modified:"
-        (cd "$wt" && git diff --stat "origin/main...HEAD" -- \
+        (cd "$wt" && git diff --stat "origin/$BASE_BRANCH...HEAD" -- \
           e2e ':(exclude)e2e/harness')
         fail "e2e fixtures modified"
       fi
@@ -416,7 +422,7 @@ open_pr() {
   local wt="$1" num="$2" title="$3"
 
   (cd "$wt" && git push -u origin "ticket/$num" >/dev/null 2>&1)
-  (cd "$wt" && gh pr create --repo "$REPO" --base main --head "ticket/$num" \
+  (cd "$wt" && gh pr create --repo "$REPO" --base "$BASE_BRANCH" --head "ticket/$num" \
     --title "$title" \
     --body "$(cat <<EOF
 Closes #$num.
@@ -433,9 +439,9 @@ EOF
 # ---------------------------------------------------------------------------
 # Main loop
 # ---------------------------------------------------------------------------
-git -C "$ROOT_DIR" fetch origin main --quiet
+git -C "$ROOT_DIR" fetch origin "$BASE_BRANCH" --quiet
 
-say "Working epic #$EPIC with $TOOL for up to $ITERATIONS iteration(s)."
+say "Working epic #$EPIC with $TOOL for up to $ITERATIONS iteration(s) against $BASE_BRANCH."
 
 if [[ $YOLO -eq 1 && "$TOOL" == "claude" ]]; then
   say "Permissions: --dangerously-skip-permissions (unattended). Pass --safe to opt out."
@@ -491,7 +497,7 @@ for ((i = 1; i <= ITERATIONS; i++)); do
 
   gh issue edit "$NUM" --repo "$REPO" --add-assignee @me >/dev/null
   [[ -e "$WT" ]] && { echo "Error: worktree path already exists: $WT" >&2; exit 1; }
-  git -C "$ROOT_DIR" worktree add -b "ticket/$NUM" "$WT" origin/main >/dev/null
+  git -C "$ROOT_DIR" worktree add -b "ticket/$NUM" "$WT" "origin/$BASE_BRANCH" >/dev/null
 
   : > "$LOG"
   PROMPT="$(build_prompt "$NUM" "$TITLE")"
@@ -513,7 +519,7 @@ for ((i = 1; i <= ITERATIONS; i++)); do
     exit 1
   fi
 
-  if [[ -z "$(git -C "$WT" log --oneline "origin/main..HEAD")" ]]; then
+  if [[ -z "$(git -C "$WT" log --oneline "origin/$BASE_BRANCH..HEAD")" ]]; then
     hand_back "$NUM" "agent made no commits" "$LOG"
     [[ $KEEP_GOING -eq 1 ]] && continue
     exit 1
