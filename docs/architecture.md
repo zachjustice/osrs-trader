@@ -352,9 +352,10 @@ bounded Argon2id queue, and changes nothing: it issues a 30-minute
 -- and mails its canonical-origin link to the proposed address only, after
 that action commits. A proposed address somebody already holds (including
 the caller's own current one) produces the identical generic 202, sends
-nothing, supersedes nothing, and consumes the same limiter budget, so
-neither the response nor the rate at which responses change can be read as
-an answer to "is this address registered". `POST /api/auth/email/change-confirm`
+nothing, but still supersedes the caller's outstanding `change_email`
+actions exactly as the free branch does, and consumes the same limiter
+budget, so neither the response nor the rate at which responses change can
+be read as an answer to "is this address registered". `POST /api/auth/email/change-confirm`
 is Public + CSRF, because whoever follows a link out of a mailbox is not
 signed in as anyone; it redeems through
 `journal.AccountActions.ConfirmEmailChange`, one transaction that replaces
