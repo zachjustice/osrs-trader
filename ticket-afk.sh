@@ -120,7 +120,7 @@ ITERATIONS="${POSITIONAL[0]}"
   exit 1
 }
 
-for cmd in "$TOOL" gh git go; do
+for cmd in "$TOOL" gh git go gofmt npm; do
   command -v "$cmd" >/dev/null 2>&1 || {
     echo "Error: $cmd is not installed or is not on PATH." >&2
     exit 1
@@ -258,6 +258,14 @@ ticket_effort() {
 # judgement call. CLAUDE.md forbids `go build ./...` at the root -- it would
 # write a `flip` binary over the flip directory -- so the binary is built to
 # bin/ and `go vet ./...` does whole-repo type checking.
+#
+# The gate mirrors .github/workflows/pr-ci.yml, including its frontend build:
+# `web/dist` is generated and gitignored, so a freshly added worktree has none,
+# and `flip web` resolves its page shells as <dir of bin/flip>/../web/dist. A
+# gate that skips the build serves no shells, and every e2e test that GETs
+# /login, /account or / fails on a 404 that has nothing to do with the ticket.
+# Build it in the worktree rather than copying the driver checkout's dist, so a
+# ticket is gated on its own frontend sources.
 # ---------------------------------------------------------------------------
 # Sets GATE_FAILURE and returns non-zero on failure. The reason travels through
 # a marker file rather than a variable: the gate body runs in a pipeline so its
@@ -268,14 +276,25 @@ GATE_FAILURE=""
 run_gate() {
   local wt="$1" num="$2" log="$3"
   local marker="$LOG_DIR/gate-failure-$num"
+  local unformatted
   rm -f "$marker"
   GATE_FAILURE=""
 
   {
     fail() { printf '%s' "$1" > "$marker"; }
 
-    say "--- go vet ./... ---"
-    (cd "$wt" && go vet ./...) || fail "go vet"
+    say "--- gofmt -l . ---"
+    unformatted="$(cd "$wt" && gofmt -l .)"
+    if [[ -n "$unformatted" ]]; then
+      say "not gofmt-formatted:"
+      say "$unformatted"
+      fail "gofmt"
+    fi
+
+    if [[ ! -s "$marker" ]]; then
+      say "--- go vet ./... ---"
+      (cd "$wt" && go vet ./...) || fail "go vet"
+    fi
 
     if [[ ! -s "$marker" ]]; then
       say "--- go build -o bin/flip ./cmd/flip ---"
@@ -283,8 +302,13 @@ run_gate() {
     fi
 
     if [[ ! -s "$marker" ]]; then
-      say "--- go test ./internal/... ---"
-      (cd "$wt" && go test ./internal/...) || fail "go test ./internal/..."
+      say "--- go test ./internal/... ./cmd/... ---"
+      (cd "$wt" && go test ./internal/... ./cmd/...) || fail "go test"
+    fi
+
+    if [[ ! -s "$marker" ]]; then
+      say "--- web: npm ci && npm run build ---"
+      (cd "$wt/web" && npm ci && npm run build) || fail "frontend build"
     fi
 
     if [[ ! -s "$marker" ]]; then
@@ -427,9 +451,10 @@ open_pr() {
     --body "$(cat <<EOF
 Closes #$num.
 
-Implemented by \`ticket-afk.sh\` and gated on \`go vet ./...\`,
-\`go test ./internal/...\`, the e2e suite, and a check that no e2e test file or
-frozen fixture was modified.
+Implemented by \`ticket-afk.sh\` and gated on the same checks CI runs --
+\`gofmt\`, \`go vet ./...\`, \`go test ./internal/... ./cmd/...\`, a frontend
+build (\`npm ci && npm run build\`), and the e2e suite against that build --
+plus a check that no e2e test file or frozen fixture was modified.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 EOF
