@@ -67,3 +67,27 @@ func TestUpdateDisplayNameUnknownAccount(t *testing.T) {
 		t.Fatalf("UpdateDisplayName for unknown account error = %v, want ErrAccountNotFound", err)
 	}
 }
+
+// TestUpdateDisplayNameStorageFailureIsTypedAndRedacted provokes a real
+// driver error -- not an injected one -- the same way
+// TestBootstrapStorageFailureIsTypedAndRedacted in accounts_test.go does,
+// and proves what reaches the caller names the failing step and nothing
+// else: no wrapped sqlite error, no SQL, no column name.
+func TestUpdateDisplayNameStorageFailureIsTypedAndRedacted(t *testing.T) {
+	j := newTestJournal(t)
+	u := newTestAccount(t, j, "profile-storage-failure")
+
+	if _, err := j.db.Exec(`DROP TABLE users`); err != nil {
+		t.Fatalf("drop users: %v", err)
+	}
+
+	_, err := u.UpdateDisplayName("New Name", 1_000)
+	var storage *StorageError
+	if !errors.As(err, &storage) {
+		t.Fatalf("error = %#v, want a *StorageError", err)
+	}
+	if storage.Op != StorageOpUpdateDisplayName {
+		t.Errorf("Op = %q, want %q", storage.Op, StorageOpUpdateDisplayName)
+	}
+	assertRedacted(t, err.Error())
+}

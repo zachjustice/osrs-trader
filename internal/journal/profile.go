@@ -3,7 +3,6 @@ package journal
 import (
 	"database/sql"
 	"errors"
-	"fmt"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 )
@@ -34,7 +33,7 @@ func (u *UserJournal) UpdateDisplayName(displayName string, nowMs int64) (User, 
 		return User{}, ErrAccountNotFound
 	}
 	if err != nil {
-		return User{}, fmt.Errorf("journal: update display name: %w", err)
+		return User{}, &StorageError{Op: StorageOpUpdateDisplayName}
 	}
 	out.UserID = auth.UserID(id)
 	out.Status = auth.Status(status)
