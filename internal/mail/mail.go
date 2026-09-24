@@ -9,7 +9,8 @@
 // This package knows nothing about journal.db, HTTP, or the account_actions
 // table: it composes no SQL and takes no *sql.DB, the same isolation
 // internal/auth keeps (see that package's doc comment). A Message names a
-// recipient, an auth.ActionPurpose, and an already-rendered link -- it does
+// recipient, a Kind, and -- for the kinds that carry one -- an
+// already-rendered link; it does
 // not carry a plaintext auth.ActionToken as a durable field, because the
 // only place a token may exist in memory is the brief composition of the
 // outgoing message body (see internal/auth's ActionToken doc comment on
@@ -31,20 +32,42 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
-// Kind identifies which lifecycle purpose a Message serves. It is exactly
-// auth.ActionPurpose: a message that carries an action link is a rendering
-// of that action's purpose, not a separate vocabulary this package would
-// have to keep in sync with it.
-type Kind = auth.ActionPurpose
+// Kind identifies which lifecycle message a Message is.
+//
+// Every kind that carries an action link is spelled exactly as that
+// action's auth.ActionPurpose, so the two vocabularies cannot drift: a
+// message carrying a link is a rendering of the purpose that link
+// authorizes. Kind is nevertheless its OWN type rather than an alias of
+// auth.ActionPurpose, because not every lifecycle message carries an action
+// -- KindEmailChanged is the token-free advisory issue #75 sends to the
+// address a confirmed email change replaced, and there is deliberately no
+// action purpose for it: nothing about it is redeemable.
+type Kind string
+
+const (
+	KindVerifyEmail   = Kind(auth.ActionVerifyEmail)
+	KindResetPassword = Kind(auth.ActionResetPassword)
+	KindChangeEmail   = Kind(auth.ActionChangeEmail)
+	// KindEmailChanged is the advisory a committed email change sends to
+	// the FORMER address. It carries no link and no token: its whole job is
+	// to tell whoever still reads that mailbox that the address is no
+	// longer this Account's identity, and a message that could act on the
+	// Account would hand an attacker who reached the old mailbox a way
+	// back in.
+	KindEmailChanged Kind = "email_changed"
+)
 
 // Message is one lifecycle email ready to hand to a Transport: a recipient
-// address (already normalized by the caller), the lifecycle purpose it
-// serves, and its already-rendered canonical link (see LinkBuilder). It
-// carries no raw auth.ActionToken field -- only LinkBuilder ever sees one,
-// and only long enough to render it into Link.
+// address (already normalized by the caller), the lifecycle message it is,
+// and -- for the kinds that carry one -- its already-rendered canonical
+// link (see LinkBuilder). It carries no raw auth.ActionToken field: only
+// LinkBuilder ever sees one, and only long enough to render it into Link.
 type Message struct {
 	To   string
 	Kind Kind
+	// Link is required for a Kind that carries one and refused for a Kind
+	// that does not, both checked by validate. A link on an advisory would
+	// be a redeemable credential in a message nothing authorizes.
 	Link string
 }
 
@@ -68,11 +91,15 @@ var (
 	// ErrInvalidRecipient means Message.To failed the same email format
 	// policy every other identity boundary in this codebase applies.
 	ErrInvalidRecipient = errors.New("mail: invalid recipient address")
-	// ErrInvalidMessageKind means Message.Kind is not one of the issuable
-	// purposes this package knows how to render.
+	// ErrInvalidMessageKind means Message.Kind is not one of the kinds this
+	// package knows how to render.
 	ErrInvalidMessageKind = errors.New("mail: invalid message kind")
-	// ErrMessageMissingLink means Message.Link is empty.
+	// ErrMessageMissingLink means Message.Link is empty for a Kind that
+	// carries a link.
 	ErrMessageMissingLink = errors.New("mail: message has no link")
+	// ErrMessageLinkNotAllowed means Message.Link is set for a Kind that
+	// carries none -- an advisory that somehow acquired a redeemable link.
+	ErrMessageLinkNotAllowed = errors.New("mail: this message kind carries no link")
 	// ErrMessageTooLarge means the rendered link or composed body exceeds
 	// this package's fixed size bound.
 	ErrMessageTooLarge = errors.New("mail: message exceeds size bound")
@@ -96,10 +123,15 @@ func (m Message) validate() error {
 	if _, err := auth.NormalizeEmail(m.To); err != nil {
 		return ErrInvalidRecipient
 	}
-	if !m.Kind.Valid() || !m.Kind.Issuable() {
+	policy, ok := policyFor(m.Kind)
+	if !ok {
 		return ErrInvalidMessageKind
 	}
-	if m.Link == "" {
+	if !policy.carriesLink {
+		if m.Link != "" {
+			return ErrMessageLinkNotAllowed
+		}
+	} else if m.Link == "" {
 		return ErrMessageMissingLink
 	}
 	if len(m.Link) > maxLinkBytes {

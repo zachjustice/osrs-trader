@@ -394,6 +394,40 @@ func (a *AccountActions) RevokeAll(ctx context.Context, userID auth.UserID, nowM
 	})
 }
 
+// Supersede ends userID's live actions of ONE purpose without issuing a
+// replacement, as of nowMs.
+//
+// Issue already supersedes as half of minting, and that is the usual way an
+// older link dies. This is the other half of the same rule, for the request
+// that legitimately declines to mint: issue #75's email change answers an
+// already-claimed target with the same generic 202 it answers a free one
+// with, and sends nothing. Leaving the caller's outstanding change action
+// alive across that answer would make the action itself the oracle the
+// generic response exists to deny -- a caller holding a live link for one
+// address could learn whether a second address is registered by proposing
+// it and then re-testing the first link, since only a free target would
+// have superseded it. Both answers therefore end every earlier
+// change_email action, which is also what issue #5 asks for literally:
+// a newer request supersedes prior ones "regardless of target".
+//
+// Scoped to one purpose, unlike RevokeAll: declining to mint a new email
+// link is no reason to invalidate a verification or password-reset link the
+// same Account is holding.
+func (a *AccountActions) Supersede(ctx context.Context, userID auth.UserID, purpose auth.ActionPurpose, nowMs int64) error {
+	if strings.TrimSpace(string(userID)) == "" {
+		return ErrNoOwner
+	}
+	if !purpose.Issuable() {
+		return fmt.Errorf("%w: %q", ErrActionPurposeUnsupported, purpose)
+	}
+	if nowMs < 0 {
+		return ErrActionTimeOutOfRange
+	}
+	return withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
+		return expireLiveActions(ctx, conn, userID, &purpose, nowMs)
+	})
+}
+
 // expireLiveActions collapses the expiry of userID's live (unconsumed,
 // unexpired) actions to nowMs -- of one purpose when purpose is non-nil,
 // of every purpose when it is nil. It is the single implementation behind
@@ -565,23 +599,48 @@ func (m ReplacePasswordHash) apply(ctx context.Context, conn *sql.Conn, action A
 // Status and verification state are deliberately untouched: proving a new
 // address is not a verification of the Account's registration, and the
 // lifecycle feature that adopts this decides what else a change implies.
-type ReplaceEmailWithTarget struct{}
+type ReplaceEmailWithTarget struct {
+	// former, when non-nil, receives the address this change replaced --
+	// read inside the same transaction as the write, so it is the address
+	// that was actually authoritative at the instant of the change rather
+	// than one a separate read could have caught before or after it.
+	//
+	// It is unexported, and so settable only from inside this package,
+	// because an out-parameter is a sharp tool: ConfirmEmailChange
+	// (email_change.go) is the one caller, and it exists precisely so that
+	// no HTTP handler has to hold one. Nothing outside this package can
+	// construct a capturing mutation, and nothing needs to.
+	former *string
+}
 
 func (ReplaceEmailWithTarget) authorizedBy(purpose auth.ActionPurpose) bool {
 	return purpose == auth.ActionChangeEmail
 }
 
-func (ReplaceEmailWithTarget) apply(ctx context.Context, conn *sql.Conn, action Action, nowMs int64) error {
+func (m ReplaceEmailWithTarget) apply(ctx context.Context, conn *sql.Conn, action Action, nowMs int64) error {
 	if action.Target == nil {
 		return fmt.Errorf("%w: no target address", ErrActionMutationIncomplete)
 	}
-	if err := requireLiveAccount(ctx, conn, action.UserID); err != nil {
+	// The stored target is re-validated here, against the same policy that
+	// admitted it, rather than trusted because it was checked when the
+	// action was issued. A pair that no longer normalizes to itself cannot
+	// become an Account's login identity: email_key is what every lookup
+	// compares, so a display form and a key that disagree would be an
+	// address nobody -- including its owner -- could sign in with.
+	// Refusing it as ErrInvalidAction keeps that impossible without telling
+	// a submitter which of the many unusable-action cases they hit.
+	normalized, err := auth.NormalizeEmail(action.Target.Display)
+	if err != nil || normalized.Key != action.Target.Key {
+		return ErrInvalidAction
+	}
+	former, err := requireLiveAccountEmail(ctx, conn, action.UserID)
+	if err != nil {
 		return err
 	}
 	result, err := conn.ExecContext(ctx, `UPDATE users
 		SET email = ?, email_key = ?, updated_at_ms = ?
 		WHERE user_id = ?`,
-		action.Target.Display, action.Target.Key, nowMs, string(action.UserID),
+		normalized.Display, normalized.Key, nowMs, string(action.UserID),
 	)
 	if err != nil {
 		if constraintViolationIs(err, sqliteConstraintUnique) {
@@ -593,7 +652,15 @@ func (ReplaceEmailWithTarget) apply(ctx context.Context, conn *sql.Conn, action 
 		}
 		return fmt.Errorf("journal: replace account email: %w", err)
 	}
-	return requireOneRow(result, "journal: replace account email")
+	if err := requireOneRow(result, "journal: replace account email"); err != nil {
+		return err
+	}
+	// Filled last, so a caller's out-parameter only ever reflects a change
+	// that actually happened: every refusal above leaves it untouched.
+	if m.former != nil {
+		*m.former = former
+	}
+	return nil
 }
 
 // requireLiveAccount refuses a mutation whose Account is no longer one a
@@ -607,20 +674,31 @@ func (ReplaceEmailWithTarget) apply(ctx context.Context, conn *sql.Conn, action 
 // redemption" -- again, because the status may have changed since the link
 // was sent.
 func requireLiveAccount(ctx context.Context, conn *sql.Conn, userID auth.UserID) error {
-	var status string
+	_, err := requireLiveAccountEmail(ctx, conn, userID)
+	return err
+}
+
+// requireLiveAccountEmail is requireLiveAccount plus the Account's current
+// authoritative address, for the one mutation that replaces it and has to
+// report what it replaced. Reading both in one statement, on the
+// redemption's own connection, is what makes the returned address the one
+// that was authoritative at the instant of the change rather than one a
+// separate read could have caught before or after it.
+func requireLiveAccountEmail(ctx context.Context, conn *sql.Conn, userID auth.UserID) (string, error) {
+	var status, email string
 	err := conn.QueryRowContext(ctx,
-		`SELECT status FROM users WHERE user_id = ?`, string(userID)).Scan(&status)
+		`SELECT status, email FROM users WHERE user_id = ?`, string(userID)).Scan(&status, &email)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrInvalidAction
+		return "", ErrInvalidAction
 	}
 	if err != nil {
-		return fmt.Errorf("journal: read account status: %w", err)
+		return "", fmt.Errorf("journal: read account status: %w", err)
 	}
 	switch auth.Status(status) {
 	case auth.StatusPending, auth.StatusActive:
-		return nil
+		return email, nil
 	default:
-		return ErrInvalidAction
+		return "", ErrInvalidAction
 	}
 }
 

@@ -24,7 +24,7 @@ func TestMessageValidateRejectsInvalidRecipient(t *testing.T) {
 
 func TestMessageValidateRejectsNonIssuableKind(t *testing.T) {
 	msg := validMessage(t)
-	msg.Kind = auth.ActionReactivate
+	msg.Kind = Kind(auth.ActionReactivate)
 	if err := msg.validate(); !errors.Is(err, ErrInvalidMessageKind) {
 		t.Errorf("validate() = %v, want ErrInvalidMessageKind", err)
 	}
@@ -56,13 +56,13 @@ func TestErrorsNeverIncludeSecretMaterial(t *testing.T) {
 	const sentinelEmail = "victim-address@example.com"
 	const sentinelToken = "super-secret-token-value-should-never-leak"
 
-	msg := Message{To: sentinelEmail, Kind: auth.ActionVerifyEmail, Link: "https://x/#" + sentinelToken}
+	msg := Message{To: sentinelEmail, Kind: KindVerifyEmail, Link: "https://x/#" + sentinelToken}
 	err := msg.validate()
 	if err != nil {
 		t.Fatalf("unexpected validate() error on a message that should be well-formed except recipient: %v", err)
 	}
 
-	bad := Message{To: sentinelEmail + " not an email", Kind: auth.ActionVerifyEmail, Link: "https://x/#" + sentinelToken}
+	bad := Message{To: sentinelEmail + " not an email", Kind: KindVerifyEmail, Link: "https://x/#" + sentinelToken}
 	err = bad.validate()
 	if err == nil {
 		t.Fatal("expected an error")

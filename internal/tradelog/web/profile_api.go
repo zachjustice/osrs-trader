@@ -10,7 +10,6 @@ package web
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"mime"
 	"net/http"
 	"strconv"
@@ -95,22 +94,8 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxProfileBodyBytes)
 	var req updateProfileWire
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		status, detail := decodeErrorResponse(err, profileBodyMalformedDetail)
-		writeError(w, status, detail)
-		return
-	}
-	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		if err == nil {
-			writeError(w, http.StatusUnprocessableEntity, "Body must contain exactly one JSON object.")
-			return
-		}
-		status, detail := decodeErrorResponse(err, "Body must contain exactly one JSON object.")
-		writeError(w, status, detail)
+	if !decodeExactJSONObject(w, r, maxProfileBodyBytes, profileBodyMalformedDetail, &req) {
 		return
 	}
 

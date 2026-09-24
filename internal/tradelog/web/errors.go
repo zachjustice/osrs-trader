@@ -12,6 +12,7 @@ package web
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 )
 
@@ -111,4 +112,39 @@ func decodeErrorResponse(err error, malformedDetail string) (status int, detail 
 		return http.StatusRequestEntityTooLarge, "Request body exceeds the maximum allowed size."
 	}
 	return http.StatusUnprocessableEntity, malformedDetail
+}
+
+// decodeExactJSONObject reads r's body as exactly one JSON object into dst,
+// capped at limit bytes, with unknown fields refused and nothing permitted
+// after the object. It answers the request and reports false on any
+// failure -- 413 for an oversized body (decodeErrorResponse), 422 for every
+// malformed shape, with malformedDetail naming the route's own grammar.
+//
+// It lives here, beside the mapping it shares, rather than in any one
+// feature's file: "unlisted fields are refused" is a security rule for
+// every write route in this package -- an owner smuggled into a body must
+// never be silently ignored -- and a route that spelled the sequence out
+// slightly differently would be the one that got it wrong. The per-route
+// cap stays a parameter because each route's own maximum is part of that
+// route's contract, not a package-wide constant.
+func decodeExactJSONObject(w http.ResponseWriter, r *http.Request, limit int64, malformedDetail string, dst any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		status, detail := decodeErrorResponse(err, malformedDetail)
+		writeError(w, status, detail)
+		return false
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		const trailing = "Body must contain exactly one JSON object."
+		if err == nil {
+			writeError(w, http.StatusUnprocessableEntity, trailing)
+			return false
+		}
+		status, detail := decodeErrorResponse(err, trailing)
+		writeError(w, status, detail)
+		return false
+	}
+	return true
 }

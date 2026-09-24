@@ -11,8 +11,10 @@ package mail
 // partially-valid Config and no zero-value default for any field, because
 // there is no safe default for an SMTP password or a canonical origin.
 import (
+	"crypto/x509"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 
@@ -41,6 +43,19 @@ type Config struct {
 	// concurrently, so unlike internal/auth's fixed Argon2id slot count
 	// this is operator-set, not a reviewed constant.
 	MaxConcurrentSends int
+
+	// rootCAs is the certificate pool SMTPTransport verifies the SMTP
+	// server's certificate against: the platform's own roots, plus the PEM
+	// bundle at FLIP_MAIL_SMTP_CA_FILE when a deployment names one (a relay
+	// whose certificate is issued by a private CA, which is ordinary for
+	// self-hosted mail). It is nil when no bundle is configured, which is
+	// crypto/tls's own "use the platform roots" spelling.
+	//
+	// It is deliberately an ADDITION to the platform roots and never a way
+	// to skip verification: there is no InsecureSkipVerify setting here and
+	// no environment variable that could produce one, so the strongest thing
+	// a misconfiguration can do is fail to connect.
+	rootCAs *x509.CertPool
 }
 
 // String and GoString redact SMTPPassword and EmailHashKey, the two secret
@@ -81,6 +96,11 @@ const (
 	envOrigin        = "FLIP_MAIL_ORIGIN"
 	envEmailHashKey  = "FLIP_MAIL_EMAIL_HASH_KEY"
 	envMaxConcurrent = "FLIP_MAIL_MAX_CONCURRENT_SENDS"
+	// envSMTPCAFile is the ONE optional setting here: a PEM bundle to trust
+	// IN ADDITION to the platform roots, for a relay with a private CA.
+	// Unset means "platform roots only"; set but unreadable or not a
+	// certificate bundle fails closed like every required setting.
+	envSMTPCAFile = "FLIP_MAIL_SMTP_CA_FILE"
 )
 
 // emailHashKeyLen is EmailHashKey's required decoded length in bytes (64
@@ -92,6 +112,44 @@ const emailHashKeyLen = 32
 // deployment asking for more simultaneous SMTP connections than this is
 // almost certainly a typo, not an intentional setting.
 const maxConfigurableConcurrency = 256
+
+// requiredEnv is every FLIP_MAIL_* variable LoadConfig demands, in the
+// order it reads them. LoadOptionalConfig uses the same list to decide
+// whether this deployment intends to send mail at all, so a variable added
+// to LoadConfig without being added here would make a deployment that sets
+// only that one look entirely unconfigured.
+var requiredEnv = []string{
+	envSMTPHost, envSMTPPort, envSMTPUsername, envSMTPPassword,
+	envSender, envOrigin, envEmailHashKey, envMaxConcurrent,
+}
+
+// LoadOptionalConfig is LoadConfig for a deployment that may legitimately
+// have no mail at all.
+//
+// It reports configured=false only when NOT ONE FLIP_MAIL_* variable is
+// set -- an unambiguous "this deployment does not send mail", which
+// api.md step 04 answers with a uniform 503 on the routes that need one.
+// A deployment that set SOME of them is a misconfiguration, not a choice,
+// and gets LoadConfig's ordinary fail-closed error: silently running
+// without mail because a password was missing is exactly the failure an
+// operator would not notice until a person could not verify an address.
+func LoadOptionalConfig(get func(string) string) (cfg Config, configured bool, err error) {
+	any := false
+	for _, name := range append(requiredEnv, envSMTPCAFile) {
+		if strings.TrimSpace(get(name)) != "" {
+			any = true
+			break
+		}
+	}
+	if !any {
+		return Config{}, false, nil
+	}
+	cfg, err = LoadConfig(get)
+	if err != nil {
+		return Config{}, false, err
+	}
+	return cfg, true, nil
+}
 
 // LoadConfig reads and validates every FLIP_MAIL_* environment variable via
 // get (os.Getenv in production; tests inject a map lookup). It returns a
@@ -150,5 +208,37 @@ func LoadConfig(get func(string) string) (Config, error) {
 	}
 	cfg.MaxConcurrentSends = concurrency
 
+	if caFile := strings.TrimSpace(get(envSMTPCAFile)); caFile != "" {
+		pool, err := loadRootCAs(caFile)
+		if err != nil {
+			return Config{}, &ConfigError{envSMTPCAFile, err.Error()}
+		}
+		cfg.rootCAs = pool
+	}
+
 	return cfg, nil
+}
+
+// loadRootCAs reads a PEM certificate bundle and returns the platform's
+// roots with it appended. A platform pool this process cannot read is not
+// fatal -- the named bundle alone is then the trust anchor, which is
+// exactly what a deployment naming one asked for -- but a bundle holding no
+// usable certificate is, since trusting nothing new while believing
+// otherwise is how an operator ends up debugging a TLS failure from the
+// wrong end.
+func loadRootCAs(path string) (*x509.CertPool, error) {
+	pem, err := os.ReadFile(path)
+	if err != nil {
+		// Never the raw os error: it carries the path, and a config error
+		// is printed at startup where a path is noise rather than help.
+		return nil, fmt.Errorf("cannot read the named certificate bundle")
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("the named file holds no PEM certificate")
+	}
+	return pool, nil
 }

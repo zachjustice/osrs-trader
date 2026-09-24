@@ -167,6 +167,84 @@ func (a *Accounts) LookupCredentialByEmail(emailKey string) (*Credential, error)
 	return cred, nil
 }
 
+// LookupCredentialByUserID is LookupCredentialByEmail for a caller that has
+// already been authenticated and therefore knows WHO it is asking about,
+// not which address they typed: the current-password check issue #5
+// requires before a password or email change ("Check current password for
+// password/email changes").
+//
+// It exists rather than having such a caller normalize the Principal's own
+// email and look that up, because the address is precisely what an email
+// change is about -- a lookup keyed by it would tie the credential check to
+// the value being replaced, and would answer nothing at all for an Account
+// whose address moved a moment earlier. The Account id does not move.
+//
+// Like LookupCredentialByEmail it returns (nil, nil) for an unknown
+// Account and a nil Hash for a real Account with no credential row, which
+// callers must treat exactly like a wrong password rather than as a
+// distinguishable state.
+func (a *Accounts) LookupCredentialByUserID(userID auth.UserID) (*Credential, error) {
+	if userID == "" {
+		return nil, nil
+	}
+	var u User
+	var id, status, role string
+	var verifiedAtMs sql.NullInt64
+	var hash sql.NullString
+	err := a.db.QueryRow(
+		`SELECT u.user_id, u.email, u.display_name, u.status, u.role, u.email_verified_at_ms, p.password_hash
+		 FROM users u LEFT JOIN password_credentials p ON p.user_id = u.user_id
+		 WHERE u.user_id = ?`,
+		string(userID),
+	).Scan(&id, &u.Email, &u.DisplayName, &status, &role, &verifiedAtMs, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("journal: lookup credential: %w", err)
+	}
+	u.UserID = auth.UserID(id)
+	u.Status = auth.Status(status)
+	u.Role = auth.Role(role)
+	u.EmailVerified = verifiedAtMs.Valid
+	cred := &Credential{User: u}
+	if hash.Valid {
+		cred.Hash = auth.EncodedHash(hash.String)
+	}
+	return cred, nil
+}
+
+// EmailClaimed reports whether any Account already holds emailKey
+// (auth.NormalizeEmail's lookup form), including the caller's own.
+//
+// It answers a BOOLEAN deliberately, and no Account projection: its one
+// caller is the email-change request, which must behave identically
+// whether a proposed address is free, held by a stranger, or the caller's
+// own current one (api.md step 04: "Never expose whether a proposed new
+// address is already registered"). A caller that could see WHOSE it is
+// would eventually be tempted to say so.
+//
+// This is not the authority on a contested address, and must not be used as
+// one: between this read and any later write the address can be claimed by
+// somebody else. users.email_key's UNIQUE constraint decides that race, in
+// the transaction that writes (see ReplaceEmailWithTarget). This check
+// exists to avoid mailing a proof-of-control link for an address that is
+// already taken, not to reserve it.
+func (a *Accounts) EmailClaimed(emailKey string) (bool, error) {
+	if emailKey == "" {
+		return false, nil
+	}
+	var one int
+	err := a.db.QueryRow(`SELECT 1 FROM users WHERE email_key = ?`, emailKey).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("journal: lookup account email: %w", err)
+	}
+	return true, nil
+}
+
 // -- bootstrap --------------------------------------------------------------
 
 // EventTypeBootstrapAdminCreated and OutcomeSuccess are the allowlisted

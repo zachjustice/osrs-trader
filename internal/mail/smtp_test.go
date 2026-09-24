@@ -31,7 +31,7 @@ func testSMTPConfig(t *testing.T, maxConcurrent int) Config {
 
 func TestSMTPTransportRejectsInvalidMessages(t *testing.T) {
 	transport := NewSMTPTransport(testSMTPConfig(t, 4))
-	bad := Message{To: "not-an-email", Kind: auth.ActionVerifyEmail, Link: "https://x/#t"}
+	bad := Message{To: "not-an-email", Kind: KindVerifyEmail, Link: "https://x/#t"}
 	if err := transport.Send(context.Background(), bad); !errors.Is(err, ErrInvalidRecipient) {
 		t.Errorf("Send(invalid recipient) = %v, want ErrInvalidRecipient", err)
 	}

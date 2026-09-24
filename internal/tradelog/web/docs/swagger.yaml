@@ -470,6 +470,11 @@ definitions:
       tax:
         type: integer
     type: object
+  web.confirmEmailChangeRequest:
+    properties:
+      token:
+        type: string
+    type: object
   web.csrfTokenResponse:
     properties:
       csrf_token:
@@ -502,6 +507,18 @@ definitions:
         type: string
       user:
         $ref: '#/definitions/web.userJSON'
+    type: object
+  web.messageResponse:
+    properties:
+      message:
+        type: string
+    type: object
+  web.requestEmailChangeRequest:
+    properties:
+      current_password:
+        type: string
+      new_email:
+        type: string
     type: object
   web.updateProfileRequest:
     properties:
@@ -557,6 +574,60 @@ paths:
           schema:
             $ref: '#/definitions/web.errorBody'
       summary: Issue pre-authentication CSRF state
+      tags:
+      - auth
+  /api/auth/email/change-confirm:
+    post:
+      consumes:
+      - application/json
+      description: 'Public, requires X-CSRF-Token. No query parameters. Body exactly
+        {"token": string}, the value from the confirmation link''s fragment. On success
+        the proposed address becomes authoritative, every Browser session and Account
+        action is revoked, and any presented session cookie is expired; no session
+        is created. Invalid, expired, used, superseded and conflicting tokens are
+        indistinguishable 422 invalid_action responses.'
+      parameters:
+      - description: token issued by GET /api/auth/csrf
+        in: header
+        name: X-CSRF-Token
+        required: true
+        type: string
+      - description: token from the confirmation link
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.confirmEmailChangeRequest'
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: no content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "415":
+          description: Unsupported Media Type
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      summary: Confirm a proposed email address
       tags:
       - auth
   /api/auth/login:
@@ -752,6 +823,71 @@ paths:
       security:
       - BrowserSession: []
       summary: Inspect the current authenticated identity
+      tags:
+      - auth
+  /api/me/email:
+    post:
+      consumes:
+      - application/json
+      description: 'Browser (pending Accounts included), requires X-CSRF-Token. No
+        query parameters. Body exactly {"new_email": string, "current_password": string}.
+        The current address stays authoritative: this only sends a single-use confirmation
+        link, valid 30 minutes, to the proposed address. The response is the same
+        generic 202 whether or not that address is already registered.'
+      parameters:
+      - description: token issued by GET /api/auth/csrf
+        in: header
+        name: X-CSRF-Token
+        required: true
+        type: string
+      - description: new_email and current_password
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.requestEmailChangeRequest'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/web.messageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "415":
+          description: Unsupported Media Type
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      security:
+      - BrowserSession: []
+      summary: Propose a new email address for the caller's Account
       tags:
       - auth
   /api/me/profile:

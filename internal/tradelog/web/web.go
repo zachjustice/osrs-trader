@@ -8,7 +8,12 @@
 // routes issues #29 and #30 added, and -- since issue #31 (T4) -- the owned
 // Offer ledger in offers_api.go (GET /api/offers,
 // GET /api/last-buy/{item_id}, PUT /api/overrides/{uuid}) to a verified
-// Browser caller. Issue #33 also exposes only the explicit, data-free page
+// Browser caller. Issue #75 adds the Account's own email-address change in
+// email_change_api.go: POST /api/me/email to a Browser caller (pending
+// Accounts included, since an unverified address is exactly what needs
+// replacing) and the public POST /api/auth/email/change-confirm, which
+// proves possession of the new address with a single-use action token
+// instead of a session. Issue #33 also exposes only the explicit, data-free page
 // shells and administrator-only Swagger routes registered in routes. The
 // remaining derived-history and Plugin handlers stay compiled, registered,
 // and directly tested through the raw s.Handler() (no policy layer) that this
@@ -72,6 +77,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/mail"
 	"github.com/zachjustice/osrs-trader/internal/taxes"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/flipcopilot"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
@@ -120,6 +126,19 @@ type Config struct {
 	// leave it unset; cmd/flip/web.go always resolves a real one via
 	// LoadSecurityConfig before constructing a Server.
 	Security SecurityConfig
+
+	// Mail is the Account-lifecycle delivery boundary (internal/mail): the
+	// transport, the canonical link builder, and the send limiters, all
+	// derived from one FLIP_MAIL_* configuration.
+	//
+	// Its zero value means this deployment has no mail configured, which is
+	// a legitimate state rather than a startup failure: `flip web` serves
+	// its whole existing surface without ever sending a message, and only
+	// the lifecycle routes that must prove something through email answer
+	// 503 (api.md step 04: "SMTP configuration is mandatory for
+	// registration to become available; missing transport gives uniform
+	// 503"). A test substitutes a mail.Sink for the transport.
+	Mail mail.Service
 
 	// GitSHA is the commit of the running binary -- cmd/flip's own gitSHA()
 	// helper (common.go), called once by the `flip web` command and handed
@@ -172,6 +191,11 @@ type Server struct {
 	security SecurityConfig
 	policies map[string]RoutePolicy
 	csrf     func(http.Handler) http.Handler
+	// mail is the lifecycle delivery boundary (Config.Mail). Its zero value
+	// is "not configured", which email_change_api.go answers with a uniform
+	// 503 rather than a half-performed operation whose proof cannot be
+	// delivered.
+	mail mail.Service
 	// sessions/limiters back issue #29's Browser login (sessions.go,
 	// limits.go): the SCS session manager over browser_sessions, and the
 	// bounded login/Account-mutation rate-limiter registries. Both are
@@ -268,6 +292,7 @@ func NewServer(cfg Config) *Server {
 		liveShortlists:     map[int]liveShortlistState{},
 		liveShortlistPicks: map[int][]pickWithEval{},
 		security:           cfg.Security,
+		mail:               cfg.Mail,
 		csrf:               newCSRFMiddleware(cfg.Security.CSRFKey),
 		limits:             newLimiters(cfg.Security.CookieHashKey),
 	}
@@ -425,6 +450,14 @@ func (s *Server) routes() {
 	s.register("POST /api/auth/logout", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleLogout))
 	s.register("GET /api/me", PolicyBrowser, s.handleMe)
 	s.register("PUT /api/me/profile", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleUpdateProfile))
+	// Issue #75's email change (email_change_api.go). The request is
+	// PolicyBrowser -- a pending Account may correct the address it is
+	// waiting on a verification link at -- while the confirmation is
+	// PolicyPublic, because whoever follows a link out of a mailbox is not
+	// signed in as anyone: the redeemed token, not a session, is what names
+	// the Account. Both are CSRF-protected.
+	s.register("POST /api/me/email", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleRequestEmailChange))
+	s.register("POST /api/auth/email/change-confirm", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleConfirmEmailChange))
 	s.register("GET /api/sessions", PolicyBrowser, s.handleSessions)
 	s.register("DELETE /api/sessions/{id}", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleDeleteSession))
 

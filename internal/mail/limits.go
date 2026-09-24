@@ -69,6 +69,25 @@ func (l *Limiters) EmailKey(normalizedEmailKey string) string {
 	return hashedKey(l.emailHashKey, normalizedEmailKey)
 }
 
+// AllowSend takes both budgets for one send attempt and reports the first
+// refusal, keyed by a client address already resolved through trusted-proxy
+// logic and a normalized email lookup key this method hashes itself.
+//
+// The two-gate ordering is here rather than in each caller because getting
+// it wrong is not a style mistake: a caller that consumed only the budget
+// belonging to the path it took would turn the remaining budget into the
+// oracle the lifecycle endpoints exist to deny (issue #75 -- a client that
+// could still make a fourth request in an hour would have learned that the
+// address it named is already registered). Callers therefore take this
+// BEFORE deciding whether a message actually follows, and take it
+// identically on every branch.
+func (l *Limiters) AllowSend(clientAddr, normalizedEmailKey string, now time.Time) ratelimit.Result {
+	if res := l.ByAddr.Take(clientAddr, now); !res.Allowed {
+		return res
+	}
+	return l.ByEmail.Take(l.EmailKey(normalizedEmailKey), now)
+}
+
 func hashedKey(hmacKey []byte, value string) string {
 	mac := hmac.New(sha256.New, hmacKey)
 	mac.Write([]byte(value))
