@@ -195,7 +195,9 @@ a durable, cookie-backed Browser session over `browser_sessions`
 `Sessions` repository). `internal/tradelog/web`'s route registry
 (`policy.go`) now serves `GET /api/tax-config`, `GET /api/auth/csrf`,
 `POST /api/auth/login`, `GET /api/me`, `POST /api/auth/logout`,
-`GET /api/sessions`, and `DELETE /api/sessions/{id}`. Issue #30 (T3) added
+`GET /api/sessions`, `DELETE /api/sessions/{id}`, and -- since issues #74
+and #75 -- `PUT /api/me/profile`, `POST /api/me/email` and the public
+`POST /api/auth/email/change-confirm`. Issue #30 (T3) added
 the latter two routes on the same Principal and durable-session lifecycle:
 pending Accounts may inspect only their active session metadata and revoke
 one by opaque id, with owner scoping inside `internal/journal`. Each
@@ -320,10 +322,52 @@ must not depend on the HTTP composition layer above it. `Limiters` reuses
 `internal/tradelog/web`'s login limiter does: three sends per rolling hour
 independently by trusted client address and by an HMAC-keyed hash of the
 normalized email, both of which a caller must check before attempting
-delivery. No lifecycle endpoint, CLI command, or `cmd/flip` wiring exists
-yet; issue #5 supplies the journal-backed action issuance/redemption and the
-handlers that call `Transport.Send` only after that action's transaction
-commits.
+delivery.
+
+Issue #75 is the first feature to wire that boundary to real endpoints, and
+it fixed the composition: `mail.Service` bundles the transport, link builder
+and limiters derived from one configuration, `web.Config.Mail` carries it,
+and `cmd/flip/web.go` builds it through `mail.LoadOptionalConfig`. Mail is
+optional at startup and mandatory per route: a deployment that sets NO
+`FLIP_MAIL_*` variable starts normally, says so on stdout, and answers the
+routes that must prove something through email with a uniform 503 (api.md
+step 04), while one that sets only some of them fails closed exactly like a
+malformed `FLIP_WEB_*` setting. The one optional variable is
+`FLIP_MAIL_SMTP_CA_FILE`, a PEM bundle trusted IN ADDITION to the platform
+roots for a relay behind a private CA; there is no setting anywhere that
+skips certificate verification, which is also what lets the compiled-server
+e2e suite point `flip web` at a real STARTTLS capture server
+(`e2e/harness/smtp.go`) without weakening the production path. Not every
+lifecycle message carries a link: `mail.Kind` therefore became its own
+vocabulary -- the link-carrying kinds are spelled exactly as their
+`auth.ActionPurpose`, plus `KindEmailChanged`, the token-free advisory a
+committed email change sends to the address it replaced, which `validate`
+refuses to attach a link to.
+
+The two endpoints themselves (`internal/tradelog/web/email_change_api.go`)
+split proof from effect. `POST /api/me/email` is Browser + CSRF, admits a
+pending Account, verifies the current password through `internal/auth`'s
+bounded Argon2id queue, and changes nothing: it issues a 30-minute
+`change_email` action -- superseding every earlier one regardless of target
+-- and mails its canonical-origin link to the proposed address only, after
+that action commits. A proposed address somebody already holds (including
+the caller's own current one) produces the identical generic 202, sends
+nothing, supersedes nothing, and consumes the same limiter budget, so
+neither the response nor the rate at which responses change can be read as
+an answer to "is this address registered". `POST /api/auth/email/change-confirm`
+is Public + CSRF, because whoever follows a link out of a mailbox is not
+signed in as anyone; it redeems through
+`journal.AccountActions.ConfirmEmailChange`, one transaction that replaces
+the authoritative address, revokes every credential family and every
+outstanding action, and appends the `account.email_changed` security event,
+returning the address it replaced so the token-free advisory can reach it.
+That advisory is best-effort by contract -- the identity change is already
+durable, so a delivery failure is reported operationally and never rolled
+back. Every unusable token -- malformed, unknown, expired, superseded,
+consumed, wrong purpose, ineligible Account, or a target another Account
+claimed first -- is one generic 422 `invalid_action`, and two Accounts
+racing for one address are settled by `users.email_key`'s UNIQUE constraint
+inside that transaction, never by an application-level reservation.
 
 ## Configuration and interfaces
 
