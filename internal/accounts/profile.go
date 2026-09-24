@@ -30,11 +30,18 @@ func ValidateProfileDisplayName(raw string) (string, error) {
 	if trimmed == "" {
 		return "", &InvalidDisplayNameError{Reason: InvalidDisplayNameReasonEmpty}
 	}
-	runeCount := 0
-	for _, r := range trimmed {
+	// Scan raw, not trimmed: strings.TrimSpace also strips control
+	// whitespace (tab, newline, CR, VT, FF), so scanning only the trimmed
+	// value would let "\thello\t" silently become the accepted "hello"
+	// instead of being refused -- exactly the silent edit this function's
+	// doc comment says it must never do.
+	for _, r := range raw {
 		if unicode.IsControl(r) {
 			return "", &InvalidDisplayNameError{Reason: InvalidDisplayNameReasonControlCharacter}
 		}
+	}
+	runeCount := 0
+	for range trimmed {
 		runeCount++
 	}
 	if runeCount > MaxProfileDisplayNameChars {

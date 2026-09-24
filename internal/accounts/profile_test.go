@@ -68,3 +68,19 @@ func TestValidateProfileDisplayNameRejectsControlCharacters(t *testing.T) {
 		}
 	}
 }
+
+// TestValidateProfileDisplayNameRejectsLeadingOrTrailingControlWhitespace
+// pins the bug strings.TrimSpace's control whitespace (tab, newline, CR)
+// used to hide: TrimSpace strips those characters before a control-scan
+// over the trimmed value ever saw them, so real content padded with a
+// leading or trailing tab/newline was silently accepted as the trimmed
+// name instead of being refused.
+func TestValidateProfileDisplayNameRejectsLeadingOrTrailingControlWhitespace(t *testing.T) {
+	for _, raw := range []string{"\tWoox", "Woox\t", "\r\nWoox\r\n", "\vWoox\f"} {
+		var invalid *InvalidDisplayNameError
+		_, err := ValidateProfileDisplayName(raw)
+		if !errors.As(err, &invalid) || invalid.Reason != InvalidDisplayNameReasonControlCharacter {
+			t.Fatalf("ValidateProfileDisplayName(%q) error = %v, want control-character", raw, err)
+		}
+	}
+}
