@@ -236,13 +236,14 @@ func reachBootstrapStage(s bootstrapStage) error {
 type StorageOp string
 
 const (
-	StorageOpBegin           StorageOp = "begin"
-	StorageOpReadSetupState  StorageOp = "read setup state"
-	StorageOpCreateAccount   StorageOp = "create account"
-	StorageOpStoreCredential StorageOp = "store credential"
-	StorageOpRecordEvent     StorageOp = "record security event"
-	StorageOpMarkSetup       StorageOp = "mark setup complete"
-	StorageOpCommit          StorageOp = "commit"
+	StorageOpBegin             StorageOp = "begin"
+	StorageOpReadSetupState    StorageOp = "read setup state"
+	StorageOpCreateAccount     StorageOp = "create account"
+	StorageOpStoreCredential   StorageOp = "store credential"
+	StorageOpRecordEvent       StorageOp = "record security event"
+	StorageOpMarkSetup         StorageOp = "mark setup complete"
+	StorageOpCommit            StorageOp = "commit"
+	StorageOpUpdateDisplayName StorageOp = "update display name"
 )
 
 // StorageError reports that a durable identity write step failed, naming the

@@ -1,8 +1,19 @@
 // Package accounts owns what an operator SUPPLIES when creating an account,
-// and what they are told when any of it is wrong: what a bootstrap request
-// must contain, what a display name may be, what a new row identifier looks
-// like, and the typed refusals for each. It holds no SQL and no database
-// handle, so every rule here is testable without a database.
+// and what a caller may later change about their own account through a
+// self-service route -- today, a post-registration display-name update --
+// plus what they are told when any of it is wrong: what a bootstrap request
+// must contain, what a display name may be at creation and afterward, what
+// a new row identifier looks like, and the typed refusals for each. It
+// holds no SQL and no database handle, so every rule here is testable
+// without a database.
+//
+// The two moments a display name is validated -- PrepareBootstrap's
+// normalizeDisplayName and ValidateProfileDisplayName -- are deliberately
+// separate rules rather than one shared function: an operator's bootstrap
+// input and a caller's later self-service change are different product
+// surfaces with different bounds (bytes vs. characters, no control-character
+// check vs. one), and this package owning both is what lets them diverge
+// without either becoming the other's special case.
 //
 // It does NOT own the fixed vocabulary of the rows themselves. The initial
 // administrator's role and status, the audit event's type and outcome, and
