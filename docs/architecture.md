@@ -23,6 +23,13 @@ for domain terms.
   the bootstrap request/result types, display-name normalization, identifier
   generation, and validation errors -- built on `internal/auth`'s primitives,
   with no SQL or database handle of its own.
+- `internal/mail` owns the bounded Account-lifecycle mail delivery boundary
+  (issue #73): a narrow `Transport` interface, a hermetic `Sink` test
+  double, and `SMTPTransport`, the authenticated-TLS-SMTP production
+  adapter (go-mail). It has no SQL or database handle and does not depend on
+  `internal/tradelog/web`, `internal/journal`, or the HTTP layer -- like
+  `internal/auth`, it is a delivery primitive later features compose, not a
+  caller of them.
 - `internal/journal` owns the durable `data/journal.db` run and suggestion
   record and is the only way to reach a personal row, via `Journal.ForUser`
   (Account-scoped), or its deliberately unscoped `Journal.Accounts`,
@@ -287,6 +294,36 @@ plugin; it never passes through `SecureHandler` and is not part of the shared
 service contract. Unsetting the variable restores the production path above.
 Delete the adapter when issues #6, #9, and #11 provide Plugin credentials,
 personal recommendations, and the RuneLite login/storage port.
+
+Issue #73 built `internal/mail`, the Account lifecycle mail delivery
+boundary the registration/recovery feature (issue #5) will call, ahead of
+that feature's endpoints -- a prefactor, not a wired capability. Its
+`Transport` interface has exactly two implementations: `Sink`, a hermetic
+double that records recipient, purpose, and rendered link in memory for
+tests, and `SMTPTransport`, the production adapter, which speaks
+authenticated, mandatory-TLS SMTP through go-mail and bounds itself to
+`Config.MaxConcurrentSends` simultaneous sends with no queue -- a `Send`
+call beyond that bound or against an unreachable server fails immediately
+with a typed `ErrMailBusy` or `ErrMailUnavailable` rather than blocking or
+retrying. `LinkBuilder.Link` takes only a purpose and a token, never a
+request, so a rendered action link can only ever use the origin fixed at
+construction; a request's Host, Origin, Referer, or forwarding headers have
+no parameter through which to reach it. The token is placed in the URL
+fragment, after the fixed page path, never in the path or query string.
+`Config` (`FLIP_MAIL_*` environment variables: SMTP host/port/credentials,
+sender, canonical origin, abuse-limiter hash key, and concurrency bound) is
+deployment configuration outside `config.OperatorKeys`, loaded and
+validated fail-closed the same way `internal/tradelog/web`'s
+`SecurityConfig` is -- duplicated rather than shared, because `internal/mail`
+must not depend on the HTTP composition layer above it. `Limiters` reuses
+`internal/ratelimit`'s bounded, keyed registries exactly as
+`internal/tradelog/web`'s login limiter does: three sends per rolling hour
+independently by trusted client address and by an HMAC-keyed hash of the
+normalized email, both of which a caller must check before attempting
+delivery. No lifecycle endpoint, CLI command, or `cmd/flip` wiring exists
+yet; issue #5 supplies the journal-backed action issuance/redemption and the
+handlers that call `Transport.Send` only after that action's transaction
+commits.
 
 ## Configuration and interfaces
 
