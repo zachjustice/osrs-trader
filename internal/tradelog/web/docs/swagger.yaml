@@ -503,6 +503,16 @@ definitions:
       user:
         $ref: '#/definitions/web.userJSON'
     type: object
+  web.updateProfileRequest:
+    properties:
+      display_name:
+        type: string
+    type: object
+  web.updateProfileResponse:
+    properties:
+      user:
+        $ref: '#/definitions/web.userJSON'
+    type: object
   web.userJSON:
     properties:
       display_name:
@@ -742,6 +752,67 @@ paths:
       security:
       - BrowserSession: []
       summary: Inspect the current authenticated identity
+      tags:
+      - auth
+  /api/me/profile:
+    put:
+      consumes:
+      - application/json
+      description: 'Browser (pending Accounts included), requires X-CSRF-Token. No
+        query parameters. Body exactly {"display_name": string}, 1-80 Unicode characters
+        after trimming, no control characters. Changes only the caller''s own display
+        name and Account timestamp -- never email, password, status, role, verification
+        state, or any session/credential -- and returns the freshly committed User.'
+      parameters:
+      - description: token issued by GET /api/auth/csrf
+        in: header
+        name: X-CSRF-Token
+        required: true
+        type: string
+      - description: 'display_name: 1-80 characters'
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.updateProfileRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.updateProfileResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "415":
+          description: Unsupported Media Type
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      security:
+      - BrowserSession: []
+      summary: Update the caller's display name
       tags:
       - auth
   /api/offer-observations:
