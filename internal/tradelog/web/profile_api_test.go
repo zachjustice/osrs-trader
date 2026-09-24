@@ -156,6 +156,58 @@ func TestUpdateProfileBoundaries(t *testing.T) {
 	}
 }
 
+// TestUpdateProfileRejectsMalformedUTF8Bytes pins the fix for
+// encoding/json's lossy decode: a raw byte that is not valid UTF-8, sitting
+// directly (unescaped) inside the display_name string, used to be silently
+// replaced with U+FFFD and accepted. The body is built by hand -- not
+// through profileBody/json.Marshal, which would launder the invalid byte on
+// the way out -- via a Go string escape that inserts the raw 0xFF byte.
+func TestUpdateProfileRejectsMalformedUTF8Bytes(t *testing.T) {
+	s, _, _ := profileTestServer(t)
+	c := loggedIn(t, s, "profile-owner@example.com")
+
+	body := []byte("{\"display_name\":\"bad\xffname\"}")
+	rr := c.putProfileCSRF("/api/me/profile", body)
+	if rr.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("malformed UTF-8 display_name = %d, want 422: %s", rr.Code, rr.Body.String())
+	}
+}
+
+// TestUpdateProfileRejectsLoneSurrogateEscape pins the other malformed
+// form: a \uD800 high-surrogate escape with no matching low surrogate.
+// encoding/json's own unquoting silently turns this into U+FFFD instead of
+// erroring; decodeStrictJSONString must refuse it instead.
+func TestUpdateProfileRejectsLoneSurrogateEscape(t *testing.T) {
+	s, _, _ := profileTestServer(t)
+	c := loggedIn(t, s, "profile-owner@example.com")
+
+	body := []byte(`{"display_name":"bad\uD800name"}`)
+	rr := c.putProfileCSRF("/api/me/profile", body)
+	if rr.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("lone surrogate display_name = %d, want 422: %s", rr.Code, rr.Body.String())
+	}
+}
+
+// TestUpdateProfileAcceptsSurrogatePairEmoji proves the strict decoder
+// isn't simply rejecting every \u escape: a VALID surrogate pair (an
+// astral-plane emoji, outside the BMP) must still decode and commit
+// correctly.
+func TestUpdateProfileAcceptsSurrogatePairEmoji(t *testing.T) {
+	s, _, _ := profileTestServer(t)
+	c := loggedIn(t, s, "profile-owner@example.com")
+
+	body := []byte(`{"display_name":"bad😀name"}`)
+	rr := c.putProfileCSRF("/api/me/profile", body)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("valid surrogate pair display_name = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+	got := decode[updateProfileResponse](t, rr.Body.Bytes())
+	want := "bad\U0001F600name"
+	if got.User.DisplayName != want {
+		t.Fatalf("display_name = %q, want %q", got.User.DisplayName, want)
+	}
+}
+
 func TestUpdateProfileRejectsMissingCSRFToken(t *testing.T) {
 	s, _, _ := profileTestServer(t)
 	c := loggedIn(t, s, "profile-owner@example.com")
@@ -265,5 +317,45 @@ func TestUpdateProfileDoesNotRevokeSessionsOrChangeOtherFields(t *testing.T) {
 	}
 	if me.User.Status != "pending" || me.User.EmailVerified {
 		t.Fatalf("profile update changed status/verification: %+v", me.User)
+	}
+}
+
+// TestDecodeStrictJSONString covers decodeStrictJSONString directly, below
+// the HTTP layer: plain escapes, multi-byte valid UTF-8, the empty string,
+// a valid surrogate pair, and every JSON type that is not a string at all.
+func TestDecodeStrictJSONString(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+		ok   bool
+	}{
+		{"plain ascii", `"Woox"`, "Woox", true},
+		{"empty string", `""`, "", true},
+		{"multi-byte valid utf-8", `"café"`, "café", true},
+		{"standard escapes", `"a\"\\\/\b\f\n\r\tb"`, "a\"\\/\b\f\n\r\tb", true},
+		{"valid surrogate pair", `"😀"`, "\U0001F600", true},
+		{"lone high surrogate", `"\uD800"`, "", false},
+		{"lone low surrogate", `"\uDC00"`, "", false},
+		{"high surrogate followed by non-surrogate", `"\uD800A"`, "", false},
+		{"trailing unpaired high surrogate", `"a\uD800"`, "", false},
+		{"raw invalid UTF-8 byte", "\"bad\xffname\"", "", false},
+		{"not a string: number", `123`, "", false},
+		{"not a string: bool", `true`, "", false},
+		{"not a string: null", `null`, "", false},
+		{"not a string: object", `{}`, "", false},
+		{"not a string: array", `[]`, "", false},
+		{"empty input", ``, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := decodeStrictJSONString(json.RawMessage(tc.raw))
+			if ok != tc.ok {
+				t.Fatalf("decodeStrictJSONString(%q) ok = %v, want %v", tc.raw, ok, tc.ok)
+			}
+			if ok && got != tc.want {
+				t.Fatalf("decodeStrictJSONString(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
 	}
 }
