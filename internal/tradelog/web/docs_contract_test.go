@@ -137,6 +137,20 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 	if len(required) != len(wantSessionProperties) {
 		t.Errorf("SessionDoc required fields = %v, want all %v", required, wantSessionProperties)
 	}
+	changePasswordSchema, ok := definitions["web.changePasswordRequest"].(map[string]any)
+	if !ok {
+		t.Fatal("swagger definitions are missing web.changePasswordRequest")
+	}
+	wantChangePasswordProperties := []string{"current_password", "new_password"}
+	changePasswordProperties := changePasswordSchema["properties"].(map[string]any)
+	for _, property := range wantChangePasswordProperties {
+		if _, ok := changePasswordProperties[property]; !ok {
+			t.Errorf("changePasswordRequest is missing %s", property)
+		}
+	}
+	if required, _ := changePasswordSchema["required"].([]any); len(required) != len(wantChangePasswordProperties) {
+		t.Errorf("changePasswordRequest required fields = %v, want all %v", required, wantChangePasswordProperties)
+	}
 	// The owned Offer ledger (issue #31): its three operations, the exact
 	// Offer wire type, and the separately documented CSRF header on the one
 	// mutation.

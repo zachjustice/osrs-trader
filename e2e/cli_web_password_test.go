@@ -21,6 +21,26 @@ func passwordChangeBody(current, replacement string) []byte {
 	return body
 }
 
+// assertProcessLogsNoSecrets checks the compiled flip web process's own
+// stdout/stderr, not just an HTTP response body: a regression that logs a
+// submitted password would still pass a response-body-only check.
+func assertProcessLogsNoSecrets(t *testing.T, proc *harness.WebProcess, secrets ...string) {
+	t.Helper()
+	for _, output := range []struct {
+		name string
+		text string
+	}{
+		{"stdout", proc.Stdout()},
+		{"stderr", proc.Stderr()},
+	} {
+		for _, secret := range secrets {
+			if strings.Contains(output.text, secret) {
+				t.Errorf("flip web %s leaked a submitted password %q", output.name, secret)
+			}
+		}
+	}
+}
+
 func TestWebPasswordChangeRevokesSessionsExpiresCookieAndSurvivesRestart(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
@@ -141,6 +161,7 @@ func TestWebPasswordChangePinsBoundariesWrongCurrentCSRFAndSamePassword(t *testi
 	} else if body := readAndClose(t, response); strings.Contains(body, wrong) || strings.Contains(body, "new password is long enough") {
 		t.Errorf("credential failure leaked a supplied secret: %s", body)
 	}
+	assertProcessLogsNoSecrets(t, proc, wrong, "new password is long enough")
 	// The same current password is intentionally a valid replacement and still
 	// revokes this session; a fresh login proves the durable replacement.
 	if response := e2ePutJSON(t, client, proc.BaseURL, "/api/me/password", passwordChangeBody(loginFixturePassword, loginFixturePassword)); response.StatusCode != http.StatusNoContent {
