@@ -151,6 +151,10 @@ const (
 // a stage only exists inside the one it belongs to. The atomicity tests
 // iterate them, so a step added to either transaction without a stage here
 // simply goes untested -- keep each list beside its transaction.
+//
+// A redemption that wraps its mutation in RevokingEveryCredential reaches
+// two further boundaries inside this same transaction; they are declared
+// with that wrapper, in revocation.go, and iterated by its own test.
 var (
 	issueActionStages  = []actionStage{actionStageAfterSupersede, actionStageAfterInsert}
 	redeemActionStages = []actionStage{actionStageAfterConsume, actionStageAfterMutation}

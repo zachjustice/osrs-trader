@@ -328,3 +328,41 @@ func newSessionID() (string, error) {
 	}
 	return id.String(), nil
 }
+
+// -- the Browser-session credential family ----------------------------------
+
+// browserSessionFamily is browser_sessions' entry in revocation.go's
+// credential-family registry: the one concrete family an Account lifecycle
+// change closes in this build.
+//
+// It sits here rather than in revocation.go because this file owns every
+// statement against browser_sessions, and the registry's whole point is that
+// a family's SQL stays with its table while lifecycle code names neither.
+type browserSessionFamily struct{}
+
+func (browserSessionFamily) family() CredentialFamily { return FamilyBrowserSession }
+
+// revokeAll tombstones every one of userID's untombstoned Browser sessions
+// as of nowMs -- including the one the caller is using, which is the
+// requirement rather than an accident: a password that just changed must not
+// leave the browser that changed it authenticated under the old credential.
+//
+// Two predicates are deliberately absent. There is no expiry comparison: a
+// revocation must not decide a credential is already dead by comparing two
+// clocks, and an unrevoked row that merely looks expired is still one
+// Commit's idle-timeout refresh would push forward. And there is no
+// token-hash exclusion, because there is no session this spares.
+//
+// Sessions with no owner are left alone. A pre-auth row belongs to nobody
+// yet, so it is not one of this Account's credentials; login rotates it away
+// on its own.
+func (browserSessionFamily) revokeAll(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int64) error {
+	if _, err := conn.ExecContext(ctx, `UPDATE browser_sessions
+		SET revoked_at_ms = ?
+		WHERE user_id = ? AND revoked_at_ms IS NULL`,
+		nowMs, string(userID),
+	); err != nil {
+		return fmt.Errorf("journal: revoke account browser sessions: %w", err)
+	}
+	return nil
+}

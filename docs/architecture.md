@@ -113,6 +113,26 @@ and revocation carry no column of their own: both collapse `expires_at_ms`
 (never later than it already was), which leaves `consumed_at_ms` meaning
 exactly one thing, that a bearer redeemed it.
 
+Credential-family revocation (issue #72) is the third such invariant, and it
+generalizes the second. Every Account lifecycle change that moves a credential
+or an identity -- a password reset, a password change, a confirmed email
+change -- must also end every access path established under the old one, in
+the same transaction, or there is an instant at which the new password is live
+and an old session still is. `internal/journal` names the families a change
+closes in one ordered registry (`credentialFamilyRevokers` in
+`revocation.go`); each revoker writes on the connection whose transaction the
+redemption already opened, so partial revocation is not representable.
+Lifecycle code never names a family: it wraps the change it authorizes in
+`RevokingEveryCredential`, and the registry fans the revocation out. Browser
+sessions are the one concrete family today -- every unrevoked row for that
+Account is tombstoned, including the caller's -- and the Plugin refresh
+families of step 05 join by adding an entry beside their own table's SQL.
+Outstanding Account actions are swept in the same transaction, of every
+purpose rather than only the one that initiated the change, and the success
+security event is written there too, so a revoker that fails rolls back the
+credential change, the token consumption, the other families' revocations,
+and the event together.
+
 `internal/tradelog/flipcopilot` reads and parses the Flip Copilot plugin's
 own offer-history files and hands the resulting records to a caller-supplied
 repository -- it has no SQL and no database handle of its own. CLI commands
