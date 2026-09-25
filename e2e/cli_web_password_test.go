@@ -21,6 +21,27 @@ func passwordChangeBody(current, replacement string) []byte {
 	return body
 }
 
+// e2eLoginUser is the subset of auth.go's userJSON these tests need to pin
+// that a password change did not also flip status or email_verified.
+type e2eLoginUser struct {
+	Status        string `json:"status"`
+	EmailVerified bool   `json:"email_verified"`
+}
+
+// decodeLoginUser reads and closes resp, which must be a 200 from
+// /api/auth/login, and returns its embedded user object.
+func decodeLoginUser(t *testing.T, resp *http.Response) e2eLoginUser {
+	t.Helper()
+	defer resp.Body.Close()
+	var body struct {
+		User e2eLoginUser `json:"user"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode login response: %v", err)
+	}
+	return body.User
+}
+
 // assertProcessLogsNoSecrets checks the compiled flip web process's own
 // stdout/stderr, not just an HTTP response body: a regression that logs a
 // submitted password would still pass a response-body-only check.
@@ -106,10 +127,14 @@ func TestWebPasswordChangeRevokesSessionsExpiresCookieAndSurvivesRestart(t *test
 	assertProcessLogsNoSecrets(t, first, loginFixturePassword, replacement)
 
 	proc = w.StartWeb(t, nil)
-	if response := e2eLoginClient(t, independentWebClient(t), proc.BaseURL, passwordActiveEmail, replacement); response.StatusCode != http.StatusOK {
-		t.Errorf("replacement password after restart = %d, want 200: %s", response.StatusCode, readAndClose(t, response))
-	} else {
-		readAndClose(t, response)
+	response := e2eLoginClient(t, independentWebClient(t), proc.BaseURL, passwordActiveEmail, replacement)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("replacement password after restart = %d, want 200: %s", response.StatusCode, readAndClose(t, response))
+	}
+	// A password change must not, as a side effect, alter the Account's
+	// status or verification: both must still read exactly as seeded.
+	if user := decodeLoginUser(t, response); user.Status != "active" || !user.EmailVerified {
+		t.Errorf("replacement login user = %+v, want status=active email_verified=true", user)
 	}
 }
 
@@ -124,10 +149,37 @@ func TestWebPendingAccountCanChangePassword(t *testing.T) {
 	} else {
 		readAndClose(t, response)
 	}
-	if response := e2ePutJSON(t, client, proc.BaseURL, "/api/me/password", passwordChangeBody(loginFixturePassword, "pending replacement password")); response.StatusCode != http.StatusNoContent {
+	const replacement = "pending replacement password"
+	if response := e2ePutJSON(t, client, proc.BaseURL, "/api/me/password", passwordChangeBody(loginFixturePassword, replacement)); response.StatusCode != http.StatusNoContent {
 		t.Errorf("pending password change = %d, want 204: %s", response.StatusCode, readAndClose(t, response))
 	} else {
 		readAndClose(t, response)
+	}
+
+	// The change must have revoked the session the change was made under,
+	// exactly like the active-Account case does.
+	if response, err := client.Get(proc.BaseURL + "/api/me"); err != nil {
+		t.Fatal(err)
+	} else if body := readAndClose(t, response); response.StatusCode != http.StatusUnauthorized {
+		t.Errorf("pending caller session after password change = %d, want 401: %s", response.StatusCode, body)
+	}
+
+	// Logging in with the replacement must reach the SAME still-pending,
+	// still-unverified Account -- a password change is not a side channel
+	// for activation or verification.
+	loginClient := independentWebClient(t)
+	response := e2eLoginClient(t, loginClient, proc.BaseURL, passwordPendingEmail, replacement)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("replacement login = %d, want 200: %s", response.StatusCode, readAndClose(t, response))
+	}
+	if user := decodeLoginUser(t, response); user.Status != "pending" || user.EmailVerified {
+		t.Errorf("replacement login user = %+v, want status=pending email_verified=false", user)
+	}
+
+	// And the Account must still be denied a verified-only route.
+	offersResp, offersBody := e2eGetJSON(t, loginClient, proc.BaseURL, "/api/offers")
+	if offersResp.StatusCode != http.StatusForbidden || !contains(offersBody, `"code":"email_verification_required"`) {
+		t.Errorf("pending GET /api/offers after password change = %d %s, want 403 email_verification_required", offersResp.StatusCode, offersBody)
 	}
 }
 
