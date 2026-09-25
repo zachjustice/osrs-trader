@@ -519,6 +519,16 @@ func (ConsumeOnly) apply(context.Context, *sql.Conn, Action, int64) error { retu
 // write touches. The address check is what stops a link issued for an old
 // address from verifying a new one: the token proves control of the address
 // it was mailed to, and nothing else.
+//
+// The activation also appends its EventTypeAccountVerified success event on
+// the redemption's own connection, which is what makes issue #5's step-04
+// contract -- consume the action, set email_verified_at_ms, activate, touch
+// the Account timestamp, "and record the success event" -- one transaction
+// rather than five things a caller must remember to do together. The event
+// is hardcoded rather than a field, unlike RevokingEveryCredential's: that
+// type wraps mutations whose events differ, while this mutation is one
+// transition with exactly one classification, and a caller able to choose it
+// could only choose wrong.
 type ActivateVerifiedAccount struct{}
 
 func (ActivateVerifiedAccount) authorizedBy(purpose auth.ActionPurpose) bool {
@@ -538,7 +548,14 @@ func (ActivateVerifiedAccount) apply(ctx context.Context, conn *sql.Conn, action
 	if err != nil {
 		return fmt.Errorf("journal: activate verified account: %w", err)
 	}
-	return requireOneRow(result, "journal: activate verified account")
+	if err := requireOneRow(result, "journal: activate verified account"); err != nil {
+		return err
+	}
+	return recordRegistrationEvent(ctx, conn, EventTypeAccountVerified,
+		action.UserID, nowMs, registrationMetadata{
+			Source: SourceVerification,
+			Status: string(auth.StatusActive),
+		})
 }
 
 // ReplacePasswordHash is what a reset_password token authorizes: the

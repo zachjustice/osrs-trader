@@ -55,19 +55,36 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
-// EventTypeAccountRegistered and EventTypeAccountVerificationRequested are
-// the allowlisted security_events.event_type values a registration writes.
+// EventTypeAccountRegistered, EventTypeAccountVerificationRequested and
+// EventTypeAccountVerified are the allowlisted security_events.event_type
+// values the address-claiming routes write: issue #5's "registration
+// creation" and "verification request/redemption".
 //
 // They are NOT LifecycleEventTypes and do not go through
 // recordLifecycleEvent: that writer is for the transitions that close every
 // existing credential, and records which families they closed (see
-// revocation.go). Registration closes nothing -- it creates an Account, or
-// re-sends a verification to one that already exists -- so it records its own
-// event with its own metadata rather than claiming an empty revocation.
+// revocation.go). None of these closes anything -- they create an Account,
+// re-send a verification to one that already exists, or activate one whose
+// bearer proved control of its address -- so they record their own event with
+// their own metadata rather than claiming an empty revocation.
+//
+// EventTypeAccountVerified is written by ActivateVerifiedAccount (actions.go)
+// rather than by anything in this file, because the redemption's mutation is
+// where the transaction that activates the Account already is. It is declared
+// here so the allowlist below stays one readable list.
 const (
 	EventTypeAccountRegistered            = "account.registered"
 	EventTypeAccountVerificationRequested = "account.verification_requested"
+	EventTypeAccountVerified              = "account.verified"
 )
+
+// registrationEventTypes is the closed set recordRegistrationEvent accepts,
+// exactly as lifecycleEventTypes is for recordLifecycleEvent.
+var registrationEventTypes = map[string]bool{
+	EventTypeAccountRegistered:            true,
+	EventTypeAccountVerificationRequested: true,
+	EventTypeAccountVerified:              true,
+}
 
 // registrationSource is the allowlisted origin recorded in a registration
 // event's metadata: which endpoint asked, never who or from where.
@@ -86,6 +103,8 @@ const (
 	// SourceVerificationRequest is the standalone resend,
 	// POST /api/auth/email/verification.
 	SourceVerificationRequest registrationSource = "verification_request"
+	// SourceVerification is the redemption, POST /api/auth/email/verify.
+	SourceVerification registrationSource = "verification"
 )
 
 // registrationMetadata IS the allowlist for a registration event's
@@ -98,8 +117,10 @@ const (
 // the address is reachable from there without copying it into an audit row.
 type registrationMetadata struct {
 	Source registrationSource `json:"source"`
-	// Role and Status describe the Account a creation event created. They are
-	// omitted from a verification-request event, which created nothing.
+	// Role and Status describe the Account state the event established: both
+	// for a creation event, and Status alone for the redemption that turns a
+	// pending Account active. They are omitted from a verification-request
+	// event, which changed nothing about the Account.
 	Role   string `json:"role,omitempty"`
 	Status string `json:"status,omitempty"`
 }
@@ -443,7 +464,7 @@ func recordRegistrationEvent(
 	nowMs int64,
 	metadata registrationMetadata,
 ) error {
-	if eventType != EventTypeAccountRegistered && eventType != EventTypeAccountVerificationRequested {
+	if !registrationEventTypes[eventType] {
 		return fmt.Errorf("%w: %q", ErrUnknownLifecycleEvent, eventType)
 	}
 	encoded, err := json.Marshal(metadata)

@@ -423,6 +423,10 @@ type verifiedState struct {
 	verifiedAtMs *int64
 	liveActions  int
 	usedActions  int
+	// verifiedEvents is how many account.verified security events the
+	// activation appended. A refused redemption must leave it at zero, and a
+	// successful one must not have to be taken on trust.
+	verifiedEvents int
 }
 
 func readVerifiedState(t *testing.T, s *Server, emailKey string) verifiedState {
@@ -443,6 +447,11 @@ func readVerifiedState(t *testing.T, s *Server, emailKey string) verifiedState {
 	if err := db.QueryRow(`SELECT count(*) FROM account_actions
 		WHERE user_id = ? AND consumed_at_ms IS NOT NULL`, userID).Scan(&got.usedActions); err != nil {
 		t.Fatalf("count consumed actions: %v", err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM security_events
+		WHERE subject_user_id = ? AND event_type = ?`,
+		userID, journal.EventTypeAccountVerified).Scan(&got.verifiedEvents); err != nil {
+		t.Fatalf("count verification events: %v", err)
 	}
 	return got
 }
@@ -487,6 +496,12 @@ func TestVerifyEmailActivatesTheAccountItsLinkWasSentTo(t *testing.T) {
 	if stored.usedActions != 1 || stored.liveActions != 0 {
 		t.Errorf("actions after verifying = %d consumed / %d live, want 1 / 0",
 			stored.usedActions, stored.liveActions)
+	}
+	// The activation is auditable, like every other lifecycle transition: its
+	// success event is written in the same transaction as the status change.
+	if stored.verifiedEvents != 1 {
+		t.Errorf("wrote %d %s events, want exactly 1",
+			stored.verifiedEvents, journal.EventTypeAccountVerified)
 	}
 	if len(sink.Messages()) != sentByRegistration {
 		t.Errorf("the redemption sent %d messages, want the registration's %d: this route mails nothing",
@@ -728,22 +743,27 @@ func TestVerifyEmailRefusesEveryUnusableTokenIdentically(t *testing.T) {
 		verified bool
 		live     int
 		used     int
+		// events is how many account.verified events the Account accumulated:
+		// exactly one for the single genuine redemption below, and none for a
+		// refusal, whose rollback must take its event with it.
+		events int
 	}{
 		// Aged out and superseded: nothing to consume, nothing consumed.
-		{"verify-expired@example.com", "pending", false, 0, 0},
-		{"verify-superseded@example.com", "pending", false, 1, 0},
+		{"verify-expired@example.com", "pending", false, 0, 0, 0},
+		{"verify-superseded@example.com", "pending", false, 1, 0, 0},
 		// Redeemed once, and the replay changed nothing.
-		{"verify-consumed@example.com", "active", true, 0, 1},
+		{"verify-consumed@example.com", "active", true, 0, 1, 1},
 		// The two changed preconditions: the refusal rolled the consumption
 		// back, so each Account still holds a LIVE token it never burned.
-		{"verify-deactivated@example.com", "deactivated", false, 1, 0},
-		{"verify-elsewhere@example.com", "pending", false, 1, 0},
+		{"verify-deactivated@example.com", "deactivated", false, 1, 0, 0},
+		{"verify-elsewhere@example.com", "pending", false, 1, 0, 0},
 	} {
 		got := readVerifiedState(t, s, want.emailKey)
 		if got.status != want.status || (got.verifiedAtMs != nil) != want.verified ||
-			got.liveActions != want.live || got.usedActions != want.used {
-			t.Errorf("%s = %+v, want status %q verified %v, %d live / %d consumed actions",
-				want.emailKey, got, want.status, want.verified, want.live, want.used)
+			got.liveActions != want.live || got.usedActions != want.used ||
+			got.verifiedEvents != want.events {
+			t.Errorf("%s = %+v, want status %q verified %v, %d live / %d consumed actions, %d events",
+				want.emailKey, got, want.status, want.verified, want.live, want.used, want.events)
 		}
 	}
 }

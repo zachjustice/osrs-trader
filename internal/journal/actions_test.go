@@ -825,6 +825,45 @@ func TestRedeemActivatesAPendingAccountWithItsVerification(t *testing.T) {
 	if verifiedAtMs != 1_500 || updatedAtMs != 1_500 {
 		t.Errorf("(email_verified_at_ms, updated_at_ms) = (%d, %d), want both 1500", verifiedAtMs, updatedAtMs)
 	}
+
+	// ...and the same transaction recorded that it happened. Issue #5's
+	// step-04 contract asks the verification transaction to mark the action
+	// consumed, set email_verified_at_ms, activate, touch the Account
+	// timestamp "and record the success event"; a transition that changed an
+	// Account's status while writing nothing to the audit trail would satisfy
+	// four fifths of that and look exactly like success.
+	var eventType, actor, subject, outcome, metadata string
+	var occurredAtMs int64
+	if err := j.db.QueryRow(
+		`SELECT event_type, COALESCE(actor_user_id, ''), COALESCE(subject_user_id, ''),
+			outcome, occurred_at_ms, metadata_json FROM security_events`,
+	).Scan(&eventType, &actor, &subject, &outcome, &occurredAtMs, &metadata); err != nil {
+		t.Fatalf("read the verification security event: %v", err)
+	}
+	if eventType != EventTypeAccountVerified {
+		t.Errorf("event_type = %q, want %q", eventType, EventTypeAccountVerified)
+	}
+	if actor != "u1" || subject != "u1" {
+		t.Errorf("(actor_user_id, subject_user_id) = (%q, %q), want the verifying Account", actor, subject)
+	}
+	if outcome != OutcomeSuccess {
+		t.Errorf("outcome = %q, want %q", outcome, OutcomeSuccess)
+	}
+	if occurredAtMs != 1_500 {
+		t.Errorf("occurred_at_ms = %d, want the redemption instant 1500", occurredAtMs)
+	}
+	if !strings.Contains(metadata, `"status":"active"`) {
+		t.Errorf("metadata %q does not record the status the redemption established", metadata)
+	}
+	// The same allowlist every other event writer keeps: no address, no token.
+	for _, leaked := range []string{"Verify@example.com", "verify@example.com", string(issued.Token)} {
+		if strings.Contains(metadata, leaked) {
+			t.Errorf("event metadata %q carries %q", metadata, leaked)
+		}
+	}
+	if n := countEventsOfType(t, j, EventTypeAccountVerified); n != 1 {
+		t.Errorf("wrote %d %s events, want exactly 1", n, EventTypeAccountVerified)
+	}
 }
 
 // TestRedeemRollsBackConsumptionWhenTheAccountIsNoLongerEligible is the
@@ -1278,6 +1317,13 @@ func TestRedeemRollsBackFromEveryStage(t *testing.T) {
 			}
 			if status != "pending" || verifiedAtMs.Valid {
 				t.Errorf("account = (%s, %v), want the untouched pending and unverified state", status, verifiedAtMs)
+			}
+			// "No success event stands alone" (issue #5): the activation's
+			// event is written on this same transaction, so a rollback must
+			// take it with the activation rather than leaving an audit trail
+			// claiming an Account was verified when it was not.
+			if n := countEventsOfType(t, j, EventTypeAccountVerified); n != 0 {
+				t.Errorf("a failed Redeem left %d %s events behind", n, EventTypeAccountVerified)
 			}
 
 			actionStageHook = nil
