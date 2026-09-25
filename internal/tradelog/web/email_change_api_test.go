@@ -762,8 +762,9 @@ func requestChangeForForeign(t *testing.T, s *Server, sink *mail.Sink) string {
 }
 
 // issueDirect mints an action through the journal repository, for the cases
-// no HTTP route can produce (a reset_password token, which belongs to a
-// feature that has not landed).
+// no HTTP route can produce (a verify_email token, whose feature has not
+// landed) and for wrong-purpose fixtures other tests build directly rather
+// than through a second feature's request endpoint.
 func issueDirect(t *testing.T, s *Server, userID auth.UserID, purpose auth.ActionPurpose, target *auth.NormalizedEmail) string {
 	t.Helper()
 	j, err := journal.Open(s.journalPath)

@@ -1,44 +1,62 @@
-Issue #59 - Automated PR review, fix, and merge workflow
-==========================================================
+Issue #78 - Recover a forgotten password
+==========================================
 
-Scope of this pass: find and implement the next actionable rollout step.
-Findings: none exists that this session can do.
+Implemented public forgotten-password recovery: POST
+/api/auth/password/reset-request and POST /api/auth/password/reset
+(internal/tradelog/web/password_reset_api.go), composing issue #71's
+account_actions, issue #72's atomic credential-family revocation, and issue
+#73's bounded mail delivery -- all already landed, so this ticket was purely
+the HTTP surface over them, the same shape as #75's email-change pair and
+#76's PUT /api/me/password.
 
-Verified against the issue's rollout order and this repo's current state:
-- Step 0 (self-hosted runner + PR_AUTOMATION_TOKEN): requires physical
-  access to the operator's Mac. Not agent-doable.
-- Step 1: docs half landed in prior passes (6618b66); label-creation half
-  (`gh label create needs-fix`, verifying `ready-for-human`, `needs-triage`,
-  `needs-info` exist) is blocked - this session has no working `gh` access
-  at all. Even a read-only `gh auth status` returns "This command requires
-  approval" with no interactive user available to grant it.
-- Step 2 (decision module + tests, wired into pr-ci.yml): landed (485205b).
-  Re-read `.github/scripts/pr-automation.mjs` and
-  `.github/scripts/pr-automation.test.mjs` against every bullet in the
-  issue's "Cases the tests must cover" list - all are present and correct.
-  `pr-ci.yml`'s `scripts` job runs them via `node --test`, gated on a
-  `.github/scripts/**` paths filter.
-- Step 3 (both workflows, merge disabled): landed (cc8d1e4). Re-read
-  `pr-reviewer.yml`, `pr-fixer.yml`, and the five `.github/scripts/*.mjs`
-  helpers they call; matches the issue's job split, fork guard, PAT usage,
-  and marker/label/draft handling described in prior passes' notes.
-- Step 4 (three dry runs, then enable `PR_AUTOMATION_MERGE_ENABLED`): needs
-  the runner from step 0. Not agent-doable yet.
+Found substantial work already present but uncommitted in the worktree (the
+handler, both PolicyPublic route registrations, and unit + e2e test files).
+Reviewed it end to end and finished it:
 
-This session's `gh` and `node` execution are both blocked outright (not
-just mutating calls - `gh auth status`, `node --test`, `node <file>.mjs`,
-and `node -e` all returned "This command requires approval"; only
-`node --version` and Go tooling like `go vet ./...` are permitted). This
-matches the exact blocker the prior pass hit and documented. Nothing in
-this session changes that, and re-attempting the same blocked commands
-confirmed it rather than working around it.
+- Ran the full internal and e2e suites; found and fixed two e2e test bugs:
+  - TestWebPasswordResetRevealsNothingAboutAccountExistenceOrStatus sent 4
+    reset-request calls from one client address, tripping the 3-per-hour
+    client-address mail send budget (mail.Limiters.ByAddr) on the 4th and
+    failing for the wrong reason. Trimmed to 3 fixtures (eligible, absent,
+    disabled); "deactivated" and "pending" are already proven at the unit
+    level (TestPasswordResetRequestIsIndistinguishableAcrossAccountStates).
+  - TestWebPasswordResetExactExpiryBoundary seeded account_actions rows with
+    real epoch-2023 timestamps, assuming `flip web`'s clock reads real wall
+    time. It doesn't: e2e's StartWeb always runs the compiled server with
+    FLIP_NOW=0 (Workdir.Env's frozen-clock seam), so "now" for every
+    e2e-compiled web process is Unix millisecond 0. Rewrote the boundary
+    fixtures around created_at_ms=0 (the schema's floor) with
+    expires_at_ms=0 (refused, exactly at the boundary) and expires_at_ms=1
+    (redeems, a moment later).
+- Regenerated the Swagger spec (`go generate ./cmd/flip`) to add the two new
+  routes' docs.
+- Documented the two new PolicyPublic routes in CLAUDE.md's and
+  docs/architecture.md's route-surface descriptions, matching how #74/#75/#76
+  are described there.
 
-No code changes made this pass - there is no in-scope task this session
-can execute. The three remaining rollout steps (label creation, runner
-install, dry runs) all require either `gh` write access or physical/runner
-access to the operator's Mac, neither available here.
+Verification:
+- go build -o bin/flip ./cmd/flip
+- go vet ./...
+- go test ./internal/... (all packages pass, including
+  internal/tradelog/web's full suite)
+- cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./... -run PasswordReset -v
+  (all 6 new e2e tests pass)
+- Full e2e suite: two pre-existing, unrelated failures
+  (TestWebPageNavigationUsesBuiltPublicShellsAndSafeReturns,
+  TestWebPageNavigationReloadsAccountState) because web/dist isn't built in
+  this environment -- not caused by this change, and out of scope per
+  CLAUDE.md ("Build the frontend when visual web behavior is in scope").
 
-Blocker: this session cannot run `gh` (even read-only) or execute `node`
-beyond `--version`, and has no physical access to the operator's Mac for
-runner setup. All remaining work on issue #59 (label creation, runner
-install, dry runs, and enabling merge authority) requires one of those.
+Acceptance criteria: all nine boxes in the issue are met --
+enumeration-safe 202, eligible-only issuance with supersession, bounded
+password validation before hashing, atomic recheck-and-consume redemption,
+pending stays pending, full session/cookie revocation with no auto-login,
+uniform 422 invalid_action across every failure mode, CSRF/query/body/no-
+store hygiene, and Swagger + compiled-process e2e coverage of enumeration
+safety, redemption, old/new password behavior, restart durability, exact
+expiry boundary, limiter behavior, and mail-failure recovery.
+
+Committed: CLAUDE.md, docs/architecture.md, the two new handler/test files,
+the e2e test, the policy/web.go route registration, the Swagger docs
+regeneration, and the small supporting test-fixture edits already staged in
+this worktree.

@@ -197,18 +197,24 @@ a durable, cookie-backed Browser session over `browser_sessions`
 (`policy.go`) now serves `GET /api/tax-config`, `GET /api/auth/csrf`,
 `POST /api/auth/login`, `GET /api/me`, `POST /api/auth/logout`,
 `GET /api/sessions`, `DELETE /api/sessions/{id}`, `PUT /api/me/profile`,
-`POST /api/me/email`, `PUT /api/me/password`, and the public
-`POST /api/auth/email/change-confirm`. Issue #30 (T3) added the session
-routes on the same Principal and durable-session lifecycle: pending Accounts
-may inspect only their active session metadata and revoke one by opaque id,
-with owner scoping inside `internal/journal`. Issue #74, issue #75, and
-issue #76 added the profile, email-change, and password self-service routes
-the same way: `PUT /api/me/profile` and `PUT /api/me/password` require only
-`PolicyBrowser`, so a pending Account may already change its own display
-name or password before completing email verification, while
-`POST /api/me/email` also requires only `PolicyBrowser` and its
-confirmation, `POST /api/auth/email/change-confirm`, is `PolicyPublic`
-since the redeemed token, not a session, names the Account. Each
+`POST /api/me/email`, `PUT /api/me/password`, the public
+`POST /api/auth/email/change-confirm`, and the public
+`POST /api/auth/password/reset-request`/`POST /api/auth/password/reset`.
+Issue #30 (T3) added the session routes on the same Principal and
+durable-session lifecycle: pending Accounts may inspect only their active
+session metadata and revoke one by opaque id, with owner scoping inside
+`internal/journal`. Issue #74, issue #75, and issue #76 added the profile,
+email-change, and password self-service routes the same way: `PUT
+/api/me/profile` and `PUT /api/me/password` require only `PolicyBrowser`,
+so a pending Account may already change its own display name or password
+before completing email verification, while `POST /api/me/email` also
+requires only `PolicyBrowser` and its confirmation,
+`POST /api/auth/email/change-confirm`, is `PolicyPublic` since the redeemed
+token, not a session, names the Account. Issue #78's forgotten-password
+recovery is `PolicyPublic` for the same reason on both routes: a caller who
+forgot their password is not signed in, and the token redeemed by
+`POST /api/auth/password/reset`, not a session, names the Account it acts
+on. Each
 registered route carries an explicit `RoutePolicy` (`Public`, `Browser`,
 `BrowserPage`, `VerifiedBrowser`, `VerifiedBrowserPage`,
 `VerifiedBrowserDeferred`, `Plugin`, `Admin`, `AdminPage`,
