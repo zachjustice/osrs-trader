@@ -80,7 +80,8 @@ It serves `GET /api/tax-config`, `GET /api/auth/csrf`,
 `POST /api/auth/login`, `GET /api/me`, `POST /api/auth/logout`,
 `GET /api/sessions`, `DELETE /api/sessions/{id}`, `PUT /api/me/profile`,
 `POST /api/me/email`, `PUT /api/me/password`, the public
-`POST /api/auth/register`, `POST /api/auth/email/change-confirm`,
+`POST /api/auth/register`, `POST /api/auth/email/verification`,
+`POST /api/auth/email/change-confirm`,
 `POST /api/auth/password/reset-request` and
 `POST /api/auth/password/reset`, and -- to a caller whose Account is
 active and email-verified -- the owned offer ledger issue #31 (T4)

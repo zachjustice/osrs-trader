@@ -18,7 +18,9 @@
 // (registration_api.go), which creates a pending Account and mails it the
 // single-use verification action that will activate it -- no session, and the
 // same generic 202 whether or not the submitted address is already
-// registered. Issue #33 also exposes only the explicit, data-free page
+// registered -- together with the public POST /api/auth/email/verification
+// (verification_api.go), the standalone resend of that same action, which
+// creates nothing and answers with the same generic 202 for every address. Issue #33 also exposes only the explicit, data-free page
 // shells and administrator-only Swagger routes registered in routes. The
 // remaining derived-history and Plugin handlers stay compiled, registered,
 // and directly tested through the raw s.Handler() (no policy layer) that this
@@ -457,6 +459,11 @@ func (s *Server) routes() {
 	// other public mutation: the handler infers no account identity from the
 	// request beyond the address it is asked to mail, and creates no session.
 	s.register("POST /api/auth/register", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleRegister))
+	// Issue #77's standalone resend (verification_api.go), public for the
+	// same reason and with the same CSRF requirement: it names an address
+	// rather than a caller, and the only thing it can produce is a message to
+	// the address a pending Account already holds.
+	s.register("POST /api/auth/email/verification", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleRequestVerification))
 	s.register("POST /api/auth/logout", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleLogout))
 	s.register("GET /api/me", PolicyBrowser, s.handleMe)
 	s.register("PUT /api/me/profile", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleUpdateProfile))

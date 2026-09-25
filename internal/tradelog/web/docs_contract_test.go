@@ -202,6 +202,42 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 			registerRequiredNames, wantRegisterProperties)
 	}
 
+	// The standalone verification resend (issue #77): one member, required,
+	// and the same documented 503 -- a generated client must not treat the
+	// no-transport state as an unexpected failure here either.
+	verificationPath, ok := paths["/api/auth/email/verification"].(map[string]any)
+	if !ok || verificationPath["post"] == nil {
+		t.Fatal("swagger paths are missing POST /api/auth/email/verification")
+	}
+	verificationResponses := verificationPath["post"].(map[string]any)["responses"].(map[string]any)
+	for _, status := range []string{"202", "422", "429", "503"} {
+		if _, ok := verificationResponses[status]; !ok {
+			t.Errorf("POST /api/auth/email/verification does not document its %s response", status)
+		}
+	}
+	verificationSchema, ok := definitions["web.requestVerificationRequest"].(map[string]any)
+	if !ok {
+		t.Fatal("swagger definitions are missing web.requestVerificationRequest")
+	}
+	verificationProperties := verificationSchema["properties"].(map[string]any)
+	if _, ok := verificationProperties["email"]; !ok {
+		t.Error("requestVerificationRequest is missing email")
+	}
+	if len(verificationProperties) != 1 {
+		t.Errorf("requestVerificationRequest has %d properties, want exactly 1 (email); the route accepts nothing else",
+			len(verificationProperties))
+	}
+	verificationRequired, _ := verificationSchema["required"].([]any)
+	verificationRequiredNames := make([]string, 0, len(verificationRequired))
+	for _, name := range verificationRequired {
+		text, _ := name.(string)
+		verificationRequiredNames = append(verificationRequiredNames, text)
+	}
+	if !slices.Equal(verificationRequiredNames, []string{"email"}) {
+		t.Errorf("requestVerificationRequest required fields = %v, want exactly [email]; add `binding:\"required\"` to the DTO and regenerate with go generate ./cmd/flip",
+			verificationRequiredNames)
+	}
+
 	// The owned Offer ledger (issue #31): its three operations, the exact
 	// Offer wire type, and the separately documented CSRF header on the one
 	// mutation.

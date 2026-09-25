@@ -1,8 +1,9 @@
 package journal
 
-// registration.go is the journal half of issue #77's POST /api/auth/register:
-// one call that turns a prepared registration into whatever the current state
-// of the submitted address makes it, and commits all of it or none of it.
+// registration.go is the journal half of issue #77's two address-claiming
+// routes -- POST /api/auth/register and POST /api/auth/email/verification --
+// each one call that turns a submitted address into whatever the current
+// state of that address makes it, and commits all of it or none of it.
 //
 // It is a single named operation rather than a lookup the handler branches on
 // because the branch IS the security property. "Is this address already
@@ -31,6 +32,14 @@ package journal
 //     written and nothing is sent. A stranger who guessed a registered
 //     address gets an Account they cannot touch and a response identical to
 //     everyone else's.
+//
+// RequestVerification is the standalone resend, and is deliberately the SAME
+// two latter outcomes reached the same way: somebody who never received the
+// first message, or whose link expired, submits only an address, and a
+// pending Account holding it is issued a fresh action while every other state
+// of that address -- including one nobody holds at all -- writes nothing. It
+// has no creating branch, because an address nobody registered is not a
+// registration.
 
 import (
 	"context"
@@ -38,6 +47,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -73,6 +83,9 @@ type registrationSource string
 const (
 	// SourceRegistration is a first registration or a registration retry.
 	SourceRegistration registrationSource = "registration"
+	// SourceVerificationRequest is the standalone resend,
+	// POST /api/auth/email/verification.
+	SourceVerificationRequest registrationSource = "verification_request"
 )
 
 // registrationMetadata IS the allowlist for a registration event's
@@ -105,8 +118,9 @@ const (
 	// address and was issued a fresh verification action; nothing about that
 	// Account changed.
 	RegistrationResent
-	// RegistrationIgnored means an Account that is not pending holds the
-	// address. Nothing was written.
+	// RegistrationIgnored means the address is one no pending Account holds
+	// -- an active, deactivated, or disabled Account's, or, for
+	// RequestVerification, nobody's at all. Nothing was written.
 	RegistrationIgnored
 )
 
@@ -123,9 +137,9 @@ func (o RegistrationOutcome) String() string {
 	}
 }
 
-// Registration is everything a committed registration attempt discloses to
-// the process that made it -- which is deliberately only what composing the
-// outgoing message needs.
+// Registration is everything a committed registration or verification-request
+// attempt discloses to the process that made it -- which is deliberately only
+// what composing the outgoing message needs.
 //
 // Verification and Address are set together, exactly on the two outcomes that
 // issued an action, and are the only path a plaintext token takes out of this
@@ -135,7 +149,8 @@ func (o RegistrationOutcome) String() string {
 type Registration struct {
 	Outcome RegistrationOutcome
 	// Verification is the freshly issued verify_email action, present exactly
-	// when Outcome is RegistrationCreated or RegistrationResent.
+	// when Outcome is RegistrationCreated or RegistrationResent, and nil when
+	// it is RegistrationIgnored.
 	Verification *IssuedAction
 	// Address is the display form of the address the verification must be
 	// sent to: the AUTHORITATIVE address of the Account the action belongs
@@ -208,28 +223,108 @@ func registerOnConn(ctx context.Context, conn *sql.Conn, write accounts.Registra
 		return Registration{Outcome: RegistrationIgnored}, nil
 	}
 
-	// A pending Account keeps everything it already has. The only write is
-	// the new action -- which supersedes its older verifications -- and the
-	// event recording that a verification was requested. In particular the
-	// prepared hash, display name, and minted id are all discarded here:
-	// somebody who does not control the mailbox must not be able to change
-	// the credential of an Account that address belongs to.
-	//
-	// The target is the STORED address, not the submitted one. They share a
-	// lookup key by definition, so the identity is the same; using the stored
-	// display form means a retry cannot re-case or re-spell the address a
-	// verification is mailed to.
-	issued, err := issueVerification(ctx, conn, auth.UserID(existingID),
-		auth.NormalizedEmail{Display: existingEmail, Key: write.Email.Key}, write.NowMS)
+	// A pending Account keeps everything it already has: the prepared hash,
+	// display name, and minted id are all discarded here, because somebody
+	// who does not control the mailbox must not be able to change the
+	// credential of an Account that address belongs to.
+	return resendVerification(ctx, conn, auth.UserID(existingID),
+		auth.NormalizedEmail{Display: existingEmail, Key: write.Email.Key},
+		write.NowMS, SourceRegistration)
+}
+
+// RequestVerification commits one standalone resend for emailKey -- issue
+// #77's POST /api/auth/email/verification -- and is the two non-creating
+// outcomes of Register, reached for the same reason and through the same
+// write.
+//
+// emailKey is auth.NormalizedEmail.Key: the caller has already applied the
+// shared address policy, and passing the lookup key alone makes it impossible
+// for a submitted display spelling to reach storage. Nothing about the
+// Account is read back out except the authoritative address the message must
+// go to.
+//
+// Like Register it decides inside the transaction, and for the same reason:
+// "is this address one a pending Account holds?" is exactly the question the
+// response must not answer, so the caller is told only whether a message
+// follows. An address nobody holds and an address an active, deactivated, or
+// disabled Account holds are one branch, not four.
+//
+// BEGIN IMMEDIATE is what keeps that answer from being stale. Taking the
+// write lock before `users` is read means a registration committing
+// concurrently is either wholly visible here -- in which case this request
+// resends for it -- or wholly absent, never half-created.
+func (a *Accounts) RequestVerification(ctx context.Context, emailKey string, nowMS int64) (Registration, error) {
+	if strings.TrimSpace(emailKey) == "" {
+		return Registration{}, ErrRegistrationIncomplete
+	}
+	if nowMS < 0 {
+		return Registration{}, ErrActionTimeOutOfRange
+	}
+
+	var result Registration
+	if err := withImmediateTx(ctx, a.db, func(ctx context.Context, conn *sql.Conn) error {
+		var err error
+		result, err = requestVerificationOnConn(ctx, conn, emailKey, nowMS)
+		return err
+	}); err != nil {
+		return Registration{}, err
+	}
+	return result, nil
+}
+
+func requestVerificationOnConn(ctx context.Context, conn *sql.Conn, emailKey string, nowMS int64) (Registration, error) {
+	var existingID, existingEmail, existingStatus string
+	err := conn.QueryRowContext(ctx,
+		`SELECT user_id, email, status FROM users WHERE email_key = ?`, emailKey,
+	).Scan(&existingID, &existingEmail, &existingStatus)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// Nobody holds this address. Unlike Register there is nothing to
+		// create: a verification proves control of an address an Account
+		// already claimed, and there is no Account.
+		return Registration{Outcome: RegistrationIgnored}, nil
+	case err != nil:
+		return Registration{}, fmt.Errorf("journal: look up verification address: %w", err)
+	}
+	if existingStatus != string(auth.StatusPending) {
+		// Active, deactivated, and disabled again end here having changed
+		// nothing, and are indistinguishable from the absent address above --
+		// including for the administrator `flip accounts bootstrap` created,
+		// which reaches these branches with no privilege of any kind.
+		return Registration{Outcome: RegistrationIgnored}, nil
+	}
+	return resendVerification(ctx, conn, auth.UserID(existingID),
+		auth.NormalizedEmail{Display: existingEmail, Key: emailKey}, nowMS, SourceVerificationRequest)
+}
+
+// resendVerification issues a fresh verification for an existing pending
+// Account on the caller's open transaction, and is the one write both routes
+// share. Nothing about the Account changes: the only rows are the new action
+// -- which supersedes that Account's older verifications -- and the event
+// recording which endpoint asked.
+//
+// target is the Account's STORED address, never one echoed from the request.
+// They share a lookup key by definition, so the identity is the same; using
+// the stored display form means no resend can re-case or re-spell the address
+// a verification is mailed to.
+func resendVerification(
+	ctx context.Context,
+	conn *sql.Conn,
+	userID auth.UserID,
+	target auth.NormalizedEmail,
+	nowMS int64,
+	source registrationSource,
+) (Registration, error) {
+	issued, err := issueVerification(ctx, conn, userID, target, nowMS)
 	if err != nil {
 		return Registration{}, err
 	}
 	if err := recordRegistrationEvent(ctx, conn, EventTypeAccountVerificationRequested,
-		auth.UserID(existingID), write.NowMS, registrationMetadata{Source: SourceRegistration},
+		userID, nowMS, registrationMetadata{Source: source},
 	); err != nil {
 		return Registration{}, err
 	}
-	return Registration{Outcome: RegistrationResent, Verification: &issued, Address: existingEmail}, nil
+	return Registration{Outcome: RegistrationResent, Verification: &issued, Address: target.Display}, nil
 }
 
 // createAccount writes the four rows a first registration produces, on the

@@ -414,3 +414,184 @@ func TestRegisterTreatsThePendingAdministratorLikeAnyPendingAccount(t *testing.T
 		t.Errorf("role = %q, want admin: a registration must not demote", after.role)
 	}
 }
+
+// -- the standalone resend --------------------------------------------------
+
+// TestRequestVerificationResendsForAPendingAccountWithoutChangingIt is
+// criterion 3's verification-request half: a fresh 24-hour action that
+// supersedes the older one, and an Account nothing else touched.
+func TestRequestVerificationResendsForAPendingAccountWithoutChangingIt(t *testing.T) {
+	j := newTestJournal(t)
+	const now = int64(1_700_000_000_000)
+	write := registrationWrite(t, "Resend@Example.com", "Resend Person", now)
+	created, err := j.Accounts().Register(context.Background(), write)
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	before := readAccountState(t, j, string(write.UserID))
+
+	const later = now + 3_600_000
+	got, err := j.Accounts().RequestVerification(context.Background(), write.Email.Key, later)
+	if err != nil {
+		t.Fatalf("RequestVerification: %v", err)
+	}
+	if got.Outcome != RegistrationResent {
+		t.Fatalf("Outcome = %v, want resent", got.Outcome)
+	}
+	if got.Verification == nil {
+		t.Fatal("a resend issued no verification action")
+	}
+	if got.Verification.UserID != write.UserID {
+		t.Errorf("the fresh action belongs to %q, want the pending Account %q",
+			got.Verification.UserID, write.UserID)
+	}
+	if got.Verification.Purpose != auth.ActionVerifyEmail {
+		t.Errorf("purpose = %q, want %q", got.Verification.Purpose, auth.ActionVerifyEmail)
+	}
+	if got.Verification.ExpiresAtMs != later+day {
+		t.Errorf("expires_at_ms = %d, want a fresh 24 hours from %d", got.Verification.ExpiresAtMs, later)
+	}
+	// The address the message goes to is the stored one, read back out of the
+	// transaction rather than echoed from the key that was submitted.
+	if got.Address != before.email {
+		t.Errorf("Address = %q, want the stored authoritative address %q", got.Address, before.email)
+	}
+	if got.Verification.Target == nil || got.Verification.Target.Display != before.email {
+		t.Errorf("target = %+v, want the stored address %q", got.Verification.Target, before.email)
+	}
+
+	if after := readAccountState(t, j, string(write.UserID)); after != before {
+		t.Errorf("the resend changed the Account:\n got %+v\nwant %+v", after, before)
+	}
+
+	// The first link is dead and the second is live.
+	actions := j.AccountActions()
+	if _, err := actions.Redeem(context.Background(), auth.ActionVerifyEmail,
+		string(created.Verification.Token), later+1, ConsumeOnly{}); !errors.Is(err, ErrInvalidAction) {
+		t.Errorf("the superseded first token redeemed: %v", err)
+	}
+	if _, err := actions.Redeem(context.Background(), auth.ActionVerifyEmail,
+		string(got.Verification.Token), later+1, ConsumeOnly{}); err != nil {
+		t.Errorf("the fresh token did not redeem: %v", err)
+	}
+
+	// The resend is recorded as its own source, so an audit trail can tell
+	// which endpoint asked.
+	if n := countRegistrationRows(t, j, `SELECT count(*) FROM security_events
+		WHERE subject_user_id = ? AND event_type = ? AND metadata_json LIKE '%"verification_request"%'`,
+		string(write.UserID), EventTypeAccountVerificationRequested); n != 1 {
+		t.Errorf("verification_request events = %d, want 1", n)
+	}
+	if n := countRegistrationRows(t, j, `SELECT count(*) FROM security_events
+		WHERE subject_user_id = ? AND event_type = ?`,
+		string(write.UserID), EventTypeAccountRegistered); n != 1 {
+		t.Errorf("the resend disturbed the original registration event")
+	}
+}
+
+// TestRequestVerificationWritesNothingForAnyOtherAddress is criterion 3's
+// other half for this route: an address nobody holds and an address an
+// active, deactivated, or disabled Account holds are one outcome, and none of
+// them writes anything at all.
+func TestRequestVerificationWritesNothingForAnyOtherAddress(t *testing.T) {
+	for _, status := range []string{"active", "deactivated", "disabled"} {
+		t.Run(status, func(t *testing.T) {
+			j := newTestJournal(t)
+			const held = "held@example.com"
+			seedUser(t, j, "held-1", held, "Holder", status, "user", 1)
+			before := readAccountState(t, j, "held-1")
+
+			got, err := j.Accounts().RequestVerification(context.Background(), held, 2_000)
+			if err != nil {
+				t.Fatalf("RequestVerification: %v", err)
+			}
+			if got.Outcome != RegistrationIgnored {
+				t.Fatalf("Outcome = %v, want ignored", got.Outcome)
+			}
+			if got.Verification != nil || got.Address != "" {
+				t.Errorf("an ignored verification request disclosed %+v", got)
+			}
+			if after := readAccountState(t, j, "held-1"); after != before {
+				t.Errorf("the request changed the Account:\n got %+v\nwant %+v", after, before)
+			}
+			for _, q := range []string{
+				`SELECT count(*) FROM account_actions`,
+				`SELECT count(*) FROM security_events`,
+			} {
+				if n := countRegistrationRows(t, j, q); n != 0 {
+					t.Errorf("%s = %d, want 0: an ignored request wrote nothing", q, n)
+				}
+			}
+		})
+	}
+
+	t.Run("absent", func(t *testing.T) {
+		j := newTestJournal(t)
+		got, err := j.Accounts().RequestVerification(context.Background(), "nobody@example.com", 2_000)
+		if err != nil {
+			t.Fatalf("RequestVerification: %v", err)
+		}
+		if got.Outcome != RegistrationIgnored {
+			t.Fatalf("Outcome = %v, want ignored", got.Outcome)
+		}
+		if got.Verification != nil || got.Address != "" {
+			t.Errorf("an address nobody holds disclosed %+v", got)
+		}
+		// In particular no Account: a verification proves control of an
+		// address an Account already claimed, and there is none to claim it.
+		for _, q := range []string{
+			`SELECT count(*) FROM users`,
+			`SELECT count(*) FROM account_actions`,
+			`SELECT count(*) FROM security_events`,
+		} {
+			if n := countRegistrationRows(t, j, q); n != 0 {
+				t.Errorf("%s = %d, want 0: a verification request creates nothing", q, n)
+			}
+		}
+	})
+}
+
+// TestRequestVerificationTreatsThePendingAdministratorLikeAnyPendingAccount
+// is criterion 8's resend half: the bootstrap administrator reaches the same
+// branch as anybody else, with no privileged token and no bypass.
+func TestRequestVerificationTreatsThePendingAdministratorLikeAnyPendingAccount(t *testing.T) {
+	j := newTestJournal(t)
+	const adminEmail = "operator@example.com"
+	seedUser(t, j, "admin-1", adminEmail, "Operator", "pending", "admin", 1)
+	before := readAccountState(t, j, "admin-1")
+
+	got, err := j.Accounts().RequestVerification(context.Background(), adminEmail, 5_000)
+	if err != nil {
+		t.Fatalf("RequestVerification: %v", err)
+	}
+	if got.Outcome != RegistrationResent {
+		t.Fatalf("Outcome = %v, want resent", got.Outcome)
+	}
+	if got.Verification.UserID != "admin-1" {
+		t.Errorf("the action belongs to %q, want the administrator", got.Verification.UserID)
+	}
+	if got.Verification.ExpiresAtMs != 5_000+day {
+		t.Errorf("expires_at_ms = %d, want the same 24 hours everybody else gets", got.Verification.ExpiresAtMs)
+	}
+	after := readAccountState(t, j, "admin-1")
+	if after != before {
+		t.Errorf("the request changed the administrator:\n got %+v\nwant %+v", after, before)
+	}
+	if after.role != string(auth.RoleAdmin) {
+		t.Errorf("role = %q, want admin", after.role)
+	}
+}
+
+// TestRequestVerificationRefusesACallerBug pins the two refusals that name a
+// mistake at the call site rather than a submitter's attempt: an empty
+// lookup key carries no identity, and a negative clock reading is not a
+// clock reading.
+func TestRequestVerificationRefusesACallerBug(t *testing.T) {
+	j := newTestJournal(t)
+	if _, err := j.Accounts().RequestVerification(context.Background(), "   ", 1_000); !errors.Is(err, ErrRegistrationIncomplete) {
+		t.Errorf("an empty address key = %v, want ErrRegistrationIncomplete", err)
+	}
+	if _, err := j.Accounts().RequestVerification(context.Background(), "a@example.com", -1); !errors.Is(err, ErrActionTimeOutOfRange) {
+		t.Errorf("a negative clock reading = %v, want ErrActionTimeOutOfRange", err)
+	}
+}
