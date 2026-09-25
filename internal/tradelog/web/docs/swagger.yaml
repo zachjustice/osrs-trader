@@ -922,6 +922,8 @@ paths:
         required: true
         schema:
           $ref: '#/definitions/web.changePasswordRequest'
+      produces:
+      - application/json
       responses:
         "204":
           description: no content

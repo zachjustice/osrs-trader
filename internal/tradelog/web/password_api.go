@@ -143,6 +143,7 @@ const passwordBodyMalformedDetail = `Body must be exactly {"current_password":st
 // @Description  Browser (pending Accounts included), requires X-CSRF-Token. No query parameters. Body exactly current_password and new_password JSON strings. New passwords are 15-128 Unicode characters, preserve every supplied byte including spaces, and are bounded before Argon2id work. Success revokes every Browser session (including this one), every other credential family, and every outstanding Account action.
 // @Tags         auth
 // @Accept       json
+// @Produce      json
 // @Security     BrowserSession
 // @Param        X-CSRF-Token  header  string                 true  "token issued by GET /api/auth/csrf"
 // @Param        body          body    changePasswordRequest  true  "current and new password"

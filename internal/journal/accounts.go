@@ -118,11 +118,14 @@ func (a *Accounts) LookupUser(userID auth.UserID) (*User, error) {
 	return &u, nil
 }
 
-// Credential is what login needs to verify a presented password against and,
-// on success, authenticate as: the User projection plus the stored Argon2id
-// hash. LookupCredentialByEmail is the only reader in this package that
-// returns password_credentials.password_hash -- every other caller reaches
-// an Account through User, which never carries it.
+// Credential is what a caller needs to verify a presented password against
+// and then act as: the User projection plus the stored Argon2id hash. The two
+// LookupCredential* methods below are the only readers in this package that
+// return password_credentials.password_hash -- every other caller reaches an
+// Account through User, which never carries it. Which of the two to use
+// follows from what the caller already knows: login has only an address
+// (LookupCredentialByEmail), while a route re-proving an authenticated
+// caller's current password has an Account id (LookupCredentialByUserID).
 type Credential struct {
 	User User
 	Hash auth.EncodedHash
