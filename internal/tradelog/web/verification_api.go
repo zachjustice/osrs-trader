@@ -166,7 +166,7 @@ func (s *Server) handleRequestVerification(w http.ResponseWriter, r *http.Reques
 		// No pending Account holds this address -- nobody does, or the
 		// Account holding it is active, deactivated or disabled. Nothing was
 		// written, nothing is sent, and the answer is byte-identical to the
-		// resend path's.
+		// branch below, where a message is sent.
 		writeJSON(w, http.StatusAccepted, messageResponse{Message: registrationAcceptedMessage})
 		return
 	}
