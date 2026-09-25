@@ -16,9 +16,10 @@ for domain terms.
 - `internal/evaluate` owns prefiltering, quotes, checks, sizing, and allocation.
 - `internal/taxes` is the single implementation of GE tax data and arithmetic.
 - `internal/auth` owns identity typing, email normalization, Argon2id password
-  hashing, and the database-independent `ActionPurpose` and `ActionToken`
-  primitives for single-use Account credentials, with no database handle of
-  its own.
+  hashing, the chosen-password policy every endpoint that stores a credential
+  shares (`ValidatePassword`, `MinPasswordChars`/`MaxPasswordChars`), and the
+  database-independent `ActionPurpose` and `ActionToken` primitives for
+  single-use Account credentials, with no database handle of its own.
 - `internal/accounts` owns what an operator supplies to create an account --
   the bootstrap request/result types, display-name normalization, identifier
   generation, and validation errors -- built on `internal/auth`'s primitives,
@@ -406,7 +407,15 @@ revocation. Like `PUT /api/me/profile` the route requires only
 `PolicyBrowser`: somebody who suspects the password they registered with is
 compromised must be able to replace it without first completing a mail round
 trip, so a pending, unverified Account is admitted (`policy_test.go`, and
-e2e `TestWebPendingAccountCanChangePassword`).
+e2e `TestWebPendingAccountCanChangePassword`). One rule the route enforces is
+deliberately not the route's own: the 15-128 Unicode character bound is
+`auth.ValidatePassword`, beside `MaxPasswordBytes` in `internal/auth`, because
+api.md step 04 states it once for every endpoint that stores a chosen password
+-- registration, the public reset, and reactivation still to come -- and a
+policy with four enforcers needs one home, exactly as issue #74's display-name
+policy has one in `internal/accounts`. It returns no normalized value, only a
+typed reason the handler maps to a response detail: a password is stored byte
+for byte, so there is nothing to normalize and surrounding spaces are content.
 
 ## Configuration and interfaces
 

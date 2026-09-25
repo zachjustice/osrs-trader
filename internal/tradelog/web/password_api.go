@@ -49,7 +49,6 @@ import (
 	"fmt"
 	"net/http"
 	"time"
-	"unicode/utf8"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/journal"
@@ -132,11 +131,6 @@ func (r *changePasswordWire) UnmarshalJSON(data []byte) error {
 // body this route is required to accept.
 const maxChangePasswordBodyBytes = 16 << 10
 
-const (
-	minPasswordCharacters = 15
-	maxPasswordCharacters = 128
-)
-
 const passwordBodyMalformedDetail = `Body must be exactly {"current_password":string,"new_password":string}.`
 
 // @Summary      Change the caller's password
@@ -192,9 +186,12 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, passwordBodyMalformedDetail)
 		return
 	}
-	if !validNewPassword(newPassword) {
-		writeError(w, http.StatusUnprocessableEntity,
-			"new_password must contain 15 through 128 Unicode characters and fit the password byte limit.")
+	// The 15-128 character rule is auth.ValidatePassword's, not this route's:
+	// api.md step 04 states it once for every endpoint that stores a chosen
+	// password, so registration and reset enforce the same function rather
+	// than a copy of these bounds.
+	if err := auth.ValidatePassword(newPassword); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, newPasswordErrorDetail(err))
 		return
 	}
 
@@ -269,8 +266,25 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func validNewPassword(password string) bool {
-	return len(password) <= auth.MaxPasswordBytes &&
-		utf8.RuneCountInString(password) >= minPasswordCharacters &&
-		utf8.RuneCountInString(password) <= maxPasswordCharacters
+// newPasswordErrorDetail translates auth.ValidatePassword's typed reason into
+// this route's response detail, the same shape profileDisplayNameErrorDetail
+// uses for accounts.ValidateProfileDisplayName. The bounds are interpolated
+// from the exported constants so the message cannot drift from the rule, and
+// naming the reason is safe: it describes what the caller just typed about
+// their own new password, not anything stored.
+func newPasswordErrorDetail(err error) string {
+	var invalid *auth.InvalidPasswordError
+	if !errors.As(err, &invalid) {
+		return "Invalid new password."
+	}
+	switch invalid.Reason {
+	case auth.InvalidPasswordReasonTooShort:
+		return fmt.Sprintf("new_password must contain at least %d Unicode characters.", auth.MinPasswordChars)
+	case auth.InvalidPasswordReasonTooLong:
+		return fmt.Sprintf("new_password must contain at most %d Unicode characters.", auth.MaxPasswordChars)
+	case auth.InvalidPasswordReasonTooLarge:
+		return fmt.Sprintf("new_password must be at most %d bytes.", auth.MaxPasswordBytes)
+	default:
+		return "Invalid new password."
+	}
 }

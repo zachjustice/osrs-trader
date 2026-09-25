@@ -24,12 +24,17 @@ func TestChangePasswordEnforcesNewPasswordBoundariesAndPreservesUnicodeBytes(t *
 		name       string
 		password   string
 		wantStatus int
+		// wantDetail is a substring of the 422 body. The bounds it names come
+		// from auth.MinPasswordChars/MaxPasswordChars through
+		// newPasswordErrorDetail, so a rule that moved in internal/auth
+		// without the message following it fails here.
+		wantDetail string
 	}{
-		{"fourteen characters", strings.Repeat("a", 14), http.StatusUnprocessableEntity},
-		{"fifteen characters", strings.Repeat("a", 15), http.StatusNoContent},
-		{"one hundred twenty-eight characters", strings.Repeat("a", 128), http.StatusNoContent},
-		{"one hundred twenty-nine characters", strings.Repeat("a", 129), http.StatusUnprocessableEntity},
-		{"spaces and unicode preserved", "  fifteen chars 😀  ", http.StatusNoContent},
+		{"fourteen characters", strings.Repeat("a", 14), http.StatusUnprocessableEntity, "at least 15 Unicode characters"},
+		{"fifteen characters", strings.Repeat("a", 15), http.StatusNoContent, ""},
+		{"one hundred twenty-eight characters", strings.Repeat("a", 128), http.StatusNoContent, ""},
+		{"one hundred twenty-nine characters", strings.Repeat("a", 129), http.StatusUnprocessableEntity, "at most 128 Unicode characters"},
+		{"spaces and unicode preserved", "  fifteen chars 😀  ", http.StatusNoContent, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := secureTestServer(t)
@@ -44,6 +49,15 @@ func TestChangePasswordEnforcesNewPasswordBoundariesAndPreservesUnicodeBytes(t *
 			rr := c.putPasswordCSRF("/api/me/password", body)
 			if rr.Code != tc.wantStatus {
 				t.Fatalf("change password = %d, want %d: %s", rr.Code, tc.wantStatus, rr.Body.String())
+			}
+			if tc.wantDetail != "" {
+				var body errorBody
+				if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(body.Detail, tc.wantDetail) {
+					t.Errorf("detail = %q, want it to contain %q", body.Detail, tc.wantDetail)
+				}
 			}
 			if tc.wantStatus == http.StatusNoContent {
 				fresh := newAuthClient(t, s)
