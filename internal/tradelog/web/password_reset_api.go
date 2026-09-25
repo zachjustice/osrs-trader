@@ -25,11 +25,32 @@ package web
 //     Every case answers the same generic 202 Message, and only an eligible
 //     pending or active Account gets an issued action and a sent message;
 //     see requestPasswordResetAcceptedMessage.
+//
+//     One difference does remain, and it is worth naming rather than
+//     implying otherwise: an ineligible or absent address returns 202
+//     without ever touching the mail transport, while an eligible address
+//     only reaches 202 if Transport.Send succeeds -- a failing or degraded
+//     transport turns an eligible request into a 503 unavailable that an
+//     ineligible one can never produce. Unlike the authenticated email
+//     change (email_change_api.go), this route is public: the caller need
+//     not hold any credential to submit an address, so this residual is the
+//     one enumeration channel of consequence here, not a secondary one.
+//     Closing it would mean taking delivery off the synchronous response
+//     path entirely -- a bigger change than this endpoint's scope, and the
+//     same trade email_change_api.go declines for its own request side. The
+//     per-address, per-email-hash send budget (mail.Limiters.AllowSend)
+//     bounds how often it can be sampled, the same defense that budget
+//     already provides against everything else this handler could leak.
 //   - Redemption's password bounds (auth.ValidatePassword) are checked
 //     BEFORE auth.HashPassword's Argon2id work runs, exactly as
 //     handleChangePassword orders its own check before its own hash: a
 //     submitter who sends a password outside 15-128 Unicode characters
-//     never makes this server pay for the expensive path.
+//     never makes this server pay for the expensive path. The bearer is
+//     held to the same ordering: auth.ParseActionToken's cheap
+//     length-and-alphabet check runs before HashPassword too, so a token
+//     that was never going to parse -- and Redeem would reject regardless --
+//     cannot be used to force Argon2id work merely by pairing it with an
+//     in-bounds password.
 //   - Every way redemption can fail for a bearer -- unknown, malformed,
 //     expired, superseded, consumed, wrong-purpose, raced, or an Account no
 //     longer eligible -- returns the one generic 422 invalid_action
@@ -341,6 +362,19 @@ func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 	// handleChangePassword orders its own check.
 	if err := auth.ValidatePassword(newPassword); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, newPasswordErrorDetail(err))
+		return
+	}
+	// A syntactically invalid bearer can never redeem -- Redeem calls
+	// auth.ParseActionToken itself and would fail here regardless -- so a
+	// cheap length-and-alphabet check runs before Argon2id, not after it.
+	// Without this, an unauthenticated caller could force full hashing work
+	// with a token that was never going to parse, by paying only for
+	// ValidatePassword to get past the check above; that would spend the
+	// shared Argon2id slot pool login also depends on. The response is
+	// unchanged: Redeem would have produced this same 422 invalid_action
+	// once it reached the token, just after hashing instead of before it.
+	if _, err := auth.ParseActionToken(tokenStr); err != nil {
+		writeErrorCode(w, http.StatusUnprocessableEntity, "invalid_action", invalidActionDetail)
 		return
 	}
 

@@ -487,14 +487,23 @@ func TestPasswordResetTreatsEveryUnusableTokenAlike(t *testing.T) {
 	}
 	wrongPurpose := issueDirect(t, s, resetOwnerID, auth.ActionChangeEmail, &auth.NormalizedEmail{Display: "wrong-purpose@example.com", Key: "wrong-purpose@example.com"})
 
+	// Same length as a real token (43 chars) but with a character outside
+	// auth.ParseActionToken's base64url alphabet, so it exercises the
+	// alphabet check rather than the length check "malformed" below
+	// already covers -- both are the cheap pre-check this handler now runs
+	// before Argon2id, and the response must still be the same 422
+	// invalid_action.
+	invalidChar := string(unknown)[:len(unknown)-1] + "!"
+
 	var bodies []string
 	for name, token := range map[string]string{
-		"malformed":       "not-a-token",
-		"empty":           "",
-		"unknown":         string(unknown),
-		"already used":    consumed,
-		"wrong purpose":   wrongPurpose,
-		"live but padded": live + "A",
+		"malformed":        "not-a-token",
+		"empty":            "",
+		"unknown":          string(unknown),
+		"already used":     consumed,
+		"wrong purpose":    wrongPurpose,
+		"live but padded":  live + "A",
+		"invalid alphabet": invalidChar,
 	} {
 		t.Run(name, func(t *testing.T) {
 			client := newAuthClient(t, s)
