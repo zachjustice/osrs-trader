@@ -14,7 +14,11 @@
 // Accounts included, since an unverified address is exactly what needs
 // replacing) and the public POST /api/auth/email/change-confirm, which
 // proves possession of the new address with a single-use action token
-// instead of a session. Issue #33 also exposes only the explicit, data-free page
+// instead of a session. Issue #77 adds the public POST /api/auth/register
+// (registration_api.go), which creates a pending Account and mails it the
+// single-use verification action that will activate it -- no session, and the
+// same generic 202 whether or not the submitted address is already
+// registered. Issue #33 also exposes only the explicit, data-free page
 // shells and administrator-only Swagger routes registered in routes. The
 // remaining derived-history and Plugin handlers stay compiled, registered,
 // and directly tested through the raw s.Handler() (no policy layer) that this
@@ -448,6 +452,11 @@ func (s *Server) routes() {
 	s.register("GET /api/tax-config", PolicyPublic, s.handleTaxConfig)
 	s.register("GET /api/auth/csrf", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleCSRFToken))
 	s.register("POST /api/auth/login", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleLogin))
+	// Issue #77's registration (registration_api.go). PolicyPublic because
+	// nobody is signed in yet by definition, and CSRF-protected like every
+	// other public mutation: the handler infers no account identity from the
+	// request beyond the address it is asked to mail, and creates no session.
+	s.register("POST /api/auth/register", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleRegister))
 	s.register("POST /api/auth/logout", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleLogout))
 	s.register("GET /api/me", PolicyBrowser, s.handleMe)
 	s.register("PUT /api/me/profile", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleUpdateProfile))

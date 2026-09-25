@@ -26,7 +26,8 @@ import (
 // now serves GET /api/tax-config, GET /api/auth/csrf,
 // POST /api/auth/login, GET /api/me, POST /api/auth/logout, GET /api/sessions,
 // DELETE /api/sessions/{id}, PUT /api/me/profile, POST /api/me/email,
-// the public POST /api/auth/email/change-confirm, and -- to a caller whose
+// the public POST /api/auth/register and
+// POST /api/auth/email/change-confirm, and -- to a caller whose
 // Account is active and email-verified -- the owned Offer ledger:
 // GET /api/offers, GET /api/last-buy/{item_id} and PUT /api/overrides/{uuid}.
 // It also serves the approved data-free page shells and administrator-only

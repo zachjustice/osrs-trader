@@ -161,6 +161,47 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 		t.Errorf("changePasswordRequest required fields = %v, want exactly %v; add `binding:\"required\"` to the DTO and regenerate with go generate ./cmd/flip",
 			requiredNames, want)
 	}
+	// Registration (issue #77): the exact three-member DTO, all of it
+	// required, and the 503 a deployment with no mail transport answers with
+	// -- a generated client that treated that as an unexpected failure would
+	// misreport an intentional, documented state.
+	registerPath, ok := paths["/api/auth/register"].(map[string]any)
+	if !ok || registerPath["post"] == nil {
+		t.Fatal("swagger paths are missing POST /api/auth/register")
+	}
+	registerResponses := registerPath["post"].(map[string]any)["responses"].(map[string]any)
+	for _, status := range []string{"202", "422", "429", "503"} {
+		if _, ok := registerResponses[status]; !ok {
+			t.Errorf("POST /api/auth/register does not document its %s response", status)
+		}
+	}
+	registerSchema, ok := definitions["web.registerRequest"].(map[string]any)
+	if !ok {
+		t.Fatal("swagger definitions are missing web.registerRequest")
+	}
+	wantRegisterProperties := []string{"display_name", "email", "password"}
+	registerProperties := registerSchema["properties"].(map[string]any)
+	for _, property := range wantRegisterProperties {
+		if _, ok := registerProperties[property]; !ok {
+			t.Errorf("registerRequest is missing %s", property)
+		}
+	}
+	if len(registerProperties) != len(wantRegisterProperties) {
+		t.Errorf("registerRequest has %d properties, want exactly %d (%v); the route accepts nothing else",
+			len(registerProperties), len(wantRegisterProperties), wantRegisterProperties)
+	}
+	registerRequired, _ := registerSchema["required"].([]any)
+	registerRequiredNames := make([]string, 0, len(registerRequired))
+	for _, name := range registerRequired {
+		text, _ := name.(string)
+		registerRequiredNames = append(registerRequiredNames, text)
+	}
+	slices.Sort(registerRequiredNames)
+	if !slices.Equal(registerRequiredNames, wantRegisterProperties) {
+		t.Errorf("registerRequest required fields = %v, want exactly %v; add `binding:\"required\"` to the DTO and regenerate with go generate ./cmd/flip",
+			registerRequiredNames, wantRegisterProperties)
+	}
+
 	// The owned Offer ledger (issue #31): its three operations, the exact
 	// Offer wire type, and the separately documented CSRF header on the one
 	// mutation.
