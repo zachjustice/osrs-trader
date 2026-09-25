@@ -43,7 +43,6 @@ package web
 //     does not otherwise answer.
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,55 +69,14 @@ type changePasswordWire struct {
 // UnmarshalJSON makes the two-member request grammar closed. encoding/json's
 // ordinary struct decoding keeps the last duplicate key; a credential change
 // must instead reject duplicate current_password or new_password values.
+// decodeClosedObject (errors.go) is the shared implementation of that closed-
+// object grammar for every wire type whose fields must stay json.RawMessage.
 func (r *changePasswordWire) UnmarshalJSON(data []byte) error {
 	r.CurrentPassword, r.NewPassword = nil, nil
-	dec := json.NewDecoder(bytes.NewReader(data))
-	token, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	if delim, ok := token.(json.Delim); !ok || delim != '{' {
-		return errors.New("password body must be a JSON object")
-	}
-	seenCurrent, seenNew := false, false
-	for dec.More() {
-		token, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		field, ok := token.(string)
-		if !ok {
-			return errors.New("password body field name is not a string")
-		}
-		switch field {
-		case "current_password":
-			if seenCurrent {
-				return fmt.Errorf("json: duplicate field %q", field)
-			}
-			if err := dec.Decode(&r.CurrentPassword); err != nil {
-				return err
-			}
-			seenCurrent = true
-		case "new_password":
-			if seenNew {
-				return fmt.Errorf("json: duplicate field %q", field)
-			}
-			if err := dec.Decode(&r.NewPassword); err != nil {
-				return err
-			}
-			seenNew = true
-		default:
-			return fmt.Errorf("json: unknown field %q", field)
-		}
-	}
-	token, err = dec.Token()
-	if err != nil {
-		return err
-	}
-	if delim, ok := token.(json.Delim); !ok || delim != '}' {
-		return errors.New("password body did not end as a JSON object")
-	}
-	return nil
+	return decodeClosedObject(data, map[string]*json.RawMessage{
+		"current_password": &r.CurrentPassword,
+		"new_password":     &r.NewPassword,
+	})
 }
 
 // maxChangePasswordBodyBytes is a per-route cap far smaller than
