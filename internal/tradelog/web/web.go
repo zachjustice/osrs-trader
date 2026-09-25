@@ -464,6 +464,12 @@ func (s *Server) routes() {
 	// replace a password it suspects is compromised without first completing a
 	// mail round trip. The handler proves the current password itself.
 	s.register("PUT /api/me/password", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleChangePassword))
+	// Issue #78's forgotten-password recovery (password_reset_api.go), both
+	// PolicyPublic for the same reason the email-change confirmation is:
+	// nobody requesting or redeeming a reset link is signed in as anyone,
+	// and the redeemed token -- not a session -- names the Account.
+	s.register("POST /api/auth/password/reset-request", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleRequestPasswordReset))
+	s.register("POST /api/auth/password/reset", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleResetPassword))
 	s.register("GET /api/sessions", PolicyBrowser, s.handleSessions)
 	s.register("DELETE /api/sessions/{id}", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleDeleteSession))
 
