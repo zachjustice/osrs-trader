@@ -590,6 +590,13 @@ definitions:
       user_id:
         type: string
     type: object
+  web.verifyEmailRequest:
+    properties:
+      token:
+        type: string
+    required:
+    - token
+    type: object
 info:
   contact: {}
   description: JSON API of internal/tradelog/web. Public authentication entry points
@@ -735,6 +742,64 @@ paths:
           schema:
             $ref: '#/definitions/web.errorBody'
       summary: Resend an Account verification link
+      tags:
+      - auth
+  /api/auth/email/verify:
+    post:
+      consumes:
+      - application/json
+      description: 'Public, requires X-CSRF-Token. No query parameters. Body exactly
+        {"token": string}, the value from the verification link''s fragment. On success
+        the pending Account whose authoritative address the link was sent to becomes
+        active with its verification time recorded, and the link is consumed. No session
+        is created, rotated or revoked, and no cookie is set or cleared: an existing
+        Browser session simply observes the active Account on its next request. Malformed,
+        unknown, expired, consumed, superseded, wrong-purpose and no-longer-eligible
+        tokens are indistinguishable 422 invalid_action responses.'
+      parameters:
+      - description: token issued by GET /api/auth/csrf
+        in: header
+        name: X-CSRF-Token
+        required: true
+        type: string
+      - description: token from the verification link
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.verifyEmailRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.messageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "415":
+          description: Unsupported Media Type
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      summary: Verify an Account's email address
       tags:
       - auth
   /api/auth/login:

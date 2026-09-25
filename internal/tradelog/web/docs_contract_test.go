@@ -238,6 +238,46 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 			verificationRequiredNames)
 	}
 
+	// The redemption (issue #77): one member, required, and NO documented
+	// 503 -- unlike the two routes that send, this one needs no transport, so
+	// a generated client must not be told to expect one. Its success is a 200
+	// Message rather than a 204: api.md step 04 pins the body.
+	verifyPath, ok := paths["/api/auth/email/verify"].(map[string]any)
+	if !ok || verifyPath["post"] == nil {
+		t.Fatal("swagger paths are missing POST /api/auth/email/verify")
+	}
+	verifyResponses := verifyPath["post"].(map[string]any)["responses"].(map[string]any)
+	for _, status := range []string{"200", "422", "429"} {
+		if _, ok := verifyResponses[status]; !ok {
+			t.Errorf("POST /api/auth/email/verify does not document its %s response", status)
+		}
+	}
+	if _, ok := verifyResponses["503"]; ok {
+		t.Error("POST /api/auth/email/verify documents a 503; it sends nothing and needs no mail transport")
+	}
+	verifySchema, ok := definitions["web.verifyEmailRequest"].(map[string]any)
+	if !ok {
+		t.Fatal("swagger definitions are missing web.verifyEmailRequest")
+	}
+	verifyProperties := verifySchema["properties"].(map[string]any)
+	if _, ok := verifyProperties["token"]; !ok {
+		t.Error("verifyEmailRequest is missing token")
+	}
+	if len(verifyProperties) != 1 {
+		t.Errorf("verifyEmailRequest has %d properties, want exactly 1 (token); the route accepts nothing else",
+			len(verifyProperties))
+	}
+	verifyRequired, _ := verifySchema["required"].([]any)
+	verifyRequiredNames := make([]string, 0, len(verifyRequired))
+	for _, name := range verifyRequired {
+		text, _ := name.(string)
+		verifyRequiredNames = append(verifyRequiredNames, text)
+	}
+	if !slices.Equal(verifyRequiredNames, []string{"token"}) {
+		t.Errorf("verifyEmailRequest required fields = %v, want exactly [token]; add `binding:\"required\"` to the DTO and regenerate with go generate ./cmd/flip",
+			verifyRequiredNames)
+	}
+
 	// The owned Offer ledger (issue #31): its three operations, the exact
 	// Offer wire type, and the separately documented CSRF header on the one
 	// mutation.

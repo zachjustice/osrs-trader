@@ -198,7 +198,9 @@ a durable, cookie-backed Browser session over `browser_sessions`
 `POST /api/auth/login`, `GET /api/me`, `POST /api/auth/logout`,
 `GET /api/sessions`, `DELETE /api/sessions/{id}`, `PUT /api/me/profile`,
 `POST /api/me/email`, `PUT /api/me/password`, the public
-`POST /api/auth/email/change-confirm`, and the public
+`POST /api/auth/register`, `POST /api/auth/email/verification`,
+`POST /api/auth/email/verify`, `POST /api/auth/email/change-confirm`, and
+the public
 `POST /api/auth/password/reset-request`/`POST /api/auth/password/reset`.
 Issue #30 (T3) added the session routes on the same Principal and
 durable-session lifecycle: pending Accounts may inspect only their active
@@ -214,7 +216,14 @@ token, not a session, names the Account. Issue #78's forgotten-password
 recovery is `PolicyPublic` for the same reason on both routes: a caller who
 forgot their password is not signed in, and the token redeemed by
 `POST /api/auth/password/reset`, not a session, names the Account it acts
-on. Each
+on. Issue #77's registration and email-verification routes are
+`PolicyPublic` on the same logic: `POST /api/auth/register` creates the
+pending Account no session could yet name, `POST /api/auth/email/verification`
+only re-sends the link to an address a pending Account already holds, and
+`POST /api/auth/email/verify` is named by the token it redeems rather than
+by a caller -- it opens no session and revokes none, so a session opened
+while the Account was pending simply observes the activation on its next
+request. Each
 registered route carries an explicit `RoutePolicy` (`Public`, `Browser`,
 `BrowserPage`, `VerifiedBrowser`, `VerifiedBrowserPage`,
 `VerifiedBrowserDeferred`, `Plugin`, `Admin`, `AdminPage`,

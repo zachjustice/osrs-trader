@@ -242,3 +242,261 @@ func TestWebVerificationIsUnavailableWithoutMailConfiguration(t *testing.T) {
 		t.Errorf("account_actions rows = %d, want 0", actions)
 	}
 }
+
+// -- redemption: POST /api/auth/email/verify --------------------------------
+
+func verifyRequestBody(token string) []byte {
+	b, _ := json.Marshal(map[string]string{"token": token})
+	return b
+}
+
+// verifyAt redeems one token through client and returns the status and body.
+func verifyAt(t *testing.T, client *http.Client, baseURL, token string) (int, string) {
+	t.Helper()
+	resp := e2ePostJSON(t, client, baseURL, "/api/auth/email/verify", verifyRequestBody(token))
+	return resp.StatusCode, readAndClose(t, resp)
+}
+
+// TestWebVerifyActivatesThePendingAccountItsLinkNamed is the whole journey a
+// new person finishes: register, sign in while still pending and be refused
+// the verified surface, restart the deployment, open the link from the
+// message the compiled process actually sent, and find the SAME session
+// through -- with an explicit login still required for anybody who has not
+// got one.
+//
+// internal/tradelog/web/verification_api_test.go already covers the handler's
+// branches. What only a compiled-process test can pin is that the pending
+// Account, its action, and its Browser session all survive a restart, that
+// the token travelled in a real message's link fragment, and that redemption
+// works with the same wiring the rest of the deployment has.
+func TestWebVerifyActivatesThePendingAccountItsLinkNamed(t *testing.T) {
+	w := seedRegistrationWorkdir(t)
+	proc, smtp := startWebWithMail(t, w)
+
+	const newAddress = "Verify.Registrant@example.com"
+	client := independentWebClient(t)
+	if status, body := registerAt(t, client, proc.BaseURL, newAddress, registerPassword, "Verify Registrant"); status != http.StatusAccepted {
+		t.Fatalf("POST /api/auth/register = %d, want 202: %s", status, body)
+	}
+	links := smtp.WaitForMessages(1)[0].Links()
+	if len(links) != 1 || !strings.HasPrefix(links[0], mailOrigin+"/verify-email#") {
+		t.Fatalf("verification link = %v, want one at the configured origin's verify page", links)
+	}
+	// The token is in the FRAGMENT, which is where the SPA reads it from and
+	// what keeps it out of the request line of any GET.
+	token := tokenFromLink(t, links[0])
+
+	// Signed in while pending: allowed, but refused the verified surface.
+	pending := independentWebClient(t)
+	if resp := e2eLoginClient(t, pending, proc.BaseURL, newAddress, registerPassword); resp.StatusCode != http.StatusOK {
+		t.Fatalf("login while pending = %d, want 200", resp.StatusCode)
+	}
+	var sessionBefore string
+	for _, c := range pending.Jar.Cookies(mustParseURL(t, proc.BaseURL)) {
+		if c.Name == "__Host-flip_session" {
+			sessionBefore = c.Value
+		}
+	}
+	if sessionBefore == "" {
+		t.Fatal("no session cookie after logging in while pending")
+	}
+	if resp, body := e2eGetJSON(t, pending, proc.BaseURL, "/api/offers"); resp.StatusCode != http.StatusForbidden ||
+		!contains(body, `"code":"email_verification_required"`) {
+		t.Fatalf("a pending session's GET /api/offers = %d %s, want email_verification_required",
+			resp.StatusCode, body)
+	}
+
+	// Restart: the Account, its action, and the session all live in
+	// journal.db rather than in the process.
+	proc.Stop()
+	proc = w.StartWeb(t, smtp.MailEnv(mailOrigin))
+
+	// A fresh, unauthenticated client redeems -- as a mail client's default
+	// browser routinely is.
+	opener := independentWebClient(t)
+	status, body := verifyAt(t, opener, proc.BaseURL, token)
+	if status != http.StatusOK {
+		t.Fatalf("POST /api/auth/email/verify = %d, want 200: %s", status, body)
+	}
+	var verified struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(body), &verified); err != nil || verified.Message == "" {
+		t.Fatalf("200 body is not a Message: %s", body)
+	}
+	// Verifying is not signing in.
+	for _, c := range opener.Jar.Cookies(mustParseURL(t, proc.BaseURL)) {
+		if c.Name == "__Host-flip_session" && c.Value != "" {
+			t.Errorf("the redemption issued a session cookie: %+v", c)
+		}
+	}
+	// And it sends nothing.
+	smtp.AssertNoMoreMessages(1)
+
+	// The durable record: active, verification time stamped, link burned.
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	defer db.Close()
+	var status2, role string
+	var verifiedAtMs *int64
+	if err := db.QueryRow(`SELECT status, role, email_verified_at_ms FROM users WHERE email_key = ?`,
+		strings.ToLower(newAddress)).Scan(&status2, &role, &verifiedAtMs); err != nil {
+		t.Fatalf("read the verified Account: %v", err)
+	}
+	if status2 != "active" || verifiedAtMs == nil || role != "user" {
+		t.Errorf("Account = status %q role %q verified_at %v, want an active, verified user", status2, role, verifiedAtMs)
+	}
+	_, actions := verifyActionsFor(t, w, newAddress)
+	if len(actions) != 1 || actions[0].consumedAtMs == nil {
+		t.Errorf("verify_email actions = %+v, want the one link consumed exactly once", actions)
+	}
+
+	// The session opened while pending was neither rotated nor revoked, and
+	// now reaches the verified surface.
+	var sessionAfter string
+	for _, c := range pending.Jar.Cookies(mustParseURL(t, proc.BaseURL)) {
+		if c.Name == "__Host-flip_session" {
+			sessionAfter = c.Value
+		}
+	}
+	if sessionAfter != sessionBefore {
+		t.Errorf("the pending session's cookie changed: %q -> %q", sessionBefore, sessionAfter)
+	}
+	if resp, body := e2eGetJSON(t, pending, proc.BaseURL, "/api/offers"); resp.StatusCode != http.StatusOK {
+		t.Errorf("the same session's GET /api/offers after verification = %d, want 200: %s", resp.StatusCode, body)
+	}
+
+	// Anybody without one still signs in explicitly -- verification handed
+	// out no session of its own.
+	signedIn := independentWebClient(t)
+	loginResp := e2eLoginClient(t, signedIn, proc.BaseURL, newAddress, registerPassword)
+	if loginBody := readAndClose(t, loginResp); loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("explicit login after verifying = %d, want 200: %s", loginResp.StatusCode, loginBody)
+	}
+	_, meRaw := e2eGetJSON(t, signedIn, proc.BaseURL, "/api/me")
+	if !contains(meRaw, `"status":"active"`) || !contains(meRaw, `"email_verified":true`) {
+		t.Errorf("/api/me = %s, want an active, verified Account", meRaw)
+	}
+
+	// The link is single use, and a replay is the same generic refusal an
+	// unknown token gets.
+	replayStatus, replayBody := verifyAt(t, opener, proc.BaseURL, token)
+	if replayStatus != http.StatusUnprocessableEntity || !contains(replayBody, `"code":"invalid_action"`) {
+		t.Errorf("replaying the link = %d %s, want 422 invalid_action", replayStatus, replayBody)
+	}
+}
+
+// TestWebVerifyRefusesEveryUnusableTokenIdentically pins the generic refusal
+// and the request grammar at the process boundary. None of these sends mail,
+// so they share one instance -- but they do share the redemption budget, so
+// the table is kept inside its burst.
+func TestWebVerifyRefusesEveryUnusableTokenIdentically(t *testing.T) {
+	w := seedRegistrationWorkdir(t)
+	proc, smtp := startWebWithMail(t, w)
+
+	// A pending Account holding a live link, so a refusal can be shown not to
+	// have burned it.
+	const newAddress = "verify-refusals@example.com"
+	client := independentWebClient(t)
+	if status, body := registerAt(t, client, proc.BaseURL, newAddress, registerPassword, "Refusals"); status != http.StatusAccepted {
+		t.Fatalf("POST /api/auth/register = %d, want 202: %s", status, body)
+	}
+	token := tokenFromLink(t, smtp.WaitForMessages(1)[0].Links()[0])
+
+	unknownStatus, unknownBody := verifyAt(t, client, proc.BaseURL, strings.Repeat("A", len(token)))
+	if unknownStatus != http.StatusUnprocessableEntity || !contains(unknownBody, `"code":"invalid_action"`) {
+		t.Fatalf("an unknown token = %d, want 422 invalid_action: %s", unknownStatus, unknownBody)
+	}
+	for _, tc := range []struct {
+		name  string
+		token string
+	}{
+		{"a token that is not even this system's spelling", "not-a-token"},
+		{"an empty token", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, body := verifyAt(t, client, proc.BaseURL, tc.token)
+			if status != unknownStatus || body != unknownBody {
+				t.Errorf("%s answers %d %s, want the unknown token's %d %s",
+					tc.name, status, body, unknownStatus, unknownBody)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		path string
+		body []byte
+		want int
+	}{
+		{"an owner selector in the query", "/api/auth/email/verify?user_id=" + registerExistingUser,
+			verifyRequestBody(token), http.StatusUnprocessableEntity},
+		{"the token as a query parameter", "/api/auth/email/verify?token=" + token,
+			nil, http.StatusUnprocessableEntity},
+		{"an unknown member", "/api/auth/email/verify",
+			[]byte(`{"token":"` + token + `","user_id":"` + registerExistingUser + `"}`),
+			http.StatusUnprocessableEntity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := e2ePostJSON(t, client, proc.BaseURL, tc.path, tc.body)
+			if body := readAndClose(t, resp); resp.StatusCode != tc.want {
+				t.Errorf("POST %s = %d, want %d: %s", tc.path, resp.StatusCode, tc.want, body)
+			}
+		})
+	}
+
+	// CSRF is required, like every other public mutation.
+	req, err := http.NewRequest(http.MethodPost, proc.BaseURL+"/api/auth/email/verify",
+		strings.NewReader(string(verifyRequestBody(token))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	noCSRF, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("POST without CSRF: %v", err)
+	}
+	if body := readAndClose(t, noCSRF); noCSRF.StatusCode != http.StatusForbidden {
+		t.Errorf("a redemption without a CSRF token = %d, want 403: %s", noCSRF.StatusCode, body)
+	}
+
+	// Nothing above redeemed anything: the Account is still pending and its
+	// link still works.
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	defer db.Close()
+	var status string
+	if err := db.QueryRow(`SELECT status FROM users WHERE email_key = ?`, newAddress).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "pending" {
+		t.Errorf("status = %q, want pending: a refused request must redeem nothing", status)
+	}
+	if got, body := verifyAt(t, client, proc.BaseURL, token); got != http.StatusOK {
+		t.Errorf("the token after every refusal = %d, want 200: %s", got, body)
+	}
+	smtp.AssertNoMoreMessages(1)
+}
+
+// TestWebVerifyIsRateLimited pins the public redemption budget at the running
+// server, where the limiter registry actually lives -- and shows it is not a
+// mail send budget, since no message was ever involved.
+func TestWebVerifyIsRateLimited(t *testing.T) {
+	w := seedRegistrationWorkdir(t)
+	proc, smtp := startWebWithMail(t, w)
+
+	client := independentWebClient(t)
+	const burst = 10
+	unusable := strings.Repeat("A", 43)
+	for i := 1; i <= burst; i++ {
+		if status, body := verifyAt(t, client, proc.BaseURL, unusable); status != http.StatusUnprocessableEntity {
+			t.Fatalf("attempt %d = %d, want 422: %s", i, status, body)
+		}
+	}
+	status, body := verifyAt(t, client, proc.BaseURL, unusable)
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("attempt %d = %d, want 429: %s", burst+1, status, body)
+	}
+	if !contains(body, `"code":"rate_limited"`) {
+		t.Errorf("429 body does not carry rate_limited: %s", body)
+	}
+	smtp.AssertNoMoreMessages(0)
+}
