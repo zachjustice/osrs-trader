@@ -98,6 +98,38 @@ func TestChangePasswordWrongCurrentPasswordLeavesEveryRecordUntouched(t *testing
 	}
 }
 
+// TestChangePasswordAnswers401WhenTheCredentialRowIsGone pins the one state the
+// handler cannot reach through its own API: an authenticated session whose
+// Account has no password_credentials row at all. It must answer the same
+// generic 401 as a wrong password -- never a panic, and never a distinguishable
+// status that reveals the credential is absent.
+func TestChangePasswordAnswers401WhenTheCredentialRowIsGone(t *testing.T) {
+	s := secureTestServer(t)
+	userID := auth.UserID("76543210-4321-4765-8765-432143214325")
+	const oldPassword = "old password is long enough"
+	seedCredential(t, s.journalPath, userID, "password-gone@example.com", oldPassword, "active", true)
+	c := newAuthClient(t, s)
+	if rr := c.postCSRF("/api/auth/login", loginBody("password-gone@example.com", oldPassword)); rr.Code != http.StatusOK {
+		t.Fatalf("login = %d: %s", rr.Code, rr.Body.String())
+	}
+	db := openJournalFile(t, s.journalPath)
+	defer db.Close()
+	if _, err := db.Exec(`DELETE FROM password_credentials WHERE user_id = ?`, userID); err != nil {
+		t.Fatal(err)
+	}
+	rr := c.putPasswordCSRF("/api/me/password", []byte(`{"current_password":"old password is long enough","new_password":"new password is long enough"}`))
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("change password without a credential row = %d, want 401: %s", rr.Code, rr.Body.String())
+	}
+	var body errorBody
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Code != "invalid_credentials" {
+		t.Errorf("code = %q, want invalid_credentials -- an absent credential must not be distinguishable", body.Code)
+	}
+}
+
 func TestChangePasswordRejectsInvalidTransportAndBodyShapes(t *testing.T) {
 	s := secureTestServer(t)
 	userID := auth.UserID("76543210-4321-4765-8765-432143214324")

@@ -24,8 +24,22 @@ func passwordChangeBody(current, replacement string) []byte {
 // assertProcessLogsNoSecrets checks the compiled flip web process's own
 // stdout/stderr, not just an HTTP response body: a regression that logs a
 // submitted password would still pass a response-body-only check.
+//
+// Call it only on a STOPPED process. harness.WebProcess.Stdout/Stderr read a
+// strings.Builder that os/exec's copy goroutine writes concurrently, so against
+// a live process this would both race that writer and pass vacuously -- the log
+// line it exists to catch may not have been copied into the builder yet.
+// WebProcess.Stop calls cmd.Wait, which joins those goroutines and completes
+// both buffers; every other harness read of them happens after exit too.
 func assertProcessLogsNoSecrets(t *testing.T, proc *harness.WebProcess, secrets ...string) {
 	t.Helper()
+	// A "no secret appeared" assertion over empty output proves nothing. Every
+	// started process printed cmd/flip/web.go's "Serving on <addr>" line, so
+	// seeing it is how this knows it is reading real captured output.
+	if !strings.Contains(proc.Stdout(), "Serving on ") {
+		t.Fatalf("flip web stdout does not contain its startup line, so a secret-free result would be vacuous; stdout:\n%s\nstderr:\n%s",
+			proc.Stdout(), proc.Stderr())
+	}
 	for _, output := range []struct {
 		name string
 		text string
@@ -84,7 +98,13 @@ func TestWebPasswordChangeRevokesSessionsExpiresCookieAndSurvivesRestart(t *test
 		readAndClose(t, response)
 	}
 
-	proc.Stop()
+	// Stopping before the assertion, not only before the restart: cmd.Wait has
+	// then joined the output-copy goroutines, so the buffers this reads are
+	// complete rather than whatever had been copied mid-request.
+	first := proc
+	first.Stop()
+	assertProcessLogsNoSecrets(t, first, loginFixturePassword, replacement)
+
 	proc = w.StartWeb(t, nil)
 	if response := e2eLoginClient(t, independentWebClient(t), proc.BaseURL, passwordActiveEmail, replacement); response.StatusCode != http.StatusOK {
 		t.Errorf("replacement password after restart = %d, want 200: %s", response.StatusCode, readAndClose(t, response))
@@ -161,7 +181,8 @@ func TestWebPasswordChangePinsBoundariesWrongCurrentCSRFAndSamePassword(t *testi
 	} else if body := readAndClose(t, response); strings.Contains(body, wrong) || strings.Contains(body, "new password is long enough") {
 		t.Errorf("credential failure leaked a supplied secret: %s", body)
 	}
-	assertProcessLogsNoSecrets(t, proc, wrong, "new password is long enough")
+	// The matching log-secrecy assertion runs at the end of this test, once
+	// this process has been stopped and its output buffers are complete.
 	// The same current password is intentionally a valid replacement and still
 	// revokes this session; a fresh login proves the durable replacement.
 	if response := e2ePutJSON(t, client, proc.BaseURL, "/api/me/password", passwordChangeBody(loginFixturePassword, loginFixturePassword)); response.StatusCode != http.StatusNoContent {
@@ -196,4 +217,10 @@ func TestWebPasswordChangePinsBoundariesWrongCurrentCSRFAndSamePassword(t *testi
 	} else if body := readAndClose(t, response); response.StatusCode != http.StatusForbidden {
 		t.Errorf("missing CSRF token = %d, want 403: %s", response.StatusCode, body)
 	}
+
+	// Every request above submitted one of these two sentinels to this process.
+	// Stop it first so cmd.Wait has flushed its output buffers -- see
+	// assertProcessLogsNoSecrets.
+	proc.Stop()
+	assertProcessLogsNoSecrets(t, proc, wrong, "new password is long enough")
 }

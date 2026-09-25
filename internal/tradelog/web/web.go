@@ -459,6 +459,10 @@ func (s *Server) routes() {
 	// the Account. Both are CSRF-protected.
 	s.register("POST /api/me/email", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleRequestEmailChange))
 	s.register("POST /api/auth/email/change-confirm", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleConfirmEmailChange))
+	// Issue #76's password change (password_api.go), PolicyBrowser for the same
+	// reason as the profile route above: a pending Account must be able to
+	// replace a password it suspects is compromised without first completing a
+	// mail round trip. The handler proves the current password itself.
 	s.register("PUT /api/me/password", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleChangePassword))
 	s.register("GET /api/sessions", PolicyBrowser, s.handleSessions)
 	s.register("DELETE /api/sessions/{id}", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleDeleteSession))

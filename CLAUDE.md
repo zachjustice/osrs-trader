@@ -79,10 +79,10 @@ Principal, resolved per request (`journalForPrincipal`).
 It serves `GET /api/tax-config`, `GET /api/auth/csrf`,
 `POST /api/auth/login`, `GET /api/me`, `POST /api/auth/logout`,
 `GET /api/sessions`, `DELETE /api/sessions/{id}`, `PUT /api/me/profile`,
-`POST /api/me/email`, the public `POST /api/auth/email/change-confirm`,
-`PUT /api/me/password`, and -- to a caller whose
-Account is active and email-verified -- the owned offer ledger issue #31
-(T4) restored: `GET /api/offers`, `GET /api/last-buy/{item_id}` and
+`POST /api/me/email`, `PUT /api/me/password`, the public
+`POST /api/auth/email/change-confirm`, and -- to a caller whose Account is
+active and email-verified -- the owned offer ledger issue #31 (T4)
+restored: `GET /api/offers`, `GET /api/last-buy/{item_id}` and
 `PUT /api/overrides/{uuid}`. It also serves the public `/login` shell and
 static assets, pending-capable `/account` and `/account/sessions` shells, the
 verified trading shell at `/`, and administrator-only Swagger UI/document.

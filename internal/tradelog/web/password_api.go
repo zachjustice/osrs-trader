@@ -1,11 +1,52 @@
 package web
 
+// password_api.go is issue #76's PUT /api/me/password: a Browser Account
+// replacing its own password after proving the current one.
+//
+// It requires only PolicyBrowser (see web.go's registration), not
+// PolicyVerifiedBrowser. A pending Account must be able to change its own
+// password before completing email verification -- somebody who suspects the
+// password they just registered with is compromised should not have to finish
+// a mail round trip first -- which is the same reason PUT /api/me/profile is
+// PolicyBrowser (profile_api.go).
+//
+// Four rules run through the handler below:
+//
+//   - The credential proven is the credential replaced. The current password
+//     is verified, the replacement is hashed, and only then is the row updated
+//     conditionally on the hash that was proven
+//     (journal.PasswordChange.ExpectedHash). Argon2id work stays outside the
+//     journal's transaction, so a concurrent lifecycle change -- a reset
+//     landing, an email confirmation closing every credential family -- cannot
+//     be half-applied: the UPDATE matches no row and
+//     journal.ErrPasswordCredentialChanged comes back instead.
+//
+//   - Nothing an attacker submits distinguishes one failure from another. A
+//     wrong current password, an Account with no credential row at all, and a
+//     credential that moved between the verify and the write all answer the
+//     same generic 401 invalid_credentials, and the credential lookup is keyed
+//     by the caller's Account id rather than by any address, so the check does
+//     not depend on a value another route can change underneath it.
+//
+//   - Success revokes the caller's own Browser session along with every other
+//     one, every other credential family, and every outstanding Account
+//     action. That is deliberate rather than a convenience: a password change
+//     is how somebody evicts a session they do not control, and a change that
+//     spared the session that made it would leave the operator unable to say
+//     which live sessions predate the new password. The response expires the
+//     session cookie to match the tombstone the transaction already wrote.
+//
+//   - Submitting the current password as the replacement is permitted, and
+//     still performs the full revocation above. It is a legitimate way to
+//     evict every other session without memorizing a new secret, and refusing
+//     it would answer a question about the stored credential that this route
+//     does not otherwise answer.
+
 import (
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 	"unicode/utf8"
@@ -81,10 +122,19 @@ func (r *changePasswordWire) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// maxChangePasswordBodyBytes is a per-route cap far smaller than
+// maxRequestBody, like maxLoginBodyBytes and maxProfileBodyBytes -- but four
+// times theirs, because this is the only route carrying TWO values bounded by
+// auth.MaxPasswordBytes (1024 bytes each) rather than one short string. A
+// password is accepted byte for byte, and encoding/json may spend six
+// characters (\uXXXX) on one of those bytes, so a legitimate maximal pair can
+// arrive as roughly 12KB of escaped JSON. A 4<<10 cap would answer 413 to a
+// body this route is required to accept.
+const maxChangePasswordBodyBytes = 16 << 10
+
 const (
-	maxChangePasswordBodyBytes = 16 << 10
-	minPasswordCharacters      = 15
-	maxPasswordCharacters      = 128
+	minPasswordCharacters = 15
+	maxPasswordCharacters = 128
 )
 
 const passwordBodyMalformedDetail = `Body must be exactly {"current_password":string,"new_password":string}.`
@@ -125,22 +175,13 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxChangePasswordBodyBytes)
+	// The shared decoder's DisallowUnknownFields is inert against
+	// changePasswordWire's custom UnmarshalJSON, which is exactly why that
+	// type refuses unknown fields itself; everything else the helper enforces
+	// -- the per-route cap, 413 versus 422, nothing after the object -- is the
+	// same contract every other write route in this package answers.
 	var wire changePasswordWire
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&wire); err != nil {
-		status, detail := decodeErrorResponse(err, passwordBodyMalformedDetail)
-		writeError(w, status, detail)
-		return
-	}
-	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		if err == nil {
-			writeError(w, http.StatusUnprocessableEntity, "Body must contain exactly one JSON object.")
-			return
-		}
-		status, detail := decodeErrorResponse(err, "Body must contain exactly one JSON object.")
-		writeError(w, status, detail)
+	if !decodeExactJSONObject(w, r, maxChangePasswordBodyBytes, passwordBodyMalformedDetail, &wire) {
 		return
 	}
 
@@ -162,27 +203,39 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not change password")
 		return
 	}
-	normalizedEmail, err := auth.NormalizeEmail(u.Email)
-	if err != nil {
-		s.logger.Printf("flip web: normalize authenticated email for password change: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not change password")
-		return
-	}
-	cred, err := j.Accounts().LookupCredentialByEmail(normalizedEmail.Key)
+	// The credential is looked up by the caller's Account id, never by the
+	// address it happens to be registered under: an address can move (issue
+	// #75's email change), and the Account id cannot.
+	cred, err := j.Accounts().LookupCredentialByUserID(u.UserID)
 	if err != nil {
 		s.logger.Printf("flip web: lookup current credential: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not change password")
 		return
 	}
+	// expected is the hash the update below is made conditional on, bound here
+	// so the success path never dereferences a pointer. stored stays nil for an
+	// Account with no credential row, which auth.VerifyPassword answers with
+	// the same fixed Argon2id work schedule as a real hash -- see handleLogin
+	// and handleRequestEmailChange for the same call and the same reasoning.
+	var expected auth.EncodedHash
 	var stored *auth.EncodedHash
-	if cred != nil && cred.User.UserID == u.UserID && cred.Hash != "" {
-		stored = &cred.Hash
+	if cred != nil && cred.Hash != "" {
+		expected = cred.Hash
+		stored = &expected
 	}
 	if _, err := auth.VerifyPassword([]byte(currentPassword), stored); err != nil {
 		if errors.Is(err, auth.ErrPasswordHashBusy) {
 			writeRetryAfter(w, time.Second)
 			return
 		}
+		writeErrorCode(w, http.StatusUnauthorized, "invalid_credentials", "Incorrect current password.")
+		return
+	}
+	// VerifyPassword already rejects a nil stored hash, so this is unreachable
+	// today. It is spelled out rather than assumed because the assumption is
+	// invisible from here, and "no credential row" must answer the same generic
+	// 401 as a wrong password on a credential-change path -- never a panic.
+	if stored == nil {
 		writeErrorCode(w, http.StatusUnauthorized, "invalid_credentials", "Incorrect current password.")
 		return
 	}
@@ -198,7 +251,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := j.Accounts().ChangePassword(r.Context(), journal.PasswordChange{
-		UserID: u.UserID, ExpectedHash: *stored, NewHash: newHash, NowMs: nowMS(),
+		UserID: u.UserID, ExpectedHash: expected, NewHash: newHash, NowMs: nowMS(),
 	}); err != nil {
 		if errors.Is(err, journal.ErrPasswordCredentialChanged) || errors.Is(err, journal.ErrInvalidAction) {
 			writeErrorCode(w, http.StatusUnauthorized, "invalid_credentials", "Incorrect current password.")
