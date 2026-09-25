@@ -5,7 +5,8 @@
 // SecureHandler(), the entry point cmd/flip/web.go binds to a real
 // listener, serves the PolicyPublic routes (GET /api/tax-config,
 // GET /api/auth/csrf, POST /api/auth/login), the Browser identity/session
-// routes issues #29 and #30 added, and -- since issue #31 (T4) -- the owned
+// routes issues #29 and #30 added, the Browser password-change route issue
+// #76 adds, and -- since issue #31 (T4) -- the owned
 // Offer ledger in offers_api.go (GET /api/offers,
 // GET /api/last-buy/{item_id}, PUT /api/overrides/{uuid}) to a verified
 // Browser caller. Issue #75 adds the Account's own email-address change in
@@ -458,6 +459,11 @@ func (s *Server) routes() {
 	// the Account. Both are CSRF-protected.
 	s.register("POST /api/me/email", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleRequestEmailChange))
 	s.register("POST /api/auth/email/change-confirm", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleConfirmEmailChange))
+	// Issue #76's password change (password_api.go), PolicyBrowser for the same
+	// reason as the profile route above: a pending Account must be able to
+	// replace a password it suspects is compromised without first completing a
+	// mail round trip. The handler proves the current password itself.
+	s.register("PUT /api/me/password", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleChangePassword))
 	s.register("GET /api/sessions", PolicyBrowser, s.handleSessions)
 	s.register("DELETE /api/sessions/{id}", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleDeleteSession))
 

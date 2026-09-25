@@ -68,6 +68,31 @@ func (e *PasswordTooLargeError) Error() string {
 	return fmt.Sprintf("auth: password is %d bytes, exceeds the %d byte bound", e.Bytes, MaxPasswordBytes)
 }
 
+// InvalidPasswordReason is the closed set of reasons ValidatePassword refuses
+// a chosen password. Callers branch on these values rather than on error text
+// -- an HTTP caller maps each to its own response detail.
+type InvalidPasswordReason string
+
+const (
+	InvalidPasswordReasonTooShort InvalidPasswordReason = "too-short"
+	InvalidPasswordReasonTooLong  InvalidPasswordReason = "too-long"
+	// InvalidPasswordReasonTooLarge is the byte bound rather than the
+	// character bound -- see ValidatePassword for when the two can differ.
+	InvalidPasswordReasonTooLarge InvalidPasswordReason = "too-large"
+)
+
+// InvalidPasswordError reports why a chosen password failed
+// ValidatePassword's policy. Like every other error in this package it
+// carries the reason and no part of the candidate value: this one is a
+// secret, and error text reaches logs.
+type InvalidPasswordError struct {
+	Reason InvalidPasswordReason
+}
+
+func (e *InvalidPasswordError) Error() string {
+	return fmt.Sprintf("auth: invalid password: %s", e.Reason)
+}
+
 // PasswordSaltError reports that the system could not obtain random bytes for
 // a new password salt. It intentionally does not expose the entropy source's
 // error text to callers.

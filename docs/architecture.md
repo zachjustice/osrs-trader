@@ -16,9 +16,10 @@ for domain terms.
 - `internal/evaluate` owns prefiltering, quotes, checks, sizing, and allocation.
 - `internal/taxes` is the single implementation of GE tax data and arithmetic.
 - `internal/auth` owns identity typing, email normalization, Argon2id password
-  hashing, and the database-independent `ActionPurpose` and `ActionToken`
-  primitives for single-use Account credentials, with no database handle of
-  its own.
+  hashing, the chosen-password policy every endpoint that stores a credential
+  shares (`ValidatePassword`, `MinPasswordChars`/`MaxPasswordChars`), and the
+  database-independent `ActionPurpose` and `ActionToken` primitives for
+  single-use Account credentials, with no database handle of its own.
 - `internal/accounts` owns what an operator supplies to create an account --
   the bootstrap request/result types, display-name normalization, identifier
   generation, and validation errors -- built on `internal/auth`'s primitives,
@@ -195,12 +196,19 @@ a durable, cookie-backed Browser session over `browser_sessions`
 `Sessions` repository). `internal/tradelog/web`'s route registry
 (`policy.go`) now serves `GET /api/tax-config`, `GET /api/auth/csrf`,
 `POST /api/auth/login`, `GET /api/me`, `POST /api/auth/logout`,
-`GET /api/sessions`, `DELETE /api/sessions/{id}`, and -- since issues #74
-and #75 -- `PUT /api/me/profile`, `POST /api/me/email` and the public
-`POST /api/auth/email/change-confirm`. Issue #30 (T3) added
-the latter two routes on the same Principal and durable-session lifecycle:
-pending Accounts may inspect only their active session metadata and revoke
-one by opaque id, with owner scoping inside `internal/journal`. Each
+`GET /api/sessions`, `DELETE /api/sessions/{id}`, `PUT /api/me/profile`,
+`POST /api/me/email`, `PUT /api/me/password`, and the public
+`POST /api/auth/email/change-confirm`. Issue #30 (T3) added the session
+routes on the same Principal and durable-session lifecycle: pending Accounts
+may inspect only their active session metadata and revoke one by opaque id,
+with owner scoping inside `internal/journal`. Issue #74, issue #75, and
+issue #76 added the profile, email-change, and password self-service routes
+the same way: `PUT /api/me/profile` and `PUT /api/me/password` require only
+`PolicyBrowser`, so a pending Account may already change its own display
+name or password before completing email verification, while
+`POST /api/me/email` also requires only `PolicyBrowser` and its
+confirmation, `POST /api/auth/email/change-confirm`, is `PolicyPublic`
+since the redeemed token, not a session, names the Account. Each
 registered route carries an explicit `RoutePolicy` (`Public`, `Browser`,
 `BrowserPage`, `VerifiedBrowser`, `VerifiedBrowserPage`,
 `VerifiedBrowserDeferred`, `Plugin`, `Admin`, `AdminPage`,
@@ -369,6 +377,45 @@ consumed, wrong purpose, ineligible Account, or a target another Account
 claimed first -- is one generic 422 `invalid_action`, and two Accounts
 racing for one address are settled by `users.email_key`'s UNIQUE constraint
 inside that transaction, never by an application-level reservation.
+
+Issue #76's `PUT /api/me/password` (`internal/tradelog/web/password_api.go`)
+proves the current password the same way `POST /api/me/email` does, and is
+the deliberate opposite of it in what happens next: there is no token and no
+mailbox in the path, because the caller is already holding the credential
+being replaced, so proof and effect belong in one request. What keeps that
+honest under concurrency is an ordering rather than a lock. The current
+password is verified and the replacement hashed OUTSIDE the journal's
+transaction -- Argon2id work must not hold one open -- and the row is then
+updated conditionally on the very hash that was proven
+(`journal.PasswordChange.ExpectedHash`), so the credential proven is the
+credential replaced or nothing is written at all: a reset landing or an email
+confirmation closing every credential family in between makes the UPDATE
+match no row and returns `ErrPasswordCredentialChanged`. Nothing a caller
+submits distinguishes one failure from another -- a wrong current password,
+an Account with no `password_credentials` row, and a credential that moved
+mid-request are one generic 401 `invalid_credentials` -- and the lookup is
+keyed by the caller's Account id (`Accounts.LookupCredentialByUserID`), never
+by the address they happen to be registered under, which issue #75 can move.
+Success revokes the caller's OWN Browser session along with every other one,
+every other credential family, and every outstanding Account action, and
+expires the session cookie to match the tombstone the transaction wrote:
+a password change is how somebody evicts a session they do not control, and
+one that spared the session making it would leave the operator unable to say
+which live sessions predate the new password. Submitting the current password
+as the replacement is therefore permitted and still performs that full
+revocation. Like `PUT /api/me/profile` the route requires only
+`PolicyBrowser`: somebody who suspects the password they registered with is
+compromised must be able to replace it without first completing a mail round
+trip, so a pending, unverified Account is admitted (`policy_test.go`, and
+e2e `TestWebPendingAccountCanChangePassword`). One rule the route enforces is
+deliberately not the route's own: the 15-128 Unicode character bound is
+`auth.ValidatePassword`, beside `MaxPasswordBytes` in `internal/auth`, because
+api.md step 04 states it once for every endpoint that stores a chosen password
+-- registration, the public reset, and reactivation still to come -- and a
+policy with four enforcers needs one home, exactly as issue #74's display-name
+policy has one in `internal/accounts`. It returns no normalized value, only a
+typed reason the handler maps to a response detail: a password is stored byte
+for byte, so there is nothing to normalize and surrounding spaces are content.
 
 ## Configuration and interfaces
 

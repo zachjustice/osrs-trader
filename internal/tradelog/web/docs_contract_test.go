@@ -137,6 +137,30 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 	if len(required) != len(wantSessionProperties) {
 		t.Errorf("SessionDoc required fields = %v, want all %v", required, wantSessionProperties)
 	}
+	changePasswordSchema, ok := definitions["web.changePasswordRequest"].(map[string]any)
+	if !ok {
+		t.Fatal("swagger definitions are missing web.changePasswordRequest")
+	}
+	wantChangePasswordProperties := []string{"current_password", "new_password"}
+	changePasswordProperties := changePasswordSchema["properties"].(map[string]any)
+	for _, property := range wantChangePasswordProperties {
+		if _, ok := changePasswordProperties[property]; !ok {
+			t.Errorf("changePasswordRequest is missing %s", property)
+		}
+	}
+	// Both members, by name rather than by count: a generated client that
+	// treated either as optional would submit a body the handler answers 422.
+	changePasswordRequired, _ := changePasswordSchema["required"].([]any)
+	requiredNames := make([]string, 0, len(changePasswordRequired))
+	for _, name := range changePasswordRequired {
+		text, _ := name.(string)
+		requiredNames = append(requiredNames, text)
+	}
+	slices.Sort(requiredNames)
+	if want := slices.Clone(wantChangePasswordProperties); !slices.Equal(requiredNames, want) {
+		t.Errorf("changePasswordRequest required fields = %v, want exactly %v; add `binding:\"required\"` to the DTO and regenerate with go generate ./cmd/flip",
+			requiredNames, want)
+	}
 	// The owned Offer ledger (issue #31): its three operations, the exact
 	// Offer wire type, and the separately documented CSRF header on the one
 	// mutation.
