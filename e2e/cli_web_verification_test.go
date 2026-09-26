@@ -43,6 +43,11 @@ func requestVerificationAt(t *testing.T, client *http.Client, baseURL, email str
 // TestWebVerificationResendSupersedesAcrossARestart is the journey somebody
 // takes when the registration message never arrived: register, restart the
 // deployment, ask again, and receive a fresh link that kills the first.
+//
+// "Kills" is observed at the redemption endpoint, not merely inferred from
+// the superseded action's collapsed expiry: the pre-restart token is
+// submitted to POST /api/auth/email/verify and refused, and only the newest
+// link activates the Account.
 func TestWebVerificationResendSupersedesAcrossARestart(t *testing.T) {
 	w := seedRegistrationWorkdir(t)
 	proc, smtp := startWebWithMail(t, w)
@@ -96,7 +101,8 @@ func TestWebVerificationResendSupersedesAcrossARestart(t *testing.T) {
 		t.Fatalf("link = %q, want the CONFIGURED origin's verify page, not the request host (%s)",
 			links[0], proc.BaseURL)
 	}
-	if tokenFromLink(t, links[0]) == firstToken {
+	freshToken := tokenFromLink(t, links[0])
+	if freshToken == firstToken {
 		t.Error("the resend re-sent the registration's token, want a freshly issued action")
 	}
 
@@ -129,6 +135,40 @@ func TestWebVerificationResendSupersedesAcrossARestart(t *testing.T) {
 	if !contains(meRaw, `"status":"pending"`) || !contains(meRaw, `"email_verified":false`) {
 		t.Errorf("/api/me = %s, want a still-pending, still-unverified Account", meRaw)
 	}
+
+	// The pre-restart link is dead at the endpoint that would consume it, and
+	// says no more about WHY than any other unusable token does.
+	deadLink := independentWebClient(t)
+	deadStatus, deadBody := verifyAt(t, deadLink, proc.BaseURL, firstToken)
+	if deadStatus != http.StatusUnprocessableEntity || !contains(deadBody, `"code":"invalid_action"`) {
+		t.Errorf("redeeming the superseded link = %d %s, want 422 invalid_action", deadStatus, deadBody)
+	}
+
+	// That refusal burned nothing: both actions are still unconsumed, and the
+	// Account is still pending.
+	_, afterRefusal := verifyActionsFor(t, w, newAddress)
+	if len(afterRefusal) != 2 {
+		t.Fatalf("verify_email actions after the refusal = %d, want 2", len(afterRefusal))
+	}
+	for i, action := range afterRefusal {
+		if action.consumedAtMs != nil {
+			t.Errorf("action %d was consumed by a refused redemption: %+v", i, action)
+		}
+	}
+
+	// Only the newest link works, and it activates the Account the resend
+	// named.
+	liveStatus, liveBody := verifyAt(t, independentWebClient(t), proc.BaseURL, freshToken)
+	if liveStatus != http.StatusOK {
+		t.Fatalf("redeeming the resent link = %d, want 200: %s", liveStatus, liveBody)
+	}
+	_, verifiedRaw := e2eGetJSON(t, signedIn, proc.BaseURL, "/api/me")
+	if !contains(verifiedRaw, `"status":"active"`) || !contains(verifiedRaw, `"email_verified":true`) {
+		t.Errorf("/api/me = %s, want an active, verified Account", verifiedRaw)
+	}
+
+	// None of the redemptions -- refused or accepted -- sent anything.
+	smtp.AssertNoMoreMessages(2)
 }
 
 // TestWebVerificationRevealsNothingAboutAnyAddress pins the enumeration

@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -345,6 +346,103 @@ func TestWebPasswordResetRequestIsRateLimitedByClientAddress(t *testing.T) {
 	}
 	smtp.WaitForMessages(3)
 	smtp.AssertNoMoreMessages(3)
+}
+
+// e2ePostJSONFrom is e2ePostJSON with a claimed client address: the same
+// CSRF-carrying JSON POST, plus the X-Forwarded-For a trusted proxy would
+// have added. It is only meaningful against a deployment whose
+// FLIP_WEB_TRUSTED_PROXIES names the loopback peer these tests connect from
+// -- an untrusted peer's forwarding header is ignored outright
+// (internal/tradelog/web/security.go's resolveClientAddr).
+func e2ePostJSONFrom(t *testing.T, client *http.Client, baseURL, path string, body []byte, forwardedFor string) *http.Response {
+	t.Helper()
+	token := e2eCSRFToken(t, client, baseURL)
+	req, err := http.NewRequest(http.MethodPost, baseURL+path, strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", token)
+	req.Header.Set("Referer", baseURL+"/")
+	req.Header.Set("X-Forwarded-For", forwardedFor)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("POST %s from %s: %v", path, forwardedFor, err)
+	}
+	return resp
+}
+
+// TestWebPasswordResetRequestIsRateLimitedByEmailAcrossClientAddresses is the
+// mirror image of the test above, and the only e2e coverage of the SECOND of
+// internal/mail's two independent three-per-rolling-hour send gates
+// (internal/mail/limits.go: AllowSend takes ByAddr, then ByEmail, so a client
+// whose address gate still admits can only be refused by the email gate).
+//
+// TestWebPasswordResetRequestIsRateLimitedByClientAddress and
+// TestWebRegistrationIsRateLimited both fire from ONE client address, so the
+// address gate is what refuses them -- four different email addresses in
+// registration's case. This test inverts that: one email address, four
+// distinct client addresses, each arriving through a trusted proxy hop, so
+// every request keys its own ByAddr bucket with a full burst and only the
+// shared email budget can run out. internal/mail/limits_test.go's
+// TestLimitersGateIndependentlyByAddressAndEmail remains the unit proof that
+// the two registries are independent; this pins that the deployment really
+// keys one of them by the forwarded client address rather than the peer.
+//
+// Assert only on the burst: the handlers take the send budget with the real
+// time.Now(), not the FLIP_NOW seam harness.Workdir.Env pins, so nothing here
+// may depend on the rolling window refilling.
+func TestWebPasswordResetRequestIsRateLimitedByEmailAcrossClientAddresses(t *testing.T) {
+	w := seedPasswordResetWorkdir(t)
+	smtp := harness.StartMailServer(t, w.Dir)
+	// The mail environment startWebWithMail would supply, plus the trusted
+	// proxy that makes X-Forwarded-For authoritative. FLIP_WEB_ORIGIN stays at
+	// the harness default: with no X-Forwarded-Host or -Proto, resolveOrigin
+	// falls back to the request's own Host and TLS state, so the canonical
+	// origin still matches and CSRF needs no special handling.
+	env := smtp.MailEnv(mailOrigin)
+	env["FLIP_WEB_TRUSTED_PROXIES"] = "127.0.0.1/32"
+	proc := w.StartWeb(t, env)
+
+	const claimant = "203.0.113."
+	for i := 1; i <= 3; i++ {
+		resp := e2ePostJSONFrom(t, independentWebClient(t), proc.BaseURL,
+			"/api/auth/password/reset-request", resetRequestBody(resetMailA), claimant+strconv.Itoa(i))
+		if body := readAndClose(t, resp); resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("request %d from %s%d = %d, want 202: %s", i, claimant, i, resp.StatusCode, body)
+		}
+	}
+	smtp.WaitForMessages(3)
+
+	// A fourth client address, never seen before, asking for the same
+	// address: its own budget is untouched, the email's is spent.
+	fourth := independentWebClient(t)
+	refused := e2ePostJSONFrom(t, fourth, proc.BaseURL,
+		"/api/auth/password/reset-request", resetRequestBody(resetMailA), claimant+"4")
+	refusedBody := readAndClose(t, refused)
+	if refused.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("a fresh client address asking for an exhausted address = %d, want 429: %s",
+			refused.StatusCode, refusedBody)
+	}
+	if !contains(refusedBody, `"code":"rate_limited"`) {
+		t.Errorf("429 body does not carry rate_limited: %s", refusedBody)
+	}
+	if refused.Header.Get("Retry-After") == "" {
+		t.Error("429 response missing Retry-After")
+	}
+	smtp.AssertNoMoreMessages(3)
+
+	// The control that makes the refusal above attributable: the SAME client
+	// address that was just refused still has budget, so what ran out was the
+	// email's. resetMailB is a second real Account, so this one does send.
+	control := e2ePostJSONFrom(t, fourth, proc.BaseURL,
+		"/api/auth/password/reset-request", resetRequestBody(resetMailB), claimant+"4")
+	if body := readAndClose(t, control); control.StatusCode != http.StatusAccepted {
+		t.Fatalf("the same client address naming a different Account = %d, want 202: %s",
+			control.StatusCode, body)
+	}
+	smtp.WaitForMessages(4)
+	smtp.AssertNoMoreMessages(4)
 }
 
 // TestWebPasswordResetRequestRecoversFromAMailFailure pins that a
