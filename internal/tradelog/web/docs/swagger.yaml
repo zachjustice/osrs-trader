@@ -523,6 +523,19 @@ definitions:
       message:
         type: string
     type: object
+  web.registerRequest:
+    properties:
+      display_name:
+        type: string
+      email:
+        type: string
+      password:
+        type: string
+    required:
+    - display_name
+    - email
+    - password
+    type: object
   web.requestEmailChangeRequest:
     properties:
       current_password:
@@ -534,6 +547,13 @@ definitions:
     properties:
       email:
         type: string
+    type: object
+  web.requestVerificationRequest:
+    properties:
+      email:
+        type: string
+    required:
+    - email
     type: object
   web.resetPasswordRequest:
     properties:
@@ -569,6 +589,13 @@ definitions:
         type: string
       user_id:
         type: string
+    type: object
+  web.verifyEmailRequest:
+    properties:
+      token:
+        type: string
+    required:
+    - token
     type: object
 info:
   contact: {}
@@ -653,6 +680,126 @@ paths:
           schema:
             $ref: '#/definitions/web.errorBody'
       summary: Confirm a proposed email address
+      tags:
+      - auth
+  /api/auth/email/verification:
+    post:
+      consumes:
+      - application/json
+      description: 'Public, requires X-CSRF-Token. No query parameters. Body exactly
+        {"email": string}. A pending Account holding that address is mailed a fresh
+        single-use verification link valid 24 hours, which supersedes its older verification
+        links; every other address -- unregistered, or held by an active, deactivated
+        or disabled Account -- is left alone and mailed nothing. The response is the
+        same generic 202 in all cases, no Account is created or changed, and no session
+        is created. Unavailable with 503 when this deployment has no mail transport
+        configured.'
+      parameters:
+      - description: token issued by GET /api/auth/csrf
+        in: header
+        name: X-CSRF-Token
+        required: true
+        type: string
+      - description: email
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.requestVerificationRequest'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/web.messageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "415":
+          description: Unsupported Media Type
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      summary: Resend an Account verification link
+      tags:
+      - auth
+  /api/auth/email/verify:
+    post:
+      consumes:
+      - application/json
+      description: 'Public, requires X-CSRF-Token. No query parameters. Body exactly
+        {"token": string}, the value from the verification link''s fragment. On success
+        the pending Account whose authoritative address the link was sent to becomes
+        active with its verification time recorded, and the link is consumed. No session
+        is created, rotated or revoked, and no cookie is set or cleared: an existing
+        Browser session simply observes the active Account on its next request. Malformed,
+        unknown, expired, consumed, superseded, wrong-purpose and no-longer-eligible
+        tokens are indistinguishable 422 invalid_action responses.'
+      parameters:
+      - description: token issued by GET /api/auth/csrf
+        in: header
+        name: X-CSRF-Token
+        required: true
+        type: string
+      - description: token from the verification link
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.verifyEmailRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.messageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "415":
+          description: Unsupported Media Type
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      summary: Verify an Account's email address
       tags:
       - auth
   /api/auth/login:
@@ -836,6 +983,69 @@ paths:
           schema:
             $ref: '#/definitions/web.errorBody'
       summary: Request a password reset link
+      tags:
+      - auth
+  /api/auth/register:
+    post:
+      consumes:
+      - application/json
+      description: 'Public, requires X-CSRF-Token. No query parameters. Body exactly
+        {"email": string, "password": string, "display_name": string}. Passwords are
+        15-128 Unicode characters and are stored byte for byte; display names are
+        1-80 characters with no control characters. A new Account is created pending
+        and is mailed a single-use verification link valid 24 hours; no session is
+        created and no login cookie is set. The response is the same generic 202 whether
+        or not the address is already registered, and an address an existing Account
+        holds is never overwritten. Unavailable with 503 when this deployment has
+        no mail transport configured.'
+      parameters:
+      - description: token issued by GET /api/auth/csrf
+        in: header
+        name: X-CSRF-Token
+        required: true
+        type: string
+      - description: email, password and display_name
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.registerRequest'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/web.messageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "415":
+          description: Unsupported Media Type
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      summary: Register an Account
       tags:
       - auth
   /api/decisions:

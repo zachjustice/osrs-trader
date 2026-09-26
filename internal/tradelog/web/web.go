@@ -14,7 +14,17 @@
 // Accounts included, since an unverified address is exactly what needs
 // replacing) and the public POST /api/auth/email/change-confirm, which
 // proves possession of the new address with a single-use action token
-// instead of a session. Issue #33 also exposes only the explicit, data-free page
+// instead of a session. Issue #77 adds the public POST /api/auth/register
+// (registration_api.go), which creates a pending Account and mails it the
+// single-use verification action that will activate it -- no session, and the
+// same generic 202 whether or not the submitted address is already
+// registered -- together with the public POST /api/auth/email/verification
+// (verification_api.go), the standalone resend of that same action, which
+// creates nothing and answers with the same generic 202 for every address,
+// and the public POST /api/auth/email/verify in the same file, which redeems
+// one of those actions to activate the pending Account it belongs to --
+// again with no session created, and with every unusable token collapsed
+// into one 422. Issue #33 also exposes only the explicit, data-free page
 // shells and administrator-only Swagger routes registered in routes. The
 // remaining derived-history and Plugin handlers stay compiled, registered,
 // and directly tested through the raw s.Handler() (no policy layer) that this
@@ -448,6 +458,23 @@ func (s *Server) routes() {
 	s.register("GET /api/tax-config", PolicyPublic, s.handleTaxConfig)
 	s.register("GET /api/auth/csrf", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleCSRFToken))
 	s.register("POST /api/auth/login", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleLogin))
+	// Issue #77's registration (registration_api.go). PolicyPublic because
+	// nobody is signed in yet by definition, and CSRF-protected like every
+	// other public mutation: the handler infers no account identity from the
+	// request beyond the address it is asked to mail, and creates no session.
+	s.register("POST /api/auth/register", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleRegister))
+	// Issue #77's standalone resend (verification_api.go), public for the
+	// same reason and with the same CSRF requirement: it names an address
+	// rather than a caller, and the only thing it can produce is a message to
+	// the address a pending Account already holds.
+	s.register("POST /api/auth/email/verification", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleRequestVerification))
+	// Issue #77's redemption (verification_api.go). PolicyPublic like the
+	// change-confirmation below and for the same reason: whoever opened the
+	// link out of a mailbox is not signed in as anyone, and the redeemed
+	// token -- not a session, a header, or a body field -- is what names the
+	// Account it activates. It creates no session either, so a caller that
+	// DOES hold one is neither required to nor affected by it.
+	s.register("POST /api/auth/email/verify", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleVerifyEmail))
 	s.register("POST /api/auth/logout", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleLogout))
 	s.register("GET /api/me", PolicyBrowser, s.handleMe)
 	s.register("PUT /api/me/profile", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleUpdateProfile))

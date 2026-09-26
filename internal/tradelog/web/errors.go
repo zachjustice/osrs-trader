@@ -10,8 +10,10 @@ package web
 // the handful of new call sites (policy denial, origin mismatch, CSRF) that
 // need a more specific code than the status implies.
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 )
@@ -147,4 +149,62 @@ func decodeExactJSONObject(w http.ResponseWriter, r *http.Request, limit int64, 
 		return false
 	}
 	return true
+}
+
+// decodeClosedObject decodes one JSON object's members into the raw
+// destinations fields names, refusing an unknown member, a repeated member,
+// and anything before or after the object itself.
+//
+// It exists for the routes whose fields must stay json.RawMessage until
+// decodeStrictJSONString inspects them (a password, a display name -- see
+// that function on why unmarshaling straight into a Go string launders
+// malformed UTF-8 into U+FFFD). For those, decodeExactJSONObject's
+// DisallowUnknownFields is inert, because a type with its own UnmarshalJSON
+// never reaches the struct decoder that enforces it, so the type has to close
+// its own grammar; this is the one implementation of that.
+//
+// Refusing a REPEATED member is the half encoding/json would not give even on
+// a plain struct: its ordinary decoding keeps the last duplicate, which makes
+// a credential-bearing body's meaning depend on which parser read it -- a
+// proxy or audit log that recorded the first value would disagree with the
+// secret this server actually stored.
+func decodeClosedObject(data []byte, fields map[string]*json.RawMessage) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	token, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if delim, ok := token.(json.Delim); !ok || delim != '{' {
+		return errors.New("body must be a JSON object")
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		name, ok := token.(string)
+		if !ok {
+			return errors.New("body field name is not a string")
+		}
+		dst, known := fields[name]
+		if !known {
+			return fmt.Errorf("json: unknown field %q", name)
+		}
+		if seen[name] {
+			return fmt.Errorf("json: duplicate field %q", name)
+		}
+		if err := dec.Decode(dst); err != nil {
+			return err
+		}
+		seen[name] = true
+	}
+	token, err = dec.Token()
+	if err != nil {
+		return err
+	}
+	if delim, ok := token.(json.Delim); !ok || delim != '}' {
+		return errors.New("body did not end as a JSON object")
+	}
+	return nil
 }

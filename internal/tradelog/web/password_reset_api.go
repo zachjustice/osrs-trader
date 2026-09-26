@@ -58,10 +58,8 @@ package web
 //     who reset a password must sign in with it explicitly.
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -97,56 +95,15 @@ type resetPasswordWire struct {
 // UnmarshalJSON makes the two-member request grammar closed, exactly like
 // changePasswordWire: encoding/json's ordinary struct decoding keeps the
 // last of a duplicate key, and a credential replacement must instead reject
-// a duplicate token or new_password value outright.
+// a duplicate token or new_password value outright. decodeClosedObject
+// (errors.go) is the shared implementation of that closed-object grammar
+// for every wire type whose fields must stay json.RawMessage.
 func (r *resetPasswordWire) UnmarshalJSON(data []byte) error {
 	r.Token, r.NewPassword = nil, nil
-	dec := json.NewDecoder(bytes.NewReader(data))
-	token, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	if delim, ok := token.(json.Delim); !ok || delim != '{' {
-		return errors.New("password reset body must be a JSON object")
-	}
-	seenToken, seenNew := false, false
-	for dec.More() {
-		token, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		field, ok := token.(string)
-		if !ok {
-			return errors.New("password reset body field name is not a string")
-		}
-		switch field {
-		case "token":
-			if seenToken {
-				return fmt.Errorf("json: duplicate field %q", field)
-			}
-			if err := dec.Decode(&r.Token); err != nil {
-				return err
-			}
-			seenToken = true
-		case "new_password":
-			if seenNew {
-				return fmt.Errorf("json: duplicate field %q", field)
-			}
-			if err := dec.Decode(&r.NewPassword); err != nil {
-				return err
-			}
-			seenNew = true
-		default:
-			return fmt.Errorf("json: unknown field %q", field)
-		}
-	}
-	token, err = dec.Token()
-	if err != nil {
-		return err
-	}
-	if delim, ok := token.(json.Delim); !ok || delim != '}' {
-		return errors.New("password reset body did not end as a JSON object")
-	}
-	return nil
+	return decodeClosedObject(data, map[string]*json.RawMessage{
+		"token":        &r.Token,
+		"new_password": &r.NewPassword,
+	})
 }
 
 // maxPasswordResetRequestBodyBytes is a per-route cap far smaller than
