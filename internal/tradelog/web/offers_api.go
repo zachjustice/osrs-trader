@@ -31,7 +31,6 @@ package web
 //     404 for a missing one, which is a membership oracle for another
 //     operator's ledger.
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -203,48 +202,17 @@ type setOverrideRequest struct {
 // UnmarshalJSON preserves the object grammar that encoding/json's usual
 // struct decoding cannot: duplicate object members. The standard decoder
 // silently keeps the final value for duplicate struct fields, but this DTO
-// must contain exactly one `override` member.
+// must contain exactly one `override` member. decodeClosedObject
+// (errors.go) is the shared implementation of that closed-object grammar
+// for every wire type whose fields must stay json.RawMessage -- it also
+// preserves the absent-vs-explicit-null distinction this type depends on,
+// since it decodes a present member with the same dec.Decode(dst) call this
+// type's grammar always used.
 func (r *setOverrideRequest) UnmarshalJSON(data []byte) error {
 	r.Override = nil
-	dec := json.NewDecoder(bytes.NewReader(data))
-	token, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	if delim, ok := token.(json.Delim); !ok || delim != '{' {
-		return errors.New("override body must be a JSON object")
-	}
-
-	seenOverride := false
-	for dec.More() {
-		token, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		field, ok := token.(string)
-		if !ok {
-			return errors.New("override body field must be a string")
-		}
-		if field != "override" {
-			return fmt.Errorf("json: unknown field %q", field)
-		}
-		if seenOverride {
-			return fmt.Errorf("json: duplicate field %q", field)
-		}
-		if err := dec.Decode(&r.Override); err != nil {
-			return err
-		}
-		seenOverride = true
-	}
-
-	token, err = dec.Token()
-	if err != nil {
-		return err
-	}
-	if delim, ok := token.(json.Delim); !ok || delim != '}' {
-		return errors.New("override body must be a JSON object")
-	}
-	return nil
+	return decodeClosedObject(data, map[string]*json.RawMessage{
+		"override": &r.Override,
+	})
 }
 
 // setOverrideResponse is api.md step 03's exact body: the target UUID and
