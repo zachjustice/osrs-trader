@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseGeneralFindings } from "./gh-pr-state.mjs";
+import { parseCiFixRounds, parseGeneralFindings, parseReviewedShas } from "./gh-pr-state.mjs";
 import { spendMarker } from "./finish-fix.mjs";
 
 // post-review-findings.mjs's two fallback paths (issue #66): a finding with
@@ -75,4 +75,73 @@ test("parseGeneralFindings: the reviewer's summary comment is not mistaken for a
     comment({ body: "CI is green and no findings remain; merging.\n\n<!-- pr-automation: summary -->" }),
   ]);
   assert.deepEqual(findings, []);
+});
+
+// ---------------------------------------------------------------------------
+// parseReviewedShas
+//
+// The local phase loop derives "has this head been reviewed yet?" from GitHub
+// alone -- no state file -- so post-review-findings.mjs leaves a reviewed
+// marker naming the exact sha it reviewed, and this reads them back. Without
+// it a relaunch cannot tell "PR opened, never reviewed" from "reviewed, no
+// findings", and would re-review on every pass.
+// ---------------------------------------------------------------------------
+test("parseReviewedShas: collects the sha from each reviewed marker", () => {
+  const shas = parseReviewedShas([
+    { body: "Reviewed `abc1234` via codex: no findings.\n\n<!-- pr-automation: reviewed sha=abc1234def -->" },
+    { body: "Reviewed `999` via claude: 2 findings.\n\n<!-- pr-automation: reviewed sha=999888777 -->" },
+  ]);
+  assert.deepEqual(shas, ["abc1234def", "999888777"]);
+});
+
+test("parseReviewedShas: comments without the marker are ignored", () => {
+  const shas = parseReviewedShas([
+    { body: "A finding.\n\n<!-- pr-automation: agent-fixable model=gpt-5.6-terra effort=high -->" },
+    { body: "<!-- pr-automation: fixer-attempts:2 -->" },
+    { body: "Plain human comment mentioning sha=deadbeef" },
+    {},
+  ]);
+  assert.deepEqual(shas, []);
+});
+
+// The reviewed marker must not look like a finding to the marker parser, or a
+// review pass would count as an outstanding finding and block its own merge.
+test("parseReviewedShas: a reviewed marker is not a finding", () => {
+  const body = "Reviewed `abc` via codex: no findings.\n\n<!-- pr-automation: reviewed sha=abc -->";
+  assert.deepEqual(parseGeneralFindings([{ id: "IC_1", body }]), []);
+});
+
+// ---------------------------------------------------------------------------
+// parseCiFixRounds
+//
+// The CI-fix budget has to be durable for the same reason the reviewed marker
+// does: ticket-afk.sh keeps no state file, so a budget held in a shell variable
+// is reset by every relaunch and the "2 rounds" bound stops bounding anything.
+// ---------------------------------------------------------------------------
+test("parseCiFixRounds: no markers -> zero rounds spent", () => {
+  assert.equal(parseCiFixRounds([{ body: "A normal comment" }, {}]), 0);
+});
+
+test("parseCiFixRounds: takes the highest round recorded", () => {
+  const comments = [
+    { body: "Chased red CI.\n\n<!-- pr-automation: ci-fix round=1 -->" },
+    { body: "Chased red CI again.\n\n<!-- pr-automation: ci-fix round=2 -->" },
+  ];
+  assert.equal(parseCiFixRounds(comments), 2);
+});
+
+// Comment order is not guaranteed, and a re-post must not lower the count.
+test("parseCiFixRounds: out-of-order and duplicate markers still give the maximum", () => {
+  const comments = [
+    { body: "<!-- pr-automation: ci-fix round=2 -->" },
+    { body: "<!-- pr-automation: ci-fix round=1 -->" },
+    { body: "<!-- pr-automation: ci-fix round=2 -->" },
+  ];
+  assert.equal(parseCiFixRounds(comments), 2);
+});
+
+test("parseCiFixRounds: a ci-fix marker is neither a finding nor a review record", () => {
+  const comments = [{ id: "IC_1", body: "<!-- pr-automation: ci-fix round=1 -->" }];
+  assert.deepEqual(parseGeneralFindings(comments), []);
+  assert.deepEqual(parseReviewedShas(comments), []);
 });

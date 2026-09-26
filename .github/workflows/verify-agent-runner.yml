@@ -1,5 +1,5 @@
 # Manual smoke test for the PR-automation runner (issue #59, rollout step 0;
-# widened for the Codex/Claude fallback in docs/agents/pr-workflow.md):
+# widened for the provider swap in docs/agents/pr-workflow.md):
 # confirms `codex exec` and `claude -p` each actually run on the self-hosted
 # runner, under their respective subscription auth, for every
 # provider/model combination run-agent.sh can select. Not fired by any PR

@@ -43,6 +43,24 @@ export function isUnresolvableLineError(stdout, stderr) {
   return /pull_request_review_thread\.line/.test(combined) && /could not be resolved/i.test(combined);
 }
 
+/**
+ * The review round's own durable record: a visible one-liner plus the marker
+ * gh-pr-state.mjs's parseReviewedShas reads back. ticket-afk.sh's phase loop
+ * keeps no state file, so this comment is the only thing that distinguishes
+ * "PR opened, never reviewed" from "reviewed, nothing found" after a relaunch.
+ *
+ * @param {{sha: string, provider?: string, count?: number}} args
+ */
+export function buildReviewedComment({ sha, provider = "unknown", count = 0 }) {
+  const findings =
+    count === 0 ? "no findings" : `${count} finding${count === 1 ? "" : "s"}`;
+  return [
+    `Reviewed \`${sha.slice(0, 12)}\` via \`${provider}\`: ${findings}.`,
+    "",
+    `<!-- pr-automation: reviewed sha=${sha} -->`,
+  ].join("\n");
+}
+
 function renderMarker(finding) {
   if (finding.disposition === "agent-fixable") {
     return `<!-- pr-automation: agent-fixable model=${finding.fixModel} effort=${finding.fixEffort} -->`;
@@ -105,6 +123,18 @@ function main() {
   for (const finding of payload.findings) {
     postFinding(prNumber, commitSha, finding);
   }
+
+  // Posted last, and only once every finding is on the PR: the marker means
+  // "this head's findings are all recorded", so a crash partway through must
+  // leave the head looking un-reviewed rather than falsely complete.
+  postGeneralComment(
+    prNumber,
+    buildReviewedComment({
+      sha: commitSha,
+      provider: process.env.AGENT_PROVIDER,
+      count: payload.findings.length,
+    }),
+  );
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

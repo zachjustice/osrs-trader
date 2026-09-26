@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { isUnresolvableLineError } from "./post-review-findings.mjs";
+import { buildReviewedComment, isUnresolvableLineError } from "./post-review-findings.mjs";
 
 // Shape observed from a real `gh api` 422: the short diagnostic goes to
 // stderr, the JSON body carrying the actual field name goes to stdout.
@@ -38,4 +38,43 @@ test("isUnresolvableLineError: a different validation field -> false", () => {
     errors: [{ resource: "PullRequestReviewComment", field: "commit_id", message: "invalid" }],
   });
   assert.equal(isUnresolvableLineError(stdout, "gh: Validation Failed (HTTP 422)\n"), false);
+});
+
+// ---------------------------------------------------------------------------
+// buildReviewedComment
+//
+// The durable "this head was reviewed" record the local phase loop reads back
+// (gh-pr-state.mjs's parseReviewedShas). It is a visible comment rather than a
+// bare HTML comment because a body that is nothing but a marker renders as an
+// empty box on the PR -- the same reason the fixer-attempts marker rides in
+// the fixer's reply.
+// ---------------------------------------------------------------------------
+test("buildReviewedComment: names the sha, the provider, and the finding count", () => {
+  const body = buildReviewedComment({ sha: "abc1234def5678", provider: "codex gpt-5.6-sol", count: 2 });
+  assert.match(body, /abc1234/);
+  assert.match(body, /codex gpt-5\.6-sol/);
+  assert.match(body, /2 findings/);
+  assert.match(body, /<!-- pr-automation: reviewed sha=abc1234def5678 -->$/);
+});
+
+test("buildReviewedComment: a clean pass says so rather than '0 findings'", () => {
+  const body = buildReviewedComment({ sha: "abc", provider: "codex gpt-5.6-sol", count: 0 });
+  assert.match(body, /no findings/);
+});
+
+test("buildReviewedComment: one finding is singular", () => {
+  assert.match(buildReviewedComment({ sha: "abc", provider: "p", count: 1 }), /1 finding\b/);
+});
+
+// The marker is the phase loop's whole memory of the review phase, so exactly
+// one must be present and the comment must not also read as a finding.
+test("buildReviewedComment: exactly one marker, and never a disposition marker", () => {
+  const body = buildReviewedComment({ sha: "abc", provider: "p", count: 3 });
+  assert.equal(body.match(/pr-automation: reviewed/g).length, 1);
+  assert.doesNotMatch(body, /agent-fixable|needs-human/);
+});
+
+test("buildReviewedComment: an unknown provider still produces a usable record", () => {
+  const body = buildReviewedComment({ sha: "abc", count: 0 });
+  assert.match(body, /<!-- pr-automation: reviewed sha=abc -->$/);
 });

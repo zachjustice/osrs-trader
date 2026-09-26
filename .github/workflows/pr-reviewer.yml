@@ -101,7 +101,7 @@ jobs:
 
       # Runs Codex first; falls back to Claude only if Codex's own output
       # reports its subscription usage limit was hit (see
-      # docs/agents/pr-workflow.md's Codex/Claude fallback section). Any
+      # docs/agents/pr-workflow.md's "Provider swap and usage limits"). Any
       # other failure - a real bug, a timeout, a schema-validation failure -
       # is left alone and still fails this step, same as before this script
       # existed.
@@ -112,9 +112,13 @@ jobs:
           .github/scripts/run-agent.sh review gpt-5.6-sol high \
             .github/prompts/pr-review.md "${RUNNER_TEMP}/findings.json"
 
+      # AGENT_PROVIDER rides into the reviewed-sha comment
+      # post-review-findings.mjs leaves on the PR, so which engine judged a head
+      # is recorded next to the findings rather than only in this job's log.
       - name: Post findings
         if: steps.agent.outcome == 'success'
         run: |
+          AGENT_PROVIDER="$(cat "${RUNNER_TEMP}/agent-provider.txt" 2>/dev/null || echo 'unknown')" \
           node .github/scripts/post-review-findings.mjs \
             "${{ steps.pr.outputs.number }}" \
             "$(git rev-parse HEAD)" \

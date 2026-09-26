@@ -7,6 +7,8 @@ import {
   LABEL_READY_FOR_HUMAN,
   MODEL_TIERS,
   decideReview,
+  roundModelEffort,
+  selectAllFixes,
   selectNextFix,
 } from "./pr-automation.mjs";
 
@@ -297,4 +299,121 @@ test("selectNextFix: each tier's model reaches the returned decision verbatim", 
     const fix = selectNextFix({ threads: [thread({ model, effort: "medium" })] });
     assert.equal(fix.model, model);
   }
+});
+
+// ---------------------------------------------------------------------------
+// selectAllFixes / roundModelEffort
+//
+// The local phase loop (ticket-afk.sh) batches a whole review round into one
+// fix run, so it needs every unresolved agent-fixable thread at once rather
+// than selectNextFix's single oldest one. Same guards, same normalization --
+// only the cardinality differs.
+// ---------------------------------------------------------------------------
+
+test("selectAllFixes: returns every unresolved agent-fixable thread in thread order", () => {
+  const fixes = selectAllFixes({
+    threads: [
+      thread({ id: "resolved", isResolved: true }),
+      thread({ id: "human", marker: "needs-human" }),
+      thread({ id: "first" }),
+      thread({ id: "second" }),
+    ],
+  });
+  assert.deepEqual(
+    fixes.map((fix) => fix.threadId),
+    ["first", "second"],
+  );
+});
+
+test("selectAllFixes: its first entry is exactly what selectNextFix would pick", () => {
+  const state = {
+    threads: [
+      thread({ id: "human", marker: "needs-human" }),
+      thread({ id: "first", model: MODEL_TIERS.deep, effort: "xhigh" }),
+      thread({ id: "second" }),
+    ],
+  };
+  assert.deepEqual(selectAllFixes(state)[0], selectNextFix(state));
+});
+
+test("selectAllFixes: nothing fixable -> empty array, never null", () => {
+  for (const threads of [[], [thread({ marker: "needs-human" })], [thread({ isResolved: true })]]) {
+    assert.deepEqual(selectAllFixes({ threads }), []);
+  }
+});
+
+test("selectAllFixes: fork, unpushable branch, and the attempt cap each yield nothing", () => {
+  const threads = [thread({ id: "a" }), thread({ id: "b" })];
+  assert.deepEqual(selectAllFixes({ threads, isFork: true }), []);
+  assert.deepEqual(selectAllFixes({ threads, canPush: false }), []);
+  assert.deepEqual(selectAllFixes({ threads, attempts: ATTEMPT_CAP }), []);
+});
+
+test("selectAllFixes: a general-comment finding is selected alongside review threads", () => {
+  const fixes = selectAllFixes({
+    threads: [thread({ id: "inline" }), generalCommentThread()],
+  });
+  assert.deepEqual(
+    fixes.map((fix) => [fix.threadId, fix.isInline]),
+    [
+      ["inline", true],
+      ["comment:IC_kwDOfinding1", false],
+    ],
+  );
+});
+
+test("selectAllFixes: every entry's model and effort is normalized, never the raw value", () => {
+  const fixes = selectAllFixes({
+    threads: [
+      thread({ id: "bad-model", model: "$(rm -rf /)", effort: "high" }),
+      thread({ id: "bad-effort", model: MODEL_TIERS.deep, effort: "ultra" }),
+    ],
+  });
+  for (const fix of fixes) {
+    assert.equal(fix.model, MODEL_TIERS.standard);
+    assert.equal(fix.effort, "high");
+  }
+});
+
+// The round, not the finding, is the unit: one agent run answers the whole
+// round, so it must run at the deepest tier and highest effort any finding in
+// the round asked for. Taking the minimum, or the first finding's tier, would
+// silently downgrade a deep finding that happens to be listed second.
+test("roundModelEffort: takes the deepest tier any finding names", () => {
+  const { model } = roundModelEffort([
+    { model: MODEL_TIERS.cheap, effort: "low" },
+    { model: MODEL_TIERS.deep, effort: "low" },
+    { model: MODEL_TIERS.standard, effort: "low" },
+  ]);
+  assert.equal(model, MODEL_TIERS.deep);
+});
+
+test("roundModelEffort: takes the highest effort any finding names, independent of tier", () => {
+  const { model, effort } = roundModelEffort([
+    { model: MODEL_TIERS.deep, effort: "low" },
+    { model: MODEL_TIERS.cheap, effort: "xhigh" },
+  ]);
+  assert.equal(model, MODEL_TIERS.deep);
+  assert.equal(effort, "xhigh");
+});
+
+test("roundModelEffort: a single finding round runs at exactly that finding's tier", () => {
+  for (const model of Object.values(MODEL_TIERS)) {
+    for (const effort of ["low", "medium", "high", "xhigh"]) {
+      assert.deepEqual(roundModelEffort([{ model, effort }]), { model, effort });
+    }
+  }
+});
+
+test("roundModelEffort: an empty round falls back to the standard default", () => {
+  assert.deepEqual(roundModelEffort([]), { model: MODEL_TIERS.standard, effort: "high" });
+});
+
+test("roundModelEffort: an unrecognized model or effort never wins the maximum", () => {
+  const { model, effort } = roundModelEffort([
+    { model: "gpt-9-omega", effort: "ultra" },
+    { model: MODEL_TIERS.cheap, effort: "low" },
+  ]);
+  assert.equal(model, MODEL_TIERS.cheap);
+  assert.equal(effort, "low");
 });

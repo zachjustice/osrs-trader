@@ -129,7 +129,7 @@
 # 
 #       # Runs Codex first; falls back to Claude only if Codex's own output
 #       # reports its subscription usage limit was hit (see
-#       # docs/agents/pr-workflow.md's Codex/Claude fallback section). Any
+#       # docs/agents/pr-workflow.md's "Provider swap and usage limits"). Any
 #       # other failure - a real bug, a timeout - is left alone and still
 #       # fails this step, same as before this script existed.
 #       - name: Run fix (Codex, falling back to Claude on a usage limit)

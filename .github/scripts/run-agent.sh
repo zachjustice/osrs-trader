@@ -1,138 +1,339 @@
 #!/usr/bin/env bash
-# Shared runner for pr-reviewer.yml's review step and pr-fixer.yml's fix
-# step (docs/agents/pr-workflow.md's Codex/Claude fallback section): runs
-# Codex exactly as it ran before this script existed, and falls back to
-# Claude only when Codex's own output reports its subscription usage limit
-# was hit. Any other Codex failure - a real bug, a timeout, a
-# schema-validation failure - is left alone and surfaces exactly as before,
-# so it keeps routing to a human instead of silently retrying on a different
-# model. pr-automation.mjs, review-findings.schema.json, and the PR-comment
-# marker format are untouched by this: the Codex model name a marker embeds
-# is treated purely as a tier token here, mapped to an equivalent Claude
-# model only at the moment a fallback actually fires.
+# Shared agent runner with a bidirectional usage-limit swap.
+#
+# Runs one agent phase on the engine you name and, ONLY if that engine's own
+# output reports its subscription usage limit was hit, retries the same prompt
+# on the other engine at the equivalent tier. Any other failure - a real bug, a
+# timeout, a schema-validation failure - is left alone and surfaces with the
+# engine's own exit status, so it keeps routing to a human instead of being
+# silently retried on a different model.
+#
+# Three callers, three directions:
+#   - .github/workflows/pr-reviewer.yml / pr-fixer.yml: codex first, Claude on
+#     a limit. Unchanged - they pass five arguments and get exactly the old
+#     behavior.
+#   - ticket-afk.sh's implement phase: claude first, codex on a limit.
+#   - ticket-afk.sh's review/fix phases: codex first, claude on a limit.
+#
+# Two invariants, both tested in parse-limit-reset.test.mjs:
+#
+#   1. Detection reads the agent's OUTPUT, never its exit status, and is checked
+#      BEFORE the status. `claude -p` can print its limit message and still exit
+#      0, and both CLIs exit non-zero for a dozen reasons that deserve a human.
+#   2. When BOTH engines report a limit, this exits EX_TEMPFAIL (75) - a status
+#      distinct from every real failure - and writes the matching output to
+#      agent-limit.txt. That is what lets ticket-afk.sh wait in process instead
+#      of handing a ticket back over a transient quota.
 #
 # usage:
-#   run-agent.sh review <codex-model> <effort> <prompt-file> <findings-json-file>
-#   run-agent.sh fix    <codex-model> <effort> <prompt-file> <output-text-file>
+#   run-agent.sh <mode> <model> <effort> <prompt-file> <out-file> [engine]
+#
+#   mode      review | fix | implement
+#   model     a model name in <engine>'s own vocabulary; an unrecognized name
+#             falls back to the standard tier rather than erroring.
+#   effort    low | medium | high | xhigh, or empty for the engine's default.
+#   engine    codex (default) | claude -- the engine to try FIRST.
+#
+# Environment:
+#   RUNNER_TEMP    scratch dir for logs and the provider/limit files (/tmp).
+#   RUN_AGENT_SAFE 1 makes the implement mode keep permission prompts, for a
+#                  supervised run; unset means unattended.
 set -uo pipefail
+
+# EX_TEMPFAIL. Deliberately not 1 and not any status a CLI returns for a real
+# error: the caller branches on it.
+EXIT_USAGE_LIMIT=75
 
 usage() {
   cat <<'EOF' >&2
-usage: run-agent.sh review <codex-model> <effort> <prompt-file> <findings-json-file>
-       run-agent.sh fix    <codex-model> <effort> <prompt-file> <output-text-file>
+usage: run-agent.sh <review|fix|implement> <model> <effort> <prompt-file> <out-file> [engine]
 EOF
 }
 
-if [[ $# -ne 5 ]]; then
+if [[ $# -lt 5 || $# -gt 6 ]]; then
   usage
   exit 1
 fi
 
 MODE="$1"
-CODEX_MODEL="$2"
+MODEL="$2"
 EFFORT="$3"
 PROMPT_FILE="$4"
 OUT_FILE="$5"
+ENGINE="${6:-codex}"
 
-if [[ "$MODE" != "review" && "$MODE" != "fix" ]]; then
-  usage
-  exit 1
-fi
+case "$MODE" in
+  review|fix|implement) ;;
+  *) usage; exit 1 ;;
+esac
+case "$ENGINE" in
+  codex|claude) ;;
+  *) echo "run-agent.sh: unknown engine: $ENGINE" >&2; usage; exit 1 ;;
+esac
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# pwd -P: every module here guards its main() with
+# `import.meta.url === pathToFileURL(resolve(process.argv[1])).href`, and
+# import.meta.url is the realpath. A path that reaches one through a symlink
+# (/var -> /private/var, a symlinked checkout) makes the guard fail silently --
+# main() never runs and the module exits 0 having printed nothing.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SCHEMA_FILE="$SCRIPT_DIR/review-findings.schema.json"
 RUNNER_TEMP="${RUNNER_TEMP:-/tmp}"
+mkdir -p "$RUNNER_TEMP"
 PROVIDER_FILE="$RUNNER_TEMP/agent-provider.txt"
+LIMIT_FILE="$RUNNER_TEMP/agent-limit.txt"
+rm -f "$LIMIT_FILE"
 
-# Codex model -> equivalent Claude model, keyed to the same tier the
-# reviewer already assigns via fixModel. Pinned versions, not aliases, so a
-# Claude default changing elsewhere can't change how a PR is judged - the
-# same reason pr-reviewer.yml pins gpt-5.6-sol instead of a Codex default.
-claude_model_for() {
+# ---------------------------------------------------------------------------
+# Tiers
+#
+# The three tier tokens are the only currency between engines. A marker's model
+# name (pr-automation.mjs's MODEL_TIERS) and a ticket's annotated Claude model
+# both reduce to a tier here, and a tier resolves to a PINNED model on whichever
+# engine actually runs -- never an alias, for the same reason pr-reviewer.yml
+# pins gpt-5.6-sol: a default changing elsewhere must not change how a PR is
+# judged or how a ticket is implemented.
+# ---------------------------------------------------------------------------
+tier_of() {
   case "$1" in
-    gpt-5.6-luna) echo "claude-haiku-4-5" ;;
-    gpt-5.6-terra) echo "claude-sonnet-5" ;;
-    gpt-5.6-sol) echo "claude-opus-5" ;;
-    *) echo "claude-sonnet-5" ;;
+    gpt-5.6-luna|claude-haiku-4-5|haiku)  echo cheap ;;
+    gpt-5.6-terra|claude-sonnet-5|sonnet) echo standard ;;
+    gpt-5.6-sol|claude-opus-5|opus)       echo deep ;;
+    # Same fail-safe as pr-automation.mjs's normalizeModelEffort: an absent or
+    # unrecognized model is the standard tier, never an error.
+    *)                                    echo standard ;;
   esac
 }
 
-is_usage_limit_error() {
-  grep -qiE "usage limit|purchase more credits|upgrade to (pro|plan)" "$1"
+model_for() {
+  local engine="$1" tier="$2"
+  if [[ "$engine" == "codex" ]]; then
+    case "$tier" in
+      cheap)    echo "gpt-5.6-luna" ;;
+      deep)     echo "gpt-5.6-sol" ;;
+      *)        echo "gpt-5.6-terra" ;;
+    esac
+  else
+    case "$tier" in
+      cheap)    echo "claude-haiku-4-5" ;;
+      deep)     echo "claude-opus-5" ;;
+      *)        echo "claude-sonnet-5" ;;
+    esac
+  fi
 }
 
-if [[ "$MODE" == "review" ]]; then
-  rm -f "$OUT_FILE"
-  codex exec -m "$CODEX_MODEL" \
-    -c model_reasoning_effort="$EFFORT" \
-    -s workspace-write \
-    -c approval_policy="never" \
-    --output-schema "$SCHEMA_FILE" \
-    -o "$OUT_FILE" \
-    - < "$PROMPT_FILE" > "$RUNNER_TEMP/codex-agent.log" 2>&1
-  codex_status=$?
-  cat "$RUNNER_TEMP/codex-agent.log"
-  CODEX_LOG="$RUNNER_TEMP/codex-agent.log"
-else
-  codex exec -m "$CODEX_MODEL" \
-    -c model_reasoning_effort="$EFFORT" \
-    -s workspace-write \
-    -c approval_policy="never" \
-    - < "$PROMPT_FILE" 2>&1 | tee "$OUT_FILE"
-  codex_status="${PIPESTATUS[0]}"
-  CODEX_LOG="$OUT_FILE"
-fi
+other_engine() {
+  [[ "$1" == "codex" ]] && echo claude || echo codex
+}
 
-if [[ $codex_status -eq 0 ]]; then
-  if [[ "$MODE" == "review" ]]; then
-    # Codex's --output-schema enforces review-findings.schema.json's shape
-    # at the API level, but that schema can't express "fixModel/fixEffort
-    # required when disposition is agent-fixable" (see
-    # review-findings.schema.json's description) - check that here so a
-    # Codex payload gets the same conditional check as the Claude fallback
-    # path below.
-    node "$SCRIPT_DIR/validate-review-findings.mjs" "$SCHEMA_FILE" "$OUT_FILE"
-    codex_status=$?
+# Reads the agent's own output, per invariant 1. Only the tail: a CLI's fatal
+# limit message is the last thing it prints, while an agent that merely
+# discusses rate limits and quotas (#94's replay detection, #6's request
+# budgets) does so in the body of its transcript.
+#
+# Two widths, because the cost of a false positive depends on what else the run
+# produced. A run that FAILED gets the wide window: the limit message may be
+# followed by a few lines of the CLI's own cleanup. A run that otherwise looks
+# SUCCESSFUL gets a narrow one, so only a message at the very end -- the case
+# invariant 1 exists for, a CLI that prints its limit and exits 0 -- can discard
+# work the agent actually did.
+LIMIT_TAIL_LINES=50
+LIMIT_FATAL_LINES=5
+
+is_usage_limit() {
+  local log="$1" lines="${2:-$LIMIT_TAIL_LINES}"
+  local tail_file="$RUNNER_TEMP/agent-tail.txt"
+  [[ -s "$log" ]] || return 1
+  tail -n "$lines" "$log" > "$tail_file"
+  node "$SCRIPT_DIR/parse-limit-reset.mjs" is-limit "$tail_file"
+}
+
+# ---------------------------------------------------------------------------
+# Engine invocations
+#
+# Each is responsible for making the agent's output visible live (the operator
+# watches a `tail -f` of the driver's per-ticket log) AND for leaving the same
+# text in $2, the per-engine log that limit detection reads. Review mode
+# additionally writes the findings payload to $OUT_FILE.
+# ---------------------------------------------------------------------------
+run_codex() {
+  local model="$1" log="$2" status
+  local args=(exec -m "$model" -s workspace-write -c approval_policy="never")
+  [[ -n "$EFFORT" ]] && args+=(-c model_reasoning_effort="$EFFORT")
+
+  case "$MODE" in
+    review)
+      rm -f "$OUT_FILE"
+      codex "${args[@]}" --output-schema "$SCHEMA_FILE" -o "$OUT_FILE" \
+        - < "$PROMPT_FILE" 2>&1 | tee "$log"
+      status="${PIPESTATUS[0]}"
+      ;;
+    fix)
+      codex "${args[@]}" - < "$PROMPT_FILE" 2>&1 | tee "$log"
+      status="${PIPESTATUS[0]}"
+      ;;
+    implement)
+      # --approve-for-me, exactly as ticket-afk.sh's own codex invocation used
+      # before the phase loop moved it here: an implement run installs modules
+      # and runs the suite, which the review/fix sandbox settings disallow.
+      # RUN_AGENT_SAFE drops it so codex falls back to its own approval
+      # prompting, rather than naming a config value this repo has never run.
+      local implement_args=(exec -m "$model")
+      if [[ "${RUN_AGENT_SAFE:-0}" != "1" ]]; then
+        implement_args+=(--approve-for-me)
+      fi
+      [[ -n "$EFFORT" ]] && implement_args+=(-c model_reasoning_effort="$EFFORT")
+      codex "${implement_args[@]}" "$(cat "$PROMPT_FILE")" 2>&1 | tee "$log"
+      status="${PIPESTATUS[0]}"
+      ;;
+  esac
+  return "$status"
+}
+
+run_claude() {
+  local model="$1" log="$2" status
+  local args=(--model "$model")
+  [[ -n "$EFFORT" ]] && args+=(--effort "$EFFORT")
+
+  case "$MODE" in
+    review)
+      # stdout is the JSON payload, so it cannot be teed to the console;
+      # diagnostics go to the log and are shown once the run ends.
+      claude "${args[@]}" --permission-mode auto --output-format json \
+        -p "$(cat "$PROMPT_FILE")" \
+        > "$RUNNER_TEMP/claude-review.json" 2> "$log"
+      status=$?
+      if [[ $status -eq 0 ]]; then
+        jq -r '.result' "$RUNNER_TEMP/claude-review.json" > "$OUT_FILE" 2>>"$log"
+        node "$SCRIPT_DIR/strip-code-fence.mjs" "$OUT_FILE" >>"$log" 2>&1
+      fi
+      # `claude -p` can report a usage limit in its result and still exit 0, so
+      # the payload has to be part of what detection reads.
+      cat "$RUNNER_TEMP/claude-review.json" >> "$log" 2>/dev/null
+      cat "$log" >&2
+      ;;
+    fix)
+      claude "${args[@]}" --permission-mode auto --output-format text \
+        -p "$(cat "$PROMPT_FILE")" 2>&1 | tee "$log"
+      status="${PIPESTATUS[0]}"
+      ;;
+    implement)
+      # A run that stops to ask is not unattended. RUN_AGENT_SAFE takes the
+      # prompts back for a supervised run (ticket-afk.sh --safe).
+      if [[ "${RUN_AGENT_SAFE:-0}" == "1" ]]; then
+        args+=(--permission-mode acceptEdits)
+      else
+        args+=(--dangerously-skip-permissions)
+      fi
+      claude "${args[@]}" -p "$(cat "$PROMPT_FILE")" 2>&1 | tee "$log"
+      status="${PIPESTATUS[0]}"
+      ;;
+  esac
+  return "$status"
+}
+
+# review is the one mode with a machine-checked result: codex's --output-schema
+# enforces review-findings.schema.json at the API level, but that schema cannot
+# express "fixModel/fixEffort required when disposition is agent-fixable", so
+# both engines' payloads go through the same conditional check.
+validate_if_review() {
+  [[ "$MODE" == "review" ]] || return 0
+  node "$SCRIPT_DIR/validate-review-findings.mjs" "$SCHEMA_FILE" "$OUT_FILE"
+}
+
+# Runs one engine. Returns its effective status, and sets RUN_ONE_LIMIT=1 when
+# the engine reported its own usage limit. Not called in a command substitution:
+# the agent's output has to reach the terminal live, and a subshell would lose
+# RUN_ONE_LIMIT with it.
+RUN_ONE_LIMIT=0
+
+run_one() {
+  local engine="$1" model="$2" log="$RUNNER_TEMP/$1-agent.log"
+  local status
+
+  RUN_ONE_LIMIT=0
+  rm -f "$LIMIT_FILE"
+  : > "$log"
+  if [[ "$engine" == "codex" ]]; then
+    run_codex "$model" "$log"
+  else
+    run_claude "$model" "$log"
   fi
-fi
+  status=$?
 
-if [[ $codex_status -eq 0 ]]; then
-  echo "codex $CODEX_MODEL" > "$PROVIDER_FILE"
-  exit 0
-fi
+  # Recorded before the status is even looked at, so an audit of a failed phase
+  # still says which engine produced it.
+  echo "$engine $model" > "$PROVIDER_FILE"
 
-if ! is_usage_limit_error "$CODEX_LOG"; then
-  echo "codex $CODEX_MODEL" > "$PROVIDER_FILE"
-  exit "$codex_status"
-fi
-
-claude_model="$(claude_model_for "$CODEX_MODEL")"
-echo "::warning::Codex usage limit hit for $CODEX_MODEL; falling back to Claude ($claude_model)." >&2
-
-if [[ "$MODE" == "review" ]]; then
-  claude -p "$(cat "$PROMPT_FILE")" \
-    --model "$claude_model" \
-    --effort "$EFFORT" \
-    --permission-mode auto \
-    --output-format json \
-    > "$RUNNER_TEMP/claude-review.json" 2> "$RUNNER_TEMP/claude-agent.log"
-  claude_status=$?
-  cat "$RUNNER_TEMP/claude-agent.log" >&2
-  if [[ $claude_status -eq 0 ]]; then
-    jq -r '.result' "$RUNNER_TEMP/claude-review.json" > "$OUT_FILE"
-    node "$SCRIPT_DIR/strip-code-fence.mjs" "$OUT_FILE"
-    node "$SCRIPT_DIR/validate-review-findings.mjs" "$SCHEMA_FILE" "$OUT_FILE"
-    claude_status=$?
+  # fix and implement hand their transcript to the caller, which parses the
+  # agent's OUTCOME/NOTE lines out of it.
+  if [[ "$MODE" != "review" ]]; then
+    cp "$log" "$OUT_FILE"
   fi
-else
-  claude -p "$(cat "$PROMPT_FILE")" \
-    --model "$claude_model" \
-    --effort "$EFFORT" \
-    --permission-mode auto \
-    --output-format text \
-    2>&1 | tee "$OUT_FILE"
-  claude_status="${PIPESTATUS[0]}"
+
+  if [[ $status -eq 0 ]]; then
+    validate_if_review
+    status=$?
+  fi
+
+  # A run that produced what it was asked for is a success, and the review mode's
+  # artifact test is decisive: a payload that passes review-findings.schema.json
+  # IS a review, so it is never re-read for limit phrases. Without that, a single
+  # finding about rate limiting or quotas -- exactly the subject matter of #94 and
+  # #6 -- would discard the whole review, swap engines, and potentially park the
+  # driver on a review that had already finished.
+  if [[ $status -eq 0 ]]; then
+    if [[ "$MODE" == "review" ]]; then
+      return 0
+    fi
+    if ! is_usage_limit "$log" "$LIMIT_FATAL_LINES"; then
+      return 0
+    fi
+  fi
+
+  # Invariant 1: past this point the run did not deliver, and the output -- not
+  # the exit status -- decides whether that was a usage limit.
+  if is_usage_limit "$log" "$LIMIT_TAIL_LINES"; then
+    tail -n "$LIMIT_TAIL_LINES" "$log" > "$LIMIT_FILE"
+    RUN_ONE_LIMIT=1
+    return 1
+  fi
+
+  return "$status"
+}
+
+# ---------------------------------------------------------------------------
+# The swap
+# ---------------------------------------------------------------------------
+TIER="$(tier_of "$MODEL")"
+FIRST_MODEL="$(model_for "$ENGINE" "$TIER")"
+SECOND_ENGINE="$(other_engine "$ENGINE")"
+SECOND_MODEL="$(model_for "$SECOND_ENGINE" "$TIER")"
+
+run_one "$ENGINE" "$FIRST_MODEL"
+first_status=$?
+if [[ $RUN_ONE_LIMIT -eq 0 ]]; then
+  exit "$first_status"
 fi
 
-echo "claude $claude_model" > "$PROVIDER_FILE"
-exit "$claude_status"
+# A missing second engine is still a usage limit, not a failure: exiting 127 here
+# would reach ticket-afk.sh's hand_back and burn the ticket over a transient
+# quota, which is precisely what invariant 2 forbids. Report the limit and let
+# the caller wait for the window to reset.
+if ! command -v "$SECOND_ENGINE" >/dev/null 2>&1; then
+  echo "run-agent.sh: $ENGINE reported a usage limit for $FIRST_MODEL and" \
+       "$SECOND_ENGINE is not installed; reporting a limit to wait on." >&2
+  exit "$EXIT_USAGE_LIMIT"
+fi
+
+echo "run-agent.sh: $ENGINE reported a usage limit for $FIRST_MODEL;" \
+     "retrying the same prompt on $SECOND_ENGINE ($SECOND_MODEL)." >&2
+
+run_one "$SECOND_ENGINE" "$SECOND_MODEL"
+second_status=$?
+if [[ $RUN_ONE_LIMIT -eq 0 ]]; then
+  exit "$second_status"
+fi
+
+echo "run-agent.sh: both engines reported a usage limit for the $TIER tier." >&2
+exit "$EXIT_USAGE_LIMIT"

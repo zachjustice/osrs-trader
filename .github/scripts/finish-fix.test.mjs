@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildReplyBody, spendMarker } from "./finish-fix.mjs";
+import { buildReplyBody, runBatch, spendMarker } from "./finish-fix.mjs";
 
 const base = { model: "gpt-5.6-terra", effort: "high", attempts: 2 };
 
@@ -89,4 +89,222 @@ test("spendMarker: replaces a needs-human marker with the spent form", () => {
 test("spendMarker: everything but the marker itself is preserved", () => {
   const body = spendMarker("_(a.go:1, outside the diff)_\n\nSummary text.\n\n<!-- pr-automation: needs-human -->");
   assert.match(body, /^_\(a\.go:1, outside the diff\)_\n\nSummary text\./);
+});
+
+// ---------------------------------------------------------------------------
+// runBatch
+//
+// The local phase loop (ticket-afk.sh) answers a whole review round with one
+// agent run, so it finishes every finding in the round at once. The unit is the
+// round: one attempt counter bump, one label/draft decision, and -- unlike the
+// per-thread path -- never a pr-fixer.yml dispatch, because the driver is the
+// thing that runs the next phase.
+// ---------------------------------------------------------------------------
+
+function fakeDeps({ threads = [], attempts = 0, labels = [], checks = [{ conclusion: "success" }] } = {}) {
+  const calls = { replies: [], resolved: [], comments: [], spent: [], applied: [] };
+  let gathered = 0;
+  const deps = {
+    calls,
+    gatherState: () => {
+      gathered += 1;
+      return {
+        isDraft: false,
+        isFork: false,
+        canPush: true,
+        checks,
+        labels,
+        attempts,
+        threads: threads.map((thread) => ({ ...thread })),
+      };
+    },
+    gatherCount: () => gathered,
+    replyInThread: (pr, threadId, body) => calls.replies.push({ pr, threadId, body }),
+    resolveThread: (threadId) => calls.resolved.push(threadId),
+    postComment: (pr, body) => calls.comments.push({ pr, body }),
+    markGeneralCommentSpent: (id, body) => calls.spent.push({ id, body }),
+    applyLabelsAndDraft: (pr, decision) => calls.applied.push({ pr, decision }),
+  };
+  return deps;
+}
+
+function finding(overrides = {}) {
+  return {
+    id: "thread-1",
+    marker: "agent-fixable",
+    isResolved: false,
+    model: "gpt-5.6-terra",
+    effort: "high",
+    body: "Fix this.\n\n<!-- pr-automation: agent-fixable model=gpt-5.6-terra effort=high -->",
+    ...overrides,
+  };
+}
+
+const batchArgs = {
+  prNumber: "42",
+  ownerRepo: "zachjustice/osrs-trader",
+  model: "gpt-5.6-terra",
+  effort: "high",
+};
+
+test("runBatch: replies in and resolves every thread in the round", () => {
+  const deps = fakeDeps({ threads: [finding({ id: "t1" }), finding({ id: "t2" })] });
+  runBatch(
+    {
+      ...batchArgs,
+      results: [
+        { threadId: "t1", outcome: "fixed", note: "Renamed the helper." },
+        { threadId: "t2", outcome: "fixed", note: "Added the missing error path." },
+      ],
+    },
+    deps,
+  );
+  assert.deepEqual(deps.calls.replies.map((reply) => reply.threadId), ["t1", "t2"]);
+  assert.deepEqual(deps.calls.resolved, ["t1", "t2"]);
+  assert.match(deps.calls.replies[0].body, /Renamed the helper\./);
+  assert.match(deps.calls.replies[1].body, /Added the missing error path\./);
+});
+
+// This is the invariant the batch exists for: a round is one attempt, however
+// many findings it answered. Bumping per finding would burn ATTEMPT_CAP in a
+// single round on a PR with five findings.
+test("runBatch: a batch bumps the attempt counter exactly once", () => {
+  const deps = fakeDeps({ threads: [finding({ id: "t1" }), finding({ id: "t2" }), finding({ id: "t3" })], attempts: 2 });
+  const { attempts } = runBatch(
+    {
+      ...batchArgs,
+      results: ["t1", "t2", "t3"].map((threadId) => ({ threadId, outcome: "fixed", note: "n" })),
+    },
+    deps,
+  );
+  assert.equal(attempts, 3);
+  for (const reply of deps.calls.replies) {
+    assert.match(reply.body, /<!-- pr-automation: fixer-attempts:3 -->$/);
+  }
+});
+
+// gh-pr-state.mjs's fetchAttempts takes the max across comments, so three
+// replies all carrying the same N read back as one bump, not three.
+test("runBatch: every reply in the round carries the same attempt number", () => {
+  const deps = fakeDeps({ threads: [finding({ id: "t1" }), finding({ id: "t2" })], attempts: 0 });
+  runBatch(
+    { ...batchArgs, results: [{ threadId: "t1", outcome: "fixed" }, { threadId: "t2", outcome: "fixed" }] },
+    deps,
+  );
+  const markers = deps.calls.replies.map((reply) => reply.body.match(/fixer-attempts:(\d+)/)[1]);
+  assert.deepEqual(markers, ["1", "1"]);
+});
+
+// Where the per-thread path re-dispatches pr-fixer.yml for a leftover finding,
+// the batch just ends: the driver derives the next phase from the PR itself. So a
+// leftover finding must leave the PR labelled for another round and NOT cause any
+// call beyond the replies and the label update.
+test("runBatch: a leftover finding ends the round instead of re-dispatching", () => {
+  const deps = fakeDeps({ threads: [finding({ id: "t1" }), finding({ id: "left-over" })] });
+  const { decision } = runBatch(
+    { ...batchArgs, results: [{ threadId: "t1", outcome: "fixed", note: "n" }] },
+    deps,
+  );
+  assert.equal(decision.action, "label");
+  assert.ok(decision.addLabels.includes("needs-fix"));
+  assert.equal(deps.calls.applied.length, 1);
+  // Exactly one reply, one resolve, one label update -- nothing else ran.
+  assert.equal(deps.calls.replies.length, 1);
+  assert.equal(deps.calls.resolved.length, 1);
+  assert.equal(deps.calls.comments.length, 0);
+  assert.equal(deps.calls.spent.length, 0);
+});
+
+test("runBatch: a general-comment finding is commented on and its marker spent, never resolved", () => {
+  const generalId = "comment:IC_kwDOfinding1";
+  const deps = fakeDeps({ threads: [finding({ id: generalId, isInline: false })] });
+  runBatch({ ...batchArgs, results: [{ threadId: generalId, outcome: "fixed", note: "n" }] }, deps);
+  assert.equal(deps.calls.comments.length, 1);
+  assert.deepEqual(deps.calls.spent.map((entry) => entry.id), ["IC_kwDOfinding1"]);
+  assert.deepEqual(deps.calls.resolved, []);
+  assert.deepEqual(deps.calls.replies, []);
+});
+
+test("runBatch: a mixed round handles threads and general comments in one pass", () => {
+  const deps = fakeDeps({
+    threads: [finding({ id: "t1" }), finding({ id: "comment:IC_2", isInline: false })],
+  });
+  runBatch(
+    {
+      ...batchArgs,
+      results: [
+        { threadId: "t1", outcome: "fixed", note: "a" },
+        { threadId: "comment:IC_2", outcome: "fixed", note: "b" },
+      ],
+    },
+    deps,
+  );
+  assert.deepEqual(deps.calls.resolved, ["t1"]);
+  assert.equal(deps.calls.comments.length, 1);
+  assert.equal(deps.calls.applied.length, 1);
+});
+
+// One failed finding routes the whole PR to a human, exactly as the
+// per-thread path does -- the round is the unit, and a partially fixed round
+// is not a clean pass.
+test("runBatch: any failed finding forces ready-for-human and blocks the merge", () => {
+  const deps = fakeDeps({ threads: [finding({ id: "t1" }), finding({ id: "t2" })] });
+  const { decision } = runBatch(
+    {
+      ...batchArgs,
+      results: [
+        { threadId: "t1", outcome: "fixed", note: "a" },
+        { threadId: "t2", outcome: "failed", note: "needs a judgment call" },
+      ],
+    },
+    deps,
+  );
+  assert.ok(decision.addLabels.includes("ready-for-human"));
+  assert.notEqual(decision.action, "merge");
+});
+
+test("runBatch: an unrecognized outcome is treated as failed, never as fixed", () => {
+  const deps = fakeDeps({ threads: [finding({ id: "t1" })] });
+  const { decision } = runBatch(
+    { ...batchArgs, results: [{ threadId: "t1", outcome: "partially", note: "?" }] },
+    deps,
+  );
+  assert.ok(decision.addLabels.includes("ready-for-human"));
+  assert.match(deps.calls.replies[0].body, /\*\*Not fixed\*\*/);
+});
+
+test("runBatch: an all-fixed round that clears the PR reaches the merge decision", () => {
+  const deps = fakeDeps({ threads: [], labels: ["needs-fix"] });
+  const { decision } = runBatch(
+    { ...batchArgs, results: [{ threadId: "t1", outcome: "fixed", note: "a" }] },
+    deps,
+  );
+  assert.equal(decision.action, "merge");
+  assert.deepEqual(decision.removeLabels, ["needs-fix"]);
+});
+
+test("runBatch: an empty round posts nothing, applies nothing, and bumps nothing", () => {
+  const deps = fakeDeps({ threads: [finding()] });
+  assert.equal(runBatch({ ...batchArgs, results: [] }, deps), null);
+  assert.deepEqual(deps.calls.replies, []);
+  assert.deepEqual(deps.calls.applied, []);
+  assert.equal(deps.gatherCount(), 0);
+});
+
+test("runBatch: a round-wide file list rides along, and a per-finding one overrides it", () => {
+  const deps = fakeDeps({ threads: [finding({ id: "t1" }), finding({ id: "t2" })] });
+  runBatch(
+    {
+      ...batchArgs,
+      files: ["round.go"],
+      results: [
+        { threadId: "t1", outcome: "fixed" },
+        { threadId: "t2", outcome: "fixed", files: ["own.go"] },
+      ],
+    },
+    deps,
+  );
+  assert.match(deps.calls.replies[0].body, /- `round\.go`/);
+  assert.match(deps.calls.replies[1].body, /- `own\.go`/);
+  assert.doesNotMatch(deps.calls.replies[1].body, /round\.go/);
 });

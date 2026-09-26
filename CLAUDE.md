@@ -176,8 +176,10 @@ The canonical labels are `needs-triage`, `needs-info`, `ready-for-agent`,
 
 ### PR workflow
 
-Opened PRs are reviewed, fixed, and merged by two decoupled automation
-workflows rather than by an agent working the PR by hand. See
+Opened PRs are reviewed, fixed, and merged by automation rather than by an agent
+working the PR by hand: `ticket-afk.sh`'s local phase loop, which carries one
+ticket from implement to merged in a single unattended process, plus two
+decoupled Actions workflows that share the same decision module. See
 [`docs/agents/pr-workflow.md`](docs/agents/pr-workflow.md).
 
 ### Domain docs

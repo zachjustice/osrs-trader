@@ -17,6 +17,21 @@ export const MARKER_RE = /<!--\s*pr-automation:\s*(agent-fixable model=(\S+) eff
 export const GENERAL_COMMENT_ID_PREFIX = "comment:";
 const ATTEMPTS_RE = /<!--\s*pr-automation:\s*fixer-attempts:(\d+)\s*-->/;
 
+// Left by post-review-findings.mjs after each review round, naming the exact
+// head it reviewed. This is how ticket-afk.sh's phase loop derives "has this
+// head been reviewed?" from GitHub alone, with no state file of its own: kill
+// the driver mid-cycle and the next run reads where it was from the PR. It is
+// deliberately not matched by MARKER_RE, so a review record never counts as an
+// outstanding finding.
+const REVIEWED_RE = /<!--\s*pr-automation:\s*reviewed sha=(\S+)\s*-->/g;
+
+// Left by ticket-afk.sh's ci-fix phase. The CI-fix budget is separate from
+// ATTEMPT_CAP (a red CI is not a finding), but it still has to survive a
+// relaunch: the driver keeps no state file, so a budget held in a shell variable
+// would be handed back in full every time the operator restarts, and "2 rounds"
+// would bound nothing.
+const CI_FIX_RE = /<!--\s*pr-automation:\s*ci-fix round=(\d+)\s*-->/g;
+
 function gh(args) {
   return execFileSync("gh", args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
 }
@@ -191,6 +206,39 @@ export function parseGeneralFindings(comments) {
 // Top-level comments are still read because runs before that change wrote the
 // marker as its own (visually empty) PR comment; counting both keeps the cap
 // correct on a PR that straddles the change.
+/**
+ * Every head sha a review round has recorded on this PR, in comment order.
+ *
+ * @param {{body?: string}[]} comments - the PR's top-level comments.
+ * @returns {string[]}
+ */
+export function parseReviewedShas(comments) {
+  const shas = [];
+  for (const comment of comments) {
+    for (const match of (comment.body ?? "").matchAll(REVIEWED_RE)) {
+      shas.push(match[1]);
+    }
+  }
+  return shas;
+}
+
+/**
+ * How many ci-fix rounds this PR has already spent: the highest round recorded,
+ * not the marker count, so a re-posted comment cannot lower it.
+ *
+ * @param {{body?: string}[]} comments - the PR's top-level comments.
+ * @returns {number}
+ */
+export function parseCiFixRounds(comments) {
+  let rounds = 0;
+  for (const comment of comments) {
+    for (const match of (comment.body ?? "").matchAll(CI_FIX_RE)) {
+      rounds = Math.max(rounds, Number(match[1]));
+    }
+  }
+  return rounds;
+}
+
 export function fetchAttempts(comments) {
   let attempts = 0;
   for (const comment of comments) {
@@ -223,6 +271,11 @@ export function gatherState(prNumber, { owner, repo }) {
     threads,
     labels: pr.labels.map((label) => label.name),
     attempts: Math.max(fetchAttempts(pr.comments), fetchAttempts(threadComments)),
+    // Read by ticket-afk.sh's phase derivation, ignored by decideReview and
+    // selectNextFix - the pure decision module has no notion of a review
+    // round, and gains none from this.
+    reviewedShas: parseReviewedShas(pr.comments),
+    ciFixRounds: parseCiFixRounds(pr.comments),
   };
 }
 

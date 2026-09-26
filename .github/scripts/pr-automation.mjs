@@ -27,7 +27,13 @@ export const MODEL_TIERS = {
 const MODEL_ALLOWLIST = new Set(Object.values(MODEL_TIERS));
 const DEFAULT_MODEL = MODEL_TIERS.standard;
 
-const EFFORT_ALLOWLIST = new Set(["low", "medium", "high", "xhigh"]);
+// Tier and effort as ordered scales, shallowest/cheapest first. Only used by
+// roundModelEffort, which has to pick one model for a whole batched round;
+// selectNextFix still needs nothing but the allowlist.
+const MODEL_ORDER = [MODEL_TIERS.cheap, MODEL_TIERS.standard, MODEL_TIERS.deep];
+const EFFORT_ORDER = ["low", "medium", "high", "xhigh"];
+
+const EFFORT_ALLOWLIST = new Set(EFFORT_ORDER);
 const DEFAULT_EFFORT = "high";
 
 // Past this many fixer runs on a PR, the module forces ready-for-human
@@ -232,13 +238,79 @@ export function selectNextFix({ threads = [], isFork = false, canPush = true, at
   };
 }
 
+/**
+ * Every finding the fixer should act on this round, oldest first, instead of
+ * selectNextFix's single oldest one. The local phase loop (ticket-afk.sh)
+ * batches a whole review round into one agent run and one re-review, so it
+ * needs the set; the Actions workflows still take one finding per run and keep
+ * calling selectNextFix. Same fork/canPush/attempt-cap guards, same
+ * normalization, so `selectAllFixes(state)[0]` always equals
+ * `selectNextFix(state)`.
+ *
+ * @param {object} state - as selectNextFix.
+ * @returns {{threadId: string, body: string|undefined, isInline: boolean,
+ *   model: string, effort: string}[]} empty (never null) when nothing is fixable.
+ */
+export function selectAllFixes({ threads = [], isFork = false, canPush = true, attempts = 0 } = {}) {
+  if (isFork || !canPush) return [];
+  if (attempts >= ATTEMPT_CAP) return [];
+
+  return threads
+    .filter((thread) => !thread.isResolved && thread.marker === MARKER_AGENT_FIXABLE)
+    .map((thread) => {
+      const { model, effort } = normalizeModelEffort(thread.model, thread.effort);
+      return {
+        threadId: thread.id,
+        body: thread.body,
+        isInline: thread.isInline ?? true,
+        model,
+        effort,
+      };
+    });
+}
+
+/**
+ * The one model and effort a batched fix round runs at: the deepest tier and
+ * the highest effort any finding in the round names, taken independently. A
+ * round is answered by a single agent run, so anything less than the maximum
+ * would silently downgrade whichever finding asked for more. Entries are
+ * expected to have come through selectAllFixes (already normalized); an
+ * unrecognized value is ignored rather than winning the maximum.
+ *
+ * @param {{model?: string, effort?: string}[]} fixes
+ * @returns {{model: string, effort: string}}
+ */
+export function roundModelEffort(fixes = []) {
+  let modelRank = -1;
+  let effortRank = -1;
+  for (const fix of fixes) {
+    modelRank = Math.max(modelRank, MODEL_ORDER.indexOf(fix.model));
+    effortRank = Math.max(effortRank, EFFORT_ORDER.indexOf(fix.effort));
+  }
+  return {
+    model: MODEL_ORDER[modelRank] ?? DEFAULT_MODEL,
+    effort: EFFORT_ORDER[effortRank] ?? DEFAULT_EFFORT,
+  };
+}
+
+// The batched form the local driver reads with one `jq`: the round's findings
+// plus the single model/effort the whole round runs at.
+function selectAllFixesRound(state) {
+  const fixes = selectAllFixes(state);
+  return { fixes, count: fixes.length, ...roundModelEffort(fixes) };
+}
+
 function main() {
   const [, , command] = process.argv;
-  const commands = { "decide-review": decideReview, "select-next-fix": selectNextFix };
+  const commands = {
+    "decide-review": decideReview,
+    "select-next-fix": selectNextFix,
+    "select-all-fixes": selectAllFixesRound,
+  };
   const handler = commands[command];
   if (!handler) {
     throw new Error(
-      "usage: node pr-automation.mjs <decide-review|select-next-fix> < state.json",
+      "usage: node pr-automation.mjs <decide-review|select-next-fix|select-all-fixes> < state.json",
     );
   }
   const state = JSON.parse(readFileSync(0, "utf8"));

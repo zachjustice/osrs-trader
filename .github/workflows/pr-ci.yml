@@ -42,6 +42,9 @@ jobs:
               - '.github/workflows/pr-ci.yml'
             scripts:
               - '.github/scripts/**'
+              - '.github/prompts/**'
+              - 'ticket-afk.sh'
+              - 'ticket-afk.test.sh'
               - '.github/workflows/pr-ci.yml'
 
   go:
@@ -164,3 +167,15 @@ jobs:
       # tests that no workflow was running.
       - name: PR automation script tests
         run: node --test '.github/scripts/*.test.mjs'
+
+      # run-agent.sh's provider swap is process wiring -- which engine ran, with
+      # which model, and what exit status a usage limit produces -- so it is
+      # covered by a bash harness with both CLIs stubbed, not by node --test.
+      - name: Agent runner tests
+        run: bash .github/scripts/run-agent.test.sh
+
+      # Drives ticket-afk.sh end to end against a throwaway git repo with `gh`
+      # and both agent CLIs stubbed, for the one invariant no unit test reaches:
+      # a usage limit must never reach hand_back.
+      - name: Ticket driver forced-limit rehearsal
+        run: bash ticket-afk.test.sh

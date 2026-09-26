@@ -4,6 +4,11 @@ You are fixing exactly one review finding on an open PR, as part of the
 automated PR workflow described in `docs/agents/pr-workflow.md`. Read
 `AGENTS.md` first. The finding you must fix is appended below this prompt.
 
+This prompt is for `pr-fixer.yml`, which takes one finding per run.
+`.github/prompts/pr-fix-round.md` is its batched sibling, used by
+`ticket-afk.sh`'s local phase loop, where one run answers a whole review round
+and reports an outcome per finding.
+
 ## Rules
 
 - Fix **only** the one finding appended below. If you notice other problems
