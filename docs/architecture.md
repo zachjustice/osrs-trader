@@ -132,9 +132,10 @@ closes in one ordered registry (`credentialFamilyRevokers` in
 redemption already opened, so partial revocation is not representable.
 Lifecycle code never names a family: it wraps the change it authorizes in
 `RevokingEveryCredential`, and the registry fans the revocation out. Browser
-sessions are the one concrete family today -- every unrevoked row for that
-Account is tombstoned, including the caller's -- and the Plugin refresh
-families of step 05 join by adding an entry beside their own table's SQL.
+sessions and Plugin refresh families are registered today. Every unrevoked
+Browser session and Plugin session for that Account is tombstoned, including
+the caller's; its refresh digests are retained and tombstoned with the Plugin
+session so a replay remains detectable through the family lifetime.
 Outstanding Account actions are swept in the same transaction, of every
 purpose rather than only the one that initiated the change, and the success
 security event is written there too, so a revoker that fails rolls back the

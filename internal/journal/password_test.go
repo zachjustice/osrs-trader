@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
@@ -63,8 +64,8 @@ func TestChangePasswordAtomicallyReplacesCredentialAndRevokesAccess(t *testing.T
 	if err := json.Unmarshal([]byte(metadata), &event); err != nil {
 		t.Fatalf("decode event metadata: %v", err)
 	}
-	if len(event.RevokedFamilies) != 1 || event.RevokedFamilies[0] != FamilyBrowserSession {
-		t.Errorf("event revoked families = %v, want [%s]", event.RevokedFamilies, FamilyBrowserSession)
+	if !slices.Equal(event.RevokedFamilies, []CredentialFamily{FamilyBrowserSession, FamilyPluginRefresh}) {
+		t.Errorf("event revoked families = %v, want [%s %s]", event.RevokedFamilies, FamilyBrowserSession, FamilyPluginRefresh)
 	}
 }
 

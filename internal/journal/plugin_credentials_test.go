@@ -1,0 +1,299 @@
+package journal
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
+)
+
+// TestPluginCredentialExchangeRotationAndReplayRevocation is the storage
+// contract from schema.md step 05: exchanging an approved grant atomically
+// consumes it and opens one credential family; one refresh rotation consumes
+// its parent and records its child; replaying that spent parent ends the
+// whole family while retaining the spent digest as replay evidence.
+func TestPluginCredentialExchangeRotationAndReplayRevocation(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	newTestAccount(t, j, "alice")
+	seedDevice(t, j, "alice", "device-a")
+
+	grants, err := j.DeviceAuthorizations([]byte("test-user-code-hash-key"))
+	if err != nil {
+		t.Fatalf("DeviceAuthorizations: %v", err)
+	}
+	issued, err := grants.Create(ctx, NewGrant{
+		ClientID:            "flip-runelite",
+		DeviceName:          "RuneLite",
+		Scope:               "offers:write",
+		PollIntervalSeconds: 5,
+		NowMs:               1_000,
+		ExpiresAtMs:         2_000,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := grants.Approve(ctx, ApproveGrant{
+		PresentedUserCode: string(issued.UserCode),
+		UserID:            auth.UserID("alice"),
+		DeviceID:          "device-a",
+		NowMs:             1_100,
+	}); err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+
+	credentials := j.PluginCredentials()
+	exchanged, err := credentials.Exchange(ctx, ExchangeGrant{
+		PresentedDeviceCode: string(issued.DeviceCode),
+		NowMs:               1_200,
+		SessionExpiresAtMs:  10_000,
+		RefreshExpiresAtMs:  9_000,
+		AccessExpiresAtMs:   2_000,
+	})
+	if err != nil {
+		t.Fatalf("Exchange: %v", err)
+	}
+	if exchanged.Session.UserID != auth.UserID("alice") || exchanged.Session.DeviceID != "device-a" {
+		t.Fatalf("Exchange session = %+v, want alice/device-a", exchanged.Session)
+	}
+	if _, err := grants.Consume(ctx, string(issued.DeviceCode), 1_201); !errors.Is(err, ErrGrantNotConsumable) {
+		t.Fatalf("Consume after exchange error = %v, want ErrGrantNotConsumable", err)
+	}
+
+	rotated, err := credentials.Rotate(ctx, RotateRefresh{
+		PresentedRefreshToken: string(exchanged.RefreshToken),
+		NowMs:                 1_300,
+		RefreshExpiresAtMs:    9_000,
+		AccessExpiresAtMs:     2_100,
+	})
+	if err != nil {
+		t.Fatalf("Rotate: %v", err)
+	}
+	if rotated.Session.ID != exchanged.Session.ID {
+		t.Fatalf("Rotate session = %q, want %q", rotated.Session.ID, exchanged.Session.ID)
+	}
+	if rotated.RefreshToken == exchanged.RefreshToken || rotated.AccessToken == exchanged.AccessToken {
+		t.Fatal("Rotate reused a bearer credential")
+	}
+	var childCreatedAtMs int64
+	if err := j.db.QueryRow(`SELECT created_at_ms FROM plugin_refresh_tokens WHERE token_hash = ?`, string(rotated.RefreshToken.Hash())).Scan(&childCreatedAtMs); err != nil {
+		t.Fatalf("read rotated refresh creation time: %v", err)
+	}
+	if childCreatedAtMs != 1_300 {
+		t.Errorf("rotated refresh created_at_ms = %d, want 1300", childCreatedAtMs)
+	}
+
+	if _, err := credentials.Rotate(ctx, RotateRefresh{
+		PresentedRefreshToken: string(exchanged.RefreshToken),
+		NowMs:                 1_400,
+		RefreshExpiresAtMs:    9_000,
+		AccessExpiresAtMs:     2_200,
+	}); !errors.Is(err, ErrInvalidPluginRefreshToken) {
+		t.Fatalf("replayed Rotate error = %v, want ErrInvalidPluginRefreshToken", err)
+	}
+
+	var revokedAt int64
+	if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_sessions WHERE session_id = ?`, exchanged.Session.ID).Scan(&revokedAt); err != nil {
+		t.Fatalf("read revoked session: %v", err)
+	}
+	if revokedAt != 1_400 {
+		t.Errorf("session revoked_at_ms = %d, want 1400", revokedAt)
+	}
+	var retained, revoked int
+	if err := j.db.QueryRow(`SELECT count(*), count(revoked_at_ms) FROM plugin_refresh_tokens WHERE session_id = ?`, exchanged.Session.ID).Scan(&retained, &revoked); err != nil {
+		t.Fatalf("read refresh lineage: %v", err)
+	}
+	if retained != 2 || revoked != 2 {
+		t.Errorf("refresh lineage retained/revoked = %d/%d, want 2/2", retained, revoked)
+	}
+}
+
+// TestPluginCredentialStorageRejectsUnreviewedJSONAndNeverPersistsBearers
+// pins the schema contract's narrow library_data_json allowance. Step 05 has
+// no reviewed library fields, so a sentinel passed through every available
+// input is rejected before a write, while the successful credentials are
+// visible only as one-way digests.
+func TestPluginCredentialStorageRejectsUnreviewedJSONAndNeverPersistsBearers(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	newTestAccount(t, j, "alice")
+	seedDevice(t, j, "alice", "device-a")
+	grants, err := j.DeviceAuthorizations([]byte("test-user-code-hash-key"))
+	if err != nil {
+		t.Fatalf("DeviceAuthorizations: %v", err)
+	}
+	secretSentinel := json.RawMessage(`{"credential":"must-never-reach-journal"}`)
+	if _, err := grants.Create(ctx, NewGrant{ClientID: "client", DeviceName: "RuneLite", Scope: "offers:write", PollIntervalSeconds: 1, NowMs: 1, ExpiresAtMs: 100, LibraryData: secretSentinel}); !errors.Is(err, ErrGrantLibraryDataInvalid) {
+		t.Fatalf("Create with unreviewed library data error = %v, want ErrGrantLibraryDataInvalid", err)
+	}
+	issued, err := grants.Create(ctx, NewGrant{ClientID: "client", DeviceName: "RuneLite", Scope: "offers:write", PollIntervalSeconds: 1, NowMs: 1, ExpiresAtMs: 100})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := grants.Approve(ctx, ApproveGrant{PresentedUserCode: string(issued.UserCode), UserID: "alice", DeviceID: "device-a", NowMs: 2}); err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	credentials := j.PluginCredentials()
+	if _, err := credentials.Exchange(ctx, ExchangeGrant{PresentedDeviceCode: string(issued.DeviceCode), NowMs: 3, SessionExpiresAtMs: 90, RefreshExpiresAtMs: 80, AccessExpiresAtMs: 10, RefreshLibraryData: secretSentinel}); !errors.Is(err, ErrPluginCredentialData) {
+		t.Fatalf("Exchange with unreviewed library data error = %v, want ErrPluginCredentialData", err)
+	}
+	exchanged, err := credentials.Exchange(ctx, ExchangeGrant{PresentedDeviceCode: string(issued.DeviceCode), NowMs: 3, SessionExpiresAtMs: 90, RefreshExpiresAtMs: 80, AccessExpiresAtMs: 10})
+	if err != nil {
+		t.Fatalf("Exchange: %v", err)
+	}
+	if _, err := credentials.Rotate(ctx, RotateRefresh{PresentedRefreshToken: string(exchanged.RefreshToken), NowMs: 4, RefreshExpiresAtMs: 80, AccessExpiresAtMs: 10, AccessLibraryData: secretSentinel}); !errors.Is(err, ErrPluginCredentialData) {
+		t.Fatalf("Rotate with unreviewed library data error = %v, want ErrPluginCredentialData", err)
+	}
+
+	for _, plaintext := range []string{string(issued.DeviceCode), string(issued.UserCode), string(exchanged.RefreshToken), string(exchanged.AccessToken), "must-never-reach-journal"} {
+		var stored string
+		if err := j.db.QueryRow(`SELECT group_concat(value, '|') FROM (
+			SELECT device_code_hash AS value FROM device_authorizations
+			UNION ALL SELECT user_code_hash FROM device_authorizations
+			UNION ALL SELECT library_data_json FROM device_authorizations
+			UNION ALL SELECT token_hash FROM plugin_refresh_tokens
+			UNION ALL SELECT parent_token_hash FROM plugin_refresh_tokens
+			UNION ALL SELECT library_data_json FROM plugin_refresh_tokens
+			UNION ALL SELECT token_hash FROM plugin_access_tokens
+			UNION ALL SELECT library_data_json FROM plugin_access_tokens
+		)`).Scan(&stored); err != nil {
+			t.Fatalf("read stored credential material: %v", err)
+		}
+		if strings.Contains(stored, plaintext) {
+			t.Errorf("stored credential material contains plaintext %q", plaintext)
+		}
+	}
+}
+
+// TestPluginCredentialTransitionsHaveOneWinnerAcrossConnections exercises
+// the real multi-process shape: two independently opened journals race on
+// the same grant and then on the same refresh credential. Each operation has
+// one durable winner; the refresh loser commits the family tombstone.
+func TestPluginCredentialTransitionsHaveOneWinnerAcrossConnections(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	newTestAccount(t, j, "alice")
+	seedDevice(t, j, "alice", "device-a")
+	key := []byte("test-user-code-hash-key")
+	grants, err := j.DeviceAuthorizations(key)
+	if err != nil {
+		t.Fatalf("DeviceAuthorizations: %v", err)
+	}
+	issued, err := grants.Create(ctx, NewGrant{ClientID: "client", DeviceName: "RuneLite", Scope: "offers:write", PollIntervalSeconds: 1, NowMs: 100, ExpiresAtMs: 2_000})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	other, err := Open(j.JournalPath)
+	if err != nil {
+		t.Fatalf("second Open: %v", err)
+	}
+	defer other.Close()
+	otherGrants, err := other.DeviceAuthorizations(key)
+	if err != nil {
+		t.Fatalf("second DeviceAuthorizations: %v", err)
+	}
+
+	approveResults := make(chan error, 2)
+	var start sync.WaitGroup
+	start.Add(1)
+	for _, repo := range []*DeviceAuthorizations{grants, otherGrants} {
+		go func(repo *DeviceAuthorizations) {
+			start.Wait()
+			_, err := repo.Approve(ctx, ApproveGrant{PresentedUserCode: string(issued.UserCode), UserID: "alice", DeviceID: "device-a", NowMs: 200})
+			approveResults <- err
+		}(repo)
+	}
+	start.Done()
+	var approved int
+	for range 2 {
+		if err := <-approveResults; err == nil {
+			approved++
+		} else if !errors.Is(err, ErrGrantNotDecidable) {
+			t.Fatalf("concurrent Approve error = %v", err)
+		}
+	}
+	if approved != 1 {
+		t.Fatalf("concurrent approvals = %d successes, want 1", approved)
+	}
+
+	credentials := j.PluginCredentials()
+	exchanged, err := credentials.Exchange(ctx, ExchangeGrant{PresentedDeviceCode: string(issued.DeviceCode), NowMs: 300, SessionExpiresAtMs: 5_000, RefreshExpiresAtMs: 4_000, AccessExpiresAtMs: 1_000})
+	if err != nil {
+		t.Fatalf("Exchange: %v", err)
+	}
+	rotateResults := make(chan error, 2)
+	start.Add(1)
+	for _, repo := range []*PluginCredentials{credentials, other.PluginCredentials()} {
+		go func(repo *PluginCredentials) {
+			start.Wait()
+			_, err := repo.Rotate(ctx, RotateRefresh{PresentedRefreshToken: string(exchanged.RefreshToken), NowMs: 400, RefreshExpiresAtMs: 4_000, AccessExpiresAtMs: 1_100})
+			rotateResults <- err
+		}(repo)
+	}
+	start.Done()
+	var rotated int
+	for range 2 {
+		if err := <-rotateResults; err == nil {
+			rotated++
+		} else if !errors.Is(err, ErrInvalidPluginRefreshToken) {
+			t.Fatalf("concurrent Rotate error = %v", err)
+		}
+	}
+	if rotated != 1 {
+		t.Fatalf("concurrent rotations = %d successes, want 1", rotated)
+	}
+
+	if err := other.Close(); err != nil {
+		t.Fatalf("close second journal: %v", err)
+	}
+	reopened, err := Open(j.JournalPath)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer reopened.Close()
+	var sessionRevoked, refreshes, used int
+	if err := reopened.db.QueryRow(`SELECT count(revoked_at_ms) FROM plugin_sessions WHERE session_id = ?`, exchanged.Session.ID).Scan(&sessionRevoked); err != nil {
+		t.Fatalf("read reopened session: %v", err)
+	}
+	if err := reopened.db.QueryRow(`SELECT count(*), count(used_at_ms) FROM plugin_refresh_tokens WHERE session_id = ?`, exchanged.Session.ID).Scan(&refreshes, &used); err != nil {
+		t.Fatalf("read reopened refresh lineage: %v", err)
+	}
+	if sessionRevoked != 1 || refreshes != 2 || used != 1 {
+		t.Errorf("durable race outcome session-revoked/refreshes/used = %d/%d/%d, want 1/2/1", sessionRevoked, refreshes, used)
+	}
+}
+
+// TestPluginCredentialExchangeRollsGrantBackWhenCredentialInputIsInvalid
+// proves the grant and the family are one durable operation: rejecting an
+// invalid session lifetime must leave the approved grant usable.
+func TestPluginCredentialExchangeRollsGrantBackWhenCredentialInputIsInvalid(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	newTestAccount(t, j, "alice")
+	seedDevice(t, j, "alice", "device-a")
+	grants, err := j.DeviceAuthorizations([]byte("test-user-code-hash-key"))
+	if err != nil {
+		t.Fatalf("DeviceAuthorizations: %v", err)
+	}
+	issued, err := grants.Create(ctx, NewGrant{ClientID: "client", DeviceName: "RuneLite", Scope: "offers:write", PollIntervalSeconds: 1, NowMs: 100, ExpiresAtMs: 1_000})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := grants.Approve(ctx, ApproveGrant{PresentedUserCode: string(issued.UserCode), UserID: "alice", DeviceID: "device-a", NowMs: 200}); err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+
+	if _, err := j.PluginCredentials().Exchange(ctx, ExchangeGrant{
+		PresentedDeviceCode: string(issued.DeviceCode), NowMs: 300,
+		SessionExpiresAtMs: 299, RefreshExpiresAtMs: 900, AccessExpiresAtMs: 400,
+	}); !errors.Is(err, ErrPluginCredentialExpiry) {
+		t.Fatalf("invalid Exchange error = %v, want ErrPluginCredentialExpiry", err)
+	}
+	if _, err := grants.Consume(ctx, string(issued.DeviceCode), 301); err != nil {
+		t.Fatalf("Consume after rejected exchange: %v; grant was not rolled back", err)
+	}
+}
