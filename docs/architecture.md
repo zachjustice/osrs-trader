@@ -303,6 +303,28 @@ UI and document additionally require the current administrator role. The
 public `/login` shell and `/assets/*` contain no personal state, and no SPA
 catch-all exposes another build file or unclassified page.
 
+Issue #89 adds `GET /api/auth/authorize`, `PolicyPublic`, the loopback PKCE
+authorization entry point the RuneLite Plugin's external browser navigates to
+(`internal/tradelog/web/authorize_api.go`). It is the request half of
+Authorization Code + S256 PKCE for the fixed public client `flip-runelite`
+only: it strictly validates `response_type=code`, the exact client id, an
+S256 challenge and method, a non-blank `state`/`device_name`, an optional
+canonical scope subset, and an optional UUID `requested_device_id`, then
+persists the result as one unowned, 30-minute pending row through
+`journal.PluginAuthorizations.Create` (issue #103) -- no approval, device,
+session, or code. It never reads a Browser session at all, so an anonymous
+and a signed-in caller behave identically; deciding what a caller may do with
+the resulting request id is Browser preview (issue #90) and approval/denial
+(issue #91), neither of which exists yet. The redirect_uri parser is this
+route's own security boundary, not `Create`'s: it accepts only a literal
+`127.0.0.1` or `::1` host, a nonzero port, and the exact fixed `/callback`
+path, and rejects userinfo, a fragment, a query string, an opaque
+(no-authority) form, and any scheme other than plain loopback `http` --
+`Create` validates everything else (client id, challenge syntax, non-blank
+state/device name, canonical scope) on its own, so there is exactly one place
+that decides what a canonical request looks like. A duplicate of a known
+protocol parameter is rejected; an unrecognized parameter is ignored.
+
 `VerifiedBrowserDeferred` and `Plugin` remain unconditionally denied,
 unchanged from T1: each is owned by a later slice (issue #32 for the
 derived-history reads -- `GET /api/flips`, `GET /api/timeseries`,

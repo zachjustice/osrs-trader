@@ -458,6 +458,13 @@ func (s *Server) routes() {
 	s.register("GET /api/tax-config", PolicyPublic, s.handleTaxConfig)
 	s.register("GET /api/auth/csrf", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleCSRFToken))
 	s.register("POST /api/auth/login", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleLogin))
+	// Issue #89's loopback PKCE authorization entry point
+	// (authorize_api.go). PolicyPublic and unconditionally so -- it is
+	// opened by the RuneLite Plugin's external browser before anybody is
+	// necessarily signed in, never consults a Browser session, and creates
+	// only an unowned pending request. A plain GET, no CSRF: it takes no
+	// cookie-authenticated action to protect.
+	s.register("GET /api/auth/authorize", PolicyPublic, s.handleAuthorize)
 	// Issue #77's registration (registration_api.go). PolicyPublic because
 	// nobody is signed in yet by definition, and CSRF-protected like every
 	// other public mutation: the handler infers no account identity from the

@@ -244,6 +244,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /api/tax-config":                   PolicyPublic,
 		"GET /api/auth/csrf":                    PolicyPublic,
 		"POST /api/auth/login":                  PolicyPublic,
+		"GET /api/auth/authorize":               PolicyPublic,
 		"POST /api/auth/register":               PolicyPublic,
 		"POST /api/auth/email/verification":     PolicyPublic,
 		"POST /api/auth/email/verify":           PolicyPublic,
