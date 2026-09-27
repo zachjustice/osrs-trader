@@ -55,10 +55,6 @@ function ciStatus(checks = []) {
  * @param {string} observed.headSha - the local branch tip.
  * @param {{number: number, state: string, headRefOid: string}|null} observed.pr
  * @param {object|null} observed.state - gh-pr-state.mjs's gatherState output.
- * @param {number} observed.ciFixRounds - fallback ci-fix round count, used only
- *   when the PR itself records none. The authoritative count is
- *   `state.ciFixRounds`, read off the PR's own markers, because the driver keeps
- *   no state file and a count held in its own process is reset by a relaunch.
  * @param {number} observed.ciFixCap
  * @returns {{phase: string, reason: string}}
  */
@@ -69,7 +65,6 @@ export function derivePhase({
   headSha = "",
   pr = null,
   state = null,
-  ciFixRounds = 0,
   ciFixCap = 2,
 } = {}) {
   const short = headSha.slice(0, 12);
@@ -127,7 +122,10 @@ export function derivePhase({
 
   const ci = ciStatus(state.checks);
   if (ci === "failed") {
-    const spent = state.ciFixRounds ?? ciFixRounds;
+    // The PR's own ci-fix markers are the only source. A count held in the
+    // driver's process would be handed back in full by every relaunch, and
+    // the no-state-file design makes relaunching routine.
+    const spent = state.ciFixRounds ?? 0;
     if (spent < ciFixCap) {
       return {
         phase: PHASES.CI_FIX,

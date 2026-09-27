@@ -109,7 +109,7 @@ jobs:
         id: agent
         continue-on-error: true
         run: |
-          .github/scripts/run-agent.sh review gpt-5.6-sol high \
+          .github/scripts/run-agent.sh review gpt-6-sol high \
             .github/prompts/pr-review.md "${RUNNER_TEMP}/findings.json"
 
       # AGENT_PROVIDER rides into the reviewed-sha comment

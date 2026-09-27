@@ -248,7 +248,21 @@ existed for.
    `ticket-afk.test.sh`'s second scenario drives it: the PR reaches the merge
    phase, GitHub reports it still open, and the branch and worktree survive.
 
-7. *`jq` joins `gh`, `git` and `node` as a hard dependency.* Step 2 says "`gh`,
+7. *A `PHASE_CAP` backstop.* Not in the plan. The real bounds are `ATTEMPT_CAP`
+   and `CI_FIX_CAP`, but both are per-PR budgets read off GitHub; neither bounds
+   a phase that somehow neither advances nor terminates. Unattended, that is an
+   infinite loop burning tokens, so the pass counter caps at 24 and hands back.
+
+8. *Two bash suites in `pr-ci.yml`, and `AGENT_PROVIDER` on `pr-reviewer.yml`.*
+   Verification named only `node --test .github/scripts/`. `run-agent.test.sh`
+   and `ticket-afk.test.sh` are new tested seams the plan did not anticipate
+   (see above) and are worth no less in CI than the unit tests; the path
+   filters are what keeps them off unrelated PRs. `AGENT_PROVIDER` is the
+   provider string `post-review-findings.mjs` now records in the reviewed
+   marker -- the workflow has to pass it for its own review comments to carry
+   the same attribution the driver's do.
+
+9. *`jq` joins `gh`, `git` and `node` as a hard dependency.* Step 2 says "`gh`,
    `git`, and `node` remain required". The driver reads every JSON answer with
    `jq`, as `run-agent.sh` and `pr-reviewer.yml` already did, so the preflight
    names it too.
@@ -301,6 +315,44 @@ once at startup; `--safe` now actually takes the prompts back on codex instead o
 being silently ignored; phase decisions and worktree moves are `tee`d into the
 ticket log so `tail -f` shows the whole timeline; and `run_wait_ci` no longer
 prints "CI left pending" on its success path.
+
+**Fixed after a second review pass.** A repeat two-axis `/code-review` found
+these; the first three are covered by new tests:
+
+- *The inflight guard defeated the resume invariant it sat next to.* It refused
+  to start whenever ANY `ticket/*` PR was open -- including the one a killed run
+  had just opened, which is the routine case the no-state-file design exists
+  for. Worse, the frontier excluded every assigned ticket, and the loop assigns
+  a ticket the moment it starts it, so even past the guard a killed run could
+  not find its own work. The frontier now also takes tickets assigned to the
+  driver's own login, resumable ones first, and the guard refuses only on a PR
+  this loop will not itself pick up. `ticket-afk.test.sh`'s third scenario
+  drives both halves.
+- *A failed fix round was not charged an attempt.* `finish-fix.mjs`'s batch call
+  was the last statement of `run_fix` with no `PIPESTATUS` check, so a failure
+  returned 0, spent no attempt, and let the next pass re-derive `fix` and re-run
+  the agent on the same findings until `PHASE_CAP`.
+- *`run_review` checked the wrong pipeline stage.* `PIPESTATUS[0]` is
+  `gh-pr-state.mjs`, but the failure it names is the label update -- the LAST
+  node in the pipeline, whose status was discarded. All three stages are checked.
+- *The stop sentinel could fire on the prompt that describes it.* `codex exec`
+  echoes its prompt into the transcript `run_implement` greps, so an unanchored
+  `<promise>STOP</promise>` match could hand the ticket back on the instruction
+  rather than on the agent's answer. The match is anchored to a line of its own,
+  and the prompt only ever names the tag mid-sentence.
+- *`hand_back` could abort halfway through itself.* Its two writes called `gh`
+  raw, so under errexit a blip moved the label without posting the reason, or
+  killed the driver inside its own failure path. Both go through `gh_retry` and
+  warn rather than abort. `gh pr create`, `gh pr checks` and `gh run view` stay
+  raw on purpose -- for them a non-zero status is an answer, not a blip -- and
+  `gh_retry`'s header now says so.
+- *Leftover Actions syntax in two locally-run scripts.* `finish-fix.mjs` and
+  `post-review-findings.mjs` still printed `::warning::` lines, which reach the
+  operator's `tail -f` rather than a workflow log.
+- *Duplication.* The four copies of push-tee-check are one `push_branch`; the
+  six hand-rolled `say ... | tee -a "$LOG"` sites use the `log_say` that exists
+  to be exactly that; `derivePhase`'s `ciFixRounds` parameter is gone, since the
+  driver sourced it from the same `state.ciFixRounds` the module already prefers.
 
 **Two bugs this work turned up, worth knowing about.**
 

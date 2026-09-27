@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { buildReplyBody, runBatch, spendMarker } from "./finish-fix.mjs";
 
-const base = { model: "gpt-5.6-terra", effort: "high", attempts: 2 };
+const base = { model: "gpt-6-terra", effort: "high", attempts: 2 };
 
 test("buildReplyBody: a fixed reply carries the agent's note", () => {
   const body = buildReplyBody({
@@ -12,7 +12,7 @@ test("buildReplyBody: a fixed reply carries the agent's note", () => {
     note: "Added the 403 response to handleLogout's Swagger block.",
     files: ["internal/tradelog/web/auth.go"],
   });
-  assert.match(body, /\*\*Fixed\*\* using `gpt-5\.6-terra` at `high` effort\./);
+  assert.match(body, /\*\*Fixed\*\* using `gpt-6-terra` at `high` effort\./);
   assert.match(body, /Added the 403 response to handleLogout's Swagger block\./);
   assert.match(body, /- `internal\/tradelog\/web\/auth\.go`/);
 });
@@ -74,7 +74,7 @@ test("buildReplyBody: the reply carries no disposition marker", () => {
 // treating the comment as an outstanding finding again.
 test("spendMarker: replaces an agent-fixable marker with the spent form", () => {
   const body = spendMarker(
-    "Fix this.\n\n<!-- pr-automation: agent-fixable model=gpt-5.6-terra effort=high -->",
+    "Fix this.\n\n<!-- pr-automation: agent-fixable model=gpt-6-terra effort=high -->",
   );
   assert.match(body, /<!-- pr-automation: fixed -->$/);
   assert.doesNotMatch(body, /agent-fixable/);
@@ -133,9 +133,9 @@ function finding(overrides = {}) {
     id: "thread-1",
     marker: "agent-fixable",
     isResolved: false,
-    model: "gpt-5.6-terra",
+    model: "gpt-6-terra",
     effort: "high",
-    body: "Fix this.\n\n<!-- pr-automation: agent-fixable model=gpt-5.6-terra effort=high -->",
+    body: "Fix this.\n\n<!-- pr-automation: agent-fixable model=gpt-6-terra effort=high -->",
     ...overrides,
   };
 }
@@ -143,7 +143,7 @@ function finding(overrides = {}) {
 const batchArgs = {
   prNumber: "42",
   ownerRepo: "zachjustice/osrs-trader",
-  model: "gpt-5.6-terra",
+  model: "gpt-6-terra",
   effort: "high",
 };
 

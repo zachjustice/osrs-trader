@@ -42,7 +42,7 @@ LIMIT_LINE="You've hit your usage limit. Try again at 2031-01-01T00:00:00Z"
 # run_case <name> -- reads CODEX_*/CLAUDE_* from the environment, populates
 # STATUS, CALLS_SEEN, PROVIDER and LIMIT_TEXT.
 run_case() {
-  local name="$1" engine="${2:-codex}" model="${3:-gpt-5.6-terra}"
+  local name="$1" engine="${2:-codex}" model="${3:-gpt-6-terra}"
   RUNNER_TEMP="$WORK/tmp-$RANDOM"
   export RUNNER_TEMP
   mkdir -p "$RUNNER_TEMP"
@@ -87,7 +87,7 @@ CODEX_SAYS="all good" CODEX_STATUS=0 \
   run_case "codex succeeds"
 check "exit status" "$STATUS" 0
 check "only codex ran" "$CALLS_SEEN" "codex"
-check "provider recorded" "$PROVIDER" "codex gpt-5.6-terra"
+check "provider recorded" "$PROVIDER" "codex gpt-6-terra"
 check "no limit file" "$LIMIT_TEXT" ""
 
 # A real failure must surface as itself. Swapping engines here would hide a bug
@@ -124,24 +124,24 @@ CLAUDE_SAYS="$LIMIT_LINE" CLAUDE_STATUS=1 CODEX_SAYS="all good" CODEX_STATUS=0 \
   run_case "claude first, limited, codex picks it up" claude
 check "exit status" "$STATUS" 0
 check "both engines ran, claude first" "$CALLS_SEEN" "claude codex"
-check "provider is the codex model of the same tier" "$PROVIDER" "codex gpt-5.6-terra"
+check "provider is the codex model of the same tier" "$PROVIDER" "codex gpt-6-terra"
 
 # An unrecognized model is the standard tier, never an error -- the same
 # fail-safe pr-automation.mjs applies to a marker's model name.
 CODEX_SAYS="all good" CODEX_STATUS=0 \
   run_case "an unknown model falls back to the standard tier" codex "gpt-4-turbo"
 check "exit status" "$STATUS" 0
-check "standard tier model was used" "$PROVIDER" "codex gpt-5.6-terra"
+check "standard tier model was used" "$PROVIDER" "codex gpt-6-terra"
 
 # The deep tier has to survive the round trip: a sol finding that swaps must
 # land on opus, not on the standard-tier default.
 CODEX_SAYS="$LIMIT_LINE" CODEX_STATUS=1 CLAUDE_SAYS="all good" CLAUDE_STATUS=0 \
-  run_case "the deep tier maps across engines" codex "gpt-5.6-sol"
+  run_case "the deep tier maps across engines" codex "gpt-6-sol"
 check "exit status" "$STATUS" 0
 check "swapped to the deep-tier Claude model" "$PROVIDER" "claude claude-opus-5"
 
 CODEX_SAYS="$LIMIT_LINE" CODEX_STATUS=1 CLAUDE_SAYS="all good" CLAUDE_STATUS=0 \
-  run_case "the cheap tier maps across engines" codex "gpt-5.6-luna"
+  run_case "the cheap tier maps across engines" codex "gpt-6-luna"
 check "swapped to the cheap-tier Claude model" "$PROVIDER" "claude claude-haiku-4-5"
 
 # A ticket body annotates "Sonnet 5, high effort", which ticket_model reduces to
@@ -230,7 +230,7 @@ review_case() {
   CASE_NAME="$name"
 }
 
-FINDINGS='{"ciAssessment":"PR CI is green.","findings":[{"summary":"The handler has no usage limit on token exchange.","file":"internal/tradelog/web/auth.go","line":42,"disposition":"agent-fixable","fixModel":"gpt-5.6-terra","fixEffort":"high"}]}'
+FINDINGS='{"ciAssessment":"PR CI is green.","findings":[{"summary":"The handler has no usage limit on token exchange.","file":"internal/tradelog/web/auth.go","line":42,"disposition":"agent-fixable","fixModel":"gpt-6-terra","fixEffort":"high"}]}'
 CLAUDE_STATUS=0 CLAUDE_SAYS="{\"result\": $(printf '%s' "$FINDINGS" | sed 's/"/\\"/g; s/^/"/; s/$/"/')}" \
   review_case "a finding about usage limits does not look like a usage limit"
 check "exit status" "$STATUS" 0

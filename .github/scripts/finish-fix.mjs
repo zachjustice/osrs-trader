@@ -95,7 +95,10 @@ function replyInThread(prNumber, threadId, body) {
       { stdio: "inherit" },
     );
   } catch {
-    console.warn(`::warning::Could not reply in thread ${threadId}; posting a top-level comment instead.`);
+    // Plain stderr, not a `::warning::` workflow command: ticket-afk.sh runs
+    // this locally now, where the operator reads it in a `tail -f`, and Actions
+    // renders an un-prefixed stderr line perfectly well either way.
+    console.warn(`warning: could not reply in thread ${threadId}; posting a top-level comment instead.`);
     postComment(prNumber, body);
   }
 }

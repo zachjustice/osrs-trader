@@ -68,7 +68,7 @@ section selects them for the implement phase, which is the point of annotating
 them: one long-lived session cannot switch models per ticket, separate
 processes can. An unannotated ticket runs at the standard tier, not at the
 engine's own default, so the choice is always recorded somewhere. The review
-phase is pinned to gpt-5.6-sol at high effort, and a fix round runs at the
+phase is pinned to gpt-6-sol at high effort, and a fix round runs at the
 deepest tier and highest effort any finding in it names.
 
 The loop stops when the frontier is empty, when everything left is blocked,
@@ -106,7 +106,7 @@ POSITIONAL=()
 
 # The review phase is pinned for the same reason pr-reviewer.yml pins it: a
 # model default changing elsewhere must never change how a PR is judged.
-REVIEW_MODEL="gpt-5.6-sol"
+REVIEW_MODEL="gpt-6-sol"
 REVIEW_EFFORT="high"
 REVIEW_ENGINE="codex"
 
@@ -116,7 +116,7 @@ REVIEW_ENGINE="codex"
 CI_FIX_CAP="${CI_FIX_CAP:-2}"
 # Red CI after the implement agent already ran the suite means something
 # non-obvious, and there is no finding to read a tier off, so ci-fix runs deep.
-CI_FIX_MODEL="${CI_FIX_MODEL:-gpt-5.6-sol}"
+CI_FIX_MODEL="${CI_FIX_MODEL:-gpt-6-sol}"
 CI_FIX_EFFORT="${CI_FIX_EFFORT:-high}"
 
 # Backstop against a phase that somehow neither advances nor terminates. The
@@ -226,6 +226,19 @@ say() { printf '%s\n' "$*"; }
 # Only safe once LOG is set, i.e. inside work_ticket and the phases.
 log_say() { printf '%s\n' "$*" | tee -a "$LOG"; }
 
+# Four phases push the ticket branch and each has to name its own failure. The
+# status comes from PIPESTATUS[0] because the push is piped into tee, where `$?`
+# is tee's. Extra git arguments (open-pr's `-u`) go after the failure message.
+push_branch() {
+  local wt="$1" num="$2" failure="$3"
+  git -C "$wt" push "${@:4}" origin "ticket/$num" 2>&1 | tee -a "$LOG"
+  if [[ ${PIPESTATUS[0]} -ne 0 ]]; then
+    PHASE_FAILURE="$failure"
+    return 1
+  fi
+  return 0
+}
+
 # Every phase entry prints one of these, so `tail -f` on a ticket log reads as a
 # timeline rather than an undifferentiated wall of agent output.
 banner() {
@@ -248,6 +261,13 @@ banner() {
 # and reads as "zero candidates" -- indistinguishable from a genuinely empty
 # frontier. A network blip should abort loudly, not hand a ticket back to a
 # human or silently stop the loop.
+#
+# Three gh calls deliberately stay raw, because for them a non-zero status is
+# information rather than a blip: `gh pr create` (fails when the PR already
+# exists, which run_open_pr reads as a relaunch), `gh pr checks` (fails whenever
+# any check is not a plain pass, which run_wait_ci reads as "still pending"),
+# and `gh run view --log-failed` (best-effort log tail). Retrying those would
+# turn a normal answer into a multi-second stall.
 # ---------------------------------------------------------------------------
 GH_RETRIES=4
 GH_RETRY_DELAY=5
@@ -270,6 +290,14 @@ gh_retry() {
   done
 }
 
+# The login this driver claims tickets as. A ticket already assigned to it was
+# claimed by a previous run of this same loop, which is what lets a killed run
+# resume; anyone else's assignment still means hands off.
+if ! GH_LOGIN="$(gh_retry api user --jq '.login')" || [[ -z "$GH_LOGIN" ]]; then
+  echo "Error: could not determine the authenticated GitHub login." >&2
+  exit 1
+fi
+
 # ---------------------------------------------------------------------------
 # Frontier
 #
@@ -279,6 +307,11 @@ gh_retry() {
 # API rather than from parsing the "## Blocked by" list. When those edges are
 # missing the frontier degenerates into numeric-order luck, which is why they
 # were backfilled for #6's children before this loop was first run.
+#
+# Candidates are tickets nobody has claimed PLUS tickets already claimed by this
+# driver's own login, the latter first. A ticket is claimed the moment the loop
+# starts it, so without that second set a killed run could never pick its own
+# work back up -- phase derivation would have had nothing to derive a phase for.
 # ---------------------------------------------------------------------------
 frontier_candidates() {
   gh_retry issue list --repo "$REPO" --state open --label ready-for-agent \
@@ -286,9 +319,19 @@ frontier_candidates() {
     --jq "[.[]
            | select(.number != $EPIC)
            | select(.body | test(\"## Parent\\\\s+#$EPIC\"))
-           | select(.assignees | length == 0)
-           | .number]
-          | sort | .[]"
+           | {number: .number,
+              mine: ([.assignees[].login] | index(\"$GH_LOGIN\") != null),
+              free: ((.assignees | length) == 0)}
+           | select(.mine or .free)]
+          | sort_by(.number) | sort_by(.mine | not)
+          | .[].number"
+}
+
+# Open ticket/* PRs as bare ticket numbers, for the inflight guard.
+inflight_tickets() {
+  gh_retry pr list --repo "$REPO" --state open --json headRefName \
+    --jq '[.[] | select(.headRefName | startswith("ticket/"))
+           | .headRefName | ltrimstr("ticket/")] | .[]'
 }
 
 # Sets OPEN_BLOCKERS; returns non-zero if GitHub could not be reached. Never
@@ -507,11 +550,10 @@ derive_phase() {
     --arg headSha "$head_sha" \
     --argjson pr "$pr_json" \
     --argjson state "$state_json" \
-    --argjson ciFixRounds "$CI_FIX_ROUNDS" \
     --argjson ciFixCap "$CI_FIX_CAP" \
     '{hasBranch: $hasBranch, hasWorktree: $hasWorktree, hasCommits: $hasCommits,
       headSha: $headSha, pr: $pr, state: $state,
-      ciFixRounds: $ciFixRounds, ciFixCap: $ciFixCap}')"
+      ciFixCap: $ciFixCap}')"
 
   if ! line="$(printf '%s' "$observed" | node "$SCRIPTS_DIR/derive-phase.mjs")"; then
     echo "Error: could not derive a phase for #$num." >&2
@@ -601,7 +643,8 @@ Commit to the current branch. Do NOT push and do NOT open a pull request; the
 driver does that, and then has an agent review the PR.
 
 If the ticket is already done, or you are blocked and cannot safely unblock
-yourself, say why and output <promise>STOP</promise>.
+yourself, say why and then end your reply with the stop sentinel -- the tag
+<promise>STOP</promise>, alone on the final line, with nothing else on it.
 EOF
 }
 
@@ -618,7 +661,12 @@ run_implement() {
   status=$?
   if [[ $status -eq $EXIT_USAGE_LIMIT ]]; then return "$EXIT_USAGE_LIMIT"; fi
 
-  if grep -q "<promise>STOP</promise>" "$out_file" 2>/dev/null; then
+  # Anchored to a line of its own. `codex exec` echoes the prompt it was given
+  # into its transcript, and run_one copies that transcript here, so an
+  # unanchored match let the instruction that DESCRIBES the sentinel trigger it.
+  # The prompt only ever mentions the tag mid-sentence; the agent is asked to
+  # emit it alone on the last line.
+  if grep -qE '^[[:space:]]*<promise>STOP</promise>[[:space:]]*$' "$out_file" 2>/dev/null; then
     PHASE_FAILURE="agent stopped and asked for a human"
     return 1
   fi
@@ -652,11 +700,7 @@ the PR only merges once CI is green and no findings remain. See
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 EOF
-  git -C "$wt" push -u origin "ticket/$num" 2>&1 | tee -a "$LOG"
-  if [[ ${PIPESTATUS[0]} -ne 0 ]]; then
-    PHASE_FAILURE="could not push ticket/$num"
-    return 1
-  fi
+  push_branch "$wt" "$num" "could not push ticket/$num" -u || return 1
 
   gh pr create --repo "$REPO" --base "$BASE_BRANCH" --head "ticket/$num" \
     --title "$title" --body-file "$body_file" 2>&1 | tee -a "$LOG"
@@ -674,7 +718,7 @@ EOF
     return 1
   fi
   if [[ "$(printf '%s' "$existing" | jq 'length')" != "0" ]]; then
-    say "  a PR for ticket/$num already exists; continuing" | tee -a "$LOG"
+    log_say "  a PR for ticket/$num already exists; continuing"
     return 0
   fi
   PHASE_FAILURE="could not open a PR for ticket/$num"
@@ -684,11 +728,7 @@ EOF
 run_push() {
   local num="$1" wt="$2"
   banner "$num" "push"
-  git -C "$wt" push origin "ticket/$num" 2>&1 | tee -a "$LOG"
-  if [[ ${PIPESTATUS[0]} -ne 0 ]]; then
-    PHASE_FAILURE="could not push ticket/$num to catch the PR up with local commits"
-    return 1
-  fi
+  push_branch "$wt" "$num" "could not push ticket/$num to catch the PR up with local commits"
 }
 
 run_review() {
@@ -723,7 +763,7 @@ EOF
   fi
 
   provider="$(cat "$RUNNER_TEMP/agent-provider.txt" 2>/dev/null || echo 'unknown unknown')"
-  say "  $(jq -r '.findings | length' "$findings") finding(s) from $provider" | tee -a "$LOG"
+  log_say "  $(jq -r '.findings | length' "$findings") finding(s) from $provider"
 
   # Posts each finding as its own review thread, then the reviewed marker that
   # phase derivation reads back. Durable by construction: kill the driver after
@@ -744,7 +784,11 @@ EOF
   node "$SCRIPTS_DIR/gh-pr-state.mjs" "$pr" "$REPO" \
     | node "$SCRIPTS_DIR/pr-automation.mjs" decide-review \
     | node "$SCRIPTS_DIR/apply-pr-decision.mjs" "$pr" labels-only 2>&1 | tee -a "$LOG"
-  if [[ ${PIPESTATUS[0]} -ne 0 ]]; then
+  # Every stage, not just PIPESTATUS[0]: the label update is the LAST node here,
+  # so reading only the first reported a failure to GATHER state and said
+  # nothing when the decision or the apply itself failed. (Index 3 is tee.)
+  local applied=("${PIPESTATUS[@]}")
+  if [[ "${applied[0]}" -ne 0 || "${applied[1]}" -ne 0 || "${applied[2]}" -ne 0 ]]; then
     PHASE_FAILURE="review findings are posted on PR #$pr but its labels could not be updated"
     return 1
   fi
@@ -778,7 +822,7 @@ run_fix() {
     return 1
   fi
   if [[ "$count" == "0" ]]; then
-    say "  nothing selectable; leaving the PR to the next pass" | tee -a "$LOG"
+    log_say "  nothing selectable; leaving the PR to the next pass"
     return 0
   fi
   rm -f "$out_file"
@@ -800,7 +844,7 @@ run_fix() {
   # every finding it failed to cover to `failed`, which routes the PR to a
   # human through the normal path.
   if [[ $status -ne 0 ]]; then
-    say "  fix agent exited $status; reading whatever it reported" | tee -a "$LOG"
+    log_say "  fix agent exited $status; reading whatever it reported"
   fi
 
   # run-agent.sh always leaves the transcript here for a non-review mode, but a
@@ -815,15 +859,18 @@ run_fix() {
 
   # Push before finishing the round: finish-fix re-reads the PR to decide
   # labels, and a decision computed against an un-pushed fix would be stale.
-  git -C "$wt" push origin "ticket/$num" 2>&1 | tee -a "$LOG"
-  if [[ ${PIPESTATUS[0]} -ne 0 ]]; then
-    PHASE_FAILURE="could not push the fix round to ticket/$num"
-    return 1
-  fi
+  push_branch "$wt" "$num" "could not push the fix round to ticket/$num" || return 1
 
+  # Checked, because this is what charges the round its one attempt. Unchecked,
+  # a failure here returned 0 with no attempt spent, and the next pass re-derived
+  # `fix` and re-ran the agent on the same findings until PHASE_CAP.
   FIX_FILES="$(git -C "$wt" diff --name-only "origin/$BASE_BRANCH...HEAD")" \
     node "$SCRIPTS_DIR/finish-fix.mjs" "$pr" "$REPO" --batch "$model" "$effort" "$results" \
     2>&1 | tee -a "$LOG"
+  if [[ ${PIPESTATUS[0]} -ne 0 ]]; then
+    PHASE_FAILURE="the fix round ran but could not be recorded on PR #$pr"
+    return 1
+  fi
 }
 
 run_ci_fix() {
@@ -884,20 +931,16 @@ EOF
     PHASE_FAILURE="ci-fix round produced no commit; CI is still red"
     return 1
   fi
-  git -C "$wt" push origin "ticket/$num" 2>&1 | tee -a "$LOG"
-  if [[ ${PIPESTATUS[0]} -ne 0 ]]; then
-    PHASE_FAILURE="could not push the ci-fix round to ticket/$num"
-    return 1
-  fi
+  push_branch "$wt" "$num" "could not push the ci-fix round to ticket/$num" || return 1
 
   # Recorded on the PR, not in a shell variable: the budget has to survive a
   # relaunch or it bounds nothing (gh-pr-state.mjs's parseCiFixRounds reads it
   # back). Posted only after the push, so a round that changed nothing is not
   # charged.
-  gh pr comment "$pr" --repo "$REPO" --body "$(printf '%s\n\n%s' \
+  gh_retry pr comment "$pr" --repo "$REPO" --body "$(printf '%s\n\n%s' \
     "Chased red CI (round $round/$CI_FIX_CAP) using \`$CI_FIX_MODEL\` at \`$CI_FIX_EFFORT\` effort." \
     "<!-- pr-automation: ci-fix round=$round -->")" >/dev/null 2>&1 \
-    || say "  warning: could not record ci-fix round $round on PR #$pr" | tee -a "$LOG"
+    || log_say "  warning: could not record ci-fix round $round on PR #$pr"
 }
 
 run_wait_ci() {
@@ -914,7 +957,7 @@ run_wait_ci() {
     # derive_phase treats zero checks as pending.
     if [[ -n "$buckets" && "$buckets" != "[]" ]] \
        && ! printf '%s' "$buckets" | grep -q '"pending"'; then
-      say "  CI is conclusive after ${waited}s: $buckets" | tee -a "$LOG"
+      log_say "  CI is conclusive after ${waited}s: $buckets"
       return 0
     fi
     if [[ $waited -ge $CI_WAIT_LIMIT ]]; then
@@ -980,8 +1023,14 @@ hand_back() {
   gh label create ready-for-human --repo "$REPO" --color "D93F0B" \
     --description "Agent attempted and stopped; needs a human" 2>/dev/null || true
 
-  gh issue edit "$num" --repo "$REPO" \
-    --add-label ready-for-human --remove-label ready-for-agent >/dev/null
+  # Retried, and never fatal: hand_back is itself the failure path, and under
+  # errexit a bare `gh` blip here aborted the driver midway through it -- the
+  # label moved or the comment posted, but not both. Every step reports and
+  # continues so the hand-back always completes as far as GitHub allows.
+  if ! gh_retry issue edit "$num" --repo "$REPO" \
+      --add-label ready-for-human --remove-label ready-for-agent >/dev/null; then
+    log_say "  warning: could not label #$num ready-for-human"
+  fi
 
   local body_file="$LOG_DIR/handback-$num.md"
   {
@@ -991,7 +1040,9 @@ hand_back() {
     tail -40 "$log"
     printf '```\n'
   } > "$body_file"
-  gh issue comment "$num" --repo "$REPO" --body-file "$body_file" >/dev/null
+  if ! gh_retry issue comment "$num" --repo "$REPO" --body-file "$body_file" >/dev/null; then
+    log_say "  warning: could not comment the hand-back reason on #$num"
+  fi
 
   log_say "  ticket #$num handed back to a human ($reason)"
 }
@@ -1083,18 +1134,30 @@ for ((i = 1; i <= ITERATIONS; i++)); do
   say ""
   say "=== Iteration $i / $ITERATIONS ==="
 
-  # The driver merges, so nothing should be in flight at the top of an
-  # iteration. Kept as a safety net against a hand-opened ticket/* PR, or a
-  # previous run that was killed between opening a PR and merging it.
+  # The driver merges, so nothing it finished is in flight. What CAN be in
+  # flight is a ticket a previous run was killed partway through -- and picking
+  # that back up is the whole point of deriving the phase from git and GitHub
+  # every pass. Refusing to start on it made the no-state-file design
+  # unresumable in exactly the case it was built for. So the guard now refuses
+  # only on a ticket/* PR this loop will NOT itself resume: a hand-opened one,
+  # or one whose ticket has left the frontier.
   if [[ $PARALLEL -eq 0 && $DRY_RUN -eq 0 ]]; then
-    if ! inflight="$(gh_retry pr list --repo "$REPO" --state open --json headRefName \
-        --jq '[.[] | select(.headRefName | startswith("ticket/"))] | length')"; then
+    if ! inflight="$(inflight_tickets)"; then
       echo "Error: could not list open PRs from GitHub." >&2
       exit 1
     fi
-    if [[ "$inflight" != "0" ]]; then
-      say "Refusing to start: $inflight ticket/* PR(s) still open."
-      say "Let the loop finish them, merge them by hand, or pass --parallel."
+    if ! resumable="$(frontier_candidates)"; then
+      echo "Error: could not list frontier candidates from GitHub." >&2
+      exit 1
+    fi
+    foreign=""
+    while read -r n; do
+      [[ -z "$n" ]] && continue
+      printf '%s\n' "$resumable" | grep -qx -- "$n" || foreign="$foreign #$n"
+    done <<< "$inflight"
+    if [[ -n "$foreign" ]]; then
+      say "Refusing to start: open ticket/* PR(s) this loop will not resume:$foreign."
+      say "Merge them by hand, hand them back, or pass --parallel."
       exit 0
     fi
   fi
@@ -1140,7 +1203,10 @@ for ((i = 1; i <= ITERATIONS; i++)); do
     continue
   fi
 
-  gh issue edit "$NUM" --repo "$REPO" --add-assignee @me >/dev/null
+  if ! gh_retry issue edit "$NUM" --repo "$REPO" --add-assignee @me >/dev/null; then
+    echo "Error: could not claim #$NUM by assigning it." >&2
+    exit 1
+  fi
   touch "$LOG"
 
   set +e

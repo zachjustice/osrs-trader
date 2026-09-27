@@ -22,7 +22,7 @@ test("validate: needs-human finding without fixModel/fixEffort -> passes", () =>
 test("validate: agent-fixable finding with fixModel/fixEffort -> passes", () => {
   const error = validate(schema, {
     ciAssessment: "green",
-    findings: [{ summary: "x", disposition: "agent-fixable", fixModel: "gpt-5.6-luna", fixEffort: "high" }],
+    findings: [{ summary: "x", disposition: "agent-fixable", fixModel: "gpt-6-luna", fixEffort: "high" }],
   });
   assert.equal(error, null);
 });

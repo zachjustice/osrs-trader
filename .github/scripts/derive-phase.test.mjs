@@ -15,7 +15,6 @@ function observed(overrides = {}) {
     hasWorktree: true,
     hasCommits: true,
     headSha: HEAD,
-    ciFixRounds: 0,
     ciFixCap: 2,
     pr: pr === undefined ? { number: 41, state: "OPEN", headRefOid: HEAD } : pr,
     state:
@@ -41,7 +40,7 @@ function finding(overrides = {}) {
     id: "thread-1",
     marker: "agent-fixable",
     isResolved: false,
-    model: "gpt-5.6-terra",
+    model: "gpt-6-terra",
     effort: "high",
     ...overrides,
   };
@@ -152,10 +151,11 @@ test("the ci-fix budget is spent before red CI becomes a skip", () => {
 
 // The budget has to come off the PR, not out of a shell variable: the driver
 // keeps no state file, so a relaunch would otherwise hand back the full budget
-// and the bound would stop bounding anything.
+// and the bound would stop bounding anything. There is deliberately no
+// caller-supplied fallback to override it with.
 test("the ci-fix budget is read from the PR's own recorded rounds", () => {
   const red = { checks: [{ name: "go", conclusion: "failure" }], ciFixRounds: 2 };
-  assert.equal(derivePhase(observed({ state: red, ciFixRounds: 0 })).phase, PHASES.SKIP);
+  assert.equal(derivePhase(observed({ state: red })).phase, PHASES.SKIP);
 });
 
 test("a PR that has recorded no rounds still gets its full budget", () => {

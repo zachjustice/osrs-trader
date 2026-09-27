@@ -15,7 +15,9 @@
 #   - ticket-afk.sh's implement phase: claude first, codex on a limit.
 #   - ticket-afk.sh's review/fix phases: codex first, claude on a limit.
 #
-# Two invariants, both tested in parse-limit-reset.test.mjs:
+# Two invariants. The signature matching behind them is unit-tested in
+# parse-limit-reset.test.mjs; that they hold end to end, over a real process
+# with both CLIs stubbed, is run-agent.test.sh:
 #
 #   1. Detection reads the agent's OUTPUT, never its exit status, and is checked
 #      BEFORE the status. `claude -p` can print its limit message and still exit
@@ -91,14 +93,14 @@ rm -f "$LIMIT_FILE"
 # name (pr-automation.mjs's MODEL_TIERS) and a ticket's annotated Claude model
 # both reduce to a tier here, and a tier resolves to a PINNED model on whichever
 # engine actually runs -- never an alias, for the same reason pr-reviewer.yml
-# pins gpt-5.6-sol: a default changing elsewhere must not change how a PR is
+# pins gpt-6-sol: a default changing elsewhere must not change how a PR is
 # judged or how a ticket is implemented.
 # ---------------------------------------------------------------------------
 tier_of() {
   case "$1" in
-    gpt-5.6-luna|claude-haiku-4-5|haiku)  echo cheap ;;
-    gpt-5.6-terra|claude-sonnet-5|sonnet) echo standard ;;
-    gpt-5.6-sol|claude-opus-5|opus)       echo deep ;;
+    gpt-6-luna|claude-haiku-4-5|haiku)  echo cheap ;;
+    gpt-6-terra|claude-sonnet-5|sonnet) echo standard ;;
+    gpt-6-sol|claude-opus-5|opus)       echo deep ;;
     # Same fail-safe as pr-automation.mjs's normalizeModelEffort: an absent or
     # unrecognized model is the standard tier, never an error.
     *)                                    echo standard ;;
@@ -109,9 +111,9 @@ model_for() {
   local engine="$1" tier="$2"
   if [[ "$engine" == "codex" ]]; then
     case "$tier" in
-      cheap)    echo "gpt-5.6-luna" ;;
-      deep)     echo "gpt-5.6-sol" ;;
-      *)        echo "gpt-5.6-terra" ;;
+      cheap)    echo "gpt-6-luna" ;;
+      deep)     echo "gpt-6-sol" ;;
+      *)        echo "gpt-6-terra" ;;
     esac
   else
     case "$tier" in

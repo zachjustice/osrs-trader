@@ -106,8 +106,10 @@ function postFinding(prNumber, commitSha, finding) {
     throw new Error(`gh api pulls/comments failed for ${finding.file}:${finding.line}`);
   }
 
+  // Plain stderr rather than a `::warning::` workflow command, for the same
+  // reason run-agent.sh dropped its own: the driver runs this in a terminal.
   console.warn(
-    `::warning::${finding.file}:${finding.line} isn't part of PR #${prNumber}'s diff; posting as a general comment instead.`,
+    `warning: ${finding.file}:${finding.line} isn't part of PR #${prNumber}'s diff; posting as a general comment instead.`,
   );
   postGeneralComment(prNumber, `_(${finding.file}:${finding.line}, outside the diff)_\n\n${body}`);
 }

@@ -75,7 +75,7 @@ it was:
 
 | Observed state | Phase |
 | --- | --- |
-| no `ticket/N` branch, or no commits on it | implement |
+| no `ticket/N` branch, no worktree for it, or no commits on it | implement |
 | commits, no PR | open PR |
 | local branch ahead of the PR's head | push |
 | PR open, no review marker for `HEAD` | review |
@@ -164,6 +164,22 @@ frontier numeric-order luck; the edges were backfilled from that prose before
 the loop was first run. A new epic's children need the same backfill, or the
 loop will start a ticket whose prerequisites have not merged.
 
+### Claiming a ticket, and picking it back up
+
+A ticket is claimed by assigning it to the driver's own GitHub login, and the
+frontier is every unblocked `ready-for-agent` child of the epic that is either
+unassigned or **already assigned to that same login** -- the latter first. The
+second set is what makes the no-state-file design resumable: the loop claims a
+ticket the moment it starts it, so without it a killed run could never pick its
+own work back up, and phase derivation would have nothing to derive a phase
+for. A ticket assigned to anyone else is left alone.
+
+For the same reason, the inflight guard (`--parallel` to disable) does not
+refuse on just any open `ticket/*` PR. It refuses only on one this loop will
+*not* resume -- hand-opened, or for a ticket that has left the frontier --
+because the PR a killed run left behind is precisely what the next run is
+meant to walk back into.
+
 ## The two workflows
 
 - **`pr-reviewer.yml`**: triggers on `pull_request: [opened, ready_for_review]`
@@ -172,7 +188,7 @@ loop will start a ticket whose prerequisites have not merged.
   invisible marker, then calls `decideReview` and executes the result: merge,
   label, or noop. Re-reads PR state immediately before merging, so a stale
   pass or duplicate event can't merge a PR that has since changed. Runs on a
-  pinned model (`gpt-5.6-sol`, `model_reasoning_effort=high`) so a model
+  pinned model (`gpt-6-sol`, `model_reasoning_effort=high`) so a model
   default changing elsewhere never changes how a PR is judged.
 - **`pr-fixer.yml`**: triggers on `pull_request: [labeled]` gated to
   `needs-fix`, plus `workflow_dispatch` (how it re-enqueues itself for a
@@ -213,7 +229,7 @@ Each review finding ends with exactly one invisible HTML-comment marker (the
 `pr-automation:` prefix avoids collision with other bots' markers):
 
 ```
-<!-- pr-automation: agent-fixable model=gpt-5.6-luna effort=medium -->
+<!-- pr-automation: agent-fixable model=gpt-6-luna effort=medium -->
 <!-- pr-automation: needs-human -->
 ```
 
@@ -260,9 +276,9 @@ and the finding together:
 
 | Tier | Model | For |
 | --- | --- | --- |
-| `cheap` | `gpt-5.6-luna` | Mechanical, single-site fixes: gofmt, a lint nit, a typo, a rename, one more table-test case. |
-| `standard` | `gpt-5.6-terra` | Default. Ordinary changes spanning a few files: a missing error path, a new test, a small refactor. |
-| `deep` | `gpt-5.6-sol` | Domain reasoning or cross-package invariants: scoring, filtering, allocation, replay, concurrency, the `market.db`/`journal.db` boundary. |
+| `cheap` | `gpt-6-luna` | Mechanical, single-site fixes: gofmt, a lint nit, a typo, a rename, one more table-test case. |
+| `standard` | `gpt-6-terra` | Default. Ordinary changes spanning a few files: a missing error path, a new test, a small refactor. |
+| `deep` | `gpt-6-sol` | Domain reasoning or cross-package invariants: scoring, filtering, allocation, replay, concurrency, the `market.db`/`journal.db` boundary. |
 
 Effort is `low | medium | high | xhigh`, defaulting to `high`; `max` and
 `ultra` are excluded. The assigned tier appears in the reviewer's summary
@@ -368,15 +384,15 @@ This is deliberately a runner-side execution concern, not a PR-state decision:
 untouched by it, and `pr-automation.mjs` gained only the round-level selectors
 the batched fix phase needs — `decideReview` and `selectNextFix` are
 unchanged. The three Codex model names a
-marker can carry (`gpt-5.6-luna|terra|sol`) are treated purely as tier
+marker can carry (`gpt-6-luna|terra|sol`) are treated purely as tier
 tokens end-to-end; `run-agent.sh` owns a static tier→model lookup and only
 resolves a Claude model at the moment a fallback actually fires:
 
 | Codex model | Claude model | Tier | Ticket annotation |
 | --- | --- | --- | --- |
-| `gpt-5.6-luna` | `claude-haiku-4-5` | cheap | Haiku |
-| `gpt-5.6-terra` | `claude-sonnet-5` | standard | Sonnet |
-| `gpt-5.6-sol` | `claude-opus-5` | deep | Opus |
+| `gpt-6-luna` | `claude-haiku-4-5` | cheap | Haiku |
+| `gpt-6-terra` | `claude-sonnet-5` | standard | Sonnet |
+| `gpt-6-sol` | `claude-opus-5` | deep | Opus |
 
 The lookup is bidirectional, and a ticket's bare `**Sonnet 5, high effort.**`
 annotation resolves through the same tier to the same pinned model.
@@ -402,7 +418,7 @@ Codex schema-validation failure already does.
 Whichever engine actually ran is recorded to `agent-provider.txt` in
 `RUNNER_TEMP` and surfaced for auditability: an `::notice::` in both workflows'
 logs, — in the fixer — appended to the commit message (e.g.
-`pr-automation fix: gpt-5.6-terra (claude fallback: claude-sonnet-5)`), and —
+`pr-automation fix: gpt-6-terra (claude fallback: claude-sonnet-5)`), and —
 locally — named in the review round's own `reviewed` comment. `RUNNER_TEMP`
 defaults to `/tmp`; `ticket-afk.sh` points it at a per-ticket directory under
 `.scratch/afk-logs/`, so findings, transcripts and the provider/limit files

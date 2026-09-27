@@ -50,15 +50,15 @@ test("isUnresolvableLineError: a different validation field -> false", () => {
 // the fixer's reply.
 // ---------------------------------------------------------------------------
 test("buildReviewedComment: names the sha, the provider, and the finding count", () => {
-  const body = buildReviewedComment({ sha: "abc1234def5678", provider: "codex gpt-5.6-sol", count: 2 });
+  const body = buildReviewedComment({ sha: "abc1234def5678", provider: "codex gpt-6-sol", count: 2 });
   assert.match(body, /abc1234/);
-  assert.match(body, /codex gpt-5\.6-sol/);
+  assert.match(body, /codex gpt-6-sol/);
   assert.match(body, /2 findings/);
   assert.match(body, /<!-- pr-automation: reviewed sha=abc1234def5678 -->$/);
 });
 
 test("buildReviewedComment: a clean pass says so rather than '0 findings'", () => {
-  const body = buildReviewedComment({ sha: "abc", provider: "codex gpt-5.6-sol", count: 0 });
+  const body = buildReviewedComment({ sha: "abc", provider: "codex gpt-6-sol", count: 0 });
   assert.match(body, /no findings/);
 });
 

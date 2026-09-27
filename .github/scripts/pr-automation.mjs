@@ -16,13 +16,13 @@ export const MARKER_AGENT_FIXABLE = "agent-fixable";
 export const MARKER_NEEDS_HUMAN = "needs-human";
 
 // Tier names are documentation only: the marker embeds the model directly
-// (`model=gpt-5.6-luna`), so the allowlist below is the model names, not the
+// (`model=gpt-6-luna`), so the allowlist below is the model names, not the
 // tiers. Keeping the tier map lets tests iterate every allowlisted model and
 // catch a typo in the allowlist rather than silently downgrading a fix.
 export const MODEL_TIERS = {
-  cheap: "gpt-5.6-luna",
-  standard: "gpt-5.6-terra",
-  deep: "gpt-5.6-sol",
+  cheap: "gpt-6-luna",
+  standard: "gpt-6-terra",
+  deep: "gpt-6-sol",
 };
 const MODEL_ALLOWLIST = new Set(Object.values(MODEL_TIERS));
 const DEFAULT_MODEL = MODEL_TIERS.standard;

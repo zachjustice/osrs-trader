@@ -73,7 +73,10 @@ case "$joined" in
       # instead of trying to open a real PR.
       printf '[{"number":1,"state":"MERGED","headRefOid":"deadbeef"}]'
     fi ;;
-  *"pr list"*"--state open"*)        printf '0' ;;
+  # The inflight guard, which reads ticket NUMBERS rather than a count. Empty
+  # unless a scenario names some in $STATE/inflight.
+  *"pr list"*"--state open"*)        cat "$STATE/inflight" 2>/dev/null ;;
+  *"api user"*)                      printf 'stub-login' ;;
   *"issue list"*)                     printf '87\n' ;;
   *"api repos/"*"/issues/87"*)        printf '0' ;;
   *"issue view 87"*"--json body"*)    printf 'Body.\n\n## Model and effort\n\n**Sonnet 5, high effort.**\n' ;;
@@ -137,6 +140,7 @@ check() {
 # "--add-label ready-for-human" as an option and fails, which would make each
 # not_in_rec assertion pass for the wrong reason.
 in_out()      { grep -qF -- "$1" "$OUT"; }
+not_in_out()  { ! grep -qF -- "$1" "$OUT"; }
 in_rec()      { grep -qF -- "$1" "$RECORD"; }
 not_in_rec()  { ! grep -qF -- "$1" "$RECORD"; }
 
@@ -197,6 +201,44 @@ check "the merge was attempted" in_rec "pr merge"
 # the PR already open at the worktree's HEAD with a reviewed marker for it, so
 # this scenario walks straight to merge without re-running a review agent.
 check "PR state was really gathered" in_rec "pr checks 1"
+
+printf '\n--- scenario 3: the inflight guard vs. resuming a killed run ---\n'
+# ---------------------------------------------------------------------------
+# The loop keeps no state file, so a killed run is resumed by re-deriving the
+# phase from git and GitHub. The inflight guard used to refuse to start at all
+# whenever ANY ticket/* PR was open -- including the one the killed run had just
+# opened -- which made the routine case unresumable. It must now refuse only on
+# a PR this loop will not itself pick up.
+#
+# Scenario 2 left ticket/87's branch, worktree and open PR exactly as a killed
+# run would, so this re-enters on that.
+# ---------------------------------------------------------------------------
+: > "$RECORD"
+printf '87\n' > "$STATE/inflight"
+LIMIT_RETRY_INTERVAL=2 PHASE_CAP=8 \
+  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  --worktree-dir "$WORK/wt2" > "$WORK/resume-out.txt" 2>&1 || true
+
+OUT="$WORK/resume-out.txt"
+check "an open PR for a resumable ticket does not block the start" \
+  not_in_out "Refusing to start"
+check "the killed run's own ticket is picked back up" in_out "ticket:   #87"
+check "it resumes at a derived phase rather than re-implementing" in_out "merge"
+
+# The safety net the guard actually exists for: a ticket/* PR that is NOT on
+# this loop's frontier -- hand-opened, or for a ticket someone else claimed.
+: > "$RECORD"
+printf '99\n' > "$STATE/inflight"
+LIMIT_RETRY_INTERVAL=2 \
+  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  --worktree-dir "$WORK/wt3" > "$WORK/foreign-out.txt" 2>&1
+FOREIGN_STATUS=$?
+
+OUT="$WORK/foreign-out.txt"
+check "a ticket/* PR the loop will not resume still stops it" in_out "Refusing to start"
+check "the refusal names the ticket"                          in_out "#99"
+check "refusing to start is not a failure"  test "$FOREIGN_STATUS" -eq 0
+check "it stopped before claiming anything" not_in_rec "--add-assignee @me"
 
 if [[ $FAILURES -ne 0 ]]; then
   printf '\n--- scenario 1 driver output ---\n'
