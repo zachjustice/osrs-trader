@@ -192,9 +192,10 @@ endpoint needs a separate read -- authorized by the device code itself -- to
 report RFC 8628's distinct answers; and nothing here looks a Plugin access
 token up yet, so bearer validation arrives with its own read that checks the
 access digest, its session's tombstone and absolute expiry, the Linked
-device, and the Account's status together. `library_data_json` stays on all
-four step-05 tables and stays `{}`: the adapter that would have written to it
-is the one this review rejected, and
+device, and the Account's status together. `library_data_json` stays on
+`device_authorizations`, `plugin_refresh_tokens`, and `plugin_access_tokens`,
+and stays `{}`: the adapter that would have written to it is the one this
+review rejected, and
 `internal/journal/device_grant_protocol_test.go` fails if either the column
 set or a persisted value widens by accident.
 

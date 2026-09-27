@@ -345,14 +345,14 @@ func TestStorageErrorsCarryNoCredentialOrAddress(t *testing.T) {
 	// The user code appears twice: as the spelling a person types and as the
 	// compact spelling ParseUserCode canonicalizes it from.
 	secrets := map[string]string{
-		"device code":            string(issued.DeviceCode),
-		"user code":              string(issued.UserCode),
-		"compact user code":      strings.ReplaceAll(string(issued.UserCode), "-", ""),
-		"unknown refresh token":  string(refresh),
-		"account email address":  "alice@example.com",
-		"user-code hash key":     protocolUserCodeKey,
-		"stored device digest":   string(issued.DeviceCode.Hash()),
-		"stored user-code digst": string(issued.UserCode.Hash([]byte(protocolUserCodeKey))),
+		"device code":             string(issued.DeviceCode),
+		"user code":               string(issued.UserCode),
+		"compact user code":       strings.ReplaceAll(string(issued.UserCode), "-", ""),
+		"unknown refresh token":   string(refresh),
+		"account email address":   "alice@example.com",
+		"user-code hash key":      protocolUserCodeKey,
+		"stored device digest":    string(issued.DeviceCode.Hash()),
+		"stored user-code digest": string(issued.UserCode.Hash([]byte(protocolUserCodeKey))),
 	}
 	for path, failure := range failures {
 		if failure == nil {
@@ -681,7 +681,7 @@ func readEveryRow(t *testing.T, db *sql.DB, table string) ([]string, []map[strin
 	for i, c := range columns {
 		quoted[i] = fmt.Sprintf(`"%s"`, c)
 	}
-	rows, err := db.Query(fmt.Sprintf(`SELECT %s FROM "%s" ORDER BY created_at_ms`, strings.Join(quoted, ", "), table))
+	rows, err := db.Query(fmt.Sprintf(`SELECT %s FROM "%s" ORDER BY created_at_ms, %s`, strings.Join(quoted, ", "), table, quoted[0]))
 	if err != nil {
 		t.Fatalf("read %s: %v", table, err)
 	}
