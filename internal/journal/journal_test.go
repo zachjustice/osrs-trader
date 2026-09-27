@@ -469,6 +469,25 @@ var expectedOwnedColumns = map[string][]columnSpec{
 		{"expires_at_ms", "INTEGER", 1, 0},
 		{"library_data_json", "TEXT", 1, 0},
 	},
+	"plugin_authorizations": {
+		{"request_id", "TEXT", 1, 1},
+		{"client_id", "TEXT", 1, 0},
+		{"redirect_uri", "TEXT", 1, 0},
+		{"code_challenge", "TEXT", 1, 0},
+		{"scope", "TEXT", 1, 0},
+		{"state", "TEXT", 1, 0},
+		{"device_name", "TEXT", 1, 0},
+		{"requested_device_id", "TEXT", 0, 0},
+		{"user_id", "TEXT", 0, 0},
+		{"device_id", "TEXT", 0, 0},
+		{"status", "TEXT", 1, 0},
+		{"created_at_ms", "INTEGER", 1, 0},
+		{"request_expires_at_ms", "INTEGER", 1, 0},
+		{"decided_at_ms", "INTEGER", 0, 0},
+		{"code_hash", "TEXT", 0, 0},
+		{"code_expires_at_ms", "INTEGER", 0, 0},
+		{"consumed_at_ms", "INTEGER", 0, 0},
+	},
 }
 
 // expectedOwnedForeignKeys is deliberately spelled out per table rather than
@@ -538,6 +557,11 @@ var expectedOwnedForeignKeys = map[string][]foreignKeySpec{
 		{"plugin_sessions", "session_id", "session_id", "CASCADE"},
 		{"users", "user_id", "user_id", "CASCADE"},
 	},
+	"plugin_authorizations": {
+		{"plugin_devices", "user_id", "user_id", "NO ACTION"},
+		{"plugin_devices", "device_id", "device_id", "NO ACTION"},
+		{"users", "user_id", "user_id", "CASCADE"},
+	},
 }
 
 var expectedOwnedIndexes = map[string][]string{
@@ -551,6 +575,8 @@ var expectedOwnedIndexes = map[string][]string{
 	"plugin_sessions_user_device":        {"user_id", "device_id"},
 	"plugin_refresh_tokens_user_session": {"user_id", "session_id"},
 	"plugin_access_tokens_expiry":        {"expires_at_ms"},
+	"plugin_authorizations_expiry":       {"request_expires_at_ms"},
+	"plugin_authorizations_user_status":  {"user_id", "status"},
 }
 
 func TestFreshJournalCreatesTheOwnedSchema(t *testing.T) {

@@ -13,8 +13,9 @@ import (
 )
 
 // PluginCredentials owns the durable credential family a Plugin receives
-// after exchanging an approved device authorization. It is unscoped because
-// a presented device or refresh credential establishes the Account it names;
+// after exchanging an approved PKCE code. The v11 device-grant and refresh
+// paths remain internal compatibility code. It is unscoped because a
+// presented authorization or refresh credential establishes the Account it names;
 // callers never supply an owner to look one up.
 type PluginCredentials struct{ db *sql.DB }
 
@@ -38,16 +39,16 @@ type PluginSession struct {
 
 // IssuedPluginSession is returned only while freshly minted bearer values are
 // still in the immediate caller's memory. Their digests alone reach disk.
+// RefreshToken is empty for the first-release PKCE exchange.
 type IssuedPluginSession struct {
 	Session      PluginSession
 	RefreshToken auth.PluginRefreshToken
 	AccessToken  auth.PluginAccessToken
 }
 
-// ExchangeGrant describes the caller's already-chosen lifetimes for the
-// session and its first two credentials. This storage layer defines no OAuth
-// policy; it only checks that timestamps make a coherent durable family.
-type ExchangeGrant struct {
+// legacyExchangeGrant preserves the v11 device-code test fixtures. The
+// first-release PKCE path uses RedeemPluginCode and issues no refresh token.
+type legacyExchangeGrant struct {
 	PresentedDeviceCode string
 	NowMs               int64
 	SessionExpiresAtMs  int64
@@ -104,10 +105,9 @@ func validateCredentialData(data json.RawMessage) (json.RawMessage, error) {
 	return normalized, nil
 }
 
-// Exchange consumes the approved device grant and inserts its Plugin session,
-// first refresh credential, and first access credential in one transaction.
-// A failure at any later write rolls the grant consumption back.
-func (p *PluginCredentials) Exchange(ctx context.Context, req ExchangeGrant) (IssuedPluginSession, error) {
+// exchangeDeviceGrant is retained for v11 compatibility tests only. No
+// production caller can issue a refresh credential through this method.
+func (p *PluginCredentials) exchangeDeviceGrant(ctx context.Context, req legacyExchangeGrant) (IssuedPluginSession, error) {
 	if err := validateCredentialTimes(req.NowMs, req.SessionExpiresAtMs, req.RefreshExpiresAtMs, req.AccessExpiresAtMs); err != nil {
 		return IssuedPluginSession{}, err
 	}

@@ -46,7 +46,8 @@ for domain terms.
   record and is the only way to reach a personal row, via `Journal.ForUser`
   (Account-scoped), or its deliberately unscoped `Journal.Accounts`,
   `Journal.Sessions`, `Journal.AccountActions`, `Journal.DeviceAuthorizations`,
-  and `Journal.PluginCredentials` identity/credential repositories.
+  `Journal.PluginAuthorizations`, and `Journal.PluginCredentials`
+  identity/credential repositories.
 - `internal/dbboundary` is the reflection guard behind the rule that a
   database handle never leaves its owning package; it has no production
   caller, only test-time assertions in `internal/journal` and `internal/store`.
@@ -63,11 +64,11 @@ be rebuilt by collection. `data/journal.db` is the operator record and must
 not be treated as disposable. It contains runs, suggestions, operator
 decisions, imported offer snapshots, overrides, append-only offer
 observations, linked-device provenance, the account identity, credential,
-security-event, bootstrap-state, device-authorization, Plugin-session,
-Plugin-refresh-token, and Plugin-access-token tables, and the four credential
-stores built on them: durable Browser sessions, single-use Account actions,
-device-authorization grants, and Plugin session families with rotating refresh
-and access credentials. The boundary is the database, not the table or the
+security-event, bootstrap-state, device-authorization, PKCE-authorization,
+Plugin-session, Plugin-refresh-token, and Plugin-access-token tables. The
+first PKCE exchange writes a Plugin session and an access-token digest, with
+no refresh credential. The v11 device-code and refresh tables remain as
+historical compatibility state. The boundary is the database, not the table or the
 aggregate: `internal/store`
 owns every query against `market.db`, `internal/journal` owns every query
 against `journal.db`, and no other package composes SQL against a database it
@@ -86,7 +87,7 @@ account and has no default, first-account, or global fallback, and exposes no
 connection pool of its own; no method on it takes an owner argument, so there
 is no unscoped query to write.
 
-Five aggregates have no owner to bind a repository to in advance, and are
+Six aggregates have no owner to bind a repository to in advance, and are
 reached through unscoped repositories rather than through a raw pool. The
 identity tables are the first -- an account list must be readable before an
 operator can name an owner, and the bootstrap write creates the very row a
@@ -96,9 +97,11 @@ exactly what a caller is trying to establish by presenting a credential, so
 there is none to scope by until the presented token names one
 (`Journal.Sessions`, `Journal.AccountActions`). Device-authorizations begin
 without an owner until Browser approval resolves the Account and linked device
-(`Journal.DeviceAuthorizations`); Plugin device and refresh credentials are
-the presented bearer that resolves their Account (`Journal.PluginCredentials`).
-All five repositories own personal-table SQL all the same, so their tables are
+(`Journal.DeviceAuthorizations`). PKCE authorization requests also begin
+without an owner until approval uses the authenticated Browser Principal
+(`Journal.PluginAuthorizations`). Plugin credentials are the presented bearer
+that resolves their Account (`Journal.PluginCredentials`).
+All six repositories own personal-table SQL all the same, so their tables are
 named in `internal/journal`'s consumer guard, which fails the moment any
 package outside it composes SQL against one.
 
@@ -150,8 +153,8 @@ closes in one ordered registry (`credentialFamilyRevokers` in
 redemption already opened, so partial revocation is not representable.
 Lifecycle code never names a family: it wraps the change it authorizes in
 `RevokingEveryCredential`, and the registry fans the revocation out. Browser
-sessions, Plugin refresh lineages and approved device authorizations are
-registered today. Every unrevoked
+sessions, Plugin refresh lineages, approved device authorizations, and approved
+PKCE codes are registered today. Every unrevoked
 Browser session and Plugin session for that Account is tombstoned, including
 the caller's; its refresh digests are retained and tombstoned with the Plugin
 session so a replay remains detectable through the family lifetime.

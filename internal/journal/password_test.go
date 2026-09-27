@@ -64,7 +64,7 @@ func TestChangePasswordAtomicallyReplacesCredentialAndRevokesAccess(t *testing.T
 	if err := json.Unmarshal([]byte(metadata), &event); err != nil {
 		t.Fatalf("decode event metadata: %v", err)
 	}
-	wantFamilies := []CredentialFamily{FamilyBrowserSession, FamilyPluginRefresh, FamilyDeviceAuthorization}
+	wantFamilies := []CredentialFamily{FamilyBrowserSession, FamilyPluginRefresh, FamilyDeviceAuthorization, FamilyPluginAuthorization}
 	if !slices.Equal(event.RevokedFamilies, wantFamilies) {
 		t.Errorf("event revoked families = %v, want %v", event.RevokedFamilies, wantFamilies)
 	}
