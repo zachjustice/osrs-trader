@@ -126,6 +126,17 @@ check "exit status" "$STATUS" 0
 check "both engines ran, claude first" "$CALLS_SEEN" "claude codex"
 check "provider is the codex model of the same tier" "$PROVIDER" "codex gpt-6-terra"
 
+# `claude -p`'s actual wording (ticket #87's real log), not the "usage limit"
+# phrasing every other case above uses. This is the regression: it slipped
+# past the old signature list entirely and reached hand_back instead of a
+# swap.
+CLAUDE_SAYS="You've hit your session limit · resets 9:30pm (America/New_York)" \
+  CLAUDE_STATUS=1 CODEX_SAYS="all good" CODEX_STATUS=0 \
+  run_case "claude's real session-limit wording is still recognized" claude
+check "exit status" "$STATUS" 0
+check "both engines ran, claude first" "$CALLS_SEEN" "claude codex"
+check "provider is the codex model of the same tier" "$PROVIDER" "codex gpt-6-terra"
+
 # An unrecognized model is the standard tier, never an error -- the same
 # fail-safe pr-automation.mjs applies to a marker's model name.
 CODEX_SAYS="all good" CODEX_STATUS=0 \

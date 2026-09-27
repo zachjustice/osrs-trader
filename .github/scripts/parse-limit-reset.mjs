@@ -36,6 +36,13 @@ const LIMIT_SIGNATURES = [
   /upgrade to (pro|plan|max)\b/i,
   /rate limit exceeded/i,
   /quota exceeded/i,
+  // `claude -p`'s actual current wording for its 5-hour/weekly cap (observed on
+  // ticket #87: "You've hit your session limit · resets 9:30pm
+  // (America/New_York)"). Distinct from "usage limit" above, and "hit ...
+  // limit" is kept general because the cap this names (session, weekly, 5-hour)
+  // is a Claude-side detail this repo should not have to track.
+  /\bsession limit\b/i,
+  /\bhit (?:your|its) [\w-]+ limit\b/i,
 ];
 
 /**
@@ -52,6 +59,10 @@ export function isUsageLimit(text = "") {
 const EPOCH_RE = /\|\s*(\d{10}|\d{13})\b/g;
 // Codex's form: "Try again at 2026-09-26T17:00:00Z".
 const ISO_RE = /\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?/g;
+// The session-limit form: "resets 9:30pm (America/New_York)", or with no zone
+// ("resets 3pm") when the CLI omits one -- observed both ways. The zone, when
+// given, is an IANA name Intl can resolve, not an abbreviation.
+const WALLCLOCK_RE = /\bresets?\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)\b(?:\s*\(([^)]+)\))?/gi;
 // "Try again in 2 hours 15 minutes", "retry in 90m".
 const RELATIVE_RE = /\bin\s+((?:\d+\s*(?:hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[\s,and]*)+)/gi;
 const COMPONENT_RE = /(\d+)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b/gi;
@@ -69,7 +80,69 @@ function clamp(seconds) {
   return Math.min(MAX_WAIT_SECONDS, Math.max(MIN_WAIT_SECONDS, Math.round(seconds)));
 }
 
-function absoluteMs(text) {
+// The offset (ms) `timeZone`'s wall clock carries relative to UTC at `instantMs`
+// -- negative west of Greenwich. Read off Intl rather than a table, so DST is
+// whatever the runtime's tzdata says it is at that instant.
+function tzOffsetMs(instantMs, timeZone) {
+  const dtf = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+  const parts = {};
+  for (const { type, value } of dtf.formatToParts(new Date(instantMs))) {
+    if (type !== "literal") parts[type] = value;
+  }
+  const hour = parts.hour === "24" ? 0 : Number(parts.hour);
+  const asIfUtc = Date.UTC(
+    Number(parts.year),
+    Number(parts.month) - 1,
+    Number(parts.day),
+    hour,
+    Number(parts.minute),
+    Number(parts.second),
+  );
+  return asIfUtc - instantMs;
+}
+
+// The next UTC instant at or after `nowMs` at which `timeZone`'s wall clock
+// reads `hour`:`minute`. `null` on an unresolvable zone name (a garbage
+// timestamp is what MAX_WAIT_SECONDS exists to bound, not a reason to throw).
+function nextWallClockMs(hour, minute, timeZone, nowMs) {
+  let y, m, d;
+  try {
+    const parts = {};
+    for (const { type, value } of new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date(nowMs))) {
+      if (type !== "literal") parts[type] = value;
+    }
+    y = Number(parts.year);
+    m = Number(parts.month);
+    d = Number(parts.day);
+  } catch {
+    return null;
+  }
+
+  // Standard zoned-time-to-UTC trick: treat the target wall clock as if it
+  // were already UTC, read the zone's offset at that rough instant, then
+  // subtract it to land on the real UTC instant. today() in the zone is close
+  // enough to the true instant that the offset -- DST included -- is correct
+  // except within the transition's own hour, which MIN_WAIT_SECONDS covers.
+  const guess = Date.UTC(y, m - 1, d, hour, minute, 0);
+  const candidate = guess - tzOffsetMs(guess, timeZone);
+  return candidate > nowMs ? candidate : candidate + 24 * 60 * 60 * 1000;
+}
+
+function absoluteMs(text, now) {
   const epoch = lastMatch(text, EPOCH_RE);
   if (epoch) {
     const digits = epoch[1];
@@ -79,6 +152,17 @@ function absoluteMs(text) {
   if (iso) {
     const parsed = Date.parse(iso[0]);
     if (!Number.isNaN(parsed)) return parsed;
+  }
+  const wall = lastMatch(text, WALLCLOCK_RE);
+  if (wall) {
+    let hour = Number(wall[1]) % 12;
+    if (wall[3].toLowerCase() === "pm") hour += 12;
+    const minute = wall[2] ? Number(wall[2]) : 0;
+    // No zone named: the driver runs on the operator's own machine, so its
+    // system zone is the CLI's own frame of reference too.
+    const timeZone = wall[4] ? wall[4].trim() : Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const resolved = nextWallClockMs(hour, minute, timeZone, now);
+    if (resolved != null) return resolved;
   }
   return null;
 }
@@ -106,7 +190,7 @@ function relativeSeconds(text) {
  * @param {{now?: number}} [options]
  */
 export function parseResetDelaySeconds(text = "", { now = Date.now() } = {}) {
-  const resetAt = absoluteMs(text);
+  const resetAt = absoluteMs(text, now);
   if (resetAt != null) return clamp((resetAt - now) / 1000);
 
   const relative = relativeSeconds(text);

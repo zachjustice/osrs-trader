@@ -362,7 +362,15 @@ Two invariants, tested in `parse-limit-reset.test.mjs` and `run-agent.test.sh`
    scanned, and only its last 5 lines when the run otherwise looks successful;
    and in `review` mode a payload that passes `review-findings.schema.json` is
    never re-read at all, because a schema-valid findings document IS a review
-   even when one of its findings is about rate limiting.
+   even when one of its findings is about rate limiting. The signature list
+   is not stable across CLI releases: ticket #87 hit `claude -p`'s session-cap
+   wording (`"You've hit your session limit · resets 9:30pm
+   (America/New_York)"`), which matched none of the existing phrases and
+   reached a hand-back instead of a swap. `parse-limit-reset.mjs` also parses
+   that wall-clock-plus-timezone reset form now, alongside the epoch, ISO, and
+   relative-duration ones. Treat a hand-back for an unrecognized "exited
+   non-zero" reason as a prompt to check the raw transcript for CLI wording
+   the signature list hasn't seen yet, not only as a real failure.
 2. **A usage limit never reaches a hand-back.** That is what burned tickets
    before the phase loop: a rate-limited `claude -p` exits non-zero, and the old
    driver read that as "the agent wants a human", stripped `ready-for-agent` and

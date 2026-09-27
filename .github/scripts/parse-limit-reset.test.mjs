@@ -34,6 +34,10 @@ test("isUsageLimit: recognizes each engine's own limit message", () => {
     "Upgrade to Pro to keep going",
     "stream error: rate limit exceeded",
     "Error: quota exceeded for this organization",
+    // `claude -p`'s actual wording, captured off ticket #87's real run: this
+    // slipped past every earlier signature (no "usage limit", no "reached"),
+    // which is what let a session limit reach hand_back instead of a wait.
+    "You've hit your session limit · resets 9:30pm (America/New_York)",
   ];
   for (const message of messages) {
     assert.equal(isUsageLimit(message), true, `not recognized: ${message}`);
@@ -62,6 +66,11 @@ test("isUsageLimit: prose about limits and quotas is not a limit event", () => {
     "Added a test that the buy-limit quota is respected per Account.",
     "The handler returns 429 when the caller exceeds its rate limit budget.",
     "TODO: document the usage-limit fallback in docs/agents/pr-workflow.md",
+    // "session" is real domain vocabulary here (durable Browser sessions,
+    // internal/tradelog/web/auth.go's session cap) and must not trip the new
+    // signature on its own.
+    "Added a test for the Account session cap in auth_test.go.",
+    "Started a new session for the operator.",
   ];
   for (const message of messages) {
     assert.equal(isUsageLimit(message), false, `falsely recognized: ${message}`);
@@ -131,4 +140,41 @@ test("parseResetDelaySeconds: the last reset time in the text wins", () => {
 test("parseResetDelaySeconds: an absolute timestamp is preferred over a vaguer relative one", () => {
   const text = "try again in 5 minutes\nYour limit resets at 2026-09-26T13:00:00Z";
   assert.equal(delay(text), 3600);
+});
+
+// The session-limit form: "resets 9:30pm (America/New_York)". Ticket #87's
+// real transcript. Each case picks a `now` close enough to the reset that
+// MAX_WAIT_SECONDS's clamp can't mask a wrong answer.
+test("parseResetDelaySeconds: the session-limit wall-clock form, with a named zone", () => {
+  // 2026-09-26T23:00:00Z is 19:00 EDT; 21:30 EDT is 2.5h later, same evening.
+  const now = Date.parse("2026-09-26T23:00:00Z");
+  const text = "You've hit your session limit · resets 9:30pm (America/New_York)";
+  assert.equal(parseResetDelaySeconds(text, { now }), 9000);
+});
+
+test("parseResetDelaySeconds: the wall-clock form rolls over to tomorrow once today's time has passed", () => {
+  // 2026-09-27T03:00:00Z is 23:00 EDT on the 26th; "1am" already passed today,
+  // so the next 1am EDT is tomorrow, 2 hours out -- not 22 hours short of it.
+  const now = Date.parse("2026-09-27T03:00:00Z");
+  assert.equal(parseResetDelaySeconds("resets 1am (America/New_York)", { now }), 7200);
+});
+
+test("parseResetDelaySeconds: the wall-clock form with no zone named uses the operator's own", (t) => {
+  const originalTz = process.env.TZ;
+  process.env.TZ = "America/Los_Angeles";
+  t.after(() => {
+    if (originalTz === undefined) delete process.env.TZ;
+    else process.env.TZ = originalTz;
+  });
+  // 2026-09-27T03:00:00Z is 20:00 PDT on the 26th; "9pm" is 1 hour later.
+  const now = Date.parse("2026-09-27T03:00:00Z");
+  assert.equal(parseResetDelaySeconds("5-hour limit reached ∙ resets 9pm", { now }), 3600);
+});
+
+test("parseResetDelaySeconds: an unresolvable zone name falls back to null, not a throw", () => {
+  const now = Date.parse("2026-09-26T23:00:00Z");
+  assert.equal(
+    parseResetDelaySeconds("resets 9:30pm (Nowhere/Imaginary)", { now }),
+    null,
+  );
 });
