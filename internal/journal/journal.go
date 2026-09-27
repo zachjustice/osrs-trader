@@ -38,12 +38,15 @@
 // notified-fill, and override SQL lives here behind Offers and Overrides, and
 // no other package holds a *sql.DB over this file; internal/tradelog/flipcopilot
 // parses the Flip Copilot plugin's own files and hands the resulting records to
-// these repositories. Three deliberately unscoped repositories are the
+// these repositories. Five deliberately unscoped repositories are the
 // exception: Accounts reaches identity data before an Account can be named;
 // Sessions and AccountActions resolve a presented credential to the Account it
-// names, so cannot be scoped until after that lookup. They are exposed only as
-// Journal.Accounts, Journal.Sessions, and Journal.AccountActions, respectively;
-// each owns its SQL and this package exposes no connection pool at all.
+// names; DeviceAuthorizations begins without an Account until Browser approval
+// resolves one; and PluginCredentials resolves the Account from a presented
+// device or refresh credential. They are exposed only as Journal.Accounts,
+// Journal.Sessions, Journal.AccountActions, Journal.DeviceAuthorizations, and
+// Journal.PluginCredentials, respectively; each owns its SQL and this package
+// exposes no connection pool at all.
 //
 // # Run IDs are opaque; time lives in its own columns
 //
@@ -78,12 +81,13 @@
 // timestamps against git history, so that suggestion rows whose column
 // *meaning* changed across a rewrite are never blended with newer ones.
 //
-// plugin_devices exists here with no behavior attached to it on purpose: it
-// is the real parent every `device_id` provenance column points at, so that
-// a later ticket can add device authorization without rewriting the tables
-// that record which device a row arrived from. Local CLI and imported rows
-// have NULL device provenance, which is the honest value — they came from
-// the operator's own filesystem, not from a Linked device.
+// plugin_devices is the real parent every `device_id` provenance column points
+// at, and now also binds an approved device authorization to the Plugin
+// session it opens. DeviceAuthorizations resolves the Account/device pair
+// during Browser approval; PluginCredentials consumes that approved grant and
+// creates the session and its rotating credential family atomically. Local CLI
+// and imported rows have NULL device provenance, which is the honest value —
+// they came from the operator's own filesystem, not from a Linked device.
 //
 // decisions is the operator's own half of the record: one row per
 // accept/skip choice the RuneLite plugin's panel produced, tied to its
@@ -272,8 +276,8 @@ CREATE TABLE IF NOT EXISTS bootstrap_state (
 `
 
 // ownedSchema is step 02 of plans/userlogin/contracts/schema.md: every
-// personal table in its final Account-owned shape, plus the provenance-only
-// plugin_devices table.
+// personal table in its final Account-owned shape, plus plugin_devices, the
+// Linked-device parent later device authorization and Plugin sessions use.
 //
 // Three structural rules run through all of it, and each one is load-bearing
 // rather than stylistic:
@@ -291,9 +295,10 @@ CREATE TABLE IF NOT EXISTS bootstrap_state (
 //     the file some other way (a migration, a repair, a future writer) is
 //     still refused by the database itself.
 //
-// plugin_devices is created here with no behavior: it exists so device
-// provenance columns point at a real parent from the first version that has
-// them. Local CLI and imported rows leave device_id NULL.
+// plugin_devices exists so device provenance columns point at a real parent
+// from the first version that has them; the v11 device-authorization and
+// Plugin-credential tables later add behavior on that same parent. Local CLI
+// and imported rows leave device_id NULL.
 const ownedSchema = `
 CREATE TABLE IF NOT EXISTS plugin_devices (
     device_id       TEXT NOT NULL PRIMARY KEY,

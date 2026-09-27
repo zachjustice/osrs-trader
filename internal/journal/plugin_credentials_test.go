@@ -2,6 +2,7 @@ package journal
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -109,6 +110,54 @@ func TestPluginCredentialExchangeRotationAndReplayRevocation(t *testing.T) {
 	}
 	if retained != 2 || revoked != 2 {
 		t.Errorf("refresh lineage retained/revoked = %d/%d, want 2/2", retained, revoked)
+	}
+}
+
+func TestPluginCredentialsRevokeOneFamily(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	newTestAccount(t, j, "alice")
+	newTestAccount(t, j, "bob")
+	seedDevice(t, j, "alice", "device-a")
+	issued := issueApprovedGrant(t, j, "alice", "device-a", 100, 2_000)
+	exchanged, err := j.PluginCredentials().Exchange(ctx, ExchangeGrant{
+		PresentedDeviceCode: string(issued.DeviceCode),
+		NowMs:               300,
+		SessionExpiresAtMs:  1_000,
+		RefreshExpiresAtMs:  900,
+		AccessExpiresAtMs:   500,
+	})
+	if err != nil {
+		t.Fatalf("Exchange: %v", err)
+	}
+	if err := j.PluginCredentials().Revoke(ctx, RevokePluginSession{
+		UserID: "alice", SessionID: exchanged.Session.ID, NowMs: 400,
+	}); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	var revokedAt int64
+	var reason sql.NullString
+	if err := j.db.QueryRow(`SELECT revoked_at_ms, revoke_reason FROM plugin_sessions WHERE session_id = ?`, exchanged.Session.ID).Scan(&revokedAt, &reason); err != nil {
+		t.Fatalf("read revoked session: %v", err)
+	}
+	if revokedAt != 400 || reason.Valid {
+		t.Errorf("session revocation = (%d, %v), want (400, NULL)", revokedAt, reason)
+	}
+	var refreshes, revokedRefreshes int
+	if err := j.db.QueryRow(`SELECT count(*), count(revoked_at_ms) FROM plugin_refresh_tokens WHERE session_id = ?`, exchanged.Session.ID).Scan(&refreshes, &revokedRefreshes); err != nil {
+		t.Fatalf("read revoked refreshes: %v", err)
+	}
+	if refreshes != 1 || revokedRefreshes != 1 {
+		t.Errorf("refreshes/revoked = %d/%d, want 1/1", refreshes, revokedRefreshes)
+	}
+	if err := j.PluginCredentials().Revoke(ctx, RevokePluginSession{UserID: "bob", SessionID: exchanged.Session.ID, NowMs: 500}); !errors.Is(err, ErrNoSuchPluginSession) {
+		t.Fatalf("foreign Revoke error = %v, want ErrNoSuchPluginSession", err)
+	}
+	if err := j.db.QueryRow(`SELECT revoked_at_ms, revoke_reason FROM plugin_sessions WHERE session_id = ?`, exchanged.Session.ID).Scan(&revokedAt, &reason); err != nil {
+		t.Fatalf("read session after foreign revoke: %v", err)
+	}
+	if revokedAt != 400 || reason.Valid {
+		t.Errorf("foreign revoke changed session to (%d, %v), want (400, NULL)", revokedAt, reason)
 	}
 }
 
@@ -221,9 +270,33 @@ func TestPluginCredentialTransitionsHaveOneWinnerAcrossConnections(t *testing.T)
 	}
 
 	credentials := j.PluginCredentials()
-	exchanged, err := credentials.Exchange(ctx, ExchangeGrant{PresentedDeviceCode: string(issued.DeviceCode), NowMs: 300, SessionExpiresAtMs: 5_000, RefreshExpiresAtMs: 4_000, AccessExpiresAtMs: 1_000})
-	if err != nil {
-		t.Fatalf("Exchange: %v", err)
+	type exchangeResult struct {
+		issued IssuedPluginSession
+		err    error
+	}
+	exchangeResults := make(chan exchangeResult, 2)
+	start.Add(1)
+	for _, repo := range []*PluginCredentials{credentials, other.PluginCredentials()} {
+		go func(repo *PluginCredentials) {
+			start.Wait()
+			exchanged, err := repo.Exchange(ctx, ExchangeGrant{PresentedDeviceCode: string(issued.DeviceCode), NowMs: 300, SessionExpiresAtMs: 5_000, RefreshExpiresAtMs: 4_000, AccessExpiresAtMs: 1_000})
+			exchangeResults <- exchangeResult{issued: exchanged, err: err}
+		}(repo)
+	}
+	start.Done()
+	var exchanged IssuedPluginSession
+	var exchanges int
+	for range 2 {
+		result := <-exchangeResults
+		if result.err == nil {
+			exchanges++
+			exchanged = result.issued
+		} else if !errors.Is(result.err, ErrGrantNotConsumable) {
+			t.Fatalf("concurrent Exchange error = %v", result.err)
+		}
+	}
+	if exchanges != 1 {
+		t.Fatalf("concurrent exchanges = %d successes, want 1", exchanges)
 	}
 	rotateResults := make(chan error, 2)
 	start.Add(1)
@@ -267,10 +340,12 @@ func TestPluginCredentialTransitionsHaveOneWinnerAcrossConnections(t *testing.T)
 	}
 }
 
-// TestPluginCredentialExchangeRollsGrantBackWhenCredentialInputIsInvalid
-// proves the grant and the family are one durable operation: rejecting an
-// invalid session lifetime must leave the approved grant usable.
-func TestPluginCredentialExchangeRollsGrantBackWhenCredentialInputIsInvalid(t *testing.T) {
+// TestPluginCredentialExchangeRollsGrantBackAfterConsumption proves the
+// grant and the family are one durable operation. The injected trigger fires
+// while Exchange is inserting its session, after it has consumed the grant;
+// the failed transaction must leave both the grant and all family tables
+// untouched.
+func TestPluginCredentialExchangeRollsGrantBackAfterConsumption(t *testing.T) {
 	ctx := context.Background()
 	j := newTestJournal(t)
 	newTestAccount(t, j, "alice")
@@ -287,13 +362,50 @@ func TestPluginCredentialExchangeRollsGrantBackWhenCredentialInputIsInvalid(t *t
 		t.Fatalf("Approve: %v", err)
 	}
 
+	if _, err := j.db.Exec(`CREATE TRIGGER fail_plugin_session_insert BEFORE INSERT ON plugin_sessions
+		BEGIN SELECT RAISE(ABORT, 'injected session failure'); END`); err != nil {
+		t.Fatalf("install failure trigger: %v", err)
+	}
 	if _, err := j.PluginCredentials().Exchange(ctx, ExchangeGrant{
 		PresentedDeviceCode: string(issued.DeviceCode), NowMs: 300,
-		SessionExpiresAtMs: 299, RefreshExpiresAtMs: 900, AccessExpiresAtMs: 400,
-	}); !errors.Is(err, ErrPluginCredentialExpiry) {
-		t.Fatalf("invalid Exchange error = %v, want ErrPluginCredentialExpiry", err)
+		SessionExpiresAtMs: 900, RefreshExpiresAtMs: 800, AccessExpiresAtMs: 400,
+	}); err == nil {
+		t.Fatal("Exchange with injected post-consumption failure succeeded")
+	}
+	var status string
+	var consumedAtMs sql.NullInt64
+	if err := j.db.QueryRow(`SELECT status, consumed_at_ms FROM device_authorizations WHERE authorization_id = ?`, issued.AuthorizationID).Scan(&status, &consumedAtMs); err != nil {
+		t.Fatalf("read grant after failed exchange: %v", err)
+	}
+	if status != string(GrantApproved) || consumedAtMs.Valid {
+		t.Errorf("grant after failed exchange = (%q, %v), want (approved, NULL)", status, consumedAtMs)
+	}
+	for _, table := range []string{"plugin_sessions", "plugin_refresh_tokens", "plugin_access_tokens"} {
+		var count int
+		if err := j.db.QueryRow(`SELECT count(*) FROM ` + table).Scan(&count); err != nil {
+			t.Fatalf("count %s after failed exchange: %v", table, err)
+		}
+		if count != 0 {
+			t.Errorf("%s rows after failed exchange = %d, want 0", table, count)
+		}
 	}
 	if _, err := grants.Consume(ctx, string(issued.DeviceCode), 301); err != nil {
 		t.Fatalf("Consume after rejected exchange: %v; grant was not rolled back", err)
 	}
+}
+
+func issueApprovedGrant(t *testing.T, j *Journal, userID auth.UserID, deviceID string, nowMs, expiresAtMs int64) IssuedGrant {
+	t.Helper()
+	grants, err := j.DeviceAuthorizations([]byte("test-user-code-hash-key"))
+	if err != nil {
+		t.Fatalf("DeviceAuthorizations: %v", err)
+	}
+	issued, err := grants.Create(context.Background(), NewGrant{ClientID: "client", DeviceName: "RuneLite", Scope: "offers:write", PollIntervalSeconds: 1, NowMs: nowMs, ExpiresAtMs: expiresAtMs})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := grants.Approve(context.Background(), ApproveGrant{PresentedUserCode: string(issued.UserCode), UserID: userID, DeviceID: deviceID, NowMs: nowMs + 1}); err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	return issued
 }

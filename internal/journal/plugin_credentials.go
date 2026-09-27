@@ -67,6 +67,16 @@ type RotateRefresh struct {
 	AccessLibraryData     json.RawMessage
 }
 
+// RevokePluginSession describes an explicit request to end one Plugin
+// credential family. UserID is required as well as SessionID: a caller that
+// already established an Account may revoke one of that Account's families,
+// but cannot name a family belonging to another Account.
+type RevokePluginSession struct {
+	UserID    auth.UserID
+	SessionID string
+	NowMs     int64
+}
+
 var (
 	ErrPluginCredentialExpiry    = errors.New("journal: plugin credential expiry must fall within its session lifetime")
 	ErrPluginCredentialTime      = errors.New("journal: plugin credential time must be a non-negative unix millisecond value")
@@ -240,6 +250,29 @@ func (p *PluginCredentials) Rotate(ctx context.Context, req RotateRefresh) (Issu
 		return IssuedPluginSession{}, ErrInvalidPluginRefreshToken
 	}
 	return issued, nil
+}
+
+// Revoke tombstones one Plugin session and every refresh credential in its
+// family. The rows are retained so a later refresh-token replay remains
+// detectable; access credentials are rejected through the session tombstone.
+//
+// A missing session and a session owned by another Account return the same
+// error. This keeps the repository boundary from turning a session identifier
+// into a cross-Account existence oracle. An empty owner is a malformed caller
+// input and returns ErrNoOwner before the lookup.
+func (p *PluginCredentials) Revoke(ctx context.Context, req RevokePluginSession) error {
+	if req.NowMs < 0 {
+		return ErrPluginCredentialTime
+	}
+	if req.UserID == "" {
+		return ErrNoOwner
+	}
+	if req.SessionID == "" {
+		return ErrNoSuchPluginSession
+	}
+	return withImmediateTx(ctx, p.db, func(ctx context.Context, conn *sql.Conn) error {
+		return revokePluginSession(ctx, conn, req.UserID, req.SessionID, req.NowMs, nil)
+	})
 }
 
 func insertPluginCredentials(ctx context.Context, conn *sql.Conn, session PluginSession, createdAtMs int64, refresh auth.PluginRefreshToken,
