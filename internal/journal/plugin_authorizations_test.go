@@ -1,0 +1,644 @@
+package journal
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
+)
+
+const testVerifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+
+func testChallenge() string {
+	sum := sha256.Sum256([]byte(testVerifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func testPluginRequest(t *testing.T, j *Journal, hint *string) PluginAuthorization {
+	t.Helper()
+	request, err := j.PluginAuthorizations().Create(context.Background(), NewPluginAuthorization{
+		ClientID: PluginClientID, RedirectURI: "http://127.0.0.1:49152/callback",
+		CodeChallenge: testChallenge(), Scope: PluginDefaultScope,
+		State:      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_",
+		DeviceName: "RuneLite desktop", RequestedDeviceID: hint, NowMs: 1_000,
+	})
+	if err != nil {
+		t.Fatalf("Create authorization: %v", err)
+	}
+	return request
+}
+
+func TestPKCEApprovalAndSingleUseExchange(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	newTestAccount(t, j, "alice")
+	if _, err := j.db.Exec(`UPDATE users SET email_verified_at_ms = 1 WHERE user_id = 'alice'`); err != nil {
+		t.Fatal(err)
+	}
+	request := testPluginRequest(t, j, nil)
+	approved, err := j.PluginAuthorizations().Approve(ctx, ApprovePluginAuthorization{
+		RequestID: request.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 2_000,
+	})
+	if err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	if approved.DeviceID == "" || approved.Code == "" || approved.CodeExpiresAtMs == nil || *approved.CodeExpiresAtMs != 122_000 {
+		t.Fatalf("approval = %+v", approved.PluginAuthorization)
+	}
+	credential, err := j.PluginCredentials().ExchangeCode(ctx, RedeemPluginCode{
+		Code: string(approved.Code), ClientID: PluginClientID,
+		RedirectURI: request.RedirectURI, Scope: request.Scope,
+		CodeVerifier: testVerifier, NowMs: 3_000,
+	})
+	if err != nil {
+		t.Fatalf("ExchangeCode: %v", err)
+	}
+	if credential.RefreshToken != "" || credential.AccessToken == "" || credential.Session.ExpiresAtMs != 43_203_000 || credential.Session.DeviceID != approved.DeviceID {
+		t.Fatalf("credential/session mismatch: %+v", credential.Session)
+	}
+	if _, err := j.PluginCredentials().ExchangeCode(ctx, RedeemPluginCode{
+		Code: string(approved.Code), ClientID: PluginClientID,
+		RedirectURI: request.RedirectURI, Scope: request.Scope,
+		CodeVerifier: testVerifier, NowMs: 3_001,
+	}); !errors.Is(err, ErrInvalidPluginCode) {
+		t.Fatalf("replay = %v, want invalid code", err)
+	}
+	for _, table := range []string{"plugin_sessions", "plugin_access_tokens"} {
+		var count int
+		if err := j.db.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("%s count = %d, %v", table, count, err)
+		}
+	}
+	var refreshCount int
+	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_refresh_tokens`).Scan(&refreshCount); err != nil || refreshCount != 0 {
+		t.Fatalf("refresh rows = %d, %v", refreshCount, err)
+	}
+}
+
+func verifiedPluginAccount(t *testing.T, j *Journal, userID string) {
+	t.Helper()
+	newTestAccount(t, j, userID)
+	if _, err := j.db.Exec(`UPDATE users SET email_verified_at_ms = 1 WHERE user_id = ?`, userID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func approvePluginRequest(t *testing.T, j *Journal, request PluginAuthorization, nowMs int64) ApprovedPluginAuthorization {
+	t.Helper()
+	a, err := j.PluginAuthorizations().Approve(context.Background(), ApprovePluginAuthorization{
+		RequestID: request.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: nowMs,
+	})
+	if err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	return a
+}
+
+func redeemPluginRequest(a ApprovedPluginAuthorization, nowMs int64) RedeemPluginCode {
+	return RedeemPluginCode{Code: string(a.Code), ClientID: PluginClientID,
+		RedirectURI: a.RedirectURI, Scope: a.Scope, CodeVerifier: testVerifier, NowMs: nowMs}
+}
+
+func TestPKCEExpiryAndExactBindings(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	r := testPluginRequest(t, j, nil)
+	if r.RequestExpiresAtMs != 1_801_000 {
+		t.Fatalf("request expiry = %d", r.RequestExpiresAtMs)
+	}
+	if _, err := j.PluginAuthorizations().Approve(ctx, ApprovePluginAuthorization{
+		RequestID: r.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: r.RequestExpiresAtMs,
+	}); !errors.Is(err, ErrPluginAuthorizationClosed) {
+		t.Fatalf("approval at expiry = %v", err)
+	}
+	a := approvePluginRequest(t, j, r, r.RequestExpiresAtMs-1)
+	base := redeemPluginRequest(a, *a.CodeExpiresAtMs-1)
+	for name, mutate := range map[string]func(*RedeemPluginCode){
+		"wrong redirect": func(x *RedeemPluginCode) { x.RedirectURI += "/" },
+		"wrong client":   func(x *RedeemPluginCode) { x.ClientID = "other" },
+		"wrong scope":    func(x *RedeemPluginCode) { x.Scope = "offers:write" },
+		"wrong verifier": func(x *RedeemPluginCode) { x.CodeVerifier = strings.Repeat("z", 43) },
+		"exact expiry":   func(x *RedeemPluginCode) { x.NowMs = *a.CodeExpiresAtMs },
+	} {
+		t.Run(name, func(t *testing.T) {
+			candidate := base
+			mutate(&candidate)
+			if _, err := j.PluginCredentials().ExchangeCode(ctx, candidate); !errors.Is(err, ErrInvalidPluginCode) {
+				t.Fatalf("exchange = %v", err)
+			}
+		})
+	}
+	// Approval near the request deadline still grants a full two-minute code.
+	if _, err := j.PluginCredentials().ExchangeCode(ctx, base); err != nil {
+		t.Fatalf("valid code before its own expiry: %v", err)
+	}
+}
+
+func TestPKCEDeviceHintsAreAccountBound(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	verifiedPluginAccount(t, j, "bob")
+	seedDevice(t, j, "bob", "foreign")
+	seedDevice(t, j, "alice", "mine")
+	if _, err := j.db.Exec(`UPDATE plugin_devices SET revoked_at_ms = 5 WHERE device_id = 'mine'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, hint := range []string{"foreign", "unknown"} {
+		r := testPluginRequest(t, j, &hint)
+		if _, err := j.PluginAuthorizations().Approve(ctx, ApprovePluginAuthorization{
+			RequestID: r.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 2_000,
+		}); !errors.Is(err, ErrInvalidDeviceHint) {
+			t.Fatalf("hint %q error = %v", hint, err)
+		}
+		if _, err := j.PluginAuthorizations().Lookup(ctx, r.RequestID, 2_000); err != nil {
+			t.Fatalf("hint %q changed authorization: %v", hint, err)
+		}
+	}
+	var devices int
+	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_devices`).Scan(&devices); err != nil || devices != 2 {
+		t.Fatalf("device count = %d, %v", devices, err)
+	}
+	hint := "mine"
+	a := approvePluginRequest(t, j, testPluginRequest(t, j, &hint), 2_000)
+	if a.DeviceID != "mine" {
+		t.Fatalf("restored device = %q", a.DeviceID)
+	}
+	var revoked sql.NullInt64
+	if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_devices WHERE device_id = 'mine'`).Scan(&revoked); err != nil || revoked.Valid {
+		t.Fatalf("restoration = %v, %v", revoked, err)
+	}
+}
+
+func TestPKCEConcurrentDecisionsAndRedemptionsHaveOneWinner(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	other, err := Open(j.JournalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	r := testPluginRequest(t, j, nil)
+	start := make(chan struct{})
+	type decisionResult struct {
+		approved ApprovedPluginAuthorization
+		err      error
+	}
+	decisions := make(chan decisionResult, 2)
+	for _, repo := range []*PluginAuthorizations{j.PluginAuthorizations(), other.PluginAuthorizations()} {
+		go func(repo *PluginAuthorizations) {
+			<-start
+			a, err := repo.Approve(ctx, ApprovePluginAuthorization{RequestID: r.RequestID,
+				Principal: auth.Principal{UserID: "alice"}, NowMs: 2_000})
+			decisions <- decisionResult{a, err}
+		}(repo)
+	}
+	close(start)
+	var winner ApprovedPluginAuthorization
+	var won, lost int
+	for i := 0; i < 2; i++ {
+		result := <-decisions
+		if result.err == nil {
+			winner, won = result.approved, won+1
+		} else if errors.Is(result.err, ErrPluginAuthorizationClosed) {
+			lost++
+		} else {
+			t.Fatalf("decision = %v", result.err)
+		}
+	}
+	if won != 1 || lost != 1 {
+		t.Fatalf("decisions = %d wins, %d losses", won, lost)
+	}
+	var devices int
+	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_devices`).Scan(&devices); err != nil || devices != 1 {
+		t.Fatalf("devices = %d, %v", devices, err)
+	}
+	start = make(chan struct{})
+	redemptions := make(chan error, 2)
+	for _, repo := range []*PluginCredentials{j.PluginCredentials(), other.PluginCredentials()} {
+		go func(repo *PluginCredentials) {
+			<-start
+			_, err := repo.ExchangeCode(ctx, redeemPluginRequest(winner, 3_000))
+			redemptions <- err
+		}(repo)
+	}
+	close(start)
+	won, lost = 0, 0
+	for i := 0; i < 2; i++ {
+		err := <-redemptions
+		if err == nil {
+			won++
+		} else if errors.Is(err, ErrInvalidPluginCode) {
+			lost++
+		} else {
+			t.Fatalf("redemption = %v", err)
+		}
+	}
+	if won != 1 || lost != 1 {
+		t.Fatalf("redemptions = %d wins, %d losses", won, lost)
+	}
+	for _, table := range []string{"plugin_sessions", "plugin_access_tokens"} {
+		var count int
+		if err := j.db.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("%s count = %d, %v", table, count, err)
+		}
+	}
+}
+
+func TestPKCEWriteFailuresRollBackBeforeSecretsAreReturned(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	previous := pluginAuthorizationWriteHook
+	t.Cleanup(func() { pluginAuthorizationWriteHook = previous })
+	failure := errors.New("injected write failure")
+	pluginAuthorizationWriteHook = func(at string) error {
+		if at == "request" {
+			return failure
+		}
+		return nil
+	}
+	if _, err := j.PluginAuthorizations().Create(ctx, NewPluginAuthorization{
+		ClientID: PluginClientID, RedirectURI: "http://127.0.0.1:49152/callback",
+		CodeChallenge: testChallenge(), Scope: PluginDefaultScope, State: "random-state",
+		DeviceName: "RuneLite", NowMs: 1_000,
+	}); !errors.Is(err, failure) {
+		t.Fatalf("request failure = %v", err)
+	}
+	pluginAuthorizationWriteHook = previous
+	var requests int
+	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_authorizations`).Scan(&requests); err != nil || requests != 0 {
+		t.Fatalf("request count after rollback = %d, %v", requests, err)
+	}
+	denied := testPluginRequest(t, j, nil)
+	pluginAuthorizationWriteHook = func(at string) error {
+		if at == "denial" {
+			return failure
+		}
+		return nil
+	}
+	if err := j.PluginAuthorizations().Deny(ctx, DenyPluginAuthorization{
+		RequestID: denied.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 2_000,
+	}); !errors.Is(err, failure) {
+		t.Fatalf("denial failure = %v", err)
+	}
+	pluginAuthorizationWriteHook = previous
+	if _, err := j.PluginAuthorizations().Lookup(ctx, denied.RequestID, 2_000); err != nil {
+		t.Fatalf("denial failure changed request: %v", err)
+	}
+	for _, stage := range []string{"device", "approval"} {
+		r := testPluginRequest(t, j, nil)
+		pluginAuthorizationWriteHook = func(at string) error {
+			if at == stage {
+				return failure
+			}
+			return nil
+		}
+		a, err := j.PluginAuthorizations().Approve(ctx, ApprovePluginAuthorization{RequestID: r.RequestID,
+			Principal: auth.Principal{UserID: "alice"}, NowMs: 2_000})
+		if !errors.Is(err, failure) || a.Code != "" {
+			t.Fatalf("%s failure returned secret or wrong error: %+v, %v", stage, a.PluginAuthorization, err)
+		}
+		if _, err := j.PluginAuthorizations().Lookup(ctx, r.RequestID, 2_000); err != nil {
+			t.Fatalf("%s failure changed request: %v", stage, err)
+		}
+	}
+	pluginAuthorizationWriteHook = previous
+	var devices int
+	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_devices`).Scan(&devices); err != nil || devices != 0 {
+		t.Fatalf("devices after failed approvals = %d, %v", devices, err)
+	}
+	for _, stage := range []string{"consumption", "session", "access"} {
+		a := approvePluginRequest(t, j, testPluginRequest(t, j, nil), 2_000)
+		pluginAuthorizationWriteHook = func(at string) error {
+			if at == stage {
+				return failure
+			}
+			return nil
+		}
+		issued, err := j.PluginCredentials().ExchangeCode(ctx, redeemPluginRequest(a, 3_000))
+		if !errors.Is(err, failure) || issued.AccessToken != "" {
+			t.Fatalf("%s failure returned secret or wrong error: %+v, %v", stage, issued.Session, err)
+		}
+		pluginAuthorizationWriteHook = previous
+		if _, err := j.PluginCredentials().ExchangeCode(ctx, redeemPluginRequest(a, 3_000)); err != nil {
+			t.Fatalf("%s failure consumed code: %v", stage, err)
+		}
+	}
+	var sessions, access int
+	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_sessions`).Scan(&sessions); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_access_tokens`).Scan(&access); err != nil {
+		t.Fatal(err)
+	}
+	if sessions != 3 || access != 3 {
+		t.Fatalf("after retries: sessions=%d access=%d", sessions, access)
+	}
+}
+
+func TestPKCEV11UpgradeKeepsHistoricalGrant(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	grantRepo, err := j.DeviceAuthorizations([]byte("test-key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := grantRepo.Create(ctx, NewGrant{ClientID: "flip-runelite", DeviceName: "old",
+		Scope: "offers:write", PollIntervalSeconds: 5, NowMs: 1, ExpiresAtMs: 2_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec(`DROP TABLE plugin_authorizations`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec(`PRAGMA user_version = 11`); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := Open(j.JournalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upgraded.Close()
+	var version, oldRows int
+	if err := upgraded.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 12 {
+		t.Fatalf("version = %d, %v", version, err)
+	}
+	if err := upgraded.db.QueryRow(`SELECT count(*) FROM device_authorizations WHERE device_code_hash = ?`,
+		string(grant.DeviceCode.Hash())).Scan(&oldRows); err != nil || oldRows != 1 {
+		t.Fatalf("historical grant count = %d, %v", oldRows, err)
+	}
+	if _, err := upgraded.PluginAuthorizations().Create(ctx, NewPluginAuthorization{
+		ClientID: PluginClientID, RedirectURI: "http://127.0.0.1:49152/callback",
+		CodeChallenge: testChallenge(), State: "random-state", DeviceName: "new", NowMs: 1,
+	}); err != nil {
+		t.Fatalf("new table after upgrade: %v", err)
+	}
+}
+
+func TestPKCECompositeDeviceForeignKeyAcrossConnections(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	verifiedPluginAccount(t, j, "bob")
+	a := approvePluginRequest(t, j, testPluginRequest(t, j, nil), 2_000)
+	first, err := j.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := j.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	for i, conn := range []*sql.Conn{first, second} {
+		var enabled int
+		if err := conn.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&enabled); err != nil || enabled != 1 {
+			t.Fatalf("connection %d foreign_keys = %d, %v", i, enabled, err)
+		}
+	}
+	if _, err := second.ExecContext(ctx, `UPDATE plugin_authorizations SET user_id = 'bob' WHERE request_id = ?`, a.RequestID); err == nil {
+		t.Fatal("cross-account device attachment was accepted")
+	}
+}
+
+func TestPKCEJournalContainsOnlyCredentialDigests(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	a := approvePluginRequest(t, j, testPluginRequest(t, j, nil), 2_000)
+	issued, err := j.PluginCredentials().ExchangeCode(ctx, redeemPluginRequest(a, 3_000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets := []string{string(a.Code), string(issued.AccessToken), testVerifier}
+	rows, err := j.db.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		tables = append(tables, name)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range tables {
+		for _, col := range tableColumns(t, j.db, table) {
+			query := fmt.Sprintf(`SELECT quote(%q) FROM %q`, col.name, table)
+			values, err := j.db.Query(query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for values.Next() {
+				var stored string
+				if err := values.Scan(&stored); err != nil {
+					t.Fatal(err)
+				}
+				for _, secret := range secrets {
+					if strings.Contains(stored, secret) {
+						t.Errorf("plaintext credential found in %s.%s", table, col.name)
+					}
+				}
+			}
+			if err := values.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestPKCEAccountChangeClosesUnredeemedCode(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	if _, err := j.db.Exec(`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms)
+		VALUES ('alice', 'old', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	a := approvePluginRequest(t, j, testPluginRequest(t, j, nil), 2_000)
+	if err := j.Accounts().ChangePassword(ctx, PasswordChange{
+		UserID: "alice", ExpectedHash: "old", NewHash: "new", NowMs: 2_500,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.PluginCredentials().ExchangeCode(ctx, redeemPluginRequest(a, 3_000)); !errors.Is(err, ErrInvalidPluginCode) {
+		t.Fatalf("code after password change = %v", err)
+	}
+	var status string
+	if err := j.db.QueryRow(`SELECT status FROM plugin_authorizations WHERE request_id = ?`, a.RequestID).Scan(&status); err != nil || status != "revoked" {
+		t.Fatalf("code status = %q, %v", status, err)
+	}
+}
+
+func TestPKCEExchangeRechecksAccountAndLinkedDevice(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	for _, tc := range []struct {
+		name    string
+		mutate  string
+		restore string
+	}{
+		{"inactive account", `UPDATE users SET status = 'disabled' WHERE user_id = 'alice'`, `UPDATE users SET status = 'active' WHERE user_id = 'alice'`},
+		{"unverified account", `UPDATE users SET email_verified_at_ms = NULL WHERE user_id = 'alice'`, `UPDATE users SET email_verified_at_ms = 1 WHERE user_id = 'alice'`},
+		{"revoked device", `UPDATE plugin_devices SET revoked_at_ms = 2_500 WHERE user_id = 'alice'`, `UPDATE plugin_devices SET revoked_at_ms = NULL WHERE user_id = 'alice'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := approvePluginRequest(t, j, testPluginRequest(t, j, nil), 2_000)
+			if _, err := j.db.Exec(tc.mutate); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := j.PluginCredentials().ExchangeCode(ctx, redeemPluginRequest(a, 3_000)); !errors.Is(err, ErrInvalidPluginCode) {
+				t.Fatalf("exchange = %v", err)
+			}
+			if _, err := j.db.Exec(tc.restore); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := j.PluginCredentials().ExchangeCode(ctx, redeemPluginRequest(a, 3_000)); err != nil {
+				t.Fatalf("code was consumed on failed liveness check: %v", err)
+			}
+		})
+	}
+}
+
+func TestPKCECreateRejectsNoncanonicalBindings(t *testing.T) {
+	j := newTestJournal(t)
+	base := NewPluginAuthorization{ClientID: PluginClientID, RedirectURI: "http://127.0.0.1:49152/callback",
+		CodeChallenge: testChallenge(), Scope: PluginDefaultScope, State: "random-state", DeviceName: "RuneLite", NowMs: 1_000}
+	for name, mutate := range map[string]func(*NewPluginAuthorization){
+		"other client":     func(r *NewPluginAuthorization) { r.ClientID = "other" },
+		"missing redirect": func(r *NewPluginAuthorization) { r.RedirectURI = "" },
+		"plain challenge":  func(r *NewPluginAuthorization) { r.CodeChallenge = testVerifier },
+		"duplicate scope":  func(r *NewPluginAuthorization) { r.Scope = "offers:write offers:write" },
+		"reordered scopes": func(r *NewPluginAuthorization) { r.Scope = "offers:write trades:read" },
+		"unknown scope":    func(r *NewPluginAuthorization) { r.Scope = "admin" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := base
+			mutate(&req)
+			if _, err := j.PluginAuthorizations().Create(context.Background(), req); !errors.Is(err, ErrInvalidPluginAuthorization) {
+				t.Fatalf("Create = %v", err)
+			}
+		})
+	}
+}
+
+func TestPKCEDenialEndsRequestWithoutCreatingDevice(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	r := testPluginRequest(t, j, nil)
+	if err := j.PluginAuthorizations().Deny(ctx, DenyPluginAuthorization{
+		RequestID: r.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 2_000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.PluginAuthorizations().Approve(ctx, ApprovePluginAuthorization{
+		RequestID: r.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 2_001,
+	}); !errors.Is(err, ErrPluginAuthorizationClosed) {
+		t.Fatalf("approval after denial = %v", err)
+	}
+	var devices int
+	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_devices`).Scan(&devices); err != nil || devices != 0 {
+		t.Fatalf("devices after denial = %d, %v", devices, err)
+	}
+}
+
+func TestPKCEHintRestorationClosesEarlierSessionsAtomically(t *testing.T) {
+	ctx := context.Background()
+	previous := pluginAuthorizationWriteHook
+	t.Cleanup(func() { pluginAuthorizationWriteHook = previous })
+	for _, stage := range []string{"device", "old_sessions", "old_refresh"} {
+		t.Run(stage, func(t *testing.T) {
+			j := newTestJournal(t)
+			verifiedPluginAccount(t, j, "alice")
+			first := approvePluginRequest(t, j, testPluginRequest(t, j, nil), 2_000)
+			old, err := j.PluginCredentials().ExchangeCode(ctx, redeemPluginRequest(first, 3_000))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A v11 refresh family may still be present in a migrated journal.
+			grants, err := j.DeviceAuthorizations([]byte("test-key"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			legacyGrant, err := grants.Create(ctx, NewGrant{ClientID: PluginClientID, DeviceName: "old",
+				Scope: "offers:write", PollIntervalSeconds: 5, NowMs: 3_100, ExpiresAtMs: 10_000})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := grants.Approve(ctx, ApproveGrant{PresentedUserCode: string(legacyGrant.UserCode),
+				UserID: "alice", DeviceID: first.DeviceID, NowMs: 3_200}); err != nil {
+				t.Fatal(err)
+			}
+			legacy, err := j.PluginCredentials().exchangeDeviceGrant(ctx, legacyExchangeGrant{
+				PresentedDeviceCode: string(legacyGrant.DeviceCode), NowMs: 3_300,
+				SessionExpiresAtMs: 50_000, RefreshExpiresAtMs: 50_000, AccessExpiresAtMs: 40_000})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := j.db.Exec(`UPDATE plugin_devices SET revoked_at_ms = 4_000 WHERE device_id = ?`, first.DeviceID); err != nil {
+				t.Fatal(err)
+			}
+			hint := first.DeviceID
+			r := testPluginRequest(t, j, &hint)
+			failure := errors.New("failure after " + stage)
+			pluginAuthorizationWriteHook = func(at string) error {
+				if at == stage {
+					return failure
+				}
+				return nil
+			}
+			if a, err := j.PluginAuthorizations().Approve(ctx, ApprovePluginAuthorization{
+				RequestID: r.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 5_000,
+			}); !errors.Is(err, failure) || a.Code != "" {
+				t.Fatalf("failed restoration returned code or wrong error: %v", err)
+			}
+			pluginAuthorizationWriteHook = previous
+			var deviceRevoked, sessionRevoked sql.NullInt64
+			if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_devices WHERE device_id = ?`, hint).Scan(&deviceRevoked); err != nil {
+				t.Fatal(err)
+			}
+			if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_sessions WHERE session_id = ?`, old.Session.ID).Scan(&sessionRevoked); err != nil {
+				t.Fatal(err)
+			}
+			if !deviceRevoked.Valid || deviceRevoked.Int64 != 4_000 || sessionRevoked.Valid {
+				t.Fatalf("partial restoration: device=%v session=%v", deviceRevoked, sessionRevoked)
+			}
+			if _, err := j.PluginAuthorizations().Lookup(ctx, r.RequestID, 5_000); err != nil {
+				t.Fatalf("request changed after rollback: %v", err)
+			}
+			approved := approvePluginRequest(t, j, r, 5_000)
+			if approved.DeviceID != hint {
+				t.Fatalf("restored device = %s, want %s", approved.DeviceID, hint)
+			}
+			if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_sessions WHERE session_id = ?`, old.Session.ID).Scan(&sessionRevoked); err != nil || !sessionRevoked.Valid || sessionRevoked.Int64 != 5_000 {
+				t.Fatalf("earlier session was revived: %v, %v", sessionRevoked, err)
+			}
+			if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_sessions WHERE session_id = ?`, legacy.Session.ID).Scan(&sessionRevoked); err != nil || !sessionRevoked.Valid || sessionRevoked.Int64 != 5_000 {
+				t.Fatalf("historical session was revived: %v, %v", sessionRevoked, err)
+			}
+			var refreshRevoked sql.NullInt64
+			if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_refresh_tokens WHERE token_hash = ?`, string(legacy.RefreshToken.Hash())).Scan(&refreshRevoked); err != nil || !refreshRevoked.Valid || refreshRevoked.Int64 != 5_000 {
+				t.Fatalf("historical refresh credential remained live: %v, %v", refreshRevoked, err)
+			}
+		})
+	}
+}

@@ -48,7 +48,7 @@ func TestPluginCredentialExchangeRotationAndReplayRevocation(t *testing.T) {
 	}
 
 	credentials := j.PluginCredentials()
-	exchanged, err := credentials.Exchange(ctx, ExchangeGrant{
+	exchanged, err := credentials.exchangeDeviceGrant(ctx, legacyExchangeGrant{
 		PresentedDeviceCode: string(issued.DeviceCode),
 		NowMs:               1_200,
 		SessionExpiresAtMs:  10_000,
@@ -120,7 +120,7 @@ func TestPluginCredentialsRevokeOneFamily(t *testing.T) {
 	newTestAccount(t, j, "bob")
 	seedDevice(t, j, "alice", "device-a")
 	issued := issueApprovedGrant(t, j, "alice", "device-a", 100, 2_000)
-	exchanged, err := j.PluginCredentials().Exchange(ctx, ExchangeGrant{
+	exchanged, err := j.PluginCredentials().exchangeDeviceGrant(ctx, legacyExchangeGrant{
 		PresentedDeviceCode: string(issued.DeviceCode),
 		NowMs:               300,
 		SessionExpiresAtMs:  1_000,
@@ -187,10 +187,10 @@ func TestPluginCredentialStorageRejectsUnreviewedJSONAndNeverPersistsBearers(t *
 		t.Fatalf("Approve: %v", err)
 	}
 	credentials := j.PluginCredentials()
-	if _, err := credentials.Exchange(ctx, ExchangeGrant{PresentedDeviceCode: string(issued.DeviceCode), NowMs: 3, SessionExpiresAtMs: 90, RefreshExpiresAtMs: 80, AccessExpiresAtMs: 10, RefreshLibraryData: secretSentinel}); !errors.Is(err, ErrPluginCredentialData) {
+	if _, err := credentials.exchangeDeviceGrant(ctx, legacyExchangeGrant{PresentedDeviceCode: string(issued.DeviceCode), NowMs: 3, SessionExpiresAtMs: 90, RefreshExpiresAtMs: 80, AccessExpiresAtMs: 10, RefreshLibraryData: secretSentinel}); !errors.Is(err, ErrPluginCredentialData) {
 		t.Fatalf("Exchange with unreviewed library data error = %v, want ErrPluginCredentialData", err)
 	}
-	exchanged, err := credentials.Exchange(ctx, ExchangeGrant{PresentedDeviceCode: string(issued.DeviceCode), NowMs: 3, SessionExpiresAtMs: 90, RefreshExpiresAtMs: 80, AccessExpiresAtMs: 10})
+	exchanged, err := credentials.exchangeDeviceGrant(ctx, legacyExchangeGrant{PresentedDeviceCode: string(issued.DeviceCode), NowMs: 3, SessionExpiresAtMs: 90, RefreshExpiresAtMs: 80, AccessExpiresAtMs: 10})
 	if err != nil {
 		t.Fatalf("Exchange: %v", err)
 	}
@@ -279,7 +279,7 @@ func TestPluginCredentialTransitionsHaveOneWinnerAcrossConnections(t *testing.T)
 	for _, repo := range []*PluginCredentials{credentials, other.PluginCredentials()} {
 		go func(repo *PluginCredentials) {
 			start.Wait()
-			exchanged, err := repo.Exchange(ctx, ExchangeGrant{PresentedDeviceCode: string(issued.DeviceCode), NowMs: 300, SessionExpiresAtMs: 5_000, RefreshExpiresAtMs: 4_000, AccessExpiresAtMs: 1_000})
+			exchanged, err := repo.exchangeDeviceGrant(ctx, legacyExchangeGrant{PresentedDeviceCode: string(issued.DeviceCode), NowMs: 300, SessionExpiresAtMs: 5_000, RefreshExpiresAtMs: 4_000, AccessExpiresAtMs: 1_000})
 			exchangeResults <- exchangeResult{issued: exchanged, err: err}
 		}(repo)
 	}
@@ -366,7 +366,7 @@ func TestPluginCredentialExchangeRollsGrantBackAfterConsumption(t *testing.T) {
 		BEGIN SELECT RAISE(ABORT, 'injected session failure'); END`); err != nil {
 		t.Fatalf("install failure trigger: %v", err)
 	}
-	if _, err := j.PluginCredentials().Exchange(ctx, ExchangeGrant{
+	if _, err := j.PluginCredentials().exchangeDeviceGrant(ctx, legacyExchangeGrant{
 		PresentedDeviceCode: string(issued.DeviceCode), NowMs: 300,
 		SessionExpiresAtMs: 900, RefreshExpiresAtMs: 800, AccessExpiresAtMs: 400,
 	}); err == nil {
@@ -513,7 +513,7 @@ func TestConsumeRefusesGrantWhoseAccountOrDeviceDiedAfterApproval(t *testing.T) 
 
 			// Exchange shares consumeApprovedGrant, so it must refuse too --
 			// otherwise the liveness test would only guard the standalone door.
-			if _, err := j.PluginCredentials().Exchange(ctx, ExchangeGrant{
+			if _, err := j.PluginCredentials().exchangeDeviceGrant(ctx, legacyExchangeGrant{
 				PresentedDeviceCode: string(issued.DeviceCode),
 				NowMs:               1_200,
 				SessionExpiresAtMs:  10_000,
@@ -611,7 +611,7 @@ func TestEveryRevokingTransitionEndsAnApprovedDeviceGrant(t *testing.T) {
 
 			// The Account is still active and the device still unrevoked, so
 			// only the grant's own tombstone can refuse this.
-			if _, err := j.PluginCredentials().Exchange(ctx, ExchangeGrant{
+			if _, err := j.PluginCredentials().exchangeDeviceGrant(ctx, legacyExchangeGrant{
 				PresentedDeviceCode: string(issued.DeviceCode),
 				NowMs:               revokedAtMs + 1,
 				SessionExpiresAtMs:  100_000,

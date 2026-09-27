@@ -29,8 +29,8 @@ import (
 // rather than a list of calls each lifecycle handler remembers to make, so
 // adding a credential family changes the lifecycle code not at all -- it
 // never names, imports, or knows about an individual family. Browser
-// sessions, Plugin refresh lineages and approved device authorizations are
-// all registered below. Every
+// sessions, Plugin refresh lineages, approved device authorizations, and
+// approved PKCE codes are all registered below. Every
 // revoker writes on a *sql.Conn the caller already has a transaction open
 // on, so partial revocation is not representable: either the whole change
 // commits or none of it does.
@@ -55,6 +55,7 @@ const (
 	// YET: revoking the sessions an Account holds does not touch the grant
 	// still waiting to mint a fresh one.
 	FamilyDeviceAuthorization CredentialFamily = "device_authorization"
+	FamilyPluginAuthorization CredentialFamily = "plugin_authorization"
 )
 
 // credentialFamilyRevoker ends every live credential of ONE family for one
@@ -103,6 +104,7 @@ var credentialFamilyRevokers = []credentialFamilyRevoker{
 	browserSessionFamily{},
 	pluginRefreshFamily{},
 	deviceAuthorizationFamily{},
+	pluginAuthorizationFamily{},
 }
 
 // revokeAccountAccess ends every access path userID established before
