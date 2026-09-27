@@ -17,9 +17,20 @@ for domain terms.
 - `internal/taxes` is the single implementation of GE tax data and arithmetic.
 - `internal/auth` owns identity typing, email normalization, Argon2id password
   hashing, the chosen-password policy every endpoint that stores a credential
-  shares (`ValidatePassword`, `MinPasswordChars`/`MaxPasswordChars`), and the
+  shares (`ValidatePassword`, `MinPasswordChars`/`MaxPasswordChars`), the
   database-independent `ActionPurpose` and `ActionToken` primitives for
-  single-use Account credentials, with no database handle of its own.
+  single-use Account credentials, and -- from schema.md step 05 -- the
+  device-authorization and Plugin credential vocabulary (`DeviceCode`,
+  `UserCode`, `PluginRefreshToken`, `PluginAccessToken`), with no database
+  handle of its own. Those step-05 types set the secret/digest boundary the
+  storage layer depends on: the plaintext exists only in the caller that
+  issued it, `internal/journal` stores only what `Hash` returns, and every
+  type refuses to render its plaintext through `String`, `GoString`, and
+  `MarshalText`. The digests are deliberately not one shape -- the three
+  256-bit machine secrets hash plain, because the threat is an offline
+  preimage search against a stolen `journal.db`; `UserCode` is short enough
+  for a human to type and therefore hashes KEYED (HMAC-SHA256), so a stolen
+  database alone cannot enumerate its far smaller space.
 - `internal/accounts` owns what an operator supplies to create an account --
   the bootstrap request/result types, display-name normalization, identifier
   generation, and validation errors -- built on `internal/auth`'s primitives,

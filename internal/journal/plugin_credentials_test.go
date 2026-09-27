@@ -409,3 +409,126 @@ func issueApprovedGrant(t *testing.T, j *Journal, userID auth.UserID, deviceID s
 	}
 	return issued
 }
+
+// TestDeviceAuthorizationsCopiesUserCodeHashKey pins that the repository owns
+// its HMAC key rather than aliasing the caller's buffer. A caller that zeroes
+// or reuses the slice it passed must not change what this instance hashes
+// with: Create and Approve would otherwise key user_code_hash differently and
+// strand every pending grant as permanently unapprovable.
+func TestDeviceAuthorizationsCopiesUserCodeHashKey(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	newTestAccount(t, j, "alice")
+	seedDevice(t, j, "alice", "device-a")
+
+	key := []byte("test-user-code-hash-key")
+	grants, err := j.DeviceAuthorizations(key)
+	if err != nil {
+		t.Fatalf("DeviceAuthorizations: %v", err)
+	}
+	issued, err := grants.Create(ctx, NewGrant{
+		ClientID: "client", DeviceName: "RuneLite", Scope: "offers:write",
+		PollIntervalSeconds: 1, NowMs: 1_000, ExpiresAtMs: 2_000,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	// The caller reuses its buffer for the next key. An aliasing repository
+	// would now hash with these bytes instead.
+	for i := range key {
+		key[i] = 0
+	}
+
+	if _, err := grants.Approve(ctx, ApproveGrant{
+		PresentedUserCode: string(issued.UserCode),
+		UserID:            auth.UserID("alice"),
+		DeviceID:          "device-a",
+		NowMs:             1_100,
+	}); err != nil {
+		t.Fatalf("Approve after caller mutated its key buffer: %v; the key was aliased, not copied", err)
+	}
+}
+
+// TestConsumeRefusesGrantWhoseAccountOrDeviceDiedAfterApproval pins the
+// liveness half of ErrGrantNotConsumable. Approval and exchange are separate
+// moments, so a grant approved while both were live can be presented after an
+// Account is disabled or a device revoked; consuming it would mint a fresh
+// Plugin credential family and re-establish exactly the access that disable
+// or revoke ended.
+func TestConsumeRefusesGrantWhoseAccountOrDeviceDiedAfterApproval(t *testing.T) {
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name string
+		kill func(t *testing.T, j *Journal)
+	}{
+		{
+			name: "account disabled after approval",
+			kill: func(t *testing.T, j *Journal) {
+				t.Helper()
+				if _, err := j.db.Exec(`UPDATE users SET status = 'disabled' WHERE user_id = 'alice'`); err != nil {
+					t.Fatalf("disable account: %v", err)
+				}
+			},
+		},
+		{
+			name: "device revoked after approval",
+			kill: func(t *testing.T, j *Journal) {
+				t.Helper()
+				if _, err := j.db.Exec(`UPDATE plugin_devices SET revoked_at_ms = 1_150 WHERE device_id = 'device-a'`); err != nil {
+					t.Fatalf("revoke device: %v", err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := newTestJournal(t)
+			newTestAccount(t, j, "alice")
+			seedDevice(t, j, "alice", "device-a")
+
+			issued := issueApprovedGrant(t, j, auth.UserID("alice"), "device-a", 1_000, 2_000)
+			tc.kill(t, j)
+
+			grants, err := j.DeviceAuthorizations([]byte("test-user-code-hash-key"))
+			if err != nil {
+				t.Fatalf("DeviceAuthorizations: %v", err)
+			}
+			if _, err := grants.Consume(ctx, string(issued.DeviceCode), 1_200); !errors.Is(err, ErrGrantNotConsumable) {
+				t.Fatalf("Consume error = %v, want ErrGrantNotConsumable", err)
+			}
+
+			// The refusal must leave the grant approved rather than burning
+			// it: nothing was authorized, so nothing was spent.
+			var status string
+			if err := j.db.QueryRow(
+				`SELECT status FROM device_authorizations WHERE device_code_hash = ?`,
+				string(auth.DeviceCode(issued.DeviceCode).Hash()),
+			).Scan(&status); err != nil {
+				t.Fatalf("read grant status: %v", err)
+			}
+			if status != string(GrantApproved) {
+				t.Errorf("grant status after refused consume = %q, want %q", status, GrantApproved)
+			}
+
+			// Exchange shares consumeApprovedGrant, so it must refuse too --
+			// otherwise the liveness test would only guard the standalone door.
+			if _, err := j.PluginCredentials().Exchange(ctx, ExchangeGrant{
+				PresentedDeviceCode: string(issued.DeviceCode),
+				NowMs:               1_200,
+				SessionExpiresAtMs:  10_000,
+				RefreshExpiresAtMs:  9_000,
+				AccessExpiresAtMs:   2_000,
+			}); !errors.Is(err, ErrGrantNotConsumable) {
+				t.Fatalf("Exchange error = %v, want ErrGrantNotConsumable", err)
+			}
+			var families int
+			if err := j.db.QueryRow(`SELECT count(*) FROM plugin_sessions`).Scan(&families); err != nil {
+				t.Fatalf("count plugin sessions: %v", err)
+			}
+			if families != 0 {
+				t.Errorf("plugin_sessions rows after refused exchange = %d, want 0", families)
+			}
+		})
+	}
+}

@@ -50,11 +50,22 @@ var ErrNoUserCodeHashKey = errors.New("journal: device authorizations require a 
 
 // DeviceAuthorizations returns a fresh repository over device_authorizations,
 // keyed by userCodeHashKey.
+//
+// The key is COPIED, not retained. A caller that reuses its buffer for the
+// next key, or zeroes it after construction to keep the secret out of its own
+// memory, would otherwise silently change what this instance hashes with:
+// Create would write user_code_hash under one key and Approve would look it
+// up under another, stranding every pending grant as permanently
+// unapprovable. Holding the key at all is what makes one instance's hashes
+// comparable (see the type's doc comment), so owning the bytes is part of
+// that same guarantee.
 func (j *Journal) DeviceAuthorizations(userCodeHashKey []byte) (*DeviceAuthorizations, error) {
 	if len(userCodeHashKey) == 0 {
 		return nil, ErrNoUserCodeHashKey
 	}
-	return &DeviceAuthorizations{db: j.db, userCodeHashKey: userCodeHashKey}, nil
+	key := make([]byte, len(userCodeHashKey))
+	copy(key, userCodeHashKey)
+	return &DeviceAuthorizations{db: j.db, userCodeHashKey: key}, nil
 }
 
 // GrantStatus is device_authorizations.status: the protocol state machine
@@ -385,10 +396,20 @@ func stringPtrOrEmpty(s *string) string {
 	return *s
 }
 
-// ErrGrantNotConsumable is Consume's refusal when presented does not name an
-// approved, unexpired grant that has not already been consumed: a malformed
-// code, an unknown one, one still pending or denied, an expired one, and one
-// already consumed all collapse into this single result.
+// ErrGrantNotConsumable is Consume's refusal when presented does not name a
+// LIVE, approved, unexpired grant that has not already been consumed: a
+// malformed code, an unknown one, one still pending or denied, an expired
+// one, one already consumed, one whose Account is no longer active, and one
+// whose Linked device has been revoked all collapse into this single result.
+//
+// The last two matter because approval and exchange are separate moments. A
+// grant approved while both were live can be presented afterwards, and
+// without the liveness test a disabled Account or a revoked device would
+// still mint a fresh Plugin credential family -- re-establishing exactly the
+// access the disable or revoke was meant to end. The predicate is the one
+// refresh rotation already uses (plugin_credentials.go's Rotate), so a
+// credential family cannot be created through a door that rotation would
+// have closed.
 var ErrGrantNotConsumable = errors.New("journal: no approved, unexpired device authorization matches that device code")
 
 // Consume transitions exactly one approved, unexpired grant to consumed,
@@ -433,6 +454,13 @@ func consumeApprovedGrant(ctx context.Context, conn *sql.Conn, presentedDeviceCo
 	err = conn.QueryRowContext(ctx, `UPDATE device_authorizations
 		SET status = 'consumed', consumed_at_ms = ?
 		WHERE device_code_hash = ? AND status = 'approved' AND expires_at_ms > ?
+		  AND EXISTS (
+			SELECT 1 FROM plugin_devices d
+			JOIN users u ON u.user_id = d.user_id
+			WHERE d.user_id = device_authorizations.user_id
+			  AND d.device_id = device_authorizations.device_id
+			  AND d.revoked_at_ms IS NULL AND u.status = 'active'
+		  )
 		RETURNING authorization_id, client_id, device_name, scope, requested_device_id,
 			user_id, device_id, created_at_ms, expires_at_ms, poll_interval_seconds, library_data_json`,
 		nowMs, hash, nowMs,

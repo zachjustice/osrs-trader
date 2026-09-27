@@ -1,10 +1,21 @@
 // Package auth is the identity and credential foundation the account work
 // in plans/userlogin/ builds on: typed identity/error concepts and Argon2id
-// password hashing, and purpose-scoped single-use Account-action credentials,
-// with no CLI command, repository write path, or HTTP surface of its own
-// (those are built on top of this package by the tickets that need them; see
-// plans/userlogin/contracts/schema.md steps 01 and 04 and
+// password hashing, purpose-scoped single-use Account-action credentials,
+// and -- from schema.md step 05 -- the device-authorization and Plugin
+// credential vocabulary (DeviceCode, UserCode, PluginRefreshToken,
+// PluginAccessToken; see device.go), with no CLI command, repository write
+// path, or HTTP surface of its own (those are built on top of this package
+// by the tickets that need them; see
+// plans/userlogin/contracts/schema.md steps 01, 04 and 05 and
 // plans/userlogin/README.md).
+//
+// The credential scope is therefore no longer only Account actions. What
+// every credential here does share is the secret/digest boundary: the
+// plaintext lives only in the caller that issued it, internal/journal stores
+// only what Hash returns, and each type refuses to render its plaintext
+// through String, GoString, and MarshalText. device.go's own file comment
+// records why those digests are not all one shape -- the machine-generated
+// 256-bit secrets hash plain, while the human-typed UserCode hashes keyed.
 //
 // This package is deliberately isolated from internal/store's rebuildable
 // market.db and from the scoring/evaluate code: it knows nothing about
