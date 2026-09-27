@@ -320,3 +320,81 @@ func assertSecretRedacted[T fmt.Stringer](t *testing.T, secret T, label string) 
 		}
 	}
 }
+
+// -- a deterministic token source --------------------------------------------
+
+// fixedEntropy is a readRandom replacement that fills every buffer from one
+// continuous counting keystream, so a sequence of credential mints is exactly
+// reproducible while no two credentials in it share bytes.
+func fixedEntropy(start byte) func([]byte) (int, error) {
+	next := start
+	return func(b []byte) (int, error) {
+		for i := range b {
+			b[i] = next
+			next++
+		}
+		return len(b), nil
+	}
+}
+
+// TestDeviceCredentialsAndDigestsAreReproducibleFromAFixedEntropySource is
+// the deterministic token source issue #88's integration evidence needs: an
+// end-to-end protocol drive can only assert on exact stored digests if the
+// mint is reproducible, and the digests below were derived OUTSIDE this
+// package (base64url of the keystream bytes, then sha256 / hmac-sha256 of
+// that spelling) rather than by recording what the code produced. They are
+// frozen contracts in the e2e-fixture sense: a change that moves one is a
+// change to what a stolen journal.db reveals, and regenerating them silently
+// would hide exactly that.
+func TestDeviceCredentialsAndDigestsAreReproducibleFromAFixedEntropySource(t *testing.T) {
+	orig := readRandom
+	readRandom = fixedEntropy(0)
+	t.Cleanup(func() { readRandom = orig })
+
+	userCodeKey := []byte("device-grant-user-code-hmac-key")
+
+	deviceCode, err := NewDeviceCode()
+	if err != nil {
+		t.Fatalf("NewDeviceCode: %v", err)
+	}
+	userCode, err := NewUserCode()
+	if err != nil {
+		t.Fatalf("NewUserCode: %v", err)
+	}
+	refresh, err := NewPluginRefreshToken()
+	if err != nil {
+		t.Fatalf("NewPluginRefreshToken: %v", err)
+	}
+	access, err := NewPluginAccessToken()
+	if err != nil {
+		t.Fatalf("NewPluginAccessToken: %v", err)
+	}
+
+	for _, c := range []struct {
+		label     string
+		plaintext string
+		digest    string
+		want      string
+		wantHash  string
+	}{
+		{"device code", string(deviceCode), string(deviceCode.Hash()),
+			"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+			"ea866a757e4c38babfa8127cbe9a409d3e1f93a00ff1488ff735fcf917afffd0"},
+		{"user code", string(userCode), string(userCode.Hash(userCodeKey)),
+			"QRST-VWXZ",
+			"32712fca80f3dcec9aa84844f8506ce167e4dd0a5ca96056d667c9913501d800"},
+		{"refresh token", string(refresh), string(refresh.Hash()),
+			"KCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRkc",
+			"a3a676898243866dae0c7a64a1cdfdf9b7c5d8dbd8323499b3896748da83478d"},
+		{"access token", string(access), string(access.Hash()),
+			"SElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmc",
+			"8fc5e55f36ecd2f7d4e33aace09a58f00ebc24069963a2897a4e28a8e21ca99a"},
+	} {
+		if c.plaintext != c.want {
+			t.Errorf("%s = %q, want %q", c.label, c.plaintext, c.want)
+		}
+		if c.digest != c.wantHash {
+			t.Errorf("%s digest = %q, want %q", c.label, c.digest, c.wantHash)
+		}
+	}
+}

@@ -25,7 +25,9 @@ and Accounts contexts:
 │   ├── adr/                           ← root decisions
 │   └── contexts/
 │       ├── portfolio/CONTEXT.md
-│       └── accounts/CONTEXT.md
+│       └── accounts/
+│           ├── CONTEXT.md
+│           └── adr/               ← accounts decisions
 └── internal/
 ```
 

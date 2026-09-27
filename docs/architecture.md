@@ -176,6 +176,28 @@ security event is written there too, so a revoker that fails rolls back the
 credential change, the token consumption, the other families' revocations,
 and the event together.
 
+The RFC 8628 protocol layer above those tables is HAND-ROLLED; `flip` has no
+OAuth server dependency. Issue #88 gated the plan's original choice of
+`ory/fosite` on evidence and the gate failed -- no tagged release implements
+the device grant, and the revision that does reads the wall clock inline and
+wants per-artifact writes inside a transaction it opens itself, which is the
+opposite of this package's atomic, self-transacting repositories. See
+[`docs/contexts/accounts/adr/0001-hand-roll-the-device-grant.md`](contexts/accounts/adr/0001-hand-roll-the-device-grant.md)
+and the measurements in
+[`docs/device-grant-library-review.md`](device-grant-library-review.md). Two
+consequences are load-bearing for the endpoints still to come. `Consume`
+collapses pending, denied, expired, consumed, unknown and malformed into one
+error so a caller cannot probe another operator's grants, so the token
+endpoint needs a separate read -- authorized by the device code itself -- to
+report RFC 8628's distinct answers; and nothing here looks a Plugin access
+token up yet, so bearer validation arrives with its own read that checks the
+access digest, its session's tombstone and absolute expiry, the Linked
+device, and the Account's status together. `library_data_json` stays on all
+four step-05 tables and stays `{}`: the adapter that would have written to it
+is the one this review rejected, and
+`internal/journal/device_grant_protocol_test.go` fails if either the column
+set or a persisted value widens by accident.
+
 `internal/tradelog/flipcopilot` reads and parses the Flip Copilot plugin's
 own offer-history files and hands the resulting records to a caller-supplied
 repository -- it has no SQL and no database handle of its own. CLI commands

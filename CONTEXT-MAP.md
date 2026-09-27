@@ -8,6 +8,7 @@
   offers, their evidence, occupancy, realized flips, and operator decisions.
 - [Accounts and access](./docs/contexts/accounts/CONTEXT.md): identifies the
   account that owns a portfolio and authorizes its browser and plugin access.
+  Its own decisions are in [`docs/contexts/accounts/adr/`](./docs/contexts/accounts/adr/).
 
 ## Relationships
 
