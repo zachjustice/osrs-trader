@@ -493,3 +493,44 @@ func consumeApprovedGrant(ctx context.Context, conn *sql.Conn, presentedDeviceCo
 	}
 	return grant, nil
 }
+
+// deviceAuthorizationFamily is device_authorizations' entry in revocation.go's
+// credential-family registry. It sits here rather than in revocation.go
+// because this file owns every statement against the table, and the
+// registry's whole point is that a family's SQL stays with its table while
+// lifecycle code names neither.
+//
+// An approved grant is the one Plugin credential a lifecycle change would
+// otherwise miss. Revoking the Account's sessions and refresh lineages ends
+// every family that EXISTS, but an approved-and-unexchanged grant is a
+// bearer credential holding the right to mint a brand new one -- and it
+// survives a password reset untouched, because the Account stays active and
+// the linked device stays unrevoked, so consumeApprovedGrant's liveness test
+// still passes. Somebody holding that device code after a reset could
+// exchange it into a fresh session, which is exactly the access the reset
+// was meant to end.
+//
+// The terminal status is 'denied' because that is what this state machine
+// already spells "approved once, never consumable now"; the table carries no
+// revoked_at_ms, and inventing one would be a schema change this issue's
+// storage-only scope excludes. consumeApprovedGrant refuses it for free, by
+// the `status = 'approved'` predicate it already had.
+//
+// Only approved grants are in scope, and the owner predicate is what makes
+// that precise rather than a choice: a pending grant has no user_id at all
+// (the schema's CHECK ties user_id and device_id together, both NULL until
+// Browser approval resolves them), so `WHERE user_id = ?` cannot reach one.
+// A grant nobody has approved yet is not an access path this Account
+// established.
+type deviceAuthorizationFamily struct{}
+
+func (deviceAuthorizationFamily) family() CredentialFamily { return FamilyDeviceAuthorization }
+
+func (deviceAuthorizationFamily) revokeAll(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int64) error {
+	if _, err := conn.ExecContext(ctx, `UPDATE device_authorizations
+		SET status = 'denied'
+		WHERE user_id = ? AND status = 'approved'`, string(userID)); err != nil {
+		return fmt.Errorf("journal: revoke approved device authorizations: %w", err)
+	}
+	return nil
+}

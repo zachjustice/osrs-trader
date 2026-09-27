@@ -150,10 +150,26 @@ closes in one ordered registry (`credentialFamilyRevokers` in
 redemption already opened, so partial revocation is not representable.
 Lifecycle code never names a family: it wraps the change it authorizes in
 `RevokingEveryCredential`, and the registry fans the revocation out. Browser
-sessions and Plugin refresh families are registered today. Every unrevoked
+sessions, Plugin refresh lineages and approved device authorizations are
+registered today. Every unrevoked
 Browser session and Plugin session for that Account is tombstoned, including
 the caller's; its refresh digests are retained and tombstoned with the Plugin
 session so a replay remains detectable through the family lifetime.
+
+The device-authorization family is the one a reader is most likely to think
+redundant, so it is worth stating why it is not. The other two end credentials
+that EXIST; an approved-but-unexchanged grant is a bearer credential holding
+the right to mint a brand new one. Nothing about a password reset disables the
+Account or revokes the linked device, so the liveness test
+`consumeApprovedGrant` shares with refresh rotation still passes, and whoever
+holds that device code could exchange it for a fresh Plugin session after the
+reset -- exactly the access the reset was meant to end. Revocation moves such
+a grant to `denied`, the terminal status this state machine already has for
+"approved once, never consumable now"; `device_authorizations` carries no
+`revoked_at_ms`. Only approved grants are in scope, and the owner predicate is
+what makes that precise rather than a choice: a pending grant has no `user_id`
+at all until Browser approval resolves one, so `WHERE user_id = ?` cannot
+reach it.
 Outstanding Account actions are swept in the same transaction, of every
 purpose rather than only the one that initiated the change, and the success
 security event is written there too, so a revoker that fails rolls back the

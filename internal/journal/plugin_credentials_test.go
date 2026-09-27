@@ -532,3 +532,111 @@ func TestConsumeRefusesGrantWhoseAccountOrDeviceDiedAfterApproval(t *testing.T) 
 		})
 	}
 }
+
+// TestEveryRevokingTransitionEndsAnApprovedDeviceGrant pins the credential
+// family a lifecycle change would otherwise miss.
+//
+// Revoking an Account's sessions and refresh lineages ends every Plugin
+// family that EXISTS, but an approved-and-unexchanged grant is a bearer
+// credential holding the right to mint a brand new one, and nothing about a
+// password reset disables the Account or revokes the linked device -- so
+// consumeApprovedGrant's liveness test would still pass and the holder of
+// that device code could trade it for a fresh session after the reset. All
+// three revoking transitions are covered because the registry is what makes
+// them agree: a family reachable through one of them but not the others
+// would be a hole in exactly one lifecycle path.
+func TestEveryRevokingTransitionEndsAnApprovedDeviceGrant(t *testing.T) {
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name   string
+		revoke func(t *testing.T, j *Journal, nowMs int64)
+	}{
+		{
+			name: "password reset",
+			revoke: func(t *testing.T, j *Journal, nowMs int64) {
+				t.Helper()
+				actions := j.AccountActions()
+				reset := mustIssue(t, actions, NewAction{UserID: "alice", Purpose: auth.ActionResetPassword, NowMs: 1_000})
+				if _, err := actions.Redeem(ctx, auth.ActionResetPassword, string(reset.Token), nowMs,
+					RevokingEveryCredential{
+						Mutation: ReplacePasswordHash{Hash: "new"},
+						Event:    EventTypeAccountPasswordReset,
+					}); err != nil {
+					t.Fatalf("Redeem reset: %v", err)
+				}
+			},
+		},
+		{
+			name: "password change",
+			revoke: func(t *testing.T, j *Journal, nowMs int64) {
+				t.Helper()
+				if err := j.Accounts().ChangePassword(ctx, PasswordChange{
+					UserID: "alice", ExpectedHash: "old", NewHash: "new", NowMs: nowMs,
+				}); err != nil {
+					t.Fatalf("ChangePassword: %v", err)
+				}
+			},
+		},
+		{
+			name: "confirmed email change",
+			revoke: func(t *testing.T, j *Journal, nowMs int64) {
+				t.Helper()
+				actions := j.AccountActions()
+				change := mustIssue(t, actions, NewAction{UserID: "alice", Purpose: auth.ActionChangeEmail,
+					Target: verifyTarget(t, "new@example.com"), NowMs: 1_000})
+				if _, err := actions.Redeem(ctx, auth.ActionChangeEmail, string(change.Token), nowMs,
+					RevokingEveryCredential{
+						Mutation: ReplaceEmailWithTarget{},
+						Event:    EventTypeAccountEmailChanged,
+					}); err != nil {
+					t.Fatalf("Redeem email change: %v", err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const revokedAtMs = int64(5_000)
+			j := newTestJournal(t)
+			newTestAccount(t, j, "alice")
+			seedDevice(t, j, "alice", "device-a")
+			if _, err := j.db.Exec(
+				`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES ('alice', 'old', 1)`,
+			); err != nil {
+				t.Fatalf("seed password credential: %v", err)
+			}
+
+			issued := issueApprovedGrant(t, j, auth.UserID("alice"), "device-a", 1_000, 900_000)
+			tc.revoke(t, j, revokedAtMs)
+
+			// The Account is still active and the device still unrevoked, so
+			// only the grant's own tombstone can refuse this.
+			if _, err := j.PluginCredentials().Exchange(ctx, ExchangeGrant{
+				PresentedDeviceCode: string(issued.DeviceCode),
+				NowMs:               revokedAtMs + 1,
+				SessionExpiresAtMs:  100_000,
+				RefreshExpiresAtMs:  90_000,
+				AccessExpiresAtMs:   20_000,
+			}); !errors.Is(err, ErrGrantNotConsumable) {
+				t.Fatalf("Exchange after %s = %v, want ErrGrantNotConsumable", tc.name, err)
+			}
+			var sessions int
+			if err := j.db.QueryRow(`SELECT count(*) FROM plugin_sessions`).Scan(&sessions); err != nil {
+				t.Fatalf("count plugin sessions: %v", err)
+			}
+			if sessions != 0 {
+				t.Errorf("plugin_sessions rows after %s = %d, want 0", tc.name, sessions)
+			}
+
+			var status string
+			if err := j.db.QueryRow(
+				`SELECT status FROM device_authorizations WHERE user_id = 'alice'`,
+			).Scan(&status); err != nil {
+				t.Fatalf("read grant status: %v", err)
+			}
+			if status != string(GrantDenied) {
+				t.Errorf("grant status after %s = %q, want %q", tc.name, status, GrantDenied)
+			}
+		})
+	}
+}
