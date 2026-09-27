@@ -273,6 +273,16 @@ func (p *PluginAuthorizations) Approve(ctx context.Context, req ApprovePluginAut
 				return fmt.Errorf("journal: resolve plugin device hint: %w", err)
 			}
 			a.DeviceID = deviceID
+			// Clearing the device tombstone must not make an earlier approved
+			// code redeemable again. Close those codes before restoring it.
+			if _, err := conn.ExecContext(ctx, `UPDATE plugin_authorizations SET status = 'revoked'
+				WHERE user_id = ? AND device_id = ? AND status = 'approved'`,
+				string(req.Principal.UserID), deviceID); err != nil {
+				return fmt.Errorf("journal: close earlier plugin authorization codes: %w", err)
+			}
+			if err := pluginAuthorizationWritten("old_codes"); err != nil {
+				return err
+			}
 			if _, err := conn.ExecContext(ctx, `UPDATE plugin_devices SET revoked_at_ms = NULL WHERE user_id = ? AND device_id = ?`,
 				string(req.Principal.UserID), deviceID); err != nil {
 				return fmt.Errorf("journal: restore linked device: %w", err)

@@ -561,11 +561,60 @@ func TestPKCEDenialEndsRequestWithoutCreatingDevice(t *testing.T) {
 	}
 }
 
+func TestPKCEHintRestorationRevokesEarlierCodeAtomically(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	old := approvePluginRequest(t, j, testPluginRequest(t, j, nil), 2_000)
+	if _, err := j.db.Exec(`UPDATE plugin_devices SET revoked_at_ms = 2_500 WHERE device_id = ?`, old.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	hint := old.DeviceID
+	request := testPluginRequest(t, j, &hint)
+	previous := pluginAuthorizationWriteHook
+	t.Cleanup(func() { pluginAuthorizationWriteHook = previous })
+	failure := errors.New("failure after device restoration")
+	pluginAuthorizationWriteHook = func(stage string) error {
+		if stage == "device" {
+			return failure
+		}
+		return nil
+	}
+	if _, err := j.PluginAuthorizations().Approve(ctx, ApprovePluginAuthorization{
+		RequestID: request.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 3_000,
+	}); !errors.Is(err, failure) {
+		t.Fatalf("failed restoration = %v", err)
+	}
+	pluginAuthorizationWriteHook = previous
+	var status string
+	var revokedAt sql.NullInt64
+	if err := j.db.QueryRow(`SELECT status FROM plugin_authorizations WHERE request_id = ?`, old.RequestID).Scan(&status); err != nil || status != "approved" {
+		t.Fatalf("old code after rollback = %q, %v", status, err)
+	}
+	if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_devices WHERE device_id = ?`, hint).Scan(&revokedAt); err != nil || !revokedAt.Valid || revokedAt.Int64 != 2_500 {
+		t.Fatalf("device after rollback = %v, %v", revokedAt, err)
+	}
+
+	restored := approvePluginRequest(t, j, request, 3_000)
+	if restored.DeviceID != old.DeviceID {
+		t.Fatalf("restored device = %q, want %q", restored.DeviceID, old.DeviceID)
+	}
+	if err := j.db.QueryRow(`SELECT status FROM plugin_authorizations WHERE request_id = ?`, old.RequestID).Scan(&status); err != nil || status != "revoked" {
+		t.Fatalf("old code after restoration = %q, %v", status, err)
+	}
+	if _, err := j.PluginCredentials().ExchangeCode(ctx, redeemPluginRequest(old, 3_001)); !errors.Is(err, ErrInvalidPluginCode) {
+		t.Fatalf("old code after restoration = %v, want invalid code", err)
+	}
+	if _, err := j.PluginCredentials().ExchangeCode(ctx, redeemPluginRequest(restored, 3_001)); err != nil {
+		t.Fatalf("new code after restoration = %v", err)
+	}
+}
+
 func TestPKCEHintRestorationClosesEarlierSessionsAtomically(t *testing.T) {
 	ctx := context.Background()
 	previous := pluginAuthorizationWriteHook
 	t.Cleanup(func() { pluginAuthorizationWriteHook = previous })
-	for _, stage := range []string{"device", "old_sessions", "old_refresh"} {
+	for _, stage := range []string{"old_codes", "device", "old_sessions", "old_refresh"} {
 		t.Run(stage, func(t *testing.T) {
 			j := newTestJournal(t)
 			verifiedPluginAccount(t, j, "alice")
