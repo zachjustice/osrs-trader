@@ -521,10 +521,11 @@ func convertOwnerMigration(ctx context.Context, conn *sql.Conn, p *OwnerMigratio
 		return fmt.Errorf("owner migration: create target schema: %w", err)
 	}
 	// The source v7 file already carries identitySchema's tables (v7 added
-	// them), but never browser_sessions or account_actions -- those arrived
-	// in v9's sessionSchema and v10's actionSchema, after this conversion
-	// path was written. Applying them here, alongside ownedSchema, is what
-	// keeps a converted journal identical to one Open creates fresh (see
+	// them), but never browser_sessions, account_actions, or the step-05
+	// device/Plugin-credential tables -- those arrived in v9's sessionSchema,
+	// v10's actionSchema, and v11's deviceSchema, after this conversion path
+	// was written. Applying them here, alongside ownedSchema, is what keeps
+	// a converted journal identical to one Open creates fresh (see
 	// TestExecuteOwnerMigrationConvertsEveryFactIntoTheFreshTargetSchema).
 	// Every later additive table belongs in this list for the same reason.
 	if _, err := conn.ExecContext(ctx, sessionSchema); err != nil {
@@ -532,6 +533,9 @@ func convertOwnerMigration(ctx context.Context, conn *sql.Conn, p *OwnerMigratio
 	}
 	if _, err := conn.ExecContext(ctx, actionSchema); err != nil {
 		return fmt.Errorf("owner migration: create action schema: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, deviceSchema); err != nil {
+		return fmt.Errorf("owner migration: create device schema: %w", err)
 	}
 	if err := injectedOwnerMigrationFault(ownerMigrationFaultTargetCreated); err != nil {
 		return err

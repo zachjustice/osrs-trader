@@ -397,6 +397,76 @@ CREATE TABLE IF NOT EXISTS account_actions (
 
 CREATE INDEX IF NOT EXISTS account_actions_user_purpose_expiry
     ON account_actions (user_id, purpose, expires_at_ms);
+
+CREATE TABLE IF NOT EXISTS device_authorizations (
+    authorization_id      TEXT NOT NULL PRIMARY KEY,
+    device_code_hash      TEXT NOT NULL UNIQUE,
+    user_code_hash        TEXT NOT NULL UNIQUE,
+    client_id             TEXT NOT NULL,
+    device_name           TEXT NOT NULL,
+    scope                 TEXT NOT NULL,
+    requested_device_id   TEXT,
+    user_id               TEXT REFERENCES users(user_id) ON DELETE CASCADE,
+    device_id             TEXT,
+    status                TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'denied', 'consumed')),
+    created_at_ms         INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    expires_at_ms         INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
+    poll_interval_seconds INTEGER NOT NULL CHECK (poll_interval_seconds > 0),
+    last_polled_at_ms     INTEGER CHECK (last_polled_at_ms IS NULL OR last_polled_at_ms >= 0),
+    consumed_at_ms        INTEGER CHECK (consumed_at_ms IS NULL OR consumed_at_ms >= 0),
+    library_data_json     TEXT NOT NULL CHECK (json_valid(library_data_json)),
+    CHECK ((user_id IS NULL) = (device_id IS NULL)),
+    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
+);
+
+CREATE INDEX IF NOT EXISTS device_authorizations_expiry
+    ON device_authorizations (expires_at_ms);
+
+CREATE TABLE IF NOT EXISTS plugin_sessions (
+    session_id      TEXT NOT NULL PRIMARY KEY,
+    user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    device_id       TEXT NOT NULL,
+    scope           TEXT NOT NULL,
+    created_at_ms   INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    last_seen_at_ms INTEGER CHECK (last_seen_at_ms IS NULL OR last_seen_at_ms >= 0),
+    expires_at_ms   INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
+    revoked_at_ms   INTEGER CHECK (revoked_at_ms IS NULL OR revoked_at_ms >= 0),
+    revoke_reason   TEXT CHECK (revoke_reason IS NULL OR revoked_at_ms IS NOT NULL),
+    UNIQUE (user_id, session_id),
+    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
+);
+
+CREATE INDEX IF NOT EXISTS plugin_sessions_user_device
+    ON plugin_sessions (user_id, device_id);
+
+CREATE TABLE IF NOT EXISTS plugin_refresh_tokens (
+    token_hash        TEXT NOT NULL PRIMARY KEY,
+    user_id           TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    session_id        TEXT NOT NULL,
+    parent_token_hash TEXT,
+    created_at_ms     INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    expires_at_ms     INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
+    used_at_ms        INTEGER CHECK (used_at_ms IS NULL OR used_at_ms >= 0),
+    revoked_at_ms     INTEGER CHECK (revoked_at_ms IS NULL OR revoked_at_ms >= 0),
+    library_data_json TEXT NOT NULL CHECK (json_valid(library_data_json)),
+    FOREIGN KEY (user_id, session_id) REFERENCES plugin_sessions (user_id, session_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS plugin_refresh_tokens_user_session
+    ON plugin_refresh_tokens (user_id, session_id);
+
+CREATE TABLE IF NOT EXISTS plugin_access_tokens (
+    token_hash        TEXT NOT NULL PRIMARY KEY,
+    user_id           TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    session_id        TEXT NOT NULL,
+    created_at_ms     INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    expires_at_ms     INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
+    library_data_json TEXT NOT NULL CHECK (json_valid(library_data_json)),
+    FOREIGN KEY (user_id, session_id) REFERENCES plugin_sessions (user_id, session_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS plugin_access_tokens_expiry
+    ON plugin_access_tokens (expires_at_ms);
 `
 
 // DefaultOwnerID is the Account every personal row this harness seeds
@@ -567,7 +637,7 @@ type FlipOverride struct {
 // exported so a test that asserts on a journal's stamped version names this
 // replica rather than a literal that has to be found and edited by hand at
 // every schema bump.
-const JournalSchemaVersion = 10
+const JournalSchemaVersion = 11
 
 // OpenJournalDB opens (creating if absent) a journal.db at path with
 // internal/journal's schema applied, foreign_keys ON (internal/journal sets this on

@@ -38,12 +38,15 @@
 // notified-fill, and override SQL lives here behind Offers and Overrides, and
 // no other package holds a *sql.DB over this file; internal/tradelog/flipcopilot
 // parses the Flip Copilot plugin's own files and hands the resulting records to
-// these repositories. Three deliberately unscoped repositories are the
+// these repositories. Five deliberately unscoped repositories are the
 // exception: Accounts reaches identity data before an Account can be named;
 // Sessions and AccountActions resolve a presented credential to the Account it
-// names, so cannot be scoped until after that lookup. They are exposed only as
-// Journal.Accounts, Journal.Sessions, and Journal.AccountActions, respectively;
-// each owns its SQL and this package exposes no connection pool at all.
+// names; DeviceAuthorizations begins without an Account until Browser approval
+// resolves one; and PluginCredentials resolves the Account from a presented
+// device or refresh credential. They are exposed only as Journal.Accounts,
+// Journal.Sessions, Journal.AccountActions, Journal.DeviceAuthorizations, and
+// Journal.PluginCredentials, respectively; each owns its SQL and this package
+// exposes no connection pool at all.
 //
 // # Run IDs are opaque; time lives in its own columns
 //
@@ -78,12 +81,13 @@
 // timestamps against git history, so that suggestion rows whose column
 // *meaning* changed across a rewrite are never blended with newer ones.
 //
-// plugin_devices exists here with no behavior attached to it on purpose: it
-// is the real parent every `device_id` provenance column points at, so that
-// a later ticket can add device authorization without rewriting the tables
-// that record which device a row arrived from. Local CLI and imported rows
-// have NULL device provenance, which is the honest value — they came from
-// the operator's own filesystem, not from a Linked device.
+// plugin_devices is the real parent every `device_id` provenance column points
+// at, and now also binds an approved device authorization to the Plugin
+// session it opens. DeviceAuthorizations resolves the Account/device pair
+// during Browser approval; PluginCredentials consumes that approved grant and
+// creates the session and its rotating credential family atomically. Local CLI
+// and imported rows have NULL device provenance, which is the honest value —
+// they came from the operator's own filesystem, not from a Linked device.
 //
 // decisions is the operator's own half of the record: one row per
 // accept/skip choice the RuneLite plugin's panel produced, tied to its
@@ -182,7 +186,14 @@ const DefaultJournalPath = "data/journal.db"
 // single-use, purpose-scoped Account actions for issue #71. Additive in the
 // same way v9 was -- a new table, no existing row reinterpreted -- so it too
 // is an ordinary connect-time upgrade.
-const SchemaVersion = 10
+//
+// v11 adds device_authorizations, plugin_sessions, plugin_refresh_tokens and
+// plugin_access_tokens (plans/userlogin/contracts/schema.md step 05): the
+// device-authorization grant a Plugin polls with, and the Plugin session
+// (with its rotating refresh and access credentials) an approved grant is
+// exchanged for. Issue #87's whole scope. Additive in the same way v9 and
+// v10 were -- four new tables, nothing existing reinterpreted.
+const SchemaVersion = 11
 
 // firstOwnedSchemaVersion is the lowest stored user_version that already
 // carries the Account-owned personal schema (v8, see SchemaVersion's doc
@@ -265,8 +276,8 @@ CREATE TABLE IF NOT EXISTS bootstrap_state (
 `
 
 // ownedSchema is step 02 of plans/userlogin/contracts/schema.md: every
-// personal table in its final Account-owned shape, plus the provenance-only
-// plugin_devices table.
+// personal table in its final Account-owned shape, plus plugin_devices, the
+// Linked-device parent later device authorization and Plugin sessions use.
 //
 // Three structural rules run through all of it, and each one is load-bearing
 // rather than stylistic:
@@ -284,9 +295,10 @@ CREATE TABLE IF NOT EXISTS bootstrap_state (
 //     the file some other way (a migration, a repair, a future writer) is
 //     still refused by the database itself.
 //
-// plugin_devices is created here with no behavior: it exists so device
-// provenance columns point at a real parent from the first version that has
-// them. Local CLI and imported rows leave device_id NULL.
+// plugin_devices exists so device provenance columns point at a real parent
+// from the first version that has them; the v11 device-authorization and
+// Plugin-credential tables later add behavior on that same parent. Local CLI
+// and imported rows leave device_id NULL.
 const ownedSchema = `
 CREATE TABLE IF NOT EXISTS plugin_devices (
     device_id       TEXT NOT NULL PRIMARY KEY,
@@ -549,6 +561,148 @@ CREATE INDEX IF NOT EXISTS account_actions_user_purpose_expiry
     ON account_actions (user_id, purpose, expires_at_ms);
 `
 
+// deviceSchema is step 05 of plans/userlogin/contracts/schema.md: the
+// device-authorization grant a Plugin polls with, and the Plugin session --
+// with its rotating refresh and access credentials -- an approved grant is
+// exchanged for. This is issue #87's whole scope: durable, transaction-safe
+// storage with no HTTP route, OAuth library, or protocol behavior of its
+// own; internal/journal's device_grants.go and plugin_credentials.go are
+// where the transactions that give these tables their concurrency
+// properties live.
+//
+// Every secret column here is a one-way digest, never a redeemable value --
+// see internal/auth's DeviceCode, PluginRefreshToken, PluginAccessToken and
+// UserCode, whose Hash methods are the only way a caller produces one of
+// these strings. device_code_hash, the two token_hash columns, and
+// user_code_hash are exactly the columns a caller ever compares against;
+// nothing here can be replayed by a reader of the file alone. user_code_hash
+// is the one exception worth restating: it is a SERVER-KEYED digest
+// (UserCode.Hash's key argument), not a plain one, because the code it
+// digests is short enough for a person to type and therefore short enough
+// for an offline reader to enumerate outright without that key -- see
+// UserCode.Hash's doc comment.
+//
+//   - device_authorizations is the grant itself. user_id and device_id start
+//     NULL (nothing is resolved until Browser approval) and the schema
+//     enforces they are set together, never one without the other:
+//     "Browser approval resolves it against the authenticated user's
+//     devices before setting user_id/device_id" (schema.md step 05).
+//     requested_device_id carries no FK at all -- schema.md is explicit that
+//     it "is an untrusted reauthorization hint, not a foreign key or
+//     identity proof" -- so a caller may submit any string there and it is
+//     read, never joined. status is the CHECK-constrained protocol state
+//     machine (pending/approved/denied/consumed); device_grants.go's
+//     transactions are what make "exactly one pending grant becomes
+//     approved or denied" and "an approved grant is consumed exactly once"
+//     true under concurrency, not this DDL alone.
+//   - plugin_sessions is one Plugin's authenticated session with one Linked
+//     device, unlike browser_sessions never nullable-owned: a Plugin session
+//     is born already naming both, because it only ever comes from an
+//     approved grant that has already resolved them. UNIQUE(user_id,
+//     session_id) exists so plugin_refresh_tokens and plugin_access_tokens
+//     can each carry a real composite FK back to it, exactly as
+//     runs(user_id, run_id) backs suggestions -- session_id alone is already
+//     a PRIMARY KEY, but a bare `session_id` foreign key would let SQL
+//     attach one Account's refresh token to another Account's session.
+//     revoke_reason is never set without revoked_at_ms (the CHECK says so);
+//     the reverse is allowed, because a revocation the family registry
+//     issues (revocation.go's credentialFamilyRevokers) is not required to
+//     explain itself the way a targeted "log out this device" action will.
+//   - plugin_refresh_tokens is the rotating half of the family: each row's
+//     parent_token_hash names the row it superseded (NULL for a family's
+//     first refresh credential, minted alongside its plugin_session), and
+//     used_at_ms marks a token consumed by rotation WITHOUT deleting it --
+//     schema.md step 05 requires spent digests stay readable "so replay
+//     stays detectable" for the rest of the family's life, which is exactly
+//     why there is no ON DELETE CASCADE path that could remove one before
+//     its session expires. parent_token_hash carries no FK: the chain is
+//     read by application code (plugin_credentials.go), and a family's first
+//     row would otherwise need a self-reference exception this schema does
+//     not carve out.
+//   - plugin_access_tokens is the short-lived credential a Plugin presents
+//     on ordinary requests. It has no revoked_at_ms of its own -- schema.md
+//     step 05 says why: "Check account, device, and family state on every
+//     bearer request; token expiry alone does not implement immediate
+//     revocation." An access token's validity is never decided by this
+//     table alone; a caller must also check its session's revoked_at_ms.
+//
+// FOREIGN KEY (user_id, device_id/session_id) is a COMPOUND key at every one
+// of these joints, for the reason every other composite key in this schema
+// exists: it enforces the same Account at both ends, so hand-written SQL
+// cannot attach one Account's session to another Account's device, or one
+// Account's refresh token to another Account's session.
+const deviceSchema = `
+CREATE TABLE IF NOT EXISTS device_authorizations (
+    authorization_id      TEXT NOT NULL PRIMARY KEY,
+    device_code_hash      TEXT NOT NULL UNIQUE,
+    user_code_hash        TEXT NOT NULL UNIQUE,
+    client_id             TEXT NOT NULL,
+    device_name           TEXT NOT NULL,
+    scope                 TEXT NOT NULL,
+    requested_device_id   TEXT,
+    user_id               TEXT REFERENCES users(user_id) ON DELETE CASCADE,
+    device_id             TEXT,
+    status                TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'denied', 'consumed')),
+    created_at_ms         INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    expires_at_ms         INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
+    poll_interval_seconds INTEGER NOT NULL CHECK (poll_interval_seconds > 0),
+    last_polled_at_ms     INTEGER CHECK (last_polled_at_ms IS NULL OR last_polled_at_ms >= 0),
+    consumed_at_ms        INTEGER CHECK (consumed_at_ms IS NULL OR consumed_at_ms >= 0),
+    library_data_json     TEXT NOT NULL CHECK (json_valid(library_data_json)),
+    CHECK ((user_id IS NULL) = (device_id IS NULL)),
+    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
+);
+
+CREATE INDEX IF NOT EXISTS device_authorizations_expiry
+    ON device_authorizations (expires_at_ms);
+
+CREATE TABLE IF NOT EXISTS plugin_sessions (
+    session_id      TEXT NOT NULL PRIMARY KEY,
+    user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    device_id       TEXT NOT NULL,
+    scope           TEXT NOT NULL,
+    created_at_ms   INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    last_seen_at_ms INTEGER CHECK (last_seen_at_ms IS NULL OR last_seen_at_ms >= 0),
+    expires_at_ms   INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
+    revoked_at_ms   INTEGER CHECK (revoked_at_ms IS NULL OR revoked_at_ms >= 0),
+    revoke_reason   TEXT CHECK (revoke_reason IS NULL OR revoked_at_ms IS NOT NULL),
+    UNIQUE (user_id, session_id),
+    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
+);
+
+CREATE INDEX IF NOT EXISTS plugin_sessions_user_device
+    ON plugin_sessions (user_id, device_id);
+
+CREATE TABLE IF NOT EXISTS plugin_refresh_tokens (
+    token_hash        TEXT NOT NULL PRIMARY KEY,
+    user_id           TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    session_id        TEXT NOT NULL,
+    parent_token_hash TEXT,
+    created_at_ms     INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    expires_at_ms     INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
+    used_at_ms        INTEGER CHECK (used_at_ms IS NULL OR used_at_ms >= 0),
+    revoked_at_ms     INTEGER CHECK (revoked_at_ms IS NULL OR revoked_at_ms >= 0),
+    library_data_json TEXT NOT NULL CHECK (json_valid(library_data_json)),
+    FOREIGN KEY (user_id, session_id) REFERENCES plugin_sessions (user_id, session_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS plugin_refresh_tokens_user_session
+    ON plugin_refresh_tokens (user_id, session_id);
+
+CREATE TABLE IF NOT EXISTS plugin_access_tokens (
+    token_hash        TEXT NOT NULL PRIMARY KEY,
+    user_id           TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    session_id        TEXT NOT NULL,
+    created_at_ms     INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    expires_at_ms     INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
+    library_data_json TEXT NOT NULL CHECK (json_valid(library_data_json)),
+    FOREIGN KEY (user_id, session_id) REFERENCES plugin_sessions (user_id, session_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS plugin_access_tokens_expiry
+    ON plugin_access_tokens (expires_at_ms);
+`
+
 // legacyPersonalTables are the proof-of-concept personal tables whose
 // presence in a database stamped below SchemaVersion proves it holds
 // unowned operator records. They are named here rather than inferred from
@@ -801,6 +955,9 @@ func (j *Journal) migrate() error {
 	}
 	if _, err := conn.ExecContext(ctx, actionSchema); err != nil {
 		return fmt.Errorf("journal: apply action schema: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, deviceSchema); err != nil {
+		return fmt.Errorf("journal: apply device schema: %w", err)
 	}
 	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
 		return fmt.Errorf("journal: set user_version: %w", err)

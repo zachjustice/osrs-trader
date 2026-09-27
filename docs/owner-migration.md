@@ -20,7 +20,8 @@ other command against one changes nothing about it.
 
 All seven personal tables move into the owned schema in **one transaction**:
 runs, suggestions, decisions, offers, offer observations, overrides, and
-notified fills. The provenance-only `plugin_devices` table is created empty.
+notified fills. The linked-device `plugin_devices` table is created empty:
+the legacy journal has no safe linked-device attribution to import.
 The Account identity records (`users`, `password_credentials`,
 `security_events`, `bootstrap_state`) retain every value; their tables are
 rebuilt into the current canonical identity schema as part of the same

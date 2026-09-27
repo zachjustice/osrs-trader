@@ -26,27 +26,36 @@ import (
 // success.
 //
 // Two things make that hard to get wrong here. The families are a REGISTRY
-// rather than a list of calls each lifecycle handler remembers to make, so a
-// future Plugin credential family becomes revocable by joining the registry
-// (below) and the lifecycle code that revokes it changes not at all -- it
-// never names, imports, or knows about any family. And every revoker writes
-// on a *sql.Conn the caller already has a transaction open on, so partial
-// revocation is not representable: either the whole change commits or none
-// of it does.
+// rather than a list of calls each lifecycle handler remembers to make, so
+// adding a credential family changes the lifecycle code not at all -- it
+// never names, imports, or knows about an individual family. Browser
+// sessions, Plugin refresh lineages and approved device authorizations are
+// all registered below. Every
+// revoker writes on a *sql.Conn the caller already has a transaction open
+// on, so partial revocation is not representable: either the whole change
+// commits or none of it does.
 
 // CredentialFamily names one kind of long-lived credential an Account holds
 // -- a set of tokens that one act of revocation ends together.
 //
-// The vocabulary is deliberately narrow: today there is exactly one family,
-// and the second (the Plugin refresh families of
-// plans/userlogin/contracts/schema.md step 05) will be the second constant
-// here rather than a second kind of thing.
+// The vocabulary is deliberately narrow: each durable access path receives
+// one constant here, and the registry below is the complete list a lifecycle
+// change must end.
 type CredentialFamily string
 
-// FamilyBrowserSession is every durable cookie-backed Browser session in
-// browser_sessions (issue #29). It is the one concrete family this build
-// has.
-const FamilyBrowserSession CredentialFamily = "browser_session"
+const (
+	// FamilyBrowserSession is every durable cookie-backed Browser session.
+	FamilyBrowserSession CredentialFamily = "browser_session"
+	// FamilyPluginRefresh is every refresh-token lineage rooted at a Plugin
+	// session. Access tokens share the session tombstone as their revocation.
+	FamilyPluginRefresh CredentialFamily = "plugin_refresh"
+	// FamilyDeviceAuthorization is every approved-but-unexchanged
+	// device-authorization grant. It is a family in its own right because an
+	// approved grant is a bearer credential that has not become a session
+	// YET: revoking the sessions an Account holds does not touch the grant
+	// still waiting to mint a fresh one.
+	FamilyDeviceAuthorization CredentialFamily = "device_authorization"
+)
 
 // credentialFamilyRevoker ends every live credential of ONE family for one
 // Account.
@@ -58,8 +67,8 @@ const FamilyBrowserSession CredentialFamily = "browser_session"
 // transaction somebody else opened, which is authority no package outside
 // this one should be able to obtain by declaring a type.
 //
-// That is not a limit on who may ADD a family -- the Plugin credential store
-// will be a file in this package like sessions.go is, and registering it
+// That is not a limit on who may ADD a family -- its storage stays in this
+// package beside plugin_credentials.go and sessions.go, and registering it
 // costs one line in credentialFamilyRevokers. It is a limit on who may hold
 // a live journal transaction.
 type credentialFamilyRevoker interface {
@@ -92,6 +101,8 @@ type credentialFamilyRevoker interface {
 // restore it with t.Cleanup, the same rule actionStageHook carries.
 var credentialFamilyRevokers = []credentialFamilyRevoker{
 	browserSessionFamily{},
+	pluginRefreshFamily{},
+	deviceAuthorizationFamily{},
 }
 
 // revokeAccountAccess ends every access path userID established before

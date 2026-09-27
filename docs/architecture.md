@@ -17,9 +17,20 @@ for domain terms.
 - `internal/taxes` is the single implementation of GE tax data and arithmetic.
 - `internal/auth` owns identity typing, email normalization, Argon2id password
   hashing, the chosen-password policy every endpoint that stores a credential
-  shares (`ValidatePassword`, `MinPasswordChars`/`MaxPasswordChars`), and the
+  shares (`ValidatePassword`, `MinPasswordChars`/`MaxPasswordChars`), the
   database-independent `ActionPurpose` and `ActionToken` primitives for
-  single-use Account credentials, with no database handle of its own.
+  single-use Account credentials, and -- from schema.md step 05 -- the
+  device-authorization and Plugin credential vocabulary (`DeviceCode`,
+  `UserCode`, `PluginRefreshToken`, `PluginAccessToken`), with no database
+  handle of its own. Those step-05 types set the secret/digest boundary the
+  storage layer depends on: the plaintext exists only in the caller that
+  issued it, `internal/journal` stores only what `Hash` returns, and every
+  type refuses to render its plaintext through `String`, `GoString`, and
+  `MarshalText`. The digests are deliberately not one shape -- the three
+  256-bit machine secrets hash plain, because the threat is an offline
+  preimage search against a stolen `journal.db`; `UserCode` is short enough
+  for a human to type and therefore hashes KEYED (HMAC-SHA256), so a stolen
+  database alone cannot enumerate its far smaller space.
 - `internal/accounts` owns what an operator supplies to create an account --
   the bootstrap request/result types, display-name normalization, identifier
   generation, and validation errors -- built on `internal/auth`'s primitives,
@@ -34,8 +45,8 @@ for domain terms.
 - `internal/journal` owns the durable `data/journal.db` run and suggestion
   record and is the only way to reach a personal row, via `Journal.ForUser`
   (Account-scoped), or its deliberately unscoped `Journal.Accounts`,
-  `Journal.Sessions`, and `Journal.AccountActions` credential/identity
-  repositories.
+  `Journal.Sessions`, `Journal.AccountActions`, `Journal.DeviceAuthorizations`,
+  and `Journal.PluginCredentials` identity/credential repositories.
 - `internal/dbboundary` is the reflection guard behind the rule that a
   database handle never leaves its owning package; it has no production
   caller, only test-time assertions in `internal/journal` and `internal/store`.
@@ -52,9 +63,12 @@ be rebuilt by collection. `data/journal.db` is the operator record and must
 not be treated as disposable. It contains runs, suggestions, operator
 decisions, imported offer snapshots, overrides, append-only offer
 observations, linked-device provenance, the account identity, credential,
-security-event, and bootstrap-state tables, and the two credential stores
-built on them: durable Browser sessions and single-use Account actions. The
-boundary is the database, not the table or the aggregate: `internal/store`
+security-event, bootstrap-state, device-authorization, Plugin-session,
+Plugin-refresh-token, and Plugin-access-token tables, and the four credential
+stores built on them: durable Browser sessions, single-use Account actions,
+device-authorization grants, and Plugin session families with rotating refresh
+and access credentials. The boundary is the database, not the table or the
+aggregate: `internal/store`
 owns every query against `market.db`, `internal/journal` owns every query
 against `journal.db`, and no other package composes SQL against a database it
 does not own. `cmd/misses` and `cmd/profile` open `market.db` directly instead
@@ -72,7 +86,7 @@ account and has no default, first-account, or global fallback, and exposes no
 connection pool of its own; no method on it takes an owner argument, so there
 is no unscoped query to write.
 
-Three aggregates have no owner to bind a repository to in advance, and are
+Five aggregates have no owner to bind a repository to in advance, and are
 reached through unscoped repositories rather than through a raw pool. The
 identity tables are the first -- an account list must be readable before an
 operator can name an owner, and the bootstrap write creates the very row a
@@ -80,9 +94,13 @@ scoped handle would need (`Journal.Accounts`). `browser_sessions` and
 `account_actions` are the other two, for one shared reason: the owner is
 exactly what a caller is trying to establish by presenting a credential, so
 there is none to scope by until the presented token names one
-(`Journal.Sessions`, `Journal.AccountActions`). Both tables are personal all
-the same, so both are named in `internal/journal`'s consumer guard, which
-fails the moment any package outside it composes SQL against one.
+(`Journal.Sessions`, `Journal.AccountActions`). Device-authorizations begin
+without an owner until Browser approval resolves the Account and linked device
+(`Journal.DeviceAuthorizations`); Plugin device and refresh credentials are
+the presented bearer that resolves their Account (`Journal.PluginCredentials`).
+All five repositories own personal-table SQL all the same, so their tables are
+named in `internal/journal`'s consumer guard, which fails the moment any
+package outside it composes SQL against one.
 
 Every query against the offer, override, and observation tables lives in
 `internal/journal` alongside the rest of the journal's SQL; no application
@@ -132,9 +150,26 @@ closes in one ordered registry (`credentialFamilyRevokers` in
 redemption already opened, so partial revocation is not representable.
 Lifecycle code never names a family: it wraps the change it authorizes in
 `RevokingEveryCredential`, and the registry fans the revocation out. Browser
-sessions are the one concrete family today -- every unrevoked row for that
-Account is tombstoned, including the caller's -- and the Plugin refresh
-families of step 05 join by adding an entry beside their own table's SQL.
+sessions, Plugin refresh lineages and approved device authorizations are
+registered today. Every unrevoked
+Browser session and Plugin session for that Account is tombstoned, including
+the caller's; its refresh digests are retained and tombstoned with the Plugin
+session so a replay remains detectable through the family lifetime.
+
+The device-authorization family is the one a reader is most likely to think
+redundant, so it is worth stating why it is not. The other two end credentials
+that EXIST; an approved-but-unexchanged grant is a bearer credential holding
+the right to mint a brand new one. Nothing about a password reset disables the
+Account or revokes the linked device, so the liveness test
+`consumeApprovedGrant` shares with refresh rotation still passes, and whoever
+holds that device code could exchange it for a fresh Plugin session after the
+reset -- exactly the access the reset was meant to end. Revocation moves such
+a grant to `denied`, the terminal status this state machine already has for
+"approved once, never consumable now"; `device_authorizations` carries no
+`revoked_at_ms`. Only approved grants are in scope, and the owner predicate is
+what makes that precise rather than a choice: a pending grant has no `user_id`
+at all until Browser approval resolves one, so `WHERE user_id = ?` cannot
+reach it.
 Outstanding Account actions are swept in the same transaction, of every
 purpose rather than only the one that initiated the change, and the success
 security event is written there too, so a revoker that fails rolls back the

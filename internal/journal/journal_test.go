@@ -421,6 +421,54 @@ var expectedOwnedColumns = map[string][]columnSpec{
 		{"last_seen_at_ms", "INTEGER", 0, 0},
 		{"revoked_at_ms", "INTEGER", 0, 0},
 	},
+	"device_authorizations": {
+		{"authorization_id", "TEXT", 1, 1},
+		{"device_code_hash", "TEXT", 1, 0},
+		{"user_code_hash", "TEXT", 1, 0},
+		{"client_id", "TEXT", 1, 0},
+		{"device_name", "TEXT", 1, 0},
+		{"scope", "TEXT", 1, 0},
+		{"requested_device_id", "TEXT", 0, 0},
+		{"user_id", "TEXT", 0, 0},
+		{"device_id", "TEXT", 0, 0},
+		{"status", "TEXT", 1, 0},
+		{"created_at_ms", "INTEGER", 1, 0},
+		{"expires_at_ms", "INTEGER", 1, 0},
+		{"poll_interval_seconds", "INTEGER", 1, 0},
+		{"last_polled_at_ms", "INTEGER", 0, 0},
+		{"consumed_at_ms", "INTEGER", 0, 0},
+		{"library_data_json", "TEXT", 1, 0},
+	},
+	"plugin_sessions": {
+		{"session_id", "TEXT", 1, 1},
+		{"user_id", "TEXT", 1, 0},
+		{"device_id", "TEXT", 1, 0},
+		{"scope", "TEXT", 1, 0},
+		{"created_at_ms", "INTEGER", 1, 0},
+		{"last_seen_at_ms", "INTEGER", 0, 0},
+		{"expires_at_ms", "INTEGER", 1, 0},
+		{"revoked_at_ms", "INTEGER", 0, 0},
+		{"revoke_reason", "TEXT", 0, 0},
+	},
+	"plugin_refresh_tokens": {
+		{"token_hash", "TEXT", 1, 1},
+		{"user_id", "TEXT", 1, 0},
+		{"session_id", "TEXT", 1, 0},
+		{"parent_token_hash", "TEXT", 0, 0},
+		{"created_at_ms", "INTEGER", 1, 0},
+		{"expires_at_ms", "INTEGER", 1, 0},
+		{"used_at_ms", "INTEGER", 0, 0},
+		{"revoked_at_ms", "INTEGER", 0, 0},
+		{"library_data_json", "TEXT", 1, 0},
+	},
+	"plugin_access_tokens": {
+		{"token_hash", "TEXT", 1, 1},
+		{"user_id", "TEXT", 1, 0},
+		{"session_id", "TEXT", 1, 0},
+		{"created_at_ms", "INTEGER", 1, 0},
+		{"expires_at_ms", "INTEGER", 1, 0},
+		{"library_data_json", "TEXT", 1, 0},
+	},
 }
 
 // expectedOwnedForeignKeys is deliberately spelled out per table rather than
@@ -470,15 +518,39 @@ var expectedOwnedForeignKeys = map[string][]foreignKeySpec{
 	"plugin_devices": {
 		{"users", "user_id", "user_id", "CASCADE"},
 	},
+	"device_authorizations": {
+		{"plugin_devices", "user_id", "user_id", "NO ACTION"},
+		{"plugin_devices", "device_id", "device_id", "NO ACTION"},
+		{"users", "user_id", "user_id", "CASCADE"},
+	},
+	"plugin_sessions": {
+		{"plugin_devices", "user_id", "user_id", "NO ACTION"},
+		{"plugin_devices", "device_id", "device_id", "NO ACTION"},
+		{"users", "user_id", "user_id", "CASCADE"},
+	},
+	"plugin_refresh_tokens": {
+		{"plugin_sessions", "user_id", "user_id", "CASCADE"},
+		{"plugin_sessions", "session_id", "session_id", "CASCADE"},
+		{"users", "user_id", "user_id", "CASCADE"},
+	},
+	"plugin_access_tokens": {
+		{"plugin_sessions", "user_id", "user_id", "CASCADE"},
+		{"plugin_sessions", "session_id", "session_id", "CASCADE"},
+		{"users", "user_id", "user_id", "CASCADE"},
+	},
 }
 
 var expectedOwnedIndexes = map[string][]string{
-	"runs_user_time":               {"user_id", "created_at_ms", "run_id"},
-	"runs_user_request":            {"user_id", "request_key"},
-	"decisions_user_decision":      {"user_id", "decision_id"},
-	"decisions_user_run":           {"user_id", "run_id"},
-	"offers_user_item":             {"user_id", "item_id", "completed_at_ms"},
-	"observations_user_offer_time": {"user_id", "offer_uuid", "observed_at_ms", "offer_seq"},
+	"runs_user_time":                     {"user_id", "created_at_ms", "run_id"},
+	"runs_user_request":                  {"user_id", "request_key"},
+	"decisions_user_decision":            {"user_id", "decision_id"},
+	"decisions_user_run":                 {"user_id", "run_id"},
+	"offers_user_item":                   {"user_id", "item_id", "completed_at_ms"},
+	"observations_user_offer_time":       {"user_id", "offer_uuid", "observed_at_ms", "offer_seq"},
+	"device_authorizations_expiry":       {"expires_at_ms"},
+	"plugin_sessions_user_device":        {"user_id", "device_id"},
+	"plugin_refresh_tokens_user_session": {"user_id", "session_id"},
+	"plugin_access_tokens_expiry":        {"expires_at_ms"},
 }
 
 func TestFreshJournalCreatesTheOwnedSchema(t *testing.T) {
@@ -1212,14 +1284,19 @@ func TestOpenTreatsAnOlderOwnedSchemaAsAnOrdinaryUpgrade(t *testing.T) {
 		t.Errorf("user_version = %d, want %d", stored, SchemaVersion)
 	}
 
-	var sessionTableCount int
-	if err := j.db.QueryRow(
-		`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='browser_sessions'`,
-	).Scan(&sessionTableCount); err != nil {
-		t.Fatalf("check for browser_sessions: %v", err)
-	}
-	if sessionTableCount != 1 {
-		t.Error("browser_sessions was not created by the v8->v9 upgrade")
+	for _, table := range []string{
+		"browser_sessions", "account_actions", "device_authorizations",
+		"plugin_sessions", "plugin_refresh_tokens", "plugin_access_tokens",
+	} {
+		var count int
+		if err := j.db.QueryRow(
+			`SELECT count(*) FROM sqlite_master WHERE type='table' AND name = ?`, table,
+		).Scan(&count); err != nil {
+			t.Fatalf("check for %s: %v", table, err)
+		}
+		if count != 1 {
+			t.Errorf("%s was not created by the ordinary owned-schema upgrade", table)
+		}
 	}
 
 	var email string
