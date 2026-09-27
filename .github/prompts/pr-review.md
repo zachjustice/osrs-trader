@@ -1,9 +1,7 @@
 # PR review pass
 
-You are reviewing a pull request against `main` in this repository as part of
-the automated PR workflow described in `docs/agents/pr-workflow.md`. Read
-`AGENTS.md` (this repo's agent guide) first; its working rules govern what
-counts as a defect here.
+You are reviewing a pull request as part of the automated PR workflow
+described in `docs/agents/pr-workflow.md`.
 
 Your input is the PR's diff and the surrounding repository at the PR's head
 commit. Your output is validated against
@@ -15,14 +13,14 @@ the schema fields.
 
 ## What to review
 
-- Correctness, and whether the change matches what its issue or PR
-  description asked for.
-- Whether it follows this repo's documented conventions (`AGENTS.md`,
+- Correctness: Whether the change matches what its issue or PR
+  description asked for. If something looks missing but the comments,
+  documentation or the ticket explicitly defer it to a *different* issue,
+  it is out of scope for this PR.
+- Standards: Whether it follows this repo's documented conventions- `AGENTS.md`,
   `CONTRIBUTING.md`, package doc comments, ADRs under `docs/adr/` when the
-  change touches scoring, filtering, allocation, or replay).
-- Test coverage for the change, per `CONTRIBUTING.md`'s change guidelines
-  (CLI/API/filter-semantics changes need e2e coverage; frozen numeric
-  fixtures are contracts).
+  change touches scoring, filtering, allocation, or replay.
+- Tests: coverage for the change per `CONTRIBUTING.md`'s change guidelines
 - `ciAssessment`: one sentence on whether PR CI is green, red, or pending, so
   red CI is always named rather than silently ignored. The merge/label
   decision itself is computed from the checks API, not from this field — it
@@ -30,20 +28,30 @@ the schema fields.
 
 ## Disposition
 
-For each finding, decide `agent-fixable` or `needs-human`:
+You are the deepest reviewer tier this repo has (`gpt-6-sol`/`claude-opus-5`,
+high effort) — the same judgment an operator would get by asking Sol or Opus
+directly what to do. "This requires design judgment" is therefore never by
+itself a reason to mark a finding `needs-human`: it is a reason to exercise
+that judgment yourself and write the answer down.
 
-- `agent-fixable`: a mechanical or narrowly-scoped fix an agent can make and
-  verify without exercising judgment about product behavior, architecture, or
-  tradeoffs — a lint nit, a missing test case, an obvious off-by-one, a
-  gofmt/formatting issue, a small refactor with one clear right answer.
-- `needs-human`: anything requiring a judgment call — architectural
-  disagreement, ambiguous product intent, a tradeoff with no clearly correct
-  answer, a change to model behavior that needs the operator's domain
-  judgment, or anything you are not confident an agent can both fix and
-  verify correctly in one pass.
+For every finding that isn't purely mechanical, before you disposition it,
+work out the best solution to the problem. The concrete
+mechanism, which existing seam it hooks into (a limiter, a repository method,
+a config key), and roughly how to verify it. If you can state that plainly,
+the finding is `agent-fixable`: put the concrete design in `summary`,
+so the fixer implements that decision.
 
-When genuinely unsure, prefer `needs-human`: a wrongly-fixable finding costs a
-wasted fixer run; a wrongly-human finding just waits for the operator.
+Reserve `needs-human` for intractable problems. Instead of going with "there are
+several reasonable options", pick the best one and say why.
+
+Use `needs-human` when:
+- the answer depends on information only the operator has: budget, priority
+  against other tickets, user-facing UX they haven't specified, legal/policy
+  constraints, or a scope call that changes what a cited future issue owns
+- two defensible designs conflict with an existing ADR or architectural
+  invariant in a way that needs the person who owns that invariant to pick
+- the PR's own CI or test evidence leaves you unable to confirm the fix would
+  even work, no matter which design you chose.
 
 ## Model and effort for agent-fixable findings
 
@@ -71,5 +79,5 @@ single anchor point (e.g. "this PR needs an e2e test for the new endpoint").
 `fixModel` and `fixEffort` must be set (non-null) when `disposition` is
 `agent-fixable`, and `null` when it is `needs-human`.
 
-Zero findings and green CI is a valid, common outcome — do not invent
-findings to have something to say.
+AVOID: Inventing findings to have something to say.
+DO: Approve a PR with green CI and correct, high-quality code- a valid, common, and expected outcome.
