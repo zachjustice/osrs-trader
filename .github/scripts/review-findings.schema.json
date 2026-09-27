@@ -67,7 +67,7 @@
           ],
           "enum": [
             "gpt-6-luna",
-            "gpt-6-terra",
+            "gpt-5.6-terra",
             "gpt-6-sol",
             null
           ],

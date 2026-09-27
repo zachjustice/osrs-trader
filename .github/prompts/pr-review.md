@@ -52,7 +52,7 @@ Assign `fixModel` and `fixEffort` using this repo's tiers:
 | `fixModel` | For |
 | --- | --- |
 | `gpt-6-luna` | Mechanical, single-site fixes: gofmt, a lint nit, a typo, a rename, one more case in an existing table test. |
-| `gpt-6-terra` | **Default.** Ordinary changes spanning a few files: a missing error path, a new test, a small refactor. |
+| `gpt-5.6-terra` | **Default.** Ordinary changes spanning a few files: a missing error path, a new test, a small refactor. |
 | `gpt-6-sol` | Domain reasoning or cross-package invariants: scoring, filtering, allocation, replay, concurrency, the `market.db`/`journal.db` boundary. |
 
 `fixEffort` is one of `low`, `medium`, `high`, `xhigh` (default `high`).

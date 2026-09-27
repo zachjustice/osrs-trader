@@ -99,7 +99,7 @@ rm -f "$LIMIT_FILE"
 tier_of() {
   case "$1" in
     gpt-6-luna|claude-haiku-4-5|haiku)  echo cheap ;;
-    gpt-6-terra|claude-sonnet-5|sonnet) echo standard ;;
+    gpt-5.6-terra|claude-sonnet-5|sonnet) echo standard ;;
     gpt-6-sol|claude-opus-5|opus)       echo deep ;;
     # Same fail-safe as pr-automation.mjs's normalizeModelEffort: an absent or
     # unrecognized model is the standard tier, never an error.
@@ -113,7 +113,7 @@ model_for() {
     case "$tier" in
       cheap)    echo "gpt-6-luna" ;;
       deep)     echo "gpt-6-sol" ;;
-      *)        echo "gpt-6-terra" ;;
+      *)        echo "gpt-5.6-terra" ;;
     esac
   else
     case "$tier" in

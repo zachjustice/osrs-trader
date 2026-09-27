@@ -21,16 +21,16 @@ function observed(overrides = {}) {
       state === null
         ? null
         : {
-            isDraft: false,
-            isFork: false,
-            canPush: true,
-            labels: [],
-            attempts: 0,
-            threads: [],
-            checks: [{ name: "go", conclusion: "success" }],
-            reviewedShas: [HEAD],
-            ...state,
-          },
+          isDraft: false,
+          isFork: false,
+          canPush: true,
+          labels: [],
+          attempts: 0,
+          threads: [],
+          checks: [{ name: "go", conclusion: "success" }],
+          reviewedShas: [HEAD],
+          ...state,
+        },
     ...rest,
   };
 }
@@ -40,7 +40,7 @@ function finding(overrides = {}) {
     id: "thread-1",
     marker: "agent-fixable",
     isResolved: false,
-    model: "gpt-6-terra",
+    model: "gpt-5.6-terra",
     effort: "high",
     ...overrides,
   };

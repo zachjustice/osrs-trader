@@ -21,10 +21,10 @@ test("parseGeneralFindings: a needs-human general comment becomes a synthetic un
 
 test("parseGeneralFindings: an agent-fixable general comment carries model/effort", () => {
   const [finding] = parseGeneralFindings([
-    comment({ body: "Fix this\n\n<!-- pr-automation: agent-fixable model=gpt-6-terra effort=high -->" }),
+    comment({ body: "Fix this\n\n<!-- pr-automation: agent-fixable model=gpt-5.6-terra effort=high -->" }),
   ]);
   assert.equal(finding.marker, "agent-fixable");
-  assert.equal(finding.model, "gpt-6-terra");
+  assert.equal(finding.model, "gpt-5.6-terra");
   assert.equal(finding.effort, "high");
 });
 
@@ -62,7 +62,7 @@ test("parseGeneralFindings: a spent finding (marker already replaced) is not re-
 // mutated comment the way gh-pr-state.mjs would on the next run.
 test("parseGeneralFindings: a finding disappears once finish-fix.mjs's spendMarker has run on it", () => {
   const original = comment({
-    body: "Fix this\n\n<!-- pr-automation: agent-fixable model=gpt-6-terra effort=high -->",
+    body: "Fix this\n\n<!-- pr-automation: agent-fixable model=gpt-5.6-terra effort=high -->",
   });
   assert.equal(parseGeneralFindings([original]).length, 1);
 
@@ -96,7 +96,7 @@ test("parseReviewedShas: collects the sha from each reviewed marker", () => {
 
 test("parseReviewedShas: comments without the marker are ignored", () => {
   const shas = parseReviewedShas([
-    { body: "A finding.\n\n<!-- pr-automation: agent-fixable model=gpt-6-terra effort=high -->" },
+    { body: "A finding.\n\n<!-- pr-automation: agent-fixable model=gpt-5.6-terra effort=high -->" },
     { body: "<!-- pr-automation: fixer-attempts:2 -->" },
     { body: "Plain human comment mentioning sha=deadbeef" },
     {},

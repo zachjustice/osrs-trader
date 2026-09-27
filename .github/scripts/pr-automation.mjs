@@ -21,7 +21,7 @@ export const MARKER_NEEDS_HUMAN = "needs-human";
 // catch a typo in the allowlist rather than silently downgrading a fix.
 export const MODEL_TIERS = {
   cheap: "gpt-6-luna",
-  standard: "gpt-6-terra",
+  standard: "gpt-5.6-terra",
   deep: "gpt-6-sol",
 };
 const MODEL_ALLOWLIST = new Set(Object.values(MODEL_TIERS));
