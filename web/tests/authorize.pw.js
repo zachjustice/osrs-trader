@@ -25,7 +25,7 @@ function api(page, previewStatus = 200) {
   })
 }
 
-test('signed-in preview displays the Account and untrusted label without actions', async ({ page }) => {
+test('signed-in preview displays the Account and explicit decisions', async ({ page }) => {
   await api(page)
   await page.goto(path)
   await expect(page.getByRole('heading', { name: 'Review this connection' })).toBeVisible()
@@ -33,8 +33,9 @@ test('signed-in preview displays the Account and untrusted label without actions
   await expect(page.getByText(data.device_name)).toBeVisible()
   await expect(page.locator('img')).toHaveCount(0)
   await expect(page.getByText('offers:read')).toBeVisible()
-  await expect(page.getByText(/no access has been granted/)).toBeVisible()
-  await expect(page.getByRole('button', { name: /approve|deny/i })).toHaveCount(0)
+  await expect(page.getByText(/No access has been granted yet/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Approve connection' })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'Deny connection' })).toBeEnabled()
   const hasOverflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)
   expect(hasOverflow).toBe(false)
 })

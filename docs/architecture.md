@@ -325,7 +325,19 @@ opaque request handle; API clients still receive the JSON entry response.
 The React page reads the preview API and carries the handle through the
 public `/login`, `/register`, and `/verify-email` shells. A pending Account
 can reach `/authorize` to see verification guidance, while the preview API
-continues to require a verified Account. Approval/denial remains issue #91.
+continues to require a verified Account. Issue #91 adds CSRF-protected
+`POST /api/auth/authorize/approve` and `/deny`, both restricted to a
+verified Browser Principal. `journal.PluginAuthorizations` decides each
+request under one immediate SQLite transaction: approval rechecks the saved
+callback, scope, expiry, Account eligibility, capacity, and owned device
+hint, then binds a Linked device and a two-minute, digest-only code; denial
+records a terminal decision without a device or code. The decision and its
+allowlisted security event commit before either handler sends a 303 to the
+saved loopback callback. The callback query contains only `code` and the
+original `state`, or `error=access_denied` and that state. An approved code
+reserves one slot in the shared 20-session cap until it is exchanged,
+revoked, or expires; Browser login and Plugin approval count that reservation
+under the same journal lock.
 The `GET /api/auth/authorize` redirect_uri parser is the entry point's own
 security boundary, not `Create`'s: it accepts only a literal
 `127.0.0.1` or `::1` host, a nonzero port, and the exact fixed `/callback`

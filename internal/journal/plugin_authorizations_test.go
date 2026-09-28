@@ -186,6 +186,43 @@ func TestPKCEApprovalAndSingleUseExchange(t *testing.T) {
 	}
 }
 
+func TestPluginApprovalReservesSharedSessionCapacity(t *testing.T) {
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	for i := 0; i < MaxActiveSessionsPerAccount-1; i++ {
+		if _, err := j.db.Exec(`INSERT INTO browser_sessions
+			(token_hash, session_id, user_id, data, created_at_ms, last_seen_at_ms, expires_at_ms, authenticated_at_ms, user_agent_label)
+			VALUES (?, ?, 'alice', X'00', 1, 1, 9999999, 1, 'test')`, fmt.Sprint("hash", i), fmt.Sprint("session", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := testPluginRequest(t, j, nil)
+	approved, err := j.PluginAuthorizations().Approve(context.Background(), ApprovePluginAuthorization{
+		RequestID: first.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 2_000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if room, err := j.Sessions().HasCapacity(context.Background(), "alice", 2_000); err != nil || room {
+		t.Fatalf("login capacity with unexchanged code = %v, %v", room, err)
+	}
+	second := testPluginRequest(t, j, nil)
+	if _, err := j.PluginAuthorizations().Approve(context.Background(), ApprovePluginAuthorization{
+		RequestID: second.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 2_000,
+	}); !errors.Is(err, ErrSessionLimitReached) {
+		t.Fatalf("second approval = %v, want capacity refusal", err)
+	}
+	if got := pluginAuthorizationStatus(t, j, second.RequestID); got != "pending" {
+		t.Fatalf("losing request status = %s", got)
+	}
+	if _, err := j.PluginCredentials().ExchangeCode(context.Background(), redeemPluginRequest(approved, 3_000)); err != nil {
+		t.Fatalf("exchange reserved code: %v", err)
+	}
+	if room, err := j.Sessions().HasCapacity(context.Background(), "alice", 3_000); err != nil || room {
+		t.Fatalf("login capacity after exchange = %v, %v", room, err)
+	}
+}
+
 func verifiedPluginAccount(t *testing.T, j *Journal, userID string) {
 	t.Helper()
 	newTestAccount(t, j, userID)
@@ -594,7 +631,7 @@ func TestPKCEWriteFailuresRollBackBeforeSecretsAreReturned(t *testing.T) {
 	if _, err := j.PluginAuthorizations().Lookup(ctx, denied.RequestID, 2_000); err != nil {
 		t.Fatalf("denial failure changed request: %v", err)
 	}
-	for _, stage := range []string{"device", "approval"} {
+	for _, stage := range []string{"device", "approval", "event"} {
 		r := testPluginRequest(t, j, nil)
 		pluginAuthorizationWriteHook = func(at string) error {
 			if at == stage {

@@ -83,6 +83,7 @@ function Notice({ children, tone = '' }) { return <div className={`notice-box ${
 
 function Preview({ handle }) {
   const [state, setState] = useState({ kind: 'loading' })
+  const [csrfToken, setCSRFToken] = useState('')
   useEffect(() => {
     if (!handle) { setState({ kind: 'unavailable' }); return }
     rememberRequest(handle)
@@ -101,6 +102,12 @@ function Preview({ handle }) {
       })
     return () => { live = false }
   }, [handle])
+  useEffect(() => {
+    if (state.kind !== 'ready') return
+    let live = true
+    api('/api/auth/csrf').then(data => { if (live) setCSRFToken(data.csrf_token) }).catch(() => { if (live) setCSRFToken('') })
+    return () => { live = false }
+  }, [state.kind])
 
   if (state.kind === 'loading') return <><h1 id="page-title">Loading request</h1><Notice>Checking the pending Plugin request…</Notice></>
   if (state.kind === 'pending') return <><h1 id="page-title">Verify your email</h1><p className="detail">Your Account must be verified before you can review this Plugin request.</p>{state.user?.email && <p className="account-line">Signed in as <strong>{state.user.email}</strong></p>}<Notice>Open the verification link sent to your email, then return here. The request expires 30 minutes after it was opened.</Notice><a className="text-link" href="/verify-email">Enter a verification link</a></>
@@ -117,7 +124,14 @@ function Preview({ handle }) {
       <section className="preview-panel" aria-label="Requested access"><p className="panel-kicker">02 / Access</p><div className="field"><span>Canonical scopes</span><ul className="scope-list">{scopes.map(scope => <li key={scope}>{scope}</li>)}</ul></div><div className="field"><span>Request expires</span><strong><time dateTime={expiry.toISOString()}>{expiry.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time></strong></div></section>
     </div>
     <Notice tone="accent">{device_hint === 'reauthorization' ? 'This request would reconnect a device already linked to this Account.' : device_hint === 'revoked' ? 'This device was previously linked to this Account and is now revoked.' : 'This request is not a same-Account device reauthorization.'}</Notice>
-    <p className="completion-note">This is a preview only. Your Account has not been connected, and no access has been granted.</p>
+    <p className="completion-note">Choose whether to connect this installation. No access has been granted yet.</p>
+    <div className="decision-actions">
+      {['approve', 'deny'].map(decision => <form key={decision} method="post" action={`/api/auth/authorize/${decision}`}>
+        <input type="hidden" name="request_id" value={handle} />
+        <input type="hidden" name="gorilla.csrf.Token" value={csrfToken} />
+        <button type="submit" disabled={!csrfToken}>{decision === 'approve' ? 'Approve connection' : 'Deny connection'}</button>
+      </form>)}
+    </div>
   </>
 }
 
