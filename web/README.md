@@ -23,6 +23,13 @@ Playwright in desktop and mobile Chromium with mocked API responses. Set
 `FLIP_TEST_CHROME` to the path of an installed Chrome executable to use it
 instead of Playwright's downloaded Chromium.
 
+In a restricted environment, point npm's cache at a writable directory before
+`npm ci` (for example, `npm_config_cache=/tmp/flip-npm-cache npm ci`). Browser
+tests also need permission to launch Chrome and bind Vite's loopback port. If
+the sandbox denies either operation, run `npm run test:browser` in an
+environment with those permissions; this does not require a different server
+mode.
+
 The generated `dist/` directory is gitignored. Build it before running the
 compiled-server page-navigation e2e tests. `flip web` locates it beside
 `bin/flip` and serves only its registered page routes, `/assets/*`, and the

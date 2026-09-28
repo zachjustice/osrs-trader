@@ -13,18 +13,38 @@ personal -- is still proven by `internal/tradelog/web`'s own httptest tests
 against real SQLite, since the registry denies them before they run.
 
 This is its own Go module, sibling to `cmd/flip`. It has one dependency,
-`modernc.org/sqlite` (pure Go, no cgo), so `go test ./...` needs nothing
-beyond a Go toolchain.
+`modernc.org/sqlite` (pure Go, no cgo). The full suite also needs the built
+frontend and a `flip` binary in the repository's `bin/` directory, as described
+below.
 
 ## Running
 
 ```sh
+(cd web && npm run build)                             # from the repository root
+go build -o bin/flip ./cmd/flip
 cd e2e
-go test ./...                        # FLIP_BIN unset: builds cmd/flip to a temp binary once
-FLIP_BIN="../bin/flip" go test ./...  # point at a prebuilt binary instead
-go test ./... -count=1               # force re-run, no test cache
-go test ./... -run TestRunShortlist -count=5   # flake check
+FLIP_BIN="$PWD/../bin/flip" go test ./... -count=1  # full suite, no test cache
+go test ./... -run TestRunShortlist -count=5        # flake check without page-navigation tests
 ```
+
+The page-navigation tests need `bin/flip` in that location so `flip web` can
+find `web/dist`. The commands above start at the repository root.
+
+In a restricted environment, Go may need writable build and module caches.
+Set `GOCACHE` and `GOMODCACHE` to writable directories outside the checkout
+before running `go build`, `go run`, or `go test`. For example:
+
+```sh
+mkdir -p /tmp/flip-go-build-cache /tmp/flip-go-mod-cache
+export GOCACHE=/tmp/flip-go-build-cache GOMODCACHE=/tmp/flip-go-mod-cache
+```
+
+The full suite includes
+`TestAccountsBootstrapPasswordNeverReachesArgvOrTheProcessListing`, which
+uses `ps` to inspect its live child process. A sandbox that hides child
+processes can fail this test with `never observed the bootstrap process in the
+process listing`; rerun the suite where process listing is permitted. The
+suite has passed with that access available.
 
 `FLIP_BIN` is split on spaces, so a multi-word command works. When it is
 unset, `harness.flipBin()` does NOT run `go run ./cmd/flip` per test --
@@ -62,7 +82,7 @@ proxied to a dead port:
 
 ```sh
 ALL_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 \
-  NO_PROXY=127.0.0.1,localhost go test ./... -count=1
+  NO_PROXY=127.0.0.1,localhost FLIP_BIN="$PWD/../bin/flip" go test ./... -count=1
 ```
 
 There is also a built-in canary: `testdata/wiki`'s trimmed `/mapping` has 52
