@@ -13,13 +13,12 @@ Run these commands from `web/`:
 
 ```sh
 npm ci
-npm run lint
-npm test
+npm run check
 npm run test:browser
-npm run build
 ```
 
-`npm test` runs the DOM tests. `npm run test:browser` starts Vite and runs
+`npm run check` runs lint, DOM tests, and the production build. `npm test`
+runs the DOM tests on its own. `npm run test:browser` starts Vite and runs
 Playwright in desktop and mobile Chromium with mocked API responses. Set
 `FLIP_TEST_CHROME` to the path of an installed Chrome executable to use it
 instead of Playwright's downloaded Chromium.
