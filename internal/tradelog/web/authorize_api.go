@@ -211,8 +211,20 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 // the decoded path, so a percent-encoded variant of "/callback" (which
 // Path would silently normalize away) is rejected rather than accepted as
 // an alternate spelling of the one fixed path this contract names.
+//
+// The fragment and query check is on the raw string, not the parsed
+// url.URL: net/url has no way to tell an absent fragment/query from an
+// empty one -- "…/callback" and "…/callback#" both parse to Fragment ==
+// "", and likewise RawQuery == "" for "…/callback" and "…/callback?" (the
+// latter only sets the unrelated ForceQuery flag). The exact callback URI
+// this contract names has neither component present at all, so a literal
+// '#' or '?' anywhere in the raw redirect_uri is rejected outright; the
+// fixed path never legitimately contains either character, encoded or not.
 func validPluginLoopbackRedirectURI(raw string) bool {
 	if raw == "" {
+		return false
+	}
+	if strings.ContainsAny(raw, "#?") {
 		return false
 	}
 	u, err := url.Parse(raw)
@@ -223,9 +235,6 @@ func validPluginLoopbackRedirectURI(raw string) bool {
 		return false
 	}
 	if u.Scheme != "http" {
-		return false
-	}
-	if u.Fragment != "" || u.RawQuery != "" {
 		return false
 	}
 	if !pluginLoopbackHosts[u.Hostname()] {

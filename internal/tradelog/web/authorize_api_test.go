@@ -225,6 +225,8 @@ func TestAuthorizeRejectsMalformedRedirectURIs(t *testing.T) {
 	for name, redirect := range map[string]string{
 		"userinfo":               "http://user:pass@127.0.0.1:8080/callback",
 		"fragment":               "http://127.0.0.1:8080/callback#frag",
+		"empty fragment":         "http://127.0.0.1:8080/callback#",
+		"empty query":            "http://127.0.0.1:8080/callback?",
 		"alternate host":         "http://localhost:8080/callback",
 		"wrong loopback host":    "http://127.0.0.2:8080/callback",
 		"private network host":   "http://192.168.1.1:8080/callback",
