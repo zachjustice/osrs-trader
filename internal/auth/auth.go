@@ -1,9 +1,9 @@
 // Package auth is the identity and credential foundation the account work
 // in plans/userlogin/ builds on: typed identity/error concepts and Argon2id
 // password hashing, purpose-scoped single-use Account-action credentials,
-// and -- from schema.md step 05 -- the device-authorization and Plugin
-// credential vocabulary (DeviceCode, UserCode, PluginRefreshToken,
-// PluginAccessToken; see device.go), with no CLI command, repository write
+// and the device-authorization, PKCE-code, and Plugin credential vocabulary
+// (DeviceCode, UserCode, AuthorizationCode, PluginRefreshToken,
+// PluginAccessToken; see device.go and authorization_code.go), with no CLI command, repository write
 // path, or HTTP surface of its own (those are built on top of this package
 // by the tickets that need them; see
 // plans/userlogin/contracts/schema.md steps 01, 04 and 05 and

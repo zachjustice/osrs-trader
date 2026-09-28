@@ -46,7 +46,8 @@ for domain terms.
   record and is the only way to reach a personal row, via `Journal.ForUser`
   (Account-scoped), or its deliberately unscoped `Journal.Accounts`,
   `Journal.Sessions`, `Journal.AccountActions`, `Journal.DeviceAuthorizations`,
-  and `Journal.PluginCredentials` identity/credential repositories.
+  `Journal.PluginAuthorizations`, and `Journal.PluginCredentials`
+  identity/credential repositories.
 - `internal/dbboundary` is the reflection guard behind the rule that a
   database handle never leaves its owning package; it has no production
   caller, only test-time assertions in `internal/journal` and `internal/store`.
@@ -63,11 +64,11 @@ be rebuilt by collection. `data/journal.db` is the operator record and must
 not be treated as disposable. It contains runs, suggestions, operator
 decisions, imported offer snapshots, overrides, append-only offer
 observations, linked-device provenance, the account identity, credential,
-security-event, bootstrap-state, device-authorization, Plugin-session,
-Plugin-refresh-token, and Plugin-access-token tables, and the four credential
-stores built on them: durable Browser sessions, single-use Account actions,
-device-authorization grants, and Plugin session families with rotating refresh
-and access credentials. The boundary is the database, not the table or the
+security-event, bootstrap-state, device-authorization, PKCE-authorization,
+Plugin-session, Plugin-refresh-token, and Plugin-access-token tables. The
+first PKCE exchange writes a Plugin session and an access-token digest, with
+no refresh credential. The v11 device-code and refresh tables remain as
+historical compatibility state. The boundary is the database, not the table or the
 aggregate: `internal/store`
 owns every query against `market.db`, `internal/journal` owns every query
 against `journal.db`, and no other package composes SQL against a database it
@@ -86,7 +87,7 @@ account and has no default, first-account, or global fallback, and exposes no
 connection pool of its own; no method on it takes an owner argument, so there
 is no unscoped query to write.
 
-Five aggregates have no owner to bind a repository to in advance, and are
+Six aggregates have no owner to bind a repository to in advance, and are
 reached through unscoped repositories rather than through a raw pool. The
 identity tables are the first -- an account list must be readable before an
 operator can name an owner, and the bootstrap write creates the very row a
@@ -96,9 +97,11 @@ exactly what a caller is trying to establish by presenting a credential, so
 there is none to scope by until the presented token names one
 (`Journal.Sessions`, `Journal.AccountActions`). Device-authorizations begin
 without an owner until Browser approval resolves the Account and linked device
-(`Journal.DeviceAuthorizations`); Plugin device and refresh credentials are
-the presented bearer that resolves their Account (`Journal.PluginCredentials`).
-All five repositories own personal-table SQL all the same, so their tables are
+(`Journal.DeviceAuthorizations`). PKCE authorization requests also begin
+without an owner until approval uses the authenticated Browser Principal
+(`Journal.PluginAuthorizations`). Plugin credentials are the presented bearer
+that resolves their Account (`Journal.PluginCredentials`).
+All six repositories own personal-table SQL all the same, so their tables are
 named in `internal/journal`'s consumer guard, which fails the moment any
 package outside it composes SQL against one.
 
@@ -150,8 +153,8 @@ closes in one ordered registry (`credentialFamilyRevokers` in
 redemption already opened, so partial revocation is not representable.
 Lifecycle code never names a family: it wraps the change it authorizes in
 `RevokingEveryCredential`, and the registry fans the revocation out. Browser
-sessions, Plugin refresh lineages and approved device authorizations are
-registered today. Every unrevoked
+sessions, Plugin refresh lineages, approved device authorizations, and approved
+PKCE codes are registered today. Every unrevoked
 Browser session and Plugin session for that Account is tombstoned, including
 the caller's; its refresh digests are retained and tombstoned with the Plugin
 session so a replay remains detectable through the family lifetime.
@@ -299,6 +302,47 @@ JSON 401/403 responses regardless of `Accept`. Pending Accounts may reach
 UI and document additionally require the current administrator role. The
 public `/login` shell and `/assets/*` contain no personal state, and no SPA
 catch-all exposes another build file or unclassified page.
+
+Issue #89 adds `GET /api/auth/authorize`, `PolicyPublic`, the loopback PKCE
+authorization entry point the RuneLite Plugin's external browser navigates to
+(`internal/tradelog/web/authorize_api.go`). It is the request half of
+Authorization Code + S256 PKCE for the fixed public client `flip-runelite`
+only: it strictly validates `response_type=code`, the exact client id, an
+S256 challenge and method, a non-blank `state`/`device_name`, an optional
+canonical scope subset, and an optional UUID `requested_device_id`, then
+persists the result as one unowned, 30-minute pending row through
+`journal.PluginAuthorizations.Create` (issue #103) -- no approval, device,
+session, or code. It never reads a Browser session at all, so an anonymous
+and a signed-in caller behave identically; deciding what a caller may do with
+the resulting request id is Browser preview (issue #90) and approval/denial
+(issue #91), neither of which exists yet. The redirect_uri parser is this
+route's own security boundary, not `Create`'s: it accepts only a literal
+`127.0.0.1` or `::1` host, a nonzero port, and the exact fixed `/callback`
+path, and rejects userinfo, a fragment, a query string, an opaque
+(no-authority) form, and any scheme other than plain loopback `http` --
+`Create` validates everything else (client id, challenge syntax, non-blank
+state/device name, canonical scope) on its own, so there is exactly one place
+that decides what a canonical request looks like. A duplicate of a known
+protocol parameter is rejected; an unrecognized parameter is ignored.
+
+Taking no credential makes this the first route where an unauthenticated
+caller causes a write, so two mechanisms together bound what that caller can
+cost the shared journal. A per-client-address budget (`limits.go`'s
+`authorizeStart`, keyed by `resolveClientAddr`'s nearest untrusted hop, so a
+reverse proxy's own address is never the key) caps admitted requests at ten
+per minute, and is taken after validation and before the only write, so a
+malformed request spends no budget because it stores no row. `Create` then
+discards, in the same transaction as each insert, every pending row that has
+passed `request_expires_at_ms` -- the exact complement of the window
+`readPluginAuthorization` admits, so nothing is removed while it could still
+be decided, and a pending row carries no owner, device, code, or decision to
+lose. The pending population is therefore bounded by the last thirty minutes
+of admitted traffic rather than by process uptime. Decided rows (`approved`,
+`consumed`, `denied`, `revoked`) are owned history and are deliberately left
+alone: their lifetime belongs to a retention policy shared with every other
+expiring table here -- dead `browser_sessions`, expired `account_actions`,
+spent plugin sessions and tokens -- which no single repository should answer
+for all of them.
 
 `VerifiedBrowserDeferred` and `Plugin` remain unconditionally denied,
 unchanged from T1: each is owned by a later slice (issue #32 for the

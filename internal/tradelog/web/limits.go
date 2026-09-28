@@ -45,33 +45,55 @@ var (
 		Rate: rate.Every(time.Minute / 10), Burst: 10,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
+	// authorizeStartLimiterConfig bounds issue #89's GET /api/auth/authorize,
+	// keyed by trusted client address. That route is unlike every other
+	// public one here: it needs no credential of any kind, and a valid
+	// request WRITES -- one unowned pending row per call. Without a budget,
+	// an anonymous caller alone decides how fast the shared journal grows.
+	//
+	// It is deliberately its own registry rather than a share of
+	// actionRedeem's: a redemption attempt and a request creation are
+	// different costs, and neither should be able to exhaust the other's
+	// budget. The schedule matches actionRedeem's for the same reason --
+	// a person retrying an authorization a few times is ordinary -- and
+	// together with the 30-minute expiry that PluginAuthorizations.Create
+	// now collects, it is what bounds the pending population: at most
+	// 10/minute per address can be admitted, and nothing admitted more
+	// than 30 minutes ago is still stored.
+	authorizeStartLimiterConfig = ratelimit.Config{
+		Rate: rate.Every(time.Minute / 10), Burst: 10,
+		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
+	}
 )
 
 // limiters is the independent registries a Server holds for its whole
 // lifetime: two for login (client address, keyed email hash -- "both must
 // admit the attempt"), one shared by authenticated Account/session
 // mutations (logout, targeted session revocation, profile and email-change
-// requests), and one for the public action-token redemptions.
+// requests), one for the public action-token redemptions, and one for the
+// public, credential-free authorization-request creation.
 //
 // The per-message send budgets an outgoing lifecycle mail must also pass
 // are deliberately NOT here: they belong to the delivery boundary that
 // owns what "a send attempt" means (internal/mail's Limiters, reached
 // through Server.mail).
 type limiters struct {
-	loginIP      *ratelimit.Registry
-	loginEmail   *ratelimit.Registry
-	accountMuts  *ratelimit.Registry
-	actionRedeem *ratelimit.Registry
-	emailHashKey []byte
+	loginIP        *ratelimit.Registry
+	loginEmail     *ratelimit.Registry
+	accountMuts    *ratelimit.Registry
+	actionRedeem   *ratelimit.Registry
+	authorizeStart *ratelimit.Registry
+	emailHashKey   []byte
 }
 
 func newLimiters(emailHashKey []byte) *limiters {
 	return &limiters{
-		loginIP:      ratelimit.NewRegistry(loginIPLimiterConfig),
-		loginEmail:   ratelimit.NewRegistry(loginEmailLimiterConfig),
-		accountMuts:  ratelimit.NewRegistry(accountLimiterConfig),
-		actionRedeem: ratelimit.NewRegistry(actionRedeemLimiterConfig),
-		emailHashKey: emailHashKey,
+		loginIP:        ratelimit.NewRegistry(loginIPLimiterConfig),
+		loginEmail:     ratelimit.NewRegistry(loginEmailLimiterConfig),
+		accountMuts:    ratelimit.NewRegistry(accountLimiterConfig),
+		actionRedeem:   ratelimit.NewRegistry(actionRedeemLimiterConfig),
+		authorizeStart: ratelimit.NewRegistry(authorizeStartLimiterConfig),
+		emailHashKey:   emailHashKey,
 	}
 }
 

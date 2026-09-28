@@ -1,0 +1,493 @@
+package journal
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
+)
+
+// PluginAuthorizations owns the request and authorization-code state for the
+// fixed public RuneLite client. A pending request has no owner. Approval
+// obtains the owner only from the authenticated Browser Principal.
+type PluginAuthorizations struct{ db *sql.DB }
+
+func (j *Journal) PluginAuthorizations() *PluginAuthorizations {
+	return &PluginAuthorizations{db: j.db}
+}
+
+const (
+	PluginClientID     = "flip-runelite"
+	PluginDefaultScope = "recommendations:read trades:read offers:write decisions:write"
+	pluginRequestTTL   = int64(30 * 60 * 1000)
+	pluginCodeTTL      = int64(2 * 60 * 1000)
+	pluginSessionTTL   = int64(12 * 60 * 60 * 1000)
+)
+
+var pluginScopes = []string{"recommendations:read", "trades:read", "offers:write", "decisions:write"}
+
+// CanonicalPluginScope validates a subset in the fixed protocol order. An
+// empty request uses all four scopes; exchange must present the exact saved
+// canonical string.
+func CanonicalPluginScope(scope string) (string, error) {
+	if scope == "" {
+		return PluginDefaultScope, nil
+	}
+	parts := strings.Split(scope, " ")
+	if len(parts) > len(pluginScopes) {
+		return "", ErrInvalidPluginAuthorization
+	}
+	last := -1
+	for _, part := range parts {
+		found := -1
+		for i, allowed := range pluginScopes {
+			if part == allowed {
+				found = i
+				break
+			}
+		}
+		if found <= last {
+			return "", ErrInvalidPluginAuthorization
+		}
+		last = found
+	}
+	return scope, nil
+}
+
+var (
+	ErrInvalidPluginAuthorization = errors.New("journal: invalid plugin authorization request")
+	ErrPluginAuthorizationClosed  = errors.New("journal: plugin authorization is unavailable")
+	ErrInvalidDeviceHint          = errors.New("journal: linked device is unavailable")
+	ErrInvalidPluginCode          = errors.New("journal: invalid plugin authorization code")
+)
+
+type PluginAuthorizationStatus string
+
+const (
+	PluginAuthorizationPending  PluginAuthorizationStatus = "pending"
+	PluginAuthorizationApproved PluginAuthorizationStatus = "approved"
+	PluginAuthorizationDenied   PluginAuthorizationStatus = "denied"
+	PluginAuthorizationConsumed PluginAuthorizationStatus = "consumed"
+	PluginAuthorizationRevoked  PluginAuthorizationStatus = "revoked"
+)
+
+// PluginAuthorization is the safe request projection. It contains no code,
+// verifier, token, or digest. State is retained for the exact redirect after
+// a Browser decision and must not be logged by callers.
+type PluginAuthorization struct {
+	RequestID          string
+	ClientID           string
+	RedirectURI        string
+	CodeChallenge      string
+	Scope              string
+	State              string
+	DeviceName         string
+	RequestedDeviceID  *string
+	UserID             auth.UserID
+	DeviceID           string
+	Status             PluginAuthorizationStatus
+	CreatedAtMs        int64
+	RequestExpiresAtMs int64
+	DecidedAtMs        *int64
+	CodeExpiresAtMs    *int64
+	ConsumedAtMs       *int64
+}
+
+type NewPluginAuthorization struct {
+	ClientID          string
+	RedirectURI       string
+	CodeChallenge     string
+	Scope             string
+	State             string
+	DeviceName        string
+	RequestedDeviceID *string
+	NowMs             int64
+}
+
+type ApprovePluginAuthorization struct {
+	RequestID string
+	Principal auth.Principal
+	NowMs     int64
+}
+
+type ApprovedPluginAuthorization struct {
+	PluginAuthorization
+	Code auth.AuthorizationCode
+}
+
+type DenyPluginAuthorization struct {
+	RequestID string
+	Principal auth.Principal
+	NowMs     int64
+}
+
+// pluginAuthorizationWriteHook is a package-local failure seam. It runs after
+// each intended write and never receives a plaintext credential.
+var pluginAuthorizationWriteHook = func(string) error { return nil }
+
+func pluginAuthorizationWritten(stage string) error { return pluginAuthorizationWriteHook(stage) }
+
+func validS256Challenge(challenge string) bool {
+	if len(challenge) != 43 {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(challenge)
+	return err == nil && len(raw) == sha256.Size && base64.RawURLEncoding.EncodeToString(raw) == challenge
+}
+
+func validPKCEVerifier(verifier string) bool {
+	if len(verifier) < 43 || len(verifier) > 128 {
+		return false
+	}
+	for _, c := range verifier {
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~') {
+			return false
+		}
+	}
+	return true
+}
+
+// Create persists an unowned request for exactly 30 minutes. The HTTP edge
+// validates the loopback URI and input syntax before calling this repository;
+// this method also refuses missing or noncanonical security bindings.
+//
+// Creating a request is also when this table collects its own garbage, in the
+// same transaction. A pending row that reached request_expires_at_ms without
+// a Browser decision is unreachable, not history: readPluginAuthorization
+// admits only `status = 'pending' AND request_expires_at_ms > now`, and a
+// pending row by construction carries no owner, device, code hash, or
+// decision (see the CHECK on the table). Deleting it here rather than
+// retaining it is what makes the pending population self-limiting -- bounded
+// by the requests admitted in the last 30 minutes -- which matters because
+// the authorization endpoint is public and takes no credential, so its
+// caller would otherwise choose how large this table gets. The deleted set is
+// exactly the complement of what Lookup and Approve will admit, so no row is
+// ever removed while it could still be decided.
+//
+// A DECIDED request is deliberately untouched. An approved, consumed, denied,
+// or revoked row is owned history, and how long it is kept is a retention
+// policy shared with every other expiring table in this journal (dead
+// browser_sessions, expired account_actions, spent plugin sessions and
+// tokens); this repository does not get to answer that question for all of
+// them on its own. `plugin_authorizations_expiry` is the index this delete
+// reads, and its first reader.
+func (p *PluginAuthorizations) Create(ctx context.Context, req NewPluginAuthorization) (PluginAuthorization, error) {
+	scope, err := CanonicalPluginScope(req.Scope)
+	if err != nil || req.ClientID != PluginClientID || req.RedirectURI == "" || !validS256Challenge(req.CodeChallenge) ||
+		req.State == "" || strings.TrimSpace(req.DeviceName) == "" || req.NowMs < 0 || req.NowMs > math.MaxInt64-pluginRequestTTL {
+		return PluginAuthorization{}, ErrInvalidPluginAuthorization
+	}
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return PluginAuthorization{}, fmt.Errorf("journal: generate plugin authorization request id: %w", err)
+	}
+	a := PluginAuthorization{
+		RequestID: id.String(), ClientID: req.ClientID, RedirectURI: req.RedirectURI,
+		CodeChallenge: req.CodeChallenge, Scope: scope, State: req.State,
+		DeviceName: req.DeviceName, RequestedDeviceID: req.RequestedDeviceID,
+		Status: PluginAuthorizationPending, CreatedAtMs: req.NowMs, RequestExpiresAtMs: req.NowMs + pluginRequestTTL,
+	}
+	err = withImmediateTx(ctx, p.db, func(ctx context.Context, conn *sql.Conn) error {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM plugin_authorizations
+			WHERE status = 'pending' AND request_expires_at_ms <= ?`, req.NowMs); err != nil {
+			return fmt.Errorf("journal: discard expired plugin authorization requests: %w", err)
+		}
+		if err := pluginAuthorizationWritten("expiry"); err != nil {
+			return err
+		}
+		_, err := conn.ExecContext(ctx, `INSERT INTO plugin_authorizations
+			(request_id, client_id, redirect_uri, code_challenge, scope, state, device_name, requested_device_id,
+			 user_id, device_id, status, created_at_ms, request_expires_at_ms, decided_at_ms, code_hash, code_expires_at_ms, consumed_at_ms)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'pending', ?, ?, NULL, NULL, NULL, NULL)`,
+			a.RequestID, a.ClientID, a.RedirectURI, a.CodeChallenge, a.Scope, a.State,
+			a.DeviceName, a.RequestedDeviceID, a.CreatedAtMs, a.RequestExpiresAtMs)
+		if err != nil {
+			return fmt.Errorf("journal: create plugin authorization: %w", err)
+		}
+		return pluginAuthorizationWritten("request")
+	})
+	if err != nil {
+		return PluginAuthorization{}, err
+	}
+	return a, nil
+}
+
+// Lookup is a read-only preview. It reveals only a pending, unexpired
+// request; it never attaches an Account or resolves a device hint.
+func (p *PluginAuthorizations) Lookup(ctx context.Context, requestID string, nowMs int64) (PluginAuthorization, error) {
+	if nowMs < 0 {
+		return PluginAuthorization{}, ErrPluginAuthorizationClosed
+	}
+	a, err := readPluginAuthorization(ctx, p.db, requestID, nowMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PluginAuthorization{}, ErrPluginAuthorizationClosed
+	}
+	return a, err
+}
+
+type pluginAuthorizationQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func readPluginAuthorization(ctx context.Context, q pluginAuthorizationQuerier, requestID string, nowMs int64) (PluginAuthorization, error) {
+	var a PluginAuthorization
+	var hint, userID, deviceID sql.NullString
+	var status string
+	err := q.QueryRowContext(ctx, `SELECT request_id, client_id, redirect_uri, code_challenge, scope, state,
+		device_name, requested_device_id, user_id, device_id, status, created_at_ms, request_expires_at_ms
+		FROM plugin_authorizations WHERE request_id = ? AND status = 'pending' AND request_expires_at_ms > ?`,
+		requestID, nowMs).Scan(&a.RequestID, &a.ClientID, &a.RedirectURI, &a.CodeChallenge, &a.Scope,
+		&a.State, &a.DeviceName, &hint, &userID, &deviceID, &status, &a.CreatedAtMs, &a.RequestExpiresAtMs)
+	if err != nil {
+		return PluginAuthorization{}, err
+	}
+	a.Status = PluginAuthorizationStatus(status)
+	if hint.Valid {
+		a.RequestedDeviceID = &hint.String
+	}
+	if userID.Valid {
+		a.UserID = auth.UserID(userID.String)
+	}
+	if deviceID.Valid {
+		a.DeviceID = deviceID.String
+	}
+	return a, nil
+}
+
+// Approve checks the currently verified Account in the same transaction as
+// device creation/restoration and code issuance. A foreign or unknown hint
+// has the same result and changes no row.
+func (p *PluginAuthorizations) Approve(ctx context.Context, req ApprovePluginAuthorization) (ApprovedPluginAuthorization, error) {
+	if req.Principal.UserID == "" || req.NowMs < 0 || req.NowMs > math.MaxInt64-pluginCodeTTL {
+		return ApprovedPluginAuthorization{}, ErrPluginAuthorizationClosed
+	}
+	code, err := auth.NewAuthorizationCode()
+	if err != nil {
+		return ApprovedPluginAuthorization{}, err
+	}
+	var approved ApprovedPluginAuthorization
+	err = withImmediateTx(ctx, p.db, func(ctx context.Context, conn *sql.Conn) error {
+		a, err := readPluginAuthorization(ctx, conn, req.RequestID, req.NowMs)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrPluginAuthorizationClosed
+		}
+		if err != nil {
+			return fmt.Errorf("journal: read plugin authorization: %w", err)
+		}
+		var eligible int
+		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM users
+			WHERE user_id = ? AND status = 'active' AND email_verified_at_ms IS NOT NULL`, string(req.Principal.UserID)).Scan(&eligible); err != nil {
+			return fmt.Errorf("journal: check plugin approval account: %w", err)
+		}
+		if eligible != 1 {
+			return ErrPluginAuthorizationClosed
+		}
+		if a.RequestedDeviceID != nil {
+			var deviceID string
+			err := conn.QueryRowContext(ctx, `SELECT device_id FROM plugin_devices WHERE user_id = ? AND device_id = ?`,
+				string(req.Principal.UserID), *a.RequestedDeviceID).Scan(&deviceID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrInvalidDeviceHint
+			}
+			if err != nil {
+				return fmt.Errorf("journal: resolve plugin device hint: %w", err)
+			}
+			a.DeviceID = deviceID
+			// Clearing the device tombstone must not make an earlier approved
+			// code redeemable again. Close those codes before restoring it.
+			if _, err := conn.ExecContext(ctx, `UPDATE plugin_authorizations SET status = 'revoked'
+				WHERE user_id = ? AND device_id = ? AND status = 'approved'`,
+				string(req.Principal.UserID), deviceID); err != nil {
+				return fmt.Errorf("journal: close earlier plugin authorization codes: %w", err)
+			}
+			if err := pluginAuthorizationWritten("old_codes"); err != nil {
+				return err
+			}
+			if _, err := conn.ExecContext(ctx, `UPDATE plugin_devices SET revoked_at_ms = NULL WHERE user_id = ? AND device_id = ?`,
+				string(req.Principal.UserID), deviceID); err != nil {
+				return fmt.Errorf("journal: restore linked device: %w", err)
+			}
+			if err := pluginAuthorizationWritten("device"); err != nil {
+				return err
+			}
+			// A device tombstone alone may have made an old session inert.
+			// Restoring the device must never revive that session, even if the
+			// original revocation path did not tombstone it explicitly.
+			if _, err := conn.ExecContext(ctx, `UPDATE plugin_sessions
+				SET revoked_at_ms = ?, revoke_reason = 'device_reauthorized'
+				WHERE user_id = ? AND device_id = ? AND revoked_at_ms IS NULL`,
+				req.NowMs, string(req.Principal.UserID), deviceID); err != nil {
+				return fmt.Errorf("journal: close earlier plugin sessions: %w", err)
+			}
+			if err := pluginAuthorizationWritten("old_sessions"); err != nil {
+				return err
+			}
+			if _, err := conn.ExecContext(ctx, `UPDATE plugin_refresh_tokens
+				SET revoked_at_ms = COALESCE(revoked_at_ms, ?)
+				WHERE user_id = ? AND session_id IN
+					(SELECT session_id FROM plugin_sessions WHERE user_id = ? AND device_id = ?)`,
+				req.NowMs, string(req.Principal.UserID), string(req.Principal.UserID), deviceID); err != nil {
+				return fmt.Errorf("journal: close earlier plugin refresh credentials: %w", err)
+			}
+			if err := pluginAuthorizationWritten("old_refresh"); err != nil {
+				return err
+			}
+		} else {
+			id, err := uuid.NewRandom()
+			if err != nil {
+				return fmt.Errorf("journal: generate linked device id: %w", err)
+			}
+			a.DeviceID = id.String()
+			if _, err := conn.ExecContext(ctx, `INSERT INTO plugin_devices (device_id, user_id, name, created_at_ms)
+				VALUES (?, ?, ?, ?)`, a.DeviceID, string(req.Principal.UserID), a.DeviceName, req.NowMs); err != nil {
+				return fmt.Errorf("journal: create linked device: %w", err)
+			}
+			if err := pluginAuthorizationWritten("device"); err != nil {
+				return err
+			}
+		}
+		a.UserID = req.Principal.UserID
+		a.Status = PluginAuthorizationApproved
+		a.DecidedAtMs = &req.NowMs
+		expires := req.NowMs + pluginCodeTTL
+		a.CodeExpiresAtMs = &expires
+		result, err := conn.ExecContext(ctx, `UPDATE plugin_authorizations
+			SET user_id = ?, device_id = ?, status = 'approved', decided_at_ms = ?, code_hash = ?, code_expires_at_ms = ?
+			WHERE request_id = ? AND status = 'pending' AND request_expires_at_ms > ?`,
+			string(a.UserID), a.DeviceID, req.NowMs, code.Hash(), expires, req.RequestID, req.NowMs)
+		if err != nil {
+			return fmt.Errorf("journal: approve plugin authorization: %w", err)
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return ErrPluginAuthorizationClosed
+		}
+		if err := pluginAuthorizationWritten("approval"); err != nil {
+			return err
+		}
+		approved = ApprovedPluginAuthorization{PluginAuthorization: a, Code: code}
+		return nil
+	})
+	if err != nil {
+		return ApprovedPluginAuthorization{}, err
+	}
+	return approved, nil
+}
+
+func (p *PluginAuthorizations) Deny(ctx context.Context, req DenyPluginAuthorization) error {
+	if req.Principal.UserID == "" || req.NowMs < 0 {
+		return ErrPluginAuthorizationClosed
+	}
+	return withImmediateTx(ctx, p.db, func(ctx context.Context, conn *sql.Conn) error {
+		result, err := conn.ExecContext(ctx, `UPDATE plugin_authorizations SET status = 'denied', decided_at_ms = ?
+			WHERE request_id = ? AND status = 'pending' AND request_expires_at_ms > ?`, req.NowMs, req.RequestID, req.NowMs)
+		if err != nil {
+			return fmt.Errorf("journal: deny plugin authorization: %w", err)
+		}
+		n, err := result.RowsAffected()
+		if err != nil || n != 1 {
+			return ErrPluginAuthorizationClosed
+		}
+		return pluginAuthorizationWritten("denial")
+	})
+}
+
+// RedeemPluginCode is the exact saved binding the token endpoint submits.
+// The verifier is never persisted and must be supplied by the Plugin.
+type RedeemPluginCode struct {
+	Code         string
+	ClientID     string
+	RedirectURI  string
+	Scope        string
+	CodeVerifier string
+	NowMs        int64
+}
+
+// ExchangeCode consumes one live authorization code and creates a session
+// with one access digest. No refresh credential is created in this flow.
+func (p *PluginCredentials) ExchangeCode(ctx context.Context, req RedeemPluginCode) (IssuedPluginSession, error) {
+	code, err := auth.ParseAuthorizationCode(req.Code)
+	if err != nil || req.ClientID != PluginClientID || req.RedirectURI == "" || !validPKCEVerifier(req.CodeVerifier) ||
+		req.NowMs < 0 || req.NowMs > math.MaxInt64-pluginSessionTTL {
+		return IssuedPluginSession{}, ErrInvalidPluginCode
+	}
+	if canonical, err := CanonicalPluginScope(req.Scope); err != nil || canonical != req.Scope {
+		return IssuedPluginSession{}, ErrInvalidPluginCode
+	}
+	challengeBytes := sha256.Sum256([]byte(req.CodeVerifier))
+	challenge := base64.RawURLEncoding.EncodeToString(challengeBytes[:])
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return IssuedPluginSession{}, fmt.Errorf("journal: generate plugin session id: %w", err)
+	}
+	access, err := auth.NewPluginAccessToken()
+	if err != nil {
+		return IssuedPluginSession{}, err
+	}
+	var issued IssuedPluginSession
+	err = withImmediateTx(ctx, p.db, func(ctx context.Context, conn *sql.Conn) error {
+		var userID, deviceID, scope string
+		err := conn.QueryRowContext(ctx, `UPDATE plugin_authorizations
+			SET status = 'consumed', consumed_at_ms = ?
+			WHERE code_hash = ? AND client_id = ? AND redirect_uri = ? AND scope = ? AND code_challenge = ?
+			  AND status = 'approved' AND code_expires_at_ms > ?
+			  AND EXISTS (SELECT 1 FROM users u JOIN plugin_devices d ON d.user_id = u.user_id
+				WHERE u.user_id = plugin_authorizations.user_id AND d.device_id = plugin_authorizations.device_id
+				AND u.status = 'active' AND u.email_verified_at_ms IS NOT NULL AND d.revoked_at_ms IS NULL)
+			RETURNING user_id, device_id, scope`,
+			req.NowMs, code.Hash(), req.ClientID, req.RedirectURI, req.Scope, challenge, req.NowMs,
+		).Scan(&userID, &deviceID, &scope)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrInvalidPluginCode
+		}
+		if err != nil {
+			return fmt.Errorf("journal: consume plugin authorization code: %w", err)
+		}
+		if err := pluginAuthorizationWritten("consumption"); err != nil {
+			return err
+		}
+		issued.Session = PluginSession{ID: id.String(), UserID: auth.UserID(userID), DeviceID: deviceID,
+			Scope: scope, CreatedAtMs: req.NowMs, ExpiresAtMs: req.NowMs + pluginSessionTTL}
+		issued.AccessToken = access
+		if _, err := conn.ExecContext(ctx, `INSERT INTO plugin_sessions
+			(session_id, user_id, device_id, scope, created_at_ms, last_seen_at_ms, expires_at_ms, revoked_at_ms, revoke_reason)
+			VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, NULL)`, issued.Session.ID, userID, deviceID, scope,
+			req.NowMs, issued.Session.ExpiresAtMs); err != nil {
+			return fmt.Errorf("journal: create PKCE plugin session: %w", err)
+		}
+		if err := pluginAuthorizationWritten("session"); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO plugin_access_tokens
+			(token_hash, user_id, session_id, created_at_ms, expires_at_ms, library_data_json)
+			VALUES (?, ?, ?, ?, ?, '{}')`, string(access.Hash()), userID, issued.Session.ID, req.NowMs, issued.Session.ExpiresAtMs); err != nil {
+			return fmt.Errorf("journal: create PKCE plugin access digest: %w", err)
+		}
+		return pluginAuthorizationWritten("access")
+	})
+	if err != nil {
+		return IssuedPluginSession{}, err
+	}
+	return issued, nil
+}
+
+// pluginAuthorizationFamily closes approved but unredeemed PKCE codes when
+// Account credentials change. A pending request has no owner to revoke.
+type pluginAuthorizationFamily struct{}
+
+func (pluginAuthorizationFamily) family() CredentialFamily { return FamilyPluginAuthorization }
+
+func (pluginAuthorizationFamily) revokeAll(ctx context.Context, conn *sql.Conn, userID auth.UserID, _ int64) error {
+	if _, err := conn.ExecContext(ctx, `UPDATE plugin_authorizations SET status = 'revoked'
+		WHERE user_id = ? AND status = 'approved'`, string(userID)); err != nil {
+		return fmt.Errorf("journal: revoke plugin authorization codes: %w", err)
+	}
+	return nil
+}

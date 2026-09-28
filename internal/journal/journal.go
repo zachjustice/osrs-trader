@@ -38,13 +38,14 @@
 // notified-fill, and override SQL lives here behind Offers and Overrides, and
 // no other package holds a *sql.DB over this file; internal/tradelog/flipcopilot
 // parses the Flip Copilot plugin's own files and hands the resulting records to
-// these repositories. Five deliberately unscoped repositories are the
+// these repositories. Six deliberately unscoped repositories are the
 // exception: Accounts reaches identity data before an Account can be named;
 // Sessions and AccountActions resolve a presented credential to the Account it
-// names; DeviceAuthorizations begins without an Account until Browser approval
-// resolves one; and PluginCredentials resolves the Account from a presented
-// device or refresh credential. They are exposed only as Journal.Accounts,
-// Journal.Sessions, Journal.AccountActions, Journal.DeviceAuthorizations, and
+// names; DeviceAuthorizations and PluginAuthorizations begin without an
+// Account until Browser approval resolves one; and PluginCredentials resolves
+// the Account from a presented credential. They are exposed only as
+// Journal.Accounts, Journal.Sessions, Journal.AccountActions,
+// Journal.DeviceAuthorizations, Journal.PluginAuthorizations, and
 // Journal.PluginCredentials, respectively; each owns its SQL and this package
 // exposes no connection pool at all.
 //
@@ -82,10 +83,10 @@
 // *meaning* changed across a rewrite are never blended with newer ones.
 //
 // plugin_devices is the real parent every `device_id` provenance column points
-// at, and now also binds an approved device authorization to the Plugin
-// session it opens. DeviceAuthorizations resolves the Account/device pair
-// during Browser approval; PluginCredentials consumes that approved grant and
-// creates the session and its rotating credential family atomically. Local CLI
+// at. PluginAuthorizations binds a Browser-approved PKCE request to one
+// Account and Linked device; PluginCredentials consumes its code and creates
+// a Plugin session with one access-token digest atomically. The v11 device
+// grant and refresh-token paths remain historical compatibility code. Local CLI
 // and imported rows have NULL device provenance, which is the honest value —
 // they came from the operator's own filesystem, not from a Linked device.
 //
@@ -193,7 +194,9 @@ const DefaultJournalPath = "data/journal.db"
 // (with its rotating refresh and access credentials) an approved grant is
 // exchanged for. Issue #87's whole scope. Additive in the same way v9 and
 // v10 were -- four new tables, nothing existing reinterpreted.
-const SchemaVersion = 11
+// v12 adds plugin_authorizations for the loopback S256 PKCE flow. The v11
+// device grants remain historical rows; no migration reinterprets them.
+const SchemaVersion = 12
 
 // firstOwnedSchemaVersion is the lowest stored user_version that already
 // carries the Account-owned personal schema (v8, see SchemaVersion's doc
@@ -703,6 +706,40 @@ CREATE INDEX IF NOT EXISTS plugin_access_tokens_expiry
     ON plugin_access_tokens (expires_at_ms);
 `
 
+// pluginAuthorizationSchema is additive to v11. A request has no owner until
+// an authenticated Browser Principal decides it. Only digests of the
+// authorization code and subsequent access token reach this database.
+const pluginAuthorizationSchema = `
+CREATE TABLE IF NOT EXISTS plugin_authorizations (
+    request_id           TEXT NOT NULL PRIMARY KEY,
+    client_id            TEXT NOT NULL CHECK (client_id = 'flip-runelite'),
+    redirect_uri         TEXT NOT NULL,
+    code_challenge       TEXT NOT NULL,
+    scope                TEXT NOT NULL,
+    state                TEXT NOT NULL,
+    device_name          TEXT NOT NULL,
+    requested_device_id  TEXT,
+    user_id              TEXT REFERENCES users(user_id) ON DELETE CASCADE,
+    device_id            TEXT,
+    status               TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'denied', 'consumed', 'revoked')),
+    created_at_ms        INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    request_expires_at_ms INTEGER NOT NULL CHECK (request_expires_at_ms > created_at_ms),
+    decided_at_ms        INTEGER CHECK (decided_at_ms IS NULL OR decided_at_ms >= created_at_ms),
+    code_hash            TEXT UNIQUE,
+    code_expires_at_ms   INTEGER CHECK (code_expires_at_ms IS NULL OR code_expires_at_ms > decided_at_ms),
+    consumed_at_ms       INTEGER CHECK (consumed_at_ms IS NULL OR consumed_at_ms >= decided_at_ms),
+    CHECK ((user_id IS NULL) = (device_id IS NULL)),
+    CHECK ((status = 'pending' AND user_id IS NULL AND decided_at_ms IS NULL AND code_hash IS NULL AND code_expires_at_ms IS NULL AND consumed_at_ms IS NULL)
+        OR (status = 'denied' AND user_id IS NULL AND decided_at_ms IS NOT NULL AND code_hash IS NULL AND code_expires_at_ms IS NULL AND consumed_at_ms IS NULL)
+        OR (status = 'approved' AND user_id IS NOT NULL AND decided_at_ms IS NOT NULL AND code_hash IS NOT NULL AND code_expires_at_ms IS NOT NULL AND consumed_at_ms IS NULL)
+        OR (status = 'consumed' AND user_id IS NOT NULL AND decided_at_ms IS NOT NULL AND code_hash IS NOT NULL AND code_expires_at_ms IS NOT NULL AND consumed_at_ms IS NOT NULL)
+        OR (status = 'revoked' AND user_id IS NOT NULL AND decided_at_ms IS NOT NULL AND code_hash IS NOT NULL AND code_expires_at_ms IS NOT NULL AND consumed_at_ms IS NULL)),
+    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
+);
+CREATE INDEX IF NOT EXISTS plugin_authorizations_expiry ON plugin_authorizations (request_expires_at_ms);
+CREATE INDEX IF NOT EXISTS plugin_authorizations_user_status ON plugin_authorizations (user_id, status);
+`
+
 // legacyPersonalTables are the proof-of-concept personal tables whose
 // presence in a database stamped below SchemaVersion proves it holds
 // unowned operator records. They are named here rather than inferred from
@@ -958,6 +995,9 @@ func (j *Journal) migrate() error {
 	}
 	if _, err := conn.ExecContext(ctx, deviceSchema); err != nil {
 		return fmt.Errorf("journal: apply device schema: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, pluginAuthorizationSchema); err != nil {
+		return fmt.Errorf("journal: apply plugin authorization schema: %w", err)
 	}
 	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
 		return fmt.Errorf("journal: set user_version: %w", err)

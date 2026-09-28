@@ -8,6 +8,113 @@
     },
     "basePath": "/",
     "paths": {
+        "/api/auth/authorize": {
+            "get": {
+                "description": "Public. Validates a fixed-client Authorization Code + S256 PKCE request from the RuneLite Plugin's external-browser navigation and persists it as one unowned, 30-minute pending request. Creates no Account link, device, session, or code -- this is the request half of the flow only. redirect_uri must be an exact numeric 127.0.0.1 or [::1] loopback URI with a nonzero port and the fixed /callback path; code_challenge_method must be S256. Valid requests are limited per client address; an expired pending request is discarded rather than retained. Every response is Cache-Control: no-store.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "auth"
+                ],
+                "summary": "Begin a loopback PKCE Plugin authorization",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "must be the literal value code",
+                        "name": "response_type",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "must be the fixed public client id flip-runelite",
+                        "name": "client_id",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "exact numeric loopback URI with the fixed callback path",
+                        "name": "redirect_uri",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "S256 challenge, base64url(SHA-256(verifier))",
+                        "name": "code_challenge",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "must be the literal value S256",
+                        "name": "code_challenge_method",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "opaque caller-chosen value, echoed unmodified at approval",
+                        "name": "state",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "canonical space-delimited subset; omitted means every fixed scope",
+                        "name": "scope",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "untrusted installation label, shown at preview/approval only",
+                        "name": "device_name",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "untrusted same-Account reauthorization hint, a canonical UUID",
+                        "name": "requested_device_id",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.authorizeResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
         "/api/auth/csrf": {
             "get": {
                 "description": "Public. Accepts no query or body. Returns a CSRF token and sets a separately named, secure CSRF cookie. Does not create a browser session or reveal account state.",
@@ -2287,6 +2394,17 @@
                 },
                 "tax": {
                     "type": "integer"
+                }
+            }
+        },
+        "web.authorizeResponse": {
+            "type": "object",
+            "properties": {
+                "expires_at_ms": {
+                    "type": "integer"
+                },
+                "request_id": {
+                    "type": "string"
                 }
             }
         },
