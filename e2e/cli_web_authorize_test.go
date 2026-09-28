@@ -8,10 +8,14 @@ package e2e
 // forwarded-header guards apply to this route exactly as to every other
 // one, that the created request is durable across a process restart, and
 // that an anonymous caller and a signed-in Browser caller are treated
-// identically because this route never consults a session at all.
+// identically because this route never consults a session at all. It is also
+// where the endpoint's growth bound is visible as an operator would see it:
+// a real client exhausting its per-address budget, and a real journal file
+// that does not keep the requests nobody decided.
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
@@ -315,5 +319,84 @@ func TestWebAuthorizeRequestsSurviveARestart(t *testing.T) {
 	}
 	if n := countPluginAuthorizations(t, w); n != 2 {
 		t.Errorf("plugin_authorizations rows = %d, want 2 (pre- and post-restart)", n)
+	}
+}
+
+// TestWebAuthorizeRefusesAndPersistsNothingPastItsBudget pins the one thing
+// that keeps a credential-free write endpoint from letting an anonymous
+// caller choose how large the operator's journal gets. Every request here
+// arrives from the same loopback address, which is the key the budget uses,
+// so the eleventh is refused and -- the part that matters -- the table stops
+// growing at the budget rather than at the number of calls made.
+func TestWebAuthorizeRefusesAndPersistsNothingPastItsBudget(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	proc := w.StartWeb(t, nil)
+
+	// The compiled server's budget is 10 per minute with burst 10
+	// (internal/tradelog/web's authorizeStartLimiterConfig). e2e cannot
+	// import that constant, so it is spelled here; the unit suite is what
+	// pins the two together.
+	const burst = 10
+	var status int
+	var body string
+	for i := 0; i < burst+1; i++ {
+		status, body = authorizeAt(t, proc.Client, proc.BaseURL,
+			authorizeQuery(fmt.Sprintf("http://127.0.0.1:%d/callback", 40000+i)))
+		if i < burst && status != http.StatusOK {
+			t.Fatalf("request %d = %d, want 200 within the budget: %s", i+1, status, body)
+		}
+	}
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("request %d = %d, want 429: %s", burst+1, status, body)
+	}
+	if !contains(body, `"code":"rate_limited"`) {
+		t.Errorf("body does not carry rate_limited: %s", body)
+	}
+	if n := countPluginAuthorizations(t, w); n != burst {
+		t.Errorf("plugin_authorizations rows = %d, want %d: a refused request must persist nothing", n, burst)
+	}
+}
+
+// TestWebAuthorizeDiscardsExpiredRequestsAcrossARestart is the counterpart to
+// TestWebAuthorizeRequestsSurviveARestart: a pending request outlives the
+// process, but not its own 30-minute expiry. Restarting under a clock past
+// that expiry and asking for one more authorization leaves only the new
+// request, so the stored population tracks recent traffic rather than every
+// request the deployment has ever served.
+func TestWebAuthorizeDiscardsExpiredRequestsAcrossARestart(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	proc := w.StartWeb(t, nil)
+
+	status, body := authorizeAt(t, proc.Client, proc.BaseURL, authorizeQuery("http://127.0.0.1:33333/callback"))
+	if status != http.StatusOK {
+		t.Fatalf("GET /api/auth/authorize = %d, want 200: %s", status, body)
+	}
+	var expired authorizeSuccessBody
+	if err := json.Unmarshal([]byte(body), &expired); err != nil {
+		t.Fatal(err)
+	}
+	if row := readPendingAuthorization(t, w, expired.RequestID); row.RequestExpiresAtMs != 30*60*1000 {
+		t.Fatalf("request_expires_at_ms = %d, want the 30-minute TTL under FLIP_NOW=0", row.RequestExpiresAtMs)
+	}
+
+	// One hour on the frozen clock: well past the request's 30-minute expiry.
+	proc.Stop()
+	proc = w.StartWeb(t, map[string]string{"FLIP_NOW": "3600"})
+
+	status, body = authorizeAt(t, proc.Client, proc.BaseURL, authorizeQuery("http://127.0.0.1:44444/callback"))
+	if status != http.StatusOK {
+		t.Fatalf("post-restart GET /api/auth/authorize = %d, want 200: %s", status, body)
+	}
+	var fresh authorizeSuccessBody
+	if err := json.Unmarshal([]byte(body), &fresh); err != nil {
+		t.Fatal(err)
+	}
+	if row := readPendingAuthorization(t, w, fresh.RequestID); row.Status != "pending" {
+		t.Errorf("post-restart request status = %q, want pending", row.Status)
+	}
+	if n := countPluginAuthorizations(t, w); n != 1 {
+		t.Errorf("plugin_authorizations rows = %d, want 1: the expired request must be gone, the new one kept", n)
 	}
 }

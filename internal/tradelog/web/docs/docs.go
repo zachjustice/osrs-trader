@@ -17,7 +17,7 @@ const docTemplate = `{
     "paths": {
         "/api/auth/authorize": {
             "get": {
-                "description": "Public. Validates a fixed-client Authorization Code + S256 PKCE request from the RuneLite Plugin's external-browser navigation and persists it as one unowned, 30-minute pending request. Creates no Account link, device, session, or code -- this is the request half of the flow only. redirect_uri must be an exact numeric 127.0.0.1 or [::1] loopback URI with a nonzero port and the fixed /callback path; code_challenge_method must be S256. Every response is Cache-Control: no-store.",
+                "description": "Public. Validates a fixed-client Authorization Code + S256 PKCE request from the RuneLite Plugin's external-browser navigation and persists it as one unowned, 30-minute pending request. Creates no Account link, device, session, or code -- this is the request half of the flow only. redirect_uri must be an exact numeric 127.0.0.1 or [::1] loopback URI with a nonzero port and the fixed /callback path; code_challenge_method must be S256. Valid requests are limited per client address; an expired pending request is discarded rather than retained. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
@@ -95,8 +95,20 @@ const docTemplate = `{
                             "$ref": "#/definitions/web.authorizeResponse"
                         }
                     },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
                     "422": {
                         "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }

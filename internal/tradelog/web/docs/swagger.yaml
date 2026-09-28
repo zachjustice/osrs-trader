@@ -623,8 +623,9 @@ paths:
         it as one unowned, 30-minute pending request. Creates no Account link, device,
         session, or code -- this is the request half of the flow only. redirect_uri
         must be an exact numeric 127.0.0.1 or [::1] loopback URI with a nonzero port
-        and the fixed /callback path; code_challenge_method must be S256. Every response
-        is Cache-Control: no-store.'
+        and the fixed /callback path; code_challenge_method must be S256. Valid requests
+        are limited per client address; an expired pending request is discarded rather
+        than retained. Every response is Cache-Control: no-store.'
       parameters:
       - description: must be the literal value code
         in: query
@@ -676,8 +677,16 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/web.authorizeResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/web.errorBody'
         "422":
           description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "429":
+          description: Too Many Requests
           schema:
             $ref: '#/definitions/web.errorBody'
         "500":

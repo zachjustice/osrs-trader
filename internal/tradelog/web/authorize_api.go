@@ -28,12 +28,28 @@ package web
 // challenge syntax, non-blank state/device_name, canonical scope -- is left
 // to it rather than re-implemented here, so there is exactly one place that
 // decides what a canonical PKCE request looks like.
+//
+// Taking no credential is what makes this the one route where abuse limiting
+// is not optional. Every other public endpoint either writes nothing
+// (`GET /api/auth/csrf`), consumes a credential whose own entropy is the real
+// defense (the action-token redemptions), or spends a mail budget before it
+// creates anything (`POST /api/auth/register`). Here a caller who presents
+// nothing at all causes an INSERT, so a per-client-address budget
+// (limits.go's authorizeStart) decides how fast the shared journal can be
+// made to grow, and PluginAuthorizations.Create discards pending rows that
+// have passed their expiry rather than accumulating them. Between the two,
+// the pending population is bounded by what was admitted in the last 30
+// minutes instead of by how long the process has been running. Neither
+// mechanism is a substitute for the other: the limiter alone still grows
+// without bound over time, and the expiry alone still lets one caller decide
+// the bound.
 import (
 	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -71,7 +87,7 @@ type authorizeResponse struct {
 const authorizeInvalidRequestDetail = "The authorization request is invalid."
 
 // @Summary      Begin a loopback PKCE Plugin authorization
-// @Description  Public. Validates a fixed-client Authorization Code + S256 PKCE request from the RuneLite Plugin's external-browser navigation and persists it as one unowned, 30-minute pending request. Creates no Account link, device, session, or code -- this is the request half of the flow only. redirect_uri must be an exact numeric 127.0.0.1 or [::1] loopback URI with a nonzero port and the fixed /callback path; code_challenge_method must be S256. Every response is Cache-Control: no-store.
+// @Description  Public. Validates a fixed-client Authorization Code + S256 PKCE request from the RuneLite Plugin's external-browser navigation and persists it as one unowned, 30-minute pending request. Creates no Account link, device, session, or code -- this is the request half of the flow only. redirect_uri must be an exact numeric 127.0.0.1 or [::1] loopback URI with a nonzero port and the fixed /callback path; code_challenge_method must be S256. Valid requests are limited per client address; an expired pending request is discarded rather than retained. Every response is Cache-Control: no-store.
 // @Tags         auth
 // @Produce      json
 // @Param        response_type          query  string  true   "must be the literal value code"
@@ -84,7 +100,9 @@ const authorizeInvalidRequestDetail = "The authorization request is invalid."
 // @Param        device_name            query  string  true   "untrusted installation label, shown at preview/approval only"
 // @Param        requested_device_id    query  string  false  "untrusted same-Account reauthorization hint, a canonical UUID"
 // @Success      200  {object}  authorizeResponse
+// @Failure      400  {object}  errorBody
 // @Failure      422  {object}  errorBody
+// @Failure      429  {object}  errorBody
 // @Failure      500  {object}  errorBody
 // @Router       /api/auth/authorize [get]
 func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
@@ -128,6 +146,24 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		hint = &canonical
+	}
+
+	// The budget goes here: after every check above, which is pure and cheap
+	// and writes nothing, and before the only call in this handler that
+	// persists anything. A malformed request costs the caller no budget
+	// because it costs the journal no row (registration_api.go orders its
+	// own send budget against validation for the same reason); a VALID
+	// request is exactly the thing that has to be bounded, since this route
+	// takes no credential and its row is created for anyone who asks.
+	clientAddr, ok := s.security.resolveClientAddr(r.RemoteAddr, r.Header.Get("X-Forwarded-For"))
+	if !ok {
+		writeErrorCode(w, http.StatusBadRequest, "invalid_forwarding",
+			"Request forwarding information is malformed.")
+		return
+	}
+	if res := s.limits.authorizeStart.Take(clientAddr.String(), time.Now()); !res.Allowed {
+		writeRetryAfter(w, res.RetryAfter)
+		return
 	}
 
 	j, err := s.rawJournal()

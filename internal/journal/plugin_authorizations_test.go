@@ -22,16 +22,121 @@ func testChallenge() string {
 
 func testPluginRequest(t *testing.T, j *Journal, hint *string) PluginAuthorization {
 	t.Helper()
+	return testPluginRequestAt(t, j, hint, 1_000)
+}
+
+func testPluginRequestAt(t *testing.T, j *Journal, hint *string, nowMs int64) PluginAuthorization {
+	t.Helper()
 	request, err := j.PluginAuthorizations().Create(context.Background(), NewPluginAuthorization{
 		ClientID: PluginClientID, RedirectURI: "http://127.0.0.1:49152/callback",
 		CodeChallenge: testChallenge(), Scope: PluginDefaultScope,
 		State:      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_",
-		DeviceName: "RuneLite desktop", RequestedDeviceID: hint, NowMs: 1_000,
+		DeviceName: "RuneLite desktop", RequestedDeviceID: hint, NowMs: nowMs,
 	})
 	if err != nil {
 		t.Fatalf("Create authorization: %v", err)
 	}
 	return request
+}
+
+// pluginAuthorizationStatus returns the stored status of one request, or ""
+// when no row for it exists at all. The two are different outcomes for the
+// expiry collection below: a discarded request has no row, while a decided
+// one keeps its row and its status.
+func pluginAuthorizationStatus(t *testing.T, j *Journal, requestID string) string {
+	t.Helper()
+	var status string
+	err := j.db.QueryRow(`SELECT status FROM plugin_authorizations WHERE request_id = ?`, requestID).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return status
+}
+
+// TestCreateDiscardsExpiredPendingRequestsOnly pins the retention half of the
+// public authorization endpoint's bound: because that endpoint takes no
+// credential, an unowned pending request that reached its expiry without a
+// decision is discarded rather than kept, so the pending population is
+// bounded by what was admitted in the last 30 minutes. A DECIDED request is
+// owned history and survives its request expiry -- including a denied one,
+// which like a pending row carries no user_id and so would be swept too if
+// the delete keyed on expiry alone.
+func TestCreateDiscardsExpiredPendingRequestsOnly(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+
+	expired := testPluginRequestAt(t, j, nil, 1_000)
+	approved := testPluginRequestAt(t, j, nil, 1_000)
+	denied := testPluginRequestAt(t, j, nil, 1_000)
+	if expired.RequestExpiresAtMs != 1_000+pluginRequestTTL {
+		t.Fatalf("request expiry = %d, want %d", expired.RequestExpiresAtMs, 1_000+pluginRequestTTL)
+	}
+	approvePluginRequest(t, j, approved, 2_000)
+	if err := j.PluginAuthorizations().Deny(ctx, DenyPluginAuthorization{
+		RequestID: denied.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 2_000,
+	}); err != nil {
+		t.Fatalf("Deny: %v", err)
+	}
+
+	// One millisecond before the first request expires: nothing is collected,
+	// because this is still a moment at which Lookup would admit it.
+	live := testPluginRequestAt(t, j, nil, expired.RequestExpiresAtMs-1)
+	if got := pluginAuthorizationStatus(t, j, expired.RequestID); got != "pending" {
+		t.Fatalf("status one ms before expiry = %q, want pending: an admissible request must not be discarded", got)
+	}
+
+	// Exactly at the expiry: request_expires_at_ms > now is false, so the row
+	// is unreachable and goes. The boundary is the complement of the one
+	// readPluginAuthorization uses, so nothing is ever discarded early.
+	latest := testPluginRequestAt(t, j, nil, expired.RequestExpiresAtMs)
+	if got := pluginAuthorizationStatus(t, j, expired.RequestID); got != "" {
+		t.Errorf("expired pending request status = %q, want no row at all", got)
+	}
+	if _, err := j.PluginAuthorizations().Lookup(ctx, expired.RequestID, expired.RequestExpiresAtMs); !errors.Is(err, ErrPluginAuthorizationClosed) {
+		t.Errorf("Lookup of a discarded request = %v, want closed", err)
+	}
+	for _, kept := range []struct {
+		name       string
+		requestID  string
+		wantStatus string
+	}{
+		{"approved", approved.RequestID, "approved"},
+		{"denied", denied.RequestID, "denied"},
+		{"unexpired pending", live.RequestID, "pending"},
+		{"the request that swept", latest.RequestID, "pending"},
+	} {
+		if got := pluginAuthorizationStatus(t, j, kept.requestID); got != kept.wantStatus {
+			t.Errorf("%s request status = %q, want %q", kept.name, got, kept.wantStatus)
+		}
+	}
+	var count int
+	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_authorizations`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 4 {
+		t.Errorf("plugin_authorizations rows = %d, want 4 (approved, denied, two pending)", count)
+	}
+}
+
+// TestCreateCollectsExpiredRequestsWithoutAnOwnersAccount proves the
+// collection is genuinely unowned work: it runs on a journal that holds no
+// Account at all, which is the state the public endpoint's very first caller
+// finds, and it never touches a row belonging to anyone.
+func TestCreateCollectsExpiredRequestsWithoutAnOwnersAccount(t *testing.T) {
+	j := newTestJournal(t)
+	first := testPluginRequestAt(t, j, nil, 1_000)
+	testPluginRequestAt(t, j, nil, first.RequestExpiresAtMs)
+	var count int
+	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_authorizations`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Errorf("plugin_authorizations rows = %d, want 1: the expired request must be gone", count)
+	}
 }
 
 func TestPKCEApprovalAndSingleUseExchange(t *testing.T) {
@@ -277,6 +382,31 @@ func TestPKCEWriteFailuresRollBackBeforeSecretsAreReturned(t *testing.T) {
 	var requests int
 	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_authorizations`).Scan(&requests); err != nil || requests != 0 {
 		t.Fatalf("request count after rollback = %d, %v", requests, err)
+	}
+	// The expiry collection is in the same transaction as the insert, so a
+	// failure between them must roll BOTH back: an expired request the caller
+	// was never told about is still not allowed to disappear on a call that
+	// created nothing.
+	doomed := testPluginRequest(t, j, nil)
+	pluginAuthorizationWriteHook = func(at string) error {
+		if at == "expiry" {
+			return failure
+		}
+		return nil
+	}
+	if _, err := j.PluginAuthorizations().Create(ctx, NewPluginAuthorization{
+		ClientID: PluginClientID, RedirectURI: "http://127.0.0.1:49152/callback",
+		CodeChallenge: testChallenge(), Scope: PluginDefaultScope, State: "random-state",
+		DeviceName: "RuneLite", NowMs: doomed.RequestExpiresAtMs,
+	}); !errors.Is(err, failure) {
+		t.Fatalf("expiry failure = %v", err)
+	}
+	pluginAuthorizationWriteHook = previous
+	if got := pluginAuthorizationStatus(t, j, doomed.RequestID); got != "pending" {
+		t.Fatalf("status after a rolled-back collection = %q, want the row restored as pending", got)
+	}
+	if _, err := j.db.Exec(`DELETE FROM plugin_authorizations`); err != nil {
+		t.Fatal(err)
 	}
 	denied := testPluginRequest(t, j, nil)
 	pluginAuthorizationWriteHook = func(at string) error {

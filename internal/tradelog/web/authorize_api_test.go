@@ -452,6 +452,20 @@ func TestAuthorizeResponseIsNoStoreThroughSecureHandler(t *testing.T) {
 	if got := rr.Header().Get("Vary"); got != "Cookie, Authorization" {
 		t.Errorf("Vary = %q, want Cookie, Authorization", got)
 	}
+
+	// "Every response", including the refusal the budget writes: a cached 429
+	// would go on refusing a caller whose budget has since recovered.
+	var last *httptest.ResponseRecorder
+	for range authorizeStartLimiterConfig.Burst + 1 {
+		last = httptest.NewRecorder()
+		s.SecureHandler().ServeHTTP(last, secureRequest(http.MethodGet, "/api/auth/authorize?"+validAuthorizeQuery()))
+	}
+	if last.Code != http.StatusTooManyRequests {
+		t.Fatalf("past the budget = %d, want 429: %s", last.Code, last.Body.String())
+	}
+	if got := last.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("429 Cache-Control = %q, want no-store", got)
+	}
 }
 
 // TestAuthorizeBehavesIdenticallyForAnonymousAndSignedInCallers pins that
@@ -486,5 +500,175 @@ func TestAuthorizeBehavesIdenticallyForAnonymousAndSignedInCallers(t *testing.T)
 		if row.UserID.Valid || row.Status != "pending" {
 			t.Errorf("request %s = %+v, want an unowned pending row regardless of caller session state", id, row)
 		}
+	}
+}
+
+// -- abuse limiting ----------------------------------------------------------
+//
+// This route needs no credential of any kind and a valid call WRITES one row,
+// so the per-client-address budget is what decides how fast an anonymous
+// caller can grow the shared journal. The cases below pin the budget itself,
+// what it is keyed on, and what does not spend it.
+
+// authorizeFrom issues one authorization GET as if it had arrived from
+// remoteAddr, optionally forwarded by a proxy claiming forwardedFor. It uses
+// the raw, policy-free Handler() like every other case in this file: the
+// budget lives in the handler, not in the route registry.
+func authorizeFrom(t *testing.T, s *Server, query, remoteAddr, forwardedFor string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := authorizeRequest(query)
+	req.RemoteAddr = remoteAddr
+	if forwardedFor != "" {
+		req.Header.Set("X-Forwarded-For", forwardedFor)
+	}
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, req)
+	return rr
+}
+
+func authorizationRowCount(t *testing.T, s *Server) int {
+	t.Helper()
+	db := openJournalFile(t, s.journalPath)
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM plugin_authorizations`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+func TestAuthorizeIsRateLimitedPerClientAddress(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	const caller = "198.51.100.9:44444"
+	burst := authorizeStartLimiterConfig.Burst
+
+	var last *httptest.ResponseRecorder
+	for range burst + 1 {
+		last = authorizeFrom(t, s, validAuthorizeQuery(), caller, "")
+	}
+	if last.Code != http.StatusTooManyRequests {
+		t.Fatalf("request %d from one address = %d, want 429: %s", burst+1, last.Code, last.Body.String())
+	}
+	if last.Header().Get("Retry-After") == "" {
+		t.Error("429 response has no Retry-After header")
+	}
+	if body := decode[errorBody](t, last.Body.Bytes()); body.Code != "rate_limited" {
+		t.Errorf("code = %q, want rate_limited", body.Code)
+	}
+	// The whole point: the refused request created nothing, so the row count
+	// stops at the budget rather than at however many calls were made.
+	if got := authorizationRowCount(t, s); got != burst {
+		t.Errorf("plugin_authorizations rows = %d, want %d: a refused request must persist nothing", got, burst)
+	}
+}
+
+// TestAuthorizeBudgetIsPerAddressNotGlobal is the other half of the bound: a
+// budget that one caller could exhaust for everybody would turn this defense
+// into the denial of service it exists to prevent.
+func TestAuthorizeBudgetIsPerAddressNotGlobal(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	for range authorizeStartLimiterConfig.Burst + 1 {
+		authorizeFrom(t, s, validAuthorizeQuery(), "198.51.100.9:44444", "")
+	}
+	other := authorizeFrom(t, s, validAuthorizeQuery(), "203.0.113.4:5555", "")
+	if other.Code != http.StatusOK {
+		t.Fatalf("a second address = %d, want 200: one caller must not exhaust another's budget: %s",
+			other.Code, other.Body.String())
+	}
+}
+
+// TestAuthorizeRejectedRequestsSpendNoBudget pins the ordering the handler
+// chose: validation is pure and writes nothing, so a malformed request costs
+// the journal no row and therefore costs its sender no budget. A caller who
+// fat-fingers a redirect_uri repeatedly must still be able to get it right.
+func TestAuthorizeRejectedRequestsSpendNoBudget(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	const caller = "198.51.100.11:44444"
+	bad := strings.Replace(validAuthorizeQuery(),
+		urlEscape("http://127.0.0.1:49152/callback"), urlEscape("http://example.com:80/callback"), 1)
+	for range authorizeStartLimiterConfig.Burst * 2 {
+		if rr := authorizeFrom(t, s, bad, caller, ""); rr.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("malformed request = %d, want 422: %s", rr.Code, rr.Body.String())
+		}
+	}
+	if rr := authorizeFrom(t, s, validAuthorizeQuery(), caller, ""); rr.Code != http.StatusOK {
+		t.Fatalf("valid request after %d rejections = %d, want 200: %s",
+			authorizeStartLimiterConfig.Burst*2, rr.Code, rr.Body.String())
+	}
+}
+
+// TestAuthorizeBudgetIsKeyedToTheForwardedClientNotTheProxy proves the key is
+// the nearest untrusted hop resolveClientAddr computes. Behind a reverse
+// proxy every request shares one immediate peer, so keying on that peer would
+// give the entire internet a single shared budget.
+func TestAuthorizeBudgetIsKeyedToTheForwardedClientNotTheProxy(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	s.security.TrustedProxies = mustPrefixes(t, "192.0.2.0/24")
+	const proxy = "192.0.2.1:9999"
+
+	var last *httptest.ResponseRecorder
+	for range authorizeStartLimiterConfig.Burst + 1 {
+		last = authorizeFrom(t, s, validAuthorizeQuery(), proxy, "203.0.113.5")
+	}
+	if last.Code != http.StatusTooManyRequests {
+		t.Fatalf("one forwarded client past its budget = %d, want 429: %s", last.Code, last.Body.String())
+	}
+	other := authorizeFrom(t, s, validAuthorizeQuery(), proxy, "203.0.113.6")
+	if other.Code != http.StatusOK {
+		t.Fatalf("a different forwarded client through the same proxy = %d, want 200: %s",
+			other.Code, other.Body.String())
+	}
+}
+
+// TestAuthorizeRejectsMalformedForwardingFromATrustedProxy: a forwarded chain
+// this process cannot parse has no resolvable client, so there is no key to
+// charge. Guessing one would let a malformed header choose whose budget to
+// spend, so the request is refused and persists nothing.
+func TestAuthorizeRejectsMalformedForwardingFromATrustedProxy(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	s.security.TrustedProxies = mustPrefixes(t, "192.0.2.0/24")
+	rr := authorizeFrom(t, s, validAuthorizeQuery(), "192.0.2.1:9999", "not-an-address")
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("malformed X-Forwarded-For = %d, want 400: %s", rr.Code, rr.Body.String())
+	}
+	if body := decode[errorBody](t, rr.Body.Bytes()); body.Code != "invalid_forwarding" {
+		t.Errorf("code = %q, want invalid_forwarding", body.Code)
+	}
+	assertNoRowCreated(t, s)
+}
+
+// TestAuthorizeDiscardsExpiredPendingRequestsThroughTheEndpoint is the
+// retention half seen from the HTTP edge, where the growth the limiter bounds
+// actually arrives: a request that has passed its 30-minute expiry is gone
+// after the next valid call, so the stored population tracks recent traffic
+// rather than total traffic. internal/journal's own tests pin which rows are
+// eligible; this one pins that the endpoint really does the collection.
+func TestAuthorizeDiscardsExpiredPendingRequestsThroughTheEndpoint(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	first := mustAuthorizeSucceed(t, s, validAuthorizeQuery())
+
+	// Move the stored request wholly into the past rather than the clock into
+	// the future: nowMS() is the process clock here, and this route
+	// deliberately has no time seam of its own. Both columns move, and by
+	// more than the millisecond the next call could plausibly land in, so
+	// this asserts the collection rather than a race against the clock.
+	db := openJournalFile(t, s.journalPath)
+	if _, err := db.Exec(`UPDATE plugin_authorizations
+		SET created_at_ms = 1000, request_expires_at_ms = 2000 WHERE request_id = ?`,
+		first.RequestID); err != nil {
+		t.Fatal(err)
+	}
+
+	second := mustAuthorizeSucceed(t, s, validAuthorizeQuery())
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM plugin_authorizations WHERE request_id = ?`,
+		first.RequestID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Errorf("expired request rows = %d, want 0: the next request must discard it", count)
+	}
+	pendingAuthorizationRow(t, s, second.RequestID)
+	if got := authorizationRowCount(t, s); got != 1 {
+		t.Errorf("plugin_authorizations rows = %d, want 1", got)
 	}
 }

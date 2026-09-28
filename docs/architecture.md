@@ -325,6 +325,25 @@ state/device name, canonical scope) on its own, so there is exactly one place
 that decides what a canonical request looks like. A duplicate of a known
 protocol parameter is rejected; an unrecognized parameter is ignored.
 
+Taking no credential makes this the first route where an unauthenticated
+caller causes a write, so two mechanisms together bound what that caller can
+cost the shared journal. A per-client-address budget (`limits.go`'s
+`authorizeStart`, keyed by `resolveClientAddr`'s nearest untrusted hop, so a
+reverse proxy's own address is never the key) caps admitted requests at ten
+per minute, and is taken after validation and before the only write, so a
+malformed request spends no budget because it stores no row. `Create` then
+discards, in the same transaction as each insert, every pending row that has
+passed `request_expires_at_ms` -- the exact complement of the window
+`readPluginAuthorization` admits, so nothing is removed while it could still
+be decided, and a pending row carries no owner, device, code, or decision to
+lose. The pending population is therefore bounded by the last thirty minutes
+of admitted traffic rather than by process uptime. Decided rows (`approved`,
+`consumed`, `denied`, `revoked`) are owned history and are deliberately left
+alone: their lifetime belongs to a retention policy shared with every other
+expiring table here -- dead `browser_sessions`, expired `account_actions`,
+spent plugin sessions and tokens -- which no single repository should answer
+for all of them.
+
 `VerifiedBrowserDeferred` and `Plugin` remain unconditionally denied,
 unchanged from T1: each is owned by a later slice (issue #32 for the
 derived-history reads -- `GET /api/flips`, `GET /api/timeseries`,

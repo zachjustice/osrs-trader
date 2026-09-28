@@ -158,6 +158,27 @@ func validPKCEVerifier(verifier string) bool {
 // Create persists an unowned request for exactly 30 minutes. The HTTP edge
 // validates the loopback URI and input syntax before calling this repository;
 // this method also refuses missing or noncanonical security bindings.
+//
+// Creating a request is also when this table collects its own garbage, in the
+// same transaction. A pending row that reached request_expires_at_ms without
+// a Browser decision is unreachable, not history: readPluginAuthorization
+// admits only `status = 'pending' AND request_expires_at_ms > now`, and a
+// pending row by construction carries no owner, device, code hash, or
+// decision (see the CHECK on the table). Deleting it here rather than
+// retaining it is what makes the pending population self-limiting -- bounded
+// by the requests admitted in the last 30 minutes -- which matters because
+// the authorization endpoint is public and takes no credential, so its
+// caller would otherwise choose how large this table gets. The deleted set is
+// exactly the complement of what Lookup and Approve will admit, so no row is
+// ever removed while it could still be decided.
+//
+// A DECIDED request is deliberately untouched. An approved, consumed, denied,
+// or revoked row is owned history, and how long it is kept is a retention
+// policy shared with every other expiring table in this journal (dead
+// browser_sessions, expired account_actions, spent plugin sessions and
+// tokens); this repository does not get to answer that question for all of
+// them on its own. `plugin_authorizations_expiry` is the index this delete
+// reads, and its first reader.
 func (p *PluginAuthorizations) Create(ctx context.Context, req NewPluginAuthorization) (PluginAuthorization, error) {
 	scope, err := CanonicalPluginScope(req.Scope)
 	if err != nil || req.ClientID != PluginClientID || req.RedirectURI == "" || !validS256Challenge(req.CodeChallenge) ||
@@ -175,6 +196,13 @@ func (p *PluginAuthorizations) Create(ctx context.Context, req NewPluginAuthoriz
 		Status: PluginAuthorizationPending, CreatedAtMs: req.NowMs, RequestExpiresAtMs: req.NowMs + pluginRequestTTL,
 	}
 	err = withImmediateTx(ctx, p.db, func(ctx context.Context, conn *sql.Conn) error {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM plugin_authorizations
+			WHERE status = 'pending' AND request_expires_at_ms <= ?`, req.NowMs); err != nil {
+			return fmt.Errorf("journal: discard expired plugin authorization requests: %w", err)
+		}
+		if err := pluginAuthorizationWritten("expiry"); err != nil {
+			return err
+		}
 		_, err := conn.ExecContext(ctx, `INSERT INTO plugin_authorizations
 			(request_id, client_id, redirect_uri, code_challenge, scope, state, device_name, requested_device_id,
 			 user_id, device_id, status, created_at_ms, request_expires_at_ms, decided_at_ms, code_hash, code_expires_at_ms, consumed_at_ms)

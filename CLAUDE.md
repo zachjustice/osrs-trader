@@ -80,7 +80,10 @@ It serves `GET /api/tax-config`, `GET /api/auth/csrf`,
 `POST /api/auth/login`, issue #89's `GET /api/auth/authorize` (the fixed
 public client `flip-runelite`'s loopback PKCE authorization entry point,
 which never consults a Browser session and only ever persists one unowned,
-30-minute pending request), `GET /api/me`, `POST /api/auth/logout`,
+30-minute pending request -- being the one route where a caller with no
+credential writes, it is budgeted per client address and discards expired
+pending requests as it creates new ones, so that table's size tracks recent
+traffic rather than uptime), `GET /api/me`, `POST /api/auth/logout`,
 `GET /api/sessions`, `DELETE /api/sessions/{id}`, `PUT /api/me/profile`,
 `POST /api/me/email`, `PUT /api/me/password`, the public
 `POST /api/auth/register`, `POST /api/auth/email/verification`,
