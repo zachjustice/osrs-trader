@@ -319,7 +319,13 @@ reads one still-pending request without approving, denying, binding an owner,
 creating or restoring a device, or issuing a session or code. Its response
 names the authenticated Principal's Account, and any `requested_device_id`
 hint is resolved only within that Principal's Account, so a foreign or unknown
-device produces the same `none` hint. Approval/denial remains issue #91.
+device produces the same `none` hint. Browser navigation to the entry URL
+redirects to the explicitly registered `/authorize` shell with only the
+opaque request handle; API clients still receive the JSON entry response.
+The React page reads the preview API and carries the handle through the
+public `/login`, `/register`, and `/verify-email` shells. A pending Account
+can reach `/authorize` to see verification guidance, while the preview API
+continues to require a verified Account. Approval/denial remains issue #91.
 The `GET /api/auth/authorize` redirect_uri parser is the entry point's own
 security boundary, not `Create`'s: it accepts only a literal
 `127.0.0.1` or `::1` host, a nonzero port, and the exact fixed `/callback`

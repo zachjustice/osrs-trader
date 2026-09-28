@@ -520,6 +520,9 @@ func (s *Server) routes() {
 	// build can serve it. Likewise, only Vite's /assets subtree and favicon
 	// are public; source files and arbitrary web/dist paths are unreachable.
 	s.register("GET /login", PolicyPublic, s.handlePageShell)
+	s.register("GET /register", PolicyPublic, s.handlePageShell)
+	s.register("GET /verify-email", PolicyPublic, s.handlePageShell)
+	s.register("GET /authorize", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /assets/{path...}", PolicyPublic, s.handleAsset)
 	s.register("GET /favicon.svg", PolicyPublic, s.handleFavicon)
 	s.register("GET /{$}", PolicyVerifiedBrowserPage, s.handlePageShell)
@@ -573,13 +576,16 @@ func (s *Server) routes() {
 }
 
 // handlePageShell serves one data-free Vite shell for every explicitly
-// registered page. The shell contains no Account/session state; later React
-// features may resolve it through authenticated APIs after the page loads.
+// registered page. The shell contains no Account/session state; React resolves
+// authorization previews through authenticated APIs after the page loads.
 // An unsafe return_to is stripped before the login shell is served so client
 // code can never accidentally consume an attacker-controlled destination.
 func (s *Server) handlePageShell(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/login" {
+	if r.URL.Path == "/login" || r.URL.Path == "/register" ||
+		r.URL.Path == "/verify-email" || r.URL.Path == "/authorize" {
 		w.Header().Set("Referrer-Policy", "no-referrer")
+	}
+	if r.URL.Path == "/login" {
 		values, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil || len(values["return_to"]) > 1 ||
 			(len(values["return_to"]) == 1 && !safeReturnDestination(values["return_to"][0])) {

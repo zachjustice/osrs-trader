@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -262,4 +263,70 @@ func TestWebSwaggerRequiresCurrentVerifiedAdministrator(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertDenied(admin, "/swagger/doc.json", "administrator_required")
+}
+
+func TestWebPluginAuthorizationBrowserNavigationKeepsOnlyHandle(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	const owner = "62626262-6262-4626-8626-626262626262"
+	seedLoginFixture(t, w, owner, "browser-preview@example.com", "active", true)
+	proc := w.StartWeb(t, nil)
+	client := isolatedWebClient(t, proc)
+
+	query := authorizeQuery("http://127.0.0.1:49152/callback")
+	entry, err := http.NewRequest(http.MethodGet, proc.BaseURL+"/api/auth/authorize?"+query, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry.Header.Set("Accept", "text/html,application/xhtml+xml")
+	resp, err := client.Do(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readAndClose(t, resp)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("browser entry = %d, want 303", resp.StatusCode)
+	}
+	if resp.Header.Get("Referrer-Policy") != "no-referrer" {
+		t.Errorf("browser entry Referrer-Policy = %q, want no-referrer", resp.Header.Get("Referrer-Policy"))
+	}
+	page := resp.Header.Get("Location")
+	parsed, err := url.Parse(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle := parsed.Query().Get("request_id")
+	if parsed.Path != "/authorize" || handle == "" || len(parsed.Query()) != 1 || strings.Contains(page, "callback") || strings.Contains(page, "code_challenge") {
+		t.Fatalf("browser destination leaked OAuth input or lost handle: %q", page)
+	}
+	if got := mustGet(t, proc, page); got.StatusCode != http.StatusSeeOther || got.Header.Get("Location") != "/login?return_to="+url.QueryEscape(page) {
+		body := readAndClose(t, got)
+		t.Fatalf("cold preview = %d Location %q: %s", got.StatusCode, got.Header.Get("Location"), body)
+	} else {
+		got.Body.Close()
+	}
+	for _, path := range []string{"/login?return_to=" + url.QueryEscape(page), "/register?request_id=" + url.QueryEscape(handle), "/verify-email"} {
+		response := mustGet(t, proc, path)
+		body := readAndClose(t, response)
+		if response.StatusCode != http.StatusOK || !strings.Contains(body, "id=\"root\"") || response.Header.Get("Referrer-Policy") != "no-referrer" {
+			t.Errorf("GET %s = %d: %s", path, response.StatusCode, body)
+		}
+	}
+	e2eLoginWithClient(t, proc, client, "browser-preview@example.com")
+	response, err := client.Get(proc.BaseURL + page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := readAndClose(t, response)
+	if response.StatusCode != http.StatusOK || !strings.Contains(body, "id=\"root\"") {
+		t.Fatalf("signed-in preview shell = %d: %s", response.StatusCode, body)
+	}
+	status, previewBody := previewAt(t, client, proc.BaseURL, handle)
+	if status != http.StatusOK || !strings.Contains(previewBody, "browser-preview@example.com") {
+		t.Fatalf("preview from browser handle = %d: %s", status, previewBody)
+	}
+	status, jsonBody := authorizeAt(t, client, proc.BaseURL, query)
+	if status != http.StatusOK || !strings.Contains(jsonBody, `"request_id"`) {
+		t.Fatalf("API entry contract = %d: %s", status, jsonBody)
+	}
 }
