@@ -58,6 +58,12 @@ const BUCKET_TO_CONCLUSION = {
   cancel: "failure",
 };
 
+export function checkBucketConclusion(bucket) {
+  return Object.hasOwn(BUCKET_TO_CONCLUSION, bucket)
+    ? BUCKET_TO_CONCLUSION[bucket]
+    : "failure";
+}
+
 // Only pr-ci.yml's own checks count as "CI" - pr-ci.yml is the source of
 // truth for what CI means (see docs/agents/pr-workflow.md). `gh pr checks`
 // otherwise returns every check-run on the PR, including PR Reviewer's and
@@ -107,7 +113,7 @@ function fetchChecks(prNumber) {
     .filter((check) => check.workflow === CI_WORKFLOW_NAME)
     .map((check) => ({
       name: check.name,
-      conclusion: BUCKET_TO_CONCLUSION[check.bucket] ?? "failure",
+      conclusion: checkBucketConclusion(check.bucket),
     }));
 }
 

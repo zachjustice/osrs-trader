@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseCiFixRounds, parseGeneralFindings, parseReviewedShas } from "./gh-pr-state.mjs";
+import { checkBucketConclusion, parseCiFixRounds, parseGeneralFindings, parseReviewedShas } from "./gh-pr-state.mjs";
 import { spendMarker } from "./finish-fix.mjs";
+
+test("check buckets keep pending distinct from unknown failures", () => {
+  assert.equal(checkBucketConclusion("pending"), null);
+  assert.equal(checkBucketConclusion("pass"), "success");
+  assert.equal(checkBucketConclusion("skipping"), "skipped");
+  assert.equal(checkBucketConclusion("fail"), "failure");
+  assert.equal(checkBucketConclusion("unknown"), "failure");
+});
 
 // post-review-findings.mjs's two fallback paths (issue #66): a finding with
 // no file/line, and the 422-outside-the-diff fallback. Both land as plain
