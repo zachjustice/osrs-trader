@@ -313,10 +313,15 @@ canonical scope subset, and an optional UUID `requested_device_id`, then
 persists the result as one unowned, 30-minute pending row through
 `journal.PluginAuthorizations.Create` (issue #103) -- no approval, device,
 session, or code. It never reads a Browser session at all, so an anonymous
-and a signed-in caller behave identically; deciding what a caller may do with
-the resulting request id is Browser preview (issue #90) and approval/denial
-(issue #91), neither of which exists yet. The redirect_uri parser is this
-route's own security boundary, not `Create`'s: it accepts only a literal
+and a signed-in caller behave identically. Issue #90 added Browser preview:
+`GET /api/auth/authorize/preview` requires a verified Browser Principal and
+reads one still-pending request without approving, denying, binding an owner,
+creating or restoring a device, or issuing a session or code. Its response
+names the authenticated Principal's Account, and any `requested_device_id`
+hint is resolved only within that Principal's Account, so a foreign or unknown
+device produces the same `none` hint. Approval/denial remains issue #91.
+The `GET /api/auth/authorize` redirect_uri parser is the entry point's own
+security boundary, not `Create`'s: it accepts only a literal
 `127.0.0.1` or `::1` host, a nonzero port, and the exact fixed `/callback`
 path, and rejects userinfo, a fragment, a query string, an opaque
 (no-authority) form, and any scheme other than plain loopback `http` --
