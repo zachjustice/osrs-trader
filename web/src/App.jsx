@@ -39,6 +39,24 @@ function requestHandle() {
   return null
 }
 
+function returnDestination() {
+  const target = new URLSearchParams(location.search).get('return_to')
+  if (!target?.startsWith('/') || target.startsWith('//') || target.includes('#')) return null
+  let path = target.split('?')[0]
+  for (let pass = 0; pass < 16; pass++) {
+    if (path.includes('\\') || /%2f|%5c/i.test(path)) return null
+    let decoded
+    try { decoded = decodeURIComponent(path) } catch { return null }
+    if (decoded === path) {
+      const parts = path.split('/')
+      if (path.startsWith('//') || path.includes('//') || parts.some(part => part === '.' || part === '..')) return null
+      return target
+    }
+    path = decoded
+  }
+  return null
+}
+
 async function api(path, options) {
   const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options })
   const data = await response.json().catch(() => ({}))
@@ -116,7 +134,7 @@ function AccountForm({ handle, register }) {
         setState({ kind: 'sent' })
       } else {
         await post('/api/auth/login', { email: fields.get('email'), password: fields.get('password') })
-        location.assign(handle ? previewURL(handle) : '/')
+        location.assign(handle ? previewURL(handle) : returnDestination() || '/')
       }
     } catch (error) { setState({ kind: 'error', error }) }
   }

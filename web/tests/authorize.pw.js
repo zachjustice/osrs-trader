@@ -62,6 +62,25 @@ test('cold login and registration keep the request through email verification', 
   await expect(page.getByText('Account One')).toBeVisible()
 })
 
+test('ordinary sign-in returns to the protected account page', async ({ page }) => {
+  await api(page)
+  await page.goto('/login?return_to=%2Faccount%2Fsessions%3Ftab%3Dcurrent')
+  await page.getByLabel('Email address').fill('one@example.com')
+  await page.getByLabel('Password').fill('long-enough-password')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page).toHaveURL('http://127.0.0.1:5174/account/sessions?tab=current')
+  await expect(page.getByRole('heading', { name: 'Session security' })).toBeVisible()
+})
+
+test('sign-in ignores an unsafe return destination', async ({ page }) => {
+  await api(page)
+  await page.goto('/login?return_to=https%3A%2F%2Fattacker.example%2Fsteal')
+  await page.getByLabel('Email address').fill('one@example.com')
+  await page.getByLabel('Password').fill('long-enough-password')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page).toHaveURL('http://127.0.0.1:5174/')
+})
+
 test('unavailable and pending requests show safe guidance', async ({ page }) => {
   await api(page, 404)
   await page.goto(path)
