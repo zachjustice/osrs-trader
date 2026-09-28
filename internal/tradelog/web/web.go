@@ -465,6 +465,14 @@ func (s *Server) routes() {
 	// only an unowned pending request. A plain GET, no CSRF: it takes no
 	// cookie-authenticated action to protect.
 	s.register("GET /api/auth/authorize", PolicyPublic, s.handleAuthorize)
+	// Issue #90's read-only preview of that same pending request
+	// (preview_api.go). PolicyVerifiedBrowser -- unlike the entry point
+	// above, deciding what a caller may learn about a pending request
+	// requires knowing who they are and that their Account clears the same
+	// bar as every other verified personal route; a pending or unverified
+	// Account gets the ordinary email_verification_required denial rather
+	// than a preview.
+	s.register("GET /api/auth/authorize/preview", PolicyVerifiedBrowser, s.handlePreviewAuthorization)
 	// Issue #77's registration (registration_api.go). PolicyPublic because
 	// nobody is signed in yet by definition, and CSRF-protected like every
 	// other public mutation: the handler infers no account identity from the

@@ -115,6 +115,70 @@
                 }
             }
         },
+        "/api/auth/authorize/preview": {
+            "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser only. Accepts only the opaque request_id GET /api/auth/authorize returned. Non-mutating: repeated calls never approve, deny, bind an owner, create/restore a device, or issue a session/code. Unknown, expired, decided, and consumed requests all answer the identical safe 404. requested_device_id, if the original request carried one, is resolved only inside the caller's own Account.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "auth"
+                ],
+                "summary": "Preview a pending Plugin authorization request",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "the opaque request handle from GET /api/auth/authorize",
+                        "name": "request_id",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.authorizePreviewResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
         "/api/auth/csrf": {
             "get": {
                 "description": "Public. Accepts no query or body. Returns a CSRF token and sets a separately named, secure CSRF cookie. Does not create a browser session or reveal account state.",
@@ -2394,6 +2458,41 @@
                 },
                 "tax": {
                     "type": "integer"
+                }
+            }
+        },
+        "web.authorizePreviewAccount": {
+            "type": "object",
+            "properties": {
+                "display_name": {
+                    "type": "string"
+                },
+                "email": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.authorizePreviewResponse": {
+            "type": "object",
+            "properties": {
+                "account": {
+                    "$ref": "#/definitions/web.authorizePreviewAccount"
+                },
+                "device_hint": {
+                    "description": "DeviceHint is one of \"none\", \"reauthorization\", \"revoked\" --\njournal.PluginDeviceHintStatus's wire spelling.",
+                    "type": "string"
+                },
+                "device_name": {
+                    "type": "string"
+                },
+                "expires_at_ms": {
+                    "type": "integer"
+                },
+                "scopes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },

@@ -64,6 +64,26 @@ var (
 		Rate: rate.Every(time.Minute / 10), Burst: 10,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
+	// previewAccountLimiterConfig and previewAddressLimiterConfig bound issue
+	// #90's GET /api/auth/authorize/preview, independently keyed by the
+	// verified Browser Principal's Account and by trusted client address --
+	// both must admit the attempt, the same "two independent budgets" shape
+	// login uses. A preview costs the journal no write, but it is still the
+	// one thing this route must bound: it resolves requested_device_id
+	// against the caller's own Account, and a caller with an unlimited
+	// number of attempts could otherwise use the resulting
+	// none/reauthorization/revoked signal to enumerate every device UUID
+	// that Account holds. Matching actionRedeem's schedule is deliberate for
+	// the same reason as that limiter's own doc comment: a person retrying a
+	// few times (a stale tab, a slow paste of the request id) is ordinary.
+	previewAccountLimiterConfig = ratelimit.Config{
+		Rate: rate.Every(time.Minute / 10), Burst: 10,
+		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
+	}
+	previewAddressLimiterConfig = ratelimit.Config{
+		Rate: rate.Every(time.Minute / 10), Burst: 10,
+		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
+	}
 )
 
 // limiters is the independent registries a Server holds for its whole
@@ -83,6 +103,8 @@ type limiters struct {
 	accountMuts    *ratelimit.Registry
 	actionRedeem   *ratelimit.Registry
 	authorizeStart *ratelimit.Registry
+	previewAccount *ratelimit.Registry
+	previewAddress *ratelimit.Registry
 	emailHashKey   []byte
 }
 
@@ -93,6 +115,8 @@ func newLimiters(emailHashKey []byte) *limiters {
 		accountMuts:    ratelimit.NewRegistry(accountLimiterConfig),
 		actionRedeem:   ratelimit.NewRegistry(actionRedeemLimiterConfig),
 		authorizeStart: ratelimit.NewRegistry(authorizeStartLimiterConfig),
+		previewAccount: ratelimit.NewRegistry(previewAccountLimiterConfig),
+		previewAddress: ratelimit.NewRegistry(previewAddressLimiterConfig),
 		emailHashKey:   emailHashKey,
 	}
 }

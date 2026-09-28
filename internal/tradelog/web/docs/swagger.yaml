@@ -470,6 +470,31 @@ definitions:
       tax:
         type: integer
     type: object
+  web.authorizePreviewAccount:
+    properties:
+      display_name:
+        type: string
+      email:
+        type: string
+    type: object
+  web.authorizePreviewResponse:
+    properties:
+      account:
+        $ref: '#/definitions/web.authorizePreviewAccount'
+      device_hint:
+        description: |-
+          DeviceHint is one of "none", "reauthorization", "revoked" --
+          journal.PluginDeviceHintStatus's wire spelling.
+        type: string
+      device_name:
+        type: string
+      expires_at_ms:
+        type: integer
+      scopes:
+        items:
+          type: string
+        type: array
+    type: object
   web.authorizeResponse:
     properties:
       expires_at_ms:
@@ -694,6 +719,52 @@ paths:
           schema:
             $ref: '#/definitions/web.errorBody'
       summary: Begin a loopback PKCE Plugin authorization
+      tags:
+      - auth
+  /api/auth/authorize/preview:
+    get:
+      description: 'Verified Browser only. Accepts only the opaque request_id GET
+        /api/auth/authorize returned. Non-mutating: repeated calls never approve,
+        deny, bind an owner, create/restore a device, or issue a session/code. Unknown,
+        expired, decided, and consumed requests all answer the identical safe 404.
+        requested_device_id, if the original request carried one, is resolved only
+        inside the caller''s own Account.'
+      parameters:
+      - description: the opaque request handle from GET /api/auth/authorize
+        in: query
+        name: request_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.authorizePreviewResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      security:
+      - BrowserSession: []
+      summary: Preview a pending Plugin authorization request
       tags:
       - auth
   /api/auth/csrf:
