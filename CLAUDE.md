@@ -23,6 +23,7 @@ go vet ./...
 
 cd e2e && go test ./...
 cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...
+cd e2e && go run ./tools/qa                   # disposable manual-QA deployment
 
 bin/flip accounts list
 bin/flip run --user "$USER_ID"
@@ -77,7 +78,13 @@ personal route -- a repository scoped to the **authenticated caller's**
 Principal, resolved per request (`journalForPrincipal`).
 
 It serves `GET /api/tax-config`, `GET /api/auth/csrf`,
-`POST /api/auth/login`, `GET /api/me`, `POST /api/auth/logout`,
+`POST /api/auth/login`, issue #89's `GET /api/auth/authorize` (the fixed
+public client `flip-runelite`'s loopback PKCE authorization entry point,
+which never consults a Browser session and only ever persists one unowned,
+30-minute pending request -- being the one route where a caller with no
+credential writes, it is budgeted per client address and discards expired
+pending requests as it creates new ones, so that table's size tracks recent
+traffic rather than uptime), `GET /api/me`, `POST /api/auth/logout`,
 `GET /api/sessions`, `DELETE /api/sessions/{id}`, `PUT /api/me/profile`,
 `POST /api/me/email`, `PUT /api/me/password`, the public
 `POST /api/auth/register`, `POST /api/auth/email/verification`,
@@ -86,9 +93,15 @@ It serves `GET /api/tax-config`, `GET /api/auth/csrf`,
 `POST /api/auth/password/reset`, and -- to a caller whose Account is
 active and email-verified -- the owned offer ledger issue #31 (T4)
 restored: `GET /api/offers`, `GET /api/last-buy/{item_id}` and
-`PUT /api/overrides/{uuid}`. It also serves the public `/login` shell and
-static assets, pending-capable `/account` and `/account/sessions` shells, the
-verified trading shell at `/`, and administrator-only Swagger UI/document.
+`PUT /api/overrides/{uuid}`; and issue #90's verified-Browser,
+read-only `GET /api/auth/authorize/preview`, which previews a pending Plugin
+authorization without changing it and resolves any device hint only within the
+authenticated Principal's Account. Browser navigation to a valid Plugin URL
+redirects to `/authorize` with only its opaque request handle; API callers
+still receive JSON. It also serves public `/login`, `/register`, and
+`/verify-email` shells and static assets; pending-capable `/authorize`,
+`/account`, and `/account/sessions` shells; the verified trading shell at
+`/`; and administrator-only Swagger UI/document.
 Every other route -- decisions, realized flips, daily cashflow, top items,
 the live budget behind recommendations, and plugin uploads -- is one
 Account's Portfolio (or a capability whose owning slice hasn't landed) and
@@ -155,6 +168,12 @@ binary over the root `flip` directory. Build with `-o bin/flip` and use
   the guard that compared live JSON responses against the RuneLite
   plugin's Java DTOs. Restore it once a route actually serves that JSON to
   an authenticated caller.
+- Manual QA of the Account lifecycle runs through `cd e2e && go run ./tools/qa`:
+  a disposable journal, the compiled HTTPS server, the suite's own SMTP capture
+  server, and a printed Plugin authorization URL plus every delivered link. It
+  is a launcher for the ordinary production path, not a weaker server mode --
+  do not give it a way to relax TLS, authentication, or the route registry, and
+  do not add a "test mode" to `flip web` for it. See `e2e/README.md`.
 - For web API changes, update Swagger annotations and regenerate the checked-in
   spec with `go generate ./cmd/flip` when the `swag` CLI is available.
 - `web/dist` is generated and gitignored. Build the frontend when visual web

@@ -537,6 +537,9 @@ func convertOwnerMigration(ctx context.Context, conn *sql.Conn, p *OwnerMigratio
 	if _, err := conn.ExecContext(ctx, deviceSchema); err != nil {
 		return fmt.Errorf("owner migration: create device schema: %w", err)
 	}
+	if _, err := conn.ExecContext(ctx, pluginAuthorizationSchema); err != nil {
+		return fmt.Errorf("owner migration: create plugin authorization schema: %w", err)
+	}
 	if err := injectedOwnerMigrationFault(ownerMigrationFaultTargetCreated); err != nil {
 		return err
 	}

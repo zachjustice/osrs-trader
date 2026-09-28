@@ -57,7 +57,7 @@ func TestPagePoliciesServeOnlyApprovedPublicShellsAndRedirectProtectedNavigation
 	s := securePageTestServer(t)
 	h := s.SecureHandler()
 
-	for _, path := range []string{"/login", "/assets/shell.js"} {
+	for _, path := range []string{"/login", "/register", "/verify-email", "/assets/shell.js"} {
 		rr := httptest.NewRecorder()
 		h.ServeHTTP(rr, secureRequest(http.MethodGet, path))
 		if rr.Code != http.StatusOK {
@@ -65,7 +65,7 @@ func TestPagePoliciesServeOnlyApprovedPublicShellsAndRedirectProtectedNavigation
 		}
 	}
 
-	for _, path := range []string{"/", "/account", "/account/sessions"} {
+	for _, path := range []string{"/", "/account", "/account/sessions", "/authorize"} {
 		rr := httptest.NewRecorder()
 		h.ServeHTTP(rr, secureRequest(http.MethodGet, path+"?tab=current"))
 		if rr.Code != http.StatusSeeOther {
@@ -244,6 +244,8 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /api/tax-config":                   PolicyPublic,
 		"GET /api/auth/csrf":                    PolicyPublic,
 		"POST /api/auth/login":                  PolicyPublic,
+		"GET /api/auth/authorize":               PolicyPublic,
+		"GET /api/auth/authorize/preview":       PolicyVerifiedBrowser,
 		"POST /api/auth/register":               PolicyPublic,
 		"POST /api/auth/email/verification":     PolicyPublic,
 		"POST /api/auth/email/verify":           PolicyPublic,
@@ -258,6 +260,9 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /api/sessions":                     PolicyBrowser,
 		"DELETE /api/sessions/{id}":             PolicyBrowser,
 		"GET /login":                            PolicyPublic,
+		"GET /register":                         PolicyPublic,
+		"GET /verify-email":                     PolicyPublic,
+		"GET /authorize":                        PolicyBrowserPage,
 		"GET /assets/{path...}":                 PolicyPublic,
 		"GET /favicon.svg":                      PolicyPublic,
 		"GET /{$}":                              PolicyVerifiedBrowserPage,
@@ -326,6 +331,7 @@ func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
 		{http.MethodGet, "/api/timeseries"},
 		{http.MethodGet, "/api/top-items"},
 		{http.MethodGet, "/api/last-buy/1"},
+		{http.MethodGet, "/api/auth/authorize/preview?request_id=11111111-1111-4111-8111-111111111111"},
 		{http.MethodPut, "/api/overrides/some-uuid"},
 		{http.MethodGet, "/api/quote/561"},
 		{http.MethodPost, "/api/offers"},

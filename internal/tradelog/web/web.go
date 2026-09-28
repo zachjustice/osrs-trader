@@ -458,6 +458,21 @@ func (s *Server) routes() {
 	s.register("GET /api/tax-config", PolicyPublic, s.handleTaxConfig)
 	s.register("GET /api/auth/csrf", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleCSRFToken))
 	s.register("POST /api/auth/login", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleLogin))
+	// Issue #89's loopback PKCE authorization entry point
+	// (authorize_api.go). PolicyPublic and unconditionally so -- it is
+	// opened by the RuneLite Plugin's external browser before anybody is
+	// necessarily signed in, never consults a Browser session, and creates
+	// only an unowned pending request. A plain GET, no CSRF: it takes no
+	// cookie-authenticated action to protect.
+	s.register("GET /api/auth/authorize", PolicyPublic, s.handleAuthorize)
+	// Issue #90's read-only preview of that same pending request
+	// (preview_api.go). PolicyVerifiedBrowser -- unlike the entry point
+	// above, deciding what a caller may learn about a pending request
+	// requires knowing who they are and that their Account clears the same
+	// bar as every other verified personal route; a pending or unverified
+	// Account gets the ordinary email_verification_required denial rather
+	// than a preview.
+	s.register("GET /api/auth/authorize/preview", PolicyVerifiedBrowser, s.handlePreviewAuthorization)
 	// Issue #77's registration (registration_api.go). PolicyPublic because
 	// nobody is signed in yet by definition, and CSRF-protected like every
 	// other public mutation: the handler infers no account identity from the
@@ -505,6 +520,9 @@ func (s *Server) routes() {
 	// build can serve it. Likewise, only Vite's /assets subtree and favicon
 	// are public; source files and arbitrary web/dist paths are unreachable.
 	s.register("GET /login", PolicyPublic, s.handlePageShell)
+	s.register("GET /register", PolicyPublic, s.handlePageShell)
+	s.register("GET /verify-email", PolicyPublic, s.handlePageShell)
+	s.register("GET /authorize", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /assets/{path...}", PolicyPublic, s.handleAsset)
 	s.register("GET /favicon.svg", PolicyPublic, s.handleFavicon)
 	s.register("GET /{$}", PolicyVerifiedBrowserPage, s.handlePageShell)
@@ -558,13 +576,16 @@ func (s *Server) routes() {
 }
 
 // handlePageShell serves one data-free Vite shell for every explicitly
-// registered page. The shell contains no Account/session state; later React
-// features may resolve it through authenticated APIs after the page loads.
+// registered page. The shell contains no Account/session state; React resolves
+// authorization previews through authenticated APIs after the page loads.
 // An unsafe return_to is stripped before the login shell is served so client
 // code can never accidentally consume an attacker-controlled destination.
 func (s *Server) handlePageShell(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/login" {
+	if r.URL.Path == "/login" || r.URL.Path == "/register" ||
+		r.URL.Path == "/verify-email" || r.URL.Path == "/authorize" {
 		w.Header().Set("Referrer-Policy", "no-referrer")
+	}
+	if r.URL.Path == "/login" {
 		values, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil || len(values["return_to"]) > 1 ||
 			(len(values["return_to"]) == 1 && !safeReturnDestination(values["return_to"][0])) {

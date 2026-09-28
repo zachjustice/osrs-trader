@@ -13,18 +13,38 @@ personal -- is still proven by `internal/tradelog/web`'s own httptest tests
 against real SQLite, since the registry denies them before they run.
 
 This is its own Go module, sibling to `cmd/flip`. It has one dependency,
-`modernc.org/sqlite` (pure Go, no cgo), so `go test ./...` needs nothing
-beyond a Go toolchain.
+`modernc.org/sqlite` (pure Go, no cgo). The full suite also needs the built
+frontend and a `flip` binary in the repository's `bin/` directory, as described
+below.
 
 ## Running
 
 ```sh
+(cd web && npm run build)                             # from the repository root
+go build -o bin/flip ./cmd/flip
 cd e2e
-go test ./...                        # FLIP_BIN unset: builds cmd/flip to a temp binary once
-FLIP_BIN="../bin/flip" go test ./...  # point at a prebuilt binary instead
-go test ./... -count=1               # force re-run, no test cache
-go test ./... -run TestRunShortlist -count=5   # flake check
+FLIP_BIN="$PWD/../bin/flip" go test ./... -count=1  # full suite, no test cache
+go test ./... -run TestRunShortlist -count=5        # flake check without page-navigation tests
 ```
+
+The page-navigation tests need `bin/flip` in that location so `flip web` can
+find `web/dist`. The commands above start at the repository root.
+
+In a restricted environment, Go may need writable build and module caches.
+Set `GOCACHE` and `GOMODCACHE` to writable directories outside the checkout
+before running `go build`, `go run`, or `go test`. For example:
+
+```sh
+mkdir -p /tmp/flip-go-build-cache /tmp/flip-go-mod-cache
+export GOCACHE=/tmp/flip-go-build-cache GOMODCACHE=/tmp/flip-go-mod-cache
+```
+
+The full suite includes
+`TestAccountsBootstrapPasswordNeverReachesArgvOrTheProcessListing`, which
+uses `ps` to inspect its live child process. A sandbox that hides child
+processes can fail this test with `never observed the bootstrap process in the
+process listing`; rerun the suite where process listing is permitted. The
+suite has passed with that access available.
 
 `FLIP_BIN` is split on spaces, so a multi-word command works. When it is
 unset, `harness.flipBin()` does NOT run `go run ./cmd/flip` per test --
@@ -62,7 +82,7 @@ proxied to a dead port:
 
 ```sh
 ALL_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 \
-  NO_PROXY=127.0.0.1,localhost go test ./... -count=1
+  NO_PROXY=127.0.0.1,localhost FLIP_BIN="$PWD/../bin/flip" go test ./... -count=1
 ```
 
 There is also a built-in canary: `testdata/wiki`'s trimmed `/mapping` has 52
@@ -94,6 +114,22 @@ immediately as a wrong prefilter count and a blown golden.
   by an Account `flip accounts bootstrap` actually created), and
   `PersonalRowSnapshot` (SQLite `quote()` rendering, so "unchanged" means
   the bytes).
+- `harness/hermetic/` — the parts of a hermetic loopback deployment that are
+  not themselves tests: a throwaway TLS certificate, a free loopback port, and
+  the real ESMTP capture server `flip web` delivers Account lifecycle mail to
+  (`MailServer`, whose `MailEnv` is the FLIP_MAIL_* environment that points a
+  process at it), and the `flip web` process supervision itself (`StartWeb`:
+  start, wait for a caller-supplied readiness probe, SIGINT-then-Kill stop).
+  `harness/web.go` and `harness/smtp.go` are thin `*testing.T` adapters over
+  it — `t.Fatalf` instead of an error, `t.Cleanup` instead of a `Stop` call,
+  ANSI-stripped output, plus the two assertions only a test wants
+  (`WaitForMessages`, `AssertNoMoreMessages`). The split exists because
+  `tools/qa` stands up the same deployment with no test around it, and one
+  copy of the machinery is what keeps the suite and that launcher from
+  drifting apart. The one thing the two genuinely disagree about is the
+  readiness probe — the suite drives a skip-verify client, the launcher one
+  that trusts its session certificate and nothing else — so that is what
+  `StartWeb` takes as a function rather than deciding itself.
 - `harness/schema.go` renders a database's normalized DDL (`SchemaDDL`), for
   comparing two journals that must be the same schema — a converted one
   against a fresh one, or the harness's hand-maintained replica against what
@@ -123,6 +159,67 @@ immediately as a wrong prefilter count and a blown golden.
   `testdata/plugin/` and `testdata/golden/` stay pretty-printed — those are
   hand-maintained and meant to be read.
 - `tools/capture/` — the one-shot recorder (below).
+- `tools/qa/` — the manual QA launcher (below).
+
+## Manual QA launcher
+
+`tools/qa` starts one isolated, disposable deployment for a manual pass over
+the Account lifecycle, and prints what a person needs to drive it:
+
+```sh
+cd e2e
+go run ./tools/qa                          # https://127.0.0.1:8443
+go run ./tools/qa -addr 127.0.0.1:9443     # a second one alongside the first
+go run ./tools/qa -keep                    # keep the workdir to inspect its journal
+go run ./tools/qa -bin ../bin/flip         # skip the go build
+go run ./tools/qa -build-web               # rebuild web/dist first
+```
+
+It uses `FLIP_BIN` if that is set, else builds `../bin/flip` (the only location
+from which the server resolves `../web/dist`, see `defaultWebDist`), builds the
+page shells if `web/dist` is missing, starts the `harness/hermetic` SMTP
+capture server, and runs the compiled `flip web` with its working directory
+inside a throwaway temp directory — so `data/journal.db` resolves *there* and
+the operator's own record is never opened. Then it prints the deployment's URL
+and certificate, a ready-to-open loopback PKCE Plugin authorization URL with
+its verifier and state, and every message the server delivers, link included
+and transfer encoding already undone. Ctrl-C stops the server and removes the
+workdir.
+
+Because the working directory is what decides which `data/journal.db` the
+server opens, `-dir` is the one way this tool could be aimed at a real record
+(`-dir ..` from `e2e/` would hand it the repository's own). So a directory that
+already holds a journal is **refused**: this tool only ever creates the journal
+it is going to throw away.
+
+Two things it deliberately is not:
+
+- **Not a weaker server mode.** It configures the ordinary production path —
+  real TLS, a complete `FLIP_WEB_*`/`FLIP_MAIL_*` environment the binary
+  validates itself, fresh per-run cookie and CSRF keys — and explicitly
+  *clears* `FLIP_WEB_LOCAL_USER_ID` so an inherited value can never quietly
+  turn a QA run into the insecure loopback adapter, and `FLIP_NOW` so a
+  developer's frozen clock cannot silently expire every action token. There is
+  nothing here for `flip web` to grow a flag for.
+- **Not a mail mock.** The capture server speaks the production protocol
+  (ESMTP, mandatory STARTTLS, AUTH PLAIN, certificate verification ON), so the
+  link it prints is the link the binary built from its configured origin. That
+  is the whole reason manual registration QA previously needed a real relay
+  while the frontend tests mocked the API.
+
+One product limit belongs in every manual pass: **the verification return
+context lives in the same browser profile that started the registration.**
+Opening the emailed link in another profile, or a private window, loses it, so
+the verify page cannot send you back where you came from — the pending Plugin
+authorization itself survives, and the original tab can still carry on. The
+launcher prints this too.
+
+`tools/qa` has its own tests (`go test ./tools/qa`), which are the closest
+thing the suite has to a browser-shaped test of the compiled server: they
+register through the real HTTPS front with a client that trusts only the
+printed certificate, and assert the captured verification link points back at
+the running deployment. Like the page-navigation test, they need `web/dist`
+built.
 
 ## Re-running `tools/capture`
 

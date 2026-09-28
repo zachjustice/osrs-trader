@@ -470,6 +470,38 @@ definitions:
       tax:
         type: integer
     type: object
+  web.authorizePreviewAccount:
+    properties:
+      display_name:
+        type: string
+      email:
+        type: string
+    type: object
+  web.authorizePreviewResponse:
+    properties:
+      account:
+        $ref: '#/definitions/web.authorizePreviewAccount'
+      device_hint:
+        description: |-
+          DeviceHint is one of "none", "reauthorization", "revoked" --
+          journal.PluginDeviceHintStatus's wire spelling.
+        type: string
+      device_name:
+        type: string
+      expires_at_ms:
+        type: integer
+      scopes:
+        items:
+          type: string
+        type: array
+    type: object
+  web.authorizeResponse:
+    properties:
+      expires_at_ms:
+        type: integer
+      request_id:
+        type: string
+    type: object
   web.changePasswordRequest:
     properties:
       current_password:
@@ -609,6 +641,134 @@ info:
   title: flip trade-log API
   version: "1.0"
 paths:
+  /api/auth/authorize:
+    get:
+      description: 'Public. Validates a fixed-client Authorization Code + S256 PKCE
+        request from the RuneLite Plugin''s external-browser navigation and persists
+        it as one unowned, 30-minute pending request. A browser Accept: text/html
+        navigation redirects to /authorize carrying only the opaque request_id; API
+        callers continue to receive JSON. Creates no Account link, device, session,
+        or code. redirect_uri must be an exact numeric 127.0.0.1 or [::1] loopback
+        URI with a nonzero port and the fixed /callback path; code_challenge_method
+        must be S256. Valid requests are limited per client address; an expired pending
+        request is discarded rather than retained. Every response is Cache-Control:
+        no-store.'
+      parameters:
+      - description: must be the literal value code
+        in: query
+        name: response_type
+        required: true
+        type: string
+      - description: must be the fixed public client id flip-runelite
+        in: query
+        name: client_id
+        required: true
+        type: string
+      - description: exact numeric loopback URI with the fixed callback path
+        in: query
+        name: redirect_uri
+        required: true
+        type: string
+      - description: S256 challenge, base64url(SHA-256(verifier))
+        in: query
+        name: code_challenge
+        required: true
+        type: string
+      - description: must be the literal value S256
+        in: query
+        name: code_challenge_method
+        required: true
+        type: string
+      - description: opaque caller-chosen value, echoed unmodified at approval
+        in: query
+        name: state
+        required: true
+        type: string
+      - description: canonical space-delimited subset; omitted means every fixed scope
+        in: query
+        name: scope
+        type: string
+      - description: untrusted installation label, shown at preview/approval only
+        in: query
+        name: device_name
+        required: true
+        type: string
+      - description: untrusted same-Account reauthorization hint, a canonical UUID
+        in: query
+        name: requested_device_id
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.authorizeResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      summary: Begin a loopback PKCE Plugin authorization
+      tags:
+      - auth
+  /api/auth/authorize/preview:
+    get:
+      description: 'Verified Browser only. Accepts only the opaque request_id GET
+        /api/auth/authorize returned. Non-mutating: repeated calls never approve,
+        deny, bind an owner, create/restore a device, or issue a session/code. Unknown,
+        expired, decided, and consumed requests all answer the identical safe 404.
+        requested_device_id, if the original request carried one, is resolved only
+        inside the caller''s own Account.'
+      parameters:
+      - description: the opaque request handle from GET /api/auth/authorize
+        in: query
+        name: request_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.authorizePreviewResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      security:
+      - BrowserSession: []
+      summary: Preview a pending Plugin authorization request
+      tags:
+      - auth
   /api/auth/csrf:
     get:
       description: Public. Accepts no query or body. Returns a CSRF token and sets
