@@ -1,18 +1,41 @@
-# flip page shells
+# flip web client
 
-This Vite app builds the data-free page shells served by `flip web` at the
-explicitly registered `/login`, `/`, `/account`, and `/account/sessions`
-routes. It does not authenticate a caller, inspect `return_to`, or fetch
-Account, Portfolio, credential, or session data. Those interfaces belong to
-later features.
+This Vite app builds the pages served by `flip web` at its explicitly
+registered routes. `/login` and `/register` submit to the Account API;
+`/verify-email` redeems the emailed token. `/authorize` shows a read-only
+preview of a pending RuneLite Plugin connection to a signed-in, verified
+Account. It cannot approve or deny the request. The `/`, `/account`, and
+`/account/sessions` pages are still placeholders.
+
+## Checks
+
+Run these commands from `web/`:
 
 ```sh
 npm ci
 npm run lint
+npm test
+npm run test:browser
 npm run build
 ```
 
-The generated `dist/` directory is gitignored. Build it before compiling and
-running the compiled-server page-navigation e2e tests. The server locates it
-beside `bin/flip` and exposes only `index.html`, `/assets/*`, and the favicon;
-it never mounts `dist/` as a catch-all filesystem.
+`npm test` runs the DOM tests. `npm run test:browser` starts Vite and runs
+Playwright in desktop and mobile Chromium with mocked API responses. Set
+`FLIP_TEST_CHROME` to the path of an installed Chrome executable to use it
+instead of Playwright's downloaded Chromium.
+
+The generated `dist/` directory is gitignored. Build it before running the
+compiled-server page-navigation e2e tests. `flip web` locates it beside
+`bin/flip` and serves only its registered page routes, `/assets/*`, and the
+favicon; it does not mount `dist/` as a catch-all filesystem.
+
+## Manual Account QA
+
+For a real HTTPS server, disposable journal, and SMTP capture service, run
+`cd e2e && go run ./tools/qa` from the repository root. The launcher prints a
+valid Plugin URL and each captured email link. See [e2e/README.md](../e2e/README.md)
+for the full procedure.
+
+Open a verification link in the **same browser profile** that started
+registration. A different profile loses the saved return context, although
+the pending Plugin request remains available in the original tab.
