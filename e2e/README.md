@@ -94,6 +94,22 @@ immediately as a wrong prefilter count and a blown golden.
   by an Account `flip accounts bootstrap` actually created), and
   `PersonalRowSnapshot` (SQLite `quote()` rendering, so "unchanged" means
   the bytes).
+- `harness/hermetic/` — the parts of a hermetic loopback deployment that are
+  not themselves tests: a throwaway TLS certificate, a free loopback port, and
+  the real ESMTP capture server `flip web` delivers Account lifecycle mail to
+  (`MailServer`, whose `MailEnv` is the FLIP_MAIL_* environment that points a
+  process at it), and the `flip web` process supervision itself (`StartWeb`:
+  start, wait for a caller-supplied readiness probe, SIGINT-then-Kill stop).
+  `harness/web.go` and `harness/smtp.go` are thin `*testing.T` adapters over
+  it — `t.Fatalf` instead of an error, `t.Cleanup` instead of a `Stop` call,
+  ANSI-stripped output, plus the two assertions only a test wants
+  (`WaitForMessages`, `AssertNoMoreMessages`). The split exists because
+  `tools/qa` stands up the same deployment with no test around it, and one
+  copy of the machinery is what keeps the suite and that launcher from
+  drifting apart. The one thing the two genuinely disagree about is the
+  readiness probe — the suite drives a skip-verify client, the launcher one
+  that trusts its session certificate and nothing else — so that is what
+  `StartWeb` takes as a function rather than deciding itself.
 - `harness/schema.go` renders a database's normalized DDL (`SchemaDDL`), for
   comparing two journals that must be the same schema — a converted one
   against a fresh one, or the harness's hand-maintained replica against what
@@ -123,6 +139,67 @@ immediately as a wrong prefilter count and a blown golden.
   `testdata/plugin/` and `testdata/golden/` stay pretty-printed — those are
   hand-maintained and meant to be read.
 - `tools/capture/` — the one-shot recorder (below).
+- `tools/qa/` — the manual QA launcher (below).
+
+## Manual QA launcher
+
+`tools/qa` starts one isolated, disposable deployment for a manual pass over
+the Account lifecycle, and prints what a person needs to drive it:
+
+```sh
+cd e2e
+go run ./tools/qa                          # https://127.0.0.1:8443
+go run ./tools/qa -addr 127.0.0.1:9443     # a second one alongside the first
+go run ./tools/qa -keep                    # keep the workdir to inspect its journal
+go run ./tools/qa -bin ../bin/flip         # skip the go build
+go run ./tools/qa -build-web               # rebuild web/dist first
+```
+
+It uses `FLIP_BIN` if that is set, else builds `../bin/flip` (the only location
+from which the server resolves `../web/dist`, see `defaultWebDist`), builds the
+page shells if `web/dist` is missing, starts the `harness/hermetic` SMTP
+capture server, and runs the compiled `flip web` with its working directory
+inside a throwaway temp directory — so `data/journal.db` resolves *there* and
+the operator's own record is never opened. Then it prints the deployment's URL
+and certificate, a ready-to-open loopback PKCE Plugin authorization URL with
+its verifier and state, and every message the server delivers, link included
+and transfer encoding already undone. Ctrl-C stops the server and removes the
+workdir.
+
+Because the working directory is what decides which `data/journal.db` the
+server opens, `-dir` is the one way this tool could be aimed at a real record
+(`-dir ..` from `e2e/` would hand it the repository's own). So a directory that
+already holds a journal is **refused**: this tool only ever creates the journal
+it is going to throw away.
+
+Two things it deliberately is not:
+
+- **Not a weaker server mode.** It configures the ordinary production path —
+  real TLS, a complete `FLIP_WEB_*`/`FLIP_MAIL_*` environment the binary
+  validates itself, fresh per-run cookie and CSRF keys — and explicitly
+  *clears* `FLIP_WEB_LOCAL_USER_ID` so an inherited value can never quietly
+  turn a QA run into the insecure loopback adapter, and `FLIP_NOW` so a
+  developer's frozen clock cannot silently expire every action token. There is
+  nothing here for `flip web` to grow a flag for.
+- **Not a mail mock.** The capture server speaks the production protocol
+  (ESMTP, mandatory STARTTLS, AUTH PLAIN, certificate verification ON), so the
+  link it prints is the link the binary built from its configured origin. That
+  is the whole reason manual registration QA previously needed a real relay
+  while the frontend tests mocked the API.
+
+One product limit belongs in every manual pass: **the verification return
+context lives in the same browser profile that started the registration.**
+Opening the emailed link in another profile, or a private window, loses it, so
+the verify page cannot send you back where you came from — the pending Plugin
+authorization itself survives, and the original tab can still carry on. The
+launcher prints this too.
+
+`tools/qa` has its own tests (`go test ./tools/qa`), which are the closest
+thing the suite has to a browser-shaped test of the compiled server: they
+register through the real HTTPS front with a client that trusts only the
+printed certificate, and assert the captured verification link points back at
+the running deployment. Like the page-navigation test, they need `web/dist`
+built.
 
 ## Re-running `tools/capture`
 

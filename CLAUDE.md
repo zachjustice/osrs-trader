@@ -23,6 +23,7 @@ go vet ./...
 
 cd e2e && go test ./...
 cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...
+cd e2e && go run ./tools/qa                   # disposable manual-QA deployment
 
 bin/flip accounts list
 bin/flip run --user "$USER_ID"
@@ -167,6 +168,12 @@ binary over the root `flip` directory. Build with `-o bin/flip` and use
   the guard that compared live JSON responses against the RuneLite
   plugin's Java DTOs. Restore it once a route actually serves that JSON to
   an authenticated caller.
+- Manual QA of the Account lifecycle runs through `cd e2e && go run ./tools/qa`:
+  a disposable journal, the compiled HTTPS server, the suite's own SMTP capture
+  server, and a printed Plugin authorization URL plus every delivered link. It
+  is a launcher for the ordinary production path, not a weaker server mode --
+  do not give it a way to relax TLS, authentication, or the route registry, and
+  do not add a "test mode" to `flip web` for it. See `e2e/README.md`.
 - For web API changes, update Swagger annotations and regenerate the checked-in
   spec with `go generate ./cmd/flip` when the `swag` CLI is available.
 - `web/dist` is generated and gitignored. Build the frontend when visual web
