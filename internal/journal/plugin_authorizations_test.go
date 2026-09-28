@@ -282,6 +282,176 @@ func TestPKCEDeviceHintsAreAccountBound(t *testing.T) {
 	}
 }
 
+// -- Preview ------------------------------------------------------------
+
+// TestPreviewResolvesDeviceHintOnlyInsidePrincipalAccount pins issue #90's
+// core scoping rule: a requested_device_id hint is resolved against the
+// PRINCIPAL previewing the request, never against the request's own
+// (nonexistent, since a pending row is unowned) owner, and a foreign
+// Account's device and a random unknown UUID collapse to the identical
+// PluginDeviceHintNone outcome -- there is no way to tell them apart from
+// the response.
+func TestPreviewResolvesDeviceHintOnlyInsidePrincipalAccount(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	verifiedPluginAccount(t, j, "bob")
+	seedDevice(t, j, "bob", "foreign")
+	seedDevice(t, j, "alice", "mine")
+	seedDevice(t, j, "alice", "mine-revoked")
+	if _, err := j.db.Exec(`UPDATE plugin_devices SET revoked_at_ms = 5 WHERE device_id = 'mine-revoked'`); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, hint := range map[string]*string{
+		"no hint":         nil,
+		"unknown hint":    strPtr("unknown"),
+		"foreign account": strPtr("foreign"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := testPluginRequest(t, j, hint)
+			preview, err := j.PluginAuthorizations().Preview(ctx, r.RequestID, "alice", 1_500)
+			if err != nil {
+				t.Fatalf("Preview: %v", err)
+			}
+			if preview.DeviceHint != PluginDeviceHintNone {
+				t.Errorf("DeviceHint = %q, want %q", preview.DeviceHint, PluginDeviceHintNone)
+			}
+		})
+	}
+
+	t.Run("own active device", func(t *testing.T) {
+		hint := "mine"
+		r := testPluginRequest(t, j, &hint)
+		preview, err := j.PluginAuthorizations().Preview(ctx, r.RequestID, "alice", 1_500)
+		if err != nil {
+			t.Fatalf("Preview: %v", err)
+		}
+		if preview.DeviceHint != PluginDeviceHintReauthorization {
+			t.Errorf("DeviceHint = %q, want %q", preview.DeviceHint, PluginDeviceHintReauthorization)
+		}
+	})
+
+	t.Run("own revoked device", func(t *testing.T) {
+		hint := "mine-revoked"
+		r := testPluginRequest(t, j, &hint)
+		preview, err := j.PluginAuthorizations().Preview(ctx, r.RequestID, "alice", 1_500)
+		if err != nil {
+			t.Fatalf("Preview: %v", err)
+		}
+		if preview.DeviceHint != PluginDeviceHintRevoked {
+			t.Errorf("DeviceHint = %q, want %q", preview.DeviceHint, PluginDeviceHintRevoked)
+		}
+	})
+
+	// bob previewing HIS OWN request that hints at alice's device must not
+	// see alice's device as his own reauthorization -- ownership binds to
+	// the PRINCIPAL previewing, not to any account named by the request.
+	t.Run("hint owned by a different account than the previewer", func(t *testing.T) {
+		hint := "mine"
+		r := testPluginRequest(t, j, &hint)
+		preview, err := j.PluginAuthorizations().Preview(ctx, r.RequestID, "bob", 1_500)
+		if err != nil {
+			t.Fatalf("Preview: %v", err)
+		}
+		if preview.DeviceHint != PluginDeviceHintNone {
+			t.Errorf("DeviceHint = %q, want %q for a hint outside the previewer's own account", preview.DeviceHint, PluginDeviceHintNone)
+		}
+	})
+}
+
+func strPtr(s string) *string { return &s }
+
+// TestPreviewIsNonMutatingAndRepeatable pins the acceptance criterion that
+// repeated preview is byte-for-byte non-mutating: no approval, denial,
+// owner binding, device create/rename/restore, session creation, or code
+// issue, however many times it is called.
+func TestPreviewIsNonMutatingAndRepeatable(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	hint := "mine"
+	seedDevice(t, j, "alice", "mine")
+	r := testPluginRequest(t, j, &hint)
+
+	for i := 0; i < 3; i++ {
+		preview, err := j.PluginAuthorizations().Preview(ctx, r.RequestID, "alice", 1_500)
+		if err != nil {
+			t.Fatalf("Preview #%d: %v", i, err)
+		}
+		if preview.Status != PluginAuthorizationPending {
+			t.Errorf("Preview #%d status = %q, want pending", i, preview.Status)
+		}
+		if preview.DeviceHint != PluginDeviceHintReauthorization {
+			t.Errorf("Preview #%d DeviceHint = %q, want reauthorization", i, preview.DeviceHint)
+		}
+	}
+	if got := pluginAuthorizationStatus(t, j, r.RequestID); got != "pending" {
+		t.Errorf("request status after repeated preview = %q, want pending", got)
+	}
+	for _, table := range []string{"plugin_sessions", "plugin_access_tokens", "plugin_refresh_tokens"} {
+		var n int
+		if err := j.db.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Errorf("%s rows = %d, want 0: preview must create nothing", table, n)
+		}
+	}
+	var devices int
+	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_devices`).Scan(&devices); err != nil || devices != 1 {
+		t.Fatalf("device count = %d, %v, want 1 (unchanged)", devices, err)
+	}
+	var revoked sql.NullInt64
+	if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_devices WHERE device_id = 'mine'`).Scan(&revoked); err != nil || revoked.Valid {
+		t.Fatalf("device revoked_at_ms = %v, %v, want untouched NULL", revoked, err)
+	}
+}
+
+// TestPreviewRejectsUnknownExpiredDecidedAndConsumedRequests pins the one
+// safe unavailable outcome every non-pending or nonexistent request_id must
+// produce -- the same ErrPluginAuthorizationClosed Lookup already returns,
+// so the HTTP edge cannot distinguish "never existed" from "already
+// decided" from "expired".
+func TestPreviewRejectsUnknownExpiredDecidedAndConsumedRequests(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+
+	pending := testPluginRequestAt(t, j, nil, 1_000)
+	approved := approvePluginRequest(t, j, testPluginRequestAt(t, j, nil, 1_000), 2_000)
+	denied := testPluginRequestAt(t, j, nil, 1_000)
+	if err := j.PluginAuthorizations().Deny(ctx, DenyPluginAuthorization{
+		RequestID: denied.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 2_000,
+	}); err != nil {
+		t.Fatalf("Deny: %v", err)
+	}
+	if _, err := j.PluginCredentials().ExchangeCode(ctx, redeemPluginRequest(approved, 3_000)); err != nil {
+		t.Fatalf("ExchangeCode: %v", err)
+	}
+
+	for name, requestID := range map[string]string{
+		"unknown":  "11111111-1111-4111-8111-111111111111",
+		"approved": approved.RequestID,
+		"denied":   denied.RequestID,
+		"consumed": approved.RequestID, // consumed by the exchange above
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := j.PluginAuthorizations().Preview(ctx, requestID, "alice", 2_500); !errors.Is(err, ErrPluginAuthorizationClosed) {
+				t.Errorf("Preview(%s) = %v, want ErrPluginAuthorizationClosed", name, err)
+			}
+		})
+	}
+
+	// Expired: move the pending row's expiry into the past.
+	if _, err := j.db.Exec(`UPDATE plugin_authorizations SET request_expires_at_ms = 1500 WHERE request_id = ?`, pending.RequestID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.PluginAuthorizations().Preview(ctx, pending.RequestID, "alice", 2_500); !errors.Is(err, ErrPluginAuthorizationClosed) {
+		t.Errorf("Preview(expired) = %v, want ErrPluginAuthorizationClosed", err)
+	}
+}
+
 func TestPKCEConcurrentDecisionsAndRedemptionsHaveOneWinner(t *testing.T) {
 	ctx := context.Background()
 	j := newTestJournal(t)

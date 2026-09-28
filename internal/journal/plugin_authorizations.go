@@ -233,6 +233,71 @@ func (p *PluginAuthorizations) Lookup(ctx context.Context, requestID string, now
 	return a, err
 }
 
+// PluginDeviceHintStatus is what a preview may safely say about a pending
+// request's requested_device_id: whether approving it would reauthorize an
+// existing device of the PREVIEWING Principal's own Account, restore one
+// that Account had revoked, or (an unset hint, an unknown UUID, and a UUID
+// belonging to any OTHER Account) nothing distinguishable at all. There is
+// deliberately no fourth value for "foreign" or "unknown" -- collapsing
+// those into PluginDeviceHintNone is what keeps a preview from being used to
+// probe whether a UUID exists, or in whose Account.
+type PluginDeviceHintStatus string
+
+const (
+	PluginDeviceHintNone            PluginDeviceHintStatus = "none"
+	PluginDeviceHintReauthorization PluginDeviceHintStatus = "reauthorization"
+	PluginDeviceHintRevoked         PluginDeviceHintStatus = "revoked"
+)
+
+// PluginAuthorizationPreview is the safe, read-only projection Browser
+// preview (issue #90) serves. It embeds the same PluginAuthorization Lookup
+// returns -- so it carries no code, verifier, token, or digest either -- plus
+// the one additional fact only a resolved Principal can safely learn: what
+// the request's device hint, if any, means for THAT Principal's own Account.
+type PluginAuthorizationPreview struct {
+	PluginAuthorization
+	DeviceHint PluginDeviceHintStatus
+}
+
+// Preview is Lookup plus one Principal-scoped read: whether the pending
+// request's requested_device_id (if any) names a device already owned by
+// principalID. It performs no write of any kind, unlike Approve, which
+// performs the equivalent lookup only as the first step of a decision that
+// then creates or restores a device -- Preview never reaches that far. A
+// hint that does not resolve inside principalID's own Account (unset,
+// unknown, or belonging to a different Account entirely) is
+// PluginDeviceHintNone, the same value in every one of those cases, so nothing
+// about another Account's devices is observable through this method.
+func (p *PluginAuthorizations) Preview(ctx context.Context, requestID string, principalID auth.UserID, nowMs int64) (PluginAuthorizationPreview, error) {
+	if principalID == "" || nowMs < 0 {
+		return PluginAuthorizationPreview{}, ErrPluginAuthorizationClosed
+	}
+	a, err := readPluginAuthorization(ctx, p.db, requestID, nowMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PluginAuthorizationPreview{}, ErrPluginAuthorizationClosed
+	}
+	if err != nil {
+		return PluginAuthorizationPreview{}, fmt.Errorf("journal: read plugin authorization: %w", err)
+	}
+	preview := PluginAuthorizationPreview{PluginAuthorization: a, DeviceHint: PluginDeviceHintNone}
+	if a.RequestedDeviceID != nil {
+		var revokedAtMs sql.NullInt64
+		err := p.db.QueryRowContext(ctx, `SELECT revoked_at_ms FROM plugin_devices WHERE user_id = ? AND device_id = ?`,
+			string(principalID), *a.RequestedDeviceID).Scan(&revokedAtMs)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			// Not found in THIS Account: identical to no hint at all.
+		case err != nil:
+			return PluginAuthorizationPreview{}, fmt.Errorf("journal: resolve plugin device hint: %w", err)
+		case revokedAtMs.Valid:
+			preview.DeviceHint = PluginDeviceHintRevoked
+		default:
+			preview.DeviceHint = PluginDeviceHintReauthorization
+		}
+	}
+	return preview, nil
+}
+
 type pluginAuthorizationQuerier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }

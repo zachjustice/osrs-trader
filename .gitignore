@@ -22,3 +22,6 @@ bin/
 
 # Local agent scratch space (issue drafts, throwaway scripts).
 .scratch/
+
+web/test-results/
+web/playwright-report/

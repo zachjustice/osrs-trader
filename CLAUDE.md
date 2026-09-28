@@ -92,9 +92,15 @@ traffic rather than uptime), `GET /api/me`, `POST /api/auth/logout`,
 `POST /api/auth/password/reset`, and -- to a caller whose Account is
 active and email-verified -- the owned offer ledger issue #31 (T4)
 restored: `GET /api/offers`, `GET /api/last-buy/{item_id}` and
-`PUT /api/overrides/{uuid}`. It also serves the public `/login` shell and
-static assets, pending-capable `/account` and `/account/sessions` shells, the
-verified trading shell at `/`, and administrator-only Swagger UI/document.
+`PUT /api/overrides/{uuid}`; and issue #90's verified-Browser,
+read-only `GET /api/auth/authorize/preview`, which previews a pending Plugin
+authorization without changing it and resolves any device hint only within the
+authenticated Principal's Account. Browser navigation to a valid Plugin URL
+redirects to `/authorize` with only its opaque request handle; API callers
+still receive JSON. It also serves public `/login`, `/register`, and
+`/verify-email` shells and static assets; pending-capable `/authorize`,
+`/account`, and `/account/sessions` shells; the verified trading shell at
+`/`; and administrator-only Swagger UI/document.
 Every other route -- decisions, realized flips, daily cashflow, top items,
 the live budget behind recommendations, and plugin uploads -- is one
 Account's Portfolio (or a capability whose owning slice hasn't landed) and

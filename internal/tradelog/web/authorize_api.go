@@ -87,7 +87,7 @@ type authorizeResponse struct {
 const authorizeInvalidRequestDetail = "The authorization request is invalid."
 
 // @Summary      Begin a loopback PKCE Plugin authorization
-// @Description  Public. Validates a fixed-client Authorization Code + S256 PKCE request from the RuneLite Plugin's external-browser navigation and persists it as one unowned, 30-minute pending request. Creates no Account link, device, session, or code -- this is the request half of the flow only. redirect_uri must be an exact numeric 127.0.0.1 or [::1] loopback URI with a nonzero port and the fixed /callback path; code_challenge_method must be S256. Valid requests are limited per client address; an expired pending request is discarded rather than retained. Every response is Cache-Control: no-store.
+// @Description  Public. Validates a fixed-client Authorization Code + S256 PKCE request from the RuneLite Plugin's external-browser navigation and persists it as one unowned, 30-minute pending request. A browser Accept: text/html navigation redirects to /authorize carrying only the opaque request_id; API callers continue to receive JSON. Creates no Account link, device, session, or code. redirect_uri must be an exact numeric 127.0.0.1 or [::1] loopback URI with a nonzero port and the fixed /callback path; code_challenge_method must be S256. Valid requests are limited per client address; an expired pending request is discarded rather than retained. Every response is Cache-Control: no-store.
 // @Tags         auth
 // @Produce      json
 // @Param        response_type          query  string  true   "must be the literal value code"
@@ -192,6 +192,15 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Browser navigation starts at the same Plugin URL as API clients. Once
+	// created, carry only the opaque handle into the page and account flow.
+	// Explicit JSON clients retain the original response contract.
+	if strings.Contains(r.Header.Get("Accept"), "text/html") &&
+		!strings.Contains(r.Header.Get("Accept"), "application/json") {
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		http.Redirect(w, r, "/authorize?request_id="+url.QueryEscape(request.RequestID), http.StatusSeeOther)
+		return
+	}
 	writeJSON(w, http.StatusOK, authorizeResponse{
 		RequestID:   request.RequestID,
 		ExpiresAtMs: request.RequestExpiresAtMs,
