@@ -153,6 +153,10 @@ func (p *PluginCredentials) Authenticate(ctx context.Context, presented string, 
 	principal.User.Status = auth.Status(status)
 	principal.User.Role = auth.Role(role)
 	principal.User.EmailVerified = verifiedAtMs.Valid
+	canonicalScope, err := CanonicalPluginScope(principal.Scope)
+	if err != nil || canonicalScope != principal.Scope {
+		return PluginPrincipal{}, ErrInvalidPluginAccessToken
+	}
 	return principal, nil
 }
 

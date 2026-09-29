@@ -86,6 +86,24 @@ func TestPluginCredentialsAuthenticateRefusesMalformedOrUnknownToken(t *testing.
 	}
 }
 
+// TestPluginCredentialsAuthenticateRefusesMalformedReloadedScope ensures a
+// session change after token issuance cannot turn a scope-membership check
+// into an authorization bypass. Authenticate validates the CURRENT stored
+// scope before it returns a Principal to the bearer middleware.
+func TestPluginCredentialsAuthenticateRefusesMalformedReloadedScope(t *testing.T) {
+	j := newTestJournal(t)
+	newTestAccount(t, j, "alice")
+	markVerifiedActive(t, j, "alice")
+	exchanged := authenticatedSession(t, j, "alice", "device-a")
+
+	if _, err := j.db.Exec(`UPDATE plugin_sessions SET scope = 'offers:write bogus' WHERE session_id = ?`, exchanged.Session.ID); err != nil {
+		t.Fatalf("corrupt plugin session scope: %v", err)
+	}
+	if _, err := j.PluginCredentials().Authenticate(context.Background(), string(exchanged.AccessToken), 1_300); !errors.Is(err, ErrInvalidPluginAccessToken) {
+		t.Fatalf("Authenticate with malformed reloaded scope error = %v, want ErrInvalidPluginAccessToken", err)
+	}
+}
+
 func TestPluginCredentialsAuthenticateRefusesExpiredAccessToken(t *testing.T) {
 	j := newTestJournal(t)
 	newTestAccount(t, j, "alice")

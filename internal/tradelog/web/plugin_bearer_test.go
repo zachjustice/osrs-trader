@@ -215,6 +215,31 @@ func TestPluginBearerRefusesInsufficientScope(t *testing.T) {
 	}
 }
 
+// TestPluginBearerRejectsMalformedStoredScopeOnTheNextRequest proves a token
+// does not retain the scope it had when issued. A malformed CURRENT session
+// scope containing offers:write is an invalid credential, not an expanded
+// capability, while TestPluginBearerRefusesInsufficientScope above covers a
+// valid narrowed scope's distinct 403 response.
+func TestPluginBearerRejectsMalformedStoredScopeOnTheNextRequest(t *testing.T) {
+	s := secureTestServer(t)
+	const owner = auth.UserID("e5e5e5e5-e5e5-4e5e-8e5e-e5e5e5e5e5e5")
+	seedCredential(t, s.journalPath, owner, "malformed-scope@example.com", authTestPassword, "active", true)
+	token := issuePluginBearer(t, s, loginAs(t, s, "malformed-scope@example.com"), "")
+
+	db := openJournalFile(t, s.journalPath)
+	if _, err := db.Exec(`UPDATE plugin_sessions SET scope = 'offers:write bogus' WHERE user_id = ?`, string(owner)); err != nil {
+		t.Fatalf("corrupt plugin session scope: %v", err)
+	}
+
+	rr := pushOffersAsPlugin(t, s, token, "must-not-land")
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("push with malformed stored scope = %d, want 401: %s", rr.Code, rr.Body.String())
+	}
+	if got := decode[errorBody](t, rr.Body.Bytes()).Code; got != "authentication_required" {
+		t.Errorf("error code = %q, want authentication_required", got)
+	}
+}
+
 // TestPluginRouteWithoutRecordedScopeFailsClosed protects the request path as
 // well as registration: even an accidentally corrupted registry entry must
 // never turn a fixed-scope capability into the any-live-session semantics of

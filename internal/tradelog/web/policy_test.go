@@ -345,6 +345,52 @@ func TestSecureHandlerAllowsPublicRoutes(t *testing.T) {
 	}
 }
 
+// TestCredentialConflictAndPluginBearerRejectDuplicateAuthorizationHeaders
+// pins the two places Header.Get used to discard a second credential: a
+// Browser cookie must conflict with any Authorization field, including an
+// empty first value, and Plugin routes accept exactly one bearer field.
+func TestCredentialConflictAndPluginBearerRejectDuplicateAuthorizationHeaders(t *testing.T) {
+	s := secureTestServer(t)
+	const owner = auth.UserID("50505050-5050-4050-8050-505050505050")
+	seedCredential(t, s.journalPath, owner, "duplicate-header@example.com", authTestPassword, "active", true)
+	client := loginAs(t, s, "duplicate-header@example.com")
+	token := issuePluginBearer(t, s, client, "")
+
+	t.Run("browser cookie plus empty and bearer values", func(t *testing.T) {
+		req := secureRequest(http.MethodGet, "/api/me")
+		cookie, ok := client.sessionCookie()
+		if !ok {
+			t.Fatal("login did not establish a Browser session cookie")
+		}
+		req.AddCookie(cookie)
+		req.Header.Add("Authorization", "")
+		req.Header.Add("Authorization", "Bearer "+token)
+
+		rr := httptest.NewRecorder()
+		s.SecureHandler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("GET /api/me = %d, want 400: %s", rr.Code, rr.Body.String())
+		}
+		if got := decode[errorBody](t, rr.Body.Bytes()).Code; got != "ambiguous_credentials" {
+			t.Errorf("error code = %q, want ambiguous_credentials", got)
+		}
+	})
+
+	t.Run("plugin route has two bearer values", func(t *testing.T) {
+		req := pluginRequest(http.MethodPost, "/api/offers", []byte(`[]`), token)
+		req.Header.Add("Authorization", "Bearer invalid-second-value")
+
+		rr := httptest.NewRecorder()
+		s.SecureHandler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("POST /api/offers = %d, want 401: %s", rr.Code, rr.Body.String())
+		}
+		if got := decode[errorBody](t, rr.Body.Bytes()).Code; got != "authentication_required" {
+			t.Errorf("error code = %q, want authentication_required", got)
+		}
+	})
+}
+
 // TestSecureHandlerDeniesEveryNonPublicPolicy is the acceptance
 // criterion's core, kept current as each slice lands: every non-public
 // route is unreachable through the real production entry point to a caller

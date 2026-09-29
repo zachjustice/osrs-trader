@@ -393,7 +393,7 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 			}
 			next.ServeHTTP(w, r.WithContext(withPluginAuth(r.Context(), principal, info)))
 		case PolicyBrowserOrPlugin:
-			if r.Header.Get("Authorization") != "" {
+			if _, present, _ := authorizationHeader(r); present {
 				principal, info, ok := s.authorizePlugin(w, r, "")
 				if !ok {
 					return
@@ -507,8 +507,8 @@ const pluginBearerPrefix = "Bearer "
 // credential whose scope does not cover the route is the one case that
 // reaches its own answer, 403 insufficient_scope.
 func (s *Server) authorizePlugin(w http.ResponseWriter, r *http.Request, requiredScope string) (*journal.User, pluginAuthInfo, bool) {
-	header := r.Header.Get("Authorization")
-	if !strings.HasPrefix(header, pluginBearerPrefix) {
+	header, _, single := authorizationHeader(r)
+	if !single || !strings.HasPrefix(header, pluginBearerPrefix) {
 		writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
 			"A valid Plugin bearer token is required.")
 		return nil, pluginAuthInfo{}, false
@@ -641,12 +641,28 @@ func isAuthPath(path string) bool {
 func checkCredentialConflict(r *http.Request) (status int, code, detail string) {
 	_, cookieErr := r.Cookie(browserSessionCookieName)
 	hasCookie := cookieErr == nil
-	hasBearer := r.Header.Get("Authorization") != ""
-	if hasCookie && hasBearer {
+	if _, authorizationPresent, _ := authorizationHeader(r); hasCookie && authorizationPresent {
 		return http.StatusBadRequest, "ambiguous_credentials",
 			"Request must not present both a browser session cookie and a bearer token."
 	}
 	return 0, "", ""
+}
+
+// authorizationHeader reads every Authorization field value. A caller may
+// distinguish an absent header from a malformed repeated header: Browser-or-
+// Plugin routes must select bearer authentication whenever any Authorization
+// field is present, while bearer authentication itself accepts exactly one.
+// Header.Get is intentionally not used here because it silently selects only
+// the first value and would let a second credential evade either check.
+func authorizationHeader(r *http.Request) (header string, present, single bool) {
+	values := r.Header.Values("Authorization")
+	if len(values) == 0 {
+		return "", false, false
+	}
+	if len(values) != 1 {
+		return "", true, false
+	}
+	return values[0], true, true
 }
 
 // browserSessionCookieName is the Browser session cookie's name (see
