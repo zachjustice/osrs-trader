@@ -5,9 +5,12 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -153,6 +156,23 @@ func validPKCEVerifier(verifier string) bool {
 		}
 	}
 	return true
+}
+
+// Recheck the saved callback at decision time, including rows created by a
+// non-HTTP caller. The response may use only this exact fixed loopback URI.
+func validSavedPluginRedirect(raw string) bool {
+	if strings.ContainsAny(raw, "?#") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Opaque != "" || u.EscapedPath() != "/callback" || u.String() != raw {
+		return false
+	}
+	if u.Hostname() != "127.0.0.1" && u.Hostname() != "::1" {
+		return false
+	}
+	port, err := strconv.Atoi(u.Port())
+	return err == nil && port > 0 && port <= 65535
 }
 
 // Create persists an unowned request for exactly 30 minutes. The HTTP edge
@@ -347,6 +367,10 @@ func (p *PluginAuthorizations) Approve(ctx context.Context, req ApprovePluginAut
 		if err != nil {
 			return fmt.Errorf("journal: read plugin authorization: %w", err)
 		}
+		canonical, scopeErr := CanonicalPluginScope(a.Scope)
+		if a.ClientID != PluginClientID || !validSavedPluginRedirect(a.RedirectURI) || !validS256Challenge(a.CodeChallenge) || scopeErr != nil || canonical != a.Scope {
+			return ErrPluginAuthorizationClosed
+		}
 		var eligible int
 		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM users
 			WHERE user_id = ? AND status = 'active' AND email_verified_at_ms IS NOT NULL`, string(req.Principal.UserID)).Scan(&eligible); err != nil {
@@ -419,6 +443,9 @@ func (p *PluginAuthorizations) Approve(ctx context.Context, req ApprovePluginAut
 				return err
 			}
 		}
+		if err := requireSessionCapacity(ctx, conn, req.Principal.UserID, req.NowMs); err != nil {
+			return err
+		}
 		a.UserID = req.Principal.UserID
 		a.Status = PluginAuthorizationApproved
 		a.DecidedAtMs = &req.NowMs
@@ -437,6 +464,12 @@ func (p *PluginAuthorizations) Approve(ctx context.Context, req ApprovePluginAut
 		if err := pluginAuthorizationWritten("approval"); err != nil {
 			return err
 		}
+		if err := recordPluginDecisionEvent(ctx, conn, a.RequestID, req.Principal.UserID, a.DeviceID, "approved", req.NowMs); err != nil {
+			return err
+		}
+		if err := pluginAuthorizationWritten("event"); err != nil {
+			return err
+		}
 		approved = ApprovedPluginAuthorization{PluginAuthorization: a, Code: code}
 		return nil
 	})
@@ -447,10 +480,28 @@ func (p *PluginAuthorizations) Approve(ctx context.Context, req ApprovePluginAut
 }
 
 func (p *PluginAuthorizations) Deny(ctx context.Context, req DenyPluginAuthorization) error {
+	_, err := p.DenyWithRedirect(ctx, req)
+	return err
+}
+
+// DenyWithRedirect returns the saved callback only after the terminal denial
+// and its audit event commit. Callers may append only access_denied and state.
+func (p *PluginAuthorizations) DenyWithRedirect(ctx context.Context, req DenyPluginAuthorization) (PluginAuthorization, error) {
 	if req.Principal.UserID == "" || req.NowMs < 0 {
-		return ErrPluginAuthorizationClosed
+		return PluginAuthorization{}, ErrPluginAuthorizationClosed
 	}
-	return withImmediateTx(ctx, p.db, func(ctx context.Context, conn *sql.Conn) error {
+	var denied PluginAuthorization
+	err := withImmediateTx(ctx, p.db, func(ctx context.Context, conn *sql.Conn) error {
+		a, err := readPluginAuthorization(ctx, conn, req.RequestID, req.NowMs)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrPluginAuthorizationClosed
+		}
+		if err != nil {
+			return fmt.Errorf("journal: read plugin authorization: %w", err)
+		}
+		if !validSavedPluginRedirect(a.RedirectURI) {
+			return ErrPluginAuthorizationClosed
+		}
 		result, err := conn.ExecContext(ctx, `UPDATE plugin_authorizations SET status = 'denied', decided_at_ms = ?
 			WHERE request_id = ? AND status = 'pending' AND request_expires_at_ms > ?`, req.NowMs, req.RequestID, req.NowMs)
 		if err != nil {
@@ -460,8 +511,45 @@ func (p *PluginAuthorizations) Deny(ctx context.Context, req DenyPluginAuthoriza
 		if err != nil || n != 1 {
 			return ErrPluginAuthorizationClosed
 		}
-		return pluginAuthorizationWritten("denial")
+		if err := pluginAuthorizationWritten("denial"); err != nil {
+			return err
+		}
+		if err := recordPluginDecisionEvent(ctx, conn, a.RequestID, req.Principal.UserID, "", "denied", req.NowMs); err != nil {
+			return err
+		}
+		if err := pluginAuthorizationWritten("event"); err != nil {
+			return err
+		}
+		denied = a
+		return nil
 	})
+	if err != nil {
+		return PluginAuthorization{}, err
+	}
+	return denied, nil
+}
+
+// The metadata shape is closed: no state, callback query, label, code, or
+// library error can reach this event.
+func recordPluginDecisionEvent(ctx context.Context, conn *sql.Conn, requestID string, userID auth.UserID, deviceID, outcome string, nowMs int64) error {
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return errors.New("journal: create plugin decision event")
+	}
+	metadata, err := json.Marshal(struct {
+		RequestID string `json:"request_id"`
+		DeviceID  string `json:"device_id,omitempty"`
+	}{requestID, deviceID})
+	if err != nil {
+		return errors.New("journal: encode plugin decision event")
+	}
+	_, err = conn.ExecContext(ctx, `INSERT INTO security_events
+		(event_id, occurred_at_ms, actor_user_id, subject_user_id, event_type, outcome, request_id, metadata_json)
+		VALUES (?, ?, ?, ?, 'plugin.authorization_decision', ?, ?, ?)`, id.String(), nowMs, string(userID), string(userID), outcome, requestID, string(metadata))
+	if err != nil {
+		return errors.New("journal: record plugin decision event")
+	}
+	return nil
 }
 
 // RedeemPluginCode is the exact saved binding the token endpoint submits.

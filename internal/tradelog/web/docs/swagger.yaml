@@ -470,6 +470,11 @@ definitions:
       tax:
         type: integer
     type: object
+  web.authorizationDecisionRequestDoc:
+    properties:
+      request_id:
+        type: string
+    type: object
   web.authorizePreviewAccount:
     properties:
       display_name:
@@ -721,6 +726,115 @@ paths:
           schema:
             $ref: '#/definitions/web.errorBody'
       summary: Begin a loopback PKCE Plugin authorization
+      tags:
+      - auth
+  /api/auth/authorize/approve:
+    post:
+      consumes:
+      - application/json
+      description: Verified Browser and CSRF only. Commits the Account and device
+        binding and a two-minute code before redirecting to the saved loopback callback
+        with code and state.
+      parameters:
+      - description: CSRF token
+        in: header
+        name: X-CSRF-Token
+        required: true
+        type: string
+      - description: opaque request handle
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.authorizationDecisionRequestDoc'
+      produces:
+      - application/json
+      responses:
+        "303":
+          description: redirect to saved loopback callback
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      security:
+      - BrowserSession: []
+      summary: Approve a pending Plugin authorization
+      tags:
+      - auth
+  /api/auth/authorize/deny:
+    post:
+      consumes:
+      - application/json
+      description: Verified Browser and CSRF only. Commits a terminal denial before
+        redirecting to the saved loopback callback with access_denied and state.
+      parameters:
+      - description: CSRF token
+        in: header
+        name: X-CSRF-Token
+        required: true
+        type: string
+      - description: opaque request handle
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/web.authorizationDecisionRequestDoc'
+      produces:
+      - application/json
+      responses:
+        "303":
+          description: redirect to saved loopback callback
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      security:
+      - BrowserSession: []
+      summary: Deny a pending Plugin authorization
       tags:
       - auth
   /api/auth/authorize/preview:

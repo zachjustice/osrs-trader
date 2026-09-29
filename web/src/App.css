@@ -166,6 +166,10 @@ footer {
 .notice-box.accent { border-color: var(--gold-bright); }
 .completion-note, .account-line { color: var(--body); font: 15px/1.6 Georgia, serif; }
 .completion-note { margin: 24px 0 0; }
+.decision-actions { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 24px; }
+.decision-actions button { border: 1px solid var(--gold); background: var(--gold-bright); color: var(--canvas); padding: 13px 24px; font: 600 12px ui-monospace, monospace; cursor: pointer; }
+.decision-actions form:last-child button { background: transparent; color: var(--gold-bright); }
+.decision-actions button:disabled { opacity: .5; cursor: wait; }
 .auth-form { display: grid; gap: 20px; width: min(100%, 430px); margin-top: 38px; }
 .auth-form label { display: grid; gap: 8px; color: var(--body); font: 11px ui-monospace, monospace; letter-spacing: .08em; text-transform: uppercase; }
 .auth-form input { width: 100%; border: 1px solid var(--line); border-radius: 0; background: #191a16; color: var(--ink); padding: 14px 15px; font: 16px Georgia, serif; outline-offset: 2px; }

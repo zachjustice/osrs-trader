@@ -12,7 +12,7 @@ package web
 // no Browser session check here at all, deliberately: an anonymous caller
 // and a signed-in caller create the identical shape of unowned row, because
 // deciding what a caller sees or may do next is Browser preview (#90) and
-// approval/denial (#91), neither of which this ticket implements. The
+// approval/denial (#91), handled by separate routes. The
 // created row's request_id is the "server-side opaque handle" #90's own
 // preview route consumes; nothing here ever writes it into a `return_to`
 // value or any other redirect target, so there is no raw request body,

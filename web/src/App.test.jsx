@@ -18,9 +18,9 @@ function response(body, status = 200, headers = {}) {
 beforeEach(() => { const values = new Map(); vi.stubGlobal('localStorage', { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), clear: () => values.clear() }); vi.stubGlobal('fetch', vi.fn()); navigate('/') })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
-test('signed-in browser shows safe preview and no approval action', async () => {
+test('signed-in browser shows preview and explicit decision forms', async () => {
   navigate(`/authorize?request_id=${handle}`)
-  fetch.mockResolvedValue(response(preview))
+  fetch.mockImplementation(async path => response(path === '/api/auth/csrf' ? { csrf_token: 'csrf' } : preview))
   const { container } = render(<App />)
   expect(await screen.findByText('Operator One')).toBeTruthy()
   expect(screen.getByText('one@example.com')).toBeTruthy()
@@ -28,8 +28,11 @@ test('signed-in browser shows safe preview and no approval action', async () => 
   expect(container.querySelector('img')).toBeNull()
   expect(screen.getByText('offers:read')).toBeTruthy()
   expect(screen.getByText(/reconnect a device/)).toBeTruthy()
-  expect(screen.getByText(/no access has been granted/)).toBeTruthy()
-  expect(screen.queryByRole('button', { name: /approve|deny/i })).toBeNull()
+  expect(screen.getByText(/No access has been granted yet/)).toBeTruthy()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Approve connection' }).disabled).toBe(false))
+  expect(screen.getByRole('button', { name: 'Deny connection' })).toBeTruthy()
+  expect([...container.querySelectorAll('.decision-actions form')].map(form => form.getAttribute('action'))).toEqual(['/api/auth/authorize/approve', '/api/auth/authorize/deny'])
+  expect([...container.querySelectorAll('input[name="request_id"]')].map(input => input.value)).toEqual([handle, handle])
   expect(fetch).toHaveBeenCalledWith(`/api/auth/authorize/preview?request_id=${handle}`, expect.any(Object))
   expect(JSON.parse(localStorage.getItem('flip.authorizationRequests'))[0].handle).toBe(handle)
 })

@@ -2,8 +2,8 @@ package web
 
 // preview_api.go is issue #90's GET /api/auth/authorize/preview: a verified
 // Browser Principal's read-only look at one still-pending Plugin
-// authorization request before deciding it. Approval and denial (#91) are a
-// separate, later slice this file does not implement -- Reading here
+// authorization request before deciding it. Approval and denial (#91) are
+// separate POST handlers -- Reading here
 // changes nothing at all, ever: no approval, denial, owner binding, device
 // create/rename/restore, session creation, or code issue, however many
 // times the same request_id is previewed or by whom.
