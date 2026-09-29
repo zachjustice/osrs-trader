@@ -77,7 +77,9 @@ which never consults a Browser session and only ever persists one unowned,
 30-minute pending request -- being the one route where a caller with no
 credential writes, it is budgeted per client address and discards expired
 pending requests as it creates new ones, so that table's size tracks recent
-traffic rather than uptime), `GET /api/me`, `POST /api/auth/logout`,
+traffic rather than uptime), `GET /api/me` (issue #93's bearer-accepting
+policy lets a Plugin session answer this route too -- see below),
+`POST /api/auth/logout`,
 `GET /api/sessions`, `DELETE /api/sessions/{id}`, `PUT /api/me/profile`,
 `POST /api/me/email`, `PUT /api/me/password`, the public
 `POST /api/auth/register`, `POST /api/auth/email/verification`,
@@ -97,25 +99,45 @@ credential. That route takes no CSRF token and refuses a cookie, an
 any `scope`, `client_secret`, `device_code`, `refresh_token`, device id or
 owner id: the submitted code is the only credential it accepts, it does not
 poll, and it issues no refresh token. Every failure a code holder can cause is
-one sanitized `invalid_grant`. It is still NOT a way for a Plugin to reach a
-personal route -- verifying a bearer credential is issue #6's -- so the token
-it mints authenticates nothing yet. Browser navigation to a valid Plugin URL
+one sanitized `invalid_grant`. Issue #93 is what makes the token it mints
+actually authenticate: a bearer middleware (`internal/tradelog/web/policy.go`'s
+`authorizePlugin`, backed by `journal.PluginCredentials.Authenticate`) hashes
+the presented token and reloads its access row, Plugin session, Linked
+device, and Account from CURRENT journal state on every request -- nothing
+about eligibility is cached in the 12-hour token itself, so a session
+revocation, a device revocation, or an Account status change takes effect on
+the very next request. A malformed, unknown, expired, or revoked credential
+is one 401 exactly as indistinguishable as the token endpoint's own
+`invalid_grant`; a valid credential whose canonical scope does not cover the
+route is 403 `insufficient_scope`. The resulting Plugin Principal reaches
+`GET /api/me` (any scope; the response carries `auth_kind:"plugin"` and the
+Linked device id, never a digest or family internal) and the fixed-scope
+`offers:write` uploads, `POST /api/offers` and `POST /api/offer-observations`
+-- both of which now read and write through that Principal
+(`journalForPrincipal`), never `Config.UserID`. `trades:read` (personal trade
+reads), `decisions:write` (Decisions/overrides), and `recommendations:read`
+(recommendation/quote reads and creation) are the fixed mapping's other three
+scopes; nothing but `offers:write`'s two routes carries a Plugin policy yet
+-- wiring each remaining route is still its own owning slice's job, exactly
+like the derived-history reads below. A request presenting both a cookie and
+a bearer header is refused 400 before either credential is even inspected,
+regardless of route. Browser navigation to a valid Plugin URL
 redirects to `/authorize` with only its opaque request handle; API callers
 still receive JSON. It also serves public `/login`, `/register`, and
 `/verify-email` shells and static assets; pending-capable `/authorize`,
 `/account`, and `/account/sessions` shells; the verified trading shell at
 `/`; and administrator-only Swagger UI/document.
-Every other route -- decisions, realized flips, daily cashflow, top items,
-the live budget behind recommendations, and plugin uploads -- is one
-Account's Portfolio (or a capability whose owning slice hasn't landed) and
-remains denied by the centralized registry (`internal/tradelog/web/policy.go`).
+Every other route -- decisions, realized flips, daily cashflow, and top
+items -- is one Account's Portfolio (or a capability whose owning slice
+hasn't landed) and remains denied by the centralized registry
+(`internal/tradelog/web/policy.go`).
 Do not reopen one
 with a flag, header, query parameter, or config key naming an owner: an
 owned row is not an authorized request, and HTTP input must never select an
 owner. A later feature lifts each remaining denial by adding a real check
 for it to pass, plus the handler rewrite that binds it to the caller instead
-of `Config.UserID` (issue #32 for the derived-history reads and #6 for Plugin
-bearer), not by relaxing the registry.
+of `Config.UserID` (issue #32 for the derived-history reads), not by
+relaxing the registry.
 
 Temporary localhost exception: setting `FLIP_WEB_LOCAL_USER_ID` to an
 existing Account id selects the deliberately insecure RuneLite compatibility

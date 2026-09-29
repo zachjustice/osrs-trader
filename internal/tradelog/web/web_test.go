@@ -424,8 +424,7 @@ func TestPushAndGetOffers(t *testing.T) {
 	}
 	body, _ := json.Marshal(payload)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/offers", newBodyReader(body))
-	s.Handler().ServeHTTP(rr, req)
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodPost, "/api/offers", body, testOwnerID))
 	if rr.Code != 200 {
 		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
 	}
@@ -448,7 +447,7 @@ func TestPushAndGetOffers(t *testing.T) {
 	}}}
 	body, _ = json.Marshal(repost)
 	rr = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/offers", newBodyReader(body)))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodPost, "/api/offers", body, testOwnerID))
 	if rr.Code != 200 {
 		t.Fatalf("repost status = %d", rr.Code)
 	}
@@ -474,7 +473,7 @@ func TestPushAndGetOffers(t *testing.T) {
 	// 422 on non-array body.
 	rr = httptest.NewRecorder()
 	badBody, _ := json.Marshal(map[string]any{"not": "an array"})
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/offers", newBodyReader(badBody)))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodPost, "/api/offers", badBody, testOwnerID))
 	if rr.Code != 422 {
 		t.Errorf("status = %d, want 422 for a non-array body", rr.Code)
 	}
@@ -504,7 +503,7 @@ func TestOfferObservationBatchAPI(t *testing.T) {
 	post := func() map[string]any {
 		t.Helper()
 		rr := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/offer-observations", newBodyReader(body)))
+		s.Handler().ServeHTTP(rr, ownedRequest(http.MethodPost, "/api/offer-observations", body, testOwnerID))
 		if rr.Code != http.StatusOK {
 			t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 		}
@@ -550,10 +549,11 @@ func TestOfferObservationBatchAPI(t *testing.T) {
 func TestOfferObservationBatchRejectsUnparseableEnvelopeWithoutAcknowledgements(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(
+	s.Handler().ServeHTTP(rr, ownedRequest(
 		http.MethodPost,
 		"/api/offer-observations",
-		newBodyReader([]byte(`{"batch_id":"broken","observations":[`)),
+		[]byte(`{"batch_id":"broken","observations":[`),
+		testOwnerID,
 	))
 	if rr.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("status=%d, want 422; body=%s", rr.Code, rr.Body.String())
@@ -584,7 +584,7 @@ func TestOfferObservationBatchDoesNotAckAndRejectSameEventID(t *testing.T) {
 				parent, tc.observations,
 			)
 			rr := httptest.NewRecorder()
-			s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/offer-observations", newBodyReader([]byte(payload))))
+			s.Handler().ServeHTTP(rr, ownedRequest(http.MethodPost, "/api/offer-observations", []byte(payload), testOwnerID))
 			if rr.Code != http.StatusOK {
 				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 			}
@@ -756,7 +756,7 @@ func TestPushOffersBackfillsAcceptDecisionOfferUUID(t *testing.T) {
 	}}}
 	body, _ := json.Marshal(sellPush)
 	rr = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/offers", newBodyReader(body)))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodPost, "/api/offers", body, testOwnerID))
 	if rr.Code != 200 {
 		t.Fatalf("sell push status = %d", rr.Code)
 	}
@@ -775,7 +775,7 @@ func TestPushOffersBackfillsAcceptDecisionOfferUUID(t *testing.T) {
 	}}}
 	body, _ = json.Marshal(buyPush)
 	rr = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/offers", newBodyReader(body)))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodPost, "/api/offers", body, testOwnerID))
 	if rr.Code != 200 {
 		t.Fatalf("buy push status = %d", rr.Code)
 	}
@@ -831,7 +831,14 @@ func TestWriteEndpointsCapBodySize(t *testing.T) {
 			if tc.method == http.MethodPut {
 				rr = ownedCSRFRequest(t, s, tc.method, tc.path, huge, testOwnerID)
 			} else {
-				s.Handler().ServeHTTP(rr, httptest.NewRequest(tc.method, tc.path, newBodyReader(huge)))
+				// POST /api/offers and POST /api/offer-observations are
+				// Plugin-Principal-scoped since issue #93 (ownedJournal runs
+				// before the body is even read, exactly like the PUT case
+				// above), so this raw-Handler() request needs one attached
+				// or it would 401 before ever reaching the body cap under
+				// test. POST /api/decisions is unaffected -- it is not a
+				// Principal-scoped route.
+				s.Handler().ServeHTTP(rr, ownedRequest(tc.method, tc.path, huge, testOwnerID))
 			}
 			if rr.Code != http.StatusRequestEntityTooLarge {
 				t.Errorf("status = %d, want 413 for a body over the cap", rr.Code)

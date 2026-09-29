@@ -377,27 +377,61 @@ is exactly `{access_token, token_type:"Bearer", expires_in:43200, scope}`,
 with `expires_in` derived from the session the journal stored, and is written
 only after that transaction commits.
 
-`VerifiedBrowserDeferred` and `Plugin` remain unconditionally denied,
-unchanged from T1: each is owned by a later slice (issue #32 for the
-derived-history reads -- `GET /api/flips`, `GET /api/timeseries`,
-`GET /api/top-items` -- whose handlers still read through `Config.UserID`, and
-issue #6 for a Plugin bearer verifier) that ports or writes the handler a real
-check would newly expose.
-`VerifiedBrowserDeferred` exists for exactly that reason: once `VerifiedBrowser`
-became a real check it admitted every route carrying it, so the three
-not-yet-ported reads needed a policy of their own rather than a shared one
-that would have exposed them. Nothing reopens a denial with a flag, header,
-query parameter, or config key naming an owner, because an owned row is not
-an authorized request. The handlers, the scheduler, and the pipeline seam
-behind the still-denied routes stay compiled and Account-scoped, so each
-later feature supplies a principal (and lifts its own routes' policy) rather
-than rebuilding them; `internal/tradelog/web`'s own `Handler()` (no policy
-layer) is what this package's tests still exercise directly for that reason,
-while the routes a verified caller can now actually reach are additionally
-tested through `SecureHandler()` with real cookie-backed sessions
-(`offers_api_test.go`) and against the compiled binary over HTTPS
-(`e2e/cli_web_offers_test.go`). Login is rate
-limited independently by client address and a keyed hash of normalized
+`VerifiedBrowserDeferred` remains unconditionally denied, unchanged from T1:
+it is owned by issue #32, the later slice for the derived-history reads --
+`GET /api/flips`, `GET /api/timeseries`, `GET /api/top-items` -- whose
+handlers still read through `Config.UserID`. It exists for exactly that
+reason: once `VerifiedBrowser` became a real check it admitted every route
+carrying it, so the three not-yet-ported reads needed a policy of their own
+rather than a shared one that would have exposed them. Nothing reopens a
+denial with a flag, header, query parameter, or config key naming an owner,
+because an owned row is not an authorized request. The handlers behind the
+still-denied routes stay compiled and Account-scoped, so a later feature
+supplies a principal (and lifts its own routes' policy) rather than
+rebuilding them.
+
+Issue #93 makes `Plugin` real: `authorizePlugin` (`policy.go`) hashes a
+presented `Authorization: Bearer` token and reloads its access row, Plugin
+session, Linked device, and Account from CURRENT journal state on every
+request through the new `journal.PluginCredentials.Authenticate`, never
+trusting anything cached in the token itself -- a session or device
+revocation, or an Account status change, takes effect on the caller's very
+next request. Every outcome `Authenticate` cannot distinguish (malformed,
+unknown, expired, revoked) collapses into one `ErrInvalidPluginAccessToken`,
+which the middleware answers with a single 401 `authentication_required`; a
+resolved credential whose canonical scope does not cover the route's own
+required scope (`registerPluginScope`'s `s.pluginScopes[pattern]`, checked
+against `journal.HasPluginScope`) is 403 `insufficient_scope` -- scope is
+deliberately NOT part of `Authenticate` itself, since it is a property of the
+endpoint being called, not of the token. The resulting Principal is attached
+through `withPluginAuth` (`auth.go`), which carries the same `*journal.User`
+`withPrincipal` already does (so `journalForPrincipal` scopes a Plugin
+request exactly like a Browser one, with no separate code path to keep in
+sync) alongside the Plugin-only facts a Browser session has none of --
+Linked-device id, Plugin-session id, and canonical scope
+(`pluginAuthFromContext`). `POST /api/offers` and `POST /api/offer-observations`
+carry the fixed `offers:write` scope and now read/write through that
+Principal (`ownedJournal`), never `Config.UserID`; `GET /api/me` moved to a
+new `PolicyBrowserOrPlugin` -- exactly one of a Browser cookie or a bearer
+token, since `checkCredentialConflict` already refuses a request presenting
+both -- requiring no particular scope, since identity is not a capability,
+and its response now carries `auth_kind:"plugin"` and the Linked-device id
+instead of `"browser"`/`null` when a bearer authorized the request. The other
+three scopes the fixed mapping defines (`trades:read`, `decisions:write`,
+`recommendations:read`) have no route wired to them yet: `POST /api/decisions`,
+`GET /api/quote/{item_id}`, and `POST /api/recommendations` stay
+`PolicyVerifiedUnavailable`, Browser-only, until their owning slices add a
+Plugin-scoped check of their own -- issue #93 built the verifier and the
+scope-matrix vocabulary (`journal.PluginScope*`, `HasPluginScope`), not a
+blanket Plugin policy for every route api.md eventually names.
+`internal/tradelog/web`'s own `Handler()` (no policy layer) is what this
+package's tests still exercise directly for handler correctness, while the
+routes a verified or Plugin-authenticated caller can now actually reach are
+additionally tested through `SecureHandler()` with real cookie-backed
+sessions and real minted bearer credentials (`offers_api_test.go`,
+`plugin_bearer_test.go`) and against the compiled binary over HTTPS
+(`e2e/cli_web_offers_test.go`, `e2e/cli_web_plugin_bearer_test.go`). Login is
+rate limited independently by client address and a keyed hash of normalized
 email (`internal/ratelimit`, `internal/tradelog/web/limits.go`), and
 `internal/auth`'s own bounded Argon2id work queue (four concurrent jobs,
 real and dummy alike) makes login timing-indistinguishable between an

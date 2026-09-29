@@ -364,19 +364,21 @@ func (s *Server) refreshLedgerSession(r *http.Request, w http.ResponseWriter) {
 	}
 }
 
-// ownedJournal is the one place these handlers obtain a repository. It
-// answers the request itself on failure -- 401 when nothing authorized the
-// request (unreachable through SecureHandler, see errNoPrincipal), a generic
-// 500 otherwise -- so no handler below can proceed with a nil or
-// wrongly-scoped handle. failureDetail is the route's own safe message; the
-// underlying error goes to the log, never to the caller, since it can carry
-// filesystem paths and SQL text.
+// ownedJournal is the one place a personal handler obtains a repository --
+// this file's Browser-only routes and, since issue #93, the Plugin-bearer
+// offer-upload routes in web.go. It answers the request itself on failure --
+// 401 when nothing authorized the request (unreachable through
+// SecureHandler, see errNoPrincipal), a generic 500 otherwise -- so no
+// handler below can proceed with a nil or wrongly-scoped handle.
+// failureDetail is the route's own safe message; the underlying error goes
+// to the log, never to the caller, since it can carry filesystem paths and
+// SQL text.
 func (s *Server) ownedJournal(w http.ResponseWriter, r *http.Request, failureDetail string) (*journal.UserJournal, bool) {
 	j, err := s.journalForPrincipal(r.Context())
 	if err != nil {
 		if errors.Is(err, errNoPrincipal) {
 			writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
-				"A valid Browser session is required.")
+				"Authentication is required.")
 			return nil, false
 		}
 		s.logger.Printf("flip web: open owned journal: %v", err)

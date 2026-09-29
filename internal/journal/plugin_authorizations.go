@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -35,7 +36,17 @@ const (
 	pluginSessionTTL   = int64(12 * 60 * 60 * 1000)
 )
 
-var pluginScopes = []string{"recommendations:read", "trades:read", "offers:write", "decisions:write"}
+// The four fixed Plugin scopes, exported so a bearer-authenticated route
+// (issue #93's middleware) can name the one it requires without restating
+// the literal string CanonicalPluginScope already validates against.
+const (
+	PluginScopeRecommendationsRead = "recommendations:read"
+	PluginScopeTradesRead          = "trades:read"
+	PluginScopeOffersWrite         = "offers:write"
+	PluginScopeDecisionsWrite      = "decisions:write"
+)
+
+var pluginScopes = []string{PluginScopeRecommendationsRead, PluginScopeTradesRead, PluginScopeOffersWrite, PluginScopeDecisionsWrite}
 
 // CanonicalPluginScope validates a subset in the fixed protocol order. An
 // empty request uses all four scopes; exchange must present the exact saved
@@ -63,6 +74,14 @@ func CanonicalPluginScope(scope string) (string, error) {
 		last = found
 	}
 	return scope, nil
+}
+
+// HasPluginScope reports whether granted -- one of the space-separated
+// canonical strings CanonicalPluginScope accepts -- includes required. A
+// bearer request's granted scope is always a session's own stored value, so
+// this is a plain membership test, not a second parse of untrusted input.
+func HasPluginScope(granted, required string) bool {
+	return slices.Contains(strings.Split(granted, " "), required)
 }
 
 var (

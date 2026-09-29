@@ -201,7 +201,11 @@ type Server struct {
 	// own behavioral tests exercise.
 	security SecurityConfig
 	policies map[string]RoutePolicy
-	csrf     func(http.Handler) http.Handler
+	// pluginScopes is registerPluginScope's per-pattern record of the one
+	// canonical Plugin scope (journal.PluginScope*) a bearer request must
+	// carry to reach that route -- authorizePlugin's 403 check.
+	pluginScopes map[string]string
+	csrf         func(http.Handler) http.Handler
 	// mail is the lifecycle delivery boundary (Config.Mail). Its zero value
 	// is "not configured", which email_change_api.go answers with a uniform
 	// 503 rather than a half-performed operation whose proof cannot be
@@ -505,7 +509,13 @@ func (s *Server) routes() {
 	// DOES hold one is neither required to nor affected by it.
 	s.register("POST /api/auth/email/verify", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleVerifyEmail))
 	s.register("POST /api/auth/logout", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleLogout))
-	s.register("GET /api/me", PolicyBrowser, s.handleMe)
+	// Issue #93's bearer authentication: GET /api/me additionally accepts a
+	// Plugin bearer token, any scope (PolicyBrowserOrPlugin) -- api.md:
+	// "GET /api/me | Browser; later Plugin". Every other Browser route above
+	// and below stays PolicyBrowser/PolicyVerifiedBrowser: a Plugin
+	// credential is an alternative to a Browser session only on the routes
+	// that explicitly name it.
+	s.register("GET /api/me", PolicyBrowserOrPlugin, s.handleMe)
 	s.register("PUT /api/me/profile", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleUpdateProfile))
 	// Issue #75's email change (email_change_api.go). The request is
 	// PolicyBrowser -- a pending Account may correct the address it is
@@ -560,10 +570,16 @@ func (s *Server) routes() {
 	s.register("GET /api/timeseries", PolicyVerifiedBrowserDeferred, s.handleTimeseries)
 	s.register("GET /api/top-items", PolicyVerifiedBrowserDeferred, s.handleTopItems)
 
-	// PolicyVerifiedUnavailable: a verified Browser caller (or, once issue #6
-	// lands, a scoped Plugin bearer caller) is answered by a safe 503, never
-	// by these patterns' registered handler -- see policy.go's
-	// PolicyVerifiedUnavailable and dispatchUnavailable doc comments.
+	// PolicyVerifiedUnavailable: a verified Browser caller is answered by a
+	// safe 503, never by these patterns' registered handler -- see policy.go's
+	// PolicyVerifiedUnavailable and dispatchUnavailable doc comments. Issue
+	// #93 gave this package a real Plugin bearer verifier, but these three
+	// routes do not carry a Plugin policy yet: recommendations:read scopes
+	// the recommendation/quote reads and decisions:write scopes overrides
+	// "as their owning issues define" (issue #93's acceptance criteria), so
+	// wiring a scoped Plugin caller into THESE patterns is still each
+	// route's own owning slice to do, exactly like PolicyVerifiedBrowserDeferred
+	// above.
 	// handleQuote/handleDecisions stay registered here, unchanged, because
 	// this package's own raw-Handler() regression suite (web_test.go,
 	// horizon_test.go) still exercises their real behavior directly.
@@ -574,9 +590,12 @@ func (s *Server) routes() {
 	// POST /api/offers and POST /api/offer-observations stay PolicyPlugin,
 	// unlike quote/decisions/recommendations above -- see
 	// PolicyVerifiedUnavailable's doc comment for why: api.md scopes both to
-	// Plugin bearer credentials only, and no verifier exists until issue #6.
-	s.register("POST /api/offers", PolicyPlugin, s.handlePushOffers)
-	s.register("POST /api/offer-observations", PolicyPlugin, s.handleOfferObservations)
+	// Plugin bearer credentials only. Issue #93 makes that check real and
+	// requires the fixed offers:write scope; both handlers now read and
+	// write through the CALLER's Principal (journalForPrincipal), never
+	// Config.UserID -- see offers_api.go's ownedJournal.
+	s.registerPluginScope("POST /api/offers", journal.PluginScopeOffersWrite, s.handlePushOffers)
+	s.registerPluginScope("POST /api/offer-observations", journal.PluginScopeOffersWrite, s.handleOfferObservations)
 
 	// Swagger is operational administration data, not a public API catalog.
 	// The UI entry points use page navigation semantics, while doc.json is a
@@ -693,16 +712,23 @@ func (s *Server) handleTaxConfig(w http.ResponseWriter, r *http.Request) {
 // -- POST /api/offers ---------------------------------------------------------
 
 // @Summary      Upsert raw GE offer records
-// @Description  Malformed array entries (not an object, missing an "offer" object, or a flatten failure) are silently dropped rather than failing the whole request.
+// @Description  Plugin bearer, scope offers:write. Malformed array entries (not an object, missing an "offer" object, or a flatten failure) are silently dropped rather than failing the whole request.
 // @Tags         offers
 // @Accept       json
 // @Produce      json
+// @Security     PluginBearer
 // @Param        body  body      []map[string]interface{}  true  "Array of {id, name, offer} records"
 // @Success      200   {object}  PushOffersResultDoc
+// @Failure      401   {object}  ErrorDetail
+// @Failure      403   {object}  ErrorDetail
 // @Failure      422   {object}  ErrorDetail  "body must be a JSON array"
 // @Failure      500   {object}  ErrorDetail
 // @Router       /api/offers [post]
 func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
+	j, ok := s.ownedJournal(w, r, "could not store offers")
+	if !ok {
+		return
+	}
 	limitBody(w, r)
 	var payload []any
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
@@ -728,11 +754,6 @@ func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
 		records = append(records, *rec)
 	}
 
-	j, err := s.journalHandle()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
 	offersRepo := j.Offers()
 	accepted, err := offersRepo.UpsertOffers(records, nowMS())
 	if err != nil {
@@ -742,7 +763,7 @@ func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
 	if accepted > 0 {
 		s.refreshLiveBudget()
 	}
-	s.backfillDecisionOfferUUIDs(records)
+	s.backfillDecisionOfferUUIDs(j, records)
 	writeJSON(w, http.StatusOK, map[string]any{"accepted": accepted})
 }
 
@@ -762,16 +783,23 @@ type offerObservationBatchResponse struct {
 }
 
 // @Summary      Store a batch of raw GE offer observations
-// @Description  Upserts normalized parent offers, then appends every valid observation in one transaction. Already-present event IDs are acknowledged without rewriting history; permanently invalid events are returned in rejected_events while valid events commit.
+// @Description  Plugin bearer, scope offers:write. Upserts normalized parent offers, then appends every valid observation in one transaction. Already-present event IDs are acknowledged without rewriting history; permanently invalid events are returned in rejected_events while valid events commit.
 // @Tags         offers
 // @Accept       json
 // @Produce      json
+// @Security     PluginBearer
 // @Param        body  body      OfferObservationBatchRequestDoc  true  "Cross-offer observation batch"
 // @Success      200   {object}  OfferObservationBatchResponseDoc
+// @Failure      401   {object}  ErrorDetail
+// @Failure      403   {object}  ErrorDetail
 // @Failure      422   {object}  ErrorDetail  "unparseable or invalid batch envelope"
 // @Failure      500   {object}  ErrorDetail
 // @Router       /api/offer-observations [post]
 func (s *Server) handleOfferObservations(w http.ResponseWriter, r *http.Request) {
+	j, ok := s.ownedJournal(w, r, "could not store offer observations")
+	if !ok {
+		return
+	}
 	limitBody(w, r)
 	var payload offerObservationBatchRequest
 	decoder := json.NewDecoder(r.Body)
@@ -837,11 +865,6 @@ func (s *Server) handleOfferObservations(w http.ResponseWriter, r *http.Request)
 		observations = append(observations, observation)
 	}
 
-	j, err := s.journalHandle()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
 	offersRepo := j.Offers()
 	result, err := offersRepo.UpsertObservationBatch(*payload.Offers, observations, nowMS())
 	if err != nil {
@@ -852,7 +875,7 @@ func (s *Server) handleOfferObservations(w http.ResponseWriter, r *http.Request)
 	if len(*payload.Offers) > 0 {
 		s.refreshLiveBudget()
 	}
-	s.backfillDecisionOfferUUIDs(*payload.Offers)
+	s.backfillDecisionOfferUUIDs(j, *payload.Offers)
 	writeJSON(w, http.StatusOK, offerObservationBatchResponse{
 		BatchID:              payload.BatchID,
 		AcknowledgedEventIDs: result.AcknowledgedEventIDs,
@@ -880,20 +903,17 @@ func (s *Server) handleOfferObservations(w http.ResponseWriter, r *http.Request)
 // the operator's offer is already recorded in ge_offers by the time this
 // runs, and losing one decision's uuid link costs the improvement loop a
 // join, never the ledger itself.
-func (s *Server) backfillDecisionOfferUUIDs(records []journal.OfferRecord) {
+//
+// j is the CALLER's own Principal-scoped journal handle, the same one
+// handlePushOffers/handleOfferObservations already resolved through
+// ownedJournal -- never journalHandle's Config.UserID -- so a backfill can
+// only ever touch the Account that pushed the offer.
+func (s *Server) backfillDecisionOfferUUIDs(j *journal.UserJournal, records []journal.OfferRecord) {
 	var buys []journal.OfferRecord
 	for _, rec := range records {
 		if rec.IsBuy {
 			buys = append(buys, rec)
 		}
-	}
-	if len(buys) == 0 {
-		return
-	}
-	j, err := s.journalHandle()
-	if err != nil {
-		s.logger.Printf("flip web: open journal for decision offer_uuid backfill: %v", err)
-		return
 	}
 	for _, rec := range buys {
 		if _, err := j.BackfillDecisionOfferUUID(rec.ItemID, rec.UUID); err != nil {

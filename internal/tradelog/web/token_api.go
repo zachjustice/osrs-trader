@@ -138,7 +138,7 @@ type oauthErrorBody struct {
 // its type, its whole-second lifetime, and the granted scope. There is
 // deliberately no refresh_token, no Account id, no device id, no session id,
 // and no request id -- a Plugin needs none of them to use the credential, and
-// GET /api/me (once a Plugin bearer reaches it, issue #6) is how identity is
+// GET /api/me (issue #93's bearer-accepting policy) is how identity is
 // learned.
 // Every member is always present, so all four are required on the wire.
 // There is deliberately no example value for access_token: a realistic-looking
