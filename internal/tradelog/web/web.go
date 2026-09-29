@@ -473,6 +473,8 @@ func (s *Server) routes() {
 	// Account gets the ordinary email_verification_required denial rather
 	// than a preview.
 	s.register("GET /api/auth/authorize/preview", PolicyVerifiedBrowser, s.handlePreviewAuthorization)
+	s.register("POST /api/auth/authorize/approve", PolicyVerifiedBrowser, wrapHandlerFunc(limitBodyBeforeCSRF(maxAuthorizationDecisionBodyBytes), wrapHandlerFunc(s.csrf, s.handleApproveAuthorization)))
+	s.register("POST /api/auth/authorize/deny", PolicyVerifiedBrowser, wrapHandlerFunc(limitBodyBeforeCSRF(maxAuthorizationDecisionBodyBytes), wrapHandlerFunc(s.csrf, s.handleDenyAuthorization)))
 	// Issue #77's registration (registration_api.go). PolicyPublic because
 	// nobody is signed in yet by definition, and CSRF-protected like every
 	// other public mutation: the handler infers no account identity from the

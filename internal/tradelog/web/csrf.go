@@ -17,6 +17,8 @@ package web
 // innermost of the policy middleware, keeps that order for login, logout, and
 // targeted session revocation.
 import (
+	"bytes"
+	"io"
 	"net/http"
 
 	"github.com/gorilla/csrf"
@@ -43,6 +45,37 @@ func newCSRFMiddleware(key []byte) func(http.Handler) http.Handler {
 			writeErrorCode(w, http.StatusForbidden, "forbidden", "A valid CSRF token is required.")
 		})),
 	)
+}
+
+// limitBodyBeforeCSRF reads a small, route-specific body before gorilla/csrf
+// can parse a form for its token. gorilla/csrf ignores ParseForm errors while
+// looking up that token, which would otherwise turn an oversized form into a
+// CSRF or handler error instead of this route's 413 contract. Replacing the
+// body with the bounded copy leaves the later CSRF and handler parsers with
+// their ordinary input while making the limit effective for both known-length
+// and chunked requests.
+func limitBodyBeforeCSRF(limit int64) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.ContentLength > limit {
+				writeError(w, http.StatusRequestEntityTooLarge, "Request body exceeds the maximum allowed size.")
+				return
+			}
+			original := r.Body
+			defer original.Close()
+			body, err := io.ReadAll(http.MaxBytesReader(w, original, limit))
+			if err != nil {
+				if bodyTooLarge(err) {
+					writeError(w, http.StatusRequestEntityTooLarge, "Request body exceeds the maximum allowed size.")
+					return
+				}
+				writeError(w, http.StatusUnprocessableEntity, "Request body is malformed.")
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 // csrfTokenResponse is GET /api/auth/csrf's exact documented body.

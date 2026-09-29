@@ -102,13 +102,9 @@ func (s *Sessions) Find(ctx context.Context, tokenHash string, nowMs int64) (dat
 // logins for the SAME target Account create; this is a cheap, honest
 // pre-check, not a replacement for it -- see Commit's doc comment.
 func (s *Sessions) HasCapacity(ctx context.Context, userID auth.UserID, nowMs int64) (bool, error) {
-	var count int
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM browser_sessions
-		 WHERE user_id = ? AND revoked_at_ms IS NULL AND expires_at_ms > ?`,
-		string(userID), nowMs,
-	).Scan(&count); err != nil {
-		return false, fmt.Errorf("journal: count active sessions: %w", err)
+	count, err := countSessionCapacity(ctx, s.db, userID, nowMs)
+	if err != nil {
+		return false, err
 	}
 	return count < MaxActiveSessionsPerAccount, nil
 }
@@ -269,18 +265,33 @@ func (s *Sessions) Commit(ctx context.Context, tokenHash string, data []byte, no
 // guards, under BEGIN IMMEDIATE's write lock, so the count it reads cannot go
 // stale before that write commits.
 func requireSessionCapacity(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int64) error {
-	var count int
-	if err := conn.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM browser_sessions
-		 WHERE user_id = ? AND revoked_at_ms IS NULL AND expires_at_ms > ?`,
-		string(userID), nowMs,
-	).Scan(&count); err != nil {
-		return fmt.Errorf("journal: count active sessions: %w", err)
+	count, err := countSessionCapacity(ctx, conn, userID, nowMs)
+	if err != nil {
+		return err
 	}
 	if count >= MaxActiveSessionsPerAccount {
 		return ErrSessionLimitReached
 	}
 	return nil
+}
+
+type capacityQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// An approved, unexchanged code reserves the slot its eventual Plugin session
+// will occupy. All writers use the same count under SQLite's immediate lock.
+func countSessionCapacity(ctx context.Context, q capacityQuerier, userID auth.UserID, nowMs int64) (int, error) {
+	var count int
+	err := q.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM browser_sessions WHERE user_id = ? AND revoked_at_ms IS NULL AND expires_at_ms > ?) +
+		(SELECT COUNT(*) FROM plugin_sessions WHERE user_id = ? AND revoked_at_ms IS NULL AND expires_at_ms > ?) +
+		(SELECT COUNT(*) FROM plugin_authorizations WHERE user_id = ? AND status = 'approved' AND code_expires_at_ms > ?)`,
+		string(userID), nowMs, string(userID), nowMs, string(userID), nowMs).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("journal: count active sessions: %w", err)
+	}
+	return count, nil
 }
 
 // Revoke tombstones tokenHash: revoked_at_ms is set to nowMs if and only if
