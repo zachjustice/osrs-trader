@@ -352,6 +352,89 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 		t.Error("PUT /api/overrides/{uuid} does not document its X-CSRF-Token header parameter")
 	}
 
+	// The PKCE code exchange (issue #92): the form grammar, the exact closed
+	// credential response, the OAuth error schema on every failure status, and
+	// the absence of any refresh credential or realistic secret.
+	tokenPath, ok := paths["/api/auth/token"].(map[string]any)
+	if !ok || tokenPath["post"] == nil {
+		t.Fatal("swagger paths are missing POST /api/auth/token")
+	}
+	tokenPost := tokenPath["post"].(map[string]any)
+	if consumes, _ := tokenPost["consumes"].([]any); len(consumes) != 1 || consumes[0] != "application/x-www-form-urlencoded" {
+		t.Errorf("POST /api/auth/token consumes = %v, want only the form encoding", tokenPost["consumes"])
+	}
+	wantTokenParams := []string{"grant_type", "client_id", "code", "redirect_uri", "code_verifier"}
+	var tokenParamNames []string
+	for _, parameter := range tokenPost["parameters"].([]any) {
+		p, _ := parameter.(map[string]any)
+		if p["in"] != "formData" {
+			t.Errorf("POST /api/auth/token documents a %v parameter %v; the grammar is form-encoded only", p["in"], p["name"])
+			continue
+		}
+		if p["required"] != true {
+			t.Errorf("POST /api/auth/token documents %v as optional; all five are required", p["name"])
+		}
+		name, _ := p["name"].(string)
+		tokenParamNames = append(tokenParamNames, name)
+	}
+	slices.Sort(tokenParamNames)
+	if want := slices.Sorted(slices.Values(wantTokenParams)); !slices.Equal(tokenParamNames, want) {
+		t.Errorf("POST /api/auth/token parameters = %v, want exactly %v", tokenParamNames, want)
+	}
+	tokenResponses := tokenPost["responses"].(map[string]any)
+	for _, status := range []string{"400", "401", "409", "413", "415", "429", "500"} {
+		response, ok := tokenResponses[status].(map[string]any)
+		if !ok {
+			t.Errorf("POST /api/auth/token does not document its %s response", status)
+			continue
+		}
+		schema, _ := response["schema"].(map[string]any)
+		if schema["$ref"] != "#/definitions/web.oauthErrorBody" {
+			t.Errorf("POST /api/auth/token %s schema = %v, want the OAuth error schema", status, schema)
+		}
+	}
+	if _, ok := tokenResponses["200"]; !ok {
+		t.Fatal("POST /api/auth/token does not document its 200 response")
+	}
+	// A cookie-authenticated route would carry a BrowserSession requirement;
+	// this one never may, and the same goes for any bearer scheme.
+	if _, secured := tokenPost["security"]; secured {
+		t.Error("POST /api/auth/token documents a security requirement; the submitted grant is the only credential it accepts")
+	}
+	tokenSchema, ok := definitions["web.tokenResponse"].(map[string]any)
+	if !ok {
+		t.Fatal("swagger definitions are missing web.tokenResponse")
+	}
+	wantTokenProperties := []string{"access_token", "token_type", "expires_in", "scope"}
+	tokenProperties := tokenSchema["properties"].(map[string]any)
+	for _, property := range wantTokenProperties {
+		if _, ok := tokenProperties[property]; !ok {
+			t.Errorf("tokenResponse is missing %s", property)
+		}
+	}
+	if len(tokenProperties) != len(wantTokenProperties) {
+		t.Errorf("tokenResponse has %d properties, want exactly %d (%v); the credential response is closed and issues no refresh token",
+			len(tokenProperties), len(wantTokenProperties), wantTokenProperties)
+	}
+	if required, _ := tokenSchema["required"].([]any); len(required) != len(wantTokenProperties) {
+		t.Errorf("tokenResponse required fields = %v, want all %v", required, wantTokenProperties)
+	}
+	// "without realistic secrets": no example value may look like a usable
+	// credential, and the documented lifetime is the real 12 hours.
+	accessToken := tokenProperties["access_token"].(map[string]any)
+	if _, hasExample := accessToken["example"]; hasExample {
+		t.Errorf("tokenResponse.access_token documents an example value %v; a published contract must carry no credential-shaped string", accessToken["example"])
+	}
+	if got := tokenProperties["expires_in"].(map[string]any)["example"]; got != float64(43200) {
+		t.Errorf("tokenResponse.expires_in example = %v, want 43200", got)
+	}
+	tokenDescription, _ := tokenPost["description"].(string)
+	for _, phrase := range []string{"flip-runelite", "No refresh token is issued"} {
+		if !strings.Contains(tokenDescription, phrase) {
+			t.Errorf("POST /api/auth/token description does not state %q: %q", phrase, tokenDescription)
+		}
+	}
+
 	securityDefinitions, ok := checkedIn.(map[string]any)["securityDefinitions"].(map[string]any)
 	if !ok || securityDefinitions["BrowserSession"] == nil {
 		t.Fatal("swagger securityDefinitions are missing BrowserSession")

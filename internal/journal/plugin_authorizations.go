@@ -529,31 +529,67 @@ func (p *PluginAuthorizations) DenyWithRedirect(ctx context.Context, req DenyPlu
 	return denied, nil
 }
 
-// The metadata shape is closed: no state, callback query, label, code, or
-// library error can reach this event.
-func recordPluginDecisionEvent(ctx context.Context, conn *sql.Conn, requestID string, userID auth.UserID, deviceID, outcome string, nowMs int64) error {
+// EventTypePluginAuthorizationDecision and EventTypePluginTokenExchange are
+// the two allowlisted security_events.event_type values this file writes: a
+// Browser decision (issue #91) and a Plugin code exchange (issue #92). They
+// are deliberately separate values even though they share one metadata
+// shape, because they are different acts by different callers -- an operator
+// consenting in a browser, and a Plugin redeeming what that consent
+// produced -- and an audit reader must be able to select either alone.
+const (
+	EventTypePluginAuthorizationDecision = "plugin.authorization_decision"
+	EventTypePluginTokenExchange         = "plugin.token_exchange"
+)
+
+// The metadata shape is closed: no state, callback query, label, code,
+// verifier, access token, session id, or library error can reach this event.
+// Only the request and device identifiers already allowlisted for this
+// family, plus a coarse outcome word, are recorded.
+func recordPluginAuthorizationEvent(ctx context.Context, conn *sql.Conn, eventType, requestID string, userID auth.UserID, deviceID, outcome string, nowMs int64) error {
 	id, err := uuid.NewRandom()
 	if err != nil {
-		return errors.New("journal: create plugin decision event")
+		return errors.New("journal: create plugin authorization event")
 	}
 	metadata, err := json.Marshal(struct {
 		RequestID string `json:"request_id"`
 		DeviceID  string `json:"device_id,omitempty"`
 	}{requestID, deviceID})
 	if err != nil {
-		return errors.New("journal: encode plugin decision event")
+		return errors.New("journal: encode plugin authorization event")
 	}
 	_, err = conn.ExecContext(ctx, `INSERT INTO security_events
 		(event_id, occurred_at_ms, actor_user_id, subject_user_id, event_type, outcome, request_id, metadata_json)
-		VALUES (?, ?, ?, ?, 'plugin.authorization_decision', ?, ?, ?)`, id.String(), nowMs, string(userID), string(userID), outcome, requestID, string(metadata))
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id.String(), nowMs, string(userID), string(userID), eventType, outcome, requestID, string(metadata))
 	if err != nil {
-		return errors.New("journal: record plugin decision event")
+		return errors.New("journal: record plugin authorization event")
 	}
 	return nil
 }
 
+func recordPluginDecisionEvent(ctx context.Context, conn *sql.Conn, requestID string, userID auth.UserID, deviceID, outcome string, nowMs int64) error {
+	return recordPluginAuthorizationEvent(ctx, conn, EventTypePluginAuthorizationDecision, requestID, userID, deviceID, outcome, nowMs)
+}
+
+// PluginSessionTTLSeconds is the whole-second form of the 12-hour Plugin
+// session lifetime, for the one caller that has to state it on the wire:
+// the token endpoint's `expires_in`. It is derived from the same constant
+// the session row's expires_at_ms is, so the advertised lifetime and the
+// stored one cannot drift apart.
+const PluginSessionTTLSeconds = pluginSessionTTL / 1000
+
 // RedeemPluginCode is the exact saved binding the token endpoint submits.
 // The verifier is never persisted and must be supplied by the Plugin.
+//
+// Scope is an OPTIONAL extra binding, and the HTTP token endpoint leaves it
+// empty on purpose. An authorization-code exchange may not restate, narrow,
+// or widen what the operator already consented to (RFC 6749 has no `scope`
+// parameter for this grant), so the granted scope is read back out of the
+// code's own row rather than resubmitted -- and the endpoint rejects a
+// `scope` form parameter outright rather than comparing one. A non-HTTP
+// caller that already knows the exact canonical string may still pass it, in
+// which case it must match the stored value exactly; either way the stored
+// scope is revalidated against the fixed allowlist inside the transaction,
+// so a row whose scope is no longer canonical mints nothing.
 type RedeemPluginCode struct {
 	Code         string
 	ClientID     string
@@ -565,14 +601,46 @@ type RedeemPluginCode struct {
 
 // ExchangeCode consumes one live authorization code and creates a session
 // with one access digest. No refresh credential is created in this flow.
+//
+// Everything happens in one BEGIN IMMEDIATE transaction, and the conditional
+// UPDATE that consumes the code is also every recheck that can be expressed
+// as a predicate: the code digest, the fixed client, the complete redirect
+// URI byte for byte, the S256 challenge recomputed from the presented
+// verifier, `status = 'approved'` (so a replayed, denied, or revoked code
+// matches nothing), the code's own two-minute deadline, and -- through the
+// EXISTS subquery -- an active, email-verified Account with an unrevoked
+// Linked device. Because those are one statement under SQLite's write lock,
+// concurrent exchanges of the same code have exactly one winner by
+// construction rather than by retry.
+//
+// The code's deadline, not the REQUEST's, is what bounds an exchange. Those
+// are separate lifetimes on purpose: the request's 30 minutes bound how long
+// an operator has to decide, and approval near that deadline still grants a
+// full two minutes to redeem (see TestPKCEExpiryAndExactBindings). A request
+// that expired undecided is unreachable for approval, so it can never reach
+// `status = 'approved'` at all -- the request lifetime is enforced where it
+// means something.
+//
+// Capacity is rechecked AFTER the consumption, which is the only ordering
+// that can be right: an approved, unexchanged code already reserves one slot
+// in the shared per-Account session cap (countSessionCapacity), so counting
+// before the row became `consumed` would count this exchange's own
+// reservation against itself and refuse every exchange at the cap.
+//
+// Nothing plaintext leaves this method before its transaction commits:
+// `issued` is populated inside the closure, and withImmediateTx's error path
+// discards it -- a failure at any stage returns the zero value, so no
+// credential-bearing result can describe a rolled-back write.
 func (p *PluginCredentials) ExchangeCode(ctx context.Context, req RedeemPluginCode) (IssuedPluginSession, error) {
 	code, err := auth.ParseAuthorizationCode(req.Code)
 	if err != nil || req.ClientID != PluginClientID || req.RedirectURI == "" || !validPKCEVerifier(req.CodeVerifier) ||
 		req.NowMs < 0 || req.NowMs > math.MaxInt64-pluginSessionTTL {
 		return IssuedPluginSession{}, ErrInvalidPluginCode
 	}
-	if canonical, err := CanonicalPluginScope(req.Scope); err != nil || canonical != req.Scope {
-		return IssuedPluginSession{}, ErrInvalidPluginCode
+	if req.Scope != "" {
+		if canonical, err := CanonicalPluginScope(req.Scope); err != nil || canonical != req.Scope {
+			return IssuedPluginSession{}, ErrInvalidPluginCode
+		}
 	}
 	challengeBytes := sha256.Sum256([]byte(req.CodeVerifier))
 	challenge := base64.RawURLEncoding.EncodeToString(challengeBytes[:])
@@ -586,17 +654,17 @@ func (p *PluginCredentials) ExchangeCode(ctx context.Context, req RedeemPluginCo
 	}
 	var issued IssuedPluginSession
 	err = withImmediateTx(ctx, p.db, func(ctx context.Context, conn *sql.Conn) error {
-		var userID, deviceID, scope string
+		var requestID, userID, deviceID, scope string
 		err := conn.QueryRowContext(ctx, `UPDATE plugin_authorizations
 			SET status = 'consumed', consumed_at_ms = ?
-			WHERE code_hash = ? AND client_id = ? AND redirect_uri = ? AND scope = ? AND code_challenge = ?
+			WHERE code_hash = ? AND client_id = ? AND redirect_uri = ? AND (? = '' OR scope = ?) AND code_challenge = ?
 			  AND status = 'approved' AND code_expires_at_ms > ?
 			  AND EXISTS (SELECT 1 FROM users u JOIN plugin_devices d ON d.user_id = u.user_id
 				WHERE u.user_id = plugin_authorizations.user_id AND d.device_id = plugin_authorizations.device_id
 				AND u.status = 'active' AND u.email_verified_at_ms IS NOT NULL AND d.revoked_at_ms IS NULL)
-			RETURNING user_id, device_id, scope`,
-			req.NowMs, code.Hash(), req.ClientID, req.RedirectURI, req.Scope, challenge, req.NowMs,
-		).Scan(&userID, &deviceID, &scope)
+			RETURNING request_id, user_id, device_id, scope`,
+			req.NowMs, code.Hash(), req.ClientID, req.RedirectURI, req.Scope, req.Scope, challenge, req.NowMs,
+		).Scan(&requestID, &userID, &deviceID, &scope)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrInvalidPluginCode
 		}
@@ -604,6 +672,16 @@ func (p *PluginCredentials) ExchangeCode(ctx context.Context, req RedeemPluginCo
 			return fmt.Errorf("journal: consume plugin authorization code: %w", err)
 		}
 		if err := pluginAuthorizationWritten("consumption"); err != nil {
+			return err
+		}
+		// The stored scope is what the session inherits, so it is validated
+		// here rather than trusted: a row whose scope is no longer a
+		// canonical subset of the fixed allowlist mints nothing, and the
+		// rollback leaves the code exactly as unusable as it already was.
+		if canonical, err := CanonicalPluginScope(scope); err != nil || canonical != scope {
+			return ErrInvalidPluginCode
+		}
+		if err := requireSessionCapacity(ctx, conn, auth.UserID(userID), req.NowMs); err != nil {
 			return err
 		}
 		issued.Session = PluginSession{ID: id.String(), UserID: auth.UserID(userID), DeviceID: deviceID,
@@ -623,7 +701,14 @@ func (p *PluginCredentials) ExchangeCode(ctx context.Context, req RedeemPluginCo
 			VALUES (?, ?, ?, ?, ?, '{}')`, string(access.Hash()), userID, issued.Session.ID, req.NowMs, issued.Session.ExpiresAtMs); err != nil {
 			return fmt.Errorf("journal: create PKCE plugin access digest: %w", err)
 		}
-		return pluginAuthorizationWritten("access")
+		if err := pluginAuthorizationWritten("access"); err != nil {
+			return err
+		}
+		if err := recordPluginAuthorizationEvent(ctx, conn, EventTypePluginTokenExchange, requestID,
+			auth.UserID(userID), deviceID, "issued", req.NowMs); err != nil {
+			return err
+		}
+		return pluginAuthorizationWritten("exchange_event")
 	})
 	if err != nil {
 		return IssuedPluginSession{}, err

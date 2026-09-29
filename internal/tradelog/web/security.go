@@ -235,11 +235,17 @@ func (s *Server) canonicalOriginMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scheme, host, ok := s.security.resolveOrigin(r)
 		if !ok {
+			if s.writeTokenMiddlewareError(w, r, tokenMalformedDetail) {
+				return
+			}
 			writeErrorCode(w, http.StatusBadRequest, "invalid_forwarding",
 				"Request forwarding information is malformed.")
 			return
 		}
 		if scheme != s.security.scheme || !strings.EqualFold(host, s.security.host) {
+			if s.writeTokenMiddlewareError(w, r, tokenMalformedDetail) {
+				return
+			}
 			writeErrorCode(w, http.StatusBadRequest, "origin_mismatch",
 				"Request does not match this deployment's canonical origin.")
 			return
