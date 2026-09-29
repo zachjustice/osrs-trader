@@ -75,6 +75,38 @@ func TestWebPluginDecisionTwoAccountsDenialAndRestart(t *testing.T) {
 	readAndClose(t, resp)
 }
 
+func TestWebPluginDecisionOversizedFormIsRejectedBeforeCSRF(t *testing.T) {
+	w := decisionFixture(t)
+	proc := w.StartWeb(t, nil)
+	requestID := createDecisionRequest(t, proc, "")
+	client := loginDecisionClient(t, proc, previewMailA)
+	form := url.Values{
+		"request_id":         {requestID},
+		"gorilla.csrf.Token": {e2eCSRFToken(t, client, proc.BaseURL)},
+		"padding":            {strings.Repeat("x", 512)},
+	}
+	req, err := http.NewRequest(http.MethodPost, proc.BaseURL+"/api/auth/authorize/approve", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Referer", proc.BaseURL+"/authorize")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := readAndClose(t, resp)
+	if resp.StatusCode != http.StatusRequestEntityTooLarge || resp.Header.Get("Location") != "" {
+		t.Fatalf("oversized form = %d, Location %q: %s", resp.StatusCode, resp.Header.Get("Location"), body)
+	}
+	if !strings.Contains(body, `"code":"payload_too_large"`) {
+		t.Fatalf("oversized form response = %s", body)
+	}
+	if row := readPendingAuthorization(t, w, requestID); row.Status != "pending" {
+		t.Fatalf("oversized form changed authorization status to %s", row.Status)
+	}
+}
+
 func TestWebPluginDecisionForeignAndUnknownHintsAreIndistinguishable(t *testing.T) {
 	w := decisionFixture(t)
 	const deviceA = "7d5d39c7-50fa-4c09-92f9-f15c53bb9111"

@@ -27,7 +27,10 @@ type authorizationDecisionRequestDoc struct {
 	RequestID string `json:"request_id"`
 }
 
-const authorizationDecisionMalformed = `Body must be exactly {"request_id":string}.`
+const (
+	authorizationDecisionMalformed          = `Body must be exactly {"request_id":string}.`
+	maxAuthorizationDecisionBodyBytes int64 = 512
+)
 
 // @Summary Approve a pending Plugin authorization
 // @Description Verified Browser and CSRF only. Commits the Account and device binding and a two-minute code before redirecting to the saved loopback callback with code and state.
@@ -42,6 +45,7 @@ const authorizationDecisionMalformed = `Body must be exactly {"request_id":strin
 // @Failure 403 {object} errorBody
 // @Failure 404 {object} errorBody
 // @Failure 409 {object} errorBody
+// @Failure 413 {object} errorBody
 // @Failure 422 {object} errorBody
 // @Failure 500 {object} errorBody
 // @Router /api/auth/authorize/approve [post]
@@ -61,6 +65,7 @@ func (s *Server) handleApproveAuthorization(w http.ResponseWriter, r *http.Reque
 // @Failure 401 {object} errorBody
 // @Failure 403 {object} errorBody
 // @Failure 404 {object} errorBody
+// @Failure 413 {object} errorBody
 // @Failure 422 {object} errorBody
 // @Failure 500 {object} errorBody
 // @Router /api/auth/authorize/deny [post]
@@ -82,12 +87,12 @@ func (s *Server) decideAuthorization(w http.ResponseWriter, r *http.Request, app
 	var ok bool
 	if hasJSONContentType(r) {
 		var wire authorizationDecisionWire
-		if !decodeExactJSONObject(w, r, 512, authorizationDecisionMalformed, &wire) {
+		if !decodeExactJSONObject(w, r, maxAuthorizationDecisionBodyBytes, authorizationDecisionMalformed, &wire) {
 			return
 		}
 		requestID, ok = decodeStrictJSONString(wire.RequestID)
 	} else if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
-		r.Body = http.MaxBytesReader(w, r.Body, 512)
+		r.Body = http.MaxBytesReader(w, r.Body, maxAuthorizationDecisionBodyBytes)
 		if err := r.ParseForm(); err != nil || len(r.PostForm) != 2 || len(r.PostForm["request_id"]) != 1 || len(r.PostForm["gorilla.csrf.Token"]) != 1 {
 			writeError(w, http.StatusUnprocessableEntity, authorizationDecisionMalformed)
 			return

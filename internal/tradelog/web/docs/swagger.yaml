@@ -768,6 +768,10 @@ paths:
           description: Conflict
           schema:
             $ref: '#/definitions/web.errorBody'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/web.errorBody'
         "422":
           description: Unprocessable Entity
           schema:
@@ -814,6 +818,10 @@ paths:
             $ref: '#/definitions/web.errorBody'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "413":
+          description: Request Entity Too Large
           schema:
             $ref: '#/definitions/web.errorBody'
         "422":
