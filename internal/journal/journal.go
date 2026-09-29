@@ -125,18 +125,9 @@
 //     event_id), for chronological security audit traversal. There is
 //     deliberately no run-id-only index: no query looks up a run without
 //     knowing whose it is.
-//   - Ordinary opening creates the owned schema for a FRESH database and
-//     refuses a proof-of-concept one. A journal that still carries the old
-//     unowned personal tables is not silently upgraded at startup, because
-//     assigning an owner to existing rows is a decision an operator makes
-//     explicitly (with a backup and a report) through
-//     `flip accounts migrate-owner`, not a side effect of running any
-//     command. Open returns *OwnerMigrationRequiredError and mutates
-//     nothing.
-//   - An old binary opening a journal.db written by a newer one (a
-//     downgrade) must fail loudly with *SchemaVersionError, rather than
-//     silently reading a partial or misinterpreted view of a schema it
-//     doesn't fully understand.
+//   - Opening creates the current schema for an empty journal. Existing
+//     journals must already be at SchemaVersion; older and newer versions
+//     fail before the connection changes the file.
 package journal
 
 import (
@@ -156,64 +147,9 @@ import (
 // (irreplaceable), never market.db (re-derivable).
 const DefaultJournalPath = "data/journal.db"
 
-// SchemaVersion is bumped whenever this package changes the schema. PRAGMA
-// user_version on the database file is set to this value after every
-// connect. If the file's stored version is ever higher than SchemaVersion,
-// this code is older than the database it is opening (a downgrade) and
-// Open returns *SchemaVersionError rather than proceeding.
-//
-// Versions 1..6 were the proof-of-concept personal schema (unowned runs,
-// suggestions, decisions, ge_offers, ge_offer_observations, flip_overrides,
-// notified_fills). Version 7 added the identity/bootstrap tables (users,
-// password_credentials, security_events, bootstrap_state) beside them, and
-// is therefore the last and only dependency-complete proof-of-concept
-// shape: the one an operator's real journal is in today.
-//
-// v8 replaces all seven personal tables with their Account-owned shapes and
-// adds plugin_devices (see plans/userlogin/contracts/schema.md step 02).
-// There is no in-place v7 -> v8 migration at connect time, and deliberately
-// so: conversion has to choose an owner, preserve historical time meaning,
-// and produce a verified backup, which is `flip accounts migrate-owner`'s
-// job, not a startup side effect. Open creates v8 directly for a fresh
-// database and returns *OwnerMigrationRequiredError for a v1..v7 one.
-//
-// v9 adds browser_sessions (plans/userlogin/contracts/schema.md step 03):
-// durable, cookie-backed Browser sessions for issue #29 (T2). Unlike v7->v8,
-// this is a plain additive CREATE TABLE with no existing rows to reinterpret,
-// so it applies at connect time like any other ordinary migration -- there is
-// nothing here for an operator to back up or convert first.
-//
-// v10 adds account_actions (plans/userlogin/contracts/schema.md step 04):
-// single-use, purpose-scoped Account actions for issue #71. Additive in the
-// same way v9 was -- a new table, no existing row reinterpreted -- so it too
-// is an ordinary connect-time upgrade.
-//
-// v11 adds device_authorizations, plugin_sessions, plugin_refresh_tokens and
-// plugin_access_tokens (plans/userlogin/contracts/schema.md step 05): the
-// device-authorization grant a Plugin polls with, and the Plugin session
-// (with its rotating refresh and access credentials) an approved grant is
-// exchanged for. Issue #87's whole scope. Additive in the same way v9 and
-// v10 were -- four new tables, nothing existing reinterpreted.
-// v12 adds plugin_authorizations for the loopback S256 PKCE flow. The v11
-// device grants remain historical rows; no migration reinterprets them.
+// SchemaVersion is the current journal schema. New databases are created at
+// this version. Existing databases must have this exact version.
 const SchemaVersion = 12
-
-// firstOwnedSchemaVersion is the lowest stored user_version that already
-// carries the Account-owned personal schema (v8, see SchemaVersion's doc
-// comment). Every legacy-detection check below (hasLegacyPersonalSchema)
-// only means anything for a database stamped BELOW this: the owned schema
-// intentionally reuses the same seven table names the v1..v6
-// proof-of-concept schema used (see hasLegacyPersonalSchema's own doc
-// comment), so table-name presence alone cannot tell "genuinely legacy" and
-// "owned, just older than today's SchemaVersion" apart. Before this
-// constant existed, that distinction was implicit in "a database at
-// SchemaVersion never reaches the check" -- true only as long as
-// SchemaVersion never advanced past its very first owned value. Issue #29's
-// v8->v9 bump (a purely additive browser_sessions table, nothing to do with
-// ownership) is what exposed that: a real v8 journal, opened by v9 code,
-// used to be misreported as needing `accounts migrate-owner` all over
-// again. See TestOpenTreatsAnOlderOwnedSchemaAsAnOrdinaryUpgrade.
-const firstOwnedSchemaVersion = 8
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -740,62 +676,15 @@ CREATE INDEX IF NOT EXISTS plugin_authorizations_expiry ON plugin_authorizations
 CREATE INDEX IF NOT EXISTS plugin_authorizations_user_status ON plugin_authorizations (user_id, status);
 `
 
-// legacyPersonalTables are the proof-of-concept personal tables whose
-// presence in a database stamped below SchemaVersion proves it holds
-// unowned operator records. They are named here rather than inferred from
-// `sqlite_master` shapes because detection has to be decidable without
-// interpreting any of the rows: this check runs on every ordinary open, and
-// the only thing it may conclude is "refuse and point at the converter".
-var legacyPersonalTables = []string{
-	"runs", "suggestions", "decisions", "ge_offers",
-	"ge_offer_observations", "flip_overrides", "notified_fills",
-}
-
-// SchemaVersionError is returned when journal.db's stored PRAGMA
-// user_version is newer than this code's SchemaVersion — i.e. this is an
-// old binary opening a database written by a newer one (a downgrade).
-// Failing loudly beats silently reading a partial or mismatched view.
+// SchemaVersionError reports a journal created by a different schema version.
+// Opening refuses it before applying WAL or changing any schema object.
 type SchemaVersionError struct {
 	JournalPath   string
 	StoredVersion int
 }
 
 func (e *SchemaVersionError) Error() string {
-	return fmt.Sprintf(
-		"%s was written by a newer schema (user_version=%d) than this code supports "+
-			"(SCHEMA_VERSION=%d). Refusing to open a journal.db that a downgrade could "+
-			"silently corrupt or misread -- upgrade this checkout before touching it.",
-		e.JournalPath, e.StoredVersion, SchemaVersion,
-	)
-}
-
-// OwnerMigrationRequiredError is returned when journal.db still holds the
-// proof-of-concept personal tables, whose rows have no Account owner.
-//
-// Ordinary opening refuses that database and changes NOTHING about it --
-// not one row, not the schema, not the stored version. Assigning an owner
-// to an existing operator record is a deliberate, backed-up, reported
-// conversion an operator runs once (`flip accounts migrate-owner`), never
-// something a `flip run` or a server start does on their behalf. The
-// alternative -- quietly stamping every legacy row with the only Account in
-// the file -- would be unrecoverable the moment it guessed wrong.
-type OwnerMigrationRequiredError struct {
-	JournalPath   string
-	StoredVersion int
-}
-
-func (e *OwnerMigrationRequiredError) Error() string {
-	return fmt.Sprintf(
-		"%s holds the proof-of-concept personal schema (user_version=%d), whose runs, "+
-			"suggestions, decisions, offers and overrides have no account owner. This code "+
-			"reads only the account-owned schema (SCHEMA_VERSION=%d) and will not assign an "+
-			"owner on its own. Convert it explicitly, with a backup:\n"+
-			"    flip accounts list\n"+
-			"    flip accounts migrate-owner --user <id> --backup <path> --dry-run\n"+
-			"    flip accounts migrate-owner --user <id> --backup <path>\n"+
-			"Nothing in the journal has been changed.",
-		e.JournalPath, e.StoredVersion, SchemaVersion,
-	)
+	return fmt.Sprintf("%s has schema version %d; this binary requires version %d. Refusing to change the journal.", e.JournalPath, e.StoredVersion, SchemaVersion)
 }
 
 // Journal is the connection and schema owner for journal.db.
@@ -834,14 +723,8 @@ type Journal struct {
 // database file's, so setting it once here covers all three.
 const journalFileMode fs.FileMode = 0o600
 
-// Open opens (creating if absent) a journal.db at journalPath, applies this
-// package's schema, and runs the connect-time version check. The caller
-// must Close it.
-//
-// A fresh database is created directly in the current owned schema. A
-// database holding the proof-of-concept personal schema is refused, without
-// modification, as *OwnerMigrationRequiredError; one written by a newer
-// binary is refused as *SchemaVersionError.
+// Open opens journal.db, creating the current schema when the file is empty.
+// An existing journal with another schema version is refused without mutation.
 func Open(journalPath string) (*Journal, error) {
 	if err := os.MkdirAll(filepath.Dir(journalPath), 0o755); err != nil {
 		return nil, fmt.Errorf("journal: mkdir %s: %w", filepath.Dir(journalPath), err)
@@ -863,8 +746,8 @@ func Open(journalPath string) (*Journal, error) {
 	// Decide whether this file may be opened AT ALL before opening it for
 	// real, because the real DSN below switches the database into WAL mode
 	// -- a durable change to the file header. A refusal has to leave a
-	// proof-of-concept journal exactly as it found it, down to its journal
-	// mode, so the version check cannot come after that switch.
+	// an existing journal exactly as it found it, down to its journal mode,
+	// so the version check cannot come after that switch.
 	if err := refuseUnopenableSchema(journalPath); err != nil {
 		return nil, err
 	}
@@ -885,7 +768,7 @@ func Open(journalPath string) (*Journal, error) {
 	}
 
 	j := &Journal{JournalPath: journalPath, db: db}
-	if err := j.migrateWaitingOutContention(); err != nil {
+	if err := j.initializeWaitingOutContention(); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -900,7 +783,7 @@ func Open(journalPath string) (*Journal, error) {
 // brand-new database to WAL needs an exclusive lock, and a contended attempt
 // is answered with SQLITE_BUSY straight away rather than waited out. That
 // makes the very first physical connection -- the one Conn() opens inside
-// migrate() -- the one place in this package a busy timeout does not protect.
+// initialize() -- the one place in this package a busy timeout does not protect.
 //
 // Independent `flip` processes do open this file at the same moment; several
 // concurrent `flip accounts bootstrap` invocations racing to create a fresh
@@ -913,10 +796,10 @@ const (
 	openBusyRetryDelay = 25 * time.Millisecond
 )
 
-func (j *Journal) migrateWaitingOutContention() error {
+func (j *Journal) initializeWaitingOutContention() error {
 	deadline := time.Now().Add(openBusyTimeout)
 	for {
-		err := j.migrate()
+		err := j.initialize()
 		if err == nil || !busyError(err) || !time.Now().Before(deadline) {
 			return err
 		}
@@ -942,21 +825,19 @@ func busyError(err error) bool {
 	return false
 }
 
-func (j *Journal) migrate() error {
+func (j *Journal) initialize() error {
 	ctx := context.Background()
 	conn, err := j.db.Conn(ctx)
 	if err != nil {
-		return fmt.Errorf("journal: migration connection: %w", err)
+		return fmt.Errorf("journal: schema connection: %w", err)
 	}
 	defer conn.Close()
 
-	// The version read, every applicable DDL statement, and the version stamp
-	// share one immediate transaction on one physical connection. IMMEDIATE
-	// serializes concurrent Open calls before either reads user_version; a
-	// failure at any later statement rolls the whole schema change back, and
-	// a refusal below commits nothing at all.
+	// The version read and fresh-schema creation share one immediate
+	// transaction. IMMEDIATE serializes concurrent Open calls before either
+	// reads user_version; a failed initialization rolls back together.
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return fmt.Errorf("journal: begin migration: %w", err)
+		return fmt.Errorf("journal: begin schema initialization: %w", err)
 	}
 	committed := false
 	defer func() {
@@ -969,61 +850,48 @@ func (j *Journal) migrate() error {
 	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&stored); err != nil {
 		return fmt.Errorf("journal: read user_version: %w", err)
 	}
-	if stored > SchemaVersion {
+	if stored != 0 && stored != SchemaVersion {
 		return &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
 	}
-	if stored < firstOwnedSchemaVersion {
-		legacy, err := hasLegacyPersonalSchema(ctx, conn)
+	if stored == 0 {
+		empty, err := schemaIsEmpty(ctx, conn)
 		if err != nil {
 			return err
 		}
-		if legacy {
-			return &OwnerMigrationRequiredError{JournalPath: j.JournalPath, StoredVersion: stored}
+		if !empty {
+			return &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
+		}
+		if _, err := conn.ExecContext(ctx, identitySchema); err != nil {
+			return fmt.Errorf("journal: apply identity schema: %w", err)
+		}
+		if _, err := conn.ExecContext(ctx, ownedSchema); err != nil {
+			return fmt.Errorf("journal: apply owned schema: %w", err)
+		}
+		if _, err := conn.ExecContext(ctx, sessionSchema); err != nil {
+			return fmt.Errorf("journal: apply session schema: %w", err)
+		}
+		if _, err := conn.ExecContext(ctx, actionSchema); err != nil {
+			return fmt.Errorf("journal: apply action schema: %w", err)
+		}
+		if _, err := conn.ExecContext(ctx, deviceSchema); err != nil {
+			return fmt.Errorf("journal: apply device schema: %w", err)
+		}
+		if _, err := conn.ExecContext(ctx, pluginAuthorizationSchema); err != nil {
+			return fmt.Errorf("journal: apply plugin authorization schema: %w", err)
+		}
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
+			return fmt.Errorf("journal: set user_version: %w", err)
 		}
 	}
-	if _, err := conn.ExecContext(ctx, identitySchema); err != nil {
-		return fmt.Errorf("journal: apply identity schema: %w", err)
-	}
-	if _, err := conn.ExecContext(ctx, ownedSchema); err != nil {
-		return fmt.Errorf("journal: apply owned schema: %w", err)
-	}
-	if _, err := conn.ExecContext(ctx, sessionSchema); err != nil {
-		return fmt.Errorf("journal: apply session schema: %w", err)
-	}
-	if _, err := conn.ExecContext(ctx, actionSchema); err != nil {
-		return fmt.Errorf("journal: apply action schema: %w", err)
-	}
-	if _, err := conn.ExecContext(ctx, deviceSchema); err != nil {
-		return fmt.Errorf("journal: apply device schema: %w", err)
-	}
-	if _, err := conn.ExecContext(ctx, pluginAuthorizationSchema); err != nil {
-		return fmt.Errorf("journal: apply plugin authorization schema: %w", err)
-	}
-	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
-		return fmt.Errorf("journal: set user_version: %w", err)
-	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return fmt.Errorf("journal: commit migration: %w", err)
+		return fmt.Errorf("journal: commit schema initialization: %w", err)
 	}
 	committed = true
 	return nil
 }
 
-// refuseUnopenableSchema inspects an existing journal.db WITHOUT changing
-// it, and returns the typed refusal if this code must not open it.
-//
-// Its whole reason to exist is that a refusal has to be inert. The
-// connection Open uses for real carries `_journal_mode=WAL` in its DSN, and
-// modernc.org/sqlite applies DSN pragmas at physical-connection-open time --
-// so by the time migrate() could read user_version on that pool, a
-// delete-mode proof-of-concept journal would already have been rewritten
-// into a WAL one. That is a small change, and it is still a change to a
-// file this code has just decided it does not understand. This probe opens
-// with no journal-mode pragma and issues only reads.
-//
-// A fresh or already-current database returns nil here and is handled by
-// migrate(), which repeats both checks inside the schema transaction -- the
-// probe is a precondition, not the authority.
+// refuseUnopenableSchema checks the file without enabling WAL first, so a
+// version refusal leaves the existing journal unchanged.
 func refuseUnopenableSchema(journalPath string) error {
 	ctx := context.Background()
 	db, err := sql.Open("sqlite", journalPath+"?_busy_timeout=5000")
@@ -1031,68 +899,42 @@ func refuseUnopenableSchema(journalPath string) error {
 		return fmt.Errorf("journal: inspect %s: %w", journalPath, err)
 	}
 	defer db.Close()
-
-	// One physical connection inside one read transaction, because the
-	// version and the table list must be read from ONE snapshot. Spread
-	// across a pool they are not: another process creating this journal
-	// right now can commit between the two reads, and the pair "version 0,
-	// tables present" reads exactly like a proof-of-concept journal while
-	// actually being a fresh one somebody else just finished.
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("journal: inspect %s: %w", journalPath, err)
 	}
 	defer conn.Close()
 	if _, err := conn.ExecContext(ctx, "BEGIN DEFERRED"); err != nil {
-		return fmt.Errorf("journal: inspect %s: %w", journalPath, err)
-	}
-	defer func() { _, _ = conn.ExecContext(context.Background(), "COMMIT") }()
-
-	var stored int
-	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&stored); err != nil {
-		return fmt.Errorf("journal: read user_version of %s: %w", journalPath, err)
-	}
-	if stored > SchemaVersion {
-		return &SchemaVersionError{JournalPath: journalPath, StoredVersion: stored}
-	}
-	if stored >= firstOwnedSchemaVersion {
-		return nil
-	}
-	legacy, err := hasLegacyPersonalSchema(ctx, conn)
-	if err != nil {
 		return err
 	}
-	if legacy {
-		return &OwnerMigrationRequiredError{JournalPath: journalPath, StoredVersion: stored}
+	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
+	var stored int
+	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&stored); err != nil {
+		return err
 	}
-	return nil
+	if stored == SchemaVersion {
+		return nil
+	}
+	if stored == 0 {
+		empty, err := schemaIsEmpty(ctx, conn)
+		if err != nil {
+			return err
+		}
+		if empty {
+			return nil
+		}
+	}
+	return &SchemaVersionError{JournalPath: journalPath, StoredVersion: stored}
 }
 
-// hasLegacyPersonalSchema reports whether this database already holds any of
-// the unowned proof-of-concept personal tables.
-//
-// The check is by table NAME only, and that is enough precisely because it
-// is paired with the version gate in migrate(): the owned schema uses the
-// same seven names, but a database carrying it is stamped at SchemaVersion
-// and never reaches here. A file stamped below it that nonetheless has a
-// `runs` table can only be the proof-of-concept shape.
-func hasLegacyPersonalSchema(ctx context.Context, conn *sql.Conn) (bool, error) {
-	for _, table := range legacyPersonalTables {
-		var name string
-		err := conn.QueryRowContext(ctx,
-			"SELECT name FROM sqlite_master WHERE type='table' AND name=?", table,
-		).Scan(&name)
-		if err == nil {
-			return true, nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return false, fmt.Errorf("journal: inspect schema for %s: %w", table, err)
-		}
+func schemaIsEmpty(ctx context.Context, conn *sql.Conn) (bool, error) {
+	var count int
+	err := conn.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'`).Scan(&count)
+	if err != nil {
+		return false, fmt.Errorf("journal: inspect schema: %w", err)
 	}
-	return false, nil
+	return count == 0, nil
 }
 
 // Close closes the underlying connection pool.
-func (j *Journal) Close() error {
-	return j.db.Close()
-}
+func (j *Journal) Close() error { return j.db.Close() }

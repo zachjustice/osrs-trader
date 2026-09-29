@@ -57,8 +57,8 @@ require (
 // os.MkdirAll(os.UserCacheDir()/"goimports") at process start. Every `flip`
 // invocation would then create $HOME/Library/Caches/goimports before doing
 // any work, which is wrong for a CLI on its own terms and breaks the e2e
-// assertions that a refused or --dry-run `accounts migrate-owner` leaves the
-// filesystem byte-identical (the harness points HOME at the test workdir).
+// assertions that a refused command leaves the filesystem byte-identical
+// (the harness points HOME at the test workdir).
 //
 // Pinning the version instead of replacing it would mean downgrading
 // x/crypto to v0.54.0, below what main builds with; that trade is worse.

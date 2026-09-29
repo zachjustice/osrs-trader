@@ -2,13 +2,11 @@ package journal
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -814,532 +812,7 @@ func TestForeignKeysEnforcedAcrossPooledConnections(t *testing.T) {
 	}
 }
 
-func TestOwnerMigrationTargetBlockersUseTypedCategory(t *testing.T) {
-	p := &OwnerMigrationPreflight{Blockers: []OwnerMigrationBlocker{{
-		Table: "runs", Key: "1", Reason: "human-facing text mentions target but is informational",
-	}}}
-	if hasTargetConstraintBlocker(p) {
-		t.Fatal("human-facing blocker text classified a target-schema failure")
-	}
-	addTargetBlocker(p, "runs", "1", "wording without the category name")
-	if !hasTargetConstraintBlocker(p) {
-		t.Fatal("typed target-schema blocker was not classified")
-	}
-}
-
-func TestOwnerMigrationDDLNormalizationPreservesLiteralSemantics(t *testing.T) {
-	want := `CREATE TABLE IF NOT EXISTS "decisions" (
-		action TEXT CHECK (action IN ('accept', 'skip'))
-	)`
-	equivalentFormatting := "create table decisions(action text check(action in('accept','skip')))"
-	if normalizeMigrationDDL(want) != normalizeMigrationDDL(equivalentFormatting) {
-		t.Fatal("formatting and identifier quotes changed the normalized schema")
-	}
-	for _, different := range []string{
-		"create table decisions(action text check(action in('ACCEPT','SKIP')))",
-		"create table decisions(action text check(action in('accept ','skip')))",
-		"create table decisions(action text check(action in('[accept]','skip')))",
-		`create table decisions(action text "if" "not" "exists" check(action in('accept','skip')))`,
-	} {
-		if normalizeMigrationDDL(want) == normalizeMigrationDDL(different) {
-			t.Errorf("different literal semantics normalized as equal: %s", different)
-		}
-	}
-}
-
-func TestOwnerMigrationDDLNormalizationMatchesSQLiteASCIIIdentifierFolding(t *testing.T) {
-	if normalizeMigrationDDL(`CREATE TABLE sample (kind TEXT)`) !=
-		normalizeMigrationDDL(`CREATE TABLE SAMPLE (KIND TEXT)`) {
-		t.Fatal("ASCII identifier case changed the normalized schema")
-	}
-	if normalizeMigrationDDL(`CREATE TABLE sample (kind TEXT)`) ==
-		normalizeMigrationDDL(`CREATE TABLE sample (Kind TEXT)`) {
-		t.Fatal("Unicode-distinct SQLite identifiers normalized as equal")
-	}
-}
-
-func TestOwnerMigrationSchemaDefinitionsIncludeParsedColumnMetadata(t *testing.T) {
-	open := func(t *testing.T, ddl string) *sql.DB {
-		t.Helper()
-		db, err := sql.Open("sqlite", ":memory:")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { db.Close() })
-		db.SetMaxOpenConns(1)
-		if _, err := db.Exec(ddl); err != nil {
-			t.Fatalf("create metadata fixture: %v", err)
-		}
-		return db
-	}
-	wantDB := open(t, `CREATE TABLE sample (x TEXT NOT NULL)`)
-	differentDB := open(t, `CREATE TABLE sample (x TEXT "not" NULL)`)
-	if normalizeMigrationDDL(`CREATE TABLE sample (x TEXT NOT NULL)`) !=
-		normalizeMigrationDDL(`CREATE TABLE sample (x TEXT "not" NULL)`) {
-		t.Fatal("fixture no longer exercises the quoted-token DDL ambiguity")
-	}
-	want, err := migrationSchemaDefinitions(t.Context(), wantDB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	different, err := migrationSchemaDefinitions(t.Context(), differentDB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want["table:sample"] == different["table:sample"] {
-		t.Fatal("parsed column metadata accepted different type/nullability")
-	}
-}
-
-func TestOwnerMigrationSchemaDefinitionsPreserveUnicodeDistinctColumnNames(t *testing.T) {
-	open := func(t *testing.T, ddl string) *sql.DB {
-		t.Helper()
-		db, err := sql.Open("sqlite", ":memory:")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { db.Close() })
-		db.SetMaxOpenConns(1)
-		if _, err := db.Exec(ddl); err != nil {
-			t.Fatalf("create metadata fixture: %v", err)
-		}
-		return db
-	}
-	want, err := migrationSchemaDefinitions(t.Context(), open(t, `CREATE TABLE sample (kind TEXT)`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	different, err := migrationSchemaDefinitions(t.Context(), open(t, `CREATE TABLE sample (Kind TEXT)`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want["table:sample"] == different["table:sample"] {
-		t.Fatal("table_xinfo normalized Unicode-distinct SQLite column names as equal")
-	}
-}
-
-func TestOwnerMigrationSchemaDefinitionsMatchSQLiteASCIIObjectFolding(t *testing.T) {
-	open := func(t *testing.T, ddl string) *sql.DB {
-		t.Helper()
-		db, err := sql.Open("sqlite", ":memory:")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { db.Close() })
-		db.SetMaxOpenConns(1)
-		if _, err := db.Exec(ddl); err != nil {
-			t.Fatalf("create metadata fixture: %v", err)
-		}
-		return db
-	}
-	want, err := migrationSchemaDefinitions(t.Context(), open(t, `CREATE TABLE sample (kind TEXT)`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := migrationSchemaDefinitions(t.Context(), open(t, `CREATE TABLE SAMPLE (KIND TEXT)`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(want, got) {
-		t.Fatalf("ASCII-cased SQLite schema definitions differ:\nwant=%#v\ngot=%#v", want, got)
-	}
-}
-
-func TestOwnerMigrationDiagnosticReferencesDoNotRenderUnrestrictedText(t *testing.T) {
-	const hostile = "PRIVATE\n\x1b[31moperator@example.com"
-	for name, got := range map[string]string{
-		"record key":  safeDiagnosticText(hostile),
-		"Decision ID": safeDecisionIDReference(hostile),
-	} {
-		if strings.Contains(got, "PRIVATE") || strings.ContainsAny(got, "\n\x1b") {
-			t.Errorf("%s rendered unrestricted text: %q", name, got)
-		}
-		if !strings.HasPrefix(got, "sha256:") {
-			t.Errorf("%s = %q, want a stable digest reference", name, got)
-		}
-	}
-	if got := safeDiagnosticText("offer-123_ok"); got != "offer-123_ok" {
-		t.Errorf("safe record key = %q", got)
-	}
-	const id = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
-	if got := safeDecisionIDReference(id); got != id {
-		t.Errorf("valid Decision UUID reference = %q", got)
-	}
-}
-
-func TestOwnerMigrationStoragePlanAccountsForTargetAndEveryMapping(t *testing.T) {
-	p := &OwnerMigrationPreflight{
-		SourceBytes:      100,
-		TargetBytes:      400,
-		RunMappings:      make([]OwnerMigrationRunMapping, 2),
-		DecisionMappings: make([]OwnerMigrationDecisionMapping, 3),
-	}
-	planOwnerMigrationStorageRequirements(p)
-	wantReport := ownerMigrationSpaceMarginBytes + 5*ownerMigrationReportMappingUpperBound
-	if p.ReportRequiredBytes != wantReport {
-		t.Errorf("report allowance = %d, want %d", p.ReportRequiredBytes, wantReport)
-	}
-	if want := p.SourceBytes + wantReport; p.BackupRequiredBytes != want {
-		t.Errorf("backup requirement = %d, want %d", p.BackupRequiredBytes, want)
-	}
-	if want := ownerMigrationSpaceMarginBytes + p.SourceBytes + 2*p.TargetBytes; p.SourceWorkBytes != want {
-		t.Errorf("source work = %d, want %d", p.SourceWorkBytes, want)
-	}
-	if p.RequiredFreeBytes != p.BackupRequiredBytes+p.SourceWorkBytes {
-		t.Errorf("combined requirement = %d, components total %d", p.RequiredFreeBytes, p.BackupRequiredBytes+p.SourceWorkBytes)
-	}
-}
-
 // -- opening: fresh, proof-of-concept, too new -------------------------------
-
-// v6Schema is the proof-of-concept personal schema exactly as version 6 left
-// it: every column its ALTER TABLE migrations ever added, in the shape a
-// real operator's journal is in today. It is a fixture for the REFUSAL path
-// only -- this code no longer reads it, and the converter that does lives
-// with the migration tooling.
-const v6Schema = `
-CREATE TABLE runs (
-    run_id      INTEGER PRIMARY KEY,
-    git_sha     TEXT NOT NULL,
-    semantics   INTEGER NOT NULL,
-    config_json TEXT NOT NULL
-);
-CREATE TABLE suggestions (
-    run_id        INTEGER NOT NULL REFERENCES runs(run_id),
-    item_id       INTEGER NOT NULL,
-    name          TEXT NOT NULL,
-    buy_price     INTEGER NOT NULL,
-    sell_price    INTEGER NOT NULL,
-    qty           INTEGER NOT NULL,
-    net_unit      REAL NOT NULL,
-    e_profit      REAL NOT NULL,
-    p_buy         REAL NOT NULL,
-    p_sell        REAL NOT NULL,
-    p_buy_lcb     REAL,
-    p_sell_lcb    REAL,
-    ess_buy       REAL,
-    ess_sell      REAL,
-    q             REAL NOT NULL,
-    horizon_hours REAL NOT NULL,
-    sell_window_hours REAL,
-    expected_hold_h   REAL,
-    expected_buy_wait_h REAL,
-    PRIMARY KEY (run_id, item_id)
-) WITHOUT ROWID;
-CREATE TABLE decisions (
-    decided_at  INTEGER NOT NULL,
-    run_id      INTEGER NOT NULL REFERENCES runs(run_id),
-    item_id     INTEGER NOT NULL,
-    action      TEXT NOT NULL CHECK (action IN ('accept', 'skip')),
-    buy         INTEGER NOT NULL,
-    sell        INTEGER NOT NULL,
-    qty         INTEGER NOT NULL,
-    net_unit    REAL NOT NULL,
-    offer_uuid  TEXT,
-    decision_id TEXT
-);
-CREATE TABLE ge_offers (
-    uuid              TEXT PRIMARY KEY,
-    item_id           INTEGER NOT NULL,
-    item_name         TEXT NOT NULL,
-    is_buy            INTEGER NOT NULL,
-    price             INTEGER NOT NULL,
-    qty_filled        INTEGER NOT NULL,
-    qty_total         INTEGER NOT NULL,
-    slot              INTEGER,
-    state             TEXT NOT NULL,
-    completed_at_ms   INTEGER,
-    posted_at_ms      INTEGER,
-    imported_at       INTEGER NOT NULL,
-    spent             INTEGER
-) WITHOUT ROWID;
-CREATE TABLE flip_overrides (
-    uuid        TEXT PRIMARY KEY,
-    override    TEXT NOT NULL CHECK (override IN ('not_flip', 'force_flip')),
-    updated_at  INTEGER NOT NULL
-) WITHOUT ROWID;
-CREATE TABLE notified_fills (
-    uuid          TEXT PRIMARY KEY,
-    notified_at   INTEGER NOT NULL
-) WITHOUT ROWID;
-CREATE TABLE ge_offer_observations (
-    event_id       TEXT PRIMARY KEY,
-    offer_uuid     TEXT NOT NULL REFERENCES ge_offers(uuid),
-    offer_seq      INTEGER NOT NULL CHECK (offer_seq >= 0),
-    observed_at_ms INTEGER NOT NULL CHECK (observed_at_ms >= 0),
-    qty_filled     INTEGER NOT NULL CHECK (qty_filled >= 0),
-    spent          INTEGER,
-    state          TEXT NOT NULL,
-    kind           TEXT NOT NULL CHECK (kind IN ('posted', 'fill_change', 'snapshot', 'terminal')),
-    imported_at    INTEGER NOT NULL,
-    UNIQUE (offer_uuid, offer_seq)
-) WITHOUT ROWID;
-CREATE INDEX ge_offer_observations_offer_time
-    ON ge_offer_observations (offer_uuid, observed_at_ms, offer_seq);`
-
-// seedProofOfConceptJournal builds a journal in the given proof-of-concept
-// version's shape, with real rows in every personal table, and returns its
-// path.
-func seedProofOfConceptJournal(t *testing.T, version int) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatalf("open for seeding: %v", err)
-	}
-	defer db.Close()
-	if _, err := db.Exec("PRAGMA foreign_keys = ON"); err != nil {
-		t.Fatalf("enable foreign keys: %v", err)
-	}
-	if _, err := db.Exec(v6Schema); err != nil {
-		t.Fatalf("apply v6 schema: %v", err)
-	}
-	if version >= 7 {
-		if _, err := db.Exec(identitySchema); err != nil {
-			t.Fatalf("apply identity schema: %v", err)
-		}
-		if _, err := db.Exec(
-			`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-			 VALUES ('legacy-owner', 'op@example.com', 'op@example.com', 'Operator', 'pending', 'admin', 1, 1)`,
-		); err != nil {
-			t.Fatalf("seed legacy user: %v", err)
-		}
-	}
-	statements := []string{
-		`INSERT INTO runs (run_id, git_sha, semantics, config_json) VALUES (1700000000, 'old-sha', 6, '{"gold":1000}')`,
-		`INSERT INTO suggestions (run_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit,
-			p_buy, p_sell, q, horizon_hours) VALUES (1700000000, 554, 'Fire rune', 4, 5, 1000, 0.5, 500, 0.9, 0.8, 0.2, 4)`,
-		`INSERT INTO decisions (decided_at, run_id, item_id, action, buy, sell, qty, net_unit)
-			VALUES (1700000000000, 1700000000, 554, 'accept', 4, 5, 1000, 0.5)`,
-		`INSERT INTO ge_offers (uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, state, imported_at)
-			VALUES ('legacy-offer', 554, 'Fire rune', 1, 4, 500, 1000, 'BUYING', 1700000000)`,
-		`INSERT INTO ge_offer_observations (event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind, imported_at)
-			VALUES ('legacy-event', 'legacy-offer', 0, 1700000000000, 500, 'BUYING', 'snapshot', 1700000000)`,
-		`INSERT INTO flip_overrides (uuid, override, updated_at) VALUES ('legacy-offer', 'not_flip', 1700000000)`,
-		`INSERT INTO notified_fills (uuid, notified_at) VALUES ('legacy-offer', 1700000000)`,
-		fmt.Sprintf("PRAGMA user_version = %d", version),
-	}
-	for _, statement := range statements {
-		if _, err := db.Exec(statement); err != nil {
-			t.Fatalf("seed proof-of-concept journal (%s): %v", statement, err)
-		}
-	}
-	return path
-}
-
-// snapshotJournalFile records everything a refusal must leave untouched: the
-// stored version, every schema object, and every row, in SQLite's own
-// quote() representation so NULL/integer/real/text identity survives the
-// comparison.
-func snapshotJournalFile(t *testing.T, path string) string {
-	t.Helper()
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatalf("open for snapshot: %v", err)
-	}
-	defer db.Close()
-
-	snapshot := map[string]any{}
-	var version int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		t.Fatalf("read user_version: %v", err)
-	}
-	snapshot["user_version"] = version
-	var mode string
-	if err := db.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil {
-		t.Fatalf("read journal_mode: %v", err)
-	}
-	snapshot["journal_mode"] = mode
-
-	objectRows, err := db.Query(`SELECT type, name, COALESCE(sql, '') FROM sqlite_master ORDER BY type, name`)
-	if err != nil {
-		t.Fatalf("read sqlite_master: %v", err)
-	}
-	var objects []string
-	var tables []string
-	for objectRows.Next() {
-		var objectType, name, ddl string
-		if err := objectRows.Scan(&objectType, &name, &ddl); err != nil {
-			objectRows.Close()
-			t.Fatalf("scan sqlite_master: %v", err)
-		}
-		objects = append(objects, objectType+" "+name+" "+ddl)
-		if objectType == "table" && !strings.HasPrefix(name, "sqlite_") {
-			tables = append(tables, name)
-		}
-	}
-	objectRows.Close()
-	snapshot["objects"] = objects
-
-	rowsByTable := map[string][]string{}
-	for _, table := range tables {
-		columns := tableColumns(t, db, table)
-		quoted := make([]string, len(columns))
-		for i, c := range columns {
-			quoted[i] = `quote("` + strings.ReplaceAll(c.name, `"`, `""`) + `")`
-		}
-		rows, err := db.Query(`SELECT ` + strings.Join(quoted, ", ") + ` FROM "` + table + `"`)
-		if err != nil {
-			t.Fatalf("snapshot %s: %v", table, err)
-		}
-		for rows.Next() {
-			values := make([]string, len(columns))
-			dest := make([]any, len(columns))
-			for i := range values {
-				dest[i] = &values[i]
-			}
-			if err := rows.Scan(dest...); err != nil {
-				rows.Close()
-				t.Fatalf("scan %s snapshot: %v", table, err)
-			}
-			rowsByTable[table] = append(rowsByTable[table], strings.Join(values, "|"))
-		}
-		rows.Close()
-		sort.Strings(rowsByTable[table])
-	}
-	snapshot["rows"] = rowsByTable
-
-	encoded, err := json.Marshal(snapshot)
-	if err != nil {
-		t.Fatalf("encode snapshot: %v", err)
-	}
-	return string(encoded)
-}
-
-// TestOpenRefusesTheProofOfConceptSchemaWithoutMutating is the heart of the
-// ownership cutover: a journal whose personal rows have no owner is not
-// silently upgraded, not partially owned, and not touched at all. The
-// operator is told exactly which command converts it.
-func TestOpenRefusesTheProofOfConceptSchemaWithoutMutating(t *testing.T) {
-	for _, version := range []int{6, 7} {
-		t.Run(fmt.Sprintf("version %d", version), func(t *testing.T) {
-			path := seedProofOfConceptJournal(t, version)
-			before := snapshotJournalFile(t, path)
-
-			j, err := Open(path)
-			if err == nil {
-				j.Close()
-				t.Fatal("expected Open to refuse a proof-of-concept journal")
-			}
-			var ownerErr *OwnerMigrationRequiredError
-			if !errors.As(err, &ownerErr) {
-				t.Fatalf("expected an *OwnerMigrationRequiredError, got %T: %v", err, err)
-			}
-			if ownerErr.StoredVersion != version {
-				t.Errorf("StoredVersion = %d, want %d", ownerErr.StoredVersion, version)
-			}
-			if !strings.Contains(err.Error(), "accounts migrate-owner") {
-				t.Errorf("expected the refusal to name the conversion command, got: %v", err)
-			}
-			if !strings.Contains(err.Error(), "--backup") {
-				t.Errorf("expected the refusal to mention the required backup, got: %v", err)
-			}
-
-			if after := snapshotJournalFile(t, path); after != before {
-				t.Errorf("a refused Open changed the journal.\nbefore: %s\nafter:  %s", before, after)
-			}
-		})
-	}
-}
-
-// seedOwnedV8Journal builds a database in the v8 owned shape (identitySchema
-// + ownedSchema, stamped user_version=8, no browser_sessions) with one real
-// account and one owned run -- what a real operator's journal looked like
-// after the issue #27 cutover, before issue #29's v9 sessionSchema existed.
-// It deliberately does NOT go through Open/migrate, the same way
-// seedProofOfConceptJournal doesn't: this is the fixture Open's own upgrade
-// path is tested against, so it must be built independently of that path.
-func seedOwnedV8Journal(t *testing.T) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatalf("open for seeding: %v", err)
-	}
-	defer db.Close()
-	if _, err := db.Exec("PRAGMA foreign_keys = ON"); err != nil {
-		t.Fatalf("enable foreign keys: %v", err)
-	}
-	if _, err := db.Exec(identitySchema); err != nil {
-		t.Fatalf("apply identity schema: %v", err)
-	}
-	if _, err := db.Exec(ownedSchema); err != nil {
-		t.Fatalf("apply owned schema: %v", err)
-	}
-	if _, err := db.Exec(
-		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		 VALUES ('owned-owner', 'op@example.com', 'op@example.com', 'Operator', 'active', 'user', 1, 1)`,
-	); err != nil {
-		t.Fatalf("seed v8 user: %v", err)
-	}
-	if _, err := db.Exec(
-		`INSERT INTO runs (run_id, user_id, created_at_ms, source, git_sha, semantics, config_json)
-		 VALUES (1, 'owned-owner', 1700000000000, 'cli', 'old-sha', 6, '{}')`,
-	); err != nil {
-		t.Fatalf("seed v8 run: %v", err)
-	}
-	if _, err := db.Exec("PRAGMA user_version = 8"); err != nil {
-		t.Fatalf("stamp v8: %v", err)
-	}
-	return path
-}
-
-// TestOpenTreatsAnOlderOwnedSchemaAsAnOrdinaryUpgrade is the regression this
-// package's version-bump history found the hard way: a v8 journal (the
-// owned schema issue #27 shipped) reuses the SAME seven table names the
-// v1..v6 proof-of-concept schema used (see hasLegacyPersonalSchema's doc
-// comment), so a naive "stored < SchemaVersion -> check for legacy names"
-// gate would misreport a real, already-converted operator journal as
-// needing `accounts migrate-owner` all over again the moment SchemaVersion
-// advances past its first owned value. Open must instead apply v9's purely
-// additive sessionSchema and move on, preserving every existing row.
-func TestOpenTreatsAnOlderOwnedSchemaAsAnOrdinaryUpgrade(t *testing.T) {
-	path := seedOwnedV8Journal(t)
-
-	j, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open on a v8 owned journal returned an error, want an ordinary upgrade: %v", err)
-	}
-	defer j.Close()
-
-	var stored int
-	if err := j.db.QueryRow("PRAGMA user_version").Scan(&stored); err != nil {
-		t.Fatalf("read user_version: %v", err)
-	}
-	if stored != SchemaVersion {
-		t.Errorf("user_version = %d, want %d", stored, SchemaVersion)
-	}
-
-	for _, table := range []string{
-		"browser_sessions", "account_actions", "device_authorizations",
-		"plugin_sessions", "plugin_refresh_tokens", "plugin_access_tokens",
-	} {
-		var count int
-		if err := j.db.QueryRow(
-			`SELECT count(*) FROM sqlite_master WHERE type='table' AND name = ?`, table,
-		).Scan(&count); err != nil {
-			t.Fatalf("check for %s: %v", table, err)
-		}
-		if count != 1 {
-			t.Errorf("%s was not created by the ordinary owned-schema upgrade", table)
-		}
-	}
-
-	var email string
-	if err := j.db.QueryRow(`SELECT email FROM users WHERE user_id = 'owned-owner'`).Scan(&email); err != nil {
-		t.Fatalf("read pre-existing v8 user: %v", err)
-	}
-	if email != "op@example.com" {
-		t.Errorf("email = %q, want the pre-existing v8 account preserved", email)
-	}
-	var runCount int
-	if err := j.db.QueryRow(`SELECT count(*) FROM runs WHERE user_id = 'owned-owner'`).Scan(&runCount); err != nil {
-		t.Fatalf("count runs: %v", err)
-	}
-	if runCount != 1 {
-		t.Errorf("runs for owned-owner = %d, want 1 (pre-existing row preserved)", runCount)
-	}
-}
 
 // TestOpenAcceptsAnEmptyFileFromAnUnstampedJournal covers the ordinary
 // fresh-install case that must NOT be mistaken for a legacy journal: an
@@ -1406,11 +879,48 @@ func TestSchemaVersionTooNewFails(t *testing.T) {
 	}
 }
 
+func TestSchemaVersionTooOldFailsWithoutChangingJournal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("PRAGMA user_version = 11"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Open(path)
+	var versionErr *SchemaVersionError
+	if !errors.As(err, &versionErr) || versionErr.StoredVersion != 11 {
+		t.Fatalf("Open old journal = %v, want version 11 refusal", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(before, after) {
+		t.Fatal("refused Open changed the old journal")
+	}
+}
+
 // TestConcurrentOpenOnAFreshJournalAllSucceed covers what
-// migrateWaitingOutContention exists for: the DSN's _busy_timeout does not
+// initializeWaitingOutContention exists for: the DSN's _busy_timeout does not
 // cover its own `PRAGMA journal_mode=WAL`, so several openers racing to
 // CREATE this file used to get a raw SQLITE_BUSY from the very first physical
-// connection. Every opener must instead end up with a usable, fully migrated
+// connection. Every opener must instead end up with a usable, fully initialized
 // journal.
 func TestConcurrentOpenOnAFreshJournalAllSucceed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
@@ -1450,9 +960,9 @@ func TestConcurrentOpenOnAFreshJournalAllSucceed(t *testing.T) {
 }
 
 // TestBusyErrorClassifiesOnlyLockCodes pins the numeric classification
-// migrateWaitingOutContention retries on. Reading the driver's result code
-// rather than its message text is the point: a schema-version refusal, an
-// owner-migration refusal, or a constraint failure must never be mistaken
+// initializeWaitingOutContention retries on. Reading the driver's result code
+// rather than its message text is the point: a schema-version refusal or a
+// constraint failure must never be mistaken
 // for contention and retried.
 func TestBusyErrorClassifiesOnlyLockCodes(t *testing.T) {
 	cases := map[string]struct {
@@ -1467,7 +977,6 @@ func TestBusyErrorClassifiesOnlyLockCodes(t *testing.T) {
 		"wrapped SQLITE_BUSY":          {fmt.Errorf("journal: apply schema: %w", codedError{code: 5}), true},
 		"uncoded error":                {errors.New("database is locked"), false},
 		"schema version refusal":       {&SchemaVersionError{StoredVersion: SchemaVersion + 1}, false},
-		"owner migration refusal":      {&OwnerMigrationRequiredError{StoredVersion: SchemaVersion - 1}, false},
 		"doubly wrapped SQLITE_LOCKED": {fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", codedError{code: 6})), true},
 	}
 	for name, tc := range cases {

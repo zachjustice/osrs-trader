@@ -1,5 +1,9 @@
 # Converting a proof-of-concept journal to an owned one
 
+> Historical procedure. The `accounts migrate-owner` command was removed after
+> the operator journal reached the current schema. These steps are no longer
+> available in the CLI.
+
 `journal.db` is shared, and every personal row in it has an Account owner.
 A journal written before that — schema version 7, the proof-of-concept
 personal tables plus the Account identity foundation — has rows with no owner

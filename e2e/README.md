@@ -39,13 +39,6 @@ mkdir -p /tmp/flip-go-build-cache /tmp/flip-go-mod-cache
 export GOCACHE=/tmp/flip-go-build-cache GOMODCACHE=/tmp/flip-go-mod-cache
 ```
 
-The full suite includes
-`TestAccountsBootstrapPasswordNeverReachesArgvOrTheProcessListing`, which
-uses `ps` to inspect its live child process. A sandbox that hides child
-processes can fail this test with `never observed the bootstrap process in the
-process listing`; rerun the suite where process listing is permitted. The
-suite has passed with that access available.
-
 `FLIP_BIN` is split on spaces, so a multi-word command works. When it is
 unset, `harness.flipBin()` does NOT run `go run ./cmd/flip` per test --
 `go run <path>` resolves module context from the process's *current*
@@ -107,13 +100,8 @@ immediately as a wrong prefilter count and a blown golden.
   passes argv through untouched — that is how a test observes what a command
   does with no owner at all. `SeedAccountRow` adds a second Account for
   cross-owner cases.
-- Legacy fixtures live in `harness/journal_v6.go`: `SeedV6Journal` (the
-  proof-of-concept schema every ordinary command must refuse),
-  `SeedV7Journal` (that plus the identity foundation — the supported
-  conversion source), `SeedV7JournalWithAccount` (the same source, but owned
-  by an Account `flip accounts bootstrap` actually created), and
-  `PersonalRowSnapshot` (SQLite `quote()` rendering, so "unchanged" means
-  the bytes).
+- `harness/journal_snapshot.go` contains `PersonalRowSnapshot`, which uses
+  SQLite `quote()` to compare a journal's rows without converting their types.
 - `harness/hermetic/` — the parts of a hermetic loopback deployment that are
   not themselves tests: a throwaway TLS certificate, a free loopback port, and
   the real ESMTP capture server `flip web` delivers Account lifecycle mail to
@@ -130,10 +118,6 @@ immediately as a wrong prefilter count and a blown golden.
   readiness probe — the suite drives a skip-verify client, the launcher one
   that trusts its session certificate and nothing else — so that is what
   `StartWeb` takes as a function rather than deciding itself.
-- `harness/schema.go` renders a database's normalized DDL (`SchemaDDL`), for
-  comparing two journals that must be the same schema — a converted one
-  against a fresh one, or the harness's hand-maintained replica against what
-  the binary creates.
 - `testdata/wiki/` — the recorded wiki-API corpus (`tools/capture`'s
   output). `mapping.json`, `latest.json`, `1h.json`,
   `timeseries/{id}-{5m,1h}.json`, `5m/{latest,<ts>}.json`, `meta.json`

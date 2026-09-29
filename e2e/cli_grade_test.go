@@ -549,6 +549,26 @@ func TestGradeJournalTooNewFails(t *testing.T) {
 	}
 }
 
+func TestGradeJournalTooOldFails(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	harness.SeedUsersRows(t, db, []harness.User{{
+		UserID: harness.DefaultOwnerID, Email: "owner@example.com", DisplayName: "Owner",
+		Status: "active", Role: "user", CreatedAtMs: 1, UpdatedAtMs: 1,
+	}})
+	if _, err := db.Exec("PRAGMA user_version = 11"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	res := w.RunRaw(t, "", float64(gradeNow), "grade", "--user", harness.DefaultOwnerID)
+	if res.ExitCode == 0 || !contains(res.Stderr, "version 11") {
+		t.Fatalf("old journal was not refused: exit=%d stdout=%s stderr=%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+}
+
 // TestJournalForeignKeyRejectsOrphanSuggestion: internal/journal sets
 // `PRAGMA foreign_keys = ON` on every connect specifically because SQLite
 // defaults this OFF -- without it, a `suggestions` row referencing a

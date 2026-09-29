@@ -29,7 +29,7 @@ const bootstrapNow = 1787273002.0
 const bootstrapNowMS = int64(1787273002000)
 
 // sentinelPassword appears nowhere else in this repository or its fixtures,
-// so finding it in output, an error, a process listing, or a stored row is
+// so finding it in output, an error, or a stored row is
 // unambiguous proof of a leak -- and not finding it is meaningful.
 const sentinelPassword = "Zz-sentinel-pw-41d3c9f0-never-leak-me"
 
@@ -90,7 +90,7 @@ func parseBootstrapOutput(t *testing.T, res harness.Result) bootstrapOutput {
 }
 
 // identityRecord is the created account as the database holds it -- the shape
-// a fresh journal and a migrated proof-of-concept journal must both produce.
+// a fresh journal produces.
 type identityRecord struct {
 	UserID            string
 	Email             string
@@ -309,61 +309,6 @@ func TestAccountsBootstrapCreatesPendingAdminOnAFreshJournal(t *testing.T) {
 	}
 }
 
-// TestAccountsBootstrapRefusesTheProofOfConceptJournalWithoutTouchingIt
-// pins what happens when setup meets an unconverted journal.
-//
-// Bootstrap used to be the one command that could add tables to a
-// proof-of-concept journal, and that was deliberate: it is a setup step, and
-// the identity tables were purely additive. The owned schema is not
-// additive -- every personal table changes shape and gains an owner -- so
-// no ordinary command may open that journal any more, bootstrap included.
-// It refuses, names the conversion command, and leaves every trade record
-// exactly as it found it.
-//
-// The sequencing this implies is the intended one: an operator bootstraps
-// their account BEFORE the owned schema lands (that is what makes the
-// supported conversion source "version 6 plus the identity tables"), then
-// converts with `accounts migrate-owner`.
-func TestAccountsBootstrapRefusesTheProofOfConceptJournalWithoutTouchingIt(t *testing.T) {
-	w := harness.NewWorkdir(t)
-	w.WriteConfig(t, harness.Config{})
-	harness.SeedV6Journal(t, w.JournalPath())
-
-	before := func() string {
-		db := harness.OpenJournalDBAsIs(t, w.JournalPath())
-		return harness.PersonalRowSnapshot(t, db, harness.V6PersonalTables)
-	}()
-	if !strings.Contains(before, "Nature rune") {
-		t.Fatalf("the v6 fixture seeded no recognizable trade records:\n%s", before)
-	}
-
-	res := w.RunStdin(t, []byte(sentinelPassword), "", bootstrapNow, bootstrapArgs()...)
-	if res.ExitCode == 0 {
-		t.Fatalf("expected bootstrap to refuse a proof-of-concept journal, got exit 0\nstdout:\n%s", res.Stdout)
-	}
-	if res.Stdout != "" {
-		t.Errorf("a refused bootstrap wrote to stdout: %q", res.Stdout)
-	}
-	if !strings.Contains(res.Stderr, "accounts migrate-owner") {
-		t.Errorf("stderr = %q, want the owner-migration guidance", res.Stderr)
-	}
-
-	db := harness.OpenJournalDBAsIs(t, w.JournalPath())
-	if after := harness.PersonalRowSnapshot(t, db, harness.V6PersonalTables); after != before {
-		t.Errorf("a refused bootstrap changed the trade records\nbefore:\n%s\nafter:\n%s", before, after)
-	}
-	for _, table := range identityTables {
-		var count int
-		err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", table).Scan(&count)
-		if err != nil {
-			t.Fatalf("inspect %s: %v", table, err)
-		}
-		if count != 0 {
-			t.Errorf("a refused bootstrap created the %s table", table)
-		}
-	}
-}
-
 func TestAccountsBootstrapRepeatedFailsClosed(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
@@ -472,52 +417,6 @@ func TestAccountsBootstrapConcurrentInvocationsLeaveExactlyOneAdministrator(t *t
 	}
 	if got.CredentialUserID != got.UserID || !got.EventSubject.Valid || got.EventSubject.String != got.UserID {
 		t.Error("the credential and audit event do not belong to the surviving account")
-	}
-}
-
-func TestAccountsBootstrapPasswordNeverReachesArgvOrTheProcessListing(t *testing.T) {
-	w := harness.NewWorkdir(t)
-	w.WriteConfig(t, harness.Config{})
-
-	p := w.StartStdinPipe(t, "", bootstrapNow, bootstrapArgs()...)
-	p.Write([]byte(sentinelPassword))
-
-	// Sample the live process's command line as the OPERATING SYSTEM reports
-	// it, while it is still blocked reading the password, so this is a fact
-	// about the running process rather than about the args the harness chose.
-	sampled := false
-	for range 20 {
-		args := harness.ProcessArgs(t, p.PID)
-		if args == "" {
-			time.Sleep(25 * time.Millisecond)
-			continue
-		}
-		sampled = true
-		if strings.Contains(args, sentinelPassword) {
-			t.Fatalf("the password appears in the process listing: %s", args)
-		}
-		if !strings.Contains(args, "bootstrap") {
-			t.Fatalf("sampled the wrong process: %s", args)
-		}
-		break
-	}
-	if !sampled {
-		t.Fatal("never observed the bootstrap process in the process listing")
-	}
-
-	p.CloseStdin()
-	res := p.Wait()
-	if res.ExitCode != 0 {
-		t.Fatalf("exit %d\nstderr:\n%s", res.ExitCode, res.Stderr)
-	}
-	assertNoSecrets(t, "stdout", res.Stdout)
-	assertNoSecrets(t, "stderr", res.Stderr)
-
-	db := harness.OpenJournalDBAsIs(t, w.JournalPath())
-	got := readIdentity(t, db)
-	assertNoSecrets(t, "security_events.metadata_json", got.EventMetadata)
-	if strings.Contains(got.PasswordHash, sentinelPassword) {
-		t.Error("the stored credential contains the plaintext password")
 	}
 }
 

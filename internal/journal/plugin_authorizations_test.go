@@ -682,48 +682,6 @@ func TestPKCEWriteFailuresRollBackBeforeSecretsAreReturned(t *testing.T) {
 	}
 }
 
-func TestPKCEV11UpgradeKeepsHistoricalGrant(t *testing.T) {
-	ctx := context.Background()
-	j := newTestJournal(t)
-	grantRepo, err := j.DeviceAuthorizations([]byte("test-key"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	grant, err := grantRepo.Create(ctx, NewGrant{ClientID: "flip-runelite", DeviceName: "old",
-		Scope: "offers:write", PollIntervalSeconds: 5, NowMs: 1, ExpiresAtMs: 2_000})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := j.db.Exec(`DROP TABLE plugin_authorizations`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := j.db.Exec(`PRAGMA user_version = 11`); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Close(); err != nil {
-		t.Fatal(err)
-	}
-	upgraded, err := Open(j.JournalPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer upgraded.Close()
-	var version, oldRows int
-	if err := upgraded.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 12 {
-		t.Fatalf("version = %d, %v", version, err)
-	}
-	if err := upgraded.db.QueryRow(`SELECT count(*) FROM device_authorizations WHERE device_code_hash = ?`,
-		string(grant.DeviceCode.Hash())).Scan(&oldRows); err != nil || oldRows != 1 {
-		t.Fatalf("historical grant count = %d, %v", oldRows, err)
-	}
-	if _, err := upgraded.PluginAuthorizations().Create(ctx, NewPluginAuthorization{
-		ClientID: PluginClientID, RedirectURI: "http://127.0.0.1:49152/callback",
-		CodeChallenge: testChallenge(), State: "random-state", DeviceName: "new", NowMs: 1,
-	}); err != nil {
-		t.Fatalf("new table after upgrade: %v", err)
-	}
-}
-
 func TestPKCECompositeDeviceForeignKeyAcrossConnections(t *testing.T) {
 	ctx := context.Background()
 	j := newTestJournal(t)

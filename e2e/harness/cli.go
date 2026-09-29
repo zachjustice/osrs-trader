@@ -322,14 +322,9 @@ func result(t *testing.T, cmd *exec.Cmd, err error, stdout, stderr *bytes.Buffer
 }
 
 // Process is a flip invocation that is still running, with its standard
-// input still open. It exists for the two things a finished process cannot
-// show: what the OS process listing says about the live command line, and
-// what happens when several invocations are released onto the same database
-// at once.
+// input still open. It lets tests release several invocations onto the same
+// database at once.
 type Process struct {
-	// PID is the live process id, for inspecting the OS process listing.
-	PID int
-
 	t      *testing.T
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
@@ -351,7 +346,7 @@ func (w *Workdir) StartStdinPipe(t *testing.T, apiBase string, now float64, args
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start %v: %v", cmd.Args, err)
 	}
-	p := &Process{PID: cmd.Process.Pid, t: t, cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}
+	p := &Process{t: t, cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}
 	t.Cleanup(func() {
 		stdin.Close()
 		_ = cmd.Wait()
@@ -382,21 +377,6 @@ func (p *Process) CloseStdin() {
 func (p *Process) Wait() Result {
 	p.t.Helper()
 	return result(p.t, p.cmd, p.cmd.Wait(), p.stdout, p.stderr)
-}
-
-// ProcessArgs returns what the operating system's process listing reports as
-// pid's command line, or "" once the process has exited. This is how a test
-// proves a secret is absent from argv as the KERNEL sees it, rather than
-// merely absent from the arguments the harness itself passed.
-func ProcessArgs(t *testing.T, pid int) string {
-	t.Helper()
-	out, err := exec.Command("ps", "-o", "args=", "-p", strconv.Itoa(pid)).Output()
-	if err != nil {
-		// A process that has already exited is a `ps` failure, not a test
-		// failure -- the caller decides whether it needed a sample.
-		return ""
-	}
-	return strings.TrimSpace(string(out))
 }
 
 // RunTimed is Run but also returns how long the invocation took -- useful

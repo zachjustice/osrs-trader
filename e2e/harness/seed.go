@@ -172,8 +172,7 @@ func LoadMarketJSONL(t *testing.T, path string) []FiveMinuteRow {
 // containing it, run identity is database-allocated and carries no time
 // meaning, and all timestamps are explicit `_ms` columns. Seeded rows
 // therefore need an owner -- see DefaultOwnerID and ensureDefaultOwner.
-// This helper is current-schema only; the proof-of-concept fixtures used to
-// prove the CLI REFUSES an unowned journal live in journal_v6.go.
+// This helper seeds only the current schema.
 
 const journalSchema = `
 CREATE TABLE IF NOT EXISTS users (

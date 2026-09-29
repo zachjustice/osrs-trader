@@ -197,30 +197,9 @@ Accounts' runs interleave in id order; see the `CREATE INDEX` statements in
 `internal/journal/journal.go` for the current set. There is deliberately no
 run-id-only index: no query looks up a run without knowing whose it is.
 
-Ordinary opening creates the owned schema for a fresh database and REFUSES a
-proof-of-concept one with typed migration guidance, changing nothing about
-the file. Assigning owners to existing records is an explicit, backed-up,
-reported conversion (`flip accounts migrate-owner`), never a startup side
-effect. The too-new refusal is unchanged.
-
-That converter is the only code that reads a legacy schema, and it runs in one
-ordered window: it takes exclusive maintenance access on a dedicated
-connection, repeats every dry-run judgement under that access, writes and
-independently verifies a SQLite backup, converts all seven personal tables in
-a single transaction, persists its external JSON report, and only then
-commits. Preparing the report before the commit is what makes the legacy
-identities the commit discards traceable afterwards; the report's
-prepared/committed/rolled-back status, read together with the source's schema
-version, is how an interrupted run's outcome is established. The target it
-produces is the same schema `Open` creates for a fresh journal -- no renamed
-tables, no compatibility columns, and no table remembering a legacy id. That
-last claim is checked rather than assumed: the converter rebuilds both the
-personal and identity tables from the current schema constants, after copying
-every identity value unchanged, and compares the converted journal's
-normalized DDL against a journal the ordinary create path produced. See
-[`owner-migration.md`](owner-migration.md) for the operator procedure and
-[`owned-journal-cutover.md`](owned-journal-cutover.md) for what the cutover
-verified before it landed.
+Opening an empty journal creates the current schema. An existing journal must
+already carry the current schema version; older and newer versions are refused
+without changing the file. Schema changes require an explicit separate rollout.
 
 The RuneLite plugin writes a compact offer-history file and a durable
 observation outbox. The web server imports the former and records the latter
@@ -578,18 +557,14 @@ handler behavior, including the two-Account isolation cases, is still proven by
 `SecureHandler()` denies them before they run. Its parity checks
 compare order and numerical tolerance, not byte-identical floating point.
 
-The hermetic e2e seams are `FLIP_API_BASE`, `FLIP_NOW`,
-`FLIP_OWNER_MIGRATION_FAIL_AT`, and JSON output flags; they are test seams,
-not configuration options. The last one fails or interrupts one named stage of
-an ownership conversion, because "a precommit failure leaves the complete
-legacy journal" and "an interruption after commit leaves the complete owned
-journal" cannot be observed by a suite that can only ask for success.
+The hermetic e2e seams are `FLIP_API_BASE`, `FLIP_NOW`, and JSON output
+flags; they are test seams, not configuration options.
 
 The rule that personal SQL lives only in `internal/journal` is enforced from
 the source rather than by review: `consumers_test.go` parses every non-test
 file in the module and fails on a string literal that queries a personal table
 from anywhere else, or on a personal-table query that names one of the legacy
-second-granularity timestamp columns outside the offline conversion. It reads
+second-granularity timestamp columns in any query. It reads
 literals, not comments -- discussing the old spellings is not using them, and
 a guard that could not tell the difference would be turned off. A package that reaches past
 the repository has not broken any behavior test -- it has reintroduced the

@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -206,106 +205,6 @@ func TestAccountActionSchemaEnforcesItsDocumentedInvariants(t *testing.T) {
 // TestOpenUpgradesAV9JournalWithTheActionTable pins that a journal written
 // before this table existed gains it as an ordinary connect-time upgrade,
 // preserving every row it already held.
-func TestOpenUpgradesAV9JournalWithTheActionTable(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatalf("open for seeding: %v", err)
-	}
-	for _, schema := range []string{identitySchema, ownedSchema, sessionSchema} {
-		if _, err := db.Exec(schema); err != nil {
-			db.Close()
-			t.Fatalf("apply v9 schema: %v", err)
-		}
-	}
-	if _, err := db.Exec(
-		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-		 VALUES ('v9-owner', 'v9@example.com', 'v9@example.com', 'Operator', 'active', 'user', 1, 1)`,
-	); err != nil {
-		db.Close()
-		t.Fatalf("seed v9 user: %v", err)
-	}
-	if _, err := db.Exec("PRAGMA user_version = 9"); err != nil {
-		db.Close()
-		t.Fatalf("stamp v9: %v", err)
-	}
-	db.Close()
-
-	j, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open on a v9 journal returned an error, want an ordinary upgrade: %v", err)
-	}
-	defer j.Close()
-
-	var stored int
-	if err := j.db.QueryRow("PRAGMA user_version").Scan(&stored); err != nil {
-		t.Fatalf("read user_version: %v", err)
-	}
-	if stored != SchemaVersion {
-		t.Errorf("user_version = %d, want %d", stored, SchemaVersion)
-	}
-	// Not "the table exists" but "this journal is now the same journal a
-	// fresh Open would have created" -- table presence would pass for an
-	// upgrade that built the table without its CHECK constraints or its
-	// index, which is exactly the drift an upgrade path invites.
-	fresh := newTestJournal(t)
-	if upgraded, want := schemaObjects(t, j.db), schemaObjects(t, fresh.db); upgraded != want {
-		t.Errorf("an upgraded v9 journal's schema differs from a fresh one's.\nupgraded:\n%s\nfresh:\n%s",
-			upgraded, want)
-	}
-
-	var email string
-	if err := j.db.QueryRow(`SELECT email FROM users WHERE user_id = 'v9-owner'`).Scan(&email); err != nil {
-		t.Fatalf("read pre-existing v9 user: %v", err)
-	}
-	if email != "v9@example.com" {
-		t.Errorf("email = %q, want the pre-existing v9 account preserved", email)
-	}
-}
-
-// schemaObjects renders every schema object a journal holds -- tables,
-// indexes and their full DDL text, CHECK constraints included -- as one
-// sorted, whitespace-normalized string.
-//
-// It compares the declarations rather than pragma output because a CHECK
-// constraint is invisible to every table PRAGMA, and CHECK constraints are
-// most of what this schema's correctness lives in. It is the in-package
-// twin of e2e/harness.SchemaDDL, which asks the same question of a journal
-// the compiled binary produced.
-func schemaObjects(t *testing.T, db *sql.DB) string {
-	t.Helper()
-	rows, err := db.Query(
-		`SELECT type, name, sql FROM sqlite_master
-		 WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'`)
-	if err != nil {
-		t.Fatalf("read sqlite_master: %v", err)
-	}
-	defer rows.Close()
-	var lines []string
-	for rows.Next() {
-		var objectType, name, statement string
-		if err := rows.Scan(&objectType, &name, &statement); err != nil {
-			t.Fatalf("scan sqlite_master: %v", err)
-		}
-		lines = append(lines, fmt.Sprintf("%s %s: %s",
-			objectType, name, strings.Join(strings.Fields(statement), " ")))
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate sqlite_master: %v", err)
-	}
-	if len(lines) == 0 {
-		t.Fatal("journal has no schema objects")
-	}
-	sort.Strings(lines)
-	return strings.Join(lines, "\n")
-}
-
-// -- issuing ----------------------------------------------------------------
-
-// TestIssuePersistsOnlyADigest is the storage half of "no plaintext action
-// token in the journal": the caller receives a redeemable token, and the
-// database file -- main image and write-ahead log alike -- does not contain
-// it anywhere, under any column.
 func TestIssuePersistsOnlyADigest(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
 	j, err := Open(path)

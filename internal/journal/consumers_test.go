@@ -29,7 +29,7 @@ import (
 // So these tests re-derive the inventory from the source on every run.
 
 // personalTables are the tables whose rows belong to one Account. They are
-// the same set legacyPersonalTables names, plus plugin_devices (personal for
+// the seven trading tables, plus plugin_devices (personal for
 // the same reason even though nothing writes it yet), the two credential
 // stores browser_sessions and account_actions, and step 05's device grant
 // and Plugin credential family tables: device_authorizations,
@@ -43,9 +43,10 @@ import (
 // Ownership is not something their repositories can be constructed with, so
 // the guard below is what keeps "the SQL lives in internal/journal" true for
 // them.
-var personalTables = append(append([]string{}, legacyPersonalTables...),
+var personalTables = []string{
+	"runs", "suggestions", "decisions", "ge_offers", "ge_offer_observations", "flip_overrides", "notified_fills",
 	"plugin_devices", "browser_sessions", "account_actions",
-	"device_authorizations", "plugin_sessions", "plugin_refresh_tokens", "plugin_access_tokens", "plugin_authorizations")
+	"device_authorizations", "plugin_sessions", "plugin_refresh_tokens", "plugin_access_tokens", "plugin_authorizations"}
 
 // personalSQL matches a statement that names a personal table directly,
 // through any of the clauses that can reach one.
@@ -95,31 +96,23 @@ func TestPersonalSQLLivesOnlyInOwnedStorage(t *testing.T) {
 // TestNoQueryStillNamesALegacyTimestampColumn pins the other half of the
 // port. The owned schema has no `imported_at`, `updated_at`, `notified_at`
 // or `decided_at`; it has the `_ms` fields those became. A query still
-// naming one is reading a column that does not exist, and the only place
-// the old spellings may appear is the offline conversion that translates
-// them.
+// naming one is reading a column that does not exist.
 //
 // Its scope is queries, not every mention: it checks a literal only once
 // personalSQL has already recognized it as a statement against a personal
-// table. Prose is deliberately out of scope -- several doc comments discuss
-// the legacy spellings precisely because the conversion has to, and a guard
-// that could not tell a query from a sentence about one would be disabled
+// table. Prose is deliberately out of scope; a guard that could not tell
+// a query from a sentence about one would be disabled
 // within a week. The cost is that a fragment assembled separately
 // ("ORDER BY imported_at" concatenated onto a SELECT elsewhere) is not
 // caught here.
 func TestNoQueryStillNamesALegacyTimestampColumn(t *testing.T) {
-	conversion := map[string]bool{
-		filepath.Join("internal", "journal", "owner_migration.go"):         true,
-		filepath.Join("internal", "journal", "owner_migration_execute.go"): true,
-		filepath.Join("internal", "journal", "owner_migration_report.go"):  true,
-	}
 	forEachSourceLiteral(t, func(t *testing.T, path, literal string, line int) {
-		if conversion[path] || !personalSQL.MatchString(literal) {
+		if !personalSQL.MatchString(literal) {
 			return
 		}
 		if match := legacyTimeColumn.FindString(literal); match != "" {
 			t.Errorf("%s:%d: %q names the legacy column %q. The owned schema stores explicit "+
-				"millisecond fields; only the offline conversion may read the old spellings.",
+				"millisecond fields; current queries cannot read the old spellings.",
 				path, line, literal, match)
 		}
 	})

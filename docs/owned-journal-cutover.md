@@ -1,5 +1,8 @@
 # Owned-journal cutover: verification record
 
+> Historical record. The ownership conversion command described below has
+> been retired; current journals must already use the current schema.
+
 This records what was verified before the owned-journal feature landed on one
 branch, and what remains an operator action afterwards. It is evidence, not
 instructions — [`owner-migration.md`](owner-migration.md) is the procedure an

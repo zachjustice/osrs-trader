@@ -15,11 +15,6 @@ produces recommendations for manual offers; it does not automate play.
   feedback behavior.
 - [Architecture](docs/architecture.md): packages, storage, configuration, and
   interfaces.
-- [Ownership conversion](docs/owner-migration.md): converting a
-  proof-of-concept journal to the Account-owned schema, and recovering from an
-  interrupted attempt.
-- [Owned-journal cutover record](docs/owned-journal-cutover.md): what the
-  cutover verified before it landed, and what remains an operator action.
 - [Architecture decisions](docs/adr/): durable design decisions.
 - [Web UI](web/README.md): frontend-specific development notes.
 
@@ -63,20 +58,6 @@ go run ./cmd/misses -user "$USER_ID"
 printf '%s' "$PASSWORD" | bin/flip accounts bootstrap \
     --email operator@example.com --display-name Operator --password-stdin
 
-# Convert an isolated version-7 journal to the Account-owned schema. The
-# dry-run reads the source without creating the backup, report, or SQLite
-# sidecar files; execution takes exclusive access to the journal, so stop
-# every other `flip` command and anything else holding the file first. See
-# docs/owner-migration.md.
-bin/flip accounts migrate-owner --user "$USER_ID" \
-    --backup /private/recovery/journal-before-owner.db --dry-run
-bin/flip accounts migrate-owner --user "$USER_ID" \
-    --backup /private/recovery/journal-before-owner.db
-
-# Finish the report an interrupted conversion left prepared. Converts nothing.
-bin/flip accounts migrate-owner \
-    --backup /private/recovery/journal-before-owner.db --finish-report
-
 # Build, develop, lint, or preview the web frontend. `flip web` serves the
 # built data-free login/account/trading shells under their explicit route
 # policies; build web/dist before compiling or exercising those pages.
@@ -107,19 +88,3 @@ go generate ./cmd/flip
 # Refresh e2e market fixtures from the live Wiki API; rewrites test data.
 (cd e2e && go run ./tools/capture)
 ```
-
-If migration preflight reports blockers, export the named table/key rows and
-repair an isolated copy. Rerun the dry-run against that copy until it is ready,
-then repeat it against the protected source. The converter does not drop,
-merge, or repair personal records automatically. A legacy key containing text
-that is unsafe to print is shown as a `sha256:` reference; export that table on
-the isolated copy and match the key's SHA-256 digest locally.
-
-A conversion that fails before committing leaves the complete legacy journal
-and records `"status": "rolled_back"` in its report. Retain the verified
-backup after a successful conversion: it is the only complete copy of the
-legacy journal, including the Decision identifiers the owned schema no longer
-stores. A report still reading `"prepared"` means a run was interrupted, not
-that it rolled back — read `PRAGMA user_version` on the journal to establish
-the outcome, then finish the report with `--finish-report`. See
-[docs/owner-migration.md](docs/owner-migration.md).

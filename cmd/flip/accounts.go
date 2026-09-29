@@ -9,7 +9,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"strings"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -55,86 +54,6 @@ func newAccountsCmd() *cobra.Command {
 	}
 	cmd.AddCommand(newAccountsBootstrapCmd())
 	cmd.AddCommand(newAccountsListCmd())
-	cmd.AddCommand(newAccountsMigrateOwnerCmd())
-	return cmd
-}
-
-// newAccountsMigrateOwnerCmd is the one-time conversion of a
-// proof-of-concept journal into the Account-owned schema, in its three modes:
-// preview (`--dry-run`), execute (no mode flag), and finish an interrupted
-// attempt's report (`--finish-report`).
-//
-// Execution is deliberately not guarded by a confirmation prompt. Its
-// preconditions are the guard: an explicit existing Account, an explicit new
-// backup path, exclusive maintenance access, and a source that revalidates
-// clean under that access. A prompt would add friction without adding a check.
-func newAccountsMigrateOwnerCmd() *cobra.Command {
-	var configPath, rawUserID, backupPath string
-	var dryRun, finishReport bool
-	cmd := &cobra.Command{
-		Use:   "migrate-owner",
-		Short: "Assign a proof-of-concept journal's records to one Account",
-		Long: `Assign a proof-of-concept journal's records to one Account.
-
-Run the journal's owning services down first: the conversion takes exclusive
-maintenance access and refuses to start while another ` + "`flip`" + ` command or
-any other process holds the file.
-
-    flip accounts migrate-owner --user <id> --backup <path> --dry-run
-    flip accounts migrate-owner --user <id> --backup <path>
-
-The dry-run creates nothing and changes nothing. Execution creates a verified
-SQLite backup and an external JSON conversion report beside it, then converts
-every legacy personal table into the owned schema in one transaction. A
-failure before commit leaves the complete legacy journal; the report records
-whether an attempt was rolled back or committed.
-
-If a run is interrupted between committing and finishing its report, finish
-the report from the durable evidence rather than rerunning the conversion:
-
-    flip accounts migrate-owner --backup <path> --finish-report
-
-Retain the verified backup. It is the only complete copy of the legacy
-journal the conversion replaced.`,
-		Args:         cobra.NoArgs,
-		SilenceUsage: true,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if dryRun && finishReport {
-				return errors.New("flip accounts migrate-owner: --dry-run and --finish-report are separate modes; pass one")
-			}
-			if strings.TrimSpace(backupPath) == "" {
-				return errors.New("--backup is required and must name a new recovery artifact")
-			}
-			if finishReport {
-				return finishOwnerMigrationReport(cmd, rawUserID, backupPath)
-			}
-			userID, err := requireAccountID(rawUserID)
-			if err != nil {
-				return err
-			}
-			cfg, err := resolveConfigOnly(configPath)
-			if err != nil {
-				return err
-			}
-			if dryRun {
-				preflight, err := journal.PreflightOwnerMigration(cmd.Context(), cfg.JournalPath, backupPath, userID)
-				if err != nil {
-					return err
-				}
-				fmt.Fprint(cmd.OutOrStdout(), journal.FormatOwnerMigrationPreflight(preflight))
-				if !preflight.Ready() {
-					return fmt.Errorf("ownership migration preflight is blocked by %d condition(s); repair a copy and rerun --dry-run", len(preflight.Blockers))
-				}
-				return nil
-			}
-			return executeOwnerMigration(cmd, cfg.JournalPath, backupPath, userID)
-		},
-	}
-	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
-	cmd.Flags().StringVar(&rawUserID, "user", "", "Existing Account UUID that will own every legacy personal row")
-	cmd.Flags().StringVar(&backupPath, "backup", "", "New path for the consistent pre-conversion SQLite backup")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Validate and preview without creating or changing any file")
-	cmd.Flags().BoolVar(&finishReport, "finish-report", false, "Finish an interrupted attempt's report from its durable evidence; converts nothing")
 	return cmd
 }
 
@@ -151,45 +70,6 @@ func requireAccountID(raw string) (auth.UserID, error) {
 		return "", errors.New("--user is not a valid Account UUID; list Accounts with `flip accounts list`")
 	}
 	return userID, nil
-}
-
-// executeOwnerMigration runs the real conversion and prints its report.
-//
-// A blocked revalidation prints the same operator report a `--dry-run` would
-// have produced: the operator's next step is to repair a copy against those
-// exact blockers, so hiding them behind a summary would cost them a rerun.
-func executeOwnerMigration(cmd *cobra.Command, journalPath, backupPath string, userID auth.UserID) error {
-	execution, err := journal.ExecuteOwnerMigration(cmd.Context(), journalPath, backupPath, userID, nowMS())
-	if execution != nil {
-		fmt.Fprint(cmd.OutOrStdout(), journal.FormatOwnerMigrationExecution(execution))
-	}
-	if err != nil {
-		var blocked *journal.OwnerMigrationBlockedError
-		if errors.As(err, &blocked) {
-			fmt.Fprint(cmd.OutOrStdout(), journal.FormatOwnerMigrationPreflight(blocked.Preflight))
-		}
-		return err
-	}
-	return nil
-}
-
-// finishOwnerMigrationReport completes an interrupted attempt's report. It
-// reads the source journal's schema version and the prepared evidence; it
-// never converts, restores, or reruns anything.
-func finishOwnerMigrationReport(cmd *cobra.Command, rawUserID, backupPath string) error {
-	var userID auth.UserID
-	if strings.TrimSpace(rawUserID) != "" {
-		parsed, err := requireAccountID(rawUserID)
-		if err != nil {
-			return err
-		}
-		userID = parsed
-	}
-	report, reportPath, err := journal.FinishOwnerMigrationReport(cmd.Context(), backupPath, userID, nowMS())
-	if report != nil {
-		fmt.Fprint(cmd.OutOrStdout(), journal.FormatOwnerMigrationReportStatus(report, reportPath))
-	}
-	return err
 }
 
 func newAccountsListCmd() *cobra.Command {
@@ -292,11 +172,8 @@ scrollback. When it is a pipe, exactly one trailing newline (with an
 optional preceding carriage return) is stripped; every other byte is the
 password verbatim.
 
-Bootstrap is a SETUP step, not part of normal startup: it opens the journal
-through the same versioned-migration path every command uses, which is what
-lets it add the identity tables to an existing proof-of-concept journal. That
-is a one-time setup affordance, not a promise that the runtime keeps reading
-old schemas.`,
+Bootstrap is a one-time setup step. It requires a journal at the current
+schema version, or an empty journal that can be initialized at that version.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {

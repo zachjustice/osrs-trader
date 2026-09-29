@@ -263,9 +263,8 @@ func validPluginLoopbackRedirectURI(raw string) bool {
 // canonicalUUID reports whether raw is exactly a canonical 8-4-4-4-12
 // hyphenated UUID (case-insensitively) -- not a URN, not an unhyphenated
 // digest, not anything else uuid.Parse's looser grammar also accepts -- and
-// returns its canonical lowercase form. This mirrors the same check
-// internal/journal's owner-migration code uses for the identical reason: a
-// requested_device_id is an untrusted hint that is never resolved here, but
+// returns its canonical lowercase form. A requested_device_id is an
+// untrusted hint that is never resolved here, but
 // its SHAPE is this route's own responsibility since
 // journal.PluginAuthorizations.Create stores it unexamined.
 func canonicalUUID(raw string) (string, bool) {

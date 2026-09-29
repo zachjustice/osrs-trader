@@ -635,7 +635,7 @@ func copyFixture(t *testing.T, src string) string {
 // by reading it, and CLAUDE.md treats a frozen fixture as a contract that may
 // only be regenerated from deliberately validated behavior.
 //
-// It is a v8 (SchemaVersion) owned journal holding exactly ONE account --
+// It is a v12 (SchemaVersion) owned journal holding exactly ONE account --
 // 33333333-3333-4333-8333-333333333333, "Fixture operator" -- and three of
 // its runs, with 1, 4 and 1 suggestions under them respectively. No
 // decisions, offers, observations or overrides: this fixture exists to pin

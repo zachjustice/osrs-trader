@@ -263,43 +263,6 @@ func TestCalibrationFooterReadsOnlyTheSelectedAccount(t *testing.T) {
 // no owner is not silently upgraded by a command an operator happened to
 // run. They are told which command converts it, and their records are
 // exactly as they left them.
-func TestRunRefusesTheProofOfConceptJournalWithoutTouchingIt(t *testing.T) {
-	w := harness.NewWorkdir(t)
-	fw := harness.NewFakeWiki(t, "testdata/wiki")
-	w.WriteConfig(t, runBaseCfg())
-	harness.SeedV6Journal(t, w.JournalPath())
-
-	before := func() string {
-		db := harness.OpenJournalDBAsIs(t, w.JournalPath())
-		defer db.Close()
-		return harness.PersonalRowSnapshot(t, db, harness.V6PersonalTables)
-	}()
-
-	res := w.RunRaw(t, fw.BaseURL(), runNow, "run", "--user", harness.DefaultOwnerID)
-	if res.ExitCode == 0 {
-		t.Fatalf("expected `flip run` to refuse an unowned journal, got exit 0\nstdout:\n%s", res.Stdout)
-	}
-	if !strings.Contains(res.Stderr, "accounts migrate-owner") {
-		t.Errorf("stderr = %q, want the owner-migration guidance", res.Stderr)
-	}
-
-	db := harness.OpenJournalDBAsIs(t, w.JournalPath())
-	defer db.Close()
-	if after := harness.PersonalRowSnapshot(t, db, harness.V6PersonalTables); after != before {
-		t.Errorf("a refused run changed the trade records\nbefore:\n%s\nafter:\n%s", before, after)
-	}
-	var version int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		t.Fatalf("read user_version: %v", err)
-	}
-	if version != 6 {
-		t.Errorf("user_version = %d, want the untouched 6", version)
-	}
-}
-
-// TestFreshJournalIsCreatedOwned pins the other side: a brand-new
-// installation gets the owned schema directly, never a legacy shape it
-// would then have to convert.
 func TestFreshJournalIsCreatedOwned(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
