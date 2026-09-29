@@ -19,31 +19,28 @@ package harness
 // Run/RunRaw.
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
+	"bytes"
 	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/hex"
-	"encoding/pem"
-	"fmt"
-	"math/big"
-	"net"
 	"net/http"
 	"net/http/cookiejar"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strings"
 	"testing"
-	"time"
+
+	"github.com/zachjustice/osrs-trader/e2e/harness/hermetic"
 )
 
 // WebProcess is a `flip web` instance started with a valid deployment
 // configuration and (per StartWeb's readiness wait) already accepting
 // connections.
+//
+// Process supervision itself -- starting, waiting for readiness, and the
+// SIGINT-then-Kill shutdown -- is hermetic.WebProcess, shared with the manual
+// QA launcher (see that package's doc comment). This type adds what only a
+// test wants: a driving client, t.Cleanup-scoped shutdown, and output with
+// ANSI escapes stripped.
 type WebProcess struct {
+	*hermetic.WebProcess
+
 	// BaseURL is this instance's canonical origin, e.g.
 	// "https://127.0.0.1:54321" -- also FLIP_WEB_ORIGIN's value, so a test
 	// can build any path against it directly.
@@ -58,10 +55,7 @@ type WebProcess struct {
 	// criteria.
 	Client *http.Client
 
-	t      *testing.T
-	cmd    *exec.Cmd
-	stdout *strings.Builder
-	stderr *strings.Builder
+	t *testing.T
 }
 
 // ValidWebEnv returns a complete, valid FLIP_WEB_* environment for
@@ -76,8 +70,8 @@ func ValidWebEnv(t *testing.T, dir, addr string) map[string]string {
 		"FLIP_WEB_ORIGIN":          "https://" + addr,
 		"FLIP_WEB_TLS_CERT_FILE":   certFile,
 		"FLIP_WEB_TLS_KEY_FILE":    keyFile,
-		"FLIP_WEB_COOKIE_HASH_KEY": hex.EncodeToString(repeatByte(0x11, 32)),
-		"FLIP_WEB_CSRF_KEY":        hex.EncodeToString(repeatByte(0x22, 32)),
+		"FLIP_WEB_COOKIE_HASH_KEY": hex.EncodeToString(bytes.Repeat([]byte{0x11}, 32)),
+		"FLIP_WEB_CSRF_KEY":        hex.EncodeToString(bytes.Repeat([]byte{0x22}, 32)),
 		"FLIP_WEB_TRUSTED_PROXIES": "",
 		"FLIP_WEB_LOCAL_USER_ID":   "",
 	}
@@ -110,110 +104,66 @@ func (w *Workdir) StartWeb(t *testing.T, env map[string]string) *WebProcess {
 	// server is genuinely listening on addr.
 	baseURL := "https://" + addr
 
-	bin := flipBin()
-	fullArgs := append(append([]string{}, bin[1:]...), "web")
-	cmd := exec.Command(bin[0], fullArgs...)
-	cmd.Dir = w.Dir
 	cmdEnv := w.Env("", 0)
 	for k, v := range full {
 		cmdEnv = replaceEnv(cmdEnv, k, v)
 	}
-	cmd.Env = cmdEnv
-	var stdout, stderr strings.Builder
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start flip web: %v", err)
-	}
-
-	p := &WebProcess{
-		BaseURL: baseURL,
-		Client: &http.Client{
-			Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
+	client := &http.Client{
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
 		},
-		t: t, cmd: cmd, stdout: &stdout, stderr: &stderr,
 	}
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatalf("new cookie jar: %v", err)
 	}
-	p.Client.Jar = jar
+	client.Jar = jar
 
-	t.Cleanup(p.stop)
-
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if cmd.ProcessState != nil {
-			t.Fatalf("flip web exited before becoming reachable (code %d)\nstdout:\n%s\nstderr:\n%s",
-				cmd.ProcessState.ExitCode(), stdout.String(), stderr.String())
-		}
-		resp, err := p.Client.Get(baseURL + "/api/tax-config")
-		if err == nil {
-			resp.Body.Close()
-			return p
-		}
-		time.Sleep(20 * time.Millisecond)
+	bin := flipBin()
+	proc, err := hermetic.StartWeb(hermetic.WebOptions{
+		Argv: append(append([]string{}, bin...), "web"),
+		Dir:  w.Dir,
+		Env:  cmdEnv,
+		Ready: func() error {
+			resp, err := client.Get(baseURL + "/api/tax-config")
+			if err != nil {
+				return err
+			}
+			return resp.Body.Close()
+		},
+	})
+	if err != nil {
+		// A test about a configuration that should fail closed belongs on
+		// RunRawEnv, so anything that fails here is a broken test setup.
+		t.Fatal(err)
 	}
-	t.Fatalf("flip web never became reachable at %s\nstdout:\n%s\nstderr:\n%s", baseURL, stdout.String(), stderr.String())
-	return nil
+	t.Cleanup(proc.Stop)
+	return &WebProcess{WebProcess: proc, BaseURL: baseURL, Client: client, t: t}
 }
 
-// Stop terminates the process early (a test that wants to start a SECOND
-// `flip web` instance over the same journal.db -- e.g. a restart/durability
-// test -- calls this before its own w.StartWeb). It is safe to call more
-// than once; t.Cleanup still calls the same underlying stop automatically,
-// so a test that stops a process itself does not need to skip cleanup.
-func (p *WebProcess) Stop() { p.stop() }
+// Stop, and PID for OS-process-listing assertions, are the embedded
+// hermetic.WebProcess's, promoted unchanged. Stop stays safe to call more than
+// once, so a test that stops a process early -- e.g. to start a SECOND
+// instance over the same journal.db in a restart/durability test -- does not
+// need to skip the t.Cleanup StartWeb registered.
 
-// stop terminates the process gracefully (SIGTERM, matching web.go's own
-// signal.NotifyContext shutdown path) and waits for it to exit, falling
-// back to Kill if it does not exit promptly.
-func (p *WebProcess) stop() {
-	if p.cmd.Process == nil {
-		return
-	}
-	_ = p.cmd.Process.Signal(os.Interrupt)
-	done := make(chan struct{})
-	go func() { _ = p.cmd.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		_ = p.cmd.Process.Kill()
-		<-done
-	}
-}
-
-// Stdout/Stderr return everything the process has printed so far --
-// useful for asserting "Serving on" appeared, or inspecting a startup
-// failure's message.
-func (p *WebProcess) Stdout() string { return StripANSI(p.stdout.String()) }
-func (p *WebProcess) Stderr() string { return StripANSI(p.stderr.String()) }
-
-// PID is the live process id, for the same OS-process-listing assertions
-// Process.PID (cli.go) supports for ordinary invocations.
-func (p *WebProcess) PID() int {
-	if p.cmd.Process == nil {
-		return 0
-	}
-	return p.cmd.Process.Pid
-}
+// Stdout/Stderr return everything the process has printed so far, with ANSI
+// escapes stripped -- useful for asserting "Serving on" appeared, or
+// inspecting a startup failure's message. They shadow the embedded raw
+// versions for the reason Result.Stdout strips too (see cli.go): an assertion
+// should read what a human reads.
+func (p *WebProcess) Stdout() string { return StripANSI(p.WebProcess.Stdout()) }
+func (p *WebProcess) Stderr() string { return StripANSI(p.WebProcess.Stderr()) }
 
 // FreeLoopbackAddr reserves an ephemeral loopback port and returns its
-// "host:port" address, closing the listener immediately. There is a
-// narrow race with anything else grabbing the same port before the real
-// server binds it, acceptable for a test.
+// "host:port" address. See hermetic.FreeLoopbackAddr for the narrow race
+// this accepts.
 func FreeLoopbackAddr(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	addr, err := hermetic.FreeLoopbackAddr()
 	if err != nil {
-		t.Fatalf("reserve a free port: %v", err)
-	}
-	addr := ln.Addr().String()
-	if err := ln.Close(); err != nil {
-		t.Fatalf("close reserved listener: %v", err)
+		t.Fatal(err)
 	}
 	return addr
 }
@@ -222,46 +172,9 @@ func FreeLoopbackAddr(t *testing.T) string {
 // pair for host into dir, returning both file paths.
 func WriteSelfSignedCert(t *testing.T, dir, host string) (certFile, keyFile string) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	certFile, keyFile, err := hermetic.WriteSelfSignedCert(dir, host)
 	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: host},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		template.IPAddresses = []net.IP{ip}
-	} else {
-		template.DNSNames = []string{host}
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	if err != nil {
-		t.Fatalf("create certificate: %v", err)
-	}
-	certFile = filepath.Join(dir, fmt.Sprintf("web-cert-%d.pem", time.Now().UnixNano()))
-	keyFile = filepath.Join(dir, fmt.Sprintf("web-key-%d.pem", time.Now().UnixNano()))
-	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
-		t.Fatalf("write cert: %v", err)
-	}
-	keyDER, err := x509.MarshalECPrivateKey(key)
-	if err != nil {
-		t.Fatalf("marshal key: %v", err)
-	}
-	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
-		t.Fatalf("write key: %v", err)
+		t.Fatal(err)
 	}
 	return certFile, keyFile
-}
-
-func repeatByte(b byte, n int) []byte {
-	out := make([]byte, n)
-	for i := range out {
-		out[i] = b
-	}
-	return out
 }
