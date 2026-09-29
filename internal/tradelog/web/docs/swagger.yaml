@@ -1369,14 +1369,15 @@ paths:
         code, redirect_uri and code_verifier; a repeated parameter is rejected and
         an unrecognized one is ignored. This endpoint accepts no browser cookie, no
         bearer header, no query parameter, no JSON body, no client secret or other
-        client authentication, no scope, no device id and no owner id. redirect_uri
-        must equal the value stored with the code exactly -- the loopback dynamic-port
-        allowance applies only when the authorization request is accepted. The code
-        is consumed at most once: replay, an unknown or malformed code, a wrong verifier,
-        a redirect mismatch, an expired code, a revoked device and an ineligible Account
-        all return the same sanitized invalid_grant and create nothing. No refresh
-        token is issued in this flow. Responses use the OAuth error schema and are
-        Cache-Control: no-store.'
+        client authentication, no scope, no device id and no owner id. An attempted
+        Basic or Bearer client authentication receives a matching WWW-Authenticate
+        challenge. redirect_uri must equal the value stored with the code exactly
+        -- the loopback dynamic-port allowance applies only when the authorization
+        request is accepted. The code is consumed at most once: replay, an unknown
+        or malformed code, a wrong verifier, a redirect mismatch, an expired code,
+        a revoked device and an ineligible Account all return the same sanitized invalid_grant
+        and create nothing. No refresh token is issued in this flow. Responses use
+        the OAuth error schema and are Cache-Control: no-store.'
       parameters:
       - description: must be the literal value authorization_code
         in: formData

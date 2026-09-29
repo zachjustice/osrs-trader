@@ -48,11 +48,11 @@ package web
 //
 // One refusal is not this handler's own: a request presenting BOTH a cookie
 // and a bearer header is answered by the policy layer's uniform
-// checkCredentialConflict guard (400 `ambiguous_credentials`, in the
-// package-wide error shape) before any route sees it. That is deliberate --
-// the rule applies to every route regardless of policy -- and this handler
-// still refuses each of the two credentials on its own, so no combination
-// reaches the grant.
+// checkCredentialConflict guard before any route sees it. The guard keeps
+// its package-wide error shape for every other route, but recognizes this
+// registered token route and renders its OAuth invalid_request response. The
+// rule still applies uniformly regardless of policy, and this handler still
+// refuses each credential on its own, so no combination reaches the grant.
 //
 // The redirect URI is compared for EXACT equality against the value stored
 // with the code, and nothing here re-parses it. The dynamic-port allowance
@@ -68,6 +68,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/journal"
@@ -156,7 +157,7 @@ const (
 )
 
 // @Summary      Exchange a PKCE authorization code for Plugin credentials
-// @Description  Public, form-encoded public-client grant. Exchanges one approved authorization code plus the S256 code_verifier it was bound to for a 12-hour Plugin access credential. The request body must be application/x-www-form-urlencoded with exactly grant_type=authorization_code, the fixed public client_id flip-runelite, code, redirect_uri and code_verifier; a repeated parameter is rejected and an unrecognized one is ignored. This endpoint accepts no browser cookie, no bearer header, no query parameter, no JSON body, no client secret or other client authentication, no scope, no device id and no owner id. redirect_uri must equal the value stored with the code exactly -- the loopback dynamic-port allowance applies only when the authorization request is accepted. The code is consumed at most once: replay, an unknown or malformed code, a wrong verifier, a redirect mismatch, an expired code, a revoked device and an ineligible Account all return the same sanitized invalid_grant and create nothing. No refresh token is issued in this flow. Responses use the OAuth error schema and are Cache-Control: no-store.
+// @Description  Public, form-encoded public-client grant. Exchanges one approved authorization code plus the S256 code_verifier it was bound to for a 12-hour Plugin access credential. The request body must be application/x-www-form-urlencoded with exactly grant_type=authorization_code, the fixed public client_id flip-runelite, code, redirect_uri and code_verifier; a repeated parameter is rejected and an unrecognized one is ignored. This endpoint accepts no browser cookie, no bearer header, no query parameter, no JSON body, no client secret or other client authentication, no scope, no device id and no owner id. An attempted Basic or Bearer client authentication receives a matching WWW-Authenticate challenge. redirect_uri must equal the value stored with the code exactly -- the loopback dynamic-port allowance applies only when the authorization request is accepted. The code is consumed at most once: replay, an unknown or malformed code, a wrong verifier, a redirect mismatch, an expired code, a revoked device and an ineligible Account all return the same sanitized invalid_grant and create nothing. No refresh token is issued in this flow. Responses use the OAuth error schema and are Cache-Control: no-store.
 // @Tags         auth
 // @Accept       x-www-form-urlencoded
 // @Produce      json
@@ -192,7 +193,11 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") != "" {
 		// RFC 6749 §5.2: "If the client attempted to authenticate via the
 		// 'Authorization' request header field, the authorization server MUST
-		// respond with an HTTP 401 (Unauthorized) status code."
+		// respond with an HTTP 401 (Unauthorized) status code" and a challenge
+		// matching the authentication scheme it attempted.
+		if challenge := tokenAuthenticationChallenge(r.Header.Get("Authorization")); challenge != "" {
+			w.Header().Set("WWW-Authenticate", challenge)
+		}
 		writeOAuthError(w, http.StatusUnauthorized, "invalid_client",
 			"This endpoint accepts no client authentication.")
 		return
@@ -352,7 +357,54 @@ func parseTokenForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
 }
 
 func writeOAuthError(w http.ResponseWriter, status int, code, description string) {
+	// Token middleware can deny a request before handleTokenExchange reaches
+	// its own cache directives. Keep those responses just as uncacheable as
+	// a handler-produced OAuth error, while leaving successful responses to
+	// the handler that has the credential to protect.
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 	writeJSON(w, status, oauthErrorBody{Error: code, ErrorDescription: description})
+}
+
+// tokenAuthenticationChallenge returns the challenge that RFC 6749 §5.2
+// requires for the supported authentication schemes a public client must not
+// use. It deliberately does not reflect an unrecognized scheme: echoing an
+// arbitrary request value into WWW-Authenticate would turn an invalid client
+// credential into a response-header injection surface.
+func tokenAuthenticationChallenge(authorization string) string {
+	fields := strings.Fields(authorization)
+	if len(fields) == 0 {
+		return ""
+	}
+	switch strings.ToLower(fields[0]) {
+	case "basic":
+		return `Basic realm="flip"`
+	case "bearer":
+		return "Bearer"
+	default:
+		return ""
+	}
+}
+
+// isTokenExchangeRequest identifies the registered token endpoint rather
+// than merely matching its URL path. Middleware uses it for denials that run
+// before the handler, so a wrong method keeps the ordinary package error
+// contract instead of being mistaken for a token exchange.
+func (s *Server) isTokenExchangeRequest(r *http.Request) bool {
+	_, pattern := s.mux.Handler(r)
+	return pattern == "POST /api/auth/token"
+}
+
+// writeTokenMiddlewareError preserves the OAuth error contract when outer
+// middleware rejects the registered token endpoint before its handler can
+// write. It reports whether it handled the response, so callers retain their
+// established package-wide error body for all other routes.
+func (s *Server) writeTokenMiddlewareError(w http.ResponseWriter, r *http.Request, description string) bool {
+	if !s.isTokenExchangeRequest(r) {
+		return false
+	}
+	writeOAuthError(w, http.StatusBadRequest, "invalid_request", description)
+	return true
 }
 
 // writeOAuthRetryAfter is writeRetryAfter in this route's own error schema:

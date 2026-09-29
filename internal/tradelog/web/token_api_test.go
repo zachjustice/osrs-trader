@@ -250,19 +250,20 @@ func TestTokenExchangeSanitizesEveryGrantFailureIdentically(t *testing.T) {
 // survive: a refused request consumes nothing.
 func TestTokenExchangeRefusesEveryOtherKindOfCredentialAndBody(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		body       string
-		headers    map[string]string
-		target     string
-		wantStatus int
-		wantError  string
+		name          string
+		body          string
+		headers       map[string]string
+		target        string
+		wantStatus    int
+		wantError     string
+		wantChallenge string
 	}{
 		{name: "browser cookie", headers: map[string]string{"Cookie": browserSessionCookieName + "=whatever"},
 			wantStatus: http.StatusBadRequest, wantError: "invalid_request"},
 		{name: "bearer header", headers: map[string]string{"Authorization": "Bearer something"},
-			wantStatus: http.StatusUnauthorized, wantError: "invalid_client"},
+			wantStatus: http.StatusUnauthorized, wantError: "invalid_client", wantChallenge: "Bearer"},
 		{name: "basic client authentication", headers: map[string]string{"Authorization": "Basic ZmxpcC1ydW5lbGl0ZTpzZWNyZXQ="},
-			wantStatus: http.StatusUnauthorized, wantError: "invalid_client"},
+			wantStatus: http.StatusUnauthorized, wantError: "invalid_client", wantChallenge: `Basic realm="flip"`},
 		{name: "query credentials", target: "/api/auth/token?code=leaked",
 			wantStatus: http.StatusBadRequest, wantError: "invalid_request"},
 		{name: "json body", headers: map[string]string{"Content-Type": "application/json"},
@@ -299,12 +300,60 @@ func TestTokenExchangeRefusesEveryOtherKindOfCredentialAndBody(t *testing.T) {
 			if got := decode[oauthErrorBody](t, rr.Body.Bytes()).Error; got != tc.wantError {
 				t.Errorf("error = %q, want %q", got, tc.wantError)
 			}
+			if got := rr.Header().Get("WWW-Authenticate"); got != tc.wantChallenge {
+				t.Errorf("WWW-Authenticate = %q, want %q", got, tc.wantChallenge)
+			}
 			if h := rr.Header().Get("Cache-Control"); h != "no-store" {
 				t.Errorf("Cache-Control = %q, want no-store even on a refusal", h)
 			}
 			// Nothing was consumed: the code still works.
 			if rr := postToken(t, s, tokenForm(code, redirect, testTokenVerifier).Encode(), nil); rr.Code != http.StatusOK {
 				t.Errorf("code after a refused request = %d, want it untouched: %s", rr.Code, rr.Body.String())
+			}
+		})
+	}
+}
+
+// TestTokenExchangeMiddlewareDenialsUseOAuthErrors covers the two denials
+// that SecureHandler can issue before handleTokenExchange: the shared
+// credential-conflict rule and the canonical-origin transport check. The
+// endpoint's documented error schema still applies at either boundary.
+func TestTokenExchangeMiddlewareDenialsUseOAuthErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*http.Request)
+	}{
+		{
+			name: "cookie and authorization header conflict",
+			mutate: func(req *http.Request) {
+				req.AddCookie(&http.Cookie{Name: browserSessionCookieName, Value: "browser-session"})
+				req.Header.Set("Authorization", "Bearer plugin-credential")
+			},
+		},
+		{
+			name: "canonical origin mismatch",
+			mutate: func(req *http.Request) {
+				req.Host = "attacker.example.com"
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := previewServer(t)
+			req := httptest.NewRequest(http.MethodPost, "/api/auth/token", nil)
+			req.Host = "example.com"
+			req.TLS = &tls.ConnectionState{}
+			tc.mutate(req)
+			rr := httptest.NewRecorder()
+			s.SecureHandler().ServeHTTP(rr, req)
+
+			if rr.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", rr.Code, rr.Body.String())
+			}
+			if got := decode[oauthErrorBody](t, rr.Body.Bytes()).Error; got != "invalid_request" {
+				t.Errorf("OAuth error = %q, want invalid_request: %s", got, rr.Body.String())
+			}
+			if got := rr.Header().Get("Pragma"); got != "no-cache" {
+				t.Errorf("Pragma = %q, want no-cache", got)
 			}
 		})
 	}

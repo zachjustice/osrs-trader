@@ -246,6 +246,10 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if status, code, detail := checkCredentialConflict(r); status != 0 {
 			applySecurityResponseHeaders(w, true)
+			if s.writeTokenMiddlewareError(w, r,
+				"This endpoint accepts no browser cookie or Authorization header.") {
+				return
+			}
 			writeErrorCode(w, status, code, detail)
 			return
 		}
