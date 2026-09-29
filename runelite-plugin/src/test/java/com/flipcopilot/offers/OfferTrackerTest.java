@@ -52,7 +52,7 @@ public class OfferTrackerTest
 		tracker.writeExecutor = Runnable::run;
 	}
 
-	private static FakeOffer offer(GrandExchangeOfferState state, int itemId, int price, int qtySold, int qtyTotal)
+	private static FakeOffer offer(GrandExchangeOfferState state, int itemId, long price, int qtySold, int qtyTotal)
 	{
 		return new FakeOffer(state, itemId, price, qtySold, qtyTotal);
 	}
@@ -60,7 +60,7 @@ public class OfferTrackerTest
 	// Builds an offer whose getSpent() diverges from price * qtySold, so a
 	// test can prove OfferTracker.persist() reads getSpent() directly
 	// rather than deriving it from price and quantity itself.
-	private static FakeOffer offerWithSpent(GrandExchangeOfferState state, int itemId, int price, int qtySold, int qtyTotal, int spent)
+	private static FakeOffer offerWithSpent(GrandExchangeOfferState state, int itemId, long price, int qtySold, int qtyTotal, long spent)
 	{
 		return new FakeOffer(state, itemId, price, qtySold, qtyTotal, spent);
 	}
@@ -175,6 +175,24 @@ public class OfferTrackerTest
 	}
 
 	@Test
+	public void largeOfferValues_surviveHistoryAndObservation() throws IOException
+	{
+		StubPusher pusher = useObservationTracker();
+		long price = 3_000_000_000L;
+		long spent = 6_000_000_000L;
+		tracker.handleOfferChange(0, offerWithSpent(GrandExchangeOfferState.BOUGHT, 554, price, 2, 2, spent), false);
+
+		OfferHistoryFile.OfferRecord record = onlyRecord();
+		assertEquals(price, record.price);
+		assertEquals(spent, record.spent);
+		assertEquals(price, pusher.enqueued.get(0).parent.price);
+		assertEquals(Long.valueOf(spent), pusher.enqueued.get(0).observation.spent);
+		OfferHistoryFile.OfferRecord persisted = new OfferHistoryWal().readAll(tracker.walPath).get(0).offer;
+		assertEquals(price, persisted.price);
+		assertEquals(spent, persisted.spent);
+	}
+
+	@Test
 	public void terminalBuy_updatesLastBuyPriceCacheImmediately()
 	{
 		// Regression test: SellOfferHighlighter's break-even coloring reads
@@ -195,7 +213,20 @@ public class OfferTrackerTest
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 2074162, 0, 1000), false);
 
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 2074162, 1000, 1000), false);
-		assertEquals(Integer.valueOf(2074162), cache.get(554));
+		assertEquals(Long.valueOf(2074162), cache.get(554));
+	}
+
+	@Test
+	public void largeBuyPrice_updatesCacheWithoutTruncation()
+	{
+		LastBuyPriceCache cache = new LastBuyPriceCache(null, null);
+		tracker = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, null, cache);
+		tracker.livePath = tmp.getRoot().toPath().resolve("trades.json");
+		tracker.walPath = tmp.getRoot().toPath().resolve("trades.wal.jsonl");
+		tracker.writeExecutor = Runnable::run;
+
+		tracker.handleOfferChange(0, offerWithSpent(GrandExchangeOfferState.BOUGHT, 554, 3_000_000_000L, 1, 1, 3_000_000_000L), false);
+		assertEquals(Long.valueOf(3_000_000_000L), cache.get(554));
 	}
 
 	@Test
@@ -218,11 +249,11 @@ public class OfferTrackerTest
 		cache.set(554, 200);
 
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 100, 0, 5), false);
-		assertEquals(Integer.valueOf(200), cache.get(554));
+		assertEquals(Long.valueOf(200), cache.get(554));
 
 		// Still BUYING (not terminal), but 2 of 5 have filled.
 		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 100, 2, 5), false);
-		assertEquals(Integer.valueOf(100), cache.get(554));
+		assertEquals(Long.valueOf(100), cache.get(554));
 	}
 
 	@Test
@@ -1148,17 +1179,17 @@ public class OfferTrackerTest
 	{
 		private final GrandExchangeOfferState state;
 		private final int itemId;
-		private final int price;
+		private final long price;
 		private final int qtySold;
 		private final int qtyTotal;
-		private final int spent;
+		private final long spent;
 
-		FakeOffer(GrandExchangeOfferState state, int itemId, int price, int qtySold, int qtyTotal)
+		FakeOffer(GrandExchangeOfferState state, int itemId, long price, int qtySold, int qtyTotal)
 		{
 			this(state, itemId, price, qtySold, qtyTotal, price * qtySold);
 		}
 
-		FakeOffer(GrandExchangeOfferState state, int itemId, int price, int qtySold, int qtyTotal, int spent)
+		FakeOffer(GrandExchangeOfferState state, int itemId, long price, int qtySold, int qtyTotal, long spent)
 		{
 			this.state = state;
 			this.itemId = itemId;
@@ -1187,13 +1218,13 @@ public class OfferTrackerTest
 		}
 
 		@Override
-		public int getPrice()
+		public long getPrice()
 		{
 			return price;
 		}
 
 		@Override
-		public int getSpent()
+		public long getSpent()
 		{
 			return spent;
 		}

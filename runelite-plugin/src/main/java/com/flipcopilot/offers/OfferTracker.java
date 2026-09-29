@@ -742,7 +742,7 @@ public class OfferTracker
 		event.offerSeq = trackedOffer.nextObservationSeq;
 		event.observedAtMs = observedAtMs;
 		event.qtyFilled = record.qtyFilled;
-		event.spent = (long) record.spent;
+		event.spent = record.spent;
 		event.state = observedState;
 		event.kind = kind;
 
@@ -951,10 +951,10 @@ public class OfferTracker
 		final Long postedAtMs;
 		final int itemId;
 		final boolean buy;
-		final int price;
+		final long price;
 		final int qtyTotal;
 		int lastQtyFilled;
-		int lastSpent;
+		long lastSpent;
 		String lastState;
 		long nextObservationSeq;
 		boolean terminalPersisted;
@@ -1010,7 +1010,7 @@ public class OfferTracker
 			lastState = state.name();
 		}
 
-		void applyObservation(int qtyFilled, int spent, String state, boolean terminal)
+		void applyObservation(int qtyFilled, long spent, String state, boolean terminal)
 		{
 			lastQtyFilled = qtyFilled;
 			lastSpent = spent;
@@ -1022,12 +1022,12 @@ public class OfferTracker
 		{
 			final OfferObservationOutbox.PendingEvent pending;
 			final int qtyFilled;
-			final int spent;
+			final long spent;
 			final String state;
 			final boolean terminal;
 
 			DeferredObservation(OfferObservationOutbox.PendingEvent pending, int qtyFilled,
-				int spent, String state, boolean terminal)
+				long spent, String state, boolean terminal)
 			{
 				this.pending = pending;
 				this.qtyFilled = qtyFilled;

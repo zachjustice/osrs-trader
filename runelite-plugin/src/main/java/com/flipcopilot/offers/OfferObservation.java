@@ -25,7 +25,7 @@ public final class OfferObservation
 		public String itemName;
 		@SerializedName("is_buy")
 		public boolean buy;
-		public int price;
+		public long price;
 		@SerializedName("qty_filled")
 		public int qtyFilled;
 		@SerializedName("qty_total")
@@ -52,7 +52,7 @@ public final class OfferObservation
 			parent.state = record.state;
 			parent.completedAtMs = record.completedAtMs;
 			parent.postedAtMs = record.tradeStartedAt;
-			parent.spent = (long) record.spent;
+			parent.spent = record.spent;
 			return parent;
 		}
 	}

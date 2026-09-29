@@ -202,7 +202,7 @@ public class SellOfferHighlighter
 
 	private void applyBreakEvenColor(Widget widget, int itemId, int defaultColor)
 	{
-		Integer lastBuyPrice = lastBuyPriceCache.get(itemId);
+		Long lastBuyPrice = lastBuyPriceCache.get(itemId);
 		TaxConfig taxConfig = taxConfigCache.get();
 		if (lastBuyPrice == null || taxConfig == null)
 		{

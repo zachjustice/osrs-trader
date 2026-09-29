@@ -13,7 +13,7 @@ public class LastBuyPrice
 
 	@SerializedName("last_buy_price")
 	@Nullable
-	private Integer lastBuyPrice;
+	private Long lastBuyPrice;
 
 	public int getItemId()
 	{
@@ -21,7 +21,7 @@ public class LastBuyPrice
 	}
 
 	@Nullable
-	public Integer getLastBuyPrice()
+	public Long getLastBuyPrice()
 	{
 		return lastBuyPrice;
 	}

@@ -43,11 +43,11 @@ public class ShortlistItem
 	// they've never bought/sold it (per the Offer History File).
 	@SerializedName("last_buy_price")
 	@Nullable
-	private Integer lastBuyPrice;
+	private Long lastBuyPrice;
 
 	@SerializedName("last_sell_price")
 	@Nullable
-	private Integer lastSellPrice;
+	private Long lastSellPrice;
 
 	// Same meaning as ItemQuote's own fields of the same names -- see that
 	// class's field comments. full_qty is null only when the item has no
@@ -115,13 +115,13 @@ public class ShortlistItem
 	}
 
 	@Nullable
-	public Integer getLastBuyPrice()
+	public Long getLastBuyPrice()
 	{
 		return lastBuyPrice;
 	}
 
 	@Nullable
-	public Integer getLastSellPrice()
+	public Long getLastSellPrice()
 	{
 		return lastSellPrice;
 	}

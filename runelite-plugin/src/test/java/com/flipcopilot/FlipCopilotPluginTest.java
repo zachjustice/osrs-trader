@@ -275,8 +275,8 @@ public class FlipCopilotPluginTest
 		@Override public int getQuantitySold() { return 0; }
 		@Override public int getItemId() { return itemId; }
 		@Override public int getTotalQuantity() { return 10; }
-		@Override public int getPrice() { return 100; }
-		@Override public int getSpent() { return 0; }
+		@Override public long getPrice() { return 100; }
+		@Override public long getSpent() { return 0; }
 		@Override public GrandExchangeOfferState getState() { return state; }
 	}
 

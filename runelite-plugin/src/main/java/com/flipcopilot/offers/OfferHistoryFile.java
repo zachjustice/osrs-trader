@@ -282,7 +282,7 @@ public class OfferHistoryFile
 		@SerializedName("b")
 		public boolean buy;
 		@SerializedName("p")
-		public int price;
+		public long price;
 		// The gold GrandExchangeOffer.getSpent() reports as actually moved,
 		// distinct from `price` (the operator's typed offer price) -- the GE
 		// fills a buy at `price` or below and refunds the difference, so the
@@ -290,7 +290,7 @@ public class OfferHistoryFile
 		// this key as optional/nullable, since every record written before
 		// this field existed has no "sp" key at all.
 		@SerializedName("sp")
-		public int spent;
+		public long spent;
 		@SerializedName("t")
 		public Long completedAtMs;
 		@SerializedName("cQIT")

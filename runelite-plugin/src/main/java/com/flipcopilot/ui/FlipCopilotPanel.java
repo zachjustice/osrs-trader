@@ -751,7 +751,7 @@ public class FlipCopilotPanel extends PluginPanel
 	 * is exact but it needs the server's tax rule, never a hardcoded rate).
 	 */
 	@Nullable
-	private Long breakEvenPrice(int itemId, @Nullable Integer yourLastBuy)
+	private Long breakEvenPrice(int itemId, @Nullable Long yourLastBuy)
 	{
 		if (yourLastBuy == null || taxConfigCache == null)
 		{

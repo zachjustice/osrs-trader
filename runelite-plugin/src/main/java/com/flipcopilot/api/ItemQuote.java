@@ -58,11 +58,11 @@ public class ItemQuote
 
 	@SerializedName("last_buy_price")
 	@Nullable
-	private Integer lastBuyPrice;
+	private Long lastBuyPrice;
 
 	@SerializedName("last_sell_price")
 	@Nullable
-	private Integer lastSellPrice;
+	private Long lastSellPrice;
 
 	// Uncapped quote size (before budget/slot/buy-limit capping down to
 	// `qty`), and the item's buy limit minus what's already been bought in
@@ -142,13 +142,13 @@ public class ItemQuote
 	}
 
 	@Nullable
-	public Integer getLastBuyPrice()
+	public Long getLastBuyPrice()
 	{
 		return lastBuyPrice;
 	}
 
 	@Nullable
-	public Integer getLastSellPrice()
+	public Long getLastSellPrice()
 	{
 		return lastSellPrice;
 	}

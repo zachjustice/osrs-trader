@@ -31,7 +31,7 @@ public class LastBuyPriceCache
 	// Absence of a key means "never fetched"; a present key mapped to null
 	// means "fetched, and there's no buy on record" -- both render the same
 	// way (no highlight), but only the former should trigger a fetch.
-	private final Map<Integer, Integer> priceByItem = new HashMap<>();
+	private final Map<Integer, Long> priceByItem = new HashMap<>();
 	private final Set<Integer> pending = new HashSet<>();
 
 	@Inject
@@ -48,7 +48,7 @@ public class LastBuyPriceCache
 	 * only becomes visible on a later call once it lands.
 	 */
 	@Nullable
-	public Integer get(int itemId)
+	public Long get(int itemId)
 	{
 		if (priceByItem.containsKey(itemId))
 		{
@@ -87,7 +87,7 @@ public class LastBuyPriceCache
 	 * otherwise linger -- stale, and possibly on the wrong side of
 	 * break-even -- for the rest of the session.
 	 */
-	public void set(int itemId, int price)
+	public void set(int itemId, long price)
 	{
 		priceByItem.put(itemId, price);
 	}

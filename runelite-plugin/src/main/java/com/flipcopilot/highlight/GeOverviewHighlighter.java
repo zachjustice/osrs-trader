@@ -99,7 +99,7 @@ public class GeOverviewHighlighter
 			return;
 		}
 
-		Integer lastBuyPrice = lastBuyPriceCache.get(offer.getItemId());
+		Long lastBuyPrice = lastBuyPriceCache.get(offer.getItemId());
 		if (lastBuyPrice == null)
 		{
 			priceWidget.setTextColor(defaultTextColor[slot]);
@@ -107,7 +107,7 @@ public class GeOverviewHighlighter
 		}
 
 		long breakEvenPrice = BreakEven.breakEvenPrice(lastBuyPrice, offer.getItemId(), taxConfig);
-		int price = offer.getPrice();
+		long price = offer.getPrice();
 		if (price > breakEvenPrice)
 		{
 			priceWidget.setTextColor(SellOfferHighlighter.HIGHLIGHT_BLUE.getRGB());

@@ -44,9 +44,9 @@ class TradeView
 	@Nullable
 	final Integer instaSell;
 	@Nullable
-	final Integer lastBuyPrice;
+	final Long lastBuyPrice;
 	@Nullable
-	final Integer lastSellPrice;
+	final Long lastSellPrice;
 	@Nullable
 	final Integer fullQty;
 	final int remainingBuyLimit;
@@ -57,7 +57,7 @@ class TradeView
 	private TradeView(int itemId, String name, @Nullable Integer buy, @Nullable Integer sell, @Nullable Integer qty,
 		@Nullable Double netUnit, @Nullable Double eProfit, @Nullable Double score,
 		@Nullable Integer instaBuy, @Nullable Integer instaSell,
-		@Nullable Integer lastBuyPrice, @Nullable Integer lastSellPrice,
+		@Nullable Long lastBuyPrice, @Nullable Long lastSellPrice,
 		@Nullable Integer fullQty, int remainingBuyLimit, @Nullable String rejected)
 	{
 		this.itemId = itemId;
