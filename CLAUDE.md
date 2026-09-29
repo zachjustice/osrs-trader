@@ -96,7 +96,17 @@ restored: `GET /api/offers`, `GET /api/last-buy/{item_id}` and
 `PUT /api/overrides/{uuid}`; and issue #90's verified-Browser,
 read-only `GET /api/auth/authorize/preview`, which previews a pending Plugin
 authorization without changing it and resolves any device hint only within the
-authenticated Principal's Account. Browser navigation to a valid Plugin URL
+authenticated Principal's Account; and issue #92's public
+`POST /api/auth/token`, the form-encoded `authorization_code` exchange that
+turns one approved code plus its S256 verifier into a 12-hour Plugin
+credential. That route takes no CSRF token and refuses a cookie, an
+`Authorization` header, a query string, a JSON body, a repeated parameter, and
+any `scope`, `client_secret`, `device_code`, `refresh_token`, device id or
+owner id: the submitted code is the only credential it accepts, it does not
+poll, and it issues no refresh token. Every failure a code holder can cause is
+one sanitized `invalid_grant`. It is still NOT a way for a Plugin to reach a
+personal route -- verifying a bearer credential is issue #6's -- so the token
+it mints authenticates nothing yet. Browser navigation to a valid Plugin URL
 redirects to `/authorize` with only its opaque request handle; API callers
 still receive JSON. It also serves public `/login`, `/register`, and
 `/verify-email` shells and static assets; pending-capable `/authorize`,

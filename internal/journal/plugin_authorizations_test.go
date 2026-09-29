@@ -653,7 +653,7 @@ func TestPKCEWriteFailuresRollBackBeforeSecretsAreReturned(t *testing.T) {
 	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_devices`).Scan(&devices); err != nil || devices != 0 {
 		t.Fatalf("devices after failed approvals = %d, %v", devices, err)
 	}
-	for _, stage := range []string{"consumption", "session", "access"} {
+	for _, stage := range []string{"consumption", "session", "access", "exchange_event"} {
 		a := approvePluginRequest(t, j, testPluginRequest(t, j, nil), 2_000)
 		pluginAuthorizationWriteHook = func(at string) error {
 			if at == stage {
@@ -677,8 +677,20 @@ func TestPKCEWriteFailuresRollBackBeforeSecretsAreReturned(t *testing.T) {
 	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_access_tokens`).Scan(&access); err != nil {
 		t.Fatal(err)
 	}
-	if sessions != 3 || access != 3 {
+	if sessions != 4 || access != 4 {
 		t.Fatalf("after retries: sessions=%d access=%d", sessions, access)
+	}
+	// The audit event is the last intended write, so its own injected
+	// failure must roll the consumption and BOTH credential rows back with
+	// it: one exchange per stage succeeded on retry, and none of the failed
+	// attempts left an event behind.
+	var events int
+	if err := j.db.QueryRow(`SELECT count(*) FROM security_events WHERE event_type = ?`,
+		EventTypePluginTokenExchange).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	if events != 4 {
+		t.Fatalf("exchange events = %d, want one per successful retry", events)
 	}
 }
 
@@ -1026,5 +1038,160 @@ func TestPKCEHintRestorationClosesEarlierSessionsAtomically(t *testing.T) {
 				t.Fatalf("historical refresh credential remained live: %v, %v", refreshRevoked, err)
 			}
 		})
+	}
+}
+
+// -- Exchange ------------------------------------------------------------
+
+// TestExchangeWithoutARestatedScopeInheritsTheStoredGrant pins the binding
+// the HTTP token endpoint relies on: an authorization-code exchange presents
+// no scope at all (RFC 6749 has no `scope` parameter for this grant), and the
+// session it creates inherits exactly the canonical string the operator
+// consented to.
+func TestExchangeWithoutARestatedScopeInheritsTheStoredGrant(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	request, err := j.PluginAuthorizations().Create(ctx, NewPluginAuthorization{
+		ClientID: PluginClientID, RedirectURI: "http://127.0.0.1:49152/callback",
+		CodeChallenge: testChallenge(), Scope: "trades:read offers:write",
+		State: "state-value", DeviceName: "RuneLite", NowMs: 1_000,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	approved := approvePluginRequest(t, j, request, 2_000)
+	redeem := redeemPluginRequest(approved, 3_000)
+	redeem.Scope = ""
+	issued, err := j.PluginCredentials().ExchangeCode(ctx, redeem)
+	if err != nil {
+		t.Fatalf("ExchangeCode without a restated scope: %v", err)
+	}
+	if issued.Session.Scope != "trades:read offers:write" {
+		t.Errorf("session scope = %q, want the stored grant", issued.Session.Scope)
+	}
+	var stored string
+	if err := j.db.QueryRow(`SELECT scope FROM plugin_sessions WHERE session_id = ?`, issued.Session.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != "trades:read offers:write" {
+		t.Errorf("stored session scope = %q, want the stored grant", stored)
+	}
+}
+
+// TestExchangeRevalidatesTheStoredScope covers the recheck that has no
+// caller input to compare against: a row whose scope is no longer a
+// canonical subset of the fixed allowlist mints nothing, whether or not the
+// caller restates it.
+func TestExchangeRevalidatesTheStoredScope(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	approved := approvePluginRequest(t, j, testPluginRequest(t, j, nil), 2_000)
+	if _, err := j.db.Exec(`UPDATE plugin_authorizations SET scope = 'offers:write trades:read' WHERE request_id = ?`,
+		approved.RequestID); err != nil {
+		t.Fatal(err)
+	}
+	redeem := redeemPluginRequest(approved, 3_000)
+	redeem.Scope = ""
+	if _, err := j.PluginCredentials().ExchangeCode(ctx, redeem); !errors.Is(err, ErrInvalidPluginCode) {
+		t.Fatalf("exchange of a noncanonical grant = %v, want invalid code", err)
+	}
+	for _, table := range []string{"plugin_sessions", "plugin_access_tokens"} {
+		var count int
+		if err := j.db.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("%s count = %d, %v, want nothing created", table, count, err)
+		}
+	}
+}
+
+// TestExchangeRechecksSharedSessionCapacity proves the recheck is real in
+// both directions: it refuses at the cap without consuming the code, and it
+// does NOT refuse merely because the code's own reservation is still counted
+// (a count taken before the consumption would refuse every exchange made
+// while the Account sat exactly at the cap).
+func TestExchangeRechecksSharedSessionCapacity(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	approved := approvePluginRequest(t, j, testPluginRequest(t, j, nil), 2_000)
+	seedBrowserSessions(t, j, "alice", MaxActiveSessionsPerAccount)
+	if _, err := j.PluginCredentials().ExchangeCode(ctx, redeemPluginRequest(approved, 3_000)); !errors.Is(err, ErrSessionLimitReached) {
+		t.Fatalf("exchange over the cap = %v, want capacity refusal", err)
+	}
+	if got := pluginAuthorizationStatus(t, j, approved.RequestID); got != "approved" {
+		t.Fatalf("status after a refused exchange = %q, want the code left approved", got)
+	}
+	var sessions int
+	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_sessions`).Scan(&sessions); err != nil || sessions != 0 {
+		t.Fatalf("plugin_sessions = %d, %v, want nothing created", sessions, err)
+	}
+
+	// Drop back to exactly one slot short of the cap. The Account now sits AT
+	// the cap only because this code's own reservation fills the last slot,
+	// which must not refuse the exchange that releases it.
+	if _, err := j.db.Exec(`DELETE FROM browser_sessions WHERE session_id = ?`,
+		fmt.Sprint("browser", MaxActiveSessionsPerAccount-1)); err != nil {
+		t.Fatal(err)
+	}
+	if room, err := j.Sessions().HasCapacity(ctx, "alice", 3_000); err != nil || room {
+		t.Fatalf("capacity before the exchange = %v, %v, want full", room, err)
+	}
+	if _, err := j.PluginCredentials().ExchangeCode(ctx, redeemPluginRequest(approved, 3_000)); err != nil {
+		t.Fatalf("exchange of the code holding the last slot: %v", err)
+	}
+}
+
+func seedBrowserSessions(t *testing.T, j *Journal, userID string, n int) {
+	t.Helper()
+	for i := 0; i < n; i++ {
+		if _, err := j.db.Exec(`INSERT INTO browser_sessions
+			(token_hash, session_id, user_id, data, created_at_ms, last_seen_at_ms, expires_at_ms, authenticated_at_ms, user_agent_label)
+			VALUES (?, ?, ?, X'00', 1, 1, 9999999, 1, 'test')`,
+			fmt.Sprint("browser-hash", i), fmt.Sprint("browser", i), userID); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestExchangeRecordsOneSafeAuditEvent pins the event shape: its own
+// event_type (distinct from the Browser decision's, so an audit reader can
+// select either alone), a coarse outcome, and allowlisted request/device
+// identifiers only -- never the code, the verifier, the access token, the
+// session id, the callback, the state, or the untrusted device label.
+func TestExchangeRecordsOneSafeAuditEvent(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	approved := approvePluginRequest(t, j, testPluginRequest(t, j, nil), 2_000)
+	issued, err := j.PluginCredentials().ExchangeCode(ctx, redeemPluginRequest(approved, 3_000))
+	if err != nil {
+		t.Fatalf("ExchangeCode: %v", err)
+	}
+	var actor, subject, outcome, requestID, metadata string
+	var occurred int64
+	if err := j.db.QueryRow(`SELECT actor_user_id, subject_user_id, outcome, request_id, metadata_json, occurred_at_ms
+		FROM security_events WHERE event_type = ?`, EventTypePluginTokenExchange).Scan(
+		&actor, &subject, &outcome, &requestID, &metadata, &occurred); err != nil {
+		t.Fatalf("read exchange event: %v", err)
+	}
+	if actor != "alice" || subject != "alice" || outcome != "issued" || requestID != approved.RequestID || occurred != 3_000 {
+		t.Errorf("event = actor %q subject %q outcome %q request %q at %d", actor, subject, outcome, requestID, occurred)
+	}
+	if want := `{"request_id":"` + approved.RequestID + `","device_id":"` + approved.DeviceID + `"}`; metadata != want {
+		t.Errorf("metadata = %s, want %s", metadata, want)
+	}
+	for _, secret := range []string{string(approved.Code), string(issued.AccessToken), testVerifier,
+		issued.Session.ID, approved.RedirectURI, approved.State, approved.DeviceName} {
+		if strings.Contains(metadata, secret) {
+			t.Errorf("audit metadata carries %q", secret)
+		}
+	}
+	// The decision event keeps its own type, so a query for one never
+	// returns the other.
+	var decisions int
+	if err := j.db.QueryRow(`SELECT count(*) FROM security_events WHERE event_type = ?`,
+		EventTypePluginAuthorizationDecision).Scan(&decisions); err != nil || decisions != 1 {
+		t.Fatalf("decision events = %d, %v, want exactly the approval's own", decisions, err)
 	}
 }

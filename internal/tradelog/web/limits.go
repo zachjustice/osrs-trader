@@ -84,14 +84,34 @@ var (
 		Rate: rate.Every(time.Minute / 10), Burst: 10,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
+	// tokenExchangeLimiterConfig bounds issue #92's POST /api/auth/token,
+	// keyed by trusted client address -- the only key it HAS, since the whole
+	// point of that route is that the submitted code, not any pre-existing
+	// credential, is what names an Account. Like authorizeStart it is its own
+	// registry rather than a share of another: an exchange attempt and a
+	// request creation are different costs, and neither should be able to
+	// exhaust the other's budget.
+	//
+	// The code's own 256 bits -- not this limiter -- are what put guessing one
+	// out of reach, exactly as with actionRedeem's mailed tokens. What the
+	// budget bounds is the WORK a caller can demand: each attempt takes
+	// SQLite's write lock through BEGIN IMMEDIATE. The schedule matches
+	// actionRedeem's for the same reason that one gives: a Plugin retrying a
+	// lost or interrupted exchange a few times is ordinary behavior.
+	tokenExchangeLimiterConfig = ratelimit.Config{
+		Rate: rate.Every(time.Minute / 10), Burst: 10,
+		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
+	}
 )
 
 // limiters is the independent registries a Server holds for its whole
 // lifetime: two for login (client address, keyed email hash -- "both must
 // admit the attempt"), one shared by authenticated Account/session
 // mutations (logout, targeted session revocation, profile and email-change
-// requests), one for the public action-token redemptions, and one for the
-// public, credential-free authorization-request creation.
+// requests), one for the public action-token redemptions, one for the
+// public, credential-free authorization-request creation, two for the
+// Browser preview of one such request, and one for the public,
+// form-encoded PKCE code exchange.
 //
 // The per-message send budgets an outgoing lifecycle mail must also pass
 // are deliberately NOT here: they belong to the delivery boundary that
@@ -105,6 +125,7 @@ type limiters struct {
 	authorizeStart *ratelimit.Registry
 	previewAccount *ratelimit.Registry
 	previewAddress *ratelimit.Registry
+	tokenExchange  *ratelimit.Registry
 	emailHashKey   []byte
 }
 
@@ -117,6 +138,7 @@ func newLimiters(emailHashKey []byte) *limiters {
 		authorizeStart: ratelimit.NewRegistry(authorizeStartLimiterConfig),
 		previewAccount: ratelimit.NewRegistry(previewAccountLimiterConfig),
 		previewAddress: ratelimit.NewRegistry(previewAddressLimiterConfig),
+		tokenExchange:  ratelimit.NewRegistry(tokenExchangeLimiterConfig),
 		emailHashKey:   emailHashKey,
 	}
 }

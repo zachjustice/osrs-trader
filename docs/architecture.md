@@ -67,7 +67,7 @@ observations, linked-device provenance, the account identity, credential,
 security-event, bootstrap-state, device-authorization, PKCE-authorization,
 Plugin-session, Plugin-refresh-token, and Plugin-access-token tables. The
 first PKCE exchange writes a Plugin session and an access-token digest, with
-no refresh credential. The v11 device-code and refresh tables remain as
+no refresh credential, plus one allowlisted security event. The v11 device-code and refresh tables remain as
 historical compatibility state. The boundary is the database, not the table or the
 aggregate: `internal/store`
 owns every query against `market.db`, `internal/journal` owns every query
@@ -367,6 +367,37 @@ expiring table here -- dead `browser_sessions`, expired `account_actions`,
 spent plugin sessions and tokens -- which no single repository should answer
 for all of them.
 
+Issue #92 closes the flow with `POST /api/auth/token`, `PolicyPublic` and no
+CSRF (`internal/tradelog/web/token_api.go`): a form-encoded
+`authorization_code` grant from the fixed public client, taking exactly
+`grant_type`, `client_id`, `code`, `redirect_uri`, and `code_verifier`. It
+refuses a browser cookie, an `Authorization` header (401 `invalid_client`,
+since a public client has no secret and this build supports no client
+authentication), a query string, a JSON body, a repeated parameter, an
+oversized body, and every recognized OAuth parameter it does not honor
+(`client_secret`, `scope`, `device_code`, `refresh_token`, and any device or
+owner id) -- while ignoring genuinely unrecognized parameters, as RFC 6749
+§3.2 requires. It does not poll and issues no refresh credential.
+`journal.PluginCredentials.ExchangeCode` does the whole exchange in one
+immediate transaction: a conditional UPDATE consumes the code and is
+simultaneously every predicate recheck -- digest, client, complete redirect
+URI byte for byte (the loopback dynamic-port allowance applies only when the
+authorization request is accepted, never here), the S256 challenge recomputed
+from the presented verifier, `status = 'approved'`, the code's own two-minute
+deadline, and an active email-verified Account with an unrevoked Linked device
+-- so concurrent exchanges have exactly one winner by construction. It then
+revalidates the stored scope against the fixed allowlist, rechecks shared
+session capacity (after the consumption, which releases the code's own
+reservation), creates the 12-hour Plugin session and one opaque access digest,
+and records a `plugin.token_exchange` security event carrying only the request
+and device identifiers and a coarse outcome. Every code-holder-visible failure
+-- replay, an unknown or malformed code, a wrong verifier, a redirect
+mismatch, an expired code, a revoked device, an ineligible Account -- is one
+sanitized `invalid_grant`, and none of them creates a family. The 200 response
+is exactly `{access_token, token_type:"Bearer", expires_in:43200, scope}`,
+with `expires_in` derived from the session the journal stored, and is written
+only after that transaction commits.
+
 `VerifiedBrowserDeferred` and `Plugin` remain unconditionally denied,
 unchanged from T1: each is owned by a later slice (issue #32 for the
 derived-history reads -- `GET /api/flips`, `GET /api/timeseries`,
@@ -568,6 +599,16 @@ full login/identity/session lifecycle -- cookie attributes,
 indistinguishable credential failures, pending-Account access, active-session
 listing and targeted revocation, durability across a restart, CSRF
 enforcement, capacity recovery, and rate limiting -- at the process boundary.
+`e2e/cli_web_token_test.go` drives the loopback PKCE flow whole against that
+same compiled process, and is the one test that models the Plugin's side of it
+rather than only the server's: a real HTTP listener on an ephemeral numeric
+loopback port receives the browser's own 303, the test client validates the
+`state` it generated against the one that came back before it will exchange
+anything, and the exchange itself is a cookie-free form POST from a different
+client than the browser that consented. It also pins the exact two-minute code
+deadline across a process restart under `FLIP_NOW`, and that a refused
+exchange -- wrong verifier, mismatched redirect, or a cookie-bearing caller --
+consumes nothing.
 `e2e/harness/seed.go`'s `journalSchema`/`journalSchemaVersion` is a
 hand-maintained replica of `internal/journal`'s real schema (e2e is a
 separate module that cannot import `internal/journal`);

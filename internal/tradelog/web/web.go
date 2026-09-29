@@ -475,6 +475,18 @@ func (s *Server) routes() {
 	s.register("GET /api/auth/authorize/preview", PolicyVerifiedBrowser, s.handlePreviewAuthorization)
 	s.register("POST /api/auth/authorize/approve", PolicyVerifiedBrowser, wrapHandlerFunc(limitBodyBeforeCSRF(maxAuthorizationDecisionBodyBytes), wrapHandlerFunc(s.csrf, s.handleApproveAuthorization)))
 	s.register("POST /api/auth/authorize/deny", PolicyVerifiedBrowser, wrapHandlerFunc(limitBodyBeforeCSRF(maxAuthorizationDecisionBodyBytes), wrapHandlerFunc(s.csrf, s.handleDenyAuthorization)))
+	// Issue #92's code exchange (token_api.go). PolicyPublic, and with no
+	// CSRF wrapper -- deliberately, in both cases. The credential this route
+	// requires is the authorization code itself plus the PKCE verifier it was
+	// bound to, which is exactly why it cannot be Browser-authenticated: the
+	// caller is the Plugin's own HTTP client, which holds no cookie and never
+	// will. It REFUSES a cookie (and any Authorization header) rather than
+	// ignoring one, so "does not use cookie identity" is a check, not an
+	// omission -- and with no cookie-authenticated action to protect, a CSRF
+	// token would guard nothing (api.md: "Token acquisition endpoints using
+	// form-encoded public-client grants do not accept browser cookies and do
+	// not use cookie identity").
+	s.register("POST /api/auth/token", PolicyPublic, s.handleTokenExchange)
 	// Issue #77's registration (registration_api.go). PolicyPublic because
 	// nobody is signed in yet by definition, and CSRF-protected like every
 	// other public mutation: the handler infers no account identity from the
