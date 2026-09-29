@@ -104,6 +104,40 @@ func pushOfferAsPlugin(t *testing.T, proc *harness.WebProcess, token, uuid strin
 	return resp.StatusCode, readAndClose(t, resp)
 }
 
+// pushOfferObservationsAsPlugin uploads one normalized parent and its
+// append-only observation through the other offers:write route. Its distinct
+// parent and event ids make an owner leak visible in the journal below.
+func pushOfferObservationsAsPlugin(t *testing.T, proc *harness.WebProcess, token, batchID, offerUUID, eventID string) (int, string) {
+	t.Helper()
+	payload := map[string]any{
+		"batch_id":   batchID,
+		"sent_at_ms": int64(1_000_000),
+		"offers": []map[string]any{{
+			"uuid": offerUUID, "item_id": 561, "item_name": "Nature rune", "is_buy": true,
+			"price": 145, "qty_filled": 0, "qty_total": 100, "state": "BUYING",
+		}},
+		"observations": []map[string]any{{
+			"event_id": eventID, "offer_uuid": offerUUID, "offer_seq": 0, "observed_at_ms": int64(1_000_000),
+			"qty_filled": 0, "state": "BUYING", "kind": "posted",
+		}},
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, proc.BaseURL+"/api/offer-observations", strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := independentWebClient(t).Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/offer-observations: %v", err)
+	}
+	return resp.StatusCode, readAndClose(t, resp)
+}
+
 // getOffersAsBrowser lists the caller's own ledger through a fresh,
 // independently logged-in Browser session -- the same route GET /api/offers
 // issue #31 already proves is Account-scoped, reused here to prove a Plugin
@@ -150,14 +184,62 @@ func TestWebPluginBearerScopesOfferUploadsToTheIssuingAccount(t *testing.T) {
 	if status, body := pushOfferAsPlugin(t, proc, tokenB, "bob-offer"); status != http.StatusOK {
 		t.Fatalf("B push = %d: %s", status, body)
 	}
+	if status, body := pushOfferObservationsAsPlugin(t, proc, tokenA, "alice-observations", "alice-observation-offer", "alice-observation-event"); status != http.StatusOK {
+		t.Fatalf("A observation push = %d: %s", status, body)
+	}
+	if status, body := pushOfferObservationsAsPlugin(t, proc, tokenB, "bob-observations", "bob-observation-offer", "bob-observation-event"); status != http.StatusOK {
+		t.Fatalf("B observation push = %d: %s", status, body)
+	}
 
 	rowsA := getOffersAsBrowser(t, proc, previewMailA)
-	if len(rowsA) != 1 || rowsA[0]["uuid"] != "alice-offer" {
-		t.Errorf("A's ledger = %+v, want exactly one row uuid=alice-offer", rowsA)
+	if len(rowsA) != 2 || e2eOfferByUUID(rowsA, "alice-offer") == nil || e2eOfferByUUID(rowsA, "alice-observation-offer") == nil {
+		t.Errorf("A's ledger = %+v, want exactly alice-offer and alice-observation-offer", rowsA)
 	}
 	rowsB := getOffersAsBrowser(t, proc, previewMailB)
-	if len(rowsB) != 1 || rowsB[0]["uuid"] != "bob-offer" {
-		t.Errorf("B's ledger = %+v, want exactly one row uuid=bob-offer", rowsB)
+	if len(rowsB) != 2 || e2eOfferByUUID(rowsB, "bob-offer") == nil || e2eOfferByUUID(rowsB, "bob-observation-offer") == nil {
+		t.Errorf("B's ledger = %+v, want exactly bob-offer and bob-observation-offer", rowsB)
+	}
+
+	// The compiled process wrote both endpoint's parent records and immutable
+	// observations. Query its resulting journal directly so equal-looking API
+	// responses cannot hide a write that used the other Account's repository.
+	db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+	defer db.Close()
+	for _, tc := range []struct {
+		owner, offerUUID, eventID string
+	}{
+		{previewOwnerA, "alice-observation-offer", "alice-observation-event"},
+		{previewOwnerB, "bob-observation-offer", "bob-observation-event"},
+	} {
+		var parentCount int
+		if err := db.QueryRow(`SELECT count(*) FROM ge_offers WHERE uuid = ?`, tc.offerUUID).Scan(&parentCount); err != nil {
+			t.Fatalf("count parent offer %s: %v", tc.offerUUID, err)
+		}
+		if parentCount != 1 {
+			t.Fatalf("parent offer %s has %d rows, want exactly one in its owner's journal", tc.offerUUID, parentCount)
+		}
+		var offerOwner string
+		if err := db.QueryRow(`SELECT user_id FROM ge_offers WHERE uuid = ?`, tc.offerUUID).Scan(&offerOwner); err != nil {
+			t.Fatalf("read parent offer %s: %v", tc.offerUUID, err)
+		}
+		if offerOwner != tc.owner {
+			t.Errorf("parent offer %s owner = %q, want %q", tc.offerUUID, offerOwner, tc.owner)
+		}
+
+		var observationCount int
+		if err := db.QueryRow(`SELECT count(*) FROM ge_offer_observations WHERE event_id = ?`, tc.eventID).Scan(&observationCount); err != nil {
+			t.Fatalf("count observation %s: %v", tc.eventID, err)
+		}
+		if observationCount != 1 {
+			t.Fatalf("observation %s has %d rows, want exactly one in its owner's journal", tc.eventID, observationCount)
+		}
+		var observationOwner, observedOfferUUID string
+		if err := db.QueryRow(`SELECT user_id, offer_uuid FROM ge_offer_observations WHERE event_id = ?`, tc.eventID).Scan(&observationOwner, &observedOfferUUID); err != nil {
+			t.Fatalf("read observation %s: %v", tc.eventID, err)
+		}
+		if observationOwner != tc.owner || observedOfferUUID != tc.offerUUID {
+			t.Errorf("observation %s = owner %q offer %q, want owner %q offer %q", tc.eventID, observationOwner, observedOfferUUID, tc.owner, tc.offerUUID)
+		}
 	}
 }
 

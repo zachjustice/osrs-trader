@@ -215,6 +215,35 @@ func TestPluginBearerRefusesInsufficientScope(t *testing.T) {
 	}
 }
 
+// TestPluginRouteWithoutRecordedScopeFailsClosed protects the request path as
+// well as registration: even an accidentally corrupted registry entry must
+// never turn a fixed-scope capability into the any-live-session semantics of
+// GET /api/me.
+func TestPluginRouteWithoutRecordedScopeFailsClosed(t *testing.T) {
+	s := secureTestServer(t)
+	const owner = auth.UserID("e4e4e4e4-e4e4-4e4e-8e4e-e4e4e4e4e4e4")
+	seedCredential(t, s.journalPath, owner, "missing-scope@example.com", authTestPassword, "active", true)
+	token := issuePluginBearer(t, s, loginAs(t, s, "missing-scope@example.com"), "")
+
+	delete(s.pluginScopes, "POST /api/offers")
+	rr := pushOffersAsPlugin(t, s, token, "must-not-land")
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("scope-less Plugin route = %d, want 500 fail-closed response: %s", rr.Code, rr.Body.String())
+	}
+
+	scoped, err := openJournal(t, s.journalPath).ForUser(owner)
+	if err != nil {
+		t.Fatalf("ForUser: %v", err)
+	}
+	offers, err := scoped.Offers().AllOffers()
+	if err != nil {
+		t.Fatalf("AllOffers: %v", err)
+	}
+	if len(offers) != 0 {
+		t.Errorf("offers = %+v, want none written through a scope-less Plugin route", offers)
+	}
+}
+
 // TestPluginBearerRevocationTakesEffectOnTheVeryNextRequest is the "no
 // caching" acceptance criterion: a 12-hour token never becomes
 // self-authorizing merely because its expiry has not arrived -- revoking the

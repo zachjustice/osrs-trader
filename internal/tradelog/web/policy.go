@@ -207,16 +207,23 @@ func (p RoutePolicy) String() string {
 	}
 }
 
-// register is the ONLY path by which a pattern reaches s.mux. It panics on
-// an unset policy rather than defaulting to Public or Browser: a silent
-// default here is exactly the "one flag away from being lifted" mistake
-// the old ErrAuthenticationRequired refusal existed to avoid (see git
-// history of startup.go), just moved from a doc comment into code a test
-// cannot skip.
+// register and registerPluginScope are the ONLY paths by which a pattern
+// reaches s.mux. register panics on an unset policy rather than defaulting to
+// Public or Browser: a silent default here is exactly the "one flag away from
+// being lifted" mistake the old ErrAuthenticationRequired refusal existed to
+// avoid (see git history of startup.go), just moved from a doc comment into
+// code a test cannot skip.
 func (s *Server) register(pattern string, policy RoutePolicy, handler http.HandlerFunc) {
 	if policy == policyUnset {
 		panic(fmt.Sprintf("web: route %q registered without an explicit RoutePolicy", pattern))
 	}
+	if policy == PolicyPlugin {
+		panic(fmt.Sprintf("web: Plugin route %q must use registerPluginScope", pattern))
+	}
+	s.registerPolicy(pattern, policy, handler)
+}
+
+func (s *Server) registerPolicy(pattern string, policy RoutePolicy, handler http.HandlerFunc) {
 	if s.policies == nil {
 		s.policies = map[string]RoutePolicy{}
 	}
@@ -230,11 +237,29 @@ func (s *Server) register(pattern string, policy RoutePolicy, handler http.Handl
 // a route registered this way can never be reached by register()'s own
 // scope-less path and vice versa.
 func (s *Server) registerPluginScope(pattern string, scope string, handler http.HandlerFunc) {
-	s.register(pattern, PolicyPlugin, handler)
+	if !validPluginRouteScope(scope) {
+		panic(fmt.Sprintf("web: Plugin route %q registered with invalid scope %q", pattern, scope))
+	}
 	if s.pluginScopes == nil {
 		s.pluginScopes = map[string]string{}
 	}
 	s.pluginScopes[pattern] = scope
+	s.registerPolicy(pattern, PolicyPlugin, handler)
+}
+
+// validPluginRouteScope accepts exactly one of the fixed capabilities. An
+// empty scope belongs only to PolicyBrowserOrPlugin's identity endpoint; a
+// PolicyPlugin route must always name one capability it needs.
+func validPluginRouteScope(scope string) bool {
+	switch scope {
+	case journal.PluginScopeRecommendationsRead,
+		journal.PluginScopeTradesRead,
+		journal.PluginScopeOffersWrite,
+		journal.PluginScopeDecisionsWrite:
+		return true
+	default:
+		return false
+	}
 }
 
 // SecureHandler returns the http.Handler a real deployment binds to a
@@ -246,8 +271,27 @@ func (s *Server) registerPluginScope(pattern string, scope string, handler http.
 // pin denial without spinning up a TCP listener.
 func (s *Server) SecureHandler() http.Handler {
 	return s.securityResponseHeadersMiddleware(
-		s.canonicalOriginMiddleware(s.sessionLoadMiddleware(s.policyMiddleware(s.Handler()))),
+		s.canonicalOriginMiddleware(s.credentialConflictMiddleware(s.sessionLoadMiddleware(s.policyMiddleware(s.Handler())))),
 	)
+}
+
+// credentialConflictMiddleware rejects a request presenting both credential
+// types before sessionLoadMiddleware reads the Browser cookie or touches its
+// store. The token endpoint keeps its OAuth error schema even at this outer
+// boundary, exactly as it does for canonical-origin failures.
+func (s *Server) credentialConflictMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if status, code, detail := checkCredentialConflict(r); status != 0 {
+			applySecurityResponseHeaders(w, true)
+			if s.writeTokenMiddlewareError(w, r,
+				"This endpoint accepts no browser cookie or Authorization header.") {
+				return
+			}
+			writeErrorCode(w, status, code, detail)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // securityResponseHeadersMiddleware classifies the route without dispatching
@@ -279,16 +323,6 @@ func (s *Server) securityResponseHeadersMiddleware(next http.Handler) http.Handl
 // handler without first resolving its policy.
 func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if status, code, detail := checkCredentialConflict(r); status != 0 {
-			applySecurityResponseHeaders(w, true)
-			if s.writeTokenMiddlewareError(w, r,
-				"This endpoint accepts no browser cookie or Authorization header.") {
-				return
-			}
-			writeErrorCode(w, status, code, detail)
-			return
-		}
-
 		_, pattern := s.mux.Handler(r)
 		policy, known := s.policies[pattern]
 		if !known {
@@ -347,8 +381,13 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 			}
 			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
 		case PolicyPlugin:
-			_, pattern := s.mux.Handler(r)
-			principal, info, ok := s.authorizePlugin(w, r, s.pluginScopes[pattern])
+			requiredScope, valid := s.pluginScopes[pattern]
+			if !valid || !validPluginRouteScope(requiredScope) {
+				s.logger.Printf("flip web: Plugin route %q has no valid required scope", pattern)
+				writeError(w, http.StatusInternalServerError, "Plugin route is not configured securely")
+				return
+			}
+			principal, info, ok := s.authorizePlugin(w, r, requiredScope)
 			if !ok {
 				return
 			}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
 // secureTestServer builds a Server with a SecurityConfig whose canonical
@@ -230,6 +231,33 @@ func TestRegisterPanicsOnUnsetPolicy(t *testing.T) {
 	s.register("GET /nope", policyUnset, func(w http.ResponseWriter, r *http.Request) {})
 }
 
+func TestPluginRoutesRequireOneValidScopeAtRegistration(t *testing.T) {
+	for name, register := range map[string]func(*Server){
+		"scope-less PolicyPlugin": func(s *Server) {
+			s.register("GET /plugin", PolicyPlugin, func(http.ResponseWriter, *http.Request) {})
+		},
+		"empty scope": func(s *Server) {
+			s.registerPluginScope("GET /plugin", "", func(http.ResponseWriter, *http.Request) {})
+		},
+		"unknown scope": func(s *Server) {
+			s.registerPluginScope("GET /plugin", "admin", func(http.ResponseWriter, *http.Request) {})
+		},
+		"multiple scopes": func(s *Server) {
+			s.registerPluginScope("GET /plugin", journal.PluginDefaultScope, func(http.ResponseWriter, *http.Request) {})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &Server{mux: http.NewServeMux()}
+			defer func() {
+				if recover() == nil {
+					t.Fatal("Plugin route registration did not panic")
+				}
+			}()
+			register(s)
+		})
+	}
+}
+
 // TestEveryRegisteredRouteHasAnExplicitPolicy is the completeness check
 // issue #28's acceptance criteria require: every pattern routes() adds to
 // s.policies must resolve to one of the named policies, never the
@@ -440,6 +468,23 @@ func TestSecureHandlerSetsSensitiveHeadersBeforeOriginAndSessionLoading(t *testi
 		s.SecureHandler().ServeHTTP(rr, req)
 		if rr.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d, want 500: %s", rr.Code, rr.Body.String())
+		}
+		assertSensitiveResponseHeaders(t, rr)
+	})
+
+	t.Run("mixed credentials bypass failing session load", func(t *testing.T) {
+		s := secureTestServer(t)
+		s.journalPath = t.TempDir() // a directory makes session loading fail
+		req := secureRequest(http.MethodGet, "/api/sessions")
+		req.Header.Set("Authorization", "Bearer presented-token")
+		req.AddCookie(&http.Cookie{Name: browserSessionCookieName, Value: "presented-token"})
+		rr := httptest.NewRecorder()
+		s.SecureHandler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400 before session load: %s", rr.Code, rr.Body.String())
+		}
+		if got := decode[errorBody](t, rr.Body.Bytes()).Code; got != "ambiguous_credentials" {
+			t.Errorf("code = %q, want ambiguous_credentials", got)
 		}
 		assertSensitiveResponseHeaders(t, rr)
 	})
