@@ -353,6 +353,93 @@ func TestWebPluginTokenExchangeRejectsWrongVerifierRedirectAndCookies(t *testing
 	}
 }
 
+// TestWebPluginTokenMiddlewareDenialsUseOAuthErrors proves the compiled HTTPS
+// server preserves the token endpoint's OAuth wire contract even when its
+// outer middleware rejects the request before handleTokenExchange runs.
+// The Basic and Bearer cases additionally pin RFC 6749 §5.2's matching
+// challenge at the process boundary.
+func TestWebPluginTokenMiddlewareDenialsUseOAuthErrors(t *testing.T) {
+	w := seedPreviewWorkdir(t)
+	proc := w.StartWeb(t, nil)
+
+	for _, tc := range []struct {
+		name          string
+		mutate        func(*http.Request)
+		wantStatus    int
+		wantError     string
+		wantChallenge string
+	}{
+		{
+			name: "cookie and authorization header conflict",
+			mutate: func(req *http.Request) {
+				req.Header.Set("Cookie", "__Host-flip_session=browser-session")
+				req.Header.Set("Authorization", "Bearer plugin-credential")
+			},
+			wantStatus: http.StatusBadRequest,
+			wantError:  "invalid_request",
+		},
+		{
+			name: "canonical origin mismatch",
+			mutate: func(req *http.Request) {
+				req.Host = "attacker.example.com"
+			},
+			wantStatus: http.StatusBadRequest,
+			wantError:  "invalid_request",
+		},
+		{
+			name: "bearer client authentication",
+			mutate: func(req *http.Request) {
+				req.Header.Set("Authorization", "Bearer plugin-credential")
+			},
+			wantStatus:    http.StatusUnauthorized,
+			wantError:     "invalid_client",
+			wantChallenge: "Bearer",
+		},
+		{
+			name: "basic client authentication",
+			mutate: func(req *http.Request) {
+				req.Header.Set("Authorization", "Basic ZmxpcC1ydW5lbGl0ZTpzZWNyZXQ=")
+			},
+			wantStatus:    http.StatusUnauthorized,
+			wantError:     "invalid_client",
+			wantChallenge: `Basic realm="flip"`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodPost, proc.BaseURL+"/api/auth/token", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			tc.mutate(req)
+			resp, err := independentWebClient(t).Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			header, body := resp.Header.Clone(), readAndClose(t, resp)
+			if resp.StatusCode != tc.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", resp.StatusCode, tc.wantStatus, body)
+			}
+			var got oauthErrorResponse
+			if err := json.Unmarshal([]byte(body), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Error != tc.wantError {
+				t.Errorf("OAuth error = %q, want %q: %s", got.Error, tc.wantError, body)
+			}
+			if got := header.Get("WWW-Authenticate"); got != tc.wantChallenge {
+				t.Errorf("WWW-Authenticate = %q, want %q", got, tc.wantChallenge)
+			}
+			if got := header.Get("Cache-Control"); got != "no-store" {
+				t.Errorf("Cache-Control = %q, want no-store", got)
+			}
+			if got := header.Get("Pragma"); got != "no-cache" {
+				t.Errorf("Pragma = %q, want no-cache", got)
+			}
+		})
+	}
+}
+
 // TestWebPluginTokenExchangeHonorsTheExactCodeDeadlineAcrossARestart pins the
 // two-minute code lifetime at its exact boundary, against a server process
 // restarted under a controlled clock: a code whose deadline equals now is
