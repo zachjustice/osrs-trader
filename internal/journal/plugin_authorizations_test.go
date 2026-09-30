@@ -56,69 +56,232 @@ func pluginAuthorizationStatus(t *testing.T, j *Journal, requestID string) strin
 	return status
 }
 
-// TestCreateDiscardsExpiredPendingRequestsOnly pins the retention half of the
-// public authorization endpoint's bound: because that endpoint takes no
-// credential, an unowned pending request that reached its expiry without a
-// decision is discarded rather than kept, so the pending population is
-// bounded by what was admitted in the last 30 minutes. A DECIDED request is
-// owned history and survives its request expiry -- including a denied one,
-// which like a pending row carries no user_id and so would be swept too if
-// the delete keyed on expiry alone.
-func TestCreateDiscardsExpiredPendingRequestsOnly(t *testing.T) {
+// TestCreateDiscardsRowsOnlyOnceBothTheRequestAndAnyCodeHaveExpired pins the
+// shared retention predicate (issue #106): request_expires_at_ms <= now AND
+// (code_expires_at_ms IS NULL OR code_expires_at_ms <= now). A pending or
+// denied row never has a code, so it is eligible the moment its own 30-minute
+// request window closes -- the exact complement of what
+// readPluginAuthorization admits, and by construction neither carries a
+// user_id, device, or (for pending) a decision to lose. An approved row keeps
+// its code_expires_at_ms and is NOT eligible merely because its request
+// expired: approving it late enough that its own two-minute code outlives the
+// request window proves the row survives that request's expiry, exactly
+// until its own code expiry passes too.
+func TestCreateDiscardsRowsOnlyOnceBothTheRequestAndAnyCodeHaveExpired(t *testing.T) {
 	ctx := context.Background()
 	j := newTestJournal(t)
 	verifiedPluginAccount(t, j, "alice")
 
-	expired := testPluginRequestAt(t, j, nil, 1_000)
-	approved := testPluginRequestAt(t, j, nil, 1_000)
+	expiredPending := testPluginRequestAt(t, j, nil, 1_000)
 	denied := testPluginRequestAt(t, j, nil, 1_000)
-	if expired.RequestExpiresAtMs != 1_000+pluginRequestTTL {
-		t.Fatalf("request expiry = %d, want %d", expired.RequestExpiresAtMs, 1_000+pluginRequestTTL)
-	}
-	approvePluginRequest(t, j, approved, 2_000)
 	if err := j.PluginAuthorizations().Deny(ctx, DenyPluginAuthorization{
-		RequestID: denied.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 2_000,
+		RequestID: denied.RequestID, Principal: auth.Principal{UserID: "alice"}, NowMs: 1_500,
 	}); err != nil {
 		t.Fatalf("Deny: %v", err)
 	}
+	// Approved just before its request expires, so its two-minute code
+	// outlives that request window.
+	approvedRequest := testPluginRequestAt(t, j, nil, 1_000)
+	decidedAt := approvedRequest.RequestExpiresAtMs - 1
+	approved := approvePluginRequest(t, j, approvedRequest, decidedAt)
+	if expiredPending.RequestExpiresAtMs != 1_000+pluginRequestTTL {
+		t.Fatalf("request expiry = %d, want %d", expiredPending.RequestExpiresAtMs, 1_000+pluginRequestTTL)
+	}
+	if approved.CodeExpiresAtMs == nil || *approved.CodeExpiresAtMs <= expiredPending.RequestExpiresAtMs {
+		t.Fatalf("code expiry = %v, want it after the shared request expiry %d", approved.CodeExpiresAtMs, expiredPending.RequestExpiresAtMs)
+	}
 
-	// One millisecond before the first request expires: nothing is collected,
-	// because this is still a moment at which Lookup would admit it.
-	live := testPluginRequestAt(t, j, nil, expired.RequestExpiresAtMs-1)
-	if got := pluginAuthorizationStatus(t, j, expired.RequestID); got != "pending" {
+	// One millisecond before the pending/denied rows' shared request expiry:
+	// nothing is collected, because this is still a moment at which Lookup
+	// would admit the pending row.
+	live := testPluginRequestAt(t, j, nil, expiredPending.RequestExpiresAtMs-1)
+	if got := pluginAuthorizationStatus(t, j, expiredPending.RequestID); got != "pending" {
 		t.Fatalf("status one ms before expiry = %q, want pending: an admissible request must not be discarded", got)
 	}
 
-	// Exactly at the expiry: request_expires_at_ms > now is false, so the row
-	// is unreachable and goes. The boundary is the complement of the one
-	// readPluginAuthorization uses, so nothing is ever discarded early.
-	latest := testPluginRequestAt(t, j, nil, expired.RequestExpiresAtMs)
-	if got := pluginAuthorizationStatus(t, j, expired.RequestID); got != "" {
+	// Exactly at the request expiry: the pending and denied rows have no code
+	// to wait on, so both are unreachable and go. The approved row's own code
+	// has not expired yet, so it must survive this moment even though its
+	// request has.
+	atRequestExpiry := testPluginRequestAt(t, j, nil, expiredPending.RequestExpiresAtMs)
+	if got := pluginAuthorizationStatus(t, j, expiredPending.RequestID); got != "" {
 		t.Errorf("expired pending request status = %q, want no row at all", got)
 	}
-	if _, err := j.PluginAuthorizations().Lookup(ctx, expired.RequestID, expired.RequestExpiresAtMs); !errors.Is(err, ErrPluginAuthorizationClosed) {
+	if got := pluginAuthorizationStatus(t, j, denied.RequestID); got != "" {
+		t.Errorf("expired denied request status = %q, want no row at all: a denied row is unowned and has no code to wait on", got)
+	}
+	if got := pluginAuthorizationStatus(t, j, approved.RequestID); got != "approved" {
+		t.Errorf("approved request status at its request expiry = %q, want approved: its own code has not expired yet", got)
+	}
+	if _, err := j.PluginAuthorizations().Lookup(ctx, expiredPending.RequestID, expiredPending.RequestExpiresAtMs); !errors.Is(err, ErrPluginAuthorizationClosed) {
 		t.Errorf("Lookup of a discarded request = %v, want closed", err)
 	}
+
+	// One millisecond before the approved row's own code expiry: still kept.
+	before := testPluginRequestAt(t, j, nil, *approved.CodeExpiresAtMs-1)
+	if got := pluginAuthorizationStatus(t, j, approved.RequestID); got != "approved" {
+		t.Fatalf("approved status one ms before code expiry = %q, want approved", got)
+	}
+
+	// Exactly at the approved row's own code expiry: both deadlines have now
+	// passed, so it goes too.
+	testPluginRequestAt(t, j, nil, *approved.CodeExpiresAtMs)
+	if got := pluginAuthorizationStatus(t, j, approved.RequestID); got != "" {
+		t.Errorf("approved request status at code expiry = %q, want no row at all", got)
+	}
+
 	for _, kept := range []struct {
 		name       string
 		requestID  string
 		wantStatus string
 	}{
-		{"approved", approved.RequestID, "approved"},
-		{"denied", denied.RequestID, "denied"},
 		{"unexpired pending", live.RequestID, "pending"},
-		{"the request that swept", latest.RequestID, "pending"},
+		{"the request that swept the request-expiry boundary", atRequestExpiry.RequestID, "pending"},
+		{"the request one ms before the code-expiry boundary", before.RequestID, "pending"},
 	} {
 		if got := pluginAuthorizationStatus(t, j, kept.requestID); got != kept.wantStatus {
 			t.Errorf("%s request status = %q, want %q", kept.name, got, kept.wantStatus)
 		}
 	}
-	var count int
-	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_authorizations`).Scan(&count); err != nil {
-		t.Fatal(err)
+}
+
+// TestCreateKeepsAnApprovedCodeThatExpiredBeforeItsRequestDid is the
+// complementary boundary: an approval made SOON after the request was
+// created has a code_expires_at_ms well before request_expires_at_ms, so the
+// code half of the predicate is satisfied first. The row must still survive
+// until the REQUEST also expires -- the predicate requires both, not either.
+func TestCreateKeepsAnApprovedCodeThatExpiredBeforeItsRequestDid(t *testing.T) {
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	request := testPluginRequestAt(t, j, nil, 1_000)
+	approved := approvePluginRequest(t, j, request, 2_000)
+	if approved.CodeExpiresAtMs == nil || *approved.CodeExpiresAtMs >= request.RequestExpiresAtMs {
+		t.Fatalf("code expiry = %v, want it well before the request expiry %d", approved.CodeExpiresAtMs, request.RequestExpiresAtMs)
 	}
-	if count != 4 {
-		t.Errorf("plugin_authorizations rows = %d, want 4 (approved, denied, two pending)", count)
+
+	// The code has already expired, but the request has not: the row must
+	// still be present.
+	testPluginRequestAt(t, j, nil, *approved.CodeExpiresAtMs)
+	if got := pluginAuthorizationStatus(t, j, approved.RequestID); got != "approved" {
+		t.Fatalf("approved status after code expiry alone = %q, want approved: the request has not expired", got)
+	}
+
+	// Now the request has also expired: both conditions hold, so it goes.
+	testPluginRequestAt(t, j, nil, request.RequestExpiresAtMs)
+	if got := pluginAuthorizationStatus(t, j, approved.RequestID); got != "" {
+		t.Errorf("approved status once both have expired = %q, want no row at all", got)
+	}
+}
+
+// TestCreateKeepsAConsumedCodeUntilItsOwnExpiry proves consuming a code early
+// does not shorten its retention: a consumed row is kept exactly as long as
+// an unconsumed approved one would have been, which is what lets it stay
+// identifiable for replay handling during that same window.
+func TestCreateKeepsAConsumedCodeUntilItsOwnExpiry(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	request := testPluginRequestAt(t, j, nil, 1_000)
+	decidedAt := request.RequestExpiresAtMs - 1
+	approved := approvePluginRequest(t, j, request, decidedAt)
+	if _, err := j.PluginCredentials().ExchangeCode(ctx, redeemPluginRequest(approved, decidedAt+1)); err != nil {
+		t.Fatalf("ExchangeCode: %v", err)
+	}
+	if got := pluginAuthorizationStatus(t, j, approved.RequestID); got != "consumed" {
+		t.Fatalf("status after exchange = %q, want consumed", got)
+	}
+	codeExpiry := *approved.CodeExpiresAtMs
+	if codeExpiry <= request.RequestExpiresAtMs {
+		t.Fatalf("test setup: code expiry %d must outlive request expiry %d", codeExpiry, request.RequestExpiresAtMs)
+	}
+
+	testPluginRequestAt(t, j, nil, codeExpiry-1)
+	if got := pluginAuthorizationStatus(t, j, approved.RequestID); got != "consumed" {
+		t.Fatalf("consumed status one ms before its own expiry = %q, want consumed", got)
+	}
+
+	testPluginRequestAt(t, j, nil, codeExpiry)
+	if got := pluginAuthorizationStatus(t, j, approved.RequestID); got != "" {
+		t.Errorf("consumed status at its own expiry = %q, want no row at all", got)
+	}
+}
+
+// TestCreateKeepsARevokedCodeUntilItsOwnExpiry covers the fifth status:
+// device reauthorization revokes an earlier approved code (see
+// TestPKCEHintRestorationRevokesEarlierCodeAtomically) without touching its
+// code_expires_at_ms, so a revoked row is retained on exactly the same
+// boundary an approved one would have been.
+func TestCreateKeepsARevokedCodeUntilItsOwnExpiry(t *testing.T) {
+	j := newTestJournal(t)
+	verifiedPluginAccount(t, j, "alice")
+	request := testPluginRequestAt(t, j, nil, 1_000)
+	decidedAt := request.RequestExpiresAtMs - 1
+	original := approvePluginRequest(t, j, request, decidedAt)
+
+	hint := original.DeviceID
+	reauth := testPluginRequestAt(t, j, &hint, decidedAt+1)
+	approvePluginRequest(t, j, reauth, decidedAt+2)
+	if got := pluginAuthorizationStatus(t, j, original.RequestID); got != "revoked" {
+		t.Fatalf("status after reauthorization = %q, want revoked", got)
+	}
+	codeExpiry := *original.CodeExpiresAtMs
+	if codeExpiry <= request.RequestExpiresAtMs {
+		t.Fatalf("test setup: code expiry %d must outlive request expiry %d", codeExpiry, request.RequestExpiresAtMs)
+	}
+
+	testPluginRequestAt(t, j, nil, codeExpiry-1)
+	if got := pluginAuthorizationStatus(t, j, original.RequestID); got != "revoked" {
+		t.Fatalf("revoked status one ms before its own expiry = %q, want revoked", got)
+	}
+
+	testPluginRequestAt(t, j, nil, codeExpiry)
+	if got := pluginAuthorizationStatus(t, j, original.RequestID); got != "" {
+		t.Errorf("revoked status at its own expiry = %q, want no row at all", got)
+	}
+}
+
+// TestCreateDrainsABacklogLargerThanOneCleanupBatchAcrossCalls proves the
+// per-call cleanup is bounded: a backlog of more than
+// pluginAuthorizationCleanupBatch eligible rows drains gradually across
+// several Create calls rather than costing one unbounded delete, and every
+// newly created row survives the very cleanup pass that ran just before it
+// was inserted.
+func TestCreateDrainsABacklogLargerThanOneCleanupBatchAcrossCalls(t *testing.T) {
+	j := newTestJournal(t)
+
+	const backlogSize = pluginAuthorizationCleanupBatch + 50
+	for i := 0; i < backlogSize; i++ {
+		testPluginRequestAt(t, j, nil, 1_000)
+	}
+	countRows := func() int {
+		t.Helper()
+		var n int
+		if err := j.db.QueryRow(`SELECT count(*) FROM plugin_authorizations`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if got := countRows(); got != backlogSize {
+		t.Fatalf("rows before expiry = %d, want %d", got, backlogSize)
+	}
+
+	requestExpiry := int64(1_000 + pluginRequestTTL)
+	first := testPluginRequestAt(t, j, nil, requestExpiry)
+	if got, want := countRows(), backlogSize-pluginAuthorizationCleanupBatch+1; got != want {
+		t.Fatalf("rows after first drain = %d, want %d (backlog minus one batch, plus this call's own row)", got, want)
+	}
+	if got := pluginAuthorizationStatus(t, j, first.RequestID); got != "pending" {
+		t.Fatalf("row created by the first drain = %q, want pending: it must not sweep itself", got)
+	}
+
+	testPluginRequestAt(t, j, nil, requestExpiry)
+	if got := countRows(); got != 2 {
+		t.Fatalf("rows after second drain = %d, want 2: the remaining backlog is gone, leaving only the last two calls' own rows", got)
+	}
+
+	testPluginRequestAt(t, j, nil, requestExpiry)
+	if got := countRows(); got != 3 {
+		t.Fatalf("rows once the backlog is fully drained = %d, want 3: nothing left to collect", got)
 	}
 }
 

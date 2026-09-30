@@ -334,17 +334,29 @@ cost the shared journal. A per-client-address budget (`limits.go`'s
 reverse proxy's own address is never the key) caps admitted requests at ten
 per minute, and is taken after validation and before the only write, so a
 malformed request spends no budget because it stores no row. `Create` then
-discards, in the same transaction as each insert, every pending row that has
-passed `request_expires_at_ms` -- the exact complement of the window
-`readPluginAuthorization` admits, so nothing is removed while it could still
-be decided, and a pending row carries no owner, device, code, or decision to
-lose. The pending population is therefore bounded by the last thirty minutes
-of admitted traffic rather than by process uptime. Decided rows (`approved`,
-`consumed`, `denied`, `revoked`) are owned history and are deliberately left
-alone: their lifetime belongs to a retention policy shared with every other
-expiring table here -- dead `browser_sessions`, expired `account_actions`,
-spent plugin sessions and tokens -- which no single repository should answer
-for all of them.
+discards, in the same transaction as each insert, up to
+`pluginAuthorizationCleanupBatch` (256) of the oldest rows -- of ANY status --
+matching `request_expires_at_ms <= now AND (code_expires_at_ms IS NULL OR
+code_expires_at_ms <= now)` (issue #106), ordered by `request_expires_at_ms`,
+the column `plugin_authorizations_expiry` indexes. A pending or denied row
+never has a code, so it is eligible the moment its own request window closes
+-- the exact complement of the window `readPluginAuthorization` admits, and by
+construction neither carries a user_id, device, or (for pending) a decision
+to lose. An approved, consumed, or revoked row keeps its `code_expires_at_ms`
+and is eligible only once BOTH deadlines have passed, regardless of when the
+code was itself consumed or revoked: a code issued just before request expiry
+still keeps its row for its own two-minute lifetime, and a consumed code
+stays identifiable for replay handling across that same window. Approval can
+only happen before request expiry and a code lives two minutes, so every row
+is eligible no later than 32 minutes after it was created, and this table
+needs no separate long-lived retention period of its own. The batch is bounded
+because this endpoint takes no credential, so its own caller must never be
+the one who decides how large a single cleanup transaction gets; a backlog
+past that bound drains across later calls instead. Every other expiring table
+here -- dead `browser_sessions`, expired `account_actions`, spent plugin
+sessions and tokens -- is still issue #13's daily bounded retention pass to
+answer, which is expected to reuse this same predicate for this table rather
+than run a second sweep against it.
 
 Issue #92 closes the flow with `POST /api/auth/token`, `PolicyPublic` and no
 CSRF (`internal/tradelog/web/token_api.go`): a form-encoded
