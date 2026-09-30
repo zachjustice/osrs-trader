@@ -541,70 +541,21 @@ func TestConsumeRefusesGrantWhoseAccountOrDeviceDiedAfterApproval(t *testing.T) 
 // credential holding the right to mint a brand new one, and nothing about a
 // password reset disables the Account or revokes the linked device -- so
 // consumeApprovedGrant's liveness test would still pass and the holder of
-// that device code could trade it for a fresh session after the reset. All
-// three revoking transitions are covered because the registry is what makes
-// them agree: a family reachable through one of them but not the others
-// would be a hole in exactly one lifecycle path.
+// that device code could trade it for a fresh session after the reset.
+//
+// It ranges over revocation_test.go's shared revokingTransitions table --
+// as TestEveryRevokingTransitionEndsALivePluginSession does -- because the
+// registry is what makes every transition agree: a family reachable through
+// one of them but not the others would be a hole in exactly one lifecycle
+// path, and a second hand-maintained copy of the table is how that hole
+// gets opened.
 func TestEveryRevokingTransitionEndsAnApprovedDeviceGrant(t *testing.T) {
 	ctx := context.Background()
 
-	for _, tc := range []struct {
-		name   string
-		revoke func(t *testing.T, j *Journal, nowMs int64)
-	}{
-		{
-			name: "password reset",
-			revoke: func(t *testing.T, j *Journal, nowMs int64) {
-				t.Helper()
-				actions := j.AccountActions()
-				reset := mustIssue(t, actions, NewAction{UserID: "alice", Purpose: auth.ActionResetPassword, NowMs: 1_000})
-				if _, err := actions.Redeem(ctx, auth.ActionResetPassword, string(reset.Token), nowMs,
-					RevokingEveryCredential{
-						Mutation: ReplacePasswordHash{Hash: "new"},
-						Event:    EventTypeAccountPasswordReset,
-					}); err != nil {
-					t.Fatalf("Redeem reset: %v", err)
-				}
-			},
-		},
-		{
-			name: "password change",
-			revoke: func(t *testing.T, j *Journal, nowMs int64) {
-				t.Helper()
-				if err := j.Accounts().ChangePassword(ctx, PasswordChange{
-					UserID: "alice", ExpectedHash: "old", NewHash: "new", NowMs: nowMs,
-				}); err != nil {
-					t.Fatalf("ChangePassword: %v", err)
-				}
-			},
-		},
-		{
-			name: "confirmed email change",
-			revoke: func(t *testing.T, j *Journal, nowMs int64) {
-				t.Helper()
-				actions := j.AccountActions()
-				change := mustIssue(t, actions, NewAction{UserID: "alice", Purpose: auth.ActionChangeEmail,
-					Target: verifyTarget(t, "new@example.com"), NowMs: 1_000})
-				if _, err := actions.Redeem(ctx, auth.ActionChangeEmail, string(change.Token), nowMs,
-					RevokingEveryCredential{
-						Mutation: ReplaceEmailWithTarget{},
-						Event:    EventTypeAccountEmailChanged,
-					}); err != nil {
-					t.Fatalf("Redeem email change: %v", err)
-				}
-			},
-		},
-	} {
+	for _, tc := range revokingTransitions() {
 		t.Run(tc.name, func(t *testing.T) {
 			const revokedAtMs = int64(5_000)
-			j := newTestJournal(t)
-			newTestAccount(t, j, "alice")
-			seedDevice(t, j, "alice", "device-a")
-			if _, err := j.db.Exec(
-				`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES ('alice', 'old', 1)`,
-			); err != nil {
-				t.Fatalf("seed password credential: %v", err)
-			}
+			j := newRevocableTestJournal(t)
 
 			issued := issueApprovedGrant(t, j, auth.UserID("alice"), "device-a", 1_000, 900_000)
 			tc.revoke(t, j, revokedAtMs)
@@ -638,5 +589,128 @@ func TestEveryRevokingTransitionEndsAnApprovedDeviceGrant(t *testing.T) {
 				t.Errorf("grant status after %s = %q, want %q", tc.name, status, GrantDenied)
 			}
 		})
+	}
+}
+
+// TestEveryRevokingTransitionEndsALivePluginSession is issue #96's positive
+// proof: every revoking transition revocation_test.go's shared
+// revokingTransitions table names closes an ALREADY-ESTABLISHED Plugin
+// session and its refresh digest, not only a still-pending device grant
+// (TestEveryRevokingTransitionEndsAnApprovedDeviceGrant covers that half).
+// It runs against the real, default credentialFamilyRevokers registry --
+// nothing substituted -- so a regression that dropped pluginRefreshFamily
+// from the registry, or broke its SQL, would fail here even though every
+// other family-focused test still passed.
+func TestEveryRevokingTransitionEndsALivePluginSession(t *testing.T) {
+	ctx := context.Background()
+
+	for _, tc := range revokingTransitions() {
+		t.Run(tc.name, func(t *testing.T) {
+			const revokedAtMs = int64(5_000)
+			j := newRevocableTestJournal(t)
+			if _, err := j.db.Exec(`UPDATE users SET email_verified_at_ms = 1 WHERE user_id = 'alice'`); err != nil {
+				t.Fatalf("verify email: %v", err)
+			}
+
+			issued := issueApprovedGrant(t, j, auth.UserID("alice"), "device-a", 1_000, 900_000)
+			exchanged, err := j.PluginCredentials().exchangeDeviceGrant(ctx, legacyExchangeGrant{
+				PresentedDeviceCode: string(issued.DeviceCode),
+				NowMs:               1_500,
+				SessionExpiresAtMs:  800_000,
+				RefreshExpiresAtMs:  700_000,
+				AccessExpiresAtMs:   600_000,
+			})
+			if err != nil {
+				t.Fatalf("exchange device grant: %v", err)
+			}
+			if _, err := j.PluginCredentials().Authenticate(ctx, string(exchanged.AccessToken), 2_000); err != nil {
+				t.Fatalf("Authenticate before %s = %v, want success", tc.name, err)
+			}
+
+			tc.revoke(t, j, revokedAtMs)
+
+			if _, err := j.PluginCredentials().Authenticate(ctx, string(exchanged.AccessToken), revokedAtMs+1); !errors.Is(err, ErrInvalidPluginAccessToken) {
+				t.Fatalf("Authenticate after %s = %v, want ErrInvalidPluginAccessToken", tc.name, err)
+			}
+			var sessionRevokedAtMs sql.NullInt64
+			if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_sessions WHERE session_id = ?`, exchanged.Session.ID).Scan(&sessionRevokedAtMs); err != nil {
+				t.Fatalf("read plugin session: %v", err)
+			}
+			if !sessionRevokedAtMs.Valid || sessionRevokedAtMs.Int64 != revokedAtMs {
+				t.Errorf("plugin session revoked_at_ms after %s = %v, want %d", tc.name, sessionRevokedAtMs, revokedAtMs)
+			}
+			var refreshRevokedAtMs sql.NullInt64
+			if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_refresh_tokens WHERE session_id = ?`, exchanged.Session.ID).Scan(&refreshRevokedAtMs); err != nil {
+				t.Fatalf("read plugin refresh token: %v", err)
+			}
+			if !refreshRevokedAtMs.Valid || refreshRevokedAtMs.Int64 != revokedAtMs {
+				t.Errorf("plugin refresh token revoked_at_ms after %s = %v, want %d", tc.name, refreshRevokedAtMs, revokedAtMs)
+			}
+		})
+	}
+}
+
+// TestAForcedPluginRevokerFailureRollsBackTheWholeChange is the real-SQL
+// counterpart to revocation_test.go's TestAFailingRevokerRollsBackTheWholeCredentialChange,
+// which only ever substitutes a fake in that slot. Here pluginRefreshFamily
+// itself is the one that fails -- a trigger makes its UPDATE against
+// plugin_sessions abort -- so the whole credential change, including the
+// browser session family that already ran earlier in the SAME registry
+// pass, must roll back too. Nothing may distinguish "the Plugin family
+// failed" from any other family's failure at the transaction boundary.
+func TestAForcedPluginRevokerFailureRollsBackTheWholeChange(t *testing.T) {
+	ctx := context.Background()
+	j := newTestJournal(t)
+	newTestAccount(t, j, "alice")
+	seedDevice(t, j, "alice", "device-a")
+	if _, err := j.db.Exec(
+		`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES ('alice', 'old', 1)`,
+	); err != nil {
+		t.Fatalf("seed password credential: %v", err)
+	}
+	if _, err := j.db.Exec(`UPDATE users SET email_verified_at_ms = 1 WHERE user_id = 'alice'`); err != nil {
+		t.Fatalf("verify email: %v", err)
+	}
+	const farFuture = int64(999_999_999_999)
+	browserSession := seedSession(t, j, "alice", "alice-browser", 1_000, farFuture)
+
+	issued := issueApprovedGrant(t, j, auth.UserID("alice"), "device-a", 1_000, 900_000)
+	exchanged, err := j.PluginCredentials().exchangeDeviceGrant(ctx, legacyExchangeGrant{
+		PresentedDeviceCode: string(issued.DeviceCode),
+		NowMs:               1_500,
+		SessionExpiresAtMs:  800_000,
+		RefreshExpiresAtMs:  700_000,
+		AccessExpiresAtMs:   600_000,
+	})
+	if err != nil {
+		t.Fatalf("exchange device grant: %v", err)
+	}
+
+	if _, err := j.db.Exec(`CREATE TRIGGER fail_plugin_session_revoke BEFORE UPDATE OF revoked_at_ms ON plugin_sessions
+		BEGIN SELECT RAISE(ABORT, 'injected plugin revoker failure'); END`); err != nil {
+		t.Fatalf("install failure trigger: %v", err)
+	}
+
+	actions := j.AccountActions()
+	reset := mustIssue(t, actions, NewAction{UserID: "alice", Purpose: auth.ActionResetPassword, NowMs: 1_000})
+	if _, err := actions.Redeem(ctx, auth.ActionResetPassword, string(reset.Token), 2_000,
+		RevokingEveryCredential{
+			Mutation: ReplacePasswordHash{Hash: "new"},
+			Event:    EventTypeAccountPasswordReset,
+		}); err == nil {
+		t.Fatal("Redeem with an injected Plugin revoker failure succeeded")
+	}
+
+	if got := passwordHash(t, j, "alice"); got != "old" {
+		t.Errorf("password hash = %q, want unchanged: a failed Plugin revocation committed the credential change", got)
+	}
+	if revokedAtMs := sessionRevokedAtMs(t, j, browserSession); revokedAtMs.Valid {
+		t.Errorf("browser session revoked_at_ms = %v, want null: an earlier family's revocation survived the Plugin family's failure", revokedAtMs)
+	}
+	if _, err := j.PluginCredentials().Authenticate(ctx, string(exchanged.AccessToken), 2_100); err != nil {
+		t.Fatalf("Authenticate after the rolled-back reset = %v, want success: the Plugin session must still be live", err)
+	}
+	if got := countEventsOfType(t, j, string(EventTypeAccountPasswordReset)); got != 0 {
+		t.Errorf("%d lifecycle events survived a failed Plugin revocation, want 0", got)
 	}
 }
