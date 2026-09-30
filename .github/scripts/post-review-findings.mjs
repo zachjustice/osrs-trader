@@ -28,19 +28,25 @@ function ghCapture(args) {
   }
 }
 
-// GitHub's pull-request review-comment API only accepts a `line` that falls
-// within the PR's diff context; a finding anchored to a real file/line the
-// PR doesn't actually touch (e.g. a stale doc comment a few lines from the
-// real change) gets rejected with exactly this 422 rather than posted. That
-// is a routine reviewer miss, not a bug in this script, so it should fall
+// GitHub's pull-request review-comment API only accepts an anchor that falls
+// within the PR's diff context, and it rejects the two ways a finding can
+// miss that context with two DIFFERENT field names in the same 422 shape:
+// `pull_request_review_thread.line` when the path is in the diff but the line
+// is outside every hunk (e.g. a stale doc comment a few lines from the real
+// change), and `pull_request_review_thread.path` when the PR doesn't touch
+// that file at all (e.g. a reviewer citing prose in an unmodified package).
+// Both are routine reviewer misses, not bugs in this script, so both fall
 // back to a general comment rather than aborting every other finding in the
 // batch. `gh api` on a non-2xx response writes the diagnostic
 // ("gh: Validation Failed (HTTP 422)") to stderr but the actual JSON error
-// body - the only place `pull_request_review_thread.line` appears - to
-// stdout, so both streams have to be checked here.
-export function isUnresolvableLineError(stdout, stderr) {
+// body - the only place the field name appears - to stdout, so both streams
+// have to be checked here.
+export function isUnresolvableAnchorError(stdout, stderr) {
   const combined = `${stdout}\n${stderr}`;
-  return /pull_request_review_thread\.line/.test(combined) && /could not be resolved/i.test(combined);
+  return (
+    /pull_request_review_thread\.(line|start_line|path)/.test(combined) &&
+    /could not be resolved/i.test(combined)
+  );
 }
 
 /**
@@ -100,7 +106,7 @@ function postFinding(prNumber, commitSha, finding) {
     return;
   }
 
-  if (!isUnresolvableLineError(result.stdout, result.stderr)) {
+  if (!isUnresolvableAnchorError(result.stdout, result.stderr)) {
     process.stdout.write(result.stdout);
     process.stderr.write(result.stderr);
     throw new Error(`gh api pulls/comments failed for ${finding.file}:${finding.line}`);

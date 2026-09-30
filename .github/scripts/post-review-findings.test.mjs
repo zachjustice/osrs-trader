@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildReviewedComment, isUnresolvableLineError } from "./post-review-findings.mjs";
+import { buildReviewedComment, isUnresolvableAnchorError } from "./post-review-findings.mjs";
 
 // Shape observed from a real `gh api` 422: the short diagnostic goes to
 // stderr, the JSON body carrying the actual field name goes to stdout.
 const REAL_STDERR = "gh: Validation Failed (HTTP 422)\n";
-const REAL_STDOUT = JSON.stringify({
+const LINE_STDOUT = JSON.stringify({
   message: "Validation Failed",
   errors: [
     {
@@ -20,24 +20,47 @@ const REAL_STDOUT = JSON.stringify({
   status: "422",
 });
 
-test("isUnresolvableLineError: real gh api 422 shape (stdout body + stderr diagnostic) -> true", () => {
-  assert.equal(isUnresolvableLineError(REAL_STDOUT, REAL_STDERR), true);
+test("isUnresolvableAnchorError: real gh api 422 shape (stdout body + stderr diagnostic) -> true", () => {
+  assert.equal(isUnresolvableAnchorError(LINE_STDOUT, REAL_STDERR), true);
 });
 
-test("isUnresolvableLineError: stderr diagnostic alone, no body -> false", () => {
-  assert.equal(isUnresolvableLineError("", REAL_STDERR), false);
+// The other half of the same failure: PR #114's third finding cited
+// internal/journal/revocation.go, a file that PR did not touch at all, and
+// GitHub rejected the PATH rather than the line. Recognizing only the `.line`
+// field turned that routine reviewer miss into a crashed review phase and a
+// ticket handed back to a human.
+const PATH_STDOUT = JSON.stringify({
+  message: "Validation Failed",
+  errors: [
+    {
+      resource: "PullRequestReviewComment",
+      code: "invalid",
+      field: "pull_request_review_thread.path",
+      message: "could not be resolved",
+    },
+  ],
+  documentation_url: "https://docs.github.com/rest/pulls/comments#create-a-review-comment-for-a-pull-request",
+  status: "422",
 });
 
-test("isUnresolvableLineError: unrelated gh failure -> false", () => {
-  assert.equal(isUnresolvableLineError("", "gh: command not found"), false);
+test("isUnresolvableAnchorError: a file outside the diff rejects the path, not the line -> true", () => {
+  assert.equal(isUnresolvableAnchorError(PATH_STDOUT, REAL_STDERR), true);
 });
 
-test("isUnresolvableLineError: a different validation field -> false", () => {
+test("isUnresolvableAnchorError: stderr diagnostic alone, no body -> false", () => {
+  assert.equal(isUnresolvableAnchorError("", REAL_STDERR), false);
+});
+
+test("isUnresolvableAnchorError: unrelated gh failure -> false", () => {
+  assert.equal(isUnresolvableAnchorError("", "gh: command not found"), false);
+});
+
+test("isUnresolvableAnchorError: a different validation field -> false", () => {
   const stdout = JSON.stringify({
     message: "Validation Failed",
     errors: [{ resource: "PullRequestReviewComment", field: "commit_id", message: "invalid" }],
   });
-  assert.equal(isUnresolvableLineError(stdout, "gh: Validation Failed (HTTP 422)\n"), false);
+  assert.equal(isUnresolvableAnchorError(stdout, "gh: Validation Failed (HTTP 422)\n"), false);
 });
 
 // ---------------------------------------------------------------------------

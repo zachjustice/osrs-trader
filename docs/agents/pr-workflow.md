@@ -257,9 +257,13 @@ unrecognized marker, a missing one — is fail-safe treated as needing a human.
 `selectNextFix` picks the oldest unresolved agent-fixable thread and ignores
 the rest.
 
-A finding with no file/line, or one whose file/line falls outside the PR's
-diff, can't be posted as a review comment at all — `post-review-findings.mjs`
-falls back to a plain top-level PR comment carrying the same marker. Those
+A finding with no file/line, one whose line falls outside every hunk of the
+PR's diff, or one naming a file the PR doesn't touch at all, can't be posted
+as a review comment — GitHub rejects the last two with a 422 naming
+`pull_request_review_thread.line` and `pull_request_review_thread.path`
+respectively, and `post-review-findings.mjs` treats both as a routine
+reviewer miss and falls back to a plain top-level PR comment carrying the
+same marker. Those
 never show up in `reviewThreads`, so `gh-pr-state.mjs`'s `parseGeneralFindings`
 scans the same top-level comments `gatherState` already fetches for the
 attempts marker and turns each markered one into a synthetic thread (id
