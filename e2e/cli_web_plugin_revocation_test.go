@@ -48,6 +48,24 @@ func meAsPluginE2E(t *testing.T, proc *harness.WebProcess, token string) (int, s
 	return resp.StatusCode, readAndClose(t, resp)
 }
 
+// pluginDeviceIDFromMe reads the Linked device id a Plugin caller's
+// GET /api/me reports, failing rather than returning "" so a silently
+// absent id can never make a device-identity assertion vacuous.
+func pluginDeviceIDFromMe(t *testing.T, body string) string {
+	t.Helper()
+	var me struct {
+		AuthKind string  `json:"auth_kind"`
+		DeviceID *string `json:"device_id"`
+	}
+	if err := json.Unmarshal([]byte(body), &me); err != nil {
+		t.Fatalf("decode /api/me %s: %v", body, err)
+	}
+	if me.AuthKind != "plugin" || me.DeviceID == nil || *me.DeviceID == "" {
+		t.Fatalf("/api/me = %s, want auth_kind plugin and a non-empty device_id", body)
+	}
+	return *me.DeviceID
+}
+
 type e2eDevice struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`

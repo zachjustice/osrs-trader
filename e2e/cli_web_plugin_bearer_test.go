@@ -29,27 +29,58 @@ import (
 	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
+// pluginBearerRequest names one run of the authorize -> approve -> exchange
+// chain. Every field but email has a zero value meaning "the ordinary
+// shape", so a test spells out only what it is actually varying.
+type pluginBearerRequest struct {
+	email string
+	// password signs the approving Browser in; "" is loginFixturePassword.
+	password string
+	// scope is the requested scope; "" mints the fixed default (every scope).
+	scope string
+	// deviceID is the same-Account reauthorization hint; "" links a brand
+	// new device instead of reusing an existing installation identity.
+	deviceID string
+}
+
 // pluginBearerAuthorizeQuery is tokenAuthorizeQuery (cli_web_token_test.go)
-// parameterized by scope, so a test can mint a credential deliberately
-// narrower than the fixed default.
-func pluginBearerAuthorizeQuery(redirectURI, scope string) string {
+// parameterized by scope and reauthorization hint, so a test can mint a
+// credential deliberately narrower than the fixed default, or one bound to
+// an installation identity that already exists.
+func pluginBearerAuthorizeQuery(redirectURI string, req pluginBearerRequest) string {
 	v, err := url.ParseQuery(tokenAuthorizeQuery(redirectURI))
 	if err != nil {
 		panic(err)
 	}
-	if scope != "" {
-		v.Set("scope", scope)
+	if req.scope != "" {
+		v.Set("scope", req.scope)
+	}
+	if req.deviceID != "" {
+		v.Set("requested_device_id", req.deviceID)
 	}
 	return v.Encode()
 }
 
 // issuePluginBearer drives the whole authorize -> approve -> exchange chain
-// for email and returns a real, usable Plugin access token. scope == ""
-// mints the fixed default (every scope).
+// for email at the shared fixture password, linking a new device, and
+// returns a real, usable Plugin access token. scope == "" mints the fixed
+// default (every scope).
 func issuePluginBearer(t *testing.T, proc *harness.WebProcess, email, scope string) string {
 	t.Helper()
+	return issuePluginBearerAs(t, proc, pluginBearerRequest{email: email, scope: scope})
+}
+
+// issuePluginBearerAs is issuePluginBearer with the whole request spelled
+// out, for the lifecycle tests that must re-authorize AFTER changing the
+// password, against the Linked device the revocation left standing.
+func issuePluginBearerAs(t *testing.T, proc *harness.WebProcess, req pluginBearerRequest) string {
+	t.Helper()
+	email, password := req.email, req.password
+	if password == "" {
+		password = loginFixturePassword
+	}
 	cb := startLoopbackCallback(t)
-	status, body := authorizeAt(t, proc.Client, proc.BaseURL, pluginBearerAuthorizeQuery(cb.RedirectURI, scope))
+	status, body := authorizeAt(t, proc.Client, proc.BaseURL, pluginBearerAuthorizeQuery(cb.RedirectURI, req))
 	if status != http.StatusOK {
 		t.Fatalf("GET /api/auth/authorize = %d: %s", status, body)
 	}
@@ -58,7 +89,7 @@ func issuePluginBearer(t *testing.T, proc *harness.WebProcess, email, scope stri
 		t.Fatal(err)
 	}
 	browser := followingWebClient(t)
-	resp := e2eLoginClient(t, browser, proc.BaseURL, email, loginFixturePassword)
+	resp := e2eLoginClient(t, browser, proc.BaseURL, email, password)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login = %d: %s", resp.StatusCode, readAndClose(t, resp))
 	}

@@ -541,70 +541,21 @@ func TestConsumeRefusesGrantWhoseAccountOrDeviceDiedAfterApproval(t *testing.T) 
 // credential holding the right to mint a brand new one, and nothing about a
 // password reset disables the Account or revokes the linked device -- so
 // consumeApprovedGrant's liveness test would still pass and the holder of
-// that device code could trade it for a fresh session after the reset. All
-// three revoking transitions are covered because the registry is what makes
-// them agree: a family reachable through one of them but not the others
-// would be a hole in exactly one lifecycle path.
+// that device code could trade it for a fresh session after the reset.
+//
+// It ranges over revocation_test.go's shared revokingTransitions table --
+// as TestEveryRevokingTransitionEndsALivePluginSession does -- because the
+// registry is what makes every transition agree: a family reachable through
+// one of them but not the others would be a hole in exactly one lifecycle
+// path, and a second hand-maintained copy of the table is how that hole
+// gets opened.
 func TestEveryRevokingTransitionEndsAnApprovedDeviceGrant(t *testing.T) {
 	ctx := context.Background()
 
-	for _, tc := range []struct {
-		name   string
-		revoke func(t *testing.T, j *Journal, nowMs int64)
-	}{
-		{
-			name: "password reset",
-			revoke: func(t *testing.T, j *Journal, nowMs int64) {
-				t.Helper()
-				actions := j.AccountActions()
-				reset := mustIssue(t, actions, NewAction{UserID: "alice", Purpose: auth.ActionResetPassword, NowMs: 1_000})
-				if _, err := actions.Redeem(ctx, auth.ActionResetPassword, string(reset.Token), nowMs,
-					RevokingEveryCredential{
-						Mutation: ReplacePasswordHash{Hash: "new"},
-						Event:    EventTypeAccountPasswordReset,
-					}); err != nil {
-					t.Fatalf("Redeem reset: %v", err)
-				}
-			},
-		},
-		{
-			name: "password change",
-			revoke: func(t *testing.T, j *Journal, nowMs int64) {
-				t.Helper()
-				if err := j.Accounts().ChangePassword(ctx, PasswordChange{
-					UserID: "alice", ExpectedHash: "old", NewHash: "new", NowMs: nowMs,
-				}); err != nil {
-					t.Fatalf("ChangePassword: %v", err)
-				}
-			},
-		},
-		{
-			name: "confirmed email change",
-			revoke: func(t *testing.T, j *Journal, nowMs int64) {
-				t.Helper()
-				actions := j.AccountActions()
-				change := mustIssue(t, actions, NewAction{UserID: "alice", Purpose: auth.ActionChangeEmail,
-					Target: verifyTarget(t, "new@example.com"), NowMs: 1_000})
-				if _, err := actions.Redeem(ctx, auth.ActionChangeEmail, string(change.Token), nowMs,
-					RevokingEveryCredential{
-						Mutation: ReplaceEmailWithTarget{},
-						Event:    EventTypeAccountEmailChanged,
-					}); err != nil {
-					t.Fatalf("Redeem email change: %v", err)
-				}
-			},
-		},
-	} {
+	for _, tc := range revokingTransitions() {
 		t.Run(tc.name, func(t *testing.T) {
 			const revokedAtMs = int64(5_000)
-			j := newTestJournal(t)
-			newTestAccount(t, j, "alice")
-			seedDevice(t, j, "alice", "device-a")
-			if _, err := j.db.Exec(
-				`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES ('alice', 'old', 1)`,
-			); err != nil {
-				t.Fatalf("seed password credential: %v", err)
-			}
+			j := newRevocableTestJournal(t)
 
 			issued := issueApprovedGrant(t, j, auth.UserID("alice"), "device-a", 1_000, 900_000)
 			tc.revoke(t, j, revokedAtMs)
@@ -642,10 +593,9 @@ func TestEveryRevokingTransitionEndsAnApprovedDeviceGrant(t *testing.T) {
 }
 
 // TestEveryRevokingTransitionEndsALivePluginSession is issue #96's positive
-// proof: the three lifecycle changes that already redeem through
-// RevokingEveryCredential (password reset, password change, confirmed email
-// change) close an ALREADY-ESTABLISHED Plugin session and its refresh
-// digest, not only a still-pending device grant
+// proof: every revoking transition revocation_test.go's shared
+// revokingTransitions table names closes an ALREADY-ESTABLISHED Plugin
+// session and its refresh digest, not only a still-pending device grant
 // (TestEveryRevokingTransitionEndsAnApprovedDeviceGrant covers that half).
 // It runs against the real, default credentialFamilyRevokers registry --
 // nothing substituted -- so a regression that dropped pluginRefreshFamily
@@ -654,63 +604,10 @@ func TestEveryRevokingTransitionEndsAnApprovedDeviceGrant(t *testing.T) {
 func TestEveryRevokingTransitionEndsALivePluginSession(t *testing.T) {
 	ctx := context.Background()
 
-	for _, tc := range []struct {
-		name   string
-		revoke func(t *testing.T, j *Journal, nowMs int64)
-	}{
-		{
-			name: "password reset",
-			revoke: func(t *testing.T, j *Journal, nowMs int64) {
-				t.Helper()
-				actions := j.AccountActions()
-				reset := mustIssue(t, actions, NewAction{UserID: "alice", Purpose: auth.ActionResetPassword, NowMs: 1_000})
-				if _, err := actions.Redeem(ctx, auth.ActionResetPassword, string(reset.Token), nowMs,
-					RevokingEveryCredential{
-						Mutation: ReplacePasswordHash{Hash: "new"},
-						Event:    EventTypeAccountPasswordReset,
-					}); err != nil {
-					t.Fatalf("Redeem reset: %v", err)
-				}
-			},
-		},
-		{
-			name: "password change",
-			revoke: func(t *testing.T, j *Journal, nowMs int64) {
-				t.Helper()
-				if err := j.Accounts().ChangePassword(ctx, PasswordChange{
-					UserID: "alice", ExpectedHash: "old", NewHash: "new", NowMs: nowMs,
-				}); err != nil {
-					t.Fatalf("ChangePassword: %v", err)
-				}
-			},
-		},
-		{
-			name: "confirmed email change",
-			revoke: func(t *testing.T, j *Journal, nowMs int64) {
-				t.Helper()
-				actions := j.AccountActions()
-				change := mustIssue(t, actions, NewAction{UserID: "alice", Purpose: auth.ActionChangeEmail,
-					Target: verifyTarget(t, "new@example.com"), NowMs: 1_000})
-				if _, err := actions.Redeem(ctx, auth.ActionChangeEmail, string(change.Token), nowMs,
-					RevokingEveryCredential{
-						Mutation: ReplaceEmailWithTarget{},
-						Event:    EventTypeAccountEmailChanged,
-					}); err != nil {
-					t.Fatalf("Redeem email change: %v", err)
-				}
-			},
-		},
-	} {
+	for _, tc := range revokingTransitions() {
 		t.Run(tc.name, func(t *testing.T) {
 			const revokedAtMs = int64(5_000)
-			j := newTestJournal(t)
-			newTestAccount(t, j, "alice")
-			seedDevice(t, j, "alice", "device-a")
-			if _, err := j.db.Exec(
-				`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES ('alice', 'old', 1)`,
-			); err != nil {
-				t.Fatalf("seed password credential: %v", err)
-			}
+			j := newRevocableTestJournal(t)
 			if _, err := j.db.Exec(`UPDATE users SET email_verified_at_ms = 1 WHERE user_id = 'alice'`); err != nil {
 				t.Fatalf("verify email: %v", err)
 			}

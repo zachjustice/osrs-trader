@@ -10,7 +10,10 @@ package e2e
 // minted through the actual loopback PKCE flow, against a real running `flip
 // web`, stops authenticating the instant one of the three lifecycle changes
 // that exist today -- password reset, password change, confirmed email
-// change -- commits, and stays stopped across a restart.
+// change -- commits, and stays stopped across a restart. The mail-free
+// transition additionally proves the recovery half: the installation
+// identity outlives the revocation, so a new explicit Browser authorization
+// against that same Linked device mints a working credential again.
 
 import (
 	"net/http"
@@ -26,7 +29,15 @@ const (
 )
 
 // TestWebPasswordChangeEndsALivePluginBearer covers the transition needing
-// no mail at all: PUT /api/me/password.
+// no mail at all: PUT /api/me/password. It also pins the recovery half of
+// issue #96's acceptance criterion -- "access requires a new explicit
+// Browser authorization" -- which is testable today: the Linked device row
+// deliberately survives a lifecycle revocation (issue #95's durable
+// installation identity), so a fresh authorize -> approve -> token chain
+// must mint a WORKING bearer while the revoked one stays dead. Without that
+// assertion, a lifecycle revoker that over-reached and cascaded into
+// plugin_devices would turn a revocation into a permanent installation
+// lockout with a green suite.
 func TestWebPasswordChangeEndsALivePluginBearer(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
@@ -34,9 +45,11 @@ func TestWebPasswordChangeEndsALivePluginBearer(t *testing.T) {
 	proc := w.StartWeb(t, nil)
 
 	token := issuePluginBearer(t, proc, pluginLifecycleMail, "")
-	if status, body := meAsPluginE2E(t, proc, token); status != http.StatusOK {
+	status, body := meAsPluginE2E(t, proc, token)
+	if status != http.StatusOK {
 		t.Fatalf("GET /api/me before password change = %d: %s", status, body)
 	}
+	device := pluginDeviceIDFromMe(t, body)
 
 	caller := independentWebClient(t)
 	if resp := e2eLoginClient(t, caller, proc.BaseURL, pluginLifecycleMail, loginFixturePassword); resp.StatusCode != http.StatusOK {
@@ -57,6 +70,26 @@ func TestWebPasswordChangeEndsALivePluginBearer(t *testing.T) {
 	proc = w.StartWeb(t, nil)
 	if status, body := meAsPluginE2E(t, proc, token); status != http.StatusUnauthorized {
 		t.Fatalf("GET /api/me (bearer) after restart following password change = %d, want 401: %s", status, body)
+	}
+
+	// A new explicit Browser authorization, under the replacement password
+	// and naming the SAME installation, restores Plugin access without
+	// reviving the revoked credential. The hint is what gives this teeth: a
+	// revoker that had cascaded into plugin_devices would leave the hint
+	// unresolvable and Approve would answer ErrInvalidDeviceHint, whereas an
+	// unhinted re-authorization would simply link a new device and pass.
+	fresh := issuePluginBearerAs(t, proc, pluginBearerRequest{
+		email: pluginLifecycleMail, password: replacement, deviceID: device,
+	})
+	status, body = meAsPluginE2E(t, proc, fresh)
+	if status != http.StatusOK {
+		t.Fatalf("GET /api/me (re-authorized bearer) = %d, want 200: a revocation locked the installation out: %s", status, body)
+	}
+	if got := pluginDeviceIDFromMe(t, body); got != device {
+		t.Errorf("re-authorized device_id = %s, want the surviving %s", got, device)
+	}
+	if status, body := meAsPluginE2E(t, proc, token); status != http.StatusUnauthorized {
+		t.Fatalf("GET /api/me (revoked bearer) after re-authorization = %d, want 401: %s", status, body)
 	}
 }
 

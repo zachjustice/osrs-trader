@@ -575,3 +575,94 @@ func TestRevokeAccountAccessRefusesAnUnownedSweep(t *testing.T) {
 		t.Fatalf("transaction: %v", err)
 	}
 }
+
+// -- the revoking transitions ------------------------------------------------
+
+// revokingTransition is one Account lifecycle change that redeems through
+// RevokingEveryCredential, named and applied. Every credential family must
+// be closed by ALL of them, so a family-focused test proves its contract by
+// ranging over revokingTransitions rather than restating the list: a
+// transition reachable through one path but not the others would be a hole
+// in exactly one lifecycle.
+//
+// revoke seeds whatever the transition needs beyond the Account itself
+// (an issued action, an expected password hash) and applies the change at
+// nowMs against the Account named "alice".
+type revokingTransition struct {
+	name   string
+	revoke func(t *testing.T, j *Journal, nowMs int64)
+}
+
+// newRevocableTestJournal is the Account state every revokingTransition
+// expects: "alice", one Linked device, and the password credential whose
+// hash the password-change transition presents as ExpectedHash. Seeding it
+// here rather than restating the precondition in each family's table keeps
+// the transitions runnable by construction -- a table that seeded a
+// different hash would fail inside ChangePassword rather than saying so.
+func newRevocableTestJournal(t *testing.T) *Journal {
+	t.Helper()
+	j := newTestJournal(t)
+	newTestAccount(t, j, "alice")
+	seedDevice(t, j, "alice", "device-a")
+	if _, err := j.db.Exec(
+		`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES ('alice', 'old', 1)`,
+	); err != nil {
+		t.Fatalf("seed password credential: %v", err)
+	}
+	return j
+}
+
+// revokingTransitions is every revoking transition this build has. Issues
+// #12 and #13 add deactivation, administrator disable, deletion, and
+// explicit administrative revocation; each one belongs HERE, so that every
+// family's table picks it up at once instead of one of them silently losing
+// coverage.
+//
+// Each transition expects the Journal newRevocableTestJournal returns.
+func revokingTransitions() []revokingTransition {
+	ctx := context.Background()
+	return []revokingTransition{
+		{
+			name: "password reset",
+			revoke: func(t *testing.T, j *Journal, nowMs int64) {
+				t.Helper()
+				actions := j.AccountActions()
+				reset := mustIssue(t, actions, NewAction{UserID: "alice", Purpose: auth.ActionResetPassword, NowMs: 1_000})
+				if _, err := actions.Redeem(ctx, auth.ActionResetPassword, string(reset.Token), nowMs,
+					RevokingEveryCredential{
+						Mutation: ReplacePasswordHash{Hash: "new"},
+						Event:    EventTypeAccountPasswordReset,
+					}); err != nil {
+					t.Fatalf("Redeem reset: %v", err)
+				}
+			},
+		},
+		{
+			name: "password change",
+			revoke: func(t *testing.T, j *Journal, nowMs int64) {
+				t.Helper()
+				if err := j.Accounts().ChangePassword(ctx, PasswordChange{
+					UserID: "alice", ExpectedHash: "old", NewHash: "new", NowMs: nowMs,
+				}); err != nil {
+					t.Fatalf("ChangePassword: %v", err)
+				}
+			},
+		},
+		{
+			name: "confirmed email change",
+			revoke: func(t *testing.T, j *Journal, nowMs int64) {
+				t.Helper()
+				actions := j.AccountActions()
+				change := mustIssue(t, actions, NewAction{UserID: "alice", Purpose: auth.ActionChangeEmail,
+					Target: verifyTarget(t, "new@example.com"), NowMs: 1_000})
+				if _, err := actions.Redeem(ctx, auth.ActionChangeEmail, string(change.Token), nowMs,
+					RevokingEveryCredential{
+						Mutation: ReplaceEmailWithTarget{},
+						Event:    EventTypeAccountEmailChanged,
+					}); err != nil {
+					t.Fatalf("Redeem email change: %v", err)
+				}
+			},
+		},
+	}
+}
