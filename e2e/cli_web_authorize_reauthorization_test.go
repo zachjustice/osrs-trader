@@ -17,9 +17,12 @@ package e2e
 // exempt from.
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -29,12 +32,12 @@ import (
 // seededSessionSnapshot renders the two historical plugin_sessions rows this
 // suite seeds directly (reauth-expired-session, reauth-revoked-session) via
 // SQLite's own quote() representation, so a before/after comparison catches
-// any change reauthorization makes to them -- including one that clears
-// revoked_at_ms back to NULL, which record equality alone (a fixed row
-// count) would not.
+// any change reauthorization makes to them -- including an owner or device
+// reassignment, or clearing revoked_at_ms back to NULL, which record equality
+// alone (a fixed row count) would not.
 func seededSessionSnapshot(t *testing.T, db *sql.DB) string {
 	t.Helper()
-	rows, err := db.Query(`SELECT quote(session_id) || '|' || quote(revoked_at_ms) || '|' || quote(revoke_reason) || '|' || quote(expires_at_ms)
+	rows, err := db.Query(`SELECT quote(session_id) || '|' || quote(user_id) || '|' || quote(device_id) || '|' || quote(scope) || '|' || quote(created_at_ms) || '|' || quote(last_seen_at_ms) || '|' || quote(expires_at_ms) || '|' || quote(revoked_at_ms) || '|' || quote(revoke_reason)
 		FROM plugin_sessions WHERE session_id IN ('reauth-expired-session', 'reauth-revoked-session') ORDER BY session_id`)
 	if err != nil {
 		t.Fatal(err)
@@ -57,6 +60,22 @@ func seededSessionSnapshot(t *testing.T, db *sql.DB) string {
 	return strings.Join(lines, "\n")
 }
 
+// reauthorizationAuthorizeQuery gives each half of this returning-device
+// scenario its own PKCE binding and device label. The normal bearer helper
+// intentionally uses the RFC vector; this test must prove a returned code is
+// bound to the returning installation's NEW challenge instead.
+func reauthorizationAuthorizeQuery(t *testing.T, redirectURI, deviceID, verifier, deviceName string) string {
+	t.Helper()
+	query, err := url.ParseQuery(pluginBearerAuthorizeQuery(redirectURI, pluginBearerRequest{deviceID: deviceID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte(verifier))
+	query.Set("code_challenge", base64.RawURLEncoding.EncodeToString(digest[:]))
+	query.Set("device_name", deviceName)
+	return query.Encode()
+}
+
 // reauthEvidenceTables is the Portfolio state a reauthorization must never
 // rewrite or relabel, however many devices, sessions, or codes it touches.
 var reauthEvidenceTables = []string{"ge_offers", "ge_offer_observations", "decisions", "flip_overrides"}
@@ -74,6 +93,9 @@ var reauthEvidenceTables = []string{"ge_offers", "ge_offer_observations", "decis
 func TestWebReauthorizeRevokedDeviceRestoresIdentityPreservesEvidenceAndInvalidatesOldCredentials(t *testing.T) {
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
+	const oldVerifier = "old-approved-code-verifier-0123456789-ABCDEFGHIJKLM"
+	const returningVerifier = "returning-device-verifier-0123456789-NOPQRSTUVWXYZ"
+	const returningDeviceName = "RuneLite returning e2e"
 
 	// A fresh device, linked the ordinary way.
 	oldToken := issuePluginBearer(t, proc, previewMailA, "")
@@ -98,6 +120,17 @@ func TestWebReauthorizeRevokedDeviceRestoresIdentityPreservesEvidenceAndInvalida
 	} else {
 		readAndClose(t, resp)
 	}
+	_, devicesBeforeRevocation := e2eListDevices(t, browserA, proc.BaseURL)
+	if len(devicesBeforeRevocation.Devices) != 1 {
+		t.Fatalf("devices before revocation = %+v, want exactly the original identity", devicesBeforeRevocation.Devices)
+	}
+	originalDevice := devicesBeforeRevocation.Devices[0]
+	if originalDevice.ID != deviceID {
+		t.Fatalf("device before revocation = %+v, want id %s", originalDevice, deviceID)
+	}
+	if originalDevice.Name == returningDeviceName {
+		t.Fatal("returning request must carry a distinct device name")
+	}
 	if resp := e2ePutJSON(t, browserA, proc.BaseURL, "/api/overrides/reauth-offer", []byte(`{"override":"force_flip"}`)); resp.StatusCode != http.StatusOK {
 		t.Fatalf("seed override = %d: %s", resp.StatusCode, readAndClose(t, resp))
 	} else {
@@ -116,16 +149,46 @@ func TestWebReauthorizeRevokedDeviceRestoresIdentityPreservesEvidenceAndInvalida
 		t.Fatalf("seed decision: %v", err)
 	}
 
+	// Keep an approved, unexchanged code from before revocation. It has its
+	// own verifier/challenge, so the returning approval must explicitly close
+	// it rather than accidentally proving only a reused PKCE binding works.
+	oldCallback := startLoopbackCallback(t)
+	status, body = authorizeAt(t, proc.Client, proc.BaseURL,
+		reauthorizationAuthorizeQuery(t, oldCallback.RedirectURI, deviceID, oldVerifier, originalDevice.Name))
+	if status != http.StatusOK {
+		t.Fatalf("GET /api/auth/authorize for old code = %d: %s", status, body)
+	}
+	var oldCreated authorizeSuccessBody
+	if err := json.Unmarshal([]byte(body), &oldCreated); err != nil {
+		t.Fatal(err)
+	}
+	resp := e2ePostJSON(t, browserA, proc.BaseURL, "/api/auth/authorize/approve", decisionBody(oldCreated.RequestID))
+	captured := readAndClose(t, resp)
+	if resp.StatusCode != http.StatusOK || captured != "captured" {
+		t.Fatalf("old-code approval did not land on the loopback listener: %d %q", resp.StatusCode, captured)
+	}
+	oldCode := oldCallback.await(t).Get("code")
+	if oldCode == "" {
+		t.Fatal("old callback carried no code")
+	}
+
 	// Historical session churn accumulated by this installation before it
 	// was ever revoked: one that expired on its own, one already revoked.
 	const dummyScope = "recommendations:read trades:read offers:write decisions:write"
 	if _, err := db.Exec(`INSERT INTO plugin_sessions (session_id, user_id, device_id, scope, created_at_ms, expires_at_ms, revoked_at_ms, revoke_reason)
-		VALUES ('reauth-expired-session', ?, ?, ?, 1, 2, NULL, NULL)`, previewOwnerA, deviceID, dummyScope); err != nil {
+		VALUES ('reauth-expired-session', ?, ?, ?, 0, 0, NULL, NULL)`, previewOwnerA, deviceID, dummyScope); err != nil {
 		t.Fatalf("seed expired session: %v", err)
 	}
 	if _, err := db.Exec(`INSERT INTO plugin_sessions (session_id, user_id, device_id, scope, created_at_ms, expires_at_ms, revoked_at_ms, revoke_reason)
 		VALUES ('reauth-revoked-session', ?, ?, ?, 1, 999999999999, 5, 'test_seed')`, previewOwnerA, deviceID, dummyScope); err != nil {
 		t.Fatalf("seed revoked session: %v", err)
+	}
+	var expiredBeforeRevocation int
+	if err := db.QueryRow(`SELECT expires_at_ms <= 0 FROM plugin_sessions WHERE session_id = 'reauth-expired-session'`).Scan(&expiredBeforeRevocation); err != nil {
+		t.Fatal(err)
+	}
+	if expiredBeforeRevocation != 1 {
+		t.Fatalf("seeded historical session is not expired at FLIP_NOW=0")
 	}
 
 	before := harness.PersonalRowSnapshot(t, db, reauthEvidenceTables)
@@ -145,11 +208,17 @@ func TestWebReauthorizeRevokedDeviceRestoresIdentityPreservesEvidenceAndInvalida
 	// itself does to them, not the device revoke it followed.
 	historicalBefore := seededSessionSnapshot(t, db)
 
+	// Make the returning request observably newer than the original device.
+	// The Browser session stays live, while the process's clock makes an
+	// accidental device-row replacement detectable through created_at_ms.
+	proc.Stop()
+	proc = w.StartWeb(t, map[string]string{"FLIP_NOW": "1"})
+
 	// A new loopback authorization naming the remembered device id as an
 	// untrusted hint -- the Plugin has no way to know whether the server
 	// still trusts it.
 	cb := startLoopbackCallback(t)
-	query := pluginBearerAuthorizeQuery(cb.RedirectURI, pluginBearerRequest{deviceID: deviceID})
+	query := reauthorizationAuthorizeQuery(t, cb.RedirectURI, deviceID, returningVerifier, returningDeviceName)
 	status, body = authorizeAt(t, proc.Client, proc.BaseURL, query)
 	if status != http.StatusOK {
 		t.Fatalf("GET /api/auth/authorize = %d: %s", status, body)
@@ -179,8 +248,8 @@ func TestWebReauthorizeRevokedDeviceRestoresIdentityPreservesEvidenceAndInvalida
 	// Explicit approval: preserves the device UUID and clears its revoked
 	// marker, then redirects to the NEW challenge/redirect's loopback
 	// listener.
-	resp := e2ePostJSON(t, browserA, proc.BaseURL, "/api/auth/authorize/approve", decisionBody(created.RequestID))
-	captured := readAndClose(t, resp)
+	resp = e2ePostJSON(t, browserA, proc.BaseURL, "/api/auth/authorize/approve", decisionBody(created.RequestID))
+	captured = readAndClose(t, resp)
 	if resp.StatusCode != http.StatusOK || captured != "captured" {
 		t.Fatalf("approval did not land on the loopback listener: %d %q", resp.StatusCode, captured)
 	}
@@ -194,13 +263,20 @@ func TestWebReauthorizeRevokedDeviceRestoresIdentityPreservesEvidenceAndInvalida
 	if len(devicesAfterApproval.Devices) != 1 {
 		t.Fatalf("devices after reauthorization = %+v, want exactly the one restored identity", devicesAfterApproval.Devices)
 	}
-	if got := devicesAfterApproval.Devices[0]; got.ID != deviceID || got.RevokedAtMs != nil {
-		t.Fatalf("restored device = %+v, want id %s and no revoked marker", got, deviceID)
+	if got := devicesAfterApproval.Devices[0]; got.ID != deviceID || got.RevokedAtMs != nil || got.Name != originalDevice.Name || got.CreatedAtMs != originalDevice.CreatedAtMs {
+		t.Fatalf("restored device = %+v, want original id/name/creation (%s/%q/%d) and no revoked marker", got, deviceID, originalDevice.Name, originalDevice.CreatedAtMs)
 	}
 
-	// Exchange: exactly one new usable 12-hour session.
+	// The pre-revocation code is now invalid even with its original verifier
+	// and callback. This goes through the HTTPS token endpoint, not a direct
+	// database assertion, so it proves the old grant can never be redeemed.
 	plugin := independentWebClient(t)
-	status, tokenBody, _ := exchangeToken(t, plugin, proc.BaseURL, tokenForm(newCode, cb.RedirectURI, tokenTestVerifier))
+	status, body, _ = exchangeToken(t, plugin, proc.BaseURL, tokenForm(oldCode, oldCallback.RedirectURI, oldVerifier))
+	assertInvalidGrant(t, status, body)
+
+	// Exchange: exactly one new usable 12-hour session, with the returning
+	// request's distinct verifier and its own loopback redirect.
+	status, tokenBody, _ := exchangeToken(t, plugin, proc.BaseURL, tokenForm(newCode, cb.RedirectURI, returningVerifier))
 	if status != http.StatusOK {
 		t.Fatalf("exchange = %d: %s", status, tokenBody)
 	}
@@ -266,7 +342,7 @@ func TestWebReauthorizeRevokedDeviceRestoresIdentityPreservesEvidenceAndInvalida
 		WHERE event_type = 'plugin.token_exchange' AND request_id = ?`, created.RequestID).Scan(&exchangeMetadata); err != nil {
 		t.Fatal(err)
 	}
-	for _, forbidden := range []string{newCode, issued.AccessToken, tokenTestVerifier, tokenTestState, cb.RedirectURI, "RuneLite e2e"} {
+	for _, forbidden := range []string{oldCode, newCode, issued.AccessToken, oldVerifier, returningVerifier, tokenTestState, oldCallback.RedirectURI, cb.RedirectURI, originalDevice.Name, returningDeviceName} {
 		if strings.Contains(decisionMetadata, forbidden) {
 			t.Errorf("decision audit metadata carries %q: %s", forbidden, decisionMetadata)
 		}
@@ -274,7 +350,7 @@ func TestWebReauthorizeRevokedDeviceRestoresIdentityPreservesEvidenceAndInvalida
 			t.Errorf("exchange audit metadata carries %q: %s", forbidden, exchangeMetadata)
 		}
 	}
-	assertJournalHasNoPlaintext(t, db, newCode, issued.AccessToken, tokenTestVerifier)
+	assertJournalHasNoPlaintext(t, db, oldCode, newCode, issued.AccessToken, oldVerifier, returningVerifier)
 }
 
 // TestWebReauthorizeForeignOrRandomHintNeverTouchesAnotherAccountsRevokedDevice
