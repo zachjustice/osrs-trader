@@ -23,11 +23,30 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
+
+// deviceIDSet is the caller's Linked-device roster as a sorted id list, so an
+// assertion can name the exact rows that must survive an authorization rather
+// than only their count -- a replacement device row would keep the count.
+func deviceIDSet(devices e2eDevicesResponse) []string {
+	ids := make([]string, 0, len(devices.Devices))
+	for _, d := range devices.Devices {
+		ids = append(ids, d.ID)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func sortedPair(ids []string) []string {
+	out := slices.Clone(ids)
+	slices.Sort(out)
+	return out
+}
 
 // seededSessionSnapshot renders the two historical plugin_sessions rows this
 // suite seeds directly (reauth-expired-session, reauth-revoked-session) via
@@ -433,6 +452,20 @@ func TestWebReauthorizeForeignOrRandomHintNeverTouchesAnotherAccountsRevokedDevi
 // same Account-wide active-session cap (browser + plugin sessions + approved,
 // unexchanged codes) every other session creation obeys, with no partial
 // state left behind by a refusal.
+//
+// The ticket calls that cap "the 20-device cap", which is loose phrasing for
+// the ONE cap the contract actually fixes: "Limit session lists by a maximum
+// 20 active browser/plugin families per account" (plans/userlogin/contracts/
+// api.md step 03, enforced as journal.MaxActiveSessionsPerAccount). There is
+// deliberately no Linked-device limit anywhere in the contract or the schema,
+// and this ticket does not introduce one -- a Linked device is durable
+// installation identity, not a revocable access period, and revoked device
+// rows are retained on purpose (internal/journal/plugin_devices.go), so a
+// roster count is not a capacity budget at all. "Reuse does not consume the
+// cap" therefore has exactly two observable meanings, and both are asserted
+// below: reuse never appends a device row to the roster, and reuse spends
+// only the one family slot its own new session occupies -- which is why
+// closing device1's own session is what frees room for its replacement.
 func TestWebReauthorizeOmittedHintCreatesDistinctDeviceAndReuseObeysSessionCap(t *testing.T) {
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
@@ -461,8 +494,9 @@ func TestWebReauthorizeOmittedHintCreatesDistinctDeviceAndReuseObeysSessionCap(t
 		readAndClose(t, resp)
 	}
 	_, devices := e2eListDevices(t, clientA, proc.BaseURL)
-	if len(devices.Devices) != 2 {
-		t.Fatalf("devices after two hintless authorizations = %+v, want exactly two distinct devices", devices.Devices)
+	roster := deviceIDSet(devices)
+	if want := []string{device1, device2}; !slices.Equal(roster, sortedPair(want)) {
+		t.Fatalf("devices after two hintless authorizations = %v, want exactly the two distinct devices %v", roster, sortedPair(want))
 	}
 
 	// Fill the Account's active-session budget with churn tied to device2,
@@ -531,8 +565,8 @@ func TestWebReauthorizeOmittedHintCreatesDistinctDeviceAndReuseObeysSessionCap(t
 		t.Fatalf("device1's original bearer after a REFUSED reauthorization = %d, want still 200 (no partial commit): %s", status, body)
 	}
 	_, devicesAfterRefusal := e2eListDevices(t, clientA, proc.BaseURL)
-	if len(devicesAfterRefusal.Devices) != 2 {
-		t.Errorf("devices after refused reauthorization = %+v, want still exactly two", devicesAfterRefusal.Devices)
+	if got := deviceIDSet(devicesAfterRefusal); !slices.Equal(got, roster) {
+		t.Errorf("device roster after refused reauthorization = %v, want the unchanged %v", got, roster)
 	}
 
 	// Free two dummy slots (to the cap) and retry the SAME hint reuse:
@@ -582,8 +616,8 @@ func TestWebReauthorizeOmittedHintCreatesDistinctDeviceAndReuseObeysSessionCap(t
 		t.Fatalf("device1's original bearer after a SUCCESSFUL reauthorization = %d, want 401: %s", status, body)
 	}
 	_, devicesAfterSuccess := e2eListDevices(t, clientA, proc.BaseURL)
-	if len(devicesAfterSuccess.Devices) != 2 {
-		t.Errorf("devices after successful reauthorization = %+v, want still exactly two: reuse must never consume the cap by growing the roster", devicesAfterSuccess.Devices)
+	if got := deviceIDSet(devicesAfterSuccess); !slices.Equal(got, roster) {
+		t.Errorf("device roster after successful reauthorization = %v, want the unchanged %v: reuse must never consume the cap by growing the roster, nor swap in a replacement row", got, roster)
 	}
 }
 
