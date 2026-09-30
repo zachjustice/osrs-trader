@@ -29,6 +29,11 @@ and reports an outcome per finding.
 - **Do not commit or push if verification does not pass green.** A fix that
   isn't verified isn't a fix — report the failure instead of leaving a broken
   or unverified state.
+- This is a single, non-interactive run: this reply is your only turn, and
+  nothing you start in the background is ever checked on afterward. Run
+  verification in the foreground and wait for it inline, however long it
+  takes. Never end your reply saying you'll wait for a background task or a
+  notification — none arrives, and the run ends exactly where you stopped.
 
 ## Reporting your outcome
 

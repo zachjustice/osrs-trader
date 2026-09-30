@@ -36,6 +36,11 @@ same.
 - **Commit only what verifies green.** A round that cannot get green commits
   nothing and reports every finding it attempted as `failed`. Do not push; the
   driver pushes.
+- This is a single, non-interactive run: this reply is your only turn, and
+  nothing you start in the background is ever checked on afterward. Run
+  verification in the foreground and wait for it inline, however long it
+  takes. Never end your reply saying you'll wait for a background task or a
+  notification — none arrives, and the run ends exactly where you stopped.
 
 ## Reporting your outcomes
 

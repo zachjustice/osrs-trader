@@ -664,6 +664,15 @@ end: \`go vet ./...\`, \`go build -o bin/flip ./cmd/flip\`,
 with \`cd web && npm ci && npm run build\` so the page-shell e2e tests can
 find web/dist beside that binary.
 
+This is a single, non-interactive run: this reply is your only turn, nothing
+you start in the background is ever checked on afterward, and no notification
+of any kind reaches you once you stop. Run every command you need the result
+of in the foreground and wait for it inline, however long it takes -- the
+build, the suites, all of it. Never end a reply saying you'll wait for a
+background task, a CI run, or a notification to arrive; there is no later
+turn for that to land in, and a ticket left that way is indistinguishable
+from one you abandoned.
+
 Commit to the current branch. Do NOT push and do NOT open a pull request; the
 driver does that, and then has an agent review the PR.
 
