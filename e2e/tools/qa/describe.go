@@ -42,8 +42,18 @@ func (s *session) describe(w io.Writer) {
 		{"state", s.Plugin.State},
 		{"callback", s.Plugin.RedirectURI},
 	})
-	fmt.Fprintf(w, "\n     Nothing listens on that callback: approving an authorization, and\n")
-	fmt.Fprintf(w, "     exchanging the verifier for a token, are still unimplemented.\n")
+	fmt.Fprintf(w, "\n     Approving sends the browser to that callback, where nothing is\n")
+	fmt.Fprintf(w, "     listening: the page fails to load and the code sits in the URL bar.\n")
+	fmt.Fprintf(w, "  3. Copy the code from that URL, after checking it echoes the state\n")
+	fmt.Fprintf(w, "     above, and finish the exchange by hand:\n\n")
+	fmt.Fprintf(w, "     curl --cacert %s \\\n", s.CertFile)
+	fmt.Fprintf(w, "       -d grant_type=authorization_code -d client_id=%s \\\n", pluginClientID)
+	fmt.Fprintf(w, "       --data-urlencode code=<code from the URL> \\\n")
+	fmt.Fprintf(w, "       --data-urlencode redirect_uri=%s \\\n", s.Plugin.RedirectURI)
+	fmt.Fprintf(w, "       --data-urlencode code_verifier=%s \\\n", s.Plugin.Verifier)
+	fmt.Fprintf(w, "       %s\n\n", s.BaseURL+"/api/auth/token")
+	fmt.Fprintf(w, "     The 12-hour credential it returns authenticates a Plugin request:\n")
+	fmt.Fprintf(w, "     curl --cacert %s -H 'Authorization: Bearer <token>' %s\n", s.CertFile, s.BaseURL+"/api/me")
 
 	fmt.Fprintf(w, "\nKnow before you start\n\n")
 	fmt.Fprintf(w, "  * The verification return context lives in the SAME browser profile that\n")

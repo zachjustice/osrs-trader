@@ -10,8 +10,8 @@ package main
 // strictly for this launcher as for the Plugin
 // (internal/tradelog/web/authorize_api.go). The verifier is printed alongside
 // the URL rather than embedded in it: it is the half that must never leave
-// the client, and once issue #6's token endpoint lands it is what a QA
-// operator needs to finish the exchange by hand.
+// the client, and it is what a QA operator needs to finish the exchange by
+// hand against issue #92's token endpoint.
 
 import (
 	"crypto/rand"
@@ -41,9 +41,11 @@ const (
 // pluginRequest is one authorization request's client-side state.
 type pluginRequest struct {
 	// RedirectURI is the numeric loopback callback the Plugin would listen
-	// on. Nothing listens there during a QA run: the approval half of the
-	// flow (issue #91) does not exist yet, so no code is ever delivered to
-	// it, and the port is reserved only so the URI is one the server accepts.
+	// on. Nothing listens there during a QA run -- the Plugin side of the
+	// flow (issue #99) is unbuilt -- so approving leaves the code in the
+	// browser's URL bar for the operator to exchange by hand. The port is
+	// reserved so the URI is one the server accepts, and so the failed
+	// navigation is a connection refusal rather than a foreign service.
 	RedirectURI string
 	// Verifier is the PKCE secret. It stays in this process and in the
 	// launcher's own output; only Challenge travels.
