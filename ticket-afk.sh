@@ -334,6 +334,24 @@ inflight_tickets() {
            | .headRefName | ltrimstr("ticket/")] | .[]'
 }
 
+# `gh issue list --label` can lag a label edit. A direct issue read is the
+# current disposition for both frontier selection and the open-PR guard.
+TICKET_READY_NOW=0
+TICKET_HUMAN_NOW=0
+ticket_labels_now() {
+  local num="$1" labels
+  if ! labels="$(gh_retry issue view "$num" --repo "$REPO" --json labels \
+      --jq '[.labels[].name] | join(",")')"; then
+    echo "Error: could not read #$num's current labels." >&2
+    exit 1
+  fi
+  TICKET_READY_NOW=0
+  TICKET_HUMAN_NOW=0
+  [[ ",$labels," == *",ready-for-agent,"* ]] && TICKET_READY_NOW=1
+  [[ ",$labels," == *",ready-for-human,"* ]] && TICKET_HUMAN_NOW=1
+  return 0
+}
+
 # Sets OPEN_BLOCKERS; returns non-zero if GitHub could not be reached. Never
 # called in a command substitution: an `exit 1` in there would exit only the
 # subshell and its empty output would read as "blocked", turning an outage into
@@ -376,6 +394,10 @@ next_ticket() {
     # A dry run claims nothing, so without this a multi-iteration preview would
     # print the same ticket every time instead of the sequence.
     if [[ $DRY_RUN -eq 1 && "$DRY_SEEN" == *" $n "* ]]; then continue; fi
+    ticket_labels_now "$n"
+    # The list search may still contain an issue just handed back in this
+    # process. Never reselect it solely because that index has not caught up.
+    if [[ $TICKET_READY_NOW -eq 0 || $TICKET_HUMAN_NOW -eq 1 ]]; then continue; fi
     if ! open_blockers "$n"; then
       exit 1
     fi
@@ -637,19 +659,26 @@ Implement ONLY this ticket. Its acceptance criteria are the definition of done,
 including any that ask for new e2e coverage. Use TDD at pre-agreed seams. Run
 typechecking and individual test files as you go, and the full suite once at the
 end: \`go vet ./...\`, \`go build -o bin/flip ./cmd/flip\`,
-\`go test ./internal/... ./cmd/...\`, and the e2e suite in e2e/.
+\`go test ./internal/... ./cmd/...\`, and
+\`cd e2e && FLIP_BIN=$WT/bin/flip go test ./...\`. Build the frontend first
+with \`cd web && npm ci && npm run build\` so the page-shell e2e tests can
+find web/dist beside that binary.
 
 Commit to the current branch. Do NOT push and do NOT open a pull request; the
 driver does that, and then has an agent review the PR.
 
-If the ticket is already done, or you are blocked and cannot safely unblock
-yourself, say why and then end your reply with the stop sentinel -- the tag
-<promise>STOP</promise>, alone on the final line, with nothing else on it.
+End your reply with \`OUTCOME: complete\` on its own line when you have committed
+the implementation. If you cannot safely finish, end with \`OUTCOME: blocked\`
+and then \`BLOCKER: <specific reason>\` on the final line. A partial commit does
+not make a blocked ticket complete. If the ticket needs no changes because it is
+already satisfied on the base branch, report that as a blocker with the reason.
+Do not use the old STOP tag.
 EOF
 }
 
 run_implement() {
-  local num="$1" wt="$2" title="$3" model="$4" effort="$5" status
+  local num="$1" wt="$2" title="$3" model="$4" effort="$5" status decision
+  local has_commits=false clean=true
   local prompt_file="$RUNNER_TEMP/implement-prompt.md"
   local out_file="$RUNNER_TEMP/implement-out.txt"
 
@@ -661,25 +690,21 @@ run_implement() {
   status=$?
   if [[ $status -eq $EXIT_USAGE_LIMIT ]]; then return "$EXIT_USAGE_LIMIT"; fi
 
-  # Anchored to a line of its own. `codex exec` echoes the prompt it was given
-  # into its transcript, and run_one copies that transcript here, so an
-  # unanchored match let the instruction that DESCRIBES the sentinel trigger it.
-  # The prompt only ever mentions the tag mid-sentence; the agent is asked to
-  # emit it alone on the last line.
-  if grep -qE '^[[:space:]]*<promise>STOP</promise>[[:space:]]*$' "$out_file" 2>/dev/null; then
-    PHASE_FAILURE="agent stopped and asked for a human"
+  [[ -n "$(git -C "$wt" log --oneline "origin/$BASE_BRANCH..HEAD")" ]] && has_commits=true
+  [[ -n "$(git -C "$wt" status --porcelain)" ]] && clean=false
+  # A report cannot establish completion by itself. Decide from the process
+  # result and git state; an explicit blocker still stops partial work. This
+  # also handles the old agent's unexplained STOP after a clean commit.
+  if ! decision="$(node "$SCRIPTS_DIR/implement-outcome.mjs" \
+      "$out_file" "$status" "$has_commits" "$clean")"; then
+    PHASE_FAILURE="could not classify implement outcome"
     return 1
   fi
-  if [[ $status -ne 0 ]]; then
-    PHASE_FAILURE="implement agent exited non-zero ($status)"
+  if [[ "$(jq -r '.action' <<< "$decision")" == "hand-back" ]]; then
+    PHASE_FAILURE="$(jq -r '.reason' <<< "$decision")"
     return 1
   fi
-  # An implement run that produced nothing is a real failure, not a
-  # verification result: it is the one hand-back the deleted gate leaves behind.
-  if [[ -z "$(git -C "$wt" log --oneline "origin/$BASE_BRANCH..HEAD")" ]]; then
-    PHASE_FAILURE="agent made no commits"
-    return 1
-  fi
+  log_say "  $(jq -r '.reason' <<< "$decision")"
   return 0
 }
 
@@ -903,8 +928,9 @@ PR CI is red on PR #$pr in $REPO (branch \`ticket/$num\`, base
 The failing job's log tail is below. Reproduce the failure locally, fix the
 cause, and verify with the same commands \`.github/workflows/pr-ci.yml\` runs:
 \`gofmt -l .\`, \`go vet ./...\`, \`go build -o bin/flip ./cmd/flip\`,
-\`go test ./internal/... ./cmd/...\`, and the e2e suite in e2e/ (the frontend
-must be built first: \`cd web && npm ci && npm run build\`).
+\`go test ./internal/... ./cmd/...\`, and
+\`cd e2e && FLIP_BIN=$wt/bin/flip go test ./...\` (the frontend must be built
+first: \`cd web && npm ci && npm run build\`).
 
 Fix the failure, not the test that exposed it, unless the test is itself wrong
 -- and say which you concluded and why. Commit only what verifies green, and do
@@ -1153,6 +1179,10 @@ for ((i = 1; i <= ITERATIONS; i++)); do
     foreign=""
     while read -r n; do
       [[ -z "$n" ]] && continue
+      ticket_labels_now "$n"
+      # A handed-back PR is intentionally left open and draft for inspection;
+      # it must not prevent the driver from working unrelated tickets.
+      if [[ $TICKET_HUMAN_NOW -eq 1 ]]; then continue; fi
       printf '%s\n' "$resumable" | grep -qx -- "$n" || foreign="$foreign #$n"
     done <<< "$inflight"
     if [[ -n "$foreign" ]]; then

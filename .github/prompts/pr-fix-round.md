@@ -27,8 +27,12 @@ same.
 - Run this repo's verification for whatever you touched, per `CONTRIBUTING.md`
   and `.github/workflows/pr-ci.yml`: at minimum `gofmt -l .`, `go vet ./...`,
   `go build -o bin/flip ./cmd/flip`, `go test ./internal/... ./cmd/...`, and (if
-  the change could plausibly affect it) the e2e suite in `e2e/`. If a finding is
-  in `web/`, run `npm run lint` and `npm run build` there.
+  the change could plausibly affect it) the e2e suite in `e2e/`. For e2e, build
+  the frontend with `cd web && npm ci && npm run build`, then run
+  `cd e2e && FLIP_BIN="$PWD/../bin/flip" go test ./...` from the repository root.
+  The absolute `FLIP_BIN` is required for page-shell tests: an unset variable
+  builds a temporary binary away from `web/dist`. If a finding is in `web/`,
+  run `npm run lint` and `npm run build` there.
 - **Commit only what verifies green.** A round that cannot get green commits
   nothing and reports every finding it attempted as `failed`. Do not push; the
   driver pushes.

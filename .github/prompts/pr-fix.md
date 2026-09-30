@@ -22,8 +22,10 @@ and reports an outcome per finding.
   `CONTRIBUTING.md` and `.github/workflows/pr-ci.yml`: at minimum
   `gofmt -l .`, `go vet ./...`, `go build -o bin/flip ./cmd/flip`,
   `go test ./internal/... ./cmd/...`, and (if the change could plausibly
-  affect it) the e2e suite in `e2e/`. If the finding is in `web/`, run
-  `npm run lint` and `npm run build` there instead.
+  affect it) the e2e suite with
+  `cd e2e && FLIP_BIN="$PWD/../bin/flip" go test ./...` after building the
+  frontend in `web/`. The absolute binary path lets the page-shell tests find
+  `web/dist`. If the finding is in `web/`, also run `npm run lint` there.
 - **Do not commit or push if verification does not pass green.** A fix that
   isn't verified isn't a fix — report the failure instead of leaving a broken
   or unverified state.
@@ -61,4 +63,3 @@ is parsed; write it for a human reader.
 ---
 
 ## The finding
-

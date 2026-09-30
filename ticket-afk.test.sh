@@ -61,8 +61,10 @@ case "$joined" in
   *"api graphql"*)
     printf '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}' ;;
   *"pr merge"*)                      ;;
+  *"pr create"*)                     touch "$STATE/pr-created" ;;
   *"pr list"*"--head ticket/87"*)
-    if [[ ! -f "$STATE/committed" ]]; then
+    if [[ ! -f "$STATE/committed" ]] \
+        || { [[ -f "$STATE/stop-scenario" ]] && [[ ! -f "$STATE/pr-created" ]]; }; then
       printf '[]'
     elif [[ -f "$STATE/merge-scenario" ]]; then
       # Open at the pushed head, so derive-phase walks review -> merge.
@@ -79,9 +81,17 @@ case "$joined" in
   *"api user"*)                      printf 'stub-login' ;;
   *"issue list"*)                     printf '87\n' ;;
   *"api repos/"*"/issues/87"*)        printf '0' ;;
+  *"issue view 99"*"--json labels"*)  printf 'ready-for-agent' ;;
+  *"issue view "*"--json labels"*)
+    if [[ -f "$STATE/human" ]]; then
+      printf 'ready-for-human'
+    else
+      printf 'ready-for-agent'
+    fi ;;
   *"issue view 87"*"--json body"*)    printf 'Body.\n\n## Model and effort\n\n**Sonnet 5, high effort.**\n' ;;
   *"issue view 87"*"--json title"*)   printf 'A stub ticket' ;;
   *"issue edit 87"*"--add-assignee"*) ;;
+  *"issue edit 87"*"--add-label ready-for-human"*) touch "$STATE/human" ;;
   *)                                  ;;
 esac
 exit 0
@@ -99,6 +109,16 @@ count_file="\$STATE/$engine-count"
 count=\$(( \$(cat "\$count_file" 2>/dev/null || echo 0) + 1 ))
 printf '%s' "\$count" > "\$count_file"
 printf '%s\\n' "$engine invocation \$count" >> "\$STATE/order"
+if [[ "\${AGENT_REPLY_MODE:-}" == "stop" && "$engine" == "claude" ]]; then
+  git commit --quiet --allow-empty -m "stub implement" && touch "\$STATE/committed"
+  printf 'Committed cleanly.\\n\\nImplemented the ticket.\\n\\n<promise>STOP</promise>\\n'
+  exit 0
+fi
+if [[ "\${AGENT_REPLY_MODE:-}" == "blocked" && "$engine" == "claude" ]]; then
+  git commit --quiet --allow-empty -m "stub partial work" && touch "\$STATE/committed"
+  printf 'Partial implementation committed.\\n\\nOUTCOME: blocked\\nBLOCKER: Needs an operator decision.\\n'
+  exit 0
+fi
 if [[ \$count -le 1 ]]; then
   echo "You've hit your usage limit."
   exit 1
@@ -214,6 +234,7 @@ printf '\n--- scenario 3: the inflight guard vs. resuming a killed run ---\n'
 # run would, so this re-enters on that.
 # ---------------------------------------------------------------------------
 : > "$RECORD"
+rm -f "$STATE/human" # simulate a person re-queuing the handed-back ticket
 printf '87\n' > "$STATE/inflight"
 LIMIT_RETRY_INTERVAL=2 PHASE_CAP=8 \
   "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
@@ -240,11 +261,72 @@ check "the refusal names the ticket"                          in_out "#99"
 check "refusing to start is not a failure"  test "$FOREIGN_STATUS" -eq 0
 check "it stopped before claiming anything" not_in_rec "--add-assignee @me"
 
+printf '\n--- scenario 4: an unexplained STOP after a clean commit ---\n'
+git -C "$REPO_DIR" worktree remove --force "$WORK/wt2/osrs-ticket-87" >/dev/null 2>&1 || true
+git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
+git -C "$REPO_DIR" push --quiet origin --delete ticket/87 >/dev/null 2>&1 || true
+rm -rf "$STATE"; mkdir -p "$STATE"
+touch "$STATE/stop-scenario"
+: > "$RECORD"
+WT_PATH="$WORK/wt4/osrs-ticket-87"
+export WT_PATH
+AGENT_REPLY_MODE=stop PHASE_CAP=8 \
+  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  --worktree-dir "$WORK/wt4" > "$WORK/stop-out.txt" 2>&1
+STOP_STATUS=$?
+
+OUT="$WORK/stop-out.txt"
+check "the unexplained STOP does not hand the ticket back" test "$STOP_STATUS" -eq 0
+check "the contradictory tag is explained in the log" in_out "ignored an unexplained STOP tag"
+check "a PR is opened for the committed work" in_rec "pr create"
+check "the ticket is not labelled for a human" not_in_rec "--add-label ready-for-human"
+
+printf '\n--- scenario 5: a real blocker after a partial commit ---\n'
+git -C "$REPO_DIR" worktree remove --force "$WORK/wt4/osrs-ticket-87" >/dev/null 2>&1 || true
+git -C "$REPO_DIR" branch -D ticket/87 >/dev/null 2>&1 || true
+git -C "$REPO_DIR" push --quiet origin --delete ticket/87 >/dev/null 2>&1 || true
+rm -rf "$STATE"; mkdir -p "$STATE"
+: > "$RECORD"
+WT_PATH="$WORK/wt5/osrs-ticket-87"
+export WT_PATH
+AGENT_REPLY_MODE=blocked PHASE_CAP=8 \
+  "$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  --worktree-dir "$WORK/wt5" > "$WORK/block-out.txt" 2>&1
+BLOCK_STATUS=$?
+
+OUT="$WORK/block-out.txt"
+check "the explicit blocker hands the ticket back" test "$BLOCK_STATUS" -ne 0
+check "the hand-back retains the blocker reason" in_out "Needs an operator decision."
+check "no PR is opened for partial work" not_in_rec "pr create"
+check "the ticket is labelled for a human" in_rec "--add-label ready-for-human"
+
+printf '\n--- scenario 6: a handed-back PR and stale issue-list result ---\n'
+printf '87\n' > "$STATE/inflight"
+: > "$RECORD"
+"$REPO_DIR/ticket-afk.sh" 1 6 --base-branch main \
+  --worktree-dir "$WORK/wt6" > "$WORK/handed-back-out.txt" 2>&1
+HANDED_BACK_STATUS=$?
+
+OUT="$WORK/handed-back-out.txt"
+check "a handed-back PR does not block later iterations" not_in_out "Refusing to start"
+check "a stale issue-list hit is not reselected" in_out "Frontier is empty"
+check "the driver exits cleanly after excluding the hand-back" test "$HANDED_BACK_STATUS" -eq 0
+
 if [[ $FAILURES -ne 0 ]]; then
   printf '\n--- scenario 1 driver output ---\n'
   cat "$WORK/driver-out.txt"
   printf '\n--- scenario 2 driver output ---\n'
   cat "$WORK/merge-out.txt" 2>/dev/null
+  printf '\n--- scenario 3 resume output ---\n'
+  cat "$WORK/resume-out.txt" 2>/dev/null
+  printf '\n--- scenario 3 foreign output ---\n'
+  cat "$WORK/foreign-out.txt" 2>/dev/null
+  printf '\n--- scenario 4 driver output ---\n'
+  cat "$WORK/stop-out.txt" 2>/dev/null
+  printf '\n--- scenario 5 driver output ---\n'
+  cat "$WORK/block-out.txt" 2>/dev/null
+  printf '\n--- scenario 6 driver output ---\n'
+  cat "$WORK/handed-back-out.txt" 2>/dev/null
   printf '\n--- gh calls (scenario 2) ---\n'
   cat "$RECORD"
   printf '\nticket-afk.sh: %s check(s) failed\n' "$FAILURES"

@@ -13,22 +13,23 @@ personal -- is still proven by `internal/tradelog/web`'s own httptest tests
 against real SQLite, since the registry denies them before they run.
 
 This is its own Go module, sibling to `cmd/flip`. It has one dependency,
-`modernc.org/sqlite` (pure Go, no cgo). The full suite also needs the built
-frontend and a `flip` binary in the repository's `bin/` directory, as described
-below.
+`modernc.org/sqlite` (pure Go, no cgo). The full suite needs the built frontend.
+The harness builds a temporary `flip` binary when `FLIP_BIN` is unset, with a
+deployment layout that points its page-shell asset lookup at `web/dist`.
 
 ## Running
 
 ```sh
 (cd web && npm run build)                             # from the repository root
-go build -o bin/flip ./cmd/flip
 cd e2e
-FLIP_BIN="$PWD/../bin/flip" go test ./... -count=1  # full suite, no test cache
+go test ./... -count=1                              # full suite, no test cache
 go test ./... -run TestRunShortlist -count=5        # flake check without page-navigation tests
 ```
 
-The page-navigation tests need `bin/flip` in that location so `flip web` can
-find `web/dist`. The commands above start at the repository root.
+To test a specific prebuilt binary, build it at the repository root with
+`go build -o bin/flip ./cmd/flip`, then run
+`FLIP_BIN="$PWD/../bin/flip" go test ./... -count=1` from `e2e/`. The absolute
+path matters because each test starts the binary from an isolated workdir.
 
 In a restricted environment, Go may need writable build and module caches.
 Set `GOCACHE` and `GOMODCACHE` to writable directories outside the checkout

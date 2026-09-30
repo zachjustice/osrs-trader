@@ -49,7 +49,9 @@ func flipBin() []string {
 
 var buildDefaultBinOnce = sync.OnceValue(buildDefaultBin)
 
-// buildDefaultBin compiles cmd/flip into a temp file and returns its path,
+// buildDefaultBin compiles cmd/flip into a temp deployment layout and returns
+// its path. The sibling web/dist symlink lets web tests use the same asset
+// lookup as a production bin/flip without requiring FLIP_BIN to be set.
 // or calls log.Fatal-equivalent (os.Exit via panic recovery isn't available
 // this early, so it prints and exits) if the repo root can't be found or
 // the build fails -- there is no sane fallback once `go run` is off the
@@ -61,7 +63,24 @@ func buildDefaultBin() string {
 		fmt.Fprintln(os.Stderr, "harness: could not find repo root (a directory containing cmd/flip) to build the default flip binary; set FLIP_BIN to a prebuilt binary instead")
 		os.Exit(1)
 	}
-	out := filepath.Join(os.TempDir(), fmt.Sprintf("flip-e2e-%d", os.Getpid()))
+	deployment, err := os.MkdirTemp("", "flip-e2e-")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "harness: create temporary deployment: %v\n", err)
+		os.Exit(1)
+	}
+	if err := os.MkdirAll(filepath.Join(deployment, "bin"), 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "harness: create temporary bin directory: %v\n", err)
+		os.Exit(1)
+	}
+	if err := os.MkdirAll(filepath.Join(deployment, "web"), 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "harness: create temporary web directory: %v\n", err)
+		os.Exit(1)
+	}
+	if err := os.Symlink(filepath.Join(root, "web", "dist"), filepath.Join(deployment, "web", "dist")); err != nil {
+		fmt.Fprintf(os.Stderr, "harness: link frontend build into temporary deployment: %v\n", err)
+		os.Exit(1)
+	}
+	out := filepath.Join(deployment, "bin", "flip")
 	cmd := exec.Command("go", "build", "-o", out, filepath.Join(root, "cmd", "flip"))
 	cmd.Dir = root
 	var stderr bytes.Buffer

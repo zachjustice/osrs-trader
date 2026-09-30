@@ -93,6 +93,20 @@ next ticket. The loop also stops when the frontier is empty, when everything lef
 is blocked, on a non-limit agent failure, on `--no-merge` once a ticket is
 mergeable, and loudly on a GitHub error that outlives `gh_retry`.
 
+GitHub's issue-list search can lag a label edit. The driver checks each
+candidate's current labels directly before selecting it, so a just-handed-back
+issue cannot be selected again. An open PR for a `ready-for-human` issue is left
+for inspection and does not block `--keep-going` from working on unrelated
+tickets; an active PR outside the frontier still blocks the run.
+
+The implement prompt asks for `OUTCOME: complete` or `OUTCOME: blocked` with a
+`BLOCKER:` reason. `implement-outcome.mjs` combines that report with the process
+exit and git state. An explicit blocker stops even after a partial commit. A
+successful run with a clean committed change enters PR review; an unexplained
+legacy `STOP` tag cannot veto it. No commit, an uncommitted worktree, or a failed
+process still hands the ticket back. PR review and CI decide whether the
+committed change is acceptable.
+
 That table is a pure function, `.github/scripts/derive-phase.mjs`
 (`derivePhase`), tested row by row in `derive-phase.test.mjs` - the same split
 `pr-automation.mjs` uses. The driver's bash only gathers observations and
@@ -153,7 +167,9 @@ Both are gone. That gate came from epic #36, where every ticket was
 behavior-preserving; it is actively wrong for #6, whose tickets each *require* a
 new e2e test. `pr-ci.yml` is the authority, and the review pass is the second
 opinion. One hand-back survives from it: an implement run that produced no
-commits is a real failure, not a verification result.
+commits is a real failure, not a verification result. The implement outcome
+check also requires a clean worktree, so the PR contains all of the agent's
+intended files.
 
 ### Dependency edges are load-bearing
 
