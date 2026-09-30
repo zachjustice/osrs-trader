@@ -34,6 +34,12 @@ const (
 	pluginRequestTTL   = int64(30 * 60 * 1000)
 	pluginCodeTTL      = int64(2 * 60 * 1000)
 	pluginSessionTTL   = int64(12 * 60 * 60 * 1000)
+
+	// pluginAuthorizationCleanupBatch bounds how many eligible rows one Create
+	// call discards. The endpoint that drives Create takes no credential, so
+	// its own caller must never decide how large a single cleanup transaction
+	// gets; a backlog beyond this batch drains across later calls instead.
+	pluginAuthorizationCleanupBatch = 256
 )
 
 // The four fixed Plugin scopes, exported so a bearer-authenticated route
@@ -199,25 +205,30 @@ func validSavedPluginRedirect(raw string) bool {
 // this method also refuses missing or noncanonical security bindings.
 //
 // Creating a request is also when this table collects its own garbage, in the
-// same transaction. A pending row that reached request_expires_at_ms without
-// a Browser decision is unreachable, not history: readPluginAuthorization
-// admits only `status = 'pending' AND request_expires_at_ms > now`, and a
-// pending row by construction carries no owner, device, code hash, or
-// decision (see the CHECK on the table). Deleting it here rather than
-// retaining it is what makes the pending population self-limiting -- bounded
-// by the requests admitted in the last 30 minutes -- which matters because
-// the authorization endpoint is public and takes no credential, so its
-// caller would otherwise choose how large this table gets. The deleted set is
-// exactly the complement of what Lookup and Approve will admit, so no row is
-// ever removed while it could still be decided.
+// same transaction, under one predicate that covers all five statuses:
+// request_expires_at_ms <= now AND (code_expires_at_ms IS NULL OR
+// code_expires_at_ms <= now). A pending or denied row never has a code, so it
+// is eligible the moment its own 30-minute request window closes -- that is
+// exactly the complement of what readPluginAuthorization admits, and by
+// construction such a row carries no owner, device, code hash, or (for
+// pending) decision, so nothing observable is lost. An approved, consumed, or
+// revoked row keeps its code_expires_at_ms and is eligible only once BOTH the
+// request and the code have expired, even though the code may have been
+// consumed or revoked long before: a code issued just before request expiry
+// still keeps its row for its own two-minute lifetime, and a consumed code
+// stays identifiable for replay handling across that same window. Approval
+// can only happen before request expiry and a code lives two minutes, so
+// every row is eligible no later than 32 minutes after it was created.
 //
-// A DECIDED request is deliberately untouched. An approved, consumed, denied,
-// or revoked row is owned history, and how long it is kept is a retention
-// policy shared with every other expiring table in this journal (dead
-// browser_sessions, expired account_actions, spent plugin sessions and
-// tokens); this repository does not get to answer that question for all of
-// them on its own. `plugin_authorizations_expiry` is the index this delete
-// reads, and its first reader.
+// The delete removes at most pluginAuthorizationCleanupBatch of the oldest
+// eligible rows, ordered by request_expires_at_ms -- the column
+// `plugin_authorizations_expiry` indexes, and its first reader -- so a
+// backlog larger than one batch drains across later calls rather than
+// costing one unbounded transaction. That bound matters because the
+// authorization endpoint is public and takes no credential, so its own
+// caller must never be the one who decides how large a single cleanup gets.
+// A cleanup failure rolls back the whole transaction, including the request
+// this call is trying to insert.
 func (p *PluginAuthorizations) Create(ctx context.Context, req NewPluginAuthorization) (PluginAuthorization, error) {
 	scope, err := CanonicalPluginScope(req.Scope)
 	if err != nil || req.ClientID != PluginClientID || req.RedirectURI == "" || !validS256Challenge(req.CodeChallenge) ||
@@ -235,9 +246,12 @@ func (p *PluginAuthorizations) Create(ctx context.Context, req NewPluginAuthoriz
 		Status: PluginAuthorizationPending, CreatedAtMs: req.NowMs, RequestExpiresAtMs: req.NowMs + pluginRequestTTL,
 	}
 	err = withImmediateTx(ctx, p.db, func(ctx context.Context, conn *sql.Conn) error {
-		if _, err := conn.ExecContext(ctx, `DELETE FROM plugin_authorizations
-			WHERE status = 'pending' AND request_expires_at_ms <= ?`, req.NowMs); err != nil {
-			return fmt.Errorf("journal: discard expired plugin authorization requests: %w", err)
+		if _, err := conn.ExecContext(ctx, `DELETE FROM plugin_authorizations WHERE rowid IN (
+			SELECT rowid FROM plugin_authorizations
+			WHERE request_expires_at_ms <= ? AND (code_expires_at_ms IS NULL OR code_expires_at_ms <= ?)
+			ORDER BY request_expires_at_ms ASC
+			LIMIT ?)`, req.NowMs, req.NowMs, pluginAuthorizationCleanupBatch); err != nil {
+			return fmt.Errorf("journal: discard expired plugin authorizations: %w", err)
 		}
 		if err := pluginAuthorizationWritten("expiry"); err != nil {
 			return err
