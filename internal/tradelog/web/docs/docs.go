@@ -1213,9 +1213,12 @@ const docTemplate = `{
                 "security": [
                     {
                         "BrowserSession": []
+                    },
+                    {
+                        "PluginBearer": []
                     }
                 ],
-                "description": "Browser (pending Accounts included). No query or body.",
+                "description": "Browser (pending Accounts included) or Plugin bearer, any scope. No query or body.",
                 "produces": [
                     "application/json"
                 ],
@@ -1520,7 +1523,12 @@ const docTemplate = `{
         },
         "/api/offer-observations": {
             "post": {
-                "description": "Upserts normalized parent offers, then appends every valid observation in one transaction. Already-present event IDs are acknowledged without rewriting history; permanently invalid events are returned in rejected_events while valid events commit.",
+                "security": [
+                    {
+                        "PluginBearer": []
+                    }
+                ],
+                "description": "Plugin bearer, scope offers:write. Upserts normalized parent offers, then appends every valid observation in one transaction. Already-present event IDs are acknowledged without rewriting history; permanently invalid events are returned in rejected_events while valid events commit.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1547,6 +1555,18 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/web.OfferObservationBatchResponseDoc"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.ErrorDetail"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.ErrorDetail"
                         }
                     },
                     "422": {
@@ -1622,7 +1642,12 @@ const docTemplate = `{
                 }
             },
             "post": {
-                "description": "Malformed array entries (not an object, missing an \"offer\" object, or a flatten failure) are silently dropped rather than failing the whole request.",
+                "security": [
+                    {
+                        "PluginBearer": []
+                    }
+                ],
+                "description": "Plugin bearer, scope offers:write. Malformed array entries (not an object, missing an \"offer\" object, or a flatten failure) are silently dropped rather than failing the whole request.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1653,6 +1678,18 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/web.PushOffersResultDoc"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.ErrorDetail"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.ErrorDetail"
                         }
                     },
                     "422": {
@@ -3038,9 +3075,15 @@ const docTemplate = `{
     },
     "securityDefinitions": {
         "BrowserSession": {
-            "description": "Send the __Host-flip_session cookie issued by POST /api/auth/login. Swagger 2.0 cannot express a cookie natively, so it is documented as an apiKey in the Cookie header; a future Plugin bearer credential (step 05) is an alternative to it on the routes that accept one, and is added as its own scheme then. Routes marked Verified Browser additionally require an active, email-verified Account (403 email_verification_required otherwise). Browser mutations also require the separately documented X-CSRF-Token header.",
+            "description": "Send the __Host-flip_session cookie issued by POST /api/auth/login. Swagger 2.0 cannot express a cookie natively, so it is documented as an apiKey in the Cookie header. Routes marked Verified Browser additionally require an active, email-verified Account (403 email_verification_required otherwise). Browser mutations also require the separately documented X-CSRF-Token header.",
             "type": "apiKey",
             "name": "Cookie",
+            "in": "header"
+        },
+        "PluginBearer": {
+            "description": "Send \"Bearer \u003caccess_token\u003e\", the credential POST /api/auth/token issues. The bearer middleware reloads its Account, Linked device, Plugin session and canonical scope from current journal state on every request (issue #93); a route documenting this scheme additionally requires the scope its own description names. Malformed, unknown, expired, and revoked credentials are all the same 401; a valid credential missing the route's required scope is 403.",
+            "type": "apiKey",
+            "name": "Authorization",
             "in": "header"
         }
     }
@@ -3053,7 +3096,7 @@ var SwaggerInfo = &swag.Spec{
 	BasePath:         "/",
 	Schemes:          []string{},
 	Title:            "flip trade-log API",
-	Description:      "JSON API of internal/tradelog/web. Public authentication entry points establish durable Browser sessions; Browser-authorized identity and session-management routes accept pending Accounts. The owned Offer ledger (GET /api/offers, GET /api/last-buy/{item_id}, PUT /api/overrides/{uuid}) additionally requires a verified active Account and serves only that caller Portfolio. The operational Swagger UI/document require a verified active administrator Browser session. Derived-history and Plugin routes remain denied until their owning authorization slices land (see internal/tradelog/web/policy.go).",
+	Description:      "JSON API of internal/tradelog/web. Public authentication entry points establish durable Browser sessions; Browser-authorized identity and session-management routes accept pending Accounts. The owned Offer ledger (GET /api/offers, GET /api/last-buy/{item_id}, PUT /api/overrides/{uuid}) additionally requires a verified active Account and serves only that caller Portfolio. GET /api/me additionally accepts a Plugin bearer token (any scope); the Plugin offer-upload routes (POST /api/offers, POST /api/offer-observations) require one carrying scope offers:write. The operational Swagger UI/document require a verified active administrator Browser session. Derived-history routes remain denied until issue #32 ports them to the caller's Principal (see internal/tradelog/web/policy.go).",
 	InfoInstanceName: "swagger",
 	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",

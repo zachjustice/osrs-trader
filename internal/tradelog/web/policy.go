@@ -31,9 +31,11 @@ package web
 // PUT /api/overrides/{uuid}), whose handlers now read and write through the
 // CALLER's Principal (offers_api.go). Issue #33 makes the page policies and
 // administrator policy real for the approved page shells and Swagger.
-// PolicyVerifiedBrowserDeferred and PolicyPlugin remain unconditional
-// denials until their owning slices land.
+// PolicyPlugin authenticates a live bearer credential and checks its required
+// scope on every request; only PolicyVerifiedBrowserDeferred remains denied
+// until its owning slice lands.
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -108,10 +110,30 @@ const (
 	// this constant by moving its three routes onto PolicyVerifiedBrowser.
 	PolicyVerifiedBrowserDeferred
 
-	// PolicyPlugin requires a bearer access token with the route's scope
-	// (RuneLite plugin, step 05). Denied unconditionally: no token verifier
-	// exists yet.
+	// PolicyPlugin requires a bearer access token whose canonical scope
+	// includes the route's own required scope (issue #93, s.pluginScopes).
+	// authorizePlugin hashes the presented token and reloads its access row,
+	// Plugin session, Linked device, and Account from CURRENT journal state
+	// on every request (journal.PluginCredentials.Authenticate) -- nothing
+	// about eligibility survives from the moment the token was minted, so a
+	// revocation or Account status change between two requests takes effect
+	// on the very next one. A malformed, unknown, expired, or revoked
+	// credential is 401; a valid one whose scope does not cover the route is
+	// 403. A caller that clears both reaches the pattern's registered
+	// handler with a Plugin Principal attached to the request context
+	// (withPluginAuth) -- never Config.UserID, exactly like
+	// PolicyVerifiedBrowser's Browser Principal.
 	PolicyPlugin
+
+	// PolicyBrowserOrPlugin is GET /api/me's policy (api.md: "Browser; later
+	// Plugin"): a live Browser session OR a bearer access token, whichever
+	// credential the request presents -- checkCredentialConflict already
+	// refuses a request presenting both before this switch runs, so exactly
+	// one of the two branches below ever applies. It requires no particular
+	// Plugin scope: identity is not a capability, so any live Plugin session
+	// may look up its own. The handler tells the two apart through
+	// pluginAuthFromContext and answers auth_kind accordingly.
+	PolicyBrowserOrPlugin
 
 	// PolicyAdmin requires a verified, active Browser session with the current
 	// administrator role and returns API-style JSON denials.
@@ -151,10 +173,9 @@ const (
 	//
 	// POST /api/offers and POST /api/offer-observations keep PolicyPlugin
 	// unchanged rather than moving here: api.md's target contract scopes
-	// both to Plugin bearer credentials only (no Browser alternative), and
-	// no bearer verifier exists in this build (see PolicyPlugin above), so
-	// "verified caller" can never occur for them until issue #6 (step 05)
-	// lands -- there is nothing this slice could newly enforce.
+	// both to Plugin bearer credentials only (no Browser alternative), so a
+	// Browser session -- verified or not -- is never the right check for
+	// them regardless of whether a Plugin bearer verifier exists.
 	PolicyVerifiedUnavailable
 )
 
@@ -174,6 +195,8 @@ func (p RoutePolicy) String() string {
 		return "VerifiedBrowserDeferred"
 	case PolicyPlugin:
 		return "Plugin"
+	case PolicyBrowserOrPlugin:
+		return "BrowserOrPlugin"
 	case PolicyAdmin:
 		return "Admin"
 	case PolicyAdminPage:
@@ -185,21 +208,59 @@ func (p RoutePolicy) String() string {
 	}
 }
 
-// register is the ONLY path by which a pattern reaches s.mux. It panics on
-// an unset policy rather than defaulting to Public or Browser: a silent
-// default here is exactly the "one flag away from being lifted" mistake
-// the old ErrAuthenticationRequired refusal existed to avoid (see git
-// history of startup.go), just moved from a doc comment into code a test
-// cannot skip.
+// register and registerPluginScope are the ONLY paths by which a pattern
+// reaches s.mux. register panics on an unset policy rather than defaulting to
+// Public or Browser: a silent default here is exactly the "one flag away from
+// being lifted" mistake the old ErrAuthenticationRequired refusal existed to
+// avoid (see git history of startup.go), just moved from a doc comment into
+// code a test cannot skip.
 func (s *Server) register(pattern string, policy RoutePolicy, handler http.HandlerFunc) {
 	if policy == policyUnset {
 		panic(fmt.Sprintf("web: route %q registered without an explicit RoutePolicy", pattern))
 	}
+	if policy == PolicyPlugin {
+		panic(fmt.Sprintf("web: Plugin route %q must use registerPluginScope", pattern))
+	}
+	s.registerPolicy(pattern, policy, handler)
+}
+
+func (s *Server) registerPolicy(pattern string, policy RoutePolicy, handler http.HandlerFunc) {
 	if s.policies == nil {
 		s.policies = map[string]RoutePolicy{}
 	}
 	s.policies[pattern] = policy
 	s.mux.HandleFunc(pattern, handler)
+}
+
+// registerPluginScope registers pattern under PolicyPlugin AND records the
+// one canonical scope (journal.PluginScope*) a bearer request must carry to
+// reach it -- authorizePlugin's 403 check reads s.pluginScopes[pattern], so
+// a route registered this way can never be reached by register()'s own
+// scope-less path and vice versa.
+func (s *Server) registerPluginScope(pattern string, scope string, handler http.HandlerFunc) {
+	if !validPluginRouteScope(scope) {
+		panic(fmt.Sprintf("web: Plugin route %q registered with invalid scope %q", pattern, scope))
+	}
+	if s.pluginScopes == nil {
+		s.pluginScopes = map[string]string{}
+	}
+	s.pluginScopes[pattern] = scope
+	s.registerPolicy(pattern, PolicyPlugin, handler)
+}
+
+// validPluginRouteScope accepts exactly one of the fixed capabilities. An
+// empty scope belongs only to PolicyBrowserOrPlugin's identity endpoint; a
+// PolicyPlugin route must always name one capability it needs.
+func validPluginRouteScope(scope string) bool {
+	switch scope {
+	case journal.PluginScopeRecommendationsRead,
+		journal.PluginScopeTradesRead,
+		journal.PluginScopeOffersWrite,
+		journal.PluginScopeDecisionsWrite:
+		return true
+	default:
+		return false
+	}
 }
 
 // SecureHandler returns the http.Handler a real deployment binds to a
@@ -211,8 +272,27 @@ func (s *Server) register(pattern string, policy RoutePolicy, handler http.Handl
 // pin denial without spinning up a TCP listener.
 func (s *Server) SecureHandler() http.Handler {
 	return s.securityResponseHeadersMiddleware(
-		s.canonicalOriginMiddleware(s.sessionLoadMiddleware(s.policyMiddleware(s.Handler()))),
+		s.canonicalOriginMiddleware(s.credentialConflictMiddleware(s.sessionLoadMiddleware(s.policyMiddleware(s.Handler())))),
 	)
+}
+
+// credentialConflictMiddleware rejects a request presenting both credential
+// types before sessionLoadMiddleware reads the Browser cookie or touches its
+// store. The token endpoint keeps its OAuth error schema even at this outer
+// boundary, exactly as it does for canonical-origin failures.
+func (s *Server) credentialConflictMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if status, code, detail := checkCredentialConflict(r); status != 0 {
+			applySecurityResponseHeaders(w, true)
+			if s.writeTokenMiddlewareError(w, r,
+				"This endpoint accepts no browser cookie or Authorization header.") {
+				return
+			}
+			writeErrorCode(w, status, code, detail)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // securityResponseHeadersMiddleware classifies the route without dispatching
@@ -244,16 +324,6 @@ func (s *Server) securityResponseHeadersMiddleware(next http.Handler) http.Handl
 // handler without first resolving its policy.
 func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if status, code, detail := checkCredentialConflict(r); status != 0 {
-			applySecurityResponseHeaders(w, true)
-			if s.writeTokenMiddlewareError(w, r,
-				"This endpoint accepts no browser cookie or Authorization header.") {
-				return
-			}
-			writeErrorCode(w, status, code, detail)
-			return
-		}
-
 		_, pattern := s.mux.Handler(r)
 		policy, known := s.policies[pattern]
 		if !known {
@@ -311,17 +381,41 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
-		case PolicyVerifiedBrowserDeferred, PolicyPlugin:
-			// Verified-Account authorization for the derived-history reads
-			// (PolicyVerifiedBrowserDeferred) and any Plugin bearer token
-			// (PolicyPlugin) are each owned by a later slice (issue #32/T5
-			// and issue #6/step 05 respectively) that ports or writes the
-			// handlers those checks would newly expose. Denying
-			// unconditionally here, unchanged from issue #28, is what keeps
-			// this slice from exposing a handler that still reads/writes
-			// through this Server's single configured Config.UserID instead
-			// of the caller's own Principal -- see web.go's Config.UserID
-			// doc comment.
+		case PolicyPlugin:
+			requiredScope, valid := s.pluginScopes[pattern]
+			if !valid || !validPluginRouteScope(requiredScope) {
+				s.logger.Printf("flip web: Plugin route %q has no valid required scope", pattern)
+				writeError(w, http.StatusInternalServerError, "Plugin route is not configured securely")
+				return
+			}
+			principal, info, ok := s.authorizePlugin(w, r, requiredScope)
+			if !ok {
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(withPluginAuth(r.Context(), principal, info)))
+		case PolicyBrowserOrPlugin:
+			if _, present, _ := authorizationHeader(r); present {
+				principal, info, ok := s.authorizePlugin(w, r, "")
+				if !ok {
+					return
+				}
+				next.ServeHTTP(w, r.WithContext(withPluginAuth(r.Context(), principal, info)))
+				return
+			}
+			principal, ok := s.authorizeBrowser(w, r, denyWithJSON)
+			if !ok {
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
+		case PolicyVerifiedBrowserDeferred:
+			// Verified-Account authorization for the derived-history reads is
+			// owned by a later slice (issue #32/T5) that ports the handlers
+			// this check would newly expose. Denying unconditionally here,
+			// unchanged from issue #28, is what keeps this slice from
+			// exposing a handler that still reads/writes through this
+			// Server's single configured Config.UserID instead of the
+			// caller's own Principal -- see web.go's Config.UserID doc
+			// comment.
 			writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
 				"Authentication is not available in this build.")
 		default:
@@ -389,6 +483,63 @@ func (s *Server) authorizeAdmin(w http.ResponseWriter, r *http.Request, denial a
 		return nil, false
 	}
 	return principal, true
+}
+
+// pluginBearerPrefix is the one scheme this build accepts on Authorization
+// for a Plugin request. RFC 6750 §2.1 names the header value's shape:
+// "Bearer" SP b64token.
+const pluginBearerPrefix = "Bearer "
+
+// authorizePlugin is PolicyPlugin's (and PolicyBrowserOrPlugin's Plugin
+// branch's) real check: it extracts the presented bearer token, hashes and
+// reloads it against CURRENT journal state
+// (journal.PluginCredentials.Authenticate -- see that method's doc comment
+// for exactly what it rechecks), and -- only once a Principal would be
+// constructed -- compares its canonical scope against requiredScope. An
+// empty requiredScope (GET /api/me) means "any live Plugin session", not
+// "no scope required" -- there is nothing further to check once
+// Authenticate itself has succeeded.
+//
+// Every refusal before a Principal exists is 401 authentication_required,
+// collapsing a missing header, a malformed scheme, and every outcome
+// journal.ErrInvalidPluginAccessToken already collapses (malformed, unknown,
+// expired, revoked) into one response, matching the acceptance criterion
+// that those are indistinguishable from outside this package. A valid
+// credential whose scope does not cover the route is the one case that
+// reaches its own answer, 403 insufficient_scope.
+func (s *Server) authorizePlugin(w http.ResponseWriter, r *http.Request, requiredScope string) (*journal.User, pluginAuthInfo, bool) {
+	header, _, single := authorizationHeader(r)
+	if !single || !strings.HasPrefix(header, pluginBearerPrefix) {
+		writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
+			"A valid Plugin bearer token is required.")
+		return nil, pluginAuthInfo{}, false
+	}
+	presented := strings.TrimPrefix(header, pluginBearerPrefix)
+
+	j, err := s.rawJournal()
+	if err != nil {
+		s.logger.Printf("flip web: open journal for plugin bearer authentication: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not resolve bearer credential")
+		return nil, pluginAuthInfo{}, false
+	}
+	resolved, err := j.PluginCredentials().Authenticate(r.Context(), presented, nowMS())
+	if err != nil {
+		if errors.Is(err, journal.ErrInvalidPluginAccessToken) {
+			writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
+				"A valid Plugin bearer token is required.")
+			return nil, pluginAuthInfo{}, false
+		}
+		s.logger.Printf("flip web: authenticate plugin bearer token: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not resolve bearer credential")
+		return nil, pluginAuthInfo{}, false
+	}
+	if requiredScope != "" && !journal.HasPluginScope(resolved.Scope, requiredScope) {
+		writeErrorCode(w, http.StatusForbidden, "insufficient_scope",
+			"This credential does not carry the scope this capability requires.")
+		return nil, pluginAuthInfo{}, false
+	}
+	user := resolved.User
+	return &user, pluginAuthInfo{DeviceID: resolved.DeviceID, SessionID: resolved.SessionID, Scope: resolved.Scope}, true
 }
 
 func redirectToLogin(w http.ResponseWriter, r *http.Request) {
@@ -491,12 +642,28 @@ func isAuthPath(path string) bool {
 func checkCredentialConflict(r *http.Request) (status int, code, detail string) {
 	_, cookieErr := r.Cookie(browserSessionCookieName)
 	hasCookie := cookieErr == nil
-	hasBearer := r.Header.Get("Authorization") != ""
-	if hasCookie && hasBearer {
+	if _, authorizationPresent, _ := authorizationHeader(r); hasCookie && authorizationPresent {
 		return http.StatusBadRequest, "ambiguous_credentials",
 			"Request must not present both a browser session cookie and a bearer token."
 	}
 	return 0, "", ""
+}
+
+// authorizationHeader reads every Authorization field value. A caller may
+// distinguish an absent header from a malformed repeated header: Browser-or-
+// Plugin routes must select bearer authentication whenever any Authorization
+// field is present, while bearer authentication itself accepts exactly one.
+// Header.Get is intentionally not used here because it silently selects only
+// the first value and would let a second credential evade either check.
+func authorizationHeader(r *http.Request) (header string, present, single bool) {
+	values := r.Header.Values("Authorization")
+	if len(values) == 0 {
+		return "", false, false
+	}
+	if len(values) != 1 {
+		return "", true, false
+	}
+	return values[0], true, true
 }
 
 // browserSessionCookieName is the Browser session cookie's name (see

@@ -84,7 +84,81 @@ var (
 	ErrPluginCredentialData      = errors.New("journal: plugin credential library data must be an approved empty JSON object")
 	ErrInvalidPluginRefreshToken = errors.New("journal: invalid plugin refresh token")
 	ErrNoSuchPluginSession       = errors.New("journal: no such plugin session")
+	// ErrInvalidPluginAccessToken is Authenticate's single refusal for a
+	// malformed, unknown, or expired token, an expired or revoked session, a
+	// revoked Linked device, and an Account that is no longer active and
+	// email-verified -- collapsed into one outcome so a presented bearer
+	// credential can never be used to probe which of those is true, exactly
+	// as ErrInvalidPluginCode collapses ExchangeCode's predicates.
+	ErrInvalidPluginAccessToken = errors.New("journal: invalid plugin access token")
 )
+
+// PluginPrincipal is what a presented Plugin access token resolves to: the
+// current Account, Linked device, Plugin session, and canonical scope a
+// bearer middleware needs to construct an authorization decision. It carries
+// no digest or family internals -- nothing about it is a secret.
+type PluginPrincipal struct {
+	User      User
+	DeviceID  string
+	SessionID string
+	Scope     string
+}
+
+// Authenticate resolves a presented bearer access token to its PluginPrincipal,
+// reloaded from CURRENT journal state on every call: nothing about
+// eligibility is cached in or inferred from the token itself. It checks the
+// access token's own expiry, the session's expiry and revocation, the Linked
+// device's revocation, and that the Account is currently active and
+// email-verified, all in one read -- there is nothing to roll back, so this
+// is a query, not a transaction.
+//
+// Route scope is deliberately NOT checked here: it is a property of the
+// endpoint being called, not of the token, so the caller (the web bearer
+// middleware) compares the returned Scope against what its own route
+// requires and answers 403 itself. Every other refusal collapses into
+// ErrInvalidPluginAccessToken, matching the acceptance criterion that
+// malformed, unknown, expired, and revoked credentials are indistinguishable
+// from outside this package.
+func (p *PluginCredentials) Authenticate(ctx context.Context, presented string, nowMs int64) (PluginPrincipal, error) {
+	if nowMs < 0 {
+		return PluginPrincipal{}, ErrPluginCredentialTime
+	}
+	token, err := auth.ParsePluginAccessToken(presented)
+	if err != nil {
+		return PluginPrincipal{}, ErrInvalidPluginAccessToken
+	}
+	var principal PluginPrincipal
+	var userID, status, role string
+	var verifiedAtMs sql.NullInt64
+	err = p.db.QueryRowContext(ctx, `SELECT u.user_id, u.email, u.display_name, u.status, u.role, u.email_verified_at_ms,
+			s.session_id, s.device_id, s.scope
+		FROM plugin_access_tokens a
+		JOIN plugin_sessions s ON s.user_id = a.user_id AND s.session_id = a.session_id
+		JOIN plugin_devices d ON d.user_id = s.user_id AND d.device_id = s.device_id
+		JOIN users u ON u.user_id = a.user_id
+		WHERE a.token_hash = ? AND a.expires_at_ms > ?
+		  AND s.revoked_at_ms IS NULL AND s.expires_at_ms > ?
+		  AND d.revoked_at_ms IS NULL
+		  AND u.status = 'active' AND u.email_verified_at_ms IS NOT NULL`,
+		string(token.Hash()), nowMs, nowMs,
+	).Scan(&userID, &principal.User.Email, &principal.User.DisplayName, &status, &role, &verifiedAtMs,
+		&principal.SessionID, &principal.DeviceID, &principal.Scope)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PluginPrincipal{}, ErrInvalidPluginAccessToken
+	}
+	if err != nil {
+		return PluginPrincipal{}, fmt.Errorf("journal: authenticate plugin access token: %w", err)
+	}
+	principal.User.UserID = auth.UserID(userID)
+	principal.User.Status = auth.Status(status)
+	principal.User.Role = auth.Role(role)
+	principal.User.EmailVerified = verifiedAtMs.Valid
+	canonicalScope, err := CanonicalPluginScope(principal.Scope)
+	if err != nil || canonicalScope != principal.Scope {
+		return PluginPrincipal{}, ErrInvalidPluginAccessToken
+	}
+	return principal, nil
+}
 
 func validateCredentialTimes(nowMs, sessionExpiresAtMs, refreshExpiresAtMs, accessExpiresAtMs int64) error {
 	if nowMs < 0 || sessionExpiresAtMs < 0 || refreshExpiresAtMs < 0 || accessExpiresAtMs < 0 {

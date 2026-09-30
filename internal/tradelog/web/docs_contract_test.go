@@ -443,12 +443,12 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 	if !ok || browserSession["type"] != "apiKey" || browserSession["in"] != "header" || browserSession["name"] != "Cookie" {
 		t.Errorf("BrowserSession = %v, want Swagger 2.0 Cookie-header apiKey", browserSession)
 	}
-	description, _ := browserSession["description"].(string)
-	if !strings.Contains(description, "future Plugin bearer credential") || !strings.Contains(description, "added as its own scheme then") {
-		t.Errorf("BrowserSession description does not make the bearer alternative future-only: %q", description)
-	}
-	if _, present := securityDefinitions["PluginBearer"]; present {
-		t.Error("Swagger advertises PluginBearer before this build accepts bearer authentication")
+	// Issue #93 wires up the bearer verifier: PluginBearer is now a real
+	// scheme, documented as an apiKey in the Authorization header (Swagger
+	// 2.0 cannot express "Bearer <token>" natively either).
+	pluginBearer, ok := securityDefinitions["PluginBearer"].(map[string]any)
+	if !ok || pluginBearer["type"] != "apiKey" || pluginBearer["in"] != "header" || pluginBearer["name"] != "Authorization" {
+		t.Errorf("PluginBearer = %v, want Swagger 2.0 Authorization-header apiKey", pluginBearer)
 	}
 
 	// Generated operations may describe only paths actually present in this
@@ -471,25 +471,38 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 // can resolve a mismatch this test reports.
 const browserSessionRegenerateHint = "add `// @Security BrowserSession` above the handler's @Router line and regenerate with go generate ./cmd/flip"
 
-// TestBrowserRoutesDocumentTheBrowserSessionRequirement pins the generated
-// spec's security blocks against the route registry, which is the actual
-// authority on what a route requires (policy.go). PR #68 added the
-// BrowserSession securityDefinition but applied @Security to only the two
-// session-management routes, so the spec documented GET /api/me and
-// POST /api/auth/logout -- same PolicyBrowser cookie requirement -- as
-// taking no credentials. TestSwaggerArtifactsAreValidAndAligned above only
-// checks that the DEFINITION exists, which is exactly why that drift went
-// unnoticed; this test checks that it is APPLIED, in both directions.
-//
-// Scoped to BrowserSession, which is now the documented requirement of
-// policies: PolicyBrowser (a live cookie session, pending Accounts
-// included) and, since issue #31, PolicyVerifiedBrowser (the same cookie
-// plus a verified active Account -- an additional constraint on the same
-// credential, spelled out in each operation's @Description rather than as a
-// second Swagger 2.0 scheme, which cannot express it). Page policies are not
-// JSON API operations and Swagger's own operational routes do not describe
-// themselves in the generated document, so neither belongs in this check.
-func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
+// pluginBearerRegenerateHint is browserSessionRegenerateHint's PluginBearer
+// counterpart (issue #93).
+const pluginBearerRegenerateHint = "add `// @Security PluginBearer` above the handler's @Router line and regenerate with go generate ./cmd/flip"
+
+// documentsSecurityScheme reports whether spec's operation at method+path
+// carries security: [{scheme: []}] as one of (possibly several) independent
+// requirement objects, and whether the operation is documented at all.
+func documentsSecurityScheme(spec map[string]any, method, path, scheme string) (secured, documented bool) {
+	paths, ok := spec["paths"].(map[string]any)
+	if !ok {
+		return false, false
+	}
+	ops, ok := paths[path].(map[string]any)
+	if !ok {
+		return false, false
+	}
+	op, ok := ops[strings.ToLower(method)].(map[string]any)
+	if !ok {
+		return false, false
+	}
+	requirements, _ := op["security"].([]any)
+	for _, requirement := range requirements {
+		requirementScheme, _ := requirement.(map[string]any)
+		if _, ok := requirementScheme[scheme]; ok {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+func loadSwaggerSpec(t *testing.T) map[string]any {
+	t.Helper()
 	_, thisFile, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("runtime.Caller failed")
@@ -502,33 +515,32 @@ func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
 	if err := json.Unmarshal(jsonBytes, &spec); err != nil {
 		t.Fatalf("swagger.json is not valid JSON: %v", err)
 	}
-	paths, ok := spec["paths"].(map[string]any)
-	if !ok {
-		t.Fatal("swagger.json has no paths")
-	}
+	return spec
+}
 
-	// documentsBrowserSession reports whether the operation at method+path
-	// carries security: [{"BrowserSession": []}], and whether it is
-	// documented at all.
-	documentsBrowserSession := func(method, path string) (secured, documented bool) {
-		ops, ok := paths[path].(map[string]any)
-		if !ok {
-			return false, false
-		}
-		op, ok := ops[strings.ToLower(method)].(map[string]any)
-		if !ok {
-			return false, false
-		}
-		requirements, _ := op["security"].([]any)
-		for _, requirement := range requirements {
-			scheme, _ := requirement.(map[string]any)
-			if _, ok := scheme["BrowserSession"]; ok {
-				return true, true
-			}
-		}
-		return false, true
-	}
-
+// TestBrowserRoutesDocumentTheBrowserSessionRequirement pins the generated
+// spec's security blocks against the route registry, which is the actual
+// authority on what a route requires (policy.go). PR #68 added the
+// BrowserSession securityDefinition but applied @Security to only the two
+// session-management routes, so the spec documented GET /api/me and
+// POST /api/auth/logout -- same PolicyBrowser cookie requirement -- as
+// taking no credentials. TestSwaggerArtifactsAreValidAndAligned above only
+// checks that the DEFINITION exists, which is exactly why that drift went
+// unnoticed; this test checks that it is APPLIED, in both directions.
+//
+// Scoped to BrowserSession, which is now the documented requirement of
+// policies: PolicyBrowser (a live cookie session, pending Accounts
+// included), PolicyVerifiedBrowser (the same cookie plus a verified active
+// Account -- an additional constraint on the same credential, spelled out in
+// each operation's @Description rather than as a second Swagger 2.0 scheme,
+// which cannot express it), and PolicyBrowserOrPlugin (issue #93's
+// GET /api/me, which accepts a Browser cookie as one of two independent
+// credentials -- see TestPluginRoutesDocumentThePluginBearerRequirement for
+// its other half). Page policies are not JSON API operations and Swagger's
+// own operational routes do not describe themselves in the generated
+// document, so neither belongs in this check.
+func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
+	spec := loadSwaggerSpec(t)
 	s := newTestServer(t, nil, nil)
 
 	// undocumented collects cookie-authenticated JSON API patterns the spec
@@ -541,8 +553,8 @@ func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
 			t.Errorf("route pattern %q is not %q", pattern, "METHOD /path")
 			continue
 		}
-		cookieChecked := policy == PolicyBrowser || policy == PolicyVerifiedBrowser
-		secured, documented := documentsBrowserSession(method, path)
+		cookieChecked := policy == PolicyBrowser || policy == PolicyVerifiedBrowser || policy == PolicyBrowserOrPlugin
+		secured, documented := documentsSecurityScheme(spec, method, path, "BrowserSession")
 		switch {
 		case cookieChecked && !documented:
 			undocumented = append(undocumented, pattern)
@@ -556,6 +568,41 @@ func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
 	slices.Sort(undocumented)
 	if want := []string{}; !slices.Equal(undocumented, want) {
 		t.Errorf("cookie-authenticated routes absent from swagger.json = %v, want exactly %v; %s", undocumented, want, browserSessionRegenerateHint)
+	}
+}
+
+// TestPluginRoutesDocumentThePluginBearerRequirement is
+// TestBrowserRoutesDocumentTheBrowserSessionRequirement's counterpart for
+// issue #93's bearer scheme: every PolicyPlugin route (the fixed-scope
+// offer-upload routes) and PolicyBrowserOrPlugin's GET /api/me (any scope)
+// must document a PluginBearer requirement, and no other route may -- a
+// route the policy registry does not check a bearer token for must not
+// promise a generated client that it accepts one.
+func TestPluginRoutesDocumentThePluginBearerRequirement(t *testing.T) {
+	spec := loadSwaggerSpec(t)
+	s := newTestServer(t, nil, nil)
+
+	var undocumented []string
+	for pattern, policy := range s.policies {
+		method, path, ok := strings.Cut(pattern, " ")
+		if !ok {
+			continue
+		}
+		bearerChecked := policy == PolicyPlugin || policy == PolicyBrowserOrPlugin
+		secured, documented := documentsSecurityScheme(spec, method, path, "PluginBearer")
+		switch {
+		case bearerChecked && !documented:
+			undocumented = append(undocumented, pattern)
+		case bearerChecked && !secured:
+			t.Errorf("route %q is %v but its swagger operation documents no PluginBearer requirement; %s", pattern, policy, pluginBearerRegenerateHint)
+		case !bearerChecked && secured:
+			t.Errorf("route %q is %v but its swagger operation documents a PluginBearer requirement; the spec must not promise credentials the policy registry does not check", pattern, policy)
+		}
+	}
+
+	slices.Sort(undocumented)
+	if want := []string{}; !slices.Equal(undocumented, want) {
+		t.Errorf("Plugin-authenticated routes absent from swagger.json = %v, want exactly %v; %s", undocumented, want, pluginBearerRegenerateHint)
 	}
 }
 

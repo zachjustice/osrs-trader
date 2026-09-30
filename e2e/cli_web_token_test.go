@@ -275,9 +275,9 @@ func TestWebPluginTokenExchangeCompletesTheLoopbackPKCEFlow(t *testing.T) {
 		t.Errorf("plugin_sessions after replay = %d, %v, want the single original family", sessions, err)
 	}
 
-	// The issued credential is not Browser identity: Plugin bearer
-	// verification belongs to issue #6, so until it lands a bearer header on
-	// a cookie-authenticated route is the ordinary 401 -- never a session.
+	// Issue #93: the issued credential now authenticates GET /api/me as the
+	// approving Account's own Plugin identity -- never a Browser session, and
+	// never any OTHER Account's data.
 	req, err := http.NewRequest(http.MethodGet, proc.BaseURL+"/api/me", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -288,11 +288,31 @@ func TestWebPluginTokenExchangeCompletesTheLoopbackPKCEFlow(t *testing.T) {
 		t.Fatalf("GET /api/me: %v", err)
 	}
 	meBody := readAndClose(t, resp)
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("GET /api/me with a Plugin bearer = %d, want 401: %s", resp.StatusCode, meBody)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/me with the issued Plugin bearer = %d, want 200: %s", resp.StatusCode, meBody)
 	}
-	if strings.Contains(meBody, previewMailA) {
-		t.Errorf("GET /api/me leaked the Account to a bearer caller: %s", meBody)
+	if !strings.Contains(meBody, `"auth_kind":"plugin"`) || !strings.Contains(meBody, previewMailA) || !strings.Contains(meBody, deviceID) {
+		t.Errorf("me body = %s, want auth_kind plugin, the approving Account (%s), and device_id %s", meBody, previewMailA, deviceID)
+	}
+	if strings.Contains(meBody, issued.AccessToken) {
+		t.Errorf("GET /api/me echoed the bearer credential itself: %s", meBody)
+	}
+
+	// A cookie-authenticated, Browser-only route (GET /api/sessions) refuses
+	// the identical bearer: it is a Plugin identity, never a substitute
+	// Browser session.
+	sessionsReq, err := http.NewRequest(http.MethodGet, proc.BaseURL+"/api/sessions", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionsReq.Header.Set("Authorization", "Bearer "+issued.AccessToken)
+	sessionsResp, err := plugin.Do(sessionsReq)
+	if err != nil {
+		t.Fatalf("GET /api/sessions: %v", err)
+	}
+	sessionsBody := readAndClose(t, sessionsResp)
+	if sessionsResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GET /api/sessions with a Plugin bearer = %d, want 401: %s", sessionsResp.StatusCode, sessionsBody)
 	}
 }
 

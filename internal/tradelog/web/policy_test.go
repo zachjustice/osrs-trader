@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
 // secureTestServer builds a Server with a SecurityConfig whose canonical
@@ -230,6 +231,33 @@ func TestRegisterPanicsOnUnsetPolicy(t *testing.T) {
 	s.register("GET /nope", policyUnset, func(w http.ResponseWriter, r *http.Request) {})
 }
 
+func TestPluginRoutesRequireOneValidScopeAtRegistration(t *testing.T) {
+	for name, register := range map[string]func(*Server){
+		"scope-less PolicyPlugin": func(s *Server) {
+			s.register("GET /plugin", PolicyPlugin, func(http.ResponseWriter, *http.Request) {})
+		},
+		"empty scope": func(s *Server) {
+			s.registerPluginScope("GET /plugin", "", func(http.ResponseWriter, *http.Request) {})
+		},
+		"unknown scope": func(s *Server) {
+			s.registerPluginScope("GET /plugin", "admin", func(http.ResponseWriter, *http.Request) {})
+		},
+		"multiple scopes": func(s *Server) {
+			s.registerPluginScope("GET /plugin", journal.PluginDefaultScope, func(http.ResponseWriter, *http.Request) {})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &Server{mux: http.NewServeMux()}
+			defer func() {
+				if recover() == nil {
+					t.Fatal("Plugin route registration did not panic")
+				}
+			}()
+			register(s)
+		})
+	}
+}
+
 // TestEveryRegisteredRouteHasAnExplicitPolicy is the completeness check
 // issue #28's acceptance criteria require: every pattern routes() adds to
 // s.policies must resolve to one of the named policies, never the
@@ -253,7 +281,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"POST /api/auth/email/verification":     PolicyPublic,
 		"POST /api/auth/email/verify":           PolicyPublic,
 		"POST /api/auth/logout":                 PolicyBrowser,
-		"GET /api/me":                           PolicyBrowser,
+		"GET /api/me":                           PolicyBrowserOrPlugin,
 		"PUT /api/me/profile":                   PolicyBrowser,
 		"POST /api/me/email":                    PolicyBrowser,
 		"POST /api/auth/email/change-confirm":   PolicyPublic,
@@ -315,6 +343,52 @@ func TestSecureHandlerAllowsPublicRoutes(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Errorf("GET /api/tax-config through SecureHandler = %d, want 200: %s", rr.Code, rr.Body.String())
 	}
+}
+
+// TestCredentialConflictAndPluginBearerRejectDuplicateAuthorizationHeaders
+// pins the two places Header.Get used to discard a second credential: a
+// Browser cookie must conflict with any Authorization field, including an
+// empty first value, and Plugin routes accept exactly one bearer field.
+func TestCredentialConflictAndPluginBearerRejectDuplicateAuthorizationHeaders(t *testing.T) {
+	s := secureTestServer(t)
+	const owner = auth.UserID("50505050-5050-4050-8050-505050505050")
+	seedCredential(t, s.journalPath, owner, "duplicate-header@example.com", authTestPassword, "active", true)
+	client := loginAs(t, s, "duplicate-header@example.com")
+	token := issuePluginBearer(t, s, client, "")
+
+	t.Run("browser cookie plus empty and bearer values", func(t *testing.T) {
+		req := secureRequest(http.MethodGet, "/api/me")
+		cookie, ok := client.sessionCookie()
+		if !ok {
+			t.Fatal("login did not establish a Browser session cookie")
+		}
+		req.AddCookie(cookie)
+		req.Header.Add("Authorization", "")
+		req.Header.Add("Authorization", "Bearer "+token)
+
+		rr := httptest.NewRecorder()
+		s.SecureHandler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("GET /api/me = %d, want 400: %s", rr.Code, rr.Body.String())
+		}
+		if got := decode[errorBody](t, rr.Body.Bytes()).Code; got != "ambiguous_credentials" {
+			t.Errorf("error code = %q, want ambiguous_credentials", got)
+		}
+	})
+
+	t.Run("plugin route has two bearer values", func(t *testing.T) {
+		req := pluginRequest(http.MethodPost, "/api/offers", []byte(`[]`), token)
+		req.Header.Add("Authorization", "Bearer invalid-second-value")
+
+		rr := httptest.NewRecorder()
+		s.SecureHandler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("POST /api/offers = %d, want 401: %s", rr.Code, rr.Body.String())
+		}
+		if got := decode[errorBody](t, rr.Body.Bytes()).Code; got != "authentication_required" {
+			t.Errorf("error code = %q, want authentication_required", got)
+		}
+	})
 }
 
 // TestSecureHandlerDeniesEveryNonPublicPolicy is the acceptance
@@ -440,6 +514,23 @@ func TestSecureHandlerSetsSensitiveHeadersBeforeOriginAndSessionLoading(t *testi
 		s.SecureHandler().ServeHTTP(rr, req)
 		if rr.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d, want 500: %s", rr.Code, rr.Body.String())
+		}
+		assertSensitiveResponseHeaders(t, rr)
+	})
+
+	t.Run("mixed credentials bypass failing session load", func(t *testing.T) {
+		s := secureTestServer(t)
+		s.journalPath = t.TempDir() // a directory makes session loading fail
+		req := secureRequest(http.MethodGet, "/api/sessions")
+		req.Header.Set("Authorization", "Bearer presented-token")
+		req.AddCookie(&http.Cookie{Name: browserSessionCookieName, Value: "presented-token"})
+		rr := httptest.NewRecorder()
+		s.SecureHandler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400 before session load: %s", rr.Code, rr.Body.String())
+		}
+		if got := decode[errorBody](t, rr.Body.Bytes()).Code; got != "ambiguous_credentials" {
+			t.Errorf("code = %q, want ambiguous_credentials", got)
 		}
 		assertSensitiveResponseHeaders(t, rr)
 	})

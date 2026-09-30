@@ -76,8 +76,9 @@ func requestMaybeCSRF(t *testing.T, c *authClient, method, path string) *httptes
 // TestOfferUploadRoutesStayPluginDenied pins that POST /api/offers and
 // POST /api/offer-observations are UNCHANGED by issue #29: even a fully
 // verified Browser session cannot reach them, because api.md scopes both to
-// Plugin bearer credentials only and no bearer verifier exists until issue
-// #6 -- see policy.go's PolicyVerifiedUnavailable doc comment.
+// Plugin bearer credentials only -- a Browser cookie is simply the wrong
+// credential kind for PolicyPlugin, regardless of the bearer verifier issue
+// #93 added -- see policy.go's PolicyVerifiedUnavailable doc comment.
 func TestOfferUploadRoutesStayPluginDenied(t *testing.T) {
 	s := secureTestServer(t)
 	verifiedID := auth.UserID("70707070-7070-4707-8707-707070707070")

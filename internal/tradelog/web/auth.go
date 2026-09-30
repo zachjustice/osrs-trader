@@ -103,6 +103,40 @@ func principalFromContext(ctx context.Context) *journal.User {
 	return u
 }
 
+// pluginAuthContextKey is unexported and unique to this package, exactly
+// like principalContextKey. It carries the Plugin-specific facts a Browser
+// request has none of -- which Linked device and Plugin session authorized
+// this request, and the scope its session was granted -- alongside the
+// Account withPrincipal already attaches, so a handler that needs a
+// user_id/role only ever reads principalFromContext regardless of which
+// credential kind authorized the request.
+type pluginAuthContextKey struct{}
+
+// pluginAuthInfo is issue #93's Plugin Principal, minus the Account itself
+// (withPrincipal already carries that): the Linked device, the Plugin
+// session, and the canonical scope that session was granted. It carries no
+// digest or family internals -- nothing here is a secret.
+type pluginAuthInfo struct {
+	DeviceID  string
+	SessionID string
+	Scope     string
+}
+
+// withPluginAuth attaches BOTH the Account Principal and the Plugin-specific
+// facts authorizePlugin resolved, so journalForPrincipal (which only ever
+// reads principalFromContext) scopes exactly like it does for a Browser
+// caller, while a handler that cares which kind of credential this is (only
+// handleMe does, today) can also read pluginAuthFromContext.
+func withPluginAuth(ctx context.Context, u *journal.User, info pluginAuthInfo) context.Context {
+	ctx = withPrincipal(ctx, u)
+	return context.WithValue(ctx, pluginAuthContextKey{}, info)
+}
+
+func pluginAuthFromContext(ctx context.Context) (pluginAuthInfo, bool) {
+	info, ok := ctx.Value(pluginAuthContextKey{}).(pluginAuthInfo)
+	return info, ok
+}
+
 // commitSession persists ctx's current session data and writes the resulting
 // Set-Cookie. scs.SessionManager.Commit always encodes the values and calls
 // the store, including for sessions loaded with an idle timeout, so every
@@ -324,10 +358,11 @@ type meResponse struct {
 }
 
 // @Summary      Inspect the current authenticated identity
-// @Description  Browser (pending Accounts included). No query or body.
+// @Description  Browser (pending Accounts included) or Plugin bearer, any scope. No query or body.
 // @Tags         auth
 // @Produce      json
 // @Security     BrowserSession
+// @Security     PluginBearer
 // @Success      200  {object}  meResponse
 // @Failure      401  {object}  errorBody
 // @Failure      422  {object}  errorBody
@@ -343,10 +378,19 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	}
 	u := principalFromContext(r.Context())
 	if u == nil {
-		// Unreachable through SecureHandler (PolicyBrowser already denied),
-		// but s.Handler() has no policy layer -- answer the same 401 rather
-		// than panic on a nil Principal.
-		writeErrorCode(w, http.StatusUnauthorized, "authentication_required", "A valid Browser session is required.")
+		// Unreachable through SecureHandler (PolicyBrowserOrPlugin already
+		// denied), but s.Handler() has no policy layer -- answer the same
+		// 401 rather than panic on a nil Principal.
+		writeErrorCode(w, http.StatusUnauthorized, "authentication_required", "A valid Browser session or Plugin bearer token is required.")
+		return
+	}
+	// A Plugin bearer request carries no Browser session to refresh or
+	// report device_id for -- see pluginAuthInfo's doc comment. Everything
+	// below this branch is unreachable for one, since it only ever runs
+	// through withPrincipal (never withPluginAuth) when no bearer credential
+	// was presented.
+	if info, ok := pluginAuthFromContext(r.Context()); ok {
+		writeJSON(w, http.StatusOK, meResponse{User: toUserJSON(*u), AuthKind: "plugin", DeviceID: &info.DeviceID})
 		return
 	}
 	if err := s.commitSession(r.Context(), w); err != nil {

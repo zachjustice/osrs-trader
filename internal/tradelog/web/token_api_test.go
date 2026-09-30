@@ -582,12 +582,15 @@ func TestTokenExchangeIsRateLimitedPerClientAddress(t *testing.T) {
 	}
 }
 
-// TestTokenExchangeDoesNotAcceptAnIssuedCredentialAsBrowserIdentity pins the
-// other half of "no Browser identity": the access token this route mints
-// authenticates nothing on the cookie-authenticated routes. Plugin bearer
-// verification is issue #6's, and until it lands a bearer header on a Browser
-// route is the ordinary 401 -- never a session.
-func TestTokenExchangeDoesNotAcceptAnIssuedCredentialAsBrowserIdentity(t *testing.T) {
+// TestTokenExchangeCredentialAuthenticatesAsPluginNeverAsBrowserIdentity pins
+// both halves of "no Browser identity" for the credential this route mints.
+// Issue #93 wires up the bearer verifier GET /api/me accepts, so the token
+// now DOES authenticate -- but only as a Plugin Principal on the routes that
+// explicitly accept one (PolicyBrowserOrPlugin), never as a substitute
+// Browser session: a strictly-Browser route (PolicyBrowser) consults only the
+// cookie, never Authorization, so the identical bearer credential is refused
+// there exactly as no credential at all would be.
+func TestTokenExchangeCredentialAuthenticatesAsPluginNeverAsBrowserIdentity(t *testing.T) {
 	s, client := previewServer(t)
 	code, redirect := approvedCode(t, s, client)
 	rr := postToken(t, s, tokenForm(code, redirect, testTokenVerifier).Encode(), nil)
@@ -596,12 +599,24 @@ func TestTokenExchangeDoesNotAcceptAnIssuedCredentialAsBrowserIdentity(t *testin
 	}
 	accessToken := decode[tokenResponse](t, rr.Body.Bytes()).AccessToken
 
-	req := secureRequest(http.MethodGet, "/api/me")
-	req.Header.Set("Authorization", "Bearer "+accessToken)
-	bearer := httptest.NewRecorder()
-	s.SecureHandler().ServeHTTP(bearer, req)
-	if bearer.Code != http.StatusUnauthorized {
-		t.Fatalf("GET /api/me with a Plugin bearer = %d, want 401: %s", bearer.Code, bearer.Body.String())
+	meReq := secureRequest(http.MethodGet, "/api/me")
+	meReq.Header.Set("Authorization", "Bearer "+accessToken)
+	me := httptest.NewRecorder()
+	s.SecureHandler().ServeHTTP(me, meReq)
+	if me.Code != http.StatusOK {
+		t.Fatalf("GET /api/me with the issued bearer = %d, want 200: %s", me.Code, me.Body.String())
+	}
+	got := decode[meResponse](t, me.Body.Bytes())
+	if got.AuthKind != "plugin" || got.DeviceID == nil || *got.DeviceID == "" {
+		t.Errorf("GET /api/me = %+v, want auth_kind plugin with a non-empty device_id", got)
+	}
+
+	sessionsReq := secureRequest(http.MethodGet, "/api/sessions")
+	sessionsReq.Header.Set("Authorization", "Bearer "+accessToken)
+	sessions := httptest.NewRecorder()
+	s.SecureHandler().ServeHTTP(sessions, sessionsReq)
+	if sessions.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/sessions (Browser-only) with a Plugin bearer = %d, want 401: %s", sessions.Code, sessions.Body.String())
 	}
 }
 
