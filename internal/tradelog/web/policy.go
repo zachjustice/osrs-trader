@@ -31,8 +31,9 @@ package web
 // PUT /api/overrides/{uuid}), whose handlers now read and write through the
 // CALLER's Principal (offers_api.go). Issue #33 makes the page policies and
 // administrator policy real for the approved page shells and Swagger.
-// PolicyVerifiedBrowserDeferred and PolicyPlugin remain unconditional
-// denials until their owning slices land.
+// PolicyPlugin authenticates a live bearer credential and checks its required
+// scope on every request; only PolicyVerifiedBrowserDeferred remains denied
+// until its owning slice lands.
 import (
 	"errors"
 	"fmt"
