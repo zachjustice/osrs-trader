@@ -317,17 +317,24 @@ func (s *Sessions) Revoke(ctx context.Context, tokenHash string, nowMs int64) er
 // return revoked=false, keeping the ownership boundary indistinguishable to
 // callers. currentTokenHash is compared in SQLite and is never returned.
 func (s *Sessions) RevokeActiveByID(ctx context.Context, userID auth.UserID, id, currentTokenHash string, nowMs int64) (revoked, current bool, err error) {
-	err = s.db.QueryRowContext(ctx, `UPDATE browser_sessions
-		SET revoked_at_ms = ?
-		WHERE session_id = ? AND user_id = ? AND revoked_at_ms IS NULL AND expires_at_ms > ?
-		RETURNING token_hash = ?`, nowMs, id, string(userID), nowMs, currentTokenHash).Scan(&current)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, false, nil
-	}
+	err = withImmediateTx(ctx, s.db, func(ctx context.Context, conn *sql.Conn) error {
+		err := conn.QueryRowContext(ctx, `UPDATE browser_sessions
+			SET revoked_at_ms = ?
+			WHERE session_id = ? AND user_id = ? AND revoked_at_ms IS NULL AND expires_at_ms > ?
+			RETURNING token_hash = ?`, nowMs, id, string(userID), nowMs, currentTokenHash).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("journal: revoke active session: %w", err)
+		}
+		revoked = true
+		return recordAccessRevocationEvent(ctx, conn, EventTypeBrowserSessionRevoked, userID, id, nowMs)
+	})
 	if err != nil {
 		return false, false, fmt.Errorf("journal: revoke active session: %w", err)
 	}
-	return true, current, nil
+	return revoked, current, nil
 }
 
 // newSessionID mints the safe-to-display identifier the session-listing

@@ -142,6 +142,9 @@ func TestPluginCredentialRevocationFailuresRollBack(t *testing.T) {
 		if revokedAtMs.Valid {
 			t.Errorf("session revoked despite rolled-back transaction")
 		}
+		if n := countEventsOfType(t, j, EventTypePluginSessionRevoked); n != 0 {
+			t.Errorf("failed logout left %d revocation events", n)
+		}
 	})
 
 	t.Run("RevokeActiveByID", func(t *testing.T) {
@@ -163,6 +166,9 @@ func TestPluginCredentialRevocationFailuresRollBack(t *testing.T) {
 
 		if _, err := j.PluginCredentials().Authenticate(ctx, string(issued.AccessToken), 2_100); err != nil {
 			t.Errorf("Authenticate after rolled-back RevokeActiveByID = %v, want success", err)
+		}
+		if n := countEventsOfType(t, j, EventTypePluginSessionRevoked); n != 0 {
+			t.Errorf("failed session deletion left %d revocation events", n)
 		}
 	})
 }
@@ -370,6 +376,9 @@ func TestPluginDeviceRevocationFailuresRollBack(t *testing.T) {
 	}
 	if deviceRevoked.Valid {
 		t.Errorf("device revoked despite rolled-back transaction")
+	}
+	if n := countEventsOfType(t, j, EventTypePluginDeviceRevoked); n != 0 {
+		t.Errorf("failed device deletion left %d revocation events", n)
 	}
 	if _, err := j.PluginCredentials().Authenticate(ctx, string(issued.AccessToken), 5_100); err != nil {
 		t.Errorf("Authenticate after rolled-back device revoke = %v, want success", err)

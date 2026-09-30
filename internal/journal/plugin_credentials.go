@@ -345,7 +345,21 @@ func (p *PluginCredentials) Revoke(ctx context.Context, req RevokePluginSession)
 		return ErrNoSuchPluginSession
 	}
 	return withImmediateTx(ctx, p.db, func(ctx context.Context, conn *sql.Conn) error {
-		return revokePluginSession(ctx, conn, req.UserID, req.SessionID, req.NowMs, nil)
+		var alreadyRevoked sql.NullInt64
+		if err := conn.QueryRowContext(ctx, `SELECT revoked_at_ms FROM plugin_sessions
+			WHERE user_id = ? AND session_id = ?`, string(req.UserID), req.SessionID).Scan(&alreadyRevoked); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNoSuchPluginSession
+			}
+			return fmt.Errorf("journal: read plugin session for revocation: %w", err)
+		}
+		if err := revokePluginSession(ctx, conn, req.UserID, req.SessionID, req.NowMs, nil); err != nil {
+			return err
+		}
+		if alreadyRevoked.Valid {
+			return nil
+		}
+		return recordAccessRevocationEvent(ctx, conn, EventTypePluginSessionRevoked, req.UserID, req.SessionID, req.NowMs)
 	})
 }
 
@@ -387,7 +401,10 @@ func (p *PluginCredentials) RevokeActiveByID(ctx context.Context, userID auth.Us
 			WHERE user_id = ? AND session_id = ?`, nowMs, string(userID), sessionID); err != nil {
 			return fmt.Errorf("journal: revoke active plugin refresh family: %w", err)
 		}
-		return pluginCredentialWritten("refresh")
+		if err := pluginCredentialWritten("refresh"); err != nil {
+			return err
+		}
+		return recordAccessRevocationEvent(ctx, conn, EventTypePluginSessionRevoked, userID, sessionID, nowMs)
 	})
 	if err != nil {
 		return false, err

@@ -92,6 +92,14 @@ func (d *PluginDevices) Revoke(ctx context.Context, deviceID string, nowMs int64
 		return ErrNoSuchLinkedDevice
 	}
 	return withImmediateTx(ctx, d.db, func(ctx context.Context, conn *sql.Conn) error {
+		var alreadyRevoked sql.NullInt64
+		if err := conn.QueryRowContext(ctx, `SELECT revoked_at_ms FROM plugin_devices
+			WHERE user_id = ? AND device_id = ?`, string(d.userID), deviceID).Scan(&alreadyRevoked); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNoSuchLinkedDevice
+			}
+			return fmt.Errorf("journal: read linked device for revocation: %w", err)
+		}
 		result, err := conn.ExecContext(ctx, `UPDATE plugin_devices
 			SET revoked_at_ms = COALESCE(revoked_at_ms, ?)
 			WHERE user_id = ? AND device_id = ?`, nowMs, string(d.userID), deviceID)
@@ -123,6 +131,12 @@ func (d *PluginDevices) Revoke(ctx context.Context, deviceID string, nowMs int64
 			nowMs, string(d.userID), string(d.userID), deviceID); err != nil {
 			return fmt.Errorf("journal: revoke device plugin refresh tokens: %w", err)
 		}
-		return pluginDeviceWritten("refresh")
+		if err := pluginDeviceWritten("refresh"); err != nil {
+			return err
+		}
+		if alreadyRevoked.Valid {
+			return nil
+		}
+		return recordAccessRevocationEvent(ctx, conn, EventTypePluginDeviceRevoked, d.userID, deviceID, nowMs)
 	})
 }
