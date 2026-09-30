@@ -78,6 +78,26 @@ func limitBodyBeforeCSRF(limit int64) func(http.Handler) http.Handler {
 	}
 }
 
+// csrfUnlessPlugin wraps next with the shared CSRF middleware, except for a
+// request policyMiddleware has already resolved to a Plugin bearer Principal
+// (pluginAuthFromContext), which carries no cookie or CSRF state at all and
+// must not be asked for a token it can never present -- issue #95's
+// acceptance criterion that a bearer POST /api/auth/logout "requires no
+// CSRF". This composes AFTER the policy switch attaches the Principal (see
+// SecureHandler's middleware order), so the branch below is deciding between
+// two already-authenticated credential kinds, never skipping authentication
+// itself.
+func (s *Server) csrfUnlessPlugin(next http.HandlerFunc) http.HandlerFunc {
+	protected := wrapHandlerFunc(s.csrf, next)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := pluginAuthFromContext(r.Context()); ok {
+			next(w, r)
+			return
+		}
+		protected(w, r)
+	}
+}
+
 // csrfTokenResponse is GET /api/auth/csrf's exact documented body.
 type csrfTokenResponse struct {
 	CSRFToken string `json:"csrf_token"`

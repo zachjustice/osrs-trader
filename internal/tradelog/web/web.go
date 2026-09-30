@@ -508,7 +508,12 @@ func (s *Server) routes() {
 	// Account it activates. It creates no session either, so a caller that
 	// DOES hold one is neither required to nor affected by it.
 	s.register("POST /api/auth/email/verify", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleVerifyEmail))
-	s.register("POST /api/auth/logout", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleLogout))
+	// Issue #95's bearer authentication: POST /api/auth/logout additionally
+	// accepts a Plugin bearer token (PolicyBrowserOrPlugin, any scope --
+	// ending one's own session, like GET /api/me's identity lookup, is not a
+	// capability), and takes no CSRF token on that branch at all
+	// (csrfUnlessPlugin) since a bearer request carries no cookie to protect.
+	s.register("POST /api/auth/logout", PolicyBrowserOrPlugin, s.csrfUnlessPlugin(s.handleLogout))
 	// Issue #93's bearer authentication: GET /api/me additionally accepts a
 	// Plugin bearer token, any scope (PolicyBrowserOrPlugin) -- api.md:
 	// "GET /api/me | Browser; later Plugin". Every other Browser route above
@@ -538,6 +543,13 @@ func (s *Server) routes() {
 	s.register("POST /api/auth/password/reset", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleResetPassword))
 	s.register("GET /api/sessions", PolicyBrowser, s.handleSessions)
 	s.register("DELETE /api/sessions/{id}", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleDeleteSession))
+	// Issue #95's Linked-device visibility and revocation: GET /api/devices
+	// is Browser-only (pending Accounts included, matching every other
+	// session-management route), and DELETE /api/devices/{id} additionally
+	// requires CSRF, since -- unlike a Plugin session -- a device has no
+	// bearer-authenticated caller of its own that could revoke it.
+	s.register("GET /api/devices", PolicyBrowser, s.handleListDevices)
+	s.register("DELETE /api/devices/{id}", PolicyBrowser, wrapHandlerFunc(s.csrf, s.handleDeleteDevice))
 
 	// Issue #33's intentionally small page map. There is no catch-all SPA
 	// route: a future page must be registered and classified here before the

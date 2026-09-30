@@ -43,6 +43,21 @@ type SessionsResponseDoc struct {
 	Sessions []SessionDoc `json:"sessions" binding:"required"`
 }
 
+// DeviceDoc documents one GET /api/devices row: a Linked device's safe
+// projection, revoked ones included. No grant, code, or token data.
+type DeviceDoc struct {
+	ID           string `json:"id" binding:"required"`
+	Name         string `json:"name" binding:"required"`
+	CreatedAtMs  int64  `json:"created_at_ms" binding:"required"`
+	LastSeenAtMs *int64 `json:"last_seen_at_ms" binding:"required" extensions:"x-nullable"`
+	RevokedAtMs  *int64 `json:"revoked_at_ms" binding:"required" extensions:"x-nullable"`
+}
+
+// DevicesResponseDoc documents GET /api/devices's exact response wrapper.
+type DevicesResponseDoc struct {
+	Devices []DeviceDoc `json:"devices" binding:"required"`
+}
+
 // LastBuyDoc documents GET /api/last-buy/{item_id}'s exact response: the
 // echoed item id and a nullable price, and nothing else.
 type LastBuyDoc struct {

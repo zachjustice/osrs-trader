@@ -79,8 +79,12 @@ credential writes, it is budgeted per client address and discards expired
 pending requests as it creates new ones, so that table's size tracks recent
 traffic rather than uptime), `GET /api/me` (issue #93's bearer-accepting
 policy lets a Plugin session answer this route too -- see below),
-`POST /api/auth/logout`,
-`GET /api/sessions`, `DELETE /api/sessions/{id}`, `PUT /api/me/profile`,
+`POST /api/auth/logout` (issue #95's bearer-accepting policy lets a Plugin
+session end itself here too -- see below),
+`GET /api/sessions`, `DELETE /api/sessions/{id}` (issue #95: both now cover a
+caller's Plugin sessions alongside its Browser ones), issue #95's
+`GET /api/devices` and `DELETE /api/devices/{id}` (a caller's Linked
+devices), `PUT /api/me/profile`,
 `POST /api/me/email`, `PUT /api/me/password`, the public
 `POST /api/auth/register`, `POST /api/auth/email/verification`,
 `POST /api/auth/email/verify`, `POST /api/auth/email/change-confirm`,
@@ -121,7 +125,27 @@ scopes; nothing but `offers:write`'s two routes carries a Plugin policy yet
 -- wiring each remaining route is still its own owning slice's job, exactly
 like the derived-history reads below. A request presenting both a cookie and
 a bearer header is refused 400 before either credential is even inspected,
-regardless of route. Browser navigation to a valid Plugin URL
+regardless of route. Issue #95 draws the line between a revocable access
+period and a durable installation identity: `POST /api/auth/logout` now
+also accepts that same Plugin bearer credential (still `PolicyBrowserOrPlugin`,
+no particular scope), ending only the presenting session and its access
+credentials atomically, with no CSRF token at all -- a bearer request has no
+cookie for CSRF to protect -- and never touching the Linked device or any
+other session; a Browser caller's logout is unchanged. `GET /api/sessions`
+now lists a caller's live Plugin sessions alongside its Browser ones,
+merged and sorted newest-first, each carrying its Linked device's id and
+display name and nothing else Plugin-internal; `DELETE /api/sessions/{id}`
+now also revokes an owned Plugin session, and a foreign or missing id is the
+same 404 whichever namespace it would have belonged to. New Browser-only
+`GET /api/devices` lists every owned Linked device -- revoked ones included,
+in a deterministic order, with only safe timestamps -- and Browser-plus-CSRF
+`DELETE /api/devices/{id}` soft-revokes one, cascading to every Plugin
+session and refresh credential minted for it in one transaction while
+retaining the device row and its provenance, so a later re-approval can
+still restore it. A live bearer request also advances (at most once per a
+short bounded interval) the last-seen timestamp on its session and Linked
+device, without ever extending the fixed 12-hour session lifetime or
+clearing a revocation. Browser navigation to a valid Plugin URL
 redirects to `/authorize` with only its opaque request handle; API callers
 still receive JSON. It also serves public `/login`, `/register`, and
 `/verify-email` shells and static assets; pending-capable `/authorize`,

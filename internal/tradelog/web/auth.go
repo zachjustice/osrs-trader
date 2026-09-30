@@ -407,12 +407,14 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 
 // -- POST /api/auth/logout -------------------------------------------------
 
-// @Summary      Log out the current Browser session
-// @Description  Browser, requires X-CSRF-Token. No query or body. Revokes the durable session and expires the cookie atomically.
+// @Summary      Log out the current Browser session, or revoke the current Plugin session
+// @Description  Browser (requires X-CSRF-Token) or Plugin bearer (no CSRF). No query or body. A Browser caller's durable session and cookie are revoked atomically; a Plugin caller's current session and its access credentials are revoked atomically, leaving its Linked device untouched.
 // @Tags         auth
 // @Security     BrowserSession
+// @Security     PluginBearer
 // @Success      204  "no content"
 // @Failure      401  {object}  errorBody
+// @Failure      422  {object}  errorBody
 // @Failure      429  {object}  errorBody
 // @Router       /api/auth/logout [post]
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -426,7 +428,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	u := principalFromContext(r.Context())
 	if u == nil {
-		writeErrorCode(w, http.StatusUnauthorized, "authentication_required", "A valid Browser session is required.")
+		writeErrorCode(w, http.StatusUnauthorized, "authentication_required", "A valid Browser session or Plugin bearer token is required.")
 		return
 	}
 
@@ -436,6 +438,30 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+
+	// A Plugin bearer request carries no Browser session to destroy -- see
+	// pluginAuthInfo's doc comment. It ends its OWN Plugin session (and,
+	// through journal.PluginCredentials.Revoke, that session's refresh
+	// family) atomically, and leaves the Linked device -- and every other
+	// session, Browser or Plugin -- untouched.
+	if info, ok := pluginAuthFromContext(ctx); ok {
+		j, err := s.rawJournal()
+		if err != nil {
+			s.logger.Printf("flip web: open journal for plugin logout: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not log out")
+			return
+		}
+		if err := j.PluginCredentials().Revoke(ctx, journal.RevokePluginSession{
+			UserID: u.UserID, SessionID: info.SessionID, NowMs: nowMS(),
+		}); err != nil {
+			s.logger.Printf("flip web: revoke plugin session: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not log out")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
 	// Destroy revokes durable metadata/library state (through this
 	// package's Store.DeleteCtx, which tombstones -- see sessions.go)
 	// BEFORE the cookie is expired below, matching issue #29 acceptance criteria:
