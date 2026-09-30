@@ -21,7 +21,7 @@ import (
 func TestConfigUnknownKey(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteRawConfig(t, "not_a_real_key: 5\n")
-	res := w.Run(t, "", 0, "run", "--no-journal")
+	res := w.Run(t, "", 0, "explain", "Nature rune")
 	if res.ExitCode == 0 {
 		t.Fatalf("expected nonzero exit for unknown config key, got 0\nstdout:%s\nstderr:%s", res.Stdout, res.Stderr)
 	}
@@ -54,7 +54,7 @@ func TestConfigRemovedKey(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := harness.NewWorkdir(t)
 			w.WriteRawConfig(t, tc.yaml)
-			res := w.Run(t, "", 0, "run", "--no-journal")
+			res := w.Run(t, "", 0, "explain", "Nature rune")
 			if res.ExitCode == 0 {
 				t.Fatalf("expected nonzero exit for removed config key %q, got 0\nstdout:%s\nstderr:%s",
 					tc.wantText, res.Stdout, res.Stderr)
@@ -78,7 +78,7 @@ func TestConfigRemovedKey(t *testing.T) {
 // TestConfigEmptyFileDefaults / _config()'s existence check).
 func TestConfigMissingFile(t *testing.T) {
 	w := harness.NewWorkdir(t)
-	res := w.Run(t, "", 0, "run", "--no-journal", "--config", w.Path("does-not-exist.yaml"))
+	res := w.Run(t, "", 0, "explain", "Nature rune", "--config", w.Path("does-not-exist.yaml"))
 	if res.ExitCode == 0 {
 		t.Fatalf("expected nonzero exit for a missing --config file, got 0\nstdout:%s\nstderr:%s", res.Stdout, res.Stderr)
 	}
@@ -89,7 +89,7 @@ func TestConfigMissingFile(t *testing.T) {
 // -- so an empty file is valid and every Config field keeps its dataclass
 // default. We can't run the full pipeline hermetically here without a fake
 // wiki, so this only proves the config layer itself doesn't reject the
-// file: `flip run` reaches past config loading and starts actually fetching
+// file: `flip explain` reaches past config loading and starts actually fetching
 // (it should NOT fail with a config-load exit before ever touching the
 // network). We point FLIP_API_BASE at a nonexistent local port to keep the
 // case offline, then assert the failure mode is "network error", not
@@ -110,7 +110,7 @@ func TestConfigMissingFile(t *testing.T) {
 func TestConfigEmptyFileDefaults(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteRawConfig(t, "   \n\n")
-	res := w.Run(t, "http://127.0.0.1:1", 1787273002, "run", "--no-journal")
+	res := w.Run(t, "http://127.0.0.1:1", 1787273002, "explain", "Nature rune")
 	if strings.Contains(res.Stderr, "Unknown config keys") || strings.Contains(res.Stderr, "no longer operator knobs") {
 		t.Errorf("empty config.yaml should apply defaults, not be rejected; stderr:\n%s", res.Stderr)
 	}
@@ -120,38 +120,5 @@ func TestConfigEmptyFileDefaults(t *testing.T) {
 	}
 	if strings.TrimSpace(res.Stderr) == "" {
 		t.Error("expected some error output on stderr for an unreachable wiki API, got none")
-	}
-}
-
-// TestConfigCLIOverrides: --gold/--slots/--members override whatever the
-// YAML (or the struct default) says -- resolveConfig's override plumbing
-// bypasses the operator-surface check entirely (LoadConfig's Overrides
-// parameter), so this must work even though gold/slots/members ARE also
-// valid YAML keys. We prove it via `run`'s own dim status line, which
-// prints the resolved gold figure ("gold 50.00M" style from common.go's
-// fmtGP), against
-// a config.yaml that sets a DIFFERENT gold value than the CLI flag -- if
-// the flag didn't win, the printed figure would match the YAML instead.
-func TestConfigCLIOverrides(t *testing.T) {
-	w := harness.NewWorkdir(t)
-	fw := harness.NewFakeWiki(t, "testdata/wiki")
-	now := 1787273002.0
-	yamlGold := int64(1_000_000)
-	w.WriteConfig(t, harness.Config{AvailableGold: &yamlGold})
-
-	// `run --live` with no plugin offer history file at all (no open offers)
-	// prints "-> {remaining_gold} / {slots} slots free" using cfg.available_gold
-	// verbatim (pipeline.go's liveRemaining: remaining_gold = available_gold -
-	// committed_gold, and committed_gold is 0 with nothing open) -- a simpler,
-	// unconditional readout than the shortlist table, which only prints a gold
-	// figure when the "browse leaderboard" title line renders (and that line
-	// is skipped entirely once "No items fit" fires).
-	res := w.MustRun(t, fw.BaseURL(), now, "run", "--no-journal", "--live", "--gold", "7000000")
-	if !strings.Contains(res.Stdout, "7.00M") {
-		t.Errorf("--gold=7000000 should override config.yaml's available_gold:1000000; "+
-			"expected the printed gold figure to read 7.00M, got:\n%s", res.Stdout)
-	}
-	if strings.Contains(res.Stdout, "1.00M") {
-		t.Errorf("config.yaml's available_gold should have been overridden by --gold, but its value still appears:\n%s", res.Stdout)
 	}
 }

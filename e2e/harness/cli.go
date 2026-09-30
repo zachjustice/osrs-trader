@@ -183,7 +183,7 @@ func formatNow(now float64) string {
 // ./cmd/flip -- see flipBin) with args, cwd
 // = this workdir, and env = Workdir.Env(apiBase, now). apiBase and now may
 // be "" / 0 if the case under test doesn't need the fake wiki or a frozen
-// clock (e.g. `flip run --help`); pass real values for anything that talks
+// clock (e.g. `flip explain --help`); pass real values for anything that talks
 // to the wiki or cares about wall-clock-derived output.
 func (w *Workdir) Run(t *testing.T, apiBase string, now float64, args ...string) Result {
 	t.Helper()
@@ -216,7 +216,6 @@ func (w *Workdir) RunStdin(t *testing.T, stdin []byte, apiBase string, now float
 // configured through FLIP_WEB_* environment variables, and every personal
 // route it registers is denied regardless of any argv it is given.
 var ownerScopedCommands = map[string]bool{
-	"run":            true,
 	"grade":          true,
 	"calibrate-fill": true,
 }

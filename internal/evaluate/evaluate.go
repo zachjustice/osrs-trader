@@ -1,7 +1,7 @@
 // Package evaluate is the scoring and filtering pipeline: the prefilter,
 // quote estimation, the per-item Evaluate() check table, holding advice,
 // and budget allocation. It is the module that turns raw market data into
-// the ranked shortlist `flip run` prints.
+// the ranked recommendations served by `flip web`.
 //
 // # Compute everything, then check
 //
@@ -90,5 +90,5 @@
 // is not one; sort.SliceStable is) and ties MUST break by original input
 // order, because the e2e suite compares surviving item IDs exactly,
 // and this truncation is not a corner case: it runs on every production
-// `flip run`. See Prefilter's doc comment.
+// `flip web` scheduler tick. See Prefilter's doc comment.
 package evaluate

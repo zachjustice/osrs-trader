@@ -1,11 +1,8 @@
 package main
 
-// pipeline.go is the fetch/prefilter/evaluate/allocate pipeline shared by
-// `flip run` and `flip explain`. Keeping one copy here, instead of
-// duplicating it per command, means one fetch/evaluate path, no parallel
-// logic to drift. It is also what an authenticated web server would score
-// from, through internal/tradelog/web's Hooks seam, once a later step adds
-// a Plugin-scoped caller for GET /api/quote (see policy.go's PolicyPlugin).
+// pipeline.go is the fetch/prefilter/evaluate/allocate pipeline used by the
+// web scheduler and `flip explain`. Keeping one copy of the scoring path
+// prevents those consumers from drifting apart.
 
 import (
 	"context"
@@ -24,7 +21,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/wiki"
 )
 
-// pipelineResult is _run_pipeline's return value.
+// pipelineResult holds one scored tier's evaluated candidates and advice.
 type pipelineResult struct {
 	Evaluated []evaluate.Evaluation
 	Picks     []evaluate.Pick
@@ -275,18 +272,6 @@ func scoreStage(f *fetched, tierCfg *config.Config, remainingGold *int64, remain
 	return pipelineResult{Evaluated: evaluated, Picks: picks, Sells: sells}
 }
 
-// runPipeline is fetchStage followed by exactly one scoreStage at the tier
-// cfg is already priced at -- the shape every one-shot CLI invocation
-// wants. See fetchStage/scoreStage for the parameters.
-func runPipeline(ctx context.Context, cfg *config.Config, logf func(string),
-	remainingGold *int64, remainingSlots *int, recentBuys map[int64]int64, wideGrid bool) (pipelineResult, error) {
-	f, err := fetchStage(ctx, cfg, logf)
-	if err != nil {
-		return pipelineResult{}, err
-	}
-	return scoreStage(f, cfg, remainingGold, remainingSlots, recentBuys, wideGrid), nil
-}
-
 // evaluateItem resolves an item by exact id or case-insensitive name,
 // fetches its data, and runs the SAME Evaluate() path the full pipeline
 // uses. Returns (nil, nil) -- not an error -- when the item isn't in
@@ -294,7 +279,7 @@ func runPipeline(ctx context.Context, cfg *config.Config, logf func(string),
 // exit-1 case for `flip explain`).
 //
 // wideGrid selects evaluate.EvaluateWideGrid over evaluate.Evaluate — see
-// runPipeline's doc comment. Default false keeps output bit-identical.
+// Default false keeps output bit-identical.
 func evaluateItem(ctx context.Context, cfg *config.Config, itemKey string, wideGrid bool) (*evaluate.Evaluation, error) {
 	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
 	if err != nil {

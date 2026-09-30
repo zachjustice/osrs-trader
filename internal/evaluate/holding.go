@@ -7,7 +7,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/taxes"
 )
 
-// AdviseHolding computes holdings SELL advice for `flip run`. Sell-side
+// AdviseHolding computes holdings SELL advice for the web scheduler. Sell-side
 // probability is a TouchWithin on the ask (divergence #6, package doc
 // comment — the earlier pipeline used a bespoke fill-probability model
 // with its own correlation parameter; this package expresses the same
@@ -18,8 +18,8 @@ import (
 // net * p_sell.
 // windowH is the window the sell TouchWithin is priced over, passed
 // explicitly rather than read off cfg so no caller can silently pick a
-// trade-horizon tier for this question -- `flip run --horizon` and the web
-// scheduler both score several tiers from one config now, and a hidden
+// trade-horizon tier for this question -- the web scheduler scores several
+// tiers from one config, and a hidden
 // cfg.HorizonHours read here would answer under whichever one happened to
 // be resolved (plans/done/2026_08_29-trade-horizon-tiers.md, section 2).
 //

@@ -56,7 +56,7 @@
 //
 // This package also serves the shortlist quote the RuneLite plugin will
 // poll once a caller can be scoped (GET /api/quote/{item_id}) -- a
-// different thing from the CLI's own journaled shortlist from `flip run`.
+// distinct from the historical CLI shortlist stored in the journal.
 // Running the fetch/evaluate pipeline behind it means talking to the live
 // wiki API, which belongs to cmd/flip, not this package -- importing it
 // here would create an import cycle. Server instead takes a Hooks value,
@@ -121,8 +121,7 @@ type Config struct {
 	// rather than serving somebody's data by guess. It stays a Config field
 	// -- rather than disappearing -- because this package's own
 	// handler-correctness tests need a concrete owner to scope fixtures to
-	// (see web_test.go/mustNewServer), and because `flip run`'s pipeline
-	// tick genuinely has one. Issue #32 (T5) removes the last handler that
+	// (see web_test.go/mustNewServer), and because the localhost scheduler tick genuinely has one. Issue #32 (T5) removes the last handler that
 	// reads it.
 	UserID auth.UserID
 	Cfg    *config.Config
@@ -166,9 +165,9 @@ type Config struct {
 
 	// Semantics is the journal.Suggestion column-meaning version
 	// RunPipelineTick stamps on every `runs` row it journals -- the SAME
-	// value cmd/flip's `cliSemantics` constant gives `flip run`'s own
-	// RecordRun call, threaded in here at construction so both paths stamp
-	// identical rows with identical meaning under one semantics stratum
+	// value cmd/flip's `scoringSemantics` constant defines for journaled
+	// scoring rows, threaded in here at construction so the scheduler stamps
+	// rows with the correct semantics stratum
 	// (see internal/grade's package doc comment on why grading must never
 	// blend two different semantics versions). Zero is not a valid "unset,
 	// use a sane default" state here -- there's no default this package

@@ -23,7 +23,7 @@ deployment layout that points its page-shell asset lookup at `web/dist`.
 (cd web && npm run build)                             # from the repository root
 cd e2e
 go test ./... -count=1                              # full suite, no test cache
-go test ./... -run TestRunShortlist -count=5        # flake check without page-navigation tests
+go test ./... -run TestExplain -count=5             # flake check without page-navigation tests
 ```
 
 To test a specific prebuilt binary, build it at the repository root with
@@ -56,8 +56,7 @@ thereafter — memoized with `sync.OnceValue` for the whole test process.
 Every test gets a fresh temp CWD (`harness.NewWorkdir`), a fresh fake-wiki
 `httptest.Server` (`harness.NewFakeWiki`), and (via `Workdir.Env`) the
 hermeticity env: `FLIP_API_BASE` pointed at the fake wiki, `FLIP_NOW` frozen
-to a specific unix timestamp, `COLUMNS=200` (Rich wraps `run`'s 12-column
-table at 80 chars otherwise), `NO_COLOR=1`, `TERM=dumb`, and `HOME=<workdir>`
+to a specific unix timestamp, `COLUMNS=200`, `NO_COLOR=1`, `TERM=dumb`, and `HOME=<workdir>`
 (the plugin's Offer History File resolves under `$HOME/.runelite/flipcopilot/`).
 
 `Workdir.Env` also *removes* `FORCE_COLOR`, `CLICOLOR_FORCE`, `CLICOLOR`, and

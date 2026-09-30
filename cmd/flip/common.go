@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -14,11 +15,20 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 )
 
+func printJSON(v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return
+	}
+	fmt.Println(string(b))
+}
+
 // DefaultConfigPath is the implicit config file loaded when --config isn't
 // passed and the file exists.
 const DefaultConfigPath = "config.yaml"
 
-// cliSemantics is bumped whenever a journaled column's *meaning* changes,
+// scoringSemantics is bumped whenever a journaled column's *meaning* changes,
 // so journal rows from before and after grade under different calibration
 // strata rather than being silently blended together.
 //
@@ -178,10 +188,10 @@ const DefaultConfigPath = "config.yaml"
 // remain available as informational insta-buy/insta-sell values. The
 // journaled column meanings are unchanged, but the admitted population can
 // grow, so post-change rows need their own calibration stratum.
-const cliSemantics = 14
+const scoringSemantics = 14
 
 // commonFlags is the --config/--gold/--slots/--members(/--no-members)
-// quartet shared by `run` and `explain`.
+// options used by `flip explain`.
 type commonFlags struct {
 	configPath string
 	gold       int64

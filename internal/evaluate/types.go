@@ -543,7 +543,7 @@ func (e Evaluation) Rejected() *string {
 	return nil
 }
 
-// SellAdvice is holdings SELL advice for `flip run`.
+// SellAdvice is holdings SELL advice from a scored market tier.
 type SellAdvice struct {
 	ID         int64
 	Name       string

@@ -106,7 +106,7 @@ func runInsecureLocalWeb(cmd *cobra.Command, rawUserID string) error {
 		Cfg:         cfg,
 		Hooks:       hooks,
 		GitSHA:      gitSHA(),
-		Semantics:   cliSemantics,
+		Semantics:   scoringSemantics,
 	})
 	defer srv.Close()
 

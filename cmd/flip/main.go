@@ -33,7 +33,6 @@ func main() {
 		SilenceErrors: true,
 	}
 	root.AddCommand(
-		newRunCmd(),
 		newExplainCmd(),
 		newCollectCmd(),
 		newGradeCmd(),

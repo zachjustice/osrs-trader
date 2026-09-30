@@ -105,6 +105,13 @@ type jsonExplainOut struct {
 	Rejected        *string      `json:"rejected"`
 }
 
+func planSourceJSON(s evaluate.PlanSource) string {
+	if s == evaluate.PlanSpread {
+		return "spread"
+	}
+	return "quantile"
+}
+
 func evaluationToJSON(ev evaluate.Evaluation) jsonExplainOut {
 	var best *jsonBest
 	if ev.Best != nil {

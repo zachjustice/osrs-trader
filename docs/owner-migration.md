@@ -17,8 +17,7 @@ flip accounts migrate-owner --user <id> --backup <path> --dry-run   # preview
 flip accounts migrate-owner --user <id> --backup <path>             # convert
 ```
 
-Nothing upgrades a version-7 journal on its own. Running `flip run` or any
-other command against one changes nothing about it.
+Nothing upgrades a version-7 journal on its own. Running ordinary commands against one changes nothing about it.
 
 ## What the conversion does
 

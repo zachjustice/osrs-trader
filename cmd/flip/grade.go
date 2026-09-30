@@ -239,7 +239,7 @@ func newGradeCmd() *cobra.Command {
 			if jsonOutput {
 				printJSON(jsonGradeOut{Rows: []jsonGradedRow{}, Calibration: []jsonCalibration{}, DecisionCalibration: []jsonDecisionCalibration{}, Pending: 0})
 			} else {
-				fmt.Println("No journaled suggestions found. Run `flip run` first.")
+				fmt.Println("No journaled suggestions found for this Account.")
 			}
 			return nil
 		}

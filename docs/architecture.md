@@ -631,7 +631,7 @@ are named constants in their owning packages; removed configuration keys fail
 with migration guidance rather than silently doing nothing. Add a config key
 only when an operator-controlled concern genuinely requires it.
 
-`Evaluate` is the shared scoring/audit seam for run, explain, and replay
+`Evaluate` is the shared scoring/audit seam for the web scheduler, explain, and replay
 paths. Changes to scoring must remain visible through its check table and
 through `flip explain`.
 

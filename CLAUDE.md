@@ -26,9 +26,6 @@ cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...
 cd e2e && go run ./tools/qa                   # disposable manual-QA deployment
 
 bin/flip accounts list
-bin/flip run --user "$USER_ID"
-bin/flip run --user "$USER_ID" -c config.yaml
-bin/flip run --no-journal                     # browse only: touches no record
 bin/flip explain "Nature rune"
 bin/flip collect
 bin/flip collect --status
@@ -49,8 +46,8 @@ go run ./cmd/misses -user "$USER_ID"
 
 `journal.db` is shared and every personal row has an Account owner, so any
 command that reads or writes one requires an explicit `--user` (get ids from
-`flip accounts list`). Market-only work -- `collect`, `backtest`, `explain`,
-and `run --no-journal` -- has no owner and takes none.
+`flip accounts list`). Market-only work -- `collect`, `backtest`, and `explain`
+-- has no owner and takes none.
 
 `flip web` is absent from that list because it takes no `--user` at all, and
 never will: it is configured entirely through `FLIP_WEB_*` environment

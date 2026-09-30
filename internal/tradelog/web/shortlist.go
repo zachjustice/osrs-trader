@@ -34,9 +34,8 @@ type Hooks interface {
 	// RunPipelineTiers runs ONE full fetch/prefilter pass and scores it at
 	// every tier in tiers (trade-horizon deadlines in minutes), sized in
 	// session mode against remainingGold/remainingSlots/recentBuys
-	// (evaluate.AllocateLive) -- the same pipeline `flip run --live` uses,
-	// with the horizon-independent fetch half shared across the tiers (see
-	// cmd/flip's fetchStage/scoreStage and plans/done/2026_08_29-trade-horizon-tiers.md).
+	// (evaluate.AllocateLive), with the horizon-independent fetch half
+	// shared across the tiers (see cmd/flip's fetchStage/scoreStage).
 	//
 	// The result is keyed by tier and must contain an entry for every
 	// requested tier. Each entry carries every evaluated item
@@ -63,13 +62,12 @@ type Hooks interface {
 	// is cheap because a file the plugin has not rewritten is the
 	// overwhelmingly common case. It was deleted along with the rest of the
 	// unauthenticated server's wiring; whoever implements this for an
-	// authenticated server needs the gate back. cmd/flip's own one-shot
-	// `flip run --live` deliberately has none -- it has no earlier import in
-	// the process to trust.
+	// authenticated server needs the gate back. The localhost adapter still
+	// imports the file; the authenticated service does not.
 	LiveRemaining(ctx context.Context, u *journal.UserJournal) (remainingGold int64, remainingSlots int, summary LiveRemainingSummary, err error)
 
 	// EvaluateItem resolves an item by name-or-id query string and runs
-	// the SAME Evaluate() path `flip explain`/`flip run` use, so
+	// the SAME Evaluate() path `flip explain` uses, so
 	// /api/quote's numbers always match what the CLI would say, priced at
 	// the horizonMinutes tier. Returns (nil, nil) for a query that doesn't
 	// resolve to a known item -- the 404 case, not an error.
@@ -450,11 +448,9 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 // buy-limit-bound
 // but budget-UNCAPPED best Quote evaluate() itself picked for the item --
 // the same quantity /api/quote calls "full_qty" before CapQuoteToBudget
-// ever touches it -- never from an allocated Pick.Quote. This mirrors what
-// `flip run` journals (journal.Suggestion, cmd/flip/run.go) field for
-// field; only the source Quote differs, because `flip run`'s own picks are
-// already sized against ITS one gold figure with nothing else to reconcile
-// against.
+// ever touches it -- never from an allocated Pick.Quote. These rows retain
+// the journal.Suggestion field meanings of historical CLI runs; their
+// source Quote stays budget-uncapped.
 //
 // Callers must invoke this with mu already released -- RecordRun is a
 // SQLite write, and mu never guards a slow call in this package.

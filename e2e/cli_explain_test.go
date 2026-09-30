@@ -43,8 +43,8 @@ func TestExplainByIDAndByNameAgree(t *testing.T) {
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	w.WriteConfig(t, harness.Config{})
 
-	byID := w.MustRun(t, fw.BaseURL(), runNow, "explain", "554", "--json")
-	byName := w.MustRun(t, fw.BaseURL(), runNow, "explain", "fire rune", "--json") // lowercase, case-insensitive
+	byID := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "explain", "554", "--json")
+	byName := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "explain", "fire rune", "--json") // lowercase, case-insensitive
 
 	if byID.Stdout != byName.Stdout {
 		t.Errorf("explain by id vs by lowercase name disagree:\nby id:   %s\nby name: %s", byID.Stdout, byName.Stdout)
@@ -74,7 +74,7 @@ func TestExplainCheckOrder(t *testing.T) {
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	w.WriteConfig(t, harness.Config{})
 
-	res := w.MustRun(t, fw.BaseURL(), runNow, "explain", "554", "--json")
+	res := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "explain", "554", "--json")
 	var ev explainJSON
 	if err := json.Unmarshal([]byte(res.Stdout), &ev); err != nil {
 		t.Fatalf("parse explain --json: %v\nstdout: %s", err, res.Stdout)
@@ -136,7 +136,7 @@ func TestExplainThresholds(t *testing.T) {
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	w.WriteConfig(t, harness.Config{})
 
-	res := w.MustRun(t, fw.BaseURL(), runNow, "explain", "554", "--json")
+	res := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "explain", "554", "--json")
 	var ev explainJSON
 	if err := json.Unmarshal([]byte(res.Stdout), &ev); err != nil {
 		t.Fatalf("parse explain --json: %v\nstdout: %s", err, res.Stdout)
@@ -213,7 +213,7 @@ func TestExplainUnknownItemExitsOne(t *testing.T) {
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	w.WriteConfig(t, harness.Config{})
 
-	res := w.Run(t, fw.BaseURL(), runNow, "explain", "NoSuchItemAtAll12345", "--json")
+	res := w.Run(t, fw.BaseURL(), marketFixtureNow, "explain", "NoSuchItemAtAll12345", "--json")
 	if res.ExitCode != 1 {
 		t.Errorf("expected exit 1 for an unknown item, got %d", res.ExitCode)
 	}
@@ -221,7 +221,7 @@ func TestExplainUnknownItemExitsOne(t *testing.T) {
 		t.Errorf("expected NO stdout at all for an unknown item in --json mode, got: %q", res.Stdout)
 	}
 
-	resProse := w.Run(t, fw.BaseURL(), runNow, "explain", "NoSuchItemAtAll12345")
+	resProse := w.Run(t, fw.BaseURL(), marketFixtureNow, "explain", "NoSuchItemAtAll12345")
 	if resProse.ExitCode != 1 {
 		t.Errorf("expected exit 1 (prose mode) for an unknown item, got %d", resProse.ExitCode)
 	}
@@ -279,7 +279,7 @@ func TestExplainSlotHoursIsPerItem(t *testing.T) {
 
 	buyLegOf := func(t *testing.T, item string) (float64, explainBest) {
 		t.Helper()
-		res := w.MustRun(t, fw.BaseURL(), runNow, "explain", item, "--json")
+		res := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "explain", item, "--json")
 		var out struct {
 			Best *explainBest `json:"best"`
 		}

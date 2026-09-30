@@ -66,7 +66,7 @@ func SameOrder(t *testing.T, got, want []int, msgAndArgs ...string) {
 	}
 }
 
-// ParseCSV turns CLI CSV output (e.g. `flip run --csv`, `flip grade --csv`)
+// ParseCSV turns CLI CSV output (e.g. `flip grade --csv`)
 // into a slice of column-name -> value maps, one per data row. Fails the
 // test on a malformed CSV (ragged rows) rather than silently truncating.
 func ParseCSV(t *testing.T, csvText string) []map[string]string {

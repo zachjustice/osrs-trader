@@ -50,7 +50,7 @@ func loadMapping(path, cacheDir string) ([]mappingItem, error) {
 	p := cacheDir + "/" + hex.EncodeToString(sum[:])[:24] + ".json"
 	b, err := os.ReadFile(p)
 	if err != nil {
-		return nil, fmt.Errorf("mapping not cached at %s. Pass --mapping PATH, or run `bin/flip run` once", p)
+		return nil, fmt.Errorf("mapping not cached at %s. Pass --mapping PATH, or run `bin/flip explain <item>` once", p)
 	}
 	var m []mappingItem
 	return m, json.Unmarshal(b, &m)

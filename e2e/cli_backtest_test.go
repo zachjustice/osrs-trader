@@ -437,14 +437,14 @@ var (
 func TestBacktestAPISourceReplays(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
-	cfg := runBaseCfg()
+	cfg := marketFixtureConfig()
 	// 120 minutes = 1h buy / 1h sell. The old config wrote 1h buy / 4h
 	// sell, which a 50/50 tier cannot express; the cycle grid steps by the
 	// BUY horizon, which is what this test's cycle count pins.
 	cfg.TradeHorizonMinutes = []int{120}
 	w.WriteConfig(t, cfg)
 
-	res := w.MustRun(t, fw.BaseURL(), runNow, "backtest", "--source", "api")
+	res := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "backtest", "--source", "api")
 
 	m := backtestCyclesRe.FindStringSubmatch(res.Stdout)
 	if m == nil {
@@ -507,7 +507,7 @@ func TestBacktestPlainInvocationUsesShippedDefault(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 
-	res := w.MustRun(t, fw.BaseURL(), runNow, "backtest", "--source", "api", "--json")
+	res := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "backtest", "--source", "api", "--json")
 
 	if strings.Contains(strings.ToLower(res.Stdout), "not enough history to backtest") {
 		t.Fatalf("shipped default failed the history-span gate against the fixture, contradicting the ~24.5h vs ~30.3h arithmetic:\n%s", res.Stdout)
@@ -527,7 +527,7 @@ func TestBacktestPlainInvocationUsesShippedDefault(t *testing.T) {
 	// is inert at the shipped tier (nothing is selected), so without this a
 	// regression that shrank the api panel to one item -- or built no panel
 	// at all -- would still pass. 5 is a deterministic fact of the frozen
-	// testdata/wiki fixture at runNow, not a strategy claim: the api
+	// testdata/wiki fixture at marketFixtureNow, not a strategy claim: the api
 	// universe is evaluate.Prefilter over the /1h snapshot, which does not
 	// read the horizon tier, so changing the shipped default cannot move
 	// it. If a deliberate prefilter change does, re-baseline this number.
@@ -757,7 +757,7 @@ func TestBacktestJSONPeriodAndReconciliation(t *testing.T) {
 	w.SeedMarket(t, harness.LoadMarketJSONL(t, "testdata/market/five_minute.jsonl"))
 
 	const startTS int64 = 1787193900
-	res := w.MustRun(t, fw.BaseURL(), runNow, "backtest", "--source", "db", "--item-ids", "555", "--start-ts", strconv.FormatInt(startTS, 10), "--trace", "--json")
+	res := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "backtest", "--source", "db", "--item-ids", "555", "--start-ts", strconv.FormatInt(startTS, 10), "--trace", "--json")
 	var got backtestJSONResult
 	if err := json.Unmarshal([]byte(res.Stdout), &got); err != nil {
 		t.Fatalf("backtest --json: invalid JSON: %v\n%s", err, res.Stdout)
@@ -832,7 +832,7 @@ func TestBacktestDBUniverseIdentityIsHorizonIndependent(t *testing.T) {
 		w.WriteConfig(t, harness.Config{TradeHorizonMinutes: []int{tierMinutes}})
 		w.SeedMarket(t, rows)
 
-		res := w.MustRun(t, fw.BaseURL(), runNow, "backtest", "--source", "db",
+		res := w.MustRun(t, fw.BaseURL(), marketFixtureNow, "backtest", "--source", "db",
 			"--start-ts", startTS, "--last-decision-ts", lastDecisionTS, "--json")
 		var got struct {
 			UniverseSize   int     `json:"universe_size"`

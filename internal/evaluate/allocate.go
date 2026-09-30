@@ -146,7 +146,7 @@ func Allocate(evals []Evaluation, cfg *config.Config, recentBuys map[int64]int64
 // in what's actually left right now, for a workflow of walking down the
 // list placing trades one at a time.
 //
-// Allocate (the default `flip run` output) is deliberately a *browse*
+// Allocate (the historical CLI output) is deliberately a *browse*
 // leaderboard: every row sized independently against the full budget, with
 // no cross-item deduction, because a joint allocator that depletes gold
 // across rows starves out good-but-not-top-ranked items from view. That

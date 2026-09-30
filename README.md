@@ -31,10 +31,7 @@ go build -o bin/flip ./cmd/flip
 # command that reads or writes one takes an explicit --user.
 bin/flip accounts list
 
-# Get recommendations, or inspect one item's evaluation.
-bin/flip run --user "$USER_ID"
-bin/flip run --user "$USER_ID" -c config.yaml
-bin/flip run --no-journal              # browse only: touches no record, takes no owner
+# Inspect one item's evaluation. The RuneLite companion displays live recommendations.
 bin/flip explain "Nature rune"
 
 # Collect market history and inspect its coverage. Market-only work has no

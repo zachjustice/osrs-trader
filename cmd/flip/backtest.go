@@ -73,7 +73,7 @@ func newBacktestCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "backtest",
-		Short: "Replay historical data, scored the same way `flip run` scores",
+		Short: "Replay historical data with the shared scoring model",
 	}
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
 	cmd.Flags().Int64Var(&gold, "gold", 0, "Available gold (overrides config)")

@@ -181,11 +181,8 @@ func Default() Config {
 }
 
 // ToJSONMap is the FULL resolved operator config (including infra plumbing
-// fields), in the shape `runs.config_json` stores. Both journaled writers --
-// the CLI's `flip run` (cmd/flip/run.go) and the live web scheduler
-// (internal/tradelog/web's RunPipelineTick) -- call this SAME function
-// rather than each keeping their own serialization, so runs.config_json
-// means the same thing no matter which path wrote a given row.
+// fields), in the shape `runs.config_json` stores. The web scheduler uses
+// it for new rows; historical CLI rows used the same shape.
 func ToJSONMap(cfg *Config) map[string]any {
 	blacklist := make([]int64, len(cfg.BlacklistIDs))
 	copy(blacklist, cfg.BlacklistIDs)

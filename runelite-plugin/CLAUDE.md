@@ -139,8 +139,7 @@ sell side's.
 break-even price.
 
 **Recommendations.** See root `CLAUDE.md` and `CONTEXT.md`. The plugin
-polls `flip web` every 12 seconds; this differs from the CLI's own
-journaled shortlist from `flip run`.
+polls `flip web` every 12 seconds for live recommendations.
 
 **Offer Tracker.** See `CONTEXT.md`. On each fixed UTC five-minute
 boundary, it snapshots every active offer on the client thread and
