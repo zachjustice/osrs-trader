@@ -678,19 +678,28 @@
                 "security": [
                     {
                         "BrowserSession": []
+                    },
+                    {
+                        "PluginBearer": []
                     }
                 ],
-                "description": "Browser, requires X-CSRF-Token. No query or body. Revokes the durable session and expires the cookie atomically.",
+                "description": "Browser (requires X-CSRF-Token) or Plugin bearer (no CSRF). No query or body. A Browser caller's durable session and cookie are revoked atomically; a Plugin caller's current session and its access credentials are revoked atomically, leaving its Linked device untouched.",
                 "tags": [
                     "auth"
                 ],
-                "summary": "Log out the current Browser session",
+                "summary": "Log out the current Browser session, or revoke the current Plugin session",
                 "responses": {
                     "204": {
                         "description": "no content"
                     },
                     "401": {
                         "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -1087,6 +1096,132 @@
                         "description": "could not record decision",
                         "schema": {
                             "$ref": "#/definitions/web.ErrorDetail"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/devices": {
+            "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Browser (pending Accounts included). No query or body. Returns every owned Linked device, revoked ones included, in a deterministic order with only safe timestamps -- never a grant, code, or token.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "devices"
+                ],
+                "summary": "List Linked devices",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.DevicesResponseDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/devices/{id}": {
+            "delete": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Browser (pending Accounts included), requires X-CSRF-Token. No query or body. Soft-revokes an owned device and every Plugin session/access credential minted for it in one transaction; the device row and its provenance are retained. Missing and foreign identifiers return the same 404.",
+                "tags": [
+                    "devices"
+                ],
+                "summary": "Revoke one Linked device",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "linked device id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "token issued by GET /api/auth/csrf",
+                        "name": "X-CSRF-Token",
+                        "in": "header",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "no content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     }
                 }
@@ -1874,14 +2009,14 @@
                         "BrowserSession": []
                     }
                 ],
-                "description": "Browser (pending Accounts included). No query or body. Returns only the caller's active, unexpired, unrevoked session metadata; never tokens, hashes, library data, raw user agents, or network addresses.",
+                "description": "Browser (pending Accounts included). No query or body. Returns only the caller's active, unexpired, unrevoked session metadata, Browser and Plugin alike; never tokens, hashes, library data, raw user agents, or network addresses.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "sessions"
                 ],
-                "summary": "List active Browser sessions",
+                "summary": "List active Browser and Plugin sessions",
                 "responses": {
                     "200": {
                         "description": "OK",
@@ -1923,11 +2058,11 @@
                         "BrowserSession": []
                     }
                 ],
-                "description": "Browser (pending Accounts included), requires X-CSRF-Token. No query or body. Foreign and missing identifiers return the same 404. Revoking the current session expires its Browser cookie.",
+                "description": "Browser (pending Accounts included), requires X-CSRF-Token. No query or body. Foreign and missing identifiers return the same 404. Revoking the current Browser session expires its cookie; revoking a Plugin session never revokes its Linked device.",
                 "tags": [
                     "sessions"
                 ],
-                "summary": "Revoke one Browser session",
+                "summary": "Revoke one Browser or Plugin session",
                 "parameters": [
                     {
                         "type": "string",
@@ -2165,6 +2300,49 @@
             "properties": {
                 "recorded": {
                     "type": "boolean"
+                }
+            }
+        },
+        "web.DeviceDoc": {
+            "type": "object",
+            "required": [
+                "created_at_ms",
+                "id",
+                "last_seen_at_ms",
+                "name",
+                "revoked_at_ms"
+            ],
+            "properties": {
+                "created_at_ms": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "last_seen_at_ms": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "name": {
+                    "type": "string"
+                },
+                "revoked_at_ms": {
+                    "type": "integer",
+                    "x-nullable": true
+                }
+            }
+        },
+        "web.DevicesResponseDoc": {
+            "type": "object",
+            "required": [
+                "devices"
+            ],
+            "properties": {
+                "devices": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.DeviceDoc"
+                    }
                 }
             }
         },

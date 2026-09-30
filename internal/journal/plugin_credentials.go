@@ -349,6 +349,143 @@ func (p *PluginCredentials) Revoke(ctx context.Context, req RevokePluginSession)
 	})
 }
 
+// RevokeActiveByID tombstones one currently active (unexpired, unrevoked)
+// Plugin session -- and every refresh credential in its family -- only when
+// id belongs to userID, exactly mirroring Sessions.RevokeActiveByID's
+// Browser-session contract: missing, foreign, expired, and already-revoked
+// identifiers all return revoked=false, so DELETE /api/sessions/{id} can
+// answer a foreign and a missing id with the same 404. The Linked device is
+// never touched.
+func (p *PluginCredentials) RevokeActiveByID(ctx context.Context, userID auth.UserID, sessionID string, nowMs int64) (revoked bool, err error) {
+	if userID == "" {
+		return false, ErrNoOwner
+	}
+	if sessionID == "" {
+		return false, nil
+	}
+	err = withImmediateTx(ctx, p.db, func(ctx context.Context, conn *sql.Conn) error {
+		result, err := conn.ExecContext(ctx, `UPDATE plugin_sessions
+			SET revoked_at_ms = ?
+			WHERE user_id = ? AND session_id = ? AND revoked_at_ms IS NULL AND expires_at_ms > ?`,
+			nowMs, string(userID), sessionID, nowMs)
+		if err != nil {
+			return fmt.Errorf("journal: revoke active plugin session: %w", err)
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("journal: count revoked active plugin session: %w", err)
+		}
+		if n == 0 {
+			return nil
+		}
+		revoked = true
+		if err := pluginCredentialWritten("session"); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE plugin_refresh_tokens
+			SET revoked_at_ms = COALESCE(revoked_at_ms, ?)
+			WHERE user_id = ? AND session_id = ?`, nowMs, string(userID), sessionID); err != nil {
+			return fmt.Errorf("journal: revoke active plugin refresh family: %w", err)
+		}
+		return pluginCredentialWritten("refresh")
+	})
+	if err != nil {
+		return false, err
+	}
+	return revoked, nil
+}
+
+// pluginLastSeenThrottleMs bounds how often a live bearer request updates
+// last_seen_at_ms: issue #95's acceptance criterion that "last-seen updates
+// are bounded" so ordinary Plugin polling cannot turn every authenticated
+// request into a write. A session or device touched within the last minute
+// is left alone.
+const pluginLastSeenThrottleMs = int64(60_000)
+
+// TouchLastSeen records that sessionID (and its Linked device) was just used
+// successfully, at most once per pluginLastSeenThrottleMs. It never extends
+// expires_at_ms or clears revoked_at_ms -- the WHERE clauses below only ever
+// touch an unrevoked row, so a request racing a revocation can, at worst,
+// write a last-seen timestamp that a concurrent revoke's own predicate
+// already excludes from every future Authenticate call.
+func (p *PluginCredentials) TouchLastSeen(ctx context.Context, userID auth.UserID, sessionID, deviceID string, nowMs int64) error {
+	if userID == "" || sessionID == "" || deviceID == "" || nowMs < 0 {
+		return nil
+	}
+	threshold := nowMs - pluginLastSeenThrottleMs
+	if _, err := p.db.ExecContext(ctx, `UPDATE plugin_sessions
+		SET last_seen_at_ms = ?
+		WHERE user_id = ? AND session_id = ? AND revoked_at_ms IS NULL
+		  AND (last_seen_at_ms IS NULL OR last_seen_at_ms <= ?)`,
+		nowMs, string(userID), sessionID, threshold); err != nil {
+		return fmt.Errorf("journal: touch plugin session last seen: %w", err)
+	}
+	if _, err := p.db.ExecContext(ctx, `UPDATE plugin_devices
+		SET last_seen_at_ms = ?
+		WHERE user_id = ? AND device_id = ? AND revoked_at_ms IS NULL
+		  AND (last_seen_at_ms IS NULL OR last_seen_at_ms <= ?)`,
+		nowMs, string(userID), deviceID, threshold); err != nil {
+		return fmt.Errorf("journal: touch linked device last seen: %w", err)
+	}
+	return nil
+}
+
+// PluginSessionSummary is the safe projection GET /api/sessions serves for
+// one active Plugin entry: device label/id and timestamps, never a
+// credential or digest.
+type PluginSessionSummary struct {
+	ID           string
+	DeviceID     string
+	DeviceLabel  string
+	CreatedAtMs  int64
+	LastSeenAtMs *int64
+	ExpiresAtMs  int64
+}
+
+// ListActive returns only userID's unexpired, unrevoked Plugin sessions,
+// joined to their Linked device's display name, in a deterministic order
+// shared with Sessions.ListActive's Browser rows (newest first, then id) so
+// the two lists interleave predictably once merged.
+func (p *PluginCredentials) ListActive(ctx context.Context, userID auth.UserID, nowMs int64) ([]PluginSessionSummary, error) {
+	if userID == "" {
+		return nil, ErrNoOwner
+	}
+	rows, err := p.db.QueryContext(ctx, `SELECT s.session_id, s.device_id, d.name,
+			s.created_at_ms, s.last_seen_at_ms, s.expires_at_ms
+		FROM plugin_sessions s
+		JOIN plugin_devices d ON d.user_id = s.user_id AND d.device_id = s.device_id
+		WHERE s.user_id = ? AND s.revoked_at_ms IS NULL AND s.expires_at_ms > ?
+		ORDER BY s.created_at_ms DESC, s.session_id`, string(userID), nowMs)
+	if err != nil {
+		return nil, fmt.Errorf("journal: list active plugin sessions: %w", err)
+	}
+	defer rows.Close()
+	result := make([]PluginSessionSummary, 0)
+	for rows.Next() {
+		var summary PluginSessionSummary
+		var lastSeen sql.NullInt64
+		if err := rows.Scan(&summary.ID, &summary.DeviceID, &summary.DeviceLabel,
+			&summary.CreatedAtMs, &lastSeen, &summary.ExpiresAtMs); err != nil {
+			return nil, fmt.Errorf("journal: list active plugin sessions: %w", err)
+		}
+		if lastSeen.Valid {
+			summary.LastSeenAtMs = &lastSeen.Int64
+		}
+		result = append(result, summary)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("journal: list active plugin sessions: %w", err)
+	}
+	return result, nil
+}
+
+// pluginCredentialWriteHook is a package-local failure seam mirroring
+// pluginAuthorizationWriteHook: it runs after each intended write inside
+// RevokeActiveByID and never receives a plaintext credential.
+var pluginCredentialWriteHook = func(string) error { return nil }
+
+func pluginCredentialWritten(stage string) error { return pluginCredentialWriteHook(stage) }
+
 func insertPluginCredentials(ctx context.Context, conn *sql.Conn, session PluginSession, createdAtMs int64, refresh auth.PluginRefreshToken,
 	parentHash string, refreshExpiresAtMs int64, refreshData json.RawMessage, access auth.PluginAccessToken, accessExpiresAtMs int64, accessData json.RawMessage,
 ) error {
@@ -387,12 +524,15 @@ func revokePluginSession(ctx context.Context, conn *sql.Conn, userID auth.UserID
 	if n == 0 {
 		return ErrNoSuchPluginSession
 	}
+	if err := pluginCredentialWritten("session"); err != nil {
+		return err
+	}
 	if _, err := conn.ExecContext(ctx, `UPDATE plugin_refresh_tokens
 		SET revoked_at_ms = COALESCE(revoked_at_ms, ?)
 		WHERE user_id = ? AND session_id = ?`, nowMs, string(userID), sessionID); err != nil {
 		return fmt.Errorf("journal: revoke plugin refresh family: %w", err)
 	}
-	return nil
+	return pluginCredentialWritten("refresh")
 }
 
 // pluginRefreshFamily joins the Account-lifecycle revocation registry. A

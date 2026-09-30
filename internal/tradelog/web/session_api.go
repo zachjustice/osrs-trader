@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sort"
 	"time"
 )
 
@@ -22,8 +23,8 @@ type sessionsResponse struct {
 	Sessions []sessionJSON `json:"sessions"`
 }
 
-// @Summary      List active Browser sessions
-// @Description  Browser (pending Accounts included). No query or body. Returns only the caller's active, unexpired, unrevoked session metadata; never tokens, hashes, library data, raw user agents, or network addresses.
+// @Summary      List active Browser and Plugin sessions
+// @Description  Browser (pending Accounts included). No query or body. Returns only the caller's active, unexpired, unrevoked session metadata, Browser and Plugin alike; never tokens, hashes, library data, raw user agents, or network addresses.
 // @Tags         sessions
 // @Produce      json
 // @Success      200  {object}  SessionsResponseDoc
@@ -60,26 +61,48 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not list sessions")
 		return
 	}
+	nowMs := nowMS()
 	currentHash := sessionTokenHash(s.sessions.Token(r.Context()))
-	listed, err := j.Sessions().ListActive(r.Context(), u.UserID, currentHash, nowMS())
+	browserSessions, err := j.Sessions().ListActive(r.Context(), u.UserID, currentHash, nowMs)
 	if err != nil {
 		s.logger.Printf("flip web: list sessions: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not list sessions")
 		return
 	}
-	response := sessionsResponse{Sessions: make([]sessionJSON, 0, len(listed))}
-	for _, session := range listed {
+	pluginSessions, err := j.PluginCredentials().ListActive(r.Context(), u.UserID, nowMs)
+	if err != nil {
+		s.logger.Printf("flip web: list plugin sessions: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not list sessions")
+		return
+	}
+	response := sessionsResponse{Sessions: make([]sessionJSON, 0, len(browserSessions)+len(pluginSessions))}
+	for _, session := range browserSessions {
 		response.Sessions = append(response.Sessions, sessionJSON{
 			ID: session.ID, Kind: "browser", DeviceID: nil, Label: "Browser",
 			CreatedAtMs: session.CreatedAtMs, LastSeenAtMs: session.LastSeenAtMs,
 			ExpiresAtMs: session.ExpiresAtMs, Current: session.Current,
 		})
 	}
+	for _, session := range pluginSessions {
+		deviceID := session.DeviceID
+		response.Sessions = append(response.Sessions, sessionJSON{
+			ID: session.ID, Kind: "plugin", DeviceID: &deviceID, Label: session.DeviceLabel,
+			CreatedAtMs: session.CreatedAtMs, LastSeenAtMs: session.LastSeenAtMs,
+			ExpiresAtMs: session.ExpiresAtMs,
+			// A Browser session authenticated this request, so no bearer
+			// credential is in play here -- a Plugin entry is never the
+			// caller's "current" session on this route.
+			Current: false,
+		})
+	}
+	sort.SliceStable(response.Sessions, func(i, k int) bool {
+		return response.Sessions[i].CreatedAtMs > response.Sessions[k].CreatedAtMs
+	})
 	writeJSON(w, http.StatusOK, response)
 }
 
-// @Summary      Revoke one Browser session
-// @Description  Browser (pending Accounts included), requires X-CSRF-Token. No query or body. Foreign and missing identifiers return the same 404. Revoking the current session expires its Browser cookie.
+// @Summary      Revoke one Browser or Plugin session
+// @Description  Browser (pending Accounts included), requires X-CSRF-Token. No query or body. Foreign and missing identifiers return the same 404. Revoking the current Browser session expires its cookie; revoking a Plugin session never revokes its Linked device.
 // @Tags         sessions
 // @Param        id  path  string  true  "opaque session id"
 // @Param        X-CSRF-Token  header  string  true  "token issued by GET /api/auth/csrf"
@@ -113,15 +136,29 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not revoke session")
 		return
 	}
+	id := r.PathValue("id")
 	currentHash := sessionTokenHash(s.sessions.Token(r.Context()))
-	revoked, current, err := j.Sessions().RevokeActiveByID(r.Context(), u.UserID, r.PathValue("id"), currentHash, nowMS())
+	revoked, current, err := j.Sessions().RevokeActiveByID(r.Context(), u.UserID, id, currentHash, nowMS())
 	if err != nil {
 		s.logger.Printf("flip web: revoke session by id: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not revoke session")
 		return
 	}
 	if !revoked {
-		writeErrorCode(w, http.StatusNotFound, "not_found", "Session not found.")
+		// Not a live Browser session of the caller's -- try the Plugin
+		// namespace before answering 404, so a caller cannot distinguish a
+		// Plugin session id from a Browser one by which lookup answered.
+		pluginRevoked, err := j.PluginCredentials().RevokeActiveByID(r.Context(), u.UserID, id, nowMS())
+		if err != nil {
+			s.logger.Printf("flip web: revoke plugin session by id: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not revoke session")
+			return
+		}
+		if !pluginRevoked {
+			writeErrorCode(w, http.StatusNotFound, "not_found", "Session not found.")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if current {

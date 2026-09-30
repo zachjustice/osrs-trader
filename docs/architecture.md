@@ -424,13 +424,47 @@ three scopes the fixed mapping defines (`trades:read`, `decisions:write`,
 Plugin-scoped check of their own -- issue #93 built the verifier and the
 scope-matrix vocabulary (`journal.PluginScope*`, `HasPluginScope`), not a
 blanket Plugin policy for every route api.md eventually names.
+Issue #95 gives an Account holder visibility into and control over every
+Plugin access period and Linked device, drawing a hard line between the two:
+a Plugin session is a revocable access period, while a Linked device
+(`plugin_devices`) is the durable installation identity that access is
+layered on top of, and revoking one never deletes the other.
+`POST /api/auth/logout` moved to `PolicyBrowserOrPlugin`: a Plugin bearer
+caller ends its OWN session (`journal.PluginCredentials.Revoke`, the same
+method Browser-initiated session deletion below uses) atomically with its
+refresh family, takes no CSRF token at all (`csrfUnlessPlugin` skips
+`gorilla/csrf` once `pluginAuthFromContext` shows a bearer, not a cookie,
+authorized the request), and leaves its Linked device and every other
+session untouched; a Browser caller's logout is unchanged. `GET /api/sessions`
+now lists a caller's live Plugin sessions alongside its Browser ones,
+merged and sorted newest-first, each carrying its Linked device's id and
+display name (`journal.PluginCredentials.ListActive`) but never a
+credential or digest; `DELETE /api/sessions/{id}` tries the Browser
+namespace first and falls back to `journal.PluginCredentials.RevokeActiveByID`
+for a Plugin session id, so a foreign or missing id in either namespace
+answers the same 404. New Browser-only routes `GET /api/devices` and
+CSRF-protected `DELETE /api/devices/{id}` (`devices_api.go`,
+`internal/journal/plugin_devices.go`) list every owned Linked device --
+revoked ones included, in a deterministic order -- and soft-revoke one,
+cascading to every Plugin session and refresh credential minted for it in
+one transaction while retaining the device row as a tombstone, so a later
+re-approval (`PluginAuthorizations.Approve`'s `RequestedDeviceID` path) can
+still restore it. A bearer request that clears `authorizePlugin` also calls
+`journal.PluginCredentials.TouchLastSeen`, which bounds how often it writes
+by throttling to once per `pluginLastSeenThrottleMs` and only ever touches
+an unrevoked row, so ordinary Plugin polling cannot turn every authenticated
+request into a write, extend the fixed 12-hour session lifetime, or revive a
+revocation.
+
 `internal/tradelog/web`'s own `Handler()` (no policy layer) is what this
 package's tests still exercise directly for handler correctness, while the
 routes a verified or Plugin-authenticated caller can now actually reach are
 additionally tested through `SecureHandler()` with real cookie-backed
 sessions and real minted bearer credentials (`offers_api_test.go`,
-`plugin_bearer_test.go`) and against the compiled binary over HTTPS
-(`e2e/cli_web_offers_test.go`, `e2e/cli_web_plugin_bearer_test.go`). Login is
+`plugin_bearer_test.go`, `plugin_revocation_test.go`) and against the
+compiled binary over HTTPS (`e2e/cli_web_offers_test.go`,
+`e2e/cli_web_plugin_bearer_test.go`, `e2e/cli_web_plugin_revocation_test.go`).
+Login is
 rate limited independently by client address and a keyed hash of normalized
 email (`internal/ratelimit`, `internal/tradelog/web/limits.go`), and
 `internal/auth`'s own bounded Argon2id work queue (four concurrent jobs,
