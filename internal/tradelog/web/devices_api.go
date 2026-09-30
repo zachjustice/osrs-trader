@@ -43,21 +43,14 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	if rejectQueryAndBody(w, r, "GET /api/devices") {
 		return
 	}
-	u := principalFromContext(r.Context())
-	if u == nil {
-		writeErrorCode(w, http.StatusUnauthorized, "authentication_required", "A valid Browser session is required.")
+	j, ok := s.ownedJournal(w, r, "could not list devices")
+	if !ok {
 		return
 	}
 	if err := s.commitSession(r.Context(), w); err != nil {
 		s.logger.Printf("flip web: refresh session before listing devices: %v", err)
 	}
-	j, err := s.rawJournal()
-	if err != nil {
-		s.logger.Printf("flip web: open journal for device list: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not list devices")
-		return
-	}
-	listed, err := j.PluginDevices().List(r.Context(), u.UserID)
+	listed, err := j.PluginDevices().List(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: list devices: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not list devices")
@@ -92,22 +85,16 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	if rejectQueryAndBody(w, r, "DELETE /api/devices/{id}") {
 		return
 	}
-	u := principalFromContext(r.Context())
-	if u == nil {
-		writeErrorCode(w, http.StatusUnauthorized, "authentication_required", "A valid Browser session is required.")
+	j, ok := s.ownedJournal(w, r, "could not revoke device")
+	if !ok {
 		return
 	}
+	u := principalFromContext(r.Context())
 	if result := s.limits.accountMuts.Take(string(u.UserID), time.Now()); !result.Allowed {
 		writeRetryAfter(w, result.RetryAfter)
 		return
 	}
-	j, err := s.rawJournal()
-	if err != nil {
-		s.logger.Printf("flip web: open journal for device revocation: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not revoke device")
-		return
-	}
-	err = j.PluginDevices().Revoke(r.Context(), u.UserID, r.PathValue("id"), nowMS())
+	err := j.PluginDevices().Revoke(r.Context(), r.PathValue("id"), nowMS())
 	if errors.Is(err, journal.ErrNoSuchLinkedDevice) {
 		writeErrorCode(w, http.StatusNotFound, "not_found", "Device not found.")
 		return

@@ -232,17 +232,17 @@ func TestPluginCredentialsTouchLastSeenIsBoundedAndScoped(t *testing.T) {
 func TestPluginDevicesListIncludesRevokedInDeterministicOrder(t *testing.T) {
 	ctx := context.Background()
 	j := newTestJournal(t)
-	newTestAccount(t, j, "alice")
+	alice := newTestAccount(t, j, "alice")
 	newTestAccount(t, j, "bob")
 	seedDevice(t, j, "alice", "device-a")
 	seedDevice(t, j, "alice", "device-b")
 	seedDevice(t, j, "bob", "device-c")
 
-	if err := j.PluginDevices().Revoke(ctx, "alice", "device-a", 5_000); err != nil {
+	if err := alice.PluginDevices().Revoke(ctx, "device-a", 5_000); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 
-	list, err := j.PluginDevices().List(ctx, "alice")
+	list, err := alice.PluginDevices().List(ctx)
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
@@ -271,11 +271,11 @@ func TestPluginDevicesListIncludesRevokedInDeterministicOrder(t *testing.T) {
 func TestPluginDevicesRevokeCascadesSessionsAndTokensButKeepsProvenance(t *testing.T) {
 	ctx := context.Background()
 	j := newTestJournal(t)
-	newTestAccount(t, j, "alice")
+	alice := newTestAccount(t, j, "alice")
 	markVerifiedActive(t, j, "alice")
 	issued := authenticatedSession(t, j, "alice", "device-a")
 
-	if err := j.PluginDevices().Revoke(ctx, "alice", "device-a", 5_000); err != nil {
+	if err := alice.PluginDevices().Revoke(ctx, "device-a", 5_000); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 
@@ -297,7 +297,7 @@ func TestPluginDevicesRevokeCascadesSessionsAndTokensButKeepsProvenance(t *testi
 		t.Errorf("plugin refresh token not revoked by device revocation")
 	}
 
-	list, err := j.PluginDevices().List(ctx, "alice")
+	list, err := alice.PluginDevices().List(ctx)
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
@@ -312,25 +312,25 @@ func TestPluginDevicesRevokeCascadesSessionsAndTokensButKeepsProvenance(t *testi
 func TestPluginDevicesRevokeIsOwnerScopedAndIdempotent(t *testing.T) {
 	ctx := context.Background()
 	j := newTestJournal(t)
-	newTestAccount(t, j, "alice")
+	alice := newTestAccount(t, j, "alice")
 	newTestAccount(t, j, "bob")
 	seedDevice(t, j, "alice", "device-a")
 	seedDevice(t, j, "bob", "device-b")
 
-	if err := j.PluginDevices().Revoke(ctx, "alice", "device-b", 5_000); !errors.Is(err, ErrNoSuchLinkedDevice) {
+	if err := alice.PluginDevices().Revoke(ctx, "device-b", 5_000); !errors.Is(err, ErrNoSuchLinkedDevice) {
 		t.Fatalf("Revoke(foreign) = %v, want ErrNoSuchLinkedDevice", err)
 	}
-	if err := j.PluginDevices().Revoke(ctx, "alice", "no-such-device", 5_000); !errors.Is(err, ErrNoSuchLinkedDevice) {
+	if err := alice.PluginDevices().Revoke(ctx, "no-such-device", 5_000); !errors.Is(err, ErrNoSuchLinkedDevice) {
 		t.Fatalf("Revoke(missing) = %v, want ErrNoSuchLinkedDevice", err)
 	}
 
-	if err := j.PluginDevices().Revoke(ctx, "alice", "device-a", 5_000); err != nil {
+	if err := alice.PluginDevices().Revoke(ctx, "device-a", 5_000); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
-	if err := j.PluginDevices().Revoke(ctx, "alice", "device-a", 6_000); err != nil {
+	if err := alice.PluginDevices().Revoke(ctx, "device-a", 6_000); err != nil {
 		t.Fatalf("Revoke (already revoked) = %v, want idempotent success", err)
 	}
-	list, err := j.PluginDevices().List(ctx, "alice")
+	list, err := alice.PluginDevices().List(ctx)
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
@@ -346,7 +346,7 @@ func TestPluginDevicesRevokeIsOwnerScopedAndIdempotent(t *testing.T) {
 func TestPluginDeviceRevocationFailuresRollBack(t *testing.T) {
 	ctx := context.Background()
 	j := newTestJournal(t)
-	newTestAccount(t, j, "alice")
+	alice := newTestAccount(t, j, "alice")
 	markVerifiedActive(t, j, "alice")
 	issued := authenticatedSession(t, j, "alice", "device-a")
 
@@ -359,7 +359,7 @@ func TestPluginDeviceRevocationFailuresRollBack(t *testing.T) {
 		}
 		return nil
 	}
-	if err := j.PluginDevices().Revoke(ctx, "alice", "device-a", 5_000); !errors.Is(err, failure) {
+	if err := alice.PluginDevices().Revoke(ctx, "device-a", 5_000); !errors.Is(err, failure) {
 		t.Fatalf("Revoke with injected failure = %v, want %v", err, failure)
 	}
 	pluginDeviceWriteHook = previous

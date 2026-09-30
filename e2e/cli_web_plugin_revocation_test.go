@@ -95,7 +95,8 @@ func e2eDeleteDevice(t *testing.T, client *http.Client, baseURL, id string) *htt
 // TestWebPluginLogoutEndsItsOwnSessionWithNoCSRF is the bearer half of issue
 // #95: a real Plugin credential minted through the loopback PKCE flow can
 // log itself out with no CSRF token at all, and the same token immediately
-// stops authenticating -- against the real compiled process.
+// stops authenticating, including after restarting the compiled process
+// against the same journal.
 func TestWebPluginLogoutEndsItsOwnSessionWithNoCSRF(t *testing.T) {
 	w := seedPreviewWorkdir(t)
 	proc := w.StartWeb(t, nil)
@@ -110,6 +111,11 @@ func TestWebPluginLogoutEndsItsOwnSessionWithNoCSRF(t *testing.T) {
 	}
 	if status, body := meAsPluginE2E(t, proc, token); status != http.StatusUnauthorized {
 		t.Fatalf("GET /api/me after plugin logout = %d, want 401: %s", status, body)
+	}
+	proc.Stop()
+	proc = w.StartWeb(t, nil)
+	if status, body := meAsPluginE2E(t, proc, token); status != http.StatusUnauthorized {
+		t.Fatalf("GET /api/me after restart following plugin logout = %d, want 401: %s", status, body)
 	}
 }
 
@@ -206,5 +212,23 @@ func TestWebSessionsAndDevicesListMixedKindsAndSupportOwnerScopedRevocation(t *t
 	statusAfter, devicesBAfter := e2eListDevices(t, clientB, proc.BaseURL)
 	if statusAfter != http.StatusOK || len(devicesBAfter.Devices) != 1 || devicesBAfter.Devices[0].RevokedAtMs == nil {
 		t.Fatalf("B's devices after revoke = %d %+v, want the device retained as revoked", statusAfter, devicesBAfter.Devices)
+	}
+	revokedAt := *devicesBAfter.Devices[0].RevokedAtMs
+	proc.Stop()
+	proc = w.StartWeb(t, nil)
+	if status, body := meAsPluginE2E(t, proc, tokenB); status != http.StatusUnauthorized {
+		t.Fatalf("B's bearer after restart following device revoke = %d, want 401: %s", status, body)
+	}
+	clientBAfterRestart := independentWebClient(t)
+	login := e2eLoginClient(t, clientBAfterRestart, proc.BaseURL, previewMailB, loginFixturePassword)
+	if login.StatusCode != http.StatusOK {
+		t.Fatalf("B login after restart = %d: %s", login.StatusCode, readAndClose(t, login))
+	}
+	readAndClose(t, login)
+	statusAfter, devicesBAfter = e2eListDevices(t, clientBAfterRestart, proc.BaseURL)
+	if statusAfter != http.StatusOK || len(devicesBAfter.Devices) != 1 ||
+		devicesBAfter.Devices[0].ID != foreignDeviceID || devicesBAfter.Devices[0].RevokedAtMs == nil ||
+		*devicesBAfter.Devices[0].RevokedAtMs != revokedAt {
+		t.Fatalf("B's devices after restart = %d %+v, want retained tombstone for %s at %d", statusAfter, devicesBAfter.Devices, foreignDeviceID, revokedAt)
 	}
 }

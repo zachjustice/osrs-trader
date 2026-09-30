@@ -15,10 +15,15 @@ import (
 // minted for it, in one transaction, while retaining the device row and its
 // provenance -- the central distinction this slice draws between a
 // revocable access period and a durable installation identity.
-type PluginDevices struct{ db *sql.DB }
+type PluginDevices struct {
+	db     *sql.DB
+	userID auth.UserID
+}
 
-// PluginDevices returns a fresh repository over plugin_devices.
-func (j *Journal) PluginDevices() *PluginDevices { return &PluginDevices{db: j.db} }
+// PluginDevices returns a repository bound to this Account's Linked devices.
+func (u *UserJournal) PluginDevices() *PluginDevices {
+	return &PluginDevices{db: u.j.db, userID: u.userID}
+}
 
 // LinkedDevice is the safe projection GET /api/devices serves: no grant,
 // code, or token data, ever.
@@ -42,15 +47,12 @@ var pluginDeviceWriteHook = func(string) error { return nil }
 
 func pluginDeviceWritten(stage string) error { return pluginDeviceWriteHook(stage) }
 
-// List returns every one of userID's Linked devices, revoked ones included,
+// List returns every one of this Account's Linked devices, revoked ones included,
 // in a deterministic order with only safe timestamps -- no grant, code, or
 // token data.
-func (d *PluginDevices) List(ctx context.Context, userID auth.UserID) ([]LinkedDevice, error) {
-	if userID == "" {
-		return nil, ErrNoOwner
-	}
+func (d *PluginDevices) List(ctx context.Context) ([]LinkedDevice, error) {
 	rows, err := d.db.QueryContext(ctx, `SELECT device_id, name, created_at_ms, last_seen_at_ms, revoked_at_ms
-		FROM plugin_devices WHERE user_id = ? ORDER BY created_at_ms, device_id`, string(userID))
+		FROM plugin_devices WHERE user_id = ? ORDER BY created_at_ms, device_id`, string(d.userID))
 	if err != nil {
 		return nil, fmt.Errorf("journal: list linked devices: %w", err)
 	}
@@ -85,17 +87,14 @@ func (d *PluginDevices) List(ctx context.Context, userID auth.UserID) ([]LinkedD
 // device id into a cross-Account existence oracle; revoking an
 // already-revoked device is an idempotent success, matching every other
 // tombstone in this package.
-func (d *PluginDevices) Revoke(ctx context.Context, userID auth.UserID, deviceID string, nowMs int64) error {
-	if userID == "" {
-		return ErrNoOwner
-	}
+func (d *PluginDevices) Revoke(ctx context.Context, deviceID string, nowMs int64) error {
 	if deviceID == "" {
 		return ErrNoSuchLinkedDevice
 	}
 	return withImmediateTx(ctx, d.db, func(ctx context.Context, conn *sql.Conn) error {
 		result, err := conn.ExecContext(ctx, `UPDATE plugin_devices
 			SET revoked_at_ms = COALESCE(revoked_at_ms, ?)
-			WHERE user_id = ? AND device_id = ?`, nowMs, string(userID), deviceID)
+			WHERE user_id = ? AND device_id = ?`, nowMs, string(d.userID), deviceID)
 		if err != nil {
 			return fmt.Errorf("journal: revoke linked device: %w", err)
 		}
@@ -111,7 +110,7 @@ func (d *PluginDevices) Revoke(ctx context.Context, userID auth.UserID, deviceID
 		}
 		if _, err := conn.ExecContext(ctx, `UPDATE plugin_sessions
 			SET revoked_at_ms = COALESCE(revoked_at_ms, ?), revoke_reason = COALESCE(revoke_reason, 'device_revoked')
-			WHERE user_id = ? AND device_id = ?`, nowMs, string(userID), deviceID); err != nil {
+			WHERE user_id = ? AND device_id = ?`, nowMs, string(d.userID), deviceID); err != nil {
 			return fmt.Errorf("journal: revoke device plugin sessions: %w", err)
 		}
 		if err := pluginDeviceWritten("sessions"); err != nil {
@@ -121,7 +120,7 @@ func (d *PluginDevices) Revoke(ctx context.Context, userID auth.UserID, deviceID
 			SET revoked_at_ms = COALESCE(revoked_at_ms, ?)
 			WHERE user_id = ? AND session_id IN
 				(SELECT session_id FROM plugin_sessions WHERE user_id = ? AND device_id = ?)`,
-			nowMs, string(userID), string(userID), deviceID); err != nil {
+			nowMs, string(d.userID), string(d.userID), deviceID); err != nil {
 			return fmt.Errorf("journal: revoke device plugin refresh tokens: %w", err)
 		}
 		return pluginDeviceWritten("refresh")
