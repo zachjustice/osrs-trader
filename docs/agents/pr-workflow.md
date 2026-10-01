@@ -419,10 +419,10 @@ resolves a Claude model at the moment a fallback actually fires:
 | Codex model | Claude model | Tier | Ticket annotation |
 | --- | --- | --- | --- |
 | `gpt-6-luna` | `claude-haiku-4-5` | cheap | Haiku |
-| `gpt-5.6-terra` | `claude-sonnet-5` | standard | Sonnet |
-| `gpt-6-sol` | `claude-opus-5` | deep | Opus |
+| `gpt-5.6-terra` | `claude-sonnet-5-5` | standard | Sonnet |
+| `gpt-6-sol` | `claude-opus-5-5` | deep | Opus |
 
-The lookup is bidirectional, and a ticket's bare `**Sonnet 5, high effort.**`
+The lookup is bidirectional, and a ticket's bare `**Sonnet 5.5, high effort.**`
 annotation resolves through the same tier to the same pinned model.
 
 Pinned versions, not aliases, for the same reason the Codex model is pinned
@@ -446,7 +446,7 @@ Codex schema-validation failure already does.
 Whichever engine actually ran is recorded to `agent-provider.txt` in
 `RUNNER_TEMP` and surfaced for auditability: an `::notice::` in both workflows'
 logs, — in the fixer — appended to the commit message (e.g.
-`pr-automation fix: gpt-5.6-terra (claude fallback: claude-sonnet-5)`), and —
+`pr-automation fix: gpt-5.6-terra (claude fallback: claude-sonnet-5-5)`), and —
 locally — named in the review round's own `reviewed` comment. `RUNNER_TEMP`
 defaults to `/tmp`; `ticket-afk.sh` points it at a per-ticket directory under
 `.scratch/afk-logs/`, so findings, transcripts and the provider/limit files

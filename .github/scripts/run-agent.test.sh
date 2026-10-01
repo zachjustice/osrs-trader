@@ -101,7 +101,7 @@ CODEX_SAYS="$LIMIT_LINE" CODEX_STATUS=1 CLAUDE_SAYS="all good" CLAUDE_STATUS=0 \
   run_case "codex limited, claude picks it up"
 check "exit status" "$STATUS" 0
 check "both engines ran, in order" "$CALLS_SEEN" "codex claude"
-check "provider is the engine that succeeded" "$PROVIDER" "claude claude-sonnet-5"
+check "provider is the engine that succeeded" "$PROVIDER" "claude claude-sonnet-5-5"
 check_match "the swap is announced" "$STDERR" "retrying the same prompt on claude"
 
 # Invariant 1: a limit message with a zero exit status is still a limit. This is
@@ -149,17 +149,17 @@ check "standard tier model was used" "$PROVIDER" "codex gpt-5.6-terra"
 CODEX_SAYS="$LIMIT_LINE" CODEX_STATUS=1 CLAUDE_SAYS="all good" CLAUDE_STATUS=0 \
   run_case "the deep tier maps across engines" codex "gpt-6-sol"
 check "exit status" "$STATUS" 0
-check "swapped to the deep-tier Claude model" "$PROVIDER" "claude claude-opus-5"
+check "swapped to the deep-tier Claude model" "$PROVIDER" "claude claude-opus-5-5"
 
 CODEX_SAYS="$LIMIT_LINE" CODEX_STATUS=1 CLAUDE_SAYS="all good" CLAUDE_STATUS=0 \
   run_case "the cheap tier maps across engines" codex "gpt-6-luna"
 check "swapped to the cheap-tier Claude model" "$PROVIDER" "claude claude-haiku-4-5"
 
-# A ticket body annotates "Sonnet 5, high effort", which ticket_model reduces to
+# A ticket body annotates "Sonnet 5.5, high effort", which ticket_model reduces to
 # the bare alias -- it has to resolve to the pinned model, not be passed through.
 CLAUDE_SAYS="all good" CLAUDE_STATUS=0 \
   run_case "a ticket's bare model alias resolves to a pinned model" claude "opus"
-check "pinned, not the alias" "$PROVIDER" "claude claude-opus-5"
+check "pinned, not the alias" "$PROVIDER" "claude claude-opus-5-5"
 
 # ---------------------------------------------------------------------------
 # A usage limit must never surface as an ordinary failure, even when the second
@@ -231,7 +231,7 @@ review_case() {
   export CALLS
   : > "$CALLS"
   printf 'review it\n' > "$RUNNER_TEMP/prompt.md"
-  "$RUN_AGENT" review claude-opus-5 high "$RUNNER_TEMP/prompt.md" \
+  "$RUN_AGENT" review claude-opus-5-5 high "$RUNNER_TEMP/prompt.md" \
     "$RUNNER_TEMP/findings.json" claude \
     > "$RUNNER_TEMP/stdout" 2> "$RUNNER_TEMP/stderr"
   STATUS=$?
