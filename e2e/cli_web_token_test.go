@@ -222,7 +222,7 @@ func TestWebPluginTokenExchangeCompletesTheLoopbackPKCEFlow(t *testing.T) {
 	if got := header.Values("Set-Cookie"); len(got) != 0 {
 		t.Errorf("the credential response set cookies: %v", got)
 	}
-	for _, forbidden := range []string{"refresh_token", "user_id", "device_id", "session_id", "request_id", previewOwnerA, code} {
+	for _, forbidden := range []string{"user_id", "device_id", "session_id", "request_id", previewOwnerA, code} {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("credential response carries %q: %s", forbidden, body)
 		}

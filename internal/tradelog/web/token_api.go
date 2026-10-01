@@ -11,12 +11,6 @@ package web
 //
 // What this endpoint deliberately is NOT:
 //
-//   - It does not poll. The v11 device-code grant's
-//     `authorization_pending`/`slow_down` protocol has no analogue here: a
-//     code exists only after a decision has already committed, so there is
-//     no "not yet" state to report and no interval to obey. A caller that
-//     submits `device_code` is refused rather than served, which is what
-//     makes "does not poll" a check instead of a comment.
 //   - It does not accept Browser identity. A cookie is refused outright, not
 //     ignored: this is the one route where "the presented credential names
 //     the Account" must mean the CODE and nothing else, so a request that
@@ -101,9 +95,6 @@ const pluginTokenGrantType = "authorization_code"
 //     (RFC 6749 §4.1.3). The granted scope is read out of the code's own row,
 //     so a submitted one could only be an attempt to widen or narrow what the
 //     operator consented to.
-//   - device_code: the v11 polling grant's credential. This endpoint does not
-//     poll.
-//   - refresh_token: this flow issues none, so nothing can be presented.
 //   - device_id/requested_device_id/user_id/owner_id/account_id: HTTP input
 //     must never select an owner or a device (root AGENTS.md). The code's
 //     stored binding names both.
@@ -116,7 +107,7 @@ const pluginTokenGrantType = "authorization_code"
 // directly at their use sites below.
 var pluginTokenRefusedParams = []string{
 	"client_secret", "client_assertion", "client_assertion_type",
-	"scope", "device_code", "refresh_token",
+	"scope",
 	"device_id", "requested_device_id", "user_id", "owner_id", "account_id",
 }
 

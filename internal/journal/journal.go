@@ -499,7 +499,7 @@ CREATE INDEX IF NOT EXISTS account_actions_user_purpose_expiry
     ON account_actions (user_id, purpose, expires_at_ms);
 `
 
-// deviceSchema is step 05 of plans/userlogin/contracts/schema.md: the
+// pluginSessionSchema is the
 // Plugin session an approved PKCE code is exchanged for, and the access
 // credential a Plugin presents on ordinary requests.
 // internal/journal's plugin_credentials.go is where the transactions that
@@ -534,7 +534,7 @@ CREATE INDEX IF NOT EXISTS account_actions_user_purpose_expiry
 // exists: it enforces the same Account at both ends, so hand-written SQL
 // cannot attach one Account's session to another Account's device, or one
 // Account's access token to another Account's session.
-const deviceSchema = `
+const pluginSessionSchema = `
 CREATE TABLE IF NOT EXISTS plugin_sessions (
     session_id      TEXT NOT NULL PRIMARY KEY,
     user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
@@ -797,7 +797,7 @@ func (j *Journal) initialize() error {
 		if _, err := conn.ExecContext(ctx, actionSchema); err != nil {
 			return fmt.Errorf("journal: apply action schema: %w", err)
 		}
-		if _, err := conn.ExecContext(ctx, deviceSchema); err != nil {
+		if _, err := conn.ExecContext(ctx, pluginSessionSchema); err != nil {
 			return fmt.Errorf("journal: apply device schema: %w", err)
 		}
 		if _, err := conn.ExecContext(ctx, pluginAuthorizationSchema); err != nil {

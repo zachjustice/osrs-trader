@@ -19,18 +19,14 @@ for domain terms.
   hashing, the chosen-password policy every endpoint that stores a credential
   shares (`ValidatePassword`, `MinPasswordChars`/`MaxPasswordChars`), the
   database-independent `ActionPurpose` and `ActionToken` primitives for
-  single-use Account credentials, and -- from schema.md step 05 -- the
-  device-authorization and Plugin credential vocabulary (`DeviceCode`,
-  `UserCode`, `PluginRefreshToken`, `PluginAccessToken`), with no database
-  handle of its own. Those step-05 types set the secret/digest boundary the
-  storage layer depends on: the plaintext exists only in the caller that
-  issued it, `internal/journal` stores only what `Hash` returns, and every
-  type refuses to render its plaintext through `String`, `GoString`, and
-  `MarshalText`. The digests are deliberately not one shape -- the three
-  256-bit machine secrets hash plain, because the threat is an offline
-  preimage search against a stolen `journal.db`; `UserCode` is short enough
-  for a human to type and therefore hashes KEYED (HMAC-SHA256), so a stolen
-  database alone cannot enumerate its far smaller space.
+  single-use Account credentials, and the `AuthorizationCode` and
+  `PluginAccessToken` Plugin credentials, with no database handle of its own.
+  Those types set the secret/digest boundary the storage layer depends on:
+  the plaintext exists only in the caller that issued it, `internal/journal`
+  stores only what `Hash` returns, and every type refuses to render its
+  plaintext through `String`, `GoString`, and `MarshalText`. Each is a
+  256-bit machine secret hashed as plain SHA-256, because the threat is an
+  offline preimage search against a stolen `journal.db`.
 - `internal/accounts` owns what an operator supplies to create an account --
   the bootstrap request/result types, display-name normalization, identifier
   generation, and validation errors -- built on `internal/auth`'s primitives,
@@ -359,9 +355,8 @@ refuses a browser cookie, an `Authorization` header (401 `invalid_client`,
 since a public client has no secret and this build supports no client
 authentication), a query string, a JSON body, a repeated parameter, an
 oversized body, and every recognized OAuth parameter it does not honor
-(`client_secret`, `scope`, `device_code`, `refresh_token`, and any device or
-owner id) -- while ignoring genuinely unrecognized parameters, as RFC 6749
-§3.2 requires. It does not poll and issues no refresh credential.
+(`client_secret`, `scope`, and any device or owner id) -- while ignoring genuinely unrecognized parameters, as RFC 6749
+§3.2 requires. It issues no refresh credential.
 `journal.PluginCredentials.ExchangeCode` does the whole exchange in one
 immediate transaction: a conditional UPDATE consumes the code and is
 simultaneously every predicate recheck -- digest, client, complete redirect
