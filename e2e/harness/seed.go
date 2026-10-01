@@ -420,7 +420,6 @@ CREATE TABLE IF NOT EXISTS plugin_access_tokens (
     session_id        TEXT NOT NULL,
     created_at_ms     INTEGER NOT NULL CHECK (created_at_ms >= 0),
     expires_at_ms     INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
-    library_data_json TEXT NOT NULL CHECK (json_valid(library_data_json)),
     FOREIGN KEY (user_id, session_id) REFERENCES plugin_sessions (user_id, session_id) ON DELETE CASCADE
 );
 

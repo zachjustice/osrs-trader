@@ -720,8 +720,8 @@ func (p *PluginCredentials) ExchangeCode(ctx context.Context, req RedeemPluginCo
 			return err
 		}
 		if _, err := conn.ExecContext(ctx, `INSERT INTO plugin_access_tokens
-			(token_hash, user_id, session_id, created_at_ms, expires_at_ms, library_data_json)
-			VALUES (?, ?, ?, ?, ?, '{}')`, string(access.Hash()), userID, issued.Session.ID, req.NowMs, issued.Session.ExpiresAtMs); err != nil {
+			(token_hash, user_id, session_id, created_at_ms, expires_at_ms)
+			VALUES (?, ?, ?, ?, ?)`, string(access.Hash()), userID, issued.Session.ID, req.NowMs, issued.Session.ExpiresAtMs); err != nil {
 			return fmt.Errorf("journal: create PKCE plugin access digest: %w", err)
 		}
 		if err := pluginAuthorizationWritten("access"); err != nil {
