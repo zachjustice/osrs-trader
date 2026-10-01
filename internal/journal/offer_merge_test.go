@@ -162,12 +162,11 @@ func TestMergeParentsIdentityIsFixed(t *testing.T) {
 	f.merge(t, f.a, base)
 
 	mutations := map[string]func(*ParentRecord){
-		"item":   func(p *ParentRecord) { p.ItemID = 562 },
-		"side":   func(p *ParentRecord) { p.IsBuy = false },
-		"price":  func(p *ParentRecord) { p.Price = 146 },
-		"total":  func(p *ParentRecord) { p.QtyTotal = 101 },
-		"origin": func(p *ParentRecord) { p.Origin = "adopted" },
-		"slot":   func(p *ParentRecord) { p.Slot = i64(4) },
+		"item":  func(p *ParentRecord) { p.ItemID = 562 },
+		"side":  func(p *ParentRecord) { p.IsBuy = false },
+		"price": func(p *ParentRecord) { p.Price = 146 },
+		"total": func(p *ParentRecord) { p.QtyTotal = 101 },
+		"slot":  func(p *ParentRecord) { p.Slot = i64(4) },
 	}
 	for name, mutate := range mutations {
 		p := parent("o1", "BUYING", 90)
@@ -181,6 +180,33 @@ func TestMergeParentsIdentityIsFixed(t *testing.T) {
 	o, dev := f.row(t, "o1")
 	if o.QtyFilled != 10 || o.ItemID != 561 || dev != "device-a" {
 		t.Fatalf("identity-mismatch parents changed the offer: %+v dev=%s", o, dev)
+	}
+}
+
+// TestMergeParentsKeepsFirstOrigin: origin is not part of the compared
+// identity. An Offer first stored as imported keeps that origin when the
+// Plugin re-uploads it as posted, and the Parent still advances the fill.
+func TestMergeParentsKeepsFirstOrigin(t *testing.T) {
+	f := newMergeFixture(t)
+	first := parent("o1", "BUYING", 10)
+	first.Origin = "imported"
+	f.merge(t, f.a, first)
+
+	later := parent("o1", "BUYING", 40)
+	later.Origin = "posted"
+	if res := f.merge(t, f.b, later); !sameCounts(res, (ParentMergeResult{Accepted: 1})) {
+		t.Fatalf("different-origin result = %+v", res)
+	}
+	o, dev := f.row(t, "o1")
+	if o.QtyFilled != 40 || dev != "device-b" {
+		t.Fatalf("different-origin parent did not advance: %+v dev=%s", o, dev)
+	}
+	var origin string
+	if err := f.j.db.QueryRow(`SELECT origin FROM ge_offers WHERE user_id='alice' AND uuid='o1'`).Scan(&origin); err != nil {
+		t.Fatal(err)
+	}
+	if origin != "imported" {
+		t.Fatalf("stored origin = %q, want imported", origin)
 	}
 }
 

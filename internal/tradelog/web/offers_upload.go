@@ -41,6 +41,10 @@ var validParentStates = map[string]bool{
 	"CANCELLED_BUY": true, "CANCELLED_SELL": true,
 }
 
+// buyStates marks the states that belong to a buy Offer; every other valid
+// state belongs to a sell.
+var buyStates = map[string]bool{"BUYING": true, "BOUGHT": true, "CANCELLED_BUY": true}
+
 var validParentOrigins = map[string]bool{"posted": true, "adopted": true, "imported": true}
 
 // offerUploadRequest is the closed {offers} envelope. Offers stays raw until
@@ -118,6 +122,9 @@ func (p *parentDTO) UnmarshalJSON(data []byte) error {
 	}
 	if !validParentStates[r.State] {
 		return errors.New("state is not a known Offer state")
+	}
+	if r.IsBuy != buyStates[r.State] {
+		return errors.New("state must match is_buy: BUYING, BOUGHT or CANCELLED_BUY for a buy, SELLING, SOLD or CANCELLED_SELL for a sell")
 	}
 	if r.Slot, err = nullableInt(slot, "slot", true); err != nil {
 		return err
@@ -250,7 +257,7 @@ func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
 }
 
 // @Summary      Merge normalized Parent Offers
-// @Description  Plugin bearer, scope offers:write. Body exactly {"offers": Parent[]} with at most 1,000 Parents and 1 MiB; abbreviated arrays, aliases, owner or device fields, unknown fields, query parameters and invalid numbers are 422 with nothing written. Each Parent merges monotonically into the Account's Offer: item, side, price, total quantity and origin are fixed on first establishment, slot once from null; fill and spend take their furthest value; state moves open to terminal at most once; posted_at_ms and completed_at_ms keep their first non-null value. A Parent behind current state is accepted with no effect. A Parent that contradicts fixed identity or a terminal outcome changes nothing and is counted in `unresolved`. `accepted` counts the Parents merged or acknowledged as no-ops. Shares the per-device (12/min, burst 4) and per-Account (60/min) upload budgets with POST /api/offer-observations.
+// @Description  Plugin bearer, scope offers:write. Body exactly {"offers": Parent[]} with at most 1,000 Parents and 1 MiB; abbreviated arrays, aliases, owner or device fields, unknown fields, query parameters and invalid numbers are 422 with nothing written. Each Parent merges monotonically into the Account's Offer: item, side, price and total quantity are fixed on first establishment, slot once from null, and origin is kept from first establishment without being compared; fill and spend take their furthest value; state moves open to terminal at most once; posted_at_ms and completed_at_ms keep their first non-null value. A Parent behind current state is accepted with no effect. A Parent that contradicts fixed identity or a terminal outcome changes nothing and is counted in `unresolved`. `accepted` counts the Parents merged or acknowledged as no-ops. Shares the per-device (12/min, burst 4) and per-Account (60/min) upload budgets with POST /api/offer-observations.
 // @Tags         offers
 // @Accept       json
 // @Produce      json

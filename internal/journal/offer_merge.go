@@ -12,8 +12,11 @@ import (
 // state is a pure function of the SET of Parents any of the Account's Linked
 // devices have uploaded, whatever the order or device they arrive from:
 //
-//   - item, side, typed price, total quantity and origin are fixed by the
-//     first Parent that establishes the Offer; slot is set once from null.
+//   - item, side, typed price and total quantity are fixed by the first
+//     Parent that establishes the Offer; slot is set once from null. Origin
+//     is also kept from first establishment but is not compared: a later
+//     Parent carrying a different origin (an Offer imported or adopted, then
+//     re-uploaded as posted) still merges, and the stored origin wins.
 //   - cumulative fill and spend take their furthest value.
 //   - state moves open -> terminal at most once, and terminal is final.
 //   - posted_at_ms and completed_at_ms keep their first non-null value.
@@ -172,7 +175,7 @@ func isOpenState(state string) bool {
 // contradicts the stored Offer and nothing may be applied.
 func mergeParent(cur parentTarget, in ParentRecord) (merged OfferRecord, changed bool, reason string) {
 	if in.ItemID != cur.ItemID || in.IsBuy != cur.IsBuy || in.Price != cur.Price ||
-		in.QtyTotal != cur.QtyTotal || in.Origin != cur.Origin ||
+		in.QtyTotal != cur.QtyTotal ||
 		(cur.Slot != nil && in.Slot != nil && *cur.Slot != *in.Slot) {
 		return OfferRecord{}, false, UnresolvedIdentityMismatch
 	}

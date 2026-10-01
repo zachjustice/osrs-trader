@@ -124,6 +124,8 @@ func TestOfferUploadRejectsMalformedBodiesWithNoWrites(t *testing.T) {
 		"missing posted":           {parentUploadBody(without("posted_at_ms")), 422},
 		"bad origin":               {parentUploadBody(parentJSON("v1", "BUYING", 0, map[string]any{"origin": "magic"})), 422},
 		"bad state":                {parentUploadBody(parentJSON("v1", "BUYING", 0, map[string]any{"state": "WHAT"})), 422},
+		"buy with sell state":      {parentUploadBody(parentJSON("v1", "SOLD", 0)), 422},
+		"sell with buy state":      {parentUploadBody(parentJSON("v1", "BUYING", 0, map[string]any{"is_buy": false})), 422},
 		"empty uuid":               {parentUploadBody(parentJSON("", "BUYING", 0)), 422},
 		"negative price":           {parentUploadBody(parentJSON("v1", "BUYING", 0, map[string]any{"price": -1})), 422},
 		"fractional price":         {strings.Replace(parentUploadBody(good), `"price":145`, `"price":145.5`, 1), 422},

@@ -2025,14 +2025,15 @@ paths:
         with at most 1,000 Parents and 1 MiB; abbreviated arrays, aliases, owner or
         device fields, unknown fields, query parameters and invalid numbers are 422
         with nothing written. Each Parent merges monotonically into the Account''s
-        Offer: item, side, price, total quantity and origin are fixed on first establishment,
-        slot once from null; fill and spend take their furthest value; state moves
-        open to terminal at most once; posted_at_ms and completed_at_ms keep their
-        first non-null value. A Parent behind current state is accepted with no effect.
-        A Parent that contradicts fixed identity or a terminal outcome changes nothing
-        and is counted in `unresolved`. `accepted` counts the Parents merged or acknowledged
-        as no-ops. Shares the per-device (12/min, burst 4) and per-Account (60/min)
-        upload budgets with POST /api/offer-observations.'
+        Offer: item, side, price and total quantity are fixed on first establishment,
+        slot once from null, and origin is kept from first establishment without being
+        compared; fill and spend take their furthest value; state moves open to terminal
+        at most once; posted_at_ms and completed_at_ms keep their first non-null value.
+        A Parent behind current state is accepted with no effect. A Parent that contradicts
+        fixed identity or a terminal outcome changes nothing and is counted in `unresolved`.
+        `accepted` counts the Parents merged or acknowledged as no-ops. Shares the
+        per-device (12/min, burst 4) and per-Account (60/min) upload budgets with
+        POST /api/offer-observations.'
       parameters:
       - description: Normalized Parent Offers
         in: body

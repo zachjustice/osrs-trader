@@ -117,8 +117,9 @@ Linked device id, never a digest or family internal) and the fixed-scope
 (`journalForPrincipal`), never `Config.UserID`. Issue #120 gives `POST /api/offers` its
 target grammar: exactly `{offers}` of normalized Parents (with `origin`), at most
 1,000 and 1 MiB, merged monotonically by `journal.Offers.MergeParents` -- fixed
-identity, furthest fill/spend, one open-to-terminal transition, first non-null
-timestamps -- and answered `{accepted,unresolved}` after commit; a contradicting
+identity (item, side, price, total quantity, slot; origin is kept from first
+establishment, not compared), furthest fill/spend, one open-to-terminal
+transition, first non-null timestamps -- and answered `{accepted,unresolved}` after commit; a contradicting
 Parent changes nothing and counts as unresolved. The Account, Plugin session,
 and Linked device are rechecked inside the write transaction, and both upload
 routes share the per-device (12/min, burst 4) and per-Account (60/min) budgets.
