@@ -48,6 +48,9 @@ public class BuyOfferHighlighter
 
 	private static final int VARC_CHATBOX_STATE_INDEX = 5;
 	private static final int VARC_CHATBOX_STATE_NUMERIC_PROMPT = 7;
+	// The GE price prompt reports 30 since a client update (live-captured via
+	// the F9 widget dump); the quantity prompt still reports 7.
+	private static final int VARC_CHATBOX_STATE_PRICE_PROMPT = 30;
 
 	private static final int VARP_CURRENT_GE_ITEM = 1151;
 
@@ -112,7 +115,8 @@ public class BuyOfferHighlighter
 	/** True only while the OPEN chatbox is the buy-side price prompt -- never the quantity prompt or an unrelated (bank/shop) numeric prompt. */
 	private boolean isPriceChatboxOpenNow()
 	{
-		if (client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX) != VARC_CHATBOX_STATE_NUMERIC_PROMPT)
+		int chatboxState = client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX);
+		if (chatboxState != VARC_CHATBOX_STATE_NUMERIC_PROMPT && chatboxState != VARC_CHATBOX_STATE_PRICE_PROMPT)
 		{
 			return false;
 		}

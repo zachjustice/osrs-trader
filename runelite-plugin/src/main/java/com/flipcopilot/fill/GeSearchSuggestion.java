@@ -8,6 +8,7 @@ import net.runelite.api.Client;
 import net.runelite.api.MenuAction;
 import net.runelite.api.widgets.JavaScriptCallback;
 import net.runelite.api.widgets.Widget;
+import net.runelite.api.widgets.WidgetType;
 import net.runelite.client.callback.ClientThread;
 
 /**
@@ -23,7 +24,7 @@ import net.runelite.client.callback.ClientThread;
  * (~/.runelite/plugins/flipping-copilot*.jar), the only reference
  * implementation found for driving this row.
  *
- * The search-results container (162, 52) reserves index 0-3 for the row:
+ * The native search-results widget (162, 53; it was 162, 52 before a client update moved it, which is why a stale id left the native row visible underneath our own) reserves index 0-3 for the row:
  * a clickable sprite (0, the row itself), a static label (1), the item name
  * (2), and the item's 3D icon (3). Whether those four widgets already exist
  * depends on native state this class doesn't control:
@@ -34,17 +35,18 @@ import net.runelite.client.callback.ClientThread;
  *   - varbit 10295 ("remember last GE search" client setting, 0 = on) -- if
  *     the player has turned this off, the client never builds the row at
  *     all regardless of varp 2674, so it must always be created fresh
- *     ({@link Widget#createChild}).
- * A row already carrying this class's own label text also counts as
- * "already exists" for the varp-2674 check, so repeated calls while the
+ *     ({@link Widget#createChild}). The current client makes that widget a
+ *     text widget, so plugin-created children instead belong to its layer
+ *     parent, with their positions translated into that parent's coordinates.
+ * Plugin-created widgets have private names, so repeated calls while the
  * search screen stays open (e.g. one per Skip) update the same row instead
- * of stacking a duplicate.
+ * of stacking duplicates.
  */
 @Singleton
 public class GeSearchSuggestion
 {
 	private static final int SEARCH_GROUP = 162;
-	private static final int SEARCH_RESULTS_CHILD = 52;
+	private static final int SEARCH_RESULTS_CHILD = 53;
 
 	private static final int VARP_LAST_SEARCH_ITEM = 2674;
 	private static final int VARBIT_SHOW_LAST_SEARCH = 10295;
@@ -68,6 +70,13 @@ public class GeSearchSuggestion
 	private static final String NAME_COLOR_SUFFIX = "</col>";
 	private static final String LABEL_TEXT = "Suggested item:";
 	private static final String SELECT_OPTION = "Select";
+	private static final String OWN_PREFIX = "Flip Copilot search suggestion";
+	// Game ticks to wait for the native row before drawing our own.
+	private static final int NATIVE_ROW_WAIT_ATTEMPTS = 10;
+	private static final String OWN_ROW_NAME = "Flip Copilot search suggestion row";
+	private static final String OWN_LABEL_NAME = "Flip Copilot search suggestion label";
+	private static final String OWN_ITEM_NAME = "Flip Copilot search suggestion item";
+	private static final String OWN_ICON_NAME = "Flip Copilot search suggestion icon";
 
 	private final Client client;
 	private final ClientThread clientThread;
@@ -85,22 +94,68 @@ public class GeSearchSuggestion
 	 */
 	public void show(ShortlistItem item)
 	{
-		int itemId = item.getItemId();
-		String name = item.getName();
+		show(item.getItemId(), item.getName(), 0);
+	}
+
+	private void show(int itemId, String name, int attempt)
+	{
 		clientThread.invokeLater(() -> {
 			Widget searchResults = client.getWidget(SEARCH_GROUP, SEARCH_RESULTS_CHILD);
 			if (searchResults == null || searchResults.isHidden())
 			{
 				return;
 			}
-			boolean rowAlreadyExists = client.getVarpValue(VARP_LAST_SEARCH_ITEM) != -1 || ownRowExists(searchResults);
-			boolean nativeFeatureWouldBuildIt = client.getVarbitValue(VARBIT_SHOW_LAST_SEARCH) == 0;
-			if (rowAlreadyExists && nativeFeatureWouldBuildIt && updateRow(searchResults, itemId, name))
+			Widget layer = suggestionLayer(searchResults);
+			boolean nativeRowExpected = client.getVarpValue(VARP_LAST_SEARCH_ITEM) != -1
+				&& client.getVarbitValue(VARBIT_SHOW_LAST_SEARCH) == 0;
+			if (nativeRowExpected)
+			{
+				if (updateNativeRow(searchResults, itemId, name))
+				{
+					// Our own row, if an earlier call had to create one, would
+					// otherwise stay drawn on top of the native row.
+					hideOwnWidgets(layer);
+					return;
+				}
+				if (attempt < NATIVE_ROW_WAIT_ATTEMPTS)
+				{
+					// This runs the moment the chatbox state flips, before the
+					// client's own script has built the native row; creating
+					// our own row now would leave a duplicate once it does.
+					show(itemId, name, attempt + 1);
+					return;
+				}
+			}
+			if (layer == null)
 			{
 				return;
 			}
-			createRow(searchResults, itemId, name);
+			Widget row = findOwnWidget(layer, OWN_ROW_NAME);
+			if (row != null)
+			{
+				updateOwnRow(layer, searchResults, row, itemId, name);
+				return;
+			}
+			createRow(layer, searchResults, itemId, name);
 		});
+	}
+
+	private static void hideOwnWidgets(@Nullable Widget layer)
+	{
+		Widget[] children = layer != null ? layer.getDynamicChildren() : null;
+		if (children == null)
+		{
+			return;
+		}
+		for (Widget child : children)
+		{
+			String name = child != null ? child.getName() : null;
+			if (name != null && name.startsWith(OWN_PREFIX) && !child.isHidden())
+			{
+				child.setHidden(true);
+				child.revalidate();
+			}
+		}
 	}
 
 	/**
@@ -121,6 +176,11 @@ public class GeSearchSuggestion
 				return;
 			}
 			Widget row = searchResults.getChild(0);
+			if (WidgetSearch.indexOf(row != null ? row.getActions() : null, SELECT_OPTION) < 0)
+			{
+				Widget layer = suggestionLayer(searchResults);
+				row = layer != null ? findOwnWidget(layer, OWN_ROW_NAME) : null;
+			}
 			if (row == null)
 			{
 				return;
@@ -134,34 +194,30 @@ public class GeSearchSuggestion
 		});
 	}
 
-	private boolean ownRowExists(Widget searchResults)
+	@Nullable
+	private static Widget suggestionLayer(Widget searchResults)
 	{
-		Widget[] children = searchResults.getChildren();
-		if (children == null)
-		{
-			return false;
-		}
-		for (Widget child : children)
-		{
-			if (child != null && LABEL_TEXT.equals(child.getText()))
-			{
-				return true;
-			}
-		}
-		return false;
+		Widget parent = searchResults.getParent();
+		return parent != null && parent.getType() == WidgetType.LAYER ? parent : null;
 	}
 
-	/** Overwrites an already-built row in place. Returns false (caller falls back to createRow) if index 0/2/3 aren't there to overwrite. */
-	private boolean updateRow(Widget searchResults, int itemId, String name)
+	/** Overwrites a native row in place. Returns false when the client has not built all of its children yet. */
+	private boolean updateNativeRow(Widget searchResults, int itemId, String name)
 	{
 		Widget row = searchResults.getChild(0);
+		Widget label = searchResults.getChild(1);
 		Widget itemName = searchResults.getChild(2);
 		Widget icon = searchResults.getChild(3);
-		if (row == null || itemName == null || icon == null)
+		if (row == null || label == null || itemName == null || icon == null)
 		{
 			return false;
 		}
-		configureRow(row, itemId, name);
+		label.setText(LABEL_TEXT);
+		label.revalidate();
+		configureRow(row, itemId, name, 114, 0);
+		// Native rows use their name as the hover text, while our layer row's
+		// name also carries a private identity so it can be reused later.
+		row.setName(NAME_COLOR_PREFIX + name + NAME_COLOR_SUFFIX);
 		itemName.setText(name);
 		itemName.revalidate();
 		icon.setItemId(itemId);
@@ -169,45 +225,101 @@ public class GeSearchSuggestion
 		return true;
 	}
 
-	private void createRow(Widget searchResults, int itemId, String name)
+	private void updateOwnRow(Widget layer, Widget searchResults, Widget row, int itemId, String name)
 	{
-		configureRow(searchResults.createChild(0, WIDGET_TYPE_ROW), itemId, name);
+		configureRow(row, itemId, name, searchResults.getRelativeX() + 114, searchResults.getRelativeY());
+		Widget label = findOwnWidget(layer, OWN_LABEL_NAME);
+		if (label != null)
+		{
+			label.setHidden(false);
+			label.revalidate();
+		}
+		row.setHidden(false);
+		Widget itemName = findOwnWidget(layer, OWN_ITEM_NAME);
+		if (itemName != null)
+		{
+			itemName.setText(name);
+			itemName.setHidden(false);
+			itemName.revalidate();
+		}
+		Widget icon = findOwnWidget(layer, OWN_ICON_NAME);
+		if (icon != null)
+		{
+			icon.setItemId(itemId);
+			icon.setHidden(false);
+			icon.revalidate();
+		}
+	}
 
-		Widget label = searchResults.createChild(1, WIDGET_TYPE_TEXT);
+	private void createRow(Widget layer, Widget searchResults, int itemId, String name)
+	{
+		Widget row = layer.createChild(-1, WIDGET_TYPE_ROW);
+		row.setName(OWN_ROW_NAME);
+		configureRow(row, itemId, name, searchResults.getRelativeX() + 114, searchResults.getRelativeY());
+
+		Widget label = layer.createChild(-1, WIDGET_TYPE_TEXT);
+		label.setName(OWN_LABEL_NAME);
 		label.setText(LABEL_TEXT);
 		label.setFontId(495);
-		label.setOriginalX(114);
-		label.setOriginalY(0);
+		label.setOriginalX(searchResults.getRelativeX() + 114);
+		label.setOriginalY(searchResults.getRelativeY());
 		label.setOriginalWidth(95);
 		label.setOriginalHeight(32);
 		label.setYTextAlignment(1);
 		label.revalidate();
 
-		Widget itemName = searchResults.createChild(2, WIDGET_TYPE_TEXT);
+		Widget itemName = layer.createChild(-1, WIDGET_TYPE_TEXT);
+		itemName.setName(OWN_ITEM_NAME);
 		itemName.setText(name);
 		itemName.setFontId(495);
-		itemName.setOriginalX(254);
-		itemName.setOriginalY(0);
+		itemName.setOriginalX(searchResults.getRelativeX() + 254);
+		itemName.setOriginalY(searchResults.getRelativeY());
 		itemName.setOriginalWidth(116);
 		itemName.setOriginalHeight(32);
 		itemName.setYTextAlignment(1);
 		itemName.revalidate();
 
-		Widget icon = searchResults.createChild(3, WIDGET_TYPE_ICON);
+		Widget icon = layer.createChild(-1, WIDGET_TYPE_ICON);
+		icon.setName(OWN_ICON_NAME);
 		icon.setItemId(itemId);
 		icon.setItemQuantity(1);
 		icon.setItemQuantityMode(0);
 		icon.setRotationX(550);
 		icon.setModelZoom(1031);
 		icon.setBorderType(1);
-		icon.setOriginalX(214);
-		icon.setOriginalY(0);
+		icon.setOriginalX(searchResults.getRelativeX() + 214);
+		icon.setOriginalY(searchResults.getRelativeY());
 		icon.setOriginalWidth(36);
 		icon.setOriginalHeight(32);
 		icon.revalidate();
 	}
 
-	private void configureRow(@Nullable Widget row, int itemId, String name)
+	@Nullable
+	private static Widget findOwnWidget(Widget layer, String name)
+	{
+		Widget[] children = layer.getDynamicChildren();
+		if (children == null)
+		{
+			return null;
+		}
+		for (Widget child : children)
+		{
+			if (child != null && isOwnWidget(child, name))
+			{
+				return child;
+			}
+		}
+		return null;
+	}
+
+	private static boolean isOwnWidget(Widget child, String name)
+	{
+		String childName = child.getName();
+		return name.equals(childName)
+			|| (OWN_ROW_NAME.equals(name) && childName != null && childName.startsWith(OWN_ROW_NAME + " "));
+	}
+
+	private void configureRow(@Nullable Widget row, int itemId, String name, int x, int y)
 	{
 		if (row == null)
 		{
@@ -216,11 +328,11 @@ public class GeSearchSuggestion
 		row.setTextColor(16777215);
 		row.setOpacity(255);
 		row.setFilled(true);
-		row.setOriginalX(114);
-		row.setOriginalY(0);
+		row.setOriginalX(x);
+		row.setOriginalY(y);
 		row.setOriginalWidth(256);
 		row.setOriginalHeight(32);
-		row.setName(NAME_COLOR_PREFIX + name + NAME_COLOR_SUFFIX);
+		row.setName(OWN_ROW_NAME + " " + NAME_COLOR_PREFIX + name + NAME_COLOR_SUFFIX);
 		row.setHasListener(true);
 		row.setOnOpListener(SCRIPT_SELECT_SEARCH_ITEM, itemId, OP_SELECT);
 		row.setOnKeyListener(SCRIPT_SELECT_SEARCH_ITEM, itemId, KEY_SELECT);

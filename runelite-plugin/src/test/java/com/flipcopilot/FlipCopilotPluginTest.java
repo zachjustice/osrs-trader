@@ -37,6 +37,8 @@ public class FlipCopilotPluginTest
 {
 	public static void main(String[] args) throws Exception
 	{
+		// Enables dev-only diagnostics such as the F9 widget dump; see FlipCopilotPlugin.DEV_BUILD.
+		System.setProperty("flipcopilot.devBuild", "true");
 		ExternalPluginManager.loadBuiltin(FlipCopilotPlugin.class);
 		RuneLite.main(args);
 	}

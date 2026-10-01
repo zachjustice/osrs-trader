@@ -29,7 +29,7 @@ public class OfferFillerTest
 		offerType.text = "Buy offer";
 		offerContainer.indexedChild = offerType.widget;
 
-		Client client = client(title.widget, offerContainer.widget, new FakeWidget(WidgetType.TEXT).widget);
+		Client client = client(7, title.widget, offerContainer.widget, new FakeWidget(WidgetType.TEXT).widget);
 		OfferFiller filler = new OfferFiller(client, null);
 
 		filler.labelPricePrompt(155, 160, "E");
@@ -41,9 +41,8 @@ public class OfferFillerTest
 		FakeWidget suggestion = layer.dynamicChildren.get(0);
 		assertEquals(WidgetType.TEXT, suggestion.type);
 		assertEquals("Suggested price (E): 156", suggestion.text);
-		assertEquals(31, suggestion.originalX);
-		assertEquals(21, suggestion.originalY);
-		assertEquals(190, suggestion.originalWidth);
+		assertEquals("left edge shared with Flipping Utilities' hint lines", 10, suggestion.originalX);
+		assertEquals("first free line below its single quantity line", 35, suggestion.originalY);
 		assertFalse(suggestion.hidden);
 		assertEquals("Set a price for each item:", title.text);
 
@@ -51,7 +50,26 @@ public class OfferFillerTest
 		assertTrue("clear must find and hide the appended child", suggestion.hidden);
 	}
 
-	private static Client client(Widget title, Widget offerContainer, Widget offerText)
+	@Test
+	public void pricePromptIsRecognisedWhenTheClientReportsChatboxState30()
+	{
+		// Live capture after the client update: the GE price prompt reports 30, the quantity prompt 7.
+		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
+		FakeWidget title = new FakeWidget(WidgetType.TEXT);
+		title.parent = layer.widget;
+		title.text = "Set a price for each item:";
+		FakeWidget offerContainer = new FakeWidget(WidgetType.LAYER);
+		FakeWidget offerType = new FakeWidget(WidgetType.TEXT);
+		offerType.text = "Buy offer";
+		offerContainer.indexedChild = offerType.widget;
+
+		Client client = client(30, title.widget, offerContainer.widget, new FakeWidget(WidgetType.TEXT).widget);
+		new OfferFiller(client, null).labelPricePrompt(155, 160, "E");
+
+		assertEquals("Suggested price (E): 155", layer.dynamicChildren.get(0).text);
+	}
+
+	private static Client client(int chatboxState, Widget title, Widget offerContainer, Widget offerText)
 	{
 		return (Client) Proxy.newProxyInstance(
 			OfferFillerTest.class.getClassLoader(),
@@ -59,7 +77,7 @@ public class OfferFillerTest
 			(proxy, method, args) -> {
 				if ("getVarcIntValue".equals(method.getName()))
 				{
-					return 7;
+					return chatboxState;
 				}
 				if ("getWidget".equals(method.getName()))
 				{

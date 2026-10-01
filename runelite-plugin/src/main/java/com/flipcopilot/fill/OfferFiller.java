@@ -5,7 +5,9 @@ import javax.inject.Inject;
 import javax.inject.Singleton;
 import net.runelite.api.Client;
 import net.runelite.api.gameval.VarClientID;
+import net.runelite.api.widgets.JavaScriptCallback;
 import net.runelite.api.widgets.Widget;
+import net.runelite.api.widgets.WidgetSizeMode;
 import net.runelite.api.widgets.WidgetTextAlignment;
 import net.runelite.api.widgets.WidgetType;
 import net.runelite.client.callback.ClientThread;
@@ -47,10 +49,9 @@ import net.runelite.client.callback.ClientThread;
  * a small text widget this class creates in the title's layer parent. RuneLite
  * only permits layer widgets to own children. The child is appended and found
  * again by a plugin-private name, so it does not claim a fixed dynamic-child
- * index that another plugin may use. Position
- * (SUGGESTION_Y_OFFSET) was chosen to sit just below the title text without
- * live-verifying where Flipping Utilities actually renders its own buttons
- * -- check for visual overlap in-game and adjust if needed.
+ * index that another plugin may use. Its style and position follow Flipping
+ * Utilities' hint lines in the same layer, measured from a live widget dump
+ * (see showSuggestion).
  */
 @Singleton
 public class OfferFiller
@@ -73,6 +74,9 @@ public class OfferFiller
 
 	private static final int VARC_CHATBOX_STATE_INDEX = 5;
 	private static final int VARC_CHATBOX_STATE_NUMERIC_PROMPT = 7;
+	// The GE price prompt reports 30 since a client update (live-captured via
+	// the F9 widget dump); the quantity prompt still reports 7.
+	private static final int VARC_CHATBOX_STATE_PRICE_PROMPT = 30;
 
 	private static final String PRICE_PROMPT_TITLE = "Set a price for each item:";
 	// Shared by buy AND sell quantity prompts -- see class doc comment.
@@ -82,9 +86,17 @@ public class OfferFiller
 	private static final String QUANTITY_SUGGESTION_PREFIX = "Suggested quantity";
 
 	private static final String SUGGESTION_WIDGET_NAME = "Flip Copilot offer suggestion";
-	private static final int SUGGESTION_Y_OFFSET = 14;
-	private static final int SUGGESTION_HEIGHT = 16;
-	private static final int SUGGESTION_TEXT_COLOR = 0xFF9040;
+	// Matched to Flipping Utilities' hint lines in the same layer (live F9
+	// capture): font 1443, colour 0x800000, left edge 10, height 20, one line
+	// every 15px starting at y=5. It uses one line on the quantity prompt and
+	// two on the price prompt, so ours goes on the first free line.
+	private static final int SUGGESTION_FONT_ID = 1443;
+	private static final int SUGGESTION_TEXT_COLOR = 0x800000;
+	private static final int SUGGESTION_HOVER_COLOR = 0xFFFFFF;
+	private static final int SUGGESTION_X = 10;
+	private static final int SUGGESTION_HEIGHT = 20;
+	private static final int QUANTITY_LINE_Y = 20;
+	private static final int PRICE_LINE_Y = 35;
 
 	private final Client client;
 	private final ClientThread clientThread;
@@ -150,7 +162,8 @@ public class OfferFiller
 		{
 			return;
 		}
-		showSuggestion(suggestionText(PRICE_SUGGESTION_PREFIX, isBuyOffer ? buyPrice : sellPrice, hotkeyLabel));
+		int price = isBuyOffer ? buyPrice : sellPrice;
+		showSuggestion(suggestionText(PRICE_SUGGESTION_PREFIX, price, hotkeyLabel), price, PRICE_LINE_Y, "Set price");
 	}
 
 	/**
@@ -163,7 +176,7 @@ public class OfferFiller
 	{
 		if (isQuantityPromptOpen())
 		{
-			showSuggestion(suggestionText(QUANTITY_SUGGESTION_PREFIX, qty, hotkeyLabel));
+			showSuggestion(suggestionText(QUANTITY_SUGGESTION_PREFIX, qty, hotkeyLabel), qty, QUANTITY_LINE_Y, "Set quantity");
 		}
 	}
 
@@ -188,7 +201,15 @@ public class OfferFiller
 		}
 	}
 
-	private void showSuggestion(String text)
+	/**
+	 * Draws the suggestion as one more line in the stack of hint lines the
+	 * Flipping Utilities plugin already paints in the same chatbox layer
+	 * (same font, colour, left edge and 15px pitch), and makes it clickable
+	 * with the same "Set ..." action. The click is a direct user action, so
+	 * it is within ADR-0004's hotkey-or-click rule. `lineY` is the layer-
+	 * relative top of the free line below that plugin's own lines.
+	 */
+	private void showSuggestion(String text, int value, int lineY, String action)
 	{
 		Widget title = client.getWidget(CHATBOX_GROUP, CHATBOX_TITLE_CHILD);
 		Widget layer = suggestionLayer(title);
@@ -201,17 +222,23 @@ public class OfferFiller
 		{
 			suggestion = layer.createChild(-1, WidgetType.TEXT);
 			suggestion.setName(SUGGESTION_WIDGET_NAME);
-			suggestion.setFontId(495);
+			suggestion.setFontId(SUGGESTION_FONT_ID);
 			suggestion.setTextColor(SUGGESTION_TEXT_COLOR);
 			suggestion.setXTextAlignment(WidgetTextAlignment.LEFT);
+			suggestion.setYTextAlignment(WidgetTextAlignment.TOP);
+			suggestion.setWidthMode(WidgetSizeMode.MINUS);
+			suggestion.setOriginalWidth(0);
 			suggestion.setOriginalHeight(SUGGESTION_HEIGHT);
 		}
-		// The new widget is a sibling of the title, so translate the old
-		// title-relative offset into the shared layer's coordinates.
-		suggestion.setOriginalX(title.getRelativeX());
-		suggestion.setOriginalY(title.getRelativeY() + SUGGESTION_Y_OFFSET);
-		suggestion.setOriginalWidth(title.getWidth());
+		suggestion.setOriginalX(SUGGESTION_X);
+		suggestion.setOriginalY(lineY);
 		suggestion.setText(text);
+		suggestion.setHasListener(true);
+		suggestion.setAction(1, action);
+		final Widget line = suggestion;
+		suggestion.setOnOpListener((JavaScriptCallback) ev -> fillChatboxInput(value));
+		suggestion.setOnMouseOverListener((JavaScriptCallback) ev -> line.setTextColor(SUGGESTION_HOVER_COLOR));
+		suggestion.setOnMouseLeaveListener((JavaScriptCallback) ev -> line.setTextColor(SUGGESTION_TEXT_COLOR));
 		suggestion.setHidden(false);
 		suggestion.revalidate();
 	}
@@ -276,7 +303,8 @@ public class OfferFiller
 
 	private boolean isNumericPromptOpen()
 	{
-		return client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX) == VARC_CHATBOX_STATE_NUMERIC_PROMPT
+		int chatboxState = client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX);
+		return (chatboxState == VARC_CHATBOX_STATE_NUMERIC_PROMPT || chatboxState == VARC_CHATBOX_STATE_PRICE_PROMPT)
 			&& client.getWidget(GE_GROUP, GE_OFFER_TEXT_CHILD) != null;
 	}
 

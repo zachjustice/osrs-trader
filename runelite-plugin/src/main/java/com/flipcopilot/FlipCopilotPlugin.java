@@ -12,6 +12,7 @@ import com.flipcopilot.fill.GeOfferTypeClicker;
 import com.flipcopilot.fill.GeSearchSuggestion;
 import com.flipcopilot.fill.OfferFiller;
 import com.flipcopilot.fill.OfferFocuser;
+import com.flipcopilot.fill.WidgetDumper;
 import com.flipcopilot.highlight.BuyOfferHighlighter;
 import com.flipcopilot.highlight.GeOverviewHighlighter;
 import com.flipcopilot.highlight.QuoteCache;
@@ -143,7 +144,15 @@ public class FlipCopilotPlugin extends Plugin
 	// some other in-game box right now, so single-letter hotkeys (like the
 	// default "O" for openWikiHotkey) must not fire -- see keyPressed.
 	private static final int VARC_CHATBOX_STATE_INDEX = 5;
+	// True only in the dev client FlipCopilotPluginTest launches, which sets
+	// this property; a released plugin never has it, so the F9 widget dump
+	// below is unreachable for end users.
+	private static final boolean DEV_BUILD = Boolean.getBoolean("flipcopilot.devBuild");
+
 	private static final int VARC_CHATBOX_STATE_NUMERIC_PROMPT = 7;
+	// The GE price prompt reports 30 since a client update (live-captured via
+	// the F9 widget dump); the quantity prompt still reports 7.
+	private static final int VARC_CHATBOX_STATE_PRICE_PROMPT = 30;
 	// The Item Search screen (the one that opens when starting a new buy
 	// offer) -- same varc index as the numeric prompt above, different
 	// value. Drives when GeSearchSuggestion should (re)paint its row; see
@@ -152,6 +161,9 @@ public class FlipCopilotPlugin extends Plugin
 
 	@Inject
 	private Client client;
+
+	@Inject
+	private WidgetDumper widgetDumper;
 
 	@Inject
 	private ClientToolbar clientToolbar;
@@ -358,6 +370,14 @@ public class FlipCopilotPlugin extends Plugin
 		@Override
 		public void keyPressed(KeyEvent e)
 		{
+			if (DEV_BUILD && e.getKeyCode() == KeyEvent.VK_F9 && e.getModifiersEx() == 0)
+			{
+				// Dev-client diagnostic only (see DEV_BUILD). Before the
+				// non-numeric-prompt guard: it exists to capture exactly
+				// those screens. Read-only.
+				widgetDumper.dump("F9");
+				return;
+			}
 			if (config.selectPreviousSearchHotkey().matches(e))
 			{
 				// Deliberately checked BEFORE the isNonNumericPromptOpen()
@@ -450,7 +470,8 @@ public class FlipCopilotPlugin extends Plugin
 	private boolean isNonNumericPromptOpen()
 	{
 		int chatboxState = client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX);
-		return chatboxState != 0 && chatboxState != VARC_CHATBOX_STATE_NUMERIC_PROMPT;
+		return chatboxState != 0 && chatboxState != VARC_CHATBOX_STATE_NUMERIC_PROMPT
+			&& chatboxState != VARC_CHATBOX_STATE_PRICE_PROMPT;
 	}
 
 	@Provides
