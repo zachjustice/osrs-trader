@@ -129,7 +129,7 @@ func TestCrossOwnerForeignKeysRejectRawSQL(t *testing.T) {
 		},
 		"observation under another account's offer": {
 			`INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq, observed_at_ms,
-			                                    qty_filled, state, kind, imported_at_ms)
+			                                    qty_filled, state, kind, received_at_ms)
 			 VALUES ('bob', 'ev-1', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1)`,
 			nil,
 		},
@@ -146,6 +146,12 @@ func TestCrossOwnerForeignKeysRejectRawSQL(t *testing.T) {
 			`INSERT INTO ge_offers (user_id, uuid, device_id, item_id, item_name, is_buy, price,
 			                        qty_filled, qty_total, state, imported_at_ms)
 			 VALUES ('bob', 'offer-c', 'device-a', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1)`,
+			nil,
+		},
+		"offer paired as another account's duplicate": {
+			`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			                        qty_filled, qty_total, state, imported_at_ms, pairing, duplicate_of)
+			 VALUES ('bob', 'offer-d', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'paired', 'offer-a')`,
 			nil,
 		},
 	}
@@ -176,7 +182,7 @@ func TestSameClientIdentifiersMayBeReusedAcrossAccounts(t *testing.T) {
 	for _, owner := range []string{"alice", "bob"} {
 		if _, err := j.db.Exec(
 			`INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq, observed_at_ms,
-			                                    qty_filled, state, kind, imported_at_ms)
+			                                    qty_filled, state, kind, received_at_ms)
 			 VALUES (?, 'shared-event', 'shared-uuid', 0, 1, 0, 'BUYING', 'posted', 1)`,
 			owner,
 		); err != nil {
@@ -193,6 +199,36 @@ func TestSameClientIdentifiersMayBeReusedAcrossAccounts(t *testing.T) {
 			owner,
 		); err != nil {
 			t.Fatalf("insert notified fill for %s: %v", owner, err)
+		}
+	}
+}
+
+// TestSameEventAndSequenceMayBeReusedAcrossAccountsWithDevices extends the
+// identifier-reuse guarantee to issue #119's device-scoped observation
+// uniqueness: two Accounts, each with their OWN Linked device (device_id
+// itself is a global identity -- plugin_devices' primary key -- so unlike an
+// offer uuid or event id it is never reused across Accounts), each reporting
+// the same event_id and offer_seq 0 against their own "shared-uuid" offer
+// through their own device must not collide. The partial
+// observations_user_device_offer_seq index is scoped by user_id first.
+func TestSameEventAndSequenceMayBeReusedAcrossAccountsWithDevices(t *testing.T) {
+	j := newTestJournal(t)
+	newTestAccount(t, j, "alice")
+	newTestAccount(t, j, "bob")
+
+	seedOffer(t, j, "alice", "shared-uuid")
+	seedOffer(t, j, "bob", "shared-uuid")
+	seedDevice(t, j, "alice", "alice-device")
+	seedDevice(t, j, "bob", "bob-device")
+
+	for owner, deviceID := range map[string]string{"alice": "alice-device", "bob": "bob-device"} {
+		if _, err := j.db.Exec(
+			`INSERT INTO ge_offer_observations (user_id, event_id, device_id, offer_uuid, offer_seq,
+			                                    observed_at_ms, qty_filled, state, kind, received_at_ms)
+			 VALUES (?, 'shared-event', ?, 'shared-uuid', 0, 1, 0, 'BUYING', 'posted', 1)`,
+			owner, deviceID,
+		); err != nil {
+			t.Fatalf("insert device-scoped observation for %s: %v", owner, err)
 		}
 	}
 }
@@ -252,7 +288,7 @@ func TestDeletingAnOfferTakesOnlyItsOwnersDependentRows(t *testing.T) {
 		seedOffer(t, j, owner, "shared-uuid")
 		if _, err := j.db.Exec(
 			`INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq, observed_at_ms,
-			                                    qty_filled, state, kind, imported_at_ms)
+			                                    qty_filled, state, kind, received_at_ms)
 			 VALUES (?, 'shared-event', 'shared-uuid', 0, 1, 0, 'BUYING', 'posted', 1)`, owner,
 		); err != nil {
 			t.Fatalf("seed observation for %s: %v", owner, err)
@@ -386,6 +422,10 @@ var expectedOwnedColumns = map[string][]columnSpec{
 		{"posted_at_ms", "INTEGER", 0, 0},
 		{"imported_at_ms", "INTEGER", 1, 0},
 		{"spent", "INTEGER", 0, 0},
+		{"origin", "TEXT", 1, 0},
+		{"departed", "INTEGER", 1, 0},
+		{"pairing", "TEXT", 1, 0},
+		{"duplicate_of", "TEXT", 0, 0},
 	},
 	"ge_offer_observations": {
 		{"user_id", "TEXT", 1, 1},
@@ -394,11 +434,13 @@ var expectedOwnedColumns = map[string][]columnSpec{
 		{"offer_uuid", "TEXT", 1, 0},
 		{"offer_seq", "INTEGER", 1, 0},
 		{"observed_at_ms", "INTEGER", 1, 0},
-		{"qty_filled", "INTEGER", 1, 0},
+		{"qty_filled", "INTEGER", 0, 0},
 		{"spent", "INTEGER", 0, 0},
 		{"state", "TEXT", 1, 0},
 		{"kind", "TEXT", 1, 0},
-		{"imported_at_ms", "INTEGER", 1, 0},
+		{"unresolved_reason", "TEXT", 0, 0},
+		{"submitted_parent", "TEXT", 0, 0},
+		{"received_at_ms", "INTEGER", 1, 0},
 	},
 	"flip_overrides": {
 		{"user_id", "TEXT", 1, 1},
@@ -483,6 +525,8 @@ var expectedOwnedForeignKeys = map[string][]foreignKeySpec{
 	"ge_offers": {
 		{"plugin_devices", "user_id", "user_id", "NO ACTION"},
 		{"plugin_devices", "device_id", "device_id", "NO ACTION"},
+		{"ge_offers", "user_id", "user_id", "NO ACTION"},
+		{"ge_offers", "duplicate_of", "uuid", "NO ACTION"},
 		{"users", "user_id", "user_id", "CASCADE"},
 	},
 	"ge_offer_observations": {
@@ -523,16 +567,18 @@ var expectedOwnedForeignKeys = map[string][]foreignKeySpec{
 }
 
 var expectedOwnedIndexes = map[string][]string{
-	"runs_user_time":                    {"user_id", "created_at_ms", "run_id"},
-	"runs_user_request":                 {"user_id", "request_key"},
-	"decisions_user_decision":           {"user_id", "decision_id"},
-	"decisions_user_run":                {"user_id", "run_id"},
-	"offers_user_item":                  {"user_id", "item_id", "completed_at_ms"},
-	"observations_user_offer_time":      {"user_id", "offer_uuid", "observed_at_ms", "offer_seq"},
-	"plugin_sessions_user_device":       {"user_id", "device_id"},
-	"plugin_access_tokens_expiry":       {"expires_at_ms"},
-	"plugin_authorizations_expiry":      {"request_expires_at_ms"},
-	"plugin_authorizations_user_status": {"user_id", "status"},
+	"runs_user_time":                        {"user_id", "created_at_ms", "run_id"},
+	"runs_user_request":                     {"user_id", "request_key"},
+	"decisions_user_decision":               {"user_id", "decision_id"},
+	"decisions_user_run":                    {"user_id", "run_id"},
+	"offers_user_item":                      {"user_id", "item_id", "completed_at_ms"},
+	"observations_user_offer_time":          {"user_id", "offer_uuid", "observed_at_ms", "offer_seq"},
+	"observations_user_device_offer_seq":    {"user_id", "device_id", "offer_uuid", "offer_seq"},
+	"observations_user_offer_seq_no_device": {"user_id", "offer_uuid", "offer_seq"},
+	"plugin_sessions_user_device":           {"user_id", "device_id"},
+	"plugin_access_tokens_expiry":           {"expires_at_ms"},
+	"plugin_authorizations_expiry":          {"request_expires_at_ms"},
+	"plugin_authorizations_user_status":     {"user_id", "status"},
 }
 
 func TestFreshJournalCreatesTheOwnedSchema(t *testing.T) {
@@ -683,15 +729,46 @@ func TestOwnedSchemaEnforcesDocumentedValueInvariants(t *testing.T) {
 			qty_filled, qty_total, state, imported_at_ms)
 			VALUES ('alice', 'offer-bad', 554, 'Fire rune', 2, 100, 0, 10, 'BUYING', 1)`,
 		"observation kind outside the enum": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
-			observed_at_ms, qty_filled, state, kind, imported_at_ms)
+			observed_at_ms, qty_filled, state, kind, received_at_ms)
 			VALUES ('alice', 'ev-bad', 'offer-a', 0, 1, 0, 'BUYING', 'guessed', 1)`,
 		"negative observation sequence": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
-			observed_at_ms, qty_filled, state, kind, imported_at_ms)
+			observed_at_ms, qty_filled, state, kind, received_at_ms)
 			VALUES ('alice', 'ev-bad2', 'offer-a', -1, 1, 0, 'BUYING', 'posted', 1)`,
 		"override outside the enum": `INSERT INTO flip_overrides (user_id, uuid, override, updated_at_ms)
 			VALUES ('alice', 'offer-a', 'maybe_flip', 1)`,
 		"empty decision id": `INSERT INTO decisions (user_id, decided_at_ms, run_id, item_id, action, buy, sell, qty, net_unit, decision_id)
 			VALUES ('alice', 1, ` + fmt.Sprint(runID) + `, 1, 'accept', 100, 110, 10, 8, '')`,
+		"offer origin outside the enum": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			qty_filled, qty_total, state, imported_at_ms, origin)
+			VALUES ('alice', 'offer-bad-origin', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'guessed')`,
+		"offer departed outside the boolean domain": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			qty_filled, qty_total, state, imported_at_ms, departed)
+			VALUES ('alice', 'offer-bad-departed', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 2)`,
+		"offer pairing outside the enum": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			qty_filled, qty_total, state, imported_at_ms, pairing)
+			VALUES ('alice', 'offer-bad-pairing', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'guessed')`,
+		"paired offer with no duplicate_of": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			qty_filled, qty_total, state, imported_at_ms, pairing)
+			VALUES ('alice', 'offer-paired-no-dup', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'paired')`,
+		"unpaired offer with a duplicate_of": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			qty_filled, qty_total, state, imported_at_ms, pairing, duplicate_of)
+			VALUES ('alice', 'offer-unpaired-with-dup', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'none', 'offer-a')`,
+		"observation unresolved_reason outside the enum": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
+			observed_at_ms, qty_filled, state, kind, received_at_ms, unresolved_reason)
+			VALUES ('alice', 'ev-bad-reason', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1, 'guessed')`,
+		"observation submitted_parent without an unresolved_reason": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
+			observed_at_ms, qty_filled, state, kind, received_at_ms, submitted_parent)
+			VALUES ('alice', 'ev-bad-parent', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1, '{}')`,
+		"observation submitted_parent that is not JSON": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
+			observed_at_ms, qty_filled, state, kind, received_at_ms, unresolved_reason, submitted_parent)
+			VALUES ('alice', 'ev-bad-parent-json', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1, 'identity_mismatch', 'not json')`,
+		"observation submitted_parent over 4096 bytes": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
+			observed_at_ms, qty_filled, state, kind, received_at_ms, unresolved_reason, submitted_parent)
+			VALUES ('alice', 'ev-big-parent', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1, 'identity_mismatch',
+			        '"' || hex(zeroblob(2048)) || '"')`,
+		"observation null qty_filled on a non-departed kind": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
+			observed_at_ms, qty_filled, state, kind, received_at_ms)
+			VALUES ('alice', 'ev-null-qty', 'offer-a', 0, 1, NULL, 'BUYING', 'fill_change', 1)`,
 	}
 	for name, statement := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -701,6 +778,82 @@ func TestOwnedSchemaEnforcesDocumentedValueInvariants(t *testing.T) {
 				t.Errorf("expected a CHECK constraint error, got: %v", err)
 			}
 		})
+	}
+}
+
+// TestOfferEvidenceFactsMoveOneWay pins the schema triggers behind issue
+// #119's "immutable origin, one-way departed, set-once pairing" and its
+// immutable observation ledger: raw SQL that reverses one is refused, and
+// the forward moves the merge needs still succeed.
+func TestOfferEvidenceFactsMoveOneWay(t *testing.T) {
+	j := newTestJournal(t)
+	newTestAccount(t, j, "alice")
+	seedOffer(t, j, "alice", "offer-a")
+	seedOffer(t, j, "alice", "offer-b")
+	seedOffer(t, j, "alice", "offer-c")
+
+	// Forward moves run in order, since later refusals depend on them.
+	for _, step := range []struct{ name, statement string }{
+		{"rewrite origin to its own value", `UPDATE ge_offers SET origin = 'imported' WHERE uuid = 'offer-a'`},
+		{"depart an Offer", `UPDATE ge_offers SET departed = 1 WHERE uuid = 'offer-a'`},
+		{"re-assert departed", `UPDATE ge_offers SET departed = 1 WHERE uuid = 'offer-a'`},
+		{"pair an Offer", `UPDATE ge_offers SET pairing = 'paired', duplicate_of = 'offer-a' WHERE uuid = 'offer-b'`},
+		{"mark an Offer ambiguous", `UPDATE ge_offers SET pairing = 'ambiguous' WHERE uuid = 'offer-c'`},
+		{"update a paired Offer's progress", `UPDATE ge_offers SET qty_filled = 5 WHERE uuid = 'offer-b'`},
+	} {
+		if _, err := j.db.Exec(step.statement); err != nil {
+			t.Fatalf("%s: expected the forward move to succeed, got: %v", step.name, err)
+		}
+	}
+	if _, err := j.db.Exec(`INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
+		observed_at_ms, qty_filled, state, kind, received_at_ms)
+		VALUES ('alice', 'ev-1', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1),
+		       ('alice', 'ev-2', 'offer-c', 0, 1, 0, 'BUYING', 'posted', 1)`); err != nil {
+		t.Fatalf("seed observations: %v", err)
+	}
+
+	cases := map[string]struct{ statement, refusal string }{
+		"change origin": {
+			`UPDATE ge_offers SET origin = 'posted' WHERE uuid = 'offer-a'`,
+			"origin is immutable"},
+		"clear departed": {
+			`UPDATE ge_offers SET departed = 0 WHERE uuid = 'offer-a'`,
+			"departed cannot be cleared"},
+		"unpair a paired Offer": {
+			`UPDATE ge_offers SET pairing = 'none', duplicate_of = NULL WHERE uuid = 'offer-b'`,
+			"pairing is set once"},
+		"repoint a paired Offer's duplicate_of": {
+			`UPDATE ge_offers SET duplicate_of = 'offer-c' WHERE uuid = 'offer-b'`,
+			"pairing is set once"},
+		"resolve an ambiguous Offer": {
+			`UPDATE ge_offers SET pairing = 'paired', duplicate_of = 'offer-a' WHERE uuid = 'offer-c'`,
+			"pairing is set once"},
+		"rewrite an observation": {
+			`UPDATE ge_offer_observations SET qty_filled = 3 WHERE event_id = 'ev-1'`,
+			"rows are immutable"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := j.db.Exec(tc.statement); err == nil {
+				t.Fatal("expected the update to be refused by a trigger")
+			} else if !strings.Contains(err.Error(), tc.refusal) {
+				t.Errorf("expected %q, got: %v", tc.refusal, err)
+			}
+		})
+	}
+
+	// An Offer's cascade still removes its observations: the ledger is
+	// immutable, not undeletable.
+	if _, err := j.db.Exec(`DELETE FROM ge_offers WHERE user_id = 'alice' AND uuid = 'offer-c'`); err != nil {
+		t.Fatalf("delete offer-c: %v", err)
+	}
+	var remaining int
+	if err := j.db.QueryRow(`SELECT COUNT(*) FROM ge_offer_observations
+		WHERE user_id = 'alice' AND offer_uuid = 'offer-c'`).Scan(&remaining); err != nil {
+		t.Fatalf("count offer-c observations: %v", err)
+	}
+	if remaining != 0 {
+		t.Errorf("offer-c observations after delete = %d, want 0", remaining)
 	}
 }
 
@@ -724,7 +877,7 @@ func TestEveryPersonalTableRequiresAnOwner(t *testing.T) {
 			qty_filled, qty_total, state, imported_at_ms)
 			VALUES (NULL, 'offer-x', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1)`,
 		"ge_offer_observations": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
-			observed_at_ms, qty_filled, state, kind, imported_at_ms)
+			observed_at_ms, qty_filled, state, kind, received_at_ms)
 			VALUES (NULL, 'ev-x', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1)`,
 		"flip_overrides": `INSERT INTO flip_overrides (user_id, uuid, override, updated_at_ms)
 			VALUES (NULL, 'offer-a', 'not_flip', 1)`,
@@ -767,6 +920,54 @@ func TestForeignKeysEnforcedAcrossPooledConnections(t *testing.T) {
 		t.Fatal("expected an orphan suggestion insert on a second pooled connection to be rejected")
 	} else if !strings.Contains(strings.ToUpper(err.Error()), "FOREIGN KEY") {
 		t.Errorf("expected a foreign key error, got: %v", err)
+	}
+}
+
+// -- observation uniqueness ---------------------------------------------------
+
+// TestObservationUniquenessRules pins issue #119's two partial unique
+// indexes that replaced the pre-#119 single table-wide
+// UNIQUE(user_id, offer_uuid, offer_seq): network evidence (device_id NOT
+// NULL) is unique per Linked device, so two different devices may each
+// report their own offer_seq 0 for the same Offer, while imported evidence
+// (device_id NULL) keeps the old global-per-offer uniqueness because it has
+// no device to partition by.
+func TestObservationUniquenessRules(t *testing.T) {
+	j := newTestJournal(t)
+	newTestAccount(t, j, "alice")
+	seedOffer(t, j, "alice", "offer-a")
+	seedDevice(t, j, "alice", "device-a")
+	seedDevice(t, j, "alice", "device-b")
+
+	insert := func(eventID string, deviceID any, seq int64) error {
+		_, err := j.db.Exec(
+			`INSERT INTO ge_offer_observations (user_id, event_id, device_id, offer_uuid, offer_seq,
+			                                    observed_at_ms, qty_filled, state, kind, received_at_ms)
+			 VALUES ('alice', ?, ?, 'offer-a', ?, 1, 0, 'BUYING', 'posted', 1)`,
+			eventID, deviceID, seq,
+		)
+		return err
+	}
+
+	if err := insert("ev-device-a-0", "device-a", 0); err != nil {
+		t.Fatalf("seed device-a offer_seq 0: %v", err)
+	}
+	if err := insert("ev-device-b-0", "device-b", 0); err != nil {
+		t.Fatalf("device-b reusing offer_seq 0 another device already used: %v", err)
+	}
+	if err := insert("ev-device-a-0-again", "device-a", 0); err == nil {
+		t.Fatal("expected a repeated (device, offer_uuid, offer_seq) to be rejected")
+	} else if !strings.Contains(strings.ToUpper(err.Error()), "UNIQUE") {
+		t.Errorf("expected a UNIQUE constraint error, got: %v", err)
+	}
+
+	if err := insert("ev-null-0", nil, 0); err != nil {
+		t.Fatalf("seed null-device offer_seq 0: %v", err)
+	}
+	if err := insert("ev-null-0-again", nil, 0); err == nil {
+		t.Fatal("expected a repeated null-device (offer_uuid, offer_seq) to be rejected")
+	} else if !strings.Contains(strings.ToUpper(err.Error()), "UNIQUE") {
+		t.Errorf("expected a UNIQUE constraint error, got: %v", err)
 	}
 }
 

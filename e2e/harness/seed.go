@@ -287,30 +287,47 @@ CREATE TABLE IF NOT EXISTS ge_offers (
     posted_at_ms    INTEGER CHECK (posted_at_ms IS NULL OR posted_at_ms >= 0),
     imported_at_ms  INTEGER NOT NULL CHECK (imported_at_ms >= 0),
     spent           INTEGER CHECK (spent IS NULL OR spent >= 0),
+    origin          TEXT NOT NULL DEFAULT 'imported' CHECK (origin IN ('posted', 'adopted', 'imported')),
+    departed        INTEGER NOT NULL DEFAULT 0 CHECK (departed IN (0, 1)),
+    pairing         TEXT NOT NULL DEFAULT 'none' CHECK (pairing IN ('none', 'paired', 'ambiguous')),
+    duplicate_of    TEXT,
     PRIMARY KEY (user_id, uuid),
-    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
+    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id),
+    FOREIGN KEY (user_id, duplicate_of) REFERENCES ge_offers (user_id, uuid),
+    CHECK ((pairing = 'paired') = (duplicate_of IS NOT NULL))
 ) WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS offers_user_item
     ON ge_offers (user_id, item_id, completed_at_ms);
 
 CREATE TABLE IF NOT EXISTS ge_offer_observations (
-    user_id        TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-    event_id       TEXT NOT NULL,
-    device_id      TEXT,
-    offer_uuid     TEXT NOT NULL,
-    offer_seq      INTEGER NOT NULL CHECK (offer_seq >= 0),
-    observed_at_ms INTEGER NOT NULL CHECK (observed_at_ms >= 0),
-    qty_filled     INTEGER NOT NULL CHECK (qty_filled >= 0),
-    spent          INTEGER CHECK (spent IS NULL OR spent >= 0),
-    state          TEXT NOT NULL,
-    kind           TEXT NOT NULL CHECK (kind IN ('posted', 'fill_change', 'snapshot', 'terminal')),
-    imported_at_ms INTEGER NOT NULL CHECK (imported_at_ms >= 0),
+    user_id           TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    event_id          TEXT NOT NULL,
+    device_id         TEXT,
+    offer_uuid        TEXT NOT NULL,
+    offer_seq         INTEGER NOT NULL CHECK (offer_seq >= 0),
+    observed_at_ms    INTEGER NOT NULL CHECK (observed_at_ms >= 0),
+    qty_filled        INTEGER CHECK (qty_filled IS NULL OR qty_filled >= 0),
+    spent             INTEGER CHECK (spent IS NULL OR spent >= 0),
+    state             TEXT NOT NULL,
+    kind              TEXT NOT NULL CHECK (kind IN ('posted', 'fill_change', 'snapshot', 'terminal', 'departed')),
+    unresolved_reason TEXT CHECK (unresolved_reason IS NULL
+                           OR unresolved_reason IN ('identity_mismatch', 'inconsistent_progress', 'ambiguous_duplicate')),
+    submitted_parent  TEXT CHECK (submitted_parent IS NULL
+                           OR (json_valid(submitted_parent) AND length(submitted_parent) <= 4096)),
+    received_at_ms    INTEGER NOT NULL CHECK (received_at_ms >= 0),
     PRIMARY KEY (user_id, event_id),
-    UNIQUE (user_id, offer_uuid, offer_seq),
+    CHECK (kind = 'departed' OR qty_filled IS NOT NULL),
+    CHECK (submitted_parent IS NULL OR unresolved_reason IS NOT NULL),
     FOREIGN KEY (user_id, offer_uuid) REFERENCES ge_offers (user_id, uuid) ON DELETE CASCADE,
     FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
 ) WITHOUT ROWID;
+
+CREATE UNIQUE INDEX IF NOT EXISTS observations_user_device_offer_seq
+    ON ge_offer_observations (user_id, device_id, offer_uuid, offer_seq) WHERE device_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS observations_user_offer_seq_no_device
+    ON ge_offer_observations (user_id, offer_uuid, offer_seq) WHERE device_id IS NULL;
 
 CREATE INDEX IF NOT EXISTS observations_user_offer_time
     ON ge_offer_observations (user_id, offer_uuid, observed_at_ms, offer_seq);
@@ -604,7 +621,7 @@ type GEOfferObservation struct {
 	Spent        *int64
 	State        string
 	Kind         string
-	ImportedAtMs int64
+	ReceivedAtMs int64
 }
 
 // FlipOverride is one journal.db `flip_overrides` row.
@@ -790,7 +807,7 @@ func (w *Workdir) SeedOfferObservations(t *testing.T, observations []GEOfferObse
 	defer db.Close()
 	ensureDefaultOwner(t, db)
 	stmt, err := db.Prepare(`INSERT INTO ge_offer_observations
-		(user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, imported_at_ms)
+		(user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, received_at_ms)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		t.Fatalf("prepare ge_offer_observations insert: %v", err)
@@ -800,7 +817,7 @@ func (w *Workdir) SeedOfferObservations(t *testing.T, observations []GEOfferObse
 		if _, err := stmt.Exec(
 			DefaultOwnerID, observation.EventID, observation.OfferUUID, observation.OfferSeq,
 			observation.ObservedAtMs, observation.QtyFilled, observation.Spent,
-			observation.State, observation.Kind, observation.ImportedAtMs,
+			observation.State, observation.Kind, observation.ReceivedAtMs,
 		); err != nil {
 			t.Fatalf("insert ge_offer_observation %+v: %v", observation, err)
 		}

@@ -443,7 +443,7 @@ func TestCalibrateFillReconstructsRawObservationCohorts(t *testing.T) {
 		{UUID: "raw-cancel", ItemID: 4004, ItemName: "RawCancel", IsBuy: true, Price: 100, QtyFilled: 20, QtyTotal: 100, State: "CANCELLED_BUY", PostedAtMs: i64p(postedMS), CompletedAtMs: i64p(postedMS + 10*60*1000), ImportedAtMs: base * 1000},
 	})
 	obs := func(eventID, uuid string, seq, at, qty int64, kind, state string) harness.GEOfferObservation {
-		return harness.GEOfferObservation{EventID: eventID, OfferUUID: uuid, OfferSeq: seq, ObservedAtMs: at, QtyFilled: qty, Kind: kind, State: state, ImportedAtMs: base * 1000}
+		return harness.GEOfferObservation{EventID: eventID, OfferUUID: uuid, OfferSeq: seq, ObservedAtMs: at, QtyFilled: qty, Kind: kind, State: state, ReceivedAtMs: base * 1000}
 	}
 	w.SeedOfferObservations(t, []harness.GEOfferObservation{
 		obs("exact-post", "raw-exact", 0, postedMS, 0, "posted", "BUYING"),

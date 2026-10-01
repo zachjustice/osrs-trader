@@ -120,7 +120,10 @@
 //     completed_at_ms); ge_offer_observations(user_id, offer_uuid,
 //     observed_at_ms, offer_seq), for reconstructing one offer in
 //     client-observation order; and security_events(occurred_at_ms,
-//     event_id), for chronological security audit traversal. There is
+//     event_id), for chronological security audit traversal; and two
+//     partial unique indexes on ge_offer_observations, (user_id, device_id,
+//     offer_uuid, offer_seq) where device_id is not null and (user_id,
+//     offer_uuid, offer_seq) where device_id is null. There is
 //     deliberately no run-id-only index: no query looks up a run without
 //     knowing whose it is.
 //   - Opening creates the current schema for an empty journal. Existing
@@ -311,33 +314,92 @@ CREATE TABLE IF NOT EXISTS ge_offers (
     posted_at_ms    INTEGER CHECK (posted_at_ms IS NULL OR posted_at_ms >= 0),
     imported_at_ms  INTEGER NOT NULL CHECK (imported_at_ms >= 0),
     spent           INTEGER CHECK (spent IS NULL OR spent >= 0),
+    origin          TEXT NOT NULL DEFAULT 'imported' CHECK (origin IN ('posted', 'adopted', 'imported')),
+    departed        INTEGER NOT NULL DEFAULT 0 CHECK (departed IN (0, 1)),
+    pairing         TEXT NOT NULL DEFAULT 'none' CHECK (pairing IN ('none', 'paired', 'ambiguous')),
+    duplicate_of    TEXT,
     PRIMARY KEY (user_id, uuid),
-    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
+    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id),
+    FOREIGN KEY (user_id, duplicate_of) REFERENCES ge_offers (user_id, uuid),
+    CHECK ((pairing = 'paired') = (duplicate_of IS NOT NULL))
 ) WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS offers_user_item
     ON ge_offers (user_id, item_id, completed_at_ms);
 
 CREATE TABLE IF NOT EXISTS ge_offer_observations (
-    user_id        TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-    event_id       TEXT NOT NULL,
-    device_id      TEXT,
-    offer_uuid     TEXT NOT NULL,
-    offer_seq      INTEGER NOT NULL CHECK (offer_seq >= 0),
-    observed_at_ms INTEGER NOT NULL CHECK (observed_at_ms >= 0),
-    qty_filled     INTEGER NOT NULL CHECK (qty_filled >= 0),
-    spent          INTEGER CHECK (spent IS NULL OR spent >= 0),
-    state          TEXT NOT NULL,
-    kind           TEXT NOT NULL CHECK (kind IN ('posted', 'fill_change', 'snapshot', 'terminal')),
-    imported_at_ms INTEGER NOT NULL CHECK (imported_at_ms >= 0),
+    user_id           TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    event_id          TEXT NOT NULL,
+    device_id         TEXT,
+    offer_uuid        TEXT NOT NULL,
+    offer_seq         INTEGER NOT NULL CHECK (offer_seq >= 0),
+    observed_at_ms    INTEGER NOT NULL CHECK (observed_at_ms >= 0),
+    qty_filled        INTEGER CHECK (qty_filled IS NULL OR qty_filled >= 0),
+    spent             INTEGER CHECK (spent IS NULL OR spent >= 0),
+    state             TEXT NOT NULL,
+    kind              TEXT NOT NULL CHECK (kind IN ('posted', 'fill_change', 'snapshot', 'terminal', 'departed')),
+    unresolved_reason TEXT CHECK (unresolved_reason IS NULL
+                           OR unresolved_reason IN ('identity_mismatch', 'inconsistent_progress', 'ambiguous_duplicate')),
+    submitted_parent  TEXT CHECK (submitted_parent IS NULL
+                           OR (json_valid(submitted_parent) AND length(submitted_parent) <= 4096)),
+    received_at_ms    INTEGER NOT NULL CHECK (received_at_ms >= 0),
     PRIMARY KEY (user_id, event_id),
-    UNIQUE (user_id, offer_uuid, offer_seq),
+    CHECK (kind = 'departed' OR qty_filled IS NOT NULL),
+    CHECK (submitted_parent IS NULL OR unresolved_reason IS NOT NULL),
     FOREIGN KEY (user_id, offer_uuid) REFERENCES ge_offers (user_id, uuid) ON DELETE CASCADE,
     FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
 ) WITHOUT ROWID;
 
+-- Network evidence is unique per Linked device; a device never needs to
+-- coordinate its own offer_seq counter with any other device. Imported rows
+-- (device_id NULL) have no device to partition by, so they keep the
+-- pre-#119 global-per-offer uniqueness instead -- the two partial indexes
+-- below replace the single table-wide UNIQUE(user_id, offer_uuid, offer_seq)
+-- this table used to declare.
+CREATE UNIQUE INDEX IF NOT EXISTS observations_user_device_offer_seq
+    ON ge_offer_observations (user_id, device_id, offer_uuid, offer_seq) WHERE device_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS observations_user_offer_seq_no_device
+    ON ge_offer_observations (user_id, offer_uuid, offer_seq) WHERE device_id IS NULL;
+
 CREATE INDEX IF NOT EXISTS observations_user_offer_time
     ON ge_offer_observations (user_id, offer_uuid, observed_at_ms, offer_seq);
+
+-- An Offer's merge-evidence facts only ever move one way, so the schema
+-- refuses the reverse rather than trusting every write path to remember:
+-- origin is fixed at insert, departed never returns to 0, and once pairing
+-- leaves 'none' neither it nor duplicate_of changes again. Each trigger is
+-- an UPDATE trigger only: INSERT is governed by the CHECKs above, and a
+-- DELETE (an Account's cascade) removes the facts rather than changing them.
+CREATE TRIGGER IF NOT EXISTS ge_offers_origin_immutable
+    BEFORE UPDATE OF origin ON ge_offers
+    WHEN NEW.origin IS NOT OLD.origin
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.origin is immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS ge_offers_departed_one_way
+    BEFORE UPDATE OF departed ON ge_offers
+    WHEN OLD.departed = 1 AND NEW.departed = 0
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.departed cannot be cleared');
+END;
+
+CREATE TRIGGER IF NOT EXISTS ge_offers_pairing_set_once
+    BEFORE UPDATE OF pairing, duplicate_of ON ge_offers
+    WHEN OLD.pairing <> 'none'
+     AND (NEW.pairing IS NOT OLD.pairing OR NEW.duplicate_of IS NOT OLD.duplicate_of)
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.pairing is set once');
+END;
+
+-- Observations are an immutable ledger: a row is inserted once and only
+-- ever removed by its Account's or Offer's cascade, never rewritten.
+CREATE TRIGGER IF NOT EXISTS ge_offer_observations_immutable
+    BEFORE UPDATE ON ge_offer_observations
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offer_observations rows are immutable');
+END;
 
 CREATE TABLE IF NOT EXISTS decisions (
     row_id        INTEGER PRIMARY KEY AUTOINCREMENT
