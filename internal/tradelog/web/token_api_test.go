@@ -131,9 +131,9 @@ func TestTokenExchangeReturnsTheExactClosedCredentialShape(t *testing.T) {
 		t.Errorf("response set %d cookies, want none", len(cookies))
 	}
 
-	// Exactly one Plugin session and access digest, and no refresh row at all.
+	// Exactly one Plugin session and access digest.
 	db := openJournalFile(t, s.journalPath)
-	for table, want := range map[string]int{"plugin_sessions": 1, "plugin_access_tokens": 1, "plugin_refresh_tokens": 0} {
+	for table, want := range map[string]int{"plugin_sessions": 1, "plugin_access_tokens": 1} {
 		var n int
 		if err := db.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != want {
 			t.Errorf("%s rows = %d (want %d), %v", table, n, want, err)
@@ -234,7 +234,7 @@ func TestTokenExchangeSanitizesEveryGrantFailureIdentically(t *testing.T) {
 			} else if body != reference {
 				t.Errorf("response body = %s, want byte-identical to every other grant failure (%s)", body, reference)
 			}
-			for table, want := range map[string]int{"plugin_sessions": before, "plugin_access_tokens": before, "plugin_refresh_tokens": 0} {
+			for table, want := range map[string]int{"plugin_sessions": before, "plugin_access_tokens": before} {
 				var n int
 				if err := db.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != want {
 					t.Errorf("%s rows = %d (want %d), %v", table, n, want, err)

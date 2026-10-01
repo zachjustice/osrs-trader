@@ -11,8 +11,8 @@ import (
 
 // PluginDevices owns plugin_devices for issue #95: the durable Linked-device
 // identity a Plugin session's revocable access period is layered on top of.
-// Revoking a device tombstones every Plugin session and refresh credential
-// minted for it, in one transaction, while retaining the device row and its
+// Revoking a device tombstones every Plugin session minted for it, in one
+// transaction, while retaining the device row and its
 // provenance -- the central distinction this slice draws between a
 // revocable access period and a durable installation identity.
 type PluginDevices struct {
@@ -78,8 +78,8 @@ func (d *PluginDevices) List(ctx context.Context) ([]LinkedDevice, error) {
 	return result, nil
 }
 
-// Revoke soft-revokes one owned device and every Plugin session and refresh
-// credential minted for it, atomically. The device row and its provenance
+// Revoke soft-revokes one owned device and every Plugin session minted for
+// it, atomically. The device row and its provenance
 // are retained -- revoked_at_ms is a tombstone, not a delete -- so a later
 // re-approval (PluginAuthorizations.Approve's RequestedDeviceID path) can
 // still restore it. A missing or foreign device id returns
@@ -122,16 +122,6 @@ func (d *PluginDevices) Revoke(ctx context.Context, deviceID string, nowMs int64
 			return fmt.Errorf("journal: revoke device plugin sessions: %w", err)
 		}
 		if err := pluginDeviceWritten("sessions"); err != nil {
-			return err
-		}
-		if _, err := conn.ExecContext(ctx, `UPDATE plugin_refresh_tokens
-			SET revoked_at_ms = COALESCE(revoked_at_ms, ?)
-			WHERE user_id = ? AND session_id IN
-				(SELECT session_id FROM plugin_sessions WHERE user_id = ? AND device_id = ?)`,
-			nowMs, string(d.userID), string(d.userID), deviceID); err != nil {
-			return fmt.Errorf("journal: revoke device plugin refresh tokens: %w", err)
-		}
-		if err := pluginDeviceWritten("refresh"); err != nil {
 			return err
 		}
 		if alreadyRevoked.Valid {

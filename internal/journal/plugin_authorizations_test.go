@@ -327,7 +327,7 @@ func TestPKCEApprovalAndSingleUseExchange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExchangeCode: %v", err)
 	}
-	if credential.RefreshToken != "" || credential.AccessToken == "" || credential.Session.ExpiresAtMs != 43_203_000 || credential.Session.DeviceID != approved.DeviceID {
+	if credential.AccessToken == "" || credential.Session.ExpiresAtMs != 43_203_000 || credential.Session.DeviceID != approved.DeviceID {
 		t.Fatalf("credential/session mismatch: %+v", credential.Session)
 	}
 	if _, err := j.PluginCredentials().ExchangeCode(ctx, RedeemPluginCode{
@@ -342,10 +342,6 @@ func TestPKCEApprovalAndSingleUseExchange(t *testing.T) {
 		if err := j.db.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 1 {
 			t.Fatalf("%s count = %d, %v", table, count, err)
 		}
-	}
-	var refreshCount int
-	if err := j.db.QueryRow(`SELECT count(*) FROM plugin_refresh_tokens`).Scan(&refreshCount); err != nil || refreshCount != 0 {
-		t.Fatalf("refresh rows = %d, %v", refreshCount, err)
 	}
 }
 
@@ -589,7 +585,7 @@ func TestPreviewIsNonMutatingAndRepeatable(t *testing.T) {
 	if got := pluginAuthorizationStatus(t, j, r.RequestID); got != "pending" {
 		t.Errorf("request status after repeated preview = %q, want pending", got)
 	}
-	for _, table := range []string{"plugin_sessions", "plugin_access_tokens", "plugin_refresh_tokens"} {
+	for _, table := range []string{"plugin_sessions", "plugin_access_tokens"} {
 		var n int
 		if err := j.db.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil {
 			t.Fatal(err)
@@ -1084,7 +1080,7 @@ func TestPKCEHintRestorationClosesEarlierSessionsAtomically(t *testing.T) {
 	ctx := context.Background()
 	previous := pluginAuthorizationWriteHook
 	t.Cleanup(func() { pluginAuthorizationWriteHook = previous })
-	for _, stage := range []string{"old_codes", "device", "old_sessions", "old_refresh"} {
+	for _, stage := range []string{"old_codes", "device", "old_sessions"} {
 		t.Run(stage, func(t *testing.T) {
 			j := newTestJournal(t)
 			verifiedPluginAccount(t, j, "alice")
@@ -1093,26 +1089,8 @@ func TestPKCEHintRestorationClosesEarlierSessionsAtomically(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// A v11 refresh family may still be present in a migrated journal.
-			grants, err := j.DeviceAuthorizations([]byte("test-key"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			legacyGrant, err := grants.Create(ctx, NewGrant{ClientID: PluginClientID, DeviceName: "old",
-				Scope: "offers:write", PollIntervalSeconds: 5, NowMs: 3_100, ExpiresAtMs: 10_000})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := grants.Approve(ctx, ApproveGrant{PresentedUserCode: string(legacyGrant.UserCode),
-				UserID: "alice", DeviceID: first.DeviceID, NowMs: 3_200}); err != nil {
-				t.Fatal(err)
-			}
-			legacy, err := j.PluginCredentials().exchangeDeviceGrant(ctx, legacyExchangeGrant{
-				PresentedDeviceCode: string(legacyGrant.DeviceCode), NowMs: 3_300,
-				SessionExpiresAtMs: 50_000, RefreshExpiresAtMs: 50_000, AccessExpiresAtMs: 40_000})
-			if err != nil {
-				t.Fatal(err)
-			}
+			// A second live session for the same device must close too.
+			second := issuePluginSessionForDevice(t, j, "alice", first.DeviceID, 3_300, 50_000)
 			if _, err := j.db.Exec(`UPDATE plugin_devices SET revoked_at_ms = 4_000 WHERE device_id = ?`, first.DeviceID); err != nil {
 				t.Fatal(err)
 			}
@@ -1151,12 +1129,8 @@ func TestPKCEHintRestorationClosesEarlierSessionsAtomically(t *testing.T) {
 			if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_sessions WHERE session_id = ?`, old.Session.ID).Scan(&sessionRevoked); err != nil || !sessionRevoked.Valid || sessionRevoked.Int64 != 5_000 {
 				t.Fatalf("earlier session was revived: %v, %v", sessionRevoked, err)
 			}
-			if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_sessions WHERE session_id = ?`, legacy.Session.ID).Scan(&sessionRevoked); err != nil || !sessionRevoked.Valid || sessionRevoked.Int64 != 5_000 {
-				t.Fatalf("historical session was revived: %v, %v", sessionRevoked, err)
-			}
-			var refreshRevoked sql.NullInt64
-			if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_refresh_tokens WHERE token_hash = ?`, string(legacy.RefreshToken.Hash())).Scan(&refreshRevoked); err != nil || !refreshRevoked.Valid || refreshRevoked.Int64 != 5_000 {
-				t.Fatalf("historical refresh credential remained live: %v, %v", refreshRevoked, err)
+			if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_sessions WHERE session_id = ?`, second.Session.ID).Scan(&sessionRevoked); err != nil || !sessionRevoked.Valid || sessionRevoked.Int64 != 5_000 {
+				t.Fatalf("second session was revived: %v, %v", sessionRevoked, err)
 			}
 		})
 	}

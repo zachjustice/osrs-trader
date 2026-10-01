@@ -6,7 +6,7 @@ package web
 // sessions) are layered on top of -- see internal/journal/plugin_devices.go
 // -- so this file deliberately never returns a Plugin session, code, or
 // token, and revoking a device here never deletes it: it tombstones the
-// device plus every session/refresh credential minted for it, while keeping
+// device plus every session minted for it, while keeping
 // the device row (and its provenance) so a later re-approval can restore it.
 import (
 	"errors"

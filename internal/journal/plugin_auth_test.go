@@ -6,30 +6,43 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
-// authenticatedSession seeds a verified, active Account with one Linked
-// device and exchanges an approved device grant for a real Plugin session
-// and access token -- the same credential-issuing path
-// TestPluginCredentialExchangeRotationAndReplayRevocation uses -- so
-// Authenticate is exercised against a session this package's own writers
-// produced, not a hand-rolled row shape.
+// authenticatedSession seeds one Linked device and a live Plugin session
+// with its access token, so Authenticate is exercised against the same row
+// shapes ExchangeCode writes.
 func authenticatedSession(t *testing.T, j *Journal, userID auth.UserID, deviceID string) IssuedPluginSession {
 	t.Helper()
 	seedDevice(t, j, string(userID), deviceID)
-	issued := issueApprovedGrant(t, j, userID, deviceID, 1_000, 2_000)
-	exchanged, err := j.PluginCredentials().exchangeDeviceGrant(context.Background(), legacyExchangeGrant{
-		PresentedDeviceCode: string(issued.DeviceCode),
-		NowMs:               1_200,
-		SessionExpiresAtMs:  100_000,
-		RefreshExpiresAtMs:  90_000,
-		AccessExpiresAtMs:   50_000,
-	})
+	return issuePluginSessionForDevice(t, j, userID, deviceID, 1_200, 50_000)
+}
+
+// issuePluginSessionForDevice inserts a Plugin session and its access digest
+// for an already-Linked device directly, for tests that need a live session
+// (or several per device) without walking the PKCE approval chain -- whose
+// device-hint restoration would close any earlier session for that device.
+func issuePluginSessionForDevice(t *testing.T, j *Journal, userID auth.UserID, deviceID string, nowMs, expiresAtMs int64) IssuedPluginSession {
+	t.Helper()
+	access, err := auth.NewPluginAccessToken()
 	if err != nil {
-		t.Fatalf("exchangeDeviceGrant: %v", err)
+		t.Fatalf("NewPluginAccessToken: %v", err)
 	}
-	return exchanged
+	session := PluginSession{ID: uuid.NewString(), UserID: userID, DeviceID: deviceID,
+		Scope: "offers:write", CreatedAtMs: nowMs, ExpiresAtMs: expiresAtMs}
+	if _, err := j.db.Exec(`INSERT INTO plugin_sessions
+		(session_id, user_id, device_id, scope, created_at_ms, expires_at_ms) VALUES (?, ?, ?, ?, ?, ?)`,
+		session.ID, string(userID), deviceID, session.Scope, nowMs, expiresAtMs); err != nil {
+		t.Fatalf("insert plugin session: %v", err)
+	}
+	if _, err := j.db.Exec(`INSERT INTO plugin_access_tokens
+		(token_hash, user_id, session_id, created_at_ms, expires_at_ms, library_data_json) VALUES (?, ?, ?, ?, ?, '{}')`,
+		string(access.Hash()), string(userID), session.ID, nowMs, expiresAtMs); err != nil {
+		t.Fatalf("insert plugin access token: %v", err)
+	}
+	return IssuedPluginSession{Session: session, AccessToken: access}
 }
 
 func markVerifiedActive(t *testing.T, j *Journal, userID auth.UserID) {

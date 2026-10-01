@@ -188,7 +188,7 @@ func TestAuthorizeEachRequestIsIndependentAndRepeatable(t *testing.T) {
 	if count != 2 {
 		t.Errorf("plugin_authorizations rows = %d, want 2", count)
 	}
-	for _, table := range []string{"plugin_devices", "plugin_sessions", "plugin_access_tokens", "plugin_refresh_tokens"} {
+	for _, table := range []string{"plugin_devices", "plugin_sessions", "plugin_access_tokens"} {
 		var n int
 		if err := db.QueryRow(`SELECT count(*) FROM ` + table).Scan(&n); err != nil {
 			t.Fatal(err)
