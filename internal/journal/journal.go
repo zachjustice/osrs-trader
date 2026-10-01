@@ -961,11 +961,22 @@ func (j *Journal) initialize() error {
 // which would repoint those three tables at a scratch name this function is
 // about to drop). Snapshotting the old rows into TEMP tables first, then
 // DROP + CREATE under the real final names, means every other table's
-// `REFERENCES ge_offers` text is never touched at all. PRAGMA
+// `REFERENCES ge_offers` schema text is never touched at all. PRAGMA
 // defer_foreign_keys defers checking those untouched references (and
 // ge_offer_observations' own two FKs) until COMMIT, so the brief instant
 // between DROP and CREATE within this function never trips an immediate
 // constraint failure.
+//
+// Their ROWS are another matter. Every connection this package opens has
+// _foreign_keys=on, so DROP TABLE ge_offers first runs an implicit DELETE,
+// and that delete fires flip_overrides' and notified_fills' ON DELETE
+// CASCADE actions -- defer_foreign_keys delays constraint checks, never
+// cascade actions, and PRAGMA foreign_keys=OFF is ignored inside the open
+// transaction this runs in. So both tables are snapshotted alongside
+// ge_offers and reinserted once the new ge_offers holds every parent row
+// again. decisions needs no snapshot: its ge_offers reference has no ON
+// DELETE action, so its rows are left in place and only checked (and
+// satisfied) at COMMIT.
 //
 // Every existing ge_offers row becomes origin='imported' (it predates the
 // posted/adopted distinction), pairing='none' with no duplicate (there is no
@@ -983,6 +994,8 @@ PRAGMA defer_foreign_keys = ON;
 
 CREATE TEMP TABLE ge_offers_v12_snapshot AS SELECT * FROM ge_offers;
 CREATE TEMP TABLE ge_offer_observations_v12_snapshot AS SELECT * FROM ge_offer_observations;
+CREATE TEMP TABLE flip_overrides_v12_snapshot AS SELECT * FROM flip_overrides;
+CREATE TEMP TABLE notified_fills_v12_snapshot AS SELECT * FROM notified_fills;
 
 DROP TABLE ge_offer_observations;
 DROP TABLE ge_offers;
@@ -1000,6 +1013,12 @@ SELECT user_id, uuid, device_id, item_id, item_name, is_buy, price, qty_filled, 
        'none', NULL
 FROM ge_offers_v12_snapshot;
 
+INSERT INTO flip_overrides (user_id, uuid, override, updated_at_ms)
+SELECT user_id, uuid, override, updated_at_ms FROM flip_overrides_v12_snapshot;
+
+INSERT INTO notified_fills (user_id, uuid, notified_at_ms)
+SELECT user_id, uuid, notified_at_ms FROM notified_fills_v12_snapshot;
+
 INSERT INTO ge_offer_observations
   (user_id, event_id, device_id, offer_uuid, offer_seq, observed_at_ms,
    qty_filled, spent, state, kind, unresolved_reason, submitted_parent, received_at_ms)
@@ -1009,6 +1028,8 @@ FROM ge_offer_observations_v12_snapshot;
 
 DROP TABLE ge_offers_v12_snapshot;
 DROP TABLE ge_offer_observations_v12_snapshot;
+DROP TABLE flip_overrides_v12_snapshot;
+DROP TABLE notified_fills_v12_snapshot;
 `
 	if _, err := conn.ExecContext(ctx, migration); err != nil {
 		return fmt.Errorf("journal: migrate offer ledger v12->v13: %w", err)

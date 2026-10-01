@@ -1165,6 +1165,26 @@ func TestMigrationFromV12PreservesExistingOffersAndObservations(t *testing.T) {
 		); err != nil {
 			t.Fatalf("seed v12 observations: %v", err)
 		}
+		// The three tables that reference ge_offers: two with ON DELETE
+		// CASCADE (which DROP TABLE's implicit delete would fire) and one
+		// without.
+		if _, err := db.Exec(`INSERT INTO flip_overrides (user_id, uuid, override, updated_at_ms)
+			VALUES ('alice', 'offer-bought', 'not_flip', 4000)`); err != nil {
+			t.Fatalf("seed v12 flip override: %v", err)
+		}
+		if _, err := db.Exec(`INSERT INTO notified_fills (user_id, uuid, notified_at_ms)
+			VALUES ('alice', 'offer-cancelled', 5000)`); err != nil {
+			t.Fatalf("seed v12 notified fill: %v", err)
+		}
+		if _, err := db.Exec(`INSERT INTO runs (run_id, user_id, created_at_ms, source, git_sha, semantics, config_json)
+			VALUES (7, 'alice', 900, 'cli', 'abc', 1, '{}')`); err != nil {
+			t.Fatalf("seed v12 run: %v", err)
+		}
+		if _, err := db.Exec(`INSERT INTO decisions
+			(user_id, decided_at_ms, run_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
+			VALUES ('alice', 950, 7, 561, 'accept', 100, 110, 10, 8.5, 'offer-open', 'dec-1')`); err != nil {
+			t.Fatalf("seed v12 decision: %v", err)
+		}
 	})
 
 	j, err := Open(path)
@@ -1172,6 +1192,50 @@ func TestMigrationFromV12PreservesExistingOffersAndObservations(t *testing.T) {
 		t.Fatalf("Open a v12 journal: %v", err)
 	}
 	defer j.Close()
+
+	var override string
+	var overrideAt int64
+	if err := j.db.QueryRow(`SELECT override, updated_at_ms FROM flip_overrides
+		WHERE user_id='alice' AND uuid='offer-bought'`).Scan(&override, &overrideAt); err != nil {
+		t.Fatalf("flip_overrides row did not survive migration: %v", err)
+	}
+	if override != "not_flip" || overrideAt != 4000 {
+		t.Errorf("flip_overrides row = (%q, %d), want (not_flip, 4000)", override, overrideAt)
+	}
+	var notifiedAt int64
+	if err := j.db.QueryRow(`SELECT notified_at_ms FROM notified_fills
+		WHERE user_id='alice' AND uuid='offer-cancelled'`).Scan(&notifiedAt); err != nil {
+		t.Fatalf("notified_fills row did not survive migration: %v", err)
+	}
+	if notifiedAt != 5000 {
+		t.Errorf("notified_fills notified_at_ms = %d, want 5000", notifiedAt)
+	}
+	var decisionRun int64
+	var decisionOffer, decisionAction string
+	if err := j.db.QueryRow(`SELECT run_id, offer_uuid, action FROM decisions
+		WHERE user_id='alice' AND decision_id='dec-1'`).Scan(&decisionRun, &decisionOffer, &decisionAction); err != nil {
+		t.Fatalf("decisions row did not survive migration: %v", err)
+	}
+	if decisionRun != 7 || decisionOffer != "offer-open" || decisionAction != "accept" {
+		t.Errorf("decisions row = (%d, %q, %q), want (7, offer-open, accept)", decisionRun, decisionOffer, decisionAction)
+	}
+	fkRows, err := j.db.Query("PRAGMA foreign_key_check")
+	if err != nil {
+		t.Fatalf("foreign_key_check: %v", err)
+	}
+	defer fkRows.Close()
+	for fkRows.Next() {
+		var table, parent string
+		var rowid sql.NullInt64
+		var fkid int64
+		if err := fkRows.Scan(&table, &rowid, &parent, &fkid); err != nil {
+			t.Fatalf("scan foreign_key_check: %v", err)
+		}
+		t.Errorf("foreign_key_check violation after migration: %s -> %s (rowid %v, fk %d)", table, parent, rowid, fkid)
+	}
+	if err := fkRows.Err(); err != nil {
+		t.Fatalf("read foreign_key_check: %v", err)
+	}
 
 	var stored int
 	if err := j.db.QueryRow("PRAGMA user_version").Scan(&stored); err != nil {

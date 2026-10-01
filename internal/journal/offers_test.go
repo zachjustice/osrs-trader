@@ -275,3 +275,129 @@ func TestUpsertOffersIsMonotonic(t *testing.T) {
 		})
 	}
 }
+
+// TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations pins issue
+// #119's fourth acceptance criterion at the repository layer: every reader of
+// "the current, counted state of a Portfolio" sees only pairing='none'
+// Offers, and every observation read -- including the monotonic-progress
+// history UpsertObservationBatch validates against -- sees only rows with no
+// unresolved_reason. Each side gets a counted Offer A, a later, differently
+// priced 'paired' duplicate B of A, and a still-open 'ambiguous' Offer C, so
+// dropping any one filter changes a result below.
+func TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations(t *testing.T) {
+	j := newTestJournal(t)
+	u := newTestAccount(t, j, "operator")
+	repository := u.Offers()
+
+	const itemID = 561
+	sides := []struct {
+		name                     string
+		isBuy                    int
+		openState, terminalState string
+		priceA, priceB, priceC   int64
+	}{
+		{"buy", 1, "BUYING", "BOUGHT", 100, 120, 130},
+		{"sell", 0, "SELLING", "SOLD", 200, 220, 230},
+	}
+	for _, side := range sides {
+		a, b, c := side.name+"-a", side.name+"-b", side.name+"-c"
+		if _, err := j.db.Exec(`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			qty_filled, qty_total, state, posted_at_ms, completed_at_ms, imported_at_ms, pairing, duplicate_of)
+			VALUES
+			('operator', ?, ?, 'Nature rune', ?, ?, 5, 10, ?, 1000, NULL, 1, 'none', NULL),
+			('operator', ?, ?, 'Nature rune', ?, ?, 7, 10, ?, 1100, 3000, 1, 'paired', ?),
+			('operator', ?, ?, 'Nature rune', ?, ?, 3, 10, ?, 2000, NULL, 1, 'ambiguous', NULL)`,
+			a, itemID, side.isBuy, side.priceA, side.openState,
+			b, itemID, side.isBuy, side.priceB, side.terminalState, a,
+			c, itemID, side.isBuy, side.priceC, side.openState,
+		); err != nil {
+			t.Fatalf("seed %s offers: %v", side.name, err)
+		}
+	}
+
+	t.Run("offer readers", func(t *testing.T) {
+		all, err := repository.AllOffers()
+		if err != nil {
+			t.Fatalf("AllOffers: %v", err)
+		}
+		open, err := repository.OpenOffers()
+		if err != nil {
+			t.Fatalf("OpenOffers: %v", err)
+		}
+		for name, offers := range map[string][]Offer{"AllOffers": all, "OpenOffers": open} {
+			got := map[string]bool{}
+			for _, o := range offers {
+				got[o.UUID] = true
+			}
+			if len(offers) != 2 || !got["buy-a"] || !got["sell-a"] {
+				t.Errorf("%s = %v, want exactly buy-a and sell-a (no paired or ambiguous Offer)", name, got)
+			}
+		}
+
+		recent, err := repository.RecentBuyQtyByItem(0)
+		if err != nil {
+			t.Fatalf("RecentBuyQtyByItem: %v", err)
+		}
+		if len(recent) != 1 || recent[itemID] != 5 {
+			t.Errorf("RecentBuyQtyByItem = %v, want only buy-a's 5 units for item %d", recent, itemID)
+		}
+
+		for _, tc := range []struct {
+			name string
+			read func(int64) (*int64, error)
+			want int64
+		}{
+			{"LastBuyPrice", repository.LastBuyPrice, sides[0].priceA},
+			{"LastSellPrice", repository.LastSellPrice, sides[1].priceA},
+		} {
+			price, err := tc.read(itemID)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if price == nil || *price != tc.want {
+				t.Errorf("%s = %v, want %d (Offer A's price, not a later duplicate's)", tc.name, price, tc.want)
+			}
+		}
+	})
+
+	t.Run("observation readers", func(t *testing.T) {
+		if _, err := j.db.Exec(`INSERT INTO ge_offer_observations
+			(user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind,
+			 unresolved_reason, received_at_ms)
+			VALUES
+			('operator', 'resolved', 'buy-a', 0, 1000, 2, 'BUYING', 'fill_change', NULL, 1001),
+			('operator', 'unresolved', 'buy-a', 1, 3000, 8, 'BUYING', 'fill_change', 'identity_mismatch', 3001)`,
+		); err != nil {
+			t.Fatalf("seed observations: %v", err)
+		}
+
+		forOffer, err := repository.ObservationsForOffer("buy-a")
+		if err != nil {
+			t.Fatalf("ObservationsForOffer: %v", err)
+		}
+		if len(forOffer) != 1 || forOffer[0].EventID != "resolved" {
+			t.Errorf("ObservationsForOffer = %+v, want only the resolved observation", forOffer)
+		}
+		grouped, err := repository.AllObservationsByOffer()
+		if err != nil {
+			t.Fatalf("AllObservationsByOffer: %v", err)
+		}
+		if len(grouped) != 1 || len(grouped["buy-a"]) != 1 || grouped["buy-a"][0].EventID != "resolved" {
+			t.Errorf("AllObservationsByOffer = %+v, want only buy-a's resolved observation", grouped)
+		}
+
+		// Against the resolved history alone (seq 0: qty 2 at 1000), seq 2's
+		// qty 5 at 2000 is monotonic progress. Were the unresolved seq 1
+		// (qty 8 at 3000) part of the history, it would be rejected for
+		// moving qty_filled and observed_at_ms backwards.
+		next := ObservationRecord{EventID: "next", OfferUUID: "buy-a", OfferSeq: 2, ObservedAtMs: 2000,
+			QtyFilled: 5, State: "BUYING", Kind: "fill_change"}
+		result, err := repository.UpsertObservationBatch(nil, []ObservationRecord{next}, 4000)
+		if err != nil {
+			t.Fatalf("UpsertObservationBatch: %v", err)
+		}
+		if len(result.RejectedEvents) != 0 || len(result.AcknowledgedEventIDs) != 1 {
+			t.Fatalf("UpsertObservationBatch = %+v, want next acknowledged against resolved history only", result)
+		}
+	})
+}
