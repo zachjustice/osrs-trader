@@ -38,7 +38,7 @@ func issuePluginSessionForDevice(t *testing.T, j *Journal, userID auth.UserID, d
 		t.Fatalf("insert plugin session: %v", err)
 	}
 	if _, err := j.db.Exec(`INSERT INTO plugin_access_tokens
-		(token_hash, user_id, session_id, created_at_ms, expires_at_ms, library_data_json) VALUES (?, ?, ?, ?, ?, '{}')`,
+		(token_hash, user_id, session_id, created_at_ms, expires_at_ms) VALUES (?, ?, ?, ?, ?)`,
 		string(access.Hash()), string(userID), session.ID, nowMs, expiresAtMs); err != nil {
 		t.Fatalf("insert plugin access token: %v", err)
 	}

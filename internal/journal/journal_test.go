@@ -436,7 +436,6 @@ var expectedOwnedColumns = map[string][]columnSpec{
 		{"session_id", "TEXT", 1, 0},
 		{"created_at_ms", "INTEGER", 1, 0},
 		{"expires_at_ms", "INTEGER", 1, 0},
-		{"library_data_json", "TEXT", 1, 0},
 	},
 	"plugin_authorizations": {
 		{"request_id", "TEXT", 1, 1},

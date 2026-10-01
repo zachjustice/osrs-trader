@@ -114,7 +114,7 @@ plugin_sessions(session_id T PK, user_id T FK, device_id T, scope T,
   created_at_ms I, last_seen_at_ms I?, expires_at_ms I, revoked_at_ms I?,
   revoke_reason T?, UQ(user_id,session_id), FK(user_id,device_id) -> plugin_devices)
 plugin_access_tokens(token_hash T PK, user_id T FK, session_id T,
-  created_at_ms I, expires_at_ms I, library_data_json T [json_valid; always '{}', never read],
+  created_at_ms I, expires_at_ms I,
   FK(user_id,session_id) -> plugin_sessions ON DELETE CASCADE)
   INDEX(expires_at_ms)
 ```
