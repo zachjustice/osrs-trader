@@ -102,6 +102,18 @@ var (
 		Rate: rate.Every(time.Minute / 10), Burst: 10,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
+	// uploadDeviceLimiterConfig and uploadAccountLimiterConfig are api.md
+	// step 06's Offer upload budgets (issue #120): 12/min with burst 4 per
+	// Linked device, and 60/min per Account, both shared by POST /api/offers
+	// and POST /api/offer-observations and both of which must admit an upload.
+	uploadDeviceLimiterConfig = ratelimit.Config{
+		Rate: rate.Every(time.Minute / 12), Burst: 4,
+		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
+	}
+	uploadAccountLimiterConfig = ratelimit.Config{
+		Rate: rate.Every(time.Minute / 60), Burst: 60,
+		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
+	}
 )
 
 // limiters is the independent registries a Server holds for its whole
@@ -126,6 +138,8 @@ type limiters struct {
 	previewAccount *ratelimit.Registry
 	previewAddress *ratelimit.Registry
 	tokenExchange  *ratelimit.Registry
+	uploadDevice   *ratelimit.Registry
+	uploadAccount  *ratelimit.Registry
 	emailHashKey   []byte
 }
 
@@ -139,6 +153,8 @@ func newLimiters(emailHashKey []byte) *limiters {
 		previewAccount: ratelimit.NewRegistry(previewAccountLimiterConfig),
 		previewAddress: ratelimit.NewRegistry(previewAddressLimiterConfig),
 		tokenExchange:  ratelimit.NewRegistry(tokenExchangeLimiterConfig),
+		uploadDevice:   ratelimit.NewRegistry(uploadDeviceLimiterConfig),
+		uploadAccount:  ratelimit.NewRegistry(uploadAccountLimiterConfig),
 		emailHashKey:   emailHashKey,
 	}
 }

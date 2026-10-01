@@ -1,0 +1,289 @@
+package journal
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"sort"
+	"testing"
+)
+
+func i64(v int64) *int64 { return &v }
+
+func parent(uuid, state string, filled int64) ParentRecord {
+	return ParentRecord{
+		OfferRecord: OfferRecord{
+			UUID: uuid, ItemID: 561, ItemName: "Nature rune", IsBuy: true, Price: 145,
+			QtyFilled: filled, QtyTotal: 100, State: state,
+		},
+		Origin: "posted",
+	}
+}
+
+// mergeFixture is one Account with two Linked devices, each holding a live
+// Plugin session.
+type mergeFixture struct {
+	j        *Journal
+	u        *UserJournal
+	a, b     ParentWriter
+	sessions map[string]string
+}
+
+func newMergeFixture(t *testing.T) *mergeFixture {
+	t.Helper()
+	j := newTestJournal(t)
+	u := newTestAccount(t, j, "alice")
+	markVerifiedActive(t, j, "alice")
+	a := authenticatedSession(t, j, "alice", "device-a")
+	seedDevice(t, j, "alice", "device-b")
+	b := issuePluginSessionForDevice(t, j, "alice", "device-b", 1_200, 50_000)
+	return &mergeFixture{j: j, u: u,
+		a: ParentWriter{SessionID: a.Session.ID, DeviceID: "device-a"},
+		b: ParentWriter{SessionID: b.Session.ID, DeviceID: "device-b"},
+	}
+}
+
+func (f *mergeFixture) merge(t *testing.T, w ParentWriter, ps ...ParentRecord) ParentMergeResult {
+	t.Helper()
+	res, err := f.u.Offers().MergeParents(context.Background(), w, ps, 2_000)
+	if err != nil {
+		t.Fatalf("MergeParents: %v", err)
+	}
+	return res
+}
+
+func (f *mergeFixture) row(t *testing.T, uuid string) (Offer, string) {
+	t.Helper()
+	var device string
+	if err := f.j.db.QueryRow(`SELECT COALESCE(device_id, '') FROM ge_offers WHERE user_id='alice' AND uuid=?`, uuid).Scan(&device); err != nil {
+		t.Fatalf("read device_id: %v", err)
+	}
+	all, err := f.u.Offers().AllOffers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range all {
+		if o.UUID == uuid {
+			return o, device
+		}
+	}
+	t.Fatalf("offer %s not found", uuid)
+	return Offer{}, ""
+}
+
+func TestMergeParentsEstablishesThenAdvancesMonotonically(t *testing.T) {
+	f := newMergeFixture(t)
+	first := parent("o1", "BUYING", 10)
+	first.Spent = i64(1450)
+	if res := f.merge(t, f.a, first); !sameCounts(res, (ParentMergeResult{Accepted: 1})) {
+		t.Fatalf("result = %+v", res)
+	}
+	o, dev := f.row(t, "o1")
+	if o.Origin != "posted" || o.QtyFilled != 10 || dev != "device-a" || o.Departed || o.Pairing != "none" {
+		t.Fatalf("established row = %+v dev=%s", o, dev)
+	}
+
+	// Behind: lower fill, lower spend. Accepted, no effect, device unchanged.
+	stale := parent("o1", "BUYING", 5)
+	stale.Spent = i64(700)
+	if res := f.merge(t, f.b, stale); !sameCounts(res, (ParentMergeResult{Accepted: 1})) {
+		t.Fatalf("stale result = %+v", res)
+	}
+	o, dev = f.row(t, "o1")
+	if o.QtyFilled != 10 || *o.Spent != 1450 || dev != "device-a" {
+		t.Fatalf("stale parent changed the offer: %+v dev=%s", o, dev)
+	}
+
+	// Ahead from the other device: advances and becomes latest writer.
+	ahead := parent("o1", "BUYING", 40)
+	ahead.Spent = i64(5800)
+	ahead.Slot = i64(3)
+	ahead.PostedAtMs = i64(111)
+	f.merge(t, f.b, ahead)
+	o, dev = f.row(t, "o1")
+	if o.QtyFilled != 40 || *o.Spent != 5800 || *o.Slot != 3 || *o.PostedAtMs != 111 || dev != "device-b" {
+		t.Fatalf("advanced row = %+v dev=%s", o, dev)
+	}
+
+	// First non-null wins for slot and timestamps.
+	later := parent("o1", "BUYING", 40)
+	later.Slot = i64(5)
+	later.PostedAtMs = i64(222)
+	f.merge(t, f.a, later)
+	o, dev = f.row(t, "o1")
+	if *o.Slot != 3 || *o.PostedAtMs != 111 || dev != "device-b" {
+		t.Fatalf("slot/posted rewritten: %+v dev=%s", o, dev)
+	}
+}
+
+func TestMergeParentsTerminalIsFinal(t *testing.T) {
+	f := newMergeFixture(t)
+	term := parent("o1", "BOUGHT", 100)
+	term.CompletedAtMs = i64(900)
+	f.merge(t, f.a, term)
+
+	// Behind the terminal outcome: an open Parent is a no-op.
+	if res := f.merge(t, f.b, parent("o1", "BUYING", 60)); !sameCounts(res, (ParentMergeResult{Accepted: 1})) {
+		t.Fatalf("open-behind result = %+v", res)
+	}
+	// Equal terminal retry is a no-op too.
+	if res := f.merge(t, f.b, term); !sameCounts(res, (ParentMergeResult{Accepted: 1})) {
+		t.Fatalf("duplicate terminal result = %+v", res)
+	}
+	// Contradiction: a different final outcome.
+	other := parent("o1", "CANCELLED_BUY", 100)
+	if res := f.merge(t, f.b, other); !sameCounts(res, (ParentMergeResult{Unresolved: 1})) {
+		t.Fatalf("other outcome result = %+v", res)
+	}
+	o, dev := f.row(t, "o1")
+	if o.State != "BOUGHT" || o.QtyFilled != 100 || dev != "device-a" {
+		t.Fatalf("terminal offer changed: %+v dev=%s", o, dev)
+	}
+
+	// Terminal fill below a fill already seen is inconsistent.
+	f.merge(t, f.a, parent("o2", "BUYING", 50))
+	if res := f.merge(t, f.b, parent("o2", "CANCELLED_BUY", 30)); !sameCounts(res, (ParentMergeResult{Unresolved: 1})) {
+		t.Fatalf("under-filled terminal result = %+v", res)
+	}
+	// And open evidence past a final fill.
+	f.merge(t, f.a, parent("o3", "CANCELLED_BUY", 30))
+	if res := f.merge(t, f.b, parent("o3", "BUYING", 50)); !sameCounts(res, (ParentMergeResult{Unresolved: 1})) {
+		t.Fatalf("open-past-terminal result = %+v", res)
+	}
+	if o, _ := f.row(t, "o3"); o.State != "CANCELLED_BUY" || o.QtyFilled != 30 {
+		t.Fatalf("o3 changed: %+v", o)
+	}
+}
+
+func TestMergeParentsIdentityIsFixed(t *testing.T) {
+	f := newMergeFixture(t)
+	base := parent("o1", "BUYING", 10)
+	base.Slot = i64(2)
+	f.merge(t, f.a, base)
+
+	mutations := map[string]func(*ParentRecord){
+		"item":   func(p *ParentRecord) { p.ItemID = 562 },
+		"side":   func(p *ParentRecord) { p.IsBuy = false },
+		"price":  func(p *ParentRecord) { p.Price = 146 },
+		"total":  func(p *ParentRecord) { p.QtyTotal = 101 },
+		"origin": func(p *ParentRecord) { p.Origin = "adopted" },
+		"slot":   func(p *ParentRecord) { p.Slot = i64(4) },
+	}
+	for name, mutate := range mutations {
+		p := parent("o1", "BUYING", 90)
+		p.Slot = i64(2)
+		mutate(&p)
+		res, err := f.u.Offers().MergeParents(context.Background(), f.b, []ParentRecord{p}, 3_000)
+		if err != nil || !sameCounts(res, (ParentMergeResult{Unresolved: 1})) {
+			t.Fatalf("%s: res=%+v err=%v", name, res, err)
+		}
+	}
+	o, dev := f.row(t, "o1")
+	if o.QtyFilled != 10 || o.ItemID != 561 || dev != "device-a" {
+		t.Fatalf("identity-mismatch parents changed the offer: %+v dev=%s", o, dev)
+	}
+}
+
+// TestMergeParentsIsOrderAndDeviceIndependent delivers the same consistent
+// set in every order from alternating devices and expects identical Offers.
+func TestMergeParentsIsOrderAndDeviceIndependent(t *testing.T) {
+	mk := func() []ParentRecord {
+		p1 := parent("o1", "BUYING", 0)
+		p1.PostedAtMs = i64(100)
+		p1.Slot = i64(1)
+		p2 := parent("o1", "BUYING", 30)
+		p2.Spent = i64(4350)
+		p3 := parent("o1", "BOUGHT", 100)
+		p3.Spent = i64(14500)
+		p3.CompletedAtMs = i64(900)
+		return []ParentRecord{p1, p2, p3}
+	}
+	perms := [][]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}}
+	var want []OfferRecord
+	for _, perm := range perms {
+		f := newMergeFixture(t)
+		ps := mk()
+		for n, idx := range perm {
+			w := f.a
+			if n%2 == 1 {
+				w = f.b
+			}
+			if res := f.merge(t, w, ps[idx]); res.Unresolved != 0 {
+				t.Fatalf("perm %v unresolved %+v", perm, res)
+			}
+		}
+		o, _ := f.row(t, "o1")
+		got := []OfferRecord{o.OfferRecord}
+		if want == nil {
+			want = got
+			continue
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("perm %v = %+v, want %+v", perm, got, want)
+		}
+	}
+	if want[0].State != "BOUGHT" || want[0].QtyFilled != 100 || *want[0].Spent != 14500 || *want[0].PostedAtMs != 100 || *want[0].CompletedAtMs != 900 {
+		t.Fatalf("converged to %+v", want[0])
+	}
+}
+
+func TestMergeParentsRechecksWriterInsideTransaction(t *testing.T) {
+	revokers := map[string]string{
+		"session": `UPDATE plugin_sessions SET revoked_at_ms = 5 WHERE session_id = '%s'`,
+		"device":  `UPDATE plugin_devices SET revoked_at_ms = 5 WHERE device_id = 'device-a'`,
+		"account": `UPDATE users SET status = 'disabled' WHERE user_id = 'alice'`,
+	}
+	names := make([]string, 0, len(revokers))
+	for n := range revokers {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		g := newMergeFixture(t)
+		stmt := revokers[name]
+		if name == "session" {
+			stmt = `UPDATE plugin_sessions SET revoked_at_ms = 5 WHERE session_id = '` + g.a.SessionID + `'`
+		}
+		_, err := g.u.Offers().MergeParents(context.Background(), g.a, []ParentRecord{parent("o1", "BUYING", 1)}, 100)
+		if err != nil {
+			t.Fatalf("%s: live writer refused: %v", name, err)
+		}
+		if _, err := g.j.db.Exec(stmt); err != nil {
+			t.Fatalf("%s: revoke: %v", name, err)
+		}
+		_, err = g.u.Offers().MergeParents(context.Background(), g.a, []ParentRecord{parent("o2", "BUYING", 1)}, 200)
+		if !errors.Is(err, ErrParentWriterRevoked) {
+			t.Fatalf("%s: err = %v, want ErrParentWriterRevoked", name, err)
+		}
+		var n int
+		_ = g.j.db.QueryRow(`SELECT COUNT(*) FROM ge_offers WHERE uuid='o2'`).Scan(&n)
+		if n != 0 {
+			t.Fatalf("%s: revoked writer wrote a row", name)
+		}
+	}
+
+	// Expiry is part of the recheck too.
+	g := newMergeFixture(t)
+	if _, err := g.u.Offers().MergeParents(context.Background(), g.a, []ParentRecord{parent("o1", "BUYING", 1)}, 50_000); !errors.Is(err, ErrParentWriterRevoked) {
+		t.Fatalf("expired session err = %v", err)
+	}
+}
+
+func TestMergeParentsIsScopedToTheWritersAccount(t *testing.T) {
+	f := newMergeFixture(t)
+	bob := newTestAccount(t, f.j, "bob")
+	markVerifiedActive(t, f.j, "bob")
+	// Alice's session cannot write through Bob's repository.
+	if _, err := bob.Offers().MergeParents(context.Background(), f.a, []ParentRecord{parent("o1", "BUYING", 1)}, 2_000); !errors.Is(err, ErrParentWriterRevoked) {
+		t.Fatalf("cross-Account writer err = %v", err)
+	}
+	f.merge(t, f.a, parent("o1", "BUYING", 1))
+	rows, _ := bob.Offers().AllOffers()
+	if len(rows) != 0 {
+		t.Fatalf("bob sees %+v", rows)
+	}
+}
+
+func sameCounts(got, want ParentMergeResult) bool {
+	return got.Accepted == want.Accepted && got.Unresolved == want.Unresolved
+}

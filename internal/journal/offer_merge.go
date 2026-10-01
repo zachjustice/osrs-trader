@@ -1,0 +1,232 @@
+package journal
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+// offer_merge.go is issue #120's monotonic merge of normalized Parent
+// uploads (plans/userlogin/contracts/api.md step 06). An Offer's current
+// state is a pure function of the SET of Parents any of the Account's Linked
+// devices have uploaded, whatever the order or device they arrive from:
+//
+//   - item, side, typed price, total quantity and origin are fixed by the
+//     first Parent that establishes the Offer; slot is set once from null.
+//   - cumulative fill and spend take their furthest value.
+//   - state moves open -> terminal at most once, and terminal is final.
+//   - posted_at_ms and completed_at_ms keep their first non-null value.
+//
+// A Parent that is simply behind current state is accepted and changes
+// nothing -- in particular it never moves the Offer's device_id, which is the
+// latest device whose evidence CHANGED the row. A Parent that contradicts
+// fixed identity or a terminal outcome leaves the Offer untouched and is
+// counted as unresolved with its reason; a Parent carries no event id, so
+// unlike an Observation it has nowhere to be retained.
+
+// ParentRecord is the normalized Parent DTO: an OfferRecord plus the
+// immutable origin.
+type ParentRecord struct {
+	OfferRecord
+	Origin string `json:"origin"`
+}
+
+// Parent unresolved reasons, a subset of the schema's allowlist.
+const (
+	UnresolvedIdentityMismatch     = "identity_mismatch"
+	UnresolvedInconsistentProgress = "inconsistent_progress"
+)
+
+// ParentWriter names the Plugin credential a Parent merge was authorized
+// under. MergeParents rechecks it inside the write transaction, so a
+// revocation that lands between authentication and commit still wins.
+type ParentWriter struct {
+	SessionID string
+	DeviceID  string
+}
+
+// ErrParentWriterRevoked is MergeParents' refusal when the Account is no
+// longer active and verified, or the Plugin session or Linked device is
+// revoked or expired, at the moment of the write.
+var ErrParentWriterRevoked = errors.New("journal: plugin writer is no longer authorized")
+
+// ParentMergeResult is returned only after the merge transaction commits.
+// Accepted counts Parents merged or acknowledged as no-ops; Unresolved counts
+// the ones that contradicted the stored Offer and were not applied.
+// Reasons parallels the input: "" for a Parent that was accepted, otherwise
+// its unresolved reason.
+type ParentMergeResult struct {
+	Accepted   int
+	Unresolved int
+	Reasons    []string
+}
+
+// MergeParents merges parents into this Account's Offers in one immediate
+// transaction, after rechecking the Account, Plugin session and Linked device
+// inside it.
+func (s *Offers) MergeParents(ctx context.Context, writer ParentWriter, parents []ParentRecord, nowMs int64) (ParentMergeResult, error) {
+	result := ParentMergeResult{Reasons: make([]string, len(parents))}
+	err := withImmediateTx(ctx, s.db, func(ctx context.Context, conn *sql.Conn) error {
+		var ok int
+		err := conn.QueryRowContext(ctx, `SELECT 1
+			FROM plugin_sessions ps
+			JOIN plugin_devices d ON d.user_id = ps.user_id AND d.device_id = ps.device_id
+			JOIN users u ON u.user_id = ps.user_id
+			WHERE ps.user_id = ? AND ps.session_id = ? AND ps.device_id = ?
+			  AND ps.revoked_at_ms IS NULL AND ps.expires_at_ms > ?
+			  AND d.revoked_at_ms IS NULL
+			  AND u.status = 'active' AND u.email_verified_at_ms IS NOT NULL`,
+			s.owner, writer.SessionID, writer.DeviceID, nowMs).Scan(&ok)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrParentWriterRevoked
+		}
+		if err != nil {
+			return fmt.Errorf("offers: recheck plugin writer: %w", err)
+		}
+
+		for idx, in := range parents {
+			existing, found, err := s.loadParentTarget(ctx, conn, in.UUID)
+			if err != nil {
+				return err
+			}
+			if !found {
+				if err := s.insertParent(ctx, conn, writer.DeviceID, in, nowMs); err != nil {
+					return err
+				}
+				result.Accepted++
+				continue
+			}
+			merged, changed, reason := mergeParent(existing, in)
+			if reason != "" {
+				result.Unresolved++
+				result.Reasons[idx] = reason
+				continue
+			}
+			result.Accepted++
+			if !changed {
+				continue
+			}
+			if _, err := conn.ExecContext(ctx, `UPDATE ge_offers
+				SET qty_filled = ?, spent = ?, slot = ?, state = ?,
+				    completed_at_ms = ?, posted_at_ms = ?, device_id = ?
+				WHERE user_id = ? AND uuid = ?`,
+				merged.QtyFilled, merged.Spent, merged.Slot, merged.State,
+				merged.CompletedAtMs, merged.PostedAtMs, writer.DeviceID,
+				s.owner, in.UUID); err != nil {
+				return fmt.Errorf("offers: merge parent uuid=%s: %w", in.UUID, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return ParentMergeResult{}, err
+	}
+	return result, nil
+}
+
+// parentTarget is the stored half of a merge: the Offer's current facts and
+// its immutable origin.
+type parentTarget struct {
+	OfferRecord
+	Origin string
+}
+
+func (s *Offers) loadParentTarget(ctx context.Context, conn *sql.Conn, uuid string) (parentTarget, bool, error) {
+	var t parentTarget
+	var isBuy int
+	err := conn.QueryRowContext(ctx, `SELECT uuid, item_id, item_name, is_buy, price, qty_filled,
+			qty_total, slot, state, completed_at_ms, posted_at_ms, spent, origin
+		FROM ge_offers WHERE user_id = ? AND uuid = ?`, s.owner, uuid,
+	).Scan(&t.UUID, &t.ItemID, &t.ItemName, &isBuy, &t.Price, &t.QtyFilled, &t.QtyTotal,
+		&t.Slot, &t.State, &t.CompletedAtMs, &t.PostedAtMs, &t.Spent, &t.Origin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return parentTarget{}, false, nil
+	}
+	if err != nil {
+		return parentTarget{}, false, fmt.Errorf("offers: load parent target uuid=%s: %w", uuid, err)
+	}
+	t.IsBuy = isBuy == 1
+	return t, true, nil
+}
+
+func (s *Offers) insertParent(ctx context.Context, conn *sql.Conn, deviceID string, in ParentRecord, nowMs int64) error {
+	if _, err := conn.ExecContext(ctx, `INSERT INTO ge_offers
+		(user_id, uuid, device_id, item_id, item_name, is_buy, price, qty_filled, qty_total,
+		 slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent, origin, departed, pairing)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'none')`,
+		s.owner, in.UUID, deviceID, in.ItemID, in.ItemName, boolToInt(in.IsBuy), in.Price,
+		in.QtyFilled, in.QtyTotal, in.Slot, in.State, in.CompletedAtMs, in.PostedAtMs, nowMs,
+		in.Spent, in.Origin); err != nil {
+		return fmt.Errorf("offers: insert parent uuid=%s: %w", in.UUID, err)
+	}
+	return nil
+}
+
+func isOpenState(state string) bool {
+	return state == "BUYING" || state == "SELLING" || state == ""
+}
+
+// mergeParent is the pure merge rule. It returns the merged facts and whether
+// they differ from the stored ones; a non-empty reason means the Parent
+// contradicts the stored Offer and nothing may be applied.
+func mergeParent(cur parentTarget, in ParentRecord) (merged OfferRecord, changed bool, reason string) {
+	if in.ItemID != cur.ItemID || in.IsBuy != cur.IsBuy || in.Price != cur.Price ||
+		in.QtyTotal != cur.QtyTotal || in.Origin != cur.Origin ||
+		(cur.Slot != nil && in.Slot != nil && *cur.Slot != *in.Slot) {
+		return OfferRecord{}, false, UnresolvedIdentityMismatch
+	}
+
+	curTerminal, inTerminal := !isOpenState(cur.State), !isOpenState(in.State)
+	switch {
+	case curTerminal && inTerminal:
+		// A terminal outcome is final: the same outcome is a duplicate, any
+		// other outcome or final fill is a contradiction.
+		if in.State != cur.State || in.QtyFilled != cur.QtyFilled {
+			return OfferRecord{}, false, UnresolvedInconsistentProgress
+		}
+	case curTerminal:
+		// An open Parent can only be behind a terminal Offer, never ahead.
+		if in.QtyFilled > cur.QtyFilled {
+			return OfferRecord{}, false, UnresolvedInconsistentProgress
+		}
+	case inTerminal:
+		// The outcome closes the Offer; it cannot have filled less than
+		// evidence already seen.
+		if in.QtyFilled < cur.QtyFilled {
+			return OfferRecord{}, false, UnresolvedInconsistentProgress
+		}
+	}
+
+	merged = cur.OfferRecord
+	if in.QtyFilled > merged.QtyFilled {
+		merged.QtyFilled = in.QtyFilled
+	}
+	if in.Spent != nil && (merged.Spent == nil || *in.Spent > *merged.Spent) {
+		merged.Spent = in.Spent
+	}
+	if merged.Slot == nil {
+		merged.Slot = in.Slot
+	}
+	if !curTerminal && inTerminal {
+		merged.State = in.State
+	}
+	if merged.PostedAtMs == nil {
+		merged.PostedAtMs = in.PostedAtMs
+	}
+	if merged.CompletedAtMs == nil {
+		merged.CompletedAtMs = in.CompletedAtMs
+	}
+	changed = merged.QtyFilled != cur.QtyFilled || merged.State != cur.State ||
+		!equalInt64Ptr(merged.Spent, cur.Spent) || !equalInt64Ptr(merged.Slot, cur.Slot) ||
+		!equalInt64Ptr(merged.PostedAtMs, cur.PostedAtMs) ||
+		!equalInt64Ptr(merged.CompletedAtMs, cur.CompletedAtMs)
+	return merged, changed, ""
+}
+
+func equalInt64Ptr(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}

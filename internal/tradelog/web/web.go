@@ -722,20 +722,11 @@ func (s *Server) handleTaxConfig(w http.ResponseWriter, r *http.Request) {
 
 // -- POST /api/offers ---------------------------------------------------------
 
-// @Summary      Upsert raw GE offer records
-// @Description  Plugin bearer, scope offers:write. Malformed array entries (not an object, missing an "offer" object, or a flatten failure) are silently dropped rather than failing the whole request.
-// @Tags         offers
-// @Accept       json
-// @Produce      json
-// @Security     PluginBearer
-// @Param        body  body      []map[string]interface{}  true  "Array of {id, name, offer} records"
-// @Success      200   {object}  PushOffersResultDoc
-// @Failure      401   {object}  ErrorDetail
-// @Failure      403   {object}  ErrorDetail
-// @Failure      422   {object}  ErrorDetail  "body must be a JSON array"
-// @Failure      500   {object}  ErrorDetail
-// @Router       /api/offers [post]
-func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
+// handleLegacyPushOffers is the shipped RuneLite Plugin's `[{id,name,offer}]`
+// upload, kept only for the loopback compatibility adapter (see
+// insecure_local.go and handlePushOffers). It has no Swagger annotation on
+// purpose: it is not part of the target API.
+func (s *Server) handleLegacyPushOffers(w http.ResponseWriter, r *http.Request) {
 	j, ok := s.ownedJournal(w, r, "could not store offers")
 	if !ok {
 		return
@@ -809,6 +800,12 @@ type offerObservationBatchResponse struct {
 func (s *Server) handleOfferObservations(w http.ResponseWriter, r *http.Request) {
 	j, ok := s.ownedJournal(w, r, "could not store offer observations")
 	if !ok {
+		return
+	}
+	// Issue #120: the authenticated upload shares one budget with
+	// POST /api/offers. The loopback adapter has no Linked device to meter.
+	if info, authenticated := pluginAuthFromContext(r.Context()); authenticated &&
+		!s.takeUploadBudget(w, string(j.UserID()), info.DeviceID) {
 		return
 	}
 	limitBody(w, r)
