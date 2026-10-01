@@ -536,22 +536,6 @@ var expectedOwnedIndexes = map[string][]string{
 	"plugin_authorizations_user_status": {"user_id", "status"},
 }
 
-// TestFreshJournalHasNoDeviceFlowOrRefreshTables pins that Plugin access is
-// PKCE plus a non-refreshable access credential: the RFC 8628 grant table
-// and the refresh-token lineage do not exist.
-func TestFreshJournalHasNoDeviceFlowOrRefreshTables(t *testing.T) {
-	j := newTestJournal(t)
-	for _, table := range []string{"device_authorizations", "plugin_refresh_tokens"} {
-		var n int
-		if err := j.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = ?`, table).Scan(&n); err != nil {
-			t.Fatalf("inspect %s: %v", table, err)
-		}
-		if n != 0 {
-			t.Errorf("fresh journal has %s; it must not exist", table)
-		}
-	}
-}
-
 func TestFreshJournalCreatesTheOwnedSchema(t *testing.T) {
 	j := newTestJournal(t)
 

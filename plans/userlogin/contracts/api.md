@@ -103,7 +103,7 @@ TokenResponse = {access_token:string,token_type:"Bearer",expires_in:43200,
  scope:string}
 ```
 
-Pending requests live 30 minutes and are rate-limited per client address. The token route refuses cookies, `Authorization`, query strings, JSON, repeated parameters, and any `scope`, `client_secret`, `refresh_token`, or device/owner field; every code-holder failure is one sanitized `invalid_grant`. No refresh token is issued. The credential lives only in Plugin memory; after expiry or restart the Plugin repeats browser authorization with `requested_device_id`. The hint grants nothing: it resolves only within the approving Account, and approval of an owned device restores it. Logout ends one session, never the device.
+Pending requests live 30 minutes and are rate-limited per client address. The token route refuses cookies, `Authorization`, query strings, JSON, repeated parameters, and any `scope`, `client_secret`, or device/owner field; every code-holder failure is one sanitized `invalid_grant`. No refresh token is issued. The credential lives only in Plugin memory; after expiry or restart the Plugin repeats browser authorization with `requested_device_id`. The hint grants nothing: it resolves only within the approving Account, and approval of an owned device restores it. Logout ends one session, never the device.
 
 Every bearer request reloads its access row, session, device, and Account; revocation applies on the next request. Wrong scope is 403 `insufficient_scope`.
 

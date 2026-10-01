@@ -21,15 +21,15 @@ game session.
 _Avoid_: account, wallet
 
 **Offer**:
-One identified Grand Exchange buy or sell order. Its item, side, price, total
-quantity, and slot never change; its fill only grows, it ends at most once, and
-once it leaves its slot it never returns. It is not a suggested Quote.
+One identified Grand Exchange buy or sell order. Its fill only grows, it ends
+at most once, and once it leaves its slot it never returns. It is not a
+suggested Quote.
 _Avoid_: quote, trade
 
 **Offer origin**:
-How a linked device first saw an Offer: posted (it watched the Offer being
-placed), adopted (it first found the Offer already in a slot at game login), or
-imported (carried over from an Offer History File).
+How a linked device first saw an Offer: posted (watched it being placed),
+adopted (found it already in a slot at login), or imported (from an Offer
+History File).
 _Avoid_: source, provenance
 
 **Offer Observation**:
@@ -39,33 +39,30 @@ _Avoid_: fill event, offer state
 
 **Current offer state**:
 The merge of all trusted evidence for an Offer, from any linked device in any
-order. Late evidence can advance it but never move it backward, so its value
-does not depend on delivery order.
+order. Late evidence can advance it but never move it backward.
 _Avoid_: latest state, offer history, observation
 
 **Departure**:
 The permanent fact that an Offer has left its slot. It says nothing about how
-the Offer ended: a departed Offer can still learn its terminal outcome later.
+the Offer ended.
 _Avoid_: collection, completion, removal
 
 **Slot occupancy**:
 The Offers believed to occupy a physical Grand Exchange slot: those placed or
-found there that have no Departure. It is independent of whether an Offer has a
-known terminal outcome. More than one occupant means a Departure has not yet
-been observed.
+found there with no Departure. It is independent of whether an Offer has a
+known terminal outcome.
 _Avoid_: offer history, slot state
 
 **Duplicate Offer**:
-An Offer that the evidence shows to be the same physical order as another
-Offer, because one device adopted what another device posted. It keeps its
-evidence but is excluded from occupancy and derived results; the Offer
-established first is the one that counts.
+An Offer shown to be the same physical order as another, because one device
+adopted what another posted. It keeps its evidence but is excluded from
+occupancy and derived results; the Offer established first counts.
 _Avoid_: alias, merged offer
 
 **Unresolved evidence**:
 An Offer Observation retained but not trusted, because it contradicts its
-Offer's established identity or outcome, or its Offer could not be paired
-unambiguously. It is excluded from derived results.
+Offer's established identity or outcome, or cannot be paired with one Offer.
+It is excluded from derived results.
 _Avoid_: invalid event, discarded observation
 
 **Flip**:

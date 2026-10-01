@@ -8,8 +8,7 @@ import (
 	"fmt"
 )
 
-// This file is the Plugin access credential behind
-// plans/userlogin/contracts/schema.md step 05, plus the secret-handling
+// This file is the Plugin access credential, plus the secret-handling
 // helpers it shares with authorization_code.go. Like action.go's
 // ActionToken, every type here is database-independent -- internal/journal
 // stores only what Hash returns, never the value itself, and every type
