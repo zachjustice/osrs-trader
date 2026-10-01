@@ -6,7 +6,7 @@ Reference, not an executable plan. All tables live in `journal.db`; `market.db` 
 
 `T` TEXT, `I` INTEGER, `R` REAL, `B` BLOB; `?` nullable, everything else NOT NULL. `PK`/`UQ`/`FK` are real constraints. Timestamps are Unix milliseconds with an `_ms` suffix.
 
-Ownership FKs reference `users(user_id) ON DELETE CASCADE`; compound FKs keep both ends in one Account. Enums, booleans, and ranges are CHECKs as well as DTO validation, and stored JSON is `json_valid`. Schema versions are allocated sequentially, too-new journals are refused, and each migration applies transactionally once. Fresh installs create the target schema; old shapes are conversion inputs only. Missing owners are never filled with the first user.
+Ownership FKs reference `users(user_id) ON DELETE CASCADE`; compound FKs keep both ends in one Account. Enums, booleans, and ranges are CHECKs as well as DTO validation, and stored JSON is `json_valid`. Schema versions are allocated sequentially and a journal must be at exactly the current version: any other stored version is refused with `SchemaVersionError`, and there is no migration code. Fresh installs create the target schema. Missing owners are never filled with the first user.
 
 ## Proof-of-concept baseline (schema v6)
 
@@ -114,7 +114,7 @@ plugin_sessions(session_id T PK, user_id T FK, device_id T, scope T,
   created_at_ms I, last_seen_at_ms I?, expires_at_ms I, revoked_at_ms I?,
   revoke_reason T?, UQ(user_id,session_id), FK(user_id,device_id) -> plugin_devices)
 plugin_access_tokens(token_hash T PK, user_id T FK, session_id T,
-  created_at_ms I, expires_at_ms I,
+  created_at_ms I, expires_at_ms I, library_data_json T [json_valid; always '{}', never read],
   FK(user_id,session_id) -> plugin_sessions ON DELETE CASCADE)
   INDEX(expires_at_ms)
 ```
@@ -137,6 +137,8 @@ plugin_access_tokens(token_hash T PK, user_id T FK, session_id T,
 - Logout revokes one session. Device revocation revokes all of that device's sessions and keeps the device row.
 
 ## Step 06: Offer evidence ledger
+
+> **Status: planned, not implemented.** `internal/journal` still has the pre-merge `ge_offers` and `ge_offer_observations` shapes; nothing below exists in `journal.go` yet.
 
 ```text
 ge_offers(user_id T FK, uuid T, device_id T?, origin T [posted|adopted|imported],

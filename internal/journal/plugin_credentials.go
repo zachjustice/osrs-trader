@@ -166,9 +166,8 @@ func (p *PluginCredentials) Revoke(ctx context.Context, req RevokePluginSession)
 }
 
 // RevokeActiveByID tombstones one currently active (unexpired, unrevoked)
-// Plugin session only when
-// id belongs to userID, exactly mirroring Sessions.RevokeActiveByID's
-// Browser-session contract: missing, foreign, expired, and already-revoked
+// Plugin session only when id belongs to userID, exactly mirroring
+// Sessions.RevokeActiveByID's Browser-session contract: missing, foreign, expired, and already-revoked
 // identifiers all return revoked=false, so DELETE /api/sessions/{id} can
 // answer a foreign and a missing id with the same 404. The Linked device is
 // never touched.
