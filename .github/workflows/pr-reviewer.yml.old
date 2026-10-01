@@ -1,0 +1,175 @@
+# See docs/agents/pr-workflow.md for the design this implements. Merge
+# authority is disabled during rollout (step 3 of the issue #59 rollout
+# order): the decide job comments "would merge here" instead of calling
+# `gh pr merge`. Flip PR_AUTOMATION_MERGE_ENABLED to "true" only after the
+# three documented dry runs pass.
+#
+#name: PR Reviewer
+#
+#on:
+#  pull_request:
+#    types: [opened, ready_for_review]
+#  workflow_dispatch:
+#    inputs:
+#      pr:
+#        description: PR number to review
+#        required: true
+#
+#permissions:
+#  contents: read
+#
+#env:
+#  GH_TOKEN: ${{ secrets.PR_AUTOMATION_TOKEN }}
+#  GH_REPO: ${{ github.repository }}
+#  PR_AUTOMATION_MERGE_ENABLED: "false"
+#
+#concurrency:
+#  group: pr-reviewer-${{ github.event.pull_request.number || inputs.pr }}
+#  cancel-in-progress: true
+#
+#jobs:
+#  wait-for-ci:
+#    runs-on: ubuntu-latest
+#    timeout-minutes: 30
+#    outputs:
+#      is-fork: ${{ steps.fork.outputs.is-fork }}
+#    steps:
+#      - name: Resolve PR number
+#        id: pr
+#        run: echo "number=${{ github.event.pull_request.number || inputs.pr }}" >> "$GITHUB_OUTPUT"
+#
+#      # Determined here, not from the triggering event, so a manual
+#      # workflow_dispatch against a fork PR number is guarded exactly like a
+#      # native pull_request event - the review job's `if:` below is the
+#      # structural guard that keeps fork code off the self-hosted runner.
+#      - name: Check whether the PR head is a fork
+#        id: fork
+#        run: |
+#          is_fork="$(gh pr view "${{ steps.pr.outputs.number }}" --json isCrossRepository --jq .isCrossRepository)"
+#          echo "is-fork=${is_fork}" >> "$GITHUB_OUTPUT"
+#
+#      - name: Wait for PR CI to leave pending
+#        run: |
+#          pr="${{ steps.pr.outputs.number }}"
+#          elapsed=0
+#          limit=1500
+#          while :; do
+#            # `gh pr checks` exits non-zero whenever any check isn't a plain
+#            # pass (pending or failed alike), but still prints the requested
+#            # --json to stdout either way - capture it regardless of exit
+#            # status and only use it to detect "still pending". Scoped to
+#            # the "PR CI" workflow only: this job's own check-run (and its
+#            # needs-blocked siblings below) are pending for as long as this
+#            # very step is running, so polling the unfiltered check list
+#            # would wait on itself forever.
+#            buckets="$(gh pr checks "$pr" --json bucket,workflow --jq '[.[] | select(.workflow == "PR CI") | .bucket]')" || true
+#            if ! printf '%s' "${buckets}" | grep -q '"pending"'; then
+#              break
+#            fi
+#            if [ "$elapsed" -ge "$limit" ]; then
+#              echo "::error::Timed out waiting on PR CI for #${pr}"
+#              exit 1
+#            fi
+#            sleep 30
+#            elapsed=$((elapsed + 30))
+#          done
+#
+#  review:
+#    needs: wait-for-ci
+#    if: needs.wait-for-ci.outputs.is-fork == 'false'
+#    runs-on: [self-hosted, macOS, ARM64, codex]
+#    timeout-minutes: 30
+#    outputs:
+#      review-failed: ${{ steps.result.outputs.review-failed }}
+#    env:
+#      CODEX_HOME: /Users/zach/.codex
+#      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+#    steps:
+#      - name: Resolve PR number
+#        id: pr
+#        run: echo "number=${{ github.event.pull_request.number || inputs.pr }}" >> "$GITHUB_OUTPUT"
+#
+#      # persist-credentials: false so the checkout's GITHUB_TOKEN credential
+#      # never shadows the PR_AUTOMATION_TOKEN `gh` already authenticates
+#      # with (see docs/agents/pr-workflow.md's "Identity and the PAT").
+#      - uses: actions/checkout@v6
+#        with:
+#          persist-credentials: false
+#
+#      - name: Check out PR head
+#        run: gh pr checkout "${{ steps.pr.outputs.number }}"
+#
+#      # Runs Codex first; falls back to Claude only if Codex's own output
+#      # reports its subscription usage limit was hit (see
+#      # docs/agents/pr-workflow.md's "Provider swap and usage limits"). Any
+#      # other failure - a real bug, a timeout, a schema-validation failure -
+#      # is left alone and still fails this step, same as before this script
+#      # existed.
+#      - name: Run review (Codex, falling back to Claude on a usage limit)
+#        id: agent
+#        continue-on-error: true
+#        run: |
+#          .github/scripts/run-agent.sh review gpt-6-sol high \
+#            .github/prompts/pr-review.md "${RUNNER_TEMP}/findings.json"
+#
+#      # AGENT_PROVIDER rides into the reviewed-sha comment
+#      # post-review-findings.mjs leaves on the PR, so which engine judged a head
+#      # is recorded next to the findings rather than only in this job's log.
+#      - name: Post findings
+#        if: steps.agent.outcome == 'success'
+#        run: |
+#          AGENT_PROVIDER="$(cat "${RUNNER_TEMP}/agent-provider.txt" 2>/dev/null || echo 'unknown')" \
+#          node .github/scripts/post-review-findings.mjs \
+#            "${{ steps.pr.outputs.number }}" \
+#            "$(git rev-parse HEAD)" \
+#            "${RUNNER_TEMP}/findings.json"
+#
+#      - name: Record review outcome
+#        id: result
+#        run: |
+#          provider="$(cat "${RUNNER_TEMP}/agent-provider.txt" 2>/dev/null || echo 'unknown unknown')"
+#          echo "::notice::Review ran via ${provider}."
+#          if [ "${{ steps.agent.outcome }}" = "success" ]; then
+#            echo "review-failed=false" >> "$GITHUB_OUTPUT"
+#          else
+#            echo "::error::Review failed (via ${provider}) or produced output that failed schema validation."
+#            echo "review-failed=true" >> "$GITHUB_OUTPUT"
+#          fi
+#
+#  decide:
+#    needs: [wait-for-ci, review]
+#    if: always()
+#    runs-on: ubuntu-latest
+#    timeout-minutes: 10
+#    steps:
+#      - name: Resolve PR number
+#        id: pr
+#        run: echo "number=${{ github.event.pull_request.number || inputs.pr }}" >> "$GITHUB_OUTPUT"
+#
+#      - uses: actions/checkout@v6
+#
+#      - name: Set up Node
+#        uses: actions/setup-node@v5
+#        with:
+#          node-version: '22'
+#
+#      - name: Determine review outcome
+#        id: review_outcome
+#        run: |
+#          result="${{ needs.review.result }}"
+#          failed="${{ needs.review.outputs.review-failed }}"
+#          if [ "$result" = "skipped" ]; then
+#            echo "review-failed=false" >> "$GITHUB_OUTPUT"
+#          elif [ "$failed" = "true" ] || [ "$failed" = "false" ]; then
+#            echo "review-failed=${failed}" >> "$GITHUB_OUTPUT"
+#          else
+#            echo "review-failed=true" >> "$GITHUB_OUTPUT"
+#          fi
+#
+#      - name: Decide and apply
+#        run: |
+#          pr="${{ steps.pr.outputs.number }}"
+#          node .github/scripts/gh-pr-state.mjs "$pr" "${{ github.repository }}" \
+#            | jq --argjson rf "${{ steps.review_outcome.outputs.review-failed }}" '. + {reviewFailed: $rf}' \
+#            | node .github/scripts/pr-automation.mjs decide-review \
+#            | node .github/scripts/apply-pr-decision.mjs "$pr"
