@@ -177,11 +177,10 @@ func (s *Offers) UpsertOffers(records []OfferRecord, importedAtMs int64) (int, e
 // pairing, so every row it writes is origin='imported' and pairing='none'
 // -- both left alone by the ON CONFLICT update, since origin is immutable
 // and pairing is set once elsewhere, never reconsidered here. departed is
-// recomputed on every write from the same openStateSQL split UpsertOffers
-// already uses for monotonicity, so it can only become true, never false,
-// for exactly the same reason qty_filled and state can only advance: the
-// WHERE clause skips the whole row, including departed, unless the incoming
-// state is at or ahead of what is already stored.
+// OR-ed with the stored value rather than recomputed: an incoming terminal
+// state sets it, but an incoming open record never clears it, because
+// departure is a permanent fact that can be recorded independently of state
+// (an Offer stored departed with an open state stays departed).
 func (s *Offers) upsertOffersTx(tx *sql.Tx, records []OfferRecord, importedAtMs int64) error {
 	stmt, err := tx.Prepare(`INSERT INTO ge_offers
 		(user_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,
@@ -202,7 +201,7 @@ func (s *Offers) upsertOffersTx(tx *sql.Tx, records []OfferRecord, importedAtMs 
 		  posted_at_ms = excluded.posted_at_ms,
 		  imported_at_ms = excluded.imported_at_ms,
 		  spent = excluded.spent,
-		  departed = excluded.departed
+		  departed = MAX(ge_offers.departed, excluded.departed)
 		WHERE (CASE WHEN excluded.state ` + openStateSQL + ` THEN 0 ELSE 1 END,
 		       excluded.qty_filled)
 		   >= (CASE WHEN ge_offers.state ` + openStateSQL + ` THEN 0 ELSE 1 END,

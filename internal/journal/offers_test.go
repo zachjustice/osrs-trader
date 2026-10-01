@@ -276,6 +276,46 @@ func TestUpsertOffersIsMonotonic(t *testing.T) {
 	}
 }
 
+// TestUpsertOffersNeverClearsDeparted pins departed as a one-way flag: an
+// Offer stored departed with an open state (what a slot found empty writes)
+// stays departed when a later open record advances it, while a terminal
+// upsert still sets departed on an open, non-departed Offer.
+func TestUpsertOffersNeverClearsDeparted(t *testing.T) {
+	j := newTestJournal(t)
+	u := newTestAccount(t, j, "operator")
+	repository := u.Offers()
+
+	if _, err := j.db.Exec(`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+		qty_filled, qty_total, state, posted_at_ms, imported_at_ms, origin, departed, pairing)
+		VALUES ('operator', 'gone', 561, 'Nature rune', 1, 100, 2, 100, 'BUYING', 1000, 1, 'imported', 1, 'none')`); err != nil {
+		t.Fatalf("seed departed open offer: %v", err)
+	}
+	if _, err := repository.UpsertOffers([]OfferRecord{
+		monotonicOffer("gone", "BUYING", 5, 100),
+		monotonicOffer("live", "BUYING", 5, 100),
+	}, 2000); err != nil {
+		t.Fatalf("open upsert: %v", err)
+	}
+	if _, err := repository.UpsertOffers([]OfferRecord{monotonicOffer("live", "BOUGHT", 100, 100)}, 3000); err != nil {
+		t.Fatalf("terminal upsert: %v", err)
+	}
+
+	rows, err := repository.AllOffers()
+	if err != nil {
+		t.Fatalf("AllOffers: %v", err)
+	}
+	got := map[string]Offer{}
+	for _, o := range rows {
+		got[o.UUID] = o
+	}
+	if g := got["gone"]; g.QtyFilled != 5 || !g.Departed {
+		t.Errorf("gone: qty_filled=%d departed=%v, want 5 and true", g.QtyFilled, g.Departed)
+	}
+	if g := got["live"]; g.State != "BOUGHT" || !g.Departed {
+		t.Errorf("live: state=%q departed=%v, want BOUGHT and true", g.State, g.Departed)
+	}
+}
+
 // TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations pins issue
 // #119's fourth acceptance criterion at the repository layer: every reader of
 // "the current, counted state of a Portfolio" sees only pairing='none'

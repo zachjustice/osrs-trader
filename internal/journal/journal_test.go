@@ -1458,6 +1458,119 @@ func TestConcurrentOpenOnAFreshJournalAllSucceed(t *testing.T) {
 	}
 }
 
+// TestConcurrentOpenOnAV12JournalMigratesOnce pins that BEGIN IMMEDIATE plus
+// re-reading user_version under the lock lets exactly one connection migrate
+// a v12 journal while the others see the current version and skip: nothing is
+// duplicated or cascaded away by a second migration attempt.
+func TestConcurrentOpenOnAV12JournalMigratesOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	buildV12JournalFixture(t, path, true, func(db *sql.DB) {
+		for _, q := range []string{
+			`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+				VALUES ('alice', 'alice@example.com', 'alice@example.com', 'Alice', 'active', 'user', 1, 1)`,
+			`INSERT INTO plugin_devices (device_id, user_id, name, created_at_ms)
+				VALUES ('device-a', 'alice', 'RuneLite', 1)`,
+			`INSERT INTO ge_offers
+				(user_id, uuid, device_id, item_id, item_name, is_buy, price, qty_filled, qty_total,
+				 slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent)
+				VALUES
+				('alice', 'offer-open', 'device-a', 561, 'Nature rune', 1, 100, 5, 10, 0, 'BUYING', NULL, 1000, 1000, 500),
+				('alice', 'offer-bought', NULL, 554, 'Fire rune', 1, 50, 10, 10, NULL, 'BOUGHT', 2000, 1500, 2000, 495)`,
+			`INSERT INTO ge_offer_observations
+				(user_id, event_id, device_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, imported_at_ms)
+				VALUES
+				('alice', 'ev-1', 'device-a', 'offer-open', 0, 1000, 0, NULL, 'BUYING', 'posted', 1001),
+				('alice', 'ev-2', 'device-a', 'offer-open', 1, 1200, 5, 500, 'BUYING', 'fill_change', 1201),
+				('alice', 'ev-3', NULL, 'offer-bought', 0, 1500, 10, 495, 'BOUGHT', 'terminal', 1600)`,
+			`INSERT INTO flip_overrides (user_id, uuid, override, updated_at_ms)
+				VALUES ('alice', 'offer-bought', 'not_flip', 4000)`,
+			`INSERT INTO notified_fills (user_id, uuid, notified_at_ms)
+				VALUES ('alice', 'offer-bought', 5000)`,
+		} {
+			if _, err := db.Exec(q); err != nil {
+				t.Fatalf("seed v12 fixture: %v", err)
+			}
+		}
+	})
+
+	const openers = 8
+	var start sync.WaitGroup
+	start.Add(1)
+	var done sync.WaitGroup
+	errs := make([]error, openers)
+	versions := make([]int, openers)
+	for i := range openers {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			start.Wait()
+			j, err := Open(path)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			defer j.Close()
+			errs[i] = j.db.QueryRow("PRAGMA user_version").Scan(&versions[i])
+		}()
+	}
+	start.Done()
+	done.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("opener %d: %v", i, err)
+			continue
+		}
+		if versions[i] != SchemaVersion {
+			t.Errorf("opener %d saw user_version %d, want %d", i, versions[i], SchemaVersion)
+		}
+	}
+
+	j, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer j.Close()
+
+	for table, want := range map[string]int{
+		"ge_offers": 2, "ge_offer_observations": 3, "flip_overrides": 1, "notified_fills": 1,
+	} {
+		var n int
+		if err := j.db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if n != want {
+			t.Errorf("%s rows = %d, want %d", table, n, want)
+		}
+	}
+	for uuid, want := range map[string]int64{"offer-open": 0, "offer-bought": 1} {
+		var departed int64
+		if err := j.db.QueryRow(`SELECT departed FROM ge_offers WHERE user_id='alice' AND uuid=?`, uuid).Scan(&departed); err != nil {
+			t.Fatalf("read departed %s: %v", uuid, err)
+		}
+		if departed != want {
+			t.Errorf("%s departed = %d, want %d", uuid, departed, want)
+		}
+	}
+	for ev, want := range map[string]int64{"ev-2": 1201, "ev-3": 1600} {
+		var received int64
+		if err := j.db.QueryRow(`SELECT received_at_ms FROM ge_offer_observations WHERE user_id='alice' AND event_id=?`, ev).Scan(&received); err != nil {
+			t.Fatalf("read received_at_ms %s: %v", ev, err)
+		}
+		if received != want {
+			t.Errorf("%s received_at_ms = %d, want %d", ev, received, want)
+		}
+	}
+	fkRows, err := j.db.Query("PRAGMA foreign_key_check")
+	if err != nil {
+		t.Fatalf("foreign_key_check: %v", err)
+	}
+	defer fkRows.Close()
+	if fkRows.Next() {
+		t.Error("foreign_key_check returned violations after concurrent migration")
+	}
+}
+
 // TestBusyErrorClassifiesOnlyLockCodes pins the numeric classification
 // initializeWaitingOutContention retries on. Reading the driver's result code
 // rather than its message text is the point: a schema-version refusal or a

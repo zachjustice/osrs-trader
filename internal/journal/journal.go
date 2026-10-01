@@ -122,12 +122,18 @@
 //     completed_at_ms); ge_offer_observations(user_id, offer_uuid,
 //     observed_at_ms, offer_seq), for reconstructing one offer in
 //     client-observation order; and security_events(occurred_at_ms,
-//     event_id), for chronological security audit traversal. There is
+//     event_id), for chronological security audit traversal; and two
+//     partial unique indexes on ge_offer_observations, (user_id, device_id,
+//     offer_uuid, offer_seq) where device_id is not null and (user_id,
+//     offer_uuid, offer_seq) where device_id is null. There is
 //     deliberately no run-id-only index: no query looks up a run without
 //     knowing whose it is.
-//   - Opening creates the current schema for an empty journal. Existing
-//     journals must already be at SchemaVersion; older and newer versions
-//     fail before the connection changes the file.
+//   - Opening creates the current schema for an empty journal. A journal at
+//     exactly previousSchemaVersion is migrated forward on Open inside the
+//     single BEGIN IMMEDIATE initialization transaction; if any row cannot
+//     be carried over, the migration rolls back and the file stays at its
+//     old version. Every other older or newer version is refused without
+//     changing the file.
 package journal
 
 import (
