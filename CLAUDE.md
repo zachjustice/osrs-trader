@@ -125,7 +125,21 @@ and Linked device are rechecked inside the write transaction, and both upload
 routes share the per-device (12/min, burst 4) and per-Account (60/min) budgets.
 The shipped `[{id,name,offer}]` format is served only by the loopback adapter
 (`handleLegacyPushOffers`, reached when no Plugin Principal authorized the
-request) and is refused on the authenticated route. `trades:read` (personal trade
+request) and is refused on the authenticated route. Issue #121 does the same
+for `POST /api/offer-observations`: exactly `{batch_id, sent_at_ms, offers,
+observations}` (at most 1,000 Parents, 5,000 Observations, 1 MiB), stored by
+`journal.Offers.MergeObservationBatch` in one transaction that merges the
+Parents, keeps every new Observation immutably -- event IDs unique per Account,
+`offer_seq` per (Account, Linked device, Offer), an identical retry
+acknowledged from the stored row and changed content or device under a used
+identifier rejected -- and merges each trusted one as cumulative, never
+additive, progress. It answers `{batch_id, acknowledged_event_ids,
+unresolved_events, rejected_events}` in input order only after commit; an
+unresolved event is retained and acknowledged but not trusted, and every
+whole-request failure carries no acknowledgement. The shipped batch (Parents
+without `origin`) is served only by the loopback adapter
+(`handleLegacyOfferObservations`), still acknowledging only after commit.
+`trades:read` (personal trade
 reads), `decisions:write` (Decisions/overrides), and `recommendations:read`
 (recommendation/quote reads and creation) are the fixed mapping's other three
 scopes; nothing but `offers:write`'s two routes carries a Plugin policy yet

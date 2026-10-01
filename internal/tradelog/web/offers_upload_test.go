@@ -137,6 +137,9 @@ func TestOfferUploadRejectsMalformedBodiesWithNoWrites(t *testing.T) {
 		"negative spent":           {parentUploadBody(parentJSON("v1", "BUYING", 0, map[string]any{"spent": -5})), 422},
 		"negative posted":          {parentUploadBody(parentJSON("v1", "BUYING", 0, map[string]any{"posted_at_ms": -5})), 422},
 		"valid then invalid":       {parentUploadBody(good, parentJSON("v2", "BUYING", 999)), 422},
+		"unsafe integer":           {parentUploadBody(parentJSON("v1", "BUYING", 0, map[string]any{"posted_at_ms": int64(1) << 53})), 422},
+		"long uuid":                {parentUploadBody(parentJSON(strings.Repeat("u", 129), "BUYING", 0)), 422},
+		"long item name":           {parentUploadBody(parentJSON("v1", "BUYING", 0, map[string]any{"item_name": strings.Repeat("n", 257)})), 422},
 		"1001 parents":             {parentUploadBody(many...), 422},
 		"over 1 MiB":               {parentUploadBody(parentJSON("v1", "BUYING", 0, map[string]any{"item_name": strings.Repeat("x", 1<<20)})), 413},
 	}

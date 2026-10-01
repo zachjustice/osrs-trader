@@ -218,16 +218,22 @@ definitions:
   web.OfferObservationBatchRequestDoc:
     properties:
       batch_id:
+        maxLength: 128
+        minLength: 1
         type: string
       observations:
         items:
           $ref: '#/definitions/web.OfferObservationDoc'
+        maxItems: 5000
         type: array
       offers:
         items:
-          $ref: '#/definitions/web.OfferObservationParentDoc'
+          $ref: '#/definitions/web.ParentDoc'
+        maxItems: 1000
         type: array
       sent_at_ms:
+        maximum: 9007199254740991
+        minimum: 0
         type: integer
     required:
     - batch_id
@@ -247,10 +253,21 @@ definitions:
         items:
           $ref: '#/definitions/web.RejectedObservationDoc'
         type: array
+      unresolved_events:
+        items:
+          $ref: '#/definitions/web.UnresolvedObservationDoc'
+        type: array
+    required:
+    - acknowledged_event_ids
+    - batch_id
+    - rejected_events
+    - unresolved_events
     type: object
   web.OfferObservationDoc:
     properties:
       event_id:
+        maxLength: 128
+        minLength: 1
         type: string
       kind:
         enum:
@@ -260,16 +277,34 @@ definitions:
         - terminal
         type: string
       observed_at_ms:
+        maximum: 9007199254740991
+        minimum: 0
         type: integer
       offer_seq:
+        maximum: 9007199254740991
+        minimum: 0
         type: integer
       offer_uuid:
+        maxLength: 128
+        minLength: 1
         type: string
       qty_filled:
+        maximum: 9007199254740991
+        minimum: 0
         type: integer
       spent:
+        maximum: 9007199254740991
+        minimum: 0
         type: integer
+        x-nullable: true
       state:
+        enum:
+        - BUYING
+        - SELLING
+        - BOUGHT
+        - SOLD
+        - CANCELLED_BUY
+        - CANCELLED_SELL
         type: string
     required:
     - event_id
@@ -279,42 +314,6 @@ definitions:
     - offer_uuid
     - qty_filled
     - state
-    type: object
-  web.OfferObservationParentDoc:
-    properties:
-      completed_at_ms:
-        type: integer
-      is_buy:
-        type: boolean
-      item_id:
-        type: integer
-      item_name:
-        type: string
-      posted_at_ms:
-        type: integer
-      price:
-        type: integer
-      qty_filled:
-        type: integer
-      qty_total:
-        type: integer
-      slot:
-        type: integer
-      spent:
-        type: integer
-      state:
-        type: string
-      uuid:
-        type: string
-    required:
-    - is_buy
-    - item_id
-    - item_name
-    - price
-    - qty_filled
-    - qty_total
-    - state
-    - uuid
     type: object
   web.OfferUploadRequestDoc:
     properties:
@@ -332,6 +331,8 @@ definitions:
       item_id:
         type: integer
       item_name:
+        maxLength: 256
+        minLength: 1
         type: string
       origin:
         enum:
@@ -361,6 +362,8 @@ definitions:
         - CANCELLED_SELL
         type: string
       uuid:
+        maxLength: 128
+        minLength: 1
         type: string
     type: object
   web.PushOffersResultDoc:
@@ -417,6 +420,9 @@ definitions:
         type: string
       reason:
         type: string
+    required:
+    - event_id
+    - reason
     type: object
   web.SessionDoc:
     properties:
@@ -548,6 +554,19 @@ definitions:
         type: integer
       tax:
         type: integer
+    type: object
+  web.UnresolvedObservationDoc:
+    properties:
+      event_id:
+        type: string
+      reason:
+        enum:
+        - identity_mismatch
+        - inconsistent_progress
+        type: string
+    required:
+    - event_id
+    - reason
     type: object
   web.authorizationDecisionRequestDoc:
     properties:
@@ -1939,12 +1958,27 @@ paths:
     post:
       consumes:
       - application/json
-      description: Plugin bearer, scope offers:write. Upserts normalized parent offers,
-        then appends every valid observation in one transaction. Already-present event
-        IDs are acknowledged without rewriting history; permanently invalid events
-        are returned in rejected_events while valid events commit.
+      description: 'Plugin bearer, scope offers:write. Body exactly {"batch_id", "sent_at_ms",
+        "offers": Parent[], "observations": Observation[]} within 1 MiB, 1,000 Parents
+        and 5,000 Observations, with no query parameters. A malformed envelope or
+        Parent, an unknown or owner/device field, or an unsafe number is 422 with
+        nothing written. Parents merge exactly as on POST /api/offers. Each Observation
+        must name a Parent in the envelope or an Offer the Account already has; cumulative
+        values are never additive. event_id is unique per Account and offer_seq per
+        (Account, Linked device, Offer): an identical retry is acknowledged from the
+        stored row, while changed content or device under a used event_id, or a used
+        sequence under a new event_id, is rejected and nothing is overwritten. Results
+        are returned only after one commit, in input order, one per event_id (later
+        duplicates within a batch are suppressed). acknowledged_event_ids lists every
+        retained event, including unresolved ones; unresolved_events repeats those
+        with reason identity_mismatch or inconsistent_progress -- retained, but not
+        counted. rejected_events are permanent, not stored, and must not be retried.
+        batch_id is echoed for correlation only and sent_at_ms is never used as an
+        observation time. 401, 403, 413, 422, 429 and 5xx carry no acknowledgements.
+        Shares the per-device (12/min, burst 4) and per-Account (60/min) upload budgets
+        with POST /api/offers.'
       parameters:
-      - description: Cross-offer observation batch
+      - description: Observation batch
         in: body
         name: body
         required: true
@@ -1960,22 +1994,30 @@ paths:
         "401":
           description: Unauthorized
           schema:
-            $ref: '#/definitions/web.ErrorDetail'
+            $ref: '#/definitions/web.errorBody'
         "403":
           description: Forbidden
           schema:
-            $ref: '#/definitions/web.ErrorDetail'
-        "422":
-          description: unparseable or invalid batch envelope
+            $ref: '#/definitions/web.errorBody'
+        "413":
+          description: Request Entity Too Large
           schema:
-            $ref: '#/definitions/web.ErrorDetail'
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/web.errorBody'
         "500":
           description: Internal Server Error
           schema:
-            $ref: '#/definitions/web.ErrorDetail'
+            $ref: '#/definitions/web.errorBody'
       security:
       - PluginBearer: []
-      summary: Store a batch of raw GE offer observations
+      summary: Durably acknowledge an Offer Observation batch
       tags:
       - offers
   /api/offers:

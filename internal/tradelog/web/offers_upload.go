@@ -34,6 +34,16 @@ const (
 
 	// maxOfferSlot is the highest GE slot index (slots are exactly 0-7).
 	maxOfferSlot = 7
+
+	// maxParentUUIDBytes and maxItemNameBytes are the Parent's text bounds.
+	// Together they keep a Parent's JSON well inside the 4 KiB copy an
+	// unresolved Observation retains (ge_offer_observations.submitted_parent).
+	maxParentUUIDBytes = 128
+	maxItemNameBytes   = 256
+
+	// maxSafeInteger is the largest integer a JavaScript client can hold
+	// exactly; every wire integer is bounded by it.
+	maxSafeInteger = 1<<53 - 1
 )
 
 var validParentStates = map[string]bool{
@@ -84,7 +94,7 @@ func (p *parentDTO) UnmarshalJSON(data []byte) error {
 	}
 	var r journal.ParentRecord
 	var err error
-	if r.UUID, err = requiredString(uuid, "uuid"); err != nil {
+	if r.UUID, err = boundedString(uuid, "uuid", maxParentUUIDBytes); err != nil {
 		return err
 	}
 	if r.Origin, err = requiredString(origin, "origin"); err != nil {
@@ -99,7 +109,7 @@ func (p *parentDTO) UnmarshalJSON(data []byte) error {
 	if r.ItemID <= 0 {
 		return errors.New("item_id must be positive")
 	}
-	if r.ItemName, err = requiredString(itemName, "item_name"); err != nil {
+	if r.ItemName, err = boundedString(itemName, "item_name", maxItemNameBytes); err != nil {
 		return err
 	}
 	if r.IsBuy, err = requiredBool(isBuy, "is_buy"); err != nil {
@@ -164,8 +174,8 @@ func requiredString(raw json.RawMessage, name string) (string, error) {
 
 func requiredInt(raw json.RawMessage, name string) (int64, error) {
 	var v int64
-	if len(raw) == 0 || isJSONNull(raw) || json.Unmarshal(raw, &v) != nil {
-		return 0, fmt.Errorf("%s must be an integer", name)
+	if len(raw) == 0 || isJSONNull(raw) || json.Unmarshal(raw, &v) != nil || v > maxSafeInteger || v < -maxSafeInteger {
+		return 0, fmt.Errorf("%s must be a safe integer", name)
 	}
 	return v, nil
 }
@@ -191,8 +201,8 @@ func nullableInt(raw json.RawMessage, name string, required bool) (*int64, error
 		return nil, nil
 	}
 	var v int64
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return nil, fmt.Errorf("%s must be an integer or null", name)
+	if err := json.Unmarshal(raw, &v); err != nil || v > maxSafeInteger || v < -maxSafeInteger {
+		return nil, fmt.Errorf("%s must be a safe integer or null", name)
 	}
 	return &v, nil
 }

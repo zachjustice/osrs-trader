@@ -1663,7 +1663,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Plugin bearer, scope offers:write. Upserts normalized parent offers, then appends every valid observation in one transaction. Already-present event IDs are acknowledged without rewriting history; permanently invalid events are returned in rejected_events while valid events commit.",
+                "description": "Plugin bearer, scope offers:write. Body exactly {\"batch_id\", \"sent_at_ms\", \"offers\": Parent[], \"observations\": Observation[]} within 1 MiB, 1,000 Parents and 5,000 Observations, with no query parameters. A malformed envelope or Parent, an unknown or owner/device field, or an unsafe number is 422 with nothing written. Parents merge exactly as on POST /api/offers. Each Observation must name a Parent in the envelope or an Offer the Account already has; cumulative values are never additive. event_id is unique per Account and offer_seq per (Account, Linked device, Offer): an identical retry is acknowledged from the stored row, while changed content or device under a used event_id, or a used sequence under a new event_id, is rejected and nothing is overwritten. Results are returned only after one commit, in input order, one per event_id (later duplicates within a batch are suppressed). acknowledged_event_ids lists every retained event, including unresolved ones; unresolved_events repeats those with reason identity_mismatch or inconsistent_progress -- retained, but not counted. rejected_events are permanent, not stored, and must not be retried. batch_id is echoed for correlation only and sent_at_ms is never used as an observation time. 401, 403, 413, 422, 429 and 5xx carry no acknowledgements. Shares the per-device (12/min, burst 4) and per-Account (60/min) upload budgets with POST /api/offers.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1673,10 +1673,10 @@ const docTemplate = `{
                 "tags": [
                     "offers"
                 ],
-                "summary": "Store a batch of raw GE offer observations",
+                "summary": "Durably acknowledge an Offer Observation batch",
                 "parameters": [
                     {
-                        "description": "Cross-offer observation batch",
+                        "description": "Observation batch",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -1695,25 +1695,37 @@ const docTemplate = `{
                     "401": {
                         "description": "Unauthorized",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     },
                     "403": {
                         "description": "Forbidden",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     },
                     "422": {
-                        "description": "unparseable or invalid batch envelope",
+                        "description": "Unprocessable Entity",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     }
                 }
@@ -2549,27 +2561,39 @@ const docTemplate = `{
             ],
             "properties": {
                 "batch_id": {
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 128,
+                    "minLength": 1
                 },
                 "observations": {
                     "type": "array",
+                    "maxItems": 5000,
                     "items": {
                         "$ref": "#/definitions/web.OfferObservationDoc"
                     }
                 },
                 "offers": {
                     "type": "array",
+                    "maxItems": 1000,
                     "items": {
-                        "$ref": "#/definitions/web.OfferObservationParentDoc"
+                        "$ref": "#/definitions/web.ParentDoc"
                     }
                 },
                 "sent_at_ms": {
-                    "type": "integer"
+                    "type": "integer",
+                    "maximum": 9007199254740991,
+                    "minimum": 0
                 }
             }
         },
         "web.OfferObservationBatchResponseDoc": {
             "type": "object",
+            "required": [
+                "acknowledged_event_ids",
+                "batch_id",
+                "rejected_events",
+                "unresolved_events"
+            ],
             "properties": {
                 "acknowledged_event_ids": {
                     "type": "array",
@@ -2584,6 +2608,12 @@ const docTemplate = `{
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/web.RejectedObservationDoc"
+                    }
+                },
+                "unresolved_events": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.UnresolvedObservationDoc"
                     }
                 }
             }
@@ -2601,7 +2631,9 @@ const docTemplate = `{
             ],
             "properties": {
                 "event_id": {
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 128,
+                    "minLength": 1
                 },
                 "kind": {
                     "type": "string",
@@ -2613,73 +2645,41 @@ const docTemplate = `{
                     ]
                 },
                 "observed_at_ms": {
-                    "type": "integer"
+                    "type": "integer",
+                    "maximum": 9007199254740991,
+                    "minimum": 0
                 },
                 "offer_seq": {
-                    "type": "integer"
+                    "type": "integer",
+                    "maximum": 9007199254740991,
+                    "minimum": 0
                 },
                 "offer_uuid": {
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 128,
+                    "minLength": 1
                 },
                 "qty_filled": {
-                    "type": "integer"
+                    "type": "integer",
+                    "maximum": 9007199254740991,
+                    "minimum": 0
                 },
                 "spent": {
-                    "type": "integer"
+                    "type": "integer",
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "x-nullable": true
                 },
                 "state": {
-                    "type": "string"
-                }
-            }
-        },
-        "web.OfferObservationParentDoc": {
-            "type": "object",
-            "required": [
-                "is_buy",
-                "item_id",
-                "item_name",
-                "price",
-                "qty_filled",
-                "qty_total",
-                "state",
-                "uuid"
-            ],
-            "properties": {
-                "completed_at_ms": {
-                    "type": "integer"
-                },
-                "is_buy": {
-                    "type": "boolean"
-                },
-                "item_id": {
-                    "type": "integer"
-                },
-                "item_name": {
-                    "type": "string"
-                },
-                "posted_at_ms": {
-                    "type": "integer"
-                },
-                "price": {
-                    "type": "integer"
-                },
-                "qty_filled": {
-                    "type": "integer"
-                },
-                "qty_total": {
-                    "type": "integer"
-                },
-                "slot": {
-                    "type": "integer"
-                },
-                "spent": {
-                    "type": "integer"
-                },
-                "state": {
-                    "type": "string"
-                },
-                "uuid": {
-                    "type": "string"
+                    "type": "string",
+                    "enum": [
+                        "BUYING",
+                        "SELLING",
+                        "BOUGHT",
+                        "SOLD",
+                        "CANCELLED_BUY",
+                        "CANCELLED_SELL"
+                    ]
                 }
             }
         },
@@ -2707,7 +2707,9 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "item_name": {
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 256,
+                    "minLength": 1
                 },
                 "origin": {
                     "type": "string",
@@ -2747,7 +2749,9 @@ const docTemplate = `{
                     ]
                 },
                 "uuid": {
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 128,
+                    "minLength": 1
                 }
             }
         },
@@ -2826,6 +2830,10 @@ const docTemplate = `{
         },
         "web.RejectedObservationDoc": {
             "type": "object",
+            "required": [
+                "event_id",
+                "reason"
+            ],
             "properties": {
                 "event_id": {
                     "type": "string"
@@ -3025,6 +3033,25 @@ const docTemplate = `{
                 },
                 "tax": {
                     "type": "integer"
+                }
+            }
+        },
+        "web.UnresolvedObservationDoc": {
+            "type": "object",
+            "required": [
+                "event_id",
+                "reason"
+            ],
+            "properties": {
+                "event_id": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string",
+                    "enum": [
+                        "identity_mismatch",
+                        "inconsistent_progress"
+                    ]
                 }
             }
         },

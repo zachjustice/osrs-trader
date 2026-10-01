@@ -170,3 +170,85 @@ func TestLocalPluginStillUploadsTheShippedOfferFormat(t *testing.T) {
 		t.Fatalf("local Portfolio = %+v, want the shipped offer for the configured Account", offers)
 	}
 }
+
+// shippedObservationBatch is the currently shipped Plugin's observation batch
+// exactly as its Gson transport serializes it: abbreviated Parents with no
+// origin, and null members omitted rather than sent as null.
+const shippedObservationBatch = `{"batch_id":"shipped-1","sent_at_ms":5000,` +
+	`"offers":[{"uuid":"shipped-offer","item_id":554,"item_name":"Fire rune","is_buy":true,"price":6,"qty_filled":20,"qty_total":100,"slot":1,"state":"BUYING","posted_at_ms":1000,"spent":120}],` +
+	`"observations":[{"event_id":"shipped-e0","offer_uuid":"shipped-offer","offer_seq":0,"observed_at_ms":1000,"qty_filled":0,"state":"BUYING","kind":"posted"},` +
+	`{"event_id":"shipped-e1","offer_uuid":"shipped-offer","offer_seq":1,"observed_at_ms":2000,"qty_filled":20,"spent":120,"state":"BUYING","kind":"fill_change"}]}`
+
+// TestLocalPluginReplaysTheShippedObservationBatchAfterALostResponse is
+// issue #121's compatibility gate: the loopback adapter keeps the shipped
+// durable-outbox contract. The first response is lost, so the outbox
+// redelivers those events beside a newer one under a new batch_id, and then
+// redelivers that batch once more; every accepted event is acknowledged each
+// time, and the journal holds each event and the Offer exactly once. The
+// authenticated route refuses this same body (see
+// TestWebObservationBatchRefusesTheShippedFormat).
+func TestLocalPluginReplaysTheShippedObservationBatchAfterALostResponse(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, marketFixtureConfig())
+	w.SeedDefaultOwner(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	proc := w.StartLocalWeb(t, fw.BaseURL(), marketFixtureNow, harness.DefaultOwnerID)
+
+	post := func(body string) (int, string) {
+		t.Helper()
+		resp, err := proc.Client.Post(proc.BaseURL+"/api/offer-observations", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, readAndClose(t, resp)
+	}
+	// Committed, but the Plugin never sees this response.
+	if status, body := post(shippedObservationBatch); status != http.StatusOK {
+		t.Fatalf("first delivery = %d: %s", status, body)
+	}
+
+	redelivery := `{"batch_id":"shipped-2","sent_at_ms":9000,` +
+		`"offers":[{"uuid":"shipped-offer","item_id":554,"item_name":"Fire rune","is_buy":true,"price":6,"qty_filled":100,"qty_total":100,"slot":1,"state":"BOUGHT","completed_at_ms":3000,"posted_at_ms":1000,"spent":600}],` +
+		`"observations":[{"event_id":"shipped-e0","offer_uuid":"shipped-offer","offer_seq":0,"observed_at_ms":1000,"qty_filled":0,"state":"BUYING","kind":"posted"},` +
+		`{"event_id":"shipped-e1","offer_uuid":"shipped-offer","offer_seq":1,"observed_at_ms":2000,"qty_filled":20,"spent":120,"state":"BUYING","kind":"fill_change"},` +
+		`{"event_id":"shipped-e2","offer_uuid":"shipped-offer","offer_seq":2,"observed_at_ms":3000,"qty_filled":100,"spent":600,"state":"BOUGHT","kind":"terminal"}]}`
+	for attempt := 1; attempt <= 2; attempt++ {
+		status, body := post(redelivery)
+		var ack struct {
+			BatchID              string            `json:"batch_id"`
+			AcknowledgedEventIDs []string          `json:"acknowledged_event_ids"`
+			RejectedEvents       []json.RawMessage `json:"rejected_events"`
+		}
+		if err := json.Unmarshal([]byte(body), &ack); status != http.StatusOK || err != nil || ack.BatchID != "shipped-2" ||
+			strings.Join(ack.AcknowledgedEventIDs, ",") != "shipped-e0,shipped-e1,shipped-e2" ||
+			ack.RejectedEvents == nil || len(ack.RejectedEvents) != 0 {
+			t.Fatalf("redelivery %d = %d: %s", attempt, status, body)
+		}
+	}
+
+	db := harness.OpenJournalDBAsIs(t, w.JournalPath())
+	var events, distinct, offers int
+	if err := db.QueryRow(`SELECT count(*), count(DISTINCT event_id) FROM ge_offer_observations WHERE user_id = ?`,
+		harness.DefaultOwnerID).Scan(&events, &distinct); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM ge_offers WHERE user_id = ?`, harness.DefaultOwnerID).Scan(&offers); err != nil {
+		t.Fatal(err)
+	}
+	if events != 3 || distinct != 3 || offers != 1 {
+		t.Fatalf("journal holds %d observations (%d distinct) and %d offers, want 3, 3 and 1", events, distinct, offers)
+	}
+	listed, err := proc.Client.Get(proc.BaseURL + "/api/offers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		UUID      string `json:"uuid"`
+		State     string `json:"state"`
+		QtyFilled int64  `json:"qty_filled"`
+	}
+	if err := json.Unmarshal([]byte(readAndClose(t, listed)), &rows); err != nil ||
+		len(rows) != 1 || rows[0].State != "BOUGHT" || rows[0].QtyFilled != 100 {
+		t.Fatalf("local Portfolio = %+v (%v), want one BOUGHT Offer of 100", rows, err)
+	}
+}

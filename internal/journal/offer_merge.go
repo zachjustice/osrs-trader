@@ -71,54 +71,20 @@ type ParentMergeResult struct {
 func (s *Offers) MergeParents(ctx context.Context, writer ParentWriter, parents []ParentRecord, nowMs int64) (ParentMergeResult, error) {
 	result := ParentMergeResult{Reasons: make([]string, len(parents))}
 	err := withImmediateTx(ctx, s.db, func(ctx context.Context, conn *sql.Conn) error {
-		var ok int
-		err := conn.QueryRowContext(ctx, `SELECT 1
-			FROM plugin_sessions ps
-			JOIN plugin_devices d ON d.user_id = ps.user_id AND d.device_id = ps.device_id
-			JOIN users u ON u.user_id = ps.user_id
-			WHERE ps.user_id = ? AND ps.session_id = ? AND ps.device_id = ?
-			  AND ps.revoked_at_ms IS NULL AND ps.expires_at_ms > ?
-			  AND d.revoked_at_ms IS NULL
-			  AND u.status = 'active' AND u.email_verified_at_ms IS NOT NULL`,
-			s.owner, writer.SessionID, writer.DeviceID, nowMs).Scan(&ok)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrParentWriterRevoked
+		if err := s.recheckWriter(ctx, conn, writer, nowMs); err != nil {
+			return err
 		}
-		if err != nil {
-			return fmt.Errorf("offers: recheck plugin writer: %w", err)
-		}
-
 		for idx, in := range parents {
-			existing, found, err := s.loadParentTarget(ctx, conn, in.UUID)
+			reason, err := s.mergeParentConn(ctx, conn, writer, in, nowMs)
 			if err != nil {
 				return err
 			}
-			if !found {
-				if err := s.insertParent(ctx, conn, writer.DeviceID, in, nowMs); err != nil {
-					return err
-				}
-				result.Accepted++
-				continue
-			}
-			merged, changed, reason := mergeParent(existing, in)
 			if reason != "" {
 				result.Unresolved++
 				result.Reasons[idx] = reason
 				continue
 			}
 			result.Accepted++
-			if !changed {
-				continue
-			}
-			if _, err := conn.ExecContext(ctx, `UPDATE ge_offers
-				SET qty_filled = ?, spent = ?, slot = ?, state = ?,
-				    completed_at_ms = ?, posted_at_ms = ?, device_id = ?
-				WHERE user_id = ? AND uuid = ?`,
-				merged.QtyFilled, merged.Spent, merged.Slot, merged.State,
-				merged.CompletedAtMs, merged.PostedAtMs, writer.DeviceID,
-				s.owner, in.UUID); err != nil {
-				return fmt.Errorf("offers: merge parent uuid=%s: %w", in.UUID, err)
-			}
 		}
 		return nil
 	})
@@ -126,6 +92,62 @@ func (s *Offers) MergeParents(ctx context.Context, writer ParentWriter, parents 
 		return ParentMergeResult{}, err
 	}
 	return result, nil
+}
+
+// recheckWriter refuses the write with ErrParentWriterRevoked unless, at
+// this moment and inside conn's transaction, the Account is active and
+// verified and the Plugin session and Linked device are live.
+func (s *Offers) recheckWriter(ctx context.Context, conn *sql.Conn, writer ParentWriter, nowMs int64) error {
+	var ok int
+	err := conn.QueryRowContext(ctx, `SELECT 1
+		FROM plugin_sessions ps
+		JOIN plugin_devices d ON d.user_id = ps.user_id AND d.device_id = ps.device_id
+		JOIN users u ON u.user_id = ps.user_id
+		WHERE ps.user_id = ? AND ps.session_id = ? AND ps.device_id = ?
+		  AND ps.revoked_at_ms IS NULL AND ps.expires_at_ms > ?
+		  AND d.revoked_at_ms IS NULL
+		  AND u.status = 'active' AND u.email_verified_at_ms IS NOT NULL`,
+		s.owner, writer.SessionID, writer.DeviceID, nowMs).Scan(&ok)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrParentWriterRevoked
+	}
+	if err != nil {
+		return fmt.Errorf("offers: recheck plugin writer: %w", err)
+	}
+	return nil
+}
+
+// mergeParentConn merges one Parent inside conn's transaction: it
+// establishes the Offer, advances it, or (returning a non-empty reason)
+// leaves it untouched because the Parent contradicts it.
+func (s *Offers) mergeParentConn(ctx context.Context, conn *sql.Conn, writer ParentWriter, in ParentRecord, nowMs int64) (string, error) {
+	existing, found, err := s.loadParentTarget(ctx, conn, in.UUID)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", s.insertParent(ctx, conn, writer.DeviceID, in, nowMs)
+	}
+	merged, changed, reason := mergeParent(existing, in)
+	if reason != "" || !changed {
+		return reason, nil
+	}
+	return "", s.writeMerged(ctx, conn, writer.DeviceID, merged)
+}
+
+// writeMerged stores an Offer's advanced facts and makes deviceID its latest
+// writer. Callers only reach it when mergeParent reported a change.
+func (s *Offers) writeMerged(ctx context.Context, conn *sql.Conn, deviceID string, merged OfferRecord) error {
+	if _, err := conn.ExecContext(ctx, `UPDATE ge_offers
+		SET qty_filled = ?, spent = ?, slot = ?, state = ?,
+		    completed_at_ms = ?, posted_at_ms = ?, device_id = ?
+		WHERE user_id = ? AND uuid = ?`,
+		merged.QtyFilled, merged.Spent, merged.Slot, merged.State,
+		merged.CompletedAtMs, merged.PostedAtMs, deviceID,
+		s.owner, merged.UUID); err != nil {
+		return fmt.Errorf("offers: merge parent uuid=%s: %w", merged.UUID, err)
+	}
+	return nil
 }
 
 // parentTarget is the stored half of a merge: the Offer's current facts and

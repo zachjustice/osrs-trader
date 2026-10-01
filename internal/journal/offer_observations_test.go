@@ -1,0 +1,464 @@
+package journal
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"reflect"
+	"sync"
+	"testing"
+)
+
+func obsRecord(eventID, uuid string, seq, observedAt, filled int64, state, kind string) ObservationRecord {
+	return ObservationRecord{EventID: eventID, OfferUUID: uuid, OfferSeq: seq,
+		ObservedAtMs: observedAt, QtyFilled: filled, State: state, Kind: kind}
+}
+
+func (f *mergeFixture) batch(t *testing.T, w ParentWriter, parents []ParentRecord, observations ...ObservationRecord) []ObservationOutcome {
+	t.Helper()
+	res, err := f.u.Offers().MergeObservationBatch(context.Background(), w, parents, observations, 2_000)
+	if err != nil {
+		t.Fatalf("MergeObservationBatch: %v", err)
+	}
+	if len(res.ParentReasons) != len(parents) {
+		t.Fatalf("ParentReasons = %v for %d Parents", res.ParentReasons, len(parents))
+	}
+	return res.Outcomes
+}
+
+// storedObservationRow is one ledger row as the tests inspect it directly.
+type storedObservationRow struct {
+	EventID, Device, Reason string
+	Seq, Filled             int64
+	HasSubmitted            bool
+}
+
+func (f *mergeFixture) observationRows(t *testing.T, owner string) map[string]storedObservationRow {
+	t.Helper()
+	rows, err := f.j.db.Query(`SELECT event_id, COALESCE(device_id, ''), COALESCE(unresolved_reason, ''),
+		offer_seq, COALESCE(qty_filled, -1), submitted_parent IS NOT NULL
+		FROM ge_offer_observations WHERE user_id = ?`, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]storedObservationRow{}
+	for rows.Next() {
+		var r storedObservationRow
+		if err := rows.Scan(&r.EventID, &r.Device, &r.Reason, &r.Seq, &r.Filled, &r.HasSubmitted); err != nil {
+			t.Fatal(err)
+		}
+		out[r.EventID] = r
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func dispositions(outcomes []ObservationOutcome) []ObservationDisposition {
+	out := make([]ObservationDisposition, len(outcomes))
+	for i, o := range outcomes {
+		out[i] = o.Disposition
+	}
+	return out
+}
+
+// TestObservationBatchMixedOutcomesInInputOrder sends trusted, unresolved and
+// rejected events together: outcomes come back parallel to the input, only
+// retainable evidence is stored, and trusted progress advances the Offer.
+func TestObservationBatchMixedOutcomesInInputOrder(t *testing.T) {
+	f := newMergeFixture(t)
+	f.merge(t, f.a, parent("final", "CANCELLED_BUY", 30))
+	clash := parent("clash", "BUYING", 0)
+	f.merge(t, f.a, clash)
+	wrongPrice := parent("clash", "BUYING", 10)
+	wrongPrice.Price = 1
+
+	out := f.batch(t, f.b,
+		[]ParentRecord{parent("new", "BUYING", 0), wrongPrice},
+		obsRecord("trusted", "new", 0, 100, 0, "BUYING", "posted"),
+		obsRecord("unknown-offer", "nowhere", 0, 100, 0, "BUYING", "posted"),
+		obsRecord("identity", "clash", 0, 100, 10, "BUYING", "fill_change"),
+		obsRecord("progress", "final", 0, 100, 30, "BOUGHT", "terminal"),
+		obsRecord("over-total", "new", 1, 110, 101, "BUYING", "fill_change"),
+		obsRecord("wrong-side", "new", 2, 120, 5, "SELLING", "fill_change"),
+		obsRecord("advance", "new", 3, 130, 40, "BUYING", "fill_change"),
+		obsRecord("seq-reuse", "new", 3, 140, 45, "BUYING", "fill_change"),
+	)
+	want := []ObservationDisposition{
+		ObservationTrusted, ObservationRejected, ObservationUnresolved, ObservationUnresolved,
+		ObservationRejected, ObservationRejected, ObservationTrusted, ObservationRejected,
+	}
+	if got := dispositions(out); !reflect.DeepEqual(got, want) {
+		t.Fatalf("dispositions = %v, want %v (outcomes %+v)", got, want, out)
+	}
+	if out[2].Reason != UnresolvedIdentityMismatch || out[3].Reason != UnresolvedInconsistentProgress {
+		t.Fatalf("unresolved reasons = %q, %q", out[2].Reason, out[3].Reason)
+	}
+	for _, i := range []int{1, 4, 5, 7} {
+		if out[i].Reason == "" {
+			t.Errorf("rejection %d has no reason", i)
+		}
+	}
+
+	again, err := f.u.Offers().MergeObservationBatch(context.Background(), f.b,
+		[]ParentRecord{parent("new", "BUYING", 0), wrongPrice}, nil, 2_000)
+	if err != nil || !reflect.DeepEqual(again.ParentReasons, []string{"", UnresolvedIdentityMismatch}) {
+		t.Fatalf("ParentReasons = %v (%v), want the contradicting Parent named", again.ParentReasons, err)
+	}
+
+	rows := f.observationRows(t, "alice")
+	if len(rows) != 4 {
+		t.Fatalf("stored rows = %+v, want only trusted, identity, progress, advance", rows)
+	}
+	if r := rows["identity"]; r.Reason != UnresolvedIdentityMismatch || !r.HasSubmitted || r.Device != "device-b" {
+		t.Errorf("identity row = %+v, want unresolved with the submitted Parent", r)
+	}
+	if r := rows["progress"]; r.Reason != UnresolvedInconsistentProgress || r.HasSubmitted {
+		t.Errorf("progress row = %+v, want unresolved without a submitted Parent (none in the envelope)", r)
+	}
+	if r := rows["advance"]; r.Reason != "" || r.Filled != 40 {
+		t.Errorf("advance row = %+v", r)
+	}
+	if o, dev := f.row(t, "new"); o.QtyFilled != 40 || dev != "device-b" {
+		t.Errorf("trusted progress did not advance the Offer: %+v dev=%s", o, dev)
+	}
+	if o, _ := f.row(t, "clash"); o.QtyFilled != 0 || o.Price != 145 {
+		t.Errorf("unresolved evidence changed its Offer: %+v", o)
+	}
+	if o, _ := f.row(t, "final"); o.State != "CANCELLED_BUY" || o.QtyFilled != 30 {
+		t.Errorf("contradicting terminal changed its Offer: %+v", o)
+	}
+	counted, err := f.u.Offers().AllObservationsByOffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(counted["clash"]) != 0 || len(counted["final"]) != 0 || len(counted["new"]) != 2 {
+		t.Errorf("derived reads include unresolved evidence: %+v", counted)
+	}
+}
+
+// TestObservationBatchRetryAfterLostResponse submits one batch twice: the
+// retry is acknowledged from the stored rows with identical outcomes, and the
+// ledger holds one row per event.
+func TestObservationBatchRetryAfterLostResponse(t *testing.T) {
+	f := newMergeFixture(t)
+	f.merge(t, f.a, parent("done", "BOUGHT", 100))
+	parents := []ParentRecord{parent("o1", "BUYING", 0)}
+	observations := []ObservationRecord{
+		obsRecord("e0", "o1", 0, 100, 0, "BUYING", "posted"),
+		obsRecord("e1", "o1", 1, 200, 50, "BUYING", "fill_change"),
+		obsRecord("conflict", "done", 0, 300, 100, "CANCELLED_BUY", "terminal"),
+		obsRecord("orphan", "nowhere", 0, 300, 1, "BUYING", "fill_change"),
+	}
+	first := f.batch(t, f.a, parents, observations...)
+	second := f.batch(t, f.a, parents, observations...)
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("retry outcomes differ:\n first=%+v\nsecond=%+v", first, second)
+	}
+	if got := dispositions(first); !reflect.DeepEqual(got, []ObservationDisposition{
+		ObservationTrusted, ObservationTrusted, ObservationUnresolved, ObservationRejected}) {
+		t.Fatalf("dispositions = %v", got)
+	}
+	if rows := f.observationRows(t, "alice"); len(rows) != 3 {
+		t.Fatalf("rows after retry = %+v, want exactly one per retained event", rows)
+	}
+}
+
+// TestObservationBatchRefusesChangedEvidenceUnderUsedIdentifiers: a used
+// event_id with changed content or device, or a used device sequence under a
+// new event_id, is rejected and the stored row is untouched.
+func TestObservationBatchRefusesChangedEvidenceUnderUsedIdentifiers(t *testing.T) {
+	f := newMergeFixture(t)
+	original := obsRecord("e1", "o1", 0, 100, 10, "BUYING", "fill_change")
+	f.batch(t, f.a, []ParentRecord{parent("o1", "BUYING", 0)}, original)
+
+	changed := map[string]ObservationRecord{}
+	for name, mutate := range map[string]func(*ObservationRecord){
+		"filled":    func(o *ObservationRecord) { o.QtyFilled = 20 },
+		"timestamp": func(o *ObservationRecord) { o.ObservedAtMs = 101 },
+		"seq":       func(o *ObservationRecord) { o.OfferSeq = 1 },
+		"kind":      func(o *ObservationRecord) { o.Kind = "snapshot" },
+		"spent":     func(o *ObservationRecord) { o.Spent = i64(1450) },
+	} {
+		o := original
+		mutate(&o)
+		changed[name] = o
+	}
+	for name, o := range changed {
+		if out := f.batch(t, f.a, nil, o); out[0].Disposition != ObservationRejected {
+			t.Errorf("%s changed under used event_id = %+v, want rejected", name, out[0])
+		}
+	}
+	if out := f.batch(t, f.b, nil, original); out[0].Disposition != ObservationRejected {
+		t.Errorf("same event from another device = %+v, want rejected", out[0])
+	}
+	if out := f.batch(t, f.a, nil, obsRecord("e2", "o1", 0, 100, 10, "BUYING", "fill_change")); out[0].Disposition != ObservationRejected {
+		t.Errorf("reused device sequence = %+v, want rejected", out[0])
+	}
+
+	rows := f.observationRows(t, "alice")
+	if len(rows) != 1 || rows["e1"] != (storedObservationRow{EventID: "e1", Device: "device-a", Seq: 0, Filled: 10}) {
+		t.Fatalf("ledger after conflicts = %+v, want only the original e1", rows)
+	}
+	if o, _ := f.row(t, "o1"); o.QtyFilled != 10 {
+		t.Fatalf("Offer after conflicts = %+v", o)
+	}
+}
+
+// TestObservationBatchContinuationFromAnotherDevice: B continues A's Offer
+// with its own sequence from 0; both devices' rows coexist and B becomes the
+// latest writer.
+func TestObservationBatchContinuationFromAnotherDevice(t *testing.T) {
+	f := newMergeFixture(t)
+	f.batch(t, f.a, []ParentRecord{parent("o1", "BUYING", 20)},
+		obsRecord("a0", "o1", 0, 100, 0, "BUYING", "posted"),
+		obsRecord("a1", "o1", 1, 200, 20, "BUYING", "fill_change"))
+	out := f.batch(t, f.b, []ParentRecord{parent("o1", "BUYING", 60)},
+		obsRecord("b0", "o1", 0, 300, 60, "BUYING", "snapshot"),
+		obsRecord("b1", "o1", 1, 400, 100, "BOUGHT", "terminal"))
+	if got := dispositions(out); !reflect.DeepEqual(got, []ObservationDisposition{ObservationTrusted, ObservationTrusted}) {
+		t.Fatalf("continuation dispositions = %v (%+v)", got, out)
+	}
+	rows := f.observationRows(t, "alice")
+	if len(rows) != 4 || rows["a0"].Device != "device-a" || rows["b0"].Device != "device-b" || rows["b0"].Seq != 0 {
+		t.Fatalf("continuation rows = %+v", rows)
+	}
+	if o, dev := f.row(t, "o1"); o.State != "BOUGHT" || o.QtyFilled != 100 || dev != "device-b" {
+		t.Fatalf("continued Offer = %+v dev=%s", o, dev)
+	}
+}
+
+// TestObservationBatchCumulativeObservationsAreNotAdditive: repeated
+// observations of 50 filled, across retries and devices, leave 50.
+func TestObservationBatchCumulativeObservationsAreNotAdditive(t *testing.T) {
+	f := newMergeFixture(t)
+	p := parent("o1", "BUYING", 0)
+	f.batch(t, f.a, []ParentRecord{p},
+		obsRecord("a0", "o1", 0, 100, 50, "BUYING", "fill_change"),
+		obsRecord("a1", "o1", 1, 200, 50, "BUYING", "snapshot"))
+	f.batch(t, f.a, []ParentRecord{p}, obsRecord("a0", "o1", 0, 100, 50, "BUYING", "fill_change"))
+	f.batch(t, f.b, []ParentRecord{parent("o1", "BUYING", 50)},
+		obsRecord("b0", "o1", 0, 300, 50, "BUYING", "snapshot"))
+	if o, _ := f.row(t, "o1"); o.QtyFilled != 50 {
+		t.Fatalf("qty_filled = %d, want 50 (cumulative, not additive)", o.QtyFilled)
+	}
+	f.batch(t, f.b, nil, obsRecord("b1", "o1", 1, 400, 50, "BOUGHT", "terminal"))
+	open, err := f.u.Offers().OpenOffers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := f.u.Offers().AllOffers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 0 || len(all) != 1 || all[0].QtyFilled != 50 || all[0].State != "BOUGHT" {
+		t.Fatalf("Portfolio = open %+v all %+v, want one BOUGHT Offer of 50", open, all)
+	}
+}
+
+// TestObservationBatchTwoDevicesEitherOrder delivers A's and B's batches for
+// one Offer in both orders and expects the same merged Offer.
+func TestObservationBatchTwoDevicesEitherOrder(t *testing.T) {
+	deliveries := func(f *mergeFixture) []func() {
+		return []func(){
+			func() {
+				f.batch(t, f.a, []ParentRecord{parent("o1", "BUYING", 30)},
+					obsRecord("a0", "o1", 0, 100, 0, "BUYING", "posted"),
+					obsRecord("a1", "o1", 1, 200, 30, "BUYING", "fill_change"))
+			},
+			func() {
+				done := parent("o1", "BOUGHT", 100)
+				done.Spent = i64(14_500)
+				done.Slot = i64(2)
+				f.batch(t, f.b, []ParentRecord{done},
+					obsRecord("b0", "o1", 0, 300, 70, "BUYING", "snapshot"),
+					obsRecord("b1", "o1", 1, 400, 100, "BOUGHT", "terminal"))
+			},
+		}
+	}
+	var want []any
+	for _, order := range [][]int{{0, 1}, {1, 0}} {
+		f := newMergeFixture(t)
+		steps := deliveries(f)
+		for _, i := range order {
+			steps[i]()
+		}
+		o, _ := f.row(t, "o1")
+		rows := f.observationRows(t, "alice")
+		got := []any{o.OfferRecord, len(rows), rows["a1"].Reason, rows["b1"].Reason}
+		if want == nil {
+			want = got
+			continue
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("order %v = %+v, want %+v", order, got, want)
+		}
+	}
+	if o := want[0].(OfferRecord); o.State != "BOUGHT" || o.QtyFilled != 100 || *o.Spent != 14_500 || *o.Slot != 2 {
+		t.Fatalf("converged Offer = %+v", o)
+	}
+}
+
+// TestObservationBatchIsolatesAccounts: Bob uses Alice's UUIDs, event IDs and
+// sequences; neither collides with nor reveals the other.
+func TestObservationBatchIsolatesAccounts(t *testing.T) {
+	f := newMergeFixture(t)
+	bob := newTestAccount(t, f.j, "bob")
+	markVerifiedActive(t, f.j, "bob")
+	bobSession := authenticatedSession(t, f.j, "bob", "bob-device")
+	bobWriter := ParentWriter{SessionID: bobSession.Session.ID, DeviceID: "bob-device"}
+
+	f.batch(t, f.a, []ParentRecord{parent("shared", "BUYING", 10)},
+		obsRecord("e0", "shared", 0, 100, 10, "BUYING", "fill_change"))
+	bobParent := parent("shared", "SELLING", 0)
+	bobParent.IsBuy = false
+	out, err := bob.Offers().MergeObservationBatch(context.Background(), bobWriter, []ParentRecord{bobParent},
+		[]ObservationRecord{obsRecord("e0", "shared", 0, 100, 0, "SELLING", "posted")}, 2_000)
+	if err != nil || out.Outcomes[0].Disposition != ObservationTrusted {
+		t.Fatalf("Bob's equal identifiers = %+v err=%v, want trusted", out, err)
+	}
+	// Bob cannot name Alice's Offer without a Parent of his own.
+	out, err = bob.Offers().MergeObservationBatch(context.Background(), bobWriter, nil,
+		[]ObservationRecord{obsRecord("e1", "only-alice", 0, 100, 0, "BUYING", "posted")}, 2_000)
+	f.batch(t, f.a, []ParentRecord{parent("only-alice", "BUYING", 0)})
+	if err != nil || out.Outcomes[0].Disposition != ObservationRejected {
+		t.Fatalf("Bob naming an Offer he lacks = %+v err=%v", out, err)
+	}
+	if alice := f.observationRows(t, "alice"); len(alice) != 1 || alice["e0"].Filled != 10 {
+		t.Fatalf("Alice's ledger = %+v", alice)
+	}
+	if o, _ := f.row(t, "shared"); !o.IsBuy || o.QtyFilled != 10 {
+		t.Fatalf("Alice's Offer = %+v", o)
+	}
+	// Alice's session cannot write through Bob's repository.
+	if _, err := bob.Offers().MergeObservationBatch(context.Background(), f.a, nil, nil, 2_000); !errors.Is(err, ErrParentWriterRevoked) {
+		t.Fatalf("cross-Account writer err = %v", err)
+	}
+}
+
+// TestObservationBatchRechecksWriterInsideTransaction: a revoked or expired
+// writer gets the error and no acknowledgement, and evidence it delivered
+// earlier is retained.
+func TestObservationBatchRechecksWriterInsideTransaction(t *testing.T) {
+	f := newMergeFixture(t)
+	f.batch(t, f.a, []ParentRecord{parent("o1", "BUYING", 0)}, obsRecord("before", "o1", 0, 100, 5, "BUYING", "fill_change"))
+	if _, err := f.j.db.Exec(`UPDATE plugin_devices SET revoked_at_ms = 5 WHERE device_id = 'device-a'`); err != nil {
+		t.Fatal(err)
+	}
+	out, err := f.u.Offers().MergeObservationBatch(context.Background(), f.a, []ParentRecord{parent("o2", "BUYING", 0)},
+		[]ObservationRecord{obsRecord("after", "o1", 1, 200, 9, "BUYING", "fill_change")}, 2_000)
+	if !errors.Is(err, ErrParentWriterRevoked) || out.Outcomes != nil {
+		t.Fatalf("revoked writer = %+v, %v; want ErrParentWriterRevoked and no outcomes", out, err)
+	}
+	rows := f.observationRows(t, "alice")
+	if len(rows) != 1 || rows["before"].Filled != 5 {
+		t.Fatalf("ledger after revocation = %+v, want the earlier evidence only", rows)
+	}
+	if _, err := f.u.Offers().MergeObservationBatch(context.Background(), f.b, nil, nil, 50_000); !errors.Is(err, ErrParentWriterRevoked) {
+		t.Fatalf("expired session err = %v", err)
+	}
+}
+
+// TestObservationBatchFailureAtEveryStageLeavesNothing forces a failure after
+// each Parent merge, observation write and progress write; the call returns
+// no outcomes and a fresh connection to the file sees no partial state.
+func TestObservationBatchFailureAtEveryStageLeavesNothing(t *testing.T) {
+	for _, stage := range []string{"parent", "observation", "progress"} {
+		t.Run(stage, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "journal.db")
+			j, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := newTestAccount(t, j, "alice")
+			markVerifiedActive(t, j, "alice")
+			s := authenticatedSession(t, j, "alice", "device-a")
+			w := ParentWriter{SessionID: s.Session.ID, DeviceID: "device-a"}
+
+			injected := errors.New("injected failure")
+			observationStageHook = func(reached string) error {
+				if reached == stage {
+					return injected
+				}
+				return nil
+			}
+			t.Cleanup(func() { observationStageHook = nil })
+			out, err := u.Offers().MergeObservationBatch(context.Background(), w,
+				[]ParentRecord{parent("o1", "BUYING", 0)},
+				[]ObservationRecord{obsRecord("e0", "o1", 0, 100, 40, "BUYING", "fill_change")}, 2_000)
+			if !errors.Is(err, injected) || out.Outcomes != nil {
+				t.Fatalf("outcomes=%+v err=%v, want the injected failure and no outcomes", out, err)
+			}
+			observationStageHook = nil
+			j.Close()
+
+			reopened, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Close()
+			var offers, observations int
+			if err := reopened.db.QueryRow(`SELECT (SELECT count(*) FROM ge_offers), (SELECT count(*) FROM ge_offer_observations)`).
+				Scan(&offers, &observations); err != nil {
+				t.Fatal(err)
+			}
+			if offers != 0 || observations != 0 {
+				t.Fatalf("after failed batch: %d offers, %d observations; want none", offers, observations)
+			}
+		})
+	}
+}
+
+// TestObservationBatchConcurrentRetriesStoreOnce delivers one batch from two
+// physical connections at once -- an original and its retry racing -- and
+// expects both acknowledged with one row per event.
+func TestObservationBatchConcurrentRetriesStoreOnce(t *testing.T) {
+	f := newMergeFixture(t)
+	other, err := Open(f.j.JournalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { other.Close() })
+	otherAlice, err := other.ForUser("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repos := []*Offers{f.u.Offers(), otherAlice.Offers()}
+
+	parents := []ParentRecord{parent("o1", "BUYING", 0)}
+	observations := []ObservationRecord{
+		obsRecord("e0", "o1", 0, 100, 0, "BUYING", "posted"),
+		obsRecord("e1", "o1", 1, 200, 25, "BUYING", "fill_change"),
+	}
+	results := make([]ObservationMergeResult, len(repos))
+	errs := make([]error, len(repos))
+	var start, done sync.WaitGroup
+	start.Add(1)
+	for i, repo := range repos {
+		done.Add(1)
+		go func(i int, repo *Offers) {
+			defer done.Done()
+			start.Wait()
+			results[i], errs[i] = repo.MergeObservationBatch(context.Background(), f.a, parents, observations, 2_000)
+		}(i, repo)
+	}
+	start.Done()
+	done.Wait()
+	for i := range repos {
+		if errs[i] != nil {
+			t.Fatalf("connection %d: %v", i, errs[i])
+		}
+		if got := dispositions(results[i].Outcomes); !reflect.DeepEqual(got, []ObservationDisposition{ObservationTrusted, ObservationTrusted}) {
+			t.Fatalf("connection %d dispositions = %v", i, got)
+		}
+	}
+	if rows := f.observationRows(t, "alice"); len(rows) != 2 {
+		t.Fatalf("rows = %+v, want one per event", rows)
+	}
+	if o, _ := f.row(t, "o1"); o.QtyFilled != 25 {
+		t.Fatalf("Offer = %+v", o)
+	}
+}

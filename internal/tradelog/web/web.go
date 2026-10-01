@@ -771,6 +771,8 @@ func (s *Server) handleLegacyPushOffers(w http.ResponseWriter, r *http.Request) 
 
 // -- POST /api/offer-observations -------------------------------------------
 
+// offerObservationBatchRequest and offerObservationBatchResponse are the
+// shipped Plugin's batch grammar, served only by the loopback adapter.
 type offerObservationBatchRequest struct {
 	BatchID      string                 `json:"batch_id"`
 	SentAtMs     *int64                 `json:"sent_at_ms"`
@@ -784,28 +786,17 @@ type offerObservationBatchResponse struct {
 	RejectedEvents       []journal.RejectedEvent `json:"rejected_events"`
 }
 
-// @Summary      Store a batch of raw GE offer observations
-// @Description  Plugin bearer, scope offers:write. Upserts normalized parent offers, then appends every valid observation in one transaction. Already-present event IDs are acknowledged without rewriting history; permanently invalid events are returned in rejected_events while valid events commit.
-// @Tags         offers
-// @Accept       json
-// @Produce      json
-// @Security     PluginBearer
-// @Param        body  body      OfferObservationBatchRequestDoc  true  "Cross-offer observation batch"
-// @Success      200   {object}  OfferObservationBatchResponseDoc
-// @Failure      401   {object}  ErrorDetail
-// @Failure      403   {object}  ErrorDetail
-// @Failure      422   {object}  ErrorDetail  "unparseable or invalid batch envelope"
-// @Failure      500   {object}  ErrorDetail
-// @Router       /api/offer-observations [post]
-func (s *Server) handleOfferObservations(w http.ResponseWriter, r *http.Request) {
+// handleLegacyOfferObservations is the shipped RuneLite Plugin's observation
+// batch, kept only for the loopback compatibility adapter (see
+// insecure_local.go and handleOfferObservations in observations_upload.go):
+// abbreviated Parents without origin, upserted through the pre-#120 monotonic
+// upsert, and observations with no Linked device. It still acknowledges only
+// after UpsertObservationBatch commits, so the shipped durable outbox can
+// remove what it is told. It has no Swagger annotation on purpose: it is not
+// part of the target API.
+func (s *Server) handleLegacyOfferObservations(w http.ResponseWriter, r *http.Request) {
 	j, ok := s.ownedJournal(w, r, "could not store offer observations")
 	if !ok {
-		return
-	}
-	// Issue #120: the authenticated upload shares one budget with
-	// POST /api/offers. The loopback adapter has no Linked device to meter.
-	if info, authenticated := pluginAuthFromContext(r.Context()); authenticated &&
-		!s.takeUploadBudget(w, string(j.UserID()), info.DeviceID) {
 		return
 	}
 	limitBody(w, r)
