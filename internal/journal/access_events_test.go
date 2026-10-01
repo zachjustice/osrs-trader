@@ -111,9 +111,6 @@ func TestPluginSessionRevocationEventsCommitAndRollBack(t *testing.T) {
 					if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_sessions WHERE session_id = ?`, issued.Session.ID).Scan(&tombstone); err != nil || tombstone.Valid {
 						t.Errorf("Plugin session tombstone after rollback = %v/%v", tombstone, err)
 					}
-					if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_refresh_tokens WHERE session_id = ?`, issued.Session.ID).Scan(&tombstone); err != nil || tombstone.Valid {
-						t.Errorf("Plugin refresh tombstone after rollback = %v/%v", tombstone, err)
-					}
 					if _, err := j.PluginCredentials().Authenticate(ctx, string(issued.AccessToken), 2_100); err != nil {
 						t.Errorf("Plugin access after rollback: %v", err)
 					}
@@ -125,12 +122,9 @@ func TestPluginSessionRevocationEventsCommitAndRollBack(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var sessionRevoked, refreshRevoked sql.NullInt64
+				var sessionRevoked sql.NullInt64
 				if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_sessions WHERE session_id = ?`, issued.Session.ID).Scan(&sessionRevoked); err != nil || !sessionRevoked.Valid || sessionRevoked.Int64 != 2_000 {
 					t.Errorf("Plugin session tombstone = %v/%v", sessionRevoked, err)
-				}
-				if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_refresh_tokens WHERE session_id = ?`, issued.Session.ID).Scan(&refreshRevoked); err != nil || !refreshRevoked.Valid || refreshRevoked.Int64 != 2_000 {
-					t.Errorf("Plugin refresh tombstone = %v/%v", refreshRevoked, err)
 				}
 				assertAccessRevocationEvent(t, j, EventTypePluginSessionRevoked, "alice", "session_id", issued.Session.ID, 2_000)
 				if targeted {
@@ -162,15 +156,12 @@ func TestDeviceRevocationEventCommitsAndRollsBack(t *testing.T) {
 				if err == nil {
 					t.Fatal("event failure did not abort device revocation")
 				}
-				var deviceRevoked, sessionRevoked, refreshRevoked sql.NullInt64
+				var deviceRevoked, sessionRevoked sql.NullInt64
 				if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_devices WHERE device_id = ?`, "device-a").Scan(&deviceRevoked); err != nil || deviceRevoked.Valid {
 					t.Errorf("device tombstone after rollback = %v/%v", deviceRevoked, err)
 				}
 				if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_sessions WHERE session_id = ?`, issued.Session.ID).Scan(&sessionRevoked); err != nil || sessionRevoked.Valid {
 					t.Errorf("session tombstone after rollback = %v/%v", sessionRevoked, err)
-				}
-				if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_refresh_tokens WHERE session_id = ?`, issued.Session.ID).Scan(&refreshRevoked); err != nil || refreshRevoked.Valid {
-					t.Errorf("refresh tombstone after rollback = %v/%v", refreshRevoked, err)
 				}
 				if _, err := j.PluginCredentials().Authenticate(ctx, string(issued.AccessToken), 5_100); err != nil {
 					t.Errorf("Plugin access after rollback: %v", err)
@@ -187,12 +178,9 @@ func TestDeviceRevocationEventCommitsAndRollsBack(t *testing.T) {
 			if err != nil || len(list) != 1 || list[0].RevokedAtMs == nil || *list[0].RevokedAtMs != 5_000 {
 				t.Fatalf("device tombstone = %v/%v", list, err)
 			}
-			var sessionRevoked, refreshRevoked sql.NullInt64
+			var sessionRevoked sql.NullInt64
 			if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_sessions WHERE session_id = ?`, issued.Session.ID).Scan(&sessionRevoked); err != nil || !sessionRevoked.Valid || sessionRevoked.Int64 != 5_000 {
 				t.Errorf("session tombstone = %v/%v", sessionRevoked, err)
-			}
-			if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_refresh_tokens WHERE session_id = ?`, issued.Session.ID).Scan(&refreshRevoked); err != nil || !refreshRevoked.Valid || refreshRevoked.Int64 != 5_000 {
-				t.Errorf("refresh tombstone = %v/%v", refreshRevoked, err)
 			}
 			assertAccessRevocationEvent(t, j, EventTypePluginDeviceRevoked, "alice", "device_id", "device-a", 5_000)
 			if err := alice.PluginDevices().Revoke(ctx, "device-a", 6_000); err != nil || countEventsOfType(t, j, EventTypePluginDeviceRevoked) != 1 {

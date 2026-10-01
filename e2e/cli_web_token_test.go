@@ -230,7 +230,7 @@ func TestWebPluginTokenExchangeCompletesTheLoopbackPKCEFlow(t *testing.T) {
 
 	db := harness.OpenJournalDB(t, w.JournalPath())
 	defer db.Close()
-	for table, want := range map[string]int{"plugin_sessions": 1, "plugin_access_tokens": 1, "plugin_refresh_tokens": 0} {
+	for table, want := range map[string]int{"plugin_sessions": 1, "plugin_access_tokens": 1} {
 		var n int
 		if err := db.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != want {
 			t.Errorf("%s rows = %d (want %d), %v", table, n, want, err)

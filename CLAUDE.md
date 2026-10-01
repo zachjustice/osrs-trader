@@ -137,7 +137,7 @@ same 404 whichever namespace it would have belonged to. New Browser-only
 `GET /api/devices` lists every owned Linked device -- revoked ones included,
 in a deterministic order, with only safe timestamps -- and Browser-plus-CSRF
 `DELETE /api/devices/{id}` soft-revokes one, cascading to every Plugin
-session and refresh credential minted for it in one transaction while
+session minted for it in one transaction while
 retaining the device row and its provenance, so a later re-approval can
 still restore it. A live bearer request also advances (at most once per a
 short bounded interval) the last-seen timestamp on its session and Linked

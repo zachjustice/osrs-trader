@@ -186,7 +186,7 @@ func TestPreviewIsNonMutatingAcrossRepeatedReads(t *testing.T) {
 	if status != "pending" {
 		t.Errorf("status = %q, want pending after repeated preview", status)
 	}
-	for _, table := range []string{"plugin_sessions", "plugin_access_tokens", "plugin_refresh_tokens"} {
+	for _, table := range []string{"plugin_sessions", "plugin_access_tokens"} {
 		var n int
 		if err := db.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil {
 			t.Fatal(err)

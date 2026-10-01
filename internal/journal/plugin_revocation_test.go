@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
-
-	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
 // TestPluginSessionsListActiveExcludesForeignExpiredAndRevoked pins
@@ -42,25 +40,6 @@ func TestPluginSessionsListActiveExcludesForeignExpiredAndRevoked(t *testing.T) 
 	if list[0].DeviceID != "device-a" || list[0].DeviceLabel != "RuneLite" {
 		t.Errorf("ListActive entry = %+v, want device-a/RuneLite", list[0])
 	}
-}
-
-// issuePluginSessionForDevice mints a real Plugin session/access token for an
-// already-Linked device without going through the full PKCE chain, for tests
-// that need more than one session per Account.
-func issuePluginSessionForDevice(t *testing.T, j *Journal, userID auth.UserID, deviceID string, nowMs, expiresAtMs int64) IssuedPluginSession {
-	t.Helper()
-	issued := issueApprovedGrant(t, j, userID, deviceID, nowMs, expiresAtMs+1_000)
-	exchanged, err := j.PluginCredentials().exchangeDeviceGrant(context.Background(), legacyExchangeGrant{
-		PresentedDeviceCode: string(issued.DeviceCode),
-		NowMs:               nowMs + 1,
-		SessionExpiresAtMs:  expiresAtMs,
-		RefreshExpiresAtMs:  expiresAtMs,
-		AccessExpiresAtMs:   expiresAtMs,
-	})
-	if err != nil {
-		t.Fatalf("exchangeDeviceGrant: %v", err)
-	}
-	return exchanged
 }
 
 // TestPluginSessionsRevokeActiveByIDIsOwnerAndLivenessScoped pins
@@ -109,7 +88,7 @@ func TestPluginSessionsRevokeActiveByIDIsOwnerAndLivenessScoped(t *testing.T) {
 
 // TestPluginCredentialRevocationFailuresRollBack pins the failure-injection
 // acceptance criterion: an injected failure between the session tombstone and
-// the refresh-family tombstone must roll back the whole mutation, for both
+// its revocation event must roll back the whole mutation, for both
 // the logout path (Revoke) and the targeted-session-delete path
 // (RevokeActiveByID).
 func TestPluginCredentialRevocationFailuresRollBack(t *testing.T) {
@@ -125,7 +104,7 @@ func TestPluginCredentialRevocationFailuresRollBack(t *testing.T) {
 		issued := authenticatedSession(t, j, "alice", "device-a")
 
 		pluginCredentialWriteHook = func(stage string) error {
-			if stage == "refresh" {
+			if stage == "session" {
 				return failure
 			}
 			return nil
@@ -154,7 +133,7 @@ func TestPluginCredentialRevocationFailuresRollBack(t *testing.T) {
 		issued := authenticatedSession(t, j, "alice", "device-a")
 
 		pluginCredentialWriteHook = func(stage string) error {
-			if stage == "refresh" {
+			if stage == "session" {
 				return failure
 			}
 			return nil
@@ -272,7 +251,7 @@ func TestPluginDevicesListIncludesRevokedInDeterministicOrder(t *testing.T) {
 
 // TestPluginDevicesRevokeCascadesSessionsAndTokensButKeepsProvenance pins the
 // central distinction this slice draws: revoking a device tombstones every
-// Plugin session and refresh credential minted for it, atomically, while
+// Plugin session minted for it, atomically, while
 // keeping the device row (and its history) intact for a later re-approval.
 func TestPluginDevicesRevokeCascadesSessionsAndTokensButKeepsProvenance(t *testing.T) {
 	ctx := context.Background()
@@ -289,18 +268,12 @@ func TestPluginDevicesRevokeCascadesSessionsAndTokensButKeepsProvenance(t *testi
 		t.Errorf("Authenticate after device revoke = %v, want ErrInvalidPluginAccessToken", err)
 	}
 
-	var sessionRevoked, refreshRevoked sql.NullInt64
+	var sessionRevoked sql.NullInt64
 	if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_sessions WHERE session_id = ?`, issued.Session.ID).Scan(&sessionRevoked); err != nil {
 		t.Fatalf("read session: %v", err)
 	}
 	if !sessionRevoked.Valid {
 		t.Errorf("plugin session not revoked by device revocation")
-	}
-	if err := j.db.QueryRow(`SELECT revoked_at_ms FROM plugin_refresh_tokens WHERE session_id = ?`, issued.Session.ID).Scan(&refreshRevoked); err != nil {
-		t.Fatalf("read refresh token: %v", err)
-	}
-	if !refreshRevoked.Valid {
-		t.Errorf("plugin refresh token not revoked by device revocation")
 	}
 
 	list, err := alice.PluginDevices().List(ctx)
@@ -347,7 +320,7 @@ func TestPluginDevicesRevokeIsOwnerScopedAndIdempotent(t *testing.T) {
 
 // TestPluginDeviceRevocationFailuresRollBack pins the failure-injection
 // acceptance criterion for device revocation: an injected failure between
-// the device tombstone and the session/refresh cascade rolls back the whole
+// the device tombstone and the session cascade rolls back the whole
 // mutation.
 func TestPluginDeviceRevocationFailuresRollBack(t *testing.T) {
 	ctx := context.Background()
@@ -360,7 +333,7 @@ func TestPluginDeviceRevocationFailuresRollBack(t *testing.T) {
 	previous := pluginDeviceWriteHook
 	t.Cleanup(func() { pluginDeviceWriteHook = previous })
 	pluginDeviceWriteHook = func(stage string) error {
-		if stage == "refresh" {
+		if stage == "sessions" {
 			return failure
 		}
 		return nil

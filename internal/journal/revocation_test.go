@@ -25,8 +25,8 @@ func useCredentialFamilyRevokers(t *testing.T, revokers ...credentialFamilyRevok
 	t.Cleanup(func() { credentialFamilyRevokers = previous })
 }
 
-// recordingFamily is a stand-in for a credential family this build does not
-// have yet -- the Plugin refresh families of schema.md step 05. It proves
+// recordingFamily is a stand-in for a second credential family, such as
+// Plugin sessions. It proves
 // two things a purely in-memory spy could not: that a second registered
 // revoker really runs on the SAME transaction as the first, and that its
 // durable write is rolled back when a later one fails.
@@ -149,15 +149,15 @@ func TestBrowserSessionIsTheRegisteredCredentialFamily(t *testing.T) {
 // action of every purpose stops being redeemable, and the success event is
 // written with the families it closed.
 //
-// The second registered revoker is a stand-in for the Plugin family that
-// does not exist yet, and it is here to prove the registry is what fans the
+// The second registered revoker is a stand-in for the Plugin session
+// family, and it is here to prove the registry is what fans the
 // revocation out: the redemption below names ReplacePasswordHash and nothing
 // else.
 func TestRedemptionRevokesEveryFamilyAndActionWithTheCredentialChange(t *testing.T) {
 	j := newTestJournal(t)
 	seedUser(t, j, "u1", "owner@example.com", "Owner", "active", "user", 1)
 	seedUser(t, j, "u2", "other@example.com", "Other", "active", "user", 1)
-	useCredentialFamilyRevokers(t, browserSessionFamily{}, recordingFamily{name: "plugin_refresh"})
+	useCredentialFamilyRevokers(t, browserSessionFamily{}, recordingFamily{name: "plugin_session"})
 
 	ctx := context.Background()
 	const (
@@ -245,7 +245,7 @@ func TestRedemptionRevokesEveryFamilyAndActionWithTheCredentialChange(t *testing
 	if err := json.Unmarshal([]byte(metadata), &recorded); err != nil {
 		t.Fatalf("decode metadata %q: %v", metadata, err)
 	}
-	want := []CredentialFamily{FamilyBrowserSession, "plugin_refresh"}
+	want := []CredentialFamily{FamilyBrowserSession, "plugin_session"}
 	if !slices.Equal(recorded.RevokedFamilies, want) {
 		t.Errorf("metadata revoked_families = %v, want %v", recorded.RevokedFamilies, want)
 	}
@@ -424,7 +424,7 @@ func TestAFailingRevokerRollsBackTheWholeCredentialChange(t *testing.T) {
 	seedUser(t, j, "u1", "rollback@example.com", "Owner", "active", "user", 1)
 	injected := errors.New("injected family failure")
 	useCredentialFamilyRevokers(t,
-		browserSessionFamily{}, recordingFamily{name: "plugin_refresh"}, failingFamily{err: injected})
+		browserSessionFamily{}, recordingFamily{name: "plugin_session"}, failingFamily{err: injected})
 
 	ctx := context.Background()
 	const farFuture = int64(999_999_999_999)
