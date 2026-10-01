@@ -2155,6 +2155,55 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/slots": {
+            "get": {
+                "security": [
+                    {
+                        "PluginBearer": []
+                    }
+                ],
+                "description": "Plugin bearer, scope trades:read. No query parameters or body. Returns exactly eight entries ordered by slot 0 through 7, each listing the authenticated Account's Offers that occupy it as normalized Parents: those with that slot that have not departed and are not duplicates, oldest-established first. A terminal Offer that has not departed still occupies its slot. An empty ` + "`" + `offers` + "`" + ` list is an empty slot; more than one entry means departure evidence is missing, which the reading device can report with a ` + "`" + `departed` + "`" + ` Observation on POST /api/offer-observations.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "offers"
+                ],
+                "summary": "Read Slot occupancy",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.SlotsResponseDoc"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
         "/api/tax-config": {
             "get": {
                 "produces": [
@@ -2626,7 +2675,6 @@ const docTemplate = `{
                 "observed_at_ms",
                 "offer_seq",
                 "offer_uuid",
-                "qty_filled",
                 "state"
             ],
             "properties": {
@@ -2641,7 +2689,8 @@ const docTemplate = `{
                         "posted",
                         "fill_change",
                         "snapshot",
-                        "terminal"
+                        "terminal",
+                        "departed"
                     ]
                 },
                 "observed_at_ms": {
@@ -2662,7 +2711,8 @@ const docTemplate = `{
                 "qty_filled": {
                     "type": "integer",
                     "maximum": 9007199254740991,
-                    "minimum": 0
+                    "minimum": 0,
+                    "x-nullable": true
                 },
                 "spent": {
                     "type": "integer",
@@ -2936,6 +2986,42 @@ const docTemplate = `{
                 },
                 "uuid": {
                     "type": "string"
+                }
+            }
+        },
+        "web.SlotOccupancyDoc": {
+            "type": "object",
+            "required": [
+                "offers",
+                "slot"
+            ],
+            "properties": {
+                "offers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.ParentDoc"
+                    }
+                },
+                "slot": {
+                    "type": "integer",
+                    "maximum": 7,
+                    "minimum": 0
+                }
+            }
+        },
+        "web.SlotsResponseDoc": {
+            "type": "object",
+            "required": [
+                "slots"
+            ],
+            "properties": {
+                "slots": {
+                    "type": "array",
+                    "maxItems": 8,
+                    "minItems": 8,
+                    "items": {
+                        "$ref": "#/definitions/web.SlotOccupancyDoc"
+                    }
                 }
             }
         },

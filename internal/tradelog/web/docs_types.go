@@ -148,15 +148,35 @@ type OfferUploadRequestDoc struct {
 // terminal one; the state must match the Parent's side. offer_seq is
 // device-local: unique per (Account, Linked device, Offer). observed_at_ms is
 // the client's own clock, preserved exactly.
+//
+// kind departed records that the Offer left its slot: a permanent fact
+// separate from how the Offer ended. It may omit qty_filled (and spent), takes
+// any state matching the Parent's side, sets only the departed fact and never
+// changes fill, spend, state or timestamps; terminal evidence arriving later
+// still merges. A departure is never counted as progress evidence.
 type OfferObservationDoc struct {
 	EventID      string `json:"event_id" binding:"required" minLength:"1" maxLength:"128"`
 	OfferUUID    string `json:"offer_uuid" binding:"required" minLength:"1" maxLength:"128"`
 	OfferSeq     int64  `json:"offer_seq" binding:"required" minimum:"0" maximum:"9007199254740991"`
 	ObservedAtMs int64  `json:"observed_at_ms" binding:"required" minimum:"0" maximum:"9007199254740991"`
-	QtyFilled    int64  `json:"qty_filled" binding:"required" minimum:"0" maximum:"9007199254740991"`
+	QtyFilled    *int64 `json:"qty_filled,omitempty" extensions:"x-nullable" minimum:"0" maximum:"9007199254740991"`
 	Spent        *int64 `json:"spent,omitempty" extensions:"x-nullable" minimum:"0" maximum:"9007199254740991"`
 	State        string `json:"state" binding:"required" enums:"BUYING,SELLING,BOUGHT,SOLD,CANCELLED_BUY,CANCELLED_SELL"`
-	Kind         string `json:"kind" binding:"required" enums:"posted,fill_change,snapshot,terminal"`
+	Kind         string `json:"kind" binding:"required" enums:"posted,fill_change,snapshot,terminal,departed"`
+}
+
+// SlotOccupancyDoc is one slot of GET /api/slots: the Offers believed to
+// occupy it. An empty list is an empty slot; more than one entry means a
+// departure is missing.
+type SlotOccupancyDoc struct {
+	Slot   int         `json:"slot" binding:"required" minimum:"0" maximum:"7"`
+	Offers []ParentDoc `json:"offers" binding:"required"`
+}
+
+// SlotsResponseDoc documents GET /api/slots's response: exactly eight
+// entries, ordered slot 0 through 7.
+type SlotsResponseDoc struct {
+	Slots []SlotOccupancyDoc `json:"slots" binding:"required,min=8,max=8"`
 }
 
 // OfferObservationBatchRequestDoc documents POST /api/offer-observations's

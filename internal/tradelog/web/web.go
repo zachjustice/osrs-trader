@@ -607,6 +607,7 @@ func (s *Server) routes() {
 	// Config.UserID -- see offers_api.go's ownedJournal.
 	s.registerPluginScope("POST /api/offers", journal.PluginScopeOffersWrite, s.handlePushOffers)
 	s.registerPluginScope("POST /api/offer-observations", journal.PluginScopeOffersWrite, s.handleOfferObservations)
+	s.registerPluginScope("GET /api/slots", journal.PluginScopeTradesRead, s.handleGetSlots)
 
 	// Swagger is operational administration data, not a public API catalog.
 	// The UI entry points use page navigation semantics, while doc.json is a

@@ -123,11 +123,30 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 		t.Errorf("observation batch maxItems = %v, want 5000", max)
 	}
 	observationProperties := definitions["web.OfferObservationDoc"].(map[string]any)["properties"].(map[string]any)
-	if kinds := observationProperties["kind"].(map[string]any)["enum"]; !jsonEqual(kinds, []string{"posted", "fill_change", "snapshot", "terminal"}) {
+	if kinds := observationProperties["kind"].(map[string]any)["enum"]; !jsonEqual(kinds, []string{"posted", "fill_change", "snapshot", "terminal", "departed"}) {
 		t.Errorf("observation kinds = %v", kinds)
 	}
 	if spent := observationProperties["spent"].(map[string]any); spent["x-nullable"] != true {
 		t.Errorf("observation spent = %v, want nullable", spent)
+	}
+	// Issue #122: the optional cumulative field of a departure, and the slot
+	// read's exact eight-entry shape.
+	if qty := observationProperties["qty_filled"].(map[string]any); qty["x-nullable"] != true {
+		t.Errorf("observation qty_filled = %v, want optional (departed omits it)", qty)
+	}
+	observationRequired, _ := definitions["web.OfferObservationDoc"].(map[string]any)["required"].([]any)
+	for _, r := range observationRequired {
+		if r == "qty_filled" {
+			t.Error("qty_filled must not be required: a departed Observation may omit it")
+		}
+	}
+	slotsPath, ok := paths["/api/slots"].(map[string]any)
+	if !ok || slotsPath["get"] == nil {
+		t.Fatal("swagger paths are missing GET /api/slots")
+	}
+	slotsProperties := definitions["web.SlotsResponseDoc"].(map[string]any)["properties"].(map[string]any)["slots"].(map[string]any)
+	if slotsProperties["minItems"] != float64(8) || slotsProperties["maxItems"] != float64(8) {
+		t.Errorf("slots response = %v, want exactly eight entries", slotsProperties)
 	}
 	unresolvedReason := definitions["web.UnresolvedObservationDoc"].(map[string]any)["properties"].(map[string]any)["reason"].(map[string]any)
 	if !jsonEqual(unresolvedReason["enum"], []string{"identity_mismatch", "inconsistent_progress"}) {

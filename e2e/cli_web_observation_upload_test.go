@@ -178,7 +178,7 @@ func TestWebObservationBatchMixedResultsAndLostResponseRetry(t *testing.T) {
 
 	body := e2eObservationBatch("outbox-1", []map[string]any{e2eParent("p1", "BUYING", 0, map[string]any{"slot": 3})},
 		e2eObservation("ok-0", "p1", 0, 100, 0, "BUYING", "posted"),
-		e2eObservation("bad-kind", "p1", 1, 110, 0, "BUYING", "departed"),
+		e2eObservation("bad-kind", "p1", 1, 110, 0, "BUYING", "collected"),
 		e2eObservation("contradicts", "done", 0, 120, 30, "BOUGHT", "terminal"),
 		e2eObservation("orphan", "nowhere", 0, 130, 1, "BUYING", "fill_change"),
 		e2eObservation("ok-1", "p1", 1, 140, 50, "BUYING", "fill_change", map[string]any{"spent": 7250}),

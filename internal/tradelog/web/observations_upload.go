@@ -40,9 +40,10 @@ const (
 	maxEventIDBytes = 128
 )
 
-// Observation kinds this step accepts. `departed` is issue #122's.
+// Observation kinds. `departed` (issue #122) records that the Offer left its
+// slot: it may omit qty_filled, takes any known state, and is never progress.
 var validObservationKinds = map[string]bool{
-	"posted": true, "fill_change": true, "snapshot": true, "terminal": true,
+	"posted": true, "fill_change": true, "snapshot": true, "terminal": true, "departed": true,
 }
 
 // observationBatchRequest is the closed four-member envelope. The arrays stay
@@ -98,7 +99,7 @@ func (o *observationDTO) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if !validObservationKinds[r.Kind] {
-		return errors.New("kind must be posted, fill_change, snapshot or terminal")
+		return errors.New("kind must be posted, fill_change, snapshot, terminal or departed")
 	}
 	if r.State, err = requiredString(state, "state"); err != nil {
 		return err
@@ -119,7 +120,9 @@ func (o *observationDTO) UnmarshalJSON(data []byte) error {
 	if r.ObservedAtMs, err = requiredInt(observed, "observed_at_ms"); err != nil {
 		return err
 	}
-	if r.QtyFilled, err = requiredInt(filled, "qty_filled"); err != nil {
+	if r.Kind == "departed" && (len(filled) == 0 || isJSONNull(filled)) {
+		r.QtyFilledAbsent = true
+	} else if r.QtyFilled, err = requiredInt(filled, "qty_filled"); err != nil {
 		return err
 	}
 	if r.Spent, err = nullableInt(spent, "spent", false); err != nil {
