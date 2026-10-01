@@ -1,6 +1,9 @@
 package journal
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestOfferRepositoriesBindTheirAccount pins both parts of the repository
 // construction contract: each accessor returns a fresh value, and every query
@@ -438,6 +441,20 @@ func TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations(t *testing.
 		}
 		if len(result.RejectedEvents) != 0 || len(result.AcknowledgedEventIDs) != 1 {
 			t.Fatalf("UpsertObservationBatch = %+v, want next acknowledged against resolved history only", result)
+		}
+
+		// Seq 1 is held by the unresolved row; a null-device unique index
+		// still covers it, so it must be rejected, not fail the batch.
+		clash := ObservationRecord{EventID: "clash", OfferUUID: "buy-a", OfferSeq: 1, ObservedAtMs: 1500,
+			QtyFilled: 3, State: "BUYING", Kind: "fill_change"}
+		result, err = repository.UpsertObservationBatch(nil, []ObservationRecord{clash}, 5000)
+		if err != nil {
+			t.Fatalf("UpsertObservationBatch at unresolved seq: %v", err)
+		}
+		if len(result.AcknowledgedEventIDs) != 0 || len(result.RejectedEvents) != 1 ||
+			result.RejectedEvents[0].EventID != "clash" ||
+			!strings.Contains(result.RejectedEvents[0].Reason, `already belongs to event_id "unresolved"`) {
+			t.Fatalf("UpsertObservationBatch = %+v, want clash rejected as belonging to the unresolved event", result)
 		}
 	})
 }

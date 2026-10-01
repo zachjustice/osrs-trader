@@ -234,6 +234,7 @@ type observationPoint struct {
 	observedAt int64
 	qtyFilled  int64
 	eventID    string
+	unresolved bool
 }
 
 type observationDisposition struct {
@@ -346,27 +347,42 @@ func (s *Offers) UpsertObservationBatch(
 				}
 				continue
 			}
-			if pos > 0 && observation.QtyFilled < history[pos-1].qtyFilled {
+			// Unresolved rows keep their seq reserved above but are not
+			// progress evidence: judge against the nearest resolved points.
+			prev, next := -1, -1
+			for i := pos - 1; i >= 0; i-- {
+				if !history[i].unresolved {
+					prev = i
+					break
+				}
+			}
+			for i := pos; i < len(history); i++ {
+				if !history[i].unresolved {
+					next = i
+					break
+				}
+			}
+			if prev >= 0 && observation.QtyFilled < history[prev].qtyFilled {
 				dispositions[observation.EventID] = observationDisposition{
-					reason: fmt.Sprintf("qty_filled decreases below %d at offer_seq %d", history[pos-1].qtyFilled, history[pos-1].seq),
+					reason: fmt.Sprintf("qty_filled decreases below %d at offer_seq %d", history[prev].qtyFilled, history[prev].seq),
 				}
 				continue
 			}
-			if pos < len(history) && observation.QtyFilled > history[pos].qtyFilled {
+			if next >= 0 && observation.QtyFilled > history[next].qtyFilled {
 				dispositions[observation.EventID] = observationDisposition{
-					reason: fmt.Sprintf("qty_filled exceeds later value %d at offer_seq %d", history[pos].qtyFilled, history[pos].seq),
+					reason: fmt.Sprintf("qty_filled exceeds later value %d at offer_seq %d", history[next].qtyFilled, history[next].seq),
 				}
 				continue
 			}
-			if pos > 0 && observation.ObservedAtMs < history[pos-1].observedAt {
+			if prev >= 0 && observation.ObservedAtMs < history[prev].observedAt {
 				dispositions[observation.EventID] = observationDisposition{
-					reason: fmt.Sprintf("observed_at_ms moves backward from %d at offer_seq %d", history[pos-1].observedAt, history[pos-1].seq),
+					reason: fmt.Sprintf("observed_at_ms moves backward from %d at offer_seq %d", history[prev].observedAt, history[prev].seq),
 				}
 				continue
 			}
-			if pos < len(history) && observation.ObservedAtMs > history[pos].observedAt {
+			if next >= 0 && observation.ObservedAtMs > history[next].observedAt {
 				dispositions[observation.EventID] = observationDisposition{
-					reason: fmt.Sprintf("observed_at_ms exceeds later value %d at offer_seq %d", history[pos].observedAt, history[pos].seq),
+					reason: fmt.Sprintf("observed_at_ms exceeds later value %d at offer_seq %d", history[next].observedAt, history[next].seq),
 				}
 				continue
 			}
@@ -450,8 +466,8 @@ func validateObservationShape(observation ObservationRecord) string {
 }
 
 func observationHistoryTx(tx *sql.Tx, owner, offerUUID string) ([]observationPoint, error) {
-	rows, err := tx.Query(`SELECT offer_seq, observed_at_ms, qty_filled, event_id
-		FROM ge_offer_observations WHERE user_id=? AND offer_uuid=? AND unresolved_reason IS NULL
+	rows, err := tx.Query(`SELECT offer_seq, observed_at_ms, qty_filled, event_id, unresolved_reason IS NOT NULL
+		FROM ge_offer_observations WHERE user_id=? AND offer_uuid=?
 		ORDER BY offer_seq`, owner, offerUUID)
 	if err != nil {
 		return nil, fmt.Errorf("offers: load observation history offer_uuid=%s: %w", offerUUID, err)
@@ -460,7 +476,7 @@ func observationHistoryTx(tx *sql.Tx, owner, offerUUID string) ([]observationPoi
 	var history []observationPoint
 	for rows.Next() {
 		var point observationPoint
-		if err := rows.Scan(&point.seq, &point.observedAt, &point.qtyFilled, &point.eventID); err != nil {
+		if err := rows.Scan(&point.seq, &point.observedAt, &point.qtyFilled, &point.eventID, &point.unresolved); err != nil {
 			return nil, fmt.Errorf("offers: scan observation history offer_uuid=%s: %w", offerUUID, err)
 		}
 		history = append(history, point)
