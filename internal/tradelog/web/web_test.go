@@ -479,8 +479,9 @@ func TestPushAndGetOffers(t *testing.T) {
 	}
 }
 
-// TestOfferObservationBatchAPI pins the durable-outbox contract over the HTTP
-// boundary: normalized parents and several offers share one transaction, only
+// TestOfferObservationBatchAPI pins the loopback adapter's shipped
+// durable-outbox contract (handleLegacyOfferObservations, reached through the
+// raw Handler with no Plugin Principal) over the HTTP boundary: normalized parents and several offers share one transaction, only
 // committed/already-present IDs are acknowledged, malformed events are named,
 // and retrying a response-lost batch neither duplicates nor rewrites history.
 func TestOfferObservationBatchAPI(t *testing.T) {

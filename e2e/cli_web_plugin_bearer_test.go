@@ -152,10 +152,7 @@ func pushOfferObservationsAsPlugin(t *testing.T, proc *harness.WebProcess, token
 	payload := map[string]any{
 		"batch_id":   batchID,
 		"sent_at_ms": int64(1_000_000),
-		"offers": []map[string]any{{
-			"uuid": offerUUID, "item_id": 561, "item_name": "Nature rune", "is_buy": true,
-			"price": 145, "qty_filled": 0, "qty_total": 100, "state": "BUYING",
-		}},
+		"offers":     []map[string]any{e2eParent(offerUUID, "BUYING", 0)},
 		"observations": []map[string]any{{
 			"event_id": eventID, "offer_uuid": offerUUID, "offer_seq": 0, "observed_at_ms": int64(1_000_000),
 			"qty_filled": 0, "state": "BUYING", "kind": "posted",

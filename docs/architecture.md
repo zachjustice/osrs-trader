@@ -416,7 +416,15 @@ Linked device before writing, applies the monotonic merge rules of
 api.md step 06 (origin is kept from the Offer's first establishment and not
 compared, so an imported Offer re-uploaded as posted still merges), and reports
 contradicting Parents as unresolved without changing the Offer; the shipped `[{id,name,offer}]` body is accepted only by
-the loopback adapter. Both upload routes charge one shared per-device and
+the loopback adapter. `POST /api/offer-observations` stores a batch through
+`journal.Offers.MergeObservationBatch` (`offer_observations.go`) in the same
+kind of rechecked immediate transaction: Parents merge as above, each new
+Observation is inserted once (event ID per Account, sequence per Account,
+Linked device, and Offer; an identical retry is answered from the stored row,
+a changed one rejected) as trusted or unresolved evidence, and trusted ones
+advance their Offer through the same merge. The per-event results are
+returned only after commit, so an acknowledged event is always durable; the
+shipped batch shape is again loopback-only. Both upload routes charge one shared per-device and
 per-Account budget (`limits.go`); `GET /api/me` moved to a
 new `PolicyBrowserOrPlugin` -- exactly one of a Browser cookie or a bearer
 token, since `checkCredentialConflict` already refuses a request presenting

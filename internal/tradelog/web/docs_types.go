@@ -122,10 +122,10 @@ type PushOffersResultDoc struct {
 // Every field is required; slot, completed_at_ms and posted_at_ms are
 // present but nullable, and spent may be omitted.
 type ParentDoc struct {
-	UUID          string `json:"uuid"`
+	UUID          string `json:"uuid" minLength:"1" maxLength:"128"`
 	Origin        string `json:"origin" enums:"posted,adopted,imported"`
 	ItemID        int64  `json:"item_id"`
-	ItemName      string `json:"item_name"`
+	ItemName      string `json:"item_name" minLength:"1" maxLength:"256"`
 	IsBuy         bool   `json:"is_buy"`
 	Price         int64  `json:"price"`
 	QtyFilled     int64  `json:"qty_filled"`
@@ -142,57 +142,55 @@ type OfferUploadRequestDoc struct {
 	Offers []ParentDoc `json:"offers"`
 }
 
-// OfferObservationParentDoc documents one normalized current ge_offers row in
-// POST /api/offer-observations. imported_at is intentionally absent because the
-// server owns that timestamp.
-type OfferObservationParentDoc struct {
-	UUID          string `json:"uuid" binding:"required"`
-	ItemID        int64  `json:"item_id" binding:"required"`
-	ItemName      string `json:"item_name" binding:"required"`
-	IsBuy         bool   `json:"is_buy" binding:"required"`
-	Price         int64  `json:"price" binding:"required"`
-	QtyFilled     int64  `json:"qty_filled" binding:"required"`
-	QtyTotal      int64  `json:"qty_total" binding:"required"`
-	Slot          *int64 `json:"slot"`
-	State         string `json:"state" binding:"required"`
-	CompletedAtMs *int64 `json:"completed_at_ms"`
-	PostedAtMs    *int64 `json:"posted_at_ms"`
-	Spent         *int64 `json:"spent"`
-}
-
-// OfferObservationDoc documents one append-only cumulative observation.
+// OfferObservationDoc documents one immutable, cumulative Offer Observation
+// in POST /api/offer-observations. qty_filled and spent are cumulative totals,
+// never deltas. kind posted and fill_change require an open state, terminal a
+// terminal one; the state must match the Parent's side. offer_seq is
+// device-local: unique per (Account, Linked device, Offer). observed_at_ms is
+// the client's own clock, preserved exactly.
 type OfferObservationDoc struct {
-	EventID      string `json:"event_id" binding:"required"`
-	OfferUUID    string `json:"offer_uuid" binding:"required"`
-	OfferSeq     int64  `json:"offer_seq" binding:"required"`
-	ObservedAtMs int64  `json:"observed_at_ms" binding:"required"`
-	QtyFilled    int64  `json:"qty_filled" binding:"required"`
-	Spent        *int64 `json:"spent"`
-	State        string `json:"state" binding:"required"`
+	EventID      string `json:"event_id" binding:"required" minLength:"1" maxLength:"128"`
+	OfferUUID    string `json:"offer_uuid" binding:"required" minLength:"1" maxLength:"128"`
+	OfferSeq     int64  `json:"offer_seq" binding:"required" minimum:"0" maximum:"9007199254740991"`
+	ObservedAtMs int64  `json:"observed_at_ms" binding:"required" minimum:"0" maximum:"9007199254740991"`
+	QtyFilled    int64  `json:"qty_filled" binding:"required" minimum:"0" maximum:"9007199254740991"`
+	Spent        *int64 `json:"spent,omitempty" extensions:"x-nullable" minimum:"0" maximum:"9007199254740991"`
+	State        string `json:"state" binding:"required" enums:"BUYING,SELLING,BOUGHT,SOLD,CANCELLED_BUY,CANCELLED_SELL"`
 	Kind         string `json:"kind" binding:"required" enums:"posted,fill_change,snapshot,terminal"`
 }
 
-// OfferObservationBatchRequestDoc documents POST
-// /api/offer-observations's normalized cross-offer request.
+// OfferObservationBatchRequestDoc documents POST /api/offer-observations's
+// request: every member is required, nothing else is accepted, and the
+// envelope carries at most 1,000 Parents, 5,000 Observations and 1 MiB.
 type OfferObservationBatchRequestDoc struct {
-	BatchID      string                      `json:"batch_id" binding:"required"`
-	SentAtMs     int64                       `json:"sent_at_ms" binding:"required"`
-	Offers       []OfferObservationParentDoc `json:"offers" binding:"required"`
-	Observations []OfferObservationDoc       `json:"observations" binding:"required"`
+	BatchID      string                `json:"batch_id" binding:"required" minLength:"1" maxLength:"128"`
+	SentAtMs     int64                 `json:"sent_at_ms" binding:"required" minimum:"0" maximum:"9007199254740991"`
+	Offers       []ParentDoc           `json:"offers" binding:"required,max=1000"`
+	Observations []OfferObservationDoc `json:"observations" binding:"required,max=5000"`
 }
 
-// RejectedObservationDoc names one permanently malformed event and why the
-// server did not durably acknowledge it.
+// UnresolvedObservationDoc names one retained but untrusted event: it is also
+// in acknowledged_event_ids, and is excluded from derived results.
+type UnresolvedObservationDoc struct {
+	EventID string `json:"event_id" binding:"required"`
+	Reason  string `json:"reason" binding:"required" enums:"identity_mismatch,inconsistent_progress"`
+}
+
+// RejectedObservationDoc names one permanently refused event and why: it was
+// not stored and must not be retried. event_id is "" when the malformed
+// Observation carried none.
 type RejectedObservationDoc struct {
-	EventID string `json:"event_id"`
-	Reason  string `json:"reason"`
+	EventID string `json:"event_id" binding:"required"`
+	Reason  string `json:"reason" binding:"required"`
 }
 
-// OfferObservationBatchResponseDoc is the durable-outbox acknowledgement.
+// OfferObservationBatchResponseDoc is the durable acknowledgement, returned
+// only after commit, in input order and one result per event_id.
 type OfferObservationBatchResponseDoc struct {
-	BatchID              string                   `json:"batch_id"`
-	AcknowledgedEventIDs []string                 `json:"acknowledged_event_ids"`
-	RejectedEvents       []RejectedObservationDoc `json:"rejected_events"`
+	BatchID              string                     `json:"batch_id" binding:"required"`
+	AcknowledgedEventIDs []string                   `json:"acknowledged_event_ids" binding:"required"`
+	UnresolvedEvents     []UnresolvedObservationDoc `json:"unresolved_events" binding:"required"`
+	RejectedEvents       []RejectedObservationDoc   `json:"rejected_events" binding:"required"`
 }
 
 // DecisionRequestDoc documents POST /api/decisions's request body.

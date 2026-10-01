@@ -109,10 +109,32 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 		t.Fatal("swagger definitions are missing OfferObservationBatchResponseDoc")
 	}
 	responseProperties := responseSchema["properties"].(map[string]any)
-	for _, property := range []string{"batch_id", "acknowledged_event_ids", "rejected_events"} {
+	for _, property := range []string{"batch_id", "acknowledged_event_ids", "unresolved_events", "rejected_events"} {
 		if _, ok := responseProperties[property]; !ok {
 			t.Errorf("OfferObservationBatchResponseDoc is missing %s", property)
 		}
+	}
+	// Issue #121: the batch carries normalized Parents, Observations name
+	// exactly the kinds this step accepts, and unresolved reasons are typed.
+	if ref := requestProperties["offers"].(map[string]any)["items"].(map[string]any)["$ref"]; ref != "#/definitions/web.ParentDoc" {
+		t.Errorf("observation batch offers = %v, want the normalized ParentDoc", ref)
+	}
+	if max := requestProperties["observations"].(map[string]any)["maxItems"]; max != float64(5000) {
+		t.Errorf("observation batch maxItems = %v, want 5000", max)
+	}
+	observationProperties := definitions["web.OfferObservationDoc"].(map[string]any)["properties"].(map[string]any)
+	if kinds := observationProperties["kind"].(map[string]any)["enum"]; !jsonEqual(kinds, []string{"posted", "fill_change", "snapshot", "terminal"}) {
+		t.Errorf("observation kinds = %v", kinds)
+	}
+	if spent := observationProperties["spent"].(map[string]any); spent["x-nullable"] != true {
+		t.Errorf("observation spent = %v, want nullable", spent)
+	}
+	unresolvedReason := definitions["web.UnresolvedObservationDoc"].(map[string]any)["properties"].(map[string]any)["reason"].(map[string]any)
+	if !jsonEqual(unresolvedReason["enum"], []string{"identity_mismatch", "inconsistent_progress"}) {
+		t.Errorf("unresolved reasons = %v", unresolvedReason["enum"])
+	}
+	if _, stale := definitions["web.OfferObservationParentDoc"]; stale {
+		t.Error("the abbreviated observation Parent schema is still documented")
 	}
 	sessionsPath, ok := paths["/api/sessions"].(map[string]any)
 	if !ok || sessionsPath["get"] == nil {
