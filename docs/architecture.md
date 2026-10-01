@@ -41,7 +41,7 @@ for domain terms.
 - `internal/journal` owns the durable `data/journal.db` run and suggestion
   record and is the only way to reach a personal row, via `Journal.ForUser`
   (Account-scoped), or its deliberately unscoped `Journal.Accounts`,
-  `Journal.Sessions`, `Journal.AccountActions`, `Journal.DeviceAuthorizations`,
+  `Journal.Sessions`, `Journal.AccountActions`,
   `Journal.PluginAuthorizations`, and `Journal.PluginCredentials`
   identity/credential repositories.
 - `internal/dbboundary` is the reflection guard behind the rule that a
@@ -82,7 +82,7 @@ account and has no default, first-account, or global fallback, and exposes no
 connection pool of its own; no method on it takes an owner argument, so there
 is no unscoped query to write.
 
-Six aggregates have no owner to bind a repository to in advance, and are
+Five aggregates have no owner to bind a repository to in advance, and are
 reached through unscoped repositories rather than through a raw pool. The
 identity tables are the first -- an account list must be readable before an
 operator can name an owner, and the bootstrap write creates the very row a
@@ -90,13 +90,11 @@ scoped handle would need (`Journal.Accounts`). `browser_sessions` and
 `account_actions` are the other two, for one shared reason: the owner is
 exactly what a caller is trying to establish by presenting a credential, so
 there is none to scope by until the presented token names one
-(`Journal.Sessions`, `Journal.AccountActions`). Device-authorizations begin
-without an owner until Browser approval resolves the Account and linked device
-(`Journal.DeviceAuthorizations`). PKCE authorization requests also begin
-without an owner until approval uses the authenticated Browser Principal
-(`Journal.PluginAuthorizations`). Plugin credentials are the presented bearer
+(`Journal.Sessions`, `Journal.AccountActions`). PKCE authorization requests
+begin without an owner until approval uses the authenticated Browser Principal
+and resolves the Account and Linked device (`Journal.PluginAuthorizations`). Plugin credentials are the presented bearer
 that resolves their Account (`Journal.PluginCredentials`).
-All six repositories own personal-table SQL all the same, so their tables are
+All five repositories own personal-table SQL all the same, so their tables are
 named in `internal/journal`'s consumer guard, which fails the moment any
 package outside it composes SQL against one.
 

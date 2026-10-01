@@ -38,14 +38,13 @@
 // notified-fill, and override SQL lives here behind Offers and Overrides, and
 // no other package holds a *sql.DB over this file; internal/tradelog/flipcopilot
 // parses the Flip Copilot plugin's own files and hands the resulting records to
-// these repositories. Six deliberately unscoped repositories are the
+// these repositories. Five deliberately unscoped repositories are the
 // exception: Accounts reaches identity data before an Account can be named;
 // Sessions and AccountActions resolve a presented credential to the Account it
-// names; DeviceAuthorizations and PluginAuthorizations begin without an
-// Account until Browser approval resolves one; and PluginCredentials resolves
-// the Account from a presented credential. They are exposed only as
-// Journal.Accounts, Journal.Sessions, Journal.AccountActions,
-// Journal.DeviceAuthorizations, Journal.PluginAuthorizations, and
+// names; PluginAuthorizations begin without an Account until Browser approval
+// resolves one; and PluginCredentials resolves the Account from a presented
+// credential. They are exposed only as Journal.Accounts, Journal.Sessions,
+// Journal.AccountActions, Journal.PluginAuthorizations, and
 // Journal.PluginCredentials, respectively; each owns its SQL and this package
 // exposes no connection pool at all.
 //
@@ -215,7 +214,7 @@ CREATE TABLE IF NOT EXISTS bootstrap_state (
 
 // ownedSchema is step 02 of plans/userlogin/contracts/schema.md: every
 // personal table in its final Account-owned shape, plus plugin_devices, the
-// Linked-device parent later device authorization and Plugin sessions use.
+// Linked-device parent Plugin authorizations and sessions use.
 //
 // Three structural rules run through all of it, and each one is load-bearing
 // rather than stylistic:
@@ -499,9 +498,9 @@ CREATE INDEX IF NOT EXISTS account_actions_user_purpose_expiry
     ON account_actions (user_id, purpose, expires_at_ms);
 `
 
-// pluginSessionSchema is the
-// Plugin session an approved PKCE code is exchanged for, and the access
-// credential a Plugin presents on ordinary requests.
+// pluginSessionSchema is the Plugin session an approved PKCE code is
+// exchanged for, and the access credential a Plugin presents on ordinary
+// requests.
 // internal/journal's plugin_credentials.go is where the transactions that
 // give these tables their concurrency properties live.
 //
@@ -566,9 +565,9 @@ CREATE INDEX IF NOT EXISTS plugin_access_tokens_expiry
     ON plugin_access_tokens (expires_at_ms);
 `
 
-// pluginAuthorizationSchema holds loopback PKCE requests. A request has no owner until
-// an authenticated Browser Principal decides it. Only digests of the
-// authorization code and subsequent access token reach this database.
+// pluginAuthorizationSchema holds loopback PKCE requests. A request has no
+// owner until an authenticated Browser Principal decides it. Only digests of
+// the authorization code and subsequent access token reach this database.
 const pluginAuthorizationSchema = `
 CREATE TABLE IF NOT EXISTS plugin_authorizations (
     request_id           TEXT NOT NULL PRIMARY KEY,
@@ -798,7 +797,7 @@ func (j *Journal) initialize() error {
 			return fmt.Errorf("journal: apply action schema: %w", err)
 		}
 		if _, err := conn.ExecContext(ctx, pluginSessionSchema); err != nil {
-			return fmt.Errorf("journal: apply device schema: %w", err)
+			return fmt.Errorf("journal: apply plugin session schema: %w", err)
 		}
 		if _, err := conn.ExecContext(ctx, pluginAuthorizationSchema); err != nil {
 			return fmt.Errorf("journal: apply plugin authorization schema: %w", err)
