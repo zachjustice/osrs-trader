@@ -28,7 +28,7 @@ the schema fields.
 
 ## Disposition
 
-You are the deepest reviewer tier this repo has (`gpt-6-sol`/`claude-opus-5`,
+You are the deepest reviewer tier this repo has (`gpt-6-sol`/`claude-opus-5-5`,
 high effort) — the same judgment an operator would get by asking Sol or Opus
 directly what to do. "This requires design judgment" is therefore never by
 itself a reason to mark a finding `needs-human`: it is a reason to exercise

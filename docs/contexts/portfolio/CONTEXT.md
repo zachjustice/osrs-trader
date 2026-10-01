@@ -21,9 +21,16 @@ game session.
 _Avoid_: account, wallet
 
 **Offer**:
-One identified Grand Exchange buy or sell order. An Offer has a current state
-derived from its observations; it is not a suggested Quote.
+One identified Grand Exchange buy or sell order. Its fill only grows, it ends
+at most once, and once it leaves its slot it never returns. It is not a
+suggested Quote.
 _Avoid_: quote, trade
+
+**Offer origin**:
+How a linked device first saw an Offer: posted (watched it being placed),
+adopted (found it already in a slot at login), or imported (from an Offer
+History File).
+_Avoid_: source, provenance
 
 **Offer Observation**:
 An immutable observation of an Offer's cumulative state at a client-observed
@@ -31,14 +38,32 @@ time. It is evidence, not an incremental fill and not the Offer's current state.
 _Avoid_: fill event, offer state
 
 **Current offer state**:
-The latest authoritative state of an Offer for operating the Portfolio. It is a
-projection of evidence and may differ from late historical evidence.
-_Avoid_: offer history, observation
+The merge of all trusted evidence for an Offer, from any linked device in any
+order. Late evidence can advance it but never move it backward.
+_Avoid_: latest state, offer history, observation
+
+**Departure**:
+The permanent fact that an Offer has left its slot. It says nothing about how
+the Offer ended.
+_Avoid_: collection, completion, removal
 
 **Slot occupancy**:
-The Offer currently occupying a physical Grand Exchange slot, if any. It is
-independent of whether that Offer has a known terminal outcome.
+The Offers believed to occupy a physical Grand Exchange slot: those placed or
+found there with no Departure. It is independent of whether an Offer has a
+known terminal outcome.
 _Avoid_: offer history, slot state
+
+**Duplicate Offer**:
+An Offer shown to be the same physical order as another, because one device
+adopted what another posted. It keeps its evidence but is excluded from
+occupancy and derived results; the Offer established first counts.
+_Avoid_: alias, merged offer
+
+**Unresolved evidence**:
+An Offer Observation retained but not trusted, because it contradicts its
+Offer's established identity or outcome, or cannot be paired with one Offer.
+It is excluded from derived results.
+_Avoid_: invalid event, discarded observation
 
 **Flip**:
 A realized trading outcome made by matching acquired buy units to later sold
@@ -55,24 +80,9 @@ The most recent price the operator was observed to pay for one unit of an
 item.
 _Avoid_: suggested buy price, market buy price
 
-## Operator feedback and capture
+## Operator feedback
 
 **Decision**:
 The operator's recorded acceptance or skip of a Suggestion, including the
 values shown when that choice was made.
 _Avoid_: recommendation, action
-
-**Capture**:
-The authority for one linked device to update a Portfolio's current Offers and
-Slot occupancy.
-_Avoid_: ownership, lock
-
-**Capture epoch**:
-One continuous version of Capture by a linked device. Evidence from an older
-epoch remains historical evidence but cannot update current state.
-_Avoid_: session, generation
-
-**Unresolved evidence**:
-An Offer Observation retained without a trustworthy association to an Offer.
-It is excluded from derived trade totals until its identity is known.
-_Avoid_: invalid event, discarded observation

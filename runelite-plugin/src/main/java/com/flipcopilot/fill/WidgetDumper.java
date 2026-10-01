@@ -63,8 +63,8 @@ public class WidgetDumper
 		{
 			return;
 		}
-		log.warn("[DUMP] {} id={} type={} hidden={} self_hidden={} text='{}' name='{}' sprite={} bounds={},{} {}x{}",
-			path, w.getId(), w.getType(), hidden, w.isSelfHidden(), text, name, w.getSpriteId(),
+		log.warn("[DUMP] {} id={} type={} hidden={} self_hidden={} keyListener={} text='{}' name='{}' sprite={} bounds={},{} {}x{}",
+			path, w.getId(), w.getType(), hidden, w.isSelfHidden(), w.getOnKeyListener() != null, text, name, w.getSpriteId(),
 			w.getCanvasLocation() != null ? w.getCanvasLocation().getX() : -1,
 			w.getCanvasLocation() != null ? w.getCanvasLocation().getY() : -1,
 			w.getWidth(), w.getHeight());

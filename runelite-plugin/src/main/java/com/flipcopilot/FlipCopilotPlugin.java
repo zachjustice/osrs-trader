@@ -7,6 +7,7 @@ import com.flipcopilot.api.LiveShortlist;
 import com.flipcopilot.api.ShortlistItem;
 import com.flipcopilot.api.TaxConfig;
 import com.flipcopilot.api.TaxConfigCache;
+import com.flipcopilot.fill.ChatInput;
 import com.flipcopilot.fill.GeOfferConfirmer;
 import com.flipcopilot.fill.GeOfferTypeClicker;
 import com.flipcopilot.fill.GeSearchSuggestion;
@@ -44,6 +45,7 @@ import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.InventoryID;
 import net.runelite.api.ItemContainer;
+import net.runelite.api.events.ClientTick;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.GrandExchangeOfferChanged;
@@ -250,6 +252,11 @@ public class FlipCopilotPlugin extends Plugin
 	// picker) and read wherever a redraw starts; sessionStartMs is written
 	// on the client thread at login. volatile on all three for the same
 	// reason as currentItems below: several threads, one writer each.
+	// Written on the client thread each ClientTick, read on the EDT by
+	// keyPressed -- Widget reads assert the client thread, so keyPressed must
+	// never touch the widget itself (an AssertionError there escapes
+	// KeyManager and silences every later key listener, other plugins' too).
+	private volatile boolean typingInChat;
 	private volatile StatsLedger statsLedger = StatsLedger.empty();
 	private volatile StatsWindow statsWindow = StatsWindow.SESSION;
 
@@ -392,7 +399,7 @@ public class FlipCopilotPlugin extends Plugin
 				// keypress, is still safe.
 				geSearchSuggestion.selectPrevious();
 			}
-			if (isNonNumericPromptOpen())
+			if (isNonNumericPromptOpen() || isTypingInChat())
 			{
 				// Some other in-game text box (e.g. the Item Search
 				// screen) currently has keyboard focus -- none of our
@@ -472,6 +479,25 @@ public class FlipCopilotPlugin extends Plugin
 		int chatboxState = client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX);
 		return chatboxState != 0 && chatboxState != VARC_CHATBOX_STATE_NUMERIC_PROMPT
 			&& chatboxState != VARC_CHATBOX_STATE_PRICE_PROMPT;
+	}
+
+	/**
+	 * True while a public/clan/private chat line already holds typed text
+	 * (sampled each ClientTick -- see typingInChat). Varc 5 is 0 for that, so
+	 * isNonNumericPromptOpen() cannot see it. Only set when no prompt is open,
+	 * so the Price/Quantity Prompts (which fillHotkey targets) are never
+	 * affected. See ChatInput for why the first
+	 * keystroke of a line still gets through.
+	 */
+	private boolean isTypingInChat()
+	{
+		return typingInChat;
+	}
+
+	@Subscribe
+	public void onClientTick(ClientTick event)
+	{
+		typingInChat = client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX) == 0 && ChatInput.hasTypedText(client);
 	}
 
 	@Provides

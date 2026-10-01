@@ -19,18 +19,14 @@ for domain terms.
   hashing, the chosen-password policy every endpoint that stores a credential
   shares (`ValidatePassword`, `MinPasswordChars`/`MaxPasswordChars`), the
   database-independent `ActionPurpose` and `ActionToken` primitives for
-  single-use Account credentials, and -- from schema.md step 05 -- the
-  device-authorization and Plugin credential vocabulary (`DeviceCode`,
-  `UserCode`, `PluginRefreshToken`, `PluginAccessToken`), with no database
-  handle of its own. Those step-05 types set the secret/digest boundary the
-  storage layer depends on: the plaintext exists only in the caller that
-  issued it, `internal/journal` stores only what `Hash` returns, and every
-  type refuses to render its plaintext through `String`, `GoString`, and
-  `MarshalText`. The digests are deliberately not one shape -- the three
-  256-bit machine secrets hash plain, because the threat is an offline
-  preimage search against a stolen `journal.db`; `UserCode` is short enough
-  for a human to type and therefore hashes KEYED (HMAC-SHA256), so a stolen
-  database alone cannot enumerate its far smaller space.
+  single-use Account credentials, and the `AuthorizationCode` and
+  `PluginAccessToken` Plugin credentials, with no database handle of its own.
+  Those types set the secret/digest boundary the storage layer depends on:
+  the plaintext exists only in the caller that issued it, `internal/journal`
+  stores only what `Hash` returns, and every type refuses to render its
+  plaintext through `String`, `GoString`, and `MarshalText`. Each is a
+  256-bit machine secret hashed as plain SHA-256, because the threat is an
+  offline preimage search against a stolen `journal.db`.
 - `internal/accounts` owns what an operator supplies to create an account --
   the bootstrap request/result types, display-name normalization, identifier
   generation, and validation errors -- built on `internal/auth`'s primitives,
@@ -45,7 +41,7 @@ for domain terms.
 - `internal/journal` owns the durable `data/journal.db` run and suggestion
   record and is the only way to reach a personal row, via `Journal.ForUser`
   (Account-scoped), or its deliberately unscoped `Journal.Accounts`,
-  `Journal.Sessions`, `Journal.AccountActions`, `Journal.DeviceAuthorizations`,
+  `Journal.Sessions`, `Journal.AccountActions`,
   `Journal.PluginAuthorizations`, and `Journal.PluginCredentials`
   identity/credential repositories.
 - `internal/dbboundary` is the reflection guard behind the rule that a
@@ -64,11 +60,10 @@ be rebuilt by collection. `data/journal.db` is the operator record and must
 not be treated as disposable. It contains runs, suggestions, operator
 decisions, imported offer snapshots, overrides, append-only offer
 observations, linked-device provenance, the account identity, credential,
-security-event, bootstrap-state, device-authorization, PKCE-authorization,
-Plugin-session, Plugin-refresh-token, and Plugin-access-token tables. The
-first PKCE exchange writes a Plugin session and an access-token digest, with
-no refresh credential, plus one allowlisted security event. The v11 device-code and refresh tables remain as
-historical compatibility state. The boundary is the database, not the table or the
+security-event, bootstrap-state, PKCE-authorization, Plugin-session, and
+Plugin-access-token tables. A PKCE exchange writes a Plugin session and an
+access-token digest, with no refresh credential, plus one allowlisted security
+event. The boundary is the database, not the table or the
 aggregate: `internal/store`
 owns every query against `market.db`, `internal/journal` owns every query
 against `journal.db`, and no other package composes SQL against a database it
@@ -87,7 +82,7 @@ account and has no default, first-account, or global fallback, and exposes no
 connection pool of its own; no method on it takes an owner argument, so there
 is no unscoped query to write.
 
-Six aggregates have no owner to bind a repository to in advance, and are
+Five aggregates have no owner to bind a repository to in advance, and are
 reached through unscoped repositories rather than through a raw pool. The
 identity tables are the first -- an account list must be readable before an
 operator can name an owner, and the bootstrap write creates the very row a
@@ -95,13 +90,11 @@ scoped handle would need (`Journal.Accounts`). `browser_sessions` and
 `account_actions` are the other two, for one shared reason: the owner is
 exactly what a caller is trying to establish by presenting a credential, so
 there is none to scope by until the presented token names one
-(`Journal.Sessions`, `Journal.AccountActions`). Device-authorizations begin
-without an owner until Browser approval resolves the Account and linked device
-(`Journal.DeviceAuthorizations`). PKCE authorization requests also begin
-without an owner until approval uses the authenticated Browser Principal
-(`Journal.PluginAuthorizations`). Plugin credentials are the presented bearer
+(`Journal.Sessions`, `Journal.AccountActions`). PKCE authorization requests
+begin without an owner until approval uses the authenticated Browser Principal
+and resolves the Account and Linked device (`Journal.PluginAuthorizations`). Plugin credentials are the presented bearer
 that resolves their Account (`Journal.PluginCredentials`).
-All six repositories own personal-table SQL all the same, so their tables are
+All five repositories own personal-table SQL all the same, so their tables are
 named in `internal/journal`'s consumer guard, which fails the moment any
 package outside it composes SQL against one.
 
@@ -153,26 +146,20 @@ closes in one ordered registry (`credentialFamilyRevokers` in
 redemption already opened, so partial revocation is not representable.
 Lifecycle code never names a family: it wraps the change it authorizes in
 `RevokingEveryCredential`, and the registry fans the revocation out. Browser
-sessions, Plugin refresh lineages, approved device authorizations, and approved
-PKCE codes are registered today. Every unrevoked
-Browser session and Plugin session for that Account is tombstoned, including
-the caller's; its refresh digests are retained and tombstoned with the Plugin
-session so a replay remains detectable through the family lifetime.
+sessions, Plugin sessions, and approved PKCE codes are registered today. Every
+unrevoked Browser session and Plugin session for that Account is tombstoned,
+including the caller's.
 
-The device-authorization family is the one a reader is most likely to think
+The PKCE-authorization family is the one a reader is most likely to think
 redundant, so it is worth stating why it is not. The other two end credentials
-that EXIST; an approved-but-unexchanged grant is a bearer credential holding
-the right to mint a brand new one. Nothing about a password reset disables the
-Account or revokes the linked device, so the liveness test
-`consumeApprovedGrant` shares with refresh rotation still passes, and whoever
-holds that device code could exchange it for a fresh Plugin session after the
-reset -- exactly the access the reset was meant to end. Revocation moves such
-a grant to `denied`, the terminal status this state machine already has for
-"approved once, never consumable now"; `device_authorizations` carries no
-`revoked_at_ms`. Only approved grants are in scope, and the owner predicate is
-what makes that precise rather than a choice: a pending grant has no `user_id`
-at all until Browser approval resolves one, so `WHERE user_id = ?` cannot
-reach it.
+that EXIST; an approved-but-unredeemed code is a bearer credential holding the
+right to mint a brand new one. Nothing about a password reset disables the
+Account or revokes the linked device, so whoever holds that code could
+exchange it for a fresh Plugin session after the reset -- exactly the access
+the reset was meant to end. Revocation moves such a code to `revoked`. Only
+approved codes are in scope, and the owner predicate is what makes that
+precise rather than a choice: a pending request has no `user_id` at all until
+Browser approval resolves one, so `WHERE user_id = ?` cannot reach it.
 Outstanding Account actions are swept in the same transaction, of every
 purpose rather than only the one that initiated the change, and the success
 security event is written there too, so a revoker that fails rolls back the
@@ -368,9 +355,8 @@ refuses a browser cookie, an `Authorization` header (401 `invalid_client`,
 since a public client has no secret and this build supports no client
 authentication), a query string, a JSON body, a repeated parameter, an
 oversized body, and every recognized OAuth parameter it does not honor
-(`client_secret`, `scope`, `device_code`, `refresh_token`, and any device or
-owner id) -- while ignoring genuinely unrecognized parameters, as RFC 6749
-§3.2 requires. It does not poll and issues no refresh credential.
+(`client_secret`, `scope`, and any device or owner id) -- while ignoring genuinely unrecognized parameters, as RFC 6749
+§3.2 requires. It issues no refresh credential.
 `journal.PluginCredentials.ExchangeCode` does the whole exchange in one
 immediate transaction: a conditional UPDATE consumes the code and is
 simultaneously every predicate recheck -- digest, client, complete redirect
@@ -445,8 +431,7 @@ a Plugin session is a revocable access period, while a Linked device
 layered on top of, and revoking one never deletes the other.
 `POST /api/auth/logout` moved to `PolicyBrowserOrPlugin`: a Plugin bearer
 caller ends its OWN session (`journal.PluginCredentials.Revoke`, the same
-method Browser-initiated session deletion below uses) atomically with its
-refresh family, takes no CSRF token at all (`csrfUnlessPlugin` skips
+method Browser-initiated session deletion below uses), takes no CSRF token at all (`csrfUnlessPlugin` skips
 `gorilla/csrf` once `pluginAuthFromContext` shows a bearer, not a cookie,
 authorized the request), and leaves its Linked device and every other
 session untouched; a Browser caller's logout is unchanged. `GET /api/sessions`
@@ -460,7 +445,7 @@ answers the same 404. New Browser-only routes `GET /api/devices` and
 CSRF-protected `DELETE /api/devices/{id}` (`devices_api.go`,
 `internal/journal/plugin_devices.go`) list every owned Linked device --
 revoked ones included, in a deterministic order -- and soft-revoke one,
-cascading to every Plugin session and refresh credential minted for it in
+cascading to every Plugin session minted for it in
 one transaction while retaining the device row as a tombstone, so a later
 re-approval (`PluginAuthorizations.Approve`'s `RequestedDeviceID` path) can
 still restore it. A bearer request that clears `authorizePlugin` also calls

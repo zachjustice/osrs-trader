@@ -88,7 +88,7 @@ case "$joined" in
     else
       printf 'ready-for-agent'
     fi ;;
-  *"issue view 87"*"--json body"*)    printf 'Body.\n\n## Model and effort\n\n**Sonnet 5, high effort.**\n' ;;
+  *"issue view 87"*"--json body"*)    printf 'Body.\n\n## Model and effort\n\n**Sonnet 5.5, high effort.**\n' ;;
   *"issue view 87"*"--json title"*)   printf 'A stub ticket' ;;
   *"issue edit 87"*"--add-assignee"*) ;;
   *"issue edit 87"*"--add-label ready-for-human"*) touch "$STATE/human" ;;

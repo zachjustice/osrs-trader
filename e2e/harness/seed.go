@@ -414,30 +414,6 @@ CREATE TABLE IF NOT EXISTS account_actions (
 CREATE INDEX IF NOT EXISTS account_actions_user_purpose_expiry
     ON account_actions (user_id, purpose, expires_at_ms);
 
-CREATE TABLE IF NOT EXISTS device_authorizations (
-    authorization_id      TEXT NOT NULL PRIMARY KEY,
-    device_code_hash      TEXT NOT NULL UNIQUE,
-    user_code_hash        TEXT NOT NULL UNIQUE,
-    client_id             TEXT NOT NULL,
-    device_name           TEXT NOT NULL,
-    scope                 TEXT NOT NULL,
-    requested_device_id   TEXT,
-    user_id               TEXT REFERENCES users(user_id) ON DELETE CASCADE,
-    device_id             TEXT,
-    status                TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'denied', 'consumed')),
-    created_at_ms         INTEGER NOT NULL CHECK (created_at_ms >= 0),
-    expires_at_ms         INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
-    poll_interval_seconds INTEGER NOT NULL CHECK (poll_interval_seconds > 0),
-    last_polled_at_ms     INTEGER CHECK (last_polled_at_ms IS NULL OR last_polled_at_ms >= 0),
-    consumed_at_ms        INTEGER CHECK (consumed_at_ms IS NULL OR consumed_at_ms >= 0),
-    library_data_json     TEXT NOT NULL CHECK (json_valid(library_data_json)),
-    CHECK ((user_id IS NULL) = (device_id IS NULL)),
-    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
-);
-
-CREATE INDEX IF NOT EXISTS device_authorizations_expiry
-    ON device_authorizations (expires_at_ms);
-
 CREATE TABLE IF NOT EXISTS plugin_sessions (
     session_id      TEXT NOT NULL PRIMARY KEY,
     user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
@@ -455,29 +431,12 @@ CREATE TABLE IF NOT EXISTS plugin_sessions (
 CREATE INDEX IF NOT EXISTS plugin_sessions_user_device
     ON plugin_sessions (user_id, device_id);
 
-CREATE TABLE IF NOT EXISTS plugin_refresh_tokens (
-    token_hash        TEXT NOT NULL PRIMARY KEY,
-    user_id           TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-    session_id        TEXT NOT NULL,
-    parent_token_hash TEXT,
-    created_at_ms     INTEGER NOT NULL CHECK (created_at_ms >= 0),
-    expires_at_ms     INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
-    used_at_ms        INTEGER CHECK (used_at_ms IS NULL OR used_at_ms >= 0),
-    revoked_at_ms     INTEGER CHECK (revoked_at_ms IS NULL OR revoked_at_ms >= 0),
-    library_data_json TEXT NOT NULL CHECK (json_valid(library_data_json)),
-    FOREIGN KEY (user_id, session_id) REFERENCES plugin_sessions (user_id, session_id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS plugin_refresh_tokens_user_session
-    ON plugin_refresh_tokens (user_id, session_id);
-
 CREATE TABLE IF NOT EXISTS plugin_access_tokens (
     token_hash        TEXT NOT NULL PRIMARY KEY,
     user_id           TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     session_id        TEXT NOT NULL,
     created_at_ms     INTEGER NOT NULL CHECK (created_at_ms >= 0),
     expires_at_ms     INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
-    library_data_json TEXT NOT NULL CHECK (json_valid(library_data_json)),
     FOREIGN KEY (user_id, session_id) REFERENCES plugin_sessions (user_id, session_id) ON DELETE CASCADE
 );
 

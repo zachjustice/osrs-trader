@@ -461,24 +461,6 @@ var expectedOwnedColumns = map[string][]columnSpec{
 		{"last_seen_at_ms", "INTEGER", 0, 0},
 		{"revoked_at_ms", "INTEGER", 0, 0},
 	},
-	"device_authorizations": {
-		{"authorization_id", "TEXT", 1, 1},
-		{"device_code_hash", "TEXT", 1, 0},
-		{"user_code_hash", "TEXT", 1, 0},
-		{"client_id", "TEXT", 1, 0},
-		{"device_name", "TEXT", 1, 0},
-		{"scope", "TEXT", 1, 0},
-		{"requested_device_id", "TEXT", 0, 0},
-		{"user_id", "TEXT", 0, 0},
-		{"device_id", "TEXT", 0, 0},
-		{"status", "TEXT", 1, 0},
-		{"created_at_ms", "INTEGER", 1, 0},
-		{"expires_at_ms", "INTEGER", 1, 0},
-		{"poll_interval_seconds", "INTEGER", 1, 0},
-		{"last_polled_at_ms", "INTEGER", 0, 0},
-		{"consumed_at_ms", "INTEGER", 0, 0},
-		{"library_data_json", "TEXT", 1, 0},
-	},
 	"plugin_sessions": {
 		{"session_id", "TEXT", 1, 1},
 		{"user_id", "TEXT", 1, 0},
@@ -490,24 +472,12 @@ var expectedOwnedColumns = map[string][]columnSpec{
 		{"revoked_at_ms", "INTEGER", 0, 0},
 		{"revoke_reason", "TEXT", 0, 0},
 	},
-	"plugin_refresh_tokens": {
-		{"token_hash", "TEXT", 1, 1},
-		{"user_id", "TEXT", 1, 0},
-		{"session_id", "TEXT", 1, 0},
-		{"parent_token_hash", "TEXT", 0, 0},
-		{"created_at_ms", "INTEGER", 1, 0},
-		{"expires_at_ms", "INTEGER", 1, 0},
-		{"used_at_ms", "INTEGER", 0, 0},
-		{"revoked_at_ms", "INTEGER", 0, 0},
-		{"library_data_json", "TEXT", 1, 0},
-	},
 	"plugin_access_tokens": {
 		{"token_hash", "TEXT", 1, 1},
 		{"user_id", "TEXT", 1, 0},
 		{"session_id", "TEXT", 1, 0},
 		{"created_at_ms", "INTEGER", 1, 0},
 		{"expires_at_ms", "INTEGER", 1, 0},
-		{"library_data_json", "TEXT", 1, 0},
 	},
 	"plugin_authorizations": {
 		{"request_id", "TEXT", 1, 1},
@@ -579,19 +549,9 @@ var expectedOwnedForeignKeys = map[string][]foreignKeySpec{
 	"plugin_devices": {
 		{"users", "user_id", "user_id", "CASCADE"},
 	},
-	"device_authorizations": {
-		{"plugin_devices", "user_id", "user_id", "NO ACTION"},
-		{"plugin_devices", "device_id", "device_id", "NO ACTION"},
-		{"users", "user_id", "user_id", "CASCADE"},
-	},
 	"plugin_sessions": {
 		{"plugin_devices", "user_id", "user_id", "NO ACTION"},
 		{"plugin_devices", "device_id", "device_id", "NO ACTION"},
-		{"users", "user_id", "user_id", "CASCADE"},
-	},
-	"plugin_refresh_tokens": {
-		{"plugin_sessions", "user_id", "user_id", "CASCADE"},
-		{"plugin_sessions", "session_id", "session_id", "CASCADE"},
 		{"users", "user_id", "user_id", "CASCADE"},
 	},
 	"plugin_access_tokens": {
@@ -615,9 +575,7 @@ var expectedOwnedIndexes = map[string][]string{
 	"observations_user_offer_time":          {"user_id", "offer_uuid", "observed_at_ms", "offer_seq"},
 	"observations_user_device_offer_seq":    {"user_id", "device_id", "offer_uuid", "offer_seq"},
 	"observations_user_offer_seq_no_device": {"user_id", "offer_uuid", "offer_seq"},
-	"device_authorizations_expiry":          {"expires_at_ms"},
 	"plugin_sessions_user_device":           {"user_id", "device_id"},
-	"plugin_refresh_tokens_user_session":    {"user_id", "session_id"},
 	"plugin_access_tokens_expiry":           {"expires_at_ms"},
 	"plugin_authorizations_expiry":          {"request_expires_at_ms"},
 	"plugin_authorizations_user_status":     {"user_id", "status"},
@@ -1098,6 +1056,83 @@ CREATE INDEX observations_user_offer_time
     ON ge_offer_observations (user_id, offer_uuid, observed_at_ms, offer_seq);
 `
 
+// legacyDeviceSchemaV12 is the v12 device-grant and Plugin-credential shape,
+// kept verbatim for the same reason as legacyOfferSchemaV12: v13 dropped
+// device_authorizations, plugin_refresh_tokens and
+// plugin_access_tokens.library_data_json, so pluginSessionSchema no longer
+// describes what a real v12 journal held.
+const legacyDeviceSchemaV12 = `
+CREATE TABLE IF NOT EXISTS device_authorizations (
+    authorization_id      TEXT NOT NULL PRIMARY KEY,
+    device_code_hash      TEXT NOT NULL UNIQUE,
+    user_code_hash        TEXT NOT NULL UNIQUE,
+    client_id             TEXT NOT NULL,
+    device_name           TEXT NOT NULL,
+    scope                 TEXT NOT NULL,
+    requested_device_id   TEXT,
+    user_id               TEXT REFERENCES users(user_id) ON DELETE CASCADE,
+    device_id             TEXT,
+    status                TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'denied', 'consumed')),
+    created_at_ms         INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    expires_at_ms         INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
+    poll_interval_seconds INTEGER NOT NULL CHECK (poll_interval_seconds > 0),
+    last_polled_at_ms     INTEGER CHECK (last_polled_at_ms IS NULL OR last_polled_at_ms >= 0),
+    consumed_at_ms        INTEGER CHECK (consumed_at_ms IS NULL OR consumed_at_ms >= 0),
+    library_data_json     TEXT NOT NULL CHECK (json_valid(library_data_json)),
+    CHECK ((user_id IS NULL) = (device_id IS NULL)),
+    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
+);
+
+CREATE INDEX IF NOT EXISTS device_authorizations_expiry
+    ON device_authorizations (expires_at_ms);
+
+CREATE TABLE IF NOT EXISTS plugin_sessions (
+    session_id      TEXT NOT NULL PRIMARY KEY,
+    user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    device_id       TEXT NOT NULL,
+    scope           TEXT NOT NULL,
+    created_at_ms   INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    last_seen_at_ms INTEGER CHECK (last_seen_at_ms IS NULL OR last_seen_at_ms >= 0),
+    expires_at_ms   INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
+    revoked_at_ms   INTEGER CHECK (revoked_at_ms IS NULL OR revoked_at_ms >= 0),
+    revoke_reason   TEXT CHECK (revoke_reason IS NULL OR revoked_at_ms IS NOT NULL),
+    UNIQUE (user_id, session_id),
+    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
+);
+
+CREATE INDEX IF NOT EXISTS plugin_sessions_user_device
+    ON plugin_sessions (user_id, device_id);
+
+CREATE TABLE IF NOT EXISTS plugin_refresh_tokens (
+    token_hash        TEXT NOT NULL PRIMARY KEY,
+    user_id           TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    session_id        TEXT NOT NULL,
+    parent_token_hash TEXT,
+    created_at_ms     INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    expires_at_ms     INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
+    used_at_ms        INTEGER CHECK (used_at_ms IS NULL OR used_at_ms >= 0),
+    revoked_at_ms     INTEGER CHECK (revoked_at_ms IS NULL OR revoked_at_ms >= 0),
+    library_data_json TEXT NOT NULL CHECK (json_valid(library_data_json)),
+    FOREIGN KEY (user_id, session_id) REFERENCES plugin_sessions (user_id, session_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS plugin_refresh_tokens_user_session
+    ON plugin_refresh_tokens (user_id, session_id);
+
+CREATE TABLE IF NOT EXISTS plugin_access_tokens (
+    token_hash        TEXT NOT NULL PRIMARY KEY,
+    user_id           TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    session_id        TEXT NOT NULL,
+    created_at_ms     INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    expires_at_ms     INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
+    library_data_json TEXT NOT NULL CHECK (json_valid(library_data_json)),
+    FOREIGN KEY (user_id, session_id) REFERENCES plugin_sessions (user_id, session_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS plugin_access_tokens_expiry
+    ON plugin_access_tokens (expires_at_ms);
+`
+
 // buildV12JournalFixture creates a journal.db at path stamped user_version=12
 // with the pre-#119 schema, using a connection this helper owns and closes
 // before returning -- Open (the function under test) must be the only thing
@@ -1118,7 +1153,7 @@ func buildV12JournalFixture(t *testing.T, path string, foreignKeysOn bool, seed 
 	}
 	defer db.Close()
 	for _, schema := range []string{identitySchema, ownedSchemaPart1, legacyOfferSchemaV12, ownedSchemaPart2,
-		sessionSchema, actionSchema, deviceSchema, pluginAuthorizationSchema} {
+		sessionSchema, actionSchema, legacyDeviceSchemaV12, pluginAuthorizationSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			t.Fatalf("apply v12 fixture schema: %v", err)
 		}
@@ -1664,4 +1699,100 @@ func TestOpenCreatesAPrivateJournalAndLeavesAnExistingModeAlone(t *testing.T) {
 			t.Errorf("mode = %04o, want the operator's own 0644 untouched", got)
 		}
 	})
+}
+
+// TestMigrationFromV12MatchesTheFreshSchema pins that a migrated v12 journal
+// lands on exactly the v13 shape a fresh journal gets -- the offer ledger
+// rebuild plus v13's removal of the device-grant tables and
+// plugin_access_tokens.library_data_json -- and that a live Plugin access
+// credential survives the column drop.
+func TestMigrationFromV12MatchesTheFreshSchema(t *testing.T) {
+	dir := t.TempDir()
+	migratedPath := filepath.Join(dir, "migrated.db")
+	buildV12JournalFixture(t, migratedPath, true, func(db *sql.DB) {
+		for _, stmt := range []string{
+			`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+				VALUES ('alice', 'alice@example.com', 'alice@example.com', 'Alice', 'active', 'user', 1, 1)`,
+			`INSERT INTO plugin_devices (device_id, user_id, name, created_at_ms)
+				VALUES ('device-a', 'alice', 'RuneLite', 1)`,
+			`INSERT INTO plugin_sessions (session_id, user_id, device_id, scope, created_at_ms, expires_at_ms)
+				VALUES ('session-a', 'alice', 'device-a', 'offers:write', 10, 1000)`,
+			`INSERT INTO plugin_refresh_tokens (token_hash, user_id, session_id, created_at_ms, expires_at_ms, library_data_json)
+				VALUES ('refresh-hash', 'alice', 'session-a', 10, 1000, '{}')`,
+			`INSERT INTO plugin_access_tokens (token_hash, user_id, session_id, created_at_ms, expires_at_ms, library_data_json)
+				VALUES ('access-hash', 'alice', 'session-a', 10, 1000, '{}')`,
+		} {
+			if _, err := db.Exec(stmt); err != nil {
+				t.Fatalf("seed v12 fixture: %v", err)
+			}
+		}
+	})
+	migrated, err := Open(migratedPath)
+	if err != nil {
+		t.Fatalf("Open a v12 journal: %v", err)
+	}
+	defer migrated.Close()
+	fresh, err := Open(filepath.Join(dir, "fresh.db"))
+	if err != nil {
+		t.Fatalf("Open a fresh journal: %v", err)
+	}
+	defer fresh.Close()
+
+	if got, want := schemaShape(t, migrated.db), schemaShape(t, fresh.db); !slices.Equal(got, want) {
+		t.Errorf("migrated schema differs from fresh schema\nmigrated: %v\nfresh:    %v", got, want)
+	}
+
+	var sessionID string
+	var expiresAt int64
+	if err := migrated.db.QueryRow(`SELECT session_id, expires_at_ms FROM plugin_access_tokens
+		WHERE token_hash='access-hash'`).Scan(&sessionID, &expiresAt); err != nil {
+		t.Fatalf("plugin_access_tokens row did not survive migration: %v", err)
+	}
+	if sessionID != "session-a" || expiresAt != 1000 {
+		t.Errorf("plugin_access_tokens row = (%q, %d), want (session-a, 1000)", sessionID, expiresAt)
+	}
+}
+
+// schemaShape lists every table and index with its columns, in a stable
+// order, so two journals' shapes compare without depending on the stored
+// CREATE text (which DROP COLUMN rewrites).
+func schemaShape(t *testing.T, db *sql.DB) []string {
+	t.Helper()
+	rows, err := db.Query(`SELECT type, name, tbl_name FROM sqlite_master
+		WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name`)
+	if err != nil {
+		t.Fatalf("list schema: %v", err)
+	}
+	type object struct{ kind, name, table string }
+	var objects []object
+	for rows.Next() {
+		var o object
+		if err := rows.Scan(&o.kind, &o.name, &o.table); err != nil {
+			t.Fatalf("scan schema: %v", err)
+		}
+		objects = append(objects, o)
+	}
+	rows.Close()
+	var shape []string
+	for _, o := range objects {
+		pragma := "table_info"
+		if o.kind == "index" {
+			pragma = "index_info"
+		}
+		cols, err := db.Query(fmt.Sprintf("SELECT name FROM pragma_%s(%q)", pragma, o.name))
+		if err != nil {
+			t.Fatalf("%s %s: %v", pragma, o.name, err)
+		}
+		var names []string
+		for cols.Next() {
+			var name sql.NullString
+			if err := cols.Scan(&name); err != nil {
+				t.Fatalf("scan %s %s: %v", pragma, o.name, err)
+			}
+			names = append(names, name.String)
+		}
+		cols.Close()
+		shape = append(shape, fmt.Sprintf("%s %s on %s %v", o.kind, o.name, o.table, names))
+	}
+	return shape
 }

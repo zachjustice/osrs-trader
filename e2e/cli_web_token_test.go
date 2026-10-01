@@ -222,7 +222,7 @@ func TestWebPluginTokenExchangeCompletesTheLoopbackPKCEFlow(t *testing.T) {
 	if got := header.Values("Set-Cookie"); len(got) != 0 {
 		t.Errorf("the credential response set cookies: %v", got)
 	}
-	for _, forbidden := range []string{"refresh_token", "user_id", "device_id", "session_id", "request_id", previewOwnerA, code} {
+	for _, forbidden := range []string{"user_id", "device_id", "session_id", "request_id", previewOwnerA, code} {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("credential response carries %q: %s", forbidden, body)
 		}
@@ -230,7 +230,7 @@ func TestWebPluginTokenExchangeCompletesTheLoopbackPKCEFlow(t *testing.T) {
 
 	db := harness.OpenJournalDB(t, w.JournalPath())
 	defer db.Close()
-	for table, want := range map[string]int{"plugin_sessions": 1, "plugin_access_tokens": 1, "plugin_refresh_tokens": 0} {
+	for table, want := range map[string]int{"plugin_sessions": 1, "plugin_access_tokens": 1} {
 		var n int
 		if err := db.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != want {
 			t.Errorf("%s rows = %d (want %d), %v", table, n, want, err)

@@ -29,8 +29,8 @@ import (
 // rather than a list of calls each lifecycle handler remembers to make, so
 // adding a credential family changes the lifecycle code not at all -- it
 // never names, imports, or knows about an individual family. Browser
-// sessions, Plugin refresh lineages, approved device authorizations, and
-// approved PKCE codes are all registered below. Every
+// sessions, Plugin sessions, and approved PKCE codes are all registered
+// below. Every
 // revoker writes on a *sql.Conn the caller already has a transaction open
 // on, so partial revocation is not representable: either the whole change
 // commits or none of it does.
@@ -46,15 +46,13 @@ type CredentialFamily string
 const (
 	// FamilyBrowserSession is every durable cookie-backed Browser session.
 	FamilyBrowserSession CredentialFamily = "browser_session"
-	// FamilyPluginRefresh is every refresh-token lineage rooted at a Plugin
-	// session. Access tokens share the session tombstone as their revocation.
-	FamilyPluginRefresh CredentialFamily = "plugin_refresh"
-	// FamilyDeviceAuthorization is every approved-but-unexchanged
-	// device-authorization grant. It is a family in its own right because an
-	// approved grant is a bearer credential that has not become a session
-	// YET: revoking the sessions an Account holds does not touch the grant
-	// still waiting to mint a fresh one.
-	FamilyDeviceAuthorization CredentialFamily = "device_authorization"
+	// FamilyPluginSession is every Plugin session. Access tokens share the
+	// session tombstone as their revocation.
+	FamilyPluginSession CredentialFamily = "plugin_session"
+	// FamilyPluginAuthorization is every approved-but-unredeemed PKCE code.
+	// It is a family in its own right because an approved code is a bearer
+	// credential that has not become a session YET: revoking the sessions an
+	// Account holds does not touch the code still waiting to mint a fresh one.
 	FamilyPluginAuthorization CredentialFamily = "plugin_authorization"
 )
 
@@ -102,8 +100,7 @@ type credentialFamilyRevoker interface {
 // restore it with t.Cleanup, the same rule actionStageHook carries.
 var credentialFamilyRevokers = []credentialFamilyRevoker{
 	browserSessionFamily{},
-	pluginRefreshFamily{},
-	deviceAuthorizationFamily{},
+	pluginSessionFamily{},
 	pluginAuthorizationFamily{},
 }
 

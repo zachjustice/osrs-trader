@@ -22,7 +22,7 @@ _Avoid_: account, device
 **Plugin session**:
 An authenticated access period for a Linked device. Revoking it does not remove
 the device's recorded provenance.
-_Avoid_: linked device, capture epoch
+_Avoid_: linked device
 
 **Account action**:
 A single-use permission, proven by a link sent to an email address, that

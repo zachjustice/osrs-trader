@@ -113,11 +113,11 @@ func TestTokenExchangeReturnsTheExactClosedCredentialShape(t *testing.T) {
 		t.Errorf("Pragma = %q, want no-cache", h)
 	}
 
-	// The wire shape is closed: no refresh token, Account id, device id,
+	// The wire shape is closed: no Account id, device id,
 	// session id, request id, code, or verifier may appear anywhere in it,
 	// and no Set-Cookie may accompany it.
 	body := rr.Body.String()
-	for _, key := range []string{"refresh_token", "user_id", "device_id", "session_id", "request_id", "code_verifier"} {
+	for _, key := range []string{"user_id", "device_id", "session_id", "request_id", "code_verifier"} {
 		if strings.Contains(body, key) {
 			t.Errorf("response carries %q: %s", key, body)
 		}
@@ -131,9 +131,9 @@ func TestTokenExchangeReturnsTheExactClosedCredentialShape(t *testing.T) {
 		t.Errorf("response set %d cookies, want none", len(cookies))
 	}
 
-	// Exactly one Plugin session and access digest, and no refresh row at all.
+	// Exactly one Plugin session and access digest.
 	db := openJournalFile(t, s.journalPath)
-	for table, want := range map[string]int{"plugin_sessions": 1, "plugin_access_tokens": 1, "plugin_refresh_tokens": 0} {
+	for table, want := range map[string]int{"plugin_sessions": 1, "plugin_access_tokens": 1} {
 		var n int
 		if err := db.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != want {
 			t.Errorf("%s rows = %d (want %d), %v", table, n, want, err)
@@ -234,7 +234,7 @@ func TestTokenExchangeSanitizesEveryGrantFailureIdentically(t *testing.T) {
 			} else if body != reference {
 				t.Errorf("response body = %s, want byte-identical to every other grant failure (%s)", body, reference)
 			}
-			for table, want := range map[string]int{"plugin_sessions": before, "plugin_access_tokens": before, "plugin_refresh_tokens": 0} {
+			for table, want := range map[string]int{"plugin_sessions": before, "plugin_access_tokens": before} {
 				var n int
 				if err := db.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != want {
 					t.Errorf("%s rows = %d (want %d), %v", table, n, want, err)
@@ -363,7 +363,7 @@ func TestTokenExchangeMiddlewareDenialsUseOAuthErrors(t *testing.T) {
 // difference between the parameters this route refuses and the ones it must
 // ignore. A recognized OAuth parameter this endpoint does not honor is an
 // error (silently dropping it would leave the caller's wrong belief about
-// scope, client authentication, polling, or owner selection standing);
+// scope, client authentication, or owner selection standing);
 // anything genuinely unrecognized is ignored, which RFC 6749 §3.2 requires.
 func TestTokenExchangeRefusesRecognizedParametersItDoesNotHonor(t *testing.T) {
 	for _, param := range []struct{ key, value string }{
@@ -371,8 +371,6 @@ func TestTokenExchangeRefusesRecognizedParametersItDoesNotHonor(t *testing.T) {
 		{"client_assertion", "x"},
 		{"client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
 		{"scope", journal.PluginDefaultScope},
-		{"device_code", "x"},
-		{"refresh_token", "x"},
 		{"device_id", "3fa85f64-5717-4562-b3fc-2c963f66afa6"},
 		{"requested_device_id", "3fa85f64-5717-4562-b3fc-2c963f66afa6"},
 		{"user_id", "90909090-9090-4909-8909-909090909090"},
@@ -440,8 +438,6 @@ func TestTokenExchangeRejectsRepeatedAndWrongProtocolParameters(t *testing.T) {
 	for _, tc := range []struct {
 		name, key, value, wantError string
 	}{
-		{"device code grant", "grant_type", "urn:ietf:params:oauth:grant-type:device_code", "unsupported_grant_type"},
-		{"refresh grant", "grant_type", "refresh_token", "unsupported_grant_type"},
 		{"password grant", "grant_type", "password", "unsupported_grant_type"},
 		{"missing grant type", "grant_type", "", "invalid_request"},
 		{"unknown client", "client_id", "some-other-client", "invalid_client"},

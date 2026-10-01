@@ -419,7 +419,7 @@ ticket_field() {
   printf '%s' "$out"
 }
 
-# Read "**Opus 5, high effort.**" out of the ticket's own Model and effort
+# Read "**Opus 5.5, high effort.**" out of the ticket's own Model and effort
 # section. Falls back to the engine default when a ticket carries no annotation
 # -- which, unannotated grep failure under `pipefail`, would otherwise make the
 # function return non-zero and (via `VAR="${X:-$(fn)}"` at the top level)

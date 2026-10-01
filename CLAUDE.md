@@ -97,10 +97,9 @@ authenticated Principal's Account; and issue #92's public
 turns one approved code plus its S256 verifier into a 12-hour Plugin
 credential. That route takes no CSRF token and refuses a cookie, an
 `Authorization` header, a query string, a JSON body, a repeated parameter, and
-any `scope`, `client_secret`, `device_code`, `refresh_token`, device id or
-owner id: the submitted code is the only credential it accepts, it does not
-poll, and it issues no refresh token. Every failure a code holder can cause is
-one sanitized `invalid_grant`. Issue #93 is what makes the token it mints
+any `scope`, `client_secret`, device id or owner id: the submitted code is
+the only credential it accepts, and it issues no refresh token. Every failure
+a code holder can cause is one sanitized `invalid_grant`. Issue #93 is what makes the token it mints
 actually authenticate: a bearer middleware (`internal/tradelog/web/policy.go`'s
 `authorizePlugin`, backed by `journal.PluginCredentials.Authenticate`) hashes
 the presented token and reloads its access row, Plugin session, Linked
@@ -137,7 +136,7 @@ same 404 whichever namespace it would have belonged to. New Browser-only
 `GET /api/devices` lists every owned Linked device -- revoked ones included,
 in a deterministic order, with only safe timestamps -- and Browser-plus-CSRF
 `DELETE /api/devices/{id}` soft-revokes one, cascading to every Plugin
-session and refresh credential minted for it in one transaction while
+session minted for it in one transaction while
 retaining the device row and its provenance, so a later re-approval can
 still restore it. A live bearer request also advances (at most once per a
 short bounded interval) the last-seen timestamp on its session and Linked

@@ -3,24 +3,20 @@ package journal
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
-
-	"github.com/google/uuid"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 )
 
-// PluginCredentials owns the durable credential family a Plugin receives
-// after exchanging an approved PKCE code. The v11 device-grant and refresh
-// paths remain internal compatibility code. It is unscoped because a
-// presented authorization or refresh credential establishes the Account it names;
-// callers never supply an owner to look one up.
+// PluginCredentials owns the Plugin sessions and access credentials a Plugin
+// receives after exchanging an approved PKCE code. It is unscoped because a
+// presented authorization code or access credential establishes the Account
+// it names; callers never supply an owner to look one up.
 type PluginCredentials struct{ db *sql.DB }
 
 // PluginCredentials returns the repository over Plugin sessions and their
-// refresh/access credentials.
+// access credentials.
 func (j *Journal) PluginCredentials() *PluginCredentials { return &PluginCredentials{db: j.db} }
 
 // PluginSession is the safe projection of a plugin_sessions row. It carries
@@ -38,34 +34,10 @@ type PluginSession struct {
 }
 
 // IssuedPluginSession is returned only while freshly minted bearer values are
-// still in the immediate caller's memory. Their digests alone reach disk.
-// RefreshToken is empty for the first-release PKCE exchange.
+// still in the immediate caller's memory. Its digest alone reaches disk.
 type IssuedPluginSession struct {
-	Session      PluginSession
-	RefreshToken auth.PluginRefreshToken
-	AccessToken  auth.PluginAccessToken
-}
-
-// legacyExchangeGrant preserves the v11 device-code test fixtures. The
-// first-release PKCE path uses RedeemPluginCode and issues no refresh token.
-type legacyExchangeGrant struct {
-	PresentedDeviceCode string
-	NowMs               int64
-	SessionExpiresAtMs  int64
-	RefreshExpiresAtMs  int64
-	AccessExpiresAtMs   int64
-	RefreshLibraryData  json.RawMessage
-	AccessLibraryData   json.RawMessage
-}
-
-// RotateRefresh describes one atomic successor refresh/access pair.
-type RotateRefresh struct {
-	PresentedRefreshToken string
-	NowMs                 int64
-	RefreshExpiresAtMs    int64
-	AccessExpiresAtMs     int64
-	RefreshLibraryData    json.RawMessage
-	AccessLibraryData     json.RawMessage
+	Session     PluginSession
+	AccessToken auth.PluginAccessToken
 }
 
 // RevokePluginSession describes an explicit request to end one Plugin
@@ -79,11 +51,8 @@ type RevokePluginSession struct {
 }
 
 var (
-	ErrPluginCredentialExpiry    = errors.New("journal: plugin credential expiry must fall within its session lifetime")
-	ErrPluginCredentialTime      = errors.New("journal: plugin credential time must be a non-negative unix millisecond value")
-	ErrPluginCredentialData      = errors.New("journal: plugin credential library data must be an approved empty JSON object")
-	ErrInvalidPluginRefreshToken = errors.New("journal: invalid plugin refresh token")
-	ErrNoSuchPluginSession       = errors.New("journal: no such plugin session")
+	ErrPluginCredentialTime = errors.New("journal: plugin credential time must be a non-negative unix millisecond value")
+	ErrNoSuchPluginSession  = errors.New("journal: no such plugin session")
 	// ErrInvalidPluginAccessToken is Authenticate's single refusal for a
 	// malformed, unknown, or expired token, an expired or revoked session, a
 	// revoked Linked device, and an Account that is no longer active and
@@ -160,175 +129,8 @@ func (p *PluginCredentials) Authenticate(ctx context.Context, presented string, 
 	return principal, nil
 }
 
-func validateCredentialTimes(nowMs, sessionExpiresAtMs, refreshExpiresAtMs, accessExpiresAtMs int64) error {
-	if nowMs < 0 || sessionExpiresAtMs < 0 || refreshExpiresAtMs < 0 || accessExpiresAtMs < 0 {
-		return ErrPluginCredentialTime
-	}
-	if sessionExpiresAtMs < nowMs || refreshExpiresAtMs < nowMs || accessExpiresAtMs < nowMs ||
-		refreshExpiresAtMs > sessionExpiresAtMs || accessExpiresAtMs > sessionExpiresAtMs {
-		return ErrPluginCredentialExpiry
-	}
-	return nil
-}
-
-func validateCredentialData(data json.RawMessage) (json.RawMessage, error) {
-	normalized, err := normalizeEmptyLibraryData(data)
-	if err != nil {
-		return nil, ErrPluginCredentialData
-	}
-	return normalized, nil
-}
-
-// exchangeDeviceGrant is retained for v11 compatibility tests only. No
-// production caller can issue a refresh credential through this method.
-func (p *PluginCredentials) exchangeDeviceGrant(ctx context.Context, req legacyExchangeGrant) (IssuedPluginSession, error) {
-	if err := validateCredentialTimes(req.NowMs, req.SessionExpiresAtMs, req.RefreshExpiresAtMs, req.AccessExpiresAtMs); err != nil {
-		return IssuedPluginSession{}, err
-	}
-	refreshData, err := validateCredentialData(req.RefreshLibraryData)
-	if err != nil {
-		return IssuedPluginSession{}, err
-	}
-	accessData, err := validateCredentialData(req.AccessLibraryData)
-	if err != nil {
-		return IssuedPluginSession{}, err
-	}
-	if _, err := auth.ParseDeviceCode(req.PresentedDeviceCode); err != nil {
-		return IssuedPluginSession{}, ErrGrantNotConsumable
-	}
-	sessionID, err := uuid.NewRandom()
-	if err != nil {
-		return IssuedPluginSession{}, fmt.Errorf("journal: generate plugin session id: %w", err)
-	}
-	refresh, err := auth.NewPluginRefreshToken()
-	if err != nil {
-		return IssuedPluginSession{}, err
-	}
-	access, err := auth.NewPluginAccessToken()
-	if err != nil {
-		return IssuedPluginSession{}, err
-	}
-
-	var issued IssuedPluginSession
-	err = withImmediateTx(ctx, p.db, func(ctx context.Context, conn *sql.Conn) error {
-		grant, err := consumeApprovedGrant(ctx, conn, req.PresentedDeviceCode, req.NowMs)
-		if err != nil {
-			return err
-		}
-		issued = IssuedPluginSession{
-			Session: PluginSession{ID: sessionID.String(), UserID: grant.UserID, DeviceID: grant.DeviceID,
-				Scope: grant.Scope, CreatedAtMs: req.NowMs, ExpiresAtMs: req.SessionExpiresAtMs},
-			RefreshToken: refresh,
-			AccessToken:  access,
-		}
-		if _, err := conn.ExecContext(ctx, `INSERT INTO plugin_sessions
-			(session_id, user_id, device_id, scope, created_at_ms, last_seen_at_ms, expires_at_ms, revoked_at_ms, revoke_reason)
-			VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, NULL)`,
-			issued.Session.ID, string(grant.UserID), grant.DeviceID, grant.Scope, req.NowMs, req.SessionExpiresAtMs,
-		); err != nil {
-			return fmt.Errorf("journal: insert plugin session: %w", err)
-		}
-		if err := insertPluginCredentials(ctx, conn, issued.Session, req.NowMs, refresh, "", req.RefreshExpiresAtMs, refreshData,
-			access, req.AccessExpiresAtMs, accessData); err != nil {
-			return err
-		}
-		return nil
-	})
-	if err != nil {
-		return IssuedPluginSession{}, err
-	}
-	return issued, nil
-}
-
-// Rotate marks one live refresh credential used and inserts its child plus a
-// new access credential in one transaction. A known credential that is no
-// longer live is a replay attempt: its entire family is revoked and that
-// revocation commits before ErrInvalidPluginRefreshToken is returned.
-func (p *PluginCredentials) Rotate(ctx context.Context, req RotateRefresh) (IssuedPluginSession, error) {
-	if req.NowMs < 0 || req.RefreshExpiresAtMs < 0 || req.AccessExpiresAtMs < 0 {
-		return IssuedPluginSession{}, ErrPluginCredentialTime
-	}
-	refreshData, err := validateCredentialData(req.RefreshLibraryData)
-	if err != nil {
-		return IssuedPluginSession{}, err
-	}
-	accessData, err := validateCredentialData(req.AccessLibraryData)
-	if err != nil {
-		return IssuedPluginSession{}, err
-	}
-	presented, err := auth.ParsePluginRefreshToken(req.PresentedRefreshToken)
-	if err != nil {
-		return IssuedPluginSession{}, ErrInvalidPluginRefreshToken
-	}
-	child, err := auth.NewPluginRefreshToken()
-	if err != nil {
-		return IssuedPluginSession{}, err
-	}
-	access, err := auth.NewPluginAccessToken()
-	if err != nil {
-		return IssuedPluginSession{}, err
-	}
-
-	var issued IssuedPluginSession
-	invalid := false
-	err = withImmediateTx(ctx, p.db, func(ctx context.Context, conn *sql.Conn) error {
-		var session PluginSession
-		err := conn.QueryRowContext(ctx, `UPDATE plugin_refresh_tokens
-			SET used_at_ms = ?
-			WHERE token_hash = ? AND used_at_ms IS NULL AND revoked_at_ms IS NULL AND expires_at_ms > ?
-			  AND EXISTS (
-				SELECT 1 FROM plugin_sessions s
-				JOIN plugin_devices d ON d.user_id = s.user_id AND d.device_id = s.device_id
-				JOIN users u ON u.user_id = s.user_id
-				WHERE s.user_id = plugin_refresh_tokens.user_id AND s.session_id = plugin_refresh_tokens.session_id
-				  AND s.revoked_at_ms IS NULL AND s.expires_at_ms > ? AND d.revoked_at_ms IS NULL AND u.status = 'active'
-			  )
-			RETURNING user_id, session_id`, req.NowMs, string(presented.Hash()), req.NowMs, req.NowMs,
-		).Scan(&session.UserID, &session.ID)
-		if errors.Is(err, sql.ErrNoRows) {
-			var knownUserID auth.UserID
-			var knownSessionID string
-			err = conn.QueryRowContext(ctx, `SELECT user_id, session_id FROM plugin_refresh_tokens WHERE token_hash = ?`, string(presented.Hash())).Scan(&knownUserID, &knownSessionID)
-			if errors.Is(err, sql.ErrNoRows) {
-				invalid = true
-				return nil
-			}
-			if err != nil {
-				return fmt.Errorf("journal: inspect plugin refresh token: %w", err)
-			}
-			if err := revokePluginSession(ctx, conn, knownUserID, knownSessionID, req.NowMs, nil); err != nil {
-				return err
-			}
-			invalid = true
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("journal: consume plugin refresh token: %w", err)
-		}
-		if err := conn.QueryRowContext(ctx, `SELECT device_id, scope, created_at_ms, expires_at_ms, last_seen_at_ms, revoked_at_ms, revoke_reason
-			FROM plugin_sessions WHERE user_id = ? AND session_id = ?`, string(session.UserID), session.ID,
-		).Scan(&session.DeviceID, &session.Scope, &session.CreatedAtMs, &session.ExpiresAtMs, &session.LastSeenAtMs, &session.RevokedAtMs, &session.RevokeReason); err != nil {
-			return fmt.Errorf("journal: read plugin session after refresh rotation: %w", err)
-		}
-		if err := validateCredentialTimes(req.NowMs, session.ExpiresAtMs, req.RefreshExpiresAtMs, req.AccessExpiresAtMs); err != nil {
-			return err
-		}
-		issued = IssuedPluginSession{Session: session, RefreshToken: child, AccessToken: access}
-		return insertPluginCredentials(ctx, conn, session, req.NowMs, child, string(presented.Hash()), req.RefreshExpiresAtMs, refreshData,
-			access, req.AccessExpiresAtMs, accessData)
-	})
-	if err != nil {
-		return IssuedPluginSession{}, err
-	}
-	if invalid {
-		return IssuedPluginSession{}, ErrInvalidPluginRefreshToken
-	}
-	return issued, nil
-}
-
-// Revoke tombstones one Plugin session and every refresh credential in its
-// family. The rows are retained so a later refresh-token replay remains
-// detectable; access credentials are rejected through the session tombstone.
+// Revoke tombstones one Plugin session; its access credentials are rejected
+// through that tombstone.
 //
 // A missing session and a session owned by another Account return the same
 // error. This keeps the repository boundary from turning a session identifier
@@ -364,9 +166,8 @@ func (p *PluginCredentials) Revoke(ctx context.Context, req RevokePluginSession)
 }
 
 // RevokeActiveByID tombstones one currently active (unexpired, unrevoked)
-// Plugin session -- and every refresh credential in its family -- only when
-// id belongs to userID, exactly mirroring Sessions.RevokeActiveByID's
-// Browser-session contract: missing, foreign, expired, and already-revoked
+// Plugin session only when id belongs to userID, exactly mirroring
+// Sessions.RevokeActiveByID's Browser-session contract: missing, foreign, expired, and already-revoked
 // identifiers all return revoked=false, so DELETE /api/sessions/{id} can
 // answer a foreign and a missing id with the same 404. The Linked device is
 // never touched.
@@ -394,14 +195,6 @@ func (p *PluginCredentials) RevokeActiveByID(ctx context.Context, userID auth.Us
 		}
 		revoked = true
 		if err := pluginCredentialWritten("session"); err != nil {
-			return err
-		}
-		if _, err := conn.ExecContext(ctx, `UPDATE plugin_refresh_tokens
-			SET revoked_at_ms = COALESCE(revoked_at_ms, ?)
-			WHERE user_id = ? AND session_id = ?`, nowMs, string(userID), sessionID); err != nil {
-			return fmt.Errorf("journal: revoke active plugin refresh family: %w", err)
-		}
-		if err := pluginCredentialWritten("refresh"); err != nil {
 			return err
 		}
 		return recordAccessRevocationEvent(ctx, conn, EventTypePluginSessionRevoked, userID, sessionID, nowMs)
@@ -503,30 +296,6 @@ var pluginCredentialWriteHook = func(string) error { return nil }
 
 func pluginCredentialWritten(stage string) error { return pluginCredentialWriteHook(stage) }
 
-func insertPluginCredentials(ctx context.Context, conn *sql.Conn, session PluginSession, createdAtMs int64, refresh auth.PluginRefreshToken,
-	parentHash string, refreshExpiresAtMs int64, refreshData json.RawMessage, access auth.PluginAccessToken, accessExpiresAtMs int64, accessData json.RawMessage,
-) error {
-	var parent any
-	if parentHash != "" {
-		parent = parentHash
-	}
-	if _, err := conn.ExecContext(ctx, `INSERT INTO plugin_refresh_tokens
-		(token_hash, user_id, session_id, parent_token_hash, created_at_ms, expires_at_ms, used_at_ms, revoked_at_ms, library_data_json)
-		VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
-		string(refresh.Hash()), string(session.UserID), session.ID, parent, createdAtMs, refreshExpiresAtMs, string(refreshData),
-	); err != nil {
-		return fmt.Errorf("journal: insert plugin refresh token: %w", err)
-	}
-	if _, err := conn.ExecContext(ctx, `INSERT INTO plugin_access_tokens
-		(token_hash, user_id, session_id, created_at_ms, expires_at_ms, library_data_json)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		string(access.Hash()), string(session.UserID), session.ID, createdAtMs, accessExpiresAtMs, string(accessData),
-	); err != nil {
-		return fmt.Errorf("journal: insert plugin access token: %w", err)
-	}
-	return nil
-}
-
 func revokePluginSession(ctx context.Context, conn *sql.Conn, userID auth.UserID, sessionID string, nowMs int64, reason *string) error {
 	result, err := conn.ExecContext(ctx, `UPDATE plugin_sessions
 		SET revoked_at_ms = COALESCE(revoked_at_ms, ?), revoke_reason = COALESCE(revoke_reason, ?)
@@ -541,34 +310,21 @@ func revokePluginSession(ctx context.Context, conn *sql.Conn, userID auth.UserID
 	if n == 0 {
 		return ErrNoSuchPluginSession
 	}
-	if err := pluginCredentialWritten("session"); err != nil {
-		return err
-	}
-	if _, err := conn.ExecContext(ctx, `UPDATE plugin_refresh_tokens
-		SET revoked_at_ms = COALESCE(revoked_at_ms, ?)
-		WHERE user_id = ? AND session_id = ?`, nowMs, string(userID), sessionID); err != nil {
-		return fmt.Errorf("journal: revoke plugin refresh family: %w", err)
-	}
-	return pluginCredentialWritten("refresh")
+	return pluginCredentialWritten("session")
 }
 
-// pluginRefreshFamily joins the Account-lifecycle revocation registry. A
-// password or identity change closes the session tombstones and keeps each
-// refresh digest as evidence through its original absolute session lifetime.
-type pluginRefreshFamily struct{}
+// pluginSessionFamily joins the Account-lifecycle revocation registry. A
+// password or identity change tombstones every Plugin session; access
+// credentials are rejected through those tombstones.
+type pluginSessionFamily struct{}
 
-func (pluginRefreshFamily) family() CredentialFamily { return FamilyPluginRefresh }
+func (pluginSessionFamily) family() CredentialFamily { return FamilyPluginSession }
 
-func (pluginRefreshFamily) revokeAll(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int64) error {
+func (pluginSessionFamily) revokeAll(ctx context.Context, conn *sql.Conn, userID auth.UserID, nowMs int64) error {
 	if _, err := conn.ExecContext(ctx, `UPDATE plugin_sessions
 		SET revoked_at_ms = COALESCE(revoked_at_ms, ?)
 		WHERE user_id = ?`, nowMs, string(userID)); err != nil {
 		return fmt.Errorf("journal: revoke plugin sessions: %w", err)
-	}
-	if _, err := conn.ExecContext(ctx, `UPDATE plugin_refresh_tokens
-		SET revoked_at_ms = COALESCE(revoked_at_ms, ?)
-		WHERE user_id = ?`, nowMs, string(userID)); err != nil {
-		return fmt.Errorf("journal: revoke plugin refresh tokens: %w", err)
 	}
 	return nil
 }

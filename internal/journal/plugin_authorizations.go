@@ -452,16 +452,6 @@ func (p *PluginAuthorizations) Approve(ctx context.Context, req ApprovePluginAut
 			if err := pluginAuthorizationWritten("old_sessions"); err != nil {
 				return err
 			}
-			if _, err := conn.ExecContext(ctx, `UPDATE plugin_refresh_tokens
-				SET revoked_at_ms = COALESCE(revoked_at_ms, ?)
-				WHERE user_id = ? AND session_id IN
-					(SELECT session_id FROM plugin_sessions WHERE user_id = ? AND device_id = ?)`,
-				req.NowMs, string(req.Principal.UserID), string(req.Principal.UserID), deviceID); err != nil {
-				return fmt.Errorf("journal: close earlier plugin refresh credentials: %w", err)
-			}
-			if err := pluginAuthorizationWritten("old_refresh"); err != nil {
-				return err
-			}
 		} else {
 			id, err := uuid.NewRandom()
 			if err != nil {
@@ -633,7 +623,7 @@ type RedeemPluginCode struct {
 }
 
 // ExchangeCode consumes one live authorization code and creates a session
-// with one access digest. No refresh credential is created in this flow.
+// with one access digest.
 //
 // Everything happens in one BEGIN IMMEDIATE transaction, and the conditional
 // UPDATE that consumes the code is also every recheck that can be expressed
@@ -730,8 +720,8 @@ func (p *PluginCredentials) ExchangeCode(ctx context.Context, req RedeemPluginCo
 			return err
 		}
 		if _, err := conn.ExecContext(ctx, `INSERT INTO plugin_access_tokens
-			(token_hash, user_id, session_id, created_at_ms, expires_at_ms, library_data_json)
-			VALUES (?, ?, ?, ?, ?, '{}')`, string(access.Hash()), userID, issued.Session.ID, req.NowMs, issued.Session.ExpiresAtMs); err != nil {
+			(token_hash, user_id, session_id, created_at_ms, expires_at_ms)
+			VALUES (?, ?, ?, ?, ?)`, string(access.Hash()), userID, issued.Session.ID, req.NowMs, issued.Session.ExpiresAtMs); err != nil {
 			return fmt.Errorf("journal: create PKCE plugin access digest: %w", err)
 		}
 		if err := pluginAuthorizationWritten("access"); err != nil {
