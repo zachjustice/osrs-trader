@@ -16,4 +16,4 @@
 - **Portfolio → Market intelligence**: portfolio evidence can calibrate market
   estimates, but never changes another portfolio's recommendations.
 - **Accounts and access → Portfolio**: an Account owns exactly one Portfolio;
-  its linked devices may capture its current trading state.
+  its linked devices supply the evidence for its current trading state.
