@@ -31,10 +31,23 @@ type OfferRecord struct {
 }
 
 // Offer is one ge_offers row as read back from the database: an
-// OfferRecord plus the imported_at_ms stamp it was written with.
+// OfferRecord plus the imported_at_ms stamp it was written with and issue
+// #119's merge-evidence facts.
+//
+// Origin is immutable once established, Departed moves false->true only, and
+// Pairing moves away from 'none' at most once -- DuplicateOf is non-nil
+// exactly when Pairing is "paired" (the schema's own CHECK restates this).
+// Every reader in this package that returns "the current, counted state of a
+// Portfolio" (AllOffers, OpenOffers, RecentBuyQtyByItem, LastBuyPrice,
+// LastSellPrice) filters to Pairing == "none": a duplicate Offer is kept for
+// audit but must never appear twice, under two UUIDs, in a derived result.
 type Offer struct {
 	OfferRecord
 	ImportedAtMs int64
+	Origin       string
+	Departed     bool
+	Pairing      string
+	DuplicateOf  *string
 }
 
 // ObservationRecord is one immutable RuneLite observation before the server
@@ -52,9 +65,13 @@ type ObservationRecord struct {
 }
 
 // Observation is one ge_offer_observations row read back unchanged.
+// ReceivedAtMs is the server's own receipt time (ge_offer_observations.
+// received_at_ms), never a substitute for the client's own ObservedAtMs.
+// Every read in this package excludes a row whose unresolved_reason is set:
+// retained evidence that never earned a place in derived results.
 type Observation struct {
 	ObservationRecord
-	ImportedAtMs int64 `json:"imported_at_ms"`
+	ReceivedAtMs int64 `json:"received_at_ms"`
 }
 
 // RejectedEvent is a permanently invalid observation omitted from a partially
@@ -155,11 +172,23 @@ func (s *Offers) UpsertOffers(records []OfferRecord, importedAtMs int64) (int, e
 // import came off the operator's own filesystem, not from a Linked device,
 // and inventing provenance it does not have would be worse than recording
 // that it is unknown.
+//
+// This write path predates issue #119's posted/adopted distinction and
+// pairing, so every row it writes is origin='imported' and pairing='none'
+// -- both left alone by the ON CONFLICT update, since origin is immutable
+// and pairing is set once elsewhere, never reconsidered here. departed is
+// recomputed on every write from the same openStateSQL split UpsertOffers
+// already uses for monotonicity, so it can only become true, never false,
+// for exactly the same reason qty_filled and state can only advance: the
+// WHERE clause skips the whole row, including departed, unless the incoming
+// state is at or ahead of what is already stored.
 func (s *Offers) upsertOffersTx(tx *sql.Tx, records []OfferRecord, importedAtMs int64) error {
 	stmt, err := tx.Prepare(`INSERT INTO ge_offers
 		(user_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,
-		 slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent,
+		 origin, departed, pairing)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+		        'imported', CASE WHEN ? ` + openStateSQL + ` THEN 0 ELSE 1 END, 'none')
 		ON CONFLICT(user_id, uuid) DO UPDATE SET
 		  item_id = excluded.item_id,
 		  item_name = excluded.item_name,
@@ -172,7 +201,8 @@ func (s *Offers) upsertOffersTx(tx *sql.Tx, records []OfferRecord, importedAtMs 
 		  completed_at_ms = excluded.completed_at_ms,
 		  posted_at_ms = excluded.posted_at_ms,
 		  imported_at_ms = excluded.imported_at_ms,
-		  spent = excluded.spent
+		  spent = excluded.spent,
+		  departed = excluded.departed
 		WHERE (CASE WHEN excluded.state ` + openStateSQL + ` THEN 0 ELSE 1 END,
 		       excluded.qty_filled)
 		   >= (CASE WHEN ge_offers.state ` + openStateSQL + ` THEN 0 ELSE 1 END,
@@ -185,7 +215,7 @@ func (s *Offers) upsertOffersTx(tx *sql.Tx, records []OfferRecord, importedAtMs 
 	for _, o := range records {
 		if _, err := stmt.Exec(
 			s.owner, o.UUID, o.ItemID, o.ItemName, boolToInt(o.IsBuy), o.Price, o.QtyFilled,
-			o.QtyTotal, o.Slot, o.State, o.CompletedAtMs, o.PostedAtMs, importedAtMs, o.Spent,
+			o.QtyTotal, o.Slot, o.State, o.CompletedAtMs, o.PostedAtMs, importedAtMs, o.Spent, o.State,
 		); err != nil {
 			return fmt.Errorf("offers: upsert uuid=%s: %w", o.UUID, err)
 		}
@@ -356,7 +386,7 @@ func (s *Offers) UpsertObservationBatch(
 	}
 
 	stmt, err := tx.Prepare(`INSERT INTO ge_offer_observations
-		(user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, imported_at_ms)
+		(user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, received_at_ms)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return result, fmt.Errorf("offers: prepare observation insert: %w", err)
@@ -422,7 +452,8 @@ func validateObservationShape(observation ObservationRecord) string {
 
 func observationHistoryTx(tx *sql.Tx, owner, offerUUID string) ([]observationPoint, error) {
 	rows, err := tx.Query(`SELECT offer_seq, observed_at_ms, qty_filled, event_id
-		FROM ge_offer_observations WHERE user_id=? AND offer_uuid=? ORDER BY offer_seq`, owner, offerUUID)
+		FROM ge_offer_observations WHERE user_id=? AND offer_uuid=? AND unresolved_reason IS NULL
+		ORDER BY offer_seq`, owner, offerUUID)
 	if err != nil {
 		return nil, fmt.Errorf("offers: load observation history offer_uuid=%s: %w", offerUUID, err)
 	}
@@ -441,12 +472,15 @@ func observationHistoryTx(tx *sql.Tx, owner, offerUUID string) ([]observationPoi
 	return history, nil
 }
 
-// ObservationsForOffer returns one offer's immutable observations ordered by
-// client time and then sequence, matching the v6 reconstruction index.
+// ObservationsForOffer returns one offer's immutable, TRUSTED observations
+// ordered by client time and then sequence, matching the v6 reconstruction
+// index. A row whose unresolved_reason is set is retained evidence, not a
+// trusted fact about this Offer's progress, and is excluded here exactly as
+// issue #119 requires of every derived read.
 func (s *Offers) ObservationsForOffer(offerUUID string) ([]Observation, error) {
 	rows, err := s.db.Query(`SELECT event_id, offer_uuid, offer_seq, observed_at_ms,
-		qty_filled, spent, state, kind, imported_at_ms
-		FROM ge_offer_observations WHERE user_id=? AND offer_uuid=?
+		qty_filled, spent, state, kind, received_at_ms
+		FROM ge_offer_observations WHERE user_id=? AND offer_uuid=? AND unresolved_reason IS NULL
 		ORDER BY observed_at_ms, offer_seq`, s.owner, offerUUID)
 	if err != nil {
 		return nil, fmt.Errorf("offers: observations for offer_uuid=%s: %w", offerUUID, err)
@@ -458,7 +492,7 @@ func (s *Offers) ObservationsForOffer(offerUUID string) ([]Observation, error) {
 		if err := rows.Scan(
 			&observation.EventID, &observation.OfferUUID, &observation.OfferSeq,
 			&observation.ObservedAtMs, &observation.QtyFilled, &observation.Spent,
-			&observation.State, &observation.Kind, &observation.ImportedAtMs,
+			&observation.State, &observation.Kind, &observation.ReceivedAtMs,
 		); err != nil {
 			return nil, fmt.Errorf("offers: scan observation offer_uuid=%s: %w", offerUUID, err)
 		}
@@ -471,13 +505,14 @@ func (s *Offers) ObservationsForOffer(offerUUID string) ([]Observation, error) {
 }
 
 // AllObservationsByOffer returns the append-only ledger grouped by parent
-// offer. Each group is ordered by client observation time and then sequence,
-// the same order used for one-off reconstruction. Calibration uses this bulk
-// read to avoid issuing one query per historical offer.
+// offer, trusted rows only (see ObservationsForOffer). Each group is ordered
+// by client observation time and then sequence, the same order used for
+// one-off reconstruction. Calibration uses this bulk read to avoid issuing
+// one query per historical offer.
 func (s *Offers) AllObservationsByOffer() (map[string][]Observation, error) {
 	rows, err := s.db.Query(`SELECT event_id, offer_uuid, offer_seq, observed_at_ms,
-		qty_filled, spent, state, kind, imported_at_ms
-		FROM ge_offer_observations WHERE user_id=?
+		qty_filled, spent, state, kind, received_at_ms
+		FROM ge_offer_observations WHERE user_id=? AND unresolved_reason IS NULL
 		ORDER BY offer_uuid, observed_at_ms, offer_seq`, s.owner)
 	if err != nil {
 		return nil, fmt.Errorf("offers: all observations: %w", err)
@@ -489,7 +524,7 @@ func (s *Offers) AllObservationsByOffer() (map[string][]Observation, error) {
 		if err := rows.Scan(
 			&observation.EventID, &observation.OfferUUID, &observation.OfferSeq,
 			&observation.ObservedAtMs, &observation.QtyFilled, &observation.Spent,
-			&observation.State, &observation.Kind, &observation.ImportedAtMs,
+			&observation.State, &observation.Kind, &observation.ReceivedAtMs,
 		); err != nil {
 			return nil, fmt.Errorf("offers: scan all observations: %w", err)
 		}
@@ -502,27 +537,36 @@ func (s *Offers) AllObservationsByOffer() (map[string][]Observation, error) {
 }
 
 const offerColumns = `uuid, item_id, item_name, is_buy, price, qty_filled, qty_total,
-                      slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent`
+                      slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent,
+                      origin, departed, pairing, duplicate_of`
 
 func scanOfferRow(rows *sql.Rows) (Offer, error) {
 	var o Offer
-	var isBuy int64
+	var isBuy, departed int64
 	if err := rows.Scan(
 		&o.UUID, &o.ItemID, &o.ItemName, &isBuy, &o.Price, &o.QtyFilled, &o.QtyTotal,
 		&o.Slot, &o.State, &o.CompletedAtMs, &o.PostedAtMs, &o.ImportedAtMs, &o.Spent,
+		&o.Origin, &departed, &o.Pairing, &o.DuplicateOf,
 	); err != nil {
 		return Offer{}, err
 	}
 	o.IsBuy = isBuy != 0
+	o.Departed = departed != 0
 	return o, nil
 }
 
-// AllOffers returns every ge_offers row, ordered by
-// COALESCE(completed_at_ms, posted_at_ms, 0) descending (most recently
+// pairingNoneSQL is the predicate every reader of "the current, counted
+// state of a Portfolio" adds: a duplicate Offer (pairing 'paired' or
+// 'ambiguous') is retained for audit but must never appear in a derived
+// result -- see Offer's doc comment.
+const pairingNoneSQL = `AND pairing = 'none'`
+
+// AllOffers returns every counted ge_offers row (pairing = 'none'), ordered
+// by COALESCE(completed_at_ms, posted_at_ms, 0) descending (most recently
 // observed first).
 func (s *Offers) AllOffers() ([]Offer, error) {
 	rows, err := s.db.Query(`SELECT `+offerColumns+`
-		FROM ge_offers WHERE user_id=?
+		FROM ge_offers WHERE user_id=? `+pairingNoneSQL+`
 		ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC`, s.owner)
 	if err != nil {
 		return nil, fmt.Errorf("offers: all_offers: %w", err)
@@ -547,7 +591,7 @@ func (s *Offers) AllOffers() ([]Offer, error) {
 // realized-price/volume check.
 func (s *Offers) OpenOffers() ([]Offer, error) {
 	rows, err := s.db.Query(`SELECT `+offerColumns+`
-		FROM ge_offers WHERE user_id=? AND state IN ('BUYING', 'SELLING')`, s.owner)
+		FROM ge_offers WHERE user_id=? AND state IN ('BUYING', 'SELLING') `+pairingNoneSQL, s.owner)
 	if err != nil {
 		return nil, fmt.Errorf("offers: open_offers: %w", err)
 	}
@@ -621,7 +665,7 @@ func (s *Offers) RecentBuyQtyByItem(sinceMs int64) (map[int64]int64, error) {
 	rows, err := s.db.Query(
 		`SELECT item_id, SUM(qty_filled) FROM ge_offers
 		 WHERE user_id = ? AND is_buy = 1 AND qty_filled > 0
-		   AND COALESCE(completed_at_ms, posted_at_ms, 0) >= ?
+		   AND COALESCE(completed_at_ms, posted_at_ms, 0) >= ? `+pairingNoneSQL+`
 		 GROUP BY item_id`,
 		s.owner, sinceMs,
 	)
@@ -682,7 +726,7 @@ func (s *Offers) lastOfferPrice(itemID int64, isBuy bool) (*int64, error) {
 	var price int64
 	err := s.db.QueryRow(
 		`SELECT price FROM ge_offers
-		 WHERE user_id = ? AND item_id = ? AND is_buy = ?
+		 WHERE user_id = ? AND item_id = ? AND is_buy = ? `+pairingNoneSQL+`
 		 ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC
 		 LIMIT 1`,
 		s.owner, itemID, boolToInt(isBuy),

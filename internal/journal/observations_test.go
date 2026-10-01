@@ -29,7 +29,7 @@ func TestObservationQueriesAgainstSQLite(t *testing.T) {
 	if err != nil || len(aRows) != 2 || aRows[0].EventID != "a-0" || aRows[1].EventID != "a-1" {
 		t.Fatalf("ObservationsForOffer = %+v, %v; want a-0 then a-1", aRows, err)
 	}
-	if aRows[1].Spent == nil || *aRows[1].Spent != spent || aRows[1].ImportedAtMs != 9_000 {
+	if aRows[1].Spent == nil || *aRows[1].Spent != spent || aRows[1].ReceivedAtMs != 9_000 {
 		t.Fatalf("observation fields did not round-trip: %+v", aRows[1])
 	}
 	grouped, err := repository.AllObservationsByOffer()

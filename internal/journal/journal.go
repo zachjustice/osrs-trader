@@ -148,8 +148,18 @@ import (
 const DefaultJournalPath = "data/journal.db"
 
 // SchemaVersion is the current journal schema. New databases are created at
-// this version. Existing databases must have this exact version.
-const SchemaVersion = 12
+// this version. An existing database must be at this version or at
+// previousSchemaVersion (migrated forward on Open, see
+// migrateOfferLedgerV12ToV13); anything else is refused.
+const SchemaVersion = 13
+
+// previousSchemaVersion is the one older schema Open still accepts, by
+// migrating it forward in place rather than refusing it. Issue #119 is the
+// first schema change in this package's history to reshape existing rows
+// instead of only adding new, empty tables, so it is also the first to need
+// this: every earlier SchemaVersion bump stayed openable only at its own
+// exact version.
+const previousSchemaVersion = 12
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -238,7 +248,9 @@ CREATE TABLE IF NOT EXISTS bootstrap_state (
 // from the first version that has them; the v11 device-authorization and
 // Plugin-credential tables later add behavior on that same parent. Local CLI
 // and imported rows leave device_id NULL.
-const ownedSchema = `
+const ownedSchema = ownedSchemaPart1 + ownedOfferSchema + ownedSchemaPart2
+
+const ownedSchemaPart1 = `
 CREATE TABLE IF NOT EXISTS plugin_devices (
     device_id       TEXT NOT NULL PRIMARY KEY,
     user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
@@ -296,7 +308,15 @@ CREATE TABLE IF NOT EXISTS suggestions (
     PRIMARY KEY (user_id, run_id, item_id),
     FOREIGN KEY (user_id, run_id) REFERENCES runs (user_id, run_id) ON DELETE CASCADE
 ) WITHOUT ROWID;
+`
 
+// ownedOfferSchema is ge_offers and ge_offer_observations in their current
+// (v13) shape -- issue #119's rebuilt Offer evidence ledger. It is its own
+// constant, spliced into ownedSchema for a fresh journal, because
+// migrateOfferLedgerV12ToV13 needs the exact same CREATE TABLE/INDEX text to
+// rebuild these two tables in place on an upgraded one; declaring it twice
+// would let the two shapes drift.
+const ownedOfferSchema = `
 CREATE TABLE IF NOT EXISTS ge_offers (
     user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     uuid            TEXT NOT NULL,
@@ -313,34 +333,59 @@ CREATE TABLE IF NOT EXISTS ge_offers (
     posted_at_ms    INTEGER CHECK (posted_at_ms IS NULL OR posted_at_ms >= 0),
     imported_at_ms  INTEGER NOT NULL CHECK (imported_at_ms >= 0),
     spent           INTEGER CHECK (spent IS NULL OR spent >= 0),
+    origin          TEXT NOT NULL DEFAULT 'imported' CHECK (origin IN ('posted', 'adopted', 'imported')),
+    departed        INTEGER NOT NULL DEFAULT 0 CHECK (departed IN (0, 1)),
+    pairing         TEXT NOT NULL DEFAULT 'none' CHECK (pairing IN ('none', 'paired', 'ambiguous')),
+    duplicate_of    TEXT,
     PRIMARY KEY (user_id, uuid),
-    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
+    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id),
+    FOREIGN KEY (user_id, duplicate_of) REFERENCES ge_offers (user_id, uuid),
+    CHECK ((pairing = 'paired') = (duplicate_of IS NOT NULL))
 ) WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS offers_user_item
     ON ge_offers (user_id, item_id, completed_at_ms);
 
 CREATE TABLE IF NOT EXISTS ge_offer_observations (
-    user_id        TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-    event_id       TEXT NOT NULL,
-    device_id      TEXT,
-    offer_uuid     TEXT NOT NULL,
-    offer_seq      INTEGER NOT NULL CHECK (offer_seq >= 0),
-    observed_at_ms INTEGER NOT NULL CHECK (observed_at_ms >= 0),
-    qty_filled     INTEGER NOT NULL CHECK (qty_filled >= 0),
-    spent          INTEGER CHECK (spent IS NULL OR spent >= 0),
-    state          TEXT NOT NULL,
-    kind           TEXT NOT NULL CHECK (kind IN ('posted', 'fill_change', 'snapshot', 'terminal')),
-    imported_at_ms INTEGER NOT NULL CHECK (imported_at_ms >= 0),
+    user_id           TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    event_id          TEXT NOT NULL,
+    device_id         TEXT,
+    offer_uuid        TEXT NOT NULL,
+    offer_seq         INTEGER NOT NULL CHECK (offer_seq >= 0),
+    observed_at_ms    INTEGER NOT NULL CHECK (observed_at_ms >= 0),
+    qty_filled        INTEGER CHECK (qty_filled IS NULL OR qty_filled >= 0),
+    spent             INTEGER CHECK (spent IS NULL OR spent >= 0),
+    state             TEXT NOT NULL,
+    kind              TEXT NOT NULL CHECK (kind IN ('posted', 'fill_change', 'snapshot', 'terminal', 'departed')),
+    unresolved_reason TEXT CHECK (unresolved_reason IS NULL
+                           OR unresolved_reason IN ('identity_mismatch', 'inconsistent_progress', 'ambiguous_duplicate')),
+    submitted_parent  TEXT CHECK (submitted_parent IS NULL
+                           OR (json_valid(submitted_parent) AND length(submitted_parent) <= 4096)),
+    received_at_ms    INTEGER NOT NULL CHECK (received_at_ms >= 0),
     PRIMARY KEY (user_id, event_id),
-    UNIQUE (user_id, offer_uuid, offer_seq),
+    CHECK (kind = 'departed' OR qty_filled IS NOT NULL),
+    CHECK (submitted_parent IS NULL OR unresolved_reason IS NOT NULL),
     FOREIGN KEY (user_id, offer_uuid) REFERENCES ge_offers (user_id, uuid) ON DELETE CASCADE,
     FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
 ) WITHOUT ROWID;
 
+-- Network evidence is unique per Linked device; a device never needs to
+-- coordinate its own offer_seq counter with any other device. Imported rows
+-- (device_id NULL) have no device to partition by, so they keep the
+-- pre-#119 global-per-offer uniqueness instead -- the two partial indexes
+-- below replace the single table-wide UNIQUE(user_id, offer_uuid, offer_seq)
+-- this table used to declare.
+CREATE UNIQUE INDEX IF NOT EXISTS observations_user_device_offer_seq
+    ON ge_offer_observations (user_id, device_id, offer_uuid, offer_seq) WHERE device_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS observations_user_offer_seq_no_device
+    ON ge_offer_observations (user_id, offer_uuid, offer_seq) WHERE device_id IS NULL;
+
 CREATE INDEX IF NOT EXISTS observations_user_offer_time
     ON ge_offer_observations (user_id, offer_uuid, observed_at_ms, offer_seq);
+`
 
+const ownedSchemaPart2 = `
 CREATE TABLE IF NOT EXISTS decisions (
     row_id        INTEGER PRIMARY KEY AUTOINCREMENT
                   CHECK (row_id > 0 AND row_id <= 9007199254740991),
@@ -850,7 +895,7 @@ func (j *Journal) initialize() error {
 	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&stored); err != nil {
 		return fmt.Errorf("journal: read user_version: %w", err)
 	}
-	if stored != 0 && stored != SchemaVersion {
+	if stored != 0 && stored != previousSchemaVersion && stored != SchemaVersion {
 		return &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
 	}
 	if stored == 0 {
@@ -879,6 +924,13 @@ func (j *Journal) initialize() error {
 		if _, err := conn.ExecContext(ctx, pluginAuthorizationSchema); err != nil {
 			return fmt.Errorf("journal: apply plugin authorization schema: %w", err)
 		}
+	}
+	if stored == previousSchemaVersion {
+		if err := migrateOfferLedgerV12ToV13(ctx, conn); err != nil {
+			return err
+		}
+	}
+	if stored != SchemaVersion {
 		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
 			return fmt.Errorf("journal: set user_version: %w", err)
 		}
@@ -887,6 +939,80 @@ func (j *Journal) initialize() error {
 		return fmt.Errorf("journal: commit schema initialization: %w", err)
 	}
 	committed = true
+	return nil
+}
+
+// migrateOfferLedgerV12ToV13 is issue #119's rebuild of the Offer evidence
+// ledger. It runs inside the caller's already-open BEGIN IMMEDIATE
+// transaction, on the same connection that will go on to read the bumped
+// user_version and COMMIT, so a failure here rolls back together with
+// everything else initialize() does -- a row this rebuild cannot carry
+// forward blocks the whole migration rather than landing a partial shape.
+//
+// ge_offers and ge_offer_observations are rebuilt by the standard SQLite
+// "create new, copy, drop old" procedure rather than ALTER TABLE, because
+// this change narrows ge_offer_observations' uniqueness (splitting one
+// table-wide UNIQUE into two partial indexes) and renames
+// imported_at_ms -> received_at_ms, neither of which ALTER TABLE can do.
+// decisions, flip_overrides, and notified_fills all carry their own
+// `REFERENCES ge_offers` foreign keys, so this function deliberately never
+// renames ge_offers or ge_offer_observations themselves (SQLite's RENAME
+// TABLE rewrites every OTHER table's foreign key text to follow the rename,
+// which would repoint those three tables at a scratch name this function is
+// about to drop). Snapshotting the old rows into TEMP tables first, then
+// DROP + CREATE under the real final names, means every other table's
+// `REFERENCES ge_offers` text is never touched at all. PRAGMA
+// defer_foreign_keys defers checking those untouched references (and
+// ge_offer_observations' own two FKs) until COMMIT, so the brief instant
+// between DROP and CREATE within this function never trips an immediate
+// constraint failure.
+//
+// Every existing ge_offers row becomes origin='imported' (it predates the
+// posted/adopted distinction), pairing='none' with no duplicate (there is no
+// prior pairing to recover), and departed exactly when its last-known state
+// is terminal -- openStateSQL is the same open/terminal split UpsertOffers
+// already uses, so "departed" and "monotonic upsert's terminal bucket" can
+// never disagree for a migrated row. Every existing observation keeps its
+// device, cumulative values and client observed_at_ms unchanged, gains no
+// unresolved_reason or submitted_parent, and its imported_at_ms becomes
+// received_at_ms under the new name with the same value: it was always the
+// server's receipt time, never the client's.
+func migrateOfferLedgerV12ToV13(ctx context.Context, conn *sql.Conn) error {
+	migration := `
+PRAGMA defer_foreign_keys = ON;
+
+CREATE TEMP TABLE ge_offers_v12_snapshot AS SELECT * FROM ge_offers;
+CREATE TEMP TABLE ge_offer_observations_v12_snapshot AS SELECT * FROM ge_offer_observations;
+
+DROP TABLE ge_offer_observations;
+DROP TABLE ge_offers;
+
+` + ownedOfferSchema + `
+
+INSERT INTO ge_offers
+  (user_id, uuid, device_id, item_id, item_name, is_buy, price, qty_filled, qty_total,
+   slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent,
+   origin, departed, pairing, duplicate_of)
+SELECT user_id, uuid, device_id, item_id, item_name, is_buy, price, qty_filled, qty_total,
+       slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent,
+       'imported',
+       CASE WHEN state ` + openStateSQL + ` THEN 0 ELSE 1 END,
+       'none', NULL
+FROM ge_offers_v12_snapshot;
+
+INSERT INTO ge_offer_observations
+  (user_id, event_id, device_id, offer_uuid, offer_seq, observed_at_ms,
+   qty_filled, spent, state, kind, unresolved_reason, submitted_parent, received_at_ms)
+SELECT user_id, event_id, device_id, offer_uuid, offer_seq, observed_at_ms,
+       qty_filled, spent, state, kind, NULL, NULL, imported_at_ms
+FROM ge_offer_observations_v12_snapshot;
+
+DROP TABLE ge_offers_v12_snapshot;
+DROP TABLE ge_offer_observations_v12_snapshot;
+`
+	if _, err := conn.ExecContext(ctx, migration); err != nil {
+		return fmt.Errorf("journal: migrate offer ledger v12->v13: %w", err)
+	}
 	return nil
 }
 
@@ -912,7 +1038,7 @@ func refuseUnopenableSchema(journalPath string) error {
 	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&stored); err != nil {
 		return err
 	}
-	if stored == SchemaVersion {
+	if stored == SchemaVersion || stored == previousSchemaVersion {
 		return nil
 	}
 	if stored == 0 {
