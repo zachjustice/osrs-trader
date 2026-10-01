@@ -39,9 +39,18 @@ import (
 // retained unresolved as inconsistent_progress; one behind current state is
 // trusted and changes nothing. Unresolved rows never advance an Offer.
 //
-// Pairing (issue #123) and the `departed` kind (issue #122) are not part of
-// this step: the caller's grammar refuses `departed`, and every Offer this
-// method establishes keeps pairing='none'.
+// A `departed` Observation (issue #122) records that an Offer left its slot.
+// Departure is a permanent fact separate from the outcome: it may omit its
+// cumulative fields, it is retained exactly as sent but never merged as
+// progress, and it sets only ge_offers.departed (which the schema never lets
+// return to 0) -- not state, fill, spend, slot, timestamps, or the Offer's
+// latest-writer device. Terminal evidence arriving after a departure still
+// merges, so a device that crashed can return and finalize an Offer another
+// device saw leave. A departure whose envelope Parent contradicts identity is
+// unresolved like any other Observation and departs nothing.
+//
+// Pairing (issue #123) is not part of this step: every Offer this method
+// establishes keeps pairing='none'.
 
 // ObservationDisposition is what MergeObservationBatch did with one submitted
 // Observation.
@@ -194,13 +203,14 @@ func (s *Offers) storeObservation(ctx context.Context, conn *sql.Conn, writer Pa
 	var submitted *string
 	var merged OfferRecord
 	var changed bool
+	departure := obs.Kind == "departed"
 	if p, tainted := mismatched[obs.OfferUUID]; tainted {
 		reason = UnresolvedIdentityMismatch
 		submitted, err = submittedParentJSON(p)
 		if err != nil {
 			return ObservationOutcome{}, err
 		}
-	} else {
+	} else if !departure {
 		evidence := ParentRecord{OfferRecord: current.OfferRecord, Origin: current.Origin}
 		evidence.QtyFilled, evidence.Spent, evidence.State = obs.QtyFilled, obs.Spent, obs.State
 		evidence.Slot, evidence.PostedAtMs, evidence.CompletedAtMs = nil, nil, nil
@@ -216,12 +226,16 @@ func (s *Offers) storeObservation(ctx context.Context, conn *sql.Conn, writer Pa
 	if reason != "" {
 		unresolved = &reason
 	}
+	var qtyFilled *int64
+	if !obs.QtyFilledAbsent {
+		qtyFilled = &obs.QtyFilled
+	}
 	if _, err := conn.ExecContext(ctx, `INSERT INTO ge_offer_observations
 		(user_id, event_id, device_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent,
 		 state, kind, unresolved_reason, submitted_parent, received_at_ms)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.owner, obs.EventID, writer.DeviceID, obs.OfferUUID, obs.OfferSeq, obs.ObservedAtMs,
-		obs.QtyFilled, obs.Spent, obs.State, obs.Kind, unresolved, submitted, nowMs); err != nil {
+		qtyFilled, obs.Spent, obs.State, obs.Kind, unresolved, submitted, nowMs); err != nil {
 		return ObservationOutcome{}, fmt.Errorf("offers: insert observation event_id=%s: %w", obs.EventID, err)
 	}
 	if err := reachObservationStage("observation"); err != nil {
@@ -230,7 +244,15 @@ func (s *Offers) storeObservation(ctx context.Context, conn *sql.Conn, writer Pa
 	if reason != "" {
 		return ObservationOutcome{Disposition: ObservationUnresolved, Reason: reason}, nil
 	}
-	if changed {
+	if departure {
+		if _, err := conn.ExecContext(ctx, `UPDATE ge_offers SET departed = 1
+			WHERE user_id = ? AND uuid = ? AND departed = 0`, s.owner, obs.OfferUUID); err != nil {
+			return ObservationOutcome{}, fmt.Errorf("offers: record departure offer_uuid=%s: %w", obs.OfferUUID, err)
+		}
+		if err := reachObservationStage("progress"); err != nil {
+			return ObservationOutcome{}, err
+		}
+	} else if changed {
 		if err := s.writeMerged(ctx, conn, writer.DeviceID, merged); err != nil {
 			return ObservationOutcome{}, err
 		}
@@ -273,7 +295,7 @@ func (st storedObservation) sameEvidence(obs ObservationRecord, deviceID string)
 	return st.deviceID.Valid && st.deviceID.String == deviceID &&
 		st.OfferUUID == obs.OfferUUID && st.OfferSeq == obs.OfferSeq &&
 		st.ObservedAtMs == obs.ObservedAtMs &&
-		st.qtyFilled.Valid && st.qtyFilled.Int64 == obs.QtyFilled &&
+		st.qtyFilled.Valid == !obs.QtyFilledAbsent && (!st.qtyFilled.Valid || st.qtyFilled.Int64 == obs.QtyFilled) &&
 		equalInt64Ptr(st.Spent, obs.Spent) && st.State == obs.State && st.Kind == obs.Kind
 }
 

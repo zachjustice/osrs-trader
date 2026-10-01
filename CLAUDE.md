@@ -139,10 +139,17 @@ unresolved event is retained and acknowledged but not trusted, and every
 whole-request failure carries no acknowledgement. The shipped batch (Parents
 without `origin`) is served only by the loopback adapter
 (`handleLegacyOfferObservations`), still acknowledging only after commit.
-`trades:read` (personal trade
-reads), `decisions:write` (Decisions/overrides), and `recommendations:read`
-(recommendation/quote reads and creation) are the fixed mapping's other three
-scopes; nothing but `offers:write`'s two routes carries a Plugin policy yet
+Issue #122 adds the `departed` Observation kind -- a permanent fact that an
+Offer left its slot, separate from how it ended: it may omit `qty_filled`, sets
+only `ge_offers.departed` (never state, fill, spend or writer), and never
+blocks later terminal evidence from merging -- and `GET /api/slots`
+(`trades:read`, no query or body): exactly eight entries, slot 0 through 7,
+each listing the non-departed, unpaired Offers in that slot as Parents
+(`journal.Offers.SlotOccupants`); a terminal Offer not yet departed still
+occupies, and more than one entry marks missing departure evidence.
+`decisions:write` (Decisions/overrides) and `recommendations:read`
+(recommendation/quote reads and creation) are the fixed mapping's other two
+scopes; nothing but `offers:write`'s two routes and `GET /api/slots` carries a Plugin policy yet
 -- wiring each remaining route is still its own owning slice's job, exactly
 like the derived-history reads below. A request presenting both a cookie and
 a bearer header is refused 400 before either credential is even inspected,

@@ -53,6 +53,11 @@ type Offer struct {
 // ObservationRecord is one immutable RuneLite observation before the server
 // assigns an owner and imported_at_ms. QtyFilled and Spent are cumulative values, not deltas;
 // OfferSeq defines the history order even when retries arrive out of order.
+//
+// A `departed` Observation may omit its cumulative fields: QtyFilledAbsent
+// (never serialized) marks that qty_filled was not sent, so it is stored null
+// rather than as a zero that looks like evidence. Every other kind carries
+// QtyFilled.
 type ObservationRecord struct {
 	EventID      string `json:"event_id"`
 	OfferUUID    string `json:"offer_uuid"`
@@ -62,6 +67,8 @@ type ObservationRecord struct {
 	Spent        *int64 `json:"spent"`
 	State        string `json:"state"`
 	Kind         string `json:"kind"`
+
+	QtyFilledAbsent bool `json:"-"`
 }
 
 // Observation is one ge_offer_observations row read back unchanged.
@@ -604,6 +611,40 @@ func (s *Offers) AllOffers() ([]Offer, error) {
 			return nil, fmt.Errorf("offers: scan offer row: %w", err)
 		}
 		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// SlotCount is the number of physical Grand Exchange slots, numbered 0
+// through SlotCount-1.
+const SlotCount = 8
+
+// SlotOccupants returns, for each of the SlotCount slots in order, the Offers
+// believed to occupy it: those that have that slot, have not departed, and
+// are not a duplicate (pairing = 'none'). A terminal Offer that has not
+// departed still occupies -- an uncollected result holds its slot -- and more
+// than one occupant of a slot means a departure is missing. Within a slot the
+// Offer established first comes first. An empty slot is an empty, non-nil
+// list.
+func (s *Offers) SlotOccupants() ([][]Offer, error) {
+	rows, err := s.db.Query(`SELECT `+offerColumns+`
+		FROM ge_offers
+		WHERE user_id=? AND slot BETWEEN 0 AND ? AND departed = 0 `+pairingNoneSQL+`
+		ORDER BY slot, imported_at_ms, uuid`, s.owner, SlotCount-1)
+	if err != nil {
+		return nil, fmt.Errorf("offers: slot_occupants: %w", err)
+	}
+	defer rows.Close()
+	out := make([][]Offer, SlotCount)
+	for i := range out {
+		out[i] = []Offer{}
+	}
+	for rows.Next() {
+		o, err := scanOfferRow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("offers: scan slot occupant: %w", err)
+		}
+		out[*o.Slot] = append(out[*o.Slot], o)
 	}
 	return out, rows.Err()
 }

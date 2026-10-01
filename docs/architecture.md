@@ -424,15 +424,21 @@ Linked device, and Offer; an identical retry is answered from the stored row,
 a changed one rejected) as trusted or unresolved evidence, and trusted ones
 advance their Offer through the same merge. The per-event results are
 returned only after commit, so an acknowledged event is always durable; the
-shipped batch shape is again loopback-only. Both upload routes charge one shared per-device and
+shipped batch shape is again loopback-only. A `departed` Observation (issue
+#122) is stored like any other but is never merged as progress: it only sets
+`ge_offers.departed`, which the schema never lets return to 0, so terminal
+evidence arriving after it still finalizes the Offer and nothing returns a
+departed Offer to its slot. `GET /api/slots` (`slots.go`, `trades:read`) reads
+`journal.Offers.SlotOccupants`: eight entries, each the Offers with that slot
+that have not departed and are not duplicates. Both upload routes charge one shared per-device and
 per-Account budget (`limits.go`); `GET /api/me` moved to a
 new `PolicyBrowserOrPlugin` -- exactly one of a Browser cookie or a bearer
 token, since `checkCredentialConflict` already refuses a request presenting
 both -- requiring no particular scope, since identity is not a capability,
 and its response now carries `auth_kind:"plugin"` and the Linked-device id
-instead of `"browser"`/`null` when a bearer authorized the request. The other
-three scopes the fixed mapping defines (`trades:read`, `decisions:write`,
-`recommendations:read`) have no route wired to them yet: `POST /api/decisions`,
+instead of `"browser"`/`null` when a bearer authorized the request. `GET /api/slots` is the first
+`trades:read` route. The other two scopes the fixed mapping defines
+(`decisions:write`, `recommendations:read`) have no route wired to them yet: `POST /api/decisions`,
 `GET /api/quote/{item_id}`, and `POST /api/recommendations` stay
 `PolicyVerifiedUnavailable`, Browser-only, until their owning slices add a
 Plugin-scoped check of their own -- issue #93 built the verifier and the

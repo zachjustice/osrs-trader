@@ -150,7 +150,7 @@ func TestObservationBatchReportsEveryEventInInputOrder(t *testing.T) {
 
 	body := observationBatchBody("batch-7", []map[string]any{parentJSON("p1", "BUYING", 0)},
 		observationJSON("ok-0", "p1", 0, 0, "BUYING", "posted"),
-		observationJSON("bad-kind", "p1", 1, 0, "BUYING", "departed"),
+		observationJSON("bad-kind", "p1", 1, 0, "BUYING", "collected"),
 		observationJSON("contradicts", "done", 0, 30, "BOUGHT", "terminal"),
 		observationJSON("extra-field", "p1", 2, 5, "BUYING", "fill_change", map[string]any{"device_id": "x"}),
 		observationJSON("orphan", "nowhere", 0, 1, "BUYING", "fill_change"),

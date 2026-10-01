@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"sync"
 	"testing"
 )
@@ -460,5 +461,180 @@ func TestObservationBatchConcurrentRetriesStoreOnce(t *testing.T) {
 	}
 	if o, _ := f.row(t, "o1"); o.QtyFilled != 25 {
 		t.Fatalf("Offer = %+v", o)
+	}
+}
+
+// departedRecord is a `departed` Observation; absent leaves its cumulative
+// fields out, as a device that only saw the slot empty would.
+func departedRecord(eventID, uuid string, seq, observedAt int64, state string, absent bool) ObservationRecord {
+	r := obsRecord(eventID, uuid, seq, observedAt, 0, state, "departed")
+	r.QtyFilledAbsent = absent
+	return r
+}
+
+// TestDepartedObservationSetsDepartureAndNothingElse pins that a departure,
+// with or without cumulative fields, flips only the departed fact: progress,
+// outcome, slot and timestamps are untouched, the Offer's latest writer does
+// not move, and the row is retained with its fields exactly as sent.
+func TestDepartedObservationSetsDepartureAndNothingElse(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		absent bool
+		filled int64
+	}{{"without cumulative fields", true, 0}, {"with cumulative fields", false, 99}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMergeFixture(t)
+			open := parent("o1", "BUYING", 40)
+			open.Slot = i64(2)
+			open.Spent = i64(5800)
+			f.merge(t, f.a, open)
+
+			rec := departedRecord("gone", "o1", 0, 500, "BUYING", tc.absent)
+			rec.QtyFilled = tc.filled
+			if tc.filled > 0 {
+				rec.Spent = i64(14000)
+			}
+			out := f.batch(t, f.b, nil, rec)
+			if out[0].Disposition != ObservationTrusted {
+				t.Fatalf("outcome = %+v, want trusted", out[0])
+			}
+
+			o, dev := f.row(t, "o1")
+			if !o.Departed {
+				t.Fatalf("Offer not departed: %+v", o)
+			}
+			if o.QtyFilled != 40 || *o.Spent != 5800 || o.State != "BUYING" || *o.Slot != 2 || o.CompletedAtMs != nil || dev != "device-a" {
+				t.Errorf("departure changed progress, outcome or writer: %+v dev=%s", o, dev)
+			}
+			row := f.observationRows(t, "alice")["gone"]
+			wantFilled := tc.filled
+			if tc.absent {
+				wantFilled = -1
+			}
+			if row.Reason != "" || row.Filled != wantFilled || row.Device != "device-b" {
+				t.Errorf("stored row = %+v, want trusted, qty_filled %d, device-b", row, wantFilled)
+			}
+			if counted, err := f.u.Offers().AllObservationsByOffer(); err != nil || len(counted["o1"]) != 0 {
+				t.Errorf("a departure is not counted progress evidence: %+v (%v)", counted, err)
+			}
+
+			// An identical retry is acknowledged from the stored row.
+			again := f.batch(t, f.b, nil, rec)
+			if again[0].Disposition != ObservationTrusted {
+				t.Errorf("retry = %+v", again[0])
+			}
+			// The same event with the cumulative field presence flipped is a
+			// different content under a used event_id.
+			changed := rec
+			changed.QtyFilledAbsent = !tc.absent
+			if r := f.batch(t, f.b, nil, changed); r[0].Disposition != ObservationRejected {
+				t.Errorf("changed presence = %+v, want rejected", r[0])
+			}
+		})
+	}
+}
+
+// TestTerminalAfterDepartureStillFinalizes is the crash-and-return rule: an
+// Offer another device saw depart still accepts terminal evidence, and no
+// later evidence of any kind returns it to its slot.
+func TestTerminalAfterDepartureStillFinalizes(t *testing.T) {
+	f := newMergeFixture(t)
+	open := parent("o1", "BUYING", 0)
+	open.Slot = i64(1)
+	f.merge(t, f.a, open)
+	f.batch(t, f.b, nil, departedRecord("gone", "o1", 0, 500, "BUYING", true))
+
+	done := parent("o1", "BOUGHT", 100)
+	done.Slot = i64(1)
+	done.Spent = i64(14500)
+	done.CompletedAtMs = i64(450)
+	out := f.batch(t, f.a, []ParentRecord{done},
+		obsRecord("fill", "o1", 0, 400, 100, "BUYING", "fill_change"),
+		obsRecord("term", "o1", 1, 450, 100, "BOUGHT", "terminal"))
+	if got := dispositions(out); !reflect.DeepEqual(got, []ObservationDisposition{ObservationTrusted, ObservationTrusted}) {
+		t.Fatalf("dispositions = %v (%+v)", got, out)
+	}
+	o, _ := f.row(t, "o1")
+	if !o.Departed || o.State != "BOUGHT" || o.QtyFilled != 100 || *o.Spent != 14500 || *o.CompletedAtMs != 450 {
+		t.Fatalf("Offer = %+v, want departed, BOUGHT, fully filled", o)
+	}
+
+	// A stale open Parent, a fresh snapshot, a repeated departure and a Parent
+	// replay all leave it departed.
+	f.merge(t, f.b, parent("o1", "BUYING", 0))
+	f.batch(t, f.a, nil, obsRecord("snap", "o1", 2, 460, 100, "BOUGHT", "snapshot"),
+		departedRecord("gone-again", "o1", 1, 600, "BOUGHT", false))
+	if o, _ := f.row(t, "o1"); !o.Departed {
+		t.Fatalf("later evidence returned a departed Offer to its slot: %+v", o)
+	}
+}
+
+// TestDepartedObservationTaintedByIdentityMismatch pins that a departure whose
+// envelope Parent contradicts the stored Offer is retained unresolved and
+// does not depart it.
+func TestDepartedObservationTaintedByIdentityMismatch(t *testing.T) {
+	f := newMergeFixture(t)
+	f.merge(t, f.a, parent("o1", "BUYING", 0))
+	wrong := parent("o1", "BUYING", 0)
+	wrong.Price = 1
+	out := f.batch(t, f.b, []ParentRecord{wrong}, departedRecord("gone", "o1", 0, 500, "BUYING", true))
+	if out[0].Disposition != ObservationUnresolved || out[0].Reason != UnresolvedIdentityMismatch {
+		t.Fatalf("outcome = %+v", out[0])
+	}
+	if o, _ := f.row(t, "o1"); o.Departed {
+		t.Fatalf("an unresolved departure departed the Offer: %+v", o)
+	}
+}
+
+// TestSlotOccupantsListsUndepartedUnpairedOffers pins the read: eight slots,
+// terminal-but-uncollected Offers occupy, departed, slotless and duplicate
+// Offers do not, and two occupants of one slot are both listed.
+func TestSlotOccupantsListsUndepartedUnpairedOffers(t *testing.T) {
+	f := newMergeFixture(t)
+	at := func(uuid, state string, filled, slot int64) ParentRecord {
+		p := parent(uuid, state, filled)
+		p.Slot = i64(slot)
+		return p
+	}
+	f.merge(t, f.a,
+		at("open", "BUYING", 10, 0),
+		at("uncollected", "BOUGHT", 100, 3),
+		at("left", "BOUGHT", 100, 3),
+		at("first", "BUYING", 0, 5),
+		parent("slotless", "BUYING", 0),
+	)
+	f.batch(t, f.a, nil, departedRecord("gone", "left", 0, 500, "BOUGHT", true))
+	f.merge(t, f.b, at("second", "SELLING", 0, 5))
+	if _, err := f.j.db.Exec(`UPDATE ge_offers SET pairing = 'paired', duplicate_of = 'first' WHERE uuid = 'second'`); err != nil {
+		t.Fatal(err)
+	}
+	f.merge(t, f.b, at("third", "BUYING", 0, 5))
+
+	got, err := f.u.Offers().SlotOccupants()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 8 {
+		t.Fatalf("got %d slots, want 8", len(got))
+	}
+	uuids := func(os []Offer) []string {
+		out := []string{}
+		for _, o := range os {
+			out = append(out, o.UUID)
+		}
+		return out
+	}
+	want := [][]string{{"open"}, {}, {}, {"uncollected"}, {}, {"first", "third"}, {}, {}}
+	for i := range want {
+		g := uuids(got[i])
+		sort.Strings(g)
+		if !reflect.DeepEqual(g, want[i]) {
+			t.Errorf("slot %d = %v, want %v", i, g, want[i])
+		}
+	}
+	for _, o := range got[3] {
+		if o.Origin != "posted" || o.State != "BOUGHT" || o.Departed {
+			t.Errorf("occupant = %+v", o)
+		}
 	}
 }
