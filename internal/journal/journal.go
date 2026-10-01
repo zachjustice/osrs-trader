@@ -126,12 +126,9 @@
 //     offer_uuid, offer_seq) where device_id is null. There is
 //     deliberately no run-id-only index: no query looks up a run without
 //     knowing whose it is.
-//   - Opening creates the current schema for an empty journal. A journal at
-//     exactly previousSchemaVersion is migrated forward on Open inside the
-//     single BEGIN IMMEDIATE initialization transaction; if any row cannot
-//     be carried over, the migration rolls back and the file stays at its
-//     old version. Every other older or newer version is refused without
-//     changing the file.
+//   - Opening creates the current schema for an empty journal. Existing
+//     journals must already be at SchemaVersion; older and newer versions
+//     fail before the connection changes the file.
 package journal
 
 import (
@@ -152,19 +149,8 @@ import (
 const DefaultJournalPath = "data/journal.db"
 
 // SchemaVersion is the current journal schema. New databases are created at
-// this version. An existing database must be at this version or at
-// previousSchemaVersion (migrated forward on Open, see
-// migrateOfferLedgerV12ToV13 and dropDeviceGrantSchemaV12ToV13); anything
-// else is refused.
+// this version. Existing databases must have this exact version.
 const SchemaVersion = 13
-
-// previousSchemaVersion is the one older schema Open still accepts, by
-// migrating it forward in place rather than refusing it. Issue #119 is the
-// first schema change in this package's history to reshape existing rows
-// instead of only adding new, empty tables, so it is also the first to need
-// this: every earlier SchemaVersion bump stayed openable only at its own
-// exact version.
-const previousSchemaVersion = 12
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -253,9 +239,7 @@ CREATE TABLE IF NOT EXISTS bootstrap_state (
 // from the first version that has them; the Plugin authorization and session
 // tables later add behavior on that same parent. Local CLI
 // and imported rows leave device_id NULL.
-const ownedSchema = ownedSchemaPart1 + ownedOfferSchema + ownedSchemaPart2
-
-const ownedSchemaPart1 = `
+const ownedSchema = `
 CREATE TABLE IF NOT EXISTS plugin_devices (
     device_id       TEXT NOT NULL PRIMARY KEY,
     user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
@@ -313,15 +297,7 @@ CREATE TABLE IF NOT EXISTS suggestions (
     PRIMARY KEY (user_id, run_id, item_id),
     FOREIGN KEY (user_id, run_id) REFERENCES runs (user_id, run_id) ON DELETE CASCADE
 ) WITHOUT ROWID;
-`
 
-// ownedOfferSchema is ge_offers and ge_offer_observations in their current
-// (v13) shape -- issue #119's rebuilt Offer evidence ledger. It is its own
-// constant, spliced into ownedSchema for a fresh journal, because
-// migrateOfferLedgerV12ToV13 needs the exact same CREATE TABLE/INDEX text to
-// rebuild these two tables in place on an upgraded one; declaring it twice
-// would let the two shapes drift.
-const ownedOfferSchema = `
 CREATE TABLE IF NOT EXISTS ge_offers (
     user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     uuid            TEXT NOT NULL,
@@ -388,9 +364,43 @@ CREATE UNIQUE INDEX IF NOT EXISTS observations_user_offer_seq_no_device
 
 CREATE INDEX IF NOT EXISTS observations_user_offer_time
     ON ge_offer_observations (user_id, offer_uuid, observed_at_ms, offer_seq);
-`
 
-const ownedSchemaPart2 = `
+-- An Offer's merge-evidence facts only ever move one way, so the schema
+-- refuses the reverse rather than trusting every write path to remember:
+-- origin is fixed at insert, departed never returns to 0, and once pairing
+-- leaves 'none' neither it nor duplicate_of changes again. Each trigger is
+-- an UPDATE trigger only: INSERT is governed by the CHECKs above, and a
+-- DELETE (an Account's cascade) removes the facts rather than changing them.
+CREATE TRIGGER IF NOT EXISTS ge_offers_origin_immutable
+    BEFORE UPDATE OF origin ON ge_offers
+    WHEN NEW.origin IS NOT OLD.origin
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.origin is immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS ge_offers_departed_one_way
+    BEFORE UPDATE OF departed ON ge_offers
+    WHEN OLD.departed = 1 AND NEW.departed = 0
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.departed cannot be cleared');
+END;
+
+CREATE TRIGGER IF NOT EXISTS ge_offers_pairing_set_once
+    BEFORE UPDATE OF pairing, duplicate_of ON ge_offers
+    WHEN OLD.pairing <> 'none'
+     AND (NEW.pairing IS NOT OLD.pairing OR NEW.duplicate_of IS NOT OLD.duplicate_of)
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.pairing is set once');
+END;
+
+-- Observations are an immutable ledger: a row is inserted once and only
+-- ever removed by its Account's or Offer's cascade, never rewritten.
+CREATE TRIGGER IF NOT EXISTS ge_offer_observations_immutable
+    BEFORE UPDATE ON ge_offer_observations
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offer_observations rows are immutable');
+END;
+
 CREATE TABLE IF NOT EXISTS decisions (
     row_id        INTEGER PRIMARY KEY AUTOINCREMENT
                   CHECK (row_id > 0 AND row_id <= 9007199254740991),
@@ -824,7 +834,7 @@ func (j *Journal) initialize() error {
 	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&stored); err != nil {
 		return fmt.Errorf("journal: read user_version: %w", err)
 	}
-	if stored != 0 && stored != previousSchemaVersion && stored != SchemaVersion {
+	if stored != 0 && stored != SchemaVersion {
 		return &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
 	}
 	if stored == 0 {
@@ -853,16 +863,6 @@ func (j *Journal) initialize() error {
 		if _, err := conn.ExecContext(ctx, pluginAuthorizationSchema); err != nil {
 			return fmt.Errorf("journal: apply plugin authorization schema: %w", err)
 		}
-	}
-	if stored == previousSchemaVersion {
-		if err := migrateOfferLedgerV12ToV13(ctx, conn); err != nil {
-			return err
-		}
-		if err := dropDeviceGrantSchemaV12ToV13(ctx, conn); err != nil {
-			return err
-		}
-	}
-	if stored != SchemaVersion {
 		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
 			return fmt.Errorf("journal: set user_version: %w", err)
 		}
@@ -871,122 +871,6 @@ func (j *Journal) initialize() error {
 		return fmt.Errorf("journal: commit schema initialization: %w", err)
 	}
 	committed = true
-	return nil
-}
-
-// migrateOfferLedgerV12ToV13 is issue #119's rebuild of the Offer evidence
-// ledger. It runs inside the caller's already-open BEGIN IMMEDIATE
-// transaction, on the same connection that will go on to read the bumped
-// user_version and COMMIT, so a failure here rolls back together with
-// everything else initialize() does -- a row this rebuild cannot carry
-// forward blocks the whole migration rather than landing a partial shape.
-//
-// ge_offers and ge_offer_observations are rebuilt by the standard SQLite
-// "create new, copy, drop old" procedure rather than ALTER TABLE, because
-// this change narrows ge_offer_observations' uniqueness (splitting one
-// table-wide UNIQUE into two partial indexes) and renames
-// imported_at_ms -> received_at_ms, neither of which ALTER TABLE can do.
-// decisions, flip_overrides, and notified_fills all carry their own
-// `REFERENCES ge_offers` foreign keys, so this function deliberately never
-// renames ge_offers or ge_offer_observations themselves (SQLite's RENAME
-// TABLE rewrites every OTHER table's foreign key text to follow the rename,
-// which would repoint those three tables at a scratch name this function is
-// about to drop). Snapshotting the old rows into TEMP tables first, then
-// DROP + CREATE under the real final names, means every other table's
-// `REFERENCES ge_offers` schema text is never touched at all. PRAGMA
-// defer_foreign_keys defers checking those untouched references (and
-// ge_offer_observations' own two FKs) until COMMIT, so the brief instant
-// between DROP and CREATE within this function never trips an immediate
-// constraint failure.
-//
-// Their ROWS are another matter. Every connection this package opens has
-// _foreign_keys=on, so DROP TABLE ge_offers first runs an implicit DELETE,
-// and that delete fires flip_overrides' and notified_fills' ON DELETE
-// CASCADE actions -- defer_foreign_keys delays constraint checks, never
-// cascade actions, and PRAGMA foreign_keys=OFF is ignored inside the open
-// transaction this runs in. So both tables are snapshotted alongside
-// ge_offers and reinserted once the new ge_offers holds every parent row
-// again. decisions needs no snapshot: its ge_offers reference has no ON
-// DELETE action, so its rows are left in place and only checked (and
-// satisfied) at COMMIT.
-//
-// Every existing ge_offers row becomes origin='imported' (it predates the
-// posted/adopted distinction), pairing='none' with no duplicate (there is no
-// prior pairing to recover), and departed exactly when its last-known state
-// is terminal -- openStateSQL is the same open/terminal split UpsertOffers
-// already uses, so "departed" and "monotonic upsert's terminal bucket" can
-// never disagree for a migrated row. Every existing observation keeps its
-// device, cumulative values and client observed_at_ms unchanged, gains no
-// unresolved_reason or submitted_parent, and its imported_at_ms becomes
-// received_at_ms under the new name with the same value: it was always the
-// server's receipt time, never the client's.
-func migrateOfferLedgerV12ToV13(ctx context.Context, conn *sql.Conn) error {
-	migration := `
-PRAGMA defer_foreign_keys = ON;
-
-CREATE TEMP TABLE ge_offers_v12_snapshot AS SELECT * FROM ge_offers;
-CREATE TEMP TABLE ge_offer_observations_v12_snapshot AS SELECT * FROM ge_offer_observations;
-CREATE TEMP TABLE flip_overrides_v12_snapshot AS SELECT * FROM flip_overrides;
-CREATE TEMP TABLE notified_fills_v12_snapshot AS SELECT * FROM notified_fills;
-
-DROP TABLE ge_offer_observations;
-DROP TABLE ge_offers;
-
-` + ownedOfferSchema + `
-
-INSERT INTO ge_offers
-  (user_id, uuid, device_id, item_id, item_name, is_buy, price, qty_filled, qty_total,
-   slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent,
-   origin, departed, pairing, duplicate_of)
-SELECT user_id, uuid, device_id, item_id, item_name, is_buy, price, qty_filled, qty_total,
-       slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent,
-       'imported',
-       CASE WHEN state ` + openStateSQL + ` THEN 0 ELSE 1 END,
-       'none', NULL
-FROM ge_offers_v12_snapshot;
-
-INSERT INTO flip_overrides (user_id, uuid, override, updated_at_ms)
-SELECT user_id, uuid, override, updated_at_ms FROM flip_overrides_v12_snapshot;
-
-INSERT INTO notified_fills (user_id, uuid, notified_at_ms)
-SELECT user_id, uuid, notified_at_ms FROM notified_fills_v12_snapshot;
-
-INSERT INTO ge_offer_observations
-  (user_id, event_id, device_id, offer_uuid, offer_seq, observed_at_ms,
-   qty_filled, spent, state, kind, unresolved_reason, submitted_parent, received_at_ms)
-SELECT user_id, event_id, device_id, offer_uuid, offer_seq, observed_at_ms,
-       qty_filled, spent, state, kind, NULL, NULL, imported_at_ms
-FROM ge_offer_observations_v12_snapshot;
-
-DROP TABLE ge_offers_v12_snapshot;
-DROP TABLE ge_offer_observations_v12_snapshot;
-DROP TABLE flip_overrides_v12_snapshot;
-DROP TABLE notified_fills_v12_snapshot;
-`
-	if _, err := conn.ExecContext(ctx, migration); err != nil {
-		return fmt.Errorf("journal: migrate offer ledger v12->v13: %w", err)
-	}
-	return nil
-}
-
-// dropDeviceGrantSchemaV12ToV13 carries the other half of v13 forward: Plugin
-// access became loopback PKCE plus one non-refreshable access credential, so
-// v13 has no device_authorizations or plugin_refresh_tokens table and no
-// plugin_access_tokens.library_data_json column (always '{}' and never read).
-// Like migrateOfferLedgerV12ToV13 it runs inside initialize()'s BEGIN
-// IMMEDIATE transaction. Nothing references either dropped table, so their
-// implicit DELETE fires no cascade; their rows were device grants and refresh
-// credentials no v13 code path can redeem. DROP COLUMN rewrites
-// plugin_access_tokens in place, keeping every live access credential.
-func dropDeviceGrantSchemaV12ToV13(ctx context.Context, conn *sql.Conn) error {
-	migration := `
-DROP TABLE plugin_refresh_tokens;
-DROP TABLE device_authorizations;
-ALTER TABLE plugin_access_tokens DROP COLUMN library_data_json;
-`
-	if _, err := conn.ExecContext(ctx, migration); err != nil {
-		return fmt.Errorf("journal: migrate device grant schema v12->v13: %w", err)
-	}
 	return nil
 }
 
@@ -1012,7 +896,7 @@ func refuseUnopenableSchema(journalPath string) error {
 	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&stored); err != nil {
 		return err
 	}
-	if stored == SchemaVersion || stored == previousSchemaVersion {
+	if stored == SchemaVersion {
 		return nil
 	}
 	if stored == 0 {

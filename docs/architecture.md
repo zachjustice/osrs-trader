@@ -184,11 +184,9 @@ Accounts' runs interleave in id order; see the `CREATE INDEX` statements in
 `internal/journal/journal.go` for the current set. There is deliberately no
 run-id-only index: no query looks up a run without knowing whose it is.
 
-Opening an empty journal creates the current schema. A journal at exactly the
-previous schema version is migrated forward on open, inside the single
-`BEGIN IMMEDIATE` initialization transaction; if any row cannot be carried
-over, the migration rolls back and leaves the file at its old version. Every
-other older or newer version is refused without changing the file.
+Opening an empty journal creates the current schema. An existing journal must
+already carry the current schema version; older and newer versions are refused
+without changing the file. Schema changes require an explicit separate rollout.
 
 The RuneLite plugin writes a compact offer-history file and a durable
 observation outbox. The web server imports the former and records the latter

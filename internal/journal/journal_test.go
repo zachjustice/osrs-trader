@@ -762,6 +762,10 @@ func TestOwnedSchemaEnforcesDocumentedValueInvariants(t *testing.T) {
 		"observation submitted_parent that is not JSON": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
 			observed_at_ms, qty_filled, state, kind, received_at_ms, unresolved_reason, submitted_parent)
 			VALUES ('alice', 'ev-bad-parent-json', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1, 'identity_mismatch', 'not json')`,
+		"observation submitted_parent over 4096 bytes": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
+			observed_at_ms, qty_filled, state, kind, received_at_ms, unresolved_reason, submitted_parent)
+			VALUES ('alice', 'ev-big-parent', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1, 'identity_mismatch',
+			        '"' || hex(zeroblob(2048)) || '"')`,
 		"observation null qty_filled on a non-departed kind": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
 			observed_at_ms, qty_filled, state, kind, received_at_ms)
 			VALUES ('alice', 'ev-null-qty', 'offer-a', 0, 1, NULL, 'BUYING', 'fill_change', 1)`,
@@ -774,6 +778,82 @@ func TestOwnedSchemaEnforcesDocumentedValueInvariants(t *testing.T) {
 				t.Errorf("expected a CHECK constraint error, got: %v", err)
 			}
 		})
+	}
+}
+
+// TestOfferEvidenceFactsMoveOneWay pins the schema triggers behind issue
+// #119's "immutable origin, one-way departed, set-once pairing" and its
+// immutable observation ledger: raw SQL that reverses one is refused, and
+// the forward moves the merge needs still succeed.
+func TestOfferEvidenceFactsMoveOneWay(t *testing.T) {
+	j := newTestJournal(t)
+	newTestAccount(t, j, "alice")
+	seedOffer(t, j, "alice", "offer-a")
+	seedOffer(t, j, "alice", "offer-b")
+	seedOffer(t, j, "alice", "offer-c")
+
+	// Forward moves run in order, since later refusals depend on them.
+	for _, step := range []struct{ name, statement string }{
+		{"rewrite origin to its own value", `UPDATE ge_offers SET origin = 'imported' WHERE uuid = 'offer-a'`},
+		{"depart an Offer", `UPDATE ge_offers SET departed = 1 WHERE uuid = 'offer-a'`},
+		{"re-assert departed", `UPDATE ge_offers SET departed = 1 WHERE uuid = 'offer-a'`},
+		{"pair an Offer", `UPDATE ge_offers SET pairing = 'paired', duplicate_of = 'offer-a' WHERE uuid = 'offer-b'`},
+		{"mark an Offer ambiguous", `UPDATE ge_offers SET pairing = 'ambiguous' WHERE uuid = 'offer-c'`},
+		{"update a paired Offer's progress", `UPDATE ge_offers SET qty_filled = 5 WHERE uuid = 'offer-b'`},
+	} {
+		if _, err := j.db.Exec(step.statement); err != nil {
+			t.Fatalf("%s: expected the forward move to succeed, got: %v", step.name, err)
+		}
+	}
+	if _, err := j.db.Exec(`INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
+		observed_at_ms, qty_filled, state, kind, received_at_ms)
+		VALUES ('alice', 'ev-1', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1),
+		       ('alice', 'ev-2', 'offer-c', 0, 1, 0, 'BUYING', 'posted', 1)`); err != nil {
+		t.Fatalf("seed observations: %v", err)
+	}
+
+	cases := map[string]struct{ statement, refusal string }{
+		"change origin": {
+			`UPDATE ge_offers SET origin = 'posted' WHERE uuid = 'offer-a'`,
+			"origin is immutable"},
+		"clear departed": {
+			`UPDATE ge_offers SET departed = 0 WHERE uuid = 'offer-a'`,
+			"departed cannot be cleared"},
+		"unpair a paired Offer": {
+			`UPDATE ge_offers SET pairing = 'none', duplicate_of = NULL WHERE uuid = 'offer-b'`,
+			"pairing is set once"},
+		"repoint a paired Offer's duplicate_of": {
+			`UPDATE ge_offers SET duplicate_of = 'offer-c' WHERE uuid = 'offer-b'`,
+			"pairing is set once"},
+		"resolve an ambiguous Offer": {
+			`UPDATE ge_offers SET pairing = 'paired', duplicate_of = 'offer-a' WHERE uuid = 'offer-c'`,
+			"pairing is set once"},
+		"rewrite an observation": {
+			`UPDATE ge_offer_observations SET qty_filled = 3 WHERE event_id = 'ev-1'`,
+			"rows are immutable"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := j.db.Exec(tc.statement); err == nil {
+				t.Fatal("expected the update to be refused by a trigger")
+			} else if !strings.Contains(err.Error(), tc.refusal) {
+				t.Errorf("expected %q, got: %v", tc.refusal, err)
+			}
+		})
+	}
+
+	// An Offer's cascade still removes its observations: the ledger is
+	// immutable, not undeletable.
+	if _, err := j.db.Exec(`DELETE FROM ge_offers WHERE user_id = 'alice' AND uuid = 'offer-c'`); err != nil {
+		t.Fatalf("delete offer-c: %v", err)
+	}
+	var remaining int
+	if err := j.db.QueryRow(`SELECT COUNT(*) FROM ge_offer_observations
+		WHERE user_id = 'alice' AND offer_uuid = 'offer-c'`).Scan(&remaining); err != nil {
+		t.Fatalf("count offer-c observations: %v", err)
+	}
+	if remaining != 0 {
+		t.Errorf("offer-c observations after delete = %d, want 0", remaining)
 	}
 }
 
@@ -859,12 +939,12 @@ func TestObservationUniquenessRules(t *testing.T) {
 	seedDevice(t, j, "alice", "device-a")
 	seedDevice(t, j, "alice", "device-b")
 
-	insert := func(eventID, deviceID string, seq int64) error {
+	insert := func(eventID string, deviceID any, seq int64) error {
 		_, err := j.db.Exec(
 			`INSERT INTO ge_offer_observations (user_id, event_id, device_id, offer_uuid, offer_seq,
 			                                    observed_at_ms, qty_filled, state, kind, received_at_ms)
 			 VALUES ('alice', ?, ?, 'offer-a', ?, 1, 0, 'BUYING', 'posted', 1)`,
-			eventID, sqlNullableString(deviceID), seq,
+			eventID, deviceID, seq,
 		)
 		return err
 	}
@@ -881,24 +961,14 @@ func TestObservationUniquenessRules(t *testing.T) {
 		t.Errorf("expected a UNIQUE constraint error, got: %v", err)
 	}
 
-	if err := insert("ev-null-0", "", 0); err != nil {
+	if err := insert("ev-null-0", nil, 0); err != nil {
 		t.Fatalf("seed null-device offer_seq 0: %v", err)
 	}
-	if err := insert("ev-null-0-again", "", 0); err == nil {
+	if err := insert("ev-null-0-again", nil, 0); err == nil {
 		t.Fatal("expected a repeated null-device (offer_uuid, offer_seq) to be rejected")
 	} else if !strings.Contains(strings.ToUpper(err.Error()), "UNIQUE") {
 		t.Errorf("expected a UNIQUE constraint error, got: %v", err)
 	}
-}
-
-// sqlNullableString turns "" into a real NULL bind value and anything else
-// into itself, so TestObservationUniquenessRules can express "no device" and
-// "device-a" with the same helper.
-func sqlNullableString(v string) any {
-	if v == "" {
-		return nil
-	}
-	return v
 }
 
 // -- opening: fresh, proof-of-concept, too new -------------------------------
@@ -1005,451 +1075,6 @@ func TestSchemaVersionTooOldFailsWithoutChangingJournal(t *testing.T) {
 	}
 }
 
-// -- migrating v12 to v13 (issue #119's offer evidence ledger rebuild) -------
-
-// legacyOfferSchemaV12 is the pre-#119 ge_offers/ge_offer_observations shape,
-// kept here verbatim (rather than reused from production source) so this
-// test fixture still describes exactly what a real v12 journal looked like
-// even after ownedOfferSchema moves on to describe v13.
-const legacyOfferSchemaV12 = `
-CREATE TABLE ge_offers (
-    user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-    uuid            TEXT NOT NULL,
-    device_id       TEXT,
-    item_id         INTEGER NOT NULL,
-    item_name       TEXT NOT NULL,
-    is_buy          INTEGER NOT NULL CHECK (is_buy IN (0, 1)),
-    price           INTEGER NOT NULL CHECK (price >= 0),
-    qty_filled      INTEGER NOT NULL CHECK (qty_filled >= 0),
-    qty_total       INTEGER NOT NULL CHECK (qty_total >= 0),
-    slot            INTEGER,
-    state           TEXT NOT NULL,
-    completed_at_ms INTEGER CHECK (completed_at_ms IS NULL OR completed_at_ms >= 0),
-    posted_at_ms    INTEGER CHECK (posted_at_ms IS NULL OR posted_at_ms >= 0),
-    imported_at_ms  INTEGER NOT NULL CHECK (imported_at_ms >= 0),
-    spent           INTEGER CHECK (spent IS NULL OR spent >= 0),
-    PRIMARY KEY (user_id, uuid),
-    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
-) WITHOUT ROWID;
-
-CREATE INDEX offers_user_item ON ge_offers (user_id, item_id, completed_at_ms);
-
-CREATE TABLE ge_offer_observations (
-    user_id        TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-    event_id       TEXT NOT NULL,
-    device_id      TEXT,
-    offer_uuid     TEXT NOT NULL,
-    offer_seq      INTEGER NOT NULL CHECK (offer_seq >= 0),
-    observed_at_ms INTEGER NOT NULL CHECK (observed_at_ms >= 0),
-    qty_filled     INTEGER NOT NULL CHECK (qty_filled >= 0),
-    spent          INTEGER CHECK (spent IS NULL OR spent >= 0),
-    state          TEXT NOT NULL,
-    kind           TEXT NOT NULL CHECK (kind IN ('posted', 'fill_change', 'snapshot', 'terminal')),
-    imported_at_ms INTEGER NOT NULL CHECK (imported_at_ms >= 0),
-    PRIMARY KEY (user_id, event_id),
-    UNIQUE (user_id, offer_uuid, offer_seq),
-    FOREIGN KEY (user_id, offer_uuid) REFERENCES ge_offers (user_id, uuid) ON DELETE CASCADE,
-    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
-) WITHOUT ROWID;
-
-CREATE INDEX observations_user_offer_time
-    ON ge_offer_observations (user_id, offer_uuid, observed_at_ms, offer_seq);
-`
-
-// legacyDeviceSchemaV12 is the v12 device-grant and Plugin-credential shape,
-// kept verbatim for the same reason as legacyOfferSchemaV12: v13 dropped
-// device_authorizations, plugin_refresh_tokens and
-// plugin_access_tokens.library_data_json, so pluginSessionSchema no longer
-// describes what a real v12 journal held.
-const legacyDeviceSchemaV12 = `
-CREATE TABLE IF NOT EXISTS device_authorizations (
-    authorization_id      TEXT NOT NULL PRIMARY KEY,
-    device_code_hash      TEXT NOT NULL UNIQUE,
-    user_code_hash        TEXT NOT NULL UNIQUE,
-    client_id             TEXT NOT NULL,
-    device_name           TEXT NOT NULL,
-    scope                 TEXT NOT NULL,
-    requested_device_id   TEXT,
-    user_id               TEXT REFERENCES users(user_id) ON DELETE CASCADE,
-    device_id             TEXT,
-    status                TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'denied', 'consumed')),
-    created_at_ms         INTEGER NOT NULL CHECK (created_at_ms >= 0),
-    expires_at_ms         INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
-    poll_interval_seconds INTEGER NOT NULL CHECK (poll_interval_seconds > 0),
-    last_polled_at_ms     INTEGER CHECK (last_polled_at_ms IS NULL OR last_polled_at_ms >= 0),
-    consumed_at_ms        INTEGER CHECK (consumed_at_ms IS NULL OR consumed_at_ms >= 0),
-    library_data_json     TEXT NOT NULL CHECK (json_valid(library_data_json)),
-    CHECK ((user_id IS NULL) = (device_id IS NULL)),
-    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
-);
-
-CREATE INDEX IF NOT EXISTS device_authorizations_expiry
-    ON device_authorizations (expires_at_ms);
-
-CREATE TABLE IF NOT EXISTS plugin_sessions (
-    session_id      TEXT NOT NULL PRIMARY KEY,
-    user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-    device_id       TEXT NOT NULL,
-    scope           TEXT NOT NULL,
-    created_at_ms   INTEGER NOT NULL CHECK (created_at_ms >= 0),
-    last_seen_at_ms INTEGER CHECK (last_seen_at_ms IS NULL OR last_seen_at_ms >= 0),
-    expires_at_ms   INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
-    revoked_at_ms   INTEGER CHECK (revoked_at_ms IS NULL OR revoked_at_ms >= 0),
-    revoke_reason   TEXT CHECK (revoke_reason IS NULL OR revoked_at_ms IS NOT NULL),
-    UNIQUE (user_id, session_id),
-    FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
-);
-
-CREATE INDEX IF NOT EXISTS plugin_sessions_user_device
-    ON plugin_sessions (user_id, device_id);
-
-CREATE TABLE IF NOT EXISTS plugin_refresh_tokens (
-    token_hash        TEXT NOT NULL PRIMARY KEY,
-    user_id           TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-    session_id        TEXT NOT NULL,
-    parent_token_hash TEXT,
-    created_at_ms     INTEGER NOT NULL CHECK (created_at_ms >= 0),
-    expires_at_ms     INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
-    used_at_ms        INTEGER CHECK (used_at_ms IS NULL OR used_at_ms >= 0),
-    revoked_at_ms     INTEGER CHECK (revoked_at_ms IS NULL OR revoked_at_ms >= 0),
-    library_data_json TEXT NOT NULL CHECK (json_valid(library_data_json)),
-    FOREIGN KEY (user_id, session_id) REFERENCES plugin_sessions (user_id, session_id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS plugin_refresh_tokens_user_session
-    ON plugin_refresh_tokens (user_id, session_id);
-
-CREATE TABLE IF NOT EXISTS plugin_access_tokens (
-    token_hash        TEXT NOT NULL PRIMARY KEY,
-    user_id           TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-    session_id        TEXT NOT NULL,
-    created_at_ms     INTEGER NOT NULL CHECK (created_at_ms >= 0),
-    expires_at_ms     INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms),
-    library_data_json TEXT NOT NULL CHECK (json_valid(library_data_json)),
-    FOREIGN KEY (user_id, session_id) REFERENCES plugin_sessions (user_id, session_id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS plugin_access_tokens_expiry
-    ON plugin_access_tokens (expires_at_ms);
-`
-
-// buildV12JournalFixture creates a journal.db at path stamped user_version=12
-// with the pre-#119 schema, using a connection this helper owns and closes
-// before returning -- Open (the function under test) must be the only thing
-// that ever reopens the file afterward. foreignKeysOn lets
-// TestMigrationFromV12RollsBackAnUnpreservableRow seed a row the real schema
-// could never have produced (an observation naming an Offer that was never
-// written) by building the fixture WITHOUT foreign key enforcement, exactly
-// as a real file corrupted some other way would carry one.
-func buildV12JournalFixture(t *testing.T, path string, foreignKeysOn bool, seed func(db *sql.DB)) {
-	t.Helper()
-	dsn := path
-	if foreignKeysOn {
-		dsn += "?_foreign_keys=on"
-	}
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		t.Fatalf("open v12 fixture: %v", err)
-	}
-	defer db.Close()
-	for _, schema := range []string{identitySchema, ownedSchemaPart1, legacyOfferSchemaV12, ownedSchemaPart2,
-		sessionSchema, actionSchema, legacyDeviceSchemaV12, pluginAuthorizationSchema} {
-		if _, err := db.Exec(schema); err != nil {
-			t.Fatalf("apply v12 fixture schema: %v", err)
-		}
-	}
-	seed(db)
-	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", previousSchemaVersion)); err != nil {
-		t.Fatalf("stamp v12 fixture: %v", err)
-	}
-}
-
-// TestMigrationFromV12PreservesExistingOffersAndObservations is the core
-// data-preservation contract: Open on a v12 journal must not refuse it, must
-// land at the current SchemaVersion, and every existing row must carry
-// forward with the exact facts issue #119 promises -- unchanged cumulative
-// values and timestamps, origin='imported', pairing='none', and departed
-// exactly when the offer's last-known state is terminal.
-func TestMigrationFromV12PreservesExistingOffersAndObservations(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "journal.db")
-	buildV12JournalFixture(t, path, true, func(db *sql.DB) {
-		if _, err := db.Exec(`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-			VALUES ('alice', 'alice@example.com', 'alice@example.com', 'Alice', 'active', 'user', 1, 1)`); err != nil {
-			t.Fatalf("seed v12 user: %v", err)
-		}
-		if _, err := db.Exec(`INSERT INTO plugin_devices (device_id, user_id, name, created_at_ms)
-			VALUES ('device-a', 'alice', 'RuneLite', 1)`); err != nil {
-			t.Fatalf("seed v12 device: %v", err)
-		}
-		if _, err := db.Exec(`INSERT INTO ge_offers
-			(user_id, uuid, device_id, item_id, item_name, is_buy, price, qty_filled, qty_total,
-			 slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent)
-			VALUES
-			('alice', 'offer-open', 'device-a', 561, 'Nature rune', 1, 100, 5, 10, 0, 'BUYING', NULL, 1000, 1000, 500),
-			('alice', 'offer-bought', NULL, 554, 'Fire rune', 1, 50, 10, 10, NULL, 'BOUGHT', 2000, 1500, 2000, 495),
-			('alice', 'offer-cancelled', NULL, 554, 'Fire rune', 0, 60, 3, 10, NULL, 'CANCELLED_SELL', 3000, 2500, 3000, 180)`,
-		); err != nil {
-			t.Fatalf("seed v12 offers: %v", err)
-		}
-		if _, err := db.Exec(`INSERT INTO ge_offer_observations
-			(user_id, event_id, device_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, imported_at_ms)
-			VALUES
-			('alice', 'ev-1', 'device-a', 'offer-open', 0, 1000, 0, NULL, 'BUYING', 'posted', 1001),
-			('alice', 'ev-2', 'device-a', 'offer-open', 1, 1200, 5, 500, 'BUYING', 'fill_change', 1201),
-			('alice', 'ev-3', NULL, 'offer-bought', 0, 1500, 10, 495, 'BOUGHT', 'terminal', 1600)`,
-		); err != nil {
-			t.Fatalf("seed v12 observations: %v", err)
-		}
-		// The three tables that reference ge_offers: two with ON DELETE
-		// CASCADE (which DROP TABLE's implicit delete would fire) and one
-		// without.
-		if _, err := db.Exec(`INSERT INTO flip_overrides (user_id, uuid, override, updated_at_ms)
-			VALUES ('alice', 'offer-bought', 'not_flip', 4000)`); err != nil {
-			t.Fatalf("seed v12 flip override: %v", err)
-		}
-		if _, err := db.Exec(`INSERT INTO notified_fills (user_id, uuid, notified_at_ms)
-			VALUES ('alice', 'offer-cancelled', 5000)`); err != nil {
-			t.Fatalf("seed v12 notified fill: %v", err)
-		}
-		if _, err := db.Exec(`INSERT INTO runs (run_id, user_id, created_at_ms, source, git_sha, semantics, config_json)
-			VALUES (7, 'alice', 900, 'cli', 'abc', 1, '{}')`); err != nil {
-			t.Fatalf("seed v12 run: %v", err)
-		}
-		if _, err := db.Exec(`INSERT INTO decisions
-			(user_id, decided_at_ms, run_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
-			VALUES ('alice', 950, 7, 561, 'accept', 100, 110, 10, 8.5, 'offer-open', 'dec-1')`); err != nil {
-			t.Fatalf("seed v12 decision: %v", err)
-		}
-	})
-
-	j, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open a v12 journal: %v", err)
-	}
-	defer j.Close()
-
-	var override string
-	var overrideAt int64
-	if err := j.db.QueryRow(`SELECT override, updated_at_ms FROM flip_overrides
-		WHERE user_id='alice' AND uuid='offer-bought'`).Scan(&override, &overrideAt); err != nil {
-		t.Fatalf("flip_overrides row did not survive migration: %v", err)
-	}
-	if override != "not_flip" || overrideAt != 4000 {
-		t.Errorf("flip_overrides row = (%q, %d), want (not_flip, 4000)", override, overrideAt)
-	}
-	var notifiedAt int64
-	if err := j.db.QueryRow(`SELECT notified_at_ms FROM notified_fills
-		WHERE user_id='alice' AND uuid='offer-cancelled'`).Scan(&notifiedAt); err != nil {
-		t.Fatalf("notified_fills row did not survive migration: %v", err)
-	}
-	if notifiedAt != 5000 {
-		t.Errorf("notified_fills notified_at_ms = %d, want 5000", notifiedAt)
-	}
-	var decisionRun int64
-	var decisionOffer, decisionAction string
-	if err := j.db.QueryRow(`SELECT run_id, offer_uuid, action FROM decisions
-		WHERE user_id='alice' AND decision_id='dec-1'`).Scan(&decisionRun, &decisionOffer, &decisionAction); err != nil {
-		t.Fatalf("decisions row did not survive migration: %v", err)
-	}
-	if decisionRun != 7 || decisionOffer != "offer-open" || decisionAction != "accept" {
-		t.Errorf("decisions row = (%d, %q, %q), want (7, offer-open, accept)", decisionRun, decisionOffer, decisionAction)
-	}
-	fkRows, err := j.db.Query("PRAGMA foreign_key_check")
-	if err != nil {
-		t.Fatalf("foreign_key_check: %v", err)
-	}
-	defer fkRows.Close()
-	for fkRows.Next() {
-		var table, parent string
-		var rowid sql.NullInt64
-		var fkid int64
-		if err := fkRows.Scan(&table, &rowid, &parent, &fkid); err != nil {
-			t.Fatalf("scan foreign_key_check: %v", err)
-		}
-		t.Errorf("foreign_key_check violation after migration: %s -> %s (rowid %v, fk %d)", table, parent, rowid, fkid)
-	}
-	if err := fkRows.Err(); err != nil {
-		t.Fatalf("read foreign_key_check: %v", err)
-	}
-
-	var stored int
-	if err := j.db.QueryRow("PRAGMA user_version").Scan(&stored); err != nil {
-		t.Fatalf("read user_version: %v", err)
-	}
-	if stored != SchemaVersion {
-		t.Errorf("user_version = %d, want %d after migration", stored, SchemaVersion)
-	}
-
-	type offerRow struct {
-		uuid, state, origin, pairing   string
-		deviceID, duplicateOf          sql.NullString
-		qtyFilled, importedAtMs, spent int64
-		departed                       int64
-		hasSpent                       bool
-	}
-	rows, err := j.db.Query(`SELECT uuid, device_id, qty_filled, state, imported_at_ms, spent,
-		origin, departed, pairing, duplicate_of FROM ge_offers WHERE user_id='alice' ORDER BY uuid`)
-	if err != nil {
-		t.Fatalf("query migrated offers: %v", err)
-	}
-	defer rows.Close()
-	got := map[string]offerRow{}
-	for rows.Next() {
-		var r offerRow
-		var spent sql.NullInt64
-		if err := rows.Scan(&r.uuid, &r.deviceID, &r.qtyFilled, &r.state, &r.importedAtMs, &spent,
-			&r.origin, &r.departed, &r.pairing, &r.duplicateOf); err != nil {
-			t.Fatalf("scan migrated offer: %v", err)
-		}
-		if spent.Valid {
-			r.spent, r.hasSpent = spent.Int64, true
-		}
-		got[r.uuid] = r
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read migrated offers: %v", err)
-	}
-
-	wantDeparted := map[string]int64{"offer-open": 0, "offer-bought": 1, "offer-cancelled": 1}
-	for uuid, wantDep := range wantDeparted {
-		r, ok := got[uuid]
-		if !ok {
-			t.Fatalf("migrated offers missing %s", uuid)
-		}
-		if r.origin != "imported" {
-			t.Errorf("%s origin = %q, want imported", uuid, r.origin)
-		}
-		if r.pairing != "none" {
-			t.Errorf("%s pairing = %q, want none", uuid, r.pairing)
-		}
-		if r.duplicateOf.Valid {
-			t.Errorf("%s duplicate_of = %q, want NULL", uuid, r.duplicateOf.String)
-		}
-		if r.departed != wantDep {
-			t.Errorf("%s departed = %d, want %d (state=%s)", uuid, r.departed, wantDep, r.state)
-		}
-	}
-	if got["offer-open"].deviceID.String != "device-a" || !got["offer-open"].deviceID.Valid {
-		t.Errorf("offer-open device_id = %+v, want device-a preserved", got["offer-open"].deviceID)
-	}
-	if got["offer-bought"].qtyFilled != 10 || !got["offer-bought"].hasSpent || got["offer-bought"].spent != 495 {
-		t.Errorf("offer-bought cumulative values changed: %+v", got["offer-bought"])
-	}
-
-	type obsRow struct {
-		eventID, offerUUID, state, kind string
-		deviceID, unresolvedReason      sql.NullString
-		offerSeq, observedAtMs          int64
-		qtyFilled, receivedAtMs         int64
-		submittedParent                 sql.NullString
-	}
-	oRows, err := j.db.Query(`SELECT event_id, offer_uuid, device_id, offer_seq, observed_at_ms,
-		qty_filled, state, kind, unresolved_reason, submitted_parent, received_at_ms
-		FROM ge_offer_observations WHERE user_id='alice' ORDER BY event_id`)
-	if err != nil {
-		t.Fatalf("query migrated observations: %v", err)
-	}
-	defer oRows.Close()
-	gotObs := map[string]obsRow{}
-	for oRows.Next() {
-		var r obsRow
-		if err := oRows.Scan(&r.eventID, &r.offerUUID, &r.deviceID, &r.offerSeq, &r.observedAtMs,
-			&r.qtyFilled, &r.state, &r.kind, &r.unresolvedReason, &r.submittedParent, &r.receivedAtMs); err != nil {
-			t.Fatalf("scan migrated observation: %v", err)
-		}
-		gotObs[r.eventID] = r
-	}
-	if err := oRows.Err(); err != nil {
-		t.Fatalf("read migrated observations: %v", err)
-	}
-
-	ev2 := gotObs["ev-2"]
-	if ev2.qtyFilled != 5 || ev2.observedAtMs != 1200 || ev2.receivedAtMs != 1201 {
-		t.Errorf("ev-2 cumulative/time values changed: %+v", ev2)
-	}
-	if !ev2.deviceID.Valid || ev2.deviceID.String != "device-a" {
-		t.Errorf("ev-2 device_id = %+v, want device-a preserved", ev2.deviceID)
-	}
-	if ev2.unresolvedReason.Valid || ev2.submittedParent.Valid {
-		t.Errorf("ev-2 gained unresolved evidence it never had: %+v", ev2)
-	}
-	ev3 := gotObs["ev-3"]
-	if ev3.deviceID.Valid {
-		t.Errorf("ev-3 device_id = %q, want NULL preserved", ev3.deviceID.String)
-	}
-	if ev3.receivedAtMs != 1600 {
-		t.Errorf("ev-3 received_at_ms = %d, want 1600 (its old imported_at_ms)", ev3.receivedAtMs)
-	}
-}
-
-// TestMigrationFromV12RollsBackAnUnpreservableRow pins the other half of the
-// migration contract: a row the new shape cannot carry forward blocks the
-// whole migration, and the journal is left exactly as it was -- still at
-// v12, still openable by a build that understands only that version. The
-// fixture here is deliberately corrupt in a way the real schema's own
-// foreign key could never have produced: an observation naming an Offer
-// uuid that was never written, built with foreign key enforcement OFF
-// specifically so this row could exist at all.
-func TestMigrationFromV12RollsBackAnUnpreservableRow(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "journal.db")
-	buildV12JournalFixture(t, path, false, func(db *sql.DB) {
-		if _, err := db.Exec(`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-			VALUES ('alice', 'alice@example.com', 'alice@example.com', 'Alice', 'active', 'user', 1, 1)`); err != nil {
-			t.Fatalf("seed v12 user: %v", err)
-		}
-		if _, err := db.Exec(`INSERT INTO ge_offer_observations
-			(user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, imported_at_ms)
-			VALUES ('alice', 'ev-orphan', 'no-such-offer', 0, 1000, 0, NULL, 'BUYING', 'posted', 1001)`,
-		); err != nil {
-			t.Fatalf("seed dangling v12 observation: %v", err)
-		}
-	})
-
-	_, err := Open(path)
-	if err == nil {
-		t.Fatal("expected Open to refuse a migration that cannot preserve a dangling observation")
-	}
-
-	// The file must still be openable as the exact v12 it was before --
-	// through a plain connection, the way an operator diagnosing the
-	// failure would, not through Open (which would just refuse it again).
-	// Open's own DSN switches a file into WAL mode as a side effect of
-	// opening it AT ALL, independent of whether its migration transaction
-	// commits (see Open's doc comment on _journal_mode=WAL), so a raw
-	// byte-for-byte comparison of the file would fail even on a clean
-	// rollback; asserting on the SCHEMA VERSION and the TABLE SHAPE below is
-	// the content-level guarantee that actually matters here.
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatalf("reopen after failed migration: %v", err)
-	}
-	defer db.Close()
-	var stored int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&stored); err != nil {
-		t.Fatalf("read user_version after failed migration: %v", err)
-	}
-	if stored != previousSchemaVersion {
-		t.Errorf("user_version after failed migration = %d, want unchanged %d", stored, previousSchemaVersion)
-	}
-
-	gotColumns := tableColumns(t, db, "ge_offers")
-	for _, c := range gotColumns {
-		if c.name == "origin" || c.name == "pairing" || c.name == "departed" {
-			t.Fatalf("ge_offers already has v13 column %q after a rolled-back migration: %+v", c.name, gotColumns)
-		}
-	}
-
-	var orphanCount int
-	if err := db.QueryRow(
-		`SELECT count(*) FROM ge_offer_observations WHERE user_id='alice' AND event_id='ev-orphan'`,
-	).Scan(&orphanCount); err != nil {
-		t.Fatalf("count the dangling observation after rollback: %v", err)
-	}
-	if orphanCount != 1 {
-		t.Errorf("dangling observation count after rollback = %d, want 1 (unchanged)", orphanCount)
-	}
-}
-
 // TestConcurrentOpenOnAFreshJournalAllSucceed covers what
 // initializeWaitingOutContention exists for: the DSN's _busy_timeout does not
 // cover its own `PRAGMA journal_mode=WAL`, so several openers racing to
@@ -1490,119 +1115,6 @@ func TestConcurrentOpenOnAFreshJournalAllSucceed(t *testing.T) {
 		if versions[i] != SchemaVersion {
 			t.Errorf("opener %d saw user_version %d, want %d", i, versions[i], SchemaVersion)
 		}
-	}
-}
-
-// TestConcurrentOpenOnAV12JournalMigratesOnce pins that BEGIN IMMEDIATE plus
-// re-reading user_version under the lock lets exactly one connection migrate
-// a v12 journal while the others see the current version and skip: nothing is
-// duplicated or cascaded away by a second migration attempt.
-func TestConcurrentOpenOnAV12JournalMigratesOnce(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "journal.db")
-	buildV12JournalFixture(t, path, true, func(db *sql.DB) {
-		for _, q := range []string{
-			`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-				VALUES ('alice', 'alice@example.com', 'alice@example.com', 'Alice', 'active', 'user', 1, 1)`,
-			`INSERT INTO plugin_devices (device_id, user_id, name, created_at_ms)
-				VALUES ('device-a', 'alice', 'RuneLite', 1)`,
-			`INSERT INTO ge_offers
-				(user_id, uuid, device_id, item_id, item_name, is_buy, price, qty_filled, qty_total,
-				 slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent)
-				VALUES
-				('alice', 'offer-open', 'device-a', 561, 'Nature rune', 1, 100, 5, 10, 0, 'BUYING', NULL, 1000, 1000, 500),
-				('alice', 'offer-bought', NULL, 554, 'Fire rune', 1, 50, 10, 10, NULL, 'BOUGHT', 2000, 1500, 2000, 495)`,
-			`INSERT INTO ge_offer_observations
-				(user_id, event_id, device_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, imported_at_ms)
-				VALUES
-				('alice', 'ev-1', 'device-a', 'offer-open', 0, 1000, 0, NULL, 'BUYING', 'posted', 1001),
-				('alice', 'ev-2', 'device-a', 'offer-open', 1, 1200, 5, 500, 'BUYING', 'fill_change', 1201),
-				('alice', 'ev-3', NULL, 'offer-bought', 0, 1500, 10, 495, 'BOUGHT', 'terminal', 1600)`,
-			`INSERT INTO flip_overrides (user_id, uuid, override, updated_at_ms)
-				VALUES ('alice', 'offer-bought', 'not_flip', 4000)`,
-			`INSERT INTO notified_fills (user_id, uuid, notified_at_ms)
-				VALUES ('alice', 'offer-bought', 5000)`,
-		} {
-			if _, err := db.Exec(q); err != nil {
-				t.Fatalf("seed v12 fixture: %v", err)
-			}
-		}
-	})
-
-	const openers = 8
-	var start sync.WaitGroup
-	start.Add(1)
-	var done sync.WaitGroup
-	errs := make([]error, openers)
-	versions := make([]int, openers)
-	for i := range openers {
-		done.Add(1)
-		go func() {
-			defer done.Done()
-			start.Wait()
-			j, err := Open(path)
-			if err != nil {
-				errs[i] = err
-				return
-			}
-			defer j.Close()
-			errs[i] = j.db.QueryRow("PRAGMA user_version").Scan(&versions[i])
-		}()
-	}
-	start.Done()
-	done.Wait()
-
-	for i, err := range errs {
-		if err != nil {
-			t.Errorf("opener %d: %v", i, err)
-			continue
-		}
-		if versions[i] != SchemaVersion {
-			t.Errorf("opener %d saw user_version %d, want %d", i, versions[i], SchemaVersion)
-		}
-	}
-
-	j, err := Open(path)
-	if err != nil {
-		t.Fatalf("reopen: %v", err)
-	}
-	defer j.Close()
-
-	for table, want := range map[string]int{
-		"ge_offers": 2, "ge_offer_observations": 3, "flip_overrides": 1, "notified_fills": 1,
-	} {
-		var n int
-		if err := j.db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil {
-			t.Fatalf("count %s: %v", table, err)
-		}
-		if n != want {
-			t.Errorf("%s rows = %d, want %d", table, n, want)
-		}
-	}
-	for uuid, want := range map[string]int64{"offer-open": 0, "offer-bought": 1} {
-		var departed int64
-		if err := j.db.QueryRow(`SELECT departed FROM ge_offers WHERE user_id='alice' AND uuid=?`, uuid).Scan(&departed); err != nil {
-			t.Fatalf("read departed %s: %v", uuid, err)
-		}
-		if departed != want {
-			t.Errorf("%s departed = %d, want %d", uuid, departed, want)
-		}
-	}
-	for ev, want := range map[string]int64{"ev-2": 1201, "ev-3": 1600} {
-		var received int64
-		if err := j.db.QueryRow(`SELECT received_at_ms FROM ge_offer_observations WHERE user_id='alice' AND event_id=?`, ev).Scan(&received); err != nil {
-			t.Fatalf("read received_at_ms %s: %v", ev, err)
-		}
-		if received != want {
-			t.Errorf("%s received_at_ms = %d, want %d", ev, received, want)
-		}
-	}
-	fkRows, err := j.db.Query("PRAGMA foreign_key_check")
-	if err != nil {
-		t.Fatalf("foreign_key_check: %v", err)
-	}
-	defer fkRows.Close()
-	if fkRows.Next() {
-		t.Error("foreign_key_check returned violations after concurrent migration")
 	}
 }
 
@@ -1699,100 +1211,4 @@ func TestOpenCreatesAPrivateJournalAndLeavesAnExistingModeAlone(t *testing.T) {
 			t.Errorf("mode = %04o, want the operator's own 0644 untouched", got)
 		}
 	})
-}
-
-// TestMigrationFromV12MatchesTheFreshSchema pins that a migrated v12 journal
-// lands on exactly the v13 shape a fresh journal gets -- the offer ledger
-// rebuild plus v13's removal of the device-grant tables and
-// plugin_access_tokens.library_data_json -- and that a live Plugin access
-// credential survives the column drop.
-func TestMigrationFromV12MatchesTheFreshSchema(t *testing.T) {
-	dir := t.TempDir()
-	migratedPath := filepath.Join(dir, "migrated.db")
-	buildV12JournalFixture(t, migratedPath, true, func(db *sql.DB) {
-		for _, stmt := range []string{
-			`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
-				VALUES ('alice', 'alice@example.com', 'alice@example.com', 'Alice', 'active', 'user', 1, 1)`,
-			`INSERT INTO plugin_devices (device_id, user_id, name, created_at_ms)
-				VALUES ('device-a', 'alice', 'RuneLite', 1)`,
-			`INSERT INTO plugin_sessions (session_id, user_id, device_id, scope, created_at_ms, expires_at_ms)
-				VALUES ('session-a', 'alice', 'device-a', 'offers:write', 10, 1000)`,
-			`INSERT INTO plugin_refresh_tokens (token_hash, user_id, session_id, created_at_ms, expires_at_ms, library_data_json)
-				VALUES ('refresh-hash', 'alice', 'session-a', 10, 1000, '{}')`,
-			`INSERT INTO plugin_access_tokens (token_hash, user_id, session_id, created_at_ms, expires_at_ms, library_data_json)
-				VALUES ('access-hash', 'alice', 'session-a', 10, 1000, '{}')`,
-		} {
-			if _, err := db.Exec(stmt); err != nil {
-				t.Fatalf("seed v12 fixture: %v", err)
-			}
-		}
-	})
-	migrated, err := Open(migratedPath)
-	if err != nil {
-		t.Fatalf("Open a v12 journal: %v", err)
-	}
-	defer migrated.Close()
-	fresh, err := Open(filepath.Join(dir, "fresh.db"))
-	if err != nil {
-		t.Fatalf("Open a fresh journal: %v", err)
-	}
-	defer fresh.Close()
-
-	if got, want := schemaShape(t, migrated.db), schemaShape(t, fresh.db); !slices.Equal(got, want) {
-		t.Errorf("migrated schema differs from fresh schema\nmigrated: %v\nfresh:    %v", got, want)
-	}
-
-	var sessionID string
-	var expiresAt int64
-	if err := migrated.db.QueryRow(`SELECT session_id, expires_at_ms FROM plugin_access_tokens
-		WHERE token_hash='access-hash'`).Scan(&sessionID, &expiresAt); err != nil {
-		t.Fatalf("plugin_access_tokens row did not survive migration: %v", err)
-	}
-	if sessionID != "session-a" || expiresAt != 1000 {
-		t.Errorf("plugin_access_tokens row = (%q, %d), want (session-a, 1000)", sessionID, expiresAt)
-	}
-}
-
-// schemaShape lists every table and index with its columns, in a stable
-// order, so two journals' shapes compare without depending on the stored
-// CREATE text (which DROP COLUMN rewrites).
-func schemaShape(t *testing.T, db *sql.DB) []string {
-	t.Helper()
-	rows, err := db.Query(`SELECT type, name, tbl_name FROM sqlite_master
-		WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name`)
-	if err != nil {
-		t.Fatalf("list schema: %v", err)
-	}
-	type object struct{ kind, name, table string }
-	var objects []object
-	for rows.Next() {
-		var o object
-		if err := rows.Scan(&o.kind, &o.name, &o.table); err != nil {
-			t.Fatalf("scan schema: %v", err)
-		}
-		objects = append(objects, o)
-	}
-	rows.Close()
-	var shape []string
-	for _, o := range objects {
-		pragma := "table_info"
-		if o.kind == "index" {
-			pragma = "index_info"
-		}
-		cols, err := db.Query(fmt.Sprintf("SELECT name FROM pragma_%s(%q)", pragma, o.name))
-		if err != nil {
-			t.Fatalf("%s %s: %v", pragma, o.name, err)
-		}
-		var names []string
-		for cols.Next() {
-			var name sql.NullString
-			if err := cols.Scan(&name); err != nil {
-				t.Fatalf("scan %s %s: %v", pragma, o.name, err)
-			}
-			names = append(names, name.String)
-		}
-		cols.Close()
-		shape = append(shape, fmt.Sprintf("%s %s on %s %v", o.kind, o.name, o.table, names))
-	}
-	return shape
 }

@@ -322,9 +322,9 @@ func TestUpsertOffersNeverClearsDeparted(t *testing.T) {
 // TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations pins issue
 // #119's fourth acceptance criterion at the repository layer: every reader of
 // "the current, counted state of a Portfolio" sees only pairing='none'
-// Offers, and every observation read -- including the monotonic-progress
-// history UpsertObservationBatch validates against -- sees only rows with no
-// unresolved_reason. Each side gets a counted Offer A, a later, differently
+// Offers, every observation read sees only resolved rows of those Offers, and
+// the monotonic-progress history UpsertObservationBatch validates against
+// skips unresolved rows while still reserving their offer_seq. Each side gets a counted Offer A, a later, differently
 // priced 'paired' duplicate B of A, and a still-open 'ambiguous' Offer C, so
 // dropping any one filter changes a result below.
 func TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations(t *testing.T) {
@@ -409,7 +409,9 @@ func TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations(t *testing.
 			 unresolved_reason, received_at_ms)
 			VALUES
 			('operator', 'resolved', 'buy-a', 0, 1000, 2, 'BUYING', 'fill_change', NULL, 1001),
-			('operator', 'unresolved', 'buy-a', 1, 3000, 8, 'BUYING', 'fill_change', 'identity_mismatch', 3001)`,
+			('operator', 'unresolved', 'buy-a', 1, 3000, 8, 'BUYING', 'fill_change', 'identity_mismatch', 3001),
+			('operator', 'of-paired', 'buy-b', 0, 1100, 7, 'BOUGHT', 'terminal', NULL, 1101),
+			('operator', 'of-ambiguous', 'buy-c', 0, 2000, 3, 'BUYING', 'fill_change', NULL, 2001)`,
 		); err != nil {
 			t.Fatalf("seed observations: %v", err)
 		}
@@ -421,12 +423,17 @@ func TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations(t *testing.
 		if len(forOffer) != 1 || forOffer[0].EventID != "resolved" {
 			t.Errorf("ObservationsForOffer = %+v, want only the resolved observation", forOffer)
 		}
+		for _, duplicate := range []string{"buy-b", "buy-c"} {
+			if got, err := repository.ObservationsForOffer(duplicate); err != nil || len(got) != 0 {
+				t.Errorf("ObservationsForOffer(%s) = %+v, %v; want none from a duplicate Offer", duplicate, got, err)
+			}
+		}
 		grouped, err := repository.AllObservationsByOffer()
 		if err != nil {
 			t.Fatalf("AllObservationsByOffer: %v", err)
 		}
 		if len(grouped) != 1 || len(grouped["buy-a"]) != 1 || grouped["buy-a"][0].EventID != "resolved" {
-			t.Errorf("AllObservationsByOffer = %+v, want only buy-a's resolved observation", grouped)
+			t.Errorf("AllObservationsByOffer = %+v, want only buy-a's resolved observation (no duplicate Offer's)", grouped)
 		}
 
 		// Against the resolved history alone (seq 0: qty 2 at 1000), seq 2's
@@ -457,4 +464,60 @@ func TestDerivedReadsExcludeDuplicateOffersAndUnresolvedObservations(t *testing.
 			t.Fatalf("UpsertObservationBatch = %+v, want clash rejected as belonging to the unresolved event", result)
 		}
 	})
+}
+
+// TestReadersTolerateDepartedObservations pins that a 'departed' row -- the
+// one kind the schema lets carry NULL cumulative fields -- neither breaks a
+// reader's scan nor leaks into derived results, and that it reserves its
+// offer_seq without acting as a progress neighbour. Nothing writes this
+// kind until issue #122, so the rows are seeded raw.
+func TestReadersTolerateDepartedObservations(t *testing.T) {
+	j := newTestJournal(t)
+	u := newTestAccount(t, j, "operator")
+	repository := u.Offers()
+	seedOffer(t, j, "operator", "offer-a")
+
+	// seq 1 departs with no cumulative fields; seq 3 departs carrying a
+	// qty_filled (1) and time (1200) that would reject seq 2 below were it
+	// treated as seq 2's later progress neighbour.
+	if _, err := j.db.Exec(`INSERT INTO ge_offer_observations
+		(user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, received_at_ms)
+		VALUES
+		('operator', 'filled', 'offer-a', 0, 1000, 2, NULL, 'BUYING', 'fill_change', 1001),
+		('operator', 'left-bare', 'offer-a', 1, 1100, NULL, NULL, 'EMPTY', 'departed', 1101),
+		('operator', 'left-with-fill', 'offer-a', 3, 1200, 1, NULL, 'EMPTY', 'departed', 1201)`,
+	); err != nil {
+		t.Fatalf("seed observations: %v", err)
+	}
+
+	forOffer, err := repository.ObservationsForOffer("offer-a")
+	if err != nil {
+		t.Fatalf("ObservationsForOffer: %v", err)
+	}
+	if len(forOffer) != 1 || forOffer[0].EventID != "filled" {
+		t.Errorf("ObservationsForOffer = %+v, want only the fill_change observation", forOffer)
+	}
+	grouped, err := repository.AllObservationsByOffer()
+	if err != nil {
+		t.Fatalf("AllObservationsByOffer: %v", err)
+	}
+	if len(grouped["offer-a"]) != 1 || grouped["offer-a"][0].EventID != "filled" {
+		t.Errorf("AllObservationsByOffer = %+v, want only the fill_change observation", grouped)
+	}
+
+	next := ObservationRecord{EventID: "next", OfferUUID: "offer-a", OfferSeq: 2, ObservedAtMs: 2000,
+		QtyFilled: 5, State: "BUYING", Kind: "fill_change"}
+	clash := ObservationRecord{EventID: "clash", OfferUUID: "offer-a", OfferSeq: 1, ObservedAtMs: 1050,
+		QtyFilled: 3, State: "BUYING", Kind: "fill_change"}
+	result, err := repository.UpsertObservationBatch(nil, []ObservationRecord{next, clash}, 3000)
+	if err != nil {
+		t.Fatalf("UpsertObservationBatch: %v", err)
+	}
+	if len(result.AcknowledgedEventIDs) != 1 || result.AcknowledgedEventIDs[0] != "next" {
+		t.Errorf("acknowledged = %v, want only next (judged against seq 0 alone)", result.AcknowledgedEventIDs)
+	}
+	if len(result.RejectedEvents) != 1 || result.RejectedEvents[0].EventID != "clash" ||
+		!strings.Contains(result.RejectedEvents[0].Reason, `already belongs to event_id "left-bare"`) {
+		t.Errorf("rejected = %+v, want clash rejected for reusing the departed row's seq", result.RejectedEvents)
+	}
 }
