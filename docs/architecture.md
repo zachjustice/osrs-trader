@@ -409,7 +409,15 @@ sync) alongside the Plugin-only facts a Browser session has none of --
 Linked-device id, Plugin-session id, and canonical scope
 (`pluginAuthFromContext`). `POST /api/offers` and `POST /api/offer-observations`
 carry the fixed `offers:write` scope and now read/write through that
-Principal (`ownedJournal`), never `Config.UserID`; `GET /api/me` moved to a
+Principal (`ownedJournal`), never `Config.UserID`. `POST /api/offers` merges
+normalized Parents through `journal.Offers.MergeParents` (`offer_merge.go`):
+one immediate transaction that rechecks the Account, Plugin session, and
+Linked device before writing, applies the monotonic merge rules of
+api.md step 06 (origin is kept from the Offer's first establishment and not
+compared, so an imported Offer re-uploaded as posted still merges), and reports
+contradicting Parents as unresolved without changing the Offer; the shipped `[{id,name,offer}]` body is accepted only by
+the loopback adapter. Both upload routes charge one shared per-device and
+per-Account budget (`limits.go`); `GET /api/me` moved to a
 new `PolicyBrowserOrPlugin` -- exactly one of a Browser cookie or a bearer
 token, since `checkCredentialConflict` already refuses a request presenting
 both -- requiring no particular scope, since identity is not a capability,

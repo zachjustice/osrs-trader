@@ -75,10 +75,25 @@ func issuePluginBearer(t *testing.T, proc *harness.WebProcess, email, scope stri
 // password, against the Linked device the revocation left standing.
 func issuePluginBearerAs(t *testing.T, proc *harness.WebProcess, req pluginBearerRequest) string {
 	t.Helper()
-	email, password := req.email, req.password
+	password := req.password
 	if password == "" {
 		password = loginFixturePassword
 	}
+	browser := followingWebClient(t)
+	resp := e2eLoginClient(t, browser, proc.BaseURL, req.email, password)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login = %d: %s", resp.StatusCode, readAndClose(t, resp))
+	}
+	readAndClose(t, resp)
+	return issuePluginBearerFrom(t, proc, browser, req)
+}
+
+// issuePluginBearerFrom runs the authorize -> approve -> exchange chain with
+// an already signed-in Browser, so a test that needs several Linked devices
+// for one Account spends one login, not one per device (login is limited per
+// address).
+func issuePluginBearerFrom(t *testing.T, proc *harness.WebProcess, browser *http.Client, req pluginBearerRequest) string {
+	t.Helper()
 	cb := startLoopbackCallback(t)
 	status, body := authorizeAt(t, proc.Client, proc.BaseURL, pluginBearerAuthorizeQuery(cb.RedirectURI, req))
 	if status != http.StatusOK {
@@ -88,13 +103,7 @@ func issuePluginBearerAs(t *testing.T, proc *harness.WebProcess, req pluginBeare
 	if err := json.Unmarshal([]byte(body), &created); err != nil {
 		t.Fatal(err)
 	}
-	browser := followingWebClient(t)
-	resp := e2eLoginClient(t, browser, proc.BaseURL, email, password)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("login = %d: %s", resp.StatusCode, readAndClose(t, resp))
-	}
-	readAndClose(t, resp)
-	resp = e2ePostJSON(t, browser, proc.BaseURL, "/api/auth/authorize/approve", decisionBody(created.RequestID))
+	resp := e2ePostJSON(t, browser, proc.BaseURL, "/api/auth/authorize/approve", decisionBody(created.RequestID))
 	captured := readAndClose(t, resp)
 	if resp.StatusCode != http.StatusOK || captured != "captured" {
 		t.Fatalf("approval did not land on the loopback listener: %d %q", resp.StatusCode, captured)
@@ -117,11 +126,11 @@ func issuePluginBearerAs(t *testing.T, proc *harness.WebProcess, req pluginBeare
 	return issued.AccessToken
 }
 
-// pushOfferAsPlugin POSTs a single BUY offer through a bearer-authenticated,
+// pushOfferAsPlugin POSTs a single normalized BUY Parent through a bearer-authenticated,
 // cookie-free client -- exactly the RuneLite Plugin's own request shape.
 func pushOfferAsPlugin(t *testing.T, proc *harness.WebProcess, token, uuid string) (int, string) {
 	t.Helper()
-	payload := `[{"id":561,"name":"Nature rune","offer":{"uuid":"` + uuid + `","b":true,"p":145,"cQIT":100,"tQIT":100,"st":"BOUGHT","t":1000000}}]`
+	payload := e2eParentUploadBody(e2eParent(uuid, "BOUGHT", 100))
 	req, err := http.NewRequest(http.MethodPost, proc.BaseURL+"/api/offers", strings.NewReader(payload))
 	if err != nil {
 		t.Fatal(err)

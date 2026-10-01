@@ -128,3 +128,45 @@ func TestLocalPluginStillReadsHistoryAndAcknowledgesObservations(t *testing.T) {
 		t.Fatalf("local Portfolio after retry has %d offers, want 2: %+v", len(offers), offers)
 	}
 }
+
+// TestLocalPluginStillUploadsTheShippedOfferFormat is issue #120's
+// compatibility gate: the loopback adapter keeps accepting the currently
+// shipped Plugin Offer format on POST /api/offers, scoped to its configured
+// Account, until the RuneLite login feature switches the Plugin over. The
+// authenticated route refuses this same body (see
+// TestWebOfferUploadRefusesTheShippedFormat).
+func TestLocalPluginStillUploadsTheShippedOfferFormat(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, marketFixtureConfig())
+	w.SeedDefaultOwner(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	proc := w.StartLocalWeb(t, fw.BaseURL(), marketFixtureNow, harness.DefaultOwnerID)
+
+	shipped := `[{"id":561,"name":"Nature rune","offer":{"uuid":"shipped-1","b":true,"p":145,"cQIT":40,"tQIT":100,"st":"BUYING","t":1000000}}]`
+	resp, err := proc.Client.Post(proc.BaseURL+"/api/offers", "application/json", strings.NewReader(shipped))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ack map[string]any
+	decodeErr := json.NewDecoder(resp.Body).Decode(&ack)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || decodeErr != nil || ack["accepted"] != float64(1) {
+		t.Fatalf("shipped upload: status=%d ack=%v decode=%v", resp.StatusCode, ack, decodeErr)
+	}
+
+	listed, err := proc.Client.Get(proc.BaseURL + "/api/offers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listed.Body.Close()
+	var offers []struct {
+		UUID      string `json:"uuid"`
+		QtyFilled int64  `json:"qty_filled"`
+	}
+	if err := json.NewDecoder(listed.Body).Decode(&offers); err != nil || listed.StatusCode != http.StatusOK {
+		t.Fatalf("read local offers: status=%d decode=%v", listed.StatusCode, err)
+	}
+	if len(offers) != 1 || offers[0].UUID != "shipped-1" || offers[0].QtyFilled != 40 {
+		t.Fatalf("local Portfolio = %+v, want the shipped offer for the configured Account", offers)
+	}
+}

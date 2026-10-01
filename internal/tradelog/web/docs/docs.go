@@ -1782,7 +1782,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Plugin bearer, scope offers:write. Malformed array entries (not an object, missing an \"offer\" object, or a flatten failure) are silently dropped rather than failing the whole request.",
+                "description": "Plugin bearer, scope offers:write. Body exactly {\"offers\": Parent[]} with at most 1,000 Parents and 1 MiB; abbreviated arrays, aliases, owner or device fields, unknown fields, query parameters and invalid numbers are 422 with nothing written. Each Parent merges monotonically into the Account's Offer: item, side, price and total quantity are fixed on first establishment, slot once from null, and origin is kept from first establishment without being compared; fill and spend take their furthest value; state moves open to terminal at most once; posted_at_ms and completed_at_ms keep their first non-null value. A Parent behind current state is accepted with no effect. A Parent that contradicts fixed identity or a terminal outcome changes nothing and is counted in ` + "`" + `unresolved` + "`" + `. ` + "`" + `accepted` + "`" + ` counts the Parents merged or acknowledged as no-ops. Shares the per-device (12/min, burst 4) and per-Account (60/min) upload budgets with POST /api/offer-observations.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1792,19 +1792,15 @@ const docTemplate = `{
                 "tags": [
                     "offers"
                 ],
-                "summary": "Upsert raw GE offer records",
+                "summary": "Merge normalized Parent Offers",
                 "parameters": [
                     {
-                        "description": "Array of {id, name, offer} records",
+                        "description": "Normalized Parent Offers",
                         "name": "body",
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "additionalProperties": true
-                            }
+                            "$ref": "#/definitions/web.OfferUploadRequestDoc"
                         }
                     }
                 ],
@@ -1818,25 +1814,37 @@ const docTemplate = `{
                     "401": {
                         "description": "Unauthorized",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     },
                     "403": {
                         "description": "Forbidden",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     },
                     "422": {
-                        "description": "body must be a JSON array",
+                        "description": "Unprocessable Entity",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     }
                 }
@@ -2675,10 +2683,81 @@ const docTemplate = `{
                 }
             }
         },
+        "web.OfferUploadRequestDoc": {
+            "type": "object",
+            "properties": {
+                "offers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.ParentDoc"
+                    }
+                }
+            }
+        },
+        "web.ParentDoc": {
+            "type": "object",
+            "properties": {
+                "completed_at_ms": {
+                    "type": "integer"
+                },
+                "is_buy": {
+                    "type": "boolean"
+                },
+                "item_id": {
+                    "type": "integer"
+                },
+                "item_name": {
+                    "type": "string"
+                },
+                "origin": {
+                    "type": "string",
+                    "enum": [
+                        "posted",
+                        "adopted",
+                        "imported"
+                    ]
+                },
+                "posted_at_ms": {
+                    "type": "integer"
+                },
+                "price": {
+                    "type": "integer"
+                },
+                "qty_filled": {
+                    "type": "integer"
+                },
+                "qty_total": {
+                    "type": "integer"
+                },
+                "slot": {
+                    "type": "integer"
+                },
+                "spent": {
+                    "type": "integer"
+                },
+                "state": {
+                    "type": "string",
+                    "enum": [
+                        "BUYING",
+                        "SELLING",
+                        "BOUGHT",
+                        "SOLD",
+                        "CANCELLED_BUY",
+                        "CANCELLED_SELL"
+                    ]
+                },
+                "uuid": {
+                    "type": "string"
+                }
+            }
+        },
         "web.PushOffersResultDoc": {
             "type": "object",
             "properties": {
                 "accepted": {
+                    "type": "integer"
+                },
+                "unresolved": {
                     "type": "integer"
                 }
             }

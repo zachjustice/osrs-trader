@@ -114,7 +114,32 @@ type QuoteDoc struct {
 
 // PushOffersResultDoc documents POST /api/offers's response.
 type PushOffersResultDoc struct {
-	Accepted int `json:"accepted"`
+	Accepted   int `json:"accepted"`
+	Unresolved int `json:"unresolved"`
+}
+
+// ParentDoc documents one normalized Parent Offer in POST /api/offers.
+// Every field is required; slot, completed_at_ms and posted_at_ms are
+// present but nullable, and spent may be omitted.
+type ParentDoc struct {
+	UUID          string `json:"uuid"`
+	Origin        string `json:"origin" enums:"posted,adopted,imported"`
+	ItemID        int64  `json:"item_id"`
+	ItemName      string `json:"item_name"`
+	IsBuy         bool   `json:"is_buy"`
+	Price         int64  `json:"price"`
+	QtyFilled     int64  `json:"qty_filled"`
+	QtyTotal      int64  `json:"qty_total"`
+	Slot          *int64 `json:"slot"`
+	State         string `json:"state" enums:"BUYING,SELLING,BOUGHT,SOLD,CANCELLED_BUY,CANCELLED_SELL"`
+	CompletedAtMs *int64 `json:"completed_at_ms"`
+	PostedAtMs    *int64 `json:"posted_at_ms"`
+	Spent         *int64 `json:"spent,omitempty"`
+}
+
+// OfferUploadRequestDoc documents POST /api/offers's request body.
+type OfferUploadRequestDoc struct {
+	Offers []ParentDoc `json:"offers"`
 }
 
 // OfferObservationParentDoc documents one normalized current ge_offers row in

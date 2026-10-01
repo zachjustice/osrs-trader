@@ -94,7 +94,7 @@ func pluginRequest(method, path string, body []byte, token string) *http.Request
 
 func pushOffersAsPlugin(t *testing.T, s *Server, token string, uuid string) *httptest.ResponseRecorder {
 	t.Helper()
-	payload := `[{"id":561,"name":"Nature rune","offer":{"uuid":"` + uuid + `","b":true,"p":145,"cQIT":100,"tQIT":100,"st":"BOUGHT","t":1000000}}]`
+	payload := parentUploadBody(parentJSON(uuid, "BOUGHT", 100))
 	rr := httptest.NewRecorder()
 	s.SecureHandler().ServeHTTP(rr, pluginRequest(http.MethodPost, "/api/offers", []byte(payload), token))
 	return rr
