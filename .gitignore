@@ -25,3 +25,7 @@ bin/
 
 web/test-results/
 web/playwright-report/
+
+# Cookie jars an e2e/QA walkthrough may leave behind.
+/e2e/jar
+/e2e/*.jar

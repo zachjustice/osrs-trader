@@ -147,13 +147,19 @@ func TestJSONModeEmitsNothingWhenTheSessionDoesNotStart(t *testing.T) {
 
 // Events are flat objects whose URLs are not HTML-escaped, so an agent can
 // use them verbatim.
+// escapedAmpersand is what encoding/json writes for & unless HTML escaping is
+// off. Built by concatenation so no editor, formatter or heredoc can
+// normalize the escape into a bare & and silently turn the assertion that
+// uses it into a different one.
+const escapedAmpersand = "\\u" + "0026"
+
 func TestJSONEventsKeepURLsLiteral(t *testing.T) {
 	var out strings.Builder
 	rep := &jsonReporter{out: &out, diagnostics: io.Discard}
 	if err := rep.ready(environment{Plugin: pluginEnvironment{AuthorizationURL: "https://x/?a=1&b=2"}}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "a=1&b=2") || strings.Contains(out.String(), `\u`+`0026`) {
+	if !strings.Contains(out.String(), "a=1&b=2") || strings.Contains(out.String(), escapedAmpersand) {
 		t.Errorf("URL was escaped: %s", out.String())
 	}
 }

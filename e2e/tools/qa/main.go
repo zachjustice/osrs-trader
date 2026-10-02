@@ -35,7 +35,7 @@ func main() {
 	// The CLI's default address is fixed rather than ephemeral so a browser's
 	// certificate exception and the operator's own bookmarks survive a
 	// restart. A second concurrent launcher needs -addr.
-	flag.StringVar(&opts.Addr, "addr", "127.0.0.1:8443", "loopback host:port to serve HTTPS on; the host must be a numeric address")
+	flag.StringVar(&opts.Addr, "addr", "127.0.0.1:8443", "loopback host:port to serve HTTPS on; the host must be a numeric address, and port 0 picks a free one")
 	flag.StringVar(&opts.Dir, "dir", "", "empty directory for the disposable journal and certificates; one that already holds a journal is refused (default: a fresh temp directory, removed on exit)")
 	flag.StringVar(&opts.FlipBin, "bin", "", "prebuilt flip binary (default: $FLIP_BIN, else build <root>/bin/flip)")
 	flag.StringVar(&opts.RepoRoot, "root", "", "repository root (default: walk up from the working directory)")
