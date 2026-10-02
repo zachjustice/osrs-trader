@@ -374,6 +374,11 @@ func (s *session) close() {
 // from the server process, until ctx is done. It returns nil on
 // cancellation: being asked to stop is not a failure.
 func (s *session) follow(ctx context.Context, w io.Writer) error {
+	return s.followTo(ctx, humanReporter{w})
+}
+
+// followTo is follow for any reporter.
+func (s *session) followTo(ctx context.Context, out reporter) error {
 	printed, echoed := 0, 0
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
@@ -382,21 +387,24 @@ func (s *session) follow(ctx context.Context, w io.Writer) error {
 		case <-ctx.Done():
 			return nil
 		case <-s.proc.Exited():
-			fmt.Fprintf(w, "\nflip web exited.\n%s\n", s.serverOut.String()[echoed:])
+			out.exited(s.serverOut.String()[echoed:])
 			if err := s.proc.ExitErr(); err != nil {
 				return fmt.Errorf("flip web exited: %w", err)
 			}
 			return errors.New("flip web exited on its own; nothing asked it to stop")
 		case <-ticker.C:
 			if output := s.serverOut.String(); len(output) > echoed {
-				for _, line := range strings.Split(strings.TrimRight(output[echoed:], "\n"), "\n") {
-					fmt.Fprintf(w, "  [server] %s\n", line)
+				lines := strings.Split(strings.TrimRight(output[echoed:], "\n"), "\n")
+				if err := out.serverOutput(lines); err != nil {
+					return err
 				}
 				echoed = len(output)
 			}
 			messages := s.Mail.Messages()
 			for i := printed; i < len(messages); i++ {
-				writeMessage(w, i+1, messages[i])
+				if err := out.mail(i+1, messages[i]); err != nil {
+					return err
+				}
 			}
 			printed = len(messages)
 		}

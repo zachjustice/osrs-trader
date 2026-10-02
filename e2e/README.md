@@ -157,6 +157,7 @@ go run ./tools/qa -addr 127.0.0.1:9443     # a second one alongside the first
 go run ./tools/qa -keep                    # keep the workdir to inspect its journal
 go run ./tools/qa -bin ../bin/flip         # skip the go build
 go run ./tools/qa -build-web               # rebuild web/dist first
+go run ./tools/qa -json                    # newline-delimited events for an agent
 ```
 
 It uses `FLIP_BIN` if that is set, else builds `../bin/flip` (the only location
@@ -169,6 +170,82 @@ and certificate, a ready-to-open loopback PKCE Plugin authorization URL with
 its verifier and state, and every message the server delivers, link included
 and transfer encoding already undone. Ctrl-C stops the server and removes the
 workdir.
+
+### Machine-readable mode (`-json`)
+
+`-json` replaces the walkthrough with newline-delimited JSON on stdout -- one
+object per line, each with an `event` discriminator -- so an agent can boot the
+real stack and drive it without scraping prose. The process streams for its
+whole lifetime: read the first line, keep reading. It composes with every other
+flag (`-addr`, `-dir`, `-bin`, `-root`, `-build-web`, `-keep`) and changes none
+of their behavior. It is the same launcher on the same production path, not a
+test mode.
+
+Stdout carries nothing but events. Build progress, the server's own output and
+every error are plain text on **stderr**; exit codes are unchanged. A start
+failure never emits `ready`, so "never came up" (no `ready` line, non-zero
+exit) is distinguishable from "came up then died" (`ready` seen, then a
+non-zero exit with no `stopping`).
+
+| `event` | When | Keys |
+|---|---|---|
+| `ready` | Exactly once, after the server answers | `base_url`, `cert_file`, `dir`, `journal_path`, `flip_bin`, `web_dist`, `mail_addr`, `dir_removed_on_exit`, `plugin` |
+| `mail` | Once per captured message | `n` (1-based), `at` (RFC 3339), `to` (SMTP envelope recipients), `subject`, `links` |
+| `stopping` | On a clean, requested shutdown (Ctrl-C / SIGTERM) | none |
+
+`plugin` holds `authorization_url`, `client_id`, `redirect_uri`,
+`code_verifier`, `state` and `device_name` -- the loopback PKCE request, exactly
+what the human mode prints. `links` is always an array of every delivered link
+in message order (empty for an advisory with none), already decoded: never parse
+a mail body. The deployment's cookie and CSRF keys and the SMTP password are
+never emitted. The key sets are a published contract
+(`tools/qa/report_test.go`); a rename is a breaking change.
+
+A minimal worked example -- boot, register over HTTPS with `--cacert`, take the
+verification link from a `mail` event, verify, sign in, approve, exchange. Run
+a built launcher so the signal reaches it, and stop it with SIGTERM:
+
+```sh
+(cd e2e && go build -o /tmp/qa ./tools/qa)
+EV=$(mktemp); FLIP_BIN=$PWD/bin/flip /tmp/qa -json >"$EV" 2>/dev/null &
+QA=$!; trap 'kill -TERM $QA' EXIT
+until [ -s "$EV" ]; do sleep 0.2; done
+READY=$(head -1 "$EV")                       # {"event":"ready",...}
+BASE=$(jq -r .base_url <<<"$READY"); CERT=$(jq -r .cert_file <<<"$READY")
+
+curl_() { curl -sS --cacert "$CERT" -b jar -c jar -H "Referer: $BASE/" "$@"; }
+csrf()  { curl_ "$BASE/api/auth/csrf" | jq -r .csrf_token; }
+post()  { local path=$1 body=$2; shift 2
+          curl_ -X POST -H "X-CSRF-Token: $(csrf)" -H 'Content-Type: application/json' \
+                -d "$body" "$@" "$BASE$path"; }
+
+post /api/auth/register \
+  '{"email":"agent@example.com","password":"correct horse battery staple","display_name":"Agent"}'
+
+# The verification link is a structured field of the mail event.
+until LINK=$(jq -r 'select(.event=="mail") | .links[0]' "$EV" | head -1) && [ -n "$LINK" ]; do sleep 0.2; done
+post /api/auth/email/verify "$(jq -nc --arg t "${LINK#*#}" '{token:$t}')"
+post /api/auth/login '{"email":"agent@example.com","password":"correct horse battery staple"}'
+
+# Approve the Plugin's pending request; the code lands in the redirect.
+AUTH=$(jq -r .plugin.authorization_url <<<"$READY")
+RID=$(curl_ -H 'Accept: application/json' "$AUTH" | jq -r .request_id)
+CALLBACK=$(post /api/auth/authorize/approve "$(jq -nc --arg r "$RID" '{request_id:$r}')" \
+           -o /dev/null -w '%{redirect_url}')
+CODE=$(sed -n 's/.*[?&]code=\([^&]*\).*/\1/p' <<<"$CALLBACK")   # also check its state= equals .plugin.state
+
+curl -sS --cacert "$CERT" -d grant_type=authorization_code \
+  -d client_id="$(jq -r .plugin.client_id <<<"$READY")" \
+  --data-urlencode code="$CODE" \
+  --data-urlencode redirect_uri="$(jq -r .plugin.redirect_uri <<<"$READY")" \
+  --data-urlencode code_verifier="$(jq -r .plugin.code_verifier <<<"$READY")" \
+  "$BASE/api/auth/token"                      # -> {"access_token":...,"token_type":"Bearer",...}
+```
+
+(The exchange is manual by design: nothing listens on `redirect_uri`, and
+capturing it is the Plugin's job.) A background process in a non-interactive
+shell ignores SIGINT, which is why the example stops it with SIGTERM; both
+trigger a clean `stopping`.
 
 Because the working directory is what decides which `data/journal.db` the
 server opens, `-dir` is the one way this tool could be aimed at a real record
