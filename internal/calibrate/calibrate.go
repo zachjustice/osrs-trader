@@ -146,8 +146,14 @@ type Result struct {
 	HorizonHours     float64
 	BuyHorizonHours  float64
 	SellHorizonHours float64
-	Buy              LegResult
-	Sell             LegResult
+	// Evidence counts the raw observations and intervals left out of every
+	// reconstruction because they were unresolved, duplicates, spanned
+	// Linked devices, or regressed in time (journal.TimingObservations), plus
+	// the Offers whose device-backed series had no posted row to anchor the
+	// horizon on its own clock (Unanchored, see seriesPostedAtMillis).
+	Evidence journal.TimingExclusions
+	Buy      LegResult
+	Sell     LegResult
 }
 
 type observation struct {
@@ -251,13 +257,34 @@ func observationGap(before, after *journal.Observation, series []derivedFillBuck
 	return false
 }
 
+// seriesPostedAtMillis returns the posted time on rows' own clock, the anchor
+// of the horizon boundary every row is compared against. The Parent's
+// posted_at_ms is the earliest any device reported (journal.MergeParents), so
+// for a device-backed series it may come from another Linked device's clock,
+// and comparing against it would be an interval spanning devices. The series'
+// own posted row is therefore the anchor; without one, only an imported
+// series shares the Parent's (history-file) clock. A device-backed series with
+// no posted row has no same-clock anchor and reports false.
+func seriesPostedAtMillis(o journal.Offer, rows []journal.Observation) (int64, bool) {
+	for _, row := range rows {
+		if row.Kind == "posted" {
+			return row.ObservedAtMs, true
+		}
+	}
+	if len(rows) > 0 && rows[0].DeviceID == nil {
+		return *o.PostedAtMs, true
+	}
+	return 0, false
+}
+
 // reconstructObservedHorizon derives the literal cumulative-quantity bounds
-// around posted_at+horizon. A terminal cancellation strictly before the
+// around postedAtMS+horizon, postedAtMS being on rows' own clock (see
+// seriesPostedAtMillis). A terminal cancellation strictly before the
 // boundary is excluded for incomplete exposure. A non-cancelled terminal seen
 // by the boundary proves the final quantity exactly. Later terminal rows are
 // only upper bounds: they never acquire an invented completion time.
-func reconstructObservedHorizon(o journal.Offer, rows []journal.Observation, horizonMS int64) horizonOutcome {
-	boundary := *o.PostedAtMs + horizonMS
+func reconstructObservedHorizon(o journal.Offer, rows []journal.Observation, postedAtMS, horizonMS int64) horizonOutcome {
+	boundary := postedAtMS + horizonMS
 	fillSeries := deriveFiveMinuteFillSeries(rows)
 	var before, after *journal.Observation
 	for i := range rows {
@@ -817,7 +844,7 @@ func Run(cfg *config.Config, userID auth.UserID, buyHorizonHours, sellHorizonHou
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: load offers: %w", err)
 	}
-	observationsByOffer, err := offers.AllObservationsByOffer()
+	timing, err := offers.TimingObservations()
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: load offer observations: %w", err)
 	}
@@ -891,6 +918,7 @@ func Run(cfg *config.Config, userID auth.UserID, buyHorizonHours, sellHorizonHou
 		return Result{}, fmt.Errorf("calibrate: load market series: %w", err)
 	}
 
+	evidence := timing.Exclusions
 	buy, sell := newLegAccumulator(), newLegAccumulator()
 	for _, o := range all {
 		h := sellHorizonMS
@@ -904,16 +932,21 @@ func Run(cfg *config.Config, userID auth.UserID, buyHorizonHours, sellHorizonHou
 		if classified.reason != "" {
 			continue
 		}
-		rows := observationsByOffer[o.UUID]
-		if len(rows) == 0 {
+		rows := timing.ByOffer[o.UUID]
+		postedAtMS, anchored := seriesPostedAtMillis(o, rows)
+		if !anchored {
+			if len(rows) > 0 {
+				evidence.Unanchored++
+			}
 			a.addHorizon(classified, reconstructLegacyHorizon(classified))
 			continue
 		}
-		a.addHorizon(classified, reconstructObservedHorizon(o, rows, h))
+		a.addHorizon(classified, reconstructObservedHorizon(o, rows, postedAtMS, h))
 	}
 	return Result{
 		HorizonHours: buyHorizonHours, BuyHorizonHours: buyHorizonHours,
 		SellHorizonHours: sellHorizonHours,
+		Evidence:         evidence,
 		Buy:              buildLegResult(buy, float64(buyHorizonMS)/float64(millisecondsPerSecond)),
 		Sell:             buildLegResult(sell, float64(sellHorizonMS)/float64(millisecondsPerSecond)),
 	}, nil

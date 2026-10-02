@@ -622,6 +622,11 @@ type GEOfferObservation struct {
 	State        string
 	Kind         string
 	ReceivedAtMs int64
+	// DeviceID is the Linked device that observed it; empty is imported,
+	// null-device evidence. A named device is created if absent.
+	DeviceID string
+	// UnresolvedReason, when set, retains the row as untrusted evidence.
+	UnresolvedReason string
 }
 
 // FlipOverride is one journal.db `flip_overrides` row.
@@ -807,17 +812,24 @@ func (w *Workdir) SeedOfferObservations(t *testing.T, observations []GEOfferObse
 	defer db.Close()
 	ensureDefaultOwner(t, db)
 	stmt, err := db.Prepare(`INSERT INTO ge_offer_observations
-		(user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, received_at_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(user_id, event_id, device_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind,
+		 unresolved_reason, received_at_ms)
+		VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?)`)
 	if err != nil {
 		t.Fatalf("prepare ge_offer_observations insert: %v", err)
 	}
 	defer stmt.Close()
 	for _, observation := range observations {
+		if observation.DeviceID != "" {
+			if _, err := db.Exec(`INSERT OR IGNORE INTO plugin_devices (device_id, user_id, name, created_at_ms)
+				VALUES (?, ?, ?, 1)`, observation.DeviceID, DefaultOwnerID, observation.DeviceID); err != nil {
+				t.Fatalf("insert plugin_device %s: %v", observation.DeviceID, err)
+			}
+		}
 		if _, err := stmt.Exec(
-			DefaultOwnerID, observation.EventID, observation.OfferUUID, observation.OfferSeq,
+			DefaultOwnerID, observation.EventID, observation.DeviceID, observation.OfferUUID, observation.OfferSeq,
 			observation.ObservedAtMs, observation.QtyFilled, observation.Spent,
-			observation.State, observation.Kind, observation.ReceivedAtMs,
+			observation.State, observation.Kind, observation.UnresolvedReason, observation.ReceivedAtMs,
 		); err != nil {
 			t.Fatalf("insert ge_offer_observation %+v: %v", observation, err)
 		}
