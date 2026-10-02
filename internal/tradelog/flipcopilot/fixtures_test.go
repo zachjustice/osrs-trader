@@ -7,14 +7,12 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
 // This file holds test infrastructure shared across the package's tests: the
-// expected-output JSON fixture shape ImportOffers's scenarios replay
-// against, a fake offerRepository that records upserts in memory (so these
-// tests never open a database), and small OfferRecord/file builders.
+// expected-output JSON fixture shape the parsing scenarios compare against,
+// and small OfferRecord/file builders.
 
 const pluginDir = "../../../e2e/testdata/plugin"
 
@@ -62,47 +60,18 @@ func assertRowsEqual(t *testing.T, got, want []fixtureRow) {
 		if g.UUID != w.UUID || g.ItemID != w.ItemID || g.ItemName != w.ItemName ||
 			g.IsBuy != w.IsBuy || g.Price != w.Price || g.QtyFilled != w.QtyFilled ||
 			g.QtyTotal != w.QtyTotal || !ptrEq(g.Slot, w.Slot) || g.State != w.State ||
-			!ptrEq(g.CompletedAtMs, w.CompletedAtMs) || !ptrEq(g.PostedAtMs, w.PostedAtMs) ||
-			g.ImportedAtMs != w.ImportedAtMs {
+			!ptrEq(g.CompletedAtMs, w.CompletedAtMs) || !ptrEq(g.PostedAtMs, w.PostedAtMs) {
 			t.Errorf("row %d mismatch:\n got:  %+v\n want: %+v", i, g, w)
 		}
 	}
 }
 
-// fakeOfferRepository is an in-memory stand-in for the real journal.Offers
-// repository: it satisfies offerRepository (just UpsertOffers) so
-// ImportOffers's file/parsing orchestration can be exercised without a
-// database. It applies a plain last-write-wins upsert by uuid -- the
-// monotonic conflict-resolution guard is journal.Offers.UpsertOffers's own
-// invariant and is pinned by internal/journal's tests, not duplicated here.
-type fakeOfferRepository struct {
-	byUUID       map[string]journal.OfferRecord
-	importedAtMs map[string]int64
-}
-
-func newFakeOfferRepository() *fakeOfferRepository {
-	return &fakeOfferRepository{
-		byUUID:       map[string]journal.OfferRecord{},
-		importedAtMs: map[string]int64{},
-	}
-}
-
-func (f *fakeOfferRepository) UpsertOffers(records []journal.OfferRecord, importedAtMs int64) (int, error) {
+// recordsToRows projects parsed records onto the fixture row shape, sorted by
+// uuid. ImportedAtMs is left zero: parsing stamps nothing, and
+// assertRowsEqual does not compare it.
+func recordsToRows(records []journal.OfferRecord) []fixtureRow {
+	out := make([]fixtureRow, 0, len(records))
 	for _, r := range records {
-		f.byUUID[r.UUID] = r
-		f.importedAtMs[r.UUID] = importedAtMs
-	}
-	return len(records), nil
-}
-
-func (f *fakeOfferRepository) OfferExists(uuid string) bool {
-	_, ok := f.byUUID[uuid]
-	return ok
-}
-
-func (f *fakeOfferRepository) rows() []fixtureRow {
-	out := make([]fixtureRow, 0, len(f.byUUID))
-	for uuid, r := range f.byUUID {
 		isBuy := int64(0)
 		if r.IsBuy {
 			isBuy = 1
@@ -111,11 +80,21 @@ func (f *fakeOfferRepository) rows() []fixtureRow {
 			UUID: r.UUID, ItemID: r.ItemID, ItemName: r.ItemName, IsBuy: isBuy,
 			Price: r.Price, QtyFilled: r.QtyFilled, QtyTotal: r.QtyTotal,
 			Slot: r.Slot, State: r.State, CompletedAtMs: r.CompletedAtMs,
-			PostedAtMs: r.PostedAtMs, ImportedAtMs: f.importedAtMs[uuid],
+			PostedAtMs: r.PostedAtMs,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UUID < out[j].UUID })
 	return out
+}
+
+// parseFile loads and parses one plugin dump file.
+func parseFile(t *testing.T, path string) []journal.OfferRecord {
+	t.Helper()
+	raw, err := LoadPluginFile(path)
+	if err != nil {
+		t.Fatalf("LoadPluginFile %s: %v", path, err)
+	}
+	return ParsePluginJSON(raw)
 }
 
 func writeFile(t *testing.T, path, contents string) {
@@ -123,58 +102,4 @@ func writeFile(t *testing.T, path, contents string) {
 	if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
 		t.Fatalf("write %s: %v", path, err)
 	}
-}
-
-// ImportOffers is the test-only backup+live orchestration the production
-// package no longer carries: the server reads no local file.
-type offerRepository interface {
-	UpsertOffers(records []journal.OfferRecord, importedAtMs int64) (int, error)
-}
-
-// ImportOffers imports backup then live plugin JSON (live wins on
-// conflicting uuids). Both paths are optional and silently skipped if
-// missing -- a fresh install (no trades yet, or a player who just added
-// the plugin) has neither file, and that must not be an error. Pass
-// importedAtMs to pin the stamp (used by tests); nil uses clock.Now().
-//
-// The stamp is Unix MILLISECONDS, matching ge_offers.imported_at_ms and
-// every other time column in the owned schema; the proof-of-concept
-// journal's seconds-based imported_at is a conversion input, not a unit this
-// path still writes.
-func ImportOffers(repository offerRepository, livePath, backupPath string, importedAtMs *int64) (journal.ImportResult, error) {
-	ts := int64(clock.Now() * 1000)
-	if importedAtMs != nil {
-		ts = *importedAtMs
-	}
-
-	total := 0
-	if backupPath != "" {
-		if _, err := os.Stat(ExpandUser(backupPath)); err == nil {
-			backupRaw, err := LoadPluginFile(backupPath)
-			if err != nil {
-				return journal.ImportResult{}, err
-			}
-			n, err := repository.UpsertOffers(ParsePluginJSON(backupRaw), ts)
-			if err != nil {
-				return journal.ImportResult{}, err
-			}
-			total += n
-		}
-	}
-
-	var liveOffers []journal.OfferRecord
-	if _, err := os.Stat(ExpandUser(livePath)); err == nil {
-		liveRaw, err := LoadPluginFile(livePath)
-		if err != nil {
-			return journal.ImportResult{}, err
-		}
-		liveOffers = ParsePluginJSON(liveRaw)
-		n, err := repository.UpsertOffers(liveOffers, ts)
-		if err != nil {
-			return journal.ImportResult{}, err
-		}
-		total += n
-	}
-
-	return journal.ImportResult{ImportedAtMs: ts, OffersProcessed: total, LiveOfferCount: len(liveOffers)}, nil
 }

@@ -140,8 +140,8 @@ const openStateSQL = `IN ('BUYING', 'SELLING', '')`
 // The upsert is MONOTONIC, and that is load-bearing rather than defensive.
 // Two writers feed ge_offers with the same uuids at different freshness:
 // the RuneLite plugin's OfferPusher POSTs an offer to /api/offers the
-// moment it reaches a terminal state, while ImportOffers re-reads the
-// plugin's trades.json snapshot -- which the plugin only rewrites every
+// moment it reaches a terminal state, while a one-time Offer History File
+// import re-reads the plugin's trades.json snapshot -- which the plugin only rewrites every
 // OfferTracker.COMPACT_EVERY_N_EVENTS (20) events, and which is therefore
 // routinely BEHIND what was already pushed. An unconditional
 // "SET col = excluded.col" would let that stale snapshot revert a
