@@ -169,7 +169,7 @@ ge_offer_observations(user_id T FK, event_id T, device_id T?, offer_uuid T,
 - `qty_filled` and `spent` take the furthest value.
 - State goes from open to terminal once.
 - `departed` and `pairing` move away from their initial value once.
-- Timestamps keep their first non-null value.
+- Timestamps keep their earliest non-null value.
 - `device_id` is the device that last advanced the Offer.
 
 **Observations**

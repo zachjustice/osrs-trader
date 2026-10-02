@@ -114,7 +114,7 @@ An Offer's current state is a monotonic merge of all evidence from any of the Ac
 - item, side, typed price, and total quantity are fixed, and slot is set once from null;
 - cumulative fill and spend take their furthest value;
 - the state moves from open to terminal at most once, and terminal is final;
-- `posted_at_ms` and `completed_at_ms` keep their first non-null value;
+- `posted_at_ms` and `completed_at_ms` keep their earliest non-null value;
 - departure is permanent and separate from the outcome.
 
 Evidence at or behind current state is acknowledged and changes nothing. Contradicting evidence is stored but unresolved, and excluded from every derived result. No device holds write authority, and late delivery is never rejected for being late.

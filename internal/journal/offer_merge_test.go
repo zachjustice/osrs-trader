@@ -105,7 +105,8 @@ func TestMergeParentsEstablishesThenAdvancesMonotonically(t *testing.T) {
 		t.Fatalf("advanced row = %+v dev=%s", o, dev)
 	}
 
-	// First non-null wins for slot and timestamps.
+	// Slot is set once from null; a timestamp keeps its earliest value, so a
+	// later stamp changes nothing.
 	later := parent("o1", "BUYING", 40)
 	later.Slot = i64(5)
 	later.PostedAtMs = i64(222)
@@ -113,6 +114,14 @@ func TestMergeParentsEstablishesThenAdvancesMonotonically(t *testing.T) {
 	o, dev = f.row(t, "o1")
 	if *o.Slot != 3 || *o.PostedAtMs != 111 || dev != "device-b" {
 		t.Fatalf("slot/posted rewritten: %+v dev=%s", o, dev)
+	}
+
+	// An earlier stamp replaces the stored one, whichever arrived first.
+	earlier := parent("o1", "BUYING", 40)
+	earlier.PostedAtMs = i64(99)
+	f.merge(t, f.a, earlier)
+	if o, _ = f.row(t, "o1"); *o.PostedAtMs != 99 {
+		t.Fatalf("posted_at_ms = %d, want the earlier 99", *o.PostedAtMs)
 	}
 }
 
