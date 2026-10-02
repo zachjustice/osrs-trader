@@ -105,49 +105,67 @@ func reachObservationStage(stage string) error {
 // The result is returned only after commit; on any error nothing was written
 // and nothing may be acknowledged.
 func (s *Offers) MergeObservationBatch(ctx context.Context, writer ParentWriter, parents []ParentRecord, observations []ObservationRecord, nowMs int64) (ObservationMergeResult, error) {
-	result := ObservationMergeResult{
-		ParentReasons: make([]string, len(parents)),
-		Outcomes:      make([]ObservationOutcome, len(observations)),
-	}
+	var result ObservationMergeResult
 	err := withImmediateTx(ctx, s.db, func(ctx context.Context, conn *sql.Conn) error {
 		if err := s.recheckWriter(ctx, conn, writer, nowMs); err != nil {
 			return err
 		}
-
-		// The envelope's own Parent for each UUID: the last one listed, as
-		// the device's most recent view, bounds its Observations; an
-		// identity contradiction by ANY of them taints them.
-		envelope := make(map[string]ParentRecord, len(parents))
-		for _, in := range parents {
-			envelope[in.UUID] = in
+		evidence, err := s.batchEstablishingEvidence(ctx, conn, writer, parents, observations, nowMs)
+		if err != nil {
+			return err
 		}
-		mismatched := make(map[string]ParentRecord)
-		establishing := batchEvidence(envelope, observations)
-		for idx, in := range parents {
-			reason, err := s.mergeParentConn(ctx, conn, writer, in, establishing[in.UUID], nowMs)
-			if err != nil {
-				return err
-			}
-			result.ParentReasons[idx] = reason
-			if err := reachObservationStage("parent"); err != nil {
-				return err
-			}
-			if reason == UnresolvedIdentityMismatch {
-				mismatched[in.UUID] = in
-			}
+		if evidence == nil {
+			evidence = map[string]establishingEvidence{}
 		}
-
-		for i, obs := range observations {
-			outcome, err := s.storeObservation(ctx, conn, writer, obs, envelope, mismatched, nowMs)
-			if err != nil {
-				return err
-			}
-			result.Outcomes[i] = outcome
-		}
-		return nil
+		result, err = s.applyBatch(ctx, conn, writer, parents, observations, evidence, nowMs)
+		return err
 	})
 	if err != nil {
 		return ObservationMergeResult{}, err
+	}
+	return result, nil
+}
+
+// applyBatch merges parents and stores observations inside conn's
+// transaction. evidence is what each Offer the batch establishes leaves once
+// stored (see batchEstablishingEvidence); nil establishes without pairing.
+func (s *Offers) applyBatch(ctx context.Context, conn *sql.Conn, writer ParentWriter, parents []ParentRecord, observations []ObservationRecord, evidence map[string]establishingEvidence, nowMs int64) (ObservationMergeResult, error) {
+	result := ObservationMergeResult{
+		ParentReasons: make([]string, len(parents)),
+		Outcomes:      make([]ObservationOutcome, len(observations)),
+	}
+
+	// The envelope's own Parent for each UUID: the last one listed, as the
+	// device's most recent view, bounds its Observations; an identity
+	// contradiction by ANY of them taints them.
+	envelope := make(map[string]ParentRecord, len(parents))
+	mismatched := make(map[string]ParentRecord)
+	for idx, in := range parents {
+		var pairing *establishingEvidence
+		if evidence != nil {
+			e := evidence[in.UUID]
+			pairing = &e
+		}
+		reason, err := s.mergeParentConn(ctx, conn, writer, in, pairing, nowMs)
+		if err != nil {
+			return ObservationMergeResult{}, err
+		}
+		result.ParentReasons[idx] = reason
+		if err := reachObservationStage("parent"); err != nil {
+			return ObservationMergeResult{}, err
+		}
+		envelope[in.UUID] = in
+		if reason == UnresolvedIdentityMismatch {
+			mismatched[in.UUID] = in
+		}
+	}
+
+	for i, obs := range observations {
+		outcome, err := s.storeObservation(ctx, conn, writer, obs, envelope, mismatched, nowMs)
+		if err != nil {
+			return ObservationMergeResult{}, err
+		}
+		result.Outcomes[i] = outcome
 	}
 	return result, nil
 }

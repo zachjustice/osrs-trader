@@ -356,6 +356,60 @@ func TestPairingExcludesAPostedOfferItsPosterSawDepart(t *testing.T) {
 	})
 }
 
+// TestPairingArrivalSeesItsBatchAsStored: an arrival's own batch decides
+// its pairing exactly as that batch, once stored, decides it for a later
+// arrival -- a rejected or unresolved Observation counts in neither order,
+// and progress is the merged row in both.
+func TestPairingArrivalSeesItsBatchAsStored(t *testing.T) {
+	sellingDeparture := departedRecord("a-1", "p", 1, 200, "SELLING", true)
+	repriced := slotted("d", "adopted", "BUYING", 30, 4)
+	repriced.Price = 1
+	for _, tc := range []struct {
+		name            string
+		posted, adopted func(t *testing.T, f *mergeFixture)
+	}{
+		{"a rejected poster departure", func(t *testing.T, f *mergeFixture) {
+			f.batch(t, f.a, []ParentRecord{slotted("p", "posted", "BUYING", 0, 4)},
+				obsRecord("a-0", "p", 0, 100, 0, "BUYING", "posted"), sellingDeparture)
+		}, func(t *testing.T, f *mergeFixture) {
+			f.merge(t, f.b, slotted("d", "adopted", "BUYING", 10, 4))
+		}},
+		{"a progress Observation tainted by its batch's identity contradiction", func(t *testing.T, f *mergeFixture) {
+			f.merge(t, f.a, slotted("p", "posted", "BUYING", 20, 4))
+		}, func(t *testing.T, f *mergeFixture) {
+			f.batch(t, f.b, []ParentRecord{slotted("d", "adopted", "BUYING", 30, 4), repriced},
+				obsRecord("b-0", "d", 0, 100, 10, "BUYING", "snapshot"))
+		}},
+		{"an adopted Parent behind its own batch's Observation", func(t *testing.T, f *mergeFixture) {
+			f.merge(t, f.a, slotted("p", "posted", "BUYING", 20, 4))
+		}, func(t *testing.T, f *mergeFixture) {
+			f.batch(t, f.b, []ParentRecord{slotted("d", "adopted", "BUYING", 10, 4)},
+				obsRecord("b-0", "d", 0, 100, 30, "BUYING", "snapshot"))
+		}},
+		{"a posted Parent behind its own batch's Observation", func(t *testing.T, f *mergeFixture) {
+			f.batch(t, f.a, []ParentRecord{slotted("p", "posted", "BUYING", 10, 4)},
+				obsRecord("a-0", "p", 0, 100, 0, "BUYING", "posted"),
+				obsRecord("a-1", "p", 1, 150, 30, "BUYING", "fill_change"))
+		}, func(t *testing.T, f *mergeFixture) {
+			f.batch(t, f.b, []ParentRecord{slotted("d", "adopted", "BUYING", 20, 4)},
+				obsRecord("b-0", "d", 0, 200, 20, "BUYING", "snapshot"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			postedFirst := newMergeFixture(t)
+			tc.posted(t, postedFirst)
+			tc.adopted(t, postedFirst)
+			adoptedFirst := newMergeFixture(t)
+			tc.adopted(t, adoptedFirst)
+			tc.posted(t, adoptedFirst)
+			a, b := countedUUIDs(t, postedFirst), countedUUIDs(t, adoptedFirst)
+			if len(a) != len(b) {
+				t.Fatalf("posted first counts %v, adopted first counts %v", a, b)
+			}
+		})
+	}
+}
+
 // TestPairingKnownLimitPosterEvidenceAfterAdoption pins late evidence
 // pairing cannot undo (offer_pairing.go, "Known limits"): the posting
 // device's later evidence -- its departure, or progress beyond the
@@ -520,7 +574,8 @@ func TestPairingKnownLimitAdoptedFirstProgressWithoutObservation(t *testing.T) {
 // TestPairingKnownLimitRepeatedAdoption pins the third known limit
 // (offer_pairing.go, "Known limits"): two adoptions of one posted order are
 // three UUIDs for one order, which one-to-one pairing cannot express, so
-// which two are counted depends on arrival order.
+// which two are counted depends on arrival order. Both adoptions come from
+// device b here; adopted Offers never pair whichever device sent them.
 func TestPairingKnownLimitRepeatedAdoption(t *testing.T) {
 	posted := func(f *mergeFixture) {
 		f.batch(t, f.a, []ParentRecord{slotted("p", "posted", "BUYING", 5, 2)},

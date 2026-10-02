@@ -398,7 +398,7 @@ func TestObservationBatchFailureAtEveryStageLeavesNothing(t *testing.T) {
 			t.Cleanup(func() { observationStageHook = nil })
 			out, err := u.Offers().MergeObservationBatch(context.Background(), w,
 				[]ParentRecord{posted},
-				[]ObservationRecord{obsRecord("e0", "o1", 0, 100, 40, "BUYING", "fill_change")}, 2_000)
+				[]ObservationRecord{obsRecord("e0", "o1", 0, 100, 10, "BUYING", "fill_change")}, 2_000)
 			if !errors.Is(err, injected) || out.Outcomes != nil {
 				t.Fatalf("outcomes=%+v err=%v, want the injected failure and no outcomes", out, err)
 			}

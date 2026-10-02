@@ -45,8 +45,9 @@ type deliveryBatch struct {
 // TestPairingKnownLimitPosterEvidenceAfterAdoption. For the same reason no
 // ambiguous candidate set is built here; see
 // TestPairingKnownLimitLateCandidateAfterAdoption. Likewise every adoption
-// is established with a progress Observation in its own batch: one
-// established by a Parent alone is the other known limit (issue #133).
+// is established with a progress Observation in its own batch, at or
+// behind its Parent: a Parent with no such Observation is the other known
+// limit (issue #133).
 //
 // Last, B finds a law rune buy in slot 7 at 20 and uploads it as "de" only
 // once it has reached 60, with both Observations in that batch, while A

@@ -15,7 +15,11 @@ import (
 // both UUIDs describe one physical order and must be counted once.
 //
 // Pairing is decided exactly once per Offer, when a Parent first establishes
-// it and before that request's Observations are stored. The candidates are
+// it and before that request's Observations are stored. The arrival's side
+// of each rule is what its whole batch leaves once stored
+// (batchEstablishingEvidence), the same evidence a later arrival would read
+// back for it, so a rejected or unresolved Observation counts in neither
+// order. The candidates are
 // this Account's Offers on the other side of the adopted/non-adopted line
 // (an adopted Offer for a posted or imported arrival, a posted or imported
 // Offer for an adopted arrival) that:
@@ -24,23 +28,19 @@ import (
 //     quantity) -- a slotless arrival never pairs;
 //   - are unpaired: pairing='none' and no Offer is already their duplicate,
 //     so pairing is one-to-one;
-//   - leave the non-adopted side's progress at or behind the adopted side's
-//     first observed progress (an open fill no greater, or the same terminal
-//     outcome at the same fill) -- the posting device can only have seen the
-//     order before the adopting login found it. When the adopted side is the
-//     arrival, its first progress includes its own batch's Observations, so
-//     the decision matches the one firstObservedProgress gives once they
-//     are stored (but see the known limits below);
+//   - leave the non-adopted side's progress (its row) at or behind the
+//     adopted side's first observed progress (firstObservedProgress; an open
+//     fill no greater, or the same terminal outcome at the same fill) -- the
+//     posting device can only have seen the order before the adopting login
+//     found it;
 //   - have no trusted departure of the non-adopted side reported by the
 //     Linked device that posted it (one with a `posted` Observation of it):
 //     that device saw the Offer leave during its own session, before the
 //     adopting login, so it is a different order. A departure reported by
 //     any other device, or inferred for a migrated Offer, is no such proof.
 //     When the non-adopted side is the arrival, its posting device's
-//     departure may be in the very batch that establishes it; that batch's
-//     posted and departed Observations count, so the decision is the same
-//     whether the adoption arrives before or after that batch (but see the
-//     known limits below for a departure in a later batch).
+//     departure may be in the very batch that establishes it, and counts
+//     (but see the known limits below for a departure in a later batch).
 //
 // Exactly one candidate marks the new Offer `paired` and duplicate_of it.
 // Several mark it `ambiguous`, never guessing: every Observation naming an
@@ -89,15 +89,16 @@ import (
 // order-independence property test keeps a posting device's evidence for a
 // pairing candidate in one batch and builds no ambiguous candidate set.
 //
-// Second, an adopted Offer established by a Parent alone records no first
-// progress: firstObservedProgress falls back to its current row, which a
-// later Parent may already have advanced. A posted Offer arriving after that
-// advance is compared with the advanced progress and can pair where one
-// arriving before it would not. Recording the establishing progress needs a
-// new ge_offers column, a schema change left to issue #133;
+// Second, an adopted Offer's establishing Parent leaves no first progress of
+// its own: firstObservedProgress takes the earliest of its Observations and
+// its current row, which its own batch's Observations or a later Parent may
+// already have advanced past that Parent. A posted Offer arriving after a
+// later Parent's advance is compared with the advanced progress and can pair
+// where one arriving before it would not. Recording the establishing progress
+// needs a new ge_offers column, a schema change left to issue #133;
 // TestPairingKnownLimitAdoptedFirstProgressWithoutObservation pins it, and
-// every adoption in the property test carries a progress Observation in the
-// batch that establishes it.
+// every adoption in the property test carries a progress Observation, at its
+// Parent's progress or behind it, in the batch that establishes it.
 //
 // Third, repeated adoption: when two devices each adopt the same posted
 // order (one adopts it, logs out, and a third device that never saw it
@@ -117,63 +118,87 @@ const (
 	PairingAmbiguous = "ambiguous"
 )
 
-// establishingEvidence is what a request's own Observations say about an
-// Offer that request may first establish, which pairEstablished must see even
-// though the Observations are stored only after the Parents.
+// establishingEvidence is what the request establishing an Offer says of it
+// once stored, which pairEstablished needs before that request's
+// Observations are stored. A nil field means the Parent alone (MergeParents).
 type establishingEvidence struct {
-	// posterDeparted: the request's device reports both posting the Offer
-	// and its departure, so its posting device saw it leave.
+	// posterDeparted: its posting device reported its departure, as
+	// posterReportedDeparture would find once stored.
 	posterDeparted bool
-	// firstProgress is the earliest progress among the request's own
-	// progress Observations, nil when it carries none.
-	firstProgress *OfferRecord
+	// first is its first progress as firstObservedProgress would find once
+	// stored; row is its progress once stored.
+	first, row *OfferRecord
 }
 
-// batchEvidence collects establishingEvidence per Offer UUID. A progress
-// Observation counts toward firstProgress only when it fits the Offer's
-// envelope Parent (within its total, on its side, no contradiction), as one
-// that is later stored unresolved would not count once stored either.
-func batchEvidence(envelope map[string]ParentRecord, observations []ObservationRecord) map[string]establishingEvidence {
-	posted := make(map[string]bool)
-	departed := make(map[string]bool)
-	out := make(map[string]establishingEvidence)
-	for _, obs := range observations {
-		switch obs.Kind {
-		case "posted":
-			posted[obs.OfferUUID] = true
-		case "departed":
-			departed[obs.OfferUUID] = true
+// batchEstablishingEvidence finds, for each Offer the batch first
+// establishes, the evidence the batch leaves once stored. It applies the
+// batch inside a savepoint with pairing off, reads each new Offer back
+// through the same queries a later arrival's pairing uses, and rolls the
+// savepoint back, so an arrival's pairing sees its own batch exactly as a
+// later one would: a rejected or unresolved Observation counts in neither.
+func (s *Offers) batchEstablishingEvidence(ctx context.Context, conn *sql.Conn, writer ParentWriter, parents []ParentRecord, observations []ObservationRecord, nowMs int64) (map[string]establishingEvidence, error) {
+	var fresh []string
+	seen := make(map[string]bool)
+	for _, in := range parents {
+		if seen[in.UUID] {
 			continue
 		}
-		p, ok := envelope[obs.OfferUUID]
-		if !ok || obs.QtyFilled > p.QtyTotal || isBuyState(obs.State) != p.IsBuy {
-			continue
-		}
-		progress := p.OfferRecord
-		progress.QtyFilled, progress.State = obs.QtyFilled, obs.State
-		if _, _, reason := mergeParent(parentTarget{OfferRecord: p.OfferRecord}, ParentRecord{OfferRecord: progress}); reason != "" {
-			continue
-		}
-		e := out[obs.OfferUUID]
-		if e.firstProgress == nil || progressBefore(progress, *e.firstProgress) {
-			e.firstProgress = &progress
-		}
-		out[obs.OfferUUID] = e
-	}
-	for uuid := range departed {
-		if posted[uuid] {
-			e := out[uuid]
-			e.posterDeparted = true
-			out[uuid] = e
+		seen[in.UUID] = true
+		if _, found, err := s.loadParentTarget(ctx, conn, in.UUID); err != nil {
+			return nil, err
+		} else if !found {
+			fresh = append(fresh, in.UUID)
 		}
 	}
-	return out
+	if len(fresh) == 0 || len(observations) == 0 {
+		return nil, nil
+	}
+
+	if _, err := conn.ExecContext(ctx, `SAVEPOINT pairing_evidence`); err != nil {
+		return nil, fmt.Errorf("offers: begin pairing evidence: %w", err)
+	}
+	evidence, err := s.storedEvidence(ctx, conn, writer, parents, observations, fresh, nowMs)
+	if _, rbErr := conn.ExecContext(ctx, `ROLLBACK TO pairing_evidence`); rbErr != nil && err == nil {
+		err = fmt.Errorf("offers: roll back pairing evidence: %w", rbErr)
+	}
+	if _, relErr := conn.ExecContext(ctx, `RELEASE pairing_evidence`); relErr != nil && err == nil {
+		err = fmt.Errorf("offers: release pairing evidence: %w", relErr)
+	}
+	return evidence, err
+}
+
+// storedEvidence applies the batch without pairing and reads back each
+// fresh Offer's establishingEvidence; its caller discards the writes.
+func (s *Offers) storedEvidence(ctx context.Context, conn *sql.Conn, writer ParentWriter, parents []ParentRecord, observations []ObservationRecord, fresh []string, nowMs int64) (map[string]establishingEvidence, error) {
+	if _, err := s.applyBatch(ctx, conn, writer, parents, observations, nil, nowMs); err != nil {
+		return nil, err
+	}
+	out := make(map[string]establishingEvidence, len(fresh))
+	for _, uuid := range fresh {
+		cur, found, err := s.loadParentTarget(ctx, conn, uuid)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, fmt.Errorf("offers: established offer %s is missing", uuid)
+		}
+		departed, err := s.posterReportedDeparture(ctx, conn, uuid)
+		if err != nil {
+			return nil, err
+		}
+		first, err := s.firstObservedProgress(ctx, conn, cur)
+		if err != nil {
+			return nil, err
+		}
+		row := cur.OfferRecord
+		out[uuid] = establishingEvidence{posterDeparted: departed, first: &first, row: &row}
+	}
+	return out, nil
 }
 
 // pairEstablished decides the pairing of the Offer in has just established,
-// inside conn's transaction. batch is what the establishing request's own
-// Observations say of in: its posting device's departure, and its earliest
-// progress. It reports the "pairing" stage to the batch failure-injection
+// inside conn's transaction. batch is what the establishing request leaves
+// of in once stored. It reports the "pairing" stage to the batch failure-injection
 // seam (reachObservationStage).
 func (s *Offers) pairEstablished(ctx context.Context, conn *sql.Conn, deviceID string, in ParentRecord, batch establishingEvidence) error {
 	adoptedArrival := in.Origin == "adopted"
@@ -217,7 +242,7 @@ func (s *Offers) pairEstablished(ctx context.Context, conn *sql.Conn, deviceID s
 		if !found {
 			continue
 		}
-		ok, err := s.pairable(ctx, conn, in, cand, adoptedArrival, batch.firstProgress)
+		ok, err := s.pairable(ctx, conn, in, cand, adoptedArrival, batch)
 		if err != nil {
 			return err
 		}
@@ -252,19 +277,17 @@ func (s *Offers) pairEstablished(ctx context.Context, conn *sql.Conn, deviceID s
 
 // pairable applies the progress and departure rules to one candidate that
 // already matched on slot, identity, side of the line and being unpaired.
-// batchFirst is the establishing request's own earliest progress for in, nil
-// when it carries none.
-func (s *Offers) pairable(ctx context.Context, conn *sql.Conn, in ParentRecord, cand parentTarget, adoptedArrival bool, batchFirst *OfferRecord) (bool, error) {
+// batch is what the establishing request leaves of in once stored.
+func (s *Offers) pairable(ctx context.Context, conn *sql.Conn, in ParentRecord, cand parentTarget, adoptedArrival bool, batch establishingEvidence) (bool, error) {
 	if _, _, reason := mergeParent(cand, in); reason != "" {
 		return false, nil
 	}
 	if adoptedArrival {
-		// The arrival is the adoption: its first progress is the earlier of
-		// its establishing Parent and its own batch's Observations, exactly
-		// what firstObservedProgress finds once they are stored.
+		// The arrival is the adoption: its first progress is what
+		// firstObservedProgress finds once its batch is stored.
 		first := in.OfferRecord
-		if batchFirst != nil && progressBefore(*batchFirst, first) {
-			first = *batchFirst
+		if batch.first != nil {
+			first = *batch.first
 		}
 		if !progressAtOrBehind(cand.OfferRecord, first) {
 			return false, nil
@@ -273,12 +296,17 @@ func (s *Offers) pairable(ctx context.Context, conn *sql.Conn, in ParentRecord, 
 		return !departed, err
 	}
 	// The arrival is newly established, so any departure by its poster is
-	// in its own batch, which pairEstablished has already checked.
+	// in its own batch, which pairEstablished has already checked; its
+	// progress is its row once that batch is stored.
+	progress := in.OfferRecord
+	if batch.row != nil {
+		progress = *batch.row
+	}
 	first, err := s.firstObservedProgress(ctx, conn, cand)
 	if err != nil {
 		return false, err
 	}
-	return progressAtOrBehind(in.OfferRecord, first), nil
+	return progressAtOrBehind(progress, first), nil
 }
 
 // progressAtOrBehind reports whether p is progress a device could have seen
