@@ -104,7 +104,7 @@ func (o *observationDTO) UnmarshalJSON(data []byte) error {
 	if r.State, err = requiredString(state, "state"); err != nil {
 		return err
 	}
-	if !validParentStates[r.State] {
+	if !journal.IsOfferState(r.State) {
 		return errors.New("state is not a known Offer state")
 	}
 	terminal := r.State != "BUYING" && r.State != "SELLING"

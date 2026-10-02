@@ -62,7 +62,12 @@ func run(journalPath, userID, file string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("parsed %d offers from %s: %d merged or already present, %d contradicted stored offers and were skipped\n",
+	fmt.Printf("parsed %d offers from %s: %d merged or already present, %d skipped\n",
 		len(records), file, res.Accepted, res.Unresolved)
+	for i, reason := range res.Reasons {
+		if reason != "" {
+			fmt.Printf("  skipped %s: %s\n", records[i].UUID, reason)
+		}
+	}
 	return nil
 }

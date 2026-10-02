@@ -45,6 +45,10 @@ const (
 	UnresolvedAmbiguousDuplicate   = "ambiguous_duplicate"
 )
 
+// ImportInvalidRecord is MergeImported's reason for a record that fails
+// ValidateParent: never stored, so outside the schema's allowlist.
+const ImportInvalidRecord = "invalid_record"
+
 // ParentWriter names the Plugin credential a Parent merge was authorized
 // under. MergeParents rechecks it inside the write transaction, so a
 // revocation that lands between authentication and commit still wins. The
@@ -87,12 +91,39 @@ func (s *Offers) MergeParents(ctx context.Context, writer ParentWriter, parents 
 // Like any Parent, a record only ever establishes an Offer or advances it;
 // running it again over the same records, or over Offers the journal
 // already holds at or beyond the file's progress, changes nothing.
+//
+// The legacy parser is lenient (a missing state is "", a side need not match
+// it), so each record must first pass ValidateParent, as an uploaded Parent
+// does; one that fails is never merged and counts as unresolved with reason
+// ImportInvalidRecord.
 func (s *Offers) MergeImported(ctx context.Context, records []OfferRecord, nowMs int64) (ParentMergeResult, error) {
-	parents := make([]ParentRecord, len(records))
+	var parents []ParentRecord
+	var at []int
+	invalid := make(map[int]bool)
 	for i, rec := range records {
-		parents[i] = ParentRecord{OfferRecord: rec, Origin: "imported"}
+		if ValidateParent(rec) != nil {
+			invalid[i] = true
+			continue
+		}
+		parents = append(parents, ParentRecord{OfferRecord: rec, Origin: "imported"})
+		at = append(at, i)
 	}
-	return s.mergeParents(ctx, nil, parents, nowMs)
+	merged, err := s.mergeParents(ctx, nil, parents, nowMs)
+	if err != nil {
+		return ParentMergeResult{}, err
+	}
+	result := ParentMergeResult{
+		Accepted:   merged.Accepted,
+		Unresolved: merged.Unresolved + len(invalid),
+		Reasons:    make([]string, len(records)),
+	}
+	for i := range invalid {
+		result.Reasons[i] = ImportInvalidRecord
+	}
+	for j, reason := range merged.Reasons {
+		result.Reasons[at[j]] = reason
+	}
+	return result, nil
 }
 
 // mergeParents is MergeParents and MergeImported's one transaction. A nil

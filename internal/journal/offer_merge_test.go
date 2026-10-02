@@ -387,3 +387,27 @@ func TestMergeImportedPairsWithAnAdoptedOffer(t *testing.T) {
 		t.Errorf("imported row origin = %q, want imported", o.Origin)
 	}
 }
+
+// TestMergeImportedRefusesMalformedRecords: the legacy parser lets a record
+// through with no state or a side that contradicts it; the import stores
+// neither, reports each as invalid, and still merges the good ones.
+func TestMergeImportedRefusesMalformedRecords(t *testing.T) {
+	f := newMergeFixture(t)
+	stateless := parent("stateless", "BUYING", 10).OfferRecord
+	stateless.State = ""
+	wrongSide := parent("wrong-side", "BOUGHT", 100).OfferRecord
+	wrongSide.IsBuy = false
+	good := parent("good", "BOUGHT", 100).OfferRecord
+
+	res, err := f.u.Offers().MergeImported(context.Background(), []OfferRecord{stateless, good, wrongSide}, 9_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{ImportInvalidRecord, "", ImportInvalidRecord}
+	if res.Accepted != 1 || res.Unresolved != 2 || !reflect.DeepEqual(res.Reasons, want) {
+		t.Fatalf("MergeImported = %+v, want 1 accepted and reasons %v", res, want)
+	}
+	if got := countedUUIDs(t, f); !reflect.DeepEqual(got, []string{"good"}) {
+		t.Fatalf("stored Offers = %v, want only the well-formed record", got)
+	}
+}
