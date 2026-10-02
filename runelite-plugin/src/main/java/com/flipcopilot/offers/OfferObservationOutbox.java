@@ -2,6 +2,7 @@ package com.flipcopilot.offers;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonSyntaxException;
+import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -231,10 +232,23 @@ public class OfferObservationOutbox
 		return result;
 	}
 
+	/**
+	 * One queued event exactly as it was recorded: its Parent (with origin),
+	 * its observation (event ID, device-local {@code offer_seq}) and the Linked
+	 * device that recorded it. Delivery never rewrites any of these: a
+	 * transport sends the event unchanged or leaves it queued, and the queue
+	 * file is only ever appended to or filtered, never edited in place.
+	 *
+	 * {@code linkedDeviceId} is null for an event queued before the plugin had
+	 * a Linked device (the loopback workflow). Such a line still loads and
+	 * keeps its null; it is not relabelled with whichever device logs in next.
+	 */
 	public static class PendingEvent
 	{
 		public OfferObservation.ParentOffer parent;
 		public OfferObservation.Event observation;
+		@SerializedName("linked_device_id")
+		public String linkedDeviceId;
 
 		public PendingEvent()
 		{
@@ -244,6 +258,13 @@ public class OfferObservationOutbox
 		{
 			this.parent = parent;
 			this.observation = observation;
+		}
+
+		public PendingEvent(OfferObservation.ParentOffer parent, OfferObservation.Event observation,
+			String linkedDeviceId)
+		{
+			this(parent, observation);
+			this.linkedDeviceId = linkedDeviceId;
 		}
 	}
 

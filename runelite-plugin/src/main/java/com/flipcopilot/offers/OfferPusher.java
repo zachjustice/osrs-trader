@@ -1,6 +1,8 @@
 package com.flipcopilot.offers;
 
 import com.flipcopilot.api.FlipApiClient;
+import com.flipcopilot.api.PluginCredential;
+import com.flipcopilot.api.TransportException;
 import com.google.gson.Gson;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -26,11 +28,28 @@ import lombok.extern.slf4j.Slf4j;
  * never call the server. {@link OfferTracker}'s UTC five-minute boundary is
  * the normal drain trigger, producing one request across every GE slot.
  *
- * A successful response removes only explicitly acknowledged event IDs. A
- * permanent server rejection is first copied, with its complete event and
- * reason, to a durable dead-letter JSONL file. Transport errors, invalid
- * responses, and unnamed events leave the outbox unchanged for the next
- * boundary. Request state is confined to OfferTracker's single write
+ * Two transports share this queue, and a queued event is delivered by a
+ * transport only if that transport can send it exactly as recorded:
+ * <ul>
+ * <li>The loopback transport (the default, and the only one the running
+ * plugin uses today) is unauthenticated and speaks the shipped grammar,
+ * which has no Parent origin. It delivers events with no Linked device.</li>
+ * <li>The authenticated transport ({@link #useAuthenticatedTransport}) sends
+ * the bearer-authorized grammar. It delivers events recorded by its own
+ * Linked device that carry a Parent origin: the server keys sequences per
+ * (Account, Linked device, Offer), so another device's event, or one with no
+ * origin to send, is neither rewritten nor sent -- it stays queued.</li>
+ * </ul>
+ * Nothing here edits a queued event for delivery. The wire body is a
+ * projection of it; the queue file is only appended to or filtered.
+ *
+ * A successful response removes only explicitly acknowledged event IDs;
+ * events the server acknowledged but marked unresolved were retained by it
+ * and leave the queue too. A permanent server rejection is first copied,
+ * with its complete event and reason, to a durable dead-letter JSONL file.
+ * Transport errors (authentication, scope, rate limit, server, refused
+ * request), invalid responses, and unnamed events leave the outbox unchanged
+ * for the next boundary. Request state is confined to OfferTracker's single write
  * executor. The synchronized outbox also accepts the producer's durability-
  * critical append on the client thread before its callback returns. OkHttp
  * callbacks hop back through the supplied callback executor.
@@ -51,6 +70,7 @@ public class OfferPusher
 	Path deadLetterPath = OfferObservationOutbox.defaultDeadLetterPath();
 	LongSupplier clock = System::currentTimeMillis;
 	private boolean pushInFlight;
+	private volatile PluginCredential credential;
 	private volatile Runnable onBatchPushed;
 	BatchMetrics lastMetrics;
 
@@ -65,9 +85,29 @@ public class OfferPusher
 		this.onBatchPushed = listener;
 	}
 
-	/** Durably queues one event before the producing client callback returns. */
+	/**
+	 * Switches delivery to the authenticated transport for one Linked device,
+	 * or back to the loopback transport with null. Nothing calls this until
+	 * the RuneLite login feature exists; queued events are unaffected either
+	 * way.
+	 */
+	public void useAuthenticatedTransport(PluginCredential credential)
+	{
+		this.credential = credential;
+	}
+
+	/**
+	 * Durably queues one event before the producing client callback returns.
+	 * An event with no Linked device is stamped with the current one here, at
+	 * recording time, so the device that observed it is part of what is queued.
+	 */
 	void enqueue(OfferObservationOutbox.PendingEvent event) throws IOException
 	{
+		PluginCredential current = credential;
+		if (event.linkedDeviceId == null && current != null)
+		{
+			event.linkedDeviceId = current.linkedDeviceId();
+		}
 		outbox.append(outboxPath, event);
 	}
 
@@ -118,7 +158,22 @@ public class OfferPusher
 				log.warn("Offer observation outbox reached high-water mark: {} events", pending.size());
 			}
 
-			BuiltBatch built = buildBatch(pending);
+			final PluginCredential transport = credential;
+			List<OfferObservationOutbox.PendingEvent> deliverable = new ArrayList<>();
+			for (OfferObservationOutbox.PendingEvent event : pending)
+			{
+				if (isDeliverable(event, transport))
+				{
+					deliverable.add(event);
+				}
+			}
+			if (deliverable.isEmpty())
+			{
+				finish(finished);
+				return;
+			}
+
+			BuiltBatch built = buildBatch(deliverable, transport == null);
 			if (built.oversizedHead)
 			{
 				if (!deadLetterOversizedHead(built))
@@ -130,7 +185,7 @@ public class OfferPusher
 			}
 
 			pushInFlight = true;
-			apiClient.pushOfferObservations(built.batch, new FlipApiClient.PushOfferObservationsCallback()
+			FlipApiClient.PushOfferObservationsCallback callback = new FlipApiClient.PushOfferObservationsCallback()
 			{
 				@Override
 				public void onSuccess(OfferObservation.BatchResponse response)
@@ -145,15 +200,34 @@ public class OfferPusher
 						pushInFlight = false;
 						lastMetrics = new BatchMetrics(built.events.size(), built.batch.offers.size(), built.bytes,
 							remainingOutboxCount());
-						log.info("Offer observation batch failed: observations={}, offers={}, bytes={}, remaining_outbox={}, error={}",
+						log.info("Offer observation batch failed: observations={}, offers={}, bytes={}, remaining_outbox={}, kind={}, error={}",
 							lastMetrics.observationCount, lastMetrics.offerCount, lastMetrics.encodedBytes,
-							lastMetrics.remainingOutboxCount, e.toString());
+							lastMetrics.remainingOutboxCount,
+							e instanceof TransportException ? ((TransportException) e).kind() : "NETWORK", e.toString());
 						finish(finished);
 					});
 				}
-			});
+			};
+			if (transport == null)
+			{
+				apiClient.pushOfferObservations(built.batch, callback);
+			}
+			else
+			{
+				apiClient.pushOfferObservations(transport, built.batch, callback);
+			}
 			return;
 		}
+	}
+
+	/** True when {@code transport} (null = loopback) can send {@code event} exactly as it was recorded. */
+	private static boolean isDeliverable(OfferObservationOutbox.PendingEvent event, PluginCredential transport)
+	{
+		if (transport == null)
+		{
+			return event.linkedDeviceId == null;
+		}
+		return transport.linkedDeviceId().equals(event.linkedDeviceId) && event.parent.origin != null;
 	}
 
 	private boolean deadLetterOversizedHead(BuiltBatch built)
@@ -228,6 +302,24 @@ public class OfferPusher
 			}
 		}
 
+		// An unresolved event is an acknowledged one (the client verified the
+		// subset): the server retained it but does not count it, and resending
+		// the same event cannot change that, so it leaves the queue with the
+		// rest. Surface it so the operator-visible log shows what was not trusted.
+		int unresolvedCount = 0;
+		if (response.unresolvedEvents != null)
+		{
+			for (OfferObservation.UnresolvedEvent unresolved : response.unresolvedEvents)
+			{
+				if (remove.contains(unresolved.eventId))
+				{
+					unresolvedCount++;
+					log.warn("Offer observation {} was retained by the server but is unresolved: {}",
+						unresolved.eventId, unresolved.reason);
+				}
+			}
+		}
+
 		int remaining = -1;
 		try
 		{
@@ -247,10 +339,11 @@ public class OfferPusher
 			}
 		}
 		pushInFlight = false;
-		lastMetrics = new BatchMetrics(built.events.size(), built.batch.offers.size(), built.bytes, remaining);
-		log.info("Offer observation batch complete: observations={}, offers={}, bytes={}, remaining_outbox={}",
+		lastMetrics = new BatchMetrics(built.events.size(), built.batch.offers.size(), built.bytes, remaining,
+			unresolvedCount);
+		log.info("Offer observation batch complete: observations={}, offers={}, bytes={}, remaining_outbox={}, unresolved={}",
 			lastMetrics.observationCount, lastMetrics.offerCount, lastMetrics.encodedBytes,
-			lastMetrics.remainingOutboxCount);
+			lastMetrics.remainingOutboxCount, lastMetrics.unresolvedCount);
 		if (!built.batch.offers.isEmpty())
 		{
 			Runnable listener = onBatchPushed;
@@ -277,7 +370,7 @@ public class OfferPusher
 		}
 	}
 
-	private BuiltBatch buildBatch(List<OfferObservationOutbox.PendingEvent> pending)
+	private BuiltBatch buildBatch(List<OfferObservationOutbox.PendingEvent> pending, boolean loopback)
 	{
 		OfferObservation.Batch batch = new OfferObservation.Batch();
 		batch.batchId = UUID.randomUUID().toString();
@@ -298,24 +391,27 @@ public class OfferPusher
 			included.add(candidate);
 			estimatedBytes += candidateBytes;
 		}
-		populate(batch, included);
+		populate(batch, included, loopback);
 		int bytes = gson.toJson(batch).getBytes(StandardCharsets.UTF_8).length;
 		while (bytes > MAX_BATCH_BYTES && included.size() > 1)
 		{
 			included.remove(included.size() - 1);
-			populate(batch, included);
+			populate(batch, included, loopback);
 			bytes = gson.toJson(batch).getBytes(StandardCharsets.UTF_8).length;
 		}
 		return new BuiltBatch(batch, included, bytes, bytes > MAX_BATCH_BYTES);
 	}
 
-	private static void populate(OfferObservation.Batch batch, List<OfferObservationOutbox.PendingEvent> events)
+	private static void populate(OfferObservation.Batch batch, List<OfferObservationOutbox.PendingEvent> events,
+		boolean loopback)
 	{
 		Map<String, OfferObservation.ParentOffer> parents = new LinkedHashMap<>();
 		batch.observations.clear();
 		for (OfferObservationOutbox.PendingEvent event : events)
 		{
-			parents.put(event.parent.uuid, event.parent);
+			// The loopback grammar has no origin: send a projection and leave
+			// the queued Parent untouched.
+			parents.put(event.parent.uuid, loopback ? event.parent.withoutOrigin() : event.parent);
 			batch.observations.add(event.observation);
 		}
 		batch.offers = new ArrayList<>(parents.values());
@@ -335,13 +431,21 @@ public class OfferPusher
 		final int offerCount;
 		final int encodedBytes;
 		final int remainingOutboxCount;
+		final int unresolvedCount;
 
 		BatchMetrics(int observationCount, int offerCount, int encodedBytes, int remainingOutboxCount)
+		{
+			this(observationCount, offerCount, encodedBytes, remainingOutboxCount, 0);
+		}
+
+		BatchMetrics(int observationCount, int offerCount, int encodedBytes, int remainingOutboxCount,
+			int unresolvedCount)
 		{
 			this.observationCount = observationCount;
 			this.offerCount = offerCount;
 			this.encodedBytes = encodedBytes;
 			this.remainingOutboxCount = remainingOutboxCount;
+			this.unresolvedCount = unresolvedCount;
 		}
 	}
 

@@ -58,6 +58,70 @@ public class OfferObservationOutboxTest
 		assertTrue(Files.readString(path).contains("{\"parent\":}\n"));
 	}
 
+	@Test
+	public void queuedEventKeepsParentOriginSequenceAndDeviceThroughRestartAndSiblingRemoval() throws Exception
+	{
+		OfferObservationOutbox outbox = new OfferObservationOutbox();
+		Path path = tmp.getRoot().toPath().resolve("outbox.jsonl");
+		OfferObservationOutbox.PendingEvent kept = pending("kept-event");
+		kept.parent.origin = "adopted";
+		kept.observation.offerSeq = 9;
+		kept.linkedDeviceId = "device-1";
+		outbox.append(path, pending("acknowledged-event"));
+		outbox.append(path, kept);
+
+		outbox.remove(path, java.util.Set.of("acknowledged-event"));
+		OfferObservationOutbox.PendingEvent reloaded = new OfferObservationOutbox().readAll(path).get(0);
+
+		assertEquals("kept-event", reloaded.observation.eventId);
+		assertEquals("adopted", reloaded.parent.origin);
+		assertEquals(9, reloaded.observation.offerSeq);
+		assertEquals("device-1", reloaded.linkedDeviceId);
+	}
+
+	@Test
+	public void departedObservationWithoutQtyFilledRoundTrips() throws Exception
+	{
+		OfferObservationOutbox outbox = new OfferObservationOutbox();
+		Path path = tmp.getRoot().toPath().resolve("outbox.jsonl");
+		OfferObservationOutbox.PendingEvent departed = pending("departed-event");
+		departed.observation.kind = OfferObservation.KIND_DEPARTED;
+		departed.observation.qtyFilled = null;
+		outbox.append(path, departed);
+
+		OfferObservationOutbox.PendingEvent reloaded = outbox.readAll(path).get(0);
+
+		assertEquals("departed", reloaded.observation.kind);
+		assertEquals(null, reloaded.observation.qtyFilled);
+		String observationJson = Files.readString(path).substring(Files.readString(path).indexOf("\"observation\""));
+		assertTrue(!observationJson.contains("qty_filled"));
+	}
+
+	@Test
+	public void lineQueuedBeforeLinkedDevicesExistKeepsNoDeviceAndNoOrigin() throws Exception
+	{
+		Path path = tmp.getRoot().toPath().resolve("outbox.jsonl");
+		String legacy = "{\"parent\":{\"uuid\":\"offer-a\",\"item_id\":554,\"item_name\":\"Fire rune\","
+			+ "\"buy\":true,\"price\":5,\"qty_total\":10,\"state\":\"BUYING\"},"
+			+ "\"observation\":{\"event_id\":\"old\",\"offer_uuid\":\"offer-a\",\"offer_seq\":0,"
+			+ "\"observed_at_ms\":1000,\"qty_filled\":0,\"state\":\"BUYING\",\"kind\":\"posted\"}}\n";
+		Files.writeString(path, legacy, StandardCharsets.UTF_8);
+		OfferObservationOutbox outbox = new OfferObservationOutbox();
+
+		OfferObservationOutbox.PendingEvent loaded = outbox.readAll(path).get(0);
+		outbox.remove(path, java.util.Set.of("unrelated"));
+		outbox.append(path, pending("later"));
+
+		assertEquals(null, loaded.linkedDeviceId);
+		assertEquals(null, loaded.parent.origin);
+		// Filtering rewrites the file, but the legacy event must come back unrelabelled.
+		OfferObservationOutbox.PendingEvent reloaded = outbox.readAll(path).get(0);
+		assertEquals("old", reloaded.observation.eventId);
+		assertEquals(null, reloaded.linkedDeviceId);
+		assertEquals(null, reloaded.parent.origin);
+		assertEquals(2, outbox.readAll(path).size());
+	}
+
 	private static OfferObservationOutbox.PendingEvent pending(String eventID)
 	{
 		OfferObservation.ParentOffer parent = new OfferObservation.ParentOffer();

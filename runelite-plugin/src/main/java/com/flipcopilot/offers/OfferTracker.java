@@ -746,8 +746,13 @@ public class OfferTracker
 		event.state = observedState;
 		event.kind = kind;
 
+		// An Offer the tracker watched being placed (it has a posted time) is
+		// `posted`; one it only found already on the book is `adopted`. The
+		// server keeps the origin of an Offer's first establishment.
+		String origin = trackedOffer.postedAtMs != null
+			? OfferObservation.ORIGIN_POSTED : OfferObservation.ORIGIN_ADOPTED;
 		OfferObservation.ParentOffer parent = OfferObservation.ParentOffer.fromRecord(
-			resolveItemName(record.id), record);
+			resolveItemName(record.id), record, origin);
 		OfferObservationOutbox.PendingEvent pending = new OfferObservationOutbox.PendingEvent(parent, event);
 		TrackedOffer.DeferredObservation deferred = new TrackedOffer.DeferredObservation(pending,
 			record.qtyFilled, record.spent, observedState, "terminal".equals(kind));
