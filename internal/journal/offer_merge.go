@@ -23,7 +23,8 @@ import (
 //
 // A Parent that is simply behind current state is accepted and changes
 // nothing -- in particular it never moves the Offer's device_id, which is the
-// latest device whose evidence CHANGED the row. A Parent that contradicts
+// latest Linked device whose evidence CHANGED the row (an import, having no
+// device, changes facts but never device_id). A Parent that contradicts
 // fixed identity or a terminal outcome leaves the Offer untouched and is
 // counted as unresolved with its reason; a Parent carries no event id, so
 // unlike an Observation it has nowhere to be retained.
@@ -184,7 +185,8 @@ func (s *Offers) mergeParentConn(ctx context.Context, conn *sql.Conn, writer Par
 }
 
 // writeMerged stores an Offer's advanced facts and makes deviceID its latest
-// writer. Callers only reach it when mergeParent reported a change.
+// writer; an empty deviceID (an import) leaves device_id as it was. Callers
+// only reach it when mergeParent reported a change.
 func (s *Offers) writeMerged(ctx context.Context, conn *sql.Conn, deviceID string, merged OfferRecord) error {
 	if _, err := conn.ExecContext(ctx, `UPDATE ge_offers
 		SET qty_filled = ?, spent = ?, slot = ?, state = ?,

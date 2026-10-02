@@ -129,7 +129,7 @@ const openStateSQL = `IN ('BUYING', 'SELLING', '')`
 // and a caller reporting "accepted"/"offers_processed" means "I read and
 // considered this many", not "I changed this many".
 //
-// Its only writer is the loopback adapter's legacy [{id,name,offer}] push
+// Its only caller is the loopback adapter's legacy [{id,name,offer}] push
 // (handleLegacyPushOffers); the one-time Offer History File import goes
 // through MergeImported instead.
 //

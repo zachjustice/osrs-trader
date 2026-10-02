@@ -414,7 +414,8 @@ func (s *Offers) planEvidence(ctx context.Context, conn *sql.Conn, cur parentTar
 }
 
 // writeEvidence stores a plan's advanced rows with deviceID as their latest
-// writer, reporting whether it wrote anything.
+// writer (unless it is empty; see writeMerged), reporting whether it wrote
+// anything.
 func (s *Offers) writeEvidence(ctx context.Context, conn *sql.Conn, deviceID string, plan evidencePlan) (bool, error) {
 	if plan.ownChanged {
 		if err := s.writeMerged(ctx, conn, deviceID, plan.own); err != nil {
