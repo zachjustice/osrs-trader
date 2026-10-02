@@ -46,7 +46,10 @@ const (
 
 // ParentWriter names the Plugin credential a Parent merge was authorized
 // under. MergeParents rechecks it inside the write transaction, so a
-// revocation that lands between authentication and commit still wins.
+// revocation that lands between authentication and commit still wins. The
+// zero ParentWriter is MergeImported's: an empty DeviceID means "no Linked
+// device", stored as a NULL device_id on insert and leaving an existing
+// Offer's device_id as it was on advance (insertParent, writeMerged).
 type ParentWriter struct {
 	SessionID string
 	DeviceID  string
@@ -72,47 +75,45 @@ type ParentMergeResult struct {
 // transaction, after rechecking the Account, Plugin session and Linked device
 // inside it.
 func (s *Offers) MergeParents(ctx context.Context, writer ParentWriter, parents []ParentRecord, nowMs int64) (ParentMergeResult, error) {
+	return s.mergeParents(ctx, &writer, parents, nowMs)
+}
+
+// MergeImported merges records into this Account's Offers as origin=imported
+// with no Linked device, through the same monotonic merge and pairing as
+// MergeParents, in one immediate transaction. It is the write path of the
+// one-time Offer History File import: there is no Plugin session to
+// recheck, and an Offer it advances keeps whatever device last wrote it.
+// Like any Parent, a record only ever establishes an Offer or advances it;
+// running it again over the same records, or over Offers the journal
+// already holds at or beyond the file's progress, changes nothing.
+func (s *Offers) MergeImported(ctx context.Context, records []OfferRecord, nowMs int64) (ParentMergeResult, error) {
+	parents := make([]ParentRecord, len(records))
+	for i, rec := range records {
+		parents[i] = ParentRecord{OfferRecord: rec, Origin: "imported"}
+	}
+	return s.mergeParents(ctx, nil, parents, nowMs)
+}
+
+// mergeParents is MergeParents and MergeImported's one transaction. A nil
+// writer is the import's: nothing to recheck, and the zero ParentWriter
+// (no device) as every write's latest writer.
+func (s *Offers) mergeParents(ctx context.Context, writer *ParentWriter, parents []ParentRecord, nowMs int64) (ParentMergeResult, error) {
 	result := ParentMergeResult{Reasons: make([]string, len(parents))}
 	err := withImmediateTx(ctx, s.db, func(ctx context.Context, conn *sql.Conn) error {
-		if err := s.recheckWriter(ctx, conn, writer, nowMs); err != nil {
-			return err
+		var w ParentWriter
+		if writer != nil {
+			if err := s.recheckWriter(ctx, conn, *writer, nowMs); err != nil {
+				return err
+			}
+			w = *writer
 		}
-		evidence, err := s.batchEstablishingEvidence(ctx, conn, writer, parents, nil, nowMs)
+		evidence, err := s.batchEstablishingEvidence(ctx, conn, w, parents, nil, nowMs)
 		if err != nil {
 			return err
 		}
 		for idx, in := range parents {
 			e := evidence[in.UUID]
-			reason, err := s.mergeParentConn(ctx, conn, writer, in, &e, nowMs)
-			if err != nil {
-				return err
-			}
-			if reason != "" {
-				result.Unresolved++
-				result.Reasons[idx] = reason
-				continue
-			}
-			result.Accepted++
-		}
-		return nil
-	})
-	if err != nil {
-		return ParentMergeResult{}, err
-	}
-	return result, nil
-}
-
-// MergeImported merges records into this Account's Offers as origin=imported
-// with no Linked device, through the same monotonic rule as MergeParents, in
-// one immediate transaction. It is the write path of the one-time Offer
-// History File import: there is no Plugin session to recheck, and an Offer
-// it advances keeps whatever device last wrote it. Running it again over
-// the same records, or over Offers already stored, changes nothing.
-func (s *Offers) MergeImported(ctx context.Context, records []OfferRecord, nowMs int64) (ParentMergeResult, error) {
-	result := ParentMergeResult{Reasons: make([]string, len(records))}
-	err := withImmediateTx(ctx, s.db, func(ctx context.Context, conn *sql.Conn) error {
-		for idx, rec := range records {
-			reason, err := s.mergeParentConn(ctx, conn, ParentWriter{}, ParentRecord{OfferRecord: rec, Origin: "imported"}, nowMs)
+			reason, err := s.mergeParentConn(ctx, conn, w, in, &e, nowMs)
 			if err != nil {
 				return err
 			}

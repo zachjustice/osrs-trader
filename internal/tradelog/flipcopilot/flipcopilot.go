@@ -157,7 +157,7 @@ func ParsePluginJSON(raw map[string]any) []journal.OfferRecord {
 // a leading "~". Returns an *ImportError if the file is missing, unreadable,
 // or not valid JSON.
 func LoadPluginFile(path string) (map[string]any, error) {
-	expanded := ExpandUser(path)
+	expanded := expandUser(path)
 	data, err := os.ReadFile(expanded)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -270,8 +270,8 @@ func truthy(v any) bool {
 	}
 }
 
-// ExpandUser expands a leading "~" to the current user's home directory.
-func ExpandUser(p string) string {
+// expandUser expands a leading "~" to the current user's home directory.
+func expandUser(p string) string {
 	if p == "~" {
 		if home, err := os.UserHomeDir(); err == nil {
 			return home

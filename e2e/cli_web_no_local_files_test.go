@@ -1,11 +1,15 @@
 package e2e
 
 // Issue #124: the shared server depends on nothing on the operator's
-// machine. A real, valid Offer History File sits in the server's HOME and
-// every plausible plugin-file setting is set hostile or pointing nowhere;
-// the compiled HTTPS server must start, serve, and leave the owner's
-// journal exactly as seeded -- and /api/import must not exist at all, even
-// for a signed-in, verified caller.
+// machine. A real, valid Offer History File (and its backup) sits at the
+// plugin's default path under the server's HOME -- exactly where the
+// removed startup import used to read it -- and every plugin-file setting
+// that server ever had or might plausibly grow is set hostile or pointing
+// nowhere. The server has no such setting any more, so those are a tripwire
+// for one being reintroduced. The compiled HTTPS server must start, serve,
+// and leave the owner's journal exactly as seeded -- and /api/import must
+// not exist at all, even for a signed-in, verified caller: it answers
+// exactly as a path that was never registered does.
 
 import (
 	"net/http"
@@ -53,9 +57,10 @@ func TestWebReadsNoServerLocalFileAndHasNoImportRoute(t *testing.T) {
 		t.Errorf("the ledger holds %d Offers after startup; a server-local file was read: %s", len(rows), raw)
 	}
 
-	// /api/import is absent: not 410, not a redirect, not a method error.
-	for _, method := range []string{http.MethodPost, http.MethodGet, http.MethodPut, http.MethodDelete} {
-		req, err := http.NewRequest(method, proc.BaseURL+"/api/import", nil)
+	// /api/import is absent: not 410, not a redirect, not a method error --
+	// indistinguishable from a path no build ever registered.
+	probe := func(method, path string) (int, string) {
+		req, err := http.NewRequest(method, proc.BaseURL+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -65,14 +70,23 @@ func TestWebReadsNoServerLocalFileAndHasNoImportRoute(t *testing.T) {
 		}
 		res, err := client.Do(req)
 		if err != nil {
-			t.Fatalf("%s /api/import: %v", method, err)
+			t.Fatalf("%s %s: %v", method, path, err)
 		}
 		body := readAndClose(t, res)
-		if res.StatusCode != http.StatusNotFound && res.StatusCode != http.StatusUnauthorized {
-			t.Errorf("%s /api/import = %d, want it absent (404, or the unclassified-path 401): %s", method, res.StatusCode, body)
-		}
 		if loc := res.Header.Get("Location"); loc != "" {
-			t.Errorf("%s /api/import redirected to %q", method, loc)
+			t.Errorf("%s %s redirected to %q", method, path, loc)
+		}
+		return res.StatusCode, string(body)
+	}
+	for _, method := range []string{http.MethodPost, http.MethodGet, http.MethodPut, http.MethodDelete} {
+		wantStatus, wantBody := probe(method, "/api/never-registered-route")
+		gotStatus, gotBody := probe(method, "/api/import")
+		if gotStatus != wantStatus || gotBody != wantBody {
+			t.Errorf("%s /api/import = %d %s, want the never-registered answer %d %s",
+				method, gotStatus, gotBody, wantStatus, wantBody)
+		}
+		if gotStatus == http.StatusGone || (gotStatus >= 200 && gotStatus < 400) {
+			t.Errorf("%s /api/import = %d, want it absent", method, gotStatus)
 		}
 	}
 

@@ -12,8 +12,10 @@
 // overrides the journal.db path. The file is parsed with the existing
 // legacy parser (flipcopilot.ParsePluginJSON) and written only through the
 // Account-scoped journal repository, as origin=imported Offers with no
-// device, via the same monotonic merge live uploads use. Running it twice,
-// or over Offers already in the journal, changes nothing. The file is only
+// device, via the same monotonic merge and adoption pairing live uploads
+// use (journal.Offers.MergeImported). A record only ever establishes or
+// advances an Offer, so running it twice, or over Offers the journal already
+// holds at or beyond the file's progress, changes nothing. The file is only
 // read, never modified. Run it once per file (e.g. trades.json, then
 // trades.backup.json if the backup holds anything the live file lacks).
 package main

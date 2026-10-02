@@ -9,7 +9,7 @@ import (
 )
 
 // OfferRecord is one flattened ge_offers row, prior to being assigned an
-// owner and an imported_at_ms stamp by UpsertOffers.
+// owner and an imported_at_ms stamp by the repository write that stores it.
 //
 // Spent mirrors ge_offers.spent: the gold GrandExchangeOffer.getSpent()
 // reports as actually moved, nil for a record with no "sp" key (every
@@ -96,14 +96,6 @@ type ObservationBatchResult struct {
 	RejectedEvents       []RejectedEvent `json:"rejected_events"`
 }
 
-// ImportResult is the summary returned after importing a plugin offer-history
-// file into this Account's journal.
-type ImportResult struct {
-	ImportedAtMs    int64 `json:"imported_at_ms"`
-	OffersProcessed int   `json:"offers_processed"`
-	LiveOfferCount  int   `json:"live_offer_count"`
-}
-
 // -- repository plumbing ----------------------------------------------------
 
 // Offers owns one Account's ge_offers, its append-only
@@ -137,14 +129,17 @@ const openStateSQL = `IN ('BUYING', 'SELLING', '')`
 // and a caller reporting "accepted"/"offers_processed" means "I read and
 // considered this many", not "I changed this many".
 //
+// Its only writer is the loopback adapter's legacy [{id,name,offer}] push
+// (handleLegacyPushOffers); the one-time Offer History File import goes
+// through MergeImported instead.
+//
 // The upsert is MONOTONIC, and that is load-bearing rather than defensive.
-// Two writers feed ge_offers with the same uuids at different freshness:
-// the RuneLite plugin's OfferPusher POSTs an offer to /api/offers the
-// moment it reaches a terminal state, while a one-time Offer History File
-// import re-reads the plugin's trades.json snapshot -- which the plugin only rewrites every
-// OfferTracker.COMPACT_EVERY_N_EVENTS (20) events, and which is therefore
-// routinely BEHIND what was already pushed. An unconditional
-// "SET col = excluded.col" would let that stale snapshot revert a
+// The plugin's records for one uuid arrive at different freshness: its
+// OfferPusher POSTs an offer the moment it reaches a terminal state, while
+// its trades.json snapshot -- which the plugin only rewrites every
+// OfferTracker.COMPACT_EVERY_N_EVENTS (20) events -- is routinely BEHIND
+// what was already pushed, and either can be resent. An unconditional
+// "SET col = excluded.col" would let a stale record revert a
 // completed offer to its last-compacted state: the flip would vanish from
 // /api/flips, its gold would stay counted as committed, and its units
 // would stop counting against the 4h buy limit, all silently until the

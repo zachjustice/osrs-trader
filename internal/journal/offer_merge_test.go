@@ -360,3 +360,30 @@ func TestMergeImportedWritesDevicelessImportedOffersIdempotently(t *testing.T) {
 		t.Errorf("advanced posted = filled %d device %q; want 100, device-a", posted.QtyFilled, device)
 	}
 }
+
+// TestMergeImportedPairsWithAnAdoptedOffer: an imported Offer goes through
+// the same pairing as a posted one, so an Offer History File record of an
+// order a device already adopted is counted once, and a repeat import
+// changes nothing.
+func TestMergeImportedPairsWithAnAdoptedOffer(t *testing.T) {
+	f := newMergeFixture(t)
+	f.merge(t, f.b, slotted("adopted-uuid", "adopted", "BUYING", 40, 3))
+
+	rec := slotted("history-uuid", "posted", "BUYING", 30, 3).OfferRecord
+	for run := 0; run < 2; run++ {
+		res, err := f.u.Offers().MergeImported(context.Background(), []OfferRecord{rec}, 9_000)
+		if err != nil || res.Accepted != 1 || res.Unresolved != 0 {
+			t.Fatalf("run %d: MergeImported = %+v, %v; want 1 accepted", run, res, err)
+		}
+	}
+
+	if p, dup := f.pairingOf(t, "history-uuid"); p != "paired" || dup != "adopted-uuid" {
+		t.Fatalf("imported pairing = %s/%q, want paired with adopted-uuid", p, dup)
+	}
+	if got := countedUUIDs(t, f); !reflect.DeepEqual(got, []string{"adopted-uuid"}) {
+		t.Fatalf("counted Offers = %v, want the physical order once", got)
+	}
+	if o := f.rawOffer(t, "history-uuid"); o.Origin != "imported" {
+		t.Errorf("imported row origin = %q, want imported", o.Origin)
+	}
+}
