@@ -1,0 +1,297 @@
+package journal
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+// offer_pairing.go is issue #123's pairing of adopted Offers with late posted
+// evidence (plans/userlogin/contracts/api.md step 06). The Grand Exchange
+// exposes no Offer identifier, so a device that logs in and finds an Offer it
+// cannot continue records it as `adopted` under a UUID of its own. When the
+// device that watched it being placed later delivers its `posted` evidence,
+// both UUIDs describe one physical order and must be counted once.
+//
+// Pairing is decided exactly once per Offer, when a Parent first establishes
+// it and before that request's Observations are stored. The candidates are
+// this Account's Offers on the other side of the adopted/non-adopted line
+// (an adopted Offer for a posted or imported arrival, a posted or imported
+// Offer for an adopted arrival) that:
+//
+//   - have the same slot and fixed identity (item, side, typed price, total
+//     quantity) -- a slotless arrival never pairs;
+//   - are unpaired: pairing='none' and no Offer is already their duplicate,
+//     so pairing is one-to-one;
+//   - leave the non-adopted side's progress at or behind the adopted side's
+//     first observed progress (an open fill no greater, or the same terminal
+//     outcome at the same fill) -- the posting device can only have seen the
+//     order before the adopting login found it;
+//   - have no trusted departure of the non-adopted side reported by the
+//     Linked device that posted it (one with a `posted` Observation of it):
+//     that device saw the Offer leave during its own session, before the
+//     adopting login, so it is a different order. A departure reported by
+//     any other device, or inferred for a migrated Offer, is no such proof.
+//     When the non-adopted side is the arrival, its posting device's
+//     departure may be in the very batch that establishes it; that batch's
+//     posted and departed Observations count, so the decision is the same
+//     whether the adoption arrives before or after that batch.
+//
+// Exactly one candidate marks the new Offer `paired` and duplicate_of it.
+// Several mark it `ambiguous`, never guessing: every Observation naming an
+// ambiguous Offer is retained unresolved as ambiguous_duplicate and advances
+// nothing. None leaves it established normally. The earlier Offer always
+// stays counted, so Decisions and overrides attached to it keep their
+// meaning, and the schema's triggers keep a pairing from ever moving.
+//
+// A duplicate keeps its own Parent fields and Observations, and later
+// evidence for its UUID still merges into its own row. Because both UUIDs are
+// one physical order, the same evidence is also merged into the counted Offer
+// -- at pairing time the new Offer's established facts, afterwards each
+// Parent, Observation and departure accepted for the duplicate -- so the
+// counted Offer's progress, outcome and departure are the merge of all
+// evidence for the order whichever UUID happened to arrive first. Evidence
+// that the duplicate's own row accepts but the counted Offer contradicts is
+// unresolved inconsistent_progress and changes neither.
+
+// Pairing states, ge_offers.pairing's allowlist.
+const (
+	PairingNone      = "none"
+	PairingPaired    = "paired"
+	PairingAmbiguous = "ambiguous"
+)
+
+// pairEstablished decides the pairing of the Offer in has just established,
+// inside conn's transaction. posterDeparted reports that the establishing
+// request also carries its posting device's departure of in. It reports the
+// "pairing" stage to the batch failure-injection seam (reachObservationStage).
+func (s *Offers) pairEstablished(ctx context.Context, conn *sql.Conn, deviceID string, in ParentRecord, posterDeparted bool) error {
+	adoptedArrival := in.Origin == "adopted"
+	if in.Slot == nil || (posterDeparted && !adoptedArrival) {
+		return nil
+	}
+	otherSide := `c.origin = 'adopted'`
+	if adoptedArrival {
+		otherSide = `c.origin IN ('posted', 'imported')`
+	}
+	rows, err := conn.QueryContext(ctx, `SELECT c.uuid FROM ge_offers c
+		WHERE c.user_id = ? AND c.uuid <> ? AND c.slot = ?
+		  AND c.item_id = ? AND c.is_buy = ? AND c.price = ? AND c.qty_total = ?
+		  AND c.pairing = 'none' AND `+otherSide+`
+		  AND NOT EXISTS (SELECT 1 FROM ge_offers t WHERE t.user_id = c.user_id AND t.duplicate_of = c.uuid)
+		ORDER BY c.uuid`,
+		s.owner, in.UUID, *in.Slot, in.ItemID, boolToInt(in.IsBuy), in.Price, in.QtyTotal)
+	if err != nil {
+		return fmt.Errorf("offers: pairing candidates uuid=%s: %w", in.UUID, err)
+	}
+	var uuids []string
+	for rows.Next() {
+		var uuid string
+		if err := rows.Scan(&uuid); err != nil {
+			rows.Close()
+			return fmt.Errorf("offers: scan pairing candidate uuid=%s: %w", in.UUID, err)
+		}
+		uuids = append(uuids, uuid)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("offers: read pairing candidates uuid=%s: %w", in.UUID, err)
+	}
+
+	var matches []parentTarget
+	for _, uuid := range uuids {
+		cand, found, err := s.loadParentTarget(ctx, conn, uuid)
+		if err != nil {
+			return err
+		}
+		if !found {
+			continue
+		}
+		ok, err := s.pairable(ctx, conn, in, cand, adoptedArrival)
+		if err != nil {
+			return err
+		}
+		if ok {
+			matches = append(matches, cand)
+		}
+	}
+
+	switch len(matches) {
+	case 0:
+		return nil
+	case 1:
+		counted := matches[0]
+		if _, err := conn.ExecContext(ctx, `UPDATE ge_offers SET pairing = 'paired', duplicate_of = ?
+			WHERE user_id = ? AND uuid = ?`, counted.UUID, s.owner, in.UUID); err != nil {
+			return fmt.Errorf("offers: pair uuid=%s with %s: %w", in.UUID, counted.UUID, err)
+		}
+		// pairable already proved this merge consistent.
+		if merged, changed, _ := mergeParent(counted, in); changed {
+			if err := s.writeMerged(ctx, conn, deviceID, merged); err != nil {
+				return err
+			}
+		}
+	default:
+		if _, err := conn.ExecContext(ctx, `UPDATE ge_offers SET pairing = 'ambiguous'
+			WHERE user_id = ? AND uuid = ?`, s.owner, in.UUID); err != nil {
+			return fmt.Errorf("offers: mark uuid=%s ambiguous: %w", in.UUID, err)
+		}
+	}
+	return reachObservationStage("pairing")
+}
+
+// pairable applies the progress and departure rules to one candidate that
+// already matched on slot, identity, side of the line and being unpaired.
+func (s *Offers) pairable(ctx context.Context, conn *sql.Conn, in ParentRecord, cand parentTarget, adoptedArrival bool) (bool, error) {
+	if _, _, reason := mergeParent(cand, in); reason != "" {
+		return false, nil
+	}
+	if adoptedArrival {
+		// The arrival is the adoption: its establishing Parent is the first
+		// progress the server has for it.
+		if !progressAtOrBehind(cand.OfferRecord, in.OfferRecord) {
+			return false, nil
+		}
+		departed, err := s.posterReportedDeparture(ctx, conn, cand.UUID)
+		return !departed, err
+	}
+	// The arrival is newly established, so any departure by its poster is
+	// in its own batch, which pairEstablished has already checked.
+	first, err := s.firstObservedProgress(ctx, conn, cand)
+	if err != nil {
+		return false, err
+	}
+	return progressAtOrBehind(in.OfferRecord, first), nil
+}
+
+// progressAtOrBehind reports whether p is progress a device could have seen
+// no later than q on the same order: an open fill no greater than q's, or the
+// same terminal outcome at the same fill.
+func progressAtOrBehind(p, q OfferRecord) bool {
+	if p.QtyFilled > q.QtyFilled {
+		return false
+	}
+	if isOpenState(p.State) {
+		return true
+	}
+	return p.State == q.State && p.QtyFilled == q.QtyFilled
+}
+
+// progressBefore orders progress open-before-terminal, then by fill.
+func progressBefore(p, q OfferRecord) bool {
+	pt, qt := !isOpenState(p.State), !isOpenState(q.State)
+	if pt != qt {
+		return qt
+	}
+	return p.QtyFilled < q.QtyFilled
+}
+
+// firstObservedProgress is an adopted Offer's earliest progress: its least
+// trusted progress Observation, or its stored row when it has none.
+func (s *Offers) firstObservedProgress(ctx context.Context, conn *sql.Conn, adopted parentTarget) (OfferRecord, error) {
+	first := adopted.OfferRecord
+	rows, err := conn.QueryContext(ctx, `SELECT qty_filled, state FROM ge_offer_observations
+		WHERE user_id = ? AND offer_uuid = ? AND unresolved_reason IS NULL AND kind <> 'departed'`,
+		s.owner, adopted.UUID)
+	if err != nil {
+		return OfferRecord{}, fmt.Errorf("offers: first progress uuid=%s: %w", adopted.UUID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p OfferRecord
+		if err := rows.Scan(&p.QtyFilled, &p.State); err != nil {
+			return OfferRecord{}, fmt.Errorf("offers: scan first progress uuid=%s: %w", adopted.UUID, err)
+		}
+		if progressBefore(p, first) {
+			first = p
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return OfferRecord{}, fmt.Errorf("offers: read first progress uuid=%s: %w", adopted.UUID, err)
+	}
+	return first, nil
+}
+
+// posterReportedDeparture reports whether a Linked device that posted uuid
+// (sent a `posted` Observation of it) also reported, as trusted evidence,
+// that it departed.
+func (s *Offers) posterReportedDeparture(ctx context.Context, conn *sql.Conn, uuid string) (bool, error) {
+	var one int
+	err := conn.QueryRowContext(ctx, `SELECT 1 FROM ge_offer_observations d
+		WHERE d.user_id = ? AND d.offer_uuid = ? AND d.kind = 'departed' AND d.unresolved_reason IS NULL
+		  AND d.device_id IN (SELECT p.device_id FROM ge_offer_observations p
+		      WHERE p.user_id = d.user_id AND p.offer_uuid = d.offer_uuid
+		        AND p.kind = 'posted' AND p.unresolved_reason IS NULL AND p.device_id IS NOT NULL)
+		LIMIT 1`, s.owner, uuid).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("offers: poster departure uuid=%s: %w", uuid, err)
+	}
+	return true, nil
+}
+
+// evidencePlan is how one piece of accepted progress evidence advances an
+// Offer and, when that Offer is a paired duplicate, its counted Offer.
+type evidencePlan struct {
+	own, counted               OfferRecord
+	ownChanged, countedChanged bool
+}
+
+// planEvidence merges evidence into cur and, when cur is a paired duplicate,
+// into its counted Offer too, without writing. A non-empty reason means
+// either row contradicts the evidence and nothing may be applied.
+func (s *Offers) planEvidence(ctx context.Context, conn *sql.Conn, cur parentTarget, evidence ParentRecord) (evidencePlan, string, error) {
+	var plan evidencePlan
+	var reason string
+	if plan.own, plan.ownChanged, reason = mergeParent(cur, evidence); reason != "" {
+		return evidencePlan{}, reason, nil
+	}
+	if cur.DuplicateOf != nil {
+		target, found, err := s.loadParentTarget(ctx, conn, *cur.DuplicateOf)
+		if err != nil {
+			return evidencePlan{}, "", err
+		}
+		if !found {
+			return evidencePlan{}, "", fmt.Errorf("offers: counted offer %s of duplicate %s is missing", *cur.DuplicateOf, cur.UUID)
+		}
+		if plan.counted, plan.countedChanged, reason = mergeParent(target, evidence); reason != "" {
+			return evidencePlan{}, reason, nil
+		}
+	}
+	return plan, "", nil
+}
+
+// writeEvidence stores a plan's advanced rows with deviceID as their latest
+// writer, reporting whether it wrote anything.
+func (s *Offers) writeEvidence(ctx context.Context, conn *sql.Conn, deviceID string, plan evidencePlan) (bool, error) {
+	if plan.ownChanged {
+		if err := s.writeMerged(ctx, conn, deviceID, plan.own); err != nil {
+			return false, err
+		}
+	}
+	if plan.countedChanged {
+		if err := s.writeMerged(ctx, conn, deviceID, plan.counted); err != nil {
+			return false, err
+		}
+	}
+	return plan.ownChanged || plan.countedChanged, nil
+}
+
+// recordDeparture sets the departed fact on cur and, for a paired duplicate,
+// on its counted Offer: both UUIDs are the one order that left the slot.
+func (s *Offers) recordDeparture(ctx context.Context, conn *sql.Conn, cur parentTarget) error {
+	uuids := []string{cur.UUID}
+	if cur.DuplicateOf != nil {
+		uuids = append(uuids, *cur.DuplicateOf)
+	}
+	for _, uuid := range uuids {
+		if _, err := conn.ExecContext(ctx, `UPDATE ge_offers SET departed = 1
+			WHERE user_id = ? AND uuid = ? AND departed = 0`, s.owner, uuid); err != nil {
+			return fmt.Errorf("offers: record departure offer_uuid=%s: %w", uuid, err)
+		}
+	}
+	return nil
+}

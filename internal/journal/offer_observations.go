@@ -49,8 +49,11 @@ import (
 // device saw leave. A departure whose envelope Parent contradicts identity is
 // unresolved like any other Observation and departs nothing.
 //
-// Pairing (issue #123) is not part of this step: every Offer this method
-// establishes keeps pairing='none'.
+// Pairing (issue #123, offer_pairing.go) is decided as each Parent first
+// establishes its Offer, before any Observation is stored. An Observation of
+// an ambiguous Offer is retained unresolved as ambiguous_duplicate; one of a
+// paired duplicate merges into its own row and its counted Offer alike, and a
+// departure of a duplicate departs both.
 
 // ObservationDisposition is what MergeObservationBatch did with one submitted
 // Observation.
@@ -85,7 +88,7 @@ type ObservationMergeResult struct {
 }
 
 // observationStageHook, when non-nil, runs after each write stage of
-// MergeObservationBatch ("parent", "observation", "progress") and aborts
+// MergeObservationBatch ("parent", "pairing", "observation", "progress") and aborts
 // the transaction with its error. It is the failure-injection seam for
 // proving a failed batch leaves no partial state; production never sets it.
 var observationStageHook func(stage string) error
@@ -116,8 +119,9 @@ func (s *Offers) MergeObservationBatch(ctx context.Context, writer ParentWriter,
 		// identity contradiction by ANY of them taints them.
 		envelope := make(map[string]ParentRecord, len(parents))
 		mismatched := make(map[string]ParentRecord)
+		posterDeparted := posterDepartures(observations)
 		for idx, in := range parents {
-			reason, err := s.mergeParentConn(ctx, conn, writer, in, nowMs)
+			reason, err := s.mergeParentConn(ctx, conn, writer, in, posterDeparted[in.UUID], nowMs)
 			if err != nil {
 				return err
 			}
@@ -144,6 +148,29 @@ func (s *Offers) MergeObservationBatch(ctx context.Context, writer ParentWriter,
 		return ObservationMergeResult{}, err
 	}
 	return result, nil
+}
+
+// posterDepartures is the set of Offer UUIDs this batch's own device reports
+// both posting and departing: for an Offer the batch first establishes, that
+// is its posting device's departure, which pairEstablished must see even
+// though the Observations are stored only after the Parents.
+func posterDepartures(observations []ObservationRecord) map[string]bool {
+	posted := make(map[string]bool)
+	departed := make(map[string]bool)
+	for _, obs := range observations {
+		switch obs.Kind {
+		case "posted":
+			posted[obs.OfferUUID] = true
+		case "departed":
+			departed[obs.OfferUUID] = true
+		}
+	}
+	for uuid := range departed {
+		if !posted[uuid] {
+			delete(departed, uuid)
+		}
+	}
+	return departed
 }
 
 func rejected(reason string) ObservationOutcome {
@@ -201,20 +228,26 @@ func (s *Offers) storeObservation(ctx context.Context, conn *sql.Conn, writer Pa
 
 	var reason string
 	var submitted *string
-	var merged OfferRecord
-	var changed bool
+	var plan evidencePlan
 	departure := obs.Kind == "departed"
+	evidence := ParentRecord{OfferRecord: current.OfferRecord, Origin: current.Origin}
+	evidence.QtyFilled, evidence.Spent, evidence.State = obs.QtyFilled, obs.Spent, obs.State
+	evidence.Slot, evidence.PostedAtMs, evidence.CompletedAtMs = nil, nil, nil
 	if p, tainted := mismatched[obs.OfferUUID]; tainted {
 		reason = UnresolvedIdentityMismatch
 		submitted, err = submittedParentJSON(p)
 		if err != nil {
 			return ObservationOutcome{}, err
 		}
-	} else if !departure {
-		evidence := ParentRecord{OfferRecord: current.OfferRecord, Origin: current.Origin}
-		evidence.QtyFilled, evidence.Spent, evidence.State = obs.QtyFilled, obs.Spent, obs.State
-		evidence.Slot, evidence.PostedAtMs, evidence.CompletedAtMs = nil, nil, nil
-		merged, changed, reason = mergeParent(current, evidence)
+	} else {
+		switch {
+		case current.Pairing == PairingAmbiguous:
+			reason = UnresolvedAmbiguousDuplicate
+		case !departure:
+			if plan, reason, err = s.planEvidence(ctx, conn, current, evidence); err != nil {
+				return ObservationOutcome{}, err
+			}
+		}
 		if p, ok := envelope[obs.OfferUUID]; ok && reason != "" {
 			if submitted, err = submittedParentJSON(p); err != nil {
 				return ObservationOutcome{}, err
@@ -245,17 +278,15 @@ func (s *Offers) storeObservation(ctx context.Context, conn *sql.Conn, writer Pa
 		return ObservationOutcome{Disposition: ObservationUnresolved, Reason: reason}, nil
 	}
 	if departure {
-		if _, err := conn.ExecContext(ctx, `UPDATE ge_offers SET departed = 1
-			WHERE user_id = ? AND uuid = ? AND departed = 0`, s.owner, obs.OfferUUID); err != nil {
-			return ObservationOutcome{}, fmt.Errorf("offers: record departure offer_uuid=%s: %w", obs.OfferUUID, err)
+		if err := s.recordDeparture(ctx, conn, current); err != nil {
+			return ObservationOutcome{}, err
 		}
 		if err := reachObservationStage("progress"); err != nil {
 			return ObservationOutcome{}, err
 		}
+	} else if changed, err := s.writeEvidence(ctx, conn, writer.DeviceID, plan); err != nil {
+		return ObservationOutcome{}, err
 	} else if changed {
-		if err := s.writeMerged(ctx, conn, writer.DeviceID, merged); err != nil {
-			return ObservationOutcome{}, err
-		}
 		if err := reachObservationStage("progress"); err != nil {
 			return ObservationOutcome{}, err
 		}

@@ -589,6 +589,7 @@ definitions:
         enum:
         - identity_mismatch
         - inconsistent_progress
+        - ambiguous_duplicate
         type: string
     required:
     - event_id
@@ -1997,12 +1998,13 @@ paths:
         are returned only after one commit, in input order, one per event_id (later
         duplicates within a batch are suppressed). acknowledged_event_ids lists every
         retained event, including unresolved ones; unresolved_events repeats those
-        with reason identity_mismatch or inconsistent_progress -- retained, but not
-        counted. rejected_events are permanent, not stored, and must not be retried.
-        batch_id is echoed for correlation only and sent_at_ms is never used as an
-        observation time. 401, 403, 413, 422, 429 and 5xx carry no acknowledgements.
-        Shares the per-device (12/min, burst 4) and per-Account (60/min) upload budgets
-        with POST /api/offers.'
+        with reason identity_mismatch, inconsistent_progress or ambiguous_duplicate
+        (an event of an Offer that several adopted or posted Offers could duplicate)
+        -- retained, but not counted. rejected_events are permanent, not stored, and
+        must not be retried. batch_id is echoed for correlation only and sent_at_ms
+        is never used as an observation time. 401, 403, 413, 422, 429 and 5xx carry
+        no acknowledgements. Shares the per-device (12/min, burst 4) and per-Account
+        (60/min) upload budgets with POST /api/offers.'
       parameters:
       - description: Observation batch
         in: body
@@ -2099,6 +2101,13 @@ paths:
         at most once; posted_at_ms and completed_at_ms keep their first non-null value.
         A Parent behind current state is accepted with no effect. A Parent that contradicts
         fixed identity or a terminal outcome changes nothing and is counted in `unresolved`.
+        A Parent that first establishes an Offer is paired with an Offer on the other
+        side of the adopted/non-adopted line when exactly one has the same slot and
+        fixed identity, is unpaired, has non-adopted progress at or behind the adopted
+        side''s first progress, and was not reported departed by its posting device:
+        the new Offer is then a retained duplicate excluded from occupancy, matching
+        and totals, and its later evidence also advances the counted Offer. Several
+        candidates make it an ambiguous duplicate, whose Observations stay unresolved.
         `accepted` counts the Parents merged or acknowledged as no-ops. Shares the
         per-device (12/min, burst 4) and per-Account (60/min) upload budgets with
         POST /api/offer-observations.'

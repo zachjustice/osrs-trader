@@ -35,10 +35,13 @@ type ParentRecord struct {
 	Origin string `json:"origin"`
 }
 
-// Parent unresolved reasons, a subset of the schema's allowlist.
+// Unresolved reasons, the schema's allowlist. A Parent can only be
+// identity_mismatch or inconsistent_progress; ambiguous_duplicate is an
+// Observation of an Offer whose pairing is ambiguous (offer_pairing.go).
 const (
 	UnresolvedIdentityMismatch     = "identity_mismatch"
 	UnresolvedInconsistentProgress = "inconsistent_progress"
+	UnresolvedAmbiguousDuplicate   = "ambiguous_duplicate"
 )
 
 // ParentWriter names the Plugin credential a Parent merge was authorized
@@ -75,7 +78,7 @@ func (s *Offers) MergeParents(ctx context.Context, writer ParentWriter, parents 
 			return err
 		}
 		for idx, in := range parents {
-			reason, err := s.mergeParentConn(ctx, conn, writer, in, nowMs)
+			reason, err := s.mergeParentConn(ctx, conn, writer, in, false, nowMs)
 			if err != nil {
 				return err
 			}
@@ -118,21 +121,28 @@ func (s *Offers) recheckWriter(ctx context.Context, conn *sql.Conn, writer Paren
 }
 
 // mergeParentConn merges one Parent inside conn's transaction: it
-// establishes the Offer, advances it, or (returning a non-empty reason)
-// leaves it untouched because the Parent contradicts it.
-func (s *Offers) mergeParentConn(ctx context.Context, conn *sql.Conn, writer ParentWriter, in ParentRecord, nowMs int64) (string, error) {
+// establishes the Offer (and decides its pairing), advances it (and, for a
+// paired duplicate, its counted Offer), or (returning a non-empty reason)
+// leaves it untouched because the Parent contradicts it. posterDeparted is
+// whether the request carrying in also reports, from its posting device, that
+// in's Offer departed (see pairEstablished).
+func (s *Offers) mergeParentConn(ctx context.Context, conn *sql.Conn, writer ParentWriter, in ParentRecord, posterDeparted bool, nowMs int64) (string, error) {
 	existing, found, err := s.loadParentTarget(ctx, conn, in.UUID)
 	if err != nil {
 		return "", err
 	}
 	if !found {
-		return "", s.insertParent(ctx, conn, writer.DeviceID, in, nowMs)
+		if err := s.insertParent(ctx, conn, writer.DeviceID, in, nowMs); err != nil {
+			return "", err
+		}
+		return "", s.pairEstablished(ctx, conn, writer.DeviceID, in, posterDeparted)
 	}
-	merged, changed, reason := mergeParent(existing, in)
-	if reason != "" || !changed {
-		return reason, nil
+	plan, reason, err := s.planEvidence(ctx, conn, existing, in)
+	if err != nil || reason != "" {
+		return reason, err
 	}
-	return "", s.writeMerged(ctx, conn, writer.DeviceID, merged)
+	_, err = s.writeEvidence(ctx, conn, writer.DeviceID, plan)
+	return "", err
 }
 
 // writeMerged stores an Offer's advanced facts and makes deviceID its latest
@@ -150,21 +160,24 @@ func (s *Offers) writeMerged(ctx context.Context, conn *sql.Conn, deviceID strin
 	return nil
 }
 
-// parentTarget is the stored half of a merge: the Offer's current facts and
-// its immutable origin.
+// parentTarget is the stored half of a merge: the Offer's current facts, its
+// immutable origin, and its pairing (DuplicateOf is set exactly when Pairing
+// is "paired").
 type parentTarget struct {
 	OfferRecord
-	Origin string
+	Origin      string
+	Pairing     string
+	DuplicateOf *string
 }
 
 func (s *Offers) loadParentTarget(ctx context.Context, conn *sql.Conn, uuid string) (parentTarget, bool, error) {
 	var t parentTarget
 	var isBuy int
 	err := conn.QueryRowContext(ctx, `SELECT uuid, item_id, item_name, is_buy, price, qty_filled,
-			qty_total, slot, state, completed_at_ms, posted_at_ms, spent, origin
+			qty_total, slot, state, completed_at_ms, posted_at_ms, spent, origin, pairing, duplicate_of
 		FROM ge_offers WHERE user_id = ? AND uuid = ?`, s.owner, uuid,
 	).Scan(&t.UUID, &t.ItemID, &t.ItemName, &isBuy, &t.Price, &t.QtyFilled, &t.QtyTotal,
-		&t.Slot, &t.State, &t.CompletedAtMs, &t.PostedAtMs, &t.Spent, &t.Origin)
+		&t.Slot, &t.State, &t.CompletedAtMs, &t.PostedAtMs, &t.Spent, &t.Origin, &t.Pairing, &t.DuplicateOf)
 	if errors.Is(err, sql.ErrNoRows) {
 		return parentTarget{}, false, nil
 	}

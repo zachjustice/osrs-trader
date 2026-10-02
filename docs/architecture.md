@@ -430,7 +430,16 @@ shipped batch shape is again loopback-only. A `departed` Observation (issue
 evidence arriving after it still finalizes the Offer and nothing returns a
 departed Offer to its slot. `GET /api/slots` (`slots.go`, `trades:read`) reads
 `journal.Offers.SlotOccupants`: eight entries, each the Offers with that slot
-that have not departed and are not duplicates. Both upload routes charge one shared per-device and
+that have not departed and are not duplicates. A duplicate comes from issue
+#123's pairing (`offer_pairing.go`): when a Parent first establishes an Offer,
+inside the same upload transaction, an adopted Offer and a posted or imported
+one with the same slot and fixed identity, compatible progress, and no
+departure reported by the posting device are paired one-to-one and
+permanently -- the earlier Offer stays counted, the new one gets
+`duplicate_of`, and its later evidence also advances the counted Offer, so the
+result does not depend on which device's upload arrived first. Several
+candidates mark the new Offer `ambiguous` and its Observations unresolved.
+Every derived read filters to `pairing = 'none'`. Both upload routes charge one shared per-device and
 per-Account budget (`limits.go`); `GET /api/me` moved to a
 new `PolicyBrowserOrPlugin` -- exactly one of a Browser cookie or a bearer
 token, since `checkCredentialConflict` already refuses a request presenting

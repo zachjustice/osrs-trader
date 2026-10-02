@@ -147,6 +147,13 @@ blocks later terminal evidence from merging -- and `GET /api/slots`
 each listing the non-departed, unpaired Offers in that slot as Parents
 (`journal.Offers.SlotOccupants`); a terminal Offer not yet departed still
 occupies, and more than one entry marks missing departure evidence.
+Issue #123 pairs, as a Parent first establishes an Offer, an `adopted` Offer
+with a posted or imported one of the same slot and fixed identity
+(`internal/journal/offer_pairing.go`): exactly one eligible candidate makes the
+new Offer a permanent `paired` duplicate (`duplicate_of`) that every derived
+read excludes and whose later evidence also advances the counted Offer;
+several make it `ambiguous`, its Observations unresolved as
+`ambiguous_duplicate`.
 `decisions:write` (Decisions/overrides) and `recommendations:read`
 (recommendation/quote reads and creation) are the fixed mapping's other two
 scopes; nothing but `offers:write`'s two routes and `GET /api/slots` carries a Plugin policy yet

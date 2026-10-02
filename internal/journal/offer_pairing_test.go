@@ -1,0 +1,471 @@
+package journal
+
+import (
+	"context"
+	"reflect"
+	"testing"
+)
+
+// slotted is parent() placed in slot with the given origin.
+func slotted(uuid, origin, state string, filled, slot int64) ParentRecord {
+	p := parent(uuid, state, filled)
+	p.Origin = origin
+	p.Slot = i64(slot)
+	return p
+}
+
+// pairingOf reads an Offer's stored pairing facts, which the counted reads
+// deliberately hide for a duplicate.
+func (f *mergeFixture) pairingOf(t *testing.T, uuid string) (pairing, duplicateOf string) {
+	t.Helper()
+	if err := f.j.db.QueryRow(`SELECT pairing, COALESCE(duplicate_of, '') FROM ge_offers
+		WHERE user_id = 'alice' AND uuid = ?`, uuid).Scan(&pairing, &duplicateOf); err != nil {
+		t.Fatalf("read pairing of %s: %v", uuid, err)
+	}
+	return pairing, duplicateOf
+}
+
+// rawOffer reads one stored row whatever its pairing.
+func (f *mergeFixture) rawOffer(t *testing.T, uuid string) Offer {
+	t.Helper()
+	rows, err := f.j.db.Query(`SELECT `+offerColumns+` FROM ge_offers WHERE user_id = 'alice' AND uuid = ?`, uuid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatalf("offer %s not stored", uuid)
+	}
+	o, err := scanOfferRow(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+func countedUUIDs(t *testing.T, f *mergeFixture) []string {
+	t.Helper()
+	all, err := f.u.Offers().AllOffers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []string{}
+	for _, o := range all {
+		out = append(out, o.UUID)
+	}
+	return out
+}
+
+func occupantsOf(t *testing.T, f *mergeFixture, slot int) []string {
+	t.Helper()
+	got, err := f.u.Offers().SlotOccupants()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []string{}
+	for _, o := range got[slot] {
+		out = append(out, o.UUID)
+	}
+	return out
+}
+
+// TestPairingAdoptionInEitherArrivalOrder is the adoption flow: device A
+// posts an Offer, device B finds it already in the slot at login and adopts
+// it. Whichever arrives second becomes the duplicate of the first; the
+// counted Offer carries the merge of both, the duplicate keeps its own Parent
+// fields and evidence, and later evidence for the duplicate still reaches the
+// counted Offer -- so either order ends with the same counted facts.
+func TestPairingAdoptionInEitherArrivalOrder(t *testing.T) {
+	posted := func(f *mergeFixture) []ObservationOutcome {
+		p := slotted("posted-uuid", "posted", "BUYING", 30, 3)
+		p.PostedAtMs = i64(100)
+		p.Spent = i64(4350)
+		return f.batch(t, f.a, []ParentRecord{p},
+			obsRecord("a-0", "posted-uuid", 0, 100, 0, "BUYING", "posted"),
+			obsRecord("a-1", "posted-uuid", 1, 200, 30, "BUYING", "fill_change"))
+	}
+	adopted := func(f *mergeFixture) []ObservationOutcome {
+		d := slotted("adopted-uuid", "adopted", "BUYING", 40, 3)
+		d.Spent = i64(5800)
+		return f.batch(t, f.b, []ParentRecord{d},
+			obsRecord("b-0", "adopted-uuid", 0, 300, 40, "BUYING", "snapshot"))
+	}
+	finish := func(f *mergeFixture) []ObservationOutcome {
+		d := slotted("adopted-uuid", "adopted", "BOUGHT", 100, 3)
+		d.Spent = i64(14500)
+		d.CompletedAtMs = i64(900)
+		return f.batch(t, f.b, []ParentRecord{d},
+			obsRecord("b-1", "adopted-uuid", 1, 900, 100, "BOUGHT", "terminal"),
+			departedRecord("b-2", "adopted-uuid", 2, 950, "BOUGHT", false))
+	}
+
+	for _, tc := range []struct {
+		name             string
+		first, second    func(*mergeFixture) []ObservationOutcome
+		counted, dupUUID string
+	}{
+		{"adopted after posted", posted, adopted, "posted-uuid", "adopted-uuid"},
+		{"posted after adopted", adopted, posted, "adopted-uuid", "posted-uuid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMergeFixture(t)
+			for _, out := range [][]ObservationOutcome{tc.first(f), tc.second(f)} {
+				for _, o := range out {
+					if o.Disposition != ObservationTrusted {
+						t.Fatalf("outcome %+v, want every event trusted", o)
+					}
+				}
+			}
+			if p, dup := f.pairingOf(t, tc.dupUUID); p != "paired" || dup != tc.counted {
+				t.Fatalf("%s pairing = %s/%q, want paired with %s", tc.dupUUID, p, dup, tc.counted)
+			}
+			if p, dup := f.pairingOf(t, tc.counted); p != "none" || dup != "" {
+				t.Fatalf("%s pairing = %s/%q, want the earlier Offer counted", tc.counted, p, dup)
+			}
+			if got := countedUUIDs(t, f); !reflect.DeepEqual(got, []string{tc.counted}) {
+				t.Fatalf("counted Offers = %v, want the physical order once", got)
+			}
+			if got := occupantsOf(t, f, 3); !reflect.DeepEqual(got, []string{tc.counted}) {
+				t.Fatalf("slot 3 = %v, want only the counted Offer", got)
+			}
+			c, _ := f.row(t, tc.counted)
+			if c.QtyFilled != 40 || *c.Spent != 5800 || c.State != "BUYING" || c.PostedAtMs == nil || *c.PostedAtMs != 100 {
+				t.Fatalf("counted Offer = %+v, want the merge of both devices' evidence", c)
+			}
+			// The duplicate keeps exactly its own Parent fields.
+			if d := f.rawOffer(t, "posted-uuid"); d.QtyFilled != 30 && tc.dupUUID == "posted-uuid" {
+				t.Errorf("duplicate posted row = %+v, want its own fill", d)
+			}
+
+			// B goes on to see the Offer finish and leave its slot.
+			for _, o := range finish(f) {
+				if o.Disposition != ObservationTrusted {
+					t.Fatalf("finish outcome %+v", o)
+				}
+			}
+			c, _ = f.row(t, tc.counted)
+			if c.State != "BOUGHT" || c.QtyFilled != 100 || *c.Spent != 14500 || *c.CompletedAtMs != 900 || !c.Departed {
+				t.Fatalf("counted Offer after finish = %+v, want terminal, full and departed", c)
+			}
+			if d := f.rawOffer(t, "adopted-uuid"); d.State != "BOUGHT" || !d.Departed {
+				t.Errorf("adopted row = %+v, want its own evidence merged into it", d)
+			}
+			if got := occupantsOf(t, f, 3); len(got) != 0 {
+				t.Fatalf("slot 3 = %v, want empty after the departure", got)
+			}
+
+			// Every event is retained; derived timing sees only the counted UUID's.
+			if rows := f.observationRows(t, "alice"); len(rows) != 5 {
+				t.Fatalf("ledger = %+v, want both devices' evidence retained", rows)
+			}
+			counted, err := f.u.Offers().AllObservationsByOffer()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(counted[tc.dupUUID]) != 0 || len(counted[tc.counted]) == 0 {
+				t.Fatalf("counted observations = %+v, want none of the duplicate's", counted)
+			}
+		})
+	}
+}
+
+// TestPairingNeverMatchesTheSameSideOrADifferentOrder: two posted Offers, two
+// adopted Offers, a slotless arrival, and every fixed-identity or slot
+// difference stay two counted Offers.
+func TestPairingNeverMatchesTheSameSideOrADifferentOrder(t *testing.T) {
+	base := func() ParentRecord { return slotted("existing", "posted", "BUYING", 0, 2) }
+	arrival := func() ParentRecord { return slotted("arrival", "adopted", "BUYING", 10, 2) }
+	for _, tc := range []struct {
+		name   string
+		change func(existing, arrival *ParentRecord)
+	}{
+		{"two posted", func(_, a *ParentRecord) { a.Origin = "posted" }},
+		{"two adopted", func(e, _ *ParentRecord) { e.Origin = "adopted" }},
+		{"imported and posted", func(e, a *ParentRecord) { e.Origin = "imported"; a.Origin = "posted" }},
+		{"different slot", func(_, a *ParentRecord) { a.Slot = i64(4) }},
+		{"slotless arrival", func(_, a *ParentRecord) { a.Slot = nil }},
+		{"different item", func(_, a *ParentRecord) { a.ItemID = 562 }},
+		{"different side", func(_, a *ParentRecord) { a.IsBuy = false; a.State = "SELLING" }},
+		{"different price", func(_, a *ParentRecord) { a.Price = 146 }},
+		{"different total", func(_, a *ParentRecord) { a.QtyTotal = 99 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMergeFixture(t)
+			e, a := base(), arrival()
+			tc.change(&e, &a)
+			f.merge(t, f.a, e)
+			f.merge(t, f.b, a)
+			for _, uuid := range []string{"existing", "arrival"} {
+				if p, _ := f.pairingOf(t, uuid); p != "none" {
+					t.Errorf("%s pairing = %s, want none", uuid, p)
+				}
+			}
+			if got := countedUUIDs(t, f); len(got) != 2 {
+				t.Errorf("counted = %v, want both", got)
+			}
+		})
+	}
+}
+
+// TestPairingRequiresPostedProgressAtOrBehindAdoptedFirstProgress: an
+// adopted Offer was found mid-life, so the posted Offer it duplicates can
+// only have been seen at or behind where the adopting device first saw it.
+func TestPairingRequiresPostedProgressAtOrBehindAdoptedFirstProgress(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(f *mergeFixture)
+		pairs bool
+	}{
+		{"equal open progress pairs", func(f *mergeFixture) {
+			f.merge(t, f.a, slotted("p", "posted", "BUYING", 40, 1))
+			f.merge(t, f.b, slotted("d", "adopted", "BUYING", 40, 1))
+		}, true},
+		{"terminal but uncollected pairs", func(f *mergeFixture) {
+			f.merge(t, f.a, slotted("p", "posted", "BOUGHT", 100, 1))
+			f.merge(t, f.b, slotted("d", "adopted", "BOUGHT", 100, 1))
+		}, true},
+		{"posted ahead of the adoption", func(f *mergeFixture) {
+			f.merge(t, f.a, slotted("p", "posted", "BUYING", 50, 1))
+			f.merge(t, f.b, slotted("d", "adopted", "BUYING", 40, 1))
+		}, false},
+		{"posted terminal, adopted open", func(f *mergeFixture) {
+			f.merge(t, f.a, slotted("p", "posted", "CANCELLED_BUY", 40, 1))
+			f.merge(t, f.b, slotted("d", "adopted", "BUYING", 40, 1))
+		}, false},
+		{"different terminal outcomes", func(f *mergeFixture) {
+			f.merge(t, f.a, slotted("p", "posted", "CANCELLED_BUY", 100, 1))
+			f.merge(t, f.b, slotted("d", "adopted", "BOUGHT", 100, 1))
+		}, false},
+		{"posted arrival ahead of the adopted Offer's first observation", func(f *mergeFixture) {
+			// The adopted Offer has since advanced to 60, but B first saw it at 20.
+			f.batch(t, f.b, []ParentRecord{slotted("d", "adopted", "BUYING", 60, 1)},
+				obsRecord("b-0", "d", 0, 100, 20, "BUYING", "snapshot"),
+				obsRecord("b-1", "d", 1, 200, 60, "BUYING", "fill_change"))
+			f.merge(t, f.a, slotted("p", "posted", "BUYING", 30, 1))
+		}, false},
+		{"posted arrival behind the adopted Offer's first observation", func(f *mergeFixture) {
+			f.batch(t, f.b, []ParentRecord{slotted("d", "adopted", "BUYING", 60, 1)},
+				obsRecord("b-0", "d", 0, 100, 20, "BUYING", "snapshot"),
+				obsRecord("b-1", "d", 1, 200, 60, "BUYING", "fill_change"))
+			f.merge(t, f.a, slotted("p", "posted", "BUYING", 20, 1))
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMergeFixture(t)
+			tc.setup(f)
+			pd, _ := f.pairingOf(t, "d")
+			pp, _ := f.pairingOf(t, "p")
+			paired := pd == "paired" || pp == "paired"
+			if paired != tc.pairs {
+				t.Fatalf("d=%s p=%s, want paired=%v", pd, pp, tc.pairs)
+			}
+			if !tc.pairs && (pd != "none" || pp != "none") {
+				t.Fatalf("d=%s p=%s, want both counted", pd, pp)
+			}
+		})
+	}
+}
+
+// TestPairingExcludesAPostedOfferItsPosterSawDepart: a departure the posting
+// device reported happened in its own session, before any later login could
+// adopt the order, so it is a different physical Offer. A departure reported
+// by another device, or one inferred for a migrated Offer, is no such proof.
+func TestPairingExcludesAPostedOfferItsPosterSawDepart(t *testing.T) {
+	t.Run("departed by its poster", func(t *testing.T) {
+		f := newMergeFixture(t)
+		f.batch(t, f.a, []ParentRecord{slotted("p", "posted", "CANCELLED_BUY", 0, 4)},
+			obsRecord("a-0", "p", 0, 100, 0, "BUYING", "posted"),
+			departedRecord("a-1", "p", 1, 200, "CANCELLED_BUY", true))
+		f.merge(t, f.b, slotted("d", "adopted", "BUYING", 0, 4))
+		if p, _ := f.pairingOf(t, "d"); p != "none" {
+			t.Fatalf("adopted pairing = %s, want none", p)
+		}
+		if got := occupantsOf(t, f, 4); !reflect.DeepEqual(got, []string{"d"}) {
+			t.Fatalf("slot 4 = %v, want only the adopted Offer", got)
+		}
+	})
+	t.Run("departed by its poster in the batch that arrives after the adoption", func(t *testing.T) {
+		f := newMergeFixture(t)
+		f.merge(t, f.b, slotted("d", "adopted", "BOUGHT", 100, 4))
+		out := f.batch(t, f.a, []ParentRecord{slotted("p", "posted", "BOUGHT", 100, 4)},
+			obsRecord("a-0", "p", 0, 100, 0, "BUYING", "posted"),
+			obsRecord("a-1", "p", 1, 150, 100, "BOUGHT", "terminal"),
+			departedRecord("a-2", "p", 2, 200, "BOUGHT", false))
+		for _, o := range out {
+			if o.Disposition != ObservationTrusted {
+				t.Fatalf("outcome %+v, want trusted", o)
+			}
+		}
+		if p, _ := f.pairingOf(t, "p"); p != "none" {
+			t.Fatalf("posted pairing = %s, want none", p)
+		}
+		if got := countedUUIDs(t, f); len(got) != 2 {
+			t.Fatalf("counted = %v, want both Offers", got)
+		}
+		if got := occupantsOf(t, f, 4); !reflect.DeepEqual(got, []string{"d"}) {
+			t.Fatalf("slot 4 = %v, want only the adopted Offer", got)
+		}
+	})
+	t.Run("departed in the arriving batch without a posted Observation", func(t *testing.T) {
+		f := newMergeFixture(t)
+		f.merge(t, f.b, slotted("d", "adopted", "BUYING", 10, 4))
+		f.batch(t, f.a, []ParentRecord{slotted("p", "posted", "BUYING", 0, 4)},
+			departedRecord("a-0", "p", 0, 200, "BUYING", true))
+		if p, dup := f.pairingOf(t, "p"); p != "paired" || dup != "d" {
+			t.Fatalf("posted pairing = %s/%q, want paired: no device is known to have posted it", p, dup)
+		}
+	})
+	t.Run("departed by another device", func(t *testing.T) {
+		f := newMergeFixture(t)
+		f.batch(t, f.a, []ParentRecord{slotted("p", "posted", "BUYING", 0, 4)},
+			obsRecord("a-0", "p", 0, 100, 0, "BUYING", "posted"))
+		f.batch(t, f.b, nil, departedRecord("b-0", "p", 0, 300, "BUYING", true))
+		f.merge(t, f.b, slotted("d", "adopted", "BUYING", 10, 4))
+		if p, dup := f.pairingOf(t, "d"); p != "paired" || dup != "p" {
+			t.Fatalf("adopted pairing = %s/%q, want paired with p", p, dup)
+		}
+	})
+	t.Run("migrated terminal Offer", func(t *testing.T) {
+		f := newMergeFixture(t)
+		done := parent("m", "BOUGHT", 100).OfferRecord
+		done.Slot = i64(4)
+		if _, err := f.u.Offers().UpsertOffers([]OfferRecord{done}, 1_000); err != nil {
+			t.Fatal(err)
+		}
+		if o := f.rawOffer(t, "m"); !o.Departed || o.Origin != "imported" {
+			t.Fatalf("migrated row = %+v", o)
+		}
+		f.merge(t, f.b, slotted("d", "adopted", "BOUGHT", 100, 4))
+		if p, dup := f.pairingOf(t, "d"); p != "paired" || dup != "m" {
+			t.Fatalf("adopted pairing = %s/%q, want paired with the migrated Offer", p, dup)
+		}
+	})
+}
+
+// TestPairingIsOneToOneAndPermanent: an Offer already in a pair is no
+// candidate for another, whichever side of the pair it is on.
+func TestPairingIsOneToOneAndPermanent(t *testing.T) {
+	f := newMergeFixture(t)
+	f.merge(t, f.a, slotted("p1", "posted", "BUYING", 0, 5))
+	f.merge(t, f.b, slotted("d1", "adopted", "BUYING", 10, 5))
+	if p, dup := f.pairingOf(t, "d1"); p != "paired" || dup != "p1" {
+		t.Fatalf("d1 = %s/%q", p, dup)
+	}
+	// p1 is now a counted Offer with a duplicate; d1 is a duplicate.
+	f.merge(t, f.b, slotted("d2", "adopted", "BUYING", 20, 5))
+	f.merge(t, f.a, slotted("p2", "posted", "BUYING", 0, 5))
+	if p, _ := f.pairingOf(t, "d2"); p != "none" {
+		t.Errorf("d2 = %s, want none: its only candidate already has a duplicate", p)
+	}
+	// p2 has exactly one unpaired adopted candidate left: d2.
+	if p, dup := f.pairingOf(t, "p2"); p != "paired" || dup != "d2" {
+		t.Errorf("p2 = %s/%q, want paired with the remaining adopted Offer", p, dup)
+	}
+	// A pairing never moves, even under a replayed Parent.
+	f.merge(t, f.b, slotted("d1", "adopted", "BUYING", 10, 5))
+	if p, dup := f.pairingOf(t, "d1"); p != "paired" || dup != "p1" {
+		t.Fatalf("d1 after replay = %s/%q", p, dup)
+	}
+}
+
+// TestPairingAmbiguousCandidatesAreRetainedUnresolved: a posted Offer that
+// two adopted Offers could each duplicate is marked ambiguous rather than
+// guessed; every Observation naming it is retained as ambiguous_duplicate and
+// none advances or departs anything.
+func TestPairingAmbiguousCandidatesAreRetainedUnresolved(t *testing.T) {
+	f := newMergeFixture(t)
+	f.merge(t, f.b, slotted("d1", "adopted", "BUYING", 10, 6), slotted("d2", "adopted", "BUYING", 20, 6))
+	res, err := f.u.Offers().MergeObservationBatch(context.Background(), f.a,
+		[]ParentRecord{slotted("p", "posted", "BUYING", 5, 6)},
+		[]ObservationRecord{
+			obsRecord("a-0", "p", 0, 100, 0, "BUYING", "posted"),
+			obsRecord("a-1", "p", 1, 200, 5, "BUYING", "fill_change"),
+		}, 2_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(res.ParentReasons, []string{""}) {
+		t.Fatalf("ParentReasons = %v, want the Parent accepted", res.ParentReasons)
+	}
+	for _, o := range res.Outcomes {
+		if o.Disposition != ObservationUnresolved || o.Reason != UnresolvedAmbiguousDuplicate {
+			t.Fatalf("outcome = %+v, want unresolved ambiguous_duplicate", o)
+		}
+	}
+	if p, dup := f.pairingOf(t, "p"); p != "ambiguous" || dup != "" {
+		t.Fatalf("p = %s/%q, want ambiguous with no target", p, dup)
+	}
+	for _, uuid := range []string{"d1", "d2"} {
+		if p, _ := f.pairingOf(t, uuid); p != "none" {
+			t.Errorf("%s = %s, want untouched", uuid, p)
+		}
+	}
+	// Later evidence for it stays unresolved, including a departure.
+	out := f.batch(t, f.a, nil,
+		obsRecord("a-2", "p", 2, 300, 8, "BUYING", "fill_change"),
+		departedRecord("a-3", "p", 3, 400, "BUYING", true))
+	for _, o := range out {
+		if o.Disposition != ObservationUnresolved || o.Reason != UnresolvedAmbiguousDuplicate {
+			t.Fatalf("later outcome = %+v", o)
+		}
+	}
+	if o := f.rawOffer(t, "p"); o.QtyFilled != 5 || o.Departed {
+		t.Fatalf("ambiguous row = %+v, want only its Parent's facts", o)
+	}
+	if got := countedUUIDs(t, f); len(got) != 2 {
+		t.Fatalf("counted = %v, want only the two adopted Offers", got)
+	}
+	if got := occupantsOf(t, f, 6); len(got) != 2 {
+		t.Fatalf("slot 6 = %v, want the ambiguous Offer excluded", got)
+	}
+	// A retry is answered from the stored verdict.
+	again := f.batch(t, f.a, nil, obsRecord("a-2", "p", 2, 300, 8, "BUYING", "fill_change"))
+	if again[0].Disposition != ObservationUnresolved || again[0].Reason != UnresolvedAmbiguousDuplicate {
+		t.Fatalf("retry = %+v", again[0])
+	}
+}
+
+// TestPairingIsScopedToTheAccount: Bob's identical adopted Offer in the same
+// slot is never a candidate for Alice's posted one.
+func TestPairingIsScopedToTheAccount(t *testing.T) {
+	f := newMergeFixture(t)
+	bob := newTestAccount(t, f.j, "bob")
+	markVerifiedActive(t, f.j, "bob")
+	bobSession := authenticatedSession(t, f.j, "bob", "bob-device")
+	bobWriter := ParentWriter{SessionID: bobSession.Session.ID, DeviceID: "bob-device"}
+	if _, err := bob.Offers().MergeParents(context.Background(), bobWriter,
+		[]ParentRecord{slotted("d", "adopted", "BUYING", 10, 7)}, 2_000); err != nil {
+		t.Fatal(err)
+	}
+	f.merge(t, f.a, slotted("p", "posted", "BUYING", 0, 7))
+	if p, _ := f.pairingOf(t, "p"); p != "none" {
+		t.Fatalf("Alice's Offer paired across Accounts: %s", p)
+	}
+	// Alice's own adopted Offer pairs with her posted one, not with Bob's.
+	f.merge(t, f.b, slotted("d", "adopted", "BUYING", 10, 7))
+	if p, dup := f.pairingOf(t, "d"); p != "paired" || dup != "p" {
+		t.Fatalf("Alice's adopted Offer = %s/%q", p, dup)
+	}
+	var bobPairing string
+	if err := f.j.db.QueryRow(`SELECT pairing FROM ge_offers WHERE user_id = 'bob' AND uuid = 'd'`).Scan(&bobPairing); err != nil || bobPairing != "none" {
+		t.Fatalf("Bob's Offer pairing = %q (%v)", bobPairing, err)
+	}
+}
+
+// TestPairingDecisionBackfillSkipsDuplicates: a Decision attaches to the
+// counted Offer, never to a duplicate of it.
+func TestPairingDecisionBackfillSkipsDuplicates(t *testing.T) {
+	f := newMergeFixture(t)
+	runID := mustRecordRun(t, f.u, mkRun(1_000))
+	if err := f.u.InsertDecision(mkDecision(runID, 561, "accept")); err != nil {
+		t.Fatal(err)
+	}
+	f.merge(t, f.a, slotted("p", "posted", "BUYING", 0, 0))
+	f.merge(t, f.b, slotted("d", "adopted", "BUYING", 10, 0))
+	if updated, err := f.u.BackfillDecisionOfferUUID(561, "d"); err != nil || updated {
+		t.Fatalf("backfill onto a duplicate = %v (%v), want refused", updated, err)
+	}
+	if updated, err := f.u.BackfillDecisionOfferUUID(561, "p"); err != nil || !updated {
+		t.Fatalf("backfill onto the counted Offer = %v (%v)", updated, err)
+	}
+}
