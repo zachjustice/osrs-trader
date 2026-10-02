@@ -137,22 +137,22 @@ func TestJSONModeEmitsNothingWhenTheSessionDoesNotStart(t *testing.T) {
 	out := &hermetic.LockedBuffer{}
 	err := serve(context.Background(), options{Dir: dir, Log: io.Discard},
 		&jsonReporter{out: out, diagnostics: io.Discard})
-	if err == nil {
-		t.Fatal("serve started in a directory that already holds a journal")
+	if err == nil || !strings.Contains(err.Error(), "already holds a journal") {
+		t.Fatalf("serve error = %v, want the refusal of the existing journal", err)
 	}
 	if got := out.String(); got != "" {
 		t.Errorf("a failed start wrote %q to the event stream, want nothing", got)
 	}
 }
 
-// Events are flat objects whose URLs are not HTML-escaped, so an agent can
-// use them verbatim.
 // escapedAmpersand is what encoding/json writes for & unless HTML escaping is
 // off. Built by concatenation so no editor, formatter or heredoc can
 // normalize the escape into a bare & and silently turn the assertion that
 // uses it into a different one.
 const escapedAmpersand = "\\u" + "0026"
 
+// Events are flat objects whose URLs are not HTML-escaped, so an agent can
+// use them verbatim.
 func TestJSONEventsKeepURLsLiteral(t *testing.T) {
 	var out strings.Builder
 	rep := &jsonReporter{out: &out, diagnostics: io.Discard}

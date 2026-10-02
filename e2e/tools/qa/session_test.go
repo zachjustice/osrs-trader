@@ -105,7 +105,7 @@ func TestSessionServesAVerifiableRegistrationEnvironment(t *testing.T) {
 	tail := &hermetic.LockedBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	followed := make(chan error, 1)
-	go func() { followed <- session.follow(ctx, tail) }()
+	go func() { followed <- session.follow(ctx, humanReporter{tail}) }()
 
 	const address = "qa-launcher@example.com"
 	registerThrough(t, client, session.BaseURL, address)
@@ -391,4 +391,16 @@ func readAll(t *testing.T, resp *http.Response) string {
 		t.Fatalf("read the response body: %v", err)
 	}
 	return string(body)
+}
+
+// Asking for port 0 yields a working deployment on a real, distinct port.
+func TestSessionPortZeroPicksAFreePort(t *testing.T) {
+	session, err := startSession(options{Addr: "127.0.0.1:0", Log: io.Discard})
+	if err != nil {
+		t.Fatalf("startSession: %v", err)
+	}
+	t.Cleanup(session.close)
+	if strings.HasSuffix(session.BaseURL, ":0") {
+		t.Errorf("BaseURL = %q, want a resolved port", session.BaseURL)
+	}
 }

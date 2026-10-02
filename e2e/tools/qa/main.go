@@ -88,11 +88,10 @@ func serveSession(ctx context.Context, session *session, out reporter) error {
 	if err := out.ready(session.environment()); err != nil {
 		return err
 	}
-	// followTo returns nil only when ctx ended it, so anything else is a real
+	// follow returns nil only when ctx ended it, so anything else is a real
 	// failure -- the server process going away on its own, above all.
-	if err := session.followTo(ctx, out); err != nil {
+	if err := session.follow(ctx, out); err != nil {
 		return err
 	}
-	out.stopping()
-	return nil
+	return out.stopping()
 }

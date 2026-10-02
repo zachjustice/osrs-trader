@@ -6,11 +6,11 @@ package main
 
 import (
 	"context"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -35,23 +35,17 @@ func TestReadmeWorkedExampleIsTheScriptAndItRuns(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "bash", "example.sh").CombinedOutput()
+	cmd := exec.CommandContext(ctx, "bash", "example.sh")
+	// On timeout, SIGTERM rather than the default SIGKILL, so the script's EXIT
+	// trap still stops the launcher it backgrounded and removes its workdir;
+	// WaitDelay bounds how long that trap may take.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 15 * time.Second
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("example.sh: %v\n%s", err, out)
 	}
 	if !strings.Contains(string(out), `"auth_kind":"plugin"`) {
 		t.Errorf("example.sh did not finish as a Plugin principal:\n%s", out)
-	}
-}
-
-// Asking for port 0 yields a working deployment on a real, distinct port.
-func TestSessionPortZeroPicksAFreePort(t *testing.T) {
-	session, err := startSession(options{Addr: "127.0.0.1:0", Log: io.Discard})
-	if err != nil {
-		t.Fatalf("startSession: %v", err)
-	}
-	t.Cleanup(session.close)
-	if strings.HasSuffix(session.BaseURL, ":0") {
-		t.Errorf("BaseURL = %q, want a resolved port", session.BaseURL)
 	}
 }

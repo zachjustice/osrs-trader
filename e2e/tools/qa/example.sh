@@ -35,7 +35,10 @@ post /api/auth/register \
   '{"email":"agent@example.com","password":"correct horse battery staple","display_name":"Agent"}' >/dev/null
 
 # The verification link is a structured field of the mail event.
-until LINK=$(jq -r 'select(.event=="mail") | .links[0]' "$work/events" | head -1) && [ -n "$LINK" ]; do sleep 0.2; done
+until LINK=$(jq -r 'select(.event=="mail") | .links[0] // empty' "$work/events" | head -1) && [ -n "$LINK" ]; do
+  kill -0 $QA 2>/dev/null || { echo "the QA launcher exited:" >&2; cat "$work/stderr" >&2; exit 1; }
+  sleep 0.2
+done
 post /api/auth/email/verify "$(jq -nc --arg t "${LINK#*#}" '{token:$t}')" >/dev/null
 post /api/auth/login '{"email":"agent@example.com","password":"correct horse battery staple"}' >/dev/null
 

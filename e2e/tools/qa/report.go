@@ -28,33 +28,64 @@ type reporter interface {
 	serverOutput(lines []string) error
 	// exited is called when the server process went away on its own, with
 	// whatever it printed that serverOutput has not yet delivered.
-	exited(remaining string)
+	exited(remaining string) error
 	// stopping is called on a clean, requested shutdown.
-	stopping()
+	stopping() error
 }
+
+// Every method returns its write error. A reporter whose consumer has gone
+// away cannot report anything further, so the session stops rather than
+// running on unobserved.
 
 // humanReporter is the walkthrough an operator reads.
 type humanReporter struct{ w io.Writer }
 
-func (h humanReporter) ready(env environment) error { env.describe(h.w); return nil }
+func (h humanReporter) ready(env environment) error {
+	w := &stickyWriter{w: h.w}
+	env.describe(w)
+	return w.err
+}
 
 func (h humanReporter) mail(n int, msg hermetic.Message) error {
-	writeMessage(h.w, n, msg)
-	return nil
+	w := &stickyWriter{w: h.w}
+	writeMessage(w, n, msg)
+	return w.err
+}
+
+// stickyWriter keeps the first write error and drops every write after it,
+// so a multi-line rendering can write freely and be checked once.
+type stickyWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (s *stickyWriter) Write(p []byte) (int, error) {
+	if s.err != nil {
+		return 0, s.err
+	}
+	var n int
+	n, s.err = s.w.Write(p)
+	return n, s.err
 }
 
 func (h humanReporter) serverOutput(lines []string) error {
 	for _, line := range lines {
-		fmt.Fprintf(h.w, "  [server] %s\n", line)
+		if _, err := fmt.Fprintf(h.w, "  [server] %s\n", line); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func (h humanReporter) exited(remaining string) {
-	fmt.Fprintf(h.w, "\nflip web exited.\n%s\n", remaining)
+func (h humanReporter) exited(remaining string) error {
+	_, err := fmt.Fprintf(h.w, "\nflip web exited.\n%s\n", remaining)
+	return err
 }
 
-func (h humanReporter) stopping() { fmt.Fprintf(h.w, "\nStopping.\n") }
+func (h humanReporter) stopping() error {
+	_, err := fmt.Fprintf(h.w, "\nStopping.\n")
+	return err
+}
 
 // jsonReporter writes one JSON object per line to out, each with an `event`
 // discriminator. Every line is built in memory and handed to out in a single
@@ -79,8 +110,10 @@ type readyEvent struct {
 }
 
 type mailEvent struct {
-	Event   string   `json:"event"`
-	N       int      `json:"n"`
+	Event string `json:"event"`
+	N     int    `json:"n"`
+	// At is when the capture relay accepted the message, not when this
+	// event was written.
 	At      string   `json:"at"`
 	To      []string `json:"to"`
 	Subject string   `json:"subject"`
@@ -123,7 +156,7 @@ func (j *jsonReporter) mail(n int, msg hermetic.Message) error {
 	return j.emit(mailEvent{
 		Event:   "mail",
 		N:       n,
-		At:      time.Now().UTC().Format(time.RFC3339),
+		At:      msg.Received.UTC().Format(time.RFC3339),
 		To:      to,
 		Subject: msg.Subject(),
 		Links:   links,
@@ -134,17 +167,21 @@ func (j *jsonReporter) serverOutput(lines []string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for _, line := range lines {
-		fmt.Fprintf(j.diagnostics, "[server] %s\n", line)
+		if _, err := fmt.Fprintf(j.diagnostics, "[server] %s\n", line); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func (j *jsonReporter) exited(remaining string) {
+func (j *jsonReporter) exited(remaining string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if remaining = strings.TrimRight(remaining, "\n"); remaining != "" {
-		fmt.Fprintf(j.diagnostics, "[server] %s\n", strings.ReplaceAll(remaining, "\n", "\n[server] "))
+	if remaining = strings.TrimRight(remaining, "\n"); remaining == "" {
+		return nil
 	}
+	_, err := fmt.Fprintf(j.diagnostics, "[server] %s\n", strings.ReplaceAll(remaining, "\n", "\n[server] "))
+	return err
 }
 
-func (j *jsonReporter) stopping() { _ = j.emit(stoppingEvent{Event: "stopping"}) }
+func (j *jsonReporter) stopping() error { return j.emit(stoppingEvent{Event: "stopping"}) }
