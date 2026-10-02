@@ -19,8 +19,16 @@ deployment layout that points its page-shell asset lookup at `web/dist`.
 
 ## Running
 
+On a fresh checkout, build what the suite and `tools/qa` need (the `flip`
+binary, `web/node_modules` and the page shells) with one command:
+
 ```sh
-(cd web && npm run build)                             # from the repository root
+e2e/setup.sh                                          # idempotent
+```
+
+then:
+
+```sh
 cd e2e
 go test ./... -count=1                              # full suite, no test cache
 go test ./... -run TestExplain -count=5             # flake check without page-navigation tests
@@ -157,6 +165,7 @@ go run ./tools/qa -addr 127.0.0.1:9443     # a second one alongside the first
 go run ./tools/qa -keep                    # keep the workdir to inspect its journal
 go run ./tools/qa -bin ../bin/flip         # skip the go build
 go run ./tools/qa -build-web               # rebuild web/dist first
+go run ./tools/qa -json                    # newline-delimited events for an agent
 ```
 
 It uses `FLIP_BIN` if that is set, else builds `../bin/flip` (the only location
@@ -169,6 +178,128 @@ and certificate, a ready-to-open loopback PKCE Plugin authorization URL with
 its verifier and state, and every message the server delivers, link included
 and transfer encoding already undone. Ctrl-C stops the server and removes the
 workdir.
+
+### Machine-readable mode (`-json`)
+
+`-json` replaces the walkthrough with newline-delimited JSON on stdout -- one
+object per line, each with an `event` discriminator -- so an agent can boot the
+real stack and drive it without scraping prose. The process streams for its
+whole lifetime: read the first line, keep reading. It composes with every other
+flag (`-addr`, `-dir`, `-bin`, `-root`, `-build-web`, `-keep`) and changes none
+of their behavior. It is the same launcher on the same production path, not a
+test mode.
+
+Stdout carries nothing but events. Build progress, the server's own output and
+every error are plain text on **stderr**; exit codes are unchanged. A start
+failure never emits `ready`, so "never came up" (no `ready` line, non-zero
+exit) is distinguishable from "came up then died" (`ready` seen, then a
+non-zero exit with no `stopping`).
+
+| `event` | When | Keys |
+|---|---|---|
+| `ready` | Exactly once, after the server answers | `base_url`, `cert_file`, `dir`, `journal_path`, `flip_bin`, `web_dist`, `mail_addr`, `dir_removed_on_exit`, `plugin` |
+| `mail` | Once per captured message | `n` (1-based), `at` (RFC 3339, when the capture relay accepted it), `to` (SMTP envelope recipients), `subject`, `links` |
+| `stopping` | On a clean, requested shutdown (Ctrl-C / SIGTERM) | none |
+
+`plugin` holds `authorization_url`, `client_id`, `redirect_uri`,
+`code_verifier`, `state` and `device_name` -- the loopback PKCE request, exactly
+what the human mode prints. `links` is always an array of every delivered link
+in message order (empty for an advisory with none), already decoded: never parse
+a mail body. The deployment's cookie and CSRF keys and the SMTP password are
+never emitted. The key sets are a published contract
+(`tools/qa/report_test.go`); a rename is a breaking change.
+
+#### Lifecycle
+
+- **Start:** a start failure never prints `ready`; the launcher exits non-zero
+  with the reason on stderr (an address already in use is the common one). A
+  script must therefore wait on the first line **or the process exiting** --
+  waiting on the first line alone hangs forever -- and should keep stderr
+  rather than discarding it. `-addr 127.0.0.1:0` picks a free port, which
+  avoids a stale launcher still holding the default 8443.
+- **Stop:** send SIGTERM or SIGINT; either gives a clean `stopping`, then the
+  workdir is removed (unless `-keep`). A background process started from a
+  non-interactive shell ignores SIGINT, so a script should use SIGTERM. Run a
+  built launcher (`go build -o /tmp/qa ./tools/qa`), not `go run`, which does
+  not reliably pass the signal on and can leave the server and its port held.
+- **Scratch files:** keep cookie jars and event logs in a temp directory, not
+  the working tree (`/e2e/jar` is ignored as a backstop).
+
+#### Worked example
+
+Boot, register over HTTPS with `--cacert`, take the verification link from a
+`mail` event, verify, sign in, approve, exchange. This is
+`tools/qa/example.sh` verbatim, and a test (`go test ./tools/qa`) both checks
+that the README copy matches the file and runs it against the compiled server,
+so it cannot drift from the API. The exchange is manual by design: nothing
+listens on `redirect_uri`, and capturing it is the Plugin's job.
+
+```sh
+#!/usr/bin/env bash
+# Worked example for `qa -json`: boot, register over HTTPS, read the
+# verification link from a mail event, verify, sign in, approve the Plugin's
+# request, exchange the code. Run it from anywhere; it needs bash, curl, jq,
+# and a built bin/flip + web/dist (e2e/setup.sh).
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+work=$(mktemp -d)
+QA=
+trap '[ -z "$QA" ] || { kill -TERM $QA 2>/dev/null; wait $QA 2>/dev/null; }; rm -rf "$work"' EXIT
+QA_BIN=${QA_BIN:-$work/qa}
+[ -x "$QA_BIN" ] || (cd "$here" && go build -o "$QA_BIN" .)
+export FLIP_BIN=${FLIP_BIN:-$here/../../../bin/flip}
+
+# Boot on a free port. stderr is kept: it is where a failed start says why.
+"$QA_BIN" -json -addr 127.0.0.1:0 >"$work/events" 2>"$work/stderr" &
+QA=$!
+
+# The first line is `ready`. If the launcher dies first it never prints one,
+# so wait on the process too, or a failed start would hang this loop forever.
+until [ -s "$work/events" ] || ! kill -0 $QA 2>/dev/null; do sleep 0.2; done
+if [ ! -s "$work/events" ]; then
+  echo "the QA launcher never came up:" >&2; cat "$work/stderr" >&2; exit 1
+fi
+READY=$(head -1 "$work/events")                # {"event":"ready",...}
+BASE=$(jq -r .base_url <<<"$READY"); CERT=$(jq -r .cert_file <<<"$READY")
+
+# -f: a refused request fails the script here, not as a hang waiting for mail.
+curl_() { curl -fsS --cacert "$CERT" -b "$work/jar" -c "$work/jar" -H "Referer: $BASE/" "$@"; }
+csrf()  { curl_ "$BASE/api/auth/csrf" | jq -r .csrf_token; }
+post()  { local path=$1 body=$2; shift 2
+          curl_ -X POST -H "X-CSRF-Token: $(csrf)" -H 'Content-Type: application/json' \
+                -d "$body" "$@" "$BASE$path"; }
+
+post /api/auth/register \
+  '{"email":"agent@example.com","password":"correct horse battery staple","display_name":"Agent"}' >/dev/null
+
+# The verification link is a structured field of the mail event.
+until LINK=$(jq -r 'select(.event=="mail") | .links[0] // empty' "$work/events" | head -1) && [ -n "$LINK" ]; do
+  kill -0 $QA 2>/dev/null || { echo "the QA launcher exited:" >&2; cat "$work/stderr" >&2; exit 1; }
+  sleep 0.2
+done
+post /api/auth/email/verify "$(jq -nc --arg t "${LINK#*#}" '{token:$t}')" >/dev/null
+post /api/auth/login '{"email":"agent@example.com","password":"correct horse battery staple"}' >/dev/null
+
+# Approve the Plugin's pending request; the code lands in the redirect.
+AUTH=$(jq -r .plugin.authorization_url <<<"$READY")
+RID=$(curl_ -H 'Accept: application/json' "$AUTH" | jq -r .request_id)
+CALLBACK=$(post /api/auth/authorize/approve "$(jq -nc --arg r "$RID" '{request_id:$r}')" \
+           -o /dev/null -w '%{redirect_url}')
+CODE=$(sed -n 's/.*[?&]code=\([^&]*\).*/\1/p' <<<"$CALLBACK")
+STATE=$(sed -n 's/.*[?&]state=\([^&]*\).*/\1/p' <<<"$CALLBACK")
+[ "$STATE" = "$(jq -r .plugin.state <<<"$READY")" ] || { echo "callback state mismatch" >&2; exit 1; }
+
+TOKEN=$(curl -fsS --cacert "$CERT" -d grant_type=authorization_code \
+  -d client_id="$(jq -r .plugin.client_id <<<"$READY")" \
+  --data-urlencode code="$CODE" \
+  --data-urlencode redirect_uri="$(jq -r .plugin.redirect_uri <<<"$READY")" \
+  --data-urlencode code_verifier="$(jq -r .plugin.code_verifier <<<"$READY")" \
+  "$BASE/api/auth/token" | jq -r .access_token)
+
+# The credential authenticates a Plugin request.
+curl -fsS --cacert "$CERT" -H "Authorization: Bearer $TOKEN" "$BASE/api/me"; echo
+```
 
 Because the working directory is what decides which `data/journal.db` the
 server opens, `-dir` is the one way this tool could be aimed at a real record

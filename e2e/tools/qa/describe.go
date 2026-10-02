@@ -15,45 +15,106 @@ import (
 	"text/tabwriter"
 )
 
+// environment is every fact about a running deployment that a caller needs,
+// computed once. The human walkthrough (describe) and the machine-readable
+// `ready` event (-json) both render from this one value, so the two output
+// modes cannot drift: a field added here is available to both, and the JSON
+// tags are the published contract for agents (see e2e/README.md).
+//
+// It deliberately holds nothing the human mode withholds: the deployment's
+// cookie and CSRF keys and the SMTP password are not fields of it, so no
+// renderer can print them by accident. The PKCE verifier and state ARE here,
+// because they are this launcher's own client-side values and a caller needs
+// them to finish the token exchange.
+type environment struct {
+	BaseURL     string `json:"base_url"`
+	CertFile    string `json:"cert_file"`
+	Dir         string `json:"dir"`
+	JournalPath string `json:"journal_path"`
+	FlipBin     string `json:"flip_bin"`
+	WebDist     string `json:"web_dist"`
+	MailAddr    string `json:"mail_addr"`
+	// DirRemovedOnExit is false under -keep and for a caller-named -dir.
+	DirRemovedOnExit bool              `json:"dir_removed_on_exit"`
+	Plugin           pluginEnvironment `json:"plugin"`
+}
+
+// pluginEnvironment is the loopback PKCE authorization request, as the
+// Plugin would have built it.
+type pluginEnvironment struct {
+	AuthorizationURL string `json:"authorization_url"`
+	ClientID         string `json:"client_id"`
+	RedirectURI      string `json:"redirect_uri"`
+	CodeVerifier     string `json:"code_verifier"`
+	State            string `json:"state"`
+	DeviceName       string `json:"device_name"`
+}
+
+// environment snapshots the session's operator-visible facts.
+func (s *session) environment() environment {
+	return environment{
+		BaseURL:          s.BaseURL,
+		CertFile:         s.CertFile,
+		Dir:              s.Dir,
+		JournalPath:      s.JournalPath,
+		FlipBin:          s.FlipBin,
+		WebDist:          s.WebDist,
+		MailAddr:         s.Mail.Addr(),
+		DirRemovedOnExit: s.removeDir,
+		Plugin: pluginEnvironment{
+			AuthorizationURL: s.Plugin.EntryURL(s.BaseURL),
+			ClientID:         pluginClientID,
+			RedirectURI:      s.Plugin.RedirectURI,
+			CodeVerifier:     s.Plugin.Verifier,
+			State:            s.Plugin.State,
+			DeviceName:       s.Plugin.DeviceName,
+		},
+	}
+}
+
 // describe prints everything a QA operator needs and nothing they must not
 // see: the deployment keys and the SMTP password stay in the process.
 func (s *session) describe(w io.Writer) {
+	s.environment().describe(w)
+}
+
+func (e environment) describe(w io.Writer) {
 	fmt.Fprintf(w, "\nflip QA environment\n\n")
 	writeAligned(w, "  ", [][2]string{
-		{"server", s.BaseURL},
-		{"certificate", s.CertFile},
-		{"workdir", s.Dir},
-		{"journal", s.JournalPath},
-		{"binary", s.FlipBin},
-		{"page shells", s.WebDist},
-		{"mail capture", s.Mail.Addr()},
+		{"server", e.BaseURL},
+		{"certificate", e.CertFile},
+		{"workdir", e.Dir},
+		{"journal", e.JournalPath},
+		{"binary", e.FlipBin},
+		{"page shells", e.WebDist},
+		{"mail capture", e.MailAddr},
 	})
 
 	fmt.Fprintf(w, "\nWalk through\n\n")
-	fmt.Fprintf(w, "  1. Register at %s\n", s.BaseURL+"/register")
+	fmt.Fprintf(w, "  1. Register at %s\n", e.BaseURL+"/register")
 	fmt.Fprintf(w, "     The verification link appears below, exactly as it was delivered.\n\n")
 	fmt.Fprintf(w, "  2. Open the Plugin's authorization URL in the same browser:\n\n")
-	fmt.Fprintf(w, "     %s\n\n", s.Plugin.EntryURL(s.BaseURL))
-	fmt.Fprintf(w, "     It lands on %s carrying only the server's\n", s.BaseURL+"/authorize")
+	fmt.Fprintf(w, "     %s\n\n", e.Plugin.AuthorizationURL)
+	fmt.Fprintf(w, "     It lands on %s carrying only the server's\n", e.BaseURL+"/authorize")
 	fmt.Fprintf(w, "     opaque handle. A verified Account previews the request there; a\n")
 	fmt.Fprintf(w, "     signed-out or unverified one is sent to sign in or verify first.\n\n")
 	writeAligned(w, "     ", [][2]string{
-		{"code_verifier", s.Plugin.Verifier},
-		{"state", s.Plugin.State},
-		{"callback", s.Plugin.RedirectURI},
+		{"code_verifier", e.Plugin.CodeVerifier},
+		{"state", e.Plugin.State},
+		{"callback", e.Plugin.RedirectURI},
 	})
 	fmt.Fprintf(w, "\n     Approving sends the browser to that callback, where nothing is\n")
 	fmt.Fprintf(w, "     listening: the page fails to load and the code sits in the URL bar.\n")
 	fmt.Fprintf(w, "  3. Copy the code from that URL, after checking it echoes the state\n")
 	fmt.Fprintf(w, "     above, and finish the exchange by hand:\n\n")
-	fmt.Fprintf(w, "     curl --cacert %s \\\n", s.CertFile)
-	fmt.Fprintf(w, "       -d grant_type=authorization_code -d client_id=%s \\\n", pluginClientID)
+	fmt.Fprintf(w, "     curl --cacert %s \\\n", e.CertFile)
+	fmt.Fprintf(w, "       -d grant_type=authorization_code -d client_id=%s \\\n", e.Plugin.ClientID)
 	fmt.Fprintf(w, "       --data-urlencode code=<code from the URL> \\\n")
-	fmt.Fprintf(w, "       --data-urlencode redirect_uri=%s \\\n", s.Plugin.RedirectURI)
-	fmt.Fprintf(w, "       --data-urlencode code_verifier=%s \\\n", s.Plugin.Verifier)
-	fmt.Fprintf(w, "       %s\n\n", s.BaseURL+"/api/auth/token")
+	fmt.Fprintf(w, "       --data-urlencode redirect_uri=%s \\\n", e.Plugin.RedirectURI)
+	fmt.Fprintf(w, "       --data-urlencode code_verifier=%s \\\n", e.Plugin.CodeVerifier)
+	fmt.Fprintf(w, "       %s\n\n", e.BaseURL+"/api/auth/token")
 	fmt.Fprintf(w, "     The 12-hour credential it returns authenticates a Plugin request:\n")
-	fmt.Fprintf(w, "     curl --cacert %s -H 'Authorization: Bearer <token>' %s\n", s.CertFile, s.BaseURL+"/api/me")
+	fmt.Fprintf(w, "     curl --cacert %s -H 'Authorization: Bearer <token>' %s\n", e.CertFile, e.BaseURL+"/api/me")
 
 	fmt.Fprintf(w, "\nKnow before you start\n\n")
 	fmt.Fprintf(w, "  * The verification return context lives in the SAME browser profile that\n")
@@ -65,7 +126,7 @@ func (s *session) describe(w io.Writer) {
 	fmt.Fprintf(w, "    Click through, or trust that file to stop being asked.\n")
 	fmt.Fprintf(w, "  * Mail is captured, never relayed: no message leaves this machine, and\n")
 	fmt.Fprintf(w, "    every address you register here is fictional.\n")
-	if s.removeDir {
+	if e.DirRemovedOnExit {
 		fmt.Fprintf(w, "  * The workdir above, journal and all, is removed when this exits.\n")
 	} else {
 		fmt.Fprintf(w, "  * The workdir above is kept when this exits; remove it yourself.\n")

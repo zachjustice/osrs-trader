@@ -44,6 +44,8 @@ type Message struct {
 	// Data is the message body including its headers, with the
 	// dot-stuffing and CRLF line endings of the wire format removed.
 	Data string
+	// Received is when the relay finished accepting the message.
+	Received time.Time
 }
 
 // Subject returns the message's Subject header, or "" when it has none.
@@ -365,7 +367,7 @@ func (s *MailServer) serve(conn net.Conn) {
 			if err != nil {
 				return
 			}
-			s.record(Message{From: from, To: to, Data: data})
+			s.record(Message{From: from, To: to, Data: data, Received: time.Now()})
 			from, to = "", nil
 			if !reply("250 2.0.0 Ok: queued") {
 				return

@@ -205,12 +205,22 @@ func startSession(opts options) (*session, error) {
 			return nil, err
 		}
 	}
-	host, _, err := net.SplitHostPort(addr)
+	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, fmt.Errorf("address %q is not a host:port: %w", addr, err)
 	}
 	if net.ParseIP(host) == nil {
 		return nil, fmt.Errorf("address %q must name a numeric host: the throwaway certificate is issued for an IP address", addr)
+	}
+	// Port 0 asks for a free ephemeral port, resolved here because the origin
+	// and the certificate need the real one up front. This is what a script
+	// wants: a fixed port can still be held by a stale launcher from an
+	// earlier run, which is the commonest way a QA boot fails.
+	if port == "0" {
+		if port, err = freePortOn(host); err != nil {
+			return nil, err
+		}
+		addr = net.JoinHostPort(host, port)
 	}
 	certFile, keyFile, err := hermetic.WriteSelfSignedCert(dir, host)
 	if err != nil {
@@ -370,10 +380,10 @@ func (s *session) close() {
 	})
 }
 
-// follow prints every message the deployment delivers, and any new output
+// follow reports every message the deployment delivers, and any new output
 // from the server process, until ctx is done. It returns nil on
 // cancellation: being asked to stop is not a failure.
-func (s *session) follow(ctx context.Context, w io.Writer) error {
+func (s *session) follow(ctx context.Context, out reporter) error {
 	printed, echoed := 0, 0
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
@@ -382,21 +392,26 @@ func (s *session) follow(ctx context.Context, w io.Writer) error {
 		case <-ctx.Done():
 			return nil
 		case <-s.proc.Exited():
-			fmt.Fprintf(w, "\nflip web exited.\n%s\n", s.serverOut.String()[echoed:])
+			if err := out.exited(s.serverOut.String()[echoed:]); err != nil {
+				return err
+			}
 			if err := s.proc.ExitErr(); err != nil {
 				return fmt.Errorf("flip web exited: %w", err)
 			}
 			return errors.New("flip web exited on its own; nothing asked it to stop")
 		case <-ticker.C:
 			if output := s.serverOut.String(); len(output) > echoed {
-				for _, line := range strings.Split(strings.TrimRight(output[echoed:], "\n"), "\n") {
-					fmt.Fprintf(w, "  [server] %s\n", line)
+				lines := strings.Split(strings.TrimRight(output[echoed:], "\n"), "\n")
+				if err := out.serverOutput(lines); err != nil {
+					return err
 				}
 				echoed = len(output)
 			}
 			messages := s.Mail.Messages()
 			for i := printed; i < len(messages); i++ {
-				writeMessage(w, i+1, messages[i])
+				if err := out.mail(i+1, messages[i]); err != nil {
+					return err
+				}
 			}
 			printed = len(messages)
 		}
@@ -407,7 +422,7 @@ func (s *session) follow(ctx context.Context, w io.Writer) error {
 // who it actually went to (the SMTP envelope, not a header), what it said it
 // was, and the link it carried, transfer encoding already undone.
 func writeMessage(w io.Writer, n int, msg hermetic.Message) {
-	fmt.Fprintf(w, "\n  [mail %d] %s  to %s\n", n, time.Now().Format("15:04:05"), strings.Join(msg.To, ", "))
+	fmt.Fprintf(w, "\n  [mail %d] %s  to %s\n", n, msg.Received.Format("15:04:05"), strings.Join(msg.To, ", "))
 	fmt.Fprintf(w, "           subject  %s\n", msg.Subject())
 	links := msg.Links()
 	if len(links) == 0 {
@@ -417,6 +432,22 @@ func writeMessage(w io.Writer, n int, msg hermetic.Message) {
 	for _, link := range links {
 		fmt.Fprintf(w, "           link     %s\n", link)
 	}
+}
+
+// freePortOn reserves and immediately releases an ephemeral port on host --
+// the host the server will bind, so a port free on 127.0.0.1 is never
+// assumed free on ::1 or 127.0.0.2. The server binds it moments later; the
+// gap is the same one hermetic.FreeLoopbackAddr accepts.
+func freePortOn(host string) (string, error) {
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	if err != nil {
+		return "", fmt.Errorf("reserve a free port on %s: %w", host, err)
+	}
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	if closeErr := ln.Close(); err == nil && closeErr != nil {
+		err = fmt.Errorf("close the reserved listener: %w", closeErr)
+	}
+	return port, err
 }
 
 // randomHexKey returns a fresh 32-byte key, hex-encoded as
