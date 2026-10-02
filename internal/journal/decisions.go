@@ -249,12 +249,25 @@ func (u *UserJournal) AllDecisions() ([]Decision, error) {
 // just means there was no unmatched accept decision for this item right
 // now (a sell offer, an offer for an item the operator bought without ever
 // seeing a recommendation for it, or an accept whose uuid was already
-// filled by an earlier push).
+// filled by an earlier push), or the uuid is a paired or ambiguous duplicate
+// Offer (issue #123): a Decision attaches only to the Offer that is counted
+// for a physical order, never to a second UUID for it.
 func (u *UserJournal) BackfillDecisionOfferUUID(itemID int64, offerUUID string) (bool, error) {
 	updated := false
 	err := u.withImmediateTx(context.Background(), func(ctx context.Context, conn *sql.Conn) error {
-		var exists int
+		var duplicate int
 		err := conn.QueryRowContext(ctx,
+			"SELECT 1 FROM ge_offers WHERE user_id = ? AND uuid = ? AND pairing <> ?",
+			string(u.userID), offerUUID, PairingNone,
+		).Scan(&duplicate)
+		if err == nil {
+			return nil // a duplicate is never the Offer a Decision describes.
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("journal: check offer pairing: %w", err)
+		}
+		var exists int
+		err = conn.QueryRowContext(ctx,
 			"SELECT 1 FROM decisions WHERE user_id = ? AND offer_uuid = ? LIMIT 1",
 			string(u.userID), offerUUID,
 		).Scan(&exists)

@@ -363,10 +363,12 @@ func TestObservationBatchRechecksWriterInsideTransaction(t *testing.T) {
 }
 
 // TestObservationBatchFailureAtEveryStageLeavesNothing forces a failure after
-// each Parent merge, observation write and progress write; the call returns
-// no outcomes and a fresh connection to the file sees no partial state.
+// each Parent merge, pairing, observation write and progress write; the call
+// returns no outcomes and a fresh connection to the file sees no partial
+// state -- in particular the earlier adopted Offer the batch's Parent pairs
+// with is exactly as it was.
 func TestObservationBatchFailureAtEveryStageLeavesNothing(t *testing.T) {
-	for _, stage := range []string{"parent", "observation", "progress"} {
+	for _, stage := range []string{"parent", "pairing", "observation", "progress"} {
 		t.Run(stage, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "journal.db")
@@ -378,6 +380,13 @@ func TestObservationBatchFailureAtEveryStageLeavesNothing(t *testing.T) {
 			markVerifiedActive(t, j, "alice")
 			s := authenticatedSession(t, j, "alice", "device-a")
 			w := ParentWriter{SessionID: s.Session.ID, DeviceID: "device-a"}
+			adopted := parent("d", "BUYING", 10)
+			adopted.Origin, adopted.Slot = "adopted", i64(0)
+			if _, err := u.Offers().MergeParents(context.Background(), w, []ParentRecord{adopted}, 1_000); err != nil {
+				t.Fatal(err)
+			}
+			posted := parent("o1", "BUYING", 0)
+			posted.Slot = i64(0)
 
 			injected := errors.New("injected failure")
 			observationStageHook = func(reached string) error {
@@ -388,8 +397,8 @@ func TestObservationBatchFailureAtEveryStageLeavesNothing(t *testing.T) {
 			}
 			t.Cleanup(func() { observationStageHook = nil })
 			out, err := u.Offers().MergeObservationBatch(context.Background(), w,
-				[]ParentRecord{parent("o1", "BUYING", 0)},
-				[]ObservationRecord{obsRecord("e0", "o1", 0, 100, 40, "BUYING", "fill_change")}, 2_000)
+				[]ParentRecord{posted},
+				[]ObservationRecord{obsRecord("e0", "o1", 0, 100, 10, "BUYING", "fill_change")}, 2_000)
 			if !errors.Is(err, injected) || out.Outcomes != nil {
 				t.Fatalf("outcomes=%+v err=%v, want the injected failure and no outcomes", out, err)
 			}
@@ -401,13 +410,16 @@ func TestObservationBatchFailureAtEveryStageLeavesNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer reopened.Close()
-			var offers, observations int
-			if err := reopened.db.QueryRow(`SELECT (SELECT count(*) FROM ge_offers), (SELECT count(*) FROM ge_offer_observations)`).
-				Scan(&offers, &observations); err != nil {
+			var offers, observations, filled int
+			var pairing string
+			if err := reopened.db.QueryRow(`SELECT (SELECT count(*) FROM ge_offers), (SELECT count(*) FROM ge_offer_observations),
+					(SELECT qty_filled FROM ge_offers WHERE uuid = 'd'), (SELECT pairing FROM ge_offers WHERE uuid = 'd')`).
+				Scan(&offers, &observations, &filled, &pairing); err != nil {
 				t.Fatal(err)
 			}
-			if offers != 0 || observations != 0 {
-				t.Fatalf("after failed batch: %d offers, %d observations; want none", offers, observations)
+			if offers != 1 || observations != 0 || filled != 10 || pairing != "none" {
+				t.Fatalf("after failed batch: %d offers, %d observations, d filled %d pairing %s; want only the untouched adopted Offer",
+					offers, observations, filled, pairing)
 			}
 		})
 	}

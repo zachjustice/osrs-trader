@@ -430,7 +430,40 @@ shipped batch shape is again loopback-only. A `departed` Observation (issue
 evidence arriving after it still finalizes the Offer and nothing returns a
 departed Offer to its slot. `GET /api/slots` (`slots.go`, `trades:read`) reads
 `journal.Offers.SlotOccupants`: eight entries, each the Offers with that slot
-that have not departed and are not duplicates. Both upload routes charge one shared per-device and
+that have not departed and are not duplicates. A duplicate comes from issue
+#123's pairing (`offer_pairing.go`): when a Parent first establishes an Offer,
+inside the same upload transaction, an adopted Offer and a posted or imported
+one with the same slot and fixed identity, compatible progress, and no
+departure reported by the posting device are paired one-to-one and
+permanently -- the earlier Offer stays counted, the new one gets
+`duplicate_of`, and its later evidence also advances the counted Offer, so the
+result does not depend on which device's upload arrived first. Several
+candidates mark the new Offer `ambiguous` and its Observations unresolved.
+Every derived read filters to `pairing = 'none'`. Pairing is decided once
+from the evidence then present, so late evidence is a known limit: when
+evidence that would have changed the decision arrives after it -- the posting
+device's later progress or departure in a later batch than its `posted`
+Observation, or a further candidate that would have made the adoption
+ambiguous -- the adoption stays a duplicate of the Offer it paired with (a
+crash-and-return queue makes this possible). It then adds nothing to Flip
+totals and lends that Offer its progress, where delivering that evidence
+first would have kept them apart or ambiguous. Un-pairing would have to move
+Decisions and overrides between the two UUIDs, so pairing stays permanent;
+`TestPairingKnownLimitPosterEvidenceAfterAdoption` and
+`TestPairingKnownLimitLateCandidateAfterAdoption` pin this.
+An arrival's side of each pairing rule is read from what its whole batch
+leaves once stored (a savepoint dry run), so a rejected or unresolved
+Observation counts in neither order. A second known limit: an adoption's
+establishing Parent leaves no first progress of its own, so once a later
+Parent advances its row, a posted Offer arriving afterwards is compared with
+the advanced progress and can pair where an earlier arrival would not
+(`TestPairingKnownLimitAdoptedFirstProgressWithoutObservation`). Recording
+the establishing progress needs a `ge_offers` column, a schema change left
+to issue #133. A third: two devices each adopting the same posted order make
+three UUIDs for one order, which one-to-one pairing cannot express, so which
+two are counted depends on arrival order and the order is counted twice
+(`TestPairingKnownLimitRepeatedAdoption`).
+Both upload routes charge one shared per-device and
 per-Account budget (`limits.go`); `GET /api/me` moved to a
 new `PolicyBrowserOrPlugin` -- exactly one of a Browser cookie or a bearer
 token, since `checkCredentialConflict` already refuses a request presenting

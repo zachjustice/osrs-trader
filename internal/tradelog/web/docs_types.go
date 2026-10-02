@@ -193,7 +193,7 @@ type OfferObservationBatchRequestDoc struct {
 // in acknowledged_event_ids, and is excluded from derived results.
 type UnresolvedObservationDoc struct {
 	EventID string `json:"event_id" binding:"required"`
-	Reason  string `json:"reason" binding:"required" enums:"identity_mismatch,inconsistent_progress"`
+	Reason  string `json:"reason" binding:"required" enums:"identity_mismatch,inconsistent_progress,ambiguous_duplicate"`
 }
 
 // RejectedObservationDoc names one permanently refused event and why: it was

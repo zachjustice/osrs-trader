@@ -149,7 +149,7 @@ func TestSwaggerArtifactsAreValidAndAligned(t *testing.T) {
 		t.Errorf("slots response = %v, want exactly eight entries", slotsProperties)
 	}
 	unresolvedReason := definitions["web.UnresolvedObservationDoc"].(map[string]any)["properties"].(map[string]any)["reason"].(map[string]any)
-	if !jsonEqual(unresolvedReason["enum"], []string{"identity_mismatch", "inconsistent_progress"}) {
+	if !jsonEqual(unresolvedReason["enum"], []string{"identity_mismatch", "inconsistent_progress", "ambiguous_duplicate"}) {
 		t.Errorf("unresolved reasons = %v", unresolvedReason["enum"])
 	}
 	if _, stale := definitions["web.OfferObservationParentDoc"]; stale {

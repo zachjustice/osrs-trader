@@ -19,7 +19,7 @@ import (
 //     re-uploaded as posted) still merges, and the stored origin wins.
 //   - cumulative fill and spend take their furthest value.
 //   - state moves open -> terminal at most once, and terminal is final.
-//   - posted_at_ms and completed_at_ms keep their first non-null value.
+//   - posted_at_ms and completed_at_ms keep their earliest non-null value.
 //
 // A Parent that is simply behind current state is accepted and changes
 // nothing -- in particular it never moves the Offer's device_id, which is the
@@ -35,10 +35,13 @@ type ParentRecord struct {
 	Origin string `json:"origin"`
 }
 
-// Parent unresolved reasons, a subset of the schema's allowlist.
+// Unresolved reasons, the schema's allowlist. A Parent can only be
+// identity_mismatch or inconsistent_progress; ambiguous_duplicate is an
+// Observation of an Offer whose pairing is ambiguous (offer_pairing.go).
 const (
 	UnresolvedIdentityMismatch     = "identity_mismatch"
 	UnresolvedInconsistentProgress = "inconsistent_progress"
+	UnresolvedAmbiguousDuplicate   = "ambiguous_duplicate"
 )
 
 // ParentWriter names the Plugin credential a Parent merge was authorized
@@ -74,8 +77,13 @@ func (s *Offers) MergeParents(ctx context.Context, writer ParentWriter, parents 
 		if err := s.recheckWriter(ctx, conn, writer, nowMs); err != nil {
 			return err
 		}
+		evidence, err := s.batchEstablishingEvidence(ctx, conn, writer, parents, nil, nowMs)
+		if err != nil {
+			return err
+		}
 		for idx, in := range parents {
-			reason, err := s.mergeParentConn(ctx, conn, writer, in, nowMs)
+			e := evidence[in.UUID]
+			reason, err := s.mergeParentConn(ctx, conn, writer, in, &e, nowMs)
 			if err != nil {
 				return err
 			}
@@ -118,21 +126,31 @@ func (s *Offers) recheckWriter(ctx context.Context, conn *sql.Conn, writer Paren
 }
 
 // mergeParentConn merges one Parent inside conn's transaction: it
-// establishes the Offer, advances it, or (returning a non-empty reason)
-// leaves it untouched because the Parent contradicts it.
-func (s *Offers) mergeParentConn(ctx context.Context, conn *sql.Conn, writer ParentWriter, in ParentRecord, nowMs int64) (string, error) {
+// establishes the Offer (and decides its pairing), advances it (and, for a
+// paired duplicate, its counted Offer), or (returning a non-empty reason)
+// leaves it untouched because the Parent contradicts it. batch is what the
+// request carrying in leaves of in's Offer once stored (see pairEstablished);
+// nil establishes it without pairing.
+func (s *Offers) mergeParentConn(ctx context.Context, conn *sql.Conn, writer ParentWriter, in ParentRecord, batch *establishingEvidence, nowMs int64) (string, error) {
 	existing, found, err := s.loadParentTarget(ctx, conn, in.UUID)
 	if err != nil {
 		return "", err
 	}
 	if !found {
-		return "", s.insertParent(ctx, conn, writer.DeviceID, in, nowMs)
+		if err := s.insertParent(ctx, conn, writer.DeviceID, in, nowMs); err != nil {
+			return "", err
+		}
+		if batch == nil {
+			return "", nil
+		}
+		return "", s.pairEstablished(ctx, conn, writer.DeviceID, in, *batch)
 	}
-	merged, changed, reason := mergeParent(existing, in)
-	if reason != "" || !changed {
-		return reason, nil
+	plan, reason, err := s.planEvidence(ctx, conn, existing, in)
+	if err != nil || reason != "" {
+		return reason, err
 	}
-	return "", s.writeMerged(ctx, conn, writer.DeviceID, merged)
+	_, err = s.writeEvidence(ctx, conn, writer.DeviceID, plan)
+	return "", err
 }
 
 // writeMerged stores an Offer's advanced facts and makes deviceID its latest
@@ -150,21 +168,24 @@ func (s *Offers) writeMerged(ctx context.Context, conn *sql.Conn, deviceID strin
 	return nil
 }
 
-// parentTarget is the stored half of a merge: the Offer's current facts and
-// its immutable origin.
+// parentTarget is the stored half of a merge: the Offer's current facts, its
+// immutable origin, and its pairing (DuplicateOf is set exactly when Pairing
+// is "paired").
 type parentTarget struct {
 	OfferRecord
-	Origin string
+	Origin      string
+	Pairing     string
+	DuplicateOf *string
 }
 
 func (s *Offers) loadParentTarget(ctx context.Context, conn *sql.Conn, uuid string) (parentTarget, bool, error) {
 	var t parentTarget
 	var isBuy int
 	err := conn.QueryRowContext(ctx, `SELECT uuid, item_id, item_name, is_buy, price, qty_filled,
-			qty_total, slot, state, completed_at_ms, posted_at_ms, spent, origin
+			qty_total, slot, state, completed_at_ms, posted_at_ms, spent, origin, pairing, duplicate_of
 		FROM ge_offers WHERE user_id = ? AND uuid = ?`, s.owner, uuid,
 	).Scan(&t.UUID, &t.ItemID, &t.ItemName, &isBuy, &t.Price, &t.QtyFilled, &t.QtyTotal,
-		&t.Slot, &t.State, &t.CompletedAtMs, &t.PostedAtMs, &t.Spent, &t.Origin)
+		&t.Slot, &t.State, &t.CompletedAtMs, &t.PostedAtMs, &t.Spent, &t.Origin, &t.Pairing, &t.DuplicateOf)
 	if errors.Is(err, sql.ErrNoRows) {
 		return parentTarget{}, false, nil
 	}
@@ -236,17 +257,25 @@ func mergeParent(cur parentTarget, in ParentRecord) (merged OfferRecord, changed
 	if !curTerminal && inTerminal {
 		merged.State = in.State
 	}
-	if merged.PostedAtMs == nil {
-		merged.PostedAtMs = in.PostedAtMs
-	}
-	if merged.CompletedAtMs == nil {
-		merged.CompletedAtMs = in.CompletedAtMs
-	}
+	// The earliest stamp of each event wins, whichever device's Parent
+	// arrived first: an adopting login stamps a terminal Offer with its own
+	// later observation time, never earlier than the true event.
+	merged.PostedAtMs = earliestInt64Ptr(merged.PostedAtMs, in.PostedAtMs)
+	merged.CompletedAtMs = earliestInt64Ptr(merged.CompletedAtMs, in.CompletedAtMs)
 	changed = merged.QtyFilled != cur.QtyFilled || merged.State != cur.State ||
 		!equalInt64Ptr(merged.Spent, cur.Spent) || !equalInt64Ptr(merged.Slot, cur.Slot) ||
 		!equalInt64Ptr(merged.PostedAtMs, cur.PostedAtMs) ||
 		!equalInt64Ptr(merged.CompletedAtMs, cur.CompletedAtMs)
 	return merged, changed, ""
+}
+
+// earliestInt64Ptr is the earlier of two optional stamps, either when the
+// other is absent.
+func earliestInt64Ptr(a, b *int64) *int64 {
+	if a == nil || (b != nil && *b < *a) {
+		return b
+	}
+	return a
 }
 
 func equalInt64Ptr(a, b *int64) bool {
