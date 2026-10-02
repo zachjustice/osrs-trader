@@ -77,8 +77,13 @@ func (s *Offers) MergeParents(ctx context.Context, writer ParentWriter, parents 
 		if err := s.recheckWriter(ctx, conn, writer, nowMs); err != nil {
 			return err
 		}
+		evidence, err := s.batchEstablishingEvidence(ctx, conn, writer, parents, nil, nowMs)
+		if err != nil {
+			return err
+		}
 		for idx, in := range parents {
-			reason, err := s.mergeParentConn(ctx, conn, writer, in, &establishingEvidence{}, nowMs)
+			e := evidence[in.UUID]
+			reason, err := s.mergeParentConn(ctx, conn, writer, in, &e, nowMs)
 			if err != nil {
 				return err
 			}

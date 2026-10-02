@@ -91,10 +91,15 @@ type ObservationMergeResult struct {
 // MergeObservationBatch ("parent", "pairing", "observation", "progress") and aborts
 // the transaction with its error. It is the failure-injection seam for
 // proving a failed batch leaves no partial state; production never sets it.
+// It does not run inside batchEstablishingEvidence's dry run, so each stage
+// it sees is a write the batch keeps.
 var observationStageHook func(stage string) error
 
-func reachObservationStage(stage string) error {
-	if observationStageHook == nil {
+// dryRunKey marks a context as batchEstablishingEvidence's dry run.
+type dryRunKey struct{}
+
+func reachObservationStage(ctx context.Context, stage string) error {
+	if observationStageHook == nil || ctx.Value(dryRunKey{}) != nil {
 		return nil
 	}
 	return observationStageHook(stage)
@@ -151,7 +156,7 @@ func (s *Offers) applyBatch(ctx context.Context, conn *sql.Conn, writer ParentWr
 			return ObservationMergeResult{}, err
 		}
 		result.ParentReasons[idx] = reason
-		if err := reachObservationStage("parent"); err != nil {
+		if err := reachObservationStage(ctx, "parent"); err != nil {
 			return ObservationMergeResult{}, err
 		}
 		envelope[in.UUID] = in
@@ -268,7 +273,7 @@ func (s *Offers) storeObservation(ctx context.Context, conn *sql.Conn, writer Pa
 		qtyFilled, obs.Spent, obs.State, obs.Kind, unresolved, submitted, nowMs); err != nil {
 		return ObservationOutcome{}, fmt.Errorf("offers: insert observation event_id=%s: %w", obs.EventID, err)
 	}
-	if err := reachObservationStage("observation"); err != nil {
+	if err := reachObservationStage(ctx, "observation"); err != nil {
 		return ObservationOutcome{}, err
 	}
 	if reason != "" {
@@ -278,13 +283,13 @@ func (s *Offers) storeObservation(ctx context.Context, conn *sql.Conn, writer Pa
 		if err := s.recordDeparture(ctx, conn, current); err != nil {
 			return ObservationOutcome{}, err
 		}
-		if err := reachObservationStage("progress"); err != nil {
+		if err := reachObservationStage(ctx, "progress"); err != nil {
 			return ObservationOutcome{}, err
 		}
 	} else if changed, err := s.writeEvidence(ctx, conn, writer.DeviceID, plan); err != nil {
 		return ObservationOutcome{}, err
 	} else if changed {
-		if err := reachObservationStage("progress"); err != nil {
+		if err := reachObservationStage(ctx, "progress"); err != nil {
 			return ObservationOutcome{}, err
 		}
 	}

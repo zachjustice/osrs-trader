@@ -120,7 +120,8 @@ const (
 
 // establishingEvidence is what the request establishing an Offer says of it
 // once stored, which pairEstablished needs before that request's
-// Observations are stored. A nil field means the Parent alone (MergeParents).
+// Observations are stored. Nil fields mean its one establishing Parent is the
+// whole request's evidence of it.
 type establishingEvidence struct {
 	// posterDeparted: its posting device reported its departure, as
 	// posterReportedDeparture would find once stored.
@@ -130,9 +131,10 @@ type establishingEvidence struct {
 	first, row *OfferRecord
 }
 
-// batchEstablishingEvidence finds, for each Offer the batch first
-// establishes, the evidence the batch leaves once stored. It applies the
-// batch inside a savepoint with pairing off, reads each new Offer back
+// batchEstablishingEvidence finds, for each Offer a request (an Observation
+// batch, or MergeParents' Parents alone) first establishes, the evidence the
+// request leaves once stored. It applies the request inside a savepoint with
+// pairing off and the stage hook silent, reads each new Offer back
 // through the same queries a later arrival's pairing uses, and rolls the
 // savepoint back, so an arrival's pairing sees its own batch exactly as a
 // later one would: a rejected or unresolved Observation counts in neither.
@@ -150,7 +152,9 @@ func (s *Offers) batchEstablishingEvidence(ctx context.Context, conn *sql.Conn, 
 			fresh = append(fresh, in.UUID)
 		}
 	}
-	if len(fresh) == 0 || len(observations) == 0 {
+	if len(fresh) == 0 || (len(observations) == 0 && len(seen) == len(parents)) {
+		// Each new Offer is its one Parent alone: that Parent is its
+		// stored progress, and it has no departure.
 		return nil, nil
 	}
 
@@ -170,7 +174,7 @@ func (s *Offers) batchEstablishingEvidence(ctx context.Context, conn *sql.Conn, 
 // storedEvidence applies the batch without pairing and reads back each
 // fresh Offer's establishingEvidence; its caller discards the writes.
 func (s *Offers) storedEvidence(ctx context.Context, conn *sql.Conn, writer ParentWriter, parents []ParentRecord, observations []ObservationRecord, fresh []string, nowMs int64) (map[string]establishingEvidence, error) {
-	if _, err := s.applyBatch(ctx, conn, writer, parents, observations, nil, nowMs); err != nil {
+	if _, err := s.applyBatch(context.WithValue(ctx, dryRunKey{}, true), conn, writer, parents, observations, nil, nowMs); err != nil {
 		return nil, err
 	}
 	out := make(map[string]establishingEvidence, len(fresh))
@@ -272,7 +276,7 @@ func (s *Offers) pairEstablished(ctx context.Context, conn *sql.Conn, deviceID s
 			return fmt.Errorf("offers: mark uuid=%s ambiguous: %w", in.UUID, err)
 		}
 	}
-	return reachObservationStage("pairing")
+	return reachObservationStage(ctx, "pairing")
 }
 
 // pairable applies the progress and departure rules to one candidate that

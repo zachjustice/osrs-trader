@@ -386,6 +386,11 @@ func TestPairingArrivalSeesItsBatchAsStored(t *testing.T) {
 			f.batch(t, f.b, []ParentRecord{slotted("d", "adopted", "BUYING", 10, 4)},
 				obsRecord("b-0", "d", 0, 100, 30, "BUYING", "snapshot"))
 		}},
+		{"a posted Parent behind a later Parent in its own request", func(t *testing.T, f *mergeFixture) {
+			f.merge(t, f.a, slotted("p", "posted", "BUYING", 0, 4), slotted("p", "posted", "BUYING", 30, 4))
+		}, func(t *testing.T, f *mergeFixture) {
+			f.merge(t, f.b, slotted("d", "adopted", "BUYING", 20, 4))
+		}},
 		{"a posted Parent behind its own batch's Observation", func(t *testing.T, f *mergeFixture) {
 			f.batch(t, f.a, []ParentRecord{slotted("p", "posted", "BUYING", 10, 4)},
 				obsRecord("a-0", "p", 0, 100, 0, "BUYING", "posted"),
