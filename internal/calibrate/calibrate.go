@@ -146,8 +146,12 @@ type Result struct {
 	HorizonHours     float64
 	BuyHorizonHours  float64
 	SellHorizonHours float64
-	Buy              LegResult
-	Sell             LegResult
+	// Evidence counts the raw observations and intervals left out of every
+	// reconstruction because they were unresolved, duplicates, spanned
+	// Linked devices, or regressed in time (journal.TimingObservations).
+	Evidence journal.TimingExclusions
+	Buy      LegResult
+	Sell     LegResult
 }
 
 type observation struct {
@@ -817,7 +821,7 @@ func Run(cfg *config.Config, userID auth.UserID, buyHorizonHours, sellHorizonHou
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: load offers: %w", err)
 	}
-	observationsByOffer, err := offers.AllObservationsByOffer()
+	timing, err := offers.TimingObservations()
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: load offer observations: %w", err)
 	}
@@ -904,7 +908,7 @@ func Run(cfg *config.Config, userID auth.UserID, buyHorizonHours, sellHorizonHou
 		if classified.reason != "" {
 			continue
 		}
-		rows := observationsByOffer[o.UUID]
+		rows := timing.ByOffer[o.UUID]
 		if len(rows) == 0 {
 			a.addHorizon(classified, reconstructLegacyHorizon(classified))
 			continue
@@ -914,6 +918,7 @@ func Run(cfg *config.Config, userID auth.UserID, buyHorizonHours, sellHorizonHou
 	return Result{
 		HorizonHours: buyHorizonHours, BuyHorizonHours: buyHorizonHours,
 		SellHorizonHours: sellHorizonHours,
+		Evidence:         timing.Exclusions,
 		Buy:              buildLegResult(buy, float64(buyHorizonMS)/float64(millisecondsPerSecond)),
 		Sell:             buildLegResult(sell, float64(sellHorizonMS)/float64(millisecondsPerSecond)),
 	}, nil

@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/zachjustice/osrs-trader/internal/calibrate"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
 type jsonSweepPoint struct {
@@ -92,8 +93,11 @@ type jsonCalibrateOut struct {
 	HorizonHours     float64 `json:"horizon_hours"`
 	BuyHorizonHours  float64 `json:"buy_horizon_hours"`
 	SellHorizonHours float64 `json:"sell_horizon_hours"`
-	Buy              jsonLeg `json:"buy"`
-	Sell             jsonLeg `json:"sell"`
+	// Evidence is the account-wide count of observation evidence excluded
+	// from timing; see journal.TimingExclusions.
+	Evidence journal.TimingExclusions `json:"evidence_exclusions"`
+	Buy      jsonLeg                  `json:"buy"`
+	Sell     jsonLeg                  `json:"sell"`
 }
 
 func sweepToJSON(sweep []calibrate.SweepPoint) []jsonSweepPoint {
@@ -232,10 +236,14 @@ func newCalibrateFillCmd() *cobra.Command {
 			printJSON(jsonCalibrateOut{
 				HorizonHours: result.HorizonHours, BuyHorizonHours: result.BuyHorizonHours,
 				SellHorizonHours: result.SellHorizonHours,
+				Evidence:         result.Evidence,
 				Buy:              legToJSON(result.Buy), Sell: legToJSON(result.Sell),
 			})
 			return nil
 		}
+		e := result.Evidence
+		fmt.Printf("evidence exclusions: unresolved=%d duplicate=%d cross_device=%d clock_regression=%d unselected=%d\n",
+			e.Unresolved, e.Duplicate, e.CrossDevice, e.ClockRegression, e.Unselected)
 		printCalibrateLeg("BUY leg", result.BuyHorizonHours, result.Buy)
 		printCalibrateLeg("SELL leg", result.SellHorizonHours, result.Sell)
 		return nil

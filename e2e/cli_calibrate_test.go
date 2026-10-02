@@ -137,11 +137,18 @@ type calibLegJSON struct {
 }
 
 type calibOutJSON struct {
-	HorizonHours     float64      `json:"horizon_hours"`
-	BuyHorizonHours  float64      `json:"buy_horizon_hours"`
-	SellHorizonHours float64      `json:"sell_horizon_hours"`
-	Buy              calibLegJSON `json:"buy"`
-	Sell             calibLegJSON `json:"sell"`
+	HorizonHours     float64 `json:"horizon_hours"`
+	BuyHorizonHours  float64 `json:"buy_horizon_hours"`
+	SellHorizonHours float64 `json:"sell_horizon_hours"`
+	Evidence         struct {
+		Unresolved      int `json:"unresolved"`
+		Duplicate       int `json:"duplicate"`
+		CrossDevice     int `json:"cross_device"`
+		ClockRegression int `json:"clock_regression"`
+		Unselected      int `json:"unselected"`
+	} `json:"evidence_exclusions"`
+	Buy  calibLegJSON `json:"buy"`
+	Sell calibLegJSON `json:"sell"`
 }
 
 // seedCalibrateFixture seeds market.db and journal.db with 8 offers, 4 per
@@ -630,5 +637,77 @@ func TestCalibrateFillIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
 	}
 	if out.Buy.ExactZeroBias == nil || absF(*out.Buy.ExactZeroBias-0.35) > 0.0001 {
 		t.Fatalf("exact zero-bias rate = %v, want 0.35 from OUR offer's fill=.7 and V/qty=2 (a blended rate would be far higher)", out.Buy.ExactZeroBias)
+	}
+}
+
+// TestCalibrateFillExcludesUnreliableEvidence: device B reports a timestamp
+// earlier than device A's for the same Offer, one device's clock regresses,
+// and one row is unresolved. None of it reaches the reconstruction -- both
+// Offers still reconstruct exactly as raw-exact does -- and each exclusion
+// is counted. The raw rows are unchanged afterwards.
+func TestCalibrateFillExcludesUnreliableEvidence(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	const (
+		base        = calibrateBase
+		postedMS    = base * 1000
+		completedMS = postedMS + 30*60*1000
+	)
+	var market []harness.FiveMinuteRow
+	for itemID := 4101; itemID <= 4102; itemID++ {
+		market = append(market, calibWindowRows(itemID, base, 90, 110, allBuckets(100), nil)...)
+	}
+	w.SeedMarket(t, market)
+	w.SeedOffers(t, []harness.GEOffer{
+		{UUID: "two-devices", ItemID: 4101, ItemName: "TwoDevices", IsBuy: true, Price: 100, QtyFilled: 100, QtyTotal: 100, State: "BOUGHT", PostedAtMs: i64p(postedMS), CompletedAtMs: i64p(completedMS), ImportedAtMs: base * 1000},
+		{UUID: "regressing", ItemID: 4102, ItemName: "Regressing", IsBuy: true, Price: 100, QtyFilled: 100, QtyTotal: 100, State: "BOUGHT", PostedAtMs: i64p(postedMS), CompletedAtMs: i64p(completedMS), ImportedAtMs: base * 1000},
+	})
+	obs := func(eventID, uuid, device string, seq, at, qty int64, kind, state string) harness.GEOfferObservation {
+		return harness.GEOfferObservation{EventID: eventID, OfferUUID: uuid, DeviceID: device, OfferSeq: seq, ObservedAtMs: at, QtyFilled: qty, Kind: kind, State: state, ReceivedAtMs: base * 1000}
+	}
+	unresolved := obs("two-late", "two-devices", "device-a", 4, completedMS+10*60*1000, 100, "terminal", "BOUGHT")
+	unresolved.UnresolvedReason = "inconsistent_progress"
+	w.SeedOfferObservations(t, []harness.GEOfferObservation{
+		obs("two-post", "two-devices", "device-a", 0, postedMS, 0, "posted", "BUYING"),
+		obs("two-fill", "two-devices", "device-a", 1, postedMS+10*60*1000, 40, "fill_change", "BUYING"),
+		obs("two-snapshot", "two-devices", "device-a", 2, postedMS+15*60*1000+1, 40, "snapshot", "BUYING"),
+		obs("two-terminal", "two-devices", "device-a", 3, completedMS, 100, "terminal", "BOUGHT"),
+		unresolved,
+		// B's clock is minutes behind A's.
+		obs("two-b", "two-devices", "device-b", 0, postedMS+2*60*1000, 90, "snapshot", "BUYING"),
+		obs("reg-post", "regressing", "device-a", 0, postedMS, 0, "posted", "BUYING"),
+		obs("reg-fill", "regressing", "device-a", 1, postedMS+10*60*1000, 40, "fill_change", "BUYING"),
+		obs("reg-snapshot", "regressing", "device-a", 2, postedMS+15*60*1000+1, 40, "snapshot", "BUYING"),
+		obs("reg-step", "regressing", "device-a", 3, postedMS+5*60*1000, 100, "terminal", "BOUGHT"),
+	})
+
+	res := w.MustRun(t, "", 0, "calibrate-fill", "--buy-horizon", "0.25", "--sell-horizon", "0.25", "--json")
+	var out calibOutJSON
+	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+		t.Fatalf("decode calibration: %v\n%s", err, res.Stdout)
+	}
+	ev := out.Evidence
+	if ev.Unresolved != 1 || ev.Duplicate != 0 || ev.CrossDevice != 1 || ev.ClockRegression != 1 || ev.Unselected != 2 {
+		t.Fatalf("evidence exclusions = %+v, want unresolved=1 cross_device=1 clock_regression=1 unselected=2", ev)
+	}
+	if out.Buy.ExactN != 2 || out.Buy.BoundedN != 0 {
+		t.Fatalf("buy horizon exact=%d bounded=%d, want 2/0 from the trusted single-device series", out.Buy.ExactN, out.Buy.BoundedN)
+	}
+	if out.Buy.ExactZeroBias == nil || absF(*out.Buy.ExactZeroBias-0.1333) > 0.0001 {
+		t.Fatalf("exact zero-bias rate = %v, want 0.1333", out.Buy.ExactZeroBias)
+	}
+
+	again := w.MustRun(t, "", 0, "calibrate-fill", "--buy-horizon", "0.25", "--sell-horizon", "0.25", "--json")
+	if again.Stdout != res.Stdout {
+		t.Fatalf("calibration is not deterministic:\n%s\nvs\n%s", res.Stdout, again.Stdout)
+	}
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	defer db.Close()
+	var at int64
+	if err := db.QueryRow(`SELECT observed_at_ms FROM ge_offer_observations WHERE event_id = 'two-b'`).Scan(&at); err != nil || at != postedMS+2*60*1000 {
+		t.Fatalf("raw timestamp of two-b = %d, %v; want unchanged", at, err)
+	}
+	if text := w.MustRun(t, "", 0, "calibrate-fill", "--buy-horizon", "0.25", "--sell-horizon", "0.25"); !contains(text.Stdout, "evidence exclusions: unresolved=1 duplicate=0 cross_device=1 clock_regression=1 unselected=2") {
+		t.Fatalf("text report lacks exclusion counts:\n%s", text.Stdout)
 	}
 }

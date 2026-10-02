@@ -80,6 +80,9 @@ type ObservationRecord struct {
 type Observation struct {
 	ObservationRecord
 	ReceivedAtMs int64 `json:"received_at_ms"`
+	// DeviceID is the Linked device that observed it; nil for imported
+	// evidence. Only TimingObservations fills it.
+	DeviceID *string `json:"-"`
 }
 
 // RejectedEvent is a permanently invalid observation omitted from a partially

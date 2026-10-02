@@ -466,6 +466,15 @@ to issue #133. A third: two devices each adopting the same posted order make
 three UUIDs for one order, which one-to-one pairing cannot express, so which
 two are counted depends on arrival order and the order is counted twice
 (`TestPairingKnownLimitRepeatedAdoption`).
+Timing and calibration read evidence through `journal.Offers.TimingObservations`
+(`timing_evidence.go`, issue #125), never the raw ledger: trusted observations
+in `(offer_uuid, device_id, offer_seq)` order (imported null-device evidence
+first, in its own sequence order), cut into segments wherever an interval spans
+two Linked devices or one device's `observed_at_ms` goes backwards. Each Offer's
+longest segment is its series; unresolved samples and every observation of a
+duplicate Offer are dropped. All of it is counted in `TimingExclusions`, which
+`flip calibrate-fill` prints (`evidence_exclusions` in `--json`). Server receipt
+time is never substituted, and no stored timestamp is rewritten.
 Both upload routes charge one shared per-device and
 per-Account budget (`limits.go`); `GET /api/me` moved to a
 new `PolicyBrowserOrPlugin` -- exactly one of a Browser cookie or a bearer
