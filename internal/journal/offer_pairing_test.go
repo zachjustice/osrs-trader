@@ -415,6 +415,34 @@ func TestPairingArrivalSeesItsBatchAsStored(t *testing.T) {
 	}
 }
 
+// TestPairingKeepsTheEarliestTimestamps: an adoption stamps a terminal
+// Offer with its login time, later than the completion its posting device
+// saw, so the counted Offer keeps the earliest completed_at_ms and
+// posted_at_ms whichever UUID arrived first.
+func TestPairingKeepsTheEarliestTimestamps(t *testing.T) {
+	posted := slotted("p", "posted", "BOUGHT", 100, 4)
+	posted.PostedAtMs, posted.CompletedAtMs = i64(600), i64(700)
+	adopted := slotted("d", "adopted", "BOUGHT", 100, 4)
+	adopted.CompletedAtMs = i64(1000)
+	for _, postedFirst := range []bool{true, false} {
+		f := newMergeFixture(t)
+		if postedFirst {
+			f.merge(t, f.a, posted)
+			f.merge(t, f.b, adopted)
+		} else {
+			f.merge(t, f.b, adopted)
+			f.merge(t, f.a, posted)
+		}
+		all, err := f.u.Offers().AllOffers()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(all) != 1 || *all[0].CompletedAtMs != 700 || all[0].PostedAtMs == nil || *all[0].PostedAtMs != 600 {
+			t.Fatalf("posted first=%v: counted %+v, want one Offer completed at 700, posted at 600", postedFirst, all)
+		}
+	}
+}
+
 // TestPairingKnownLimitPosterEvidenceAfterAdoption pins late evidence
 // pairing cannot undo (offer_pairing.go, "Known limits"): the posting
 // device's later evidence -- its departure, or progress beyond the

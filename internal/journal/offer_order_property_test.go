@@ -134,7 +134,7 @@ func physicalHistory() []deliveryBatch {
 				withSpent(departedRecord("a-pc-2", "pc", 2, 800, "BOUGHT", false), 14500),
 			}},
 		{"B7", "b",
-			[]ParentRecord{buy("dc", "adopted", "BOUGHT", 100, 6, cosmic, spent(14500))},
+			[]ParentRecord{buy("dc", "adopted", "BOUGHT", 100, 6, cosmic, done(1000), spent(14500))},
 			[]ObservationRecord{withSpent(obsRecord("b-dc-0", "dc", 0, 1000, 100, "BOUGHT", "snapshot"), 14500)}},
 		{"A6", "a",
 			[]ParentRecord{buy("pe", "posted", "BUYING", 30, 7, law, posted(3400), spent(4350))},

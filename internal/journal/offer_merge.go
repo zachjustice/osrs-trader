@@ -19,7 +19,7 @@ import (
 //     re-uploaded as posted) still merges, and the stored origin wins.
 //   - cumulative fill and spend take their furthest value.
 //   - state moves open -> terminal at most once, and terminal is final.
-//   - posted_at_ms and completed_at_ms keep their first non-null value.
+//   - posted_at_ms and completed_at_ms keep their earliest non-null value.
 //
 // A Parent that is simply behind current state is accepted and changes
 // nothing -- in particular it never moves the Offer's device_id, which is the
@@ -257,17 +257,25 @@ func mergeParent(cur parentTarget, in ParentRecord) (merged OfferRecord, changed
 	if !curTerminal && inTerminal {
 		merged.State = in.State
 	}
-	if merged.PostedAtMs == nil {
-		merged.PostedAtMs = in.PostedAtMs
-	}
-	if merged.CompletedAtMs == nil {
-		merged.CompletedAtMs = in.CompletedAtMs
-	}
+	// The earliest stamp of each event wins, whichever device's Parent
+	// arrived first: an adopting login stamps a terminal Offer with its own
+	// later observation time, never earlier than the true event.
+	merged.PostedAtMs = earliestInt64Ptr(merged.PostedAtMs, in.PostedAtMs)
+	merged.CompletedAtMs = earliestInt64Ptr(merged.CompletedAtMs, in.CompletedAtMs)
 	changed = merged.QtyFilled != cur.QtyFilled || merged.State != cur.State ||
 		!equalInt64Ptr(merged.Spent, cur.Spent) || !equalInt64Ptr(merged.Slot, cur.Slot) ||
 		!equalInt64Ptr(merged.PostedAtMs, cur.PostedAtMs) ||
 		!equalInt64Ptr(merged.CompletedAtMs, cur.CompletedAtMs)
 	return merged, changed, ""
+}
+
+// earliestInt64Ptr is the earlier of two optional stamps, either when the
+// other is absent.
+func earliestInt64Ptr(a, b *int64) *int64 {
+	if a == nil || (b != nil && *b < *a) {
+		return b
+	}
+	return a
 }
 
 func equalInt64Ptr(a, b *int64) bool {
