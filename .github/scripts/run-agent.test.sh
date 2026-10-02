@@ -117,6 +117,21 @@ CODEX_SAYS="$LIMIT_LINE" CODEX_STATUS=1 CLAUDE_SAYS="Claude AI usage limit reach
 check "exit status is EX_TEMPFAIL, not a failure" "$STATUS" 75
 check "both engines ran" "$CALLS_SEEN" "codex claude"
 check_match "the limit text is kept for reset parsing" "$LIMIT_TEXT" "usage limit reached"
+check_match "the combined file carries codex's text under its header" "$LIMIT_TEXT" "== codex ==.*2031-01-01"
+check_match "the combined file carries claude's text under its header" "$LIMIT_TEXT" "== claude ==.*1790000000"
+check_match "codex's own file keeps codex's text" "$(cat "$RUNNER_TEMP/agent-limit-codex.txt")" "2031-01-01"
+check_match "claude's own file keeps claude's text" "$(cat "$RUNNER_TEMP/agent-limit-claude.txt")" "1790000000"
+
+# A stale file from a previous run must not be carried into this one.
+STALE_TEMP="$WORK/tmp-stale"
+mkdir -p "$STALE_TEMP"
+echo stale > "$STALE_TEMP/agent-limit-claude.txt"
+echo stale > "$STALE_TEMP/agent-limit.txt"
+printf 'do\n' > "$STALE_TEMP/prompt.md"
+RUNNER_TEMP="$STALE_TEMP" CODEX_SAYS="all good" CODEX_STATUS=0 \
+  "$RUN_AGENT" fix gpt-5.6-terra high "$STALE_TEMP/prompt.md" "$STALE_TEMP/out.txt" codex >/dev/null 2>&1
+CASE_NAME="stale limit files"
+check "stale per-engine file removed" "$(ls "$STALE_TEMP" | grep -c '^agent-limit' || true)" "0"
 
 # The implement phase runs claude first, so the swap has to work in the other
 # direction too -- and land on the codex model of the same tier.

@@ -23,8 +23,8 @@
 #      BEFORE the status. `claude -p` can print its limit message and still exit
 #      0, and both CLIs exit non-zero for a dozen reasons that deserve a human.
 #   2. When BOTH engines report a limit, this exits EX_TEMPFAIL (75) - a status
-#      distinct from every real failure - and writes the matching output to
-#      agent-limit.txt. That is what lets ticket-afk.sh wait in process instead
+#      distinct from every real failure - and writes each engine's output to
+#      agent-limit-<engine>.txt (and both to agent-limit.txt). That is what lets ticket-afk.sh wait in process instead
 #      of handing a ticket back over a transient quota.
 #
 # usage:
@@ -83,8 +83,12 @@ SCHEMA_FILE="$SCRIPT_DIR/review-findings.schema.json"
 RUNNER_TEMP="${RUNNER_TEMP:-/tmp}"
 mkdir -p "$RUNNER_TEMP"
 PROVIDER_FILE="$RUNNER_TEMP/agent-provider.txt"
+# One file per engine, so a second engine's limit never overwrites the first's
+# (each prints its own reset time, and the caller waits on the earliest).
+# LIMIT_FILE is the combined view for the tail wait_for_limit prints.
 LIMIT_FILE="$RUNNER_TEMP/agent-limit.txt"
-rm -f "$LIMIT_FILE"
+limit_file_for() { echo "$RUNNER_TEMP/agent-limit-$1.txt"; }
+rm -f "$LIMIT_FILE" "$(limit_file_for codex)" "$(limit_file_for claude)"
 
 # ---------------------------------------------------------------------------
 # Tiers
@@ -254,7 +258,6 @@ run_one() {
   local status
 
   RUN_ONE_LIMIT=0
-  rm -f "$LIMIT_FILE"
   : > "$log"
   if [[ "$engine" == "codex" ]]; then
     run_codex "$model" "$log"
@@ -296,7 +299,7 @@ run_one() {
   # Invariant 1: past this point the run did not deliver, and the output -- not
   # the exit status -- decides whether that was a usage limit.
   if is_usage_limit "$log" "$LIMIT_TAIL_LINES"; then
-    tail -n "$LIMIT_TAIL_LINES" "$log" > "$LIMIT_FILE"
+    tail -n "$LIMIT_TAIL_LINES" "$log" > "$(limit_file_for "$engine")"
     RUN_ONE_LIMIT=1
     return 1
   fi
@@ -323,6 +326,7 @@ fi
 # quota, which is precisely what invariant 2 forbids. Report the limit and let
 # the caller wait for the window to reset.
 if ! command -v "$SECOND_ENGINE" >/dev/null 2>&1; then
+  cp "$(limit_file_for "$ENGINE")" "$LIMIT_FILE"
   echo "run-agent.sh: $ENGINE reported a usage limit for $FIRST_MODEL and" \
        "$SECOND_ENGINE is not installed; reporting a limit to wait on." >&2
   exit "$EXIT_USAGE_LIMIT"
@@ -337,5 +341,11 @@ if [[ $RUN_ONE_LIMIT -eq 0 ]]; then
   exit "$second_status"
 fi
 
+{
+  echo "== $ENGINE =="
+  cat "$(limit_file_for "$ENGINE")"
+  echo "== $SECOND_ENGINE =="
+  cat "$(limit_file_for "$SECOND_ENGINE")"
+} > "$LIMIT_FILE"
 echo "run-agent.sh: both engines reported a usage limit for the $TIER tier." >&2
 exit "$EXIT_USAGE_LIMIT"

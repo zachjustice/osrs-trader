@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import {
@@ -177,4 +181,73 @@ test("parseResetDelaySeconds: an unresolvable zone name falls back to null, not 
     parseResetDelaySeconds("resets 9:30pm (Nowhere/Imaginary)", { now }),
     null,
   );
+});
+
+// Codex's month-name form, observed on #123: "try again at Oct 3rd, 2026 9:22 PM".
+test("parseResetDelaySeconds: codex's month-name date resolves in the named zone", () => {
+  // 2026-10-03T21:22 EDT is 2026-10-04T01:22Z; 5 minutes before that.
+  const now = Date.parse("2026-10-04T01:17:00Z");
+  assert.equal(
+    parseResetDelaySeconds("try again at Oct 3rd, 2026 9:22 PM (America/New_York)", { now }),
+    300,
+  );
+});
+
+test("parseResetDelaySeconds: the month-name date with no zone uses the operator's own", (t) => {
+  const originalTz = process.env.TZ;
+  process.env.TZ = "America/Los_Angeles";
+  t.after(() => {
+    if (originalTz === undefined) delete process.env.TZ;
+    else process.env.TZ = originalTz;
+  });
+  // 21:22 PDT on Oct 3rd is 2026-10-04T04:22Z.
+  const now = Date.parse("2026-10-04T04:12:00Z");
+  assert.equal(parseResetDelaySeconds("try again at Oct 3rd, 2026 9:22 PM", { now }), 600);
+});
+
+test("parseResetDelaySeconds: month-name ordinals, optional comma, 12 AM and 12 PM", () => {
+  const zone = " (UTC)";
+  const at = (text, iso) =>
+    parseResetDelaySeconds(text + zone, { now: Date.parse(iso) - 120_000 });
+  assert.equal(at("at Nov 1st, 2026 3:00 PM", "2026-11-01T15:00:00Z"), 120);
+  assert.equal(at("at Nov 2nd, 2026 3:00 PM", "2026-11-02T15:00:00Z"), 120);
+  assert.equal(at("at Nov 4th 2026 3:00 PM", "2026-11-04T15:00:00Z"), 120);
+  assert.equal(at("at November 4, 2026 12:00 AM", "2026-11-04T00:00:00Z"), 120);
+  assert.equal(at("at Nov 4th, 2026 12:30 PM", "2026-11-04T12:30:00Z"), 120);
+});
+
+test("parseResetDelaySeconds: a far-future month-name date clamps", () => {
+  assert.equal(
+    parseResetDelaySeconds("try again at Oct 3rd, 2026 9:22 PM (UTC)", { now: NOW }),
+    MAX_WAIT_SECONDS,
+  );
+});
+
+test("parseResetDelaySeconds: an unparseable month-name date is null, not a throw", () => {
+  assert.equal(parseResetDelaySeconds("at Oct 3rd, 2026 9:22 PM (Nowhere/Imaginary)", { now: NOW }), null);
+  assert.equal(parseResetDelaySeconds("at Feb 31st, 2026 9:22 PM (UTC)", { now: NOW }), null);
+});
+
+// The CLI takes several files and prints the earliest known reset.
+function cliDelay(...texts) {
+  const dir = mkdtempSync(join(tmpdir(), "plr-"));
+  const files = texts.map((text, i) => {
+    const file = join(dir, `f${i}.txt`);
+    writeFileSync(file, text);
+    return file;
+  });
+  return execFileSync(
+    process.execPath,
+    [new URL("./parse-limit-reset.mjs", import.meta.url).pathname, "delay", ...files],
+    { encoding: "utf8" },
+  ).trim();
+}
+
+test("CLI delay: several files print the minimum of the parseable ones", () => {
+  assert.equal(cliDelay("try again in 90 minutes", "try again in 30 minutes"), "1800");
+});
+
+test("CLI delay: an unparseable file is ignored, all unparseable prints nothing", () => {
+  assert.equal(cliDelay("try again in 30 minutes", "no time here"), "1800");
+  assert.equal(cliDelay("nothing", "nothing either"), "");
 });
