@@ -39,9 +39,10 @@ type deliveryBatch struct {
 // the Plugin and B, logging in, finds it complete in slot 6 and adopts it as
 // "dc". A's own departure proves pc left before that login, so the two are
 // different orders whichever batch arrives first. pc's posted and departed
-// Observations share one batch deliberately: a departure in a later batch
-// than the adoption is offer_pairing.go's known limit, pinned separately by
-// TestPairingKnownLimitPosterDepartureAfterAdoption. Likewise every adoption
+// Observations share one batch deliberately, as do pe's posted and progress
+// Observations below: the posting device's evidence in a later batch than
+// the adoption is offer_pairing.go's first known limit, pinned separately by
+// TestPairingKnownLimitPosterEvidenceAfterAdoption. Likewise every adoption
 // is established with a progress Observation in its own batch: one
 // established by a Parent alone is the other known limit (issue #133).
 //

@@ -63,17 +63,22 @@ import (
 // order is irrelevant only while the evidence each rule needs is present when
 // it is applied. Two orders break that.
 //
-// First, a posting device's departure that arrives in a LATER
+// First, the posting device's later evidence -- progress beyond the
+// adoption's first progress, or its own departure -- that arrives in a LATER
 // batch than its `posted` Observation, after an adoption has already paired
-// with that Offer, cannot dissolve the pairing: if the adoption was in fact a
-// second, identical order, it stays a duplicate, adds nothing to Flip totals,
-// and its slot reports no occupant, whereas the departure delivered first
-// keeps the two apart. A crash-and-return queue makes that order possible.
-// Dissolving a pairing would mean re-homing Decisions and overrides already
-// attached to either UUID, so the pairing stays permanent and this order is
-// accepted; TestPairingKnownLimitPosterDepartureAfterAdoption pins it, and
-// the order-independence property test keeps each posting device's posted
-// and departed Observations of a pairing candidate in one batch.
+// with that Offer, cannot dissolve the pairing. That device's session ended
+// before the adopting login, so such evidence proves the adoption was a
+// second, identical order; delivered first, it keeps the two apart, but
+// delivered late the adoption stays a duplicate, adds nothing to Flip totals,
+// and (once the posted Offer departs) its slot reports no occupant. A
+// crash-and-return queue makes that order possible. Comparing the posted
+// side's first progress instead would pair such orders in every delivery
+// order, which is wrong rather than merely order-dependent. Dissolving a
+// pairing would mean re-homing Decisions and overrides already attached to
+// either UUID, so the pairing stays permanent and this order is accepted;
+// TestPairingKnownLimitPosterEvidenceAfterAdoption pins it, and the
+// order-independence property test keeps a posting device's evidence for a
+// pairing candidate in one batch.
 //
 // Second, an adopted Offer established by a Parent alone records no first
 // progress: firstObservedProgress falls back to its current row, which a

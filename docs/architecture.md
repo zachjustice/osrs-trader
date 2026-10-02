@@ -440,14 +440,16 @@ permanently -- the earlier Offer stays counted, the new one gets
 result does not depend on which device's upload arrived first. Several
 candidates mark the new Offer `ambiguous` and its Observations unresolved.
 Every derived read filters to `pairing = 'none'`. One delivery order is a
-known limit: when the posting device's departure arrives in a later batch
-than its `posted` Observation, with an adoption between them (a
-crash-and-return queue), the adoption pairs on the evidence then present and
-the late departure cannot dissolve that permanent pairing. If the adoption
-was really a second, identical order, it stays a duplicate: it adds nothing
-to Flip totals and its slot reports no occupant. Un-pairing would have to
-move Decisions and overrides between the two UUIDs, so pairing stays
-permanent; `TestPairingKnownLimitPosterDepartureAfterAdoption` pins this.
+known limit: when the posting device's later evidence -- progress beyond the
+adoption's first progress, or its departure -- arrives in a later batch than
+its `posted` Observation, with an adoption between them (a crash-and-return
+queue), the adoption pairs on the evidence then present and the late
+evidence cannot dissolve that permanent pairing. The adoption was really a
+second, identical order, yet it stays a duplicate: it adds nothing to Flip
+totals and, once the posted Offer departs, its slot reports no occupant.
+Un-pairing would have to move Decisions and overrides between the two
+UUIDs, so pairing stays permanent;
+`TestPairingKnownLimitPosterEvidenceAfterAdoption` pins this.
 A second known limit: an adoption established by a Parent alone records no
 first progress, so once a later Parent advances it, a posted Offer arriving
 afterwards is compared with the advanced progress and can pair where an

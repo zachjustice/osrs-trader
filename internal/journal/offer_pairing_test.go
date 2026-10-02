@@ -356,56 +356,98 @@ func TestPairingExcludesAPostedOfferItsPosterSawDepart(t *testing.T) {
 	})
 }
 
-// TestPairingKnownLimitPosterDepartureAfterAdoption pins the one delivery
-// order pairing cannot undo (offer_pairing.go, "Known limit"): the posting
-// device's departure arrives in a later batch than its posted Observation,
-// and an adoption lands in between. The adoption pairs on the evidence the
-// server has, and the late departure cannot dissolve that permanent pairing,
-// so the adopted order stays a duplicate and its slot reports no occupant.
-// Delivered before the adoption, the same departure keeps the two apart.
-func TestPairingKnownLimitPosterDepartureAfterAdoption(t *testing.T) {
-	posted := func(f *mergeFixture) {
-		f.batch(t, f.a, []ParentRecord{slotted("p", "posted", "BUYING", 0, 4)},
-			obsRecord("a-0", "p", 0, 100, 0, "BUYING", "posted"))
-	}
-	departed := func(f *mergeFixture) {
-		f.batch(t, f.a, []ParentRecord{slotted("p", "posted", "BOUGHT", 100, 4)},
-			obsRecord("a-1", "p", 1, 150, 100, "BOUGHT", "terminal"),
-			departedRecord("a-2", "p", 2, 200, "BOUGHT", false))
-	}
-	adopted := func(f *mergeFixture) { f.merge(t, f.b, slotted("d", "adopted", "BOUGHT", 100, 4)) }
+// TestPairingKnownLimitPosterEvidenceAfterAdoption pins the first delivery
+// order pairing cannot undo (offer_pairing.go, "Known limits"): the posting
+// device's later evidence -- its departure, or progress beyond the
+// adoption's first progress -- arrives in a later batch than its posted
+// Observation, and an adoption lands in between. The adoption pairs on the
+// evidence the server has, and the late evidence cannot dissolve that
+// permanent pairing. Delivered before the adoption, the same evidence keeps
+// the two apart.
+func TestPairingKnownLimitPosterEvidenceAfterAdoption(t *testing.T) {
+	t.Run("departure", func(t *testing.T) {
+		posted := func(f *mergeFixture) {
+			f.batch(t, f.a, []ParentRecord{slotted("p", "posted", "BUYING", 0, 4)},
+				obsRecord("a-0", "p", 0, 100, 0, "BUYING", "posted"))
+		}
+		departed := func(f *mergeFixture) {
+			f.batch(t, f.a, []ParentRecord{slotted("p", "posted", "BOUGHT", 100, 4)},
+				obsRecord("a-1", "p", 1, 150, 100, "BOUGHT", "terminal"),
+				departedRecord("a-2", "p", 2, 200, "BOUGHT", false))
+		}
+		adopted := func(f *mergeFixture) { f.merge(t, f.b, slotted("d", "adopted", "BOUGHT", 100, 4)) }
 
-	t.Run("departure before the adoption", func(t *testing.T) {
-		f := newMergeFixture(t)
-		posted(f)
-		departed(f)
-		adopted(f)
-		if p, _ := f.pairingOf(t, "d"); p != "none" {
-			t.Fatalf("adopted pairing = %s, want none", p)
-		}
-		if got := occupantsOf(t, f, 4); !reflect.DeepEqual(got, []string{"d"}) {
-			t.Fatalf("slot 4 = %v, want the adopted Offer", got)
-		}
+		t.Run("before the adoption", func(t *testing.T) {
+			f := newMergeFixture(t)
+			posted(f)
+			departed(f)
+			adopted(f)
+			if p, _ := f.pairingOf(t, "d"); p != "none" {
+				t.Fatalf("adopted pairing = %s, want none", p)
+			}
+			if got := occupantsOf(t, f, 4); !reflect.DeepEqual(got, []string{"d"}) {
+				t.Fatalf("slot 4 = %v, want the adopted Offer", got)
+			}
+		})
+		t.Run("after the adoption", func(t *testing.T) {
+			f := newMergeFixture(t)
+			posted(f)
+			adopted(f)
+			departed(f)
+			if p, dup := f.pairingOf(t, "d"); p != "paired" || dup != "p" {
+				t.Fatalf("adopted pairing = %s/%q, want the permanent pairing with p", p, dup)
+			}
+			if got := countedUUIDs(t, f); !reflect.DeepEqual(got, []string{"p"}) {
+				t.Fatalf("counted = %v, want only p", got)
+			}
+			if got := occupantsOf(t, f, 4); len(got) != 0 {
+				t.Fatalf("slot 4 = %v, want no occupant", got)
+			}
+		})
 	})
-	t.Run("departure after the adoption", func(t *testing.T) {
-		f := newMergeFixture(t)
-		posted(f)
-		adopted(f)
-		departed(f)
-		if p, dup := f.pairingOf(t, "d"); p != "paired" || dup != "p" {
-			t.Fatalf("adopted pairing = %s/%q, want the permanent pairing with p", p, dup)
+	t.Run("progress", func(t *testing.T) {
+		posted := func(f *mergeFixture) {
+			f.batch(t, f.a, []ParentRecord{slotted("p", "posted", "BUYING", 0, 1)},
+				obsRecord("a-0", "p", 0, 100, 0, "BUYING", "posted"))
 		}
-		if got := countedUUIDs(t, f); !reflect.DeepEqual(got, []string{"p"}) {
-			t.Fatalf("counted = %v, want only p", got)
+		advanced := func(f *mergeFixture) {
+			f.batch(t, f.a, []ParentRecord{slotted("p", "posted", "BUYING", 30, 1)},
+				obsRecord("a-1", "p", 1, 200, 30, "BUYING", "fill_change"))
 		}
-		if got := occupantsOf(t, f, 4); len(got) != 0 {
-			t.Fatalf("slot 4 = %v, want no occupant", got)
+		adopted := func(f *mergeFixture) {
+			f.batch(t, f.b, []ParentRecord{slotted("d", "adopted", "BUYING", 20, 1)},
+				obsRecord("b-0", "d", 0, 300, 20, "BUYING", "snapshot"))
 		}
+
+		t.Run("before the adoption", func(t *testing.T) {
+			f := newMergeFixture(t)
+			posted(f)
+			advanced(f)
+			adopted(f)
+			if p, _ := f.pairingOf(t, "d"); p != "none" {
+				t.Fatalf("adopted pairing = %s, want none", p)
+			}
+			if got := occupantsOf(t, f, 1); !reflect.DeepEqual(got, []string{"d", "p"}) {
+				t.Fatalf("slot 1 = %v, want both Offers", got)
+			}
+		})
+		t.Run("after the adoption", func(t *testing.T) {
+			f := newMergeFixture(t)
+			posted(f)
+			adopted(f)
+			advanced(f)
+			if p, dup := f.pairingOf(t, "d"); p != "paired" || dup != "p" {
+				t.Fatalf("adopted pairing = %s/%q, want the permanent pairing with p", p, dup)
+			}
+			if got := occupantsOf(t, f, 1); !reflect.DeepEqual(got, []string{"p"}) {
+				t.Fatalf("slot 1 = %v, want only p", got)
+			}
+		})
 	})
 }
 
 // TestPairingKnownLimitAdoptedFirstProgressWithoutObservation pins the
-// second order pairing cannot keep (offer_pairing.go, "Known limit"): an
+// second order pairing cannot keep (offer_pairing.go, "Known limits"): an
 // adoption established by a Parent alone records no first progress, so once
 // a later Parent advances its row, a posted Offer arriving afterwards is
 // compared with that advanced progress and pairs, though one arriving
