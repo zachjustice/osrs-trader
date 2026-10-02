@@ -59,26 +59,34 @@ import (
 // that the duplicate's own row accepts but the counted Offer contradicts is
 // unresolved inconsistent_progress and changes neither.
 //
-// Known limits: because pairing is decided once and never moves, delivery
-// order is irrelevant only while the evidence each rule needs is present when
-// it is applied. Two orders break that.
+// Known limits: pairing is decided once, from the evidence present when the
+// new Offer is established, and never moves. Delivery order is therefore
+// irrelevant only while every piece of evidence that bears on that decision
+// has arrived by then. Two kinds of order break that.
 //
-// First, the posting device's later evidence -- progress beyond the
-// adoption's first progress, or its own departure -- that arrives in a LATER
-// batch than its `posted` Observation, after an adoption has already paired
-// with that Offer, cannot dissolve the pairing. That device's session ended
-// before the adopting login, so such evidence proves the adoption was a
-// second, identical order; delivered first, it keeps the two apart, but
-// delivered late the adoption stays a duplicate, adds nothing to Flip totals,
-// and (once the posted Offer departs) its slot reports no occupant. A
-// crash-and-return queue makes that order possible. Comparing the posted
-// side's first progress instead would pair such orders in every delivery
-// order, which is wrong rather than merely order-dependent. Dissolving a
-// pairing would mean re-homing Decisions and overrides already attached to
-// either UUID, so the pairing stays permanent and this order is accepted;
-// TestPairingKnownLimitPosterEvidenceAfterAdoption pins it, and the
+// First, late evidence: anything that would have changed the decision but
+// arrives after it cannot dissolve or re-mark the pairing. Its known forms
+// are the posting device's later evidence -- progress beyond the adoption's
+// first progress, or its own departure -- in a later batch than its `posted`
+// Observation (that device's session ended before the adopting login, so
+// such evidence proves the adoption a second, identical order), and a
+// further candidate arriving after the adoption already paired with the
+// first, which would otherwise have made it ambiguous. The second form
+// needs the first candidate's poster departure to be late too: a posting
+// device can only post that further candidate into the slot after the
+// first has left it, which it reports on its return. Delivered first, such
+// evidence keeps the Offers apart (or ambiguous); delivered late, the
+// adoption stays a duplicate of the Offer it paired with, adds nothing to
+// Flip totals, and lends that Offer its progress. A crash-and-return queue
+// makes these orders possible. Comparing the posted side's first progress
+// instead would pair different orders in every delivery order, which is
+// wrong rather than merely order-dependent. Dissolving a pairing would mean
+// re-homing Decisions and overrides already attached to either UUID, so the
+// pairing stays permanent and these orders are accepted;
+// TestPairingKnownLimitPosterEvidenceAfterAdoption and
+// TestPairingKnownLimitLateCandidateAfterAdoption pin them, and the
 // order-independence property test keeps a posting device's evidence for a
-// pairing candidate in one batch.
+// pairing candidate in one batch and builds no ambiguous candidate set.
 //
 // Second, an adopted Offer established by a Parent alone records no first
 // progress: firstObservedProgress falls back to its current row, which a

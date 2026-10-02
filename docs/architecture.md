@@ -439,17 +439,18 @@ permanently -- the earlier Offer stays counted, the new one gets
 `duplicate_of`, and its later evidence also advances the counted Offer, so the
 result does not depend on which device's upload arrived first. Several
 candidates mark the new Offer `ambiguous` and its Observations unresolved.
-Every derived read filters to `pairing = 'none'`. One delivery order is a
-known limit: when the posting device's later evidence -- progress beyond the
-adoption's first progress, or its departure -- arrives in a later batch than
-its `posted` Observation, with an adoption between them (a crash-and-return
-queue), the adoption pairs on the evidence then present and the late
-evidence cannot dissolve that permanent pairing. The adoption was really a
-second, identical order, yet it stays a duplicate: it adds nothing to Flip
-totals and, once the posted Offer departs, its slot reports no occupant.
-Un-pairing would have to move Decisions and overrides between the two
-UUIDs, so pairing stays permanent;
-`TestPairingKnownLimitPosterEvidenceAfterAdoption` pins this.
+Every derived read filters to `pairing = 'none'`. Pairing is decided once
+from the evidence then present, so late evidence is a known limit: when
+evidence that would have changed the decision arrives after it -- the posting
+device's later progress or departure in a later batch than its `posted`
+Observation, or a further candidate that would have made the adoption
+ambiguous -- the adoption stays a duplicate of the Offer it paired with (a
+crash-and-return queue makes this possible). It then adds nothing to Flip
+totals and lends that Offer its progress, where delivering that evidence
+first would have kept them apart or ambiguous. Un-pairing would have to move
+Decisions and overrides between the two UUIDs, so pairing stays permanent;
+`TestPairingKnownLimitPosterEvidenceAfterAdoption` and
+`TestPairingKnownLimitLateCandidateAfterAdoption` pin this.
 A second known limit: an adoption established by a Parent alone records no
 first progress, so once a later Parent advances it, a posted Offer arriving
 afterwards is compared with the advanced progress and can pair where an

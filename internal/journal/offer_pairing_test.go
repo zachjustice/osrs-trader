@@ -356,8 +356,8 @@ func TestPairingExcludesAPostedOfferItsPosterSawDepart(t *testing.T) {
 	})
 }
 
-// TestPairingKnownLimitPosterEvidenceAfterAdoption pins the first delivery
-// order pairing cannot undo (offer_pairing.go, "Known limits"): the posting
+// TestPairingKnownLimitPosterEvidenceAfterAdoption pins late evidence
+// pairing cannot undo (offer_pairing.go, "Known limits"): the posting
 // device's later evidence -- its departure, or progress beyond the
 // adoption's first progress -- arrives in a later batch than its posted
 // Observation, and an adoption lands in between. The adoption pairs on the
@@ -446,8 +446,51 @@ func TestPairingKnownLimitPosterEvidenceAfterAdoption(t *testing.T) {
 	})
 }
 
+// TestPairingKnownLimitLateCandidateAfterAdoption pins the other form of
+// late evidence (offer_pairing.go, "Known limits"): a second posted
+// candidate arriving after an adoption has already paired with the first
+// cannot make that decision ambiguous. A posted p1 and later p2 into the
+// same slot; only another device saw p1 leave, so p1 stays a candidate.
+func TestPairingKnownLimitLateCandidateAfterAdoption(t *testing.T) {
+	first := func(f *mergeFixture) {
+		f.batch(t, f.a, []ParentRecord{slotted("p1", "posted", "BUYING", 0, 0)},
+			obsRecord("a-0", "p1", 0, 100, 0, "BUYING", "posted"))
+		f.batch(t, f.b, nil, departedRecord("b-0", "p1", 0, 200, "BUYING", true))
+	}
+	second := func(f *mergeFixture) {
+		f.batch(t, f.a, []ParentRecord{slotted("p2", "posted", "BUYING", 0, 0)},
+			obsRecord("a-1", "p2", 0, 300, 0, "BUYING", "posted"))
+	}
+	adopted := func(f *mergeFixture) {
+		f.batch(t, f.b, []ParentRecord{slotted("d", "adopted", "BUYING", 10, 0)},
+			obsRecord("b-1", "d", 0, 400, 10, "BUYING", "snapshot"))
+	}
+
+	t.Run("both candidates before the adoption", func(t *testing.T) {
+		f := newMergeFixture(t)
+		first(f)
+		second(f)
+		adopted(f)
+		if p, _ := f.pairingOf(t, "d"); p != PairingAmbiguous {
+			t.Fatalf("adopted pairing = %s, want ambiguous", p)
+		}
+	})
+	t.Run("second candidate after the adoption", func(t *testing.T) {
+		f := newMergeFixture(t)
+		first(f)
+		adopted(f)
+		second(f)
+		if p, dup := f.pairingOf(t, "d"); p != PairingPaired || dup != "p1" {
+			t.Fatalf("adopted pairing = %s/%q, want the permanent pairing with p1", p, dup)
+		}
+		if p, _ := f.pairingOf(t, "p2"); p != PairingNone {
+			t.Fatalf("p2 pairing = %s, want none", p)
+		}
+	})
+}
+
 // TestPairingKnownLimitAdoptedFirstProgressWithoutObservation pins the
-// second order pairing cannot keep (offer_pairing.go, "Known limits"): an
+// second known limit (offer_pairing.go, "Known limits"): an
 // adoption established by a Parent alone records no first progress, so once
 // a later Parent advances its row, a posted Offer arriving afterwards is
 // compared with that advanced progress and pairs, though one arriving

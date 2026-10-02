@@ -42,7 +42,9 @@ type deliveryBatch struct {
 // Observations share one batch deliberately, as do pe's posted and progress
 // Observations below: the posting device's evidence in a later batch than
 // the adoption is offer_pairing.go's first known limit, pinned separately by
-// TestPairingKnownLimitPosterEvidenceAfterAdoption. Likewise every adoption
+// TestPairingKnownLimitPosterEvidenceAfterAdoption. For the same reason no
+// ambiguous candidate set is built here; see
+// TestPairingKnownLimitLateCandidateAfterAdoption. Likewise every adoption
 // is established with a progress Observation in its own batch: one
 // established by a Parent alone is the other known limit (issue #133).
 //
