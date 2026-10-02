@@ -38,7 +38,16 @@ type deliveryBatch struct {
 // collected, all in one batch; an identical order is later placed outside
 // the Plugin and B, logging in, finds it complete in slot 6 and adopts it as
 // "dc". A's own departure proves pc left before that login, so the two are
-// different orders whichever batch arrives first.
+// different orders whichever batch arrives first. pc's posted and departed
+// Observations share one batch deliberately: a departure in a later batch
+// than the adoption is offer_pairing.go's known limit, pinned separately by
+// TestPairingKnownLimitPosterDepartureAfterAdoption.
+//
+// Last, B finds a law rune buy in slot 7 at 20 and uploads it as "de" only
+// once it has reached 60, with both Observations in that batch, while A
+// reports its own identical buy "pe" at 30. A saw pe further along than B
+// first saw de, so they are different orders: the adopted batch's own first
+// Observation, not its later Parent, decides that whichever arrives first.
 //
 // The batches add a lost-response retry (A2r), a stale Parent with a retried
 // event (B5), an identity contradiction (A4's second Parent for pa, which
@@ -59,6 +68,7 @@ func physicalHistory() []deliveryBatch {
 	spent := func(gp int64) func(*ParentRecord) { return func(p *ParentRecord) { p.Spent = i64(gp) } }
 	sell := func(p *ParentRecord) { p.IsBuy, p.Price, p.QtyTotal = false, 160, 200 }
 	cosmic := func(p *ParentRecord) { p.ItemID, p.ItemName = 564, "Cosmic rune" }
+	law := func(p *ParentRecord) { p.ItemID, p.ItemName = 563, "Law rune" }
 	withSpent := func(o ObservationRecord, gp int64) ObservationRecord { o.Spent = i64(gp); return o }
 
 	a2 := deliveryBatch{"A2", "a",
@@ -120,6 +130,18 @@ func physicalHistory() []deliveryBatch {
 		{"B7", "b",
 			[]ParentRecord{buy("dc", "adopted", "BOUGHT", 100, 6, cosmic, spent(14500))},
 			[]ObservationRecord{withSpent(obsRecord("b-dc-0", "dc", 0, 1000, 100, "BOUGHT", "snapshot"), 14500)}},
+		{"A6", "a",
+			[]ParentRecord{buy("pe", "posted", "BUYING", 30, 7, law, posted(3400), spent(4350))},
+			[]ObservationRecord{
+				obsRecord("a-pe-0", "pe", 0, 3400, 0, "BUYING", "posted"),
+				withSpent(obsRecord("a-pe-1", "pe", 1, 3500, 30, "BUYING", "fill_change"), 4350),
+			}},
+		{"B8", "b",
+			[]ParentRecord{buy("de", "adopted", "BUYING", 60, 7, law, spent(8700))},
+			[]ObservationRecord{
+				withSpent(obsRecord("b-de-0", "de", 0, 3600, 20, "BUYING", "snapshot"), 2900),
+				withSpent(obsRecord("b-de-1", "de", 1, 3700, 60, "BUYING", "fill_change"), 8700),
+			}},
 		{"B6", "b",
 			[]ParentRecord{buy("ob", "posted", "BUYING", 20, 5, posted(3200), spent(2900))},
 			[]ObservationRecord{
@@ -130,7 +152,7 @@ func physicalHistory() []deliveryBatch {
 }
 
 // physicalOrder names the order each UUID records: pa and db are one.
-var physicalOrder = map[string]string{"cr": "cr", "pa": "X", "db": "X", "sb": "sb", "ob": "ob", "pc": "pc", "dc": "dc"}
+var physicalOrder = map[string]string{"cr": "cr", "pa": "X", "db": "X", "sb": "sb", "ob": "ob", "pc": "pc", "dc": "dc", "pe": "pe", "de": "de"}
 
 // orderOutcome is everything a delivery order must not change.
 type orderOutcome struct {
@@ -258,8 +280,13 @@ func TestOfferEvidenceIsOrderIndependentAcrossDevices(t *testing.T) {
 			t.Fatalf("%s = %+v (counted %v), want its own counted order", uuid, o, ok)
 		}
 	}
-	if !reflect.DeepEqual(want.Occupancy, [][]string{{}, {}, {}, {}, {}, {"ob"}, {"dc"}, {}}) {
-		t.Fatalf("occupancy = %v, want the open buy and the uncollected adoption", want.Occupancy)
+	for _, uuid := range []string{"pe", "de"} {
+		if o, ok := want.Offers[uuid]; !ok || o.State != "BUYING" {
+			t.Fatalf("%s = %+v (counted %v), want its own counted order", uuid, o, ok)
+		}
+	}
+	if !reflect.DeepEqual(want.Occupancy, [][]string{{}, {}, {}, {}, {}, {"ob"}, {"dc"}, {"de", "pe"}}) {
+		t.Fatalf("occupancy = %v, want the open buys and the uncollected adoption", want.Occupancy)
 	}
 	// The cancelled sell of 150 consumes cr's 100 and 50 of the pair's 100,
 	// which counts once: the other 50 stay unmatched, as do both cosmic

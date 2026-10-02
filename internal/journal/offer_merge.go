@@ -78,7 +78,7 @@ func (s *Offers) MergeParents(ctx context.Context, writer ParentWriter, parents 
 			return err
 		}
 		for idx, in := range parents {
-			reason, err := s.mergeParentConn(ctx, conn, writer, in, false, nowMs)
+			reason, err := s.mergeParentConn(ctx, conn, writer, in, establishingEvidence{}, nowMs)
 			if err != nil {
 				return err
 			}
@@ -123,10 +123,9 @@ func (s *Offers) recheckWriter(ctx context.Context, conn *sql.Conn, writer Paren
 // mergeParentConn merges one Parent inside conn's transaction: it
 // establishes the Offer (and decides its pairing), advances it (and, for a
 // paired duplicate, its counted Offer), or (returning a non-empty reason)
-// leaves it untouched because the Parent contradicts it. posterDeparted is
-// whether the request carrying in also reports, from its posting device, that
-// in's Offer departed (see pairEstablished).
-func (s *Offers) mergeParentConn(ctx context.Context, conn *sql.Conn, writer ParentWriter, in ParentRecord, posterDeparted bool, nowMs int64) (string, error) {
+// leaves it untouched because the Parent contradicts it. batch is what the
+// request carrying in also observes of in's Offer (see pairEstablished).
+func (s *Offers) mergeParentConn(ctx context.Context, conn *sql.Conn, writer ParentWriter, in ParentRecord, batch establishingEvidence, nowMs int64) (string, error) {
 	existing, found, err := s.loadParentTarget(ctx, conn, in.UUID)
 	if err != nil {
 		return "", err
@@ -135,7 +134,7 @@ func (s *Offers) mergeParentConn(ctx context.Context, conn *sql.Conn, writer Par
 		if err := s.insertParent(ctx, conn, writer.DeviceID, in, nowMs); err != nil {
 			return "", err
 		}
-		return "", s.pairEstablished(ctx, conn, writer.DeviceID, in, posterDeparted)
+		return "", s.pairEstablished(ctx, conn, writer.DeviceID, in, batch)
 	}
 	plan, reason, err := s.planEvidence(ctx, conn, existing, in)
 	if err != nil || reason != "" {

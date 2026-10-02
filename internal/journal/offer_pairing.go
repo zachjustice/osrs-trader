@@ -27,7 +27,9 @@ import (
 //   - leave the non-adopted side's progress at or behind the adopted side's
 //     first observed progress (an open fill no greater, or the same terminal
 //     outcome at the same fill) -- the posting device can only have seen the
-//     order before the adopting login found it;
+//     order before the adopting login found it. When the adopted side is the
+//     arrival, its first progress includes its own batch's Observations, so
+//     the decision is the same whichever side arrives first;
 //   - have no trusted departure of the non-adopted side reported by the
 //     Linked device that posted it (one with a `posted` Observation of it):
 //     that device saw the Offer leave during its own session, before the
@@ -36,7 +38,8 @@ import (
 //     When the non-adopted side is the arrival, its posting device's
 //     departure may be in the very batch that establishes it; that batch's
 //     posted and departed Observations count, so the decision is the same
-//     whether the adoption arrives before or after that batch.
+//     whether the adoption arrives before or after that batch (but see the
+//     known limit below for a departure in a later batch).
 //
 // Exactly one candidate marks the new Offer `paired` and duplicate_of it.
 // Several mark it `ambiguous`, never guessing: every Observation naming an
@@ -54,6 +57,20 @@ import (
 // evidence for the order whichever UUID happened to arrive first. Evidence
 // that the duplicate's own row accepts but the counted Offer contradicts is
 // unresolved inconsistent_progress and changes neither.
+//
+// Known limit: because pairing is decided once and never moves, delivery
+// order is irrelevant only while the departure rule's evidence is present
+// when it is applied. A posting device's departure that arrives in a LATER
+// batch than its `posted` Observation, after an adoption has already paired
+// with that Offer, cannot dissolve the pairing: if the adoption was in fact a
+// second, identical order, it stays a duplicate, adds nothing to Flip totals,
+// and its slot reports no occupant, whereas the departure delivered first
+// keeps the two apart. A crash-and-return queue makes that order possible.
+// Dissolving a pairing would mean re-homing Decisions and overrides already
+// attached to either UUID, so the pairing stays permanent and this order is
+// accepted; TestPairingKnownLimitPosterDepartureAfterAdoption pins it, and
+// the order-independence property test keeps each posting device's posted
+// and departed Observations of a pairing candidate in one batch.
 
 // Pairing states, ge_offers.pairing's allowlist.
 const (
@@ -63,12 +80,13 @@ const (
 )
 
 // pairEstablished decides the pairing of the Offer in has just established,
-// inside conn's transaction. posterDeparted reports that the establishing
-// request also carries its posting device's departure of in. It reports the
-// "pairing" stage to the batch failure-injection seam (reachObservationStage).
-func (s *Offers) pairEstablished(ctx context.Context, conn *sql.Conn, deviceID string, in ParentRecord, posterDeparted bool) error {
+// inside conn's transaction. batch is what the establishing request's own
+// Observations say of in: its posting device's departure, and its earliest
+// progress. It reports the "pairing" stage to the batch failure-injection
+// seam (reachObservationStage).
+func (s *Offers) pairEstablished(ctx context.Context, conn *sql.Conn, deviceID string, in ParentRecord, batch establishingEvidence) error {
 	adoptedArrival := in.Origin == "adopted"
-	if in.Slot == nil || (posterDeparted && !adoptedArrival) {
+	if in.Slot == nil || (batch.posterDeparted && !adoptedArrival) {
 		return nil
 	}
 	otherSide := `c.origin = 'adopted'`
@@ -108,7 +126,7 @@ func (s *Offers) pairEstablished(ctx context.Context, conn *sql.Conn, deviceID s
 		if !found {
 			continue
 		}
-		ok, err := s.pairable(ctx, conn, in, cand, adoptedArrival)
+		ok, err := s.pairable(ctx, conn, in, cand, adoptedArrival, batch.firstProgress)
 		if err != nil {
 			return err
 		}
@@ -143,14 +161,21 @@ func (s *Offers) pairEstablished(ctx context.Context, conn *sql.Conn, deviceID s
 
 // pairable applies the progress and departure rules to one candidate that
 // already matched on slot, identity, side of the line and being unpaired.
-func (s *Offers) pairable(ctx context.Context, conn *sql.Conn, in ParentRecord, cand parentTarget, adoptedArrival bool) (bool, error) {
+// batchFirst is the establishing request's own earliest progress for in, nil
+// when it carries none.
+func (s *Offers) pairable(ctx context.Context, conn *sql.Conn, in ParentRecord, cand parentTarget, adoptedArrival bool, batchFirst *OfferRecord) (bool, error) {
 	if _, _, reason := mergeParent(cand, in); reason != "" {
 		return false, nil
 	}
 	if adoptedArrival {
-		// The arrival is the adoption: its establishing Parent is the first
-		// progress the server has for it.
-		if !progressAtOrBehind(cand.OfferRecord, in.OfferRecord) {
+		// The arrival is the adoption: its first progress is the earlier of
+		// its establishing Parent and its own batch's Observations, exactly
+		// what firstObservedProgress finds once they are stored.
+		first := in.OfferRecord
+		if batchFirst != nil && progressBefore(*batchFirst, first) {
+			first = *batchFirst
+		}
+		if !progressAtOrBehind(cand.OfferRecord, first) {
 			return false, nil
 		}
 		departed, err := s.posterReportedDeparture(ctx, conn, cand.UUID)

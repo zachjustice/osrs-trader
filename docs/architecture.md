@@ -439,7 +439,15 @@ permanently -- the earlier Offer stays counted, the new one gets
 `duplicate_of`, and its later evidence also advances the counted Offer, so the
 result does not depend on which device's upload arrived first. Several
 candidates mark the new Offer `ambiguous` and its Observations unresolved.
-Every derived read filters to `pairing = 'none'`. Both upload routes charge one shared per-device and
+Every derived read filters to `pairing = 'none'`. One delivery order is a
+known limit: when the posting device's departure arrives in a later batch
+than its `posted` Observation, with an adoption between them (a
+crash-and-return queue), the adoption pairs on the evidence then present and
+the late departure cannot dissolve that permanent pairing. If the adoption
+was really a second, identical order, it stays a duplicate: it adds nothing
+to Flip totals and its slot reports no occupant. Un-pairing would have to
+move Decisions and overrides between the two UUIDs, so pairing stays
+permanent; `TestPairingKnownLimitPosterDepartureAfterAdoption` pins this. Both upload routes charge one shared per-device and
 per-Account budget (`limits.go`); `GET /api/me` moved to a
 new `PolicyBrowserOrPlugin` -- exactly one of a Browser cookie or a bearer
 token, since `checkCredentialConflict` already refuses a request presenting
