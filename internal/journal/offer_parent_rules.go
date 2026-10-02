@@ -12,15 +12,10 @@ import (
 // pairing assume it -- a known state that matches the side, a progress within
 // the total -- so no write may reach them without it.
 
-// MaxOfferSlot is the highest GE slot index (slots are exactly 0-7).
-const MaxOfferSlot = 7
-
 var offerStates = map[string]bool{
 	"BUYING": true, "SELLING": true, "BOUGHT": true, "SOLD": true,
 	"CANCELLED_BUY": true, "CANCELLED_SELL": true,
 }
-
-var buyOfferStates = map[string]bool{"BUYING": true, "BOUGHT": true, "CANCELLED_BUY": true}
 
 // IsOfferState reports whether state is one of the six Offer states.
 func IsOfferState(state string) bool { return offerStates[state] }
@@ -40,10 +35,10 @@ func ValidateParent(rec OfferRecord) error {
 	if !offerStates[rec.State] {
 		return errors.New("state is not a known Offer state")
 	}
-	if rec.IsBuy != buyOfferStates[rec.State] {
+	if rec.IsBuy != isBuyState(rec.State) {
 		return errors.New("state must match is_buy: BUYING, BOUGHT or CANCELLED_BUY for a buy, SELLING, SOLD or CANCELLED_SELL for a sell")
 	}
-	if rec.Slot != nil && (*rec.Slot < 0 || *rec.Slot > MaxOfferSlot) {
+	if rec.Slot != nil && (*rec.Slot < 0 || *rec.Slot >= SlotCount) {
 		return errors.New("slot must be 0-7 or null")
 	}
 	for _, f := range []struct {
