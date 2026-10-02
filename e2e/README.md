@@ -244,6 +244,8 @@ set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d)
+QA=
+trap '[ -z "$QA" ] || { kill -TERM $QA 2>/dev/null; wait $QA 2>/dev/null; }; rm -rf "$work"' EXIT
 QA_BIN=${QA_BIN:-$work/qa}
 [ -x "$QA_BIN" ] || (cd "$here" && go build -o "$QA_BIN" .)
 export FLIP_BIN=${FLIP_BIN:-$here/../../../bin/flip}
@@ -251,7 +253,6 @@ export FLIP_BIN=${FLIP_BIN:-$here/../../../bin/flip}
 # Boot on a free port. stderr is kept: it is where a failed start says why.
 "$QA_BIN" -json -addr 127.0.0.1:0 >"$work/events" 2>"$work/stderr" &
 QA=$!
-trap 'kill -TERM $QA 2>/dev/null || true; wait $QA 2>/dev/null || true; rm -rf "$work"' EXIT
 
 # The first line is `ready`. If the launcher dies first it never prints one,
 # so wait on the process too, or a failed start would hang this loop forever.
@@ -262,7 +263,8 @@ fi
 READY=$(head -1 "$work/events")                # {"event":"ready",...}
 BASE=$(jq -r .base_url <<<"$READY"); CERT=$(jq -r .cert_file <<<"$READY")
 
-curl_() { curl -sS --cacert "$CERT" -b "$work/jar" -c "$work/jar" -H "Referer: $BASE/" "$@"; }
+# -f: a refused request fails the script here, not as a hang waiting for mail.
+curl_() { curl -fsS --cacert "$CERT" -b "$work/jar" -c "$work/jar" -H "Referer: $BASE/" "$@"; }
 csrf()  { curl_ "$BASE/api/auth/csrf" | jq -r .csrf_token; }
 post()  { local path=$1 body=$2; shift 2
           curl_ -X POST -H "X-CSRF-Token: $(csrf)" -H 'Content-Type: application/json' \
@@ -288,7 +290,7 @@ CODE=$(sed -n 's/.*[?&]code=\([^&]*\).*/\1/p' <<<"$CALLBACK")
 STATE=$(sed -n 's/.*[?&]state=\([^&]*\).*/\1/p' <<<"$CALLBACK")
 [ "$STATE" = "$(jq -r .plugin.state <<<"$READY")" ] || { echo "callback state mismatch" >&2; exit 1; }
 
-TOKEN=$(curl -sS --cacert "$CERT" -d grant_type=authorization_code \
+TOKEN=$(curl -fsS --cacert "$CERT" -d grant_type=authorization_code \
   -d client_id="$(jq -r .plugin.client_id <<<"$READY")" \
   --data-urlencode code="$CODE" \
   --data-urlencode redirect_uri="$(jq -r .plugin.redirect_uri <<<"$READY")" \
@@ -296,7 +298,7 @@ TOKEN=$(curl -sS --cacert "$CERT" -d grant_type=authorization_code \
   "$BASE/api/auth/token" | jq -r .access_token)
 
 # The credential authenticates a Plugin request.
-curl -sS --cacert "$CERT" -H "Authorization: Bearer $TOKEN" "$BASE/api/me"; echo
+curl -fsS --cacert "$CERT" -H "Authorization: Bearer $TOKEN" "$BASE/api/me"; echo
 ```
 
 Because the working directory is what decides which `data/journal.db` the

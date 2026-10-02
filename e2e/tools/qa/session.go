@@ -209,13 +209,13 @@ func startSession(opts options) (*session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("address %q is not a host:port: %w", addr, err)
 	}
+	if net.ParseIP(host) == nil {
+		return nil, fmt.Errorf("address %q must name a numeric host: the throwaway certificate is issued for an IP address", addr)
+	}
 	// Port 0 asks for a free ephemeral port, resolved here because the origin
 	// and the certificate need the real one up front. This is what a script
 	// wants: a fixed port can still be held by a stale launcher from an
 	// earlier run, which is the commonest way a QA boot fails.
-	if net.ParseIP(host) == nil {
-		return nil, fmt.Errorf("address %q must name a numeric host: the throwaway certificate is issued for an IP address", addr)
-	}
 	if port == "0" {
 		if port, err = freePortOn(host); err != nil {
 			return nil, err
