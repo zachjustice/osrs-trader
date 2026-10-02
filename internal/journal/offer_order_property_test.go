@@ -41,7 +41,9 @@ type deliveryBatch struct {
 // different orders whichever batch arrives first. pc's posted and departed
 // Observations share one batch deliberately: a departure in a later batch
 // than the adoption is offer_pairing.go's known limit, pinned separately by
-// TestPairingKnownLimitPosterDepartureAfterAdoption.
+// TestPairingKnownLimitPosterDepartureAfterAdoption. Likewise every adoption
+// is established with a progress Observation in its own batch: one
+// established by a Parent alone is the other known limit (issue #133).
 //
 // Last, B finds a law rune buy in slot 7 at 20 and uploads it as "de" only
 // once it has reached 60, with both Observations in that batch, while A

@@ -447,7 +447,14 @@ the late departure cannot dissolve that permanent pairing. If the adoption
 was really a second, identical order, it stays a duplicate: it adds nothing
 to Flip totals and its slot reports no occupant. Un-pairing would have to
 move Decisions and overrides between the two UUIDs, so pairing stays
-permanent; `TestPairingKnownLimitPosterDepartureAfterAdoption` pins this. Both upload routes charge one shared per-device and
+permanent; `TestPairingKnownLimitPosterDepartureAfterAdoption` pins this.
+A second known limit: an adoption established by a Parent alone records no
+first progress, so once a later Parent advances it, a posted Offer arriving
+afterwards is compared with the advanced progress and can pair where an
+earlier arrival would not
+(`TestPairingKnownLimitAdoptedFirstProgressWithoutObservation`). Recording
+the establishing progress needs a `ge_offers` column, a schema change left
+to issue #133. Both upload routes charge one shared per-device and
 per-Account budget (`limits.go`); `GET /api/me` moved to a
 new `PolicyBrowserOrPlugin` -- exactly one of a Browser cookie or a bearer
 token, since `checkCredentialConflict` already refuses a request presenting

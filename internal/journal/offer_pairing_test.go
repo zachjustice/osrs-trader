@@ -404,6 +404,34 @@ func TestPairingKnownLimitPosterDepartureAfterAdoption(t *testing.T) {
 	})
 }
 
+// TestPairingKnownLimitAdoptedFirstProgressWithoutObservation pins the
+// second order pairing cannot keep (offer_pairing.go, "Known limit"): an
+// adoption established by a Parent alone records no first progress, so once
+// a later Parent advances its row, a posted Offer arriving afterwards is
+// compared with that advanced progress and pairs, though one arriving
+// before the advance does not. B first saw slot 3 at 0 and A saw its order
+// at 30, so they are different orders.
+func TestPairingKnownLimitAdoptedFirstProgressWithoutObservation(t *testing.T) {
+	t.Run("posted before the adoption advances", func(t *testing.T) {
+		f := newMergeFixture(t)
+		f.merge(t, f.b, slotted("d", "adopted", "BUYING", 0, 3))
+		f.merge(t, f.a, slotted("p", "posted", "BUYING", 30, 3))
+		f.merge(t, f.b, slotted("d", "adopted", "BUYING", 50, 3))
+		if p, _ := f.pairingOf(t, "p"); p != "none" {
+			t.Fatalf("posted pairing = %s, want none", p)
+		}
+	})
+	t.Run("posted after the adoption advances", func(t *testing.T) {
+		f := newMergeFixture(t)
+		f.merge(t, f.b, slotted("d", "adopted", "BUYING", 0, 3))
+		f.merge(t, f.b, slotted("d", "adopted", "BUYING", 50, 3))
+		f.merge(t, f.a, slotted("p", "posted", "BUYING", 30, 3))
+		if p, dup := f.pairingOf(t, "p"); p != "paired" || dup != "d" {
+			t.Fatalf("posted pairing = %s/%q, want the known-limit pairing with d", p, dup)
+		}
+	})
+}
+
 // TestPairingIsOneToOneAndPermanent: an Offer already in a pair is no
 // candidate for another, whichever side of the pair it is on.
 func TestPairingIsOneToOneAndPermanent(t *testing.T) {

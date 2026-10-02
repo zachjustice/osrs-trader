@@ -29,7 +29,8 @@ import (
 //     outcome at the same fill) -- the posting device can only have seen the
 //     order before the adopting login found it. When the adopted side is the
 //     arrival, its first progress includes its own batch's Observations, so
-//     the decision is the same whichever side arrives first;
+//     the decision matches the one firstObservedProgress gives once they
+//     are stored (but see the known limits below);
 //   - have no trusted departure of the non-adopted side reported by the
 //     Linked device that posted it (one with a `posted` Observation of it):
 //     that device saw the Offer leave during its own session, before the
@@ -39,7 +40,7 @@ import (
 //     departure may be in the very batch that establishes it; that batch's
 //     posted and departed Observations count, so the decision is the same
 //     whether the adoption arrives before or after that batch (but see the
-//     known limit below for a departure in a later batch).
+//     known limits below for a departure in a later batch).
 //
 // Exactly one candidate marks the new Offer `paired` and duplicate_of it.
 // Several mark it `ambiguous`, never guessing: every Observation naming an
@@ -58,9 +59,11 @@ import (
 // that the duplicate's own row accepts but the counted Offer contradicts is
 // unresolved inconsistent_progress and changes neither.
 //
-// Known limit: because pairing is decided once and never moves, delivery
-// order is irrelevant only while the departure rule's evidence is present
-// when it is applied. A posting device's departure that arrives in a LATER
+// Known limits: because pairing is decided once and never moves, delivery
+// order is irrelevant only while the evidence each rule needs is present when
+// it is applied. Two orders break that.
+//
+// First, a posting device's departure that arrives in a LATER
 // batch than its `posted` Observation, after an adoption has already paired
 // with that Offer, cannot dissolve the pairing: if the adoption was in fact a
 // second, identical order, it stays a duplicate, adds nothing to Flip totals,
@@ -71,6 +74,16 @@ import (
 // accepted; TestPairingKnownLimitPosterDepartureAfterAdoption pins it, and
 // the order-independence property test keeps each posting device's posted
 // and departed Observations of a pairing candidate in one batch.
+//
+// Second, an adopted Offer established by a Parent alone records no first
+// progress: firstObservedProgress falls back to its current row, which a
+// later Parent may already have advanced. A posted Offer arriving after that
+// advance is compared with the advanced progress and can pair where one
+// arriving before it would not. Recording the establishing progress needs a
+// new ge_offers column, a schema change left to issue #133;
+// TestPairingKnownLimitAdoptedFirstProgressWithoutObservation pins it, and
+// every adoption in the property test carries a progress Observation in the
+// batch that establishes it.
 
 // Pairing states, ge_offers.pairing's allowlist.
 const (
@@ -78,6 +91,59 @@ const (
 	PairingPaired    = "paired"
 	PairingAmbiguous = "ambiguous"
 )
+
+// establishingEvidence is what a request's own Observations say about an
+// Offer that request may first establish, which pairEstablished must see even
+// though the Observations are stored only after the Parents.
+type establishingEvidence struct {
+	// posterDeparted: the request's device reports both posting the Offer
+	// and its departure, so its posting device saw it leave.
+	posterDeparted bool
+	// firstProgress is the earliest progress among the request's own
+	// progress Observations, nil when it carries none.
+	firstProgress *OfferRecord
+}
+
+// batchEvidence collects establishingEvidence per Offer UUID. A progress
+// Observation counts toward firstProgress only when it fits the Offer's
+// envelope Parent (within its total, on its side, no contradiction), as one
+// that is later stored unresolved would not count once stored either.
+func batchEvidence(envelope map[string]ParentRecord, observations []ObservationRecord) map[string]establishingEvidence {
+	posted := make(map[string]bool)
+	departed := make(map[string]bool)
+	out := make(map[string]establishingEvidence)
+	for _, obs := range observations {
+		switch obs.Kind {
+		case "posted":
+			posted[obs.OfferUUID] = true
+		case "departed":
+			departed[obs.OfferUUID] = true
+			continue
+		}
+		p, ok := envelope[obs.OfferUUID]
+		if !ok || obs.QtyFilled > p.QtyTotal || isBuyState(obs.State) != p.IsBuy {
+			continue
+		}
+		progress := p.OfferRecord
+		progress.QtyFilled, progress.State = obs.QtyFilled, obs.State
+		if _, _, reason := mergeParent(parentTarget{OfferRecord: p.OfferRecord}, ParentRecord{OfferRecord: progress}); reason != "" {
+			continue
+		}
+		e := out[obs.OfferUUID]
+		if e.firstProgress == nil || progressBefore(progress, *e.firstProgress) {
+			e.firstProgress = &progress
+		}
+		out[obs.OfferUUID] = e
+	}
+	for uuid := range departed {
+		if posted[uuid] {
+			e := out[uuid]
+			e.posterDeparted = true
+			out[uuid] = e
+		}
+	}
+	return out
+}
 
 // pairEstablished decides the pairing of the Offer in has just established,
 // inside conn's transaction. batch is what the establishing request's own
@@ -212,8 +278,9 @@ func progressBefore(p, q OfferRecord) bool {
 	return p.QtyFilled < q.QtyFilled
 }
 
-// firstObservedProgress is an adopted Offer's earliest progress: its least
-// trusted progress Observation, or its stored row when it has none.
+// firstObservedProgress is an adopted Offer's earliest progress: the earliest
+// of its trusted progress Observations and its stored row (see the known
+// limits above for why the row only approximates its establishing progress).
 func (s *Offers) firstObservedProgress(ctx context.Context, conn *sql.Conn, adopted parentTarget) (OfferRecord, error) {
 	first := adopted.OfferRecord
 	rows, err := conn.QueryContext(ctx, `SELECT qty_filled, state FROM ge_offer_observations

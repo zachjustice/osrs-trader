@@ -152,59 +152,6 @@ func (s *Offers) MergeObservationBatch(ctx context.Context, writer ParentWriter,
 	return result, nil
 }
 
-// establishingEvidence is what a request's own Observations say about an
-// Offer that request may first establish, which pairEstablished must see even
-// though the Observations are stored only after the Parents.
-type establishingEvidence struct {
-	// posterDeparted: the request's device reports both posting the Offer
-	// and its departure, so its posting device saw it leave.
-	posterDeparted bool
-	// firstProgress is the earliest progress among the request's own
-	// progress Observations, nil when it carries none.
-	firstProgress *OfferRecord
-}
-
-// batchEvidence collects establishingEvidence per Offer UUID. A progress
-// Observation counts toward firstProgress only when it fits the Offer's
-// envelope Parent (within its total, on its side, no contradiction), as one
-// that is later stored unresolved would not count once stored either.
-func batchEvidence(envelope map[string]ParentRecord, observations []ObservationRecord) map[string]establishingEvidence {
-	posted := make(map[string]bool)
-	departed := make(map[string]bool)
-	out := make(map[string]establishingEvidence)
-	for _, obs := range observations {
-		switch obs.Kind {
-		case "posted":
-			posted[obs.OfferUUID] = true
-		case "departed":
-			departed[obs.OfferUUID] = true
-			continue
-		}
-		p, ok := envelope[obs.OfferUUID]
-		if !ok || obs.QtyFilled > p.QtyTotal || isBuyState(obs.State) != p.IsBuy {
-			continue
-		}
-		progress := p.OfferRecord
-		progress.QtyFilled, progress.State = obs.QtyFilled, obs.State
-		if _, _, reason := mergeParent(parentTarget{OfferRecord: p.OfferRecord}, ParentRecord{OfferRecord: progress}); reason != "" {
-			continue
-		}
-		e := out[obs.OfferUUID]
-		if e.firstProgress == nil || progressBefore(progress, *e.firstProgress) {
-			e.firstProgress = &progress
-		}
-		out[obs.OfferUUID] = e
-	}
-	for uuid := range departed {
-		if posted[uuid] {
-			e := out[uuid]
-			e.posterDeparted = true
-			out[uuid] = e
-		}
-	}
-	return out
-}
-
 func rejected(reason string) ObservationOutcome {
 	return ObservationOutcome{Disposition: ObservationRejected, Reason: reason}
 }

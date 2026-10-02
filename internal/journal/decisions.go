@@ -257,8 +257,8 @@ func (u *UserJournal) BackfillDecisionOfferUUID(itemID int64, offerUUID string) 
 	err := u.withImmediateTx(context.Background(), func(ctx context.Context, conn *sql.Conn) error {
 		var duplicate int
 		err := conn.QueryRowContext(ctx,
-			"SELECT 1 FROM ge_offers WHERE user_id = ? AND uuid = ? AND pairing <> 'none'",
-			string(u.userID), offerUUID,
+			"SELECT 1 FROM ge_offers WHERE user_id = ? AND uuid = ? AND pairing <> ?",
+			string(u.userID), offerUUID, PairingNone,
 		).Scan(&duplicate)
 		if err == nil {
 			return nil // a duplicate is never the Offer a Decision describes.
