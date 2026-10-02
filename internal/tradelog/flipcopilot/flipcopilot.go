@@ -1,8 +1,8 @@
-// Package flipcopilot reads the Flip Copilot RuneLite plugin's offer-history
-// files: flattening one plugin offer record, parsing the plugin JSON,
-// loading the file, and orchestrating a backup+live import. It holds no SQL
-// and no database handle -- callers supply the repository their parsed
-// records are upserted through.
+// Package flipcopilot parses the Flip Copilot RuneLite plugin's offer-history
+// file: flattening one plugin offer record, parsing the plugin JSON, and
+// loading a file the caller names. The shared server never calls LoadPluginFile
+// -- it reads no server-local file; only the one-time Offer History File
+// import script does. It holds no SQL and no database handle.
 package flipcopilot
 
 import (
@@ -13,17 +13,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
-)
-
-// DefaultLivePath and DefaultBackupPath are the Flip Copilot plugin's own
-// default output locations for the offer-history file and its
-// shape-parity-only backup sibling.
-const (
-	DefaultLivePath   = "~/.runelite/flipcopilot/trades.json"
-	DefaultBackupPath = "~/.runelite/flipcopilot/trades.backup.json"
 )
 
 // BuyLimitWindowHours is OSRS's fixed GE buy-limit reset window.
@@ -166,7 +157,7 @@ func ParsePluginJSON(raw map[string]any) []journal.OfferRecord {
 // a leading "~". Returns an *ImportError if the file is missing, unreadable,
 // or not valid JSON.
 func LoadPluginFile(path string) (map[string]any, error) {
-	expanded := ExpandUser(path)
+	expanded := expandUser(path)
 	data, err := os.ReadFile(expanded)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -186,58 +177,6 @@ func LoadPluginFile(path string) (map[string]any, error) {
 		m = map[string]any{}
 	}
 	return m, nil
-}
-
-type offerRepository interface {
-	UpsertOffers(records []journal.OfferRecord, importedAtMs int64) (int, error)
-}
-
-// ImportOffers imports backup then live plugin JSON (live wins on
-// conflicting uuids). Both paths are optional and silently skipped if
-// missing -- a fresh install (no trades yet, or a player who just added
-// the plugin) has neither file, and that must not be an error. Pass
-// importedAtMs to pin the stamp (used by tests); nil uses clock.Now().
-//
-// The stamp is Unix MILLISECONDS, matching ge_offers.imported_at_ms and
-// every other time column in the owned schema; the proof-of-concept
-// journal's seconds-based imported_at is a conversion input, not a unit this
-// path still writes.
-func ImportOffers(repository offerRepository, livePath, backupPath string, importedAtMs *int64) (journal.ImportResult, error) {
-	ts := int64(clock.Now() * 1000)
-	if importedAtMs != nil {
-		ts = *importedAtMs
-	}
-
-	total := 0
-	if backupPath != "" {
-		if _, err := os.Stat(ExpandUser(backupPath)); err == nil {
-			backupRaw, err := LoadPluginFile(backupPath)
-			if err != nil {
-				return journal.ImportResult{}, err
-			}
-			n, err := repository.UpsertOffers(ParsePluginJSON(backupRaw), ts)
-			if err != nil {
-				return journal.ImportResult{}, err
-			}
-			total += n
-		}
-	}
-
-	var liveOffers []journal.OfferRecord
-	if _, err := os.Stat(ExpandUser(livePath)); err == nil {
-		liveRaw, err := LoadPluginFile(livePath)
-		if err != nil {
-			return journal.ImportResult{}, err
-		}
-		liveOffers = ParsePluginJSON(liveRaw)
-		n, err := repository.UpsertOffers(liveOffers, ts)
-		if err != nil {
-			return journal.ImportResult{}, err
-		}
-		total += n
-	}
-
-	return journal.ImportResult{ImportedAtMs: ts, OffersProcessed: total, LiveOfferCount: len(liveOffers)}, nil
 }
 
 // -- value coercion for lenient key lookups with a default -----------------
@@ -331,14 +270,8 @@ func truthy(v any) bool {
 	}
 }
 
-// ExpandUser expands a leading "~" to the current user's home directory.
-// Exported because DefaultLivePath/DefaultBackupPath are tilde-prefixed,
-// and a caller that wants to stat those same files -- cmd/flip's
-// importGate -- has to resolve them exactly the way LoadPluginFile and
-// ImportOffers do. Stat the unexpanded path instead and it reads as
-// missing forever, which in a change-detection gate reads as "never
-// changes".
-func ExpandUser(p string) string {
+// expandUser expands a leading "~" to the current user's home directory.
+func expandUser(p string) string {
 	if p == "~" {
 		if home, err := os.UserHomeDir(); err == nil {
 			return home

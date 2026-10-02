@@ -23,7 +23,8 @@ import (
 //
 // A Parent that is simply behind current state is accepted and changes
 // nothing -- in particular it never moves the Offer's device_id, which is the
-// latest device whose evidence CHANGED the row. A Parent that contradicts
+// latest Linked device whose evidence CHANGED the row (an import, having no
+// device, changes facts but never device_id). A Parent that contradicts
 // fixed identity or a terminal outcome leaves the Offer untouched and is
 // counted as unresolved with its reason; a Parent carries no event id, so
 // unlike an Observation it has nowhere to be retained.
@@ -44,9 +45,16 @@ const (
 	UnresolvedAmbiguousDuplicate   = "ambiguous_duplicate"
 )
 
+// ImportInvalidRecord is MergeImported's reason for a record that fails
+// ValidateParent: never stored, so outside the schema's allowlist.
+const ImportInvalidRecord = "invalid_record"
+
 // ParentWriter names the Plugin credential a Parent merge was authorized
 // under. MergeParents rechecks it inside the write transaction, so a
-// revocation that lands between authentication and commit still wins.
+// revocation that lands between authentication and commit still wins. The
+// zero ParentWriter is MergeImported's: an empty DeviceID means "no Linked
+// device", stored as a NULL device_id on insert and leaving an existing
+// Offer's device_id as it was on advance (insertParent, writeMerged).
 type ParentWriter struct {
 	SessionID string
 	DeviceID  string
@@ -72,18 +80,72 @@ type ParentMergeResult struct {
 // transaction, after rechecking the Account, Plugin session and Linked device
 // inside it.
 func (s *Offers) MergeParents(ctx context.Context, writer ParentWriter, parents []ParentRecord, nowMs int64) (ParentMergeResult, error) {
+	return s.mergeParents(ctx, &writer, parents, nowMs)
+}
+
+// MergeImported merges records into this Account's Offers as origin=imported
+// with no Linked device, through the same monotonic merge and pairing as
+// MergeParents, in one immediate transaction. It is the write path of the
+// one-time Offer History File import: there is no Plugin session to
+// recheck, and an Offer it advances keeps whatever device last wrote it.
+// Like any Parent, a record only ever establishes an Offer or advances it;
+// running it again over the same records, or over Offers the journal
+// already holds at or beyond the file's progress, changes nothing.
+//
+// The legacy parser is lenient (a missing state is "", a side need not match
+// it), so each record must first pass ValidateParent, as an uploaded Parent
+// does; one that fails is never merged and counts as unresolved with reason
+// ImportInvalidRecord.
+func (s *Offers) MergeImported(ctx context.Context, records []OfferRecord, nowMs int64) (ParentMergeResult, error) {
+	var parents []ParentRecord
+	var at []int
+	invalid := make(map[int]bool)
+	for i, rec := range records {
+		if ValidateParent(rec) != nil {
+			invalid[i] = true
+			continue
+		}
+		parents = append(parents, ParentRecord{OfferRecord: rec, Origin: "imported"})
+		at = append(at, i)
+	}
+	merged, err := s.mergeParents(ctx, nil, parents, nowMs)
+	if err != nil {
+		return ParentMergeResult{}, err
+	}
+	result := ParentMergeResult{
+		Accepted:   merged.Accepted,
+		Unresolved: merged.Unresolved + len(invalid),
+		Reasons:    make([]string, len(records)),
+	}
+	for i := range invalid {
+		result.Reasons[i] = ImportInvalidRecord
+	}
+	for j, reason := range merged.Reasons {
+		result.Reasons[at[j]] = reason
+	}
+	return result, nil
+}
+
+// mergeParents is MergeParents and MergeImported's one transaction. A nil
+// writer is the import's: nothing to recheck, and the zero ParentWriter
+// (no device) as every write's latest writer.
+func (s *Offers) mergeParents(ctx context.Context, writer *ParentWriter, parents []ParentRecord, nowMs int64) (ParentMergeResult, error) {
 	result := ParentMergeResult{Reasons: make([]string, len(parents))}
 	err := withImmediateTx(ctx, s.db, func(ctx context.Context, conn *sql.Conn) error {
-		if err := s.recheckWriter(ctx, conn, writer, nowMs); err != nil {
-			return err
+		var w ParentWriter
+		if writer != nil {
+			if err := s.recheckWriter(ctx, conn, *writer, nowMs); err != nil {
+				return err
+			}
+			w = *writer
 		}
-		evidence, err := s.batchEstablishingEvidence(ctx, conn, writer, parents, nil, nowMs)
+		evidence, err := s.batchEstablishingEvidence(ctx, conn, w, parents, nil, nowMs)
 		if err != nil {
 			return err
 		}
 		for idx, in := range parents {
 			e := evidence[in.UUID]
-			reason, err := s.mergeParentConn(ctx, conn, writer, in, &e, nowMs)
+			reason, err := s.mergeParentConn(ctx, conn, w, in, &e, nowMs)
 			if err != nil {
 				return err
 			}
@@ -154,11 +216,12 @@ func (s *Offers) mergeParentConn(ctx context.Context, conn *sql.Conn, writer Par
 }
 
 // writeMerged stores an Offer's advanced facts and makes deviceID its latest
-// writer. Callers only reach it when mergeParent reported a change.
+// writer; an empty deviceID (an import) leaves device_id as it was. Callers
+// only reach it when mergeParent reported a change.
 func (s *Offers) writeMerged(ctx context.Context, conn *sql.Conn, deviceID string, merged OfferRecord) error {
 	if _, err := conn.ExecContext(ctx, `UPDATE ge_offers
 		SET qty_filled = ?, spent = ?, slot = ?, state = ?,
-		    completed_at_ms = ?, posted_at_ms = ?, device_id = ?
+		    completed_at_ms = ?, posted_at_ms = ?, device_id = COALESCE(NULLIF(?, ''), device_id)
 		WHERE user_id = ? AND uuid = ?`,
 		merged.QtyFilled, merged.Spent, merged.Slot, merged.State,
 		merged.CompletedAtMs, merged.PostedAtMs, deviceID,
@@ -200,7 +263,7 @@ func (s *Offers) insertParent(ctx context.Context, conn *sql.Conn, deviceID stri
 	if _, err := conn.ExecContext(ctx, `INSERT INTO ge_offers
 		(user_id, uuid, device_id, item_id, item_name, is_buy, price, qty_filled, qty_total,
 		 slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent, origin, departed, pairing)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'none')`,
+		VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'none')`,
 		s.owner, in.UUID, deviceID, in.ItemID, in.ItemName, boolToInt(in.IsBuy), in.Price,
 		in.QtyFilled, in.QtyTotal, in.Slot, in.State, in.CompletedAtMs, in.PostedAtMs, nowMs,
 		in.Spent, in.Origin); err != nil {

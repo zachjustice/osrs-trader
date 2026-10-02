@@ -322,3 +322,92 @@ func TestMergeParentsIsScopedToTheWritersAccount(t *testing.T) {
 func sameCounts(got, want ParentMergeResult) bool {
 	return got.Accepted == want.Accepted && got.Unresolved == want.Unresolved
 }
+
+// TestMergeImportedWritesDevicelessImportedOffersIdempotently pins the
+// one-time Offer History File import's write path: origin=imported, no
+// device, monotonic against Offers already stored, and a repeat changes
+// nothing.
+func TestMergeImportedWritesDevicelessImportedOffersIdempotently(t *testing.T) {
+	f := newMergeFixture(t)
+	f.merge(t, f.a, parent("posted", "BUYING", 10))
+
+	recs := []OfferRecord{
+		parent("fresh", "BOUGHT", 100).OfferRecord,
+		parent("posted", "BUYING", 5).OfferRecord, // behind: changes nothing
+	}
+	for run := 0; run < 2; run++ {
+		res, err := f.u.Offers().MergeImported(context.Background(), recs, 9_000)
+		if err != nil || res.Accepted != 2 || res.Unresolved != 0 {
+			t.Fatalf("run %d: MergeImported = %+v, %v; want 2 accepted", run, res, err)
+		}
+	}
+
+	fresh, device := f.row(t, "fresh")
+	if fresh.Origin != "imported" || device != "" || fresh.QtyFilled != 100 {
+		t.Errorf("fresh = origin %q device %q filled %d; want imported, no device, 100", fresh.Origin, device, fresh.QtyFilled)
+	}
+	posted, device := f.row(t, "posted")
+	if posted.Origin != "posted" || device != "device-a" || posted.QtyFilled != 10 {
+		t.Errorf("posted = origin %q device %q filled %d; want untouched", posted.Origin, device, posted.QtyFilled)
+	}
+
+	// An imported advance keeps the device that last wrote the Offer.
+	if _, err := f.u.Offers().MergeImported(context.Background(), []OfferRecord{parent("posted", "BOUGHT", 100).OfferRecord}, 9_500); err != nil {
+		t.Fatal(err)
+	}
+	posted, device = f.row(t, "posted")
+	if posted.QtyFilled != 100 || device != "device-a" {
+		t.Errorf("advanced posted = filled %d device %q; want 100, device-a", posted.QtyFilled, device)
+	}
+}
+
+// TestMergeImportedPairsWithAnAdoptedOffer: an imported Offer goes through
+// the same pairing as a posted one, so an Offer History File record of an
+// order a device already adopted is counted once, and a repeat import
+// changes nothing.
+func TestMergeImportedPairsWithAnAdoptedOffer(t *testing.T) {
+	f := newMergeFixture(t)
+	f.merge(t, f.b, slotted("adopted-uuid", "adopted", "BUYING", 40, 3))
+
+	rec := slotted("history-uuid", "posted", "BUYING", 30, 3).OfferRecord
+	for run := 0; run < 2; run++ {
+		res, err := f.u.Offers().MergeImported(context.Background(), []OfferRecord{rec}, 9_000)
+		if err != nil || res.Accepted != 1 || res.Unresolved != 0 {
+			t.Fatalf("run %d: MergeImported = %+v, %v; want 1 accepted", run, res, err)
+		}
+	}
+
+	if p, dup := f.pairingOf(t, "history-uuid"); p != "paired" || dup != "adopted-uuid" {
+		t.Fatalf("imported pairing = %s/%q, want paired with adopted-uuid", p, dup)
+	}
+	if got := countedUUIDs(t, f); !reflect.DeepEqual(got, []string{"adopted-uuid"}) {
+		t.Fatalf("counted Offers = %v, want the physical order once", got)
+	}
+	if o := f.rawOffer(t, "history-uuid"); o.Origin != "imported" {
+		t.Errorf("imported row origin = %q, want imported", o.Origin)
+	}
+}
+
+// TestMergeImportedRefusesMalformedRecords: the legacy parser lets a record
+// through with no state or a side that contradicts it; the import stores
+// neither, reports each as invalid, and still merges the good ones.
+func TestMergeImportedRefusesMalformedRecords(t *testing.T) {
+	f := newMergeFixture(t)
+	stateless := parent("stateless", "BUYING", 10).OfferRecord
+	stateless.State = ""
+	wrongSide := parent("wrong-side", "BOUGHT", 100).OfferRecord
+	wrongSide.IsBuy = false
+	good := parent("good", "BOUGHT", 100).OfferRecord
+
+	res, err := f.u.Offers().MergeImported(context.Background(), []OfferRecord{stateless, good, wrongSide}, 9_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{ImportInvalidRecord, "", ImportInvalidRecord}
+	if res.Accepted != 1 || res.Unresolved != 2 || !reflect.DeepEqual(res.Reasons, want) {
+		t.Fatalf("MergeImported = %+v, want 1 accepted and reasons %v", res, want)
+	}
+	if got := countedUUIDs(t, f); !reflect.DeepEqual(got, []string{"good"}) {
+		t.Fatalf("stored Offers = %v, want only the well-formed record", got)
+	}
+}

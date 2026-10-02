@@ -46,24 +46,12 @@ type Hooks interface {
 	RunPipelineTiers(ctx context.Context, remainingGold int64, remainingSlots int, recentBuys map[int64]int64, tiers []int) (map[int]TierScored, error)
 
 	// LiveRemaining resolves the operator's real, current remaining
-	// gold/slots from GE offers currently open (per the RuneLite plugin's
-	// own offer history), re-importing that history first so the answer
-	// reflects the client's live state, not a stale snapshot. u is the
-	// server-owned journal pool already scoped to the Account being served;
-	// implementations must borrow, not close, it, and must not reach past
-	// it for another owner's Portfolio.
-	//
-	// A server calls this on every /api/quote poll, every offer push, and
-	// every manual Refresh, so a naive implementation re-reads trades.json
-	// and re-upserts every row it holds on each one: a read-shaped endpoint
-	// the plugin polls on a timer becomes a whole-table write against the
-	// operator's irreplaceable journal.db. The implementation this package
-	// used to be given gated that on the plugin files' (mtime, size), which
-	// is cheap because a file the plugin has not rewritten is the
-	// overwhelmingly common case. It was deleted along with the rest of the
-	// unauthenticated server's wiring; whoever implements this for an
-	// authenticated server needs the gate back. The localhost adapter still
-	// imports the file; the authenticated service does not.
+	// gold/slots from the GE offers currently open in the Account's
+	// journal. It reads no server-local file: the Offer History File is
+	// carried in once by a throwaway script, and live state arrives through
+	// uploads. u is the server-owned journal pool already scoped to the
+	// Account being served; implementations must borrow, not close, it, and
+	// must not reach past it for another owner's Portfolio.
 	LiveRemaining(ctx context.Context, u *journal.UserJournal) (remainingGold int64, remainingSlots int, summary LiveRemainingSummary, err error)
 
 	// EvaluateItem resolves an item by name-or-id query string and runs
@@ -213,7 +201,7 @@ func serializeShortlist(picks []evaluate.Pick, offersRepo *journal.Offers, recen
 // RefreshLiveBudget re-fits the last full pipeline's passing items against
 // a FRESH remaining_gold/remaining_slots/recent_buys, without re-fetching
 // or re-evaluating anything -- cheap enough to call the instant an offer
-// is pushed or imported (POST /api/offers, POST /api/import), instead of
+// is pushed or imported (POST /api/offers), instead of
 // waiting for the next scheduler tick to notice a trade completed or an
 // open offer committed more of the config-derived gold ceiling.
 //

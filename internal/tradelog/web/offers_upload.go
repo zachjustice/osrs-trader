@@ -32,9 +32,6 @@ const (
 	maxOfferUploadBodyBytes = 1 << 20
 	maxOfferUploadParents   = 1000
 
-	// maxOfferSlot is the highest GE slot index (slots are exactly 0-7).
-	maxOfferSlot = 7
-
 	// maxParentUUIDBytes and maxItemNameBytes are the Parent's text bounds.
 	// Together they keep a Parent's JSON well inside the 4 KiB copy an
 	// unresolved Observation retains (ge_offer_observations.submitted_parent).
@@ -45,15 +42,6 @@ const (
 	// exactly; every wire integer is bounded by it.
 	maxSafeInteger = 1<<53 - 1
 )
-
-var validParentStates = map[string]bool{
-	"BUYING": true, "SELLING": true, "BOUGHT": true, "SOLD": true,
-	"CANCELLED_BUY": true, "CANCELLED_SELL": true,
-}
-
-// buyStates marks the states that belong to a buy Offer; every other valid
-// state belongs to a sell.
-var buyStates = map[string]bool{"BUYING": true, "BOUGHT": true, "CANCELLED_BUY": true}
 
 var validParentOrigins = map[string]bool{"posted": true, "adopted": true, "imported": true}
 
@@ -77,8 +65,9 @@ type offerUploadResponse struct {
 
 // parentDTO is one normalized Parent. UnmarshalJSON is the whole grammar:
 // every field but `spent` must be present (the three nullable ones as an
-// explicit null), unknown and duplicate members are refused, and every value
-// has exactly its documented type.
+// explicit null), unknown and duplicate members are refused, every value
+// has exactly its documented type, and the decoded facts must pass
+// journal.ValidateParent.
 type parentDTO struct{ journal.ParentRecord }
 
 func (p *parentDTO) UnmarshalJSON(data []byte) error {
@@ -106,9 +95,6 @@ func (p *parentDTO) UnmarshalJSON(data []byte) error {
 	if r.ItemID, err = requiredInt(itemID, "item_id"); err != nil {
 		return err
 	}
-	if r.ItemID <= 0 {
-		return errors.New("item_id must be positive")
-	}
 	if r.ItemName, err = boundedString(itemName, "item_name", maxItemNameBytes); err != nil {
 		return err
 	}
@@ -124,23 +110,11 @@ func (p *parentDTO) UnmarshalJSON(data []byte) error {
 	if r.QtyTotal, err = requiredInt(qtyTotal, "qty_total"); err != nil {
 		return err
 	}
-	if r.Price < 0 || r.QtyFilled < 0 || r.QtyTotal <= 0 || r.QtyFilled > r.QtyTotal {
-		return errors.New("require price >= 0 and 0 <= qty_filled <= qty_total with qty_total > 0")
-	}
 	if r.State, err = requiredString(state, "state"); err != nil {
 		return err
 	}
-	if !validParentStates[r.State] {
-		return errors.New("state is not a known Offer state")
-	}
-	if r.IsBuy != buyStates[r.State] {
-		return errors.New("state must match is_buy: BUYING, BOUGHT or CANCELLED_BUY for a buy, SELLING, SOLD or CANCELLED_SELL for a sell")
-	}
 	if r.Slot, err = nullableInt(slot, "slot", true); err != nil {
 		return err
-	}
-	if r.Slot != nil && (*r.Slot < 0 || *r.Slot > maxOfferSlot) {
-		return errors.New("slot must be 0-7 or null")
 	}
 	if r.CompletedAtMs, err = nullableInt(completed, "completed_at_ms", true); err != nil {
 		return err
@@ -151,12 +125,8 @@ func (p *parentDTO) UnmarshalJSON(data []byte) error {
 	if r.Spent, err = nullableInt(spent, "spent", false); err != nil {
 		return err
 	}
-	for name, v := range map[string]*int64{
-		"completed_at_ms": r.CompletedAtMs, "posted_at_ms": r.PostedAtMs, "spent": r.Spent,
-	} {
-		if v != nil && *v < 0 {
-			return fmt.Errorf("%s must be non-negative or null", name)
-		}
+	if err := journal.ValidateParent(r.OfferRecord); err != nil {
+		return err
 	}
 	p.ParentRecord = r
 	return nil

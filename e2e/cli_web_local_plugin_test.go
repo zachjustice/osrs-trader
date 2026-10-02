@@ -21,14 +21,21 @@ func TestRunCommandRemoved(t *testing.T) {
 }
 
 // This drives the compiled localhost server with the currently shipped
-// Plugin's recommendation and observation shapes, plus an existing history
-// file. The server must keep this path working until the authenticated Plugin
-// cutover is ready.
-func TestLocalPluginStillReadsHistoryAndAcknowledgesObservations(t *testing.T) {
+// Plugin's recommendation and observation shapes. The server must keep this
+// path working until the authenticated Plugin cutover is ready. Its open
+// Offer comes from the journal; an Offer History File sitting in the
+// server's HOME is never read.
+func TestLocalPluginServesJournalOffersAndIgnoresHistoryFile(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, marketFixtureConfig())
 	w.SeedDefaultOwner(t)
 	total := int64(100)
+	w.SeedOffers(t, []harness.GEOffer{{
+		Owner: harness.DefaultOwnerID, UUID: "from-journal", ItemID: 561, ItemName: "Nature rune",
+		IsBuy: true, Price: 145, QtyFilled: 0, QtyTotal: total, State: "BUYING",
+		ImportedAtMs: 1_000,
+	}})
+	// A second open Offer in the Offer History File must never be counted.
 	w.WriteTrades(t, harness.PluginJSON([]harness.TradeOffers{{
 		ItemID: 561, Name: "Nature rune",
 		Offers: []map[string]any{harness.PluginOffer("from-file", true, 145, 0, "BUYING", nil,

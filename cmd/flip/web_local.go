@@ -24,7 +24,6 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
-	"github.com/zachjustice/osrs-trader/internal/tradelog/flipcopilot"
 	tlweb "github.com/zachjustice/osrs-trader/internal/tradelog/web"
 )
 
@@ -35,9 +34,7 @@ func localWebUserID() string {
 }
 
 type localWebHooks struct {
-	cfg        *config.Config
-	livePath   string
-	backupPath string
+	cfg *config.Config
 }
 
 func (h *localWebHooks) RunPipelineTiers(ctx context.Context, remainingGold int64, remainingSlots int,
@@ -59,7 +56,7 @@ func (h *localWebHooks) RunPipelineTiers(ctx context.Context, remainingGold int6
 }
 
 func (h *localWebHooks) LiveRemaining(_ context.Context, u *journal.UserJournal) (int64, int, tlweb.LiveRemainingSummary, error) {
-	remainingGold, remainingSlots, summary, err := liveRemaining(h.cfg, h.livePath, h.backupPath, u)
+	remainingGold, remainingSlots, summary, err := liveRemaining(h.cfg, u)
 	if err != nil {
 		return 0, 0, tlweb.LiveRemainingSummary{}, err
 	}
@@ -95,11 +92,7 @@ func runInsecureLocalWeb(cmd *cobra.Command, rawUserID string) error {
 		return err
 	}
 
-	hooks := &localWebHooks{
-		cfg:        cfg,
-		livePath:   flipcopilot.DefaultLivePath,
-		backupPath: flipcopilot.DefaultBackupPath,
-	}
+	hooks := &localWebHooks{cfg: cfg}
 	srv := tlweb.NewServer(tlweb.Config{
 		JournalPath: cfg.JournalPath,
 		UserID:      userID,
