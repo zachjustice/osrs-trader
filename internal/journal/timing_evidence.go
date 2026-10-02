@@ -26,13 +26,16 @@ import (
 // Duplicate count observations; CrossDevice and ClockRegression count
 // intervals. A departed observation is a slot fact, not a sample, and is
 // counted nowhere. Observations dropped only because their segment lost to a
-// longer one are counted in Unselected.
+// longer one are counted in Unselected. Unanchored counts Offers, and is set
+// by calibration rather than this read: a device-backed series with no posted
+// row of its own, whose horizon boundary has no same-clock anchor.
 type TimingExclusions struct {
 	Unresolved      int `json:"unresolved"`
 	Duplicate       int `json:"duplicate"`
 	CrossDevice     int `json:"cross_device"`
 	ClockRegression int `json:"clock_regression"`
 	Unselected      int `json:"unselected"`
+	Unanchored      int `json:"unanchored"`
 }
 
 // TimingEvidence is one Account's usable timing observations by Offer UUID,

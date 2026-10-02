@@ -472,9 +472,14 @@ in `(offer_uuid, device_id, offer_seq)` order (imported null-device evidence
 first, in its own sequence order), cut into segments wherever an interval spans
 two Linked devices or one device's `observed_at_ms` goes backwards. Each Offer's
 longest segment is its series; unresolved samples and every observation of a
-duplicate Offer are dropped. All of it is counted in `TimingExclusions`, which
-`flip calibrate-fill` prints (`evidence_exclusions` in `--json`). Server receipt
-time is never substituted, and no stored timestamp is rewritten.
+duplicate Offer are dropped. Calibration measures the horizon boundary from
+the series' own `posted` observation, not the merged Parent's earliest
+`posted_at_ms` (which may be another device's clock); an imported series keeps
+the Parent's history-file time, and a device-backed series with no `posted`
+row falls back to the legacy reconstruction and is counted `unanchored`. All of
+it is counted in `TimingExclusions`, which `flip calibrate-fill` prints
+(`evidence_exclusions` in `--json`). Server receipt time is never substituted,
+and no stored timestamp is rewritten.
 Both upload routes charge one shared per-device and
 per-Account budget (`limits.go`); `GET /api/me` moved to a
 new `PolicyBrowserOrPlugin` -- exactly one of a Browser cookie or a bearer

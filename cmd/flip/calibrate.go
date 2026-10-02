@@ -242,8 +242,8 @@ func newCalibrateFillCmd() *cobra.Command {
 			return nil
 		}
 		e := result.Evidence
-		fmt.Printf("evidence exclusions: unresolved=%d duplicate=%d cross_device=%d clock_regression=%d unselected=%d\n",
-			e.Unresolved, e.Duplicate, e.CrossDevice, e.ClockRegression, e.Unselected)
+		fmt.Printf("evidence exclusions: unresolved=%d duplicate=%d cross_device=%d clock_regression=%d unselected=%d unanchored=%d\n",
+			e.Unresolved, e.Duplicate, e.CrossDevice, e.ClockRegression, e.Unselected, e.Unanchored)
 		printCalibrateLeg("BUY leg", result.BuyHorizonHours, result.Buy)
 		printCalibrateLeg("SELL leg", result.SellHorizonHours, result.Sell)
 		return nil

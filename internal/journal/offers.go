@@ -503,9 +503,11 @@ func observationHistoryTx(tx *sql.Tx, owner, offerUUID string) ([]observationPoi
 	return history, nil
 }
 
-// countedObservationsSQL is the read every derived observation consumer
-// (timing and calibration) shares: trusted fill progress of a counted
-// Offer. It drops a row whose unresolved_reason is set (retained evidence,
+// countedObservationsSQL is the counted audit read: trusted, non-duplicate
+// fill progress of a counted Offer, ordered by client time. It applies no
+// device or clock-regression filtering, so a timing or calibration consumer
+// must read TimingObservations (timing_evidence.go, issue #125) instead. It
+// drops a row whose unresolved_reason is set (retained evidence,
 // not a trusted fact), a departed row (a slot fact that may carry no
 // cumulative fields at all), and every observation of a paired or ambiguous
 // duplicate Offer (see Offer). Callers append their own filter and ORDER BY.
@@ -538,7 +540,8 @@ func (s *Offers) queryCountedObservations(where string, args ...any) ([]Observat
 
 // ObservationsForOffer returns one offer's counted observations (see
 // countedObservationsSQL) ordered by client time and then sequence, matching
-// the v6 reconstruction index.
+// the v6 reconstruction index. It is the counted audit read, not timing
+// evidence: timing and calibration consumers must read TimingObservations.
 func (s *Offers) ObservationsForOffer(offerUUID string) ([]Observation, error) {
 	observations, err := s.queryCountedObservations(
 		` AND o.offer_uuid = ? ORDER BY o.observed_at_ms, o.offer_seq`, offerUUID)
@@ -551,8 +554,8 @@ func (s *Offers) ObservationsForOffer(offerUUID string) ([]Observation, error) {
 // AllObservationsByOffer returns every counted observation (see
 // countedObservationsSQL) grouped by parent offer. Each group is ordered by
 // client observation time and then sequence, the same order used for one-off
-// reconstruction. Calibration uses this bulk read to avoid issuing one query
-// per historical offer.
+// reconstruction. It is the counted audit read, not timing evidence: timing
+// and calibration consumers must read TimingObservations instead.
 func (s *Offers) AllObservationsByOffer() (map[string][]Observation, error) {
 	observations, err := s.queryCountedObservations(
 		` ORDER BY o.offer_uuid, o.observed_at_ms, o.offer_seq`)

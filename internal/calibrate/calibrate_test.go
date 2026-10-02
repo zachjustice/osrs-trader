@@ -718,7 +718,7 @@ func TestReconstructObservedHorizonBounds(t *testing.T) {
 		got := reconstructObservedHorizon(o, []journal.Observation{
 			observationRow(posted+5*60*1000+1, 40, "snapshot", "BUYING"),
 			observationRow(posted+10*60*1000+1, 40, "snapshot", "BUYING"),
-		}, horizon)
+		}, posted, horizon)
 		if !got.exact || got.bound.qtyLow != 40 || got.bound.qtyHigh != 40 || got.gap {
 			t.Fatalf("outcome = %+v, want exact [40,40] without a gap", got)
 		}
@@ -729,7 +729,7 @@ func TestReconstructObservedHorizonBounds(t *testing.T) {
 		got := reconstructObservedHorizon(o, []journal.Observation{
 			observationRow(posted+5*60*1000, 25, "snapshot", "BUYING"),
 			observationRow(posted+10*60*1000+1, 60, "fill_change", "BUYING"),
-		}, horizon)
+		}, posted, horizon)
 		if got.exact || got.bound.qtyLow != 25 || got.bound.qtyHigh != 60 || got.gap {
 			t.Fatalf("outcome = %+v, want bounded [25,60] without a gap", got)
 		}
@@ -740,7 +740,7 @@ func TestReconstructObservedHorizonBounds(t *testing.T) {
 		got := reconstructObservedHorizon(o, []journal.Observation{
 			observationRow(posted+5*60*1000, 40, "snapshot", "BUYING"),
 			observationRow(posted+20*60*1000, 40, "snapshot", "BUYING"),
-		}, horizon)
+		}, posted, horizon)
 		if !got.exact || !got.gap || got.bound.qtyLow != 40 || got.bound.qtyHigh != 40 {
 			t.Fatalf("outcome = %+v, want exact [40,40] with a visible observation gap", got)
 		}
@@ -758,7 +758,7 @@ func TestReconstructObservedHorizonBounds(t *testing.T) {
 			got := reconstructObservedHorizon(o, []journal.Observation{
 				observationRow(posted+5*60*1000, tc.qty, "snapshot", "BUYING"),
 				observationRow(posted+10*60*1000+1, tc.qty, "snapshot", "BUYING"),
-			}, horizon)
+			}, posted, horizon)
 			if !got.exact || int64(got.bound.qtyLow) != tc.qty || int64(got.bound.qtyHigh) != tc.qty {
 				t.Fatalf("outcome = %+v, want exact quantity %d", got, tc.qty)
 			}
@@ -778,7 +778,7 @@ func TestReconstructObservedHorizonTerminalAndGapRules(t *testing.T) {
 		got := reconstructObservedHorizon(o, []journal.Observation{
 			observationRow(posted, 0, "posted", "BUYING"),
 			observationRow(completed, 100, "terminal", "BOUGHT"),
-		}, horizon)
+		}, posted, horizon)
 		if !got.exact || got.bound.qtyLow != 100 || got.bound.qtyHigh != 100 {
 			t.Fatalf("outcome = %+v, want exact terminal quantity", got)
 		}
@@ -790,7 +790,7 @@ func TestReconstructObservedHorizonTerminalAndGapRules(t *testing.T) {
 		got := reconstructObservedHorizon(o, []journal.Observation{
 			observationRow(posted+5*60*1000, 20, "snapshot", "BUYING"),
 			observationRow(completed, 100, "terminal", "BOUGHT"),
-		}, horizon)
+		}, posted, horizon)
 		if got.exact || !got.gap || got.bound.qtyLow != 20 || got.bound.qtyHigh != 100 {
 			t.Fatalf("outcome = %+v, want gap-preserving [20,100]", got)
 		}
@@ -802,7 +802,7 @@ func TestReconstructObservedHorizonTerminalAndGapRules(t *testing.T) {
 		got := reconstructObservedHorizon(o, []journal.Observation{
 			observationRow(posted+5*60*1000, 10, "snapshot", "BUYING"),
 			observationRow(completed, 100, "terminal", "BOUGHT"),
-		}, horizon)
+		}, posted, horizon)
 		if got.exact || got.bound.qtyLow != 10 || got.bound.qtyHigh != 100 {
 			t.Fatalf("outcome = %+v, want literal late-terminal bound [10,100]", got)
 		}
@@ -814,7 +814,7 @@ func TestReconstructObservedHorizonTerminalAndGapRules(t *testing.T) {
 		got := reconstructObservedHorizon(o, []journal.Observation{
 			observationRow(posted, 5, "fill_change", "BUYING"),
 			observationRow(posted+20*60*1000, 70, "snapshot", "BUYING"),
-		}, horizon)
+		}, posted, horizon)
 		if !got.gap || got.exact || got.bound.qtyLow != 5 || got.bound.qtyHigh != 70 {
 			t.Fatalf("outcome = %+v, want visible gap with [5,70]", got)
 		}
@@ -826,11 +826,44 @@ func TestReconstructObservedHorizonTerminalAndGapRules(t *testing.T) {
 		got := reconstructObservedHorizon(o, []journal.Observation{
 			observationRow(posted, 0, "posted", "BUYING"),
 			observationRow(completed, 30, "terminal", "CANCELLED_BUY"),
-		}, horizon)
+		}, posted, horizon)
 		if !got.earlyCancellation {
 			t.Fatalf("outcome = %+v, want early cancellation", got)
 		}
 	})
+}
+
+func TestSeriesPostedAtUsesTheSeriesOwnClock(t *testing.T) {
+	const posted = int64(1_700_001_600_000)
+	o := observedOffer(posted, posted+30*60*1000, 40, 100, "BUYING")
+	device := func(row journal.Observation) journal.Observation {
+		id := "device-a"
+		row.DeviceID = &id
+		return row
+	}
+
+	// The Parent's posted_at is another device's earlier report; A's own
+	// posted row five minutes later anchors A's series.
+	got, ok := seriesPostedAtMillis(o, []journal.Observation{
+		device(observationRow(posted+5*60*1000, 0, "posted", "BUYING")),
+		device(observationRow(posted+16*60*1000, 40, "fill_change", "BUYING")),
+	})
+	if !ok || got != posted+5*60*1000 {
+		t.Fatalf("device series anchor = %d, %v; want its own posted row", got, ok)
+	}
+	if got, ok := seriesPostedAtMillis(o, []journal.Observation{
+		observationRow(posted+5*60*1000, 20, "snapshot", "BUYING"),
+	}); !ok || got != posted {
+		t.Fatalf("imported series anchor = %d, %v; want the Parent's history-file posted_at", got, ok)
+	}
+	if _, ok := seriesPostedAtMillis(o, []journal.Observation{
+		device(observationRow(posted+5*60*1000, 20, "snapshot", "BUYING")),
+	}); ok {
+		t.Fatal("a device series without a posted row must have no anchor")
+	}
+	if _, ok := seriesPostedAtMillis(o, nil); ok {
+		t.Fatal("an Offer with no rows must have no anchor")
+	}
 }
 
 func TestLegacyHorizonRetainsWideCensoringBounds(t *testing.T) {
