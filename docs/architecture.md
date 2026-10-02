@@ -166,9 +166,12 @@ security event is written there too, so a revoker that fails rolls back the
 credential change, the token consumption, the other families' revocations,
 and the event together.
 
-`internal/tradelog/flipcopilot` reads and parses the Flip Copilot plugin's
-own offer-history files and hands the resulting records to a caller-supplied
-repository -- it has no SQL and no database handle of its own. CLI commands
+`internal/tradelog/flipcopilot` parses the Flip Copilot plugin's offer-history
+file -- it has no SQL and no database handle of its own. The shared server
+reads no server-local file and has no import route; the operator's Offer
+History File is carried into an Account once by the throwaway
+`cmd/import-offer-history` script (delete it after use), which parses with
+this package and writes only through `journal.Offers.MergeImported`. CLI commands
 that touch personal data require an explicit validated `--user`; no
 configuration key supplies one.
 

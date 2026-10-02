@@ -322,3 +322,41 @@ func TestMergeParentsIsScopedToTheWritersAccount(t *testing.T) {
 func sameCounts(got, want ParentMergeResult) bool {
 	return got.Accepted == want.Accepted && got.Unresolved == want.Unresolved
 }
+
+// TestMergeImportedWritesDevicelessImportedOffersIdempotently pins the
+// one-time Offer History File import's write path: origin=imported, no
+// device, monotonic against Offers already stored, and a repeat changes
+// nothing.
+func TestMergeImportedWritesDevicelessImportedOffersIdempotently(t *testing.T) {
+	f := newMergeFixture(t)
+	f.merge(t, f.a, parent("posted", "BUYING", 10))
+
+	recs := []OfferRecord{
+		parent("fresh", "BOUGHT", 100).OfferRecord,
+		parent("posted", "BUYING", 5).OfferRecord, // behind: changes nothing
+	}
+	for run := 0; run < 2; run++ {
+		res, err := f.u.Offers().MergeImported(context.Background(), recs, 9_000)
+		if err != nil || res.Accepted != 2 || res.Unresolved != 0 {
+			t.Fatalf("run %d: MergeImported = %+v, %v; want 2 accepted", run, res, err)
+		}
+	}
+
+	fresh, device := f.row(t, "fresh")
+	if fresh.Origin != "imported" || device != "" || fresh.QtyFilled != 100 {
+		t.Errorf("fresh = origin %q device %q filled %d; want imported, no device, 100", fresh.Origin, device, fresh.QtyFilled)
+	}
+	posted, device := f.row(t, "posted")
+	if posted.Origin != "posted" || device != "device-a" || posted.QtyFilled != 10 {
+		t.Errorf("posted = origin %q device %q filled %d; want untouched", posted.Origin, device, posted.QtyFilled)
+	}
+
+	// An imported advance keeps the device that last wrote the Offer.
+	if _, err := f.u.Offers().MergeImported(context.Background(), []OfferRecord{parent("posted", "BOUGHT", 100).OfferRecord}, 9_500); err != nil {
+		t.Fatal(err)
+	}
+	posted, device = f.row(t, "posted")
+	if posted.QtyFilled != 100 || device != "device-a" {
+		t.Errorf("advanced posted = filled %d device %q; want 100, device-a", posted.QtyFilled, device)
+	}
+}

@@ -361,17 +361,14 @@ type liveSummary struct {
 var openOfferStates = map[string]bool{"BUYING": true, "SELLING": true}
 
 // liveRemaining resolves ONE Account's real remaining gold/slots from the GE
-// offers currently open in the RuneLite plugin's own offer history,
-// re-importing that history first so the answer reflects the client's live
-// state rather than a stale snapshot.
+// offers currently open in the Account's journal. It reads no server-local
+// file: the Offer History File is carried in once by a throwaway script, and
+// live state arrives through uploads.
 //
 // userJournal is the caller's already-scoped journal and is never closed
 // here: every command that reaches this point has already validated its
 // owner, so there is no path that could open a journal and pick one.
-func liveRemaining(cfg *config.Config, livePath, backupPath string, userJournal *journal.UserJournal) (int64, int, liveSummary, error) {
-	if _, err := flipcopilot.ImportOffers(userJournal.Offers(), livePath, backupPath, nil); err != nil {
-		return 0, 0, liveSummary{}, err
-	}
+func liveRemaining(cfg *config.Config, userJournal *journal.UserJournal) (int64, int, liveSummary, error) {
 	all, err := userJournal.Offers().AllOffers()
 	if err != nil {
 		return 0, 0, liveSummary{}, err

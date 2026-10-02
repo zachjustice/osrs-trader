@@ -102,6 +102,35 @@ func (s *Offers) MergeParents(ctx context.Context, writer ParentWriter, parents 
 	return result, nil
 }
 
+// MergeImported merges records into this Account's Offers as origin=imported
+// with no Linked device, through the same monotonic rule as MergeParents, in
+// one immediate transaction. It is the write path of the one-time Offer
+// History File import: there is no Plugin session to recheck, and an Offer
+// it advances keeps whatever device last wrote it. Running it again over
+// the same records, or over Offers already stored, changes nothing.
+func (s *Offers) MergeImported(ctx context.Context, records []OfferRecord, nowMs int64) (ParentMergeResult, error) {
+	result := ParentMergeResult{Reasons: make([]string, len(records))}
+	err := withImmediateTx(ctx, s.db, func(ctx context.Context, conn *sql.Conn) error {
+		for idx, rec := range records {
+			reason, err := s.mergeParentConn(ctx, conn, ParentWriter{}, ParentRecord{OfferRecord: rec, Origin: "imported"}, nowMs)
+			if err != nil {
+				return err
+			}
+			if reason != "" {
+				result.Unresolved++
+				result.Reasons[idx] = reason
+				continue
+			}
+			result.Accepted++
+		}
+		return nil
+	})
+	if err != nil {
+		return ParentMergeResult{}, err
+	}
+	return result, nil
+}
+
 // recheckWriter refuses the write with ErrParentWriterRevoked unless, at
 // this moment and inside conn's transaction, the Account is active and
 // verified and the Plugin session and Linked device are live.
@@ -158,7 +187,7 @@ func (s *Offers) mergeParentConn(ctx context.Context, conn *sql.Conn, writer Par
 func (s *Offers) writeMerged(ctx context.Context, conn *sql.Conn, deviceID string, merged OfferRecord) error {
 	if _, err := conn.ExecContext(ctx, `UPDATE ge_offers
 		SET qty_filled = ?, spent = ?, slot = ?, state = ?,
-		    completed_at_ms = ?, posted_at_ms = ?, device_id = ?
+		    completed_at_ms = ?, posted_at_ms = ?, device_id = COALESCE(NULLIF(?, ''), device_id)
 		WHERE user_id = ? AND uuid = ?`,
 		merged.QtyFilled, merged.Spent, merged.Slot, merged.State,
 		merged.CompletedAtMs, merged.PostedAtMs, deviceID,
@@ -200,7 +229,7 @@ func (s *Offers) insertParent(ctx context.Context, conn *sql.Conn, deviceID stri
 	if _, err := conn.ExecContext(ctx, `INSERT INTO ge_offers
 		(user_id, uuid, device_id, item_id, item_name, is_buy, price, qty_filled, qty_total,
 		 slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent, origin, departed, pairing)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'none')`,
+		VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'none')`,
 		s.owner, in.UUID, deviceID, in.ItemID, in.ItemName, boolToInt(in.IsBuy), in.Price,
 		in.QtyFilled, in.QtyTotal, in.Slot, in.State, in.CompletedAtMs, in.PostedAtMs, nowMs,
 		in.Spent, in.Origin); err != nil {

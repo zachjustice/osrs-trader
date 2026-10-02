@@ -7,6 +7,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
@@ -122,4 +123,58 @@ func writeFile(t *testing.T, path, contents string) {
 	if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
 		t.Fatalf("write %s: %v", path, err)
 	}
+}
+
+// ImportOffers is the test-only backup+live orchestration the production
+// package no longer carries: the server reads no local file.
+type offerRepository interface {
+	UpsertOffers(records []journal.OfferRecord, importedAtMs int64) (int, error)
+}
+
+// ImportOffers imports backup then live plugin JSON (live wins on
+// conflicting uuids). Both paths are optional and silently skipped if
+// missing -- a fresh install (no trades yet, or a player who just added
+// the plugin) has neither file, and that must not be an error. Pass
+// importedAtMs to pin the stamp (used by tests); nil uses clock.Now().
+//
+// The stamp is Unix MILLISECONDS, matching ge_offers.imported_at_ms and
+// every other time column in the owned schema; the proof-of-concept
+// journal's seconds-based imported_at is a conversion input, not a unit this
+// path still writes.
+func ImportOffers(repository offerRepository, livePath, backupPath string, importedAtMs *int64) (journal.ImportResult, error) {
+	ts := int64(clock.Now() * 1000)
+	if importedAtMs != nil {
+		ts = *importedAtMs
+	}
+
+	total := 0
+	if backupPath != "" {
+		if _, err := os.Stat(ExpandUser(backupPath)); err == nil {
+			backupRaw, err := LoadPluginFile(backupPath)
+			if err != nil {
+				return journal.ImportResult{}, err
+			}
+			n, err := repository.UpsertOffers(ParsePluginJSON(backupRaw), ts)
+			if err != nil {
+				return journal.ImportResult{}, err
+			}
+			total += n
+		}
+	}
+
+	var liveOffers []journal.OfferRecord
+	if _, err := os.Stat(ExpandUser(livePath)); err == nil {
+		liveRaw, err := LoadPluginFile(livePath)
+		if err != nil {
+			return journal.ImportResult{}, err
+		}
+		liveOffers = ParsePluginJSON(liveRaw)
+		n, err := repository.UpsertOffers(liveOffers, ts)
+		if err != nil {
+			return journal.ImportResult{}, err
+		}
+		total += n
+	}
+
+	return journal.ImportResult{ImportedAtMs: ts, OffersProcessed: total, LiveOfferCount: len(liveOffers)}, nil
 }
