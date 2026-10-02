@@ -62,7 +62,8 @@ import (
 // Known limits: pairing is decided once, from the evidence present when the
 // new Offer is established, and never moves. Delivery order is therefore
 // irrelevant only while every piece of evidence that bears on that decision
-// has arrived by then. Two kinds of order break that.
+// has arrived by then, and only while each physical order has at most one
+// adopted Offer. Three kinds of order break that.
 //
 // First, late evidence: anything that would have changed the decision but
 // arrives after it cannot dissolve or re-mark the pairing. Its known forms
@@ -71,8 +72,8 @@ import (
 // Observation (that device's session ended before the adopting login, so
 // such evidence proves the adoption a second, identical order), and a
 // further candidate arriving after the adoption already paired with the
-// first, which would otherwise have made it ambiguous. The second form
-// needs the first candidate's poster departure to be late too: a posting
+// first, which would otherwise have made it ambiguous. The late-candidate
+// form needs the first candidate's poster departure to be late too: a posting
 // device can only post that further candidate into the slot after the
 // first has left it, which it reports on its return. Delivered first, such
 // evidence keeps the Offers apart (or ambiguous); delivered late, the
@@ -97,6 +98,17 @@ import (
 // TestPairingKnownLimitAdoptedFirstProgressWithoutObservation pins it, and
 // every adoption in the property test carries a progress Observation in the
 // batch that establishes it.
+//
+// Third, repeated adoption: when two devices each adopt the same posted
+// order (one adopts it, logs out, and a third device that never saw it
+// placed logs in and adopts it again), the three UUIDs are one order but
+// pairing is one-to-one and two adopted Offers never pair. Which two are
+// counted then depends on arrival order: the posted Offer first pairs with
+// the first adoption and leaves the second counted, while both adoptions
+// first make the posted Offer ambiguous and leave both counted. The order is
+// counted twice either way. No one-to-one rule is order-independent here;
+// TestPairingKnownLimitRepeatedAdoption pins it, and the property test has
+// one adoption per physical order.
 
 // Pairing states, ge_offers.pairing's allowlist.
 const (

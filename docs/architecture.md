@@ -457,7 +457,10 @@ afterwards is compared with the advanced progress and can pair where an
 earlier arrival would not
 (`TestPairingKnownLimitAdoptedFirstProgressWithoutObservation`). Recording
 the establishing progress needs a `ge_offers` column, a schema change left
-to issue #133. Both upload routes charge one shared per-device and
+to issue #133. A third: two devices each adopting the same posted order make
+three UUIDs for one order, which one-to-one pairing cannot express, so which
+two are counted depends on arrival order and the order is counted twice
+(`TestPairingKnownLimitRepeatedAdoption`). Both upload routes charge one shared per-device and
 per-Account budget (`limits.go`); `GET /api/me` moved to a
 new `PolicyBrowserOrPlugin` -- exactly one of a Browser cookie or a bearer
 token, since `checkCredentialConflict` already refuses a request presenting

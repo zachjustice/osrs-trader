@@ -517,6 +517,47 @@ func TestPairingKnownLimitAdoptedFirstProgressWithoutObservation(t *testing.T) {
 	})
 }
 
+// TestPairingKnownLimitRepeatedAdoption pins the third known limit
+// (offer_pairing.go, "Known limits"): two adoptions of one posted order are
+// three UUIDs for one order, which one-to-one pairing cannot express, so
+// which two are counted depends on arrival order.
+func TestPairingKnownLimitRepeatedAdoption(t *testing.T) {
+	posted := func(f *mergeFixture) {
+		f.batch(t, f.a, []ParentRecord{slotted("p", "posted", "BUYING", 5, 2)},
+			obsRecord("a-0", "p", 0, 100, 0, "BUYING", "posted"),
+			obsRecord("a-1", "p", 1, 150, 5, "BUYING", "fill_change"))
+	}
+	adopt := func(f *mergeFixture, uuid string, seq int64) {
+		f.batch(t, f.b, []ParentRecord{slotted(uuid, "adopted", "BUYING", 10, 2)},
+			obsRecord("b-"+uuid, uuid, seq, 200+seq, 10, "BUYING", "snapshot"))
+	}
+
+	t.Run("posted first", func(t *testing.T) {
+		f := newMergeFixture(t)
+		posted(f)
+		adopt(f, "d1", 0)
+		adopt(f, "d2", 0)
+		if p, dup := f.pairingOf(t, "d1"); p != PairingPaired || dup != "p" {
+			t.Fatalf("d1 = %s/%q, want paired with p", p, dup)
+		}
+		if got := countedUUIDs(t, f); !reflect.DeepEqual(got, []string{"d2", "p"}) {
+			t.Fatalf("counted = %v, want d2 and p", got)
+		}
+	})
+	t.Run("adoptions first", func(t *testing.T) {
+		f := newMergeFixture(t)
+		adopt(f, "d1", 0)
+		adopt(f, "d2", 0)
+		posted(f)
+		if p, _ := f.pairingOf(t, "p"); p != PairingAmbiguous {
+			t.Fatalf("p = %s, want ambiguous", p)
+		}
+		if got := countedUUIDs(t, f); !reflect.DeepEqual(got, []string{"d1", "d2"}) {
+			t.Fatalf("counted = %v, want d1 and d2", got)
+		}
+	})
+}
+
 // TestPairingIsOneToOneAndPermanent: an Offer already in a pair is no
 // candidate for another, whichever side of the pair it is on.
 func TestPairingIsOneToOneAndPermanent(t *testing.T) {
