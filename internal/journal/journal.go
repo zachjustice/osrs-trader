@@ -823,7 +823,7 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	// so openers racing on an old journal are serialized and exactly one backs
 	// it up (see takeBackup). A second opener waits for the lock as long as any
 	// writer does -- the pool's ordinary 5-second busy timeout, and one more
-	// round of the same in waitOutContention, so about 10 seconds at worst --
+	// round of the same in waitOutContention, so roughly two rounds at worst --
 	// and then fails with a busy error, rather than holding a caller (flip web's
 	// journal lock, say) for the whole length of someone else's backup.
 	var outcome upgradeOutcome

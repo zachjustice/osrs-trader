@@ -168,7 +168,9 @@ func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, c
 		// that looks like one. The attempt read the journal, though, so
 		// repeating it repeats that cost.
 		_ = os.Remove(path)
-		return "", true, fmt.Errorf("journal: back up %s to %s: %w", journalPath, path, err)
+		// A lock hit before anything was read cost nothing and is worth the
+		// cheap in-Open retry; any other failure read the journal.
+		return "", !busyError(err), fmt.Errorf("journal: back up %s to %s: %w", journalPath, path, err)
 	}
 
 	version, err := spec.checkBackup(path, stored)

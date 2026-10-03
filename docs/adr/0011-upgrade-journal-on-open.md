@@ -37,12 +37,16 @@ that holds for one operator and one journal.
   `user_version` verified; a failure rolls the transaction back, leaving the
   journal as it was. Then every missing step and the new `user_version` stamp
   commit together, so any failure rolls everything back. One stderr line names
-  the journal, both versions and the backup; stdout is unchanged. Because
-  openers of one old journal are serialized by that lock, exactly one backs it
-  up and the rest wait for the lock like any writer (the ordinary 5-second busy
-  timeout) and find it upgraded, or fail with a busy error after about ten seconds; nothing has to reason about two openers touching the same
-  backup files. Writers wait for the lock while it is held, so stop `flip collect`
-  and `flip web` before upgrading, as below.
+  the journal, both versions and the backup; stdout is unchanged.
+
+  Openers of one old journal are serialized by that lock, so exactly one backs
+  it up and the rest find it upgraded; nothing has to reason about two openers
+  touching the same backup files. An opener that finds the lock held waits for it
+  like any writer -- SQLite's 5-second busy timeout, then up to one more such
+  round in `waitOutContention` -- and then fails with a busy error, rather than
+  holding a caller (`flip web`'s journal lock, say) for the whole of someone
+  else's backup. Writers wait for the lock too while it is held, so stop
+  `flip collect` and `flip web` before upgrading, as below.
 - **The upgrade runs on its own connection pool with foreign keys off**, and
   `PRAGMA foreign_key_check` must show no violations the steps added before it
   commits. That is SQLite's documented table-rebuild procedure: with keys on,
