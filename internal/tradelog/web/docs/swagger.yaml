@@ -805,7 +805,9 @@ info:
     token (any scope); the Plugin offer-upload routes (POST /api/offers, POST /api/offer-observations)
     require one carrying scope offers:write. The operational Swagger UI/document require
     a verified active administrator Browser session. Derived-history routes remain
-    denied until issue #32 ports them to the caller''s Principal (see internal/tradelog/web/policy.go).'
+    denied until issue #32 ports them to the caller''s Principal (see internal/tradelog/web/policy.go).
+    While the journal is still being opened or upgraded, any journal-backed route
+    may answer 503 with a Retry-After header (seconds) instead of its usual result.'
   title: flip trade-log API
   version: "1.0"
 paths:

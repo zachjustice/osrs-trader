@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/journal"
 )
@@ -15,15 +16,15 @@ import (
 func TestUnavailableJournalIsA503(t *testing.T) {
 	handler := journalUnavailableMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("unavailable") != "" {
-			markJournalUnavailable(r.Context())
+			markJournalUnavailable(r.Context(), 7*time.Second)
 		}
 		writeError(w, http.StatusInternalServerError, "boom")
 	}))
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x?unavailable=1", nil))
-	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != unavailableRetryAfter {
-		t.Fatalf("marked 500 = %d, Retry-After %q; want 503 with %q", rec.Code, rec.Header().Get("Retry-After"), unavailableRetryAfter)
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "7" {
+		t.Fatalf("marked 500 = %d, Retry-After %q; want 503 with 7", rec.Code, rec.Header().Get("Retry-After"))
 	}
 
 	rec = httptest.NewRecorder()

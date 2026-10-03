@@ -3,7 +3,9 @@ package web
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"sync/atomic"
+	"time"
 )
 
 // A journal that is still opening (or backing off after a failed open) is a
@@ -17,20 +19,16 @@ import (
 type unavailableKey struct{}
 
 // journalUnavailable is the per-request mark.
-type journalUnavailable struct{ hit atomic.Bool }
+type journalUnavailable struct{ retryAfterSeconds atomic.Int64 } // 0 until marked
 
 // markJournalUnavailable records that this request failed because the journal
 // is not available yet. It is a no-op for a context the middleware did not
 // prepare (a unit test calling a method directly).
-func markJournalUnavailable(ctx context.Context) {
+func markJournalUnavailable(ctx context.Context, retryAfter time.Duration) {
 	if m, ok := ctx.Value(unavailableKey{}).(*journalUnavailable); ok {
-		m.hit.Store(true)
+		m.retryAfterSeconds.Store(max(1, int64((retryAfter+time.Second-1)/time.Second)))
 	}
 }
-
-// unavailableRetryAfter is the Retry-After a client is told, in seconds: the
-// base of the open backoff, the soonest a failed open is tried again.
-const unavailableRetryAfter = "5"
 
 // journalUnavailableMiddleware answers a 500 as 503 + Retry-After when the
 // request was marked. It is idempotent: an outer wrapper's mark is the one used.
@@ -52,9 +50,9 @@ type unavailableWriter struct {
 }
 
 func (w *unavailableWriter) WriteHeader(status int) {
-	if status == http.StatusInternalServerError && w.mark.hit.Load() {
+	if secs := w.mark.retryAfterSeconds.Load(); status == http.StatusInternalServerError && secs > 0 {
 		status = http.StatusServiceUnavailable
-		w.Header().Set("Retry-After", unavailableRetryAfter)
+		w.Header().Set("Retry-After", strconv.FormatInt(secs, 10))
 	}
 	w.ResponseWriter.WriteHeader(status)
 }

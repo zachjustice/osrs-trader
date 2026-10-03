@@ -379,7 +379,7 @@ func (s *Server) journalHandle(ctx context.Context) (*journal.UserJournal, error
 		return s.scoped, nil
 	}
 	if s.journal != j {
-		markJournalUnavailable(ctx)
+		markJournalUnavailable(ctx, openBaseCooldown)
 		return nil, errServerClosed // closed between opening and scoping
 	}
 	u, err := j.ForUser(s.userID)
@@ -471,13 +471,14 @@ func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
 		}
 		if s.closed {
 			s.journalMu.Unlock()
-			markJournalUnavailable(ctx)
+			markJournalUnavailable(ctx, openBaseCooldown)
 			return nil, errServerClosed
 		}
 		if err := s.openFailure.blocked(time.Now()); err != nil {
+			retryIn := time.Until(s.openFailure.until)
 			s.journalMu.Unlock()
 			if errors.Is(err, journal.ErrUpgradeLocked) {
-				markJournalUnavailable(ctx) // another process is upgrading: retryable
+				markJournalUnavailable(ctx, retryIn) // another process is upgrading: retryable
 			}
 			return nil, &openError{cause: err}
 		}
@@ -498,6 +499,9 @@ func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
 			t.Stop()
 		case <-ctx.Done():
 			t.Stop()
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				markJournalUnavailable(ctx, openBaseCooldown) // a proxy's deadline, not a fault
+			}
 			return nil, ctx.Err()
 		case <-t.C:
 			// The wait is up. If the open finished at the same instant, say so
@@ -505,7 +509,7 @@ func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
 			select {
 			case <-inflight:
 			default:
-				markJournalUnavailable(ctx)
+				markJournalUnavailable(ctx, openBaseCooldown)
 				return nil, errJournalOpening
 			}
 		}
