@@ -133,6 +133,17 @@ one. The display and notification JSON columns are a storage representation,
 decoded strictly: unknown members, missing members, or a value outside the
 rules fail the read rather than being repaired.
 
+Issue #141 widens `GET /api/preferences` to a new route policy,
+`PolicyBrowserOrPluginScope`: a verified Browser, or a Plugin bearer whose
+canonical scope includes `recommendations:read` (recorded per pattern in
+`s.pluginScopes` by `registerBrowserOrPluginScope`, like `registerPluginScope`).
+It is a policy of its own rather than a loosening of `PolicyBrowserOrPlugin`
+(any scope) or `PolicyPlugin` (no Browser alternative). Any `Authorization`
+header selects the bearer branch (current-state reload; 401, or 403
+`insufficient_scope`), otherwise the Browser branch applies; a cookie plus a
+bearer is still refused 400 before either is read, and the Account comes only
+from the resulting Principal. Writes stay Browser-only.
+
 Issue #140's `PUT /api/preferences` replaces that row as one complete,
 strictly decoded document (verified Browser plus CSRF only; every Plugin
 bearer is denied). Decoding is closed: an omitted, null, repeated or unknown

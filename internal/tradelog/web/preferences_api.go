@@ -37,10 +37,11 @@ func (s *Server) horizonTiers() []int {
 }
 
 // @Summary      Read the caller's Personal preferences
-// @Description  Verified Browser. No query parameters or body. Returns the authenticated Account's one preferences record: the complete write shape (default_horizon_minutes, members, blacklist_ids in stored order, min_profit_per_slot, min_net_margin, display {theme, timezone}, notifications {fills, sound}) plus the server-owned version and updated_at_ms and available_horizons, a copy of the server's configured trade-horizon tiers that is never stored. The read creates nothing and triggers no market fetch or recommendation run; an Account with no row, or a corrupt stored row, is a 500. Every response is Cache-Control: no-store.
+// @Description  Verified Browser, or a Plugin bearer token whose scope includes recommendations:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). Writes remain Browser-only. No query parameters or body. Returns the authenticated Account's one preferences record: the complete write shape (default_horizon_minutes, members, blacklist_ids in stored order, min_profit_per_slot, min_net_margin, display {theme, timezone}, notifications {fills, sound}) plus the server-owned version and updated_at_ms and available_horizons, a copy of the server's configured trade-horizon tiers that is never stored. The read creates nothing and triggers no market fetch or recommendation run; an Account with no row, or a corrupt stored row, is a 500. Every response is Cache-Control: no-store.
 // @Tags         preferences
 // @Produce      json
 // @Security     BrowserSession
+// @Security     PluginBearer
 // @Success      200  {object}  PreferencesDoc
 // @Failure      400  {object}  errorBody
 // @Failure      401  {object}  errorBody

@@ -135,6 +135,22 @@ const (
 	// pluginAuthFromContext and answers auth_kind accordingly.
 	PolicyBrowserOrPlugin
 
+	// PolicyBrowserOrPluginScope is issue #141's GET /api/preferences policy:
+	// a verified, active Browser session OR a Plugin bearer token whose
+	// canonical scope includes the route's own required scope
+	// (s.pluginScopes, recorded by registerBrowserOrPluginScope). It is
+	// neither PolicyBrowserOrPlugin, which admits a Plugin of any scope, nor
+	// PolicyPlugin, which has no Browser alternative; widening either would
+	// loosen a route that relies on it. As there, checkCredentialConflict has
+	// already refused a request presenting both credentials, and a request
+	// carrying any Authorization header takes the bearer branch -- a
+	// malformed one is a 401, never a fall-through to the cookie. The Browser
+	// branch is authorizeVerified (a pending Account is 403), the Plugin
+	// branch authorizePlugin (current-state reload; 401 or 403
+	// insufficient_scope), and both attach the Account Principal the handler
+	// scopes to.
+	PolicyBrowserOrPluginScope
+
 	// PolicyAdmin requires a verified, active Browser session with the current
 	// administrator role and returns API-style JSON denials.
 	PolicyAdmin
@@ -197,6 +213,8 @@ func (p RoutePolicy) String() string {
 		return "Plugin"
 	case PolicyBrowserOrPlugin:
 		return "BrowserOrPlugin"
+	case PolicyBrowserOrPluginScope:
+		return "BrowserOrPluginScope"
 	case PolicyAdmin:
 		return "Admin"
 	case PolicyAdminPage:
@@ -220,6 +238,9 @@ func (s *Server) register(pattern string, policy RoutePolicy, handler http.Handl
 	}
 	if policy == PolicyPlugin {
 		panic(fmt.Sprintf("web: Plugin route %q must use registerPluginScope", pattern))
+	}
+	if policy == PolicyBrowserOrPluginScope {
+		panic(fmt.Sprintf("web: Browser-or-Plugin-scope route %q must use registerBrowserOrPluginScope", pattern))
 	}
 	s.registerPolicy(pattern, policy, handler)
 }
@@ -246,6 +267,21 @@ func (s *Server) registerPluginScope(pattern string, scope string, handler http.
 	}
 	s.pluginScopes[pattern] = scope
 	s.registerPolicy(pattern, PolicyPlugin, handler)
+}
+
+// registerBrowserOrPluginScope registers pattern under
+// PolicyBrowserOrPluginScope AND records the one canonical scope a bearer
+// request must carry, exactly like registerPluginScope. A Browser caller is
+// unaffected by the scope.
+func (s *Server) registerBrowserOrPluginScope(pattern string, scope string, handler http.HandlerFunc) {
+	if !validPluginRouteScope(scope) {
+		panic(fmt.Sprintf("web: Browser-or-Plugin route %q registered with invalid scope %q", pattern, scope))
+	}
+	if s.pluginScopes == nil {
+		s.pluginScopes = map[string]string{}
+	}
+	s.pluginScopes[pattern] = scope
+	s.registerPolicy(pattern, PolicyBrowserOrPluginScope, handler)
 }
 
 // validPluginRouteScope accepts exactly one of the fixed capabilities. An
@@ -403,6 +439,26 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 				return
 			}
 			principal, ok := s.authorizeBrowser(w, r, denyWithJSON)
+			if !ok {
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
+		case PolicyBrowserOrPluginScope:
+			requiredScope, valid := s.pluginScopes[pattern]
+			if !valid || !validPluginRouteScope(requiredScope) {
+				s.logger.Printf("flip web: Browser-or-Plugin route %q has no valid required scope", pattern)
+				writeError(w, http.StatusInternalServerError, "Plugin route is not configured securely")
+				return
+			}
+			if _, present, _ := authorizationHeader(r); present {
+				principal, info, ok := s.authorizePlugin(w, r, requiredScope)
+				if !ok {
+					return
+				}
+				next.ServeHTTP(w, r.WithContext(withPluginAuth(r.Context(), principal, info)))
+				return
+			}
+			principal, ok := s.authorizeVerified(w, r, denyWithJSON)
 			if !ok {
 				return
 			}
