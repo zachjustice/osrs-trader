@@ -37,7 +37,8 @@ that holds for one operator and one journal.
   backup; that is accepted, because the backup is a safety net, not an exact
   snapshot.
 - **Foreign keys are off during the upgrade transaction**, and
-  `PRAGMA foreign_key_check` must come back empty before it commits. That is
+  `PRAGMA foreign_key_check` must show no violations the steps added before it
+  commits. That is
   SQLite's documented table-rebuild procedure: with keys on, dropping a parent
   table cascades into its children, and deferring the check does not stop that.
 - **Accepted costs.** Every command that opens the journal upgrades it,
@@ -45,8 +46,8 @@ that holds for one operator and one journal.
   reintroduce the "binary newer than journal" state this design avoids. The
   backup is taken before the transaction, because `VACUUM INTO` cannot run
   inside one, so openers racing on an old journal can each leave a backup
-  (only the one that upgraded reports; one that finds the journal already
-  upgraded when its copy runs discards the copy), and a step that keeps failing leaves
+  (only the one that upgraded reports; one whose copy turns out to be at a different version than it
+  inspected discards the copy and starts over), and a step that keeps failing leaves
   one more per attempt; an error from a failed upgrade names the backup it
   left. Pruning backups is the operator's job.
 - **A journal newer than the binary is still refused**, without changing the

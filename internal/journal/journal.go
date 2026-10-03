@@ -153,6 +153,7 @@ package journal
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -776,9 +777,20 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	// snapshot: a write by another process between here and the upgrade
 	// transaction may be missing from it.
 	backupPath := ""
-	if stored != 0 && stored < spec.version {
+	for attempt := 0; stored != 0 && stored < spec.version; attempt++ {
 		backupPath, err = backupJournal(journalPath, stored, spec)
 		if err != nil {
+			return nil, err
+		}
+		if backupPath != "" {
+			break
+		}
+		// The journal changed version under this opener (another process
+		// upgraded it); inspect it again and back up what is there now.
+		if attempt >= 5 {
+			return nil, fmt.Errorf("journal: %s kept changing schema version while being backed up", journalPath)
+		}
+		if stored, err = inspectStoredVersion(journalPath, spec); err != nil {
 			return nil, err
 		}
 	}
@@ -886,8 +898,10 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 		return 0, fmt.Errorf("journal: disable foreign keys for schema initialization: %w", err)
 	}
 	defer func() {
-		if _, restoreErr := conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON"); restoreErr != nil && err == nil {
-			err = fmt.Errorf("journal: restore foreign keys: %w", restoreErr)
+		if _, restoreErr := conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON"); restoreErr != nil {
+			// Never hand a connection with foreign keys off back to the pool:
+			// discard it instead. The initialization's own outcome stands.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()
 
@@ -932,25 +946,23 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 		if !ok {
 			return 0, &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
 		}
+		// Violations that were already in the journal are not this upgrade's
+		// to fix; only ones its steps add make it roll back.
+		before, err := foreignKeyViolations(ctx, conn)
+		if err != nil {
+			return 0, err
+		}
 		for _, step := range steps {
 			if err := step.run(ctx, conn); err != nil {
 				return 0, fmt.Errorf("journal: upgrade %s from schema version %d: %w", j.JournalPath, step.from, err)
 			}
 		}
-		var violation int
-		rows, err := conn.QueryContext(ctx, "PRAGMA foreign_key_check")
+		after, err := foreignKeyViolations(ctx, conn)
 		if err != nil {
-			return 0, fmt.Errorf("journal: foreign_key_check after upgrade: %w", err)
+			return 0, err
 		}
-		for rows.Next() {
-			violation++
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return 0, fmt.Errorf("journal: foreign_key_check after upgrade: %w", err)
-		}
-		if violation > 0 {
-			return 0, fmt.Errorf("journal: upgrade %s leaves %d foreign key violation(s); rolled back", j.JournalPath, violation)
+		if after > before {
+			return 0, fmt.Errorf("journal: upgrade %s adds %d foreign key violation(s); rolled back", j.JournalPath, after-before)
 		}
 		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", spec.version)); err != nil {
 			return 0, fmt.Errorf("journal: set user_version: %w", err)
@@ -962,6 +974,23 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 	}
 	committed = true
 	return upgradedFrom, nil
+}
+
+// foreignKeyViolations counts the rows PRAGMA foreign_key_check reports.
+func foreignKeyViolations(ctx context.Context, conn *sql.Conn) (int, error) {
+	rows, err := conn.QueryContext(ctx, "PRAGMA foreign_key_check")
+	if err != nil {
+		return 0, fmt.Errorf("journal: foreign_key_check: %w", err)
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		n++
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("journal: foreign_key_check: %w", err)
+	}
+	return n, nil
 }
 
 // createCurrentSchema is what a fresh journal gets: the whole current schema,

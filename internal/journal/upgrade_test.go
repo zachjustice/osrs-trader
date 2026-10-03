@@ -730,3 +730,27 @@ func TestUpgradeThatLeavesAnOrphanRollsBack(t *testing.T) {
 		t.Error("a rolled-back upgrade changed the journal")
 	}
 }
+
+// A violation already in the journal before the upgrade (a journal once
+// written with foreign keys off) must not block it; only ones the steps add do.
+func TestPreexistingForeignKeyViolationDoesNotBlockUpgrade(t *testing.T) {
+	captureNotice(t)
+	path := currentJournalWithRow(t)
+	raw, err := sql.Open("sqlite", path) // foreign keys default off here
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES ('orphan', 'h', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	j, err := openWith(path, specAhead(addNickname))
+	if err != nil {
+		t.Fatalf("a pre-existing orphan blocked the upgrade: %v", err)
+	}
+	j.Close()
+	if got := userVersion(t, path); got != SchemaVersion+1 {
+		t.Errorf("user_version = %d, want %d", got, SchemaVersion+1)
+	}
+}
