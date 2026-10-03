@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -343,13 +344,17 @@ func removeStalePartials(journalPath string) {
 	if err != nil {
 		return
 	}
-	prefix := name + ".v"
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), prefix) && strings.Contains(e.Name(), "-pre-v") && strings.HasSuffix(e.Name(), partialSuffix) {
+		rest, ok := strings.CutPrefix(e.Name(), name)
+		if ok && partialName.MatchString(rest) {
 			_ = os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}
 }
+
+// partialName matches what follows a journal's file name in the name of one of
+// its stranded partial copies: ".v{N}-pre-v{M}-{timestamp}[-{n}].partial".
+var partialName = regexp.MustCompile(`^\.v\d+-pre-v\d+-[0-9TZ]+(-\d+)?` + regexp.QuoteMeta(partialSuffix) + `$`)
 
 // partialSuffix marks a copy that VACUUM INTO has not finished writing. A copy
 // only gets its backup name once it is complete, so a process killed mid-copy

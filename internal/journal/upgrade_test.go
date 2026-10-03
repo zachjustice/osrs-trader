@@ -1308,6 +1308,10 @@ func TestStalePartialsOfAnyVersionPairAreRemoved(t *testing.T) {
 	if err := os.WriteFile(stranded, []byte("half a database"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	lookalike := path + ".vX-pre-vY-sibling" + partialSuffix // not a version pair
+	if err := os.WriteFile(lookalike, []byte("someone else's"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	unrelated := path + ".notes"
 	if err := os.WriteFile(unrelated, []byte("keep me"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1320,5 +1324,8 @@ func TestStalePartialsOfAnyVersionPairAreRemoved(t *testing.T) {
 	}
 	if _, err := os.Stat(unrelated); err != nil {
 		t.Errorf("an unrelated file was touched: %v", err)
+	}
+	if _, err := os.Stat(lookalike); err != nil {
+		t.Errorf("a file that is not a version-pair partial was removed: %v", err)
 	}
 }

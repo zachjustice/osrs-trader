@@ -491,11 +491,17 @@ func (s *Server) openedJournal() (*journal.Journal, error) {
 			if settled {
 				return
 			}
+			// Keep the panic value in what later requests are told, then let the
+			// panic carry on to the server's recoverer.
+			r := recover()
 			s.journalMu.Lock()
 			s.opening = nil
 			close(done)
-			s.openFailure.record(errOpenPanicked, time.Now())
+			s.openFailure.record(fmt.Errorf("%w: %v", errOpenPanicked, r), time.Now())
 			s.journalMu.Unlock()
+			if r != nil {
+				panic(r)
+			}
 		}()
 		opened, err := s.openJournal(s.journalPath)
 		settled = true

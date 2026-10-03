@@ -3,6 +3,7 @@ package web
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -277,8 +278,9 @@ func TestPanicDuringAnOpenDoesNotWedgeLaterRequests(t *testing.T) {
 		_, _ = s.rawJournal()
 	}()
 	begin := time.Now()
-	if _, err := s.rawJournal(); !errors.Is(err, errOpenPanicked) {
-		t.Fatalf("the request after a panicked open = %v, want the remembered errOpenPanicked", err)
+	_, err := s.rawJournal()
+	if !errors.Is(err, errOpenPanicked) || !strings.Contains(err.Error(), "driver blew up") {
+		t.Fatalf("the request after a panicked open = %v, want the remembered errOpenPanicked carrying the panic value", err)
 	}
 	if took := time.Since(begin); took > time.Second {
 		t.Fatalf("the request after a panicked open took %v; it must not wait on a ghost open", took)
