@@ -500,9 +500,7 @@ func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
 			t.Stop()
 		case <-ctx.Done():
 			t.Stop()
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				markJournalUnavailable(ctx, openBaseCooldown) // a proxy's deadline, not a fault
-			}
+			markJournalUnavailable(ctx, openBaseCooldown) // a proxy's deadline or a client that left, not a fault
 			return nil, ctx.Err()
 		case <-t.C:
 			// The wait is up. If the open finished at the same instant, say so
@@ -545,6 +543,11 @@ func (s *Server) runOpen(done chan struct{}) {
 				err = errOpenAbandoned // the goroutine exited without a panic (runtime.Goexit)
 			}
 		}
+		if err != nil {
+			// Logged before the result is published, so a request woken by it
+			// never answers ahead of the log line that explains its error.
+			s.logger.Printf("flip web: open journal: %v", err)
+		}
 		s.journalMu.Lock()
 		s.opening = nil
 		close(done)
@@ -552,7 +555,6 @@ func (s *Server) runOpen(done chan struct{}) {
 		case err != nil:
 			s.openFailure.record(err, time.Now())
 			s.journalMu.Unlock()
-			s.logger.Printf("flip web: open journal: %v", err)
 		case s.closed:
 			// The server was closed while this open ran: do not keep its pool. It is
 			// closed before the lock is released, so a Close that was waiting on this
