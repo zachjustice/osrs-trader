@@ -3,8 +3,10 @@ package web
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -294,6 +296,27 @@ func TestPanicDuringAnOpenDoesNotWedgeLaterRequests(t *testing.T) {
 	}
 	if took := time.Since(begin); took > time.Second {
 		t.Fatalf("requests around a panicked open took %v; none may wait on a ghost open", took)
+	}
+}
+
+// An open whose goroutine exits through runtime.Goexit (t.FailNow in a hook, a
+// driver calling it) still settles: later requests are told it was abandoned
+// instead of waiting out openWait for an open that will never finish.
+func TestGoexitDuringAnOpenDoesNotWedgeLaterRequests(t *testing.T) {
+	s := newOpenTestServer(t)
+	s.logger = log.New(io.Discard, "", 0)
+	s.openJournal = func(string) (*journal.Journal, error) { runtime.Goexit(); return nil, nil }
+
+	begin := time.Now()
+	_, err := s.rawJournalCtx(context.Background())
+	if !errors.Is(err, errOpenAbandoned) {
+		t.Fatalf("the request that triggered an abandoned open = %v, want errOpenAbandoned", err)
+	}
+	if _, err := s.rawJournalCtx(context.Background()); !errors.Is(err, errOpenAbandoned) {
+		t.Fatalf("the request after an abandoned open = %v, want the remembered errOpenAbandoned", err)
+	}
+	if took := time.Since(begin); took > time.Second {
+		t.Fatalf("requests around an abandoned open took %v; none may wait on a ghost open", took)
 	}
 }
 

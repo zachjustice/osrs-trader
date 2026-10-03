@@ -43,7 +43,7 @@
 // to the AUTHENTICATED CALLER (every route in offers_api.go); journalHandle
 // scopes to the server's own Config.UserID and backs only the not-yet-ported
 // handlers and the CLI-driven pipeline tick -- a production server sets no
-// Config.UserID at all, so this fails closed there; and rawJournal is
+// Config.UserID at all, so this fails closed there; and rawJournalCtx is
 // unscoped to any Account, which is what the identity/session repositories
 // issue #29 (T2) added reach for auth.go's login/logout and session_api.go's
 // session listing/revocation -- Accounts and Sessions have no single owner
@@ -296,7 +296,7 @@ func openServerJournal(path string) (*journal.Journal, error) {
 // for a real deployment: GET /api/auth/csrf, POST /api/auth/login,
 // GET /api/me, POST /api/auth/logout, GET /api/sessions, and DELETE
 // /api/sessions/{id} all reach the unscoped identity/session tables (see
-// rawJournal), so a `flip web` process actually serving login opens journal.db
+// rawJournalCtx), so a `flip web` process actually serving login opens journal.db
 // from its first such request -- there is still no production startup-time
 // open. InsecureLocalHandler's caller deliberately starts the scheduler and
 // opens the configured Account's journal. The caller must Close the server
@@ -517,39 +517,38 @@ func (s *Server) runOpen(done chan struct{}) {
 		err    error
 	)
 	settled := false
-	func() {
-		defer func() {
-			if settled {
-				return
-			}
+	// One deferred function both classifies how the open ended and publishes the
+	// result, so it runs however the goroutine exits: a return, a panic, or
+	// runtime.Goexit (which skips everything after a closure but not defers).
+	defer func() {
+		if !settled {
 			if r := recover(); r != nil {
 				err = fmt.Errorf("%w: %v", errOpenPanicked, r)
 				s.logger.Printf("flip web: opening the journal panicked: %v\n%s", r, debug.Stack())
 			} else {
 				err = errOpenAbandoned // the goroutine exited without a panic (runtime.Goexit)
 			}
-		}()
-		opened, err = s.openJournal(s.journalPath)
-		settled = true
+		}
+		s.journalMu.Lock()
+		s.opening = nil
+		close(done)
+		switch {
+		case err != nil:
+			s.openFailure.record(err, time.Now())
+			s.journalMu.Unlock()
+			s.logger.Printf("flip web: open journal: %v", err)
+		case s.closed:
+			// The server was closed while this open ran: do not keep its pool.
+			s.journalMu.Unlock()
+			_ = opened.Close()
+		default:
+			s.openFailure.clear()
+			s.journal = opened
+			s.journalMu.Unlock()
+		}
 	}()
-
-	s.journalMu.Lock()
-	s.opening = nil
-	close(done)
-	switch {
-	case err != nil:
-		s.openFailure.record(err, time.Now())
-		s.journalMu.Unlock()
-		s.logger.Printf("flip web: open journal: %v", err)
-	case s.closed:
-		// The server was closed while this open ran: do not keep its pool.
-		s.journalMu.Unlock()
-		_ = opened.Close()
-	default:
-		s.openFailure.clear()
-		s.journal = opened
-		s.journalMu.Unlock()
-	}
+	opened, err = s.openJournal(s.journalPath)
+	settled = true
 }
 
 // errOpenPanicked is what the open backoff remembers when opening the journal

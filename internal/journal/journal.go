@@ -968,11 +968,13 @@ func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, e
 				journalPath, unlockedWhy)
 		}
 		backup, copied, err := takeBackup(journalPath, stored, spec)
-		outcome.backup, outcome.copied = backup, copied
+		// A copy was read from the journal even if it is discarded below, so a
+		// later failure still counts as costly to repeat.
+		outcome.backup, outcome.copied = backup, outcome.copied || copied
 		if errors.Is(err, errJournalChanged) && attempt < 3 {
 			// A process that does not take the upgrade lock upgraded the journal
 			// under us; look at it again.
-			outcome.backup, outcome.copied = "", false
+			outcome.backup = ""
 			continue
 		}
 		if err != nil {
