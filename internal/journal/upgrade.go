@@ -38,14 +38,13 @@ import (
 // set user_version -- Open stamps the target version after the last step.
 // Any error rolls the whole upgrade back.
 //
-// Foreign keys are OFF on that connection for the whole initialization
-// (SQLite cannot change PRAGMA foreign_keys inside a transaction), which is
-// what makes SQLite's documented table-rebuild procedure safe: with them ON,
-// DROP TABLE on a parent runs an implicit DELETE whose ON DELETE CASCADE
-// wipes the children, and PRAGMA defer_foreign_keys defers only the check, not
-// those actions. Open runs PRAGMA foreign_key_check after the last step and
-// rolls back on any violation, then restores foreign_keys ON before the
-// connection returns to the pool.
+// Foreign keys are OFF on that connection: initialization runs on its own pool
+// opened without foreign_keys (see openWith), which is what makes SQLite's
+// documented table-rebuild procedure safe. With them ON, DROP TABLE on a parent
+// runs an implicit DELETE whose ON DELETE CASCADE wipes the children, and PRAGMA
+// defer_foreign_keys defers only the check, not those actions. Open runs PRAGMA
+// foreign_key_check after the last step and rolls back if a step added a
+// violation.
 type upgradeStep struct {
 	from int
 	run  func(ctx context.Context, conn *sql.Conn) error
@@ -74,10 +73,12 @@ var upgradeClock = time.Now
 // productionSchema; tests build others to stand in for a binary one version
 // ahead.
 type schemaSpec struct {
-	version     int
-	create      func(ctx context.Context, conn *sql.Conn) error
-	steps       []upgradeStep
-	checkBackup func(path string, wantVersion int) error
+	version int
+	create  func(ctx context.Context, conn *sql.Conn) error
+	steps   []upgradeStep
+	// checkBackup reopens a finished copy, requires an intact database, and
+	// returns the user_version it carries.
+	checkBackup func(path string) (version int, err error)
 }
 
 func productionSchema() schemaSpec {
@@ -109,30 +110,41 @@ func (s schemaSpec) stepsFrom(stored int) ([]upgradeStep, bool) {
 	return out, true
 }
 
-// backupJournal writes a VACUUM INTO copy of the journal next to it, named
-// journal.db.v{old}-pre-v{new}-{UTC timestamp}, then reopens the copy to check
-// quick_check and user_version. It returns the backup's path. A copy that
-// fails either check is left in place for inspection and the upgrade does not
-// proceed. Backups are never deleted automatically.
+// backupJournal returns a checked backup of the journal at version stored,
+// named journal.db.v{old}-pre-v{new}-{UTC timestamp}, and "" when the journal
+// turns out to be at another version.
 //
-// The one exception is a copy that turns out to be of a journal at a version
-// other than stored -- another process upgraded it between the caller's
-// inspection and this copy. That copy is not a backup of what the caller is
-// about to upgrade, so it is removed and "" is returned; the caller inspects
-// again and, if anything is still to upgrade, backs up the new state.
+// It first looks for one already taken for this same upgrade that is still an
+// exact copy: the journal's database and WAL files have not been modified since
+// it was written, and it passes its checks again. Reusing it keeps a failing
+// upgrade that is retried -- by a supervisor, by a cron job, or by openers that
+// raced -- from writing one more full copy of the journal each time. Otherwise
+// it writes a VACUUM INTO copy next to the journal and reopens it once to
+// check quick_check and user_version. A copy that fails the check is left in
+// place for inspection and the upgrade does not proceed. Backups are never
+// deleted automatically.
+//
+// The one exception to keeping a copy is one whose user_version is not stored
+// -- another process upgraded the journal between the caller's inspection and
+// this copy. That copy is not a backup of what the caller is about to upgrade,
+// so it is removed and "" is returned; the caller inspects again and, if
+// anything is still to upgrade, backs up the new state.
 //
 // The copy is created 0600 before SQLite fills it: the journal holds password
 // hashes, and VACUUM INTO would otherwise give it the process umask's mode.
 // Creating it exclusively also makes concurrent openers of one old journal
 // land on different names rather than clobber each other.
 func backupJournal(journalPath string, stored int, spec schemaSpec) (string, error) {
+	if path := reusableBackup(journalPath, stored, spec); path != "" {
+		return path, nil
+	}
 	base := fmt.Sprintf("%s.v%d-pre-v%d-%s", journalPath, stored, spec.version, upgradeClock().UTC().Format("20060102T150405Z"))
 	path, err := claimBackupFile(base)
 	if err != nil {
 		return "", fmt.Errorf("journal: create backup of %s: %w", journalPath, err)
 	}
 
-	db, err := sql.Open("sqlite", journalPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite", plainDSN(journalPath))
 	if err != nil {
 		_ = os.Remove(path)
 		return "", fmt.Errorf("journal: back up %s: %w", journalPath, err)
@@ -148,18 +160,45 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 		_ = os.Remove(path)
 		return "", fmt.Errorf("journal: back up %s to %s: %w", journalPath, path, err)
 	}
-	raced, err := copiedAtOtherVersion(path, stored)
+	version, err := spec.checkBackup(path)
 	if err != nil {
 		return "", fmt.Errorf("journal: backup %s of %s failed its check, journal not upgraded: %w", path, journalPath, err)
 	}
-	if raced {
+	if version != stored {
 		_ = os.Remove(path)
 		return "", nil
 	}
-	if err := spec.checkBackup(path, stored); err != nil {
-		return "", fmt.Errorf("journal: backup %s of %s failed its check, journal not upgraded: %w", path, journalPath, err)
-	}
 	return path, nil
+}
+
+// reusableBackup returns the newest earlier backup of this same upgrade that is
+// still an exact copy of the journal, or "". It is deliberately conservative:
+// any doubt -- an unreadable file, a modification time at or after the
+// backup's, a failed check -- means "take a new one".
+func reusableBackup(journalPath string, stored int, spec schemaSpec) string {
+	changed := time.Time{}
+	for _, f := range []string{journalPath, journalPath + "-wal"} {
+		if info, err := os.Stat(f); err == nil && info.ModTime().After(changed) {
+			changed = info.ModTime()
+		}
+	}
+	candidates, err := filepath.Glob(fmt.Sprintf("%s.v%d-pre-v%d-*", journalPath, stored, spec.version))
+	if err != nil {
+		return ""
+	}
+	best, bestTime := "", time.Time{}
+	for _, c := range candidates {
+		if info, err := os.Stat(c); err == nil && info.Size() > 0 && info.ModTime().After(changed) && info.ModTime().After(bestTime) {
+			best, bestTime = c, info.ModTime()
+		}
+	}
+	if best == "" {
+		return ""
+	}
+	if version, err := spec.checkBackup(best); err != nil || version != stored {
+		return ""
+	}
+	return best
 }
 
 // claimBackupFile creates an empty private file at base, or at base with a
@@ -182,43 +221,29 @@ func claimBackupFile(base string) (string, error) {
 	return "", fmt.Errorf("no free backup name starting %s", filepath.Base(base))
 }
 
-// checkBackup reopens a backup and requires PRAGMA quick_check to say ok and
-// user_version to equal the version the journal had when it was copied.
-func checkBackup(path string, wantVersion int) error {
-	db, err := sql.Open("sqlite", path+"?_busy_timeout=5000")
+// checkBackup reopens a backup once, requires PRAGMA quick_check to say ok, and
+// returns the user_version it carries.
+func checkBackup(path string) (int, error) {
+	db, err := sql.Open("sqlite", plainDSN(path))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer db.Close()
 	var check string
 	if err := db.QueryRow("PRAGMA quick_check").Scan(&check); err != nil {
-		return fmt.Errorf("quick_check: %w", err)
+		return 0, fmt.Errorf("quick_check: %w", err)
 	}
 	if check != "ok" {
-		return fmt.Errorf("quick_check: %s", check)
+		return 0, fmt.Errorf("quick_check: %s", check)
 	}
-	var got int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&got); err != nil {
-		return fmt.Errorf("read user_version: %w", err)
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return 0, fmt.Errorf("read user_version: %w", err)
 	}
-	if got != wantVersion {
-		return fmt.Errorf("user_version is %d, want %d", got, wantVersion)
-	}
-	return nil
+	return version, nil
 }
 
-// copiedAtOtherVersion reports whether a fresh copy carries a user_version
-// other than the one the journal was inspected at: another process upgraded it
-// between this opener's version inspection and its backup.
-func copiedAtOtherVersion(path string, inspected int) (bool, error) {
-	db, err := sql.Open("sqlite", path+"?_busy_timeout=5000")
-	if err != nil {
-		return false, err
-	}
-	defer db.Close()
-	var got int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&got); err != nil {
-		return false, err
-	}
-	return got != inspected, nil
-}
+// plainDSN opens a database file as it is, with a busy timeout and none of the
+// journal's own pragmas (no WAL switch, no foreign keys), for inspection and
+// backup connections that must not change the file.
+func plainDSN(path string) string { return path + "?_busy_timeout=5000" }

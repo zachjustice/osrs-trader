@@ -38,25 +38,35 @@ that holds for one operator and one journal.
   another process between the backup and the upgrade may be missing from the
   backup; that is accepted, because the backup is a safety net, not an exact
   snapshot.
-- **Foreign keys are off during the upgrade transaction**, and
+- **The upgrade runs on its own connection pool with foreign keys off**, and
   `PRAGMA foreign_key_check` must show no violations the steps added before it
-  commits. That is
-  SQLite's documented table-rebuild procedure: with keys on, dropping a parent
-  table cascades into its children, and deferring the check does not stop that.
+  commits. That is SQLite's documented table-rebuild procedure: with keys on,
+  dropping a parent table cascades into its children, and deferring the check
+  does not stop that. A separate pool, opened without foreign keys and closed
+  when initialization ends, means no connection with them off can ever reach
+  the pool callers use. The check compares violation counts per child and
+  parent table, so a step that repairs one orphan and adds another to the same
+  table and parent is the case it cannot see.
+- **Backups are bounded by reuse.** The backup is taken before the transaction,
+  because `VACUUM INTO` cannot run inside one. While a backup of this same
+  upgrade exists whose copy still passes its checks and the journal's database
+  and WAL files have not been modified since it was written, the next open
+  reuses it instead of writing another. A failing upgrade that is retried, and
+  openers racing on an old journal, therefore share one backup. A write to the
+  journal makes it stale, so the next attempt takes a new one. A copy whose
+  `user_version` is not the one the opener inspected (another process upgraded
+  in between) is discarded and the opener starts over.
 - **Accepted costs.** Every command that opens the journal upgrades it,
   including read-only research commands: a separate entry point would
-  reintroduce the "binary newer than journal" state this design avoids. The
-  backup is taken before the transaction, because `VACUUM INTO` cannot run
-  inside one, so openers racing on an old journal can each leave a backup
-  (only the one that upgraded reports; one whose copy turns out to be at a different version than it
-  inspected discards the copy and starts over), and a step that keeps failing leaves
-  one more per attempt; an error from a failed upgrade names the backup it
-  left. `flip web` opens the journal lazily, so its first journal request would pay
-  for an upgrade; after rebuilding, run any `flip` command that opens the
-  journal (for example `flip accounts list`) before restarting it. It also
-  remembers a failed open (5 seconds, doubling to 5 minutes), so a failing
-  upgrade is not retried, and re-backed-up, by every request. Pruning backups
-  is the operator's job.
+  reintroduce the "binary newer than journal" state this design avoids. A
+  failed upgrade is an `*UpgradeError` naming the backup it left. `flip web`
+  opens the journal lazily, so its first journal request would pay for an
+  upgrade; after rebuilding, run any `flip` command that opens the journal (for
+  example `flip accounts list`) before restarting it. It remembers an
+  `*UpgradeError` (5 seconds, doubling to 5 minutes) so a failing upgrade is
+  not retried by every request, and retries any other open failure at once,
+  since those cost nothing to repeat and may clear on their own. Pruning
+  backups is the operator's job.
 - **A journal newer than the binary is still refused**, without changing the
   file, and so is a non-empty journal with no version. A downgrade cannot be
   made safe by a binary that does not know the newer schema.

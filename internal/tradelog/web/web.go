@@ -193,11 +193,13 @@ type Server struct {
 	openErr      error
 	openErrAt    time.Time
 	openFailures int
-	scoped       *journal.UserJournal
-	cfg          *config.Config
-	hooks        Hooks
-	logger       *log.Logger
-	taxRules     matching.TaxRules
+	// openJournal opens journal.db; it is journal.Open except in tests.
+	openJournal func(path string) (*journal.Journal, error)
+	scoped      *journal.UserJournal
+	cfg         *config.Config
+	hooks       Hooks
+	logger      *log.Logger
+	taxRules    matching.TaxRules
 
 	// security/policies/csrf back SecureHandler() (policy.go, security.go,
 	// csrf.go): the deployment origin/keys/trusted-proxy configuration, the
@@ -301,6 +303,7 @@ func NewServer(cfg Config) *Server {
 	}
 	s := &Server{
 		journalPath:        journalPath,
+		openJournal:        journal.Open,
 		webDist:            webDist,
 		userID:             cfg.UserID,
 		cfg:                cfg.Cfg,
@@ -414,13 +417,19 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 	if s.openErr != nil && time.Since(s.openErrAt) < openRetryCooldown(s.openFailures) {
 		return nil, s.openErr
 	}
-	opened, err := journal.Open(s.journalPath)
+	opened, err := s.openJournal(s.journalPath)
 	if err != nil {
-		// Opening an older journal writes a full backup before it upgrades,
-		// so an upgrade that keeps failing must not be retried by every
-		// (possibly unauthenticated) request that reaches the journal.
-		s.openErr, s.openErrAt = err, time.Now()
-		s.openFailures++
+		// Only an open that already wrote a backup of an older journal is
+		// remembered: another attempt would write another full copy, so a
+		// failing upgrade must not be retried by every (possibly
+		// unauthenticated) request that reaches the journal. Any other failure
+		// -- busy, I/O, a refusal -- costs nothing to repeat and may clear on
+		// its own, so the next request tries again.
+		var upgradeErr *journal.UpgradeError
+		if errors.As(err, &upgradeErr) {
+			s.openErr, s.openErrAt = err, time.Now()
+			s.openFailures++
+		}
 		return nil, err
 	}
 	s.openErr, s.openFailures = nil, 0

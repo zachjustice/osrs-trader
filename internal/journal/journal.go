@@ -107,8 +107,11 @@
 // A handful of invariants matter enough to restate here, because getting
 // any one of them wrong corrupts the record silently rather than loudly:
 //
-//   - Foreign keys must actually be enforced on every connection this
-//     package opens. SQLite defaults PRAGMA foreign_keys to OFF, and it is a
+//   - Foreign keys must actually be enforced on every connection a caller can
+//     reach. The one exception is the short-lived pool that runs schema
+//     initialization and upgrades, which has them off on purpose (see
+//     upgradeStep) and is closed before Open returns. SQLite defaults PRAGMA
+//     foreign_keys to OFF, and it is a
 //     per-connection setting, not a per-database one — a suggestions (or
 //     decisions) row naming a run this database never gained, or naming a
 //     run owned by a DIFFERENT Account, must be rejected rather than
@@ -153,7 +156,6 @@ package journal
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -714,6 +716,22 @@ func (e *SchemaVersionError) Error() string {
 	}
 }
 
+// UpgradeError reports an open that wrote a backup of an older journal and
+// then failed to upgrade it. Opening again would write another full backup, so
+// a long-lived caller that retries Open (flip web, lazily, per request) should
+// back off on exactly this error.
+type UpgradeError struct {
+	JournalPath string
+	BackupPath  string
+	Err         error
+}
+
+func (e *UpgradeError) Error() string {
+	return fmt.Sprintf("%v (backup written before this attempt: %s)", e.Err, e.BackupPath)
+}
+
+func (e *UpgradeError) Unwrap() error { return e.Err }
+
 // Journal is the connection and schema owner for journal.db.
 //
 // It deliberately exposes no personal read or write of its own: runs,
@@ -808,6 +826,26 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 		}
 	}
 
+	// Schema initialization runs on its own pool, opened WITHOUT foreign_keys
+	// (SQLite's default is off), so an upgrade step can rebuild a parent table
+	// without ON DELETE CASCADE firing on its DROP (see upgradeStep), and so no
+	// connection with foreign keys off can ever reach the pool callers use.
+	initDB, err := sql.Open("sqlite", journalPath+"?_journal_mode=WAL&_busy_timeout=5000")
+	if err != nil {
+		return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
+	}
+	upgradedFrom, err := (&Journal{JournalPath: journalPath, db: initDB}).initializeWaitingOutContention(spec)
+	initDB.Close()
+	if err != nil {
+		if backupPath != "" {
+			// Opening again would write another full backup, and the one just
+			// written is on disk: say so, and let callers tell this apart from
+			// an open that cost nothing.
+			err = &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Err: err}
+		}
+		return nil, err
+	}
+
 	// modernc.org/sqlite accepts the bare filesystem path (optionally
 	// prefixed "file:") followed by its own query-string pragmas; it does
 	// not URL-escape the path itself, so build the DSN by simple
@@ -822,18 +860,7 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	if err != nil {
 		return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
 	}
-
 	j := &Journal{JournalPath: journalPath, db: db}
-	upgradedFrom, err := j.initializeWaitingOutContention(spec)
-	if err != nil {
-		db.Close()
-		if backupPath != "" {
-			// The upgrade did not happen, but the safety net is on disk;
-			// say where it is rather than leave it unreported.
-			err = fmt.Errorf("%w (backup written before this attempt: %s)", err, backupPath)
-		}
-		return nil, err
-	}
 	// Only the opener that actually ran the steps reports an upgrade: one that
 	// lost the race to another process finds the journal already current.
 	if upgradedFrom != 0 {
@@ -902,25 +929,6 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 		return 0, fmt.Errorf("journal: schema connection: %w", err)
 	}
 	defer conn.Close()
-
-	// Foreign keys are off for the whole initialization so an upgrade step can
-	// rebuild a parent table without ON DELETE CASCADE firing on its DROP (see
-	// upgradeStep). The pragma is a no-op inside a transaction, so it is set
-	// before BEGIN, and restored before this connection goes back to the pool.
-	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
-		return 0, fmt.Errorf("journal: disable foreign keys for schema initialization: %w", err)
-	}
-	defer func() {
-		// SQLite ignores this pragma while a transaction is open, so a
-		// "successful" restore proves nothing: read it back, and never hand a
-		// connection with foreign keys off to the pool -- discard it instead.
-		// The initialization's own outcome stands.
-		var on int
-		_, restoreErr := conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON")
-		if restoreErr != nil || conn.QueryRowContext(context.Background(), "PRAGMA foreign_keys").Scan(&on) != nil || on != 1 {
-			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-		}
-	}()
 
 	// The version read, fresh-schema creation and every upgrade step share one
 	// immediate transaction. IMMEDIATE serializes concurrent Open calls before
@@ -1052,7 +1060,7 @@ func createCurrentSchema(ctx context.Context, conn *sql.Conn) error {
 // unchanged.
 func inspectStoredVersion(journalPath string, spec schemaSpec) (int, error) {
 	ctx := context.Background()
-	db, err := sql.Open("sqlite", journalPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite", plainDSN(journalPath))
 	if err != nil {
 		return 0, fmt.Errorf("journal: inspect %s: %w", journalPath, err)
 	}

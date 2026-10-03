@@ -1,40 +1,61 @@
 package web
 
 import (
-	"os"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
-// A journal this binary cannot open must not be re-opened by every request:
-// opening an older one writes a full backup first, so an upgrade that keeps
-// failing would otherwise let any caller multiply copies of the journal.
-func TestFailedJournalOpenIsNotRetriedWithinTheCooldown(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "journal.db")
-	if err := os.WriteFile(path, []byte("not a database"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s := NewServer(Config{JournalPath: path})
-	defer s.Close()
+// countingOpen is a Server.openJournal that always fails with err and counts
+// how many times it was tried.
+func countingOpen(err error) (func(string) (*journal.Journal, error), *int) {
+	calls := 0
+	return func(string) (*journal.Journal, error) { calls++; return nil, err }, &calls
+}
 
-	_, first := s.rawJournal()
-	if first == nil {
-		t.Fatal("opening a corrupt file succeeded")
+// An open that already wrote a backup of an older journal must not be repeated
+// by every request: each repeat writes another full copy, so an upgrade that
+// keeps failing would otherwise let any caller multiply copies of the journal.
+func TestFailedUpgradeOpenIsNotRetriedWithinTheCooldown(t *testing.T) {
+	s := NewServer(Config{JournalPath: filepath.Join(t.TempDir(), "journal.db")})
+	defer s.Close()
+	open, calls := countingOpen(&journal.UpgradeError{JournalPath: "j.db", BackupPath: "j.db.bak", Err: errors.New("step failed")})
+	s.openJournal = open
+
+	for range 5 {
+		if _, err := s.rawJournal(); err == nil {
+			t.Fatal("a failing open succeeded")
+		}
 	}
-	// Make the file openable; a retry would now succeed.
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.rawJournal(); err == nil || err.Error() != first.Error() {
-		t.Fatalf("second call within the cooldown = %v, want the remembered error %v", err, first)
+	if *calls != 1 {
+		t.Fatalf("Open tried %d times within the cooldown, want 1", *calls)
 	}
 	// Past the cooldown it tries again.
 	s.journalMu.Lock()
 	s.openErrAt = s.openErrAt.Add(-time.Hour)
 	s.journalMu.Unlock()
-	if _, err := s.rawJournal(); err != nil {
-		t.Fatalf("after the cooldown: %v", err)
+	_, _ = s.rawJournal()
+	if *calls != 2 {
+		t.Fatalf("Open tried %d times after the cooldown, want 2", *calls)
+	}
+}
+
+// Any other failure -- busy, I/O, a refusal -- costs nothing to repeat and may
+// clear on its own, so it is retried by the next request.
+func TestOtherOpenFailuresAreRetriedImmediately(t *testing.T) {
+	s := NewServer(Config{JournalPath: filepath.Join(t.TempDir(), "journal.db")})
+	defer s.Close()
+	open, calls := countingOpen(errors.New("database is locked"))
+	s.openJournal = open
+
+	for range 3 {
+		_, _ = s.rawJournal()
+	}
+	if *calls != 3 {
+		t.Fatalf("Open tried %d times, want every request to try (3)", *calls)
 	}
 }
 

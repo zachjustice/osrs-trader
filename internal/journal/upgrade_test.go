@@ -197,8 +197,8 @@ func TestOpenOlderJournalBacksUpThenUpgrades(t *testing.T) {
 	if got := backupsOf(t, path); !slices.Equal(got, []string{wantBackup}) {
 		t.Fatalf("backups = %v, want [%s]", got, wantBackup)
 	}
-	if err := checkBackup(wantBackup, SchemaVersion); err != nil {
-		t.Errorf("backup fails its own check: %v", err)
+	if v, err := checkBackup(wantBackup); err != nil || v != SchemaVersion {
+		t.Errorf("backup check = %d, %v; want version %d and no error", v, err, SchemaVersion)
 	}
 	if info, err := os.Stat(wantBackup); err != nil || info.Mode().Perm() != journalFileMode {
 		t.Errorf("backup mode = %v (%v), want %v: it holds password hashes", info.Mode().Perm(), err, journalFileMode)
@@ -281,7 +281,7 @@ func TestFailedBackupCheckAbortsBeforeAnyStep(t *testing.T) {
 
 	ran := false
 	spec := specAhead(func(context.Context, *sql.Conn) error { ran = true; return nil })
-	spec.checkBackup = func(string, int) error { return errors.New("quick_check: corrupt") }
+	spec.checkBackup = func(string) (int, error) { return 0, errors.New("quick_check: corrupt") }
 	_, err := openWith(path, spec)
 	if err == nil || !strings.Contains(err.Error(), "corrupt") {
 		t.Fatalf("Open = %v, want the backup check's failure", err)
@@ -294,16 +294,16 @@ func TestFailedBackupCheckAbortsBeforeAnyStep(t *testing.T) {
 	}
 }
 
-func TestCheckBackupRejectsWrongVersionAndCorruption(t *testing.T) {
+func TestCheckBackupReportsVersionAndRejectsCorruption(t *testing.T) {
 	path := currentJournalWithRow(t)
-	if err := checkBackup(path, SchemaVersion+5); err == nil || !strings.Contains(err.Error(), "user_version") {
-		t.Errorf("wrong version accepted: %v", err)
+	if v, err := checkBackup(path); err != nil || v != SchemaVersion {
+		t.Errorf("checkBackup = %d, %v; want %d", v, err, SchemaVersion)
 	}
 	bad := filepath.Join(t.TempDir(), "bad.db")
 	if err := os.WriteFile(bad, bytes.Repeat([]byte("not a database"), 400), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkBackup(bad, SchemaVersion); err == nil {
+	if _, err := checkBackup(bad); err == nil {
 		t.Error("corrupt file accepted")
 	}
 }
@@ -413,8 +413,8 @@ func TestConcurrentOpensOfAnOlderJournalUpgradeItOnce(t *testing.T) {
 		t.Errorf("notice lines = %d (%q), want exactly one", lines, notice.String())
 	}
 	for _, b := range backupsOf(t, path) {
-		if err := checkBackup(b, SchemaVersion); err != nil {
-			t.Errorf("backup %s: %v", b, err)
+		if v, err := checkBackup(b); err != nil || v != SchemaVersion {
+			t.Errorf("backup %s: version %d, %v", b, v, err)
 		}
 	}
 }
@@ -847,5 +847,67 @@ func TestUpgradeV13ToV14BackfillsAdoptedOffersAndEnforcesTheNewChecks(t *testing
 	}
 	if _, err := j.db.Exec(`UPDATE ge_offers SET origin = 'posted' WHERE uuid = 'offer-1'`); err == nil || !strings.Contains(err.Error(), "origin is immutable") {
 		t.Errorf("changing origin = %v, want the immutability trigger", err)
+	}
+}
+
+// A failing upgrade that is retried must not write a full copy of the journal
+// each time: while the journal is unchanged since the last backup of this same
+// upgrade, that backup is reused. Once the journal changes, it is not.
+func TestRetriedFailingUpgradeReusesAnUnchangedBackup(t *testing.T) {
+	captureNotice(t)
+	path := currentJournalWithRow(t)
+	failing := specAhead(func(context.Context, *sql.Conn) error { return errors.New("boom") })
+
+	var first *UpgradeError
+	if _, err := openWith(path, failing); !errors.As(err, &first) {
+		t.Fatalf("first attempt = %v, want *UpgradeError", err)
+	}
+	for range 3 {
+		var again *UpgradeError
+		if _, err := openWith(path, failing); !errors.As(err, &again) || again.BackupPath != first.BackupPath {
+			t.Fatalf("retry = %v, want an UpgradeError naming the same backup %s", err, first.BackupPath)
+		}
+	}
+	if got := backupsOf(t, path); len(got) != 1 {
+		t.Fatalf("backups after 4 failing attempts = %v, want exactly one", got)
+	}
+
+	// Writing to the journal makes that backup stale: the next attempt takes a
+	// fresh one that includes the write.
+	time.Sleep(20 * time.Millisecond)
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec(`UPDATE users SET display_name = 'Changed' WHERE user_id = ?`, aliceID); err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+	var third *UpgradeError
+	if _, err := openWith(path, failing); !errors.As(err, &third) || third.BackupPath == first.BackupPath {
+		t.Fatalf("attempt after a journal write = %v, want a new backup", err)
+	}
+	if got := backupsOf(t, path); len(got) != 2 {
+		t.Errorf("backups = %v, want two", got)
+	}
+}
+
+// Only an open that wrote a backup is an UpgradeError: a refusal costs nothing
+// to repeat and must stay a plain error.
+func TestRefusalIsNotAnUpgradeError(t *testing.T) {
+	captureNotice(t)
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE stray (x INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	_, err = Open(path)
+	var up *UpgradeError
+	if err == nil || errors.As(err, &up) {
+		t.Fatalf("Open = %v, want a refusal that is not an UpgradeError", err)
 	}
 }
