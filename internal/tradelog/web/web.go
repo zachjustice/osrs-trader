@@ -420,12 +420,12 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 	opened, err := s.openJournal(s.journalPath)
 	if err != nil {
 		// Remember every failure so a request storm cannot make each request
-		// repeat it while holding journalMu. A failure of an upgrade that already
-		// attempted a backup is the costly kind -- another attempt copies the
-		// whole journal again -- so consecutive ones back off, capped lower when
-		// the cause is a lock that may clear on its own. Any other failure (an
-		// I/O error, a refusal) is remembered for the base cooldown only, and
-		// neither extends nor resets that streak: it is a different problem.
+		// repeat it while holding journalMu. A failed upgrade that already wrote
+		// a copy of the journal is the costly kind -- another attempt copies it
+		// again -- so consecutive ones back off (see openRetryCooldown). Any
+		// other failure does not extend that streak, but while a streak is
+		// active it is remembered just as long: a different problem must not
+		// let the next attempt through early.
 		var upgradeErr *journal.UpgradeError
 		if errors.As(err, &upgradeErr) {
 			s.openFailures++

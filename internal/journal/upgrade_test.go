@@ -1165,7 +1165,7 @@ func TestDedupeKeepsItsCopyWhenTheTwinVanishes(t *testing.T) {
 	if _, err := os.Stat(third); err != nil {
 		t.Errorf("the only copy was removed: %v", err)
 	}
-	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".dedupe-*")); len(left) != 0 {
+	if left, _ := filepath.Glob(path + ".v*-dup"); len(left) != 0 {
 		t.Errorf("a set-aside file was left behind: %v", left)
 	}
 }

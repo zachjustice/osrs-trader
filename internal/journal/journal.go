@@ -818,12 +818,13 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	// transaction may be missing from it.
 	backupPath := ""
 	for attempt := 0; stored != 0 && stored < spec.version; attempt++ {
+		if attempt > 5 {
+			return nil, &UpgradeError{JournalPath: journalPath,
+				Err: fmt.Errorf("journal: %s kept changing while being backed up", journalPath)}
+		}
 		var backupErr error
 		backupPath, backupErr = backupJournal(journalPath, stored, spec)
 		if backupErr != nil {
-			// A copy that failed its check stays on disk, and a failed copy
-			// cost a full read of the journal: opening again repeats either, so
-			// callers that retry should back off on it.
 			// Only a failure that came after a full copy was written (a kept
 			// copy that failed its check, a copy that could not be checked) is
 			// an UpgradeError; one that failed before copying anything costs
@@ -835,16 +836,20 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 			return nil, backupErr
 		}
 		if backupPath != "" {
+			// A deduped backup belongs to an earlier opener, which can still
+			// discard it; make sure it exists at the last moment before the
+			// upgrade, and take another if it does not.
+			if _, statErr := os.Stat(backupPath); statErr != nil {
+				backupPath = ""
+				continue
+			}
 			break
 		}
 		// The journal changed version under this opener (another process
 		// upgraded it); inspect it again and back up what is there now.
-		if attempt >= 5 {
-			return nil, &UpgradeError{JournalPath: journalPath,
-				Err: fmt.Errorf("journal: %s kept changing schema version while being backed up", journalPath)}
-		}
-		if stored, err = inspectStoredVersion(journalPath, spec); err != nil {
-			return nil, err
+		var inspectErr error
+		if stored, inspectErr = inspectStoredVersion(journalPath, spec); inspectErr != nil {
+			return nil, inspectErr
 		}
 	}
 
@@ -863,10 +868,10 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 		initDB.Close()
 		if err != nil {
 			// Opening again would write another backup of the same journal, so
-			// an open that got this far is an UpgradeError whatever failed
-			// (a refusal, which writes nothing, never reaches here with one).
-			var refusal *SchemaVersionError
-			if backupPath != "" && !errors.As(err, &refusal) {
+			// an open that got this far is an UpgradeError whatever failed --
+			// even a refusal, such as another process upgrading the journal past
+			// this binary since it was copied: the copy is on disk either way.
+			if backupPath != "" {
 				err = &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Err: err}
 			}
 			return nil, err

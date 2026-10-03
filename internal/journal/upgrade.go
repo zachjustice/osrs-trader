@@ -203,6 +203,12 @@ type copyCompletedError struct{ error }
 
 func (e *copyCompletedError) Unwrap() error { return e.error }
 
+// dedupeAttempts bounds how often dedupeBackup starts over because the twin it
+// found vanished. Past it the fresh copy is simply kept: an extra backup is the
+// safe way to lose a race, so the bound on backups is "one per distinct state
+// unless openers keep racing", never a missing backup.
+const dedupeAttempts = 4
+
 // dedupeBackup returns the path to keep for the fresh copy at path: an earlier
 // identical backup of the same upgrade when there is one (the fresh copy is then
 // removed), otherwise path itself. This is the one place the rule lives.
@@ -210,18 +216,20 @@ func (e *copyCompletedError) Unwrap() error { return e.error }
 // The fresh copy is not deleted until the twin it was compared against is
 // confirmed to still exist: an opener racing this one may remove that twin the
 // moment after the comparison, having found a still earlier identical copy. So
-// the fresh copy is first moved aside under a name no scan matches -- it stays
-// available as the byte-for-byte reference -- and only discarded once the twin
-// is seen to survive. If the twin vanished, the copy moves back and the search
-// starts again, so the path returned always names a file that exists and holds
-// the bytes of this copy, verified rather than inferred.
+// the fresh copy is first moved aside, under a name that is still an ordinary
+// backup of this upgrade (one stranded by a crash is then found, deduped and
+// reported like any other), where it stays available as the byte-for-byte
+// reference, and is only discarded once the twin is seen to survive. If the twin
+// vanished, the copy moves back and the search starts again. The path returned
+// names a file that existed after this copy was set aside; openWith checks it
+// again immediately before the upgrade transaction.
 func dedupeBackup(journalPath string, stored, target int, path string) string {
-	for range 4 {
+	for range dedupeAttempts {
 		twin := identicalEarlierBackup(journalPath, stored, target, path)
 		if twin == "" {
 			return path
 		}
-		aside := filepath.Join(filepath.Dir(path), ".dedupe-"+filepath.Base(path))
+		aside := path + "-dup"
 		if err := os.Rename(path, aside); err != nil {
 			return path
 		}
