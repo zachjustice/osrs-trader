@@ -78,9 +78,10 @@ that holds for one operator and one journal.
   open, so a request storm does not repeat it under its journal lock: 5 seconds,
   doubling with each consecutive failed upgrade up to 5 minutes (so a lock that
   clears is noticed within seconds, and a failure that persists is retried every
-  few minutes). A failure that is not a failed upgrade costs nothing but the
-  attempt and is remembered for the 5-second base. The streak is forgotten 15
-  minutes after the last failed upgrade. A lock hit after the journal was copied
+  few minutes). A failure that is not a failed upgrade costs only the attempt
+  and has its own streak, doubling from the same 5 seconds to one minute; the two
+  streaks are independent. Both are forgotten 15 minutes after their last
+  failure. A lock hit after the journal was copied
   is not retried inside `Open` (that would copy it all again); it surfaces to the
   caller, which backs off as above. An opener that finds another process
   mid-upgrade waits for the lock like any writer (5 seconds) and then fails with

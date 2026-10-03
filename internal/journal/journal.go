@@ -833,7 +833,10 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 			return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
 		}
 		outcome, err = (&Journal{JournalPath: journalPath, db: initDB}).initializeWaitingOutContention(spec)
-		initDB.Close()
+		// Closing the last connection of a WAL database runs a checkpoint. An
+		// error from it is safe to drop: what the upgrade committed is durable in
+		// the WAL, and the pool opened next reads it from there.
+		_ = initDB.Close()
 		if err != nil {
 			// Opening again would write another full copy of the journal, so
 			// an open that got as far as copying it is an UpgradeError whatever

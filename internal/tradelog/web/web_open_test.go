@@ -82,9 +82,12 @@ func TestCooldownDoublesUpToACap(t *testing.T) {
 	for failures, want := range map[int]time.Duration{
 		0: 5 * time.Second, 1: 5 * time.Second, 2: 10 * time.Second, 3: 20 * time.Second, 6: 160 * time.Second, 7: 5 * time.Minute, 100: 5 * time.Minute,
 	} {
-		if got := cooldownFor(failures); got != want {
+		if got := cooldownFor(failures, openMaxCooldown); got != want {
 			t.Errorf("cooldownFor(%d) = %v, want %v", failures, got, want)
 		}
+	}
+	if got := cooldownFor(100, plainMaxCooldown); got != time.Minute {
+		t.Errorf("a plain failure streak is capped at %v, got %v", plainMaxCooldown, got)
 	}
 }
 
@@ -92,7 +95,7 @@ func TestBackoffStreakRules(t *testing.T) {
 	now := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
 	plain := errors.New("input/output error")
 
-	t.Run("failed upgrades double; a plain failure is the base and leaves the streak alone", func(t *testing.T) {
+	t.Run("the two streaks are independent", func(t *testing.T) {
 		var b openBackoff
 		for i := 1; i <= 3; i++ {
 			b.record(upgradeFailure(), now)
@@ -101,12 +104,28 @@ func TestBackoffStreakRules(t *testing.T) {
 			t.Fatalf("after 3 failed upgrades: streak %d, cooldown %v; want 3 and 20s", b.failures, b.until.Sub(now))
 		}
 		b.record(plain, now)
-		if b.failures != 3 || b.until.Sub(now) != openBaseCooldown {
-			t.Fatalf("after a plain failure: streak %d, cooldown %v; want 3 and the %v base", b.failures, b.until.Sub(now), openBaseCooldown)
+		if b.failures != 3 || b.plainFailures != 1 || b.until.Sub(now) != openBaseCooldown {
+			t.Fatalf("after a plain failure: upgrade streak %d, plain streak %d, cooldown %v; want 3, 1 and the %v base",
+				b.failures, b.plainFailures, b.until.Sub(now), openBaseCooldown)
 		}
 		b.record(upgradeFailure(), now)
 		if b.failures != 4 || b.until.Sub(now) != 40*time.Second {
 			t.Fatalf("next failed upgrade: streak %d, cooldown %v; want 4 and 40s", b.failures, b.until.Sub(now))
+		}
+	})
+
+	t.Run("a persistent plain failure backs off to a minute", func(t *testing.T) {
+		var b openBackoff
+		var last time.Duration
+		for range 10 {
+			b.record(plain, now)
+			last = b.until.Sub(now)
+		}
+		if last != plainMaxCooldown {
+			t.Fatalf("after 10 plain failures the cooldown is %v, want the %v cap", last, plainMaxCooldown)
+		}
+		if b.failures != 0 {
+			t.Errorf("plain failures lengthened the upgrade streak to %d", b.failures)
 		}
 	})
 
