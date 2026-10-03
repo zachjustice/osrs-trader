@@ -594,7 +594,7 @@ func TestBrowserRoutesDocumentTheBrowserSessionRequirement(t *testing.T) {
 			t.Errorf("route pattern %q is not %q", pattern, "METHOD /path")
 			continue
 		}
-		cookieChecked := policy == PolicyBrowser || policy == PolicyVerifiedBrowser || policy == PolicyBrowserOrPlugin
+		cookieChecked := policy == PolicyBrowser || policy == PolicyVerifiedBrowser || policy == PolicyBrowserOrPlugin || policy == PolicyBrowserOrPluginScope
 		secured, documented := documentsSecurityScheme(spec, method, path, "BrowserSession")
 		switch {
 		case cookieChecked && !documented:
@@ -629,7 +629,7 @@ func TestPluginRoutesDocumentThePluginBearerRequirement(t *testing.T) {
 		if !ok {
 			continue
 		}
-		bearerChecked := policy == PolicyPlugin || policy == PolicyBrowserOrPlugin
+		bearerChecked := policy == PolicyPlugin || policy == PolicyBrowserOrPlugin || policy == PolicyBrowserOrPluginScope
 		secured, documented := documentsSecurityScheme(spec, method, path, "PluginBearer")
 		switch {
 		case bearerChecked && !documented:
