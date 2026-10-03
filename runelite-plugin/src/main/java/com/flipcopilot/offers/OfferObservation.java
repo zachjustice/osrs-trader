@@ -1,6 +1,17 @@
 package com.flipcopilot.offers;
 
+import com.google.gson.Gson;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.TypeAdapter;
+import com.google.gson.TypeAdapterFactory;
+import com.google.gson.annotations.JsonAdapter;
 import com.google.gson.annotations.SerializedName;
+import com.google.gson.internal.Streams;
+import com.google.gson.reflect.TypeToken;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonWriter;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -29,7 +40,13 @@ public final class OfferObservation
 	/** Observation kinds. {@code departed} is a permanent fact that the Offer left its slot; it may omit qty_filled. */
 	public static final String KIND_DEPARTED = "departed";
 
-	/** One normalized parent row accepted by POST /api/offers and POST /api/offer-observations. */
+	/**
+	 * One normalized parent row accepted by POST /api/offers and POST
+	 * /api/offer-observations. Serialized through {@link ParentWireFormat},
+	 * because the authenticated grammar requires slot, completed_at_ms and
+	 * posted_at_ms as explicit nulls rather than absent keys.
+	 */
+	@JsonAdapter(ParentWireFormat.class)
 	public static class ParentOffer
 	{
 		public String uuid;
@@ -95,6 +112,60 @@ public final class OfferObservation
 			copy.postedAtMs = postedAtMs;
 			copy.spent = spent;
 			return copy;
+		}
+	}
+
+	/**
+	 * Writes a Parent with its three nullable members always present (null
+	 * when unknown), and with {@code origin} and {@code spent} omitted when
+	 * null: the loopback grammar has no origin, and spent is optional in both.
+	 * Reading is the plain reflective mapping.
+	 */
+	static final class ParentWireFormat implements TypeAdapterFactory
+	{
+		@Override
+		@SuppressWarnings("unchecked")
+		public <T> TypeAdapter<T> create(Gson gson, TypeToken<T> type)
+		{
+			TypeAdapter<ParentOffer> delegate = gson.getDelegateAdapter(this, TypeToken.get(ParentOffer.class));
+			return (TypeAdapter<T>) new TypeAdapter<ParentOffer>()
+			{
+				@Override
+				public void write(JsonWriter out, ParentOffer value) throws IOException
+				{
+					if (value == null)
+					{
+						out.nullValue();
+						return;
+					}
+					// toJsonTree keeps null members; the writer's own setting would drop them.
+					JsonObject tree = delegate.toJsonTree(value).getAsJsonObject();
+					for (String name : new String[]{"origin", "spent"})
+					{
+						JsonElement member = tree.get(name);
+						if (member != null && member.isJsonNull())
+						{
+							tree.remove(name);
+						}
+					}
+					boolean serializeNulls = out.getSerializeNulls();
+					out.setSerializeNulls(true);
+					try
+					{
+						Streams.write(tree, out);
+					}
+					finally
+					{
+						out.setSerializeNulls(serializeNulls);
+					}
+				}
+
+				@Override
+				public ParentOffer read(JsonReader in) throws IOException
+				{
+					return delegate.read(in);
+				}
+			};
 		}
 	}
 

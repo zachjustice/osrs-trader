@@ -1,0 +1,52 @@
+{
+  "slots": [
+    {
+      "slot": 0,
+      "offers": []
+    },
+    {
+      "slot": 1,
+      "offers": []
+    },
+    {
+      "slot": 2,
+      "offers": [
+        {
+          "uuid": "offer-1",
+          "origin": "adopted",
+          "item_id": 554,
+          "item_name": "Fire rune",
+          "is_buy": true,
+          "price": 5,
+          "qty_filled": 3,
+          "qty_total": 10,
+          "slot": 2,
+          "state": "BUYING",
+          "completed_at_ms": null,
+          "posted_at_ms": null,
+          "spent": 15
+        }
+      ]
+    },
+    {
+      "slot": 3,
+      "offers": []
+    },
+    {
+      "slot": 4,
+      "offers": []
+    },
+    {
+      "slot": 5,
+      "offers": []
+    },
+    {
+      "slot": 6,
+      "offers": []
+    },
+    {
+      "slot": 7,
+      "offers": []
+    }
+  ]
+}

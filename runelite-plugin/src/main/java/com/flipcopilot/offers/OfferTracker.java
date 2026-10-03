@@ -753,7 +753,9 @@ public class OfferTracker
 			? OfferObservation.ORIGIN_POSTED : OfferObservation.ORIGIN_ADOPTED;
 		OfferObservation.ParentOffer parent = OfferObservation.ParentOffer.fromRecord(
 			resolveItemName(record.id), record, origin);
-		OfferObservationOutbox.PendingEvent pending = new OfferObservationOutbox.PendingEvent(parent, event);
+		// Stamped once, here: a deferred retry re-appends this same event.
+		OfferObservationOutbox.PendingEvent pending = new OfferObservationOutbox.PendingEvent(parent, event,
+			pusher.recordingLinkedDeviceId());
 		TrackedOffer.DeferredObservation deferred = new TrackedOffer.DeferredObservation(pending,
 			record.qtyFilled, record.spent, observedState, "terminal".equals(kind));
 		synchronized (observationDispatchLock)

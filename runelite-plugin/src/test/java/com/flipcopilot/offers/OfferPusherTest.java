@@ -255,7 +255,7 @@ public class OfferPusherTest
 	public void authenticatedTransportSendsTheQueuedEventExactlyAsRecorded() throws Exception
 	{
 		pusher.useAuthenticatedTransport(credential("device-1"));
-		pusher.enqueue(originated("event-a", "offer-a", 7, 3, "adopted"));
+		pusher.enqueue(recorded(originated("event-a", "offer-a", 7, 3, "adopted")));
 		String queued = Files.readString(pusher.outboxPath);
 		client.response = response("", List.of("event-a"), Collections.emptyList());
 		client.response.unresolvedEvents = new ArrayList<>();
@@ -280,7 +280,7 @@ public class OfferPusherTest
 		// Queued under the loopback workflow: no Linked device, no origin.
 		pusher.enqueue(pending("legacy", "offer-legacy", 0, 0));
 		pusher.useAuthenticatedTransport(credential("device-2"));
-		pusher.enqueue(originated("mine", "offer-mine", 0, 1, "posted"));
+		pusher.enqueue(recorded(originated("mine", "offer-mine", 0, 1, "posted")));
 		// Recorded by a different Linked device.
 		OfferObservationOutbox.PendingEvent foreign = originated("foreign", "offer-foreign", 0, 2, "posted");
 		foreign.linkedDeviceId = "device-1";
@@ -306,6 +306,19 @@ public class OfferPusherTest
 	}
 
 	@Test
+	public void enqueueNeverStampsAnEventWithTheDeviceThatLoggedInSinceItWasBuilt() throws Exception
+	{
+		// Built under the loopback workflow, first append failed, retried after login.
+		OfferObservationOutbox.PendingEvent recordedBeforeLogin = recorded(originated("event-a", "offer-a", 0, 0, "posted"));
+		pusher.useAuthenticatedTransport(credential("device-1"));
+
+		pusher.enqueue(recordedBeforeLogin);
+
+		assertEquals(null, recordedBeforeLogin.linkedDeviceId);
+		assertEquals(null, pusher.pending().get(0).linkedDeviceId);
+	}
+
+	@Test
 	public void authenticatedTransportWithNothingDeliverableDoesNotCallAnyTransport() throws Exception
 	{
 		pusher.enqueue(pending("legacy", "offer-legacy", 0, 0));
@@ -323,7 +336,7 @@ public class OfferPusherTest
 	{
 		pusher.enqueue(originated("local", "offer-local", 0, 0, "posted"));
 		pusher.useAuthenticatedTransport(credential("device-1"));
-		pusher.enqueue(originated("device-event", "offer-device", 0, 1, "posted"));
+		pusher.enqueue(recorded(originated("device-event", "offer-device", 0, 1, "posted")));
 		pusher.useAuthenticatedTransport(null);
 		client.response = response("", Collections.emptyList(), Collections.emptyList());
 
@@ -344,8 +357,8 @@ public class OfferPusherTest
 	public void unresolvedEventsAreAcknowledgedAndLeaveTheQueueWithoutDeadLettering() throws Exception
 	{
 		pusher.useAuthenticatedTransport(credential("device-1"));
-		pusher.enqueue(originated("event-a", "offer-a", 0, 0, "posted"));
-		pusher.enqueue(originated("event-b", "offer-b", 0, 1, "adopted"));
+		pusher.enqueue(recorded(originated("event-a", "offer-a", 0, 0, "posted")));
+		pusher.enqueue(recorded(originated("event-b", "offer-b", 0, 1, "adopted")));
 		client.response = response("", List.of("event-a", "event-b"), Collections.emptyList());
 		client.response.unresolvedEvents = new ArrayList<>(List.of(unresolved("event-b", "identity_mismatch")));
 
@@ -360,8 +373,8 @@ public class OfferPusherTest
 	public void authenticatedRejectionIsDeadLetteredWithItsParentSequenceAndDevice() throws Exception
 	{
 		pusher.useAuthenticatedTransport(credential("device-1"));
-		pusher.enqueue(originated("event-a", "offer-a", 0, 0, "posted"));
-		pusher.enqueue(originated("bad-event", "offer-b", 4, 1, "imported"));
+		pusher.enqueue(recorded(originated("event-a", "offer-a", 0, 0, "posted")));
+		pusher.enqueue(recorded(originated("bad-event", "offer-b", 4, 1, "imported")));
 		OfferObservation.RejectedEvent rejected = new OfferObservation.RejectedEvent();
 		rejected.eventId = "bad-event";
 		rejected.reason = "event_id_reused";
@@ -383,7 +396,7 @@ public class OfferPusherTest
 	public void everyRetryableTransportFailureKeepsWorkUnchangedAndUndeadLettered() throws Exception
 	{
 		pusher.useAuthenticatedTransport(credential("device-1"));
-		pusher.enqueue(originated("event-a", "offer-a", 2, 0, "posted"));
+		pusher.enqueue(recorded(originated("event-a", "offer-a", 2, 0, "posted")));
 		String before = Files.readString(pusher.outboxPath);
 
 		for (TransportException.Kind kind : TransportException.Kind.values())
@@ -411,6 +424,13 @@ public class OfferPusherTest
 		assertEquals("event-a", client.lastBatch.observations.get(0).eventId);
 		assertEquals(2, client.lastBatch.observations.get(0).offerSeq);
 		assertEquals("posted", client.lastBatch.offers.get(0).origin);
+	}
+
+	/** Stamps an event as the producer does when it builds one. */
+	private OfferObservationOutbox.PendingEvent recorded(OfferObservationOutbox.PendingEvent event)
+	{
+		event.linkedDeviceId = pusher.recordingLinkedDeviceId();
+		return event;
 	}
 
 	private static OfferObservationOutbox.PendingEvent pending(String eventId, String offerUuid, long seq, int slot)

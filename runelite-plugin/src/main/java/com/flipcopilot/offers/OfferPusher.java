@@ -97,17 +97,23 @@ public class OfferPusher
 	}
 
 	/**
-	 * Durably queues one event before the producing client callback returns.
-	 * An event with no Linked device is stamped with the current one here, at
-	 * recording time, so the device that observed it is part of what is queued.
+	 * The Linked device recording right now, or null on the loopback
+	 * transport. A producer stamps an event with this once, when it builds the
+	 * event, so a later retry of the same event never picks up whichever
+	 * device has logged in since.
+	 */
+	String recordingLinkedDeviceId()
+	{
+		PluginCredential current = credential;
+		return current == null ? null : current.linkedDeviceId();
+	}
+
+	/**
+	 * Durably queues one event, exactly as built, before the producing client
+	 * callback returns.
 	 */
 	void enqueue(OfferObservationOutbox.PendingEvent event) throws IOException
 	{
-		PluginCredential current = credential;
-		if (event.linkedDeviceId == null && current != null)
-		{
-			event.linkedDeviceId = current.linkedDeviceId();
-		}
 		outbox.append(outboxPath, event);
 	}
 

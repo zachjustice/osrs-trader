@@ -275,6 +275,24 @@ public class FlipApiClientTest
 		com.google.gson.JsonObject parent = sent.getAsJsonArray("offers").get(0).getAsJsonObject();
 		assertEquals("posted", parent.get("origin").getAsString());
 		assertEquals("offer-1", parent.get("uuid").getAsString());
+		// The server's Parent grammar requires every member but spent, the
+		// nullable ones as an explicit null -- an open Offer must not drop them.
+		assertEquals(java.util.Set.of("uuid", "origin", "item_id", "item_name", "is_buy", "price",
+			"qty_filled", "qty_total", "slot", "state", "completed_at_ms", "posted_at_ms"), parent.keySet());
+		assertTrue(parent.get("completed_at_ms").isJsonNull());
+		assertTrue(parent.get("posted_at_ms").isJsonNull());
+	}
+
+	@Test
+	public void loopbackParentOmitsOriginButKeepsExplicitNulls()
+	{
+		OfferObservation.ParentOffer queued = parent("offer-1");
+		queued.slot = null;
+		com.google.gson.JsonObject sent = new Gson().toJsonTree(queued.withoutOrigin()).getAsJsonObject();
+		assertFalse(sent.has("origin"));
+		assertFalse(sent.has("spent"));
+		assertTrue(sent.get("slot").isJsonNull());
+		assertEquals("posted", queued.origin);
 	}
 
 	@Test
@@ -344,6 +362,103 @@ public class FlipApiClientTest
 		}
 		assertFalse(new PluginCredential("https://flip.example.com", "t", "d").toString().contains("t,"));
 		assertFalse(credential().toString().contains("secret-token"));
+	}
+
+	// -- Wire contract: src/test/resources/contract is shared with the Go
+	// server's plugin_contract_test.go, so neither side can drift alone.
+
+	@Test
+	public void contractOfferUploadSendsAndAcceptsTheSharedFixtures() throws Exception
+	{
+		responseBody.set(contractFixture("offer-upload-response.json"));
+
+		OfferResult result = callOffers(List.of(contractParent()));
+
+		assertNull(result.failure);
+		assertEquals(Integer.valueOf(1), result.success.accepted);
+		assertSameJson(contractFixture("offer-upload-request.json"), requestBody.get());
+	}
+
+	@Test
+	public void contractObservationBatchSendsAndAcceptsTheSharedFixtures() throws Exception
+	{
+		responseBody.set(contractFixture("observation-batch-response.json"));
+		OfferObservation.Batch batch = new OfferObservation.Batch();
+		batch.batchId = "batch-1";
+		batch.sentAtMs = 2_000;
+		batch.offers.add(contractParent());
+		batch.observations.add(contractEvent("event-1", 0, 1_000, 3, 15L, "fill_change"));
+		batch.observations.add(contractEvent("event-2", 1, 1_500, null, null, OfferObservation.KIND_DEPARTED));
+		batch.observations.add(contractEvent("event-3", 2, 1_600, 3, null, "snapshot"));
+
+		Result result = callAuthenticated(batch);
+
+		assertNull(result.failure);
+		assertEquals(List.of("event-1", "event-2"), result.success.acknowledgedEventIds);
+		assertEquals("event-2", result.success.unresolvedEvents.get(0).eventId);
+		assertEquals("event-3", result.success.rejectedEvents.get(0).eventId);
+		assertSameJson(contractFixture("observation-batch-request.json"), requestBody.get());
+	}
+
+	@Test
+	public void contractSlotsAcceptsTheSharedFixture() throws Exception
+	{
+		responseBody.set(contractFixture("slots-response.json"));
+
+		SlotsResult result = callSlots();
+
+		assertNull(result.failure);
+		assertEquals(8, result.success.slots.size());
+		OfferObservation.ParentOffer occupant = result.success.slots.get(2).offers.get(0);
+		assertEquals("offer-1", occupant.uuid);
+		assertEquals("adopted", occupant.origin);
+		assertNull(occupant.postedAtMs);
+		assertEquals(Long.valueOf(15), occupant.spent);
+	}
+
+	private static String contractFixture(String name) throws IOException
+	{
+		try (java.io.InputStream in = FlipApiClientTest.class.getResourceAsStream("/contract/" + name))
+		{
+			assertNotNull("missing contract fixture " + name, in);
+			return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+		}
+	}
+
+	private static void assertSameJson(String expected, String actual)
+	{
+		assertEquals(new com.google.gson.JsonParser().parse(expected), new com.google.gson.JsonParser().parse(actual));
+	}
+
+	private static OfferObservation.ParentOffer contractParent()
+	{
+		OfferObservation.ParentOffer parent = new OfferObservation.ParentOffer();
+		parent.uuid = "offer-1";
+		parent.origin = OfferObservation.ORIGIN_ADOPTED;
+		parent.itemId = 554;
+		parent.itemName = "Fire rune";
+		parent.buy = true;
+		parent.price = 5;
+		parent.qtyFilled = 3;
+		parent.qtyTotal = 10;
+		parent.slot = 2;
+		parent.state = "BUYING";
+		return parent;
+	}
+
+	private static OfferObservation.Event contractEvent(String eventId, long seq, long observedAtMs,
+		Integer qtyFilled, Long spent, String kind)
+	{
+		OfferObservation.Event event = new OfferObservation.Event();
+		event.eventId = eventId;
+		event.offerUuid = "offer-1";
+		event.offerSeq = seq;
+		event.observedAtMs = observedAtMs;
+		event.qtyFilled = qtyFilled;
+		event.spent = spent;
+		event.state = "BUYING";
+		event.kind = kind;
+		return event;
 	}
 
 	private OfferObservation.ParentOffer parent(String uuid)
