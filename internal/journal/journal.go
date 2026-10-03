@@ -824,10 +824,10 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 			// A copy that failed its check stays on disk, and a failed copy
 			// cost a full read of the journal: opening again repeats either, so
 			// callers that retry should back off on it.
-			// Nothing left on disk (a full disk, an unwritable directory) is the
-			// kind of cause that clears on its own, like a lock.
+			// Only lock contention is flagged as clearing on its own; any other
+			// cause is assumed to persist until someone acts.
 			return nil, &UpgradeError{JournalPath: journalPath, BackupPath: backupPath,
-				Transient: backupPath == "" || busyError(backupErr), Err: backupErr}
+				Transient: busyError(backupErr), Err: backupErr}
 		}
 		if backupPath != "" {
 			break
@@ -835,7 +835,8 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 		// The journal changed version under this opener (another process
 		// upgraded it); inspect it again and back up what is there now.
 		if attempt >= 5 {
-			return nil, &UpgradeError{JournalPath: journalPath,
+			// Contention between openers, not damage: it clears on its own.
+			return nil, &UpgradeError{JournalPath: journalPath, Transient: true,
 				Err: fmt.Errorf("journal: %s kept changing schema version while being backed up", journalPath)}
 		}
 		if stored, err = inspectStoredVersion(journalPath, spec); err != nil {
@@ -898,9 +899,13 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	// one back, so a driver that stopped honoring it fails Open instead of
 	// silently dropping enforcement.
 	var fkOn int
-	if err := db.QueryRow("PRAGMA foreign_keys").Scan(&fkOn); err != nil || fkOn != 1 {
+	if err := db.QueryRow("PRAGMA foreign_keys").Scan(&fkOn); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("journal: foreign keys are not enforced on %s (%v)", journalPath, err)
+		return nil, fmt.Errorf("journal: read foreign_keys on %s: %w", journalPath, err)
+	}
+	if fkOn != 1 {
+		db.Close()
+		return nil, fmt.Errorf("journal: foreign keys are not enforced on %s; refusing to open it", journalPath)
 	}
 	j := &Journal{JournalPath: journalPath, db: db}
 	return j, nil
@@ -984,8 +989,11 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 		return 0, fmt.Errorf("journal: disable foreign keys for schema initialization: %w", err)
 	}
 	var fkOn int
-	if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fkOn); err != nil || fkOn != 0 {
-		return 0, fmt.Errorf("journal: could not disable foreign keys for schema initialization (%v)", err)
+	if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fkOn); err != nil {
+		return 0, fmt.Errorf("journal: read foreign_keys for schema initialization: %w", err)
+	}
+	if fkOn != 0 {
+		return 0, fmt.Errorf("journal: could not disable foreign keys for schema initialization")
 	}
 
 	// The version read, fresh-schema creation and every upgrade step share one
