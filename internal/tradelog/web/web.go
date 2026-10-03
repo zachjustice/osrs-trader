@@ -193,6 +193,7 @@ type Server struct {
 	openErr      error
 	openUntil    time.Time
 	openFailures int // consecutive failed upgrades
+	openFailedAt time.Time
 	// openJournal opens journal.db; it is journal.Open except in tests.
 	openJournal func(path string) (*journal.Journal, error)
 	scoped      *journal.UserJournal
@@ -426,9 +427,14 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 		// other failure does not extend that streak, but while a streak is
 		// active it is remembered just as long: a different problem must not
 		// let the next attempt through early.
+		now := time.Now()
+		if now.Sub(s.openFailedAt) > openStreakDecay {
+			s.openFailures = 0 // the last failure was long ago: a new problem
+		}
 		var upgradeErr *journal.UpgradeError
 		if errors.As(err, &upgradeErr) {
 			s.openFailures++
+			s.openFailedAt = now
 		}
 		cooldown := openRetryCooldown(s.openFailures)
 		s.openErr, s.openUntil = err, time.Now().Add(cooldown)
@@ -438,6 +444,11 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 	s.journal = opened
 	return opened, nil
 }
+
+// openStreakDecay is how long after the last failed upgrade the streak is
+// forgotten, so an old failure does not lengthen the cooldown of a new, unrelated
+// one.
+const openStreakDecay = 15 * time.Minute
 
 // openRetryCooldown is how long a failed lazy journal Open is remembered before
 // the next request may try again: 5 seconds, doubling with each consecutive

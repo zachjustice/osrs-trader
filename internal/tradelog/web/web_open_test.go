@@ -137,3 +137,27 @@ func TestFailingUpgradeBacksOffToTheCapAndNoFurther(t *testing.T) {
 		t.Errorf("first cooldown %v, last %v; want 5s first and capped near 5m", first, last)
 	}
 }
+
+// An old failed upgrade must not lengthen the cooldown of a new, unrelated one:
+// the streak is forgotten once the last failure is long past.
+func TestUpgradeStreakDecays(t *testing.T) {
+	s := NewServer(Config{JournalPath: filepath.Join(t.TempDir(), "journal.db")})
+	defer s.Close()
+	upgrade := &journal.UpgradeError{JournalPath: "j.db", BackupPath: "j.db.bak", Err: errors.New("step failed")}
+	s.openJournal = func(string) (*journal.Journal, error) { return nil, upgrade }
+	for range 5 {
+		_, _ = s.rawJournal()
+		s.journalMu.Lock()
+		s.openUntil = time.Now().Add(-time.Second)
+		s.journalMu.Unlock()
+	}
+	s.journalMu.Lock()
+	s.openFailedAt = time.Now().Add(-2 * openStreakDecay)
+	s.journalMu.Unlock()
+	_, _ = s.rawJournal()
+	s.journalMu.Lock()
+	defer s.journalMu.Unlock()
+	if s.openFailures != 1 || time.Until(s.openUntil) > 5*time.Second {
+		t.Fatalf("after the streak decayed: streak=%d cooldown=%v, want 1 and the 5s base", s.openFailures, time.Until(s.openUntil))
+	}
+}

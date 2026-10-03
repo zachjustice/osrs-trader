@@ -933,12 +933,24 @@ const (
 )
 
 func (j *Journal) initializeWaitingOutContention(spec schemaSpec) (upgradeOutcome, error) {
-	var outcome upgradeOutcome
-	err := waitOutContention(func() (err error) {
-		outcome, err = j.initialize(spec)
-		return err
-	})
-	return outcome, err
+	var total upgradeOutcome
+	deadline := time.Now().Add(openBusyTimeout)
+	for {
+		outcome, err := j.initialize(spec)
+		// What an earlier attempt did stays true whatever a later one does: a
+		// copy that was written was written.
+		total.from = outcome.from
+		total.copied = total.copied || outcome.copied
+		if outcome.backup != "" {
+			total.backup = outcome.backup
+		}
+		// A lock hit after the journal was copied is not retried here: that
+		// would copy it all again. It surfaces to the caller, which backs off.
+		if err == nil || !busyError(err) || outcome.copied || !time.Now().Before(deadline) {
+			return total, err
+		}
+		time.Sleep(openBusyRetryDelay)
+	}
 }
 
 // waitOutContention runs fn, retrying it while it fails with SQLITE_BUSY or

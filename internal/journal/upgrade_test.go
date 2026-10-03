@@ -1005,11 +1005,15 @@ func TestLockDuringBackupCheckLeavesNoCopy(t *testing.T) {
 	captureNotice(t)
 	path := currentJournalWithRow(t)
 	spec := specAhead(addNickname)
-	spec.checkBackup = func(string, int) (int, error) { return 0, &fakeCodedError{code: 5} }
+	checks := 0
+	spec.checkBackup = func(string, int) (int, error) { checks++; return 0, &fakeCodedError{code: 5} }
 	_, err := openWith(path, spec)
 	var up *UpgradeError
 	if !errors.As(err, &up) || up.BackupPath != "" {
 		t.Fatalf("Open = %v, want an *UpgradeError naming no backup", err)
+	}
+	if checks != 1 {
+		t.Errorf("the journal was copied and checked %d times; a lock after the copy must not repeat it", checks)
 	}
 	if got := backupsOf(t, path); len(got) != 0 {
 		t.Errorf("an unchecked copy was left behind: %v", got)
