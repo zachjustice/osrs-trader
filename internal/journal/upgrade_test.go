@@ -34,9 +34,14 @@ func specAhead(step func(ctx context.Context, conn *sql.Conn) error) schemaSpec 
 			}
 			return addNickname(ctx, conn)
 		},
-		steps:       []upgradeStep{{from: SchemaVersion, run: step}},
+		steps:       []upgradeStep{{from: SchemaVersion, run: ignoreEnv(step)}},
 		checkBackup: checkBackup,
 	}
+}
+
+// ignoreEnv adapts a test step that needs nothing from the opener.
+func ignoreEnv(step func(ctx context.Context, conn *sql.Conn) error) func(context.Context, *sql.Conn, upgradeEnv) error {
+	return func(ctx context.Context, conn *sql.Conn, _ upgradeEnv) error { return step(ctx, conn) }
 }
 
 const aliceID = "00000000-0000-4000-8000-0000000000a1"
@@ -358,7 +363,7 @@ func TestOlderJournalWithNoStepPathIsRefusedUnchanged(t *testing.T) {
 	// Two ahead, with a step only for the second hop: the first has no step.
 	spec := specAhead(addNickname)
 	spec.version = SchemaVersion + 2
-	spec.steps = []upgradeStep{{from: SchemaVersion + 1, run: addNickname}}
+	spec.steps = []upgradeStep{{from: SchemaVersion + 1, run: ignoreEnv(addNickname)}}
 	_, err := openWith(path, spec)
 	var versionErr *SchemaVersionError
 	if !errors.As(err, &versionErr) || versionErr.StoredVersion != SchemaVersion {
@@ -438,6 +443,7 @@ func TestUpgradeStepsAreOrdered(t *testing.T) {
 var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	13: seedV13Rows,
 	14: seedBaseRows,
+	15: seedBaseRows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -451,7 +457,7 @@ func seedV13Rows(t *testing.T, db *sql.DB) {
 	}
 }
 
-// seedBaseRows seeds rows valid under both v13 and v14.
+// seedBaseRows seeds rows valid under v13, v14 and v15.
 func seedBaseRows(t *testing.T, db *sql.DB) {
 	t.Helper()
 	for _, stmt := range []string{

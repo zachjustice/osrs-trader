@@ -18,7 +18,7 @@ import (
 // never recorded it, so the Offer's current state and fill stand in. Pairing
 // for an Offer adopted before the upgrade therefore compares against its
 // current row, exactly as it did before v14.
-func upgradeV13ToV14(ctx context.Context, conn *sql.Conn) error {
+func upgradeV13ToV14(ctx context.Context, conn *sql.Conn, _ upgradeEnv) error {
 	for _, stmt := range []string{
 		`CREATE TABLE ge_offers_v14 (
     user_id         TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,

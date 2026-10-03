@@ -830,7 +830,7 @@ func Run(cfg *config.Config, userID auth.UserID, buyHorizonHours, sellHorizonHou
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: sell horizon %v %w", sellHorizonHours, err)
 	}
-	j, err := journal.Open(cfg.JournalPath)
+	j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
 	if err != nil {
 		return Result{}, fmt.Errorf("calibrate: open journal at %s: %w", cfg.JournalPath, err)
 	}

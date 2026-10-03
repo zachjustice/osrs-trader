@@ -365,7 +365,7 @@ func readyTS(sug journal.Suggestion, runCreatedAtMs int64) float64 {
 // back with Status StatusNoData rather than being scored on holes, even if
 // GradeSuggestion found an apparent touch in the fragment that is there.
 func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now float64) ([]GradedSuggestion, []journal.Suggestion, error) {
-	j, err := journal.Open(cfg.JournalPath)
+	j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -629,7 +629,7 @@ type CalibrationKey struct {
 // (shouldn't normally happen) is silently excluded rather than crashing or
 // falling into a wrong bucket.
 func CalibrationByStratum(cfg *config.Config, userID auth.UserID, graded []GradedSuggestion) (map[CalibrationKey]CalibrationSummary, error) {
-	j, err := journal.Open(cfg.JournalPath)
+	j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
 	if err != nil {
 		return nil, err
 	}
@@ -685,7 +685,7 @@ type DecisionCalibrationKey struct {
 // leaves them independent samples, exactly as the older nullable column
 // did.
 func DecisionCalibration(cfg *config.Config, userID auth.UserID, period ...float64) (map[DecisionCalibrationKey]DecisionCalibrationSummary, error) {
-	j, err := journal.Open(cfg.JournalPath)
+	j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
 	if err != nil {
 		return nil, err
 	}

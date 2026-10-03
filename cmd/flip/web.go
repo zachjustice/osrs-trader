@@ -15,6 +15,7 @@ import (
 
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/mail"
+	"github.com/zachjustice/osrs-trader/internal/preferences"
 	tlweb "github.com/zachjustice/osrs-trader/internal/tradelog/web"
 )
 
@@ -30,7 +31,8 @@ import (
 // POST /api/auth/email/verification, POST /api/auth/email/verify and
 // POST /api/auth/email/change-confirm, and -- to a caller whose
 // Account is active and email-verified -- the owned Offer ledger:
-// GET /api/offers, GET /api/last-buy/{item_id} and PUT /api/overrides/{uuid}.
+// GET /api/offers, GET /api/last-buy/{item_id} and PUT /api/overrides/{uuid},
+// and their Personal preferences, GET /api/preferences (issue #139).
 // It also serves the approved data-free page shells and administrator-only
 // Swagger. Every other route stays denied until its own owning slice lands
 // (plans/userlogin/README.md).
@@ -116,11 +118,25 @@ func runWeb(cmd *cobra.Command) error {
 		}
 	}
 
+	// The resolved operator configuration supplies the trade-horizon tiers
+	// GET /api/preferences offers and the Personal preferences template new
+	// Accounts copy. A configuration that cannot seed a valid record fails
+	// closed here, before any port is bound, rather than at the first
+	// registration. It schedules nothing: production mode has no Hooks.
+	cfg, err := resolveConfigOnly("")
+	if err != nil {
+		return err
+	}
+	if _, err := preferences.Template(cfg); err != nil {
+		return err
+	}
+
 	srv := tlweb.NewServer(tlweb.Config{
 		GitSHA:      gitSHA(),
 		Security:    secCfg,
 		Mail:        mailService,
 		JournalPath: journal.DefaultJournalPath,
+		Cfg:         cfg,
 	})
 	defer srv.Close()
 

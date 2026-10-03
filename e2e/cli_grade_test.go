@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"strconv"
@@ -582,14 +583,21 @@ func TestGradeCurrentJournalOpensWithoutBackupOrNotice(t *testing.T) {
 
 // TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice drives the real
 // binary against a v13 journal: it must write a checked backup beside it,
-// upgrade it to v14, say so on stderr only, and keep (and backfill) its rows.
+// upgrade it through v14 to v15, say so on stderr only, keep (and backfill)
+// its rows, and give every existing Account exactly one version-1 Personal
+// preferences row copied from the operator's configuration. Opening it again
+// changes nothing.
 func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 	w := harness.NewWorkdir(t)
-	w.WriteConfig(t, harness.Config{})
+	members := false
+	minProfit := int64(4321)
+	w.WriteConfig(t, harness.Config{Members: &members, MinProfitPerSlot: &minProfit, BlacklistIDs: []int{13190}})
 	db := harness.OpenJournalDBAtVersion(t, w.JournalPath(), 13)
 	for _, stmt := range []string{
 		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
 			VALUES ('` + harness.DefaultOwnerID + `', 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1)`,
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+			VALUES ('f0000000-0000-4000-8000-000000000002', 'second@example.com', 'second@example.com', 'Second', 'pending', 'user', 1, 1)`,
 		`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, state, imported_at_ms, origin)
 			VALUES ('` + harness.DefaultOwnerID + `', 'adopted-1', 561, 'Nature rune', 1, 100, 20, 50, 'BUYING', 2, 'adopted')`,
 	} {
@@ -605,11 +613,11 @@ func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 	if res.ExitCode != 0 {
 		t.Fatalf("opening a v13 journal failed: exit=%d stdout=%s stderr=%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	backups, err := filepath.Glob(w.JournalPath() + ".v13-pre-v14-*")
+	backups, err := filepath.Glob(w.JournalPath() + ".v13-pre-v15-*")
 	if err != nil || len(backups) != 1 {
-		t.Fatalf("backups = %v (%v), want exactly one named journal.db.v13-pre-v14-<timestamp>", backups, err)
+		t.Fatalf("backups = %v (%v), want exactly one named journal.db.v13-pre-v15-<timestamp>", backups, err)
 	}
-	if !contains(res.Stderr, "from schema version 13 to 14") || !contains(res.Stderr, filepath.Base(backups[0])) {
+	if !contains(res.Stderr, "from schema version 13 to 15") || !contains(res.Stderr, filepath.Base(backups[0])) {
 		t.Errorf("stderr does not report the upgrade and its backup %s:\n%s", backups[0], res.Stderr)
 	}
 	if contains(res.Stdout, "upgraded") {
@@ -619,16 +627,61 @@ func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 	got := harness.OpenJournalDBAsIs(t, w.JournalPath())
 	var version int
 	var state string
-	if err := got.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 14 {
-		t.Errorf("user_version = %d (%v), want 14", version, err)
+	if err := got.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 15 {
+		t.Errorf("user_version = %d (%v), want 15", version, err)
 	}
 	if err := got.QueryRow(`SELECT first_state FROM ge_offers WHERE uuid = 'adopted-1'`).Scan(&state); err != nil || state != "BUYING" {
 		t.Errorf("adopted offer after upgrade: first_state = %q (%v), want BUYING", state, err)
 	}
+	assertUpgradedPreferences := func(when string) {
+		t.Helper()
+		rows, err := got.Query(`SELECT u.user_id, p.version, p.members, p.min_profit_per_slot, p.blacklist_ids_json, p.display_json, p.notifications_json
+			FROM users u LEFT JOIN user_preferences p ON p.user_id = u.user_id ORDER BY u.user_id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		n := 0
+		for rows.Next() {
+			n++
+			var id string
+			var version, members, minProfit sql.NullInt64
+			var blacklist, display, notifications sql.NullString
+			if err := rows.Scan(&id, &version, &members, &minProfit, &blacklist, &display, &notifications); err != nil {
+				t.Fatal(err)
+			}
+			if version.Int64 != 1 || members.Int64 != 0 || minProfit.Int64 != 4321 || blacklist.String != "[13190]" ||
+				display.String != `{"theme":"system","timezone":"UTC"}` || notifications.String != `{"fills":true,"sound":false}` {
+				t.Errorf("%s: %s preferences = v%v members=%v min_profit=%v blacklist=%v display=%v notifications=%v, want the configuration's version-1 row",
+					when, id, version, members, minProfit, blacklist, display, notifications)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		var total int
+		if err := got.QueryRow(`SELECT count(*) FROM user_preferences`).Scan(&total); err != nil || n != 2 || total != 2 {
+			t.Errorf("%s: %d Accounts, %d preference rows (%v), want exactly one each for 2", when, n, total, err)
+		}
+	}
+	assertUpgradedPreferences("after the upgrade")
 	old := harness.OpenJournalDBAsIs(t, backups[0])
 	if err := old.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 13 {
 		t.Errorf("backup user_version = %d (%v), want 13", version, err)
 	}
+
+	// Opening the now-current journal again, under a different
+	// configuration, is a no-op: no notice, no backup, no changed row.
+	minProfit = 1
+	w.WriteConfig(t, harness.Config{Members: &members, MinProfitPerSlot: &minProfit})
+	res = w.RunRaw(t, "", float64(gradeNow), "accounts", "list")
+	if res.ExitCode != 0 || contains(res.Stderr, "upgraded") {
+		t.Fatalf("reopening: exit=%d stderr=%s", res.ExitCode, res.Stderr)
+	}
+	if all, _ := filepath.Glob(w.JournalPath() + ".v*-pre-v*"); len(all) != 1 {
+		t.Errorf("backups after reopening = %v, want only the first", all)
+	}
+	assertUpgradedPreferences("after reopening")
 }
 
 func TestGradeJournalTooOldFails(t *testing.T) {

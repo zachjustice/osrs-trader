@@ -414,7 +414,15 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 	if s.openErr != nil && time.Since(s.openErrAt) < openRetryCooldown(s.openFailures) {
 		return nil, s.openErr
 	}
-	opened, err := journal.Open(s.journalPath)
+	// The operator configuration is the Personal preferences template every
+	// Account registered here (or upgraded on this open) copies; without one
+	// the journal uses the code defaults. cmd/flip refuses at startup a
+	// configuration that cannot seed a record.
+	var opts []journal.Option
+	if s.cfg != nil {
+		opts = append(opts, journal.WithOperatorConfig(s.cfg))
+	}
+	opened, err := journal.Open(s.journalPath, opts...)
 	if err != nil {
 		// Opening an older journal writes a full backup before it upgrades,
 		// so an upgrade that keeps failing must not be retried by every
@@ -599,6 +607,8 @@ func (s *Server) routes() {
 	// eligibility are checked before the token is (see csrf.go).
 	s.register("GET /api/last-buy/{item_id}", PolicyVerifiedBrowser, s.handleLastBuy)
 	s.register("GET /api/offers", PolicyVerifiedBrowser, s.handleGetOffers)
+	// Issue #139: the read side of Personal preferences. PUT is issue #140.
+	s.register("GET /api/preferences", PolicyVerifiedBrowser, s.handlePreferences)
 	s.register("PUT /api/overrides/{uuid}", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleSetOverride))
 
 	// The derived-history reads stay denied: their handlers still read
