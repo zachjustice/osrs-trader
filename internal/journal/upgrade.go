@@ -341,17 +341,25 @@ func journalSiblings(journalPath string) (dir, name string, entries []os.DirEntr
 	return dir, name, entries
 }
 
-// removeStalePartials deletes *.partial files left by earlier attempts, at any
-// version pair, that died mid-copy. It is called only by an opener that HOLDS the
-// upgrade lock: with it, no live process is writing one (older binaries wrote
-// their backups under their final names and never use a .partial name). A partial file is by definition not a backup -- the only files
-// this package ever deletes besides the redundant copy it has just verified a
-// twin of.
+// stalePartialAge is how long a *.partial file must have gone unmodified to be
+// taken for a crash's leftover. A copy still being written is modified
+// continuously, so a file this quiet is not one -- which is what makes the
+// cleanup safe whether or not the upgrade lock really excluded every other
+// opener (a filesystem can accept a lock without enforcing it).
+const stalePartialAge = 10 * time.Minute
+
+// removeStalePartials deletes *.partial files, at any version pair, that have not
+// been modified for stalePartialAge: copies that died mid-write. A partial file is
+// by definition not a backup -- the only files this package ever deletes besides
+// the redundant copy it has just verified a twin of.
 func removeStalePartials(journalPath string) {
 	dir, name, entries := journalSiblings(journalPath)
 	for _, e := range entries {
 		rest, ok := strings.CutPrefix(e.Name(), name)
-		if ok && partialName.MatchString(rest) {
+		if !ok || !partialName.MatchString(rest) {
+			continue
+		}
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > stalePartialAge {
 			_ = os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}

@@ -90,7 +90,7 @@ func (s *Server) handleLegacyRecommendations(w http.ResponseWriter, r *http.Requ
 	cached := s.liveShortlists[tier]
 	s.mu.Unlock()
 
-	j, err := s.journalHandle()
+	j, err := s.journalHandle(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

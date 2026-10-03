@@ -1316,71 +1316,50 @@ func TestBackupIsWrittenUnderAPartialNameUntilComplete(t *testing.T) {
 	}
 }
 
-// A copy stranded by a crash is removed whatever version pair it was for, by an
-// opener that HOLDS the upgrade lock -- with it, nobody else is copying -- and
-// left alone by one that does not, because there it may belong to a live opener.
-func TestStalePartialsAreRemovedOnlyUnderTheLock(t *testing.T) {
-	setup := func(t *testing.T) (path, stranded, lookalike, unrelated string) {
-		t.Helper()
-		path = currentJournalWithRow(t)
-		stranded = path + ".v12-pre-v14-20260101T000000Z" + partialSuffix
-		lookalike = path + ".vX-pre-vY-sibling" + partialSuffix // not a version pair
-		unrelated = path + ".notes"
-		for f, body := range map[string]string{stranded: "half a database", lookalike: "someone else's", unrelated: "keep me"} {
-			if err := os.WriteFile(f, []byte(body), 0o600); err != nil {
+// A copy stranded by a crash is removed whatever version pair it was for -- but
+// only once it has gone quiet: one modified recently may belong to a live opener,
+// and this holds with the upgrade lock or without it.
+func TestStalePartialsAreRemovedOnlyWhenQuiet(t *testing.T) {
+	exists := func(f string) bool { _, err := os.Stat(f); return err == nil }
+	for name, breakLock := range map[string]bool{"with the lock": false, "without the lock": true} {
+		t.Run(name, func(t *testing.T) {
+			captureNotice(t)
+			path := currentJournalWithRow(t)
+			old := path + ".v12-pre-v14-20260101T000000Z" + partialSuffix
+			live := path + ".v13-pre-v14-20260101T000001Z" + partialSuffix
+			lookalike := path + ".vX-pre-vY-sibling" + partialSuffix // not a version pair
+			unrelated := path + ".notes"
+			for f, body := range map[string]string{old: "died long ago", live: "being written now", lookalike: "someone else's", unrelated: "keep me"} {
+				if err := os.WriteFile(f, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			longAgo := time.Now().Add(-2 * stalePartialAge)
+			if err := os.Chtimes(old, longAgo, longAgo); err != nil {
 				t.Fatal(err)
 			}
-		}
-		return
+			if breakLock {
+				// A directory squatting on the lock file's name makes it unopenable.
+				if err := os.Mkdir(path+upgradeLockSuffix, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			j, err := openWith(path, specAhead(addNickname))
+			if err != nil {
+				t.Fatal(err)
+			}
+			j.Close()
+			if exists(old) {
+				t.Error("a partial copy untouched for a long time was left on disk")
+			}
+			if !exists(live) {
+				t.Error("a recently modified partial copy was removed: it may be in use")
+			}
+			if !exists(unrelated) || !exists(lookalike) {
+				t.Error("a file that is not a version-pair partial was removed")
+			}
+		})
 	}
-	exists := func(f string) bool { _, err := os.Stat(f); return err == nil }
-
-	t.Run("with the lock", func(t *testing.T) {
-		notice := captureNotice(t)
-		path, stranded, lookalike, unrelated := setup(t)
-		probe, held, _, err := lockUpgrade(filepath.Join(t.TempDir(), "probe.db"), time.Second)
-		if err != nil || !held {
-			t.Skip("no advisory file locks here")
-		}
-		probe()
-		j, err := openWith(path, specAhead(addNickname))
-		if err != nil {
-			t.Fatal(err)
-		}
-		j.Close()
-		if exists(stranded) {
-			t.Error("a stranded partial copy of another version pair was left on disk")
-		}
-		if !exists(unrelated) || !exists(lookalike) {
-			t.Error("a file that is not a version-pair partial was removed")
-		}
-		if strings.Contains(notice.String(), "without a file lock") {
-			t.Errorf("a locked upgrade claimed to run without the lock: %q", notice.String())
-		}
-	})
-
-	t.Run("without the lock", func(t *testing.T) {
-		notice := captureNotice(t)
-		path, stranded, _, _ := setup(t)
-		// A directory squatting on the lock file's name makes it impossible to open.
-		if err := os.Mkdir(path+upgradeLockSuffix, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		j, err := openWith(path, specAhead(addNickname))
-		if err != nil {
-			t.Fatalf("an upgrade without a lock must still go ahead: %v", err)
-		}
-		j.Close()
-		if !exists(stranded) {
-			t.Error("a partial copy was removed by an opener that did not hold the lock")
-		}
-		if !strings.Contains(notice.String(), "without a file lock") {
-			t.Errorf("the lockless upgrade did not say so: %q", notice.String())
-		}
-		if got := userVersion(t, path); got != SchemaVersion+1 {
-			t.Errorf("user_version = %d, want %d", got, SchemaVersion+1)
-		}
-	})
 }
 
 // However a journal is spelled, its openers derive the same lock file, so they

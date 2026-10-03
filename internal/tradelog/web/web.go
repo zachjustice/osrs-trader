@@ -357,14 +357,14 @@ func NewServer(cfg Config) *Server {
 // package can reach a personal row without an owner. A server built without
 // one fails here -- loudly, per request -- rather than degrading into
 // serving whatever the journal happens to contain.
-func (s *Server) journalHandle() (*journal.UserJournal, error) {
+func (s *Server) journalHandle(ctx context.Context) (*journal.UserJournal, error) {
 	s.journalMu.Lock()
 	scoped := s.scoped
 	s.journalMu.Unlock()
 	if scoped != nil {
 		return scoped, nil
 	}
-	j, err := s.openedJournal(context.Background())
+	j, err := s.openedJournal(ctx)
 	if err != nil {
 		return nil, err
 	}

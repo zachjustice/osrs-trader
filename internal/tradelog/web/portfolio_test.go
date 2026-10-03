@@ -391,7 +391,7 @@ func TestOverridingAnOfferThisAccountDoesNotHoldIs404(t *testing.T) {
 		t.Errorf("404 body echoes the probed uuid: %s", rr.Body.String())
 	}
 
-	scoped, err := alice.journalHandle()
+	scoped, err := alice.journalHandle(context.Background())
 	if err != nil {
 		t.Fatalf("journal handle: %v", err)
 	}

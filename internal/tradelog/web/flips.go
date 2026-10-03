@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 
@@ -13,7 +14,7 @@ import (
 // into matching.MatchOffers identically, so the log, the graph, and the
 // top-earners view always agree under an operator's overrides.
 func (s *Server) loadOffersAndOverrides() ([]matching.OfferRow, map[string]struct{}, map[string]struct{}, error) {
-	j, err := s.journalHandle()
+	j, err := s.journalHandle(context.Background())
 	if err != nil {
 		return nil, nil, nil, err
 	}

@@ -154,7 +154,7 @@ func (s *Server) defaultShortlist() liveShortlistState {
 
 func seedOffers(t *testing.T, s *Server, records ...journal.OfferRecord) {
 	t.Helper()
-	scoped, err := s.journalHandle()
+	scoped, err := s.journalHandle(context.Background())
 	if err != nil {
 		t.Fatalf("journal handle: %v", err)
 	}

@@ -253,7 +253,7 @@ func (s *Server) refreshLiveBudget() {
 	// refreshMu forever.
 	ctx, cancel := context.WithTimeout(context.Background(), budgetRefreshTimeout)
 	defer cancel()
-	j, err := s.journalHandle()
+	j, err := s.journalHandle(context.Background())
 	if err != nil {
 		s.logger.Printf("flip web: open journal during budget refresh: %v", err)
 		return
@@ -327,7 +327,7 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 	startGen := s.tickGen
 	s.mu.Unlock()
 
-	j, err := s.journalHandle()
+	j, err := s.journalHandle(ctx)
 	if err != nil {
 		return err
 	}
@@ -554,7 +554,7 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	j, err := s.journalHandle()
+	j, err := s.journalHandle(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

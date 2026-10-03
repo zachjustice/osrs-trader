@@ -936,11 +936,10 @@ func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, e
 		return outcome, err
 	}
 	defer unlock()
-	if held {
-		// Under the lock nobody else is copying, so a *.partial is a crash's
-		// leftover and safe to remove. Without it, one may be in use.
-		removeStalePartials(journalPath)
-	} else {
+	// A *.partial a crash stranded is cleaned up; one still being written is too
+	// fresh to be touched (see stalePartialAge), lock or no lock.
+	removeStalePartials(journalPath)
+	if !held {
 		fmt.Fprintf(upgradeNotice, "journal: upgrading %s without a file lock (%s); a concurrent opener may leave a redundant backup\n",
 			journalPath, unlockedWhy)
 	}
