@@ -1,0 +1,6 @@
+{
+  "batch_id": "batch-1",
+  "acknowledged_event_ids": ["event-1", "event-2"],
+  "unresolved_events": [{"event_id": "event-2", "reason": "ambiguous_duplicate"}],
+  "rejected_events": [{"event_id": "event-3", "reason": "event_id already used with different content"}]
+}

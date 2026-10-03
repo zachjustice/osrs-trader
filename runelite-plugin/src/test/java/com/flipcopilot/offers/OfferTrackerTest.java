@@ -697,7 +697,7 @@ public class OfferTrackerTest
 		assertEquals("posted", pusher.enqueued.get(0).observation.kind);
 		assertEquals(0, pusher.enqueued.get(0).observation.offerSeq);
 		assertEquals("fill_change", pusher.enqueued.get(1).observation.kind);
-		assertEquals(3, pusher.enqueued.get(1).observation.qtyFilled);
+		assertEquals(Integer.valueOf(3), pusher.enqueued.get(1).observation.qtyFilled);
 		assertEquals(Long.valueOf(14), pusher.enqueued.get(1).observation.spent);
 		assertEquals(1, pusher.enqueued.get(1).observation.offerSeq);
 		assertEquals("terminal", pusher.enqueued.get(2).observation.kind);
@@ -725,7 +725,7 @@ public class OfferTrackerTest
 		assertEquals(2, pusher.enqueued.size());
 		assertEquals("terminal", pusher.enqueued.get(1).observation.kind);
 		assertEquals("CANCELLED_BUY", pusher.enqueued.get(1).observation.state);
-		assertEquals(4, pusher.enqueued.get(1).observation.qtyFilled);
+		assertEquals(Integer.valueOf(4), pusher.enqueued.get(1).observation.qtyFilled);
 	}
 
 	@Test

@@ -5,9 +5,11 @@ import com.flipcopilot.offers.OfferObservation;
 import com.google.gson.Gson;
 import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import javax.inject.Inject;
 import okhttp3.Call;
 import okhttp3.Callback;
@@ -345,6 +347,271 @@ public class FlipApiClient
 				}
 			}
 		});
+	}
+
+	// -- Authenticated Plugin transport ---------------------------------------
+	//
+	// The methods below speak the bearer-authorized contracts (POST
+	// /api/offers, POST /api/offer-observations, GET /api/slots). They are
+	// separate from the loopback calls above on purpose: the running plugin
+	// still talks to the unauthenticated localhost adapter, and nothing here
+	// is reached until the login feature hands OfferPusher a PluginCredential.
+	//
+	// Every failure is an IOException, and a TransportException when the
+	// server answered, so a caller can only ever retry: no failure path
+	// carries an acknowledgement. Redirects are never followed -- a bearer
+	// token must not be replayed to wherever a response points.
+
+	/**
+	 * POST /api/offer-observations in the authenticated grammar. The body is
+	 * the queued events exactly as recorded (Parents with origin). A 200 is
+	 * the commit acknowledgement; its body must be the exact documented
+	 * shape, correlate to {@code batch} and classify each event at most once,
+	 * or the whole response is a MALFORMED_RESPONSE failure and every event
+	 * stays queued.
+	 */
+	public void pushOfferObservations(PluginCredential credential, OfferObservation.Batch batch,
+		PushOfferObservationsCallback callback)
+	{
+		callAuthenticated(credential, "/api/offer-observations", gson.toJson(batch),
+			body -> parseBatchResponse(batch, body), callback::onSuccess, callback::onFailure);
+	}
+
+	/** POST /api/offers: exactly {offers: Parent[]}; answers {accepted, unresolved} after commit. */
+	public void pushOffers(PluginCredential credential, List<OfferObservation.ParentOffer> parents,
+		PushOffersCallback callback)
+	{
+		OfferObservation.OfferUpload upload = new OfferObservation.OfferUpload();
+		upload.offers = parents;
+		callAuthenticated(credential, "/api/offers", gson.toJson(upload),
+			this::parseOfferUploadResponse, callback::onSuccess, callback::onFailure);
+	}
+
+	/** GET /api/slots (no query, no body): the server's view of what occupies each of the eight slots. */
+	public void fetchSlots(PluginCredential credential, SlotsCallback callback)
+	{
+		callAuthenticated(credential, "/api/slots", null,
+			this::parseSlotsResponse, callback::onSuccess, callback::onFailure);
+	}
+
+	private <T> void callAuthenticated(PluginCredential credential, String path, String jsonBody,
+		Parser<T> parser, Consumer<T> succeed, Consumer<IOException> fail)
+	{
+		Request.Builder builder = new Request.Builder()
+			.url(credential.url(path))
+			.header("Authorization", credential.authorization())
+			.header("Accept", "application/json");
+		if (jsonBody == null)
+		{
+			builder.get();
+		}
+		else
+		{
+			builder.post(RequestBody.create(MediaType.get("application/json; charset=utf-8"), jsonBody));
+		}
+		OkHttpClient client = httpClient.newBuilder().followRedirects(false).followSslRedirects(false).build();
+
+		client.newCall(builder.build()).enqueue(new Callback()
+		{
+			@Override
+			public void onFailure(Call call, IOException e)
+			{
+				fail.accept(e);
+			}
+
+			@Override
+			public void onResponse(Call call, Response response)
+			{
+				try (Response r = response; ResponseBody responseBody = r.body())
+				{
+					if (!r.isSuccessful())
+					{
+						fail.accept(statusFailure(r));
+						return;
+					}
+					if (r.code() != 200 || responseBody == null)
+					{
+						fail.accept(new TransportException(TransportException.Kind.MALFORMED_RESPONSE,
+							r.code(), -1, "Unexpected response: " + r.code()));
+						return;
+					}
+					final T parsed;
+					try
+					{
+						parsed = parser.parse(responseBody.string());
+					}
+					catch (TransportException e)
+					{
+						fail.accept(e);
+						return;
+					}
+					catch (RuntimeException e)
+					{
+						fail.accept(new TransportException(TransportException.Kind.MALFORMED_RESPONSE,
+							200, "Unreadable response", e));
+						return;
+					}
+					succeed.accept(parsed);
+				}
+				catch (IOException e)
+				{
+					fail.accept(e);
+				}
+			}
+		});
+	}
+
+	/** Turns a 200 body into a response, or throws MALFORMED_RESPONSE. */
+	private interface Parser<T>
+	{
+		T parse(String body) throws TransportException;
+	}
+
+	private static TransportException statusFailure(Response r)
+	{
+		int code = r.code();
+		TransportException.Kind kind;
+		if (code == 401)
+		{
+			kind = TransportException.Kind.AUTHENTICATION;
+		}
+		else if (code == 403)
+		{
+			kind = TransportException.Kind.SCOPE;
+		}
+		else if (code == 429)
+		{
+			kind = TransportException.Kind.RATE_LIMITED;
+		}
+		else if (code == 413 || code == 422)
+		{
+			kind = TransportException.Kind.REQUEST_REFUSED;
+		}
+		else if (code >= 500)
+		{
+			kind = TransportException.Kind.SERVER;
+		}
+		else
+		{
+			kind = TransportException.Kind.MALFORMED_RESPONSE;
+		}
+		long retryAfter = -1;
+		String header = r.header("Retry-After");
+		if (header != null)
+		{
+			try
+			{
+				retryAfter = Math.max(0, Long.parseLong(header.trim()));
+			}
+			catch (NumberFormatException ignored)
+			{
+				// An HTTP-date or garbage: report "none" rather than guess.
+			}
+		}
+		return new TransportException(kind, code, retryAfter, "Unexpected response: " + code);
+	}
+
+	private OfferObservation.BatchResponse parseBatchResponse(OfferObservation.Batch batch, String body)
+		throws TransportException
+	{
+		OfferObservation.BatchResponse parsed = gson.fromJson(body, OfferObservation.BatchResponse.class);
+		if (parsed == null || batch.batchId == null || !batch.batchId.equals(parsed.batchId)
+			|| parsed.acknowledgedEventIds == null || parsed.unresolvedEvents == null
+			|| parsed.rejectedEvents == null)
+		{
+			throw malformed("Invalid observation acknowledgement");
+		}
+		Set<String> sent = new HashSet<>();
+		for (OfferObservation.Event event : batch.observations)
+		{
+			sent.add(event.eventId);
+		}
+		Set<String> acknowledged = new HashSet<>();
+		for (String eventId : parsed.acknowledgedEventIds)
+		{
+			if (eventId == null || eventId.isBlank() || !sent.contains(eventId) || !acknowledged.add(eventId))
+			{
+				throw malformed("Invalid observation acknowledgement event ID");
+			}
+		}
+		Set<String> unresolved = new HashSet<>();
+		for (OfferObservation.UnresolvedEvent event : parsed.unresolvedEvents)
+		{
+			// Unresolved events are a subset of the acknowledged ones: the
+			// server retained them, so they leave the queue like any other ack.
+			if (event == null || event.eventId == null || !acknowledged.contains(event.eventId)
+				|| !unresolved.add(event.eventId) || event.reason == null || event.reason.isBlank())
+			{
+				throw malformed("Invalid unresolved observation acknowledgement");
+			}
+		}
+		Set<String> rejected = new HashSet<>();
+		for (OfferObservation.RejectedEvent event : parsed.rejectedEvents)
+		{
+			if (event == null || event.eventId == null || !sent.contains(event.eventId)
+				|| acknowledged.contains(event.eventId) || !rejected.add(event.eventId)
+				|| event.reason == null || event.reason.isBlank())
+			{
+				throw malformed("Invalid rejected observation acknowledgement");
+			}
+		}
+		return parsed;
+	}
+
+	private OfferObservation.OfferUploadResponse parseOfferUploadResponse(String body) throws TransportException
+	{
+		OfferObservation.OfferUploadResponse parsed = gson.fromJson(body, OfferObservation.OfferUploadResponse.class);
+		if (parsed == null || parsed.accepted == null || parsed.unresolved == null
+			|| parsed.accepted < 0 || parsed.unresolved < 0)
+		{
+			throw malformed("Invalid offer upload response");
+		}
+		return parsed;
+	}
+
+	private OfferObservation.SlotsResponse parseSlotsResponse(String body) throws TransportException
+	{
+		OfferObservation.SlotsResponse parsed = gson.fromJson(body, OfferObservation.SlotsResponse.class);
+		if (parsed == null || parsed.slots == null || parsed.slots.size() != 8)
+		{
+			throw malformed("Invalid slots response");
+		}
+		for (int i = 0; i < parsed.slots.size(); i++)
+		{
+			OfferObservation.SlotOccupancy entry = parsed.slots.get(i);
+			if (entry == null || entry.slot == null || entry.slot != i || entry.offers == null)
+			{
+				throw malformed("Invalid slots response entry " + i);
+			}
+			for (OfferObservation.ParentOffer parent : entry.offers)
+			{
+				if (parent == null || parent.uuid == null || parent.uuid.isBlank()
+					|| parent.origin == null || parent.state == null || parent.slot == null || parent.slot != i)
+				{
+					throw malformed("Invalid slots response Parent in slot " + i);
+				}
+			}
+		}
+		return parsed;
+	}
+
+	private static TransportException malformed(String message)
+	{
+		return new TransportException(TransportException.Kind.MALFORMED_RESPONSE, 200, -1, message);
+	}
+
+	public interface PushOffersCallback
+	{
+		void onSuccess(OfferObservation.OfferUploadResponse response);
+
+		void onFailure(IOException e);
+	}
+
+	public interface SlotsCallback
+	{
+		void onSuccess(OfferObservation.SlotsResponse response);
+
+		void onFailure(IOException e);
 	}
 
 	public interface TaxConfigCallback
