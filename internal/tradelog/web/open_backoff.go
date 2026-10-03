@@ -67,8 +67,9 @@ func (b *openBackoff) record(err error, now time.Time) {
 		b.plainAt = now
 		cooldown = cooldownFor(b.plainFailures, plainMaxCooldown)
 	}
-	// openJournalLocked gates every call on blocked(), so a failure is recorded
-	// only once the previous deadline has passed; the new one simply replaces it.
+	// openedJournal gates every open on blocked() under the same lock that
+	// records the result, so a failure is recorded only once the previous
+	// deadline has passed; the new one simply replaces it.
 	b.err, b.until = err, now.Add(cooldown)
 }
 

@@ -41,7 +41,7 @@ import (
 // Any error rolls the whole upgrade back.
 //
 // Foreign keys are OFF on that connection: initialization runs on its own pool
-// opened without foreign_keys (see openWith), which is what makes SQLite's
+// opened without foreign_keys (see upgradeJournal), which is what makes SQLite's
 // documented table-rebuild procedure safe. With them ON, DROP TABLE on a parent
 // runs an implicit DELETE whose ON DELETE CASCADE wipes the children, and PRAGMA
 // defer_foreign_keys defers only the check, not those actions. Open runs PRAGMA

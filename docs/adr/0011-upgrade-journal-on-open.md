@@ -50,9 +50,10 @@ that holds for one operator and one journal.
   command -- and then fails with "another process is upgrading". A long-lived
   caller that wants to fail sooner asks for less (`journal.Options.UpgradeLockWait`):
   `flip web` waits half a second. Its lazy open also runs outside the lock every
-  journal-backed request takes: one request opens the journal -- including any
-  backup and upgrade -- and every other request that arrives meanwhile fails at
-  once with "try again shortly" instead of queueing behind it. A write by another process between the copy and the upgrade transaction may be missing from the backup; that is
+  journal-backed request takes briefly: one request opens the journal -- including
+  any backup and upgrade -- and the others wait for it, sharing its result, for up
+  to 10 seconds before failing with "try again shortly", so an ordinary open is
+  simply waited for and a long upgrade does not pile requests up behind it. A write by another process between the copy and the upgrade transaction may be missing from the backup; that is
   accepted, because the backup is a safety net, not an exact snapshot. The lock is
   `flock` on Unix and `LockFileEx` on Windows (the latter is built for Windows but
   has not been run on one); on any other platform
@@ -89,7 +90,7 @@ that holds for one operator and one journal.
   naming the backup it left, if any; a failure before any copy was made (the
   upgrade lock held by someone else, say) costs nothing to repeat and stays a
   plain error. `flip web` opens the journal lazily, so one request on its first
-  use would do the upgrade while the others get "try again shortly"; run any
+  use would do the upgrade while the others wait, then get "try again shortly"; run any
   `flip` command that opens the journal (for example `flip accounts list`) after
   rebuilding and before starting it, so no request ever does. It remembers every
   failed open, so a request storm does not repeat it: a failed upgrade for 5 seconds, doubling with each consecutive

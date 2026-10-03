@@ -188,10 +188,10 @@ func TestBackoffStreakRules(t *testing.T) {
 	})
 }
 
-// While one request is opening the journal -- possibly backing up and upgrading
-// it, which can take a long time -- every other request that needs the journal
-// fails at once instead of queueing behind it, and nothing is opened twice.
-func TestRequestsDoNotQueueBehindALongJournalOpen(t *testing.T) {
+// Requests that arrive while another request is opening the journal wait for that
+// open and share its result -- the journal is opened once -- instead of
+// each failing or opening it again.
+func TestConcurrentRequestsShareOneJournalOpen(t *testing.T) {
 	s := newOpenTestServer(t)
 	started, release := make(chan struct{}), make(chan struct{})
 	opens := 0
@@ -201,34 +201,63 @@ func TestRequestsDoNotQueueBehindALongJournalOpen(t *testing.T) {
 		<-release
 		return journal.Open(filepath.Join(t.TempDir(), "journal.db"))
 	}
-	first := make(chan error, 1)
+	const requests = 6
+	results := make(chan error, requests)
 	go func() {
 		_, err := s.rawJournal()
-		first <- err
+		results <- err
 	}()
 	<-started
-
-	begin := time.Now()
-	for range 5 {
-		if _, err := s.rawJournal(); !errors.Is(err, errJournalOpening) {
-			t.Fatalf("a request during a long open = %v, want errJournalOpening", err)
-		}
+	for range requests - 1 {
+		go func() {
+			_, err := s.rawJournal()
+			results <- err
+		}()
 	}
-	if _, err := s.journalHandle(); !errors.Is(err, errJournalOpening) {
-		t.Fatalf("journalHandle during a long open = %v, want errJournalOpening", err)
-	}
-	if took := time.Since(begin); took > time.Second {
-		t.Fatalf("requests during an open took %v; they must not wait for it", took)
-	}
-
+	// Give the waiters time to arrive while the open is still in flight.
+	time.Sleep(100 * time.Millisecond)
 	close(release)
-	if err := <-first; err != nil {
-		t.Fatalf("the opening request failed: %v", err)
-	}
-	if _, err := s.rawJournal(); err != nil {
-		t.Fatalf("after the open finished: %v", err)
+	for range requests {
+		if err := <-results; err != nil {
+			t.Fatalf("a request sharing the open failed: %v", err)
+		}
 	}
 	if opens != 1 {
 		t.Errorf("the journal was opened %d times, want 1", opens)
+	}
+}
+
+// A request does not wait forever on a long open: after openWait it fails with
+// errJournalOpening. A close during the open makes the opener drop its pool.
+func TestCloseDuringAnOpenDoesNotLeakItsPool(t *testing.T) {
+	s := newOpenTestServer(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	var pool *journal.Journal
+	s.openJournal = func(string) (*journal.Journal, error) {
+		close(started)
+		<-release
+		j, err := journal.Open(filepath.Join(t.TempDir(), "journal.db"))
+		pool = j
+		return j, err
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := s.rawJournal()
+		result <- err
+	}()
+	<-started
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-result; !errors.Is(err, errServerClosed) {
+		t.Fatalf("the opener after Close = %v, want errServerClosed", err)
+	}
+	if pool == nil {
+		t.Fatal("test bug: no pool was opened")
+	}
+	// The pool must already be closed: using it fails.
+	if _, err := pool.Accounts().LookupUser("anyone"); err == nil {
+		t.Error("the pool opened during Close was left open")
 	}
 }
