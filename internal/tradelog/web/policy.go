@@ -516,7 +516,7 @@ func (s *Server) authorizePlugin(w http.ResponseWriter, r *http.Request, require
 	}
 	presented := strings.TrimPrefix(header, pluginBearerPrefix)
 
-	j, err := s.rawJournal()
+	j, err := s.rawJournalCtx(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: open journal for plugin bearer authentication: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not resolve bearer credential")

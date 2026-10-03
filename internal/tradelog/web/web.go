@@ -362,7 +362,7 @@ func (s *Server) journalHandle() (*journal.UserJournal, error) {
 	if scoped != nil {
 		return scoped, nil
 	}
-	j, err := s.openedJournal()
+	j, err := s.openedJournal(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -425,7 +425,13 @@ var errNoPrincipal = errors.New("web: this request has no authenticated Account"
 // every personal repository journalHandle hands out. Both methods share the
 // same lazily-opened pool (openedJournal), so a server never opens journal.db
 // twice regardless of which one a handler calls first.
-func (s *Server) rawJournal() (*journal.Journal, error) { return s.openedJournal() }
+func (s *Server) rawJournal() (*journal.Journal, error) { return s.openedJournal(context.Background()) }
+
+// rawJournalCtx is rawJournal for a request: if the journal is still being opened
+// by another request, waiting for it ends when ctx does.
+func (s *Server) rawJournalCtx(ctx context.Context) (*journal.Journal, error) {
+	return s.openedJournal(ctx)
+}
 
 // errJournalOpening is what a request gets when the journal is still being
 // opened, after waiting openWait for that to finish.
@@ -444,7 +450,7 @@ const openWait = 10 * time.Second
 // briefly: one request does it, and the rest wait for it on a channel, for at
 // most openWait. A failed open is remembered (see openBackoff) so a request storm
 // does not repeat it.
-func (s *Server) openedJournal() (*journal.Journal, error) {
+func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
 	var deadline *time.Timer // created only if this request has to wait
 	defer func() {
 		if deadline != nil {
@@ -476,6 +482,8 @@ func (s *Server) openedJournal() (*journal.Journal, error) {
 				continue
 			case <-deadline.C:
 				return nil, errJournalOpening
+			case <-ctx.Done():
+				return nil, ctx.Err()
 			}
 		}
 		// This request does the open.

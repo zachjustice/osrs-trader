@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -95,80 +96,71 @@ func TestCooldownDoublesUpToACap(t *testing.T) {
 func TestBackoffStreakRules(t *testing.T) {
 	now := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
 	plain := errors.New("input/output error")
+	// advance records a failure at the moment the previous cooldown ended, as the
+	// server does (it only tries again once blocked() has let a request through).
+	advance := func(b *openBackoff, err error, at time.Time) time.Time {
+		b.record(err, at)
+		return b.until
+	}
 
-	t.Run("the two streaks are independent", func(t *testing.T) {
+	t.Run("one streak: every failure doubles the cooldown", func(t *testing.T) {
 		var b openBackoff
-		for i := 1; i <= 3; i++ {
-			b.record(upgradeFailure(), now)
-		}
-		if b.failures != 3 || b.until.Sub(now) != 20*time.Second {
-			t.Fatalf("after 3 failed upgrades: streak %d, cooldown %v; want 3 and 20s", b.failures, b.until.Sub(now))
-		}
-		// The next attempt happens once that cooldown has run out.
-		t1 := now.Add(20 * time.Second)
-		b.record(plain, t1)
-		if b.failures != 3 || b.plainFailures != 1 || b.until.Sub(t1) != openBaseCooldown {
-			t.Fatalf("after a plain failure: upgrade streak %d, plain streak %d, cooldown %v; want 3, 1 and the %v base",
-				b.failures, b.plainFailures, b.until.Sub(t1), openBaseCooldown)
-		}
-		t2 := t1.Add(openBaseCooldown)
-		b.record(upgradeFailure(), t2)
-		if b.failures != 4 || b.until.Sub(t2) != 40*time.Second {
-			t.Fatalf("next failed upgrade: streak %d, cooldown %v; want 4 and 40s", b.failures, b.until.Sub(t2))
-		}
-	})
-
-	t.Run("a persistent plain failure backs off to a minute", func(t *testing.T) {
-		var b openBackoff
-		var last time.Duration
 		at := now
-		for range 10 {
-			b.record(plain, at)
-			last = b.until.Sub(at)
-			at = b.until // the next attempt, once the cooldown runs out
+		var got []time.Duration
+		for _, err := range []error{upgradeFailure(), plain, upgradeFailure(), plain} {
+			next := advance(&b, err, at)
+			got = append(got, next.Sub(at))
+			at = next
 		}
-		if last != plainMaxCooldown {
-			t.Fatalf("after 10 plain failures the cooldown is %v, want the %v cap", last, plainMaxCooldown)
+		want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("cooldowns %v, want %v", got, want)
+			}
 		}
-		if b.failures != 0 {
-			t.Errorf("plain failures lengthened the upgrade streak to %d", b.failures)
+		if b.failures != 4 {
+			t.Errorf("streak %d, want 4", b.failures)
 		}
 	})
 
-	t.Run("a plain failure with no streak is the base", func(t *testing.T) {
+	t.Run("the ceiling depends on the kind of the current failure", func(t *testing.T) {
 		var b openBackoff
-		b.record(plain, now)
-		if b.until.Sub(now) != openBaseCooldown {
-			t.Fatalf("cooldown %v, want the %v base", b.until.Sub(now), openBaseCooldown)
+		at := now
+		for range 12 {
+			at = advance(&b, plain, at)
+		}
+		if got := b.until.Sub(b.lastAt); got != plainMaxCooldown {
+			t.Fatalf("a long run of plain failures settles at %v, want %v", got, plainMaxCooldown)
+		}
+		advance(&b, upgradeFailure(), at)
+		if got := b.until.Sub(b.lastAt); got != openMaxCooldown {
+			t.Fatalf("the same streak, now a failed upgrade, gets %v, want %v", got, openMaxCooldown)
+		}
+	})
+
+	t.Run("a panic or an abandoned open is costly like a failed upgrade", func(t *testing.T) {
+		for _, err := range []error{errOpenPanicked, errOpenAbandoned} {
+			var b openBackoff
+			at := now
+			for range 12 {
+				at = advance(&b, err, at)
+			}
+			if got := b.until.Sub(b.lastAt); got != openMaxCooldown {
+				t.Fatalf("%v settles at %v, want %v", err, got, openMaxCooldown)
+			}
 		}
 	})
 
 	t.Run("the streak is forgotten after it decays", func(t *testing.T) {
 		var b openBackoff
+		at := now
 		for range 5 {
-			b.record(upgradeFailure(), now)
+			at = advance(&b, upgradeFailure(), at)
 		}
-		later := now.Add(2 * streakDecay)
+		later := b.lastAt.Add(2 * streakDecay)
 		b.record(upgradeFailure(), later)
 		if b.failures != 1 || b.until.Sub(later) != openBaseCooldown {
 			t.Fatalf("after decay: streak %d, cooldown %v; want 1 and the base", b.failures, b.until.Sub(later))
-		}
-		b.record(plain, later.Add(2*streakDecay))
-		if b.failures != 0 {
-			t.Fatalf("a plain failure long after the streak left streak %d, want 0", b.failures)
-		}
-	})
-
-	t.Run("cap", func(t *testing.T) {
-		var b openBackoff
-		at := now
-		for range 20 {
-			b.record(upgradeFailure(), at)
-			at = b.until
-		}
-		b.record(upgradeFailure(), at)
-		if b.until.Sub(at) != openMaxCooldown {
-			t.Fatalf("cooldown %v, want the %v cap", b.until.Sub(at), openMaxCooldown)
 		}
 	})
 
@@ -287,15 +279,34 @@ func TestPanicDuringAnOpenDoesNotWedgeLaterRequests(t *testing.T) {
 	}
 }
 
-// A panic is treated as a costly failure for the backoff: it may follow a full
-// copy of the journal, and it repeats until someone acts.
-func TestPanickedOpenBacksOffLikeAFailedUpgrade(t *testing.T) {
-	now := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
-	var b openBackoff
-	for range 7 {
-		b.record(errOpenPanicked, now)
+// A request waiting behind another request's long open stops waiting when its own
+// context ends -- a client that went away does not pin a goroutine for openWait.
+func TestWaitingRequestHonorsItsContext(t *testing.T) {
+	s := newOpenTestServer(t)
+	dir := t.TempDir()
+	started, release := make(chan struct{}), make(chan struct{})
+	s.openJournal = func(string) (*journal.Journal, error) {
+		close(started)
+		<-release
+		return journal.Open(filepath.Join(dir, "journal.db"))
 	}
-	if b.failures != 7 || b.until.Sub(now) != openMaxCooldown {
-		t.Fatalf("after 7 panicked opens: streak %d, cooldown %v; want 7 and the %v cap", b.failures, b.until.Sub(now), openMaxCooldown)
+	opener := make(chan struct{})
+	go func() {
+		defer close(opener)
+		_, _ = s.rawJournal()
+	}()
+	<-started
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	begin := time.Now()
+	_, err := s.rawJournalCtx(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a waiting request with a 100ms context = %v, want its deadline", err)
 	}
+	if took := time.Since(begin); took > 2*time.Second {
+		t.Fatalf("the waiting request took %v to notice its context ended", took)
+	}
+	close(release)
+	<-opener // do not outlive the test: the opener uses its directory
 }

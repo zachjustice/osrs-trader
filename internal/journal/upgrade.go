@@ -273,8 +273,8 @@ func dedupeBackup(journalPath string, stored, target int, path string) string {
 	return path
 }
 
-// identicalEarlierBackup returns the first other backup of the same upgrade
-// whose bytes equal those of fresh, in name order, or "". Only same-size files
+// identicalEarlierBackup returns the first backup of the same upgrade, in name
+// order, that sorts before fresh and whose bytes equal fresh's, or "". Only same-size files
 // are read in full, and any file it cannot read is simply not a match.
 func identicalEarlierBackup(journalPath string, stored, target int, fresh string) string {
 	dir, name := filepath.Split(journalPath)
@@ -292,7 +292,10 @@ func identicalEarlierBackup(journalPath string, stored, target int, fresh string
 	prefix := fmt.Sprintf("%s.v%d-pre-v%d-", name, stored, target)
 	freshName := filepath.Base(fresh)
 	for _, e := range entries { // ReadDir sorts by name
-		if !strings.HasPrefix(e.Name(), prefix) || e.Name() == freshName || strings.HasSuffix(e.Name(), partialSuffix) {
+		// Only an EARLIER name counts as a twin: of any set of identical copies the
+		// first is never removed by this rule, so even openers that raced without
+		// the upgrade lock cannot delete every one of them.
+		if !strings.HasPrefix(e.Name(), prefix) || e.Name() >= freshName || strings.HasSuffix(e.Name(), partialSuffix) {
 			continue
 		}
 		candidate := filepath.Join(dir, e.Name())

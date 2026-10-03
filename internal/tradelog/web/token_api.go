@@ -243,7 +243,7 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	j, err := s.rawJournal()
+	j, err := s.rawJournalCtx(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: open journal for plugin token exchange: %v", err)
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "Could not complete the exchange.")

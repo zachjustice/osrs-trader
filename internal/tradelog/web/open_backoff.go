@@ -8,29 +8,22 @@ import (
 )
 
 // openBackoff remembers a failed lazy journal open so a request storm does not
-// repeat it -- and so repeat an upgrade's full copy of the journal -- on every
-// request while the server holds its journal lock.
+// repeat it -- and, for an upgrade, repeat a full copy of the journal -- on every
+// request.
 //
-// A failed upgrade (a *journal.UpgradeError: it read the journal to copy it) is
-// the costly kind, so consecutive ones back off, 5 seconds doubling to 5 minutes.
-// Doubling is also what lets a lock another process holds be noticed soon: the
-// first retries come within seconds, while a failure that persists is retried
-// only every few minutes. Any other failure costs only the attempt itself, but a
-// persistent one is not retried at a fixed 5 seconds forever either: it has its
-// own streak, doubling from the same base to one minute. The two streaks are
-// independent -- a plain failure neither lengthens nor shortens an upgrade's
-// cooldown -- and a costly attempt always follows the last costly one by at
-// least that one's cooldown, because attempts only happen once it has run out.
-// Both streaks are forgotten streakDecay after their last failure, so an old
-// failure does not lengthen a new one's cooldown.
+// One streak counts consecutive failures, and the cooldown is the base doubled
+// once per failure after the first: 5 seconds, 10, 20 ... so a lock another
+// process holds is noticed within seconds. What differs by kind is the ceiling.
+// A failed upgrade (a *journal.UpgradeError: it read the journal to copy it) or a
+// panic is costly to repeat and does not fix itself, so it climbs to 5 minutes;
+// any other failure costs only the attempt and climbs to one minute. The streak
+// is forgotten streakDecay after the last failure, so an old one does not
+// lengthen a new one's cooldown, and a successful open clears it.
 type openBackoff struct {
 	err      error     // the remembered failure
 	until    time.Time // err is returned until then
-	failures int       // consecutive failed upgrades
-	failedAt time.Time // the last failed upgrade
-
-	plainFailures int       // consecutive failures that were not failed upgrades
-	plainAt       time.Time // the last of them
+	failures int       // consecutive failures
+	lastAt   time.Time // the last of them
 }
 
 const (
@@ -50,36 +43,25 @@ func (b *openBackoff) blocked(now time.Time) error {
 
 // record remembers a failed open.
 func (b *openBackoff) record(err error, now time.Time) {
-	if now.Sub(b.failedAt) > streakDecay {
+	if now.Sub(b.lastAt) > streakDecay {
 		b.failures = 0
 	}
-	if now.Sub(b.plainAt) > streakDecay {
-		b.plainFailures = 0
-	}
-	var cooldown time.Duration
+	b.failures++
+	b.lastAt = now
+
+	limit := plainMaxCooldown
 	var upgradeErr *journal.UpgradeError
-	// A panic is treated as costly too: it may have come after the journal was
-	// copied, and it is deterministic until someone acts.
 	if errors.As(err, &upgradeErr) || errors.Is(err, errOpenPanicked) || errors.Is(err, errOpenAbandoned) {
-		b.failures++
-		b.failedAt = now
-		cooldown = cooldownFor(b.failures, openMaxCooldown)
-	} else {
-		b.plainFailures++
-		b.plainAt = now
-		cooldown = cooldownFor(b.plainFailures, plainMaxCooldown)
+		limit = openMaxCooldown
 	}
-	// openedJournal gates every open on blocked() under the same lock that
-	// records the result, so a failure is recorded only once the previous
-	// deadline has passed; the new one simply replaces it.
-	b.err, b.until = err, now.Add(cooldown)
+	b.err, b.until = err, now.Add(cooldownFor(b.failures, limit))
 }
 
 // clear forgets everything after a successful open.
 func (b *openBackoff) clear() { *b = openBackoff{} }
 
 // cooldownFor is the cooldown after the given number of consecutive failures:
-// the base, doubling with each one, up to limit.
+// the base, doubling with each one after the first, up to limit.
 func cooldownFor(failures int, limit time.Duration) time.Duration {
 	d := openBaseCooldown
 	for i := 1; i < failures && d < limit; i++ {

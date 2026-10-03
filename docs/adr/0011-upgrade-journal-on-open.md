@@ -53,12 +53,18 @@ that holds for one operator and one journal.
   journal-backed request takes briefly: one request opens the journal -- including
   any backup and upgrade -- and the others wait for it, sharing its result, for up
   to 10 seconds before failing with "try again shortly", so an ordinary open is
-  simply waited for and a long upgrade does not pile requests up behind it. A write by another process between the copy and the upgrade transaction may be missing from the backup; that is
-  accepted, because the backup is a safety net, not an exact snapshot. The lock is
-  `flock` on Unix and `LockFileEx` on Windows (the latter is built for Windows but
-  has not been run on one); on any other platform
-  the upgrade of an older journal is refused, as every older journal was before
-  upgrades existed, because the one-opener-at-a-time guarantee cannot be given. An opener that inspected an empty file and so took no backup
+  simply waited for and a long upgrade does not pile requests up behind it. A write by another process between the copy and the upgrade transaction may be
+  missing from the backup; that is accepted, because the backup is a safety net,
+  not an exact snapshot. The lock is `flock` on Unix and `LockFileEx` on Windows
+  (the latter is built for Windows but has not been run on one). Where a file lock
+  cannot be had -- another platform, a filesystem that rejects it (some NFS and
+  FUSE mounts), a directory the lock file cannot be created in -- the upgrade goes
+  ahead without it instead of refusing. That is safe because correctness never
+  rested on the lock: SQLite's write lock still lets exactly one opener run the
+  steps and the rest find the journal upgraded, a copy another upgrader
+  invalidated is discarded and retaken, and the dedupe keeps the first of any set
+  of identical copies. What the lock buys is that openers do not duplicate each
+  other's backups; without it they occasionally can. An opener that inspected an empty file and so took no backup
   starts over, with the lock and a backup, if another process creates the schema
   at an older version before it gets to initialize.
 - **The upgrade runs on its own connection pool with foreign keys off**, and
@@ -93,12 +99,13 @@ that holds for one operator and one journal.
   use would do the upgrade while the others wait, then get "try again shortly"; run any
   `flip` command that opens the journal (for example `flip accounts list`) after
   rebuilding and before starting it, so no request ever does. It remembers every
-  failed open, so a request storm does not repeat it: a failed upgrade for 5 seconds, doubling with each consecutive
-  one up to 5 minutes (so a lock that clears is noticed within seconds, and a
-  failure that persists is retried every few minutes); any other failure has
-  its own streak, doubling from the same 5 seconds to one minute. The two
-  streaks are independent and both are forgotten 15 minutes after their last
-  failure. Each retry of a failing upgrade still costs a full copy and integrity
+  failed open, so a request storm does not repeat it: 5 seconds, doubling with each consecutive failure (so a lock that clears is
+  noticed within seconds, and a failure that persists is retried every few
+  minutes); one streak counts
+  consecutive failures of either kind, and what differs is the ceiling: a failed
+  upgrade or a panic climbs to 5 minutes, any other failure to one minute. The
+  streak is forgotten 15 minutes after the last failure. Requests waiting on
+  another request's open also stop waiting when their own context ends. Each retry of a failing upgrade still costs a full copy and integrity
   check of the journal before it is found redundant; only the disk footprint is
   bounded. Pruning backups is the operator's job.
 - **A journal newer than the binary is still refused**, without changing the

@@ -7,6 +7,10 @@ import (
 	"time"
 )
 
+// errLockingUnavailable is what tryLockFile reports when file locking cannot be
+// had here at all (as opposed to being held by someone else).
+var errLockingUnavailable = errors.New("journal: file locking is not available")
+
 // lockUpgrade takes an exclusive advisory lock that serializes the openers of
 // one older journal -- across processes -- for the length of its backup and
 // upgrade, and returns the function that releases it.
@@ -23,22 +27,30 @@ import (
 // be ordered for one of them to take the backup and the rest to find the journal
 // upgraded. It does not stop a writer on the old binary, and does not need to:
 // the backup is taken outside any SQLite lock, so writers are never blocked by
-// it. Where the platform has no file locking (see upgrade_lock_other.go) the
-// upgrade of an older journal is refused instead, because the
-// one-opener-at-a-time guarantee cannot be given there.
+// it.
+//
+// Where a file lock cannot be had -- a platform without one, a filesystem that
+// rejects it (some NFS and FUSE mounts), a directory the lock file cannot be
+// created in -- the upgrade goes ahead without it rather than refusing. That is
+// safe, because correctness never rested on the lock: SQLite's own write lock
+// still lets exactly one opener run the steps and the rest find the journal
+// upgraded, takeBackup discards a copy another upgrader invalidated and tries
+// again, and the dedupe keeps one copy of every identical set. What the lock buys
+// is that openers do not duplicate each other's backups; without it they
+// occasionally can.
 func lockUpgrade(journalPath string, wait time.Duration) (func(), error) {
-	if !upgradeLockingSupported {
-		return nil, fmt.Errorf("journal: upgrading %s needs file locking, which this platform does not provide: %w",
-			journalPath, errors.ErrUnsupported)
-	}
 	f, err := os.OpenFile(journalPath+upgradeLockSuffix, os.O_RDWR|os.O_CREATE, journalFileMode)
 	if err != nil {
-		return nil, fmt.Errorf("journal: open the upgrade lock for %s: %w", journalPath, err)
+		return func() {}, nil // cannot create the lock file: upgrade without it
 	}
 	deadline := time.Now().Add(wait)
 	delay := openBusyRetryDelay
 	for {
 		acquired, err := tryLockFile(f)
+		if errors.Is(err, errLockingUnavailable) {
+			f.Close()
+			return func() {}, nil // no file locking here: upgrade without it
+		}
 		if err != nil {
 			f.Close()
 			return nil, fmt.Errorf("journal: lock %s for upgrade: %w", journalPath, err)

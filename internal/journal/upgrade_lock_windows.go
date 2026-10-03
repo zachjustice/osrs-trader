@@ -9,8 +9,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const upgradeLockingSupported = true
-
 // tryLockFile makes one non-blocking attempt at an exclusive LockFileEx on the
 // first byte of f.
 func tryLockFile(f *os.File) (bool, error) {
@@ -21,6 +19,9 @@ func tryLockFile(f *os.File) (bool, error) {
 	}
 	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
 		return false, nil
+	}
+	if errors.Is(err, windows.ERROR_NOT_SUPPORTED) || errors.Is(err, windows.ERROR_INVALID_FUNCTION) {
+		return false, errLockingUnavailable
 	}
 	return false, err
 }

@@ -159,7 +159,7 @@ func (s *Server) handleRequestEmailChange(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	j, err := s.rawJournal()
+	j, err := s.rawJournalCtx(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: open journal for email change: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not start the email change")
@@ -317,7 +317,7 @@ func (s *Server) handleConfirmEmailChange(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	j, err := s.rawJournal()
+	j, err := s.rawJournalCtx(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: open journal for email-change confirmation: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not confirm the email change")

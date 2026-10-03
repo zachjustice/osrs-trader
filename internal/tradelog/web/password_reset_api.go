@@ -207,7 +207,7 @@ func (s *Server) handleRequestPasswordReset(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	j, err := s.rawJournal()
+	j, err := s.rawJournalCtx(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: open journal for password reset request: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not start the password reset")
@@ -346,7 +346,7 @@ func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	j, err := s.rawJournal()
+	j, err := s.rawJournalCtx(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: open journal for password reset: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not reset password")

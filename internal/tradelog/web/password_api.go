@@ -153,7 +153,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	j, err := s.rawJournal()
+	j, err := s.rawJournalCtx(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: open journal for password change: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not change password")
