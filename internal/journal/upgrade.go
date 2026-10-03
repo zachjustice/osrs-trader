@@ -204,12 +204,14 @@ func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, c
 		return "", false, fmt.Errorf("journal: back up %s: %w", journalPath, err)
 	}
 	// A lock held for a moment (a checkpoint, a writer) is waited out.
+	attempted := false // whether VACUUM INTO has been tried: only then was the journal read
 	err = waitOutContention(func() error {
 		// VACUUM INTO refuses a non-empty target, and an attempt that failed
 		// partway may have written some of it.
 		if err := os.Truncate(partial, 0); err != nil {
 			return err
 		}
+		attempted = true
 		_, err := db.Exec("VACUUM INTO ?", partial)
 		return err
 	})
@@ -218,7 +220,7 @@ func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, c
 		// Whatever was written is not a backup. The attempt read the journal,
 		// though, so repeating it repeats that cost.
 		_ = os.Remove(partial)
-		return "", true, fmt.Errorf("journal: back up %s to %s: %w", journalPath, path, err)
+		return "", attempted, fmt.Errorf("journal: back up %s to %s: %w", journalPath, path, err)
 	}
 	// Complete: only now does it take its backup name.
 	if err := os.Rename(partial, path); err != nil {

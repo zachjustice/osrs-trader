@@ -1080,7 +1080,7 @@ func TestOnlyFailuresAfterACompletedCopyAreUpgradeErrors(t *testing.T) {
 	for i := 1; i <= 100; i++ {
 		name := fmt.Sprintf("%s.v%d-pre-v%d-20261003T123045Z", path, SchemaVersion, SchemaVersion+1)
 		if i > 1 {
-			name = fmt.Sprintf("%s-%d", name, i)
+			name = fmt.Sprintf("%s-%03d", name, i)
 		}
 		if err := os.Mkdir(name, 0o700); err != nil {
 			t.Fatal(err)
@@ -1366,4 +1366,28 @@ func TestStalePartialsAreRemovedOnlyUnderTheLock(t *testing.T) {
 			t.Errorf("user_version = %d, want %d", got, SchemaVersion+1)
 		}
 	})
+}
+
+// However a journal is spelled, its openers derive the same lock file, so they
+// really do take turns: here a relative path and its absolute form contend.
+func TestUpgradeLockIsSharedAcrossSpellingsOfOnePath(t *testing.T) {
+	probe, held, _, err := lockUpgrade(filepath.Join(t.TempDir(), "probe.db"), time.Second)
+	if err != nil || !held {
+		t.Skip("no advisory file locks here")
+	}
+	probe()
+	dir := t.TempDir()
+	t.Chdir(dir)
+	abs := filepath.Join(dir, "journal.db")
+	if err := os.WriteFile(abs, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unlock, held, _, err := lockUpgrade("./journal.db", time.Second)
+	if err != nil || !held {
+		t.Fatalf("first lock: %v %v", held, err)
+	}
+	defer unlock()
+	if _, _, _, err := lockUpgrade(abs, 200*time.Millisecond); err == nil || !strings.Contains(err.Error(), "another process is upgrading") {
+		t.Fatalf("locking the same journal by its absolute path = %v, want it to wait and give up", err)
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -41,7 +42,7 @@ var errLockingUnavailable = errors.New("journal: file locking is not available")
 // duplicate, and the cleanup is skipped. held reports whether the lock is held;
 // when it is not, unlockedWhy says why, for the operator to be told.
 func lockUpgrade(journalPath string, wait time.Duration) (unlock func(), held bool, unlockedWhy string, err error) {
-	f, err := os.OpenFile(journalPath+upgradeLockSuffix, os.O_RDWR|os.O_CREATE, journalFileMode)
+	f, err := os.OpenFile(canonicalPath(journalPath)+upgradeLockSuffix, os.O_RDWR|os.O_CREATE, journalFileMode)
 	if err != nil {
 		return func() {}, false, "the lock file cannot be created: " + err.Error(), nil
 	}
@@ -73,4 +74,18 @@ func lockUpgrade(journalPath string, wait time.Duration) (unlock func(), held bo
 		// large journal is not going to finish in the next few milliseconds.
 		delay = min(delay*2, 250*time.Millisecond)
 	}
+}
+
+// canonicalPath names a journal the same way however it was spelled -- relative
+// or absolute, through a symlink or not -- so that every opener of one journal
+// derives the same lock file. If the path cannot be resolved (the file does not
+// exist yet) the best spelling available is used.
+func canonicalPath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	return path
 }
