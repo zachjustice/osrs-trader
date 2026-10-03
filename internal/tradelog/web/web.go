@@ -472,7 +472,22 @@ func (s *Server) openedJournal() (*journal.Journal, error) {
 		s.opening = done
 		s.journalMu.Unlock()
 
+		// If the open panics, the server recovers the request, so make sure it
+		// does not leave the open marked as running forever: later requests would
+		// each wait out openWait and the journal could never be opened again.
+		settled := false
+		defer func() {
+			if settled {
+				return
+			}
+			s.journalMu.Lock()
+			s.opening = nil
+			close(done)
+			s.openFailure.record(errOpenPanicked, time.Now())
+			s.journalMu.Unlock()
+		}()
 		opened, err := s.openJournal(s.journalPath)
+		settled = true
 
 		s.journalMu.Lock()
 		s.opening = nil
@@ -494,6 +509,10 @@ func (s *Server) openedJournal() (*journal.Journal, error) {
 		return opened, nil
 	}
 }
+
+// errOpenPanicked is what the open backoff remembers when opening the journal
+// panicked.
+var errOpenPanicked = errors.New("web: opening the journal panicked")
 
 // errServerClosed is what a request gets for the journal after the server closed.
 var errServerClosed = errors.New("web: the server is closed")

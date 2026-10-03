@@ -261,3 +261,26 @@ func TestCloseDuringAnOpenDoesNotLeakItsPool(t *testing.T) {
 		t.Error("the pool opened during Close was left open")
 	}
 }
+
+// A panic while opening the journal must not leave the open marked as running:
+// the request dies (the HTTP server recovers it), but the next request must see
+// a remembered failure at once, not wait out openWait behind a ghost.
+func TestPanicDuringAnOpenDoesNotWedgeLaterRequests(t *testing.T) {
+	s := newOpenTestServer(t)
+	s.openJournal = func(string) (*journal.Journal, error) { panic("driver blew up") }
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the panic was swallowed")
+			}
+		}()
+		_, _ = s.rawJournal()
+	}()
+	begin := time.Now()
+	if _, err := s.rawJournal(); !errors.Is(err, errOpenPanicked) {
+		t.Fatalf("the request after a panicked open = %v, want the remembered errOpenPanicked", err)
+	}
+	if took := time.Since(begin); took > time.Second {
+		t.Fatalf("the request after a panicked open took %v; it must not wait on a ghost open", took)
+	}
+}
