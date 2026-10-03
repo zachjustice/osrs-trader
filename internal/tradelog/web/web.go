@@ -559,7 +559,9 @@ var errServerClosed = errors.New("web: the server is closed")
 // Close closes the journal connection pool owned by the server. Call it only
 // after the HTTP server and background scheduler have stopped. A journal open
 // still running when Close is called is waited for, briefly; if it outlasts that
-// it closes its own pool when it finishes (see openedJournal).
+// it closes its own pool when it finishes (see openedJournal). Close is final: a
+// closed Server opens no journal again, and its journal-backed routes answer
+// errServerClosed.
 func (s *Server) Close() error {
 	s.journalMu.Lock()
 	s.closed = true

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1383,5 +1384,38 @@ func TestUpgradeLockIsSharedAcrossSpellingsOfOnePath(t *testing.T) {
 	defer unlock()
 	if _, _, _, err := lockUpgrade(abs, 200*time.Millisecond); err == nil || !strings.Contains(err.Error(), "another process is upgrading") {
 		t.Fatalf("locking the same journal by its absolute path = %v, want it to wait and give up", err)
+	}
+}
+
+// Finishing a copy never replaces a backup that already sits at the final name:
+// an opener that raced this one (without the lock) may have put one there.
+func TestFinishBackupNeverOverwritesAnExistingBackup(t *testing.T) {
+	dir := t.TempDir()
+	partial := filepath.Join(dir, "journal.db.v13-pre-v14-X.partial")
+	final := filepath.Join(dir, "journal.db.v13-pre-v14-X")
+	if err := os.WriteFile(partial, []byte("new copy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(final, []byte("someone else's finished backup"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := finishBackup(partial, final); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("finishBackup over an existing backup = %v, want fs.ErrExist", err)
+	}
+	if got := string(readFile(t, final)); got != "someone else's finished backup" {
+		t.Errorf("the existing backup was overwritten: %q", got)
+	}
+
+	if err := os.Remove(final); err != nil {
+		t.Fatal(err)
+	}
+	if err := finishBackup(partial, final); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(readFile(t, final)); got != "new copy" {
+		t.Errorf("the finished backup holds %q", got)
+	}
+	if _, err := os.Stat(partial); err == nil {
+		t.Error("the .partial was left behind after finishing")
 	}
 }

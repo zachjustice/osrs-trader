@@ -41,8 +41,8 @@ that holds for one operator and one journal.
   everything back. One stderr line names the journal, both versions and the
   backup; stdout is unchanged. A copy is written under a `.partial` name and only
   renamed to its backup name once complete, so a crash mid-copy leaves nothing
-  that looks like a backup, and the next attempt removes a stranded `.partial` once it has gone quiet for ten
-  minutes -- a copy still being written is modified continuously -- which holds
+  that looks like a backup, and the next attempt removes a stranded `.partial` once it has gone quiet for an
+  hour -- a copy still being written is modified continuously -- which holds
   whether or not the lock really excluded every other opener. Because openers of one old journal take turns,
   exactly one backs it up and the rest find it upgraded -- nothing has to reason
   about two openers touching the same backup files. A waiter polls for the lock

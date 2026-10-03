@@ -223,7 +223,7 @@ func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, c
 		return "", attempted, fmt.Errorf("journal: back up %s to %s: %w", journalPath, path, err)
 	}
 	// Complete: only now does it take its backup name.
-	if err := os.Rename(partial, path); err != nil {
+	if err := finishBackup(partial, path); err != nil {
 		_ = os.Remove(partial)
 		return "", true, fmt.Errorf("journal: finish the backup of %s at %s: %w", journalPath, path, err)
 	}
@@ -346,7 +346,7 @@ func journalSiblings(journalPath string) (dir, name string, entries []os.DirEntr
 // continuously, so a file this quiet is not one -- which is what makes the
 // cleanup safe whether or not the upgrade lock really excluded every other
 // opener (a filesystem can accept a lock without enforcing it).
-const stalePartialAge = 10 * time.Minute
+const stalePartialAge = time.Hour
 
 // removeStalePartials deletes *.partial files, at any version pair, that have not
 // been modified for stalePartialAge: copies that died mid-write. A partial file is
@@ -368,6 +368,25 @@ func removeStalePartials(journalPath string) {
 // partialName matches what follows a journal's file name in the name of one of
 // its stranded partial copies: ".v{N}-pre-v{M}-{timestamp}[-{n}].partial".
 var partialName = regexp.MustCompile(`^\.v\d+-pre-v\d+-[0-9TZ]+(-\d+)?` + regexp.QuoteMeta(partialSuffix) + `$`)
+
+// finishBackup gives a completed copy its backup name without ever replacing a
+// file already at that name: a hard link fails if the name is taken, where a
+// rename would silently overwrite someone's finished backup (an opener that
+// raced this one without the lock, say). Where hard links are not available it
+// falls back to checking and renaming, which is the best that can be done there.
+func finishBackup(partial, path string) error {
+	err := os.Link(partial, path)
+	if err == nil {
+		return os.Remove(partial)
+	}
+	if errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	if _, statErr := os.Lstat(path); statErr == nil {
+		return fs.ErrExist
+	}
+	return os.Rename(partial, path)
+}
 
 // partialSuffix marks a copy that VACUUM INTO has not finished writing. A copy
 // only gets its backup name once it is complete, so a process killed mid-copy
