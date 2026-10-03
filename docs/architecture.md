@@ -202,7 +202,10 @@ refused without changing the file. After an upgrade, stop `flip collect` and
 binary has already passed its version check. A checked-in golden file,
 `internal/journal/testdata/schema_v{N}.sql`, is an executable dump of a fresh
 journal; a test fails when the schema changes without a bump, and the e2e
-harness builds its journals by executing it. See
+harness builds its journals by executing it. Schema v14 (issue #133) added
+`ge_offers.first_state` and `first_qty_filled`; the v13 to v14 step rebuilds
+`ge_offers` for the new table CHECKs and gives each already-adopted Offer its
+current state and fill as its establishing progress. See
 [ADR 0011](adr/0011-upgrade-journal-on-open.md).
 
 The RuneLite plugin writes a compact offer-history file and a durable
@@ -470,14 +473,14 @@ Decisions and overrides between the two UUIDs, so pairing stays permanent;
 `TestPairingKnownLimitLateCandidateAfterAdoption` pin this.
 An arrival's side of each pairing rule is read from what its whole batch
 leaves once stored (a savepoint dry run), so a rejected or unresolved
-Observation counts in neither order. A second known limit: an adoption's
-establishing Parent leaves no first progress of its own, so once a later
-Parent advances its row, a posted Offer arriving afterwards is compared with
-the advanced progress and can pair where an earlier arrival would not
-(`TestPairingKnownLimitAdoptedFirstProgressWithoutObservation`). Recording
-the establishing progress needs a `ge_offers` column, a schema change left
-to issue #133. A third: two devices each adopting the same posted order make
-three UUIDs for one order, which one-to-one pairing cannot express, so which
+Observation counts in neither order. An adopted Offer records its
+establishing Parent's progress on `ge_offers`
+(`first_state`, `first_qty_filled`: set exactly when `origin = 'adopted'`,
+write-once, never touched by later Parents or a paired duplicate's merged
+evidence), and a posted arrival is compared with the earlier of that and the
+Offer's trusted progress Observations, so a later Parent cannot change the
+pairing decision. A second known limit: two devices each adopting the same
+posted order make three UUIDs for one order, which one-to-one pairing cannot express, so which
 two are counted depends on arrival order and the order is counted twice
 (`TestPairingKnownLimitRepeatedAdoption`).
 Timing and calibration read evidence through `journal.Offers.TimingObservations`

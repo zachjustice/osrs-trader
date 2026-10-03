@@ -17,7 +17,7 @@ import (
 )
 
 // The upgrade mechanism is exercised with a schemaSpec one version ahead of
-// the real one -- "a binary at v14" -- whose only change is a nickname column
+// the real one -- "a binary one version ahead" -- whose only change is a nickname column
 // on users, so no test depends on a real step existing.
 
 func addNickname(ctx context.Context, conn *sql.Conn) error {
@@ -193,7 +193,7 @@ func TestOpenOlderJournalBacksUpThenUpgrades(t *testing.T) {
 	}
 	defer j.Close()
 
-	wantBackup := path + ".v13-pre-v14-20261003T123045Z"
+	wantBackup := fmt.Sprintf("%s.v%d-pre-v%d-20261003T123045Z", path, SchemaVersion, SchemaVersion+1)
 	if got := backupsOf(t, path); !slices.Equal(got, []string{wantBackup}) {
 		t.Fatalf("backups = %v, want [%s]", got, wantBackup)
 	}
@@ -222,7 +222,7 @@ func TestOpenOlderJournalBacksUpThenUpgrades(t *testing.T) {
 	if err := j.db.QueryRow(`SELECT display_name FROM users WHERE user_id = ?`, aliceID).Scan(&name); err != nil || name != "Alice" {
 		t.Errorf("existing row = %q, %v", name, err)
 	}
-	want := fmt.Sprintf("journal: upgraded %s from schema version 13 to 14 (backup: %s)\n", path, wantBackup)
+	want := fmt.Sprintf("journal: upgraded %s from schema version %d to %d (backup: %s)\n", path, SchemaVersion, SchemaVersion+1, wantBackup)
 	if notice.String() != want {
 		t.Errorf("notice = %q, want %q", notice.String(), want)
 	}
@@ -437,9 +437,22 @@ func TestUpgradeStepsAreOrdered(t *testing.T) {
 // has passed may be deleted with its step.
 var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	13: seedV13Rows,
+	14: seedBaseRows,
 }
 
+// seedV13Rows is the base rows plus an adopted Offer, which v13 could store
+// without establishing progress and v14 may not.
 func seedV13Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedBaseRows(t, db)
+	if _, err := db.Exec(`INSERT INTO ge_offers (user_id, uuid, device_id, item_id, item_name, is_buy, price, qty_filled, qty_total, slot, state, imported_at_ms, spent, origin)
+		VALUES ('u1', 'offer-adopted', 'd1', 561, 'Nature rune', 1, 100, 20, 50, 3, 'BUYING', 14, 2000, 'adopted')`); err != nil {
+		t.Fatalf("seed adopted offer: %v", err)
+	}
+}
+
+// seedBaseRows seeds rows valid under both v13 and v14.
+func seedBaseRows(t *testing.T, db *sql.DB) {
 	t.Helper()
 	for _, stmt := range []string{
 		`INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
@@ -652,7 +665,7 @@ func TestBackupOfAJournalUpgradedMeanwhileIsDiscardedNotAnError(t *testing.T) {
 	captureNotice(t)
 	spec := specAhead(addNickname)
 	path := filepath.Join(t.TempDir(), "journal.db")
-	j, err := openWith(path, spec) // already at v14
+	j, err := openWith(path, spec) // already one version ahead
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -781,5 +794,58 @@ func TestUpgradeThatAddsAnOrphanInAWithoutRowidTableRollsBack(t *testing.T) {
 	}))
 	if err == nil || !strings.Contains(err.Error(), "foreign key violation") {
 		t.Fatalf("Open = %v, want a foreign key violation", err)
+	}
+}
+
+// TestUpgradeV13ToV14BackfillsAdoptedOffersAndEnforcesTheNewChecks proves what
+// the structure and row-survival comparison cannot see: the rebuilt table's
+// CHECKs and write-once trigger are live, adopted Offers got their establishing
+// progress, and the rebuild neither cascaded into observations nor lost the
+// indexes and triggers.
+func TestUpgradeV13ToV14BackfillsAdoptedOffersAndEnforcesTheNewChecks(t *testing.T) {
+	captureNotice(t)
+	_, golden := readGolden(t, 13)
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path+"?_foreign_keys=on&_journal_mode=WAL")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(golden); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("PRAGMA user_version = 13"); err != nil {
+		t.Fatal(err)
+	}
+	seedV13Rows(t, db)
+	db.Close()
+
+	j, err := Open(path)
+	if err != nil {
+		t.Fatalf("upgrade v13 journal: %v", err)
+	}
+	defer j.Close()
+
+	var state string
+	var qty int
+	if err := j.db.QueryRow(`SELECT first_state, first_qty_filled FROM ge_offers WHERE uuid = 'offer-adopted'`).Scan(&state, &qty); err != nil || state != "BUYING" || qty != 20 {
+		t.Errorf("adopted offer first progress = %q, %d (%v), want its current BUYING, 20", state, qty, err)
+	}
+	var nulls int
+	if err := j.db.QueryRow(`SELECT count(*) FROM ge_offers WHERE uuid = 'offer-1' AND first_state IS NULL AND first_qty_filled IS NULL`).Scan(&nulls); err != nil || nulls != 1 {
+		t.Errorf("non-adopted offer was given first progress (%d, %v)", nulls, err)
+	}
+	var obs int
+	if err := j.db.QueryRow(`SELECT count(*) FROM ge_offer_observations`).Scan(&obs); err != nil || obs != 1 {
+		t.Errorf("observations after rebuilding their parent = %d (%v), want 1", obs, err)
+	}
+	if _, err := j.db.Exec(`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, state, imported_at_ms, origin)
+		VALUES ('u1', 'bad-adopted', 561, 'Nature rune', 1, 100, 0, 10, 'BUYING', 1, 'adopted')`); err == nil {
+		t.Error("an adopted offer without first progress was accepted: the table CHECK was lost")
+	}
+	if _, err := j.db.Exec(`UPDATE ge_offers SET first_qty_filled = 99 WHERE uuid = 'offer-adopted'`); err == nil || !strings.Contains(err.Error(), "first_progress is set once") {
+		t.Errorf("rewriting first progress = %v, want the write-once trigger", err)
+	}
+	if _, err := j.db.Exec(`UPDATE ge_offers SET origin = 'posted' WHERE uuid = 'offer-1'`); err == nil || !strings.Contains(err.Error(), "origin is immutable") {
+		t.Errorf("changing origin = %v, want the immutability trigger", err)
 	}
 }

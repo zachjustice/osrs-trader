@@ -25,7 +25,9 @@ that holds for one operator and one journal.
   `go test ./internal/journal -run TestSchemaGolden -update` regenerates it.
 - **Steps are Go functions**, kept in an ordered list keyed by the version each
   upgrades from, run on the schema connection. A later step can backfill data or
-  rebuild a table, which a plain SQL string cannot. The list starts empty.
+  rebuild a table, which a plain SQL string cannot. The first step, v13 to v14
+  (`upgrade_v14.go`), does both: it rebuilds `ge_offers` to add table-level
+  CHECKs and backfills the establishing progress of adopted Offers.
 - **A checked backup comes first.** Before any step runs, `VACUUM INTO` writes
   `journal.db.v{old}-pre-v{new}-{UTC timestamp}` next to the journal; it is
   reopened and its `quick_check` and `user_version` verified, and a failure

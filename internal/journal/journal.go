@@ -171,7 +171,7 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 13
+const SchemaVersion = 14
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
@@ -339,10 +339,14 @@ CREATE TABLE IF NOT EXISTS ge_offers (
     departed        INTEGER NOT NULL DEFAULT 0 CHECK (departed IN (0, 1)),
     pairing         TEXT NOT NULL DEFAULT 'none' CHECK (pairing IN ('none', 'paired', 'ambiguous')),
     duplicate_of    TEXT,
+    first_state     TEXT,
+    first_qty_filled INTEGER CHECK (first_qty_filled IS NULL OR first_qty_filled >= 0),
     PRIMARY KEY (user_id, uuid),
     FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id),
     FOREIGN KEY (user_id, duplicate_of) REFERENCES ge_offers (user_id, uuid),
-    CHECK ((pairing = 'paired') = (duplicate_of IS NOT NULL))
+    CHECK ((pairing = 'paired') = (duplicate_of IS NOT NULL)),
+    CHECK ((origin = 'adopted') = (first_state IS NOT NULL AND first_qty_filled IS NOT NULL)),
+    CHECK ((first_state IS NULL) = (first_qty_filled IS NULL))
 ) WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS offers_user_item
@@ -412,6 +416,15 @@ CREATE TRIGGER IF NOT EXISTS ge_offers_pairing_set_once
      AND (NEW.pairing IS NOT OLD.pairing OR NEW.duplicate_of IS NOT OLD.duplicate_of)
 BEGIN
     SELECT RAISE(ABORT, 'ge_offers.pairing is set once');
+END;
+
+-- An adopted Offer's establishing progress (first_state, first_qty_filled) is
+-- recorded with the Parent that first establishes it and never rewritten.
+CREATE TRIGGER IF NOT EXISTS ge_offers_first_progress_set_once
+    BEFORE UPDATE OF first_state, first_qty_filled ON ge_offers
+    WHEN NEW.first_state IS NOT OLD.first_state OR NEW.first_qty_filled IS NOT OLD.first_qty_filled
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.first_progress is set once');
 END;
 
 -- Observations are an immutable ledger: a row is inserted once and only

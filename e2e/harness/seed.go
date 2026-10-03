@@ -399,6 +399,41 @@ func OpenJournalDB(t *testing.T, path string) *sql.DB {
 	return db
 }
 
+// OpenJournalDBAtVersion builds a journal.db at path from the golden schema
+// dump of an OLDER version and stamps that version, for tests that hand the
+// binary a journal it must upgrade. It refuses an existing schema. Caller
+// must Close it.
+func OpenJournalDBAtVersion(t *testing.T, path string, version int) *sql.DB {
+	t.Helper()
+	mustMkdirAll(t, filepath.Dir(path))
+	root, err := findRepoRoot()
+	if err != nil {
+		t.Fatalf("locate repo root for the journal golden schema: %v", err)
+	}
+	golden := filepath.Join(root, "internal", "journal", "testdata", fmt.Sprintf("schema_v%d.sql", version))
+	raw, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("read golden schema for version %d: %v", version, err)
+	}
+	if m := journalGoldenHeader.FindSubmatch(raw); m == nil || string(m[1]) != strconv.Itoa(version) {
+		t.Fatalf("%s does not declare `-- version: %d`", golden, version)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open journal.db %s: %v", path, err)
+	}
+	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
+		t.Fatalf("set WAL on journal.db: %v", err)
+	}
+	if _, err := db.Exec(string(raw)); err != nil {
+		t.Fatalf("apply v%d golden schema: %v", version, err)
+	}
+	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", version)); err != nil {
+		t.Fatalf("stamp v%d: %v", version, err)
+	}
+	return db
+}
+
 // journalGoldenGlob locates internal/journal's golden schema dumps from the
 // repo root.
 const journalGoldenGlob = "internal/journal/testdata/schema_v*.sql"

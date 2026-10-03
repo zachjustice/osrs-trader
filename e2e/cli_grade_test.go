@@ -553,9 +553,9 @@ func TestGradeJournalTooNewFails(t *testing.T) {
 // TestGradeCurrentJournalOpensWithoutBackupOrNotice pins the upgrade-on-open
 // no-op at the process level: a journal already at the current version is
 // opened by the real binary with nothing written beside it and nothing added
-// to stderr. (No upgrade step exists yet, so the upgrade itself is proven by
-// internal/journal's tests; TestGradeJournalTooOldFails below pins that an
-// old journal with no step path is still refused.)
+// to stderr. (The upgrade itself is TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice;
+// TestGradeJournalTooOldFails pins that an old journal with no step path is
+// still refused.)
 func TestGradeCurrentJournalOpensWithoutBackupOrNotice(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
@@ -577,6 +577,57 @@ func TestGradeCurrentJournalOpensWithoutBackupOrNotice(t *testing.T) {
 	backups, err := filepath.Glob(w.JournalPath() + ".v*-pre-v*")
 	if err != nil || len(backups) != 0 {
 		t.Errorf("backups beside a current journal = %v (%v), want none", backups, err)
+	}
+}
+
+// TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice drives the real
+// binary against a v13 journal: it must write a checked backup beside it,
+// upgrade it to v14, say so on stderr only, and keep (and backfill) its rows.
+func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	db := harness.OpenJournalDBAtVersion(t, w.JournalPath(), 13)
+	for _, stmt := range []string{
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+			VALUES ('` + harness.DefaultOwnerID + `', 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1)`,
+		`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, state, imported_at_ms, origin)
+			VALUES ('` + harness.DefaultOwnerID + `', 'adopted-1', 561, 'Nature rune', 1, 100, 20, 50, 'BUYING', 2, 'adopted')`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("seed v13 journal: %v", err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	res := w.RunRaw(t, "", float64(gradeNow), "accounts", "list")
+	if res.ExitCode != 0 {
+		t.Fatalf("opening a v13 journal failed: exit=%d stdout=%s stderr=%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	backups, err := filepath.Glob(w.JournalPath() + ".v13-pre-v14-*")
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("backups = %v (%v), want exactly one named journal.db.v13-pre-v14-<timestamp>", backups, err)
+	}
+	if !contains(res.Stderr, "from schema version 13 to 14") || !contains(res.Stderr, filepath.Base(backups[0])) {
+		t.Errorf("stderr does not report the upgrade and its backup %s:\n%s", backups[0], res.Stderr)
+	}
+	if contains(res.Stdout, "upgraded") {
+		t.Errorf("the upgrade notice leaked onto stdout:\n%s", res.Stdout)
+	}
+
+	got := harness.OpenJournalDBAsIs(t, w.JournalPath())
+	var version int
+	var state string
+	if err := got.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 14 {
+		t.Errorf("user_version = %d (%v), want 14", version, err)
+	}
+	if err := got.QueryRow(`SELECT first_state FROM ge_offers WHERE uuid = 'adopted-1'`).Scan(&state); err != nil || state != "BUYING" {
+		t.Errorf("adopted offer after upgrade: first_state = %q (%v), want BUYING", state, err)
+	}
+	old := harness.OpenJournalDBAsIs(t, backups[0])
+	if err := old.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 13 {
+		t.Errorf("backup user_version = %d (%v), want 13", version, err)
 	}
 }
 

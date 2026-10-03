@@ -63,7 +63,7 @@ import (
 // new Offer is established, and never moves. Delivery order is therefore
 // irrelevant only while every piece of evidence that bears on that decision
 // has arrived by then, and only while each physical order has at most one
-// adopted Offer. Three kinds of order break that.
+// adopted Offer. Two kinds of order break that.
 //
 // First, late evidence: anything that would have changed the decision but
 // arrives after it cannot dissolve or re-mark the pairing. Its known forms
@@ -89,18 +89,7 @@ import (
 // order-independence property test keeps a posting device's evidence for a
 // pairing candidate in one batch and builds no ambiguous candidate set.
 //
-// Second, an adopted Offer's establishing Parent leaves no first progress of
-// its own: firstObservedProgress takes the earliest of its Observations and
-// its current row, which its own batch's Observations or a later Parent may
-// already have advanced past that Parent. A posted Offer arriving after a
-// later Parent's advance is compared with the advanced progress and can pair
-// where one arriving before it would not. Recording the establishing progress
-// needs a new ge_offers column, a schema change left to issue #133;
-// TestPairingKnownLimitAdoptedFirstProgressWithoutObservation pins it, and
-// every adoption in the property test carries a progress Observation, at its
-// Parent's progress or behind it, in the batch that establishes it.
-//
-// Third, repeated adoption: when two devices each adopt the same posted
+// Second, repeated adoption: when two devices each adopt the same posted
 // order (one adopts it, logs out, and a third device that never saw it
 // placed logs in and adopts it again), the three UUIDs are one order but
 // pairing is one-to-one and two adopted Offers never pair. Which two are
@@ -336,10 +325,13 @@ func progressBefore(p, q OfferRecord) bool {
 }
 
 // firstObservedProgress is an adopted Offer's earliest progress: the earliest
-// of its trusted progress Observations and its stored row (see the known
-// limits above for why the row only approximates its establishing progress).
+// of its trusted progress Observations and the progress its establishing
+// Parent recorded (never its current row, which later Parents advance).
 func (s *Offers) firstObservedProgress(ctx context.Context, conn *sql.Conn, adopted parentTarget) (OfferRecord, error) {
 	first := adopted.OfferRecord
+	if adopted.FirstProgress != nil {
+		first.State, first.QtyFilled = adopted.FirstProgress.State, adopted.FirstProgress.QtyFilled
+	}
 	rows, err := conn.QueryContext(ctx, `SELECT qty_filled, state FROM ge_offer_observations
 		WHERE user_id = ? AND offer_uuid = ? AND unresolved_reason IS NULL AND kind <> 'departed'`,
 		s.owner, adopted.UUID)

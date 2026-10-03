@@ -51,10 +51,12 @@ type upgradeStep struct {
 	run  func(ctx context.Context, conn *sql.Conn) error
 }
 
-// upgradeSteps is the ordered list of upgrade steps, ascending by from. It
-// starts empty: the only journal that has ever needed one was upgraded by hand
-// before this mechanism existed.
-var upgradeSteps = []upgradeStep{}
+// upgradeSteps is the ordered list of upgrade steps, ascending by from. The
+// first real one is v13 to v14 (upgrade_v14.go); the only journal that had
+// needed an upgrade before this mechanism existed was upgraded by hand.
+var upgradeSteps = []upgradeStep{
+	{from: 13, run: upgradeV13ToV14},
+}
 
 // upgradeNotice and upgradeClock are test seams: package variables rather than
 // schemaSpec fields because production Open has exactly one value for each, and
