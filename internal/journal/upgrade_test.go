@@ -1,0 +1,622 @@
+package journal
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// The upgrade mechanism is exercised with a schemaSpec one version ahead of
+// the real one -- "a binary at v14" -- whose only change is a nickname column
+// on users, so no test depends on a real step existing.
+
+func addNickname(ctx context.Context, conn *sql.Conn) error {
+	_, err := conn.ExecContext(ctx, `ALTER TABLE users ADD COLUMN nickname TEXT`)
+	return err
+}
+
+func specAhead(step func(ctx context.Context, conn *sql.Conn) error) schemaSpec {
+	return schemaSpec{
+		version: SchemaVersion + 1,
+		create: func(ctx context.Context, conn *sql.Conn) error {
+			if err := createCurrentSchema(ctx, conn); err != nil {
+				return err
+			}
+			return addNickname(ctx, conn)
+		},
+		steps:       []upgradeStep{{from: SchemaVersion, run: step}},
+		checkBackup: checkBackup,
+	}
+}
+
+const aliceID = "00000000-0000-4000-8000-0000000000a1"
+
+// currentJournalWithRow builds a journal at SchemaVersion holding one Account.
+func currentJournalWithRow(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "journal.db")
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec(`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		VALUES (?, 'a@example.com', 'a@example.com', 'Alice', 'active', 'user', 1, 1)`, aliceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// lockedBuffer collects the upgrade notice from concurrent openers.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func captureNotice(t *testing.T) *lockedBuffer {
+	t.Helper()
+	buf := &lockedBuffer{}
+	prev := upgradeNotice
+	upgradeNotice = buf
+	t.Cleanup(func() { upgradeNotice = prev })
+	return buf
+}
+
+func fixedClock(t *testing.T) {
+	t.Helper()
+	prev := upgradeClock
+	upgradeClock = func() time.Time { return time.Date(2026, 10, 3, 12, 30, 45, 0, time.UTC) }
+	t.Cleanup(func() { upgradeClock = prev })
+}
+
+func backupsOf(t *testing.T, journalPath string) []string {
+	t.Helper()
+	matches, err := filepath.Glob(journalPath + ".v*-pre-v*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return matches
+}
+
+func userVersion(t *testing.T, path string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var v int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func columnNames(t *testing.T, db *sql.DB, table string) []string {
+	t.Helper()
+	rows, err := db.Query("SELECT name FROM pragma_table_info(?)", table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+func TestOpenAtCurrentVersionWritesNoBackupAndPrintsNothing(t *testing.T) {
+	notice := captureNotice(t)
+	path := currentJournalWithRow(t)
+	for range 2 {
+		j, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := j.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := backupsOf(t, path); len(got) != 0 {
+		t.Errorf("backups = %v, want none", got)
+	}
+	if notice.String() != "" {
+		t.Errorf("notice = %q, want nothing", notice.String())
+	}
+}
+
+func TestOpenEmptyFileCreatesTheSpecsSchemaWithoutBackup(t *testing.T) {
+	notice := captureNotice(t)
+	path := filepath.Join(t.TempDir(), "journal.db")
+	j, err := openWith(path, specAhead(addNickname))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if got := userVersion(t, path); got != SchemaVersion+1 {
+		t.Errorf("user_version = %d, want %d", got, SchemaVersion+1)
+	}
+	if !slices.Contains(columnNames(t, j.db, "users"), "nickname") {
+		t.Error("fresh journal lacks the spec's schema")
+	}
+	if len(backupsOf(t, path)) != 0 || notice.String() != "" {
+		t.Errorf("fresh create wrote a backup %v or notice %q", backupsOf(t, path), notice.String())
+	}
+}
+
+func TestOpenOlderJournalBacksUpThenUpgrades(t *testing.T) {
+	notice := captureNotice(t)
+	fixedClock(t)
+	path := currentJournalWithRow(t)
+
+	j, err := openWith(path, specAhead(addNickname))
+	if err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	defer j.Close()
+
+	wantBackup := path + ".v13-pre-v14-20261003T123045Z"
+	if got := backupsOf(t, path); !slices.Equal(got, []string{wantBackup}) {
+		t.Fatalf("backups = %v, want [%s]", got, wantBackup)
+	}
+	if err := checkBackup(wantBackup, SchemaVersion); err != nil {
+		t.Errorf("backup fails its own check: %v", err)
+	}
+	if info, err := os.Stat(wantBackup); err != nil || info.Mode().Perm() != journalFileMode {
+		t.Errorf("backup mode = %v (%v), want %v: it holds password hashes", info.Mode().Perm(), err, journalFileMode)
+	}
+	bdb, err := sql.Open("sqlite", wantBackup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bdb.Close()
+	if slices.Contains(columnNames(t, bdb, "users"), "nickname") {
+		t.Error("backup already carries the upgrade")
+	}
+
+	if got := userVersion(t, path); got != SchemaVersion+1 {
+		t.Errorf("user_version = %d, want %d", got, SchemaVersion+1)
+	}
+	if !slices.Contains(columnNames(t, j.db, "users"), "nickname") {
+		t.Error("step did not run")
+	}
+	var name string
+	if err := j.db.QueryRow(`SELECT display_name FROM users WHERE user_id = ?`, aliceID).Scan(&name); err != nil || name != "Alice" {
+		t.Errorf("existing row = %q, %v", name, err)
+	}
+	want := fmt.Sprintf("journal: upgraded %s from schema version 13 to 14 (backup: %s)\n", path, wantBackup)
+	if notice.String() != want {
+		t.Errorf("notice = %q, want %q", notice.String(), want)
+	}
+	// An upgraded journal is a no-op to open again.
+	j2, err := openWith(path, specAhead(addNickname))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j2.Close()
+	if n := len(backupsOf(t, path)); n != 1 {
+		t.Errorf("reopening wrote another backup: %d backups", n)
+	}
+	if notice.String() != want {
+		t.Errorf("reopening printed again: %q", notice.String())
+	}
+}
+
+func TestFailingStepLeavesJournalUntouchedAndKeepsBackup(t *testing.T) {
+	notice := captureNotice(t)
+	fixedClock(t)
+	path := currentJournalWithRow(t)
+	before := readFile(t, path)
+
+	boom := errors.New("boom")
+	_, err := openWith(path, specAhead(func(ctx context.Context, conn *sql.Conn) error {
+		// Change something first, so a rollback has work to do.
+		if err := addNickname(ctx, conn); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE users SET display_name = 'changed'`); err != nil {
+			return err
+		}
+		return boom
+	}))
+	if !errors.Is(err, boom) {
+		t.Fatalf("Open = %v, want the step's error", err)
+	}
+	if !bytes.Equal(before, readFile(t, path)) {
+		t.Error("failed upgrade changed the journal file")
+	}
+	if got := userVersion(t, path); got != SchemaVersion {
+		t.Errorf("user_version = %d, want %d", got, SchemaVersion)
+	}
+	if got := backupsOf(t, path); len(got) != 1 {
+		t.Errorf("backups = %v, want the one taken before the step", got)
+	}
+	if notice.String() != "" {
+		t.Errorf("notice = %q, want none for a failed upgrade", notice.String())
+	}
+}
+
+func TestFailedBackupCheckAbortsBeforeAnyStep(t *testing.T) {
+	captureNotice(t)
+	path := currentJournalWithRow(t)
+	before := readFile(t, path)
+
+	ran := false
+	spec := specAhead(func(context.Context, *sql.Conn) error { ran = true; return nil })
+	spec.checkBackup = func(string, int) error { return errors.New("quick_check: corrupt") }
+	_, err := openWith(path, spec)
+	if err == nil || !strings.Contains(err.Error(), "corrupt") {
+		t.Fatalf("Open = %v, want the backup check's failure", err)
+	}
+	if ran {
+		t.Error("a step ran after the backup failed its check")
+	}
+	if !bytes.Equal(before, readFile(t, path)) {
+		t.Error("journal changed")
+	}
+}
+
+func TestCheckBackupRejectsWrongVersionAndCorruption(t *testing.T) {
+	path := currentJournalWithRow(t)
+	if err := checkBackup(path, SchemaVersion+5); err == nil || !strings.Contains(err.Error(), "user_version") {
+		t.Errorf("wrong version accepted: %v", err)
+	}
+	bad := filepath.Join(t.TempDir(), "bad.db")
+	if err := os.WriteFile(bad, bytes.Repeat([]byte("not a database"), 400), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkBackup(bad, SchemaVersion); err == nil {
+		t.Error("corrupt file accepted")
+	}
+}
+
+func TestNewerAndUnversionedJournalsAreRefusedUnchanged(t *testing.T) {
+	for name, prepare := range map[string]func(t *testing.T, path string){
+		"newer": func(t *testing.T, path string) {
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion+1)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"unversioned and non-empty": func(t *testing.T, path string) {
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.Exec(`CREATE TABLE stray (x INTEGER)`); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			notice := captureNotice(t)
+			path := filepath.Join(t.TempDir(), "journal.db")
+			prepare(t, path)
+			before := readFile(t, path)
+			_, err := Open(path)
+			var versionErr *SchemaVersionError
+			if !errors.As(err, &versionErr) {
+				t.Fatalf("Open = %v, want *SchemaVersionError", err)
+			}
+			if !bytes.Equal(before, readFile(t, path)) {
+				t.Error("refused Open changed the file")
+			}
+			if len(backupsOf(t, path)) != 0 || notice.String() != "" {
+				t.Error("a refused journal produced a backup or notice")
+			}
+		})
+	}
+}
+
+func TestOlderJournalWithNoStepPathIsRefusedUnchanged(t *testing.T) {
+	notice := captureNotice(t)
+	path := currentJournalWithRow(t)
+	before := readFile(t, path)
+	// Two ahead, with a step only for the second hop: the first has no step.
+	spec := specAhead(addNickname)
+	spec.version = SchemaVersion + 2
+	spec.steps = []upgradeStep{{from: SchemaVersion + 1, run: addNickname}}
+	_, err := openWith(path, spec)
+	var versionErr *SchemaVersionError
+	if !errors.As(err, &versionErr) || versionErr.StoredVersion != SchemaVersion {
+		t.Fatalf("Open = %v, want a refusal naming version %d", err, SchemaVersion)
+	}
+	if !bytes.Equal(before, readFile(t, path)) || len(backupsOf(t, path)) != 0 || notice.String() != "" {
+		t.Error("refusal wrote something")
+	}
+}
+
+func TestConcurrentOpensOfAnOlderJournalUpgradeItOnce(t *testing.T) {
+	notice := captureNotice(t)
+	path := currentJournalWithRow(t)
+
+	var runs atomic.Int32
+	spec := specAhead(func(ctx context.Context, conn *sql.Conn) error {
+		runs.Add(1)
+		return addNickname(ctx, conn)
+	})
+
+	const openers = 8
+	var start, done sync.WaitGroup
+	start.Add(1)
+	errs := make([]error, openers)
+	for i := range openers {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			start.Wait()
+			j, err := openWith(path, spec)
+			if err == nil {
+				err = j.Close()
+			}
+			errs[i] = err
+		}()
+	}
+	start.Done()
+	done.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("opener %d: %v", i, err)
+		}
+	}
+	if got := runs.Load(); got != 1 {
+		t.Errorf("step ran %d times, want exactly once", got)
+	}
+	if got := userVersion(t, path); got != SchemaVersion+1 {
+		t.Errorf("user_version = %d, want %d", got, SchemaVersion+1)
+	}
+	if lines := strings.Count(notice.String(), "\n"); lines != 1 {
+		t.Errorf("notice lines = %d (%q), want exactly one", lines, notice.String())
+	}
+	for _, b := range backupsOf(t, path) {
+		if err := checkBackup(b, SchemaVersion); err != nil {
+			t.Errorf("backup %s: %v", b, err)
+		}
+	}
+}
+
+func TestUpgradeStepsAreOrdered(t *testing.T) {
+	prev := 0
+	for _, s := range upgradeSteps {
+		if s.from <= prev || s.from >= SchemaVersion || s.run == nil {
+			t.Errorf("upgradeSteps entry from=%d is out of order (after %d), not below SchemaVersion %d, or has no function", s.from, prev, SchemaVersion)
+		}
+		prev = s.from
+	}
+}
+
+// -- the previous-golden upgrade test --------------------------------------
+
+// upgradeFixtures seed representative rows into a journal built from the
+// golden file of the version they are keyed by. A new step's author adds one
+// for the version it upgrades from; a fixture for a version the live journal
+// has passed may be deleted with its step.
+var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
+	13: seedV13Rows,
+}
+
+func seedV13Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	for _, stmt := range []string{
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
+			VALUES ('u1', 'a@example.com', 'a@example.com', 'Alice', 'active', 'user', 5, 1, 2)`,
+		`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES ('u1', 'hash', 3)`,
+		`INSERT INTO plugin_devices (device_id, user_id, name, created_at_ms) VALUES ('d1', 'u1', 'Laptop', 4)`,
+		`INSERT INTO runs (user_id, created_at_ms, source, git_sha, semantics, config_json) VALUES ('u1', 10, 'cli', 'abc', 1, '{}')`,
+		`INSERT INTO suggestions (user_id, run_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit, p_buy, p_sell, q, horizon_hours)
+			VALUES ('u1', 1, 561, 'Nature rune', 100, 120, 50, 18.5, 925.0, 0.5, 0.5, 1.0, 4)`,
+		`INSERT INTO ge_offers (user_id, uuid, device_id, item_id, item_name, is_buy, price, qty_filled, qty_total, slot, state, imported_at_ms, spent)
+			VALUES ('u1', 'offer-1', 'd1', 561, 'Nature rune', 1, 100, 10, 50, 2, 'BUYING', 11, 1000)`,
+		`INSERT INTO ge_offer_observations (user_id, event_id, device_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, received_at_ms)
+			VALUES ('u1', 'ev-1', 'd1', 'offer-1', 0, 12, 10, 1000, 'BUYING', 'posted', 13)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("seed %q: %v", stmt, err)
+		}
+	}
+}
+
+// rowDigest renders every row of every table, restricted to the columns the
+// table had in the old schema and still has, so a step may add columns but
+// not lose or rewrite what was there.
+func rowDigest(t *testing.T, db *sql.DB, oldColumns map[string][]string) string {
+	t.Helper()
+	var tables []string
+	for table := range oldColumns {
+		tables = append(tables, table)
+	}
+	slices.Sort(tables)
+	var b strings.Builder
+	for _, table := range tables {
+		have := columnNames(t, db, table)
+		var quoted []string
+		for _, c := range oldColumns[table] {
+			if slices.Contains(have, c) {
+				quoted = append(quoted, fmt.Sprintf("quote(%q)", c))
+			}
+		}
+		if len(quoted) == 0 {
+			continue
+		}
+		rows, err := db.Query(fmt.Sprintf("SELECT %s FROM %q", strings.Join(quoted, "||'|'||"), table))
+		if err != nil {
+			t.Fatalf("read %s: %v", table, err)
+		}
+		var lines []string
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			lines = append(lines, line)
+		}
+		rows.Close()
+		slices.Sort(lines)
+		fmt.Fprintf(&b, "%s: %d rows\n%s\n", table, len(lines), strings.Join(lines, "\n"))
+	}
+	return b.String()
+}
+
+// upgradeProblems builds a journal from the golden file of spec.version-1,
+// seeds representative rows, opens it with spec so the steps run, and returns
+// what is wrong: a result whose structure differs from a fresh journal's, or
+// rows that did not survive. Setup failures are fatal.
+func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
+	t.Helper()
+	captureNotice(t)
+	from := spec.version - 1
+	fixture, ok := upgradeFixtures[from]
+	if !ok {
+		t.Fatalf("no upgradeFixtures entry for version %d: add one that seeds representative rows into a journal built from %s", from, goldenPath(from))
+	}
+	header, golden := readGolden(t, from)
+	if header != from {
+		t.Fatalf("%s declares version %d, want %d", goldenPath(from), header, from)
+	}
+
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path+"?_foreign_keys=on&_journal_mode=WAL")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(golden); err != nil {
+		t.Fatalf("execute %s: %v", goldenPath(from), err)
+	}
+	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", from)); err != nil {
+		t.Fatal(err)
+	}
+	fixture(t, db)
+	oldColumns := map[string][]string{}
+	for _, table := range tableNames(t, db) {
+		oldColumns[table] = columnNames(t, db, table)
+	}
+	before := rowDigest(t, db, oldColumns)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	j, err := openWith(path, spec)
+	if err != nil {
+		t.Fatalf("open the v%d journal: %v", from, err)
+	}
+	defer j.Close()
+	if got := userVersion(t, path); got != spec.version {
+		problems = append(problems, fmt.Sprintf("user_version = %d, want %d", got, spec.version))
+	}
+
+	fresh, err := openWith(filepath.Join(t.TempDir(), "fresh.db"), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Close()
+	if got, want := schemaStructure(t, j.db), schemaStructure(t, fresh.db); got != want {
+		problems = append(problems, "upgraded structure differs from a fresh journal's: "+firstDifference(got, want))
+	}
+	if after := rowDigest(t, j.db, oldColumns); after != before {
+		problems = append(problems, fmt.Sprintf("rows did not survive the upgrade:\nbefore:\n%s\nafter:\n%s", before, after))
+	}
+	return problems
+}
+
+func tableNames(t *testing.T, db *sql.DB) []string {
+	t.Helper()
+	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+// TestUpgradeFromPreviousGolden is the proof of the latest real step. It skips
+// while upgradeSteps is empty, so it costs nothing until the first step exists.
+func TestUpgradeFromPreviousGolden(t *testing.T) {
+	if len(upgradeSteps) == 0 {
+		t.Skip("no upgrade steps yet")
+	}
+	for _, p := range upgradeProblems(t, productionSchema()) {
+		t.Error(p)
+	}
+}
+
+// TestUpgradeCheckAgainstAnInjectedStep keeps the checker above honest while
+// no real step exists: it must pass for a correct step and fail for one that
+// leaves the structure different from a fresh journal or loses rows.
+func TestUpgradeCheckAgainstAnInjectedStep(t *testing.T) {
+	t.Run("correct step passes", func(t *testing.T) {
+		for _, p := range upgradeProblems(t, specAhead(addNickname)) {
+			t.Error(p)
+		}
+	})
+	for name, step := range map[string]func(ctx context.Context, conn *sql.Conn) error{
+		"step that adds the wrong column": func(ctx context.Context, conn *sql.Conn) error {
+			_, err := conn.ExecContext(ctx, `ALTER TABLE users ADD COLUMN handle TEXT`)
+			return err
+		},
+		"step that loses rows": func(ctx context.Context, conn *sql.Conn) error {
+			if err := addNickname(ctx, conn); err != nil {
+				return err
+			}
+			_, err := conn.ExecContext(ctx, `DELETE FROM suggestions`)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if len(upgradeProblems(t, specAhead(step))) == 0 {
+				t.Error("the upgrade check accepted a wrong step")
+			}
+		})
+	}
+}

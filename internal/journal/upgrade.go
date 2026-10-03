@@ -1,0 +1,181 @@
+package journal
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// This file is the whole journal-upgrade mechanism, deliberately the smallest
+// one that holds for a single operator with a single journal. The decisions
+// and their reasons are recorded in docs/adr/0011-upgrade-journal-on-open.md.
+//
+// The rules a schema change must follow:
+//
+//   - Every merged schema change bumps SchemaVersion. A version's schema is
+//     never changed in place; TestSchemaGoldenMatchesFreshJournal fails when
+//     the fresh schema stops matching testdata/schema_v{SchemaVersion}.sql.
+//   - The bump comes with an upgradeStep keyed by the version it upgrades
+//     FROM, appended to upgradeSteps, and a new golden file written with
+//     `go test ./internal/journal -run TestSchemaGolden -update`. The previous
+//     version's golden file stays next to it so TestUpgradeFromPreviousGolden
+//     has something to run.
+//   - Steps the live journal has already passed may be deleted freely, except
+//     the latest step and the previous version's golden file.
+
+// upgradeStep upgrades a journal from one schema version to the next. It is a
+// Go function, not a SQL string, so a step can backfill data or rebuild a
+// table.
+//
+// A step runs on the schema connection inside the immediate transaction that
+// Open already holds: it must not begin, commit or roll back, and it must not
+// set user_version -- Open stamps the target version after the last step. Any
+// error rolls the whole upgrade back. Foreign keys are enforced on that
+// connection; SQLite cannot change PRAGMA foreign_keys inside a transaction,
+// so a table rebuild uses PRAGMA defer_foreign_keys instead.
+type upgradeStep struct {
+	from int
+	run  func(ctx context.Context, conn *sql.Conn) error
+}
+
+// upgradeSteps is the ordered list of upgrade steps, ascending by from. It
+// starts empty: the only journal that has ever needed one was upgraded by hand
+// before this mechanism existed.
+var upgradeSteps = []upgradeStep{}
+
+// upgradeNotice is where Open reports an upgrade. It is stderr so that stdout,
+// which commands print machine-readable results on, is unchanged.
+var upgradeNotice io.Writer = os.Stderr
+
+// upgradeClock timestamps backup names.
+var upgradeClock = time.Now
+
+// schemaSpec is one binary's idea of the schema: the version it creates, how
+// it creates it, and the steps that reach it. Open always uses
+// productionSchema; tests build others to stand in for a binary one version
+// ahead.
+type schemaSpec struct {
+	version     int
+	create      func(ctx context.Context, conn *sql.Conn) error
+	steps       []upgradeStep
+	checkBackup func(path string, wantVersion int) error
+}
+
+func productionSchema() schemaSpec {
+	return schemaSpec{
+		version:     SchemaVersion,
+		create:      createCurrentSchema,
+		steps:       upgradeSteps,
+		checkBackup: checkBackup,
+	}
+}
+
+// stepsFrom returns the steps that take a journal at stored to s.version, in
+// order, and false when any version on the way has no step.
+func (s schemaSpec) stepsFrom(stored int) ([]upgradeStep, bool) {
+	var out []upgradeStep
+	for v := stored; v < s.version; v++ {
+		found := false
+		for _, step := range s.steps {
+			if step.from == v {
+				out = append(out, step)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+// backupJournal writes a VACUUM INTO copy of the journal next to it, named
+// journal.db.v{old}-pre-v{new}-{UTC timestamp}, then reopens the copy to check
+// quick_check and user_version. It returns the backup's path. A copy that
+// fails either check is left in place for inspection and the upgrade does not
+// proceed. Backups are never deleted automatically.
+//
+// The copy is created 0600 before SQLite fills it: the journal holds password
+// hashes, and VACUUM INTO would otherwise give it the process umask's mode.
+// Creating it exclusively also makes concurrent openers of one old journal
+// land on different names rather than clobber each other.
+func backupJournal(journalPath string, stored int, spec schemaSpec) (string, error) {
+	base := fmt.Sprintf("%s.v%d-pre-v%d-%s", journalPath, stored, spec.version, upgradeClock().UTC().Format("20060102T150405Z"))
+	path, err := claimBackupFile(base)
+	if err != nil {
+		return "", fmt.Errorf("journal: create backup of %s: %w", journalPath, err)
+	}
+
+	db, err := sql.Open("sqlite", journalPath+"?_busy_timeout=5000")
+	if err != nil {
+		_ = os.Remove(path)
+		return "", fmt.Errorf("journal: back up %s: %w", journalPath, err)
+	}
+	_, err = db.Exec("VACUUM INTO ?", path)
+	closeErr := db.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		// Nothing was written that a retry needs; do not leave an empty file
+		// that looks like a backup.
+		_ = os.Remove(path)
+		return "", fmt.Errorf("journal: back up %s to %s: %w", journalPath, path, err)
+	}
+	if err := spec.checkBackup(path, stored); err != nil {
+		return "", fmt.Errorf("journal: backup %s of %s failed its check, journal not upgraded: %w", path, journalPath, err)
+	}
+	return path, nil
+}
+
+// claimBackupFile creates an empty private file at base, or at base with a
+// numeric suffix when that name is taken, and returns its path. VACUUM INTO
+// accepts an existing empty file as its target.
+func claimBackupFile(base string) (string, error) {
+	for n := 0; n < 100; n++ {
+		path := base
+		if n > 0 {
+			path = fmt.Sprintf("%s-%d", base, n+1)
+		}
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, journalFileMode)
+		if err == nil {
+			return path, f.Close()
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("no free backup name starting %s", filepath.Base(base))
+}
+
+// checkBackup reopens a backup and requires PRAGMA quick_check to say ok and
+// user_version to equal the version the journal had when it was copied.
+func checkBackup(path string, wantVersion int) error {
+	db, err := sql.Open("sqlite", path+"?_busy_timeout=5000")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var check string
+	if err := db.QueryRow("PRAGMA quick_check").Scan(&check); err != nil {
+		return fmt.Errorf("quick_check: %w", err)
+	}
+	if check != "ok" {
+		return fmt.Errorf("quick_check: %s", check)
+	}
+	var got int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&got); err != nil {
+		return fmt.Errorf("read user_version: %w", err)
+	}
+	if got != wantVersion {
+		return fmt.Errorf("user_version is %d, want %d", got, wantVersion)
+	}
+	return nil
+}

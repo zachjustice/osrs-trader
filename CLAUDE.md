@@ -228,6 +228,16 @@ binary over the root `flip` directory. Build with `-o bin/flip` and use
   only the `_ms` fields those became.
   `internal/journal/consumers_test.go` enforces both against the module's
   string literals; prose about the old spellings is fine, a query is not.
+- Every merged journal schema change bumps `journal.SchemaVersion`; a version's
+  schema is never changed in place. Opening an older journal upgrades it (a
+  checked `VACUUM INTO` backup, then the ordered Go steps in
+  `internal/journal/upgrade.go`, in one transaction), while a journal newer
+  than the binary, or non-empty with no version, is refused unchanged. A schema
+  change therefore means: bump the version, add an upgrade step, and regenerate
+  the golden file with `go test ./internal/journal -run TestSchemaGolden
+  -update` (keep the previous version's golden file for the upgrade test).
+  After an upgrade, stop and restart `flip collect` and `flip web` on the new
+  binary. See `docs/adr/0011-upgrade-journal-on-open.md`.
 - Run identity (`runs.run_id`) is an opaque database-allocated integer; never
   add arithmetic that treats an id as a time. Every journal timestamp is an
   explicit Unix-millisecond column with an `_ms` suffix, and a run carries its

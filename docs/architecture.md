@@ -187,9 +187,23 @@ Accounts' runs interleave in id order; see the `CREATE INDEX` statements in
 `internal/journal/journal.go` for the current set. There is deliberately no
 run-id-only index: no query looks up a run without knowing whose it is.
 
-Opening an empty journal creates the current schema. An existing journal must
-already carry the current schema version; older and newer versions are refused
-without changing the file. Schema changes require an explicit separate rollout.
+Opening an empty journal creates the current schema. Opening a journal stored
+at an older version upgrades it: every merged schema change bumps
+`journal.SchemaVersion`, and the journal package keeps an ordered list of Go
+upgrade steps keyed by the version each upgrades from. The upgrade first writes
+a `VACUUM INTO` backup named `journal.db.v{old}-pre-v{new}-{UTC timestamp}` next
+to the journal and reopens it to check `quick_check` and `user_version`, then
+runs every missing step and stamps the new version in the immediate transaction
+that schema initialization already uses, so a failure rolls it all back. One
+stderr line reports the upgrade; backups are never deleted automatically. A
+journal newer than the binary, and a non-empty one with no version, are still
+refused without changing the file. After an upgrade, stop `flip collect` and
+`flip web`, rebuild, and restart them: a long-lived process running the old
+binary has already passed its version check. A checked-in golden file,
+`internal/journal/testdata/schema_v{N}.sql`, is an executable dump of a fresh
+journal; a test fails when the schema changes without a bump, and the e2e
+harness builds its journals by executing it. See
+[ADR 0011](adr/0011-upgrade-journal-on-open.md).
 
 The RuneLite plugin writes a compact offer-history file and a durable
 observation outbox. The web server imports the former and records the latter
@@ -725,11 +739,10 @@ client than the browser that consented. It also pins the exact two-minute code
 deadline across a process restart under `FLIP_NOW`, and that a refused
 exchange -- wrong verifier, mismatched redirect, or a cookie-bearing caller --
 consumes nothing.
-`e2e/harness/seed.go`'s `journalSchema`/`journalSchemaVersion` is a
-hand-maintained replica of `internal/journal`'s real schema (e2e is a
-separate module that cannot import `internal/journal`);
-`TestHarnessOwnedSchemaReplicaMatchesTheBinary` fails loudly the moment the
-two drift, naming exactly what to update. Every denied route's underlying
+`e2e/harness/seed.go` keeps no copy of `internal/journal`'s schema (e2e is a
+separate module that cannot import `internal/journal`); it executes the golden
+file `internal/journal/testdata/schema_v{N}.sql`, which that package's own test
+pins to what a fresh journal creates. Every denied route's underlying
 handler behavior, including the two-Account isolation cases, is still proven by
 `internal/tradelog/web`'s own httptest tests against real SQLite, since
 `SecureHandler()` denies them before they run. Its parity checks

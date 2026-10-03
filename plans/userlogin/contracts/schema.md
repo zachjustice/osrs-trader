@@ -6,7 +6,7 @@ Reference, not an executable plan. All tables live in `journal.db`; `market.db` 
 
 `T` TEXT, `I` INTEGER, `R` REAL, `B` BLOB; `?` nullable, everything else NOT NULL. `PK`/`UQ`/`FK` are real constraints. Timestamps are Unix milliseconds with an `_ms` suffix.
 
-Ownership FKs reference `users(user_id) ON DELETE CASCADE`; compound FKs keep both ends in one Account. Enums, booleans, and ranges are CHECKs as well as DTO validation, and stored JSON is `json_valid`. Schema versions are allocated sequentially and a journal must be at exactly the current version: any other stored version is refused with `SchemaVersionError`, and there is no migration code. Fresh installs create the target schema. Missing owners are never filled with the first user.
+Ownership FKs reference `users(user_id) ON DELETE CASCADE`; compound FKs keep both ends in one Account. Enums, booleans, and ranges are CHECKs as well as DTO validation, and stored JSON is `json_valid`. Schema versions are allocated sequentially, and every merged schema change bumps the version. A journal newer than the binary, or non-empty with no version, is refused with `SchemaVersionError`; an older one is upgraded on open by ordered Go steps after a checked backup (see `docs/adr/0011-upgrade-journal-on-open.md`). Fresh installs create the target schema. Missing owners are never filled with the first user.
 
 ## Proof-of-concept baseline (schema v6)
 
