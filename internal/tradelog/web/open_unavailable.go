@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"strconv"
@@ -54,15 +55,35 @@ func journalUnavailableMiddleware(next http.Handler) http.Handler {
 
 type unavailableWriter struct {
 	http.ResponseWriter
-	mark *journalUnavailable
+	mark      *journalUnavailable
+	rewritten bool // WriteHeader turned a 500 into a 503 and the body is still to come
 }
 
 func (w *unavailableWriter) WriteHeader(status int) {
-	if secs := w.mark.retryAfterSeconds.Load(); status == http.StatusInternalServerError && secs > 0 {
+	wasInternal := status == http.StatusInternalServerError
+	if secs := w.mark.retryAfterSeconds.Load(); wasInternal && secs > 0 {
 		status = http.StatusServiceUnavailable
 		w.Header().Set("Retry-After", strconv.FormatInt(secs, 10))
 	}
+	w.rewritten = status == http.StatusServiceUnavailable && wasInternal
 	w.ResponseWriter.WriteHeader(status)
+}
+
+// Write turns the body's code to match the rewritten status: writeError derived
+// it from the 500 before the status changed, and a client that dispatches on
+// the code must not read a retryable outage as a hard fault. A JSON error body
+// is written in one piece, so the first write is the only one that carries it.
+func (w *unavailableWriter) Write(b []byte) (int, error) {
+	if w.rewritten {
+		w.rewritten = false
+		fixed := bytes.Replace(b, []byte(`"code":"`+codeForStatus(http.StatusInternalServerError)+`"`),
+			[]byte(`"code":"`+codeForStatus(http.StatusServiceUnavailable)+`"`), 1)
+		if _, err := w.ResponseWriter.Write(fixed); err != nil {
+			return 0, err
+		}
+		return len(b), nil
+	}
+	return w.ResponseWriter.Write(b)
 }
 
 // Unwrap lets http.ResponseController reach the underlying writer.

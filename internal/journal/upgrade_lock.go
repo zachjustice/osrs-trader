@@ -65,6 +65,9 @@ func lockUpgrade(journalPath string, wait time.Duration) (unlock func(), held bo
 	if err != nil {
 		return func() {}, false, "the lock file cannot be created: " + err.Error(), nil
 	}
+	if wait <= 0 {
+		wait = defaultUpgradeLockWait // zero means "unset" here as in Options
+	}
 	started := time.Now()
 	deadline := started.Add(wait)
 	delay := openBusyRetryDelay

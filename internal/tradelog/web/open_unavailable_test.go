@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +24,9 @@ func TestUnavailableJournalIsA503(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x?unavailable=1", nil))
+	if !strings.Contains(rec.Body.String(), `"code":"unavailable"`) {
+		t.Fatalf("body %q must carry the unavailable code, not the 500's", rec.Body.String())
+	}
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "7" {
 		t.Fatalf("marked 500 = %d, Retry-After %q; want 503 with 7", rec.Code, rec.Header().Get("Retry-After"))
 	}
