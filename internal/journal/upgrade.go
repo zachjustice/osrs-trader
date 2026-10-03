@@ -167,7 +167,7 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 		// The check could not run, which says nothing about the copy: it is
 		// neither verified nor damaged, so it is not kept as either.
 		_ = os.Remove(path)
-		return "", fmt.Errorf("journal: could not check the backup of %s, journal not upgraded: %w", journalPath, err)
+		return "", &copyCompletedError{fmt.Errorf("journal: could not check the backup of %s, journal not upgraded: %w", journalPath, err)}
 	}
 	if err != nil {
 		// The bad copy is evidence, but a second identical one is not.
@@ -196,57 +196,44 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 	return dedupeBackup(journalPath, stored, spec.version, path), nil
 }
 
+// copyCompletedError marks a backup failure that came after a full copy of the
+// journal had been written and read, so retrying it repeats that cost -- as
+// opposed to one that failed before copying anything.
+type copyCompletedError struct{ error }
+
+func (e *copyCompletedError) Unwrap() error { return e.error }
+
 // dedupeBackup returns the path to keep for the fresh copy at path: an earlier
 // identical backup of the same upgrade when there is one (the fresh copy is then
 // removed), otherwise path itself. This is the one place the rule lives.
+//
+// The fresh copy is not deleted until the twin it was compared against is
+// confirmed to still exist: an opener racing this one may remove that twin the
+// moment after the comparison, having found a still earlier identical copy. So
+// the fresh copy is first moved aside under a name no scan matches -- it stays
+// available as the byte-for-byte reference -- and only discarded once the twin
+// is seen to survive. If the twin vanished, the copy moves back and the search
+// starts again, so the path returned always names a file that exists and holds
+// the bytes of this copy, verified rather than inferred.
 func dedupeBackup(journalPath string, stored, target int, path string) string {
-	twin := identicalEarlierBackup(journalPath, stored, target, path)
-	if twin == "" {
-		return path
-	}
-	info, err := os.Stat(twin)
-	if err != nil {
-		return path
-	}
-	_ = os.Remove(path)
-	return survivingTwin(journalPath, stored, target, twin, info.Size())
-}
-
-// survivingTwin returns a file that still exists and holds the bytes twin held.
-// An opener racing this one may have removed twin the moment after it was
-// compared, because it found a still earlier identical copy (one that was not
-// finished, so a different size, when this opener scanned). That earlier copy
-// is identical to twin by that opener's comparison, so it is identical to this
-// copy too: walk down to the smallest-named backup of the same upgrade and size
-// that is still there. The caller reports the result as the backup, so it must
-// name a file that exists.
-func survivingTwin(journalPath string, stored, target int, twin string, size int64) string {
-	if _, err := os.Stat(twin); err == nil {
-		return twin
-	}
-	dir, name := filepath.Split(journalPath)
-	if dir == "" {
-		dir = "."
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return twin
-	}
-	prefix := fmt.Sprintf("%s.v%d-pre-v%d-", name, stored, target)
-	best := ""
-	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), prefix) || e.Name() >= filepath.Base(twin) {
-			continue
+	for range 4 {
+		twin := identicalEarlierBackup(journalPath, stored, target, path)
+		if twin == "" {
+			return path
 		}
-		if info, err := os.Stat(filepath.Join(dir, e.Name())); err == nil && info.Size() == size {
-			best = filepath.Join(dir, e.Name())
-			break // ReadDir is sorted by name: the first is the smallest
+		aside := filepath.Join(filepath.Dir(path), ".dedupe-"+filepath.Base(path))
+		if err := os.Rename(path, aside); err != nil {
+			return path
+		}
+		if _, err := os.Stat(twin); err == nil {
+			_ = os.Remove(aside)
+			return twin
+		}
+		if err := os.Rename(aside, path); err != nil {
+			return aside // still a complete copy, merely under another name
 		}
 	}
-	if best == "" {
-		return twin
-	}
-	return best
+	return path
 }
 
 // identicalEarlierBackup returns another backup of the same upgrade whose bytes
@@ -287,15 +274,15 @@ func identicalEarlierBackup(journalPath string, stored, target int, fresh string
 		}
 		candidates = append(candidates, candidate)
 	}
-	// Return the smallest identical twin: a larger one may itself be on its way
-	// out (it has an earlier twin of its own), the smallest never is.
-	twin := ""
+	// ReadDir sorts by name, so candidates are ascending and the first that
+	// matches is the smallest identical twin -- the one that is never itself on
+	// its way out -- and the rest need not be read.
 	for _, candidate := range candidates {
-		if sameBytes(candidate, fresh) && (twin == "" || filepath.Base(candidate) < filepath.Base(twin)) {
-			twin = candidate
+		if sameBytes(candidate, fresh) {
+			return candidate
 		}
 	}
-	return twin
+	return ""
 }
 
 // sameBytes reports whether two files have identical contents.

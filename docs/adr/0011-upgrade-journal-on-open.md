@@ -62,9 +62,10 @@ that holds for one operator and one journal.
 - **Accepted costs.** Every command that opens the journal upgrades it,
   including read-only research commands: a separate entry point would
   reintroduce the "binary newer than journal" state this design avoids. A
-  failed upgrade -- any open that attempted a backup and then failed, whether its
-  step, its integrity check or a lock -- is an `*UpgradeError` naming the backup
-  it left, if any. `flip web`
+  failed upgrade -- any open that wrote a full copy of the journal and then
+  failed, whether in its step, its integrity check or a lock -- is an
+  `*UpgradeError` naming the backup it left, if any; a failure before any copy
+  was written costs nothing to repeat and stays a plain error. `flip web`
   opens the journal lazily, so its first journal request would pay for an
   upgrade; after rebuilding, run any `flip` command that opens the journal (for
   example `flip accounts list`) before restarting it. It remembers every failed

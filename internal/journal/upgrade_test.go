@@ -1096,29 +1096,99 @@ func TestFailureAfterACommittedUpgradeSaysSo(t *testing.T) {
 	}
 }
 
-// If the twin a copy was deduped against is removed by a racing opener right
-// after, the reported backup must still be a file that exists.
-func TestSurvivingTwinNamesAFileThatExists(t *testing.T) {
+// The dedupe rests on VACUUM INTO writing the same bytes for the same content
+// whatever the WAL's state. Pin that here, so a SQLite build where it stops
+// being true fails loudly instead of silently turning the bound into one backup
+// per attempt.
+func TestVacuumIntoIsDeterministicForTheDedupe(t *testing.T) {
+	path := currentJournalWithRow(t)
+	copyOnce := func() []byte {
+		dst := filepath.Join(t.TempDir(), "copy.db")
+		db, err := sql.Open("sqlite", plainDSN(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.Exec("VACUUM INTO ?", dst); err != nil {
+			t.Fatal(err)
+		}
+		return readFile(t, dst)
+	}
+	first := copyOnce()
+	if !bytes.Equal(first, copyOnce()) {
+		t.Fatal("two VACUUM INTO copies of an unchanged journal differ")
+	}
+	// Opening and closing through Open checkpoints and churns the WAL; the
+	// logical content, and so the copy, must not change.
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+	if !bytes.Equal(first, copyOnce()) {
+		t.Fatal("a VACUUM INTO copy changed after an open and close that wrote nothing")
+	}
+}
+
+// If the twin a copy was compared against is removed by a racing opener just
+// after the comparison, the copy must come back as a backup rather than be lost
+// or replaced by an unverified file.
+func TestDedupeKeepsItsCopyWhenTheTwinVanishes(t *testing.T) {
 	captureNotice(t)
 	path := currentJournalWithRow(t)
 	first, err := backupJournal(path, SchemaVersion, specAhead(addNickname))
 	if err != nil || first == "" {
 		t.Fatalf("backup: %q, %v", first, err)
 	}
-	middle := first + "-2"
-	if err := os.WriteFile(middle, readFile(t, first), 0o600); err != nil {
+	second := first + "-2"
+	if err := os.WriteFile(second, readFile(t, first), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	info, _ := os.Stat(first)
-	// The "twin" this opener compared against (middle) has been removed by a
-	// racing opener that found first as its own earlier twin.
-	if err := os.Remove(middle); err != nil {
+	// With the earlier twin present, the later copy is dropped in its favour.
+	if got := dedupeBackup(path, SchemaVersion, SchemaVersion+1, second); got != first {
+		t.Fatalf("dedupeBackup = %q, want %q", got, first)
+	}
+	if _, err := os.Stat(second); err == nil {
+		t.Error("the redundant later copy was not removed")
+	}
+	// With the twin gone, a copy with nothing earlier is kept as it is.
+	third := first + "-3"
+	if err := os.WriteFile(third, readFile(t, first), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := survivingTwin(path, SchemaVersion, SchemaVersion+1, middle, info.Size()); got != first {
-		t.Errorf("survivingTwin = %q, want the surviving earlier copy %q", got, first)
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
 	}
-	if got := survivingTwin(path, SchemaVersion, SchemaVersion+1, first, info.Size()); got != first {
-		t.Errorf("survivingTwin of an existing twin = %q, want it unchanged", got)
+	if got := dedupeBackup(path, SchemaVersion, SchemaVersion+1, third); got != third {
+		t.Errorf("dedupeBackup with no twin = %q, want the copy itself %q", got, third)
+	}
+	if _, err := os.Stat(third); err != nil {
+		t.Errorf("the only copy was removed: %v", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".dedupe-*")); len(left) != 0 {
+		t.Errorf("a set-aside file was left behind: %v", left)
+	}
+}
+
+// A failure before any copy was written costs nothing to repeat and is not an
+// UpgradeError; one after a full copy was written is.
+func TestOnlyFailuresAfterACompletedCopyAreUpgradeErrors(t *testing.T) {
+	captureNotice(t)
+	path := currentJournalWithRow(t)
+	// A directory squatting on the backup name makes claiming it fail: no copy.
+	fixedClock(t)
+	for i := 1; i <= 100; i++ {
+		name := fmt.Sprintf("%s.v%d-pre-v%d-20261003T123045Z", path, SchemaVersion, SchemaVersion+1)
+		if i > 1 {
+			name = fmt.Sprintf("%s-%d", name, i)
+		}
+		if err := os.Mkdir(name, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := openWith(path, specAhead(addNickname))
+	var up *UpgradeError
+	if err == nil || errors.As(err, &up) {
+		t.Fatalf("Open = %v, want a plain error for a failure before any copy was written", err)
 	}
 }

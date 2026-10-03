@@ -729,8 +729,11 @@ type UpgradeError struct {
 }
 
 func (e *UpgradeError) Error() string {
-	msg := e.Err.Error()
-	if strings.Contains(msg, e.BackupPath) {
+	msg := "upgrade failed"
+	if e.Err != nil {
+		msg = e.Err.Error()
+	}
+	if e.BackupPath == "" || strings.Contains(msg, e.BackupPath) {
 		return msg
 	}
 	return fmt.Sprintf("%s (backup of %s written before this attempt: %s)", msg, e.JournalPath, e.BackupPath)
@@ -821,7 +824,15 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 			// A copy that failed its check stays on disk, and a failed copy
 			// cost a full read of the journal: opening again repeats either, so
 			// callers that retry should back off on it.
-			return nil, &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Err: backupErr}
+			// Only a failure that came after a full copy was written (a kept
+			// copy that failed its check, a copy that could not be checked) is
+			// an UpgradeError; one that failed before copying anything costs
+			// nothing to repeat and stays plain.
+			var completed *copyCompletedError
+			if backupPath != "" || errors.As(backupErr, &completed) {
+				backupErr = &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Err: backupErr}
+			}
+			return nil, backupErr
 		}
 		if backupPath != "" {
 			break
