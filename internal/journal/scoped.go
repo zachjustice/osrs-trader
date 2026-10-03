@@ -72,7 +72,7 @@ func (j *Journal) ForUser(userID auth.UserID) (*UserJournal, error) {
 //
 // The caller owns the returned Journal and must Close it; on any error
 // nothing is left open.
-func OpenForUser(journalPath, flagName, raw string) (*Journal, *UserJournal, error) {
+func OpenForUser(journalPath, flagName, raw string, opts ...Option) (*Journal, *UserJournal, error) {
 	userID, err := auth.ParseUserID(raw)
 	if err != nil {
 		var invalid *auth.InvalidUserIDError
@@ -85,7 +85,7 @@ func OpenForUser(journalPath, flagName, raw string) (*Journal, *UserJournal, err
 			"%s %q is not an account id. Account ids are UUIDs; list them with `flip accounts list`.", flagName, raw)
 	}
 
-	j, err := Open(journalPath)
+	j, err := Open(journalPath, opts...)
 	if err != nil {
 		return nil, nil, err
 	}

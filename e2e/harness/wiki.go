@@ -41,6 +41,7 @@ type FakeWiki struct {
 	fiveMinute     map[string]json.RawMessage // "" (latest) or "<timestamp>" -> full envelope
 	failTimeseries map[string]bool            // "<id>-<timestep>" -> serve 500
 	fail5m         map[string]bool            // "" or "<timestamp>" -> serve 500
+	requests       int                        // every request received, on any path
 }
 
 // NewFakeWiki starts an httptest server backed by testdata/wiki/. dataDir is
@@ -91,13 +92,26 @@ func NewFakeWiki(t *testing.T, dataDir string) *FakeWiki {
 	mux.HandleFunc("/timeseries", fw.handleTimeseries)
 	mux.HandleFunc("/5m", fw.handleFiveMinute)
 
-	fw.Server = httptest.NewServer(mux)
+	fw.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fw.mu.Lock()
+		fw.requests++
+		fw.mu.Unlock()
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(fw.Server.Close)
 	return fw
 }
 
 // BaseURL is the value to set FLIP_API_BASE to.
 func (fw *FakeWiki) BaseURL() string { return fw.Server.URL }
+
+// Requests is how many requests this server has received so far, on any
+// path -- for a test that proves a route reaches no market data at all.
+func (fw *FakeWiki) Requests() int {
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	return fw.requests
+}
 
 // FailTimeseries makes the next (and all subsequent, until reset) requests
 // for this item id + timestep ("5m" or "1h") return 500. The real client

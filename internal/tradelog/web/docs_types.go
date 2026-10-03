@@ -318,3 +318,32 @@ type TopItemDoc struct {
 	ROI           *float64 `json:"roi"`
 	ProfitPerUnit *float64 `json:"profit_per_unit"`
 }
+
+// PreferencesDisplayDoc documents the display member of GET /api/preferences.
+type PreferencesDisplayDoc struct {
+	Theme    string `json:"theme" binding:"required" enums:"system,light,dark"`
+	Timezone string `json:"timezone" binding:"required"`
+}
+
+// PreferencesNotificationsDoc documents the notifications member of
+// GET /api/preferences.
+type PreferencesNotificationsDoc struct {
+	Fills bool `json:"fills" binding:"required"`
+	Sound bool `json:"sound" binding:"required"`
+}
+
+// PreferencesDoc documents GET /api/preferences's exact response: the complete
+// write shape, then the server-owned version, updated_at_ms and the
+// available_horizons copy of the configured tiers.
+type PreferencesDoc struct {
+	DefaultHorizonMinutes int                         `json:"default_horizon_minutes" binding:"required"`
+	Members               bool                        `json:"members" binding:"required"`
+	BlacklistIDs          []int64                     `json:"blacklist_ids" binding:"required"`
+	MinProfitPerSlot      int64                       `json:"min_profit_per_slot" binding:"required"`
+	MinNetMargin          float64                     `json:"min_net_margin" binding:"required"`
+	Display               PreferencesDisplayDoc       `json:"display" binding:"required"`
+	Notifications         PreferencesNotificationsDoc `json:"notifications" binding:"required"`
+	Version               int64                       `json:"version" binding:"required"`
+	UpdatedAtMs           int64                       `json:"updated_at_ms" binding:"required"`
+	AvailableHorizons     []int                       `json:"available_horizons" binding:"required"`
+}

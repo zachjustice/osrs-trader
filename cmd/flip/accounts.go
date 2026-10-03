@@ -90,7 +90,7 @@ func newAccountsListCmd() *cobra.Command {
 			os.Exit(1)
 		}
 
-		j, err := journal.Open(cfg.JournalPath)
+		j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -189,7 +189,7 @@ older one is upgraded first.`,
 			if err != nil {
 				return err
 			}
-			j, err := journal.Open(cfg.JournalPath)
+			j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
 			if err != nil {
 				return err
 			}

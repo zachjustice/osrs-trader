@@ -38,6 +38,11 @@ for domain terms.
   `internal/tradelog/web`, `internal/journal`, or the HTTP layer -- like
   `internal/auth`, it is a delivery primitive later features compose, not a
   caller of them.
+- `internal/preferences` owns the typed Personal preferences value (issue
+  #139): its validation rules -- which the read side uses to refuse a corrupt
+  stored row and the write side (#140) reuses for a proposed one -- and the
+  deployment template built from resolved operator configuration. It has no
+  SQL or database handle of its own.
 - `internal/journal` owns the durable `data/journal.db` run and suggestion
   record and is the only way to reach a personal row, via `Journal.ForUser`
   (Account-scoped), or its deliberately unscoped `Journal.Accounts`,
@@ -60,8 +65,8 @@ be rebuilt by collection. `data/journal.db` is the operator record and must
 not be treated as disposable. It contains runs, suggestions, operator
 decisions, imported offer snapshots, overrides, append-only offer
 observations, linked-device provenance, the account identity, credential,
-security-event, bootstrap-state, PKCE-authorization, Plugin-session, and
-Plugin-access-token tables. A PKCE exchange writes a Plugin session and an
+security-event, bootstrap-state, PKCE-authorization, Plugin-session,
+Plugin-access-token, and Personal preferences (`user_preferences`) tables. A PKCE exchange writes a Plugin session and an
 access-token digest, with no refresh credential, plus one allowlisted security
 event. The boundary is the database, not the table or the
 aggregate: `internal/store`
@@ -110,9 +115,23 @@ A repository method is a transaction: no caller outside `internal/journal`
 ever begins or commits one, and a write spanning several tables is a single
 method on the repository that owns the invariant, not several calls
 coordinated by the caller. The bootstrap write is the clearest example --
-one method, one transaction, over all four identity tables: an account, its
-credential, an allowlisted audit event, and the singleton completion marker
-land together or not at all.
+one method, one transaction, over the four identity tables and the
+Account's Personal preferences: an account, its credential, its
+version-1 `user_preferences` row, an allowlisted audit event, and the
+singleton completion marker land together or not at all. Registration creates
+the preferences row in its own Account-creating transaction the same way.
+
+Personal preferences (issue #139) are exactly one `user_preferences` row per
+Account, keyed by `user_id` with `ON DELETE CASCADE`. A new Account copies the
+deployment template -- the five trading values from resolved operator
+configuration (`journal.WithOperatorConfig`, which every opener that has a
+configuration passes), plus fixed display and notification defaults -- so a
+later template change affects only Accounts created afterward. The v15
+upgrade gives every pre-existing Account a version-1 row from the same
+template; after it a missing row is an integrity error, and no read creates
+one. The display and notification JSON columns are a storage representation,
+decoded strictly: unknown members, missing members, or a value outside the
+rules fail the read rather than being repaired.
 
 `account_actions` (issue #71) is the second such invariant, and the reason
 the rule is phrased about transactions rather than about tables. A single-use

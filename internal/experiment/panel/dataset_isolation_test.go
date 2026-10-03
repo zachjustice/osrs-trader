@@ -79,7 +79,7 @@ func TestLoadTicksIsolatesOverlappingAccounts(t *testing.T) {
 		t.Fatalf("record their run: %v", err)
 	}
 
-	cfg := &config.Config{JournalPath: journalPath}
+	cfg := pathsConfig(journalPath, "")
 	ticks, err := panel.LoadTicks(cfg, ourAccount, 6, 1, 8, 0)
 	if err != nil {
 		t.Fatalf("LoadTicks: %v", err)
@@ -90,4 +90,14 @@ func TestLoadTicksIsolatesOverlappingAccounts(t *testing.T) {
 	if len(ticks[0].ItemIDs) != 1 || ticks[0].ItemIDs[0] != 42 {
 		t.Fatalf("tick item ids = %v, want [42] -- not the other Account's item 43, and not a merged candidate set", ticks[0].ItemIDs)
 	}
+}
+
+// pathsConfig is a resolved default configuration pointing at the test's own
+// journal and market cache. Opening the journal takes the whole operator
+// configuration (it is the Personal preferences template), so a test cannot
+// hand over a bare struct with only its paths set.
+func pathsConfig(journalPath, dbPath string) *config.Config {
+	cfg := config.Default()
+	cfg.JournalPath, cfg.DBPath = journalPath, dbPath
+	return &cfg
 }

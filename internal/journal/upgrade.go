@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/zachjustice/osrs-trader/internal/preferences"
 )
 
 // This file is the whole journal-upgrade mechanism, deliberately the smallest
@@ -48,14 +50,22 @@ import (
 // connection returns to the pool.
 type upgradeStep struct {
 	from int
-	run  func(ctx context.Context, conn *sql.Conn) error
+	run  func(ctx context.Context, conn *sql.Conn, env upgradeEnv) error
+}
+
+// upgradeEnv is what the opener knows that a step may need and the journal
+// file cannot say: the Personal preferences template that Open was given.
+type upgradeEnv struct {
+	prefTemplate preferences.Preferences
 }
 
 // upgradeSteps is the ordered list of upgrade steps, ascending by from. The
-// first real one is v13 to v14 (upgrade_v14.go); the only journal that had
-// needed an upgrade before this mechanism existed was upgraded by hand.
+// first real one is v13 to v14 (upgrade_v14.go), then v14 to v15
+// (upgrade_v15.go); the only journal that had needed an upgrade before this
+// mechanism existed was upgraded by hand.
 var upgradeSteps = []upgradeStep{
 	{from: 13, run: upgradeV13ToV14},
+	{from: 14, run: upgradeV14ToV15},
 }
 
 // upgradeNotice and upgradeClock are test seams: package variables rather than

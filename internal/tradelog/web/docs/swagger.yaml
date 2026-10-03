@@ -367,6 +367,68 @@ definitions:
         minLength: 1
         type: string
     type: object
+  web.PreferencesDisplayDoc:
+    properties:
+      theme:
+        enum:
+        - system
+        - light
+        - dark
+        type: string
+      timezone:
+        type: string
+    required:
+    - theme
+    - timezone
+    type: object
+  web.PreferencesDoc:
+    properties:
+      available_horizons:
+        items:
+          type: integer
+        type: array
+      blacklist_ids:
+        items:
+          type: integer
+        type: array
+      default_horizon_minutes:
+        type: integer
+      display:
+        $ref: '#/definitions/web.PreferencesDisplayDoc'
+      members:
+        type: boolean
+      min_net_margin:
+        type: number
+      min_profit_per_slot:
+        type: integer
+      notifications:
+        $ref: '#/definitions/web.PreferencesNotificationsDoc'
+      updated_at_ms:
+        type: integer
+      version:
+        type: integer
+    required:
+    - available_horizons
+    - blacklist_ids
+    - default_horizon_minutes
+    - display
+    - members
+    - min_net_margin
+    - min_profit_per_slot
+    - notifications
+    - updated_at_ms
+    - version
+    type: object
+  web.PreferencesNotificationsDoc:
+    properties:
+      fills:
+        type: boolean
+      sound:
+        type: boolean
+    required:
+    - fills
+    - sound
+    type: object
   web.PushOffersResultDoc:
     properties:
       accepted:
@@ -2226,6 +2288,48 @@ paths:
       summary: Set or clear a flip-classification override on the caller's offer
       tags:
       - offers
+  /api/preferences:
+    get:
+      description: 'Verified Browser. No query parameters or body. Returns the authenticated
+        Account''s one preferences record: the complete write shape (default_horizon_minutes,
+        members, blacklist_ids in stored order, min_profit_per_slot, min_net_margin,
+        display {theme, timezone}, notifications {fills, sound}) plus the server-owned
+        version and updated_at_ms and available_horizons, a copy of the server''s
+        configured trade-horizon tiers that is never stored. The read creates nothing
+        and triggers no market fetch or recommendation run; an Account with no row,
+        or a corrupt stored row, is a 500. Every response is Cache-Control: no-store.'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/web.PreferencesDoc'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/web.errorBody'
+      security:
+      - BrowserSession: []
+      summary: Read the caller's Personal preferences
+      tags:
+      - preferences
   /api/quote/{item_id}:
     get:
       description: item_id must be numeric per the handler's own pre-check, but is

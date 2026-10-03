@@ -89,7 +89,12 @@ devices), `PUT /api/me/profile`,
 `POST /api/auth/password/reset`, and -- to a caller whose Account is
 active and email-verified -- the owned offer ledger issue #31 (T4)
 restored: `GET /api/offers`, `GET /api/last-buy/{item_id}` and
-`PUT /api/overrides/{uuid}`; and issue #90's verified-Browser,
+`PUT /api/overrides/{uuid}`, plus issue #139's `GET /api/preferences` (the
+caller's one Personal preferences record plus `version`, `updated_at_ms` and
+the configured tiers as `available_horizons`; no query or body, `no-store`,
+and no market fetch or recommendation run -- the server now resolves the
+operator configuration at startup for those tiers and for the template new
+Accounts copy, failing closed on one that cannot seed a valid record); and issue #90's verified-Browser,
 read-only `GET /api/auth/authorize/preview`, which previews a pending Plugin
 authorization without changing it and resolves any device hint only within the
 authenticated Principal's Account; and issue #92's public

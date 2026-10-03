@@ -9,6 +9,7 @@ import (
 
 	"github.com/zachjustice/osrs-trader/internal/accounts"
 	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/preferences"
 )
 
 // User is the non-sensitive projection of one `users` row that
@@ -49,11 +50,14 @@ type User struct {
 // material has no accessor to be printed through.
 type Accounts struct {
 	db *sql.DB
+	// prefTemplate is the Personal preferences every Account this repository
+	// creates starts from; it is the owning Journal's, copied.
+	prefTemplate preferences.Preferences
 }
 
 // Accounts returns a fresh repository over the identity tables.
 func (j *Journal) Accounts() *Accounts {
-	return &Accounts{db: j.db}
+	return &Accounts{db: j.db, prefTemplate: j.prefTemplate.Clone()}
 }
 
 // AllUsers loads every `users` row's non-sensitive User projection, ordered
@@ -281,6 +285,7 @@ const (
 	bootstrapStageBeforeBegin     bootstrapStage = "before-begin"
 	bootstrapStageAfterAccount    bootstrapStage = "after-account"
 	bootstrapStageAfterCredential bootstrapStage = "after-credential"
+	bootstrapStageAfterPrefs      bootstrapStage = "after-preferences"
 	bootstrapStageAfterEvent      bootstrapStage = "after-event"
 	bootstrapStageAfterSetupMark  bootstrapStage = "after-setup-mark"
 )
@@ -289,7 +294,7 @@ const (
 // iterates it, so adding a step to the transaction and forgetting to list it
 // here means the new gap simply goes untested -- keep the two together.
 var allBootstrapStages = []bootstrapStage{
-	bootstrapStageBeforeBegin, bootstrapStageAfterAccount, bootstrapStageAfterCredential,
+	bootstrapStageBeforeBegin, bootstrapStageAfterAccount, bootstrapStageAfterCredential, bootstrapStageAfterPrefs,
 	bootstrapStageAfterEvent, bootstrapStageAfterSetupMark,
 }
 
@@ -321,6 +326,7 @@ const (
 	StorageOpReadSetupState    StorageOp = "read setup state"
 	StorageOpCreateAccount     StorageOp = "create account"
 	StorageOpStoreCredential   StorageOp = "store credential"
+	StorageOpCreatePreferences StorageOp = "create preferences"
 	StorageOpRecordEvent       StorageOp = "record security event"
 	StorageOpMarkSetup         StorageOp = "mark setup complete"
 	StorageOpCommit            StorageOp = "commit"
@@ -483,6 +489,15 @@ func (a *Accounts) writeBootstrap(ctx context.Context, w accounts.BootstrapWrite
 		return &StorageError{Op: StorageOpStoreCredential}
 	}
 	if err := reachBootstrapStage(bootstrapStageAfterCredential); err != nil {
+		return err
+	}
+
+	// The Personal preferences row is part of creating the Account: if it
+	// cannot be written, nothing is.
+	if err := insertPreferences(ctx, conn, w.UserID, a.prefTemplate, w.NowMS); err != nil {
+		return &StorageError{Op: StorageOpCreatePreferences}
+	}
+	if err := reachBootstrapStage(bootstrapStageAfterPrefs); err != nil {
 		return err
 	}
 

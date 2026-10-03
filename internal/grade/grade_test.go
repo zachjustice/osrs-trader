@@ -348,11 +348,11 @@ func TestGradeAllAndCalibrationByStratum(t *testing.T) {
 	journalPath := copyFixture(t, filepath.Join("testdata", "journal_fixture.db"))
 	marketPath := copyFixture(t, filepath.Join("testdata", "market_fixture.db"))
 
-	cfg := &config.Config{JournalPath: journalPath, DBPath: marketPath}
+	cfg := pathsConfig(journalPath, marketPath)
 	// See journalFixtureNote for what this fixture holds and how it was
 	// produced; run_ts in the expectations is each run's created_at_ms in
 	// seconds, never its opaque id.
-	owner := fixtureOwner(t, journalPath)
+	owner := fixtureOwner(t, journalPath, cfg)
 	graded, pending, err := GradeAll(cfg, owner, nil, float64(want.Now))
 	if err != nil {
 		t.Fatalf("GradeAll: %v", err)
@@ -494,7 +494,7 @@ func TestDecisionCalibrationDedupCoverageAndConditionalTouches(t *testing.T) {
 	}
 	// The decision is at t=1000, so the expected grid is 1200,1500 for buy
 	// and 1800,2100 for sell. The 1200 buy and 1500 sell touches are real.
-	got, err := DecisionCalibration(&config.Config{JournalPath: jPath, DBPath: dbPath}, auth.UserID(testOwnerID))
+	got, err := DecisionCalibration(pathsConfig(jPath, dbPath), auth.UserID(testOwnerID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -570,7 +570,7 @@ func TestDecisionCalibrationPeriodCoverageAndLinkedPopulations(t *testing.T) {
 
 	// now=2000 and since=0.25h gives a cutoff of 1100s, excluding the
 	// 1000s decision while retaining all three current decisions.
-	got, err := DecisionCalibration(&config.Config{JournalPath: jPath, DBPath: dbPath}, auth.UserID(testOwnerID), 0.25, 2000)
+	got, err := DecisionCalibration(pathsConfig(jPath, dbPath), auth.UserID(testOwnerID), 0.25, 2000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -665,9 +665,9 @@ func copyFixture(t *testing.T, src string) string {
 // converted under, rather than hard-coding its id in two places: the fixture
 // is regenerated from time to time, and a stale constant here would fail as
 // "no suggestions" rather than as "wrong owner".
-func fixtureOwner(t *testing.T, journalPath string) auth.UserID {
+func fixtureOwner(t *testing.T, journalPath string, cfg *config.Config) auth.UserID {
 	t.Helper()
-	j, err := journal.Open(journalPath)
+	j, err := journal.Open(journalPath, journal.WithOperatorConfig(cfg))
 	if err != nil {
 		t.Fatalf("open fixture journal: %v", err)
 	}
@@ -827,7 +827,7 @@ func TestCalibrationByStratumSplitsTiers(t *testing.T) {
 		mk(runB, 2000, 45, 0.25, StatusFilled), // tier 30 under a DIFFERENT semantics
 	}
 
-	cfg := &config.Config{JournalPath: jPath}
+	cfg := pathsConfig(jPath, "")
 	got, err := CalibrationByStratum(cfg, auth.UserID(testOwnerID), graded)
 	if err != nil {
 		t.Fatalf("CalibrationByStratum: %v", err)
@@ -882,7 +882,7 @@ func TestDecisionCalibrationSplitsTiers(t *testing.T) {
 	}
 	defer st.Close()
 
-	got, err := DecisionCalibration(&config.Config{JournalPath: jPath, DBPath: dbPath}, auth.UserID(testOwnerID))
+	got, err := DecisionCalibration(pathsConfig(jPath, dbPath), auth.UserID(testOwnerID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -971,7 +971,7 @@ func TestGradeAllIsolatesOverlappingAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfgPaths := &config.Config{JournalPath: jPath, DBPath: dbPath}
+	cfgPaths := pathsConfig(jPath, dbPath)
 	graded, pending, err := GradeAll(cfgPaths, auth.UserID(testOwnerID), nil, 100000)
 	if err != nil {
 		t.Fatalf("GradeAll: %v", err)
@@ -1004,4 +1004,14 @@ func TestGradeAllIsolatesOverlappingAccounts(t *testing.T) {
 	if s.N != 1 {
 		t.Errorf("skip cohort N = %d, want 1 (the other Account's decision under the same decision_id must not be counted)", s.N)
 	}
+}
+
+// pathsConfig is a resolved default configuration pointing at the test's own
+// journal and market cache. Opening the journal takes the whole operator
+// configuration (it is the Personal preferences template), so a test cannot
+// hand over a bare struct with only its paths set.
+func pathsConfig(journalPath, dbPath string) *config.Config {
+	cfg := config.Default()
+	cfg.JournalPath, cfg.DBPath = journalPath, dbPath
+	return &cfg
 }

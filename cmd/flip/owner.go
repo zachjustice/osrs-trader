@@ -29,7 +29,7 @@ func addUserFlag(cmd *cobra.Command, target *string) {
 //
 // The caller owns the returned journal and must Close it.
 func resolveOwner(cfg *config.Config, raw string) (*journal.Journal, *journal.UserJournal, error) {
-	return journal.OpenForUser(cfg.JournalPath, "--user", raw)
+	return journal.OpenForUser(cfg.JournalPath, "--user", raw, journal.WithOperatorConfig(cfg))
 }
 
 // resolveOwnerID is resolveOwner for the callers that hand an account id to

@@ -220,7 +220,7 @@ type Tick struct {
 // hour apart. Any number meant to be compared against another must come from
 // a panel built with the same cap.
 func LoadTicks(cfg *config.Config, userID auth.UserID, minSemantics int64, minCandidates int, outcomeSpanH float64, endTS int64) ([]Tick, error) {
-	j, err := journal.Open(cfg.JournalPath)
+	j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
 	if err != nil {
 		return nil, err
 	}
