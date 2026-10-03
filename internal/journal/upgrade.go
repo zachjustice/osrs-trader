@@ -178,14 +178,14 @@ func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, c
 	}
 	if err != nil {
 		path = dedupeBackup(journalPath, stored, spec.version, path)
-		return path, true, fmt.Errorf("journal: backup %s of %s failed its check, journal not upgraded: %w", path, journalPath, err)
+		return path, true, fmt.Errorf("journal: the backup of %s failed its check, journal not upgraded: %w", journalPath, err)
 	}
 	if version != stored {
 		// Under the write lock the copy cannot legitimately differ from the
 		// journal it was read from: it is damaged, and is evidence.
 		path = dedupeBackup(journalPath, stored, spec.version, path)
-		return path, true, fmt.Errorf("journal: backup %s of %s reports schema version %d but the journal is at %d, journal not upgraded",
-			path, journalPath, version, stored)
+		return path, true, fmt.Errorf("journal: the backup of %s reports schema version %d but the journal is at %d, journal not upgraded",
+			journalPath, version, stored)
 	}
 	return dedupeBackup(journalPath, stored, spec.version, path), true, nil
 }

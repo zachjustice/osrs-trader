@@ -161,7 +161,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -733,7 +732,7 @@ func (e *UpgradeError) Error() string {
 	if e.Err != nil {
 		msg = e.Err.Error()
 	}
-	if e.BackupPath == "" || strings.Contains(msg, e.BackupPath) {
+	if e.BackupPath == "" {
 		return msg
 	}
 	return fmt.Sprintf("%s (backup of %s written before this attempt: %s)", msg, e.JournalPath, e.BackupPath)

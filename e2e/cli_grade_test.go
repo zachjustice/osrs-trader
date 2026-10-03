@@ -631,6 +631,60 @@ func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 	}
 }
 
+// TestFailedUpgradeLeavesTheJournalAtItsVersionWithOneBackup drives the real
+// binary through an upgrade that cannot complete -- the v13 journal already holds
+// a table the v13 to v14 step creates -- and requires what an operator relies on:
+// a nonzero exit whose stderr names the backup, the journal still at v13 with its
+// rows, and, however often the command is repeated against the unchanged
+// journal, exactly one backup.
+func TestFailedUpgradeLeavesTheJournalAtItsVersionWithOneBackup(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	db := harness.OpenJournalDBAtVersion(t, w.JournalPath(), 13)
+	for _, stmt := range []string{
+		`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+			VALUES ('` + harness.DefaultOwnerID + `', 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1)`,
+		`CREATE TABLE ge_offers_v14 (squatter INTEGER)`, // the step's scratch table: its CREATE will fail
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var firstBackup string
+	for attempt := 1; attempt <= 3; attempt++ {
+		res := w.RunRaw(t, "", float64(gradeNow), "accounts", "list")
+		if res.ExitCode == 0 {
+			t.Fatalf("attempt %d: a failing upgrade exited 0\nstdout:%s\nstderr:%s", attempt, res.Stdout, res.Stderr)
+		}
+		backups, err := filepath.Glob(w.JournalPath() + ".v13-pre-v14-*")
+		if err != nil || len(backups) != 1 {
+			t.Fatalf("attempt %d: backups = %v (%v), want exactly one", attempt, backups, err)
+		}
+		if firstBackup == "" {
+			firstBackup = backups[0]
+		}
+		if backups[0] != firstBackup {
+			t.Fatalf("attempt %d: backup %s, want the first attempt's %s kept", attempt, backups[0], firstBackup)
+		}
+		if !contains(res.Stderr, filepath.Base(backups[0])) {
+			t.Errorf("attempt %d: stderr does not name the backup %s:\n%s", attempt, filepath.Base(backups[0]), res.Stderr)
+		}
+	}
+
+	got := harness.OpenJournalDBAsIs(t, w.JournalPath())
+	var version, users int
+	if err := got.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 13 {
+		t.Errorf("user_version after failed upgrades = %d (%v), want 13", version, err)
+	}
+	if err := got.QueryRow("SELECT count(*) FROM users").Scan(&users); err != nil || users != 1 {
+		t.Errorf("users after failed upgrades = %d (%v), want the one seeded", users, err)
+	}
+}
+
 func TestGradeJournalTooOldFails(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
