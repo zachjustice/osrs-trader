@@ -377,7 +377,10 @@ var partialName = regexp.MustCompile(`^\.v\d+-pre-v\d+-[0-9TZ]+(-\d+)?` + regexp
 func finishBackup(partial, path string) error {
 	err := os.Link(partial, path)
 	if err == nil {
-		return os.Remove(partial)
+		// The backup is complete under its final name; a leftover link under the
+		// .partial name is harmless (and cleaned up later), not a failed backup.
+		_ = os.Remove(partial)
+		return nil
 	}
 	if errors.Is(err, fs.ErrExist) {
 		return err

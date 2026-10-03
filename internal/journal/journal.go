@@ -926,10 +926,6 @@ func upgradeJournal(journalPath string, stored int, spec schemaSpec) (upgradeOut
 // upgradeOlderJournal backs up an older journal and upgrades it; see
 // upgradeJournal.
 func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, error) {
-	// One spelling of the journal's path for the lock, the backups and the
-	// partials, however the caller wrote it (relative, absolute, via a symlink):
-	// every opener of one journal then looks in the same directory.
-	journalPath = canonicalPath(journalPath)
 	var outcome upgradeOutcome
 	unlock, held, unlockedWhy, err := lockUpgrade(journalPath, spec.lockWait)
 	if err != nil {

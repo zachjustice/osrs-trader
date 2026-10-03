@@ -450,12 +450,7 @@ const openWait = 10 * time.Second
 // most openWait. A failed open is remembered (see openBackoff) so a request storm
 // does not repeat it.
 func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
-	var deadline *time.Timer // created only if this request has to wait
-	defer func() {
-		if deadline != nil {
-			deadline.Stop()
-		}
-	}()
+	var waitUntil time.Time // set once, if this request has to wait for another's open
 	for {
 		s.journalMu.Lock()
 		if s.journal != nil {
@@ -469,19 +464,24 @@ func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
 		}
 		if err := s.openFailure.blocked(time.Now()); err != nil {
 			s.journalMu.Unlock()
-			return nil, err
+			return nil, &openError{cause: err}
 		}
 		if inflight := s.opening; inflight != nil {
 			s.journalMu.Unlock()
-			if deadline == nil {
-				deadline = time.NewTimer(openWait)
+			if waitUntil.IsZero() {
+				waitUntil = time.Now().Add(openWait)
 			}
+			// A fresh timer for this wait, from the one deadline for the whole
+			// request, so an expired one cannot leak into a later iteration.
+			t := time.NewTimer(time.Until(waitUntil))
 			select {
 			case <-inflight: // finished, one way or the other: look again
+				t.Stop()
 				continue
-			case <-deadline.C:
+			case <-t.C:
 				return nil, errJournalOpening
 			case <-ctx.Done():
+				t.Stop()
 				return nil, ctx.Err()
 			}
 		}
@@ -510,6 +510,7 @@ func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
 			close(done)
 			s.openFailure.record(failure, time.Now())
 			s.journalMu.Unlock()
+			s.logger.Printf("flip web: open journal: %v", failure)
 			if r != nil {
 				// Re-panicking from here loses the origin's stack; keep it.
 				s.logger.Printf("flip web: opening the journal panicked: %v\n%s", r, debug.Stack())
@@ -531,7 +532,8 @@ func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
 		case err != nil:
 			s.openFailure.record(err, time.Now())
 			s.journalMu.Unlock()
-			return nil, err
+			s.logger.Printf("flip web: open journal: %v", err)
+			return nil, &openError{cause: err}
 		case s.closed:
 			// The server was closed while this open ran: do not keep its pool.
 			s.journalMu.Unlock()
@@ -552,6 +554,18 @@ var errOpenPanicked = errors.New("web: opening the journal panicked")
 // errOpenAbandoned is what the open backoff remembers when the request opening
 // the journal exited without finishing and without panicking.
 var errOpenAbandoned = errors.New("web: the request opening the journal exited before it finished")
+
+// openError is what a request is told when the journal could not be opened. The
+// cause -- paths, a panic value -- is logged where it happens and kept for
+// errors.Is/As, but its text never reaches a client: handlers answer with
+// err.Error().
+type openError struct{ cause error }
+
+func (e *openError) Error() string {
+	return "web: the journal could not be opened; the server log has the details"
+}
+
+func (e *openError) Unwrap() error { return e.cause }
 
 // errServerClosed is what a request gets for the journal after the server closed.
 var errServerClosed = errors.New("web: the server is closed")

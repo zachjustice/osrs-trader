@@ -271,8 +271,11 @@ func TestPanicDuringAnOpenDoesNotWedgeLaterRequests(t *testing.T) {
 	}()
 	begin := time.Now()
 	_, err := s.rawJournalCtx(context.Background())
-	if !errors.Is(err, errOpenPanicked) || !strings.Contains(err.Error(), "driver blew up") {
+	if !errors.Is(err, errOpenPanicked) || !strings.Contains(errors.Unwrap(err).Error(), "driver blew up") {
 		t.Fatalf("the request after a panicked open = %v, want the remembered errOpenPanicked carrying the panic value", err)
+	}
+	if strings.Contains(err.Error(), "driver blew up") {
+		t.Errorf("the panic value reached what a client is told: %q", err.Error())
 	}
 	if took := time.Since(begin); took > time.Second {
 		t.Fatalf("the request after a panicked open took %v; it must not wait on a ghost open", took)
