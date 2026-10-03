@@ -754,3 +754,33 @@ func TestPreexistingForeignKeyViolationDoesNotBlockUpgrade(t *testing.T) {
 		t.Errorf("user_version = %d, want %d", got, SchemaVersion+1)
 	}
 }
+
+// Swapping one orphan for another keeps the violation count and must still
+// roll the upgrade back.
+func TestUpgradeThatSwapsOneOrphanForAnotherRollsBack(t *testing.T) {
+	captureNotice(t)
+	path := currentJournalWithRow(t)
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES ('old-orphan', 'h', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	_, err = openWith(path, specAhead(func(ctx context.Context, conn *sql.Conn) error {
+		for _, stmt := range []string{
+			// Insert first, so the new orphan gets a different rowid.
+			`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES ('new-orphan', 'h', 1)`,
+			`DELETE FROM password_credentials WHERE user_id = 'old-orphan'`,
+		} {
+			if _, err := conn.ExecContext(ctx, stmt); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	if err == nil || !strings.Contains(err.Error(), "foreign key violation") {
+		t.Fatalf("Open = %v, want a foreign key violation", err)
+	}
+}

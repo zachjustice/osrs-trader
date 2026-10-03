@@ -898,9 +898,13 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 		return 0, fmt.Errorf("journal: disable foreign keys for schema initialization: %w", err)
 	}
 	defer func() {
-		if _, restoreErr := conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON"); restoreErr != nil {
-			// Never hand a connection with foreign keys off back to the pool:
-			// discard it instead. The initialization's own outcome stands.
+		// SQLite ignores this pragma while a transaction is open, so a
+		// "successful" restore proves nothing: read it back, and never hand a
+		// connection with foreign keys off to the pool -- discard it instead.
+		// The initialization's own outcome stands.
+		var on int
+		_, restoreErr := conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON")
+		if restoreErr != nil || conn.QueryRowContext(context.Background(), "PRAGMA foreign_keys").Scan(&on) != nil || on != 1 {
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()
@@ -961,8 +965,14 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 		if err != nil {
 			return 0, err
 		}
-		if after > before {
-			return 0, fmt.Errorf("journal: upgrade %s adds %d foreign key violation(s); rolled back", j.JournalPath, after-before)
+		added := 0
+		for v := range after {
+			if _, existed := before[v]; !existed {
+				added++
+			}
+		}
+		if added > 0 {
+			return 0, fmt.Errorf("journal: upgrade %s adds %d foreign key violation(s); rolled back", j.JournalPath, added)
 		}
 		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", spec.version)); err != nil {
 			return 0, fmt.Errorf("journal: set user_version: %w", err)
@@ -976,21 +986,27 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 	return upgradedFrom, nil
 }
 
-// foreignKeyViolations counts the rows PRAGMA foreign_key_check reports.
-func foreignKeyViolations(ctx context.Context, conn *sql.Conn) (int, error) {
+// foreignKeyViolations returns the rows PRAGMA foreign_key_check reports, each
+// as table|rowid|parent|constraint, so two calls can be compared as sets.
+func foreignKeyViolations(ctx context.Context, conn *sql.Conn) (map[string]struct{}, error) {
 	rows, err := conn.QueryContext(ctx, "PRAGMA foreign_key_check")
 	if err != nil {
-		return 0, fmt.Errorf("journal: foreign_key_check: %w", err)
+		return nil, fmt.Errorf("journal: foreign_key_check: %w", err)
 	}
 	defer rows.Close()
-	n := 0
+	out := map[string]struct{}{}
 	for rows.Next() {
-		n++
+		var table, parent sql.NullString
+		var rowid, fkid sql.NullInt64
+		if err := rows.Scan(&table, &rowid, &parent, &fkid); err != nil {
+			return nil, fmt.Errorf("journal: foreign_key_check: %w", err)
+		}
+		out[fmt.Sprintf("%s|%d|%s|%d", table.String, rowid.Int64, parent.String, fkid.Int64)] = struct{}{}
 	}
 	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("journal: foreign_key_check: %w", err)
+		return nil, fmt.Errorf("journal: foreign_key_check: %w", err)
 	}
-	return n, nil
+	return out, nil
 }
 
 // createCurrentSchema is what a fresh journal gets: the whole current schema,
