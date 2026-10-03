@@ -49,7 +49,7 @@ that holds for one operator and one journal.
   the journal upgraded and carrying on, which is the right trade for a one-shot
   command -- and then fails with "another process is upgrading". A long-lived
   caller that wants to fail sooner asks for less (`journal.Options.UpgradeLockWait`):
-  `flip web` waits half a second. Its lazy open also runs outside the lock every
+  `flip web` waits 10 seconds. Its lazy open also runs outside the lock every
   journal-backed request takes briefly: one request opens the journal -- including
   any backup and upgrade -- and the others wait for it, sharing its result, for up
   to 10 seconds before failing with "try again shortly", so an ordinary open is

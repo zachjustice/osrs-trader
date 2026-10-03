@@ -284,3 +284,16 @@ func TestPanicDuringAnOpenDoesNotWedgeLaterRequests(t *testing.T) {
 		t.Fatalf("the request after a panicked open took %v; it must not wait on a ghost open", took)
 	}
 }
+
+// A panic is treated as a costly failure for the backoff: it may follow a full
+// copy of the journal, and it repeats until someone acts.
+func TestPanickedOpenBacksOffLikeAFailedUpgrade(t *testing.T) {
+	now := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
+	var b openBackoff
+	for range 7 {
+		b.record(errOpenPanicked, now)
+	}
+	if b.failures != 7 || b.until.Sub(now) != openMaxCooldown {
+		t.Fatalf("after 7 panicked opens: streak %d, cooldown %v; want 7 and the %v cap", b.failures, b.until.Sub(now), openMaxCooldown)
+	}
+}

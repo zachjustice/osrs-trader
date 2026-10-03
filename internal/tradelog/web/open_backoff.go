@@ -58,7 +58,9 @@ func (b *openBackoff) record(err error, now time.Time) {
 	}
 	var cooldown time.Duration
 	var upgradeErr *journal.UpgradeError
-	if errors.As(err, &upgradeErr) {
+	// A panic is treated as costly too: it may have come after the journal was
+	// copied, and it is deterministic until someone acts.
+	if errors.As(err, &upgradeErr) || errors.Is(err, errOpenPanicked) {
 		b.failures++
 		b.failedAt = now
 		cooldown = cooldownFor(b.failures, openMaxCooldown)

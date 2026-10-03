@@ -1297,3 +1297,28 @@ func TestBackupIsWrittenUnderAPartialNameUntilComplete(t *testing.T) {
 		t.Error("the stranded partial from the crashed attempt was not cleaned up")
 	}
 }
+
+// A copy stranded by a crash is removed whatever version pair it was for, not just
+// the current attempt's: it is a full copy of the journal, password hashes
+// included, and nothing else would ever find it.
+func TestStalePartialsOfAnyVersionPairAreRemoved(t *testing.T) {
+	captureNotice(t)
+	path := currentJournalWithRow(t)
+	stranded := path + ".v12-pre-v14-20260101T000000Z" + partialSuffix
+	if err := os.WriteFile(stranded, []byte("half a database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unrelated := path + ".notes"
+	if err := os.WriteFile(unrelated, []byte("keep me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := takeBackup(path, SchemaVersion, specAhead(addNickname)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stranded); err == nil {
+		t.Error("a stranded partial copy of another version pair was left on disk")
+	}
+	if _, err := os.Stat(unrelated); err != nil {
+		t.Errorf("an unrelated file was touched: %v", err)
+	}
+}
