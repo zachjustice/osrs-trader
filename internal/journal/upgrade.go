@@ -240,6 +240,9 @@ func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, c
 
 	version, err := spec.checkBackup(path, stored)
 	if err != nil && busyError(err) {
+		// The copy is gone and nothing says it was bad, but the whole journal was
+		// read to make it: repeating this costs another copy, so it is an
+		// UpgradeError (naming no backup) and not a plain error.
 		_ = os.Remove(path)
 		return "", true, fmt.Errorf("journal: could not check the backup of %s, journal not upgraded: %w", journalPath, err)
 	}
