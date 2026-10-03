@@ -4,6 +4,7 @@ package journal
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"syscall"
 )
@@ -29,7 +30,10 @@ func tryLockFile(f *os.File) (bool, error) {
 			// so), which is safe -- see lockUpgrade.
 			return false, errLockingUnavailable
 		default:
-			return false, err
+			// Some other errno (FUSE and CIFS mounts answer EINVAL, ENODEV, EIO ...):
+			// the lock is only there to avoid redundant backups, so a filesystem
+			// that cannot give it does not get to refuse the open.
+			return false, fmt.Errorf("%w: %v", errLockingUnavailable, err)
 		}
 	}
 }

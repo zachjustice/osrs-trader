@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -82,7 +83,11 @@ func lockUpgrade(journalPath string, wait time.Duration) (unlock func(), held bo
 		}
 		if errors.Is(err, errLockingUnavailable) {
 			f.Close()
-			return func() {}, false, "file locking is not available here", nil
+			why := "file locking is not available here"
+			if detail := strings.TrimPrefix(err.Error(), errLockingUnavailable.Error()+": "); detail != err.Error() {
+				why += " (" + detail + ")"
+			}
+			return func() {}, false, why, nil
 		}
 		if err != nil {
 			f.Close()

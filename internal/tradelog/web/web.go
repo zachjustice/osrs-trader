@@ -191,7 +191,7 @@ type Server struct {
 	journal     *journal.Journal
 	// opening is non-nil while a request is opening the journal outside
 	// journalMu (it is closed when that open ends); closed is set by Close.
-	// See openedJournal.
+	// See rawJournalCtx.
 	opening chan struct{}
 	closed  bool
 	// openFailure remembers a failed lazy Open; see openBackoff.
@@ -272,7 +272,7 @@ type Server struct {
 
 // upgradeLockWait is how long this server's lazy journal open waits for another
 // process to finish upgrading the journal. The open runs outside the lock that
-// journal-backed requests take (see openedJournal) and the other requests wait for
+// journal-backed requests take (see rawJournalCtx) and the other requests wait for
 // it for at most openWait, so this is half of that: long enough that the usual
 // outcome is finding the journal upgraded, and short enough that when it is not,
 // the open fails -- and is recorded -- while the requests waiting on it are still
@@ -369,7 +369,7 @@ func (s *Server) journalHandle(ctx context.Context) (*journal.UserJournal, error
 	if scoped != nil {
 		return scoped, nil
 	}
-	j, err := s.openedJournal(ctx)
+	j, err := s.rawJournalCtx(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -427,17 +427,6 @@ func (s *Server) journalForPrincipal(ctx context.Context) (*journal.UserJournal,
 // closed rather than dereference a nil Principal or fall back to an owner.
 var errNoPrincipal = errors.New("web: this request has no authenticated Account")
 
-// rawJournalCtx opens (if needed) and returns the server's raw *journal.Journal,
-// unscoped to any Account. It is what issue #29's login/session/identity
-// code reaches: Accounts and Sessions have no single owner to bind, unlike
-// every personal repository journalHandle hands out. Both methods share the
-// same lazily-opened pool (openedJournal), so a server never opens journal.db
-// twice regardless of which one a handler calls first. If the journal is still
-// being opened by another request, waiting for it ends when ctx does.
-func (s *Server) rawJournalCtx(ctx context.Context) (*journal.Journal, error) {
-	return s.openedJournal(ctx)
-}
-
 // errJournalOpening is what a request gets when the journal is still being
 // opened, after waiting openWait for that to finish.
 var errJournalOpening = errors.New("web: the journal is still being opened or upgraded by another request; try again shortly")
@@ -448,7 +437,11 @@ var errJournalOpening = errors.New("web: the journal is still being opened or up
 // longer, and the requests behind it give up rather than pile up indefinitely.
 const openWait = 10 * time.Second
 
-// openedJournal returns the server's journal pool, opening it on first use.
+// rawJournalCtx returns the server's raw *journal.Journal, unscoped to any
+// Account, opening it on first use. It is what issue #29's login/session/identity
+// code reaches -- Accounts and Sessions have no single owner to bind, unlike every
+// personal repository journalHandle hands out -- and journalHandle shares the same
+// lazily-opened pool, so a server never opens journal.db twice.
 //
 // The open can be long -- opening an older journal backs it up and upgrades it --
 // so it does not run under journalMu, which every journal-backed request takes
@@ -460,7 +453,7 @@ const openWait = 10 * time.Second
 // does not pile requests up, and the open itself runs to completion either way. A
 // failed open is remembered (see openBackoff) so a request storm does not repeat
 // it.
-func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
+func (s *Server) rawJournalCtx(ctx context.Context) (*journal.Journal, error) {
 	var waitUntil time.Time // set once, the first time this request has to wait
 	for {
 		s.journalMu.Lock()
@@ -478,8 +471,8 @@ func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
 		if err := s.openFailure.blocked(time.Now()); err != nil {
 			retryIn := time.Until(s.openFailure.until)
 			s.journalMu.Unlock()
-			if errors.Is(err, journal.ErrUpgradeLocked) {
-				markJournalUnavailable(ctx, retryIn) // another process is upgrading: retryable
+			if errors.Is(err, journal.ErrUpgradeLocked) || journal.IsBusy(err) {
+				markJournalUnavailable(ctx, retryIn) // another process holds the journal: retryable
 			}
 			return nil, &openError{cause: err}
 		}
@@ -597,7 +590,7 @@ var errServerClosed = errors.New("web: the server is closed")
 // Close closes the journal connection pool owned by the server. Call it only
 // after the HTTP server and background scheduler have stopped. A journal open
 // still running when Close is called is waited for, briefly; if it outlasts that
-// it closes its own pool when it finishes (see openedJournal). Close is final: a
+// it closes its own pool when it finishes (see rawJournalCtx). Close is final: a
 // closed Server opens no journal again, and its journal-backed routes answer
 // errServerClosed.
 func (s *Server) Close() error {
