@@ -8,6 +8,10 @@ import (
 	"time"
 )
 
+// lockWaitNoticeAfter is how long a waiter for the upgrade lock waits before it
+// says it is waiting.
+const lockWaitNoticeAfter = time.Second
+
 // errLockingUnavailable is what tryLockFile reports when file locking cannot be
 // had here at all (as opposed to being held by someone else).
 var errLockingUnavailable = errors.New("journal: file locking is not available")
@@ -49,6 +53,7 @@ func lockUpgrade(journalPath string, wait time.Duration) (unlock func(), held bo
 	deadline := time.Now().Add(wait)
 	delay := openBusyRetryDelay
 	told := false
+	started := time.Now()
 	for {
 		acquired, err := tryLockFile(f)
 		if errors.Is(err, errLockingUnavailable) {
@@ -65,7 +70,9 @@ func lockUpgrade(journalPath string, wait time.Duration) (unlock func(), held bo
 				_ = f.Close()
 			}, true, "", nil
 		}
-		if !told {
+		// Say so once the wait is noticeable, not on every ordinary race that
+		// resolves in milliseconds.
+		if !told && time.Since(started) > lockWaitNoticeAfter {
 			told = true
 			fmt.Fprintf(upgradeNotice, "journal: waiting for another process to finish upgrading %s\n", journalPath)
 		}

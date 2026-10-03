@@ -1182,14 +1182,14 @@ func TestUpgradeLockSerializesOpenersAndFailsFast(t *testing.T) {
 	before := readFile(t, path)
 
 	waiter := specAhead(addNickname)
-	waiter.lockWait = 300 * time.Millisecond
+	waiter.lockWait = lockWaitNoticeAfter + 500*time.Millisecond
 	start := time.Now()
 	_, err = openWith(path, waiter)
 	if err == nil || !strings.Contains(err.Error(), "another process is upgrading") {
 		t.Fatalf("Open with the lock held = %v, want an 'another process is upgrading' error", err)
 	}
 	if took := time.Since(start); took > 5*time.Second {
-		t.Errorf("a contended Open took %v; it must give up after its 300ms lock wait", took)
+		t.Errorf("a contended Open took %v; it must give up after its short lock wait", took)
 	}
 	var up *UpgradeError
 	if errors.As(err, &up) {

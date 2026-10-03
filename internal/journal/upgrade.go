@@ -278,14 +278,7 @@ func dedupeBackup(journalPath string, stored, target int, path string) string {
 // order, that sorts before fresh and whose bytes equal fresh's, or "". Only same-size files
 // are read in full, and any file it cannot read is simply not a match.
 func identicalEarlierBackup(journalPath string, stored, target int, fresh string) string {
-	dir, name := filepath.Split(journalPath)
-	if dir == "" {
-		dir = "."
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return ""
-	}
+	dir, name, entries := journalSiblings(journalPath)
 	freshInfo, err := os.Stat(fresh)
 	if err != nil {
 		return ""
@@ -335,6 +328,19 @@ func sameBytes(a, b string) bool {
 	}
 }
 
+// journalSiblings lists the directory a journal lives in: the directory, the
+// journal's file name, and the entries (sorted by name; none if it cannot be
+// read). Everything that looks for a journal's backups and partials goes through
+// it, so they all look in the same place.
+func journalSiblings(journalPath string) (dir, name string, entries []os.DirEntry) {
+	dir, name = filepath.Split(journalPath)
+	if dir == "" {
+		dir = "."
+	}
+	entries, _ = os.ReadDir(dir)
+	return dir, name, entries
+}
+
 // removeStalePartials deletes *.partial files left by earlier attempts, at any
 // version pair, that died mid-copy. It is called only by an opener that HOLDS the
 // upgrade lock: with it, no live process is writing one (older binaries wrote
@@ -342,14 +348,7 @@ func sameBytes(a, b string) bool {
 // this package ever deletes besides the redundant copy it has just verified a
 // twin of.
 func removeStalePartials(journalPath string) {
-	dir, name := filepath.Split(journalPath)
-	if dir == "" {
-		dir = "."
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
+	dir, name, entries := journalSiblings(journalPath)
 	for _, e := range entries {
 		rest, ok := strings.CutPrefix(e.Name(), name)
 		if ok && partialName.MatchString(rest) {
