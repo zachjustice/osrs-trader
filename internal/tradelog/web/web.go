@@ -188,12 +188,8 @@ type Server struct {
 	userID      auth.UserID
 	journalMu   sync.Mutex
 	journal     *journal.Journal
-	// openErr remembers a failed lazy Open until openUntil, so a request storm
-	// does not retry it, and so repeat an upgrade's backup, on every request.
-	openErr      error
-	openUntil    time.Time
-	openFailures int // consecutive failed upgrades
-	openFailedAt time.Time
+	// openFailure remembers a failed lazy Open; see openBackoff.
+	openFailure openBackoff
 	// openJournal opens journal.db; it is journal.Open except in tests.
 	openJournal func(path string) (*journal.Journal, error)
 	scoped      *journal.UserJournal
@@ -415,56 +411,17 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 	if s.journal != nil {
 		return s.journal, nil
 	}
-	if s.openErr != nil && time.Now().Before(s.openUntil) {
-		return nil, s.openErr
+	if err := s.openFailure.blocked(time.Now()); err != nil {
+		return nil, err
 	}
 	opened, err := s.openJournal(s.journalPath)
 	if err != nil {
-		// Remember every failure so a request storm cannot make each request
-		// repeat it while holding journalMu. A failed upgrade that already wrote
-		// a copy of the journal is the costly kind -- another attempt copies it
-		// again -- so consecutive ones back off (see openRetryCooldown). Any
-		// other failure does not extend that streak, but while a streak is
-		// active it is remembered just as long: a different problem must not
-		// let the next attempt through early.
-		now := time.Now()
-		if now.Sub(s.openFailedAt) > openStreakDecay {
-			s.openFailures = 0 // the last failure was long ago: a new problem
-		}
-		var upgradeErr *journal.UpgradeError
-		if errors.As(err, &upgradeErr) {
-			s.openFailures++
-			s.openFailedAt = now
-		}
-		cooldown := openRetryCooldown(s.openFailures)
-		s.openErr, s.openUntil = err, time.Now().Add(cooldown)
+		s.openFailure.record(err, time.Now())
 		return nil, err
 	}
-	s.openErr, s.openFailures = nil, 0
+	s.openFailure.clear()
 	s.journal = opened
 	return opened, nil
-}
-
-// openStreakDecay is how long after the last failed upgrade the streak is
-// forgotten, so an old failure does not lengthen the cooldown of a new, unrelated
-// one.
-const openStreakDecay = 15 * time.Minute
-
-// openRetryCooldown is how long a failed lazy journal Open is remembered before
-// the next request may try again: 5 seconds, doubling with each consecutive
-// failed upgrade up to 5 minutes. Doubling is also what lets a lock another
-// process holds be noticed soon -- the first retries come within seconds -- while
-// a failure that persists is retried only every few minutes. A failure that is
-// not an upgrade failure does not extend the streak, but while one is active it
-// is remembered just as long, so alternating failure kinds cannot dodge the
-// backoff. With no streak it costs nothing but the attempt and is the 5-second
-// base.
-func openRetryCooldown(failures int) time.Duration {
-	d := 5 * time.Second
-	for i := 1; i < failures && d < 5*time.Minute; i++ {
-		d *= 2
-	}
-	return min(d, 5*time.Minute)
 }
 
 // Close closes the journal connection pool owned by the server. Call it only

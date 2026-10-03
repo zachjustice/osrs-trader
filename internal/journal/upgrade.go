@@ -124,8 +124,9 @@ type upgradeOutcome struct {
 
 // takeBackup writes a checked backup of the journal at version stored, named
 // journal.db.v{old}-pre-v{new}-{UTC timestamp}, and returns its path and whether
-// a full copy was written at all (retrying a failure after one repeats that
-// cost; a failure before it costs nothing).
+// it got as far as reading the journal for a copy (retrying a failure after that
+// repeats the cost; a failure before it, such as being unable to create the
+// file, costs nothing).
 //
 // It runs while the schema connection holds the journal's write lock -- the same
 // IMMEDIATE transaction that will run the steps -- from a second connection:
@@ -161,15 +162,13 @@ func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, c
 		return "", false, fmt.Errorf("journal: back up %s: %w", journalPath, err)
 	}
 	_, err = db.Exec("VACUUM INTO ?", path)
-	closeErr := db.Close()
-	if err == nil {
-		err = closeErr
-	}
+	_ = db.Close() // a failed close of the reading connection says nothing about the copy
 	if err != nil {
-		// Nothing was written that a retry needs; do not leave an empty file
-		// that looks like a backup.
+		// Whatever was written is not a backup; do not leave a partial file
+		// that looks like one. The attempt read the journal, though, so
+		// repeating it repeats that cost.
 		_ = os.Remove(path)
-		return "", false, fmt.Errorf("journal: back up %s to %s: %w", journalPath, path, err)
+		return "", true, fmt.Errorf("journal: back up %s to %s: %w", journalPath, path, err)
 	}
 
 	version, err := spec.checkBackup(path, stored)

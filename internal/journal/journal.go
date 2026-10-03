@@ -934,8 +934,8 @@ const (
 
 func (j *Journal) initializeWaitingOutContention(spec schemaSpec) (upgradeOutcome, error) {
 	var total upgradeOutcome
-	deadline := time.Now().Add(openBusyTimeout)
-	for {
+	var afterCopy error
+	err := waitOutContention(func() error {
 		outcome, err := j.initialize(spec)
 		// What an earlier attempt did stays true whatever a later one does: a
 		// copy that was written was written.
@@ -944,14 +944,23 @@ func (j *Journal) initializeWaitingOutContention(spec schemaSpec) (upgradeOutcom
 		if outcome.backup != "" {
 			total.backup = outcome.backup
 		}
-		// A lock hit after the journal was copied is not retried here: that
-		// would copy it all again. It surfaces to the caller, which backs off.
-		if err == nil || !busyError(err) || outcome.copied || !time.Now().Before(deadline) {
-			return total, err
+		if err != nil && busyError(err) && outcome.copied {
+			// A lock hit after the journal was copied is not retried here: that
+			// would copy it all again. It surfaces to the caller, which backs
+			// off.
+			afterCopy = err
+			return errStopRetrying
 		}
-		time.Sleep(openBusyRetryDelay)
+		return err
+	})
+	if errors.Is(err, errStopRetrying) {
+		err = afterCopy
 	}
+	return total, err
 }
+
+// errStopRetrying ends waitOutContention without being a busy error itself.
+var errStopRetrying = errors.New("journal: stop retrying")
 
 // waitOutContention runs fn, retrying it while it fails with SQLITE_BUSY or
 // SQLITE_LOCKED, for at most openBusyTimeout.
@@ -1049,13 +1058,14 @@ func (j *Journal) initialize(spec schemaSpec) (outcome upgradeOutcome, err error
 		if !ok {
 			return outcome, &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
 		}
-		// Violations that were already in the journal are not this upgrade's
-		// to fix; only ones its steps add make it roll back.
+		// Back up first, under the write lock this transaction already holds.
 		backup, copied, err := takeBackup(j.JournalPath, stored, spec)
 		outcome.backup, outcome.copied = backup, copied
 		if err != nil {
 			return outcome, err
 		}
+		// Violations that were already in the journal are not this upgrade's
+		// to fix; only ones its steps add make it roll back.
 		before, err := foreignKeyViolations(ctx, conn)
 		if err != nil {
 			return outcome, err
