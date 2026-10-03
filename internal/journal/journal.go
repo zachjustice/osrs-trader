@@ -743,7 +743,8 @@ type Journal struct {
 	db          *sql.DB
 	// prefTemplate is the Personal preferences template new Accounts copy
 	// (see WithPreferencesTemplate). Nothing changes it after Open.
-	prefTemplate preferences.Preferences
+	prefTemplate     preferences.Preferences
+	templateExplicit bool
 }
 
 // journalFileMode is the mode a journal.db this package CREATES is born
@@ -765,6 +766,16 @@ const journalFileMode fs.FileMode = 0o600
 // Account (see upgradeV14ToV15).
 func Open(journalPath string, opts ...Option) (*Journal, error) {
 	return openWith(journalPath, productionSchema(), opts...)
+}
+
+// A v14-to-v15 migration seeds durable Account preferences. Its template must
+// come from the operator or an explicitly chosen test template; a default
+// opener may read a current journal but must not decide existing rows' values.
+func requireUpgradeTemplate(stored, target int, explicit bool) error {
+	if stored > 0 && stored < 15 && target >= 15 && !explicit {
+		return errors.New("journal: upgrading to schema version 15 requires an explicit Personal preferences template (WithOperatorConfig or WithPreferencesTemplate)")
+	}
+	return nil
 }
 
 func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, error) {
@@ -800,6 +811,9 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 	if err != nil {
 		return nil, err
 	}
+	if err := requireUpgradeTemplate(stored, spec.version, o.templateExplicit); err != nil {
+		return nil, err
+	}
 	// An older journal is backed up, and the backup checked, before anything
 	// is allowed to change it. The backup is a safety net, not an exact
 	// snapshot: a write by another process between here and the upgrade
@@ -821,6 +835,9 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 		if stored, err = inspectStoredVersion(journalPath, spec); err != nil {
 			return nil, err
 		}
+		if err := requireUpgradeTemplate(stored, spec.version, o.templateExplicit); err != nil {
+			return nil, err
+		}
 	}
 
 	// modernc.org/sqlite accepts the bare filesystem path (optionally
@@ -838,7 +855,7 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 		return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
 	}
 
-	j := &Journal{JournalPath: journalPath, db: db, prefTemplate: o.prefTemplate}
+	j := &Journal{JournalPath: journalPath, db: db, prefTemplate: o.prefTemplate, templateExplicit: o.templateExplicit}
 	upgradedFrom, err := j.initializeWaitingOutContention(spec)
 	if err != nil {
 		db.Close()
@@ -974,6 +991,9 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 	case stored > spec.version:
 		return 0, &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
 	case stored < spec.version:
+		if err := requireUpgradeTemplate(stored, spec.version, j.templateExplicit); err != nil {
+			return 0, err
+		}
 		steps, ok := spec.stepsFrom(stored)
 		if !ok {
 			return 0, &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}

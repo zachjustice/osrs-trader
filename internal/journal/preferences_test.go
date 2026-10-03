@@ -181,21 +181,25 @@ func TestReadDoesNotCreateAMissingRow(t *testing.T) {
 
 func TestReadFailsLoudlyOnCorruptStoredData(t *testing.T) {
 	for name, set := range map[string]string{
-		"unknown display member":      `display_json = '{"theme":"dark","timezone":"UTC","extra":1}'`,
-		"missing display member":      `display_json = '{"theme":"dark"}'`,
-		"invalid stored theme":        `display_json = '{"theme":"neon","timezone":"UTC"}'`,
-		"unknown timezone":            `display_json = '{"theme":"dark","timezone":"Mars/Olympus"}'`,
-		"display not an object":       `display_json = '"dark"'`,
-		"unknown notification member": `notifications_json = '{"fills":true,"sound":false,"push":true}'`,
-		"missing notification member": `notifications_json = '{"fills":true}'`,
-		"non-boolean notification":    `notifications_json = '{"fills":"yes","sound":false}'`,
-		"null notifications":          `notifications_json = 'null'`,
-		"duplicate blacklist":         `blacklist_ids_json = '[1,1]'`,
-		"non-positive blacklist":      `blacklist_ids_json = '[0]'`,
-		"blacklist not an array":      `blacklist_ids_json = '{}'`,
-		"null blacklist":              `blacklist_ids_json = 'null'`,
-		"text horizon":                `default_horizon_minutes = 'sixty'`,
-		"blob display":                `display_json = CAST('{"theme":"dark","timezone":"UTC"}' AS BLOB)`,
+		"unknown display member":           `display_json = '{"theme":"dark","timezone":"UTC","extra":1}'`,
+		"missing display member":           `display_json = '{"theme":"dark"}'`,
+		"case variant display member":      `display_json = '{"Theme":"dark","timezone":"UTC"}'`,
+		"duplicate display member":         `display_json = '{"theme":"dark","theme":"light","timezone":"UTC"}'`,
+		"invalid stored theme":             `display_json = '{"theme":"neon","timezone":"UTC"}'`,
+		"unknown timezone":                 `display_json = '{"theme":"dark","timezone":"Mars/Olympus"}'`,
+		"display not an object":            `display_json = '"dark"'`,
+		"unknown notification member":      `notifications_json = '{"fills":true,"sound":false,"push":true}'`,
+		"missing notification member":      `notifications_json = '{"fills":true}'`,
+		"case variant notification member": `notifications_json = '{"Fills":true,"sound":false}'`,
+		"duplicate notification member":    `notifications_json = '{"fills":true,"fills":false,"sound":false}'`,
+		"non-boolean notification":         `notifications_json = '{"fills":"yes","sound":false}'`,
+		"null notifications":               `notifications_json = 'null'`,
+		"duplicate blacklist":              `blacklist_ids_json = '[1,1]'`,
+		"non-positive blacklist":           `blacklist_ids_json = '[0]'`,
+		"blacklist not an array":           `blacklist_ids_json = '{}'`,
+		"null blacklist":                   `blacklist_ids_json = 'null'`,
+		"text horizon":                     `default_horizon_minutes = 'sixty'`,
+		"blob display":                     `display_json = CAST('{"theme":"dark","timezone":"UTC"}' AS BLOB)`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			j := newTestJournal(t)
@@ -273,6 +277,37 @@ func TestUpgradeFromV14GivesEveryAccountOneDefaultRowAndIsIdempotent(t *testing.
 			t.Errorf("pass %d rows = %d, want 2", pass, n)
 		}
 		j.Close()
+	}
+}
+
+func TestOpenWithoutTemplateRefusesV14UpgradeUnchanged(t *testing.T) {
+	_, golden := readGolden(t, 14)
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(golden); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("PRAGMA user_version = 14"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if _, err := Open(path); err == nil || !strings.Contains(err.Error(), "requires an explicit Personal preferences template") {
+		t.Fatalf("Open without template = %v, want migration refusal", err)
+	}
+	if backups, err := filepath.Glob(path + ".v14-pre-v15-*"); err != nil || len(backups) != 0 {
+		t.Fatalf("backups after refusal = %v, %v", backups, err)
+	}
+	check, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer check.Close()
+	var version int
+	if err := check.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 14 {
+		t.Fatalf("version after refusal = %d, %v", version, err)
 	}
 }
 

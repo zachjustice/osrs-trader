@@ -558,7 +558,7 @@ func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
 		t.Fatal(err)
 	}
 
-	j, err := openWith(path, spec)
+	j, err := openWith(path, spec, WithPreferencesTemplate(template(999)))
 	if err != nil {
 		t.Fatalf("open the v%d journal: %v", from, err)
 	}
@@ -825,7 +825,7 @@ func TestUpgradeV13ToV14BackfillsAdoptedOffersAndEnforcesTheNewChecks(t *testing
 	seedV13Rows(t, db)
 	db.Close()
 
-	j, err := Open(path)
+	j, err := Open(path, WithPreferencesTemplate(template(999)))
 	if err != nil {
 		t.Fatalf("upgrade v13 journal: %v", err)
 	}

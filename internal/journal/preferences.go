@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
@@ -60,7 +61,8 @@ type Option func(*openOptions) error
 
 // openOptions is what Open's options set, before the schema is initialized.
 type openOptions struct {
-	prefTemplate preferences.Preferences
+	prefTemplate     preferences.Preferences
+	templateExplicit bool
 }
 
 // WithPreferencesTemplate sets the deployment template that Bootstrap and
@@ -76,6 +78,7 @@ func WithPreferencesTemplate(t preferences.Preferences) Option {
 			return fmt.Errorf("journal: Personal preferences template: %w", err)
 		}
 		o.prefTemplate = t.Clone()
+		o.templateExplicit = true
 		return nil
 	}
 }
@@ -92,6 +95,7 @@ func WithOperatorConfig(cfg *config.Config) Option {
 			return fmt.Errorf("journal: %w", err)
 		}
 		o.prefTemplate = t
+		o.templateExplicit = true
 		return nil
 	}
 }
@@ -191,7 +195,7 @@ func (r *UserPreferences) Get(ctx context.Context) (preferences.Stored, error) {
 		Theme    *string `json:"theme"`
 		Timezone *string `json:"timezone"`
 	}
-	if err := decodeStrict(displayJSON, &display); err != nil || display.Theme == nil || display.Timezone == nil {
+	if err := decodeExactObject(displayJSON, map[string]any{"theme": &display.Theme, "timezone": &display.Timezone}); err != nil || display.Theme == nil || display.Timezone == nil {
 		return preferences.Stored{}, &CorruptPreferencesError{Reason: "display_json"}
 	}
 	out.Display = preferences.Display{Theme: *display.Theme, Timezone: *display.Timezone}
@@ -199,7 +203,7 @@ func (r *UserPreferences) Get(ctx context.Context) (preferences.Stored, error) {
 		Fills *bool `json:"fills"`
 		Sound *bool `json:"sound"`
 	}
-	if err := decodeStrict(notifiedJSON, &notifications); err != nil || notifications.Fills == nil || notifications.Sound == nil {
+	if err := decodeExactObject(notifiedJSON, map[string]any{"fills": &notifications.Fills, "sound": &notifications.Sound}); err != nil || notifications.Fills == nil || notifications.Sound == nil {
 		return preferences.Stored{}, &CorruptPreferencesError{Reason: "notifications_json"}
 	}
 	out.Notifications = preferences.Notifications{Fills: *notifications.Fills, Sound: *notifications.Sound}
@@ -236,6 +240,44 @@ func decodeStrict(raw string, v any) error {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("trailing data")
+	}
+	return nil
+}
+
+// decodeExactObject checks member spelling and uniqueness before decoding each
+// value. encoding/json's struct decoder accepts case variants and repeated
+// keys, so DisallowUnknownFields alone cannot enforce the stored shape.
+func decodeExactObject(raw string, fields map[string]any) error {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	start, err := dec.Token()
+	if err != nil || start != json.Delim('{') {
+		return errors.New("expected object")
+	}
+	seen := make(map[string]bool, len(fields))
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		name, ok := token.(string)
+		if !ok || seen[name] {
+			return errors.New("duplicate or invalid member")
+		}
+		dest, ok := fields[name]
+		if !ok {
+			return errors.New("unknown member")
+		}
+		seen[name] = true
+		if err := dec.Decode(dest); err != nil {
+			return err
+		}
+	}
+	end, err := dec.Token()
+	if err != nil || end != json.Delim('}') || len(seen) != len(fields) {
+		return errors.New("incomplete object")
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return errors.New("trailing data")

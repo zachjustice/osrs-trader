@@ -151,9 +151,8 @@ func Template(cfg *config.Config) (Preferences, error) {
 }
 
 // FallbackTemplate is the template built from config.Default(). It is what a
-// journal uses when its opener names none, and what the schema upgrade gives
-// pre-existing Accounts (an upgrade runs inside Open, before any operator
-// configuration is in reach).
+// fresh journal uses when its opener names none. Upgrading pre-existing
+// Accounts to v15 requires an explicit template instead.
 func FallbackTemplate() Preferences {
 	d := config.Default()
 	p, err := Template(&d)

@@ -581,6 +581,36 @@ func TestGradeCurrentJournalOpensWithoutBackupOrNotice(t *testing.T) {
 	}
 }
 
+// The --user validation open must carry the resolved template: it is the
+// first journal opener when grade runs against an older operator journal.
+func TestGradeUpgradesV14WithConfiguredPreferences(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	members := false
+	minProfit := int64(7654)
+	w.WriteConfig(t, harness.Config{Members: &members, MinProfitPerSlot: &minProfit, BlacklistIDs: []int{4151}})
+	db := harness.OpenJournalDBAtVersion(t, w.JournalPath(), 14)
+	harness.SeedUsersRows(t, db, []harness.User{{
+		UserID: harness.DefaultOwnerID, Email: "owner@example.com", DisplayName: "Owner",
+		Status: "active", Role: "user", CreatedAtMs: 1, UpdatedAtMs: 1,
+	}})
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	res := w.RunRaw(t, "", float64(gradeNow), "grade", "--user", harness.DefaultOwnerID)
+	if res.ExitCode != 0 {
+		t.Fatalf("grade: exit=%d stdout=%s stderr=%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	got := harness.OpenJournalDBAsIs(t, w.JournalPath())
+	var profit int64
+	var blacklist string
+	if err := got.QueryRow(`SELECT min_profit_per_slot, blacklist_ids_json FROM user_preferences WHERE user_id = ?`, harness.DefaultOwnerID).Scan(&profit, &blacklist); err != nil {
+		t.Fatal(err)
+	}
+	if profit != minProfit || blacklist != `[4151]` {
+		t.Fatalf("migrated preferences: min_profit_per_slot=%d blacklist_ids=%s, want %d and [4151]", profit, blacklist, minProfit)
+	}
+}
+
 // TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice drives the real
 // binary against a v13 journal: it must write a checked backup beside it,
 // upgrade it through v14 to v15, say so on stderr only, keep (and backfill)

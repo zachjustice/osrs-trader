@@ -15,9 +15,8 @@ import (
 // frozen at version 15: do not edit them to follow later schema changes; add a
 // new step.
 //
-// The rows are copies of the template Open was given (WithOperatorConfig in
-// every command that has a configuration, preferences.FallbackTemplate
-// otherwise), stamped with the upgrade's own time.
+// The rows are copies of the explicit template Open was given, stamped with
+// the upgrade's own time. Open refuses this step without that template.
 func upgradeV14ToV15(ctx context.Context, conn *sql.Conn, env upgradeEnv) error {
 	if _, err := conn.ExecContext(ctx, `CREATE TABLE user_preferences (
     user_id                 TEXT NOT NULL PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,

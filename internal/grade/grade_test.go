@@ -352,7 +352,7 @@ func TestGradeAllAndCalibrationByStratum(t *testing.T) {
 	// See journalFixtureNote for what this fixture holds and how it was
 	// produced; run_ts in the expectations is each run's created_at_ms in
 	// seconds, never its opaque id.
-	owner := fixtureOwner(t, journalPath)
+	owner := fixtureOwner(t, journalPath, cfg)
 	graded, pending, err := GradeAll(cfg, owner, nil, float64(want.Now))
 	if err != nil {
 		t.Fatalf("GradeAll: %v", err)
@@ -665,9 +665,9 @@ func copyFixture(t *testing.T, src string) string {
 // converted under, rather than hard-coding its id in two places: the fixture
 // is regenerated from time to time, and a stale constant here would fail as
 // "no suggestions" rather than as "wrong owner".
-func fixtureOwner(t *testing.T, journalPath string) auth.UserID {
+func fixtureOwner(t *testing.T, journalPath string, cfg *config.Config) auth.UserID {
 	t.Helper()
-	j, err := journal.Open(journalPath)
+	j, err := journal.Open(journalPath, journal.WithOperatorConfig(cfg))
 	if err != nil {
 		t.Fatalf("open fixture journal: %v", err)
 	}
