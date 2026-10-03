@@ -1,0 +1,62 @@
+package web
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+// A request that failed because the journal is not available answers 503 with a
+// Retry-After; any other 500 stays a 500.
+func TestUnavailableJournalIsA503(t *testing.T) {
+	handler := journalUnavailableMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("unavailable") != "" {
+			markJournalUnavailable(r.Context())
+		}
+		writeError(w, http.StatusInternalServerError, "boom")
+	}))
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x?unavailable=1", nil))
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != unavailableRetryAfter {
+		t.Fatalf("marked 500 = %d, Retry-After %q; want 503 with %q", rec.Code, rec.Header().Get("Retry-After"), unavailableRetryAfter)
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+	if rec.Code != http.StatusInternalServerError || rec.Header().Get("Retry-After") != "" {
+		t.Fatalf("unmarked 500 = %d, Retry-After %q; want a plain 500", rec.Code, rec.Header().Get("Retry-After"))
+	}
+}
+
+// A request that finds the server closed is marked; one refused during a failed
+// open's cooldown is a failure, not a wait, and stays a 500.
+func TestOpenedJournalMarksOnlyTransientStates(t *testing.T) {
+	for name, tc := range map[string]struct {
+		prepare func(*Server)
+		want    int
+	}{
+		"closed": {func(s *Server) { s.Close() }, http.StatusServiceUnavailable},
+		"failed open": {func(s *Server) {
+			s.openJournal, _ = countingOpen(errors.New("input/output error"))
+		}, http.StatusInternalServerError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newOpenTestServer(t)
+			tc.prepare(s)
+			handler := journalUnavailableMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = s.rawJournalCtx(r.Context())
+				if _, err := s.rawJournalCtx(r.Context()); err == nil {
+					t.Error("the journal opened")
+				}
+				writeError(w, http.StatusInternalServerError, "x")
+			}))
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+			if rec.Code != tc.want {
+				t.Fatalf("status %d, want %d", rec.Code, tc.want)
+			}
+		})
+	}
+}

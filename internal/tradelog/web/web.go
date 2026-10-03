@@ -358,6 +358,11 @@ func NewServer(cfg Config) *Server {
 // one fails here -- loudly, per request -- rather than degrading into
 // serving whatever the journal happens to contain.
 func (s *Server) journalHandle(ctx context.Context) (*journal.UserJournal, error) {
+	if strings.TrimSpace(string(s.userID)) == "" {
+		// No configured owner (a production server): fail closed without opening,
+		// or waiting on an open, for a handle that could never be scoped.
+		return nil, journal.ErrNoOwner
+	}
 	s.journalMu.Lock()
 	scoped := s.scoped
 	s.journalMu.Unlock()
@@ -374,6 +379,7 @@ func (s *Server) journalHandle(ctx context.Context) (*journal.UserJournal, error
 		return s.scoped, nil
 	}
 	if s.journal != j {
+		markJournalUnavailable(ctx)
 		return nil, errServerClosed // closed between opening and scoping
 	}
 	u, err := j.ForUser(s.userID)
@@ -465,11 +471,12 @@ func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
 		}
 		if s.closed {
 			s.journalMu.Unlock()
+			markJournalUnavailable(ctx)
 			return nil, errServerClosed
 		}
 		if err := s.openFailure.blocked(time.Now()); err != nil {
 			s.journalMu.Unlock()
-			return nil, &openError{cause: err}
+			return nil, &openError{cause: err} // a failure, not a wait: stays a 500
 		}
 		inflight := s.opening
 		if inflight == nil {
@@ -495,6 +502,7 @@ func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
 			select {
 			case <-inflight:
 			default:
+				markJournalUnavailable(ctx)
 				return nil, errJournalOpening
 			}
 		}
@@ -613,7 +621,7 @@ const closeWaitForOpen = 5 * time.Second
 
 // Handler returns the Server's http.Handler, for use with httptest or a
 // real http.Server.
-func (s *Server) Handler() http.Handler { return s.mux }
+func (s *Server) Handler() http.Handler { return journalUnavailableMiddleware(s.mux) }
 
 // routes is the ONE centralized route registry issue #28 requires: every
 // pattern below is classified through register() (policy.go) with an
