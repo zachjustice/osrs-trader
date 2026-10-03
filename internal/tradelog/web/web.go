@@ -467,6 +467,7 @@ func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
 		if s.journal != nil {
 			j := s.journal
 			s.journalMu.Unlock()
+			clearJournalUnavailable(ctx) // an earlier wait of this request is over
 			return j, nil
 		}
 		if s.closed {

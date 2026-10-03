@@ -19,7 +19,9 @@ import (
 // any other failure costs only the attempt and climbs to one minute; a streak keeps the highest
 // ceiling any of its failures asked for. The streak
 // is forgotten streakDecay after the last failure, so an old one does not
-// lengthen a new one's cooldown, and a successful open clears it.
+// lengthen a new one's cooldown, and a successful open clears it. A failure to take
+// the upgrade lock (journal.ErrUpgradeLocked) is outside the streak: it costs
+// nothing to repeat, so it is remembered for the base cooldown and no longer.
 type openBackoff struct {
 	err      error         // the remembered failure
 	until    time.Time     // err is returned until then
@@ -45,6 +47,13 @@ func (b *openBackoff) blocked(now time.Time) error {
 
 // record remembers a failed open.
 func (b *openBackoff) record(err error, now time.Time) {
+	if errors.Is(err, journal.ErrUpgradeLocked) {
+		// Another process holds the upgrade lock: nothing was read or copied, so
+		// retrying costs nothing and the wait is as long as that process takes.
+		// Remember it for the base cooldown only, outside the streak.
+		b.err, b.until = err, now.Add(openBaseCooldown)
+		return
+	}
 	if now.Sub(b.lastAt) > streakDecay {
 		b.failures, b.limit = 0, 0
 	}

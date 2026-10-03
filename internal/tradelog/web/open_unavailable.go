@@ -21,6 +21,14 @@ type unavailableKey struct{}
 // journalUnavailable is the per-request mark.
 type journalUnavailable struct{ retryAfterSeconds atomic.Int64 } // 0 until marked
 
+// clearJournalUnavailable withdraws the mark: the journal became available
+// after all, so a later 500 on the request has some other cause.
+func clearJournalUnavailable(ctx context.Context) {
+	if m, ok := ctx.Value(unavailableKey{}).(*journalUnavailable); ok {
+		m.retryAfterSeconds.Store(0)
+	}
+}
+
 // markJournalUnavailable records that this request failed because the journal
 // is not available yet. It is a no-op for a context the middleware did not
 // prepare (a unit test calling a method directly).

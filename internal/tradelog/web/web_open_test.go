@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"path/filepath"
@@ -150,6 +151,20 @@ func TestBackoffStreakRules(t *testing.T) {
 		advance(&b, plain, at)
 		if got := b.until.Sub(b.lastAt); got != openMaxCooldown {
 			t.Fatalf("a plain failure inside an upgrade streak got %v, want %v", got, openMaxCooldown)
+		}
+	})
+
+	t.Run("a lock timeout is remembered briefly and stays outside the streak", func(t *testing.T) {
+		var b openBackoff
+		at := now
+		for range 6 {
+			at = advance(&b, fmt.Errorf("another process is upgrading: %w", journal.ErrUpgradeLocked), at)
+		}
+		if b.failures != 0 {
+			t.Fatalf("lock timeouts counted %d failures, want 0", b.failures)
+		}
+		if got := b.until.Sub(at.Add(-openBaseCooldown)); got != openBaseCooldown {
+			t.Fatalf("cooldown %v, want the base", got)
 		}
 	})
 

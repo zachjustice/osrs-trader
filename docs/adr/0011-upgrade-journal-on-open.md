@@ -105,7 +105,9 @@ that holds for one operator and one journal.
   noticed within seconds, and a failure that persists is retried every few
   minutes); one streak counts
   consecutive failures of either kind, and what differs is the ceiling: a failed
-  upgrade or a panic climbs to 5 minutes, any other failure to one minute, and a streak keeps the highest ceiling any of its failures asked for. The
+  upgrade or a panic climbs to 5 minutes, any other failure to one minute, and a streak keeps the highest ceiling any of its failures asked for. A lock timeout
+  (another process is upgrading) is outside the streak: it costs nothing to repeat, so it
+  is remembered for 5 seconds and no longer. The
   streak is forgotten 15 minutes after the last failure. Requests waiting on
   another request's open also stop waiting when their own context ends. Each retry of a failing upgrade still costs a full copy and integrity
   check of the journal before it is found redundant; only the disk footprint is
