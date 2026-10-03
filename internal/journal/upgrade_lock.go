@@ -18,6 +18,10 @@ var ErrUpgradeLocked = errors.New("journal: upgrade lock is held by another proc
 // says it is waiting.
 const lockWaitNoticeAfter = time.Second
 
+// enolckRetryFor is how long a run of ENOLCK answers is retried before locking is
+// taken to be unavailable on this filesystem.
+const enolckRetryFor = time.Second
+
 // errLockingUnavailable is what tryLockFile reports when file locking cannot be
 // had here at all (as opposed to being held by someone else).
 var errLockingUnavailable = errors.New("journal: file locking is not available")
@@ -25,7 +29,7 @@ var errLockingUnavailable = errors.New("journal: file locking is not available")
 // errNoLockSpace is ENOLCK: no lock could be had for want of lock resources. It
 // is either a permanent answer of the filesystem (NFS without a lock daemon) or
 // a transient one (a full kernel table); lockUpgrade retries it for
-// lockWaitNoticeAfter and only then treats locking as unavailable.
+// enolckRetryFor and only then treats locking as unavailable.
 var errNoLockSpace = errors.New("journal: no lock resources")
 
 // lockUpgrade takes an exclusive advisory lock that serializes the openers of
@@ -75,7 +79,7 @@ func lockUpgrade(journalPath string, wait time.Duration) (unlock func(), held bo
 			if remaining := time.Until(deadline); remaining <= 0 {
 				f.Close()
 				return nil, false, "", fmt.Errorf("journal: no lock resources to lock %s for upgrade; try again shortly: %w", journalPath, ErrUpgradeLocked)
-			} else if time.Since(noSpaceSince) < lockWaitNoticeAfter {
+			} else if time.Since(noSpaceSince) < enolckRetryFor {
 				time.Sleep(min(delay, remaining))
 				delay = min(delay*2, 250*time.Millisecond)
 				continue

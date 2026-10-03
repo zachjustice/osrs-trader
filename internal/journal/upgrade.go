@@ -267,7 +267,7 @@ func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, c
 		}
 		path = dedupeBackup(journalPath, stored, spec.version, path)
 		return path, true, fmt.Errorf("journal: the backup of %s reports schema version %d but the journal is at %d, journal not upgraded",
-			journalPath, version, stored)
+			journalPath, version, current)
 	}
 	return dedupeBackup(journalPath, stored, spec.version, path), true, nil
 }

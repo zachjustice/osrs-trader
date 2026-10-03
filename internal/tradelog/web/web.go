@@ -349,9 +349,9 @@ func NewServer(cfg Config) *Server {
 }
 
 // journalHandle returns the server's one retained journal pool, scoped to
-// the Account this server serves, opening it on first use. A failed open is
-// not cached, so a temporary startup failure can recover on a later request
-// without creating parallel pools.
+// the Account this server serves, opening it on first use (see rawJournal). A
+// failed open is remembered for a cooldown (openBackoff), then tried again, so a
+// temporary startup failure recovers without creating parallel pools.
 //
 // It returns the SCOPED repository, not the pool, so no handler in this
 // package can reach a personal row without an owner. A server built without
@@ -471,7 +471,8 @@ func (s *Server) rawJournal(ctx context.Context) (*journal.Journal, error) {
 		if err := s.openFailure.blocked(time.Now()); err != nil {
 			retryIn := time.Until(s.openFailure.until)
 			s.journalMu.Unlock()
-			if errors.Is(err, journal.ErrUpgradeLocked) || journal.IsBusy(err) {
+			var upgradeErr *journal.UpgradeError
+			if errors.Is(err, journal.ErrUpgradeLocked) || (journal.IsBusy(err) && !errors.As(err, &upgradeErr)) {
 				markJournalUnavailable(ctx, retryIn) // another process holds the journal: retryable
 			}
 			return nil, &openError{cause: err}
