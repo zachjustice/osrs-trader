@@ -103,23 +103,40 @@ func TestBackoffStreakRules(t *testing.T) {
 		if b.failures != 3 || b.until.Sub(now) != 20*time.Second {
 			t.Fatalf("after 3 failed upgrades: streak %d, cooldown %v; want 3 and 20s", b.failures, b.until.Sub(now))
 		}
-		b.record(plain, now)
-		if b.failures != 3 || b.plainFailures != 1 || b.until.Sub(now) != openBaseCooldown {
+		// The next attempt happens once that cooldown has run out.
+		t1 := now.Add(20 * time.Second)
+		b.record(plain, t1)
+		if b.failures != 3 || b.plainFailures != 1 || b.until.Sub(t1) != openBaseCooldown {
 			t.Fatalf("after a plain failure: upgrade streak %d, plain streak %d, cooldown %v; want 3, 1 and the %v base",
-				b.failures, b.plainFailures, b.until.Sub(now), openBaseCooldown)
+				b.failures, b.plainFailures, b.until.Sub(t1), openBaseCooldown)
 		}
-		b.record(upgradeFailure(), now)
-		if b.failures != 4 || b.until.Sub(now) != 40*time.Second {
-			t.Fatalf("next failed upgrade: streak %d, cooldown %v; want 4 and 40s", b.failures, b.until.Sub(now))
+		t2 := t1.Add(openBaseCooldown)
+		b.record(upgradeFailure(), t2)
+		if b.failures != 4 || b.until.Sub(t2) != 40*time.Second {
+			t.Fatalf("next failed upgrade: streak %d, cooldown %v; want 4 and 40s", b.failures, b.until.Sub(t2))
+		}
+	})
+
+	t.Run("a deadline already set is never shortened", func(t *testing.T) {
+		var b openBackoff
+		for range 7 {
+			b.record(upgradeFailure(), now) // a 5-minute cooldown
+		}
+		long := b.until
+		b.record(plain, now) // recorded out of order, inside the cooldown
+		if !b.until.Equal(long) {
+			t.Fatalf("a plain failure moved the deadline from %v to %v", long, b.until)
 		}
 	})
 
 	t.Run("a persistent plain failure backs off to a minute", func(t *testing.T) {
 		var b openBackoff
 		var last time.Duration
+		at := now
 		for range 10 {
-			b.record(plain, now)
-			last = b.until.Sub(now)
+			b.record(plain, at)
+			last = b.until.Sub(at)
+			at = b.until // the next attempt, once the cooldown runs out
 		}
 		if last != plainMaxCooldown {
 			t.Fatalf("after 10 plain failures the cooldown is %v, want the %v cap", last, plainMaxCooldown)
@@ -155,11 +172,14 @@ func TestBackoffStreakRules(t *testing.T) {
 
 	t.Run("cap", func(t *testing.T) {
 		var b openBackoff
+		at := now
 		for range 20 {
-			b.record(upgradeFailure(), now)
+			b.record(upgradeFailure(), at)
+			at = b.until
 		}
-		if b.until.Sub(now) != openMaxCooldown {
-			t.Fatalf("cooldown %v, want the %v cap", b.until.Sub(now), openMaxCooldown)
+		b.record(upgradeFailure(), at)
+		if b.until.Sub(at) != openMaxCooldown {
+			t.Fatalf("cooldown %v, want the %v cap", b.until.Sub(at), openMaxCooldown)
 		}
 	})
 

@@ -729,14 +729,10 @@ type UpgradeError struct {
 }
 
 func (e *UpgradeError) Error() string {
-	msg := "upgrade failed"
-	if e.Err != nil {
-		msg = e.Err.Error()
-	}
 	if e.BackupPath == "" {
-		return msg
+		return e.Err.Error()
 	}
-	return fmt.Sprintf("%s (backup of %s written before this attempt: %s)", msg, e.JournalPath, e.BackupPath)
+	return fmt.Sprintf("%s (backup of %s written before this attempt: %s)", e.Err.Error(), e.JournalPath, e.BackupPath)
 }
 
 func (e *UpgradeError) Unwrap() error { return e.Err }
@@ -888,21 +884,48 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 			fmt.Errorf("journal: %s is at schema version %d after opening, want %d", journalPath, got, spec.version))
 	}
 	// Foreign keys are what separates two Accounts' rows, and the DSN is the
-	// only thing that turns them on for every connection the pool opens: read
-	// one back, so a driver that stopped honoring it fails Open instead of
-	// silently dropping enforcement.
-	var fkOn int
-	if err := db.QueryRow("PRAGMA foreign_keys").Scan(&fkOn); err != nil {
+	// only thing that turns them on for every connection the pool opens. Hold
+	// several connections at once -- the pool has to open a new physical
+	// connection for each -- and read the pragma on every one, so a driver that
+	// stopped honoring the DSN fails Open instead of silently dropping
+	// enforcement.
+	if err := requireForeignKeys(db, foreignKeyProbeConns); err != nil {
 		db.Close()
-		return nil, afterUpgrade(upgradedFrom, spec.version, backupPath, fmt.Errorf("journal: read foreign_keys on %s: %w", journalPath, err))
-	}
-	if fkOn != 1 {
-		db.Close()
-		return nil, afterUpgrade(upgradedFrom, spec.version, backupPath,
-			fmt.Errorf("journal: foreign keys are not enforced on %s; refusing to open it", journalPath))
+		return nil, afterUpgrade(upgradedFrom, spec.version, backupPath, fmt.Errorf("journal: %s: %w", journalPath, err))
 	}
 	j := &Journal{JournalPath: journalPath, db: db}
 	return j, nil
+}
+
+// foreignKeyProbeConns is how many simultaneous connections Open checks for
+// foreign-key enforcement.
+const foreignKeyProbeConns = 3
+
+// requireForeignKeys holds n connections of db open together and requires
+// PRAGMA foreign_keys to be on for each.
+func requireForeignKeys(db *sql.DB, n int) error {
+	ctx := context.Background()
+	conns := make([]*sql.Conn, 0, n)
+	defer func() {
+		for _, c := range conns {
+			c.Close()
+		}
+	}()
+	for i := 1; i <= n; i++ {
+		c, err := db.Conn(ctx)
+		if err != nil {
+			return fmt.Errorf("open connection %d to check foreign keys: %w", i, err)
+		}
+		conns = append(conns, c)
+		var on int
+		if err := c.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&on); err != nil {
+			return fmt.Errorf("read foreign_keys on connection %d: %w", i, err)
+		}
+		if on != 1 {
+			return fmt.Errorf("foreign keys are not enforced on connection %d; refusing to open the journal", i)
+		}
+	}
+	return nil
 }
 
 // afterUpgrade adds to a failure that happened after an upgrade had already
