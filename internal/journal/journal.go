@@ -895,8 +895,9 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 // An older journal is first backed up, and the backup checked, before anything is
 // allowed to change it. Openers of it are serialized by the upgrade lock for the
 // length of that backup and the upgrade, so exactly one backs it up and the rest
-// -- after waiting a few seconds at most, then failing rather than holding a
-// caller for the length of someone else's backup -- find it upgraded. The backup
+// -- after waiting up to Options.UpgradeLockWait (30 seconds by default), then
+// failing rather than holding a caller indefinitely behind someone else's
+// backup -- find it upgraded. The backup
 // is taken outside any SQLite lock (see takeBackup).
 //
 // The schema work itself runs on its own pool, opened WITHOUT foreign_keys (and

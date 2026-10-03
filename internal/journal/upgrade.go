@@ -37,17 +37,18 @@ import (
 // table.
 //
 // A step runs on the schema connection inside the immediate transaction that
-// Open already holds: it must not begin, commit or roll back, and it must not
-// set user_version -- Open stamps the target version after the last step.
-// Any error rolls the whole upgrade back.
+// initialize (journal.go) holds, on the private pool upgradeJournal opens for it:
+// it must not begin, commit or roll back, and it must not set user_version --
+// initialize stamps the target version after the last step. Any error rolls the
+// whole upgrade back.
 //
-// Foreign keys are OFF on that connection: initialization runs on its own pool
-// opened without foreign_keys (see upgradeJournal), which is what makes SQLite's
+// Foreign keys are OFF on that connection: that pool is opened without
+// foreign_keys and initialize verifies it, which is what makes SQLite's
 // documented table-rebuild procedure safe. With them ON, DROP TABLE on a parent
 // runs an implicit DELETE whose ON DELETE CASCADE wipes the children, and PRAGMA
-// defer_foreign_keys defers only the check, not those actions. Open runs PRAGMA
-// foreign_key_check after the last step and rolls back if a step added a
-// violation.
+// defer_foreign_keys defers only the check, not those actions. initialize runs
+// PRAGMA foreign_key_check after the last step and rolls back if a step added a
+// violation. Callers' pools, by contrast, have foreign keys ON.
 type upgradeStep struct {
 	from int
 	run  func(ctx context.Context, conn *sql.Conn) error
@@ -331,10 +332,12 @@ func sameBytes(a, b string) bool {
 }
 
 // removeStalePartials deletes *.partial files left by earlier attempts, at any
-// version pair, that died mid-copy. The caller holds the upgrade lock, so no live
-// process is writing one, and a partial file is by definition not a backup -- the
-// only files this package ever deletes besides the redundant copy it has just
-// verified a twin of.
+// version pair, that died mid-copy. Only a lock-holding opener of this version
+// ever writes a .partial name (older binaries wrote their backups under their
+// final names), and the caller holds the upgrade lock, so no live process is
+// writing one. A partial file is by definition not a backup -- the only files
+// this package ever deletes besides the redundant copy it has just verified a
+// twin of.
 func removeStalePartials(journalPath string) {
 	dir, name := filepath.Split(journalPath)
 	if dir == "" {
