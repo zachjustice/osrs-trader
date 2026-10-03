@@ -784,3 +784,32 @@ func TestUpgradeThatSwapsOneOrphanForAnotherRollsBack(t *testing.T) {
 		t.Fatalf("Open = %v, want a foreign key violation", err)
 	}
 }
+
+// WITHOUT ROWID tables report no rowid from foreign_key_check, so a violation
+// added next to a pre-existing one there must still be seen.
+func TestUpgradeThatAddsAnOrphanInAWithoutRowidTableRollsBack(t *testing.T) {
+	captureNotice(t)
+	path := currentJournalWithRow(t)
+	insert := func(db *sql.DB, uuid string) {
+		t.Helper()
+		if _, err := db.Exec(`INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind, received_at_ms)
+			VALUES (?, ?, ?, 0, 1, 1, 'BUYING', 'posted', 1)`, aliceID, "ev-"+uuid, uuid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insert(raw, "missing-1") // pre-existing orphan: its Offer parent does not exist
+	raw.Close()
+
+	_, err = openWith(path, specAhead(func(ctx context.Context, conn *sql.Conn) error {
+		_, err := conn.ExecContext(ctx, `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, state, kind, received_at_ms)
+			VALUES (?, 'ev-missing-2', 'missing-2', 0, 1, 1, 'BUYING', 'posted', 1)`, aliceID)
+		return err
+	}))
+	if err == nil || !strings.Contains(err.Error(), "foreign key violation") {
+		t.Fatalf("Open = %v, want a foreign key violation", err)
+	}
+}
