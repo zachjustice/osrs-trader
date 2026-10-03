@@ -239,16 +239,23 @@ type parentTarget struct {
 	Origin      string
 	Pairing     string
 	DuplicateOf *string
+	// FirstProgress is an adopted Offer's establishing progress (nil for any
+	// other origin); only State and QtyFilled are set.
+	FirstProgress *OfferRecord
 }
 
 func (s *Offers) loadParentTarget(ctx context.Context, conn *sql.Conn, uuid string) (parentTarget, bool, error) {
 	var t parentTarget
 	var isBuy int
+	var firstState *string
+	var firstQty *int64
 	err := conn.QueryRowContext(ctx, `SELECT uuid, item_id, item_name, is_buy, price, qty_filled,
-			qty_total, slot, state, completed_at_ms, posted_at_ms, spent, origin, pairing, duplicate_of
+			qty_total, slot, state, completed_at_ms, posted_at_ms, spent, origin, pairing, duplicate_of,
+			first_state, first_qty_filled
 		FROM ge_offers WHERE user_id = ? AND uuid = ?`, s.owner, uuid,
 	).Scan(&t.UUID, &t.ItemID, &t.ItemName, &isBuy, &t.Price, &t.QtyFilled, &t.QtyTotal,
-		&t.Slot, &t.State, &t.CompletedAtMs, &t.PostedAtMs, &t.Spent, &t.Origin, &t.Pairing, &t.DuplicateOf)
+		&t.Slot, &t.State, &t.CompletedAtMs, &t.PostedAtMs, &t.Spent, &t.Origin, &t.Pairing, &t.DuplicateOf,
+		&firstState, &firstQty)
 	if errors.Is(err, sql.ErrNoRows) {
 		return parentTarget{}, false, nil
 	}
@@ -256,17 +263,28 @@ func (s *Offers) loadParentTarget(ctx context.Context, conn *sql.Conn, uuid stri
 		return parentTarget{}, false, fmt.Errorf("offers: load parent target uuid=%s: %w", uuid, err)
 	}
 	t.IsBuy = isBuy == 1
+	if firstState != nil && firstQty != nil {
+		t.FirstProgress = &OfferRecord{State: *firstState, QtyFilled: *firstQty}
+	}
 	return t, true, nil
 }
 
 func (s *Offers) insertParent(ctx context.Context, conn *sql.Conn, deviceID string, in ParentRecord, nowMs int64) error {
+	// An adopted Offer records its establishing Parent's progress, which no
+	// later merge rewrites (see firstObservedProgress).
+	var firstState *string
+	var firstQty *int64
+	if in.Origin == "adopted" {
+		firstState, firstQty = &in.State, &in.QtyFilled
+	}
 	if _, err := conn.ExecContext(ctx, `INSERT INTO ge_offers
 		(user_id, uuid, device_id, item_id, item_name, is_buy, price, qty_filled, qty_total,
-		 slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent, origin, departed, pairing)
-		VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'none')`,
+		 slot, state, completed_at_ms, posted_at_ms, imported_at_ms, spent, origin, departed, pairing,
+		 first_state, first_qty_filled)
+		VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'none', ?, ?)`,
 		s.owner, in.UUID, deviceID, in.ItemID, in.ItemName, boolToInt(in.IsBuy), in.Price,
 		in.QtyFilled, in.QtyTotal, in.Slot, in.State, in.CompletedAtMs, in.PostedAtMs, nowMs,
-		in.Spent, in.Origin); err != nil {
+		in.Spent, in.Origin, firstState, firstQty); err != nil {
 		return fmt.Errorf("offers: insert parent uuid=%s: %w", in.UUID, err)
 	}
 	return nil

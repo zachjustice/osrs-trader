@@ -44,10 +44,10 @@ type deliveryBatch struct {
 // the adoption is offer_pairing.go's first known limit, pinned separately by
 // TestPairingKnownLimitPosterEvidenceAfterAdoption. For the same reason no
 // ambiguous candidate set is built here; see
-// TestPairingKnownLimitLateCandidateAfterAdoption. Likewise every adoption
-// is established with a progress Observation in its own batch, at or
-// behind its Parent: a Parent with no such Observation is the other known
-// limit (issue #133).
+// TestPairingKnownLimitLateCandidateAfterAdoption. DF0 and DF1 exercise a
+// Parent-only adoption: DF0 establishes the adopted Offer at zero progress,
+// and DF1 advances that Parent to 50 without any Observation. Its pairing
+// still uses the progress first established by DF0.
 //
 // Last, B finds a law rune buy in slot 7 at 20 and uploads it as "de" only
 // once it has reached 60, with both Observations in that batch, while A
@@ -75,6 +75,7 @@ func physicalHistory() []deliveryBatch {
 	sell := func(p *ParentRecord) { p.IsBuy, p.Price, p.QtyTotal = false, 160, 200 }
 	cosmic := func(p *ParentRecord) { p.ItemID, p.ItemName = 564, "Cosmic rune" }
 	law := func(p *ParentRecord) { p.ItemID, p.ItemName = 563, "Law rune" }
+	nature := func(p *ParentRecord) { p.ItemID, p.ItemName = 561, "Nature rune" }
 	withSpent := func(o ObservationRecord, gp int64) ObservationRecord { o.Spent = i64(gp); return o }
 
 	a2 := deliveryBatch{"A2", "a",
@@ -148,6 +149,9 @@ func physicalHistory() []deliveryBatch {
 				withSpent(obsRecord("b-de-0", "de", 0, 3600, 20, "BUYING", "snapshot"), 2900),
 				withSpent(obsRecord("b-de-1", "de", 1, 3700, 60, "BUYING", "fill_change"), 8700),
 			}},
+		{"DF0", "b", []ParentRecord{buy("df", "adopted", "BUYING", 0, 4, nature)}, nil},
+		{"DF1", "b", []ParentRecord{buy("df", "adopted", "BUYING", 50, 4, nature)}, nil},
+		{"A7", "a", []ParentRecord{buy("pf", "posted", "BUYING", 30, 4, nature, posted(3800))}, nil},
 		{"B6", "b",
 			[]ParentRecord{buy("ob", "posted", "BUYING", 20, 5, posted(3200), spent(2900))},
 			[]ObservationRecord{
@@ -158,7 +162,7 @@ func physicalHistory() []deliveryBatch {
 }
 
 // physicalOrder names the order each UUID records: pa and db are one.
-var physicalOrder = map[string]string{"cr": "cr", "pa": "X", "db": "X", "sb": "sb", "ob": "ob", "pc": "pc", "dc": "dc", "pe": "pe", "de": "de"}
+var physicalOrder = map[string]string{"cr": "cr", "pa": "X", "db": "X", "sb": "sb", "ob": "ob", "pc": "pc", "dc": "dc", "pe": "pe", "de": "de", "df": "df", "pf": "pf"}
 
 // orderOutcome is everything a delivery order must not change.
 type orderOutcome struct {
@@ -256,17 +260,17 @@ func TestOfferEvidenceIsOrderIndependentAcrossDevices(t *testing.T) {
 	for i := range natural {
 		natural[i], reversed[len(batches)-1-i] = i, i
 	}
-	orders := [][]int{natural, reversed}
+	orders := [][]int{keepAdoptionOrder(batches, natural), keepAdoptionOrder(batches, reversed)}
 	samples := 500
 	if testing.Short() {
 		samples = 20
 	}
 	rng := rand.New(rand.NewSource(123))
 	for range samples {
-		orders = append(orders, rng.Perm(len(batches)))
+		orders = append(orders, keepAdoptionOrder(batches, rng.Perm(len(batches))))
 	}
 
-	want := deliverInOrder(t, batches, natural)
+	want := deliverInOrder(t, batches, orders[0])
 
 	// Pin the natural order's result itself, so agreement is agreement on
 	// the right answer.
@@ -286,12 +290,12 @@ func TestOfferEvidenceIsOrderIndependentAcrossDevices(t *testing.T) {
 			t.Fatalf("%s = %+v (counted %v), want its own counted order", uuid, o, ok)
 		}
 	}
-	for _, uuid := range []string{"pe", "de"} {
+	for _, uuid := range []string{"pe", "de", "df", "pf"} {
 		if o, ok := want.Offers[uuid]; !ok || o.State != "BUYING" {
 			t.Fatalf("%s = %+v (counted %v), want its own counted order", uuid, o, ok)
 		}
 	}
-	if !reflect.DeepEqual(want.Occupancy, [][]string{{}, {}, {}, {}, {}, {"ob"}, {"dc"}, {"de", "pe"}}) {
+	if !reflect.DeepEqual(want.Occupancy, [][]string{{}, {}, {}, {}, {"df", "pf"}, {"ob"}, {"dc"}, {"de", "pe"}}) {
 		t.Fatalf("occupancy = %v, want the open buys and the uncollected adoption", want.Occupancy)
 	}
 	// The cancelled sell of 150 consumes cr's 100 and 50 of the pair's 100,
@@ -312,6 +316,26 @@ func TestOfferEvidenceIsOrderIndependentAcrossDevices(t *testing.T) {
 			t.Fatalf("order %v diverged:\n got %s\nwant %s", order, describe(got), describe(want))
 		}
 	}
+}
+
+// keepAdoptionOrder returns order with batch DF0 (the Parent establishing
+// adopted Offer df) delivered before DF1 (its later advance), swapping their
+// positions when they are not.
+func keepAdoptionOrder(batches []deliveryBatch, order []int) []int {
+	out := append([]int(nil), order...)
+	at0, at1 := -1, -1
+	for pos, idx := range out {
+		switch batches[idx].name {
+		case "DF0":
+			at0 = pos
+		case "DF1":
+			at1 = pos
+		}
+	}
+	if at0 > at1 {
+		out[at0], out[at1] = out[at1], out[at0]
+	}
+	return out
 }
 
 func describe(o orderOutcome) string {
