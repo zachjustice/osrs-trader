@@ -5,6 +5,7 @@ package journal
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // lockUpgrade refuses where there is no flock: the backup-then-upgrade of an
@@ -12,7 +13,7 @@ import (
 // this package cannot promise that across processes. Refusing is the safe
 // default -- it is what every older journal got before upgrades existed -- so an
 // operator upgrades on Linux or macOS.
-func lockUpgrade(journalPath string) (func(), error) {
+func lockUpgrade(journalPath string, _ time.Duration) (func(), error) {
 	return nil, fmt.Errorf("journal: upgrading %s needs file locking, which this platform does not provide: %w",
 		journalPath, errors.ErrUnsupported)
 }

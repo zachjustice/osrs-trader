@@ -18,7 +18,7 @@ import (
 // first time an older journal is opened and left in place afterwards (an empty
 // file; deleting it would race another opener's lock). The kernel releases it
 // when the holder exits, however it exits, so there is no stale lock to detect.
-// A waiter polls for at most upgradeLockWait and then fails, so a caller that
+// A waiter polls for at most wait and then fails, so a caller that
 // holds a lock of its own meanwhile (flip web's journal lock, say) is held for a
 // bounded time, never indefinitely behind someone else's backup.
 //
@@ -27,12 +27,12 @@ import (
 // upgraded. It does not stop a writer on the old binary, and does not need to:
 // the backup is taken outside any SQLite lock, so writers are never blocked by
 // it.
-func lockUpgrade(journalPath string) (func(), error) {
+func lockUpgrade(journalPath string, wait time.Duration) (func(), error) {
 	f, err := os.OpenFile(journalPath+upgradeLockSuffix, os.O_RDWR|os.O_CREATE, journalFileMode)
 	if err != nil {
 		return nil, fmt.Errorf("journal: open the upgrade lock for %s: %w", journalPath, err)
 	}
-	deadline := time.Now().Add(upgradeLockWait)
+	deadline := time.Now().Add(wait)
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {

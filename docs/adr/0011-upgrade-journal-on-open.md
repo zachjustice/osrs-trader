@@ -42,10 +42,13 @@ that holds for one operator and one journal.
   backup; stdout is unchanged. Because openers of one old journal take turns,
   exactly one backs it up and the rest find it upgraded -- nothing has to reason
   about two openers touching the same backup files. A waiter polls for the lock
-  for up to 30 seconds -- long enough that the usual outcome is finding the
-  journal upgraded and carrying on -- and then fails with "another process is
-  upgrading", so a caller holding a lock of its own meanwhile (`flip web`'s
-  journal lock) is held for a bounded time. A write by another process between
+  for up to 30 seconds by default -- long enough that the usual outcome is finding
+  the journal upgraded and carrying on, which is the right trade for a one-shot
+  command -- and then fails with "another process is upgrading". A long-lived
+  caller that holds a lock of its own while it opens asks for less
+  (`journal.Options.UpgradeLockWait`): `flip web` waits 2 seconds, so a lazy open
+  never stalls its requests for the length of someone else's backup, and its open
+  backoff spaces out the retries. A write by another process between
   the copy and the upgrade transaction may be missing from the backup; that is
   accepted, because the backup is a safety net, not an exact snapshot. Where
   there is no `flock` the upgrade of an older journal is refused, as every older

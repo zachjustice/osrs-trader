@@ -78,6 +78,9 @@ type schemaSpec struct {
 	version int
 	create  func(ctx context.Context, conn *sql.Conn) error
 	steps   []upgradeStep
+	// lockWait bounds how long an opener of an older journal waits for the
+	// upgrade lock.
+	lockWait time.Duration
 	// checkBackup reopens a finished copy and returns the user_version it
 	// carries. When that is wantVersion it must also require an intact
 	// database; a copy at any other version is about to be discarded, so it is
@@ -91,6 +94,7 @@ func productionSchema() schemaSpec {
 		create:      createCurrentSchema,
 		steps:       upgradeSteps,
 		checkBackup: checkBackup,
+		lockWait:    defaultUpgradeLockWait,
 	}
 }
 
@@ -117,11 +121,12 @@ func (s schemaSpec) stepsFrom(stored int) ([]upgradeStep, bool) {
 // upgradeLockSuffix names the sibling file lockUpgrade locks.
 const upgradeLockSuffix = ".upgrade-lock"
 
-// upgradeLockWait is how long an opener waits for another's backup and upgrade
-// before giving up. It is generous because the honest outcome of waiting is that
-// the opener finds the journal upgraded and proceeds, but bounded because a
-// caller may be holding a lock of its own while it waits.
-var upgradeLockWait = 30 * time.Second
+// defaultUpgradeLockWait is how long an opener waits, by default, for another's
+// backup and upgrade before giving up. It is generous because the honest outcome
+// of waiting is that the opener finds the journal upgraded and proceeds -- the
+// right trade for a one-shot command -- while a long-lived server that holds a
+// lock of its own while it opens asks for less (Options.UpgradeLockWait).
+const defaultUpgradeLockWait = 30 * time.Second
 
 // upgradeOutcome is what upgrading did, kept even when it failed so
 // the caller can say where the backup is.
@@ -193,9 +198,7 @@ func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, c
 		// that looks like one. The attempt read the journal, though, so
 		// repeating it repeats that cost.
 		_ = os.Remove(path)
-		// A lock that outlasted the wait before anything was read cost
-		// nothing; any other failure read the journal.
-		return "", !busyError(err), fmt.Errorf("journal: back up %s to %s: %w", journalPath, path, err)
+		return "", true, fmt.Errorf("journal: back up %s to %s: %w", journalPath, path, err)
 	}
 
 	version, err := spec.checkBackup(path, stored)

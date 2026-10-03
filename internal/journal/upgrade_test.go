@@ -36,6 +36,7 @@ func specAhead(step func(ctx context.Context, conn *sql.Conn) error) schemaSpec 
 		},
 		steps:       []upgradeStep{{from: SchemaVersion, run: step}},
 		checkBackup: checkBackup,
+		lockWait:    defaultUpgradeLockWait,
 	}
 }
 
@@ -1155,27 +1156,26 @@ func TestDedupeBackupKeepsTheEarlierTwin(t *testing.T) {
 // hold its caller for the length of someone else's backup, and it changes
 // nothing. Once the lock is released it upgrades normally.
 func TestUpgradeLockSerializesOpenersAndFailsFast(t *testing.T) {
-	if _, err := lockUpgrade(filepath.Join(t.TempDir(), "probe.db")); err != nil {
+	if _, err := lockUpgrade(filepath.Join(t.TempDir(), "probe.db"), time.Second); err != nil {
 		t.Skipf("no advisory file locks on this platform: %v", err)
 	}
 	notice := captureNotice(t)
-	prev := upgradeLockWait
-	upgradeLockWait = 300 * time.Millisecond
-	t.Cleanup(func() { upgradeLockWait = prev })
 	path := currentJournalWithRow(t)
-	unlock, err := lockUpgrade(path)
+	unlock, err := lockUpgrade(path, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	before := readFile(t, path)
 
+	waiter := specAhead(addNickname)
+	waiter.lockWait = 300 * time.Millisecond
 	start := time.Now()
-	_, err = openWith(path, specAhead(addNickname))
+	_, err = openWith(path, waiter)
 	if err == nil || !strings.Contains(err.Error(), "another process is upgrading") {
 		t.Fatalf("Open with the lock held = %v, want an 'another process is upgrading' error", err)
 	}
-	if took := time.Since(start); took > 10*time.Second {
-		t.Errorf("a contended Open took %v; it must give up after the lock wait", took)
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("a contended Open took %v; it must give up after its 300ms lock wait", took)
 	}
 	var up *UpgradeError
 	if errors.As(err, &up) {

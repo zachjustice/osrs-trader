@@ -779,7 +779,25 @@ const journalFileMode fs.FileMode = 0o600
 // backup; see upgrade.go). A journal newer than this binary, or a non-empty
 // one with no version, is refused without mutation.
 func Open(journalPath string) (*Journal, error) {
-	return openWith(journalPath, productionSchema())
+	return OpenWith(journalPath, Options{})
+}
+
+// Options tune how a journal is opened; the zero value is Open's behaviour.
+type Options struct {
+	// UpgradeLockWait bounds how long opening an older journal waits for another
+	// process that is backing it up and upgrading it (zero: 30 seconds). A
+	// one-shot command is best served by waiting for it to finish; a long-lived
+	// server that holds a lock of its own while it opens wants less.
+	UpgradeLockWait time.Duration
+}
+
+// OpenWith is Open with options.
+func OpenWith(journalPath string, opts Options) (*Journal, error) {
+	spec := productionSchema()
+	if opts.UpgradeLockWait > 0 {
+		spec.lockWait = opts.UpgradeLockWait
+	}
+	return openWith(journalPath, spec)
 }
 
 func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
@@ -886,48 +904,61 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 // without ON DELETE CASCADE firing on its DROP (see upgradeStep), and so no
 // connection with foreign keys off can ever reach the pool callers use.
 func upgradeJournal(journalPath string, stored int, spec schemaSpec) (upgradeOutcome, error) {
-	var outcome upgradeOutcome
-	backedUp := false
 	if stored != 0 {
-		unlock, err := lockUpgrade(journalPath)
-		if err != nil {
-			return outcome, err
-		}
-		defer unlock()
-		// Another opener may have upgraded it while this one waited.
-		if stored, err = inspectStoredVersion(journalPath, spec); err != nil {
-			return outcome, err
-		}
-		if stored == spec.version {
-			return outcome, nil
-		}
-		backup, copied, err := takeBackup(journalPath, stored, spec)
-		outcome.backup, outcome.copied = backup, copied
-		if err != nil {
-			return outcome, outcome.wrap(journalPath, err)
-		}
-		backedUp = true
+		return upgradeOlderJournal(journalPath, spec)
 	}
+	// Inspected as empty: create the schema, with no backup to take. If another
+	// process has since created it at an older version, upgrade that properly.
+	if _, err := runInitialize(journalPath, spec, false); errors.Is(err, errNeedsBackup) {
+		return upgradeOlderJournal(journalPath, spec)
+	} else if err != nil {
+		return upgradeOutcome{}, err
+	}
+	return upgradeOutcome{}, nil
+}
 
+// upgradeOlderJournal backs up an older journal and upgrades it; see
+// upgradeJournal.
+func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, error) {
+	var outcome upgradeOutcome
+	unlock, err := lockUpgrade(journalPath, spec.lockWait)
+	if err != nil {
+		return outcome, err
+	}
+	defer unlock()
+	// Another opener may have upgraded it while this one waited.
+	stored, err := inspectStoredVersion(journalPath, spec)
+	if err != nil {
+		return outcome, err
+	}
+	if stored == spec.version {
+		return outcome, nil
+	}
+	backup, copied, err := takeBackup(journalPath, stored, spec)
+	outcome.backup, outcome.copied = backup, copied
+	if err != nil {
+		return outcome, outcome.wrap(journalPath, err)
+	}
+	from, err := runInitialize(journalPath, spec, true)
+	if err != nil {
+		return outcome, outcome.wrap(journalPath, err)
+	}
+	outcome.from = from
+	return outcome, nil
+}
+
+// runInitialize runs schema initialization on its own short-lived pool.
+func runInitialize(journalPath string, spec schemaSpec, backedUp bool) (int, error) {
 	initDB, err := sql.Open("sqlite", sqliteDSN(journalPath, walPragma, busyPragma))
 	if err != nil {
-		return outcome, outcome.wrap(journalPath, fmt.Errorf("journal: open %s: %w", journalPath, err))
+		return 0, fmt.Errorf("journal: open %s: %w", journalPath, err)
 	}
 	from, err := (&Journal{JournalPath: journalPath, db: initDB}).initializeWaitingOutContention(spec, backedUp)
 	// Closing the last connection of a WAL database runs a checkpoint. An error
 	// from it is safe to drop: what the upgrade committed is durable in the WAL,
 	// and the pool opened next reads it from there.
 	_ = initDB.Close()
-	if errors.Is(err, errNeedsBackup) {
-		// Inspected as empty, but another process has since created the schema at
-		// an older version: start over as an opener of an older journal.
-		return upgradeJournal(journalPath, 1, spec)
-	}
-	if err != nil {
-		return outcome, outcome.wrap(journalPath, err)
-	}
-	outcome.from = from
-	return outcome, nil
+	return from, err
 }
 
 // foreignKeyProbeConns is how many simultaneous connections Open checks for

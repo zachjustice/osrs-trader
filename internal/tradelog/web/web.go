@@ -190,7 +190,7 @@ type Server struct {
 	journal     *journal.Journal
 	// openFailure remembers a failed lazy Open; see openBackoff.
 	openFailure openBackoff
-	// openJournal opens journal.db; it is journal.Open except in tests.
+	// openJournal opens journal.db; see openServerJournal.
 	openJournal func(path string) (*journal.Journal, error)
 	scoped      *journal.UserJournal
 	cfg         *config.Config
@@ -281,6 +281,17 @@ type Server struct {
 // open. InsecureLocalHandler's caller deliberately starts the scheduler and
 // opens the configured Account's journal. The caller must Close the server
 // on shutdown.
+// upgradeLockWait is how long this server's lazy journal open waits for another
+// process to finish upgrading the journal. It holds its journal lock for the
+// whole open, so a long wait would stall every request that needs the journal;
+// a short one fails the open, which the open backoff then spaces out.
+const upgradeLockWait = 2 * time.Second
+
+// openServerJournal is how the server opens journal.db, except in tests.
+func openServerJournal(path string) (*journal.Journal, error) {
+	return journal.OpenWith(path, journal.Options{UpgradeLockWait: upgradeLockWait})
+}
+
 func NewServer(cfg Config) *Server {
 	journalPath := cfg.JournalPath
 	if journalPath == "" {
@@ -300,7 +311,7 @@ func NewServer(cfg Config) *Server {
 	}
 	s := &Server{
 		journalPath:        journalPath,
-		openJournal:        journal.Open,
+		openJournal:        openServerJournal,
 		webDist:            webDist,
 		userID:             cfg.UserID,
 		cfg:                cfg.Cfg,
