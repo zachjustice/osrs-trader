@@ -41,8 +41,8 @@ that holds for one operator and one journal.
   everything back. One stderr line names the journal, both versions and the
   backup; stdout is unchanged. A copy is written under a `.partial` name and only
   renamed to its backup name once complete, so a crash mid-copy leaves nothing
-  that looks like a backup, and the next attempt -- which holds the lock -- removes
-  the stranded `.partial`. Because openers of one old journal take turns,
+  that looks like a backup, and the next attempt removes the stranded `.partial` -- but only when it holds
+  the lock, since without it the file may belong to a live opener. Because openers of one old journal take turns,
   exactly one backs it up and the rest find it upgraded -- nothing has to reason
   about two openers touching the same backup files. A waiter polls for the lock
   for up to 30 seconds by default -- long enough that the usual outcome is finding
@@ -59,7 +59,7 @@ that holds for one operator and one journal.
   (the latter is built for Windows but has not been run on one). Where a file lock
   cannot be had -- another platform, a filesystem that rejects it (some NFS and
   FUSE mounts), a directory the lock file cannot be created in -- the upgrade goes
-  ahead without it instead of refusing. That is safe because correctness never
+  ahead without it instead of refusing, saying so on stderr. That is safe because correctness never
   rested on the lock: SQLite's write lock still lets exactly one opener run the
   steps and the rest find the journal upgraded, a copy another upgrader
   invalidated is discarded and retaken, and the dedupe keeps the first of any set

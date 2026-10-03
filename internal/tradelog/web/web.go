@@ -272,10 +272,11 @@ type Server struct {
 // upgradeLockWait is how long this server's lazy journal open waits for another
 // process to finish upgrading the journal. The open runs outside the lock that
 // journal-backed requests take (see openedJournal) and the other requests wait for
-// it for at most openWait, so this is sized to match: long enough that the usual
-// outcome is finding the journal upgraded, short enough that the requests waiting
-// on it are not left hanging.
-const upgradeLockWait = openWait
+// it for at most openWait, so this is half of that: long enough that the usual
+// outcome is finding the journal upgraded, and short enough that when it is not,
+// the open fails -- and is recorded -- while the requests waiting on it are still
+// waiting, so they see that failure rather than a bare timeout of their own.
+const upgradeLockWait = openWait / 2
 
 // openServerJournal is how the server opens journal.db, except in tests.
 func openServerJournal(path string) (*journal.Journal, error) {
@@ -405,7 +406,7 @@ func (s *Server) journalForPrincipal(ctx context.Context) (*journal.UserJournal,
 	if u == nil {
 		return nil, errNoPrincipal
 	}
-	j, err := s.rawJournal()
+	j, err := s.rawJournalCtx(ctx)
 	if err != nil {
 		return nil, err
 	}

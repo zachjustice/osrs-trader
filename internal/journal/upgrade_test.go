@@ -1156,12 +1156,14 @@ func TestDedupeBackupKeepsTheEarlierTwin(t *testing.T) {
 // hold its caller for the length of someone else's backup, and it changes
 // nothing. Once the lock is released it upgrades normally.
 func TestUpgradeLockSerializesOpenersAndFailsFast(t *testing.T) {
-	if _, err := lockUpgrade(filepath.Join(t.TempDir(), "probe.db"), time.Second); err != nil {
-		t.Skipf("no advisory file locks on this platform: %v", err)
+	probe, held, why, err := lockUpgrade(filepath.Join(t.TempDir(), "probe.db"), time.Second)
+	if err != nil || !held {
+		t.Skipf("no advisory file locks here (%v %s)", err, why)
 	}
+	probe()
 	notice := captureNotice(t)
 	path := currentJournalWithRow(t)
-	unlock, err := lockUpgrade(path, time.Second)
+	unlock, _, _, err := lockUpgrade(path, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1270,7 +1272,8 @@ func TestCopyOfAJournalUpgradedBehindTheLocksBackIsDiscardedAsARace(t *testing.T
 
 // A copy is written under a .partial name and takes its backup name only once
 // complete: a crash mid-copy leaves a *.partial file that is never mistaken for a
-// backup, and the next attempt, which holds the upgrade lock, cleans it up.
+// backup. (Removing it is the lock-holding opener's job; see
+// TestStalePartialsAreRemovedOnlyUnderTheLock.)
 func TestBackupIsWrittenUnderAPartialNameUntilComplete(t *testing.T) {
 	captureNotice(t)
 	fixedClock(t)
@@ -1293,39 +1296,74 @@ func TestBackupIsWrittenUnderAPartialNameUntilComplete(t *testing.T) {
 	if _, err := os.Stat(got + partialSuffix); err == nil {
 		t.Error("the finished backup left its .partial file behind")
 	}
-	if _, err := os.Stat(name + partialSuffix); err == nil {
-		t.Error("the stranded partial from the crashed attempt was not cleaned up")
+	if _, err := os.Stat(name + partialSuffix); err != nil {
+		t.Errorf("takeBackup removed the stranded partial; only a lock holder may: %v", err)
 	}
 }
 
-// A copy stranded by a crash is removed whatever version pair it was for, not just
-// the current attempt's: it is a full copy of the journal, password hashes
-// included, and nothing else would ever find it.
-func TestStalePartialsOfAnyVersionPairAreRemoved(t *testing.T) {
-	captureNotice(t)
-	path := currentJournalWithRow(t)
-	stranded := path + ".v12-pre-v14-20260101T000000Z" + partialSuffix
-	if err := os.WriteFile(stranded, []byte("half a database"), 0o600); err != nil {
-		t.Fatal(err)
+// A copy stranded by a crash is removed whatever version pair it was for, by an
+// opener that HOLDS the upgrade lock -- with it, nobody else is copying -- and
+// left alone by one that does not, because there it may belong to a live opener.
+func TestStalePartialsAreRemovedOnlyUnderTheLock(t *testing.T) {
+	setup := func(t *testing.T) (path, stranded, lookalike, unrelated string) {
+		t.Helper()
+		path = currentJournalWithRow(t)
+		stranded = path + ".v12-pre-v14-20260101T000000Z" + partialSuffix
+		lookalike = path + ".vX-pre-vY-sibling" + partialSuffix // not a version pair
+		unrelated = path + ".notes"
+		for f, body := range map[string]string{stranded: "half a database", lookalike: "someone else's", unrelated: "keep me"} {
+			if err := os.WriteFile(f, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return
 	}
-	lookalike := path + ".vX-pre-vY-sibling" + partialSuffix // not a version pair
-	if err := os.WriteFile(lookalike, []byte("someone else's"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	unrelated := path + ".notes"
-	if err := os.WriteFile(unrelated, []byte("keep me"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := takeBackup(path, SchemaVersion, specAhead(addNickname)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(stranded); err == nil {
-		t.Error("a stranded partial copy of another version pair was left on disk")
-	}
-	if _, err := os.Stat(unrelated); err != nil {
-		t.Errorf("an unrelated file was touched: %v", err)
-	}
-	if _, err := os.Stat(lookalike); err != nil {
-		t.Errorf("a file that is not a version-pair partial was removed: %v", err)
-	}
+	exists := func(f string) bool { _, err := os.Stat(f); return err == nil }
+
+	t.Run("with the lock", func(t *testing.T) {
+		notice := captureNotice(t)
+		path, stranded, lookalike, unrelated := setup(t)
+		probe, held, _, err := lockUpgrade(filepath.Join(t.TempDir(), "probe.db"), time.Second)
+		if err != nil || !held {
+			t.Skip("no advisory file locks here")
+		}
+		probe()
+		j, err := openWith(path, specAhead(addNickname))
+		if err != nil {
+			t.Fatal(err)
+		}
+		j.Close()
+		if exists(stranded) {
+			t.Error("a stranded partial copy of another version pair was left on disk")
+		}
+		if !exists(unrelated) || !exists(lookalike) {
+			t.Error("a file that is not a version-pair partial was removed")
+		}
+		if strings.Contains(notice.String(), "without a file lock") {
+			t.Errorf("a locked upgrade claimed to run without the lock: %q", notice.String())
+		}
+	})
+
+	t.Run("without the lock", func(t *testing.T) {
+		notice := captureNotice(t)
+		path, stranded, _, _ := setup(t)
+		// A directory squatting on the lock file's name makes it impossible to open.
+		if err := os.Mkdir(path+upgradeLockSuffix, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		j, err := openWith(path, specAhead(addNickname))
+		if err != nil {
+			t.Fatalf("an upgrade without a lock must still go ahead: %v", err)
+		}
+		j.Close()
+		if !exists(stranded) {
+			t.Error("a partial copy was removed by an opener that did not hold the lock")
+		}
+		if !strings.Contains(notice.String(), "without a file lock") {
+			t.Errorf("the lockless upgrade did not say so: %q", notice.String())
+		}
+		if got := userVersion(t, path); got != SchemaVersion+1 {
+			t.Errorf("user_version = %d, want %d", got, SchemaVersion+1)
+		}
+	})
 }

@@ -922,11 +922,19 @@ func upgradeJournal(journalPath string, stored int, spec schemaSpec) (upgradeOut
 // upgradeJournal.
 func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, error) {
 	var outcome upgradeOutcome
-	unlock, err := lockUpgrade(journalPath, spec.lockWait)
+	unlock, held, unlockedWhy, err := lockUpgrade(journalPath, spec.lockWait)
 	if err != nil {
 		return outcome, err
 	}
 	defer unlock()
+	if held {
+		// Under the lock nobody else is copying, so a *.partial is a crash's
+		// leftover and safe to remove. Without it, one may be in use.
+		removeStalePartials(journalPath)
+	} else {
+		fmt.Fprintf(upgradeNotice, "journal: upgrading %s without a file lock (%s); a concurrent opener may leave a redundant backup\n",
+			journalPath, unlockedWhy)
+	}
 	for attempt := 0; ; attempt++ {
 		// Another opener may have upgraded it while this one waited.
 		stored, err := inspectStoredVersion(journalPath, spec)
@@ -968,7 +976,7 @@ func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, e
 			// A process that does not take the upgrade lock upgraded the journal
 			// between the copy and the transaction. The copy stays (backups are
 			// never deleted automatically); say where it is.
-			fmt.Fprintf(upgradeNotice, "journal: %s was upgraded by another process while it was backed up; the backup is at %s\n",
+			fmt.Fprintf(upgradeNotice, "journal: %s needed no upgrade after it was backed up (another process got there first); the backup is at %s\n",
 				journalPath, outcome.backup)
 		}
 		return outcome, nil

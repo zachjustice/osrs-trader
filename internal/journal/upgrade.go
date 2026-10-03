@@ -191,7 +191,6 @@ func (o upgradeOutcome) wrap(journalPath string, err error) error {
 // The copy is created 0600 before SQLite fills it: the journal holds password
 // hashes, and VACUUM INTO would otherwise give it the process umask's mode.
 func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, copied bool, err error) {
-	removeStalePartials(journalPath)
 	base := fmt.Sprintf("%s.v%d-pre-v%d-%s", journalPath, stored, spec.version, upgradeClock().UTC().Format("20060102T150405Z"))
 	path, err = claimBackupFile(base)
 	if err != nil {
@@ -335,10 +334,9 @@ func sameBytes(a, b string) bool {
 }
 
 // removeStalePartials deletes *.partial files left by earlier attempts, at any
-// version pair, that died mid-copy. Only a lock-holding opener of this version
-// ever writes a .partial name (older binaries wrote their backups under their
-// final names), and the caller holds the upgrade lock, so no live process is
-// writing one. A partial file is by definition not a backup -- the only files
+// version pair, that died mid-copy. It is called only by an opener that HOLDS the
+// upgrade lock: with it, no live process is writing one (older binaries wrote
+// their backups under their final names and never use a .partial name). A partial file is by definition not a backup -- the only files
 // this package ever deletes besides the redundant copy it has just verified a
 // twin of.
 func removeStalePartials(journalPath string) {
