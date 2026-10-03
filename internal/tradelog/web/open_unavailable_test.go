@@ -34,14 +34,14 @@ func TestUnavailableJournalIsA503(t *testing.T) {
 	}
 }
 
-// A request that finds the server closed is marked; one refused during a failed
-// open's cooldown is a failure, not a wait, and stays a 500.
+// A closed server and a failed open's cooldown are failures, not waits, and stay
+// a 500; refusal by another process's upgrade is a wait and becomes a 503.
 func TestOpenedJournalMarksOnlyTransientStates(t *testing.T) {
 	for name, tc := range map[string]struct {
 		prepare func(*Server)
 		want    int
 	}{
-		"closed": {func(s *Server) { s.Close() }, http.StatusServiceUnavailable},
+		"closed for good": {func(s *Server) { s.Close() }, http.StatusInternalServerError},
 		"open refused by another process's upgrade": {func(s *Server) {
 			s.openJournal, _ = countingOpen(fmt.Errorf("another process is upgrading: %w", journal.ErrUpgradeLocked))
 		}, http.StatusServiceUnavailable},

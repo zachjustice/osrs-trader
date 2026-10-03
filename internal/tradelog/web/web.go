@@ -379,7 +379,6 @@ func (s *Server) journalHandle(ctx context.Context) (*journal.UserJournal, error
 		return s.scoped, nil
 	}
 	if s.journal != j {
-		markJournalUnavailable(ctx, openBaseCooldown)
 		return nil, errServerClosed // closed between opening and scoping
 	}
 	u, err := j.ForUser(s.userID)
@@ -465,7 +464,6 @@ func (s *Server) rawJournal(ctx context.Context) (*journal.Journal, error) {
 		}
 		if s.closed {
 			s.journalMu.Unlock()
-			markJournalUnavailable(ctx, openBaseCooldown)
 			return nil, errServerClosed
 		}
 		if err := s.openFailure.blocked(time.Now()); err != nil {
