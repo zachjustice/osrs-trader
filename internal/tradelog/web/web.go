@@ -265,9 +265,12 @@ type Server struct {
 }
 
 // upgradeLockWait is how long this server's lazy journal open waits for another
-// process to finish upgrading the journal. It holds its journal lock for the
-// whole open, so a long wait would stall every request that needs the journal;
-// a short one fails the open, which the open backoff then spaces out.
+// process to finish upgrading the journal. The open holds the server's journal
+// lock, so a long wait would stall every request that needs the journal; a short
+// one fails the open, which the open backoff then spaces out. (Once this server
+// holds the upgrade lock itself, the backup and upgrade it then runs do hold that
+// journal lock for their length: that is why the practice is to upgrade with a
+// CLI command before starting the server.)
 const upgradeLockWait = 500 * time.Millisecond
 
 // openServerJournal is how the server opens journal.db, except in tests.

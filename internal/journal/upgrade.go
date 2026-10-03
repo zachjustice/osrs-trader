@@ -195,29 +195,33 @@ func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, c
 		return "", false, fmt.Errorf("journal: create backup of %s: %w", journalPath, err)
 	}
 
+	partial := path + partialSuffix
 	db, err := sql.Open("sqlite", plainDSN(journalPath))
 	if err != nil {
-		_ = os.Remove(path)
+		_ = os.Remove(partial)
 		return "", false, fmt.Errorf("journal: back up %s: %w", journalPath, err)
 	}
-	// A lock held for a moment (a checkpoint, a writer) is waited out; the
-	// claimed file stays empty until a VACUUM INTO succeeds.
+	// A lock held for a moment (a checkpoint, a writer) is waited out.
 	err = waitOutContention(func() error {
 		// VACUUM INTO refuses a non-empty target, and an attempt that failed
 		// partway may have written some of it.
-		if err := os.Truncate(path, 0); err != nil {
+		if err := os.Truncate(partial, 0); err != nil {
 			return err
 		}
-		_, err := db.Exec("VACUUM INTO ?", path)
+		_, err := db.Exec("VACUUM INTO ?", partial)
 		return err
 	})
 	_ = db.Close() // a failed close of the reading connection says nothing about the copy
 	if err != nil {
-		// Whatever was written is not a backup; do not leave a partial file
-		// that looks like one. The attempt read the journal, though, so
-		// repeating it repeats that cost.
-		_ = os.Remove(path)
+		// Whatever was written is not a backup. The attempt read the journal,
+		// though, so repeating it repeats that cost.
+		_ = os.Remove(partial)
 		return "", true, fmt.Errorf("journal: back up %s to %s: %w", journalPath, path, err)
+	}
+	// Complete: only now does it take its backup name.
+	if err := os.Rename(partial, path); err != nil {
+		_ = os.Remove(partial)
+		return "", true, fmt.Errorf("journal: finish the backup of %s at %s: %w", journalPath, path, err)
 	}
 
 	version, err := spec.checkBackup(path, stored)
@@ -285,7 +289,7 @@ func identicalEarlierBackup(journalPath string, stored, target int, fresh string
 	prefix := fmt.Sprintf("%s.v%d-pre-v%d-", name, stored, target)
 	freshName := filepath.Base(fresh)
 	for _, e := range entries { // ReadDir sorts by name
-		if !strings.HasPrefix(e.Name(), prefix) || e.Name() == freshName {
+		if !strings.HasPrefix(e.Name(), prefix) || e.Name() == freshName || strings.HasSuffix(e.Name(), partialSuffix) {
 			continue
 		}
 		candidate := filepath.Join(dir, e.Name())
@@ -324,16 +328,26 @@ func sameBytes(a, b string) bool {
 	}
 }
 
-// claimBackupFile creates an empty private file at base, or at base with a
-// numeric suffix when that name is taken, and returns its path. VACUUM INTO
-// accepts an existing empty file as its target.
+// partialSuffix marks a copy that VACUUM INTO has not finished writing. A copy
+// only gets its backup name once it is complete, so a process killed mid-copy
+// leaves a *.partial file -- never something that looks like a backup.
+const partialSuffix = ".partial"
+
+// claimBackupFile picks a backup name -- base, or base with a numeric suffix when
+// that name is taken -- and reserves it by creating the empty private file
+// name+partialSuffix, which is where the copy is written until it is complete. It
+// returns the (not yet existing) final name. VACUUM INTO accepts an existing
+// empty file as its target.
 func claimBackupFile(base string) (string, error) {
 	for n := 0; n < 100; n++ {
 		path := base
 		if n > 0 {
 			path = fmt.Sprintf("%s-%d", base, n+1)
 		}
-		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, journalFileMode)
+		if _, err := os.Lstat(path); err == nil {
+			continue // that name is a backup already
+		}
+		f, err := os.OpenFile(path+partialSuffix, os.O_RDWR|os.O_CREATE|os.O_EXCL, journalFileMode)
 		if err == nil {
 			return path, f.Close()
 		}

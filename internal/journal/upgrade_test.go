@@ -1267,3 +1267,33 @@ func TestCopyOfAJournalUpgradedBehindTheLocksBackIsDiscardedAsARace(t *testing.T
 		t.Errorf("a raced copy was kept: %v", left)
 	}
 }
+
+// A copy is written under a .partial name and takes its backup name only once
+// complete: a crash mid-copy leaves a *.partial file that is never mistaken for a
+// backup, and a later attempt is not blocked or fooled by it.
+func TestBackupIsWrittenUnderAPartialNameUntilComplete(t *testing.T) {
+	captureNotice(t)
+	fixedClock(t)
+	path := currentJournalWithRow(t)
+	name := fmt.Sprintf("%s.v%d-pre-v%d-20261003T123045Z", path, SchemaVersion, SchemaVersion+1)
+	// What a process killed mid-copy would have left behind.
+	if err := os.WriteFile(name+partialSuffix, []byte("half a database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := takeBackup(path, SchemaVersion, specAhead(addNickname))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == name+partialSuffix || strings.HasSuffix(got, partialSuffix) {
+		t.Fatalf("backup %q is a partial file", got)
+	}
+	if v, err := checkBackup(got, SchemaVersion); err != nil || v != SchemaVersion {
+		t.Errorf("the backup does not check out: %d, %v", v, err)
+	}
+	if _, err := os.Stat(got + partialSuffix); err == nil {
+		t.Error("the finished backup left its .partial file behind")
+	}
+	if _, err := os.Stat(name + partialSuffix); err != nil {
+		t.Errorf("the stranded partial from the crashed attempt was touched: %v", err)
+	}
+}

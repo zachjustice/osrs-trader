@@ -39,7 +39,9 @@ that holds for one operator and one journal.
   without touching the journal. Then every missing step and the new
   `user_version` stamp run in one immediate transaction, so any failure rolls
   everything back. One stderr line names the journal, both versions and the
-  backup; stdout is unchanged. Because openers of one old journal take turns,
+  backup; stdout is unchanged. A copy is written under a `.partial` name and only
+  renamed to its backup name once complete, so a crash mid-copy leaves nothing
+  that looks like a backup. Because openers of one old journal take turns,
   exactly one backs it up and the rest find it upgraded -- nothing has to reason
   about two openers touching the same backup files. A waiter polls for the lock
   for up to 30 seconds by default -- long enough that the usual outcome is finding
@@ -47,8 +49,10 @@ that holds for one operator and one journal.
   command -- and then fails with "another process is upgrading". A long-lived
   caller that holds a lock of its own while it opens asks for less
   (`journal.Options.UpgradeLockWait`): `flip web` waits half a second, so a lazy open
-  never stalls its requests for the length of someone else's backup, and its open
-  backoff spaces out the retries. A write by another process between
+  does not stall its requests behind someone else's backup, and its open backoff
+  spaces out the retries. (An open that wins the lock does its own backup and
+  upgrade under the server's journal lock, which is why the practice above is to
+  upgrade with a CLI command first.) A write by another process between
   the copy and the upgrade transaction may be missing from the backup; that is
   accepted, because the backup is a safety net, not an exact snapshot. The lock is
   `flock` on Unix and `LockFileEx` on Windows (the latter is built for Windows but
