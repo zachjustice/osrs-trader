@@ -188,12 +188,11 @@ type Server struct {
 	userID      auth.UserID
 	journalMu   sync.Mutex
 	journal     *journal.Journal
-	// openErr and openErrAt remember a failed lazy Open so a request storm
+	// openErr remembers a failed lazy Open until openUntil, so a request storm
 	// does not retry it, and so repeat an upgrade's backup, on every request.
 	openErr      error
-	openErrAt    time.Time
-	openFailures int
-	openShort    bool
+	openUntil    time.Time
+	openFailures int // consecutive failed upgrades
 	// openJournal opens journal.db; it is journal.Open except in tests.
 	openJournal func(path string) (*journal.Journal, error)
 	scoped      *journal.UserJournal
@@ -415,45 +414,49 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 	if s.journal != nil {
 		return s.journal, nil
 	}
-	if s.openErr != nil && time.Since(s.openErrAt) < openRetryCooldown(s.openFailures, s.openShort) {
+	if s.openErr != nil && time.Now().Before(s.openUntil) {
 		return nil, s.openErr
 	}
 	opened, err := s.openJournal(s.journalPath)
 	if err != nil {
 		// Remember every failure so a request storm cannot make each request
-		// repeat it while holding journalMu. An open that already wrote a backup
-		// of an older journal and then failed for its own reasons is the costly
-		// one -- another attempt copies the whole journal again -- so those back
-		// off up to minutes; anything else (a lock, an I/O error, a refusal) is
-		// remembered only briefly, since it may clear on its own.
+		// repeat it while holding journalMu. A failure of an upgrade that already
+		// attempted a backup is the costly kind -- another attempt copies the
+		// whole journal again -- so consecutive ones back off, capped lower when
+		// the cause is a lock that may clear on its own. Any other failure (an
+		// I/O error, a refusal) is remembered for the base cooldown only, and
+		// neither extends nor resets that streak: it is a different problem.
+		cooldown := openRetryCooldown(0, false)
 		var upgradeErr *journal.UpgradeError
-		costly := errors.As(err, &upgradeErr) && !upgradeErr.Transient
-		s.openErr, s.openErrAt, s.openShort = err, time.Now(), !costly
-		if costly {
+		if errors.As(err, &upgradeErr) {
 			s.openFailures++
+			cooldown = openRetryCooldown(s.openFailures, upgradeErr.Transient)
 		}
+		s.openErr, s.openUntil = err, time.Now().Add(cooldown)
 		return nil, err
 	}
-	s.openErr, s.openFailures, s.openShort = nil, 0, false
+	s.openErr, s.openFailures = nil, 0
 	s.journal = opened
 	return opened, nil
 }
 
 // openRetryCooldown is how long a failed lazy journal Open is remembered before
-// the next request may try again. A short failure (a lock, an I/O error, a
-// refusal, a transient upgrade failure) is remembered for 5 seconds. A failed
-// upgrade is remembered for 5 seconds after the first failure, doubling with
-// each consecutive one up to 5 minutes, so a persistently failing upgrade is
-// retried every few minutes rather than every few seconds.
-func openRetryCooldown(failures int, short bool) time.Duration {
-	d := 5 * time.Second
-	if short {
-		return d
+// the next request may try again: 5 seconds after the first failure, doubling
+// with each consecutive failed upgrade up to 5 minutes, or up to one minute when
+// the cause is transient (a lock another process holds) so a cleared cause is
+// noticed soon. A failure that is not an upgrade failure is the 5-second base,
+// since it costs nothing but the attempt, and neither extends nor resets the
+// upgrade streak: it is a different problem.
+func openRetryCooldown(failures int, transient bool) time.Duration {
+	limit := 5 * time.Minute
+	if transient {
+		limit = time.Minute
 	}
-	for i := 1; i < failures && d < 5*time.Minute; i++ {
+	d := 5 * time.Second
+	for i := 1; i < failures && d < limit; i++ {
 		d *= 2
 	}
-	return min(d, 5*time.Minute)
+	return min(d, limit)
 }
 
 // Close closes the journal connection pool owned by the server. Call it only

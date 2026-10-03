@@ -1063,3 +1063,21 @@ func TestBackupDedupeWorksForAnUncleanedRelativePath(t *testing.T) {
 		t.Fatalf("backups after 3 failing attempts via ./journal.db = %v, want exactly one", got)
 	}
 }
+
+// A lock during the integrity check says nothing about the copy: it is neither
+// verified nor damaged, so it is removed rather than kept as a backup or as
+// evidence, and the open is a transient UpgradeError.
+func TestLockDuringBackupCheckLeavesNoCopy(t *testing.T) {
+	captureNotice(t)
+	path := currentJournalWithRow(t)
+	spec := specAhead(addNickname)
+	spec.checkBackup = func(string, int) (int, error) { return 0, &fakeCodedError{code: 5} }
+	_, err := openWith(path, spec)
+	var up *UpgradeError
+	if !errors.As(err, &up) || !up.Transient || up.BackupPath != "" {
+		t.Fatalf("Open = %v, want a transient *UpgradeError naming no backup", err)
+	}
+	if got := backupsOf(t, path); len(got) != 0 {
+		t.Errorf("an unchecked copy was left behind: %v", got)
+	}
+}

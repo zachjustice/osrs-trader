@@ -131,10 +131,8 @@ func (s schemaSpec) stepsFrom(stored int) ([]upgradeStep, bool) {
 // state, so a copy identical to an earlier backup of this same upgrade is
 // redundant: it is removed and the earlier one returned. That bounds what a
 // failing upgrade retried by a supervisor, a cron job or openers that raced
-// leaves on disk to about one backup per distinct journal state (it compares
-// against the newest few earlier copies, so an older twin can be missed and one
-// more kept), with no guess about whether the journal changed -- only the bytes
-// decide. Backups are otherwise
+// leaves on disk to one backup per distinct journal state, with no guess about
+// whether the journal changed -- only the bytes decide. Backups are otherwise
 // never pruned automatically.
 //
 // The copy is created 0600 before SQLite fills it: the journal holds password
@@ -165,6 +163,12 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 		return "", fmt.Errorf("journal: back up %s to %s: %w", journalPath, path, err)
 	}
 	version, err := spec.checkBackup(path, stored)
+	if err != nil && busyError(err) {
+		// The check could not run, which says nothing about the copy: it is
+		// neither verified nor damaged, so it is not kept as either.
+		_ = os.Remove(path)
+		return "", fmt.Errorf("journal: could not check the backup of %s, journal not upgraded: %w", journalPath, err)
+	}
 	if err != nil {
 		// The bad copy is evidence, but a second identical one is not.
 		path = dedupeBackup(journalPath, stored, spec.version, path)
@@ -225,15 +229,15 @@ func identicalEarlierBackup(journalPath string, stored, target int, fresh string
 	if err != nil {
 		return ""
 	}
-	// Earlier twins, newest first (ReadDir sorts by name, which embeds the UTC
-	// timestamp): comparing every one against a multi-GB copy would be
-	// O(backups x size), and the newest few are where a retry's twin is.
+	// Earlier same-size twins. Only copies the same size as the fresh one can
+	// match, so this reads a file in full only for those; they accumulate only
+	// as the journal's content changes between failed attempts.
 	var candidates []string
 	freshName := filepath.Base(fresh)
-	for i := len(entries) - 1; i >= 0 && len(candidates) < maxDedupeComparisons; i-- {
-		candidate := filepath.Join(dir, entries[i].Name())
+	for _, e := range entries {
+		candidate := filepath.Join(dir, e.Name())
 		// Compare file names, which share a directory, never spelled paths.
-		if !strings.HasPrefix(entries[i].Name(), prefix) || entries[i].Name() >= freshName {
+		if !strings.HasPrefix(e.Name(), prefix) || e.Name() >= freshName {
 			continue
 		}
 		if info, err := os.Stat(candidate); err != nil || info.Size() != freshInfo.Size() {
@@ -251,10 +255,6 @@ func identicalEarlierBackup(journalPath string, stored, target int, fresh string
 	}
 	return twin
 }
-
-// maxDedupeComparisons bounds how many earlier same-size backups one new copy
-// is compared against; missing an older twin only keeps one more backup.
-const maxDedupeComparisons = 3
 
 // sameBytes reports whether two files have identical contents.
 func sameBytes(a, b string) bool {

@@ -717,10 +717,11 @@ func (e *SchemaVersionError) Error() string {
 	}
 }
 
-// UpgradeError reports an open that wrote a backup of an older journal and
-// then failed to upgrade it. Opening again would write another full backup, so
-// a long-lived caller that retries Open (flip web, lazily, per request) should
-// back off on exactly this error.
+// UpgradeError reports an open that attempted a backup of an older journal and
+// then failed to upgrade it. BackupPath names the copy left on disk, if any.
+// Opening again would write another full backup, so a long-lived caller that
+// retries Open (flip web, lazily, per request) should back off on exactly this
+// error.
 type UpgradeError struct {
 	JournalPath string
 	BackupPath  string
@@ -898,6 +899,18 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	// only thing that turns them on for every connection the pool opens: read
 	// one back, so a driver that stopped honoring it fails Open instead of
 	// silently dropping enforcement.
+	// Re-read the version through the pool callers will use: a journal that
+	// was current when inspected skipped initialization, and the file could
+	// have been replaced since.
+	got, err := userVersionOf(db)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("journal: read schema version of %s: %w", journalPath, err)
+	}
+	if got != spec.version {
+		db.Close()
+		return nil, fmt.Errorf("journal: %s is at schema version %d after opening, want %d", journalPath, got, spec.version)
+	}
 	var fkOn int
 	if err := db.QueryRow("PRAGMA foreign_keys").Scan(&fkOn); err != nil {
 		db.Close()

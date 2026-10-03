@@ -54,9 +54,9 @@ that holds for one operator and one journal.
   sorts first, so of any set of identical copies the first is never removed and
   openers racing each other cannot delete every one -- is removed in favour of
   it. A failing upgrade that is retried, and openers racing on an old
-  journal, therefore leave about one backup per distinct journal state (a new copy is
-  compared against the newest few earlier ones, so an older twin can be missed
-  and one more kept); only the bytes decide, with no guess from timestamps. A copy whose `user_version` is not the
+  journal, therefore leave one backup per distinct journal state; only the bytes decide,
+  with no guess from timestamps. A copy whose integrity check could not run
+  (a lock) is neither verified nor damaged, so it is removed, not kept. A copy whose `user_version` is not the
   one the opener inspected (another process upgraded in between) is discarded
   and the opener starts over.
 - **Accepted costs.** Every command that opens the journal upgrades it,
@@ -68,9 +68,10 @@ that holds for one operator and one journal.
   opens the journal lazily, so its first journal request would pay for an
   upgrade; after rebuilding, run any `flip` command that opens the journal (for
   example `flip accounts list`) before restarting it. It remembers every failed
-  open for 5 seconds, so a request storm does not repeat it under its journal
-  lock, and an `*UpgradeError` that is not transient backs off (doubling to 5
-  minutes) so a failing upgrade is not retried by every request. Each retry
+  open, so a request storm does not repeat it under its journal lock: a failed
+  upgrade for 5 seconds, doubling with each consecutive one up to 5 minutes (a
+  minute when the cause is a lock that may clear), and any other failure for 5
+  seconds without touching that streak. Each retry
   still costs a full copy and integrity check of the journal before it is found
   redundant; only the disk footprint is bounded. Pruning
   backups is the operator's job.
