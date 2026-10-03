@@ -291,10 +291,14 @@ CREATE TABLE IF NOT EXISTS ge_offers (
     departed        INTEGER NOT NULL DEFAULT 0 CHECK (departed IN (0, 1)),
     pairing         TEXT NOT NULL DEFAULT 'none' CHECK (pairing IN ('none', 'paired', 'ambiguous')),
     duplicate_of    TEXT,
+    first_state     TEXT,
+    first_qty_filled INTEGER CHECK (first_qty_filled IS NULL OR first_qty_filled >= 0),
     PRIMARY KEY (user_id, uuid),
     FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id),
     FOREIGN KEY (user_id, duplicate_of) REFERENCES ge_offers (user_id, uuid),
-    CHECK ((pairing = 'paired') = (duplicate_of IS NOT NULL))
+    CHECK ((pairing = 'paired') = (duplicate_of IS NOT NULL)),
+    CHECK ((origin = 'adopted') = (first_state IS NOT NULL AND first_qty_filled IS NOT NULL)),
+    CHECK ((first_state IS NULL) = (first_qty_filled IS NULL))
 ) WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS offers_user_item
@@ -646,7 +650,7 @@ type FlipOverride struct {
 // exported so a test that asserts on a journal's stamped version names this
 // replica rather than a literal that has to be found and edited by hand at
 // every schema bump.
-const JournalSchemaVersion = 13
+const JournalSchemaVersion = 14
 
 // OpenJournalDB opens (creating if absent) a journal.db at path with
 // internal/journal's schema applied, foreign_keys ON (internal/journal sets this on

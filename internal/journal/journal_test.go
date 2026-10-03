@@ -426,6 +426,8 @@ var expectedOwnedColumns = map[string][]columnSpec{
 		{"departed", "INTEGER", 1, 0},
 		{"pairing", "TEXT", 1, 0},
 		{"duplicate_of", "TEXT", 0, 0},
+		{"first_state", "TEXT", 0, 0},
+		{"first_qty_filled", "INTEGER", 0, 0},
 	},
 	"ge_offer_observations": {
 		{"user_id", "TEXT", 1, 1},
@@ -753,6 +755,15 @@ func TestOwnedSchemaEnforcesDocumentedValueInvariants(t *testing.T) {
 		"unpaired offer with a duplicate_of": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
 			qty_filled, qty_total, state, imported_at_ms, pairing, duplicate_of)
 			VALUES ('alice', 'offer-unpaired-with-dup', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'none', 'offer-a')`,
+		"adopted offer with no establishing progress": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			qty_filled, qty_total, state, imported_at_ms, origin)
+			VALUES ('alice', 'offer-adopted-no-first', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'adopted')`,
+		"posted offer with an establishing progress": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			qty_filled, qty_total, state, imported_at_ms, origin, first_state, first_qty_filled)
+			VALUES ('alice', 'offer-posted-first', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'posted', 'BUYING', 0)`,
+		"adopted offer with half an establishing progress": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+			qty_filled, qty_total, state, imported_at_ms, origin, first_state)
+			VALUES ('alice', 'offer-adopted-half', 554, 'Fire rune', 1, 100, 0, 10, 'BUYING', 1, 'adopted', 'BUYING')`,
 		"observation unresolved_reason outside the enum": `INSERT INTO ge_offer_observations (user_id, event_id, offer_uuid, offer_seq,
 			observed_at_ms, qty_filled, state, kind, received_at_ms, unresolved_reason)
 			VALUES ('alice', 'ev-bad-reason', 'offer-a', 0, 1, 0, 'BUYING', 'posted', 1, 'guessed')`,
@@ -791,6 +802,11 @@ func TestOfferEvidenceFactsMoveOneWay(t *testing.T) {
 	seedOffer(t, j, "alice", "offer-a")
 	seedOffer(t, j, "alice", "offer-b")
 	seedOffer(t, j, "alice", "offer-c")
+	if _, err := j.db.Exec(`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
+		qty_filled, qty_total, state, imported_at_ms, origin, first_state, first_qty_filled)
+		VALUES ('alice', 'offer-d', 554, 'Fire rune', 1, 100, 5, 10, 'BUYING', 1, 'adopted', 'BUYING', 2)`); err != nil {
+		t.Fatalf("seed adopted offer: %v", err)
+	}
 
 	// Forward moves run in order, since later refusals depend on them.
 	for _, step := range []struct{ name, statement string }{
@@ -800,6 +816,8 @@ func TestOfferEvidenceFactsMoveOneWay(t *testing.T) {
 		{"pair an Offer", `UPDATE ge_offers SET pairing = 'paired', duplicate_of = 'offer-a' WHERE uuid = 'offer-b'`},
 		{"mark an Offer ambiguous", `UPDATE ge_offers SET pairing = 'ambiguous' WHERE uuid = 'offer-c'`},
 		{"update a paired Offer's progress", `UPDATE ge_offers SET qty_filled = 5 WHERE uuid = 'offer-b'`},
+		{"advance an adopted Offer's row", `UPDATE ge_offers SET qty_filled = 8 WHERE uuid = 'offer-d'`},
+		{"re-assert establishing progress", `UPDATE ge_offers SET first_state = 'BUYING', first_qty_filled = 2 WHERE uuid = 'offer-d'`},
 	} {
 		if _, err := j.db.Exec(step.statement); err != nil {
 			t.Fatalf("%s: expected the forward move to succeed, got: %v", step.name, err)
@@ -828,6 +846,12 @@ func TestOfferEvidenceFactsMoveOneWay(t *testing.T) {
 		"resolve an ambiguous Offer": {
 			`UPDATE ge_offers SET pairing = 'paired', duplicate_of = 'offer-a' WHERE uuid = 'offer-c'`,
 			"pairing is set once"},
+		"rewrite establishing fill": {
+			`UPDATE ge_offers SET first_qty_filled = 8 WHERE uuid = 'offer-d'`,
+			"first_progress is set once"},
+		"rewrite establishing state": {
+			`UPDATE ge_offers SET first_state = 'BOUGHT' WHERE uuid = 'offer-d'`,
+			"first_progress is set once"},
 		"rewrite an observation": {
 			`UPDATE ge_offer_observations SET qty_filled = 3 WHERE event_id = 'ev-1'`,
 			"rows are immutable"},

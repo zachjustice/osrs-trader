@@ -576,14 +576,12 @@ func TestPairingKnownLimitLateCandidateAfterAdoption(t *testing.T) {
 	})
 }
 
-// TestPairingKnownLimitAdoptedFirstProgressWithoutObservation pins the
-// second known limit (offer_pairing.go, "Known limits"): an
-// adoption established by a Parent alone records no first progress, so once
-// a later Parent advances its row, a posted Offer arriving afterwards is
-// compared with that advanced progress and pairs, though one arriving
-// before the advance does not. B first saw slot 3 at 0 and A saw its order
-// at 30, so they are different orders.
-func TestPairingKnownLimitAdoptedFirstProgressWithoutObservation(t *testing.T) {
+// TestPairingAdoptedFirstProgressSurvivesLaterParent: an adoption established
+// by a Parent alone records that Parent's progress, so a later Parent that
+// advances its row does not change what a posted Offer is compared with. B
+// first saw slot 3 at 0 and A saw its order at 30, so they are different
+// orders whichever arrives first.
+func TestPairingAdoptedFirstProgressSurvivesLaterParent(t *testing.T) {
 	t.Run("posted before the adoption advances", func(t *testing.T) {
 		f := newMergeFixture(t)
 		f.merge(t, f.b, slotted("d", "adopted", "BUYING", 0, 3))
@@ -598,13 +596,36 @@ func TestPairingKnownLimitAdoptedFirstProgressWithoutObservation(t *testing.T) {
 		f.merge(t, f.b, slotted("d", "adopted", "BUYING", 0, 3))
 		f.merge(t, f.b, slotted("d", "adopted", "BUYING", 50, 3))
 		f.merge(t, f.a, slotted("p", "posted", "BUYING", 30, 3))
-		if p, dup := f.pairingOf(t, "p"); p != "paired" || dup != "d" {
-			t.Fatalf("posted pairing = %s/%q, want the known-limit pairing with d", p, dup)
+		if p, _ := f.pairingOf(t, "p"); p != "none" {
+			t.Fatalf("posted pairing = %s, want none", p)
 		}
 	})
 }
 
-// TestPairingKnownLimitRepeatedAdoption pins the third known limit
+// TestPairingLeavesEstablishingProgressUntouched: neither a later Parent nor a
+// paired duplicate's evidence merged into a counted adopted Offer changes its
+// stored establishing progress.
+func TestPairingLeavesEstablishingProgressUntouched(t *testing.T) {
+	f := newMergeFixture(t)
+	f.merge(t, f.b, slotted("d", "adopted", "BUYING", 10, 3))
+	f.merge(t, f.b, slotted("d", "adopted", "BUYING", 20, 3))
+	// A posted Offer at 5 pairs with d as its duplicate and, later, advances it.
+	f.merge(t, f.a, slotted("p", "posted", "BUYING", 5, 3))
+	if p, dup := f.pairingOf(t, "p"); p != "paired" || dup != "d" {
+		t.Fatalf("posted pairing = %s/%q, want paired with d", p, dup)
+	}
+	f.merge(t, f.a, slotted("p", "posted", "BUYING", 40, 3))
+	var state string
+	var qty, row int64
+	if err := f.j.db.QueryRow(`SELECT first_state, first_qty_filled, qty_filled FROM ge_offers WHERE uuid = 'd'`).Scan(&state, &qty, &row); err != nil {
+		t.Fatal(err)
+	}
+	if state != "BUYING" || qty != 10 || row != 40 {
+		t.Fatalf("d first = %s/%d, row fill = %d; want BUYING/10 and 40", state, qty, row)
+	}
+}
+
+// TestPairingKnownLimitRepeatedAdoption pins the second known limit
 // (offer_pairing.go, "Known limits"): two adoptions of one posted order are
 // three UUIDs for one order, which one-to-one pairing cannot express, so
 // which two are counted depends on arrival order. Both adoptions come from
