@@ -347,3 +347,17 @@ type PreferencesDoc struct {
 	UpdatedAtMs           int64                       `json:"updated_at_ms" binding:"required"`
 	AvailableHorizons     []int                       `json:"available_horizons" binding:"required"`
 }
+
+// PreferencesPutDoc documents PUT /api/preferences's exact request body: the
+// complete write shape plus the version the client last read. Every member is
+// required; none may be omitted, null, or of another JSON type.
+type PreferencesPutDoc struct {
+	DefaultHorizonMinutes int                         `json:"default_horizon_minutes" binding:"required"`
+	Members               bool                        `json:"members" binding:"required"`
+	BlacklistIDs          []int64                     `json:"blacklist_ids" binding:"required" maxItems:"1000"`
+	MinProfitPerSlot      int64                       `json:"min_profit_per_slot" binding:"required" minimum:"0" maximum:"2147483647"`
+	MinNetMargin          float64                     `json:"min_net_margin" binding:"required" minimum:"0" maximum:"1"`
+	Display               PreferencesDisplayDoc       `json:"display" binding:"required"`
+	Notifications         PreferencesNotificationsDoc `json:"notifications" binding:"required"`
+	Version               int64                       `json:"version" binding:"required" minimum:"1"`
+}

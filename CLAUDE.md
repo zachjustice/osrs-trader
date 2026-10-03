@@ -94,7 +94,12 @@ caller's one Personal preferences record plus `version`, `updated_at_ms` and
 the configured tiers as `available_horizons`; no query or body, `no-store`,
 and no market fetch or recommendation run -- the server now resolves the
 operator configuration at startup for those tiers and for the template new
-Accounts copy, failing closed on one that cannot seed a valid record); and issue #90's verified-Browser,
+Accounts copy, failing closed on one that cannot seed a valid record) and issue #140's
+`PUT /api/preferences` (verified Browser plus CSRF only, every Plugin bearer
+denied; the complete strictly decoded document plus the `version` last read,
+422 for any shape or bound violation, 409 for a stale version, every success
+incrementing `version` by one and answered with the GET shape, `no-store`, and
+no market fetch or recommendation run); and issue #90's verified-Browser,
 read-only `GET /api/auth/authorize/preview`, which previews a pending Plugin
 authorization without changing it and resolves any device hint only within the
 authenticated Principal's Account; and issue #92's public

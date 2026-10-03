@@ -2016,6 +2016,92 @@ const docTemplate = `{
                         }
                     }
                 }
+            },
+            "put": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser only, requires X-CSRF-Token; every Plugin bearer is refused whatever its scopes, and the Account comes only from the Principal. No query parameters. The body is the COMPLETE write shape plus the version last read: default_horizon_minutes (an integer that is one of available_horizons), members (boolean), blacklist_ids (array of at most 1000 distinct positive integer item ids), min_profit_per_slot (integer 0..2147483647), min_net_margin (number 0..1), display {theme: system|light|dark, timezone: a name in the platform timezone database such as UTC or Europe/London}, notifications {fills, sound} (booleans), version (integer, at least 1). Content-Type must be application/json. An omitted field, an unknown field at any level, a repeated field, trailing JSON, a null or string where another type is expected, a fractional or overflowing integer, or a value outside its bound is a 422 and changes nothing. The server never merges: every field is replaced in one statement, and only when version still equals the stored version, otherwise 409 and nothing changes (refetch with GET and retry). Each success, including one with identical values, increments version by exactly one and sets updated_at_ms from server time. Returns the complete document, the same shape GET returns. No market fetch, scheduler wake-up or recommendation run happens. Every response is Cache-Control: no-store.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "preferences"
+                ],
+                "summary": "Replace the caller's Personal preferences",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "token issued by GET /api/auth/csrf",
+                        "name": "X-CSRF-Token",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "complete preferences plus the version last read",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.PreferencesPutDoc"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.PreferencesDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
             }
         },
         "/api/quote/{item_id}": {
@@ -2945,6 +3031,53 @@ const docTemplate = `{
                 },
                 "sound": {
                     "type": "boolean"
+                }
+            }
+        },
+        "web.PreferencesPutDoc": {
+            "type": "object",
+            "required": [
+                "blacklist_ids",
+                "default_horizon_minutes",
+                "display",
+                "members",
+                "min_net_margin",
+                "min_profit_per_slot",
+                "notifications",
+                "version"
+            ],
+            "properties": {
+                "blacklist_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "default_horizon_minutes": {
+                    "type": "integer"
+                },
+                "display": {
+                    "$ref": "#/definitions/web.PreferencesDisplayDoc"
+                },
+                "members": {
+                    "type": "boolean"
+                },
+                "min_net_margin": {
+                    "type": "number",
+                    "maximum": 1,
+                    "minimum": 0
+                },
+                "min_profit_per_slot": {
+                    "type": "integer",
+                    "maximum": 2147483647,
+                    "minimum": 0
+                },
+                "notifications": {
+                    "$ref": "#/definitions/web.PreferencesNotificationsDoc"
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },

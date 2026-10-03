@@ -305,6 +305,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /api/offers":                       PolicyVerifiedBrowser,
 		"PUT /api/overrides/{uuid}":             PolicyVerifiedBrowser,
 		"GET /api/preferences":                  PolicyVerifiedBrowser,
+		"PUT /api/preferences":                  PolicyVerifiedBrowser,
 		"GET /api/flips":                        PolicyVerifiedBrowserDeferred,
 		"GET /api/timeseries":                   PolicyVerifiedBrowserDeferred,
 		"GET /api/top-items":                    PolicyVerifiedBrowserDeferred,

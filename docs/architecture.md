@@ -133,6 +133,21 @@ one. The display and notification JSON columns are a storage representation,
 decoded strictly: unknown members, missing members, or a value outside the
 rules fail the read rather than being repaired.
 
+Issue #140's `PUT /api/preferences` replaces that row as one complete,
+strictly decoded document (verified Browser plus CSRF only; every Plugin
+bearer is denied). Decoding is closed: an omitted, null, repeated or unknown
+member at any level, trailing JSON, a string where a number belongs, a
+fractional or overflowing integer, and any value outside the
+`internal/preferences` bounds are a 422 that changes nothing. The write is one
+`UPDATE ... WHERE user_id = ? AND version = ?` (`UserPreferences.Replace`):
+the client's version must still be current or the answer is a 409 and nothing
+changes -- the server never merges fields -- and every success, identical
+values included, increments `version` by one and stamps `updated_at_ms` from
+server time. Concurrent saves are not otherwise coordinated; the version
+check exists so a stale write fails visibly instead of being lost silently.
+There is no YAML import: the owner copies their YAML trading values in once
+by hand with this route (curl sequence in the PR that added it).
+
 `account_actions` (issue #71) is the second such invariant, and the reason
 the rule is phrased about transactions rather than about tables. A single-use
 Account action is a credential that leaves the system through email and comes

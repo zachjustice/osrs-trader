@@ -607,8 +607,10 @@ func (s *Server) routes() {
 	// eligibility are checked before the token is (see csrf.go).
 	s.register("GET /api/last-buy/{item_id}", PolicyVerifiedBrowser, s.handleLastBuy)
 	s.register("GET /api/offers", PolicyVerifiedBrowser, s.handleGetOffers)
-	// Issue #139: the read side of Personal preferences. PUT is issue #140.
+	// Issue #139: the read side of Personal preferences; issue #140's PUT
+	// replaces the record behind the same verified-Browser policy plus CSRF.
 	s.register("GET /api/preferences", PolicyVerifiedBrowser, s.handlePreferences)
+	s.register("PUT /api/preferences", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handlePutPreferences))
 	s.register("PUT /api/overrides/{uuid}", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleSetOverride))
 
 	// The derived-history reads stay denied: their handlers still read

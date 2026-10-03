@@ -214,6 +214,60 @@ func (r *UserPreferences) Get(ctx context.Context) (preferences.Stored, error) {
 	return out, nil
 }
 
+// ErrPreferencesVersionConflict reports a Replace whose expected version is not
+// the row's current one. Nothing was changed.
+var ErrPreferencesVersionConflict = errors.New("journal: Personal preferences version is not current")
+
+// Replace is issue #140's write: it replaces every writable field of the
+// Account's row with p and returns the committed row, but only when the row's
+// version is still expectedVersion. The comparison and the replacement are one
+// UPDATE, so a stale writer changes nothing (ErrPreferencesVersionConflict)
+// and fields are never merged. Every success, including one whose values equal
+// the stored ones, increments version by exactly one and sets updated_at_ms to
+// nowMS. p must already satisfy preferences.Validate against the server's
+// tiers; Replace re-checks only the tier-independent rules.
+func (r *UserPreferences) Replace(ctx context.Context, expectedVersion int64, p preferences.Preferences, nowMS int64) (preferences.Stored, error) {
+	if err := preferences.ValidateStored(p); err != nil {
+		return preferences.Stored{}, err
+	}
+	blacklist, err := json.Marshal(p.BlacklistIDs)
+	if err != nil {
+		return preferences.Stored{}, err
+	}
+	display, err := json.Marshal(p.Display)
+	if err != nil {
+		return preferences.Stored{}, err
+	}
+	notifications, err := json.Marshal(p.Notifications)
+	if err != nil {
+		return preferences.Stored{}, err
+	}
+	res, err := r.db.ExecContext(ctx, `UPDATE user_preferences SET
+		version = version + 1, default_horizon_minutes = ?, members = ?,
+		blacklist_ids_json = ?, min_profit_per_slot = ?, min_net_margin = ?,
+		display_json = ?, notifications_json = ?, updated_at_ms = ?
+		WHERE user_id = ? AND version = ?`,
+		p.DefaultHorizonMinutes, boolInt(p.Members), string(blacklist),
+		p.MinProfitPerSlot, p.MinNetMargin, string(display), string(notifications), nowMS,
+		r.owner, expectedVersion)
+	if err != nil {
+		return preferences.Stored{}, fmt.Errorf("journal: replace preferences: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return preferences.Stored{}, fmt.Errorf("journal: replace preferences: %w", err)
+	}
+	if n == 0 {
+		// Either the version moved or the row does not exist; Get tells them
+		// apart (ErrPreferencesMissing is an integrity error, not a conflict).
+		if _, err := r.Get(ctx); err != nil {
+			return preferences.Stored{}, err
+		}
+		return preferences.Stored{}, ErrPreferencesVersionConflict
+	}
+	return r.Get(ctx)
+}
+
 // textValue accepts a TEXT column; a BLOB in its place is corrupt even when
 // its bytes would parse.
 func textValue(v any) (string, bool) {
