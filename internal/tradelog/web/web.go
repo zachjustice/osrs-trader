@@ -445,8 +445,12 @@ const openWait = 10 * time.Second
 // most openWait. A failed open is remembered (see openBackoff) so a request storm
 // does not repeat it.
 func (s *Server) openedJournal() (*journal.Journal, error) {
-	deadline := time.NewTimer(openWait)
-	defer deadline.Stop()
+	var deadline *time.Timer // created only if this request has to wait
+	defer func() {
+		if deadline != nil {
+			deadline.Stop()
+		}
+	}()
 	for {
 		s.journalMu.Lock()
 		if s.journal != nil {
@@ -464,6 +468,9 @@ func (s *Server) openedJournal() (*journal.Journal, error) {
 		}
 		if inflight := s.opening; inflight != nil {
 			s.journalMu.Unlock()
+			if deadline == nil {
+				deadline = time.NewTimer(openWait)
+			}
 			select {
 			case <-inflight: // finished, one way or the other: look again
 				continue

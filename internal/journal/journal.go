@@ -938,12 +938,14 @@ func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, e
 		if stored == 0 {
 			// Empty after all (the schema another process was creating did not
 			// land): there is nothing to back up, so this is a plain create.
-			if _, err := runInitialize(journalPath, spec, false); errors.Is(err, errNeedsBackup) && attempt < 3 {
-				continue // another process created it at an older version: look again
-			} else if err != nil {
-				return outcome, err
+			_, err := runInitialize(journalPath, spec, false)
+			if errors.Is(err, errNeedsBackup) {
+				if attempt < 3 {
+					continue // another process created it at an older version: look again
+				}
+				return outcome, fmt.Errorf("journal: %s kept changing while it was being opened; try again: %w", journalPath, err)
 			}
-			return outcome, nil
+			return outcome, err
 		}
 		backup, copied, err := takeBackup(journalPath, stored, spec)
 		outcome.backup, outcome.copied = backup, copied
