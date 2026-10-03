@@ -374,7 +374,7 @@ func claimBackupFile(base string) (string, error) {
 	for n := 0; n < 100; n++ {
 		path := base
 		if n > 0 {
-			path = fmt.Sprintf("%s-%d", base, n+1)
+			path = fmt.Sprintf("%s-%03d", base, n+1) // zero-padded: names sort in claim order
 		}
 		if _, err := os.Lstat(path); err == nil {
 			continue // that name is a backup already

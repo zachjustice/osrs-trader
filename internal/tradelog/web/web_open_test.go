@@ -45,7 +45,7 @@ func TestFailedUpgradeOpenIsNotRetriedWithinTheCooldown(t *testing.T) {
 	s.openJournal = open
 
 	for range 5 {
-		if _, err := s.rawJournal(); err == nil {
+		if _, err := s.rawJournalCtx(context.Background()); err == nil {
 			t.Fatal("a failing open succeeded")
 		}
 	}
@@ -53,7 +53,7 @@ func TestFailedUpgradeOpenIsNotRetriedWithinTheCooldown(t *testing.T) {
 		t.Fatalf("Open tried %d times within the cooldown, want 1", *calls)
 	}
 	letNextOpenThrough(s)
-	_, _ = s.rawJournal()
+	_, _ = s.rawJournalCtx(context.Background())
 	if *calls != 2 {
 		t.Fatalf("Open tried %d times after the cooldown, want 2", *calls)
 	}
@@ -68,13 +68,13 @@ func TestOtherOpenFailuresAreRememberedBrieflyAndRetried(t *testing.T) {
 	s.openJournal = open
 
 	for range 5 {
-		_, _ = s.rawJournal()
+		_, _ = s.rawJournalCtx(context.Background())
 	}
 	if *calls != 1 {
 		t.Fatalf("Open tried %d times within the base cooldown, want 1", *calls)
 	}
 	letNextOpenThrough(s)
-	_, _ = s.rawJournal()
+	_, _ = s.rawJournalCtx(context.Background())
 	if *calls != 2 {
 		t.Fatalf("Open tried %d times after the base cooldown, want 2", *calls)
 	}
@@ -197,13 +197,13 @@ func TestConcurrentRequestsShareOneJournalOpen(t *testing.T) {
 	const requests = 6
 	results := make(chan error, requests)
 	go func() {
-		_, err := s.rawJournal()
+		_, err := s.rawJournalCtx(context.Background())
 		results <- err
 	}()
 	<-started
 	for range requests - 1 {
 		go func() {
-			_, err := s.rawJournal()
+			_, err := s.rawJournalCtx(context.Background())
 			results <- err
 		}()
 	}
@@ -235,7 +235,7 @@ func TestCloseDuringAnOpenDoesNotLeakItsPool(t *testing.T) {
 	}
 	result := make(chan error, 1)
 	go func() {
-		_, err := s.rawJournal()
+		_, err := s.rawJournalCtx(context.Background())
 		result <- err
 	}()
 	<-started
@@ -267,10 +267,10 @@ func TestPanicDuringAnOpenDoesNotWedgeLaterRequests(t *testing.T) {
 				t.Error("the panic was swallowed")
 			}
 		}()
-		_, _ = s.rawJournal()
+		_, _ = s.rawJournalCtx(context.Background())
 	}()
 	begin := time.Now()
-	_, err := s.rawJournal()
+	_, err := s.rawJournalCtx(context.Background())
 	if !errors.Is(err, errOpenPanicked) || !strings.Contains(err.Error(), "driver blew up") {
 		t.Fatalf("the request after a panicked open = %v, want the remembered errOpenPanicked carrying the panic value", err)
 	}
@@ -293,7 +293,7 @@ func TestWaitingRequestHonorsItsContext(t *testing.T) {
 	opener := make(chan struct{})
 	go func() {
 		defer close(opener)
-		_, _ = s.rawJournal()
+		_, _ = s.rawJournalCtx(context.Background())
 	}()
 	<-started
 

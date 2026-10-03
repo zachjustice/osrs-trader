@@ -420,16 +420,13 @@ func (s *Server) journalForPrincipal(ctx context.Context) (*journal.UserJournal,
 // closed rather than dereference a nil Principal or fall back to an owner.
 var errNoPrincipal = errors.New("web: this request has no authenticated Account")
 
-// rawJournal opens (if needed) and returns the server's raw *journal.Journal,
+// rawJournalCtx opens (if needed) and returns the server's raw *journal.Journal,
 // unscoped to any Account. It is what issue #29's login/session/identity
 // code reaches: Accounts and Sessions have no single owner to bind, unlike
 // every personal repository journalHandle hands out. Both methods share the
 // same lazily-opened pool (openedJournal), so a server never opens journal.db
-// twice regardless of which one a handler calls first.
-func (s *Server) rawJournal() (*journal.Journal, error) { return s.openedJournal(context.Background()) }
-
-// rawJournalCtx is rawJournal for a request: if the journal is still being opened
-// by another request, waiting for it ends when ctx does.
+// twice regardless of which one a handler calls first. If the journal is still
+// being opened by another request, waiting for it ends when ctx does.
 func (s *Server) rawJournalCtx(ctx context.Context) (*journal.Journal, error) {
 	return s.openedJournal(ctx)
 }

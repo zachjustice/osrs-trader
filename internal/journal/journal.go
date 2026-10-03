@@ -870,6 +870,11 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 		db.Close()
 		return nil, afterUpgrade(upgradedFrom, spec.version, backupPath, fmt.Errorf("journal: read schema version of %s: %w", journalPath, err))
 	}
+	if got > spec.version {
+		// Another process, on a newer binary, upgraded it past this one since.
+		db.Close()
+		return nil, afterUpgrade(upgradedFrom, spec.version, backupPath, &SchemaVersionError{JournalPath: journalPath, StoredVersion: got})
+	}
 	if got != spec.version {
 		db.Close()
 		return nil, afterUpgrade(upgradedFrom, spec.version, backupPath,

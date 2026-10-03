@@ -84,18 +84,18 @@ func newSessionManager(store scs.Store) *scs.SessionManager {
 // sessionStore adapts internal/journal's unscoped Sessions repository into
 // scs.Store and scs.CtxStore. journal() is late-bound (a func, not a field)
 // because it must open the SAME lazily-opened pool journalHandle uses (see
-// Server.rawJournal) -- constructing this adapter happens once in NewServer,
+// Server.rawJournalCtx) -- constructing this adapter happens once in NewServer,
 // before any journal.db access has been attempted.
 type sessionStore struct {
-	journal func() (*journal.Journal, error)
+	journal func(context.Context) (*journal.Journal, error)
 }
 
 func newSessionStore(s *Server) *sessionStore {
-	return &sessionStore{journal: s.rawJournal}
+	return &sessionStore{journal: s.rawJournalCtx}
 }
 
-func (st *sessionStore) sessions() (*journal.Sessions, error) {
-	j, err := st.journal()
+func (st *sessionStore) sessions(ctx context.Context) (*journal.Sessions, error) {
+	j, err := st.journal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +107,7 @@ func (st *sessionStore) Find(tokenHash string) ([]byte, bool, error) {
 }
 
 func (st *sessionStore) FindCtx(ctx context.Context, tokenHash string) ([]byte, bool, error) {
-	sessions, err := st.sessions()
+	sessions, err := st.sessions(ctx)
 	if err != nil {
 		return nil, false, err
 	}
@@ -133,7 +133,7 @@ func (st *sessionStore) Commit(tokenHash string, data []byte, expiry time.Time) 
 // and written in the one SQL statement journal.Sessions.Commit executes,
 // rather than a second UPDATE issued afterward from here.
 func (st *sessionStore) CommitCtx(ctx context.Context, tokenHash string, data []byte, expiry time.Time) error {
-	sessions, err := st.sessions()
+	sessions, err := st.sessions(ctx)
 	if err != nil {
 		return err
 	}
@@ -155,7 +155,7 @@ func (st *sessionStore) Delete(tokenHash string) error {
 // path, uniformly, regardless of whether the session being replaced was
 // pre-auth or already authenticated.
 func (st *sessionStore) DeleteCtx(ctx context.Context, tokenHash string) error {
-	sessions, err := st.sessions()
+	sessions, err := st.sessions(ctx)
 	if err != nil {
 		return err
 	}
