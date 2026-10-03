@@ -455,7 +455,7 @@ public class OfferPusherTest
 		event.spent = 5L;
 		event.state = "BUYING";
 		event.kind = "fill_change";
-		return new OfferObservationOutbox.PendingEvent(parent, event);
+		return new OfferObservationOutbox.PendingEvent(parent, event, null);
 	}
 
 	private static OfferObservation.BatchResponse response(String batchId, List<String> acknowledged,

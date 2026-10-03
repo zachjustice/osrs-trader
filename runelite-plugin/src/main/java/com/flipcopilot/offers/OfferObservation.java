@@ -7,7 +7,6 @@ import com.google.gson.TypeAdapter;
 import com.google.gson.TypeAdapterFactory;
 import com.google.gson.annotations.JsonAdapter;
 import com.google.gson.annotations.SerializedName;
-import com.google.gson.internal.Streams;
 import com.google.gson.reflect.TypeToken;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonWriter;
@@ -127,7 +126,8 @@ public final class OfferObservation
 		@SuppressWarnings("unchecked")
 		public <T> TypeAdapter<T> create(Gson gson, TypeToken<T> type)
 		{
-			TypeAdapter<ParentOffer> delegate = gson.getDelegateAdapter(this, TypeToken.get(ParentOffer.class));
+			TypeAdapter<ParentOffer> delegate = (TypeAdapter<ParentOffer>) gson.getDelegateAdapter(this, type);
+			TypeAdapter<JsonElement> elements = gson.getAdapter(JsonElement.class);
 			return (TypeAdapter<T>) new TypeAdapter<ParentOffer>()
 			{
 				@Override
@@ -152,7 +152,7 @@ public final class OfferObservation
 					out.setSerializeNulls(true);
 					try
 					{
-						Streams.write(tree, out);
+						elements.write(out, tree);
 					}
 					finally
 					{

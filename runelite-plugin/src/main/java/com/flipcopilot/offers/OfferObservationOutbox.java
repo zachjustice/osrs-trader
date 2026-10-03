@@ -254,16 +254,11 @@ public class OfferObservationOutbox
 		{
 		}
 
-		public PendingEvent(OfferObservation.ParentOffer parent, OfferObservation.Event observation)
-		{
-			this.parent = parent;
-			this.observation = observation;
-		}
-
 		public PendingEvent(OfferObservation.ParentOffer parent, OfferObservation.Event observation,
 			String linkedDeviceId)
 		{
-			this(parent, observation);
+			this.parent = parent;
+			this.observation = observation;
 			this.linkedDeviceId = linkedDeviceId;
 		}
 	}

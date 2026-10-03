@@ -140,6 +140,6 @@ public class OfferObservationOutboxTest
 		event.observedAtMs = 1_000;
 		event.state = "BUYING";
 		event.kind = "posted";
-		return new OfferObservationOutbox.PendingEvent(parent, event);
+		return new OfferObservationOutbox.PendingEvent(parent, event, null);
 	}
 }
