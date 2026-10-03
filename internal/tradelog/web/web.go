@@ -428,7 +428,7 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 
 // openRetryCooldown is how long a failed lazy journal Open is remembered
 // before the next request may try again.
-const openRetryCooldown = 30 * time.Second
+const openRetryCooldown = 5 * time.Second
 
 // Close closes the journal connection pool owned by the server. Call it only
 // after the HTTP server and background scheduler have stopped.
