@@ -74,11 +74,15 @@ that holds for one operator and one journal.
   open, so a request storm does not repeat it under its journal lock: 5 seconds,
   doubling with each consecutive failed upgrade up to 5 minutes (so a lock that
   clears is noticed within seconds, and a failure that persists is retried every
-  few minutes). A failure that is not a failed upgrade does not extend that
-  streak but is remembered as long as it while it lasts, and the streak is
-  forgotten 15 minutes after the last failed upgrade. A lock hit after the journal
-  was copied is not retried inside `Open` (that would copy it all again); it
-  surfaces to the caller, which backs off as above. Each retry still costs
+  few minutes). A failure that is not a failed upgrade costs nothing but the
+  attempt and is remembered for the 5-second base. The streak is forgotten 15
+  minutes after the last failed upgrade. A lock hit after the journal was copied
+  is not retried inside `Open` (that would copy it all again); it surfaces to the
+  caller, which backs off as above. An opener that finds another process
+  mid-upgrade waits for it (up to two minutes), and `flip web` holds its journal
+  lock for that wait; the upgrade itself holds the journal's write lock for the
+  copy, so other writers wait too. Both are why the practice above is to upgrade
+  with a CLI command while `flip collect` and `flip web` are stopped. Each retry still costs
   a full copy and integrity check of the journal before it is found redundant;
   only the disk footprint is bounded. Pruning backups is the operator's job.
 - **A journal newer than the binary is still refused**, without changing the

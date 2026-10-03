@@ -15,11 +15,11 @@ import (
 // the costly kind, so consecutive ones back off, 5 seconds doubling to 5 minutes.
 // Doubling is also what lets a lock another process holds be noticed soon: the
 // first retries come within seconds, while a failure that persists is retried
-// only every few minutes. Any other failure does not extend the streak, but while
-// one is active it is remembered just as long, so a different problem cannot let
-// the next attempt through early; with no streak it costs nothing but the attempt
-// and is the 5-second base. The streak is forgotten streakDecay after the last
-// failed upgrade, so an old failure does not lengthen a new one's cooldown.
+// only every few minutes. Any other failure costs nothing but the attempt and is
+// remembered for the 5-second base, however long a streak is running: costly
+// attempts stay at least their own cooldown apart regardless, because each one
+// sets it. The streak is forgotten streakDecay after the last failed upgrade, so
+// an old failure does not lengthen a new one's cooldown.
 type openBackoff struct {
 	err      error     // the remembered failure
 	until    time.Time // err is returned until then
@@ -46,12 +46,14 @@ func (b *openBackoff) record(err error, now time.Time) {
 	if now.Sub(b.failedAt) > streakDecay {
 		b.failures = 0
 	}
+	cooldown := openBaseCooldown
 	var upgradeErr *journal.UpgradeError
 	if errors.As(err, &upgradeErr) {
 		b.failures++
 		b.failedAt = now
+		cooldown = cooldownFor(b.failures)
 	}
-	b.err, b.until = err, now.Add(cooldownFor(b.failures))
+	b.err, b.until = err, now.Add(cooldown)
 }
 
 // clear forgets everything after a successful open.

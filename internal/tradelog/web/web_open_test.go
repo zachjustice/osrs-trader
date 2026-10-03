@@ -92,7 +92,7 @@ func TestBackoffStreakRules(t *testing.T) {
 	now := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
 	plain := errors.New("input/output error")
 
-	t.Run("failed upgrades double, a plain failure honors but does not extend the streak", func(t *testing.T) {
+	t.Run("failed upgrades double; a plain failure is the base and leaves the streak alone", func(t *testing.T) {
 		var b openBackoff
 		for i := 1; i <= 3; i++ {
 			b.record(upgradeFailure(), now)
@@ -101,8 +101,8 @@ func TestBackoffStreakRules(t *testing.T) {
 			t.Fatalf("after 3 failed upgrades: streak %d, cooldown %v; want 3 and 20s", b.failures, b.until.Sub(now))
 		}
 		b.record(plain, now)
-		if b.failures != 3 || b.until.Sub(now) != 20*time.Second {
-			t.Fatalf("after a plain failure: streak %d, cooldown %v; want 3 and the streak's 20s", b.failures, b.until.Sub(now))
+		if b.failures != 3 || b.until.Sub(now) != openBaseCooldown {
+			t.Fatalf("after a plain failure: streak %d, cooldown %v; want 3 and the %v base", b.failures, b.until.Sub(now), openBaseCooldown)
 		}
 		b.record(upgradeFailure(), now)
 		if b.failures != 4 || b.until.Sub(now) != 40*time.Second {
