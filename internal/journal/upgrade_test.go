@@ -1149,3 +1149,76 @@ func TestDedupeBackupKeepsTheEarlierTwin(t *testing.T) {
 		t.Errorf("backups = %v, want one", got)
 	}
 }
+
+// While another process holds the upgrade lock, an opener of the same old
+// journal waits a few seconds and then fails with a clear error -- it does not
+// hold its caller for the length of someone else's backup, and it changes
+// nothing. Once the lock is released it upgrades normally.
+func TestUpgradeLockSerializesOpenersAndFailsFast(t *testing.T) {
+	if _, err := lockUpgrade(filepath.Join(t.TempDir(), "probe.db")); err != nil {
+		t.Skipf("no advisory file locks on this platform: %v", err)
+	}
+	notice := captureNotice(t)
+	path := currentJournalWithRow(t)
+	unlock, err := lockUpgrade(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := readFile(t, path)
+
+	start := time.Now()
+	_, err = openWith(path, specAhead(addNickname))
+	if err == nil || !strings.Contains(err.Error(), "another process is upgrading") {
+		t.Fatalf("Open with the lock held = %v, want an 'another process is upgrading' error", err)
+	}
+	if took := time.Since(start); took > 15*time.Second {
+		t.Errorf("a contended Open took %v; it must fail in seconds", took)
+	}
+	var up *UpgradeError
+	if errors.As(err, &up) {
+		t.Error("an Open that never copied the journal must not be an UpgradeError")
+	}
+	if !bytes.Equal(before, readFile(t, path)) || len(backupsOf(t, path)) != 0 || notice.String() != "" {
+		t.Error("a refused contended Open changed the journal, wrote a backup or printed a notice")
+	}
+
+	unlock()
+	j, err := openWith(path, specAhead(addNickname))
+	if err != nil {
+		t.Fatalf("Open after the lock was released: %v", err)
+	}
+	j.Close()
+	if got := userVersion(t, path); got != SchemaVersion+1 {
+		t.Errorf("user_version = %d, want %d", got, SchemaVersion+1)
+	}
+}
+
+// The lock file exists only to order the upgrade of an OLDER journal: creating a
+// journal or opening a current one must not leave one behind.
+func TestUpgradeLockFileOnlyForOlderJournals(t *testing.T) {
+	captureNotice(t)
+	path := filepath.Join(t.TempDir(), "journal.db")
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+	j, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+	if _, err := os.Stat(path + upgradeLockSuffix); err == nil {
+		t.Error("creating and reopening a current journal left an upgrade lock file")
+	}
+
+	old := currentJournalWithRow(t)
+	j, err = openWith(old, specAhead(addNickname))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+	if info, err := os.Stat(old + upgradeLockSuffix); err == nil && info.Mode().Perm() != journalFileMode {
+		t.Errorf("upgrade lock file mode = %v, want %v", info.Mode().Perm(), journalFileMode)
+	}
+}

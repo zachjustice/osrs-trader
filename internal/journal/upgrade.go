@@ -114,12 +114,26 @@ func (s schemaSpec) stepsFrom(stored int) ([]upgradeStep, bool) {
 	return out, true
 }
 
-// upgradeOutcome is what schema initialization did, kept even when it failed so
+// upgradeLockSuffix names the sibling file lockUpgrade locks.
+const upgradeLockSuffix = ".upgrade-lock"
+
+// upgradeOutcome is what upgrading did, kept even when it failed so
 // the caller can say where the backup is.
 type upgradeOutcome struct {
 	from   int    // the version an upgrade started from; 0 when nothing was upgraded
 	backup string // the backup kept for the upgrade, if any
 	copied bool   // a full copy of the journal was written, whether or not it was kept
+}
+
+// wrap turns a failure that came after the journal was copied into an
+// UpgradeError naming the copy that is on disk, if any: opening again would copy
+// the journal again, so callers that retry should back off on it. A failure that
+// came before anything was copied costs nothing to repeat and stays as it is.
+func (o upgradeOutcome) wrap(journalPath string, err error) error {
+	if !o.copied {
+		return err
+	}
+	return &UpgradeError{JournalPath: journalPath, BackupPath: o.backup, Err: err}
 }
 
 // takeBackup writes a checked backup of the journal at version stored, named
@@ -128,25 +142,24 @@ type upgradeOutcome struct {
 // repeats the cost; a failure before it, such as being unable to create the
 // file, costs nothing).
 //
-// It runs while the schema connection holds the journal's write lock -- the same
-// IMMEDIATE transaction that will run the steps -- from a second connection:
-// WAL and rollback-journal modes both let readers proceed under a writer's
-// lock, so VACUUM INTO sees exactly the state the upgrade is about to change.
-// Openers of one old journal are serialized by that lock, so one of them takes
-// the backup and the rest find the journal upgraded; nothing here has to reason
-// about another opener working on the same files, and what is on disk is exact,
-// not "a safety net that may miss a concurrent write".
+// The caller holds the upgrade lock (lockUpgrade), so openers of one old journal
+// take turns: one backs it up and the rest find it upgraded, and nothing here has
+// to reason about another opener creating or removing backups of the same
+// journal. The copy is taken outside any SQLite write lock, so writers are never
+// blocked by it; a write between the copy and the upgrade transaction can
+// therefore be missing from it, which is accepted -- the backup is a safety net,
+// not an exact snapshot.
 //
 // The copy is reopened once to check it is intact and carries user_version
 // stored. One that is not is kept (unless an earlier copy is byte-identical, which
 // then stands for it), its path returned with the error, so the operator can
-// inspect it. One whose check could not run (a lock) is neither
-// verified nor damaged and is removed. A copy identical to an earlier backup of
-// this same upgrade is redundant -- VACUUM INTO writes the same bytes for the
-// same content whatever the WAL's state -- so it is removed and the earlier one
-// returned: a failing upgrade retried by a supervisor or a cron job leaves one
-// backup per distinct journal state, not one per attempt. Backups are otherwise
-// never pruned automatically.
+// inspect it. One whose check could not run (a lock) is neither verified nor
+// damaged and is removed. A copy identical to an earlier backup of this same
+// upgrade is redundant -- VACUUM INTO writes the same bytes for the same content
+// whatever the WAL's state -- so it is removed and the earlier one returned: a
+// failing upgrade retried by a supervisor or a cron job leaves one backup per
+// distinct journal state, not one per attempt. Backups are otherwise never pruned
+// automatically.
 //
 // The copy is created 0600 before SQLite fills it: the journal holds password
 // hashes, and VACUUM INTO would otherwise give it the process umask's mode.
@@ -184,8 +197,9 @@ func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, c
 		return path, true, fmt.Errorf("journal: the backup of %s failed its check, journal not upgraded: %w", journalPath, err)
 	}
 	if version != stored {
-		// Under the write lock the copy cannot legitimately differ from the
-		// journal it was read from: it is damaged, and is evidence.
+		// Nothing can upgrade the journal while this opener holds the upgrade
+		// lock, so the copy cannot legitimately differ from the journal it was
+		// read from: it is damaged, and is evidence.
 		path = dedupeBackup(journalPath, stored, spec.version, path)
 		return path, true, fmt.Errorf("journal: the backup of %s reports schema version %d but the journal is at %d, journal not upgraded",
 			journalPath, version, stored)
@@ -195,7 +209,7 @@ func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, c
 
 // dedupeBackup returns the path to keep for the fresh copy at path: an earlier
 // identical backup of the same upgrade when there is one (the fresh copy is then
-// removed), otherwise path itself. The caller holds the journal's write lock, so
+// removed), otherwise path itself. The caller holds the upgrade lock, so
 // no other opener is creating or removing backups of this journal meanwhile.
 func dedupeBackup(journalPath string, stored, target int, path string) string {
 	if twin := identicalEarlierBackup(journalPath, stored, target, path); twin != "" {

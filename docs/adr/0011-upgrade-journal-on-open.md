@@ -28,25 +28,28 @@ that holds for one operator and one journal.
   rebuild a table, which a plain SQL string cannot. The first step, v13 to v14
   (`upgrade_v14.go`), does both: it rebuilds `ge_offers` to add table-level
   CHECKs and backfills the establishing progress of adopted Offers.
-- **A checked backup comes first, taken under the upgrade's own write lock.**
-  Opening an older journal begins the immediate transaction that will run the
-  steps; before any step runs, a second connection writes a `VACUUM INTO` copy,
-  `journal.db.v{old}-pre-v{new}-{UTC timestamp}`, next to the journal (readers
-  proceed under a writer's lock, so the copy is exactly the state the upgrade is
-  about to change). The copy is reopened and its `quick_check` and
-  `user_version` verified; a failure rolls the transaction back, leaving the
-  journal as it was. Then every missing step and the new `user_version` stamp
-  commit together, so any failure rolls everything back. One stderr line names
-  the journal, both versions and the backup; stdout is unchanged.
-
-  Openers of one old journal are serialized by that lock, so exactly one backs
-  it up and the rest find it upgraded; nothing has to reason about two openers
-  touching the same backup files. An opener that finds the lock held waits for it
-  like any writer -- SQLite's 5-second busy timeout, then up to one more such
-  round in `waitOutContention` -- and then fails with a busy error, rather than
-  holding a caller (`flip web`'s journal lock, say) for the whole of someone
-  else's backup. Writers wait for the lock too while it is held, so stop
-  `flip collect` and `flip web` before upgrading, as below.
+- **A checked backup comes first, and openers take turns.** Opening an older
+  journal first takes an exclusive advisory file lock on a sibling file,
+  `journal.db.upgrade-lock` (an empty 0600 file, created the first time an older
+  journal is opened and left in place; the kernel releases the lock when its
+  holder exits, so it can never go stale). Under it, `VACUUM INTO` writes
+  `journal.db.v{old}-pre-v{new}-{UTC timestamp}` next to the journal, outside
+  any SQLite lock, so writers are never blocked by the copy. The copy is
+  reopened and its `quick_check` and `user_version` verified; a failure aborts
+  without touching the journal. Then every missing step and the new
+  `user_version` stamp run in one immediate transaction, so any failure rolls
+  everything back. One stderr line names the journal, both versions and the
+  backup; stdout is unchanged. Because openers of one old journal take turns,
+  exactly one backs it up and the rest find it upgraded -- nothing has to reason
+  about two openers touching the same backup files. A waiter polls for the lock
+  for a few seconds and then fails with "another process is upgrading", so a
+  caller holding a lock of its own meanwhile (`flip web`'s journal lock) is held
+  for seconds, never for the length of someone else's backup. A write by another
+  process between the copy and the upgrade transaction may be missing from the
+  backup; that is accepted, because the backup is a safety net, not an exact
+  snapshot. Where there is no `flock` the lock is a no-op: SQLite's own write lock
+  still lets exactly one opener run the steps, at the price of an occasional
+  redundant backup when they race.
 - **The upgrade runs on its own connection pool with foreign keys off**, and
   `PRAGMA foreign_key_check` must show no violations the steps added before it
   commits. That is SQLite's documented table-rebuild procedure: with keys on,
@@ -70,29 +73,22 @@ that holds for one operator and one journal.
 - **Accepted costs.** Every command that opens the journal upgrades it,
   including read-only research commands: a separate entry point would
   reintroduce the "binary newer than journal" state this design avoids. A
-  failed upgrade -- any open that wrote a full copy of the journal and then
-  failed, whether in its step, its integrity check or a lock -- is an
-  `*UpgradeError` naming the backup it left, if any; a failure before any copy
-  was written costs nothing to repeat and stays a plain error. `flip web`
-  opens the journal lazily, so its first journal request would pay for an
-  upgrade; after rebuilding, run any `flip` command that opens the journal (for
-  example `flip accounts list`) before restarting it. It remembers every failed
-  open, so a request storm does not repeat it under its journal lock: 5 seconds,
-  doubling with each consecutive failed upgrade up to 5 minutes (so a lock that
-  clears is noticed within seconds, and a failure that persists is retried every
-  few minutes). A failure that is not a failed upgrade costs only the attempt
-  and has its own streak, doubling from the same 5 seconds to one minute; the two
-  streaks are independent. Both are forgotten 15 minutes after their last
-  failure. A lock hit after the journal was copied
-  is not retried inside `Open` (that would copy it all again); it surfaces to the
-  caller, which backs off as above. An opener that finds another process
-  mid-upgrade waits for the lock like any writer (5 seconds) and then fails with
-  a busy error; the upgrade itself holds the journal's write lock for the copy and
-  its check, so other writers wait too and may fail. That is why the practice
-  above is to upgrade with a CLI command while `flip collect` and `flip web` are
-  stopped. Each retry still costs
-  a full copy and integrity check of the journal before it is found redundant;
-  only the disk footprint is bounded. Pruning backups is the operator's job.
+  failed upgrade -- any open that read the journal to copy it and then failed,
+  whether in its step, its integrity check or a lock -- is an `*UpgradeError`
+  naming the backup it left, if any; a failure before any copy was made (the
+  upgrade lock held by someone else, say) costs nothing to repeat and stays a
+  plain error. `flip web` opens the journal lazily, so its first journal request
+  would pay for an upgrade; after rebuilding, run any `flip` command that opens
+  the journal (for example `flip accounts list`) before restarting it. It
+  remembers every failed open, so a request storm does not repeat it under its
+  journal lock: a failed upgrade for 5 seconds, doubling with each consecutive
+  one up to 5 minutes (so a lock that clears is noticed within seconds, and a
+  failure that persists is retried every few minutes); any other failure has
+  its own streak, doubling from the same 5 seconds to one minute. The two
+  streaks are independent and both are forgotten 15 minutes after their last
+  failure. Each retry of a failing upgrade still costs a full copy and integrity
+  check of the journal before it is found redundant; only the disk footprint is
+  bounded. Pruning backups is the operator's job.
 - **A journal newer than the binary is still refused**, without changing the
   file, and so is a non-empty journal with no version. A downgrade cannot be
   made safe by a binary that does not know the newer schema.

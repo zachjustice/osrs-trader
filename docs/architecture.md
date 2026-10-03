@@ -190,15 +190,16 @@ run-id-only index: no query looks up a run without knowing whose it is.
 Opening an empty journal creates the current schema. Opening a journal stored
 at an older version upgrades it: every merged schema change bumps
 `journal.SchemaVersion`, and the journal package keeps an ordered list of Go
-upgrade steps keyed by the version each upgrades from. The upgrade begins the
-immediate transaction schema initialization already uses and, before any step
-runs, writes a `VACUUM INTO` backup named
-`journal.db.v{old}-pre-v{new}-{UTC timestamp}` next to the journal from a second
-connection (so it is exactly the state about to change, and racing openers are
-serialized: one backs up, the rest find it upgraded). The copy is reopened to
-check `quick_check` and `user_version` (one byte-identical to an earlier backup
-of the same upgrade is dropped in its favour); then every missing step and the
-new version commit together, so a failure rolls it all back. One stderr line
+upgrade steps keyed by the version each upgrades from. Openers of an older
+journal take turns on an advisory lock file, `journal.db.upgrade-lock`; the one
+holding it first writes a `VACUUM INTO` backup named
+`journal.db.v{old}-pre-v{new}-{UTC timestamp}` next to the journal (outside any
+SQLite lock, so writers are never blocked by the copy) and reopens it to check
+`quick_check` and `user_version` (one byte-identical to an earlier backup of the
+same upgrade is dropped in its favour), then runs every missing step and stamps
+the new version in the immediate transaction schema initialization already
+uses, so a failure rolls it all back. The others find the journal upgraded, or
+fail after a few seconds with "another process is upgrading". One stderr line
 reports the upgrade; backups are never pruned automatically. A
 journal newer than the binary, and a non-empty one with no version, are still
 refused without changing the file. After an upgrade, stop `flip collect` and
