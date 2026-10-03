@@ -362,9 +362,6 @@ func OpenJournalDB(t *testing.T, path string) *sql.DB {
 	if _, err := db.Exec("PRAGMA foreign_keys = ON"); err != nil {
 		t.Fatalf("set foreign_keys on journal.db: %v", err)
 	}
-	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
-		t.Fatalf("set WAL on journal.db: %v", err)
-	}
 	golden := loadJournalGolden(t)
 	// A journal that already has a schema -- the usual mid-test call, against a
 	// file a running server is writing -- is only read, never write-locked.
@@ -385,6 +382,11 @@ func OpenJournalDB(t *testing.T, path string) *sql.DB {
 	// Empty: decide that again and create the schema in ONE immediate
 	// transaction, because a server may be lazily initializing the same file
 	// and the golden SQL deliberately has no IF NOT EXISTS.
+	// WAL is a journal-mode change that needs its own lock and cannot happen
+	// inside a transaction, so it is set only here, where a schema is created.
+	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
+		t.Fatalf("set WAL on journal.db: %v", err)
+	}
 	ctx := context.Background()
 	conn, err := db.Conn(ctx)
 	if err != nil {
