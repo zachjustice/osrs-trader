@@ -60,7 +60,7 @@ that holds for one operator and one journal.
   not an exact snapshot. The lock is `flock` on Unix and `LockFileEx` on Windows
   (the latter is built for Windows but has not been run on one). Where a file lock
   cannot be had -- another platform, a filesystem that rejects it (some NFS and
-  FUSE mounts), a directory the lock file cannot be created in -- the upgrade goes
+  FUSE mounts; an `ENOLCK` answer is retried for a second first, since a full kernel lock table also gives it), a directory the lock file cannot be created in -- the upgrade goes
   ahead without it instead of refusing, saying so on stderr. That is safe because correctness never
   rested on the lock: SQLite's write lock still lets exactly one opener run the
   steps and the rest find the journal upgraded, a copy another upgrader

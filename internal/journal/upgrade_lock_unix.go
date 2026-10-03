@@ -19,11 +19,14 @@ func tryLockFile(f *os.File) (bool, error) {
 			continue // interrupted by a signal: try again
 		case errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN):
 			return false, nil
-		case errors.Is(err, syscall.ENOLCK) || errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOTSUP):
-			// A filesystem without flock. ENOLCK is what NFS without a lock daemon
-			// answers, so it is "unavailable" here even though it can also mean a
-			// full kernel lock table: either way the upgrade goes ahead unlocked
-			// (and says so), which is safe -- see lockUpgrade.
+		case errors.Is(err, syscall.ENOLCK):
+			// NFS without a lock daemon answers this for good; a full kernel lock
+			// table answers it for a moment. lockUpgrade tells them apart by how
+			// long it lasts.
+			return false, errNoLockSpace
+		case errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOTSUP):
+			// A filesystem without flock: the upgrade goes ahead unlocked (and says
+			// so), which is safe -- see lockUpgrade.
 			return false, errLockingUnavailable
 		default:
 			return false, err

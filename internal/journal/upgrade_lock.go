@@ -21,6 +21,12 @@ const lockWaitNoticeAfter = time.Second
 // had here at all (as opposed to being held by someone else).
 var errLockingUnavailable = errors.New("journal: file locking is not available")
 
+// errNoLockSpace is ENOLCK: no lock could be had for want of lock resources. It
+// is either a permanent answer of the filesystem (NFS without a lock daemon) or
+// a transient one (a full kernel table); lockUpgrade retries it for
+// lockWaitNoticeAfter and only then treats locking as unavailable.
+var errNoLockSpace = errors.New("journal: no lock resources")
+
 // lockUpgrade takes an exclusive advisory lock that serializes the openers of
 // one older journal -- across processes -- for the length of its backup and
 // upgrade, and returns the function that releases it.
@@ -58,8 +64,22 @@ func lockUpgrade(journalPath string, wait time.Duration) (unlock func(), held bo
 	deadline := started.Add(wait)
 	delay := openBusyRetryDelay
 	told := false
+	var noSpaceSince time.Time // when a run of ENOLCK answers began
 	for {
 		acquired, err := tryLockFile(f)
+		if errors.Is(err, errNoLockSpace) {
+			if noSpaceSince.IsZero() {
+				noSpaceSince = time.Now()
+			}
+			if time.Since(noSpaceSince) < lockWaitNoticeAfter && time.Until(deadline) > 0 {
+				time.Sleep(min(delay, time.Until(deadline)))
+				delay = min(delay*2, 250*time.Millisecond)
+				continue
+			}
+			err = errLockingUnavailable // it is not going away
+		} else {
+			noSpaceSince = time.Time{}
+		}
 		if errors.Is(err, errLockingUnavailable) {
 			f.Close()
 			return func() {}, false, "file locking is not available here", nil
