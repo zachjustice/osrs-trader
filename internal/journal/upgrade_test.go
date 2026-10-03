@@ -643,3 +643,26 @@ func TestFailedUpgradeErrorNamesTheBackup(t *testing.T) {
 		t.Fatalf("error = %v, want it to name the backup", err)
 	}
 }
+
+// TestBackupOfAJournalUpgradedMeanwhileIsDiscardedNotAnError covers an opener
+// that inspected an old journal, then lost the race: by the time its VACUUM
+// INTO ran, another process had already upgraded it. That opener must carry
+// on (the journal is current), not fail on a "wrong version" backup.
+func TestBackupOfAJournalUpgradedMeanwhileIsDiscardedNotAnError(t *testing.T) {
+	captureNotice(t)
+	spec := specAhead(addNickname)
+	path := filepath.Join(t.TempDir(), "journal.db")
+	j, err := openWith(path, spec) // already at v14
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+
+	got, err := backupJournal(path, SchemaVersion, spec)
+	if err != nil || got != "" {
+		t.Fatalf("backupJournal = %q, %v; want no backup and no error", got, err)
+	}
+	if left := backupsOf(t, path); len(left) != 0 {
+		t.Errorf("a backup of the upgraded journal was left behind: %v", left)
+	}
+}

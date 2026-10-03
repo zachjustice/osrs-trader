@@ -49,6 +49,10 @@ type upgradeStep struct {
 // before this mechanism existed.
 var upgradeSteps = []upgradeStep{}
 
+// upgradeNotice and upgradeClock are test seams: package variables rather than
+// schemaSpec fields because production Open has exactly one value for each, and
+// no test in this package runs in parallel with another Open caller.
+//
 // upgradeNotice is where Open reports an upgrade. It is stderr so that stdout,
 // which commands print machine-readable results on, is unchanged.
 var upgradeNotice io.Writer = os.Stderr
@@ -102,6 +106,11 @@ func (s schemaSpec) stepsFrom(stored int) ([]upgradeStep, bool) {
 // fails either check is left in place for inspection and the upgrade does not
 // proceed. Backups are never deleted automatically.
 //
+// The one exception is a copy that turns out to be of a journal another
+// process has meanwhile brought to spec.version: there is nothing to upgrade
+// and the copy is no safety net, so it is removed and "" is returned, and the
+// upgrade transaction then finds the journal current and does nothing.
+//
 // The copy is created 0600 before SQLite fills it: the journal holds password
 // hashes, and VACUUM INTO would otherwise give it the process umask's mode.
 // Creating it exclusively also makes concurrent openers of one old journal
@@ -128,6 +137,10 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 		// that looks like a backup.
 		_ = os.Remove(path)
 		return "", fmt.Errorf("journal: back up %s to %s: %w", journalPath, path, err)
+	}
+	if raced, err := copiedAlreadyCurrent(path, spec.version); err == nil && raced {
+		_ = os.Remove(path)
+		return "", nil
 	}
 	if err := spec.checkBackup(path, stored); err != nil {
 		return "", fmt.Errorf("journal: backup %s of %s failed its check, journal not upgraded: %w", path, journalPath, err)
@@ -178,4 +191,20 @@ func checkBackup(path string, wantVersion int) error {
 		return fmt.Errorf("user_version is %d, want %d", got, wantVersion)
 	}
 	return nil
+}
+
+// copiedAlreadyCurrent reports whether a fresh copy carries a user_version at
+// or past the target: the journal was upgraded by another process between this
+// opener's version inspection and its backup.
+func copiedAlreadyCurrent(path string, target int) (bool, error) {
+	db, err := sql.Open("sqlite", path+"?_busy_timeout=5000")
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	var got int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&got); err != nil {
+		return false, err
+	}
+	return got >= target, nil
 }
