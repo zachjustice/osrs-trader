@@ -275,7 +275,7 @@ type Server struct {
 // it for at most openWait, so this is sized to match: long enough that the usual
 // outcome is finding the journal upgraded, short enough that the requests waiting
 // on it are not left hanging.
-const upgradeLockWait = 10 * time.Second
+const upgradeLockWait = openWait
 
 // openServerJournal is how the server opens journal.db, except in tests.
 func openServerJournal(path string) (*journal.Journal, error) {
@@ -494,10 +494,14 @@ func (s *Server) openedJournal() (*journal.Journal, error) {
 			// Keep the panic value in what later requests are told, then let the
 			// panic carry on to the server's recoverer.
 			r := recover()
+			failure := errOpenAbandoned // the goroutine exited without a panic (runtime.Goexit)
+			if r != nil {
+				failure = fmt.Errorf("%w: %v", errOpenPanicked, r)
+			}
 			s.journalMu.Lock()
 			s.opening = nil
 			close(done)
-			s.openFailure.record(fmt.Errorf("%w: %v", errOpenPanicked, r), time.Now())
+			s.openFailure.record(failure, time.Now())
 			s.journalMu.Unlock()
 			if r != nil {
 				panic(r)
@@ -530,6 +534,10 @@ func (s *Server) openedJournal() (*journal.Journal, error) {
 // errOpenPanicked is what the open backoff remembers when opening the journal
 // panicked.
 var errOpenPanicked = errors.New("web: opening the journal panicked")
+
+// errOpenAbandoned is what the open backoff remembers when the request opening
+// the journal exited without finishing and without panicking.
+var errOpenAbandoned = errors.New("web: the request opening the journal exited before it finished")
 
 // errServerClosed is what a request gets for the journal after the server closed.
 var errServerClosed = errors.New("web: the server is closed")
