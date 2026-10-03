@@ -18,7 +18,9 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
+	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/preferences"
 )
@@ -164,12 +166,16 @@ func decodePreferencesRequest(body []byte) (p preferences.Preferences, version i
 // @Failure      409  {object}  errorBody
 // @Failure      413  {object}  errorBody
 // @Failure      422  {object}  errorBody
+// @Failure      429  {object}  errorBody  "more than 30 writes per minute for this Account; Retry-After says when to retry"
 // @Failure      500  {object}  errorBody
 // @Router       /api/preferences [put]
 func (s *Server) handlePutPreferences(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	j, ok := s.ownedJournal(w, r, "could not save preferences")
 	if !ok {
+		return
+	}
+	if !s.takePreferencesWriteBudget(w, j.UserID(), time.Now()) {
 		return
 	}
 	if r.URL.RawQuery != "" {
@@ -232,6 +238,17 @@ func (s *Server) handlePutPreferences(w http.ResponseWriter, r *http.Request) {
 		UpdatedAtMs:       stored.UpdatedAtMS,
 		AvailableHorizons: s.horizonTiers(),
 	})
+}
+
+// takePreferencesWriteBudget charges one write against the Account's budget
+// (issue #142), answering 429 with Retry-After when it is spent. It runs
+// before the body is read, so a refused write never reaches the repository.
+func (s *Server) takePreferencesWriteBudget(w http.ResponseWriter, userID auth.UserID, now time.Time) bool {
+	if res := s.limits.prefsWrite.Take(string(userID), now); !res.Allowed {
+		writeRetryAfter(w, res.RetryAfter)
+		return false
+	}
+	return true
 }
 
 // singleJSONValue reports whether body is exactly one JSON value with only

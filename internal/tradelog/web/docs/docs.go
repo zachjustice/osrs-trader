@@ -2098,6 +2098,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/web.errorBody"
                         }
                     },
+                    "429": {
+                        "description": "more than 30 writes per minute for this Account; Retry-After says when to retry",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
