@@ -599,16 +599,28 @@ derive_phase() {
 # ---------------------------------------------------------------------------
 wait_for_limit() {
   local num="$1" phase="$2" limit_file="$RUNNER_TEMP/agent-limit.txt" delay=""
+  local engine d source="" max_wait=21600 # parse-limit-reset.mjs's MAX_WAIT_SECONDS
 
-  if [[ -s "$limit_file" ]]; then
-    delay="$(node "$SCRIPTS_DIR/parse-limit-reset.mjs" delay "$limit_file" || true)"
-  fi
+  # Either engine recovering is enough to proceed, so wait on the earliest
+  # reset either one named; an engine with no parseable time is ignored. Each
+  # engine is parsed once so the banner's source is the engine that actually
+  # produced the delay.
+  for engine in claude codex; do
+    [[ -s "$RUNNER_TEMP/agent-limit-$engine.txt" ]] || continue
+    d="$(node "$SCRIPTS_DIR/parse-limit-reset.mjs" delay "$RUNNER_TEMP/agent-limit-$engine.txt" || true)"
+    if [[ -n "$d" && ( -z "$delay" || $d -lt $delay ) ]]; then
+      delay="$d"
+      source="$engine"
+    fi
+  done
   if [[ -z "$delay" ]]; then
     delay="$LIMIT_RETRY_INTERVAL"
     banner "$num" "limit-wait" "both engines limited; no reset time given, retrying in ${delay}s"
   else
+    local note=""
+    [[ $delay -ge $max_wait ]] && note=", capped to 6h"
     banner "$num" "limit-wait" \
-      "both engines limited; retrying in ${delay}s (reset time from the engine)"
+      "both engines limited; earliest reset in $((delay / 3600))h$(printf '%02d' $((delay % 3600 / 60)))m (${source})${note}"
   fi
   {
     say "  phase was: $phase"

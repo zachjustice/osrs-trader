@@ -1,0 +1,49 @@
+{
+  "batch_id": "batch-1",
+  "sent_at_ms": 2000,
+  "offers": [
+    {
+      "uuid": "offer-1",
+      "origin": "adopted",
+      "item_id": 554,
+      "item_name": "Fire rune",
+      "is_buy": true,
+      "price": 5,
+      "qty_filled": 3,
+      "qty_total": 10,
+      "slot": 2,
+      "state": "BUYING",
+      "completed_at_ms": null,
+      "posted_at_ms": null
+    }
+  ],
+  "observations": [
+    {
+      "event_id": "event-1",
+      "offer_uuid": "offer-1",
+      "offer_seq": 0,
+      "observed_at_ms": 1000,
+      "qty_filled": 3,
+      "spent": 15,
+      "state": "BUYING",
+      "kind": "fill_change"
+    },
+    {
+      "event_id": "event-2",
+      "offer_uuid": "offer-1",
+      "offer_seq": 1,
+      "observed_at_ms": 1500,
+      "state": "BUYING",
+      "kind": "departed"
+    },
+    {
+      "event_id": "event-3",
+      "offer_uuid": "offer-1",
+      "offer_seq": 2,
+      "observed_at_ms": 1600,
+      "qty_filled": 3,
+      "state": "BUYING",
+      "kind": "snapshot"
+    }
+  ]
+}

@@ -63,6 +63,11 @@ const ISO_RE = /\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2}
 // ("resets 3pm") when the CLI omits one -- observed both ways. The zone, when
 // given, is an IANA name Intl can resolve, not an abbreviation.
 const WALLCLOCK_RE = /\bresets?\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)\b(?:\s*\(([^)]+)\))?/gi;
+// Codex's other form: "try again at Oct 3rd, 2026 9:22 PM", optionally with a
+// "(Zone)" like WALLCLOCK_RE.
+const MONTH_DATE_RE =
+  /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4}),?\s+(\d{1,2}):(\d{2})\s*([ap]m)\b(?:\s*\(([^)]+)\))?/gi;
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 // "Try again in 2 hours 15 minutes", "retry in 90m".
 const RELATIVE_RE = /\bin\s+((?:\d+\s*(?:hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[\s,and]*)+)/gi;
 const COMPONENT_RE = /(\d+)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b/gi;
@@ -142,6 +147,18 @@ function nextWallClockMs(hour, minute, timeZone, nowMs) {
   return candidate > nowMs ? candidate : candidate + 24 * 60 * 60 * 1000;
 }
 
+// The UTC instant at which `timeZone`'s wall clock reads this fixed date, or
+// null for an unresolvable zone or an impossible date (Feb 31st).
+function fixedWallClockMs(year, month, day, hour, minute, timeZone) {
+  const guess = Date.UTC(year, month, day, hour, minute, 0);
+  if (new Date(guess).getUTCDate() !== day) return null;
+  try {
+    return guess - tzOffsetMs(guess, timeZone);
+  } catch {
+    return null;
+  }
+}
+
 function absoluteMs(text, now) {
   const epoch = lastMatch(text, EPOCH_RE);
   if (epoch) {
@@ -152,6 +169,23 @@ function absoluteMs(text, now) {
   if (iso) {
     const parsed = Date.parse(iso[0]);
     if (!Number.isNaN(parsed)) return parsed;
+  }
+  const dated = lastMatch(text, MONTH_DATE_RE);
+  if (dated) {
+    const hour12 = Number(dated[4]);
+    if (hour12 >= 1 && hour12 <= 12) {
+      const hour = (hour12 % 12) + (dated[6].toLowerCase() === "pm" ? 12 : 0);
+      const timeZone = dated[7] ? dated[7].trim() : Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const resolved = fixedWallClockMs(
+        Number(dated[3]),
+        MONTHS.indexOf(dated[1].toLowerCase()),
+        Number(dated[2]),
+        hour,
+        Number(dated[5]),
+        timeZone,
+      );
+      if (resolved != null) return resolved;
+    }
   }
   const wall = lastMatch(text, WALLCLOCK_RE);
   if (wall) {
@@ -200,21 +234,23 @@ export function parseResetDelaySeconds(text = "", { now = Date.now() } = {}) {
 }
 
 // CLI: prints the delay in seconds, or nothing when none could be parsed, so
-// bash can do `delay="$(node parse-limit-reset.mjs delay log)"` and test -n.
+// bash can do `delay="$(node parse-limit-reset.mjs delay log...)"` and test -n.
+// Given several files (one per engine), it prints the EARLIEST known reset:
+// either engine recovering is enough to proceed, and an engine whose reset is
+// unknown is ignored rather than forcing the caller's blind fallback.
+const USAGE = "usage: node parse-limit-reset.mjs <delay|is-limit> <file>...";
+
 function main() {
-  const [, , command, path] = process.argv;
-  if (!command || !path) {
-    throw new Error("usage: node parse-limit-reset.mjs <delay|is-limit> <file>");
-  }
-  const text = readFileSync(path, "utf8");
+  const [, , command, ...paths] = process.argv;
+  if (!command || paths.length === 0) throw new Error(USAGE);
   if (command === "is-limit") {
-    process.exit(isUsageLimit(text) ? 0 : 1);
+    process.exit(isUsageLimit(readFileSync(paths[0], "utf8")) ? 0 : 1);
   }
-  if (command !== "delay") {
-    throw new Error("usage: node parse-limit-reset.mjs <delay|is-limit> <file>");
-  }
-  const delay = parseResetDelaySeconds(text);
-  if (delay != null) process.stdout.write(`${delay}\n`);
+  if (command !== "delay") throw new Error(USAGE);
+  const delays = paths
+    .map((path) => parseResetDelaySeconds(readFileSync(path, "utf8")))
+    .filter((delay) => delay != null);
+  if (delays.length > 0) process.stdout.write(`${Math.min(...delays)}\n`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
