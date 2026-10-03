@@ -49,11 +49,12 @@ func lockUpgrade(journalPath string, wait time.Duration) (func(), error) {
 				_ = f.Close()
 			}, nil
 		}
-		if !time.Now().Before(deadline) {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
 			f.Close()
 			return nil, fmt.Errorf("journal: another process is upgrading %s; try again shortly", journalPath)
 		}
-		time.Sleep(delay)
+		time.Sleep(min(delay, remaining))
 		// Poll quickly at first, then less often: a holder that is backing up a
 		// large journal is not going to finish in the next few milliseconds.
 		delay = min(delay*2, 250*time.Millisecond)

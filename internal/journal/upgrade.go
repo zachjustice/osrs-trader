@@ -189,6 +189,7 @@ func (o upgradeOutcome) wrap(journalPath string, err error) error {
 // The copy is created 0600 before SQLite fills it: the journal holds password
 // hashes, and VACUUM INTO would otherwise give it the process umask's mode.
 func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, copied bool, err error) {
+	removeStalePartials(journalPath, stored, spec.version)
 	base := fmt.Sprintf("%s.v%d-pre-v%d-%s", journalPath, stored, spec.version, upgradeClock().UTC().Format("20060102T150405Z"))
 	path, err = claimBackupFile(base)
 	if err != nil {
@@ -328,6 +329,28 @@ func sameBytes(a, b string) bool {
 	}
 }
 
+// removeStalePartials deletes *.partial files left by an earlier attempt at this
+// same upgrade that died mid-copy. The caller holds the upgrade lock, so no live
+// process is writing one, and a partial file is by definition not a backup --
+// the only files this package ever deletes besides the redundant copy it has just
+// verified a twin of.
+func removeStalePartials(journalPath string, stored, target int) {
+	dir, name := filepath.Split(journalPath)
+	if dir == "" {
+		dir = "."
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	prefix := fmt.Sprintf("%s.v%d-pre-v%d-", name, stored, target)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), prefix) && strings.HasSuffix(e.Name(), partialSuffix) {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
 // partialSuffix marks a copy that VACUUM INTO has not finished writing. A copy
 // only gets its backup name once it is complete, so a process killed mid-copy
 // leaves a *.partial file -- never something that looks like a backup.
@@ -349,7 +372,11 @@ func claimBackupFile(base string) (string, error) {
 		}
 		f, err := os.OpenFile(path+partialSuffix, os.O_RDWR|os.O_CREATE|os.O_EXCL, journalFileMode)
 		if err == nil {
-			return path, f.Close()
+			if err := f.Close(); err != nil {
+				_ = os.Remove(path + partialSuffix)
+				return "", err
+			}
+			return path, nil
 		}
 		if !errors.Is(err, fs.ErrExist) {
 			return "", err

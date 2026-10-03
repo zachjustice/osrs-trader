@@ -41,7 +41,8 @@ that holds for one operator and one journal.
   everything back. One stderr line names the journal, both versions and the
   backup; stdout is unchanged. A copy is written under a `.partial` name and only
   renamed to its backup name once complete, so a crash mid-copy leaves nothing
-  that looks like a backup. Because openers of one old journal take turns,
+  that looks like a backup, and the next attempt -- which holds the lock -- removes
+  the stranded `.partial`. Because openers of one old journal take turns,
   exactly one backs it up and the rest find it upgraded -- nothing has to reason
   about two openers touching the same backup files. A waiter polls for the lock
   for up to 30 seconds by default -- long enough that the usual outcome is finding
@@ -80,7 +81,8 @@ that holds for one operator and one journal.
   so it is removed; one that fails its check, or reports a version other than
   the journal's, is kept as evidence unless it is byte-identical to an earlier
   such copy, in which case that earlier one stands for it. Nothing else is
-  deleted automatically.
+  deleted automatically except such stranded `.partial` files, which were never
+  backups.
 - **Accepted costs.** Every command that opens the journal upgrades it,
   including read-only research commands: a separate entry point would
   reintroduce the "binary newer than journal" state this design avoids. A

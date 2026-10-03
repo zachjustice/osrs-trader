@@ -117,18 +117,6 @@ func TestBackoffStreakRules(t *testing.T) {
 		}
 	})
 
-	t.Run("a deadline already set is never shortened", func(t *testing.T) {
-		var b openBackoff
-		for range 7 {
-			b.record(upgradeFailure(), now) // a 5-minute cooldown
-		}
-		long := b.until
-		b.record(plain, now) // recorded out of order, inside the cooldown
-		if !b.until.Equal(long) {
-			t.Fatalf("a plain failure moved the deadline from %v to %v", long, b.until)
-		}
-	})
-
 	t.Run("a persistent plain failure backs off to a minute", func(t *testing.T) {
 		var b openBackoff
 		var last time.Duration
@@ -180,18 +168,6 @@ func TestBackoffStreakRules(t *testing.T) {
 		b.record(upgradeFailure(), at)
 		if b.until.Sub(at) != openMaxCooldown {
 			t.Fatalf("cooldown %v, want the %v cap", b.until.Sub(at), openMaxCooldown)
-		}
-	})
-
-	t.Run("the error reported matches the deadline kept", func(t *testing.T) {
-		var b openBackoff
-		for range 7 {
-			b.record(upgradeFailure(), now)
-		}
-		want := b.err
-		b.record(plain, now) // out of order: inside the long cooldown
-		if b.err != want {
-			t.Fatalf("a plain failure replaced the failure that set the longer deadline: %v", b.err)
 		}
 	})
 

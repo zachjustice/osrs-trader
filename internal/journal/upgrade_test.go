@@ -1270,7 +1270,7 @@ func TestCopyOfAJournalUpgradedBehindTheLocksBackIsDiscardedAsARace(t *testing.T
 
 // A copy is written under a .partial name and takes its backup name only once
 // complete: a crash mid-copy leaves a *.partial file that is never mistaken for a
-// backup, and a later attempt is not blocked or fooled by it.
+// backup, and the next attempt, which holds the upgrade lock, cleans it up.
 func TestBackupIsWrittenUnderAPartialNameUntilComplete(t *testing.T) {
 	captureNotice(t)
 	fixedClock(t)
@@ -1293,7 +1293,7 @@ func TestBackupIsWrittenUnderAPartialNameUntilComplete(t *testing.T) {
 	if _, err := os.Stat(got + partialSuffix); err == nil {
 		t.Error("the finished backup left its .partial file behind")
 	}
-	if _, err := os.Stat(name + partialSuffix); err != nil {
-		t.Errorf("the stranded partial from the crashed attempt was touched: %v", err)
+	if _, err := os.Stat(name + partialSuffix); err == nil {
+		t.Error("the stranded partial from the crashed attempt was not cleaned up")
 	}
 }
