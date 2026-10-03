@@ -310,3 +310,36 @@ func TestWaitingRequestHonorsItsContext(t *testing.T) {
 	close(release)
 	<-opener // do not outlive the test: the opener uses its directory
 }
+
+// Close does not report the server's pools closed while a journal open is still
+// running: it waits for it, and the opener (seeing the server closed) drops its
+// pool.
+func TestCloseWaitsForAnInFlightOpen(t *testing.T) {
+	s := newOpenTestServer(t)
+	dir := t.TempDir()
+	started, release := make(chan struct{}), make(chan struct{})
+	s.openJournal = func(string) (*journal.Journal, error) {
+		close(started)
+		<-release
+		return journal.Open(filepath.Join(dir, "journal.db"))
+	}
+	opener := make(chan struct{})
+	go func() {
+		defer close(opener)
+		_, _ = s.rawJournalCtx(context.Background())
+	}()
+	<-started
+
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close() }()
+	select {
+	case <-closed:
+		t.Fatal("Close returned while a journal open was still running")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	<-opener
+}

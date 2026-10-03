@@ -78,6 +78,18 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
+// upgradedLines counts the "journal: upgraded ..." lines in a notice: the line an
+// opener that ran an upgrade prints, as opposed to the lines of one that waited.
+func upgradedLines(notice string) int {
+	n := 0
+	for _, line := range strings.Split(notice, "\n") {
+		if strings.HasPrefix(line, "journal: upgraded ") {
+			n++
+		}
+	}
+	return n
+}
+
 func captureNotice(t *testing.T) *lockedBuffer {
 	t.Helper()
 	buf := &lockedBuffer{}
@@ -414,7 +426,7 @@ func TestConcurrentOpensOfAnOlderJournalUpgradeItOnce(t *testing.T) {
 	if got := userVersion(t, path); got != SchemaVersion+1 {
 		t.Errorf("user_version = %d, want %d", got, SchemaVersion+1)
 	}
-	if lines := strings.Count(notice.String(), "\n"); lines != 1 {
+	if lines := upgradedLines(notice.String()); lines != 1 {
 		t.Errorf("notice lines = %d (%q), want exactly one", lines, notice.String())
 	}
 	for _, b := range backupsOf(t, path) {
@@ -1125,7 +1137,7 @@ func TestRacingOpenersLeaveExactlyOneBackupAndOneNotice(t *testing.T) {
 	if got := backupsOf(t, path); len(got) != 1 {
 		t.Errorf("backups = %v, want exactly one: racing openers are serialized and only one backs up", got)
 	}
-	if lines := strings.Count(notice.String(), "\n"); lines != 1 {
+	if lines := upgradedLines(notice.String()); lines != 1 {
 		t.Errorf("notice = %q, want exactly one line", notice.String())
 	}
 }
@@ -1183,8 +1195,11 @@ func TestUpgradeLockSerializesOpenersAndFailsFast(t *testing.T) {
 	if errors.As(err, &up) {
 		t.Error("an Open that never copied the journal must not be an UpgradeError")
 	}
-	if !bytes.Equal(before, readFile(t, path)) || len(backupsOf(t, path)) != 0 || notice.String() != "" {
-		t.Error("a refused contended Open changed the journal, wrote a backup or printed a notice")
+	if !bytes.Equal(before, readFile(t, path)) || len(backupsOf(t, path)) != 0 || upgradedLines(notice.String()) != 0 {
+		t.Error("a refused contended Open changed the journal, wrote a backup or reported an upgrade")
+	}
+	if !strings.Contains(notice.String(), "waiting for another process to finish upgrading") {
+		t.Errorf("a waiter said nothing while it waited: %q", notice.String())
 	}
 
 	unlock()

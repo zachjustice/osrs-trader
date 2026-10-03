@@ -48,6 +48,7 @@ func lockUpgrade(journalPath string, wait time.Duration) (unlock func(), held bo
 	}
 	deadline := time.Now().Add(wait)
 	delay := openBusyRetryDelay
+	told := false
 	for {
 		acquired, err := tryLockFile(f)
 		if errors.Is(err, errLockingUnavailable) {
@@ -63,6 +64,10 @@ func lockUpgrade(journalPath string, wait time.Duration) (unlock func(), held bo
 				unlockFile(f)
 				_ = f.Close()
 			}, true, "", nil
+		}
+		if !told {
+			told = true
+			fmt.Fprintf(upgradeNotice, "journal: waiting for another process to finish upgrading %s\n", journalPath)
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {

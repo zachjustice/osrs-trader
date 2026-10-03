@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -682,6 +683,37 @@ func TestFailedUpgradeLeavesTheJournalAtItsVersionWithOneBackup(t *testing.T) {
 	}
 	if err := got.QueryRow("SELECT count(*) FROM users").Scan(&users); err != nil || users != 1 {
 		t.Errorf("users after failed upgrades = %d (%v), want the one seeded", users, err)
+	}
+}
+
+// TestUpgradeWithoutAFileLockSaysSoAndStillUpgrades drives the real binary with
+// the upgrade lock file made impossible to open (a directory squats on its name):
+// the upgrade goes ahead without a lock, and stderr says so.
+func TestUpgradeWithoutAFileLockSaysSoAndStillUpgrades(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	db := harness.OpenJournalDBAtVersion(t, w.JournalPath(), 13)
+	if _, err := db.Exec(`INSERT INTO users (user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		VALUES ('` + harness.DefaultOwnerID + `', 'owner@example.com', 'owner@example.com', 'Owner', 'active', 'user', 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(w.JournalPath()+".upgrade-lock", 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	res := w.RunRaw(t, "", float64(gradeNow), "accounts", "list")
+	if res.ExitCode != 0 {
+		t.Fatalf("an upgrade without a file lock failed: exit=%d stderr=%s", res.ExitCode, res.Stderr)
+	}
+	if !contains(res.Stderr, "without a file lock") || !contains(res.Stderr, "from schema version 13 to 14") {
+		t.Errorf("stderr does not report both the missing lock and the upgrade:\n%s", res.Stderr)
+	}
+	var version int
+	if err := harness.OpenJournalDBAsIs(t, w.JournalPath()).QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 14 {
+		t.Errorf("user_version = %d (%v), want 14", version, err)
 	}
 }
 

@@ -77,6 +77,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -510,6 +511,8 @@ func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
 			s.openFailure.record(failure, time.Now())
 			s.journalMu.Unlock()
 			if r != nil {
+				// Re-panicking from here loses the origin's stack; keep it.
+				s.logger.Printf("flip web: opening the journal panicked: %v\n%s", r, debug.Stack())
 				panic(r)
 			}
 		}()
@@ -550,12 +553,26 @@ var errServerClosed = errors.New("web: the server is closed")
 
 // Close closes the journal connection pool owned by the server. Call it only
 // after the HTTP server and background scheduler have stopped. A journal open
-// still running when Close is called is not waited for: it closes its own pool
-// when it finishes (see openedJournal).
+// still running when Close is called is waited for, briefly; if it outlasts that
+// it closes its own pool when it finishes (see openedJournal).
 func (s *Server) Close() error {
 	s.journalMu.Lock()
-	defer s.journalMu.Unlock()
 	s.closed = true
+	inflight := s.opening
+	s.journalMu.Unlock()
+	if inflight != nil {
+		// Give an open still running a bounded time to finish: it closes its own
+		// pool when it sees the server closed, and Close should not report the
+		// server's pools closed while one is still being opened.
+		t := time.NewTimer(closeWaitForOpen)
+		select {
+		case <-inflight:
+		case <-t.C:
+		}
+		t.Stop()
+	}
+	s.journalMu.Lock()
+	defer s.journalMu.Unlock()
 	if s.journal == nil {
 		return nil
 	}
@@ -564,6 +581,10 @@ func (s *Server) Close() error {
 	s.scoped = nil
 	return err
 }
+
+// closeWaitForOpen is how long Close waits for a journal open that is still
+// running (an upgrade can take far longer; Close does not wait for all of it).
+const closeWaitForOpen = 5 * time.Second
 
 // Handler returns the Server's http.Handler, for use with httptest or a
 // real http.Server.
