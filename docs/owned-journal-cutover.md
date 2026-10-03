@@ -65,10 +65,11 @@ Three integration checks join tracks that never had to agree before:
   target from the owned-schema constant, but carries the identity tables over
   from the version-7 writer, where `CREATE TABLE IF NOT EXISTS` would not
   correct a changed shape. The two journals' normalized DDL must be identical.
-- **The e2e harness replica against the binary.** `e2e/harness` keeps a
-  hand-maintained copy of the owned schema because it may not import
-  `internal/journal`. A change that does not bump the schema version was
-  previously invisible to its drift guard.
+- **The e2e harness against the binary.** `e2e/harness` may not import
+  `internal/journal`, so it once kept a hand-maintained copy of the owned
+  schema, and a change that did not bump the schema version was invisible to
+  its drift guard. It now executes `internal/journal`'s golden schema file,
+  which that package's own test pins to a fresh journal.
 
 ## Fault injection and recovery
 

@@ -172,8 +172,9 @@ scrollback. When it is a pipe, exactly one trailing newline (with an
 optional preceding carriage return) is stripped; every other byte is the
 password verbatim.
 
-Bootstrap is a one-time setup step. It requires a journal at the current
-schema version, or an empty journal that can be initialized at that version.`,
+Bootstrap is a one-time setup step. It opens the journal like every other
+command: an empty journal is created at the current schema version and an
+older one is upgraded first.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {

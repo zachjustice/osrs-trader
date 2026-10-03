@@ -126,14 +126,34 @@
 //     offer_uuid, offer_seq) where device_id is null. There is
 //     deliberately no run-id-only index: no query looks up a run without
 //     knowing whose it is.
-//   - Opening creates the current schema for an empty journal. Existing
-//     journals must already be at SchemaVersion; older and newer versions
-//     fail before the connection changes the file.
+//   - Opening creates the current schema for an empty journal and upgrades an
+//     older one in place (see "Schema versions and upgrades" below). A journal
+//     NEWER than the binary, and a non-empty one with no version at all, fail
+//     before the connection changes the file.
+//
+// # Schema versions and upgrades
+//
+// Every merged schema change bumps SchemaVersion; a version's schema is never
+// changed in place. Opening a journal stored at an older version runs the
+// ordered upgradeSteps (upgrade.go) from the stored version to SchemaVersion:
+// it first writes a checked VACUUM INTO backup next to the journal
+// (journal.db.v{old}-pre-v{new}-{UTC timestamp}), then runs every missing step
+// and stamps the new user_version inside the same immediate transaction that
+// creates a fresh schema, so any failure rolls the whole upgrade back. One
+// stderr line names the journal, the versions and the backup. Backups are
+// never deleted automatically.
+//
+// testdata/schema_v{N}.sql is a golden, executable dump of a fresh version-N
+// journal. TestSchemaGoldenMatchesFreshJournal fails when the schema changed
+// without a bump, and the upgrade test builds a journal from the previous
+// version's dump to prove the latest step. Process operating practice and the
+// reasoning are in docs/adr/0011-upgrade-journal-on-open.md.
 package journal
 
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -149,7 +169,8 @@ import (
 const DefaultJournalPath = "data/journal.db"
 
 // SchemaVersion is the current journal schema. New databases are created at
-// this version. Existing databases must have this exact version.
+// this version and older ones are upgraded to it on open. Every merged schema
+// change bumps it and adds an upgrade step; see upgrade.go.
 const SchemaVersion = 14
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
@@ -673,15 +694,24 @@ CREATE INDEX IF NOT EXISTS plugin_authorizations_expiry ON plugin_authorizations
 CREATE INDEX IF NOT EXISTS plugin_authorizations_user_status ON plugin_authorizations (user_id, status);
 `
 
-// SchemaVersionError reports a journal created by a different schema version.
-// Opening refuses it before applying WAL or changing any schema object.
+// SchemaVersionError reports a journal this binary cannot open: one newer than
+// SchemaVersion, one with no version but existing objects, or an older one
+// with no upgrade path to SchemaVersion. Opening refuses it before applying
+// WAL or changing any schema object.
 type SchemaVersionError struct {
 	JournalPath   string
 	StoredVersion int
 }
 
 func (e *SchemaVersionError) Error() string {
-	return fmt.Sprintf("%s has schema version %d; this binary requires version %d. Refusing to change the journal.", e.JournalPath, e.StoredVersion, SchemaVersion)
+	switch {
+	case e.StoredVersion == 0:
+		return fmt.Sprintf("%s has no schema version but is not empty; this binary only creates a journal in an empty file. Refusing to change the journal.", e.JournalPath)
+	case e.StoredVersion > SchemaVersion:
+		return fmt.Sprintf("%s has schema version %d, newer than this binary's version %d. Refusing to change the journal.", e.JournalPath, e.StoredVersion, SchemaVersion)
+	default:
+		return fmt.Sprintf("%s has schema version %d and this binary (version %d) has no upgrade path from it. Refusing to change the journal.", e.JournalPath, e.StoredVersion, SchemaVersion)
+	}
 }
 
 // Journal is the connection and schema owner for journal.db.
@@ -720,9 +750,15 @@ type Journal struct {
 // database file's, so setting it once here covers all three.
 const journalFileMode fs.FileMode = 0o600
 
-// Open opens journal.db, creating the current schema when the file is empty.
-// An existing journal with another schema version is refused without mutation.
+// Open opens journal.db, creating the current schema when the file is empty
+// and upgrading an older journal to SchemaVersion first (after a checked
+// backup; see upgrade.go). A journal newer than this binary, or a non-empty
+// one with no version, is refused without mutation.
 func Open(journalPath string) (*Journal, error) {
+	return openWith(journalPath, productionSchema())
+}
+
+func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	if err := os.MkdirAll(filepath.Dir(journalPath), 0o755); err != nil {
 		return nil, fmt.Errorf("journal: mkdir %s: %w", filepath.Dir(journalPath), err)
 	}
@@ -745,8 +781,31 @@ func Open(journalPath string) (*Journal, error) {
 	// -- a durable change to the file header. A refusal has to leave a
 	// an existing journal exactly as it found it, down to its journal mode,
 	// so the version check cannot come after that switch.
-	if err := refuseUnopenableSchema(journalPath); err != nil {
+	stored, err := inspectStoredVersion(journalPath, spec)
+	if err != nil {
 		return nil, err
+	}
+	// An older journal is backed up, and the backup checked, before anything
+	// is allowed to change it. The backup is a safety net, not an exact
+	// snapshot: a write by another process between here and the upgrade
+	// transaction may be missing from it.
+	backupPath := ""
+	for attempt := 0; stored != 0 && stored < spec.version; attempt++ {
+		backupPath, err = backupJournal(journalPath, stored, spec)
+		if err != nil {
+			return nil, err
+		}
+		if backupPath != "" {
+			break
+		}
+		// The journal changed version under this opener (another process
+		// upgraded it); inspect it again and back up what is there now.
+		if attempt >= 5 {
+			return nil, fmt.Errorf("journal: %s kept changing schema version while being backed up", journalPath)
+		}
+		if stored, err = inspectStoredVersion(journalPath, spec); err != nil {
+			return nil, err
+		}
 	}
 
 	// modernc.org/sqlite accepts the bare filesystem path (optionally
@@ -765,9 +824,21 @@ func Open(journalPath string) (*Journal, error) {
 	}
 
 	j := &Journal{JournalPath: journalPath, db: db}
-	if err := j.initializeWaitingOutContention(); err != nil {
+	upgradedFrom, err := j.initializeWaitingOutContention(spec)
+	if err != nil {
 		db.Close()
+		if backupPath != "" {
+			// The upgrade did not happen, but the safety net is on disk;
+			// say where it is rather than leave it unreported.
+			err = fmt.Errorf("%w (backup written before this attempt: %s)", err, backupPath)
+		}
 		return nil, err
+	}
+	// Only the opener that actually ran the steps reports an upgrade: one that
+	// lost the race to another process finds the journal already current.
+	if upgradedFrom != 0 {
+		fmt.Fprintf(upgradeNotice, "journal: upgraded %s from schema version %d to %d (backup: %s)\n",
+			journalPath, upgradedFrom, spec.version, backupPath)
 	}
 	return j, nil
 }
@@ -793,12 +864,12 @@ const (
 	openBusyRetryDelay = 25 * time.Millisecond
 )
 
-func (j *Journal) initializeWaitingOutContention() error {
+func (j *Journal) initializeWaitingOutContention(spec schemaSpec) (int, error) {
 	deadline := time.Now().Add(openBusyTimeout)
 	for {
-		err := j.initialize()
+		upgradedFrom, err := j.initialize(spec)
 		if err == nil || !busyError(err) || !time.Now().Before(deadline) {
-			return err
+			return upgradedFrom, err
 		}
 		time.Sleep(openBusyRetryDelay)
 	}
@@ -822,19 +893,42 @@ func busyError(err error) bool {
 	return false
 }
 
-func (j *Journal) initialize() error {
+// initialize creates a fresh schema or upgrades an older one, and reports the
+// version it upgraded from (0 when it upgraded nothing).
+func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 	ctx := context.Background()
 	conn, err := j.db.Conn(ctx)
 	if err != nil {
-		return fmt.Errorf("journal: schema connection: %w", err)
+		return 0, fmt.Errorf("journal: schema connection: %w", err)
 	}
 	defer conn.Close()
 
-	// The version read and fresh-schema creation share one immediate
-	// transaction. IMMEDIATE serializes concurrent Open calls before either
-	// reads user_version; a failed initialization rolls back together.
+	// Foreign keys are off for the whole initialization so an upgrade step can
+	// rebuild a parent table without ON DELETE CASCADE firing on its DROP (see
+	// upgradeStep). The pragma is a no-op inside a transaction, so it is set
+	// before BEGIN, and restored before this connection goes back to the pool.
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+		return 0, fmt.Errorf("journal: disable foreign keys for schema initialization: %w", err)
+	}
+	defer func() {
+		// SQLite ignores this pragma while a transaction is open, so a
+		// "successful" restore proves nothing: read it back, and never hand a
+		// connection with foreign keys off to the pool -- discard it instead.
+		// The initialization's own outcome stands.
+		var on int
+		_, restoreErr := conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON")
+		if restoreErr != nil || conn.QueryRowContext(context.Background(), "PRAGMA foreign_keys").Scan(&on) != nil || on != 1 {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
+
+	// The version read, fresh-schema creation and every upgrade step share one
+	// immediate transaction. IMMEDIATE serializes concurrent Open calls before
+	// either reads user_version, so a second opener of an older journal sees
+	// the first one's result and upgrades nothing; a failed initialization or
+	// step rolls back together with the version stamp.
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return fmt.Errorf("journal: begin schema initialization: %w", err)
+		return 0, fmt.Errorf("journal: begin schema initialization: %w", err)
 	}
 	committed := false
 	defer func() {
@@ -845,83 +939,154 @@ func (j *Journal) initialize() error {
 
 	var stored int
 	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&stored); err != nil {
-		return fmt.Errorf("journal: read user_version: %w", err)
+		return 0, fmt.Errorf("journal: read user_version: %w", err)
 	}
-	if stored != 0 && stored != SchemaVersion {
-		return &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
-	}
-	if stored == 0 {
+	switch {
+	case stored == 0:
 		empty, err := schemaIsEmpty(ctx, conn)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if !empty {
-			return &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
+			return 0, &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
 		}
-		if _, err := conn.ExecContext(ctx, identitySchema); err != nil {
-			return fmt.Errorf("journal: apply identity schema: %w", err)
+		if err := spec.create(ctx, conn); err != nil {
+			return 0, err
 		}
-		if _, err := conn.ExecContext(ctx, ownedSchema); err != nil {
-			return fmt.Errorf("journal: apply owned schema: %w", err)
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", spec.version)); err != nil {
+			return 0, fmt.Errorf("journal: set user_version: %w", err)
 		}
-		if _, err := conn.ExecContext(ctx, sessionSchema); err != nil {
-			return fmt.Errorf("journal: apply session schema: %w", err)
+	case stored > spec.version:
+		return 0, &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
+	case stored < spec.version:
+		steps, ok := spec.stepsFrom(stored)
+		if !ok {
+			return 0, &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
 		}
-		if _, err := conn.ExecContext(ctx, actionSchema); err != nil {
-			return fmt.Errorf("journal: apply action schema: %w", err)
+		// Violations that were already in the journal are not this upgrade's
+		// to fix; only ones its steps add make it roll back.
+		before, err := foreignKeyViolations(ctx, conn)
+		if err != nil {
+			return 0, err
 		}
-		if _, err := conn.ExecContext(ctx, pluginSessionSchema); err != nil {
-			return fmt.Errorf("journal: apply plugin session schema: %w", err)
+		for _, step := range steps {
+			if err := step.run(ctx, conn); err != nil {
+				return 0, fmt.Errorf("journal: upgrade %s from schema version %d: %w", j.JournalPath, step.from, err)
+			}
 		}
-		if _, err := conn.ExecContext(ctx, pluginAuthorizationSchema); err != nil {
-			return fmt.Errorf("journal: apply plugin authorization schema: %w", err)
+		after, err := foreignKeyViolations(ctx, conn)
+		if err != nil {
+			return 0, err
 		}
-		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
-			return fmt.Errorf("journal: set user_version: %w", err)
+		added := 0
+		for v, n := range after {
+			if n > before[v] {
+				added += n - before[v]
+			}
 		}
+		if added > 0 {
+			return 0, fmt.Errorf("journal: upgrade %s adds %d foreign key violation(s); rolled back", j.JournalPath, added)
+		}
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", spec.version)); err != nil {
+			return 0, fmt.Errorf("journal: set user_version: %w", err)
+		}
+		upgradedFrom = stored
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return fmt.Errorf("journal: commit schema initialization: %w", err)
+		return 0, fmt.Errorf("journal: commit schema initialization: %w", err)
 	}
 	committed = true
+	return upgradedFrom, nil
+}
+
+// foreignKeyViolations tallies what PRAGMA foreign_key_check reports, keyed by
+// child table and parent table, so two calls can be compared. The rowid is
+// deliberately not part of the key: it is NULL for a WITHOUT ROWID table (most
+// of this schema) and changes when a step rebuilds a rowid table, which would
+// make a pre-existing orphan look new. The count per key is what keeps an
+// added violation visible; a step that repairs one orphan and adds another to
+// the same table and parent is the case this cannot see.
+func foreignKeyViolations(ctx context.Context, conn *sql.Conn) (map[string]int, error) {
+	rows, err := conn.QueryContext(ctx, "PRAGMA foreign_key_check")
+	if err != nil {
+		return nil, fmt.Errorf("journal: foreign_key_check: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var table, parent sql.NullString
+		var rowid, fkid sql.NullInt64
+		if err := rows.Scan(&table, &rowid, &parent, &fkid); err != nil {
+			return nil, fmt.Errorf("journal: foreign_key_check: %w", err)
+		}
+		out[table.String+"|"+parent.String]++
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("journal: foreign_key_check: %w", err)
+	}
+	return out, nil
+}
+
+// createCurrentSchema is what a fresh journal gets: the whole current schema,
+// in the order its golden file records.
+func createCurrentSchema(ctx context.Context, conn *sql.Conn) error {
+	for _, part := range []struct{ name, sql string }{
+		{"identity", identitySchema},
+		{"owned", ownedSchema},
+		{"session", sessionSchema},
+		{"action", actionSchema},
+		{"plugin session", pluginSessionSchema},
+		{"plugin authorization", pluginAuthorizationSchema},
+	} {
+		if _, err := conn.ExecContext(ctx, part.sql); err != nil {
+			return fmt.Errorf("journal: apply %s schema: %w", part.name, err)
+		}
+	}
 	return nil
 }
 
-// refuseUnopenableSchema checks the file without enabling WAL first, so a
-// version refusal leaves the existing journal unchanged.
-func refuseUnopenableSchema(journalPath string) error {
+// inspectStoredVersion returns the journal's stored user_version, or an error
+// when this binary cannot open the file: a newer journal, a non-empty
+// unversioned one, or an older one with no upgrade path. It checks the file
+// without enabling WAL first, so a refusal leaves the existing journal
+// unchanged.
+func inspectStoredVersion(journalPath string, spec schemaSpec) (int, error) {
 	ctx := context.Background()
 	db, err := sql.Open("sqlite", journalPath+"?_busy_timeout=5000")
 	if err != nil {
-		return fmt.Errorf("journal: inspect %s: %w", journalPath, err)
+		return 0, fmt.Errorf("journal: inspect %s: %w", journalPath, err)
 	}
 	defer db.Close()
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return fmt.Errorf("journal: inspect %s: %w", journalPath, err)
+		return 0, fmt.Errorf("journal: inspect %s: %w", journalPath, err)
 	}
 	defer conn.Close()
 	if _, err := conn.ExecContext(ctx, "BEGIN DEFERRED"); err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
 	var stored int
 	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&stored); err != nil {
-		return err
+		return 0, err
 	}
-	if stored == SchemaVersion {
-		return nil
-	}
-	if stored == 0 {
+	switch {
+	case stored == spec.version:
+		return stored, nil
+	case stored == 0:
 		empty, err := schemaIsEmpty(ctx, conn)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if empty {
-			return nil
+			return stored, nil
+		}
+	case stored < spec.version:
+		if _, ok := spec.stepsFrom(stored); ok {
+			return stored, nil
 		}
 	}
-	return &SchemaVersionError{JournalPath: journalPath, StoredVersion: stored}
+	return 0, &SchemaVersionError{JournalPath: journalPath, StoredVersion: stored}
 }
 
 func schemaIsEmpty(ctx context.Context, conn *sql.Conn) (bool, error) {

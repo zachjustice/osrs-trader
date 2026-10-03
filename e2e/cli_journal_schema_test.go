@@ -9,12 +9,13 @@ import (
 	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
-// TestHarnessOwnedSchemaReplicaMatchesTheBinary keeps the hand-maintained
-// e2e schema replica honest. The binary creates one empty journal; the
-// harness creates another. Their ge_offers columns, v14 first-progress
+// TestHarnessJournalMatchesTheBinary checks, at the process boundary, that a
+// journal the harness builds by executing internal/journal's golden schema
+// behaves like one the binary creates. The binary creates one empty journal;
+// the harness creates another. Their ge_offers columns, v14 first-progress
 // CHECKs and write-once trigger, and user_version must agree before tests use
-// the replica to seed a journal for the binary.
-func TestHarnessOwnedSchemaReplicaMatchesTheBinary(t *testing.T) {
+// the harness's journal to seed one for the binary.
+func TestHarnessJournalMatchesTheBinary(t *testing.T) {
 	binaryWorkdir := harness.NewWorkdir(t)
 	result := binaryWorkdir.RunRaw(t, "", 0, "accounts", "list")
 	if result.ExitCode != 0 {
@@ -31,9 +32,6 @@ func TestHarnessOwnedSchemaReplicaMatchesTheBinary(t *testing.T) {
 	}
 	if got, want := userVersion(t, harnessDB), userVersion(t, binaryDB); got != want {
 		t.Fatalf("harness user_version = %d, want binary's %d", got, want)
-	}
-	if got, want := userVersion(t, harnessDB), harness.JournalSchemaVersion; got != want {
-		t.Fatalf("harness user_version = %d, want JournalSchemaVersion %d", got, want)
 	}
 
 	for _, db := range []*sql.DB{binaryDB, harnessDB} {
