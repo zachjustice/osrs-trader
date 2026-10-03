@@ -203,6 +203,11 @@ func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, c
 	// A lock held for a moment (a checkpoint, a writer) is waited out; the
 	// claimed file stays empty until a VACUUM INTO succeeds.
 	err = waitOutContention(func() error {
+		// VACUUM INTO refuses a non-empty target, and an attempt that failed
+		// partway may have written some of it.
+		if err := os.Truncate(path, 0); err != nil {
+			return err
+		}
 		_, err := db.Exec("VACUUM INTO ?", path)
 		return err
 	})
@@ -232,7 +237,13 @@ func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, c
 		// to be upgraded, so it is removed and the caller looks again. A copy
 		// that disagrees with the journal is damaged, and is evidence.
 		current, err := userVersionAt(journalPath)
-		if err == nil && version > stored && version <= current {
+		if err != nil {
+			// Cannot tell a race from damage: the copy is neither verified nor
+			// known to be damaged, so it is not kept as either.
+			_ = os.Remove(path)
+			return "", true, fmt.Errorf("journal: could not read the version of %s to judge its backup, journal not upgraded: %w", journalPath, err)
+		}
+		if version > stored && version <= current {
 			_ = os.Remove(path)
 			return "", true, errJournalChanged
 		}
