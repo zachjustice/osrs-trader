@@ -264,6 +264,17 @@ type Server struct {
 	mux *http.ServeMux
 }
 
+// upgradeLockWait is how long this server's lazy journal open waits for another
+// process to finish upgrading the journal. It holds its journal lock for the
+// whole open, so a long wait would stall every request that needs the journal;
+// a short one fails the open, which the open backoff then spaces out.
+const upgradeLockWait = 2 * time.Second
+
+// openServerJournal is how the server opens journal.db, except in tests.
+func openServerJournal(path string) (*journal.Journal, error) {
+	return journal.OpenWith(path, journal.Options{UpgradeLockWait: upgradeLockWait})
+}
+
 // NewServer builds a Server. The journal pool is opened lazily and retained
 // for the server's lifetime, on first use by a handler that needs it. This
 // keeps non-journal endpoints available when the database is temporarily
@@ -281,17 +292,6 @@ type Server struct {
 // open. InsecureLocalHandler's caller deliberately starts the scheduler and
 // opens the configured Account's journal. The caller must Close the server
 // on shutdown.
-// upgradeLockWait is how long this server's lazy journal open waits for another
-// process to finish upgrading the journal. It holds its journal lock for the
-// whole open, so a long wait would stall every request that needs the journal;
-// a short one fails the open, which the open backoff then spaces out.
-const upgradeLockWait = 2 * time.Second
-
-// openServerJournal is how the server opens journal.db, except in tests.
-func openServerJournal(path string) (*journal.Journal, error) {
-	return journal.OpenWith(path, journal.Options{UpgradeLockWait: upgradeLockWait})
-}
-
 func NewServer(cfg Config) *Server {
 	journalPath := cfg.JournalPath
 	if journalPath == "" {

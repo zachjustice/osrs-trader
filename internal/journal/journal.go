@@ -926,25 +926,33 @@ func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, e
 		return outcome, err
 	}
 	defer unlock()
-	// Another opener may have upgraded it while this one waited.
-	stored, err := inspectStoredVersion(journalPath, spec)
-	if err != nil {
-		return outcome, err
-	}
-	if stored == spec.version {
+	for attempt := 0; ; attempt++ {
+		// Another opener may have upgraded it while this one waited.
+		stored, err := inspectStoredVersion(journalPath, spec)
+		if err != nil {
+			return outcome, err
+		}
+		if stored == spec.version {
+			return outcome, nil
+		}
+		backup, copied, err := takeBackup(journalPath, stored, spec)
+		outcome.backup, outcome.copied = backup, copied
+		if errors.Is(err, errJournalChanged) && attempt < 3 {
+			// A process that does not take the upgrade lock upgraded the journal
+			// under us; look at it again.
+			outcome.backup = ""
+			continue
+		}
+		if err != nil {
+			return outcome, outcome.wrap(journalPath, err)
+		}
+		from, err := runInitialize(journalPath, spec, true)
+		if err != nil {
+			return outcome, outcome.wrap(journalPath, err)
+		}
+		outcome.from = from
 		return outcome, nil
 	}
-	backup, copied, err := takeBackup(journalPath, stored, spec)
-	outcome.backup, outcome.copied = backup, copied
-	if err != nil {
-		return outcome, outcome.wrap(journalPath, err)
-	}
-	from, err := runInitialize(journalPath, spec, true)
-	if err != nil {
-		return outcome, outcome.wrap(journalPath, err)
-	}
-	outcome.from = from
-	return outcome, nil
 }
 
 // runInitialize runs schema initialization on its own short-lived pool.

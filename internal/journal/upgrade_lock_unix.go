@@ -33,6 +33,7 @@ func lockUpgrade(journalPath string, wait time.Duration) (func(), error) {
 		return nil, fmt.Errorf("journal: open the upgrade lock for %s: %w", journalPath, err)
 	}
 	deadline := time.Now().Add(wait)
+	delay := openBusyRetryDelay
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
@@ -49,6 +50,9 @@ func lockUpgrade(journalPath string, wait time.Duration) (func(), error) {
 			f.Close()
 			return nil, fmt.Errorf("journal: another process is upgrading %s; try again shortly", journalPath)
 		}
-		time.Sleep(openBusyRetryDelay)
+		time.Sleep(delay)
+		// Poll quickly at first, then less often: a holder that is backing up a
+		// large journal is not going to finish in the next few milliseconds.
+		delay = min(delay*2, 250*time.Millisecond)
 	}
 }

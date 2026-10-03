@@ -1246,3 +1246,24 @@ func TestInitializeRefusesAnOlderJournalItWasNotToldToBackUp(t *testing.T) {
 		t.Error("a refused initialization changed the journal")
 	}
 }
+
+// A process on a binary that predates the upgrade lock can upgrade the journal
+// between an opener's inspection and its copy. That is a race, not a damaged
+// copy: the copy is discarded and the caller looks again.
+func TestCopyOfAJournalUpgradedBehindTheLocksBackIsDiscardedAsARace(t *testing.T) {
+	captureNotice(t)
+	spec := specAhead(addNickname)
+	path := filepath.Join(t.TempDir(), "journal.db")
+	j, err := openWith(path, spec) // already one version ahead
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+	got, copied, err := takeBackup(path, SchemaVersion, spec) // inspected before that upgrade
+	if !errors.Is(err, errJournalChanged) || got != "" || !copied {
+		t.Fatalf("takeBackup = %q, %v, %v; want errJournalChanged and no kept copy", got, copied, err)
+	}
+	if left := backupsOf(t, path); len(left) != 0 {
+		t.Errorf("a raced copy was kept: %v", left)
+	}
+}

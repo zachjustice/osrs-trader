@@ -68,9 +68,10 @@ func (b *openBackoff) record(err error, now time.Time) {
 		cooldown = cooldownFor(b.plainFailures, plainMaxCooldown)
 	}
 	// Never shorten a deadline already set, and keep the failure that goes with
-	// it: a costly failure's cooldown must survive whatever is recorded next,
-	// in whatever order calls arrive, and what the caller is told while it lasts
-	// should be the failure that caused it.
+	// it. openJournalLocked already gates every call on blocked(), so a record
+	// always arrives once the previous deadline has passed and this always
+	// advances it; the guard keeps record correct on its own, whatever the
+	// caller does.
 	if until := now.Add(cooldown); !until.Before(b.until) {
 		b.err, b.until = err, until
 	}

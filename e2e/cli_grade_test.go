@@ -3,6 +3,7 @@ package e2e
 import (
 	"encoding/json"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 
@@ -550,6 +551,18 @@ func TestGradeJournalTooNewFails(t *testing.T) {
 	}
 }
 
+// skipWithoutUpgradeLocking skips on platforms where internal/journal has no file
+// locking and so refuses to upgrade an older journal at all (see
+// upgrade_lock_other.go); the build tags there mirror runtime.GOOS here.
+func skipWithoutUpgradeLocking(t *testing.T) {
+	t.Helper()
+	switch runtime.GOOS {
+	case "linux", "darwin", "freebsd", "netbsd", "openbsd", "dragonfly":
+	default:
+		t.Skipf("no file locking on %s: older journals are refused, not upgraded", runtime.GOOS)
+	}
+}
+
 // TestGradeCurrentJournalOpensWithoutBackupOrNotice pins the upgrade-on-open
 // no-op at the process level: a journal already at the current version is
 // opened by the real binary with nothing written beside it and nothing added
@@ -584,6 +597,7 @@ func TestGradeCurrentJournalOpensWithoutBackupOrNotice(t *testing.T) {
 // binary against a v13 journal: it must write a checked backup beside it,
 // upgrade it to v14, say so on stderr only, and keep (and backfill) its rows.
 func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
+	skipWithoutUpgradeLocking(t)
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	db := harness.OpenJournalDBAtVersion(t, w.JournalPath(), 13)
@@ -638,6 +652,7 @@ func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 // rows, and, however often the command is repeated against the unchanged
 // journal, exactly one backup.
 func TestFailedUpgradeLeavesTheJournalAtItsVersionWithOneBackup(t *testing.T) {
+	skipWithoutUpgradeLocking(t)
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 	db := harness.OpenJournalDBAtVersion(t, w.JournalPath(), 13)

@@ -136,6 +136,20 @@ type upgradeOutcome struct {
 	copied bool   // a full copy of the journal was written, whether or not it was kept
 }
 
+// errJournalChanged reports that the journal was upgraded by a process that does
+// not take the upgrade lock between an opener's inspection and its copy.
+var errJournalChanged = errors.New("journal: the journal changed version while it was being backed up")
+
+// userVersionAt reads a database file's user_version.
+func userVersionAt(path string) (int, error) {
+	db, err := sql.Open("sqlite", plainDSN(path))
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	return userVersionOf(db)
+}
+
 // wrap turns a failure that came after the journal was copied into an
 // UpgradeError naming the copy that is on disk, if any: opening again would copy
 // the journal again, so callers that retry should back off on it. A failure that
@@ -211,9 +225,17 @@ func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, c
 		return path, true, fmt.Errorf("journal: the backup of %s failed its check, journal not upgraded: %w", journalPath, err)
 	}
 	if version != stored {
-		// Nothing can upgrade the journal while this opener holds the upgrade
-		// lock, so the copy cannot legitimately differ from the journal it was
-		// read from: it is damaged, and is evidence.
+		// Openers of this package cannot upgrade the journal while this one
+		// holds the upgrade lock, but a process on a binary that predates the
+		// lock can. A real race of that kind leaves the journal at, or beyond,
+		// the version the copy carries: the copy is not a backup of what is about
+		// to be upgraded, so it is removed and the caller looks again. A copy
+		// that disagrees with the journal is damaged, and is evidence.
+		current, err := userVersionAt(journalPath)
+		if err == nil && version > stored && version <= current {
+			_ = os.Remove(path)
+			return "", true, errJournalChanged
+		}
 		path = dedupeBackup(journalPath, stored, spec.version, path)
 		return path, true, fmt.Errorf("journal: the backup of %s reports schema version %d but the journal is at %d, journal not upgraded",
 			journalPath, version, stored)
