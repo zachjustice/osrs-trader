@@ -190,9 +190,10 @@ type Server struct {
 	journal     *journal.Journal
 	// openErr and openErrAt remember a failed lazy Open so a request storm
 	// does not retry it, and so repeat an upgrade's backup, on every request.
-	openErr      error
-	openErrAt    time.Time
-	openFailures int
+	openErr       error
+	openErrAt     time.Time
+	openFailures  int
+	openTransient bool
 	// openJournal opens journal.db; it is journal.Open except in tests.
 	openJournal func(path string) (*journal.Journal, error)
 	scoped      *journal.UserJournal
@@ -414,7 +415,7 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 	if s.journal != nil {
 		return s.journal, nil
 	}
-	if s.openErr != nil && time.Since(s.openErrAt) < openRetryCooldown(s.openFailures) {
+	if s.openErr != nil && time.Since(s.openErrAt) < openRetryCooldown(s.openFailures, s.openTransient) {
 		return nil, s.openErr
 	}
 	opened, err := s.openJournal(s.journalPath)
@@ -428,7 +429,12 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 		var upgradeErr *journal.UpgradeError
 		if errors.As(err, &upgradeErr) {
 			s.openErr, s.openErrAt = err, time.Now()
-			s.openFailures++
+			s.openTransient = upgradeErr.Transient
+			if upgradeErr.Transient {
+				s.openFailures = 1
+			} else {
+				s.openFailures++
+			}
 		}
 		return nil, err
 	}
@@ -437,12 +443,17 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 	return opened, nil
 }
 
-// openRetryCooldown is how long a failed lazy journal Open is remembered
-// before the next request may try again: 5 seconds after the first failure,
-// doubling with each consecutive one up to 5 minutes, so a persistently failing
-// upgrade writes a backup every few minutes rather than every few seconds.
-func openRetryCooldown(failures int) time.Duration {
+// openRetryCooldown is how long a failed lazy journal Open that wrote a backup
+// is remembered before the next request may try again: 5 seconds after the
+// first failure, doubling with each consecutive one up to 5 minutes, so a
+// persistently failing upgrade is retried every few minutes rather than every
+// few seconds. A transient failure (a lock another process holds) stays at 5
+// seconds, since it may clear at any moment.
+func openRetryCooldown(failures int, transient bool) time.Duration {
 	d := 5 * time.Second
+	if transient {
+		return d
+	}
 	for i := 1; i < failures && d < 5*time.Minute; i++ {
 		d *= 2
 	}

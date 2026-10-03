@@ -63,8 +63,30 @@ func TestOpenRetryCooldownDoublesUpToACap(t *testing.T) {
 	for failures, want := range map[int]time.Duration{
 		1: 5 * time.Second, 2: 10 * time.Second, 3: 20 * time.Second, 6: 160 * time.Second, 7: 5 * time.Minute, 100: 5 * time.Minute,
 	} {
-		if got := openRetryCooldown(failures); got != want {
-			t.Errorf("openRetryCooldown(%d) = %v, want %v", failures, got, want)
+		if got := openRetryCooldown(failures, false); got != want {
+			t.Errorf("openRetryCooldown(%d, false) = %v, want %v", failures, got, want)
+		}
+	}
+	// A transient failure never backs off past the first step.
+	if got := openRetryCooldown(100, true); got != 5*time.Second {
+		t.Errorf("openRetryCooldown(100, true) = %v, want 5s", got)
+	}
+}
+
+// A lock another process holds may clear at any moment: the open that hit it is
+// still throttled (it wrote a backup), but only for the first, short cooldown.
+func TestTransientUpgradeFailureKeepsTheShortCooldown(t *testing.T) {
+	s := NewServer(Config{JournalPath: filepath.Join(t.TempDir(), "journal.db")})
+	defer s.Close()
+	open, calls := countingOpen(&journal.UpgradeError{JournalPath: "j.db", BackupPath: "j.db.bak", Transient: true, Err: errors.New("database is locked")})
+	s.openJournal = open
+	for round := 1; round <= 4; round++ {
+		_, _ = s.rawJournal()
+		s.journalMu.Lock()
+		s.openErrAt = s.openErrAt.Add(-6 * time.Second) // just past a 5s cooldown
+		s.journalMu.Unlock()
+		if *calls != round {
+			t.Fatalf("after %d rounds Open was tried %d times, want one per 5s cooldown", round, *calls)
 		}
 	}
 }

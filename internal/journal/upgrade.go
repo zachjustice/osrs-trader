@@ -164,6 +164,11 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 	}
 	version, err := spec.checkBackup(path, stored)
 	if err != nil {
+		// The bad copy is evidence, but a second identical one is not.
+		if same := identicalEarlierBackup(journalPath, stored, spec.version, path); same != "" {
+			_ = os.Remove(path)
+			path = same
+		}
 		return path, fmt.Errorf("journal: backup %s of %s failed its check, journal not upgraded: %w", path, journalPath, err)
 	}
 	if version != stored {
@@ -178,7 +183,11 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 }
 
 // identicalEarlierBackup returns another backup of the same upgrade whose bytes
-// equal those of fresh, or "". Any file it cannot read is simply not a match.
+// equal those of fresh AND whose name sorts before fresh's, or "". Of any set of
+// identical copies the lexicographically first is therefore never removed by
+// this rule, however many openers race: each one deletes only a copy that has an
+// earlier twin, so one always survives. (Names embed a UTC timestamp, so earlier
+// also means older.) Any file it cannot read is simply not a match.
 func identicalEarlierBackup(journalPath string, stored, target int, fresh string) string {
 	dir, name := filepath.Split(journalPath)
 	if dir == "" {
@@ -195,7 +204,7 @@ func identicalEarlierBackup(journalPath string, stored, target int, fresh string
 	}
 	for _, e := range entries {
 		candidate := filepath.Join(dir, e.Name())
-		if !strings.HasPrefix(e.Name(), prefix) || candidate == fresh {
+		if !strings.HasPrefix(e.Name(), prefix) || candidate >= fresh {
 			continue
 		}
 		if info, err := os.Stat(candidate); err != nil || info.Size() != freshInfo.Size() {

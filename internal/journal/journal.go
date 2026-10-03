@@ -161,6 +161,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -723,11 +724,19 @@ func (e *SchemaVersionError) Error() string {
 type UpgradeError struct {
 	JournalPath string
 	BackupPath  string
-	Err         error
+	// Transient marks a failure that may clear on its own, such as another
+	// process holding the write lock. It is still an open that wrote a backup,
+	// so a caller should throttle retries, but not for long.
+	Transient bool
+	Err       error
 }
 
 func (e *UpgradeError) Error() string {
-	return fmt.Sprintf("%v (backup written before this attempt: %s)", e.Err, e.BackupPath)
+	msg := e.Err.Error()
+	if strings.Contains(msg, e.BackupPath) {
+		return msg
+	}
+	return fmt.Sprintf("%s (backup of %s written before this attempt: %s)", msg, e.JournalPath, e.BackupPath)
 }
 
 func (e *UpgradeError) Unwrap() error { return e.Err }
@@ -809,15 +818,15 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	// transaction may be missing from it.
 	backupPath := ""
 	for attempt := 0; stored != 0 && stored < spec.version; attempt++ {
-		var err error
-		backupPath, err = backupJournal(journalPath, stored, spec)
-		if err != nil {
+		var backupErr error
+		backupPath, backupErr = backupJournal(journalPath, stored, spec)
+		if backupErr != nil {
 			if backupPath != "" {
 				// The copy that failed its check stays on disk, and opening
 				// again would write another: report it as an upgrade failure.
-				err = &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Err: err}
+				backupErr = &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Err: backupErr}
 			}
-			return nil, err
+			return nil, backupErr
 		}
 		if backupPath != "" {
 			break
@@ -846,12 +855,13 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 		upgradedFrom, err = (&Journal{JournalPath: journalPath, db: initDB}).initializeWaitingOutContention(spec)
 		initDB.Close()
 		if err != nil {
-			// A transient lock or a refusal costs nothing to repeat; only an
-			// open that wrote a backup and then failed for its own reasons is
-			// an UpgradeError, which long-lived callers back off on.
+			// Opening again would write another backup of the same journal, so
+			// an open that got this far is an UpgradeError whatever failed
+			// (a refusal, which writes nothing, never reaches here with one).
+			// A lock that may clear on its own says so.
 			var refusal *SchemaVersionError
-			if backupPath != "" && !busyError(err) && !errors.As(err, &refusal) {
-				err = &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Err: err}
+			if backupPath != "" && !errors.As(err, &refusal) {
+				err = &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Transient: busyError(err), Err: err}
 			}
 			return nil, err
 		}
@@ -871,8 +881,10 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	if err != nil {
 		return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
 	}
-	// Prove the DSN works now, rather than on a caller's first query.
-	if err := db.Ping(); err != nil {
+	// Prove the DSN works now, rather than on a caller's first query. For a
+	// journal that was not initialized above this first connection is also the
+	// one that switches it to WAL, which the busy timeout does not cover.
+	if err := waitOutContention(db.Ping); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
 	}
@@ -908,11 +920,22 @@ const (
 )
 
 func (j *Journal) initializeWaitingOutContention(spec schemaSpec) (int, error) {
+	upgradedFrom := 0
+	err := waitOutContention(func() (err error) {
+		upgradedFrom, err = j.initialize(spec)
+		return err
+	})
+	return upgradedFrom, err
+}
+
+// waitOutContention runs fn, retrying it while it fails with SQLITE_BUSY or
+// SQLITE_LOCKED, for at most openBusyTimeout.
+func waitOutContention(fn func() error) error {
 	deadline := time.Now().Add(openBusyTimeout)
 	for {
-		upgradedFrom, err := j.initialize(spec)
+		err := fn()
 		if err == nil || !busyError(err) || !time.Now().Before(deadline) {
-			return upgradedFrom, err
+			return err
 		}
 		time.Sleep(openBusyRetryDelay)
 	}

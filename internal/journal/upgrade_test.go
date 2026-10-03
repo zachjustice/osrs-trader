@@ -933,16 +933,39 @@ func TestFailedBackupCheckIsAnUpgradeErrorNamingTheCopy(t *testing.T) {
 	}
 }
 
-// A transient lock costs nothing to repeat and must not look like a failed
-// upgrade to a caller that backs off on one.
-func TestBusyFailureAfterBackupIsNotAnUpgradeError(t *testing.T) {
+// A lock that may clear on its own is still an open that wrote a backup, so it
+// is an UpgradeError -- but one that says it is transient, so a caller can
+// throttle it lightly.
+func TestBusyFailureAfterBackupIsATransientUpgradeError(t *testing.T) {
 	captureNotice(t)
 	path := currentJournalWithRow(t)
 	busy := &fakeCodedError{code: 5}
 	_, err := openWith(path, specAhead(func(context.Context, *sql.Conn) error { return busy }))
 	var up *UpgradeError
-	if err == nil || errors.As(err, &up) {
-		t.Fatalf("Open = %v, want a plain busy error, not an *UpgradeError", err)
+	if !errors.As(err, &up) || !up.Transient {
+		t.Fatalf("Open = %v, want a transient *UpgradeError", err)
+	}
+}
+
+// Of identical copies of one upgrade's backup, only one with an earlier twin is
+// ever removed, so two openers that race each other's dedupe cannot both delete
+// theirs and leave nothing.
+func TestIdenticalBackupDedupeAlwaysKeepsTheFirstCopy(t *testing.T) {
+	captureNotice(t)
+	path := currentJournalWithRow(t)
+	first, err := backupJournal(path, SchemaVersion, specAhead(addNickname))
+	if err != nil || first == "" {
+		t.Fatalf("backup: %q, %v", first, err)
+	}
+	second := first + "-2"
+	if err := os.WriteFile(second, readFile(t, first), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := identicalEarlierBackup(path, SchemaVersion, SchemaVersion+1, first); got != "" {
+		t.Errorf("the first copy was offered an earlier twin %q: it would be deleted", got)
+	}
+	if got := identicalEarlierBackup(path, SchemaVersion, SchemaVersion+1, second); got != first {
+		t.Errorf("the later copy found twin %q, want the first %q", got, first)
 	}
 }
 

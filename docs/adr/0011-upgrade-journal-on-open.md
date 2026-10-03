@@ -50,8 +50,10 @@ that holds for one operator and one journal.
 - **Backups are bounded by content.** The backup is taken before the
   transaction, because `VACUUM INTO` cannot run inside one. `VACUUM INTO` writes
   the same bytes for the same content whatever the WAL's state, so a new copy
-  that is identical to an earlier backup of this same upgrade is removed in
-  favour of it. A failing upgrade that is retried, and openers racing on an old
+  that is identical to an earlier backup of this same upgrade -- one whose name
+  sorts first, so of any set of identical copies the first is never removed and
+  openers racing each other cannot delete every one -- is removed in favour of
+  it. A failing upgrade that is retried, and openers racing on an old
   journal, therefore leave one backup per distinct journal state; only the bytes
   decide, with no guess from timestamps. A copy whose `user_version` is not the
   one the opener inspected (another process upgraded in between) is discarded
@@ -59,15 +61,17 @@ that holds for one operator and one journal.
 - **Accepted costs.** Every command that opens the journal upgrades it,
   including read-only research commands: a separate entry point would
   reintroduce the "binary newer than journal" state this design avoids. A
-  failed upgrade -- one that wrote a backup and then failed for its own reasons,
-  not a transient lock or a refusal -- is an `*UpgradeError` naming the backup it
-  left. `flip web`
+  failed upgrade -- any open that wrote a backup and then failed, whether its
+  step, its integrity check or a lock -- is an `*UpgradeError` naming the backup
+  it left, flagged transient when the cause is a lock that may clear. `flip web`
   opens the journal lazily, so its first journal request would pay for an
   upgrade; after rebuilding, run any `flip` command that opens the journal (for
   example `flip accounts list`) before restarting it. It remembers an
-  `*UpgradeError` (5 seconds, doubling to 5 minutes) so a failing upgrade is
-  not retried by every request, and retries any other open failure at once,
-  since those cost nothing to repeat and may clear on their own. Pruning
+  `*UpgradeError` (5 seconds, doubling to 5 minutes; a transient one stays at 5
+  seconds) so a failing upgrade is not retried by every request, and retries any
+  other open failure at once, since those cost nothing to repeat and may clear on
+  their own. Each retry still costs a full copy and integrity check of the
+  journal before it is found redundant; only the disk footprint is bounded. Pruning
   backups is the operator's job.
 - **A journal newer than the binary is still refused**, without changing the
   file, and so is a non-empty journal with no version. A downgrade cannot be
