@@ -50,10 +50,11 @@ that holds for one operator and one journal.
   never stalls its requests for the length of someone else's backup, and its open
   backoff spaces out the retries. A write by another process between
   the copy and the upgrade transaction may be missing from the backup; that is
-  accepted, because the backup is a safety net, not an exact snapshot. Where
-  there is no `flock` the upgrade of an older journal is refused, as every older
-  journal was before upgrades existed: the one-opener-at-a-time guarantee cannot
-  be given there. An opener that inspected an empty file and so took no backup
+  accepted, because the backup is a safety net, not an exact snapshot. The lock is
+  `flock` on Unix and `LockFileEx` on Windows (the latter is built for Windows but
+  has not been run on one); on any other platform
+  the upgrade of an older journal is refused, as every older journal was before
+  upgrades existed, because the one-opener-at-a-time guarantee cannot be given. An opener that inspected an empty file and so took no backup
   starts over, with the lock and a backup, if another process creates the schema
   at an older version before it gets to initialize.
 - **The upgrade runs on its own connection pool with foreign keys off**, and

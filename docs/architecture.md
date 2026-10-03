@@ -201,7 +201,7 @@ the new version in the immediate transaction schema initialization already
 uses, so a failure rolls it all back. The others find the journal upgraded, or
 fail after a wait (30 seconds by default, half a second for `flip web`) with "another
 process is upgrading". Where there is no
-file locking the upgrade is refused. One stderr line
+file locking (not Unix, not Windows) the upgrade is refused. One stderr line
 reports the upgrade; backups are never pruned automatically. A
 journal newer than the binary, and a non-empty one with no version, are still
 refused without changing the file. After an upgrade, stop `flip collect` and

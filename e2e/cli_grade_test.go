@@ -557,7 +557,7 @@ func TestGradeJournalTooNewFails(t *testing.T) {
 func skipWithoutUpgradeLocking(t *testing.T) {
 	t.Helper()
 	switch runtime.GOOS {
-	case "linux", "darwin", "freebsd", "netbsd", "openbsd", "dragonfly":
+	case "linux", "darwin", "freebsd", "netbsd", "openbsd", "dragonfly", "windows":
 	default:
 		t.Skipf("no file locking on %s: older journals are refused, not upgraded", runtime.GOOS)
 	}
