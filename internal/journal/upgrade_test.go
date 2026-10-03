@@ -973,3 +973,51 @@ type fakeCodedError struct{ code int }
 
 func (e *fakeCodedError) Error() string { return "database is locked" }
 func (e *fakeCodedError) Code() int     { return e.code }
+
+// A copy that reports a version the journal itself is not at is damaged, not a
+// race: it is kept as evidence and the upgrade refuses.
+func TestCopyDisagreeingWithTheJournalIsKeptNotDiscardedAsARace(t *testing.T) {
+	captureNotice(t)
+	path := currentJournalWithRow(t)
+	spec := specAhead(addNickname)
+	spec.checkBackup = func(string, int) (int, error) { return 99, nil }
+	_, err := openWith(path, spec)
+	var up *UpgradeError
+	if !errors.As(err, &up) || up.BackupPath == "" {
+		t.Fatalf("Open = %v, want an *UpgradeError naming the kept copy", err)
+	}
+	if got := backupsOf(t, path); len(got) != 1 {
+		t.Errorf("backups = %v, want the one damaged copy kept", got)
+	}
+	if got := userVersion(t, path); got != SchemaVersion {
+		t.Errorf("journal user_version = %d, want it untouched at %d", got, SchemaVersion)
+	}
+}
+
+// Every connection of the pool a caller gets has foreign keys enforced; the
+// dedicated initialization pool that runs steps with them off never leaks one.
+func TestCallerPoolEnforcesForeignKeysOnEveryConnection(t *testing.T) {
+	captureNotice(t)
+	path := currentJournalWithRow(t)
+	j, err := openWith(path, specAhead(addNickname)) // initialization pool runs first
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	ctx := context.Background()
+	var conns []*sql.Conn
+	for range 4 {
+		c, err := j.db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, c)
+		var on int
+		if err := c.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&on); err != nil || on != 1 {
+			t.Fatalf("connection %d has foreign_keys = %d (%v), want 1", len(conns), on, err)
+		}
+	}
+	for _, c := range conns {
+		c.Close()
+	}
+}

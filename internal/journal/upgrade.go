@@ -132,8 +132,8 @@ func (s schemaSpec) stepsFrom(stored int) ([]upgradeStep, bool) {
 // redundant: it is removed and the earlier one returned. That bounds what a
 // failing upgrade retried by a supervisor, a cron job or openers that raced
 // leaves on disk to one backup per distinct journal state, with no guess about
-// whether the journal changed -- only the bytes decide. Otherwise backups are
-// never deleted automatically.
+// whether the journal changed -- only the bytes decide. Backups are otherwise
+// never pruned automatically.
 //
 // The copy is created 0600 before SQLite fills it: the journal holds password
 // hashes, and VACUUM INTO would otherwise give it the process umask's mode.
@@ -172,6 +172,13 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 		return path, fmt.Errorf("journal: backup %s of %s failed its check, journal not upgraded: %w", path, journalPath, err)
 	}
 	if version != stored {
+		// A real race leaves the journal itself at the version the copy
+		// carries. A copy that disagrees with the journal is damaged, and is
+		// evidence: keep it and refuse, rather than discard it as a race.
+		if current, err := readUserVersion(journalPath); err != nil || current != version {
+			return path, fmt.Errorf("journal: backup %s of %s reports schema version %d but the journal is at %d (%v), journal not upgraded",
+				path, journalPath, version, current, err)
+		}
 		_ = os.Remove(path)
 		return "", nil
 	}
@@ -202,20 +209,31 @@ func identicalEarlierBackup(journalPath string, stored, target int, fresh string
 	if err != nil {
 		return ""
 	}
-	for _, e := range entries {
-		candidate := filepath.Join(dir, e.Name())
-		if !strings.HasPrefix(e.Name(), prefix) || candidate >= fresh {
+	// Earlier twins, newest first (ReadDir sorts by name, which embeds the UTC
+	// timestamp): comparing every one against a multi-GB copy would be
+	// O(backups x size), and the newest few are where a retry's twin is.
+	var candidates []string
+	for i := len(entries) - 1; i >= 0 && len(candidates) < maxDedupeComparisons; i-- {
+		candidate := filepath.Join(dir, entries[i].Name())
+		if !strings.HasPrefix(entries[i].Name(), prefix) || candidate >= fresh {
 			continue
 		}
 		if info, err := os.Stat(candidate); err != nil || info.Size() != freshInfo.Size() {
 			continue
 		}
+		candidates = append(candidates, candidate)
+	}
+	for _, candidate := range candidates {
 		if sameBytes(candidate, fresh) {
 			return candidate
 		}
 	}
 	return ""
 }
+
+// maxDedupeComparisons bounds how many earlier same-size backups one new copy
+// is compared against; missing an older twin only keeps one more backup.
+const maxDedupeComparisons = 3
 
 // sameBytes reports whether two files have identical contents.
 func sameBytes(a, b string) bool {
@@ -271,9 +289,9 @@ func checkBackup(path string, wantVersion int) (int, error) {
 		return 0, err
 	}
 	defer db.Close()
-	var version int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		return 0, fmt.Errorf("read user_version: %w", err)
+	version, err := userVersionOf(db)
+	if err != nil {
+		return 0, err
 	}
 	if version != wantVersion {
 		return version, nil
@@ -286,6 +304,26 @@ func checkBackup(path string, wantVersion int) (int, error) {
 		return 0, fmt.Errorf("quick_check: %s", check)
 	}
 	return version, nil
+}
+
+// userVersionOf reads PRAGMA user_version from an open database.
+func userVersionOf(db *sql.DB) (int, error) {
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return 0, fmt.Errorf("read user_version: %w", err)
+	}
+	return version, nil
+}
+
+// readUserVersion opens a database file as plainDSN does and reads its
+// user_version.
+func readUserVersion(path string) (int, error) {
+	db, err := sql.Open("sqlite", plainDSN(path))
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	return userVersionOf(db)
 }
 
 // plainDSN opens a database file as it is, with a busy timeout and none of the

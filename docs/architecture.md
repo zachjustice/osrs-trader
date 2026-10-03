@@ -192,10 +192,12 @@ at an older version upgrades it: every merged schema change bumps
 `journal.SchemaVersion`, and the journal package keeps an ordered list of Go
 upgrade steps keyed by the version each upgrades from. The upgrade first writes
 a `VACUUM INTO` backup named `journal.db.v{old}-pre-v{new}-{UTC timestamp}` next
-to the journal and reopens it to check `quick_check` and `user_version`, then
+to the journal and reopens it to check `quick_check` and `user_version`
+(a copy byte-identical to an earlier backup of the same upgrade is dropped in
+its favour), then
 runs every missing step and stamps the new version in the immediate transaction
 that schema initialization already uses, so a failure rolls it all back. One
-stderr line reports the upgrade; backups are never deleted automatically. A
+stderr line reports the upgrade; backups are never pruned automatically. A
 journal newer than the binary, and a non-empty one with no version, are still
 refused without changing the file. After an upgrade, stop `flip collect` and
 `flip web`, rebuild, and restart them: a long-lived process running the old

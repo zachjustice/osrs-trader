@@ -190,10 +190,10 @@ type Server struct {
 	journal     *journal.Journal
 	// openErr and openErrAt remember a failed lazy Open so a request storm
 	// does not retry it, and so repeat an upgrade's backup, on every request.
-	openErr       error
-	openErrAt     time.Time
-	openFailures  int
-	openTransient bool
+	openErr      error
+	openErrAt    time.Time
+	openFailures int
+	openShort    bool
 	// openJournal opens journal.db; it is journal.Open except in tests.
 	openJournal func(path string) (*journal.Journal, error)
 	scoped      *journal.UserJournal
@@ -415,43 +415,39 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 	if s.journal != nil {
 		return s.journal, nil
 	}
-	if s.openErr != nil && time.Since(s.openErrAt) < openRetryCooldown(s.openFailures, s.openTransient) {
+	if s.openErr != nil && time.Since(s.openErrAt) < openRetryCooldown(s.openFailures, s.openShort) {
 		return nil, s.openErr
 	}
 	opened, err := s.openJournal(s.journalPath)
 	if err != nil {
-		// Only an open that already wrote a backup of an older journal is
-		// remembered: another attempt would write another full copy, so a
-		// failing upgrade must not be retried by every (possibly
-		// unauthenticated) request that reaches the journal. Any other failure
-		// -- busy, I/O, a refusal -- costs nothing to repeat and may clear on
-		// its own, so the next request tries again.
+		// Remember every failure so a request storm cannot make each request
+		// repeat it while holding journalMu. An open that already wrote a backup
+		// of an older journal and then failed for its own reasons is the costly
+		// one -- another attempt copies the whole journal again -- so those back
+		// off up to minutes; anything else (a lock, an I/O error, a refusal) is
+		// remembered only briefly, since it may clear on its own.
 		var upgradeErr *journal.UpgradeError
-		if errors.As(err, &upgradeErr) {
-			s.openErr, s.openErrAt = err, time.Now()
-			s.openTransient = upgradeErr.Transient
-			if upgradeErr.Transient {
-				s.openFailures = 1
-			} else {
-				s.openFailures++
-			}
+		costly := errors.As(err, &upgradeErr) && !upgradeErr.Transient
+		s.openErr, s.openErrAt, s.openShort = err, time.Now(), !costly
+		if costly {
+			s.openFailures++
 		}
 		return nil, err
 	}
-	s.openErr, s.openFailures = nil, 0
+	s.openErr, s.openFailures, s.openShort = nil, 0, false
 	s.journal = opened
 	return opened, nil
 }
 
-// openRetryCooldown is how long a failed lazy journal Open that wrote a backup
-// is remembered before the next request may try again: 5 seconds after the
-// first failure, doubling with each consecutive one up to 5 minutes, so a
-// persistently failing upgrade is retried every few minutes rather than every
-// few seconds. A transient failure (a lock another process holds) stays at 5
-// seconds, since it may clear at any moment.
-func openRetryCooldown(failures int, transient bool) time.Duration {
+// openRetryCooldown is how long a failed lazy journal Open is remembered before
+// the next request may try again. A short failure (a lock, an I/O error, a
+// refusal, a transient upgrade failure) is remembered for 5 seconds. A failed
+// upgrade is remembered for 5 seconds after the first failure, doubling with
+// each consecutive one up to 5 minutes, so a persistently failing upgrade is
+// retried every few minutes rather than every few seconds.
+func openRetryCooldown(failures int, short bool) time.Duration {
 	d := 5 * time.Second
-	if transient {
+	if short {
 		return d
 	}
 	for i := 1; i < failures && d < 5*time.Minute; i++ {

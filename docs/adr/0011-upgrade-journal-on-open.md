@@ -34,7 +34,7 @@ that holds for one operator and one journal.
   aborts without touching the journal. Then every missing step and the new
   `user_version` stamp run in one transaction, so any failure rolls everything
   back. One stderr line names the journal, both versions and the backup;
-  stdout is unchanged. Backups are never deleted automatically. A write by
+  stdout is unchanged. Backups are never pruned automatically (a new copy identical to an earlier one of the same upgrade is dropped in its favour). A write by
   another process between the backup and the upgrade may be missing from the
   backup; that is accepted, because the backup is a safety net, not an exact
   snapshot.

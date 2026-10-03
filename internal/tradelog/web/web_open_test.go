@@ -43,19 +43,27 @@ func TestFailedUpgradeOpenIsNotRetriedWithinTheCooldown(t *testing.T) {
 	}
 }
 
-// Any other failure -- busy, I/O, a refusal -- costs nothing to repeat and may
-// clear on its own, so it is retried by the next request.
-func TestOtherOpenFailuresAreRetriedImmediately(t *testing.T) {
+// Any other failure -- busy, I/O, a refusal -- may clear on its own, so it is
+// remembered only for the short cooldown: a request storm does not repeat it
+// under journalMu, and a cleared cause is noticed within seconds.
+func TestOtherOpenFailuresAreRememberedBrieflyAndRetried(t *testing.T) {
 	s := NewServer(Config{JournalPath: filepath.Join(t.TempDir(), "journal.db")})
 	defer s.Close()
 	open, calls := countingOpen(errors.New("database is locked"))
 	s.openJournal = open
 
-	for range 3 {
+	for range 5 {
 		_, _ = s.rawJournal()
 	}
-	if *calls != 3 {
-		t.Fatalf("Open tried %d times, want every request to try (3)", *calls)
+	if *calls != 1 {
+		t.Fatalf("Open tried %d times within the short cooldown, want 1", *calls)
+	}
+	s.journalMu.Lock()
+	s.openErrAt = s.openErrAt.Add(-6 * time.Second)
+	s.journalMu.Unlock()
+	_, _ = s.rawJournal()
+	if *calls != 2 {
+		t.Fatalf("Open tried %d times after the short cooldown, want 2", *calls)
 	}
 }
 

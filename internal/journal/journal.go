@@ -144,7 +144,7 @@
 // and stamps the new user_version inside the same immediate transaction that
 // creates a fresh schema, so any failure rolls the whole upgrade back. One
 // stderr line names the journal, the versions and the backup. Backups are
-// never deleted automatically.
+// never pruned automatically.
 //
 // testdata/schema_v{N}.sql is a golden, executable dump of a fresh version-N
 // journal. TestSchemaGoldenMatchesFreshJournal fails when the schema changed
@@ -887,6 +887,15 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	if err := waitOutContention(db.Ping); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
+	}
+	// Foreign keys are what separates two Accounts' rows, and the DSN is the
+	// only thing that turns them on for every connection the pool opens: read
+	// one back, so a driver that stopped honoring it fails Open instead of
+	// silently dropping enforcement.
+	var fkOn int
+	if err := db.QueryRow("PRAGMA foreign_keys").Scan(&fkOn); err != nil || fkOn != 1 {
+		db.Close()
+		return nil, fmt.Errorf("journal: foreign keys are not enforced on %s (%v)", journalPath, err)
 	}
 	j := &Journal{JournalPath: journalPath, db: db}
 	// Only the opener that actually ran the steps reports an upgrade: one that
