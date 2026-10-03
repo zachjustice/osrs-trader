@@ -62,17 +62,17 @@ that holds for one operator and one journal.
 - **Accepted costs.** Every command that opens the journal upgrades it,
   including read-only research commands: a separate entry point would
   reintroduce the "binary newer than journal" state this design avoids. A
-  failed upgrade -- any open that wrote a backup and then failed, whether its
+  failed upgrade -- any open that attempted a backup and then failed, whether its
   step, its integrity check or a lock -- is an `*UpgradeError` naming the backup
   it left, flagged transient when the cause is a lock that may clear. `flip web`
   opens the journal lazily, so its first journal request would pay for an
   upgrade; after rebuilding, run any `flip` command that opens the journal (for
-  example `flip accounts list`) before restarting it. It remembers an
-  `*UpgradeError` (5 seconds, doubling to 5 minutes; a transient one stays at 5
-  seconds) so a failing upgrade is not retried by every request, and retries any
-  other open failure at once, since those cost nothing to repeat and may clear on
-  their own. Each retry still costs a full copy and integrity check of the
-  journal before it is found redundant; only the disk footprint is bounded. Pruning
+  example `flip accounts list`) before restarting it. It remembers every failed
+  open for 5 seconds, so a request storm does not repeat it under its journal
+  lock, and an `*UpgradeError` that is not transient backs off (doubling to 5
+  minutes) so a failing upgrade is not retried by every request. Each retry
+  still costs a full copy and integrity check of the journal before it is found
+  redundant; only the disk footprint is bounded. Pruning
   backups is the operator's job.
 - **A journal newer than the binary is still refused**, without changing the
   file, and so is a non-empty journal with no version. A downgrade cannot be

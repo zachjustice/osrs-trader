@@ -178,12 +178,22 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 		// carries (other processes may have gone on to later versions since).
 		// A copy that disagrees with the journal is damaged, and is evidence:
 		// keep it and refuse, rather than discard it as a race.
+		keepEvidence := func() string {
+			// Evidence, but a second identical copy of it is not.
+			if same := identicalEarlierBackup(journalPath, stored, spec.version, path); same != "" {
+				_ = os.Remove(path)
+				return same
+			}
+			return path
+		}
 		current, err := readUserVersion(journalPath)
 		if err != nil {
+			path = keepEvidence()
 			return path, fmt.Errorf("journal: backup %s of %s reports schema version %d and the journal's own version could not be read, journal not upgraded: %w",
 				path, journalPath, version, err)
 		}
 		if version <= stored || version > current {
+			path = keepEvidence()
 			return path, fmt.Errorf("journal: backup %s of %s reports schema version %d but the journal was at %d and is now at %d, journal not upgraded",
 				path, journalPath, version, stored, current)
 		}
