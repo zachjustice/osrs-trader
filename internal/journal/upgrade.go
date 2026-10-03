@@ -35,10 +35,17 @@ import (
 //
 // A step runs on the schema connection inside the immediate transaction that
 // Open already holds: it must not begin, commit or roll back, and it must not
-// set user_version -- Open stamps the target version after the last step. Any
-// error rolls the whole upgrade back. Foreign keys are enforced on that
-// connection; SQLite cannot change PRAGMA foreign_keys inside a transaction,
-// so a table rebuild uses PRAGMA defer_foreign_keys instead.
+// set user_version -- Open stamps the target version after the last step.
+// Any error rolls the whole upgrade back.
+//
+// Foreign keys are OFF on that connection for the whole initialization
+// (SQLite cannot change PRAGMA foreign_keys inside a transaction), which is
+// what makes SQLite's documented table-rebuild procedure safe: with them ON,
+// DROP TABLE on a parent runs an implicit DELETE whose ON DELETE CASCADE
+// wipes the children, and PRAGMA defer_foreign_keys defers only the check, not
+// those actions. Open runs PRAGMA foreign_key_check after the last step and
+// rolls back on any violation, then restores foreign_keys ON before the
+// connection returns to the pool.
 type upgradeStep struct {
 	from int
 	run  func(ctx context.Context, conn *sql.Conn) error
@@ -140,7 +147,7 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 	}
 	raced, err := copiedAlreadyCurrent(path, spec.version)
 	if err != nil {
-		return "", fmt.Errorf("journal: read backup %s of %s: %w", path, journalPath, err)
+		return "", fmt.Errorf("journal: backup %s of %s failed its check, journal not upgraded: %w", path, journalPath, err)
 	}
 	if raced {
 		_ = os.Remove(path)

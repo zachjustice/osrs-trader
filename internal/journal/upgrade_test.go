@@ -666,3 +666,67 @@ func TestBackupOfAJournalUpgradedMeanwhileIsDiscardedNotAnError(t *testing.T) {
 		t.Errorf("a backup of the upgraded journal was left behind: %v", left)
 	}
 }
+
+// A step may rebuild a parent table the documented way (create new, copy, drop
+// old, rename). That must not cascade-delete the children, which it would if
+// foreign keys were enforced while the old table is dropped.
+func TestStepMayRebuildAParentTableWithoutCascadingToChildren(t *testing.T) {
+	captureNotice(t)
+	path := currentJournalWithRow(t)
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.db.Exec(`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES (?, 'hash', 1)`, aliceID); err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+
+	rebuildUsers := func(ctx context.Context, conn *sql.Conn) error {
+		for _, stmt := range []string{
+			`CREATE TABLE users_new (
+				user_id TEXT NOT NULL PRIMARY KEY, email TEXT NOT NULL, email_key TEXT NOT NULL UNIQUE,
+				display_name TEXT NOT NULL,
+				status TEXT NOT NULL CHECK (status IN ('pending', 'active', 'deactivated', 'disabled')),
+				role TEXT NOT NULL CHECK (role IN ('user', 'admin')),
+				email_verified_at_ms INTEGER, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL)`,
+			`INSERT INTO users_new SELECT * FROM users`,
+			`DROP TABLE users`,
+			`ALTER TABLE users_new RENAME TO users`,
+		} {
+			if _, err := conn.ExecContext(ctx, stmt); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	j, err = openWith(path, specAhead(rebuildUsers))
+	if err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	defer j.Close()
+	var n int
+	if err := j.db.QueryRow(`SELECT count(*) FROM password_credentials`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("password_credentials rows after parent rebuild = %d (%v), want 1", n, err)
+	}
+	// Foreign keys are back on for the pooled connection afterwards.
+	if _, err := j.db.Exec(`INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES ('nobody', 'h', 1)`); err == nil {
+		t.Error("foreign keys were left off after the upgrade")
+	}
+}
+
+func TestUpgradeThatLeavesAnOrphanRollsBack(t *testing.T) {
+	captureNotice(t)
+	path := currentJournalWithRow(t)
+	before := readFile(t, path)
+	_, err := openWith(path, specAhead(func(ctx context.Context, conn *sql.Conn) error {
+		_, err := conn.ExecContext(ctx, `INSERT INTO password_credentials (user_id, password_hash, changed_at_ms) VALUES ('nobody', 'h', 1)`)
+		return err
+	}))
+	if err == nil || !strings.Contains(err.Error(), "foreign key violation") {
+		t.Fatalf("Open = %v, want a foreign key violation", err)
+	}
+	if !bytes.Equal(before, readFile(t, path)) {
+		t.Error("a rolled-back upgrade changed the journal")
+	}
+}

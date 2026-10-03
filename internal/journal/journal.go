@@ -878,6 +878,19 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 	}
 	defer conn.Close()
 
+	// Foreign keys are off for the whole initialization so an upgrade step can
+	// rebuild a parent table without ON DELETE CASCADE firing on its DROP (see
+	// upgradeStep). The pragma is a no-op inside a transaction, so it is set
+	// before BEGIN, and restored before this connection goes back to the pool.
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+		return 0, fmt.Errorf("journal: disable foreign keys for schema initialization: %w", err)
+	}
+	defer func() {
+		if _, restoreErr := conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON"); restoreErr != nil && err == nil {
+			err = fmt.Errorf("journal: restore foreign keys: %w", restoreErr)
+		}
+	}()
+
 	// The version read, fresh-schema creation and every upgrade step share one
 	// immediate transaction. IMMEDIATE serializes concurrent Open calls before
 	// either reads user_version, so a second opener of an older journal sees
@@ -923,6 +936,21 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 			if err := step.run(ctx, conn); err != nil {
 				return 0, fmt.Errorf("journal: upgrade %s from schema version %d: %w", j.JournalPath, step.from, err)
 			}
+		}
+		var violation int
+		rows, err := conn.QueryContext(ctx, "PRAGMA foreign_key_check")
+		if err != nil {
+			return 0, fmt.Errorf("journal: foreign_key_check after upgrade: %w", err)
+		}
+		for rows.Next() {
+			violation++
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return 0, fmt.Errorf("journal: foreign_key_check after upgrade: %w", err)
+		}
+		if violation > 0 {
+			return 0, fmt.Errorf("journal: upgrade %s leaves %d foreign key violation(s); rolled back", j.JournalPath, violation)
 		}
 		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", spec.version)); err != nil {
 			return 0, fmt.Errorf("journal: set user_version: %w", err)

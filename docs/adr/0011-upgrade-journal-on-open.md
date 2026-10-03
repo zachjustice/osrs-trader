@@ -36,6 +36,10 @@ that holds for one operator and one journal.
   another process between the backup and the upgrade may be missing from the
   backup; that is accepted, because the backup is a safety net, not an exact
   snapshot.
+- **Foreign keys are off during the upgrade transaction**, and
+  `PRAGMA foreign_key_check` must come back empty before it commits. That is
+  SQLite's documented table-rebuild procedure: with keys on, dropping a parent
+  table cascades into its children, and deferring the check does not stop that.
 - **Accepted costs.** Every command that opens the journal upgrades it,
   including read-only research commands: a separate entry point would
   reintroduce the "binary newer than journal" state this design avoids. The
