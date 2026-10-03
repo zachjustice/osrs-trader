@@ -138,8 +138,9 @@ type upgradeOutcome struct {
 // not "a safety net that may miss a concurrent write".
 //
 // The copy is reopened once to check it is intact and carries user_version
-// stored. One that is not is kept, its path returned with the error, so the
-// operator can inspect it. One whose check could not run (a lock) is neither
+// stored. One that is not is kept (unless an earlier copy is byte-identical, which
+// then stands for it), its path returned with the error, so the operator can
+// inspect it. One whose check could not run (a lock) is neither
 // verified nor damaged and is removed. A copy identical to an earlier backup of
 // this same upgrade is redundant -- VACUUM INTO writes the same bytes for the
 // same content whatever the WAL's state -- so it is removed and the earlier one

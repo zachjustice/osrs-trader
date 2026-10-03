@@ -64,7 +64,9 @@ that holds for one operator and one journal.
   decide, with no guess from timestamps (a test pins that determinism). A copy
   whose integrity check could not run (a lock) is neither verified nor damaged,
   so it is removed; one that fails its check, or reports a version other than
-  the journal's, is kept as evidence. Nothing else is deleted automatically.
+  the journal's, is kept as evidence unless it is byte-identical to an earlier
+  such copy, in which case that earlier one stands for it. Nothing else is
+  deleted automatically.
 - **Accepted costs.** Every command that opens the journal upgrades it,
   including read-only research commands: a separate entry point would
   reintroduce the "binary newer than journal" state this design avoids. A
