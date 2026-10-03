@@ -199,7 +199,7 @@ SQLite lock, so writers are never blocked by the copy) and reopens it to check
 same upgrade is dropped in its favour), then runs every missing step and stamps
 the new version in the immediate transaction schema initialization already
 uses, so a failure rolls it all back. The others find the journal upgraded, or
-fail after a wait (30 seconds by default, 2 for `flip web`) with "another
+fail after a wait (30 seconds by default, half a second for `flip web`) with "another
 process is upgrading". Where there is no
 file locking the upgrade is refused. One stderr line
 reports the upgrade; backups are never pruned automatically. A

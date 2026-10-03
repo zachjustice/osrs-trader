@@ -46,7 +46,7 @@ that holds for one operator and one journal.
   the journal upgraded and carrying on, which is the right trade for a one-shot
   command -- and then fails with "another process is upgrading". A long-lived
   caller that holds a lock of its own while it opens asks for less
-  (`journal.Options.UpgradeLockWait`): `flip web` waits 2 seconds, so a lazy open
+  (`journal.Options.UpgradeLockWait`): `flip web` waits half a second, so a lazy open
   never stalls its requests for the length of someone else's backup, and its open
   backoff spaces out the retries. A write by another process between
   the copy and the upgrade transaction may be missing from the backup; that is

@@ -268,7 +268,7 @@ type Server struct {
 // process to finish upgrading the journal. It holds its journal lock for the
 // whole open, so a long wait would stall every request that needs the journal;
 // a short one fails the open, which the open backoff then spaces out.
-const upgradeLockWait = 2 * time.Second
+const upgradeLockWait = 500 * time.Millisecond
 
 // openServerJournal is how the server opens journal.db, except in tests.
 func openServerJournal(path string) (*journal.Journal, error) {
