@@ -40,7 +40,7 @@ that holds for one operator and one journal.
   the journal, both versions and the backup; stdout is unchanged. Because
   openers of one old journal are serialized by that lock, exactly one backs it
   up and the rest wait for the lock like any writer (the ordinary 5-second busy
-  timeout) and find it upgraded, or fail fast with a busy error; nothing has to reason about two openers touching the same
+  timeout) and find it upgraded, or fail with a busy error after about ten seconds; nothing has to reason about two openers touching the same
   backup files. Writers wait for the lock while it is held, so stop `flip collect`
   and `flip web` before upgrading, as below.
 - **The upgrade runs on its own connection pool with foreign keys off**, and

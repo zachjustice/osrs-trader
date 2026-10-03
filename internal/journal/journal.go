@@ -822,9 +822,10 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	// initialization -- while it holds the write lock, before any step runs --
 	// so openers racing on an old journal are serialized and exactly one backs
 	// it up (see takeBackup). A second opener waits for the lock as long as any
-	// writer does -- the pool's ordinary busy timeout -- and otherwise fails fast
-	// with a busy error rather than holding a caller (flip web's journal lock,
-	// say) for the length of someone else's backup.
+	// writer does -- the pool's ordinary 5-second busy timeout, and one more
+	// round of the same in waitOutContention, so about 10 seconds at worst --
+	// and then fails with a busy error, rather than holding a caller (flip web's
+	// journal lock, say) for the whole length of someone else's backup.
 	var outcome upgradeOutcome
 	if stored != spec.version {
 		initDB, err := sql.Open("sqlite", sqliteDSN(journalPath, walPragma, busyPragma))
