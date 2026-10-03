@@ -187,3 +187,48 @@ func TestBackoffStreakRules(t *testing.T) {
 		}
 	})
 }
+
+// While one request is opening the journal -- possibly backing up and upgrading
+// it, which can take a long time -- every other request that needs the journal
+// fails at once instead of queueing behind it, and nothing is opened twice.
+func TestRequestsDoNotQueueBehindALongJournalOpen(t *testing.T) {
+	s := newOpenTestServer(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	opens := 0
+	s.openJournal = func(string) (*journal.Journal, error) {
+		opens++
+		close(started)
+		<-release
+		return journal.Open(filepath.Join(t.TempDir(), "journal.db"))
+	}
+	first := make(chan error, 1)
+	go func() {
+		_, err := s.rawJournal()
+		first <- err
+	}()
+	<-started
+
+	begin := time.Now()
+	for range 5 {
+		if _, err := s.rawJournal(); !errors.Is(err, errJournalOpening) {
+			t.Fatalf("a request during a long open = %v, want errJournalOpening", err)
+		}
+	}
+	if _, err := s.journalHandle(); !errors.Is(err, errJournalOpening) {
+		t.Fatalf("journalHandle during a long open = %v, want errJournalOpening", err)
+	}
+	if took := time.Since(begin); took > time.Second {
+		t.Fatalf("requests during an open took %v; they must not wait for it", took)
+	}
+
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatalf("the opening request failed: %v", err)
+	}
+	if _, err := s.rawJournal(); err != nil {
+		t.Fatalf("after the open finished: %v", err)
+	}
+	if opens != 1 {
+		t.Errorf("the journal was opened %d times, want 1", opens)
+	}
+}

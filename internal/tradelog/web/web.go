@@ -187,7 +187,10 @@ type Server struct {
 	webDist     string
 	userID      auth.UserID
 	journalMu   sync.Mutex
-	journal     *journal.Journal
+	// openMu serializes the lazy open of the journal, which runs outside
+	// journalMu; see openedJournal.
+	openMu  sync.Mutex
+	journal *journal.Journal
 	// openFailure remembers a failed lazy Open; see openBackoff.
 	openFailure openBackoff
 	// openJournal opens journal.db; see openServerJournal.
@@ -265,12 +268,10 @@ type Server struct {
 }
 
 // upgradeLockWait is how long this server's lazy journal open waits for another
-// process to finish upgrading the journal. The open holds the server's journal
-// lock, so a long wait would stall every request that needs the journal; a short
-// one fails the open, which the open backoff then spaces out. (Once this server
-// holds the upgrade lock itself, the backup and upgrade it then runs do hold that
-// journal lock for their length: that is why the practice is to upgrade with a
-// CLI command before starting the server.)
+// process to finish upgrading the journal. Other requests do not wait for the
+// open at all (see openedJournal), so this only decides how long the one request
+// opening the journal waits before the open fails and the open backoff spaces out
+// the next attempt.
 const upgradeLockWait = 500 * time.Millisecond
 
 // openServerJournal is how the server opens journal.db, except in tests.
@@ -353,13 +354,19 @@ func NewServer(cfg Config) *Server {
 // serving whatever the journal happens to contain.
 func (s *Server) journalHandle() (*journal.UserJournal, error) {
 	s.journalMu.Lock()
+	scoped := s.scoped
+	s.journalMu.Unlock()
+	if scoped != nil {
+		return scoped, nil
+	}
+	j, err := s.openedJournal()
+	if err != nil {
+		return nil, err
+	}
+	s.journalMu.Lock()
 	defer s.journalMu.Unlock()
 	if s.scoped != nil {
 		return s.scoped, nil
-	}
-	j, err := s.openJournalLocked()
-	if err != nil {
-		return nil, err
 	}
 	u, err := j.ForUser(s.userID)
 	if err != nil {
@@ -410,25 +417,57 @@ var errNoPrincipal = errors.New("web: this request has no authenticated Account"
 // unscoped to any Account. It is what issue #29's login/session/identity
 // code reaches: Accounts and Sessions have no single owner to bind, unlike
 // every personal repository journalHandle hands out. Both methods share the
-// same lazily-opened pool (openJournalLocked) and the same journalMu, so a
-// server never opens journal.db twice regardless of which one a handler
-// calls first.
-func (s *Server) rawJournal() (*journal.Journal, error) {
-	s.journalMu.Lock()
-	defer s.journalMu.Unlock()
-	return s.openJournalLocked()
-}
+// same lazily-opened pool (openedJournal), so a server never opens journal.db
+// twice regardless of which one a handler calls first.
+func (s *Server) rawJournal() (*journal.Journal, error) { return s.openedJournal() }
 
-// openJournalLocked opens the pool on first use and caches it on s.journal.
-// Callers must hold s.journalMu.
-func (s *Server) openJournalLocked() (*journal.Journal, error) {
+// errJournalOpening is what a request gets while another request is already
+// opening the journal.
+var errJournalOpening = errors.New("web: the journal is being opened or upgraded by another request; try again shortly")
+
+// openedJournal returns the server's journal pool, opening it on first use.
+//
+// The open can be long -- opening an older journal backs it up and upgrades it --
+// so it does not run under journalMu, which every journal-backed request takes:
+// one request does it, serialized by openMu, and any other request that finds an
+// open already running fails at once with errJournalOpening rather than queueing
+// behind it. A failed open is remembered (see openBackoff) so a request storm
+// does not repeat it.
+func (s *Server) openedJournal() (*journal.Journal, error) {
+	s.journalMu.Lock()
 	if s.journal != nil {
-		return s.journal, nil
+		j := s.journal
+		s.journalMu.Unlock()
+		return j, nil
 	}
 	if err := s.openFailure.blocked(time.Now()); err != nil {
+		s.journalMu.Unlock()
 		return nil, err
 	}
+	s.journalMu.Unlock()
+
+	if !s.openMu.TryLock() {
+		return nil, errJournalOpening
+	}
+	defer s.openMu.Unlock()
+
+	// An open that was running when this request arrived may have just finished.
+	s.journalMu.Lock()
+	if s.journal != nil {
+		j := s.journal
+		s.journalMu.Unlock()
+		return j, nil
+	}
+	if err := s.openFailure.blocked(time.Now()); err != nil {
+		s.journalMu.Unlock()
+		return nil, err
+	}
+	s.journalMu.Unlock()
+
 	opened, err := s.openJournal(s.journalPath)
+
+	s.journalMu.Lock()
+	defer s.journalMu.Unlock()
 	if err != nil {
 		s.openFailure.record(err, time.Now())
 		return nil, err
@@ -441,6 +480,8 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 // Close closes the journal connection pool owned by the server. Call it only
 // after the HTTP server and background scheduler have stopped.
 func (s *Server) Close() error {
+	s.openMu.Lock() // wait out an open in flight, so its pool is not leaked
+	defer s.openMu.Unlock()
 	s.journalMu.Lock()
 	defer s.journalMu.Unlock()
 	if s.journal == nil {

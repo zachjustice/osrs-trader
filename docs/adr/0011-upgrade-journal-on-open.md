@@ -48,13 +48,11 @@ that holds for one operator and one journal.
   for up to 30 seconds by default -- long enough that the usual outcome is finding
   the journal upgraded and carrying on, which is the right trade for a one-shot
   command -- and then fails with "another process is upgrading". A long-lived
-  caller that holds a lock of its own while it opens asks for less
-  (`journal.Options.UpgradeLockWait`): `flip web` waits half a second, so a lazy open
-  does not stall its requests behind someone else's backup, and its open backoff
-  spaces out the retries. (An open that wins the lock does its own backup and
-  upgrade under the server's journal lock, which is why the practice above is to
-  upgrade with a CLI command first.) A write by another process between
-  the copy and the upgrade transaction may be missing from the backup; that is
+  caller that wants to fail sooner asks for less (`journal.Options.UpgradeLockWait`):
+  `flip web` waits half a second. Its lazy open also runs outside the lock every
+  journal-backed request takes: one request opens the journal -- including any
+  backup and upgrade -- and every other request that arrives meanwhile fails at
+  once with "try again shortly" instead of queueing behind it. A write by another process between the copy and the upgrade transaction may be missing from the backup; that is
   accepted, because the backup is a safety net, not an exact snapshot. The lock is
   `flock` on Unix and `LockFileEx` on Windows (the latter is built for Windows but
   has not been run on one); on any other platform
@@ -90,11 +88,11 @@ that holds for one operator and one journal.
   whether in its step, its integrity check or a lock -- is an `*UpgradeError`
   naming the backup it left, if any; a failure before any copy was made (the
   upgrade lock held by someone else, say) costs nothing to repeat and stays a
-  plain error. `flip web` opens the journal lazily, so its first journal request
-  would pay for an upgrade; after rebuilding, run any `flip` command that opens
-  the journal (for example `flip accounts list`) before restarting it. It
-  remembers every failed open, so a request storm does not repeat it under its
-  journal lock: a failed upgrade for 5 seconds, doubling with each consecutive
+  plain error. `flip web` opens the journal lazily, so one request on its first
+  use would do the upgrade while the others get "try again shortly"; run any
+  `flip` command that opens the journal (for example `flip accounts list`) after
+  rebuilding and before starting it, so no request ever does. It remembers every
+  failed open, so a request storm does not repeat it: a failed upgrade for 5 seconds, doubling with each consecutive
   one up to 5 minutes (so a lock that clears is noticed within seconds, and a
   failure that persists is retried every few minutes); any other failure has
   its own streak, doubling from the same 5 seconds to one minute. The two
