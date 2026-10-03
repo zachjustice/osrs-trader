@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bufio"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -365,37 +366,46 @@ func OpenJournalDB(t *testing.T, path string) *sql.DB {
 		t.Fatalf("set WAL on journal.db: %v", err)
 	}
 	golden := loadJournalGolden(t)
+	// Decide "is there a schema yet?" and create it in ONE immediate
+	// transaction: the helper is called mid-test against files a server may be
+	// lazily initializing, and the golden SQL deliberately has no IF NOT EXISTS.
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("journal.db connection: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatalf("begin on journal.db: %v", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+		}
+	}()
 	var stored, objects int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&stored); err != nil {
+	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&stored); err != nil {
 		t.Fatalf("read user_version on journal.db: %v", err)
 	}
-	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'`).Scan(&objects); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'`).Scan(&objects); err != nil {
 		t.Fatalf("inspect journal.db schema: %v", err)
 	}
 	if stored == 0 && objects == 0 {
-		// One transaction, so a failure cannot leave objects with no version
-		// stamp -- which every later call would misreport as a mismatch.
-		tx, err := db.Begin()
-		if err != nil {
-			t.Fatalf("begin journal golden schema: %v", err)
-		}
-		if _, err := tx.Exec(golden.sql); err != nil {
-			tx.Rollback()
+		if _, err := conn.ExecContext(ctx, golden.sql); err != nil {
 			t.Fatalf("apply journal golden schema: %v", err)
 		}
-		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", golden.version)); err != nil {
-			tx.Rollback()
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", golden.version)); err != nil {
 			t.Fatalf("set user_version on journal.db: %v", err)
 		}
-		if err := tx.Commit(); err != nil {
-			t.Fatalf("commit journal golden schema: %v", err)
-		}
-		return db
-	}
-	if stored != golden.version {
+	} else if stored != golden.version {
 		t.Fatalf("journal.db at %s is at user_version %d but the golden schema in %s is version %d: "+
 			"the binary under test does not match this checkout", path, stored, journalGoldenGlob, golden.version)
 	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		t.Fatalf("commit journal.db schema: %v", err)
+	}
+	committed = true
 	return db
 }
 

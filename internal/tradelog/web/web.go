@@ -190,13 +190,14 @@ type Server struct {
 	journal     *journal.Journal
 	// openErr and openErrAt remember a failed lazy Open so a request storm
 	// does not retry it, and so repeat an upgrade's backup, on every request.
-	openErr   error
-	openErrAt time.Time
-	scoped    *journal.UserJournal
-	cfg       *config.Config
-	hooks     Hooks
-	logger    *log.Logger
-	taxRules  matching.TaxRules
+	openErr      error
+	openErrAt    time.Time
+	openFailures int
+	scoped       *journal.UserJournal
+	cfg          *config.Config
+	hooks        Hooks
+	logger       *log.Logger
+	taxRules     matching.TaxRules
 
 	// security/policies/csrf back SecureHandler() (policy.go, security.go,
 	// csrf.go): the deployment origin/keys/trusted-proxy configuration, the
@@ -410,7 +411,7 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 	if s.journal != nil {
 		return s.journal, nil
 	}
-	if s.openErr != nil && time.Since(s.openErrAt) < openRetryCooldown {
+	if s.openErr != nil && time.Since(s.openErrAt) < openRetryCooldown(s.openFailures) {
 		return nil, s.openErr
 	}
 	opened, err := journal.Open(s.journalPath)
@@ -419,16 +420,25 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 		// so an upgrade that keeps failing must not be retried by every
 		// (possibly unauthenticated) request that reaches the journal.
 		s.openErr, s.openErrAt = err, time.Now()
+		s.openFailures++
 		return nil, err
 	}
-	s.openErr = nil
+	s.openErr, s.openFailures = nil, 0
 	s.journal = opened
 	return opened, nil
 }
 
 // openRetryCooldown is how long a failed lazy journal Open is remembered
-// before the next request may try again.
-const openRetryCooldown = 5 * time.Second
+// before the next request may try again: 5 seconds after the first failure,
+// doubling with each consecutive one up to 5 minutes, so a persistently failing
+// upgrade writes a backup every few minutes rather than every few seconds.
+func openRetryCooldown(failures int) time.Duration {
+	d := 5 * time.Second
+	for i := 1; i < failures && d < 5*time.Minute; i++ {
+		d *= 2
+	}
+	return min(d, 5*time.Minute)
+}
 
 // Close closes the journal connection pool owned by the server. Call it only
 // after the HTTP server and background scheduler have stopped.

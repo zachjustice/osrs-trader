@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // A journal this binary cannot open must not be re-opened by every request:
@@ -30,9 +31,19 @@ func TestFailedJournalOpenIsNotRetriedWithinTheCooldown(t *testing.T) {
 	}
 	// Past the cooldown it tries again.
 	s.journalMu.Lock()
-	s.openErrAt = s.openErrAt.Add(-2 * openRetryCooldown)
+	s.openErrAt = s.openErrAt.Add(-time.Hour)
 	s.journalMu.Unlock()
 	if _, err := s.rawJournal(); err != nil {
 		t.Fatalf("after the cooldown: %v", err)
+	}
+}
+
+func TestOpenRetryCooldownDoublesUpToACap(t *testing.T) {
+	for failures, want := range map[int]time.Duration{
+		1: 5 * time.Second, 2: 10 * time.Second, 3: 20 * time.Second, 6: 160 * time.Second, 7: 5 * time.Minute, 100: 5 * time.Minute,
+	} {
+		if got := openRetryCooldown(failures); got != want {
+			t.Errorf("openRetryCooldown(%d) = %v, want %v", failures, got, want)
+		}
 	}
 }
