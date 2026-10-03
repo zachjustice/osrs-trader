@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -168,12 +169,9 @@ func LoadMarketJSONL(t *testing.T, path string) []FiveMinuteRow {
 // journal that internal/journal's own test pins to the real schema. A schema
 // change therefore reaches every e2e journal with no edit here.
 //
-// v8 is the Account-owned schema: every personal table carries a user_id,
-// every relationship between two personal rows is a composite foreign key
-// containing it, run identity is database-allocated and carries no time
-// meaning, and all timestamps are explicit `_ms` columns. Seeded rows
-// therefore need an owner -- see DefaultOwnerID and ensureDefaultOwner.
-// This helper seeds only the current schema.
+// The schema is Account-owned: seeded rows therefore need an owner -- see
+// DefaultOwnerID and ensureDefaultOwner. This helper seeds only the current
+// schema.
 
 // DefaultOwnerID is the Account every personal row this harness seeds
 // belongs to, and the one the CLI helpers pass as --user.
@@ -366,7 +364,7 @@ func OpenJournalDB(t *testing.T, path string) *sql.DB {
 	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
 		t.Fatalf("set WAL on journal.db: %v", err)
 	}
-	version, schema := loadJournalGolden(t)
+	golden := loadJournalGolden(t)
 	var stored, objects int
 	if err := db.QueryRow("PRAGMA user_version").Scan(&stored); err != nil {
 		t.Fatalf("read user_version on journal.db: %v", err)
@@ -375,17 +373,28 @@ func OpenJournalDB(t *testing.T, path string) *sql.DB {
 		t.Fatalf("inspect journal.db schema: %v", err)
 	}
 	if stored == 0 && objects == 0 {
-		if _, err := db.Exec(schema); err != nil {
+		// One transaction, so a failure cannot leave objects with no version
+		// stamp -- which every later call would misreport as a mismatch.
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatalf("begin journal golden schema: %v", err)
+		}
+		if _, err := tx.Exec(golden.sql); err != nil {
+			tx.Rollback()
 			t.Fatalf("apply journal golden schema: %v", err)
 		}
-		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", version)); err != nil {
+		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", golden.version)); err != nil {
+			tx.Rollback()
 			t.Fatalf("set user_version on journal.db: %v", err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("commit journal golden schema: %v", err)
 		}
 		return db
 	}
-	if stored != version {
+	if stored != golden.version {
 		t.Fatalf("journal.db at %s is at user_version %d but the golden schema in %s is version %d: "+
-			"the binary under test does not match this checkout", path, stored, journalGoldenGlob, version)
+			"the binary under test does not match this checkout", path, stored, journalGoldenGlob, golden.version)
 	}
 	return db
 }
@@ -396,19 +405,37 @@ const journalGoldenGlob = "internal/journal/testdata/schema_v*.sql"
 
 var journalGoldenHeader = regexp.MustCompile(`\A-- version: (\d+)\n`)
 
+type journalGolden struct {
+	version int
+	sql     string
+	err     error
+}
+
+// journalGoldenOnce loads the golden dump once per process: OpenJournalDB is
+// called many times per test.
+var journalGoldenOnce = sync.OnceValue(readJournalGolden)
+
 // loadJournalGolden returns the newest golden schema dump's declared version
 // and its SQL. Older dumps sit beside it for internal/journal's upgrade test;
 // "newest" is by the number in the file name, which that package's own test
 // requires to equal the header and SchemaVersion.
-func loadJournalGolden(t *testing.T) (int, string) {
+func loadJournalGolden(t *testing.T) journalGolden {
 	t.Helper()
+	g := journalGoldenOnce()
+	if g.err != nil {
+		t.Fatalf("journal golden schema: %v", g.err)
+	}
+	return g
+}
+
+func readJournalGolden() journalGolden {
 	root, err := findRepoRoot()
 	if err != nil {
-		t.Fatalf("locate repo root for the journal golden schema: %v", err)
+		return journalGolden{err: fmt.Errorf("locate repo root: %w", err)}
 	}
 	files, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(journalGoldenGlob)))
 	if err != nil || len(files) == 0 {
-		t.Fatalf("no journal golden schema matching %s under %s (%v)", journalGoldenGlob, root, err)
+		return journalGolden{err: fmt.Errorf("none matching %s under %s (%v)", journalGoldenGlob, root, err)}
 	}
 	best, bestVersion := "", -1
 	for _, f := range files {
@@ -419,14 +446,14 @@ func loadJournalGolden(t *testing.T) (int, string) {
 	}
 	raw, err := os.ReadFile(best)
 	if err != nil {
-		t.Fatalf("read %s: %v", best, err)
+		return journalGolden{err: err}
 	}
 	m := journalGoldenHeader.FindSubmatch(raw)
 	if m == nil {
-		t.Fatalf("%s has no `-- version: N` header", best)
+		return journalGolden{err: fmt.Errorf("%s has no `-- version: N` header", best)}
 	}
 	version, _ := strconv.Atoi(string(m[1]))
-	return version, string(raw)
+	return journalGolden{version: version, sql: string(raw)}
 }
 
 // SeedRuns opens (or creates) journal.db at the workdir's default path and

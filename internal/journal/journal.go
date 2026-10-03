@@ -690,7 +690,14 @@ type SchemaVersionError struct {
 }
 
 func (e *SchemaVersionError) Error() string {
-	return fmt.Sprintf("%s has schema version %d; this binary supports up to version %d and has no way to open it. Refusing to change the journal.", e.JournalPath, e.StoredVersion, SchemaVersion)
+	switch {
+	case e.StoredVersion == 0:
+		return fmt.Sprintf("%s has no schema version but is not empty; this binary only creates a journal in an empty file. Refusing to change the journal.", e.JournalPath)
+	case e.StoredVersion > SchemaVersion:
+		return fmt.Sprintf("%s has schema version %d, newer than this binary's version %d. Refusing to change the journal.", e.JournalPath, e.StoredVersion, SchemaVersion)
+	default:
+		return fmt.Sprintf("%s has schema version %d and this binary (version %d) has no upgrade path from it. Refusing to change the journal.", e.JournalPath, e.StoredVersion, SchemaVersion)
+	}
 }
 
 // Journal is the connection and schema owner for journal.db.
@@ -795,6 +802,11 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	upgradedFrom, err := j.initializeWaitingOutContention(spec)
 	if err != nil {
 		db.Close()
+		if backupPath != "" {
+			// The upgrade did not happen, but the safety net is on disk;
+			// say where it is rather than leave it unreported.
+			err = fmt.Errorf("%w (backup written before this attempt: %s)", err, backupPath)
+		}
 		return nil, err
 	}
 	// Only the opener that actually ran the steps reports an upgrade: one that

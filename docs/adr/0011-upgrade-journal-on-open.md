@@ -36,6 +36,14 @@ that holds for one operator and one journal.
   another process between the backup and the upgrade may be missing from the
   backup; that is accepted, because the backup is a safety net, not an exact
   snapshot.
+- **Accepted costs.** Every command that opens the journal upgrades it,
+  including read-only research commands: a separate entry point would
+  reintroduce the "binary newer than journal" state this design avoids. The
+  backup is taken before the transaction, because `VACUUM INTO` cannot run
+  inside one, so openers racing on an old journal can each leave a backup
+  (only the one that upgraded reports), and a step that keeps failing leaves
+  one more per attempt; an error from a failed upgrade names the backup it
+  left. Pruning backups is the operator's job.
 - **A journal newer than the binary is still refused**, without changing the
   file, and so is a non-empty journal with no version. A downgrade cannot be
   made safe by a binary that does not know the newer schema.

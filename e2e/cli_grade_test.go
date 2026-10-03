@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strconv"
 	"testing"
 
@@ -549,6 +550,36 @@ func TestGradeJournalTooNewFails(t *testing.T) {
 	}
 }
 
+// TestGradeCurrentJournalOpensWithoutBackupOrNotice pins the upgrade-on-open
+// no-op at the process level: a journal already at the current version is
+// opened by the real binary with nothing written beside it and nothing added
+// to stderr. (No upgrade step exists yet, so the upgrade itself is proven by
+// internal/journal's tests; TestGradeJournalTooOldFails below pins that an
+// old journal with no step path is still refused.)
+func TestGradeCurrentJournalOpensWithoutBackupOrNotice(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, harness.Config{})
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	harness.SeedUsersRows(t, db, []harness.User{{
+		UserID: harness.DefaultOwnerID, Email: "owner@example.com", DisplayName: "Owner",
+		Status: "active", Role: "user", CreatedAtMs: 1, UpdatedAtMs: 1,
+	}})
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	res := w.RunRaw(t, "", float64(gradeNow), "grade", "--user", harness.DefaultOwnerID)
+	if res.ExitCode != 0 {
+		t.Fatalf("grade on a current journal failed: exit=%d stdout=%s stderr=%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if contains(res.Stderr, "upgraded") {
+		t.Errorf("a current journal printed an upgrade notice: %s", res.Stderr)
+	}
+	backups, err := filepath.Glob(w.JournalPath() + ".v*-pre-v*")
+	if err != nil || len(backups) != 0 {
+		t.Errorf("backups beside a current journal = %v (%v), want none", backups, err)
+	}
+}
+
 func TestGradeJournalTooOldFails(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
@@ -575,8 +606,8 @@ func TestGradeJournalTooOldFails(t *testing.T) {
 // nonexistent `runs.run_id` would insert silently, leaving an orphan with no
 // parent run (no config, no git sha, no semantics to grade it under). This
 // inserts directly against a connection carrying internal/journal's exact
-// schema + pragma (harness.OpenJournalDB, itself a verbatim DDL copy per
-// harness/seed.go's doc comment) with a run_id that has no matching `runs`
+// schema + pragma (harness.OpenJournalDB, which executes internal/journal's
+// golden schema file) with a run_id that has no matching `runs`
 // row, and confirms SQLite actually rejects it. Under the owned schema the
 // reference is COMPOSITE -- (user_id, run_id) -> runs(user_id, run_id) --
 // so this also covers the case that matters most in a shared journal: a row

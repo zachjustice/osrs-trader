@@ -620,3 +620,26 @@ func TestUpgradeCheckAgainstAnInjectedStep(t *testing.T) {
 		})
 	}
 }
+
+func TestSchemaVersionErrorNamesTheCase(t *testing.T) {
+	for stored, want := range map[int]string{
+		0:                 "no schema version but is not empty",
+		SchemaVersion + 1: "newer than this binary",
+		SchemaVersion - 1: "no upgrade path",
+	} {
+		err := (&SchemaVersionError{JournalPath: "j.db", StoredVersion: stored}).Error()
+		if !strings.Contains(err, want) {
+			t.Errorf("stored %d: %q does not contain %q", stored, err, want)
+		}
+	}
+}
+
+func TestFailedUpgradeErrorNamesTheBackup(t *testing.T) {
+	captureNotice(t)
+	fixedClock(t)
+	path := currentJournalWithRow(t)
+	_, err := openWith(path, specAhead(func(context.Context, *sql.Conn) error { return errors.New("boom") }))
+	if err == nil || !strings.Contains(err.Error(), backupsOf(t, path)[0]) {
+		t.Fatalf("error = %v, want it to name the backup", err)
+	}
+}
