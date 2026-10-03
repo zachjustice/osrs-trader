@@ -936,10 +936,6 @@ func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, e
 		return outcome, err
 	}
 	defer unlock()
-	// A *.partial a crash stranded is cleaned up; one still being written is too
-	// fresh to be touched (see stalePartialAge), lock or no lock -- without a lock
-	// there is nothing else that would ever remove it.
-	removeStalePartials(journalPath)
 	toldUnlocked := false
 	for attempt := 0; ; attempt++ {
 		// Another opener may have upgraded it while this one waited.

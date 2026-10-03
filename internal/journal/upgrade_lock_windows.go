@@ -4,6 +4,7 @@ package journal
 
 import (
 	"errors"
+	"fmt"
 	"os"
 
 	"golang.org/x/sys/windows"
@@ -20,10 +21,10 @@ func tryLockFile(f *os.File) (bool, error) {
 	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
 		return false, nil
 	}
-	if errors.Is(err, windows.ERROR_NOT_SUPPORTED) || errors.Is(err, windows.ERROR_INVALID_FUNCTION) {
-		return false, errLockingUnavailable
-	}
-	return false, err
+	// Anything else (a network share or virtual drive answering ERROR_ACCESS_DENIED,
+	// ERROR_NOT_SUPPORTED ...): as on Unix, a filesystem that cannot give the lock
+	// does not get to refuse the open. The error goes in the notice.
+	return false, fmt.Errorf("%w: %v", errLockingUnavailable, err)
 }
 
 func unlockFile(f *os.File) {
