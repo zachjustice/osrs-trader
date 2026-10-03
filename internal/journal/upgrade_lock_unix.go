@@ -24,8 +24,7 @@ func tryLockFile(f *os.File) (bool, error) {
 			// table answers it for a moment. lockUpgrade tells them apart by how
 			// long it lasts.
 			return false, errNoLockSpace
-		case errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOTSUP) ||
-			errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENODEV):
+		case errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.ENODEV):
 			// A filesystem without flock: the upgrade goes ahead unlocked (and says
 			// so), which is safe -- see lockUpgrade.
 			return false, errLockingUnavailable

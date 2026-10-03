@@ -41,10 +41,10 @@ that holds for one operator and one journal.
   everything back. One stderr line names the journal, both versions and the
   backup; stdout is unchanged. A copy is written under a `.partial` name and only
   renamed to its backup name once complete, so a crash mid-copy leaves nothing
-  that looks like a backup, and the next attempt holding the lock removes a stranded `.partial` once it has gone quiet for an
-  hour -- a copy still being written is modified continuously. An opener that
-  could not take the lock removes none, since the age alone would be its only
-  protection against deleting a live copy. Because openers of one old journal take turns,
+  that looks like a backup, and the next attempt removes a stranded `.partial` once it has gone quiet for an
+  hour -- a copy still being written is modified continuously -- whether or not it
+  holds the lock, so a filesystem without locks does not accumulate full-size
+  copies of a journal that holds password hashes. Because openers of one old journal take turns,
   exactly one backs it up and the rest find it upgraded -- nothing has to reason
   about two openers touching the same backup files. A waiter polls for the lock
   for up to 30 seconds by default -- long enough that the usual outcome is finding

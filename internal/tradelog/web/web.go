@@ -493,7 +493,9 @@ func (s *Server) rawJournal(ctx context.Context) (*journal.Journal, error) {
 			t.Stop()
 		case <-ctx.Done():
 			t.Stop()
-			markJournalUnavailable(ctx, openBaseCooldown) // a proxy's deadline or a client that left, not a fault
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				markJournalUnavailable(ctx, openBaseCooldown) // a proxy's deadline, not a fault
+			}
 			return nil, ctx.Err()
 		case <-t.C:
 			// The wait is up. If the open finished at the same instant, say so

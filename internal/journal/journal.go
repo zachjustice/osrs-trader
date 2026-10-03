@@ -932,13 +932,10 @@ func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, e
 		return outcome, err
 	}
 	defer unlock()
-	// A *.partial a crash stranded is cleaned up while the lock is held, so no
-	// other opener is mid-copy; without the lock the age guard (see
-	// stalePartialAge) would be the only protection, and a live copy is worth
-	// more than a tidy directory.
-	if held {
-		removeStalePartials(journalPath)
-	}
+	// A *.partial a crash stranded is cleaned up; one still being written is too
+	// fresh to be touched (see stalePartialAge), lock or no lock -- without a lock
+	// there is nothing else that would ever remove it.
+	removeStalePartials(journalPath)
 	toldUnlocked := false
 	for attempt := 0; ; attempt++ {
 		// Another opener may have upgraded it while this one waited.
@@ -971,11 +968,16 @@ func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, e
 		// A copy was read from the journal even if it is discarded below, so a
 		// later failure still counts as costly to repeat.
 		outcome.backup, outcome.copied = backup, outcome.copied || copied
-		if errors.Is(err, errJournalChanged) && attempt < 3 {
+		if errors.Is(err, errJournalChanged) {
 			// A process that does not take the upgrade lock upgraded the journal
 			// under us; look at it again.
 			outcome.backup = ""
-			continue
+			if attempt < 3 {
+				continue
+			}
+			// Still racing after several looks: a transient condition, not a
+			// failed upgrade, so say so plainly instead of as an UpgradeError.
+			return outcome, fmt.Errorf("journal: %s kept changing while it was being backed up; try again", journalPath)
 		}
 		if err != nil {
 			return outcome, outcome.wrap(journalPath, err)
