@@ -61,3 +61,10 @@ func (w *unavailableWriter) WriteHeader(status int) {
 
 // Unwrap lets http.ResponseController reach the underlying writer.
 func (w *unavailableWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// Flush forwards to the underlying writer when it can flush.
+func (w *unavailableWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}

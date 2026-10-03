@@ -476,7 +476,10 @@ func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
 		}
 		if err := s.openFailure.blocked(time.Now()); err != nil {
 			s.journalMu.Unlock()
-			return nil, &openError{cause: err} // a failure, not a wait: stays a 500
+			if errors.Is(err, journal.ErrUpgradeLocked) {
+				markJournalUnavailable(ctx) // another process is upgrading: retryable
+			}
+			return nil, &openError{cause: err}
 		}
 		inflight := s.opening
 		if inflight == nil {
@@ -546,9 +549,11 @@ func (s *Server) runOpen(done chan struct{}) {
 			s.journalMu.Unlock()
 			s.logger.Printf("flip web: open journal: %v", err)
 		case s.closed:
-			// The server was closed while this open ran: do not keep its pool.
-			s.journalMu.Unlock()
+			// The server was closed while this open ran: do not keep its pool. It is
+			// closed before the lock is released, so a Close that was waiting on this
+			// open cannot return while the pool is still open.
 			_ = opened.Close()
+			s.journalMu.Unlock()
 		default:
 			s.openFailure.clear()
 			s.journal = opened

@@ -8,6 +8,11 @@ import (
 	"time"
 )
 
+// ErrUpgradeLocked is wrapped by the error an opener gets when another process
+// held the upgrade lock for the whole of its wait: nothing was read or changed,
+// and trying again later is the remedy.
+var ErrUpgradeLocked = errors.New("journal: upgrade lock is held by another process")
+
 // lockWaitNoticeAfter is how long a waiter for the upgrade lock waits before it
 // says it is waiting.
 const lockWaitNoticeAfter = time.Second
@@ -24,9 +29,9 @@ var errLockingUnavailable = errors.New("journal: file locking is not available")
 // time an older journal is opened and left in place afterwards (an empty file;
 // deleting it would race another opener's lock). The operating system releases
 // it when the holder exits, however it exits, so there is no stale lock to
-// detect. A waiter polls for at most wait and then fails, so a caller that holds
-// a lock of its own meanwhile (flip web's journal lock, say) is held for a
-// bounded time, never indefinitely behind someone else's backup.
+// detect. A waiter polls for at most wait and then fails, so a caller with clients
+// of its own waiting on it (flip web's requests, say) is held for a bounded
+// time, never indefinitely behind someone else's backup.
 //
 // The lock is advisory: it orders openers of THIS package, which is what has to
 // be ordered for one of them to take the backup and the rest to find the journal
@@ -78,7 +83,7 @@ func lockUpgrade(journalPath string, wait time.Duration) (unlock func(), held bo
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			f.Close()
-			return nil, false, "", fmt.Errorf("journal: another process is upgrading %s; try again shortly", journalPath)
+			return nil, false, "", fmt.Errorf("journal: another process is upgrading %s; try again shortly: %w", journalPath, ErrUpgradeLocked)
 		}
 		time.Sleep(min(delay, remaining))
 		// Poll quickly at first, then less often: a holder that is backing up a

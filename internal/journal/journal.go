@@ -787,7 +787,7 @@ type Options struct {
 	// UpgradeLockWait bounds how long opening an older journal waits for another
 	// process that is backing it up and upgrading it (zero: 30 seconds). A
 	// one-shot command is best served by waiting for it to finish; a long-lived
-	// server that holds a lock of its own while it opens wants less.
+	// server whose own clients wait on the open only so long wants less.
 	UpgradeLockWait time.Duration
 }
 

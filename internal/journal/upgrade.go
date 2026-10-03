@@ -126,8 +126,8 @@ const upgradeLockSuffix = ".upgrade-lock"
 // defaultUpgradeLockWait is how long an opener waits, by default, for another's
 // backup and upgrade before giving up. It is generous because the honest outcome
 // of waiting is that the opener finds the journal upgraded and proceeds -- the
-// right trade for a one-shot command -- while a long-lived server that holds a
-// lock of its own while it opens asks for less (Options.UpgradeLockWait).
+// right trade for a one-shot command -- while a long-lived server, whose requests
+// wait only so long for its open, asks for less (Options.UpgradeLockWait).
 const defaultUpgradeLockWait = 30 * time.Second
 
 // upgradeOutcome is what upgrading did, kept even when it failed so
@@ -223,7 +223,17 @@ func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, c
 		return "", attempted, fmt.Errorf("journal: back up %s to %s: %w", journalPath, path, err)
 	}
 	// Complete: only now does it take its backup name.
-	if err := finishBackup(partial, path); err != nil {
+	err = finishBackup(partial, path)
+	// Only the .partial name was reserved, so an opener that does not take the upgrade
+	// lock may have finished a backup under this final name meanwhile: the copy is
+	// complete and good, it just needs another name.
+	for n := 2; errors.Is(err, fs.ErrExist) && n <= 100; n++ {
+		other := fmt.Sprintf("%s-%03d", base, n)
+		if err = finishBackup(partial, other); err == nil {
+			path = other
+		}
+	}
+	if err != nil {
 		_ = os.Remove(partial)
 		return "", true, fmt.Errorf("journal: finish the backup of %s at %s: %w", journalPath, path, err)
 	}

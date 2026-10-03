@@ -2,9 +2,12 @@ package web
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
 // A request that failed because the journal is not available answers 503 with a
@@ -38,6 +41,9 @@ func TestOpenedJournalMarksOnlyTransientStates(t *testing.T) {
 		want    int
 	}{
 		"closed": {func(s *Server) { s.Close() }, http.StatusServiceUnavailable},
+		"open refused by another process's upgrade": {func(s *Server) {
+			s.openJournal, _ = countingOpen(fmt.Errorf("another process is upgrading: %w", journal.ErrUpgradeLocked))
+		}, http.StatusServiceUnavailable},
 		"failed open": {func(s *Server) {
 			s.openJournal, _ = countingOpen(errors.New("input/output error"))
 		}, http.StatusInternalServerError},
