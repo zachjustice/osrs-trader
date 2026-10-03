@@ -253,7 +253,7 @@ func (s *Server) refreshLiveBudget() {
 	// refreshMu forever.
 	ctx, cancel := context.WithTimeout(context.Background(), budgetRefreshTimeout)
 	defer cancel()
-	j, err := s.journalHandle(context.Background())
+	j, err := s.journalHandle(ctx)
 	if err != nil {
 		s.logger.Printf("flip web: open journal during budget refresh: %v", err)
 		return

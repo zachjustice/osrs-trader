@@ -516,6 +516,11 @@ func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
 				panic(r)
 			}
 		}()
+		// The open deliberately takes no context. It is shared by every request
+		// that is waiting on it, an upgrade that a client's disconnect interrupted
+		// would only be rolled back and redone by the next request, and the
+		// request that happens to run it has no more claim on it than the rest.
+		// Waiters leave on their own context (above); the open finishes.
 		opened, err := s.openJournal(s.journalPath)
 		settled = true
 

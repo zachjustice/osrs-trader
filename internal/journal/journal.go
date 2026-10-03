@@ -969,7 +969,7 @@ func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, e
 		if errors.Is(err, errJournalChanged) && attempt < 3 {
 			// A process that does not take the upgrade lock upgraded the journal
 			// under us; look at it again.
-			outcome.backup = ""
+			outcome.backup, outcome.copied = "", false
 			continue
 		}
 		if err != nil {

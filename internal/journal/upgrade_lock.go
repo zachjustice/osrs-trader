@@ -41,19 +41,18 @@ var errLockingUnavailable = errors.New("journal: file locking is not available")
 // still lets exactly one opener run the steps and the rest find the journal
 // upgraded, takeBackup discards a copy another upgrader invalidated and tries
 // again, and the dedupe keeps one copy of every identical set. What the lock buys
-// is that openers do not duplicate each other's backups, and that stranded
-// partial copies can be cleaned up safely; without it they occasionally can
-// duplicate, and the cleanup is skipped. held reports whether the lock is held;
+// is that openers do not duplicate each other's backups; without it they
+// occasionally can. held reports whether the lock is held;
 // when it is not, unlockedWhy says why, for the operator to be told.
 func lockUpgrade(journalPath string, wait time.Duration) (unlock func(), held bool, unlockedWhy string, err error) {
 	f, err := os.OpenFile(canonicalPath(journalPath)+upgradeLockSuffix, os.O_RDWR|os.O_CREATE, journalFileMode)
 	if err != nil {
 		return func() {}, false, "the lock file cannot be created: " + err.Error(), nil
 	}
-	deadline := time.Now().Add(wait)
+	started := time.Now()
+	deadline := started.Add(wait)
 	delay := openBusyRetryDelay
 	told := false
-	started := time.Now()
 	for {
 		acquired, err := tryLockFile(f)
 		if errors.Is(err, errLockingUnavailable) {

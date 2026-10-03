@@ -13,8 +13,8 @@ import (
 // DERIVED endpoint (flips, timeseries, top-items) threads these two sets
 // into matching.MatchOffers identically, so the log, the graph, and the
 // top-earners view always agree under an operator's overrides.
-func (s *Server) loadOffersAndOverrides() ([]matching.OfferRow, map[string]struct{}, map[string]struct{}, error) {
-	j, err := s.journalHandle(context.Background())
+func (s *Server) loadOffersAndOverrides(ctx context.Context) ([]matching.OfferRow, map[string]struct{}, map[string]struct{}, error) {
+	j, err := s.journalHandle(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -94,7 +94,7 @@ func stringParam(r *http.Request, name string) *string {
 // @Failure      500  {object}  ErrorDetail
 // @Router       /api/flips [get]
 func (s *Server) handleFlips(w http.ResponseWriter, r *http.Request) {
-	rows, notFlip, forceFlip, err := s.loadOffersAndOverrides()
+	rows, notFlip, forceFlip, err := s.loadOffersAndOverrides(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -118,7 +118,7 @@ func (s *Server) handleFlips(w http.ResponseWriter, r *http.Request) {
 // @Failure      500  {object}  ErrorDetail
 // @Router       /api/timeseries [get]
 func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
-	rows, notFlip, forceFlip, err := s.loadOffersAndOverrides()
+	rows, notFlip, forceFlip, err := s.loadOffersAndOverrides(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -141,7 +141,7 @@ func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
 // @Failure      500  {object}  ErrorDetail
 // @Router       /api/top-items [get]
 func (s *Server) handleTopItems(w http.ResponseWriter, r *http.Request) {
-	rows, notFlip, forceFlip, err := s.loadOffersAndOverrides()
+	rows, notFlip, forceFlip, err := s.loadOffersAndOverrides(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
