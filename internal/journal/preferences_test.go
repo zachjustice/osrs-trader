@@ -318,3 +318,90 @@ func TestOpenRefusesATemplateThatBreaksTheRules(t *testing.T) {
 		t.Fatal("Open accepted a template no row could hold")
 	}
 }
+
+func TestReplaceComparesTheVersionAndIncrementsItOnEverySuccess(t *testing.T) {
+	j, err := Open(filepath.Join(t.TempDir(), "journal.db"), WithPreferencesTemplate(template(1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	a, err := j.Accounts().Bootstrap(context.Background(), validBootstrapRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ua, err := j.ForUser(a.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	want := template(5)
+	want.Members = !want.Members
+	want.Display.Theme = "dark"
+
+	got, err := ua.Preferences().Replace(ctx, 1, want, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Version != 2 || got.UpdatedAtMS != 42 || !reflect.DeepEqual(got.Preferences, want) {
+		t.Fatalf("replace = %+v, want version 2 at 42 with %+v", got, want)
+	}
+
+	// An identical body with the current version still succeeds and counts.
+	again, err := ua.Preferences().Replace(ctx, 2, want, 43)
+	if err != nil || again.Version != 3 || again.UpdatedAtMS != 43 {
+		t.Fatalf("identical replace = %+v, %v; want version 3 at 43", again, err)
+	}
+
+	// A stale version changes nothing.
+	other := template(99)
+	if _, err := ua.Preferences().Replace(ctx, 2, other, 44); !errors.Is(err, ErrPreferencesVersionConflict) {
+		t.Fatalf("stale replace error = %v, want ErrPreferencesVersionConflict", err)
+	}
+	after, err := ua.Preferences().Get(ctx)
+	if err != nil || after.Version != 3 || after.UpdatedAtMS != 43 || !reflect.DeepEqual(after.Preferences, want) {
+		t.Fatalf("after a stale replace = %+v, %v; want it untouched", after, err)
+	}
+
+	// A value the rules refuse is not written and does not move the version.
+	bad := template(1)
+	bad.MinNetMargin = 2
+	if _, err := ua.Preferences().Replace(ctx, 3, bad, 45); err == nil {
+		t.Fatal("an invalid value was written")
+	}
+	if after, _ := ua.Preferences().Get(ctx); after.Version != 3 {
+		t.Fatalf("version after an invalid replace = %d, want 3", after.Version)
+	}
+}
+
+func TestReplaceNeverTouchesAnotherAccountAndReportsAMissingRow(t *testing.T) {
+	j, err := Open(filepath.Join(t.TempDir(), "journal.db"), WithPreferencesTemplate(template(1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	for i, email := range []string{"a@example.com", "b@example.com"} {
+		if _, err := j.Accounts().Register(context.Background(), registrationWrite(t, email, "X", int64(i+1))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	users, err := j.Accounts().AllUsers()
+	if err != nil || len(users) != 2 {
+		t.Fatalf("users = %v %v", users, err)
+	}
+	aID, bID := users[0].UserID, users[1].UserID
+	ua, _ := j.ForUser(aID)
+	if _, err := ua.Preferences().Replace(context.Background(), 1, template(500), 9); err != nil {
+		t.Fatal(err)
+	}
+	gotB, err := prefsFor(t, j, string(bID))
+	if err != nil || gotB.Version != 1 || gotB.MinProfitPerSlot != 1 {
+		t.Fatalf("B = %+v, %v; want its own untouched version-1 row", gotB, err)
+	}
+
+	if _, err := j.db.Exec(`DELETE FROM user_preferences WHERE user_id = ?`, string(aID)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ua.Preferences().Replace(context.Background(), 2, template(1), 10); !errors.Is(err, ErrPreferencesMissing) {
+		t.Fatalf("replace without a row = %v, want ErrPreferencesMissing", err)
+	}
+}
