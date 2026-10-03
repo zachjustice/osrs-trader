@@ -200,11 +200,53 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 // identical backup of the same upgrade when there is one (the fresh copy is then
 // removed), otherwise path itself. This is the one place the rule lives.
 func dedupeBackup(journalPath string, stored, target int, path string) string {
-	if same := identicalEarlierBackup(journalPath, stored, target, path); same != "" {
-		_ = os.Remove(path)
-		return same
+	twin := identicalEarlierBackup(journalPath, stored, target, path)
+	if twin == "" {
+		return path
 	}
-	return path
+	info, err := os.Stat(twin)
+	if err != nil {
+		return path
+	}
+	_ = os.Remove(path)
+	return survivingTwin(journalPath, stored, target, twin, info.Size())
+}
+
+// survivingTwin returns a file that still exists and holds the bytes twin held.
+// An opener racing this one may have removed twin the moment after it was
+// compared, because it found a still earlier identical copy (one that was not
+// finished, so a different size, when this opener scanned). That earlier copy
+// is identical to twin by that opener's comparison, so it is identical to this
+// copy too: walk down to the smallest-named backup of the same upgrade and size
+// that is still there. The caller reports the result as the backup, so it must
+// name a file that exists.
+func survivingTwin(journalPath string, stored, target int, twin string, size int64) string {
+	if _, err := os.Stat(twin); err == nil {
+		return twin
+	}
+	dir, name := filepath.Split(journalPath)
+	if dir == "" {
+		dir = "."
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return twin
+	}
+	prefix := fmt.Sprintf("%s.v%d-pre-v%d-", name, stored, target)
+	best := ""
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), prefix) || e.Name() >= filepath.Base(twin) {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(dir, e.Name())); err == nil && info.Size() == size {
+			best = filepath.Join(dir, e.Name())
+			break // ReadDir is sorted by name: the first is the smallest
+		}
+	}
+	if best == "" {
+		return twin
+	}
+	return best
 }
 
 // identicalEarlierBackup returns another backup of the same upgrade whose bytes

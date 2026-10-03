@@ -64,14 +64,15 @@ that holds for one operator and one journal.
   reintroduce the "binary newer than journal" state this design avoids. A
   failed upgrade -- any open that attempted a backup and then failed, whether its
   step, its integrity check or a lock -- is an `*UpgradeError` naming the backup
-  it left, flagged transient when the cause is a lock that may clear. `flip web`
+  it left, if any. `flip web`
   opens the journal lazily, so its first journal request would pay for an
   upgrade; after rebuilding, run any `flip` command that opens the journal (for
   example `flip accounts list`) before restarting it. It remembers every failed
-  open, so a request storm does not repeat it under its journal lock: a failed
-  upgrade for 5 seconds, doubling with each consecutive one up to 5 minutes (a
-  minute when the cause is a lock that may clear), and any other failure for 5
-  seconds without touching that streak. Each retry
+  open, so a request storm does not repeat it under its journal lock: 5 seconds,
+  doubling with each consecutive failed upgrade up to 5 minutes (so a lock that
+  clears is noticed within seconds, and a failure that persists is retried every
+  few minutes). A failure that is not a failed upgrade does not extend that
+  streak but is remembered as long as it while it lasts. Each retry
   still costs a full copy and integrity check of the journal before it is found
   redundant; only the disk footprint is bounded. Pruning
   backups is the operator's job.

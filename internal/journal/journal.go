@@ -725,11 +725,7 @@ func (e *SchemaVersionError) Error() string {
 type UpgradeError struct {
 	JournalPath string
 	BackupPath  string
-	// Transient marks a failure that may clear on its own, such as another
-	// process holding the write lock. It is still an open that wrote a backup,
-	// so a caller should throttle retries, but not for long.
-	Transient bool
-	Err       error
+	Err         error
 }
 
 func (e *UpgradeError) Error() string {
@@ -825,10 +821,7 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 			// A copy that failed its check stays on disk, and a failed copy
 			// cost a full read of the journal: opening again repeats either, so
 			// callers that retry should back off on it.
-			// Only lock contention is flagged as clearing on its own; any other
-			// cause is assumed to persist until someone acts.
-			return nil, &UpgradeError{JournalPath: journalPath, BackupPath: backupPath,
-				Transient: busyError(backupErr), Err: backupErr}
+			return nil, &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Err: backupErr}
 		}
 		if backupPath != "" {
 			break
@@ -836,8 +829,7 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 		// The journal changed version under this opener (another process
 		// upgraded it); inspect it again and back up what is there now.
 		if attempt >= 5 {
-			// Contention between openers, not damage: it clears on its own.
-			return nil, &UpgradeError{JournalPath: journalPath, Transient: true,
+			return nil, &UpgradeError{JournalPath: journalPath,
 				Err: fmt.Errorf("journal: %s kept changing schema version while being backed up", journalPath)}
 		}
 		if stored, err = inspectStoredVersion(journalPath, spec); err != nil {
@@ -862,10 +854,9 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 			// Opening again would write another backup of the same journal, so
 			// an open that got this far is an UpgradeError whatever failed
 			// (a refusal, which writes nothing, never reaches here with one).
-			// A lock that may clear on its own says so.
 			var refusal *SchemaVersionError
 			if backupPath != "" && !errors.As(err, &refusal) {
-				err = &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Transient: busyError(err), Err: err}
+				err = &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Err: err}
 			}
 			return nil, err
 		}
@@ -893,35 +884,48 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	// one that switches it to WAL, which the busy timeout does not cover.
 	if err := waitOutContention(db.Ping); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
+		return nil, afterUpgrade(upgradedFrom, spec.version, backupPath, fmt.Errorf("journal: open %s: %w", journalPath, err))
 	}
-	// Foreign keys are what separates two Accounts' rows, and the DSN is the
-	// only thing that turns them on for every connection the pool opens: read
-	// one back, so a driver that stopped honoring it fails Open instead of
-	// silently dropping enforcement.
 	// Re-read the version through the pool callers will use: a journal that
 	// was current when inspected skipped initialization, and the file could
 	// have been replaced since.
 	got, err := userVersionOf(db)
 	if err != nil {
 		db.Close()
-		return nil, fmt.Errorf("journal: read schema version of %s: %w", journalPath, err)
+		return nil, afterUpgrade(upgradedFrom, spec.version, backupPath, fmt.Errorf("journal: read schema version of %s: %w", journalPath, err))
 	}
 	if got != spec.version {
 		db.Close()
-		return nil, fmt.Errorf("journal: %s is at schema version %d after opening, want %d", journalPath, got, spec.version)
+		return nil, afterUpgrade(upgradedFrom, spec.version, backupPath,
+			fmt.Errorf("journal: %s is at schema version %d after opening, want %d", journalPath, got, spec.version))
 	}
+	// Foreign keys are what separates two Accounts' rows, and the DSN is the
+	// only thing that turns them on for every connection the pool opens: read
+	// one back, so a driver that stopped honoring it fails Open instead of
+	// silently dropping enforcement.
 	var fkOn int
 	if err := db.QueryRow("PRAGMA foreign_keys").Scan(&fkOn); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("journal: read foreign_keys on %s: %w", journalPath, err)
+		return nil, afterUpgrade(upgradedFrom, spec.version, backupPath, fmt.Errorf("journal: read foreign_keys on %s: %w", journalPath, err))
 	}
 	if fkOn != 1 {
 		db.Close()
-		return nil, fmt.Errorf("journal: foreign keys are not enforced on %s; refusing to open it", journalPath)
+		return nil, afterUpgrade(upgradedFrom, spec.version, backupPath,
+			fmt.Errorf("journal: foreign keys are not enforced on %s; refusing to open it", journalPath))
 	}
 	j := &Journal{JournalPath: journalPath, db: db}
 	return j, nil
+}
+
+// afterUpgrade adds to a failure that happened after an upgrade had already
+// committed the fact that it did, and where its backup is: the notice that said
+// so is long gone from a log by the time an operator reads the error, and the
+// next open will find the journal current and say nothing.
+func afterUpgrade(upgradedFrom, to int, backupPath string, err error) error {
+	if upgradedFrom == 0 {
+		return err
+	}
+	return fmt.Errorf("%w (the journal had already been upgraded from schema version %d to %d; backup: %s)", err, upgradedFrom, to, backupPath)
 }
 
 // openBusyTimeout and openBusyRetryDelay bound how long Open waits out

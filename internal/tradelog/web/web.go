@@ -426,12 +426,11 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 		// the cause is a lock that may clear on its own. Any other failure (an
 		// I/O error, a refusal) is remembered for the base cooldown only, and
 		// neither extends nor resets that streak: it is a different problem.
-		cooldown := openRetryCooldown(0, false)
 		var upgradeErr *journal.UpgradeError
 		if errors.As(err, &upgradeErr) {
 			s.openFailures++
-			cooldown = openRetryCooldown(s.openFailures, upgradeErr.Transient)
 		}
+		cooldown := openRetryCooldown(s.openFailures)
 		s.openErr, s.openUntil = err, time.Now().Add(cooldown)
 		return nil, err
 	}
@@ -441,22 +440,20 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 }
 
 // openRetryCooldown is how long a failed lazy journal Open is remembered before
-// the next request may try again: 5 seconds after the first failure, doubling
-// with each consecutive failed upgrade up to 5 minutes, or up to one minute when
-// the cause is transient (a lock another process holds) so a cleared cause is
-// noticed soon. A failure that is not an upgrade failure is the 5-second base,
-// since it costs nothing but the attempt, and neither extends nor resets the
-// upgrade streak: it is a different problem.
-func openRetryCooldown(failures int, transient bool) time.Duration {
-	limit := 5 * time.Minute
-	if transient {
-		limit = time.Minute
-	}
+// the next request may try again: 5 seconds, doubling with each consecutive
+// failed upgrade up to 5 minutes. Doubling is also what lets a lock another
+// process holds be noticed soon -- the first retries come within seconds -- while
+// a failure that persists is retried only every few minutes. A failure that is
+// not an upgrade failure does not extend the streak, but while one is active it
+// is remembered just as long, so alternating failure kinds cannot dodge the
+// backoff. With no streak it costs nothing but the attempt and is the 5-second
+// base.
+func openRetryCooldown(failures int) time.Duration {
 	d := 5 * time.Second
-	for i := 1; i < failures && d < limit; i++ {
+	for i := 1; i < failures && d < 5*time.Minute; i++ {
 		d *= 2
 	}
-	return min(d, limit)
+	return min(d, 5*time.Minute)
 }
 
 // Close closes the journal connection pool owned by the server. Call it only

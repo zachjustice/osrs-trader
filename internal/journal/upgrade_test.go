@@ -933,17 +933,16 @@ func TestFailedBackupCheckIsAnUpgradeErrorNamingTheCopy(t *testing.T) {
 	}
 }
 
-// A lock that may clear on its own is still an open that wrote a backup, so it
-// is an UpgradeError -- but one that says it is transient, so a caller can
-// throttle it lightly.
-func TestBusyFailureAfterBackupIsATransientUpgradeError(t *testing.T) {
+// A lock held while upgrading is still an open that wrote a backup, so it is an
+// UpgradeError: callers that retry need to throttle it like any other.
+func TestBusyFailureAfterBackupIsAnUpgradeError(t *testing.T) {
 	captureNotice(t)
 	path := currentJournalWithRow(t)
 	busy := &fakeCodedError{code: 5}
 	_, err := openWith(path, specAhead(func(context.Context, *sql.Conn) error { return busy }))
 	var up *UpgradeError
-	if !errors.As(err, &up) || !up.Transient {
-		t.Fatalf("Open = %v, want a transient *UpgradeError", err)
+	if !errors.As(err, &up) {
+		t.Fatalf("Open = %v, want an *UpgradeError", err)
 	}
 }
 
@@ -1066,7 +1065,7 @@ func TestBackupDedupeWorksForAnUncleanedRelativePath(t *testing.T) {
 
 // A lock during the integrity check says nothing about the copy: it is neither
 // verified nor damaged, so it is removed rather than kept as a backup or as
-// evidence, and the open is a transient UpgradeError.
+// evidence, and the open is an UpgradeError naming no backup.
 func TestLockDuringBackupCheckLeavesNoCopy(t *testing.T) {
 	captureNotice(t)
 	path := currentJournalWithRow(t)
@@ -1074,10 +1073,52 @@ func TestLockDuringBackupCheckLeavesNoCopy(t *testing.T) {
 	spec.checkBackup = func(string, int) (int, error) { return 0, &fakeCodedError{code: 5} }
 	_, err := openWith(path, spec)
 	var up *UpgradeError
-	if !errors.As(err, &up) || !up.Transient || up.BackupPath != "" {
-		t.Fatalf("Open = %v, want a transient *UpgradeError naming no backup", err)
+	if !errors.As(err, &up) || up.BackupPath != "" {
+		t.Fatalf("Open = %v, want an *UpgradeError naming no backup", err)
 	}
 	if got := backupsOf(t, path); len(got) != 0 {
 		t.Errorf("an unchecked copy was left behind: %v", got)
+	}
+}
+
+// A failure after the upgrade committed must say so: the notice that reported
+// it is long gone from the log, and the next open finds the journal current and
+// stays silent.
+func TestFailureAfterACommittedUpgradeSaysSo(t *testing.T) {
+	err := afterUpgrade(13, 14, "j.db.v13-pre-v14-x", errors.New("journal: open j.db: database is locked"))
+	for _, want := range []string{"database is locked", "already been upgraded from schema version 13 to 14", "j.db.v13-pre-v14-x"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+	if plain := errors.New("x"); afterUpgrade(0, 14, "", plain) != plain {
+		t.Error("an open that upgraded nothing must not claim it did")
+	}
+}
+
+// If the twin a copy was deduped against is removed by a racing opener right
+// after, the reported backup must still be a file that exists.
+func TestSurvivingTwinNamesAFileThatExists(t *testing.T) {
+	captureNotice(t)
+	path := currentJournalWithRow(t)
+	first, err := backupJournal(path, SchemaVersion, specAhead(addNickname))
+	if err != nil || first == "" {
+		t.Fatalf("backup: %q, %v", first, err)
+	}
+	middle := first + "-2"
+	if err := os.WriteFile(middle, readFile(t, first), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(first)
+	// The "twin" this opener compared against (middle) has been removed by a
+	// racing opener that found first as its own earlier twin.
+	if err := os.Remove(middle); err != nil {
+		t.Fatal(err)
+	}
+	if got := survivingTwin(path, SchemaVersion, SchemaVersion+1, middle, info.Size()); got != first {
+		t.Errorf("survivingTwin = %q, want the surviving earlier copy %q", got, first)
+	}
+	if got := survivingTwin(path, SchemaVersion, SchemaVersion+1, first, info.Size()); got != first {
+		t.Errorf("survivingTwin of an existing twin = %q, want it unchanged", got)
 	}
 }
