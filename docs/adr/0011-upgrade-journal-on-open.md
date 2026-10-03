@@ -49,7 +49,9 @@ that holds for one operator and one journal.
   (only the one that upgraded reports; one whose copy turns out to be at a different version than it
   inspected discards the copy and starts over), and a step that keeps failing leaves
   one more per attempt; an error from a failed upgrade names the backup it
-  left. Pruning backups is the operator's job.
+  left. `flip web` opens the journal lazily and remembers a failed open for 30
+  seconds, so a failing upgrade is not retried, and re-backed-up, by every
+  request. Pruning backups is the operator's job.
 - **A journal newer than the binary is still refused**, without changing the
   file, and so is a non-empty journal with no version. A downgrade cannot be
   made safe by a binary that does not know the newer schema.

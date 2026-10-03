@@ -80,6 +80,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/alexedwards/scs/v2"
 	httpSwagger "github.com/swaggo/http-swagger"
@@ -187,11 +188,15 @@ type Server struct {
 	userID      auth.UserID
 	journalMu   sync.Mutex
 	journal     *journal.Journal
-	scoped      *journal.UserJournal
-	cfg         *config.Config
-	hooks       Hooks
-	logger      *log.Logger
-	taxRules    matching.TaxRules
+	// openErr and openErrAt remember a failed lazy Open so a request storm
+	// does not retry it, and so repeat an upgrade's backup, on every request.
+	openErr   error
+	openErrAt time.Time
+	scoped    *journal.UserJournal
+	cfg       *config.Config
+	hooks     Hooks
+	logger    *log.Logger
+	taxRules  matching.TaxRules
 
 	// security/policies/csrf back SecureHandler() (policy.go, security.go,
 	// csrf.go): the deployment origin/keys/trusted-proxy configuration, the
@@ -405,13 +410,25 @@ func (s *Server) openJournalLocked() (*journal.Journal, error) {
 	if s.journal != nil {
 		return s.journal, nil
 	}
+	if s.openErr != nil && time.Since(s.openErrAt) < openRetryCooldown {
+		return nil, s.openErr
+	}
 	opened, err := journal.Open(s.journalPath)
 	if err != nil {
+		// Opening an older journal writes a full backup before it upgrades,
+		// so an upgrade that keeps failing must not be retried by every
+		// (possibly unauthenticated) request that reaches the journal.
+		s.openErr, s.openErrAt = err, time.Now()
 		return nil, err
 	}
+	s.openErr = nil
 	s.journal = opened
 	return opened, nil
 }
+
+// openRetryCooldown is how long a failed lazy journal Open is remembered
+// before the next request may try again.
+const openRetryCooldown = 30 * time.Second
 
 // Close closes the journal connection pool owned by the server. Call it only
 // after the HTTP server and background scheduler have stopped.
