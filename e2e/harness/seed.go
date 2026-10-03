@@ -355,7 +355,7 @@ type FlipOverride struct {
 func OpenJournalDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
 	mustMkdirAll(t, filepath.Dir(path))
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", path+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open journal.db %s: %v", path, err)
 	}
@@ -366,9 +366,25 @@ func OpenJournalDB(t *testing.T, path string) *sql.DB {
 		t.Fatalf("set WAL on journal.db: %v", err)
 	}
 	golden := loadJournalGolden(t)
-	// Decide "is there a schema yet?" and create it in ONE immediate
-	// transaction: the helper is called mid-test against files a server may be
-	// lazily initializing, and the golden SQL deliberately has no IF NOT EXISTS.
+	// A journal that already has a schema -- the usual mid-test call, against a
+	// file a running server is writing -- is only read, never write-locked.
+	var storedNow, objectsNow int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&storedNow); err != nil {
+		t.Fatalf("read user_version on journal.db: %v", err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'`).Scan(&objectsNow); err != nil {
+		t.Fatalf("inspect journal.db schema: %v", err)
+	}
+	if objectsNow > 0 || storedNow != 0 {
+		if storedNow != golden.version {
+			t.Fatalf("journal.db at %s is at user_version %d but the golden schema in %s is version %d: "+
+				"the binary under test does not match this checkout", path, storedNow, journalGoldenGlob, golden.version)
+		}
+		return db
+	}
+	// Empty: decide that again and create the schema in ONE immediate
+	// transaction, because a server may be lazily initializing the same file
+	// and the golden SQL deliberately has no IF NOT EXISTS.
 	ctx := context.Background()
 	conn, err := db.Conn(ctx)
 	if err != nil {
