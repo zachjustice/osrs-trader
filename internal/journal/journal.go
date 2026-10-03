@@ -716,11 +716,12 @@ func (e *SchemaVersionError) Error() string {
 	}
 }
 
-// UpgradeError reports an open that attempted a backup of an older journal and
-// then failed to upgrade it. BackupPath names the copy left on disk, if any.
-// Opening again would write another full backup, so a long-lived caller that
-// retries Open (flip web, lazily, per request) should back off on exactly this
-// error.
+// UpgradeError reports an open that read an older journal to copy it and then
+// failed to upgrade it. BackupPath names the backup left on disk; it is empty
+// when none is kept (a copy that could not be checked is removed). Opening again
+// repeats the copy, so a long-lived caller that retries Open (flip web, lazily,
+// per request) should back off on this error; any other open failure costs
+// nothing but the attempt.
 type UpgradeError struct {
 	JournalPath string
 	BackupPath  string
@@ -820,12 +821,13 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	// An older journal is backed up, and the backup checked, inside that
 	// initialization -- while it holds the write lock, before any step runs --
 	// so openers racing on an old journal are serialized and exactly one backs
-	// it up (see takeBackup). The pool's busy timeout is long for that reason: a
-	// second opener waits out the first one's backup and upgrade rather than
-	// failing.
+	// it up (see takeBackup). A second opener waits for the lock as long as any
+	// writer does -- the pool's ordinary busy timeout -- and otherwise fails fast
+	// with a busy error rather than holding a caller (flip web's journal lock,
+	// say) for the length of someone else's backup.
 	var outcome upgradeOutcome
 	if stored != spec.version {
-		initDB, err := sql.Open("sqlite", sqliteDSN(journalPath, walPragma, initBusyPragma))
+		initDB, err := sql.Open("sqlite", sqliteDSN(journalPath, walPragma, busyPragma))
 		if err != nil {
 			return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
 		}

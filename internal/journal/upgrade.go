@@ -324,11 +324,8 @@ func plainDSN(path string) string { return sqliteDSN(path, busyPragma) }
 // physical connection opens, so they hold for every connection a pool creates.
 const (
 	busyPragma = "_busy_timeout=5000"
-	// initBusyPragma is the schema-initialization pool's busy timeout: long, so
-	// an opener waiting on another process's backup and upgrade waits it out.
-	initBusyPragma = "_busy_timeout=120000"
-	walPragma      = "_journal_mode=WAL"
-	fkPragma       = "_foreign_keys=on"
+	walPragma  = "_journal_mode=WAL"
+	fkPragma   = "_foreign_keys=on"
 )
 
 // sqliteDSN builds a DSN from the bare filesystem path (modernc.org/sqlite does

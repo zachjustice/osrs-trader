@@ -39,8 +39,8 @@ that holds for one operator and one journal.
   commit together, so any failure rolls everything back. One stderr line names
   the journal, both versions and the backup; stdout is unchanged. Because
   openers of one old journal are serialized by that lock, exactly one backs it
-  up and the rest wait (the initialization pool's busy timeout is long for this)
-  and find it upgraded; nothing has to reason about two openers touching the same
+  up and the rest wait for the lock like any writer (the ordinary 5-second busy
+  timeout) and find it upgraded, or fail fast with a busy error; nothing has to reason about two openers touching the same
   backup files. Writers wait for the lock while it is held, so stop `flip collect`
   and `flip web` before upgrading, as below.
 - **The upgrade runs on its own connection pool with foreign keys off**, and
@@ -79,10 +79,11 @@ that holds for one operator and one journal.
   minutes after the last failed upgrade. A lock hit after the journal was copied
   is not retried inside `Open` (that would copy it all again); it surfaces to the
   caller, which backs off as above. An opener that finds another process
-  mid-upgrade waits for it (up to two minutes), and `flip web` holds its journal
-  lock for that wait; the upgrade itself holds the journal's write lock for the
-  copy, so other writers wait too. Both are why the practice above is to upgrade
-  with a CLI command while `flip collect` and `flip web` are stopped. Each retry still costs
+  mid-upgrade waits for the lock like any writer (5 seconds) and then fails with
+  a busy error; the upgrade itself holds the journal's write lock for the copy and
+  its check, so other writers wait too and may fail. That is why the practice
+  above is to upgrade with a CLI command while `flip collect` and `flip web` are
+  stopped. Each retry still costs
   a full copy and integrity check of the journal before it is found redundant;
   only the disk footprint is bounded. Pruning backups is the operator's job.
 - **A journal newer than the binary is still refused**, without changing the

@@ -16,9 +16,11 @@ import (
 // Doubling is also what lets a lock another process holds be noticed soon: the
 // first retries come within seconds, while a failure that persists is retried
 // only every few minutes. Any other failure costs nothing but the attempt and is
-// remembered for the 5-second base, however long a streak is running: costly
-// attempts stay at least their own cooldown apart regardless, because each one
-// sets it. The streak is forgotten streakDecay after the last failed upgrade, so
+// remembered for the 5-second base, however long a streak is running. That cannot
+// bring costly attempts closer together: an attempt only happens once the
+// previous failure's cooldown has run out, and a costly attempt always follows
+// the last costly one by at least that cooldown plus whatever cheap attempts came
+// between. The streak is forgotten streakDecay after the last failed upgrade, so
 // an old failure does not lengthen a new one's cooldown.
 type openBackoff struct {
 	err      error     // the remembered failure
