@@ -1318,8 +1318,9 @@ func TestBackupIsWrittenUnderAPartialNameUntilComplete(t *testing.T) {
 }
 
 // A copy stranded by a crash is removed whatever version pair it was for -- but
-// only once it has gone quiet: one modified recently may belong to a live opener,
-// and this holds with the upgrade lock or without it.
+// only by an opener holding the upgrade lock, and only once it has gone quiet:
+// one modified recently may belong to a live opener. Without the lock nothing is
+// removed, because the age guard alone is not worth a live copy.
 func TestStalePartialsAreRemovedOnlyWhenQuiet(t *testing.T) {
 	exists := func(f string) bool { _, err := os.Stat(f); return err == nil }
 	for name, breakLock := range map[string]bool{"with the lock": false, "without the lock": true} {
@@ -1350,8 +1351,8 @@ func TestStalePartialsAreRemovedOnlyWhenQuiet(t *testing.T) {
 				t.Fatal(err)
 			}
 			j.Close()
-			if exists(old) {
-				t.Error("a partial copy untouched for a long time was left on disk")
+			if breakLock != exists(old) {
+				t.Errorf("stranded partial exists=%v with breakLock=%v: only a lock holder may remove it", exists(old), breakLock)
 			}
 			if !exists(live) {
 				t.Error("a recently modified partial copy was removed: it may be in use")

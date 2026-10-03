@@ -139,6 +139,18 @@ func TestBackoffStreakRules(t *testing.T) {
 		}
 	})
 
+	t.Run("a cheap failure does not shorten a failing upgrade's backoff", func(t *testing.T) {
+		var b openBackoff
+		at := now
+		for range 12 {
+			at = advance(&b, upgradeFailure(), at)
+		}
+		advance(&b, plain, at)
+		if got := b.until.Sub(b.lastAt); got != openMaxCooldown {
+			t.Fatalf("a plain failure inside an upgrade streak got %v, want %v", got, openMaxCooldown)
+		}
+	})
+
 	t.Run("a panic or an abandoned open is costly like a failed upgrade", func(t *testing.T) {
 		for _, err := range []error{errOpenPanicked, errOpenAbandoned} {
 			var b openBackoff

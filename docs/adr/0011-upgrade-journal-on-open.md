@@ -41,9 +41,10 @@ that holds for one operator and one journal.
   everything back. One stderr line names the journal, both versions and the
   backup; stdout is unchanged. A copy is written under a `.partial` name and only
   renamed to its backup name once complete, so a crash mid-copy leaves nothing
-  that looks like a backup, and the next attempt removes a stranded `.partial` once it has gone quiet for an
-  hour -- a copy still being written is modified continuously -- which holds
-  whether or not the lock really excluded every other opener. Because openers of one old journal take turns,
+  that looks like a backup, and the next attempt holding the lock removes a stranded `.partial` once it has gone quiet for an
+  hour -- a copy still being written is modified continuously. An opener that
+  could not take the lock removes none, since the age alone would be its only
+  protection against deleting a live copy. Because openers of one old journal take turns,
   exactly one backs it up and the rest find it upgraded -- nothing has to reason
   about two openers touching the same backup files. A waiter polls for the lock
   for up to 30 seconds by default -- long enough that the usual outcome is finding
@@ -104,7 +105,7 @@ that holds for one operator and one journal.
   noticed within seconds, and a failure that persists is retried every few
   minutes); one streak counts
   consecutive failures of either kind, and what differs is the ceiling: a failed
-  upgrade or a panic climbs to 5 minutes, any other failure to one minute. The
+  upgrade or a panic climbs to 5 minutes, any other failure to one minute, and a streak keeps the highest ceiling any of its failures asked for. The
   streak is forgotten 15 minutes after the last failure. Requests waiting on
   another request's open also stop waiting when their own context ends. Each retry of a failing upgrade still costs a full copy and integrity
   check of the journal before it is found redundant; only the disk footprint is

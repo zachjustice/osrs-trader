@@ -932,9 +932,13 @@ func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, e
 		return outcome, err
 	}
 	defer unlock()
-	// A *.partial a crash stranded is cleaned up; one still being written is too
-	// fresh to be touched (see stalePartialAge), lock or no lock.
-	removeStalePartials(journalPath)
+	// A *.partial a crash stranded is cleaned up while the lock is held, so no
+	// other opener is mid-copy; without the lock the age guard (see
+	// stalePartialAge) would be the only protection, and a live copy is worth
+	// more than a tidy directory.
+	if held {
+		removeStalePartials(journalPath)
+	}
 	toldUnlocked := false
 	for attempt := 0; ; attempt++ {
 		// Another opener may have upgraded it while this one waited.

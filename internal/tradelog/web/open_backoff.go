@@ -16,14 +16,16 @@ import (
 // process holds is noticed within seconds. What differs by kind is the ceiling.
 // A failed upgrade (a *journal.UpgradeError: it read the journal to copy it) or a
 // panic is costly to repeat and does not fix itself, so it climbs to 5 minutes;
-// any other failure costs only the attempt and climbs to one minute. The streak
+// any other failure costs only the attempt and climbs to one minute; a streak keeps the highest
+// ceiling any of its failures asked for. The streak
 // is forgotten streakDecay after the last failure, so an old one does not
 // lengthen a new one's cooldown, and a successful open clears it.
 type openBackoff struct {
-	err      error     // the remembered failure
-	until    time.Time // err is returned until then
-	failures int       // consecutive failures
-	lastAt   time.Time // the last of them
+	err      error         // the remembered failure
+	until    time.Time     // err is returned until then
+	failures int           // consecutive failures
+	lastAt   time.Time     // the last of them
+	limit    time.Duration // the highest ceiling any failure of the streak asked for
 }
 
 const (
@@ -44,7 +46,7 @@ func (b *openBackoff) blocked(now time.Time) error {
 // record remembers a failed open.
 func (b *openBackoff) record(err error, now time.Time) {
 	if now.Sub(b.lastAt) > streakDecay {
-		b.failures = 0
+		b.failures, b.limit = 0, 0
 	}
 	b.failures++
 	b.lastAt = now
@@ -54,7 +56,10 @@ func (b *openBackoff) record(err error, now time.Time) {
 	if errors.As(err, &upgradeErr) || errors.Is(err, errOpenPanicked) || errors.Is(err, errOpenAbandoned) {
 		limit = openMaxCooldown
 	}
-	b.err, b.until = err, now.Add(cooldownFor(b.failures, limit))
+	// A cheap failure in the middle of a failing upgrade's streak must not
+	// shorten its backoff: the streak keeps the highest ceiling it has asked for.
+	b.limit = max(b.limit, limit)
+	b.err, b.until = err, now.Add(cooldownFor(b.failures, b.limit))
 }
 
 // clear forgets everything after a successful open.
