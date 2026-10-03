@@ -11,8 +11,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/ratelimit"
 )
 
 const prefsSeedDisplay = `{"theme":"dark","timezone":"Europe/London"}`
@@ -311,7 +313,7 @@ func TestPutPreferencesValidationTable(t *testing.T) {
 		{"available_horizons is read-only", o("available_horizons", "[15]")},
 	}
 
-	_, a, _ := twoPrefsAccounts(t)
+	s, a, _ := twoPrefsAccounts(t)
 	version := 3
 	for _, tc := range ok {
 		t.Run("ok/"+tc.name, func(t *testing.T) {
@@ -330,6 +332,8 @@ func TestPutPreferencesValidationTable(t *testing.T) {
 	before := getPrefs(t, a)
 	for _, tc := range bad {
 		t.Run("422/"+tc.name, func(t *testing.T) {
+			// The table sends more writes than one budget admits.
+			s.limits.prefsWrite = ratelimit.NewRegistry(preferencesWriteLimiterConfig)
 			rr := putPrefs(a, "/api/preferences", putPrefsBody(version, tc.over))
 			if rr.Code != http.StatusUnprocessableEntity {
 				t.Fatalf("PUT = %d, want 422: %s", rr.Code, rr.Body.String())
@@ -393,5 +397,74 @@ func TestPutPreferencesAcceptsContentTypeParameters(t *testing.T) {
 		map[string]string{"X-CSRF-Token": a.csrfToken(), "Content-Type": "application/json; charset=utf-8"})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("PUT = %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestPutPreferencesOverBudgetIs429AndNeverReachesTheRepository(t *testing.T) {
+	_, a, b := twoPrefsAccounts(t)
+	// A second Browser session of Account A shares A's one budget.
+	a2 := loginAs(t, a.s, "prefs-a@example.com")
+	version := 3
+	for i := 0; i < preferencesWriteLimiterConfig.Burst; i++ {
+		c := a
+		if i%2 == 1 {
+			c = a2
+		}
+		if rr := putPrefs(c, "/api/preferences", putPrefsBody(version, nil)); rr.Code != http.StatusOK {
+			t.Fatalf("write %d = %d: %s", i+1, rr.Code, rr.Body.String())
+		}
+		version++
+	}
+	for _, c := range []*authClient{a, a2} {
+		rr := putPrefs(c, "/api/preferences", putPrefsBody(version, nil))
+		if rr.Code != http.StatusTooManyRequests {
+			t.Fatalf("over-budget PUT = %d, want 429: %s", rr.Code, rr.Body.String())
+		}
+		if rr.Header().Get("Retry-After") == "" || rr.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("headers = %v, want Retry-After and no-store", rr.Header())
+		}
+		if got := decode[errorBody](t, rr.Body.Bytes()).Code; got != "rate_limited" {
+			t.Errorf("code = %q, want rate_limited", got)
+		}
+	}
+	if v := getPrefs(t, a)["version"]; v != float64(version) {
+		t.Errorf("version = %v, want %d (a 429 must not write)", v, version)
+	}
+	// Account B has its own budget, and reads are never charged.
+	if rr := putPrefs(b, "/api/preferences", putPrefsBody(3, nil)); rr.Code != http.StatusOK {
+		t.Errorf("Account B PUT = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestPreferencesWriteBudgetRefillsAndForgetsIdleAccounts(t *testing.T) {
+	s, _, _ := twoPrefsAccounts(t)
+	now := time.Unix(1_700_000_000, 0)
+	take := func(user string, at time.Time) bool {
+		return s.takePreferencesWriteBudget(httptest.NewRecorder(), auth.UserID(user), at)
+	}
+	for i := 0; i < preferencesWriteLimiterConfig.Burst; i++ {
+		if !take("u1", now) {
+			t.Fatalf("write %d refused within the burst", i+1)
+		}
+	}
+	if take("u1", now) {
+		t.Fatal("write past the burst admitted")
+	}
+	if !take("u2", now) {
+		t.Fatal("another Account refused by u1's spent budget")
+	}
+	if take("u1", now.Add(time.Second)) {
+		t.Fatal("budget refilled after 1s; 30/min refills one token per 2s")
+	}
+	if !take("u1", now.Add(2*time.Second)) {
+		t.Fatal("budget did not refill one token after 2s")
+	}
+	if got := s.limits.prefsWrite.Len(); got != 2 {
+		t.Fatalf("entries = %d, want 2", got)
+	}
+	// Past the idle TTL, a different key's Take evicts both inactive entries.
+	take("u3", now.Add(preferencesWriteLimiterConfig.IdleTTL+time.Minute))
+	if got := s.limits.prefsWrite.Len(); got != 1 {
+		t.Errorf("entries after idle expiry = %d, want 1", got)
 	}
 }

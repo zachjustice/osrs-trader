@@ -114,6 +114,15 @@ var (
 		Rate: rate.Every(time.Minute / 60), Burst: 60,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
+	// preferencesWriteLimiterConfig is issue #142's PUT /api/preferences
+	// budget: 30 per minute per Account, keyed by the Principal's Account so
+	// every Browser session of one Account shares it. It is its own registry,
+	// not a share of accountMuts, so saving preferences cannot exhaust the
+	// session/profile mutation budget or the reverse.
+	preferencesWriteLimiterConfig = ratelimit.Config{
+		Rate: rate.Every(time.Minute / 30), Burst: 30,
+		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
+	}
 )
 
 // limiters is the independent registries a Server holds for its whole
@@ -140,6 +149,7 @@ type limiters struct {
 	tokenExchange  *ratelimit.Registry
 	uploadDevice   *ratelimit.Registry
 	uploadAccount  *ratelimit.Registry
+	prefsWrite     *ratelimit.Registry
 	emailHashKey   []byte
 }
 
@@ -155,6 +165,7 @@ func newLimiters(emailHashKey []byte) *limiters {
 		tokenExchange:  ratelimit.NewRegistry(tokenExchangeLimiterConfig),
 		uploadDevice:   ratelimit.NewRegistry(uploadDeviceLimiterConfig),
 		uploadAccount:  ratelimit.NewRegistry(uploadAccountLimiterConfig),
+		prefsWrite:     ratelimit.NewRegistry(preferencesWriteLimiterConfig),
 		emailHashKey:   emailHashKey,
 	}
 }

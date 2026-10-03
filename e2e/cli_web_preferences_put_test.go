@@ -6,7 +6,9 @@ package e2e
 // gate, or merged instead of replacing shows up as a wrong number somewhere.
 
 import (
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -264,5 +266,49 @@ func TestWebPreferencesPutReachesNoMarketDataOrRecommendation(t *testing.T) {
 	var runs int
 	if err := db.QueryRow(`SELECT count(*) FROM runs`).Scan(&runs); err != nil || runs != 0 {
 		t.Errorf("recommendation runs = %d (%v), want 0", runs, err)
+	}
+}
+
+func TestWebPreferencesPutIsLimitedPerAccountAcrossSessions(t *testing.T) {
+	w := seedPreferencesWorkdir(t)
+	proc := w.StartWeb(t, nil)
+	sessions := []*http.Client{
+		loggedInClient(t, proc, prefsEmailA),
+		loggedInClient(t, proc, prefsEmailA),
+		loggedInClient(t, proc, prefsEmailA),
+	}
+
+	// 30 writes spread across three Browser sessions spend one budget.
+	version := 4
+	for i := 0; i < 30; i++ {
+		resp, raw := putPreferences(t, sessions[i%len(sessions)], proc.BaseURL, prefsPutBody(strconv.Itoa(version)), "", "application/json")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("write %d = %d: %s", i+1, resp.StatusCode, raw)
+		}
+		version++
+	}
+
+	// A fresh session does not add budget.
+	fresh := loggedInClient(t, proc, prefsEmailA)
+	resp, raw := putPreferences(t, fresh, proc.BaseURL, prefsPutBody(strconv.Itoa(version)), "", "application/json")
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("31st write = %d, want 429: %s", resp.StatusCode, raw)
+	}
+	if resp.Header.Get("Retry-After") == "" || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("429 headers Retry-After=%q Cache-Control=%q, want Retry-After and no-store",
+			resp.Header.Get("Retry-After"), resp.Header.Get("Cache-Control"))
+	}
+	if !strings.Contains(raw, `"code":"rate_limited"`) {
+		t.Errorf("429 body = %s, want the rate_limited error envelope", raw)
+	}
+	_, got := getPreferences(t, fresh, proc.BaseURL, "", "")
+	if !strings.Contains(got, fmt.Sprintf(`"version":%d,`, version)) {
+		t.Errorf("version advanced past the limit: %s, want %d", got, version)
+	}
+
+	// Account B has its own budget.
+	resp, raw = putPreferences(t, loggedInClient(t, proc, prefsEmailB), proc.BaseURL, prefsPutBody("1"), "", "application/json")
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("Account B PUT while A is limited = %d, want 200: %s", resp.StatusCode, raw)
 	}
 }
