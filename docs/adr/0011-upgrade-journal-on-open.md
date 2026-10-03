@@ -47,19 +47,21 @@ that holds for one operator and one journal.
   the pool callers use. The check compares violation counts per child and
   parent table, so a step that repairs one orphan and adds another to the same
   table and parent is the case it cannot see.
-- **Backups are bounded by reuse.** The backup is taken before the transaction,
-  because `VACUUM INTO` cannot run inside one. While a backup of this same
-  upgrade exists whose copy still passes its checks and the journal's database
-  and WAL files have not been modified since it was written, the next open
-  reuses it instead of writing another. A failing upgrade that is retried, and
-  openers racing on an old journal, therefore share one backup. A write to the
-  journal makes it stale, so the next attempt takes a new one. A copy whose
-  `user_version` is not the one the opener inspected (another process upgraded
-  in between) is discarded and the opener starts over.
+- **Backups are bounded by content.** The backup is taken before the
+  transaction, because `VACUUM INTO` cannot run inside one. `VACUUM INTO` writes
+  the same bytes for the same content whatever the WAL's state, so a new copy
+  that is identical to an earlier backup of this same upgrade is removed in
+  favour of it. A failing upgrade that is retried, and openers racing on an old
+  journal, therefore leave one backup per distinct journal state; only the bytes
+  decide, with no guess from timestamps. A copy whose `user_version` is not the
+  one the opener inspected (another process upgraded in between) is discarded
+  and the opener starts over.
 - **Accepted costs.** Every command that opens the journal upgrades it,
   including read-only research commands: a separate entry point would
   reintroduce the "binary newer than journal" state this design avoids. A
-  failed upgrade is an `*UpgradeError` naming the backup it left. `flip web`
+  failed upgrade -- one that wrote a backup and then failed for its own reasons,
+  not a transient lock or a refusal -- is an `*UpgradeError` naming the backup it
+  left. `flip web`
   opens the journal lazily, so its first journal request would pay for an
   upgrade; after rebuilding, run any `flip` command that opens the journal (for
   example `flip accounts list`) before restarting it. It remembers an

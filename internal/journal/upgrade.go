@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -76,9 +78,11 @@ type schemaSpec struct {
 	version int
 	create  func(ctx context.Context, conn *sql.Conn) error
 	steps   []upgradeStep
-	// checkBackup reopens a finished copy, requires an intact database, and
-	// returns the user_version it carries.
-	checkBackup func(path string) (version int, err error)
+	// checkBackup reopens a finished copy and returns the user_version it
+	// carries. When that is wantVersion it must also require an intact
+	// database; a copy at any other version is about to be discarded, so it is
+	// not worth scanning.
+	checkBackup func(path string, wantVersion int) (version int, err error)
 }
 
 func productionSchema() schemaSpec {
@@ -111,33 +115,31 @@ func (s schemaSpec) stepsFrom(stored int) ([]upgradeStep, bool) {
 }
 
 // backupJournal returns a checked backup of the journal at version stored,
-// named journal.db.v{old}-pre-v{new}-{UTC timestamp}, and "" when the journal
+// named journal.db.v{old}-pre-v{new}-{UTC timestamp}, or "" when the journal
 // turns out to be at another version.
 //
-// It first looks for one already taken for this same upgrade that is still an
-// exact copy: the journal's database and WAL files have not been modified since
-// it was written, and it passes its checks again. Reusing it keeps a failing
-// upgrade that is retried -- by a supervisor, by a cron job, or by openers that
-// raced -- from writing one more full copy of the journal each time. Otherwise
-// it writes a VACUUM INTO copy next to the journal and reopens it once to
-// check quick_check and user_version. A copy that fails the check is left in
-// place for inspection and the upgrade does not proceed. Backups are never
-// deleted automatically.
+// It writes a VACUUM INTO copy next to the journal and reopens it once to check
+// that it is intact and carries user_version stored. A copy that fails the
+// check is left in place for inspection -- the path is returned with the error,
+// so the caller can say where it is -- and the upgrade does not proceed. A copy
+// whose user_version is not stored means another process upgraded the journal
+// between the caller's inspection and this copy: it is not a backup of what the
+// caller is about to upgrade, so it is removed and "" is returned; the caller
+// inspects again and, if anything is still to upgrade, backs up the new state.
 //
-// The one exception to keeping a copy is one whose user_version is not stored
-// -- another process upgraded the journal between the caller's inspection and
-// this copy. That copy is not a backup of what the caller is about to upgrade,
-// so it is removed and "" is returned; the caller inspects again and, if
-// anything is still to upgrade, backs up the new state.
+// VACUUM INTO writes the same bytes for the same content whatever the WAL's
+// state, so a copy identical to an earlier backup of this same upgrade is
+// redundant: it is removed and the earlier one returned. That bounds what a
+// failing upgrade retried by a supervisor, a cron job or openers that raced
+// leaves on disk to one backup per distinct journal state, with no guess about
+// whether the journal changed -- only the bytes decide. Otherwise backups are
+// never deleted automatically.
 //
 // The copy is created 0600 before SQLite fills it: the journal holds password
 // hashes, and VACUUM INTO would otherwise give it the process umask's mode.
 // Creating it exclusively also makes concurrent openers of one old journal
 // land on different names rather than clobber each other.
 func backupJournal(journalPath string, stored int, spec schemaSpec) (string, error) {
-	if path := reusableBackup(journalPath, stored, spec); path != "" {
-		return path, nil
-	}
 	base := fmt.Sprintf("%s.v%d-pre-v%d-%s", journalPath, stored, spec.version, upgradeClock().UTC().Format("20060102T150405Z"))
 	path, err := claimBackupFile(base)
 	if err != nil {
@@ -160,45 +162,75 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 		_ = os.Remove(path)
 		return "", fmt.Errorf("journal: back up %s to %s: %w", journalPath, path, err)
 	}
-	version, err := spec.checkBackup(path)
+	version, err := spec.checkBackup(path, stored)
 	if err != nil {
-		return "", fmt.Errorf("journal: backup %s of %s failed its check, journal not upgraded: %w", path, journalPath, err)
+		return path, fmt.Errorf("journal: backup %s of %s failed its check, journal not upgraded: %w", path, journalPath, err)
 	}
 	if version != stored {
 		_ = os.Remove(path)
 		return "", nil
 	}
+	if same := identicalEarlierBackup(journalPath, stored, spec.version, path); same != "" {
+		_ = os.Remove(path)
+		return same, nil
+	}
 	return path, nil
 }
 
-// reusableBackup returns the newest earlier backup of this same upgrade that is
-// still an exact copy of the journal, or "". It is deliberately conservative:
-// any doubt -- an unreadable file, a modification time at or after the
-// backup's, a failed check -- means "take a new one".
-func reusableBackup(journalPath string, stored int, spec schemaSpec) string {
-	changed := time.Time{}
-	for _, f := range []string{journalPath, journalPath + "-wal"} {
-		if info, err := os.Stat(f); err == nil && info.ModTime().After(changed) {
-			changed = info.ModTime()
-		}
+// identicalEarlierBackup returns another backup of the same upgrade whose bytes
+// equal those of fresh, or "". Any file it cannot read is simply not a match.
+func identicalEarlierBackup(journalPath string, stored, target int, fresh string) string {
+	dir, name := filepath.Split(journalPath)
+	if dir == "" {
+		dir = "."
 	}
-	candidates, err := filepath.Glob(fmt.Sprintf("%s.v%d-pre-v%d-*", journalPath, stored, spec.version))
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return ""
 	}
-	best, bestTime := "", time.Time{}
-	for _, c := range candidates {
-		if info, err := os.Stat(c); err == nil && info.Size() > 0 && info.ModTime().After(changed) && info.ModTime().After(bestTime) {
-			best, bestTime = c, info.ModTime()
+	prefix := fmt.Sprintf("%s.v%d-pre-v%d-", name, stored, target)
+	freshInfo, err := os.Stat(fresh)
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		candidate := filepath.Join(dir, e.Name())
+		if !strings.HasPrefix(e.Name(), prefix) || candidate == fresh {
+			continue
+		}
+		if info, err := os.Stat(candidate); err != nil || info.Size() != freshInfo.Size() {
+			continue
+		}
+		if sameBytes(candidate, fresh) {
+			return candidate
 		}
 	}
-	if best == "" {
-		return ""
+	return ""
+}
+
+// sameBytes reports whether two files have identical contents.
+func sameBytes(a, b string) bool {
+	fa, err := os.Open(a)
+	if err != nil {
+		return false
 	}
-	if version, err := spec.checkBackup(best); err != nil || version != stored {
-		return ""
+	defer fa.Close()
+	fb, err := os.Open(b)
+	if err != nil {
+		return false
 	}
-	return best
+	defer fb.Close()
+	bufA, bufB := make([]byte, 1<<16), make([]byte, 1<<16)
+	for {
+		na, errA := io.ReadFull(fa, bufA)
+		nb, errB := io.ReadFull(fb, bufB)
+		if na != nb || !bytes.Equal(bufA[:na], bufB[:nb]) {
+			return false
+		}
+		if errA != nil || errB != nil {
+			return errA == errB
+		}
+	}
 }
 
 // claimBackupFile creates an empty private file at base, or at base with a
@@ -221,24 +253,28 @@ func claimBackupFile(base string) (string, error) {
 	return "", fmt.Errorf("no free backup name starting %s", filepath.Base(base))
 }
 
-// checkBackup reopens a backup once, requires PRAGMA quick_check to say ok, and
-// returns the user_version it carries.
-func checkBackup(path string) (int, error) {
+// checkBackup reopens a backup once and returns its user_version. When that is
+// wantVersion it first requires PRAGMA quick_check to say ok; a copy at another
+// version is reported without the O(size) scan, since it will be discarded.
+func checkBackup(path string, wantVersion int) (int, error) {
 	db, err := sql.Open("sqlite", plainDSN(path))
 	if err != nil {
 		return 0, err
 	}
 	defer db.Close()
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return 0, fmt.Errorf("read user_version: %w", err)
+	}
+	if version != wantVersion {
+		return version, nil
+	}
 	var check string
 	if err := db.QueryRow("PRAGMA quick_check").Scan(&check); err != nil {
 		return 0, fmt.Errorf("quick_check: %w", err)
 	}
 	if check != "ok" {
 		return 0, fmt.Errorf("quick_check: %s", check)
-	}
-	var version int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		return 0, fmt.Errorf("read user_version: %w", err)
 	}
 	return version, nil
 }

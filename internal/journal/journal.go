@@ -809,8 +809,14 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	// transaction may be missing from it.
 	backupPath := ""
 	for attempt := 0; stored != 0 && stored < spec.version; attempt++ {
+		var err error
 		backupPath, err = backupJournal(journalPath, stored, spec)
 		if err != nil {
+			if backupPath != "" {
+				// The copy that failed its check stays on disk, and opening
+				// again would write another: report it as an upgrade failure.
+				err = &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Err: err}
+			}
 			return nil, err
 		}
 		if backupPath != "" {
@@ -827,23 +833,28 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	}
 
 	// Schema initialization runs on its own pool, opened WITHOUT foreign_keys
-	// (SQLite's default is off), so an upgrade step can rebuild a parent table
-	// without ON DELETE CASCADE firing on its DROP (see upgradeStep), and so no
-	// connection with foreign keys off can ever reach the pool callers use.
-	initDB, err := sql.Open("sqlite", journalPath+"?_journal_mode=WAL&_busy_timeout=5000")
-	if err != nil {
-		return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
-	}
-	upgradedFrom, err := (&Journal{JournalPath: journalPath, db: initDB}).initializeWaitingOutContention(spec)
-	initDB.Close()
-	if err != nil {
-		if backupPath != "" {
-			// Opening again would write another full backup, and the one just
-			// written is on disk: say so, and let callers tell this apart from
-			// an open that cost nothing.
-			err = &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Err: err}
+	// (and verified to have them off), so an upgrade step can rebuild a parent
+	// table without ON DELETE CASCADE firing on its DROP (see upgradeStep), and
+	// so no connection with foreign keys off can ever reach the pool callers
+	// use. A journal already at the current version needs none of it.
+	upgradedFrom := 0
+	if stored != spec.version {
+		initDB, err := sql.Open("sqlite", journalPath+"?_journal_mode=WAL&_busy_timeout=5000")
+		if err != nil {
+			return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
 		}
-		return nil, err
+		upgradedFrom, err = (&Journal{JournalPath: journalPath, db: initDB}).initializeWaitingOutContention(spec)
+		initDB.Close()
+		if err != nil {
+			// A transient lock or a refusal costs nothing to repeat; only an
+			// open that wrote a backup and then failed for its own reasons is
+			// an UpgradeError, which long-lived callers back off on.
+			var refusal *SchemaVersionError
+			if backupPath != "" && !busyError(err) && !errors.As(err, &refusal) {
+				err = &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Err: err}
+			}
+			return nil, err
+		}
 	}
 
 	// modernc.org/sqlite accepts the bare filesystem path (optionally
@@ -858,6 +869,11 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
+		return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
+	}
+	// Prove the DSN works now, rather than on a caller's first query.
+	if err := db.Ping(); err != nil {
+		db.Close()
 		return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
 	}
 	j := &Journal{JournalPath: journalPath, db: db}
@@ -929,6 +945,17 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 		return 0, fmt.Errorf("journal: schema connection: %w", err)
 	}
 	defer conn.Close()
+
+	// This pool exists to run steps with foreign keys off; do not rely on the
+	// driver's default. The pragma cannot change inside a transaction, so it
+	// is set and read back before BEGIN.
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+		return 0, fmt.Errorf("journal: disable foreign keys for schema initialization: %w", err)
+	}
+	var fkOn int
+	if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fkOn); err != nil || fkOn != 0 {
+		return 0, fmt.Errorf("journal: could not disable foreign keys for schema initialization (%v)", err)
+	}
 
 	// The version read, fresh-schema creation and every upgrade step share one
 	// immediate transaction. IMMEDIATE serializes concurrent Open calls before
