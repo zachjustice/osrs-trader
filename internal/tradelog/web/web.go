@@ -367,6 +367,7 @@ func (s *Server) journalHandle(ctx context.Context) (*journal.UserJournal, error
 	scoped := s.scoped
 	s.journalMu.Unlock()
 	if scoped != nil {
+		clearJournalUnavailable(ctx) // as rawJournal does on its fast path
 		return scoped, nil
 	}
 	j, err := s.rawJournal(ctx)
