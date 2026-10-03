@@ -373,7 +373,9 @@ var partialName = regexp.MustCompile(`^\.v\d+-pre-v\d+-[0-9TZ]+(-\d+)?` + regexp
 // file already at that name: a hard link fails if the name is taken, where a
 // rename would silently overwrite someone's finished backup (an opener that
 // raced this one without the lock, say). Where hard links are not available it
-// falls back to checking and renaming, which is the best that can be done there.
+// falls back to checking and renaming, which narrows that to a check-then-rename
+// window rather than closing it: the weaker guarantee only applies on such a
+// filesystem and only to openers that raced without the upgrade lock.
 func finishBackup(partial, path string) error {
 	err := os.Link(partial, path)
 	if err == nil {

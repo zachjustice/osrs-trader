@@ -51,8 +51,8 @@ that holds for one operator and one journal.
   command -- and then fails with "another process is upgrading". A long-lived
   caller that wants to fail sooner asks for less (`journal.Options.UpgradeLockWait`):
   `flip web` waits 5 seconds. Its lazy open also runs outside the lock every
-  journal-backed request takes briefly: one request opens the journal -- including
-  any backup and upgrade -- and the others wait for it, sharing its result, for up
+  journal-backed request takes briefly: the first request starts the open -- including
+  any backup and upgrade -- on its own goroutine, so it is not tied to that request's context, and every request waits for it, sharing its result, for up
   to 10 seconds before failing with "try again shortly", so an ordinary open is
   simply waited for and a long upgrade does not pile requests up behind it. A write by another process between the copy and the upgrade transaction may be
   missing from the backup; that is accepted, because the backup is a safety net,

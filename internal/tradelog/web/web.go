@@ -446,11 +446,16 @@ const openWait = 10 * time.Second
 //
 // The open can be long -- opening an older journal backs it up and upgrades it --
 // so it does not run under journalMu, which every journal-backed request takes
-// briefly: one request does it, and the rest wait for it on a channel, for at
-// most openWait. A failed open is remembered (see openBackoff) so a request storm
-// does not repeat it.
+// briefly, and it does not run on any request's goroutine either. The first
+// request to find the journal closed starts it in a goroutine of its own (runOpen),
+// and every request that needs the journal, that first one included, waits for it
+// the same way: until it finishes, until the request's own context ends, or for at
+// most openWait. So a client that disconnects is released at once, a long upgrade
+// does not pile requests up, and the open itself runs to completion either way. A
+// failed open is remembered (see openBackoff) so a request storm does not repeat
+// it.
 func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
-	var waitUntil time.Time // set once, if this request has to wait for another's open
+	var waitUntil time.Time // set once, the first time this request has to wait
 	for {
 		s.journalMu.Lock()
 		if s.journal != nil {
@@ -466,84 +471,84 @@ func (s *Server) openedJournal(ctx context.Context) (*journal.Journal, error) {
 			s.journalMu.Unlock()
 			return nil, &openError{cause: err}
 		}
-		if inflight := s.opening; inflight != nil {
-			s.journalMu.Unlock()
-			if waitUntil.IsZero() {
-				waitUntil = time.Now().Add(openWait)
-			}
-			// A fresh timer for this wait, from the one deadline for the whole
-			// request, so an expired one cannot leak into a later iteration.
-			t := time.NewTimer(time.Until(waitUntil))
-			select {
-			case <-inflight: // finished, one way or the other: look again
-				t.Stop()
-				continue
-			case <-t.C:
-				return nil, errJournalOpening
-			case <-ctx.Done():
-				t.Stop()
-				return nil, ctx.Err()
-			}
+		inflight := s.opening
+		if inflight == nil {
+			inflight = make(chan struct{})
+			s.opening = inflight
+			go s.runOpen(inflight)
 		}
-		// This request does the open.
-		done := make(chan struct{})
-		s.opening = done
 		s.journalMu.Unlock()
 
-		// If the open panics, the server recovers the request, so make sure it
-		// does not leave the open marked as running forever: later requests would
-		// each wait out openWait and the journal could never be opened again.
-		settled := false
+		if waitUntil.IsZero() {
+			waitUntil = time.Now().Add(openWait)
+		}
+		t := time.NewTimer(time.Until(waitUntil))
+		select {
+		case <-inflight: // finished, one way or the other: look again
+			t.Stop()
+		case <-ctx.Done():
+			t.Stop()
+			return nil, ctx.Err()
+		case <-t.C:
+			// The wait is up. If the open finished at the same instant, say so
+			// rather than failing a request whose journal is ready.
+			select {
+			case <-inflight:
+			default:
+				return nil, errJournalOpening
+			}
+		}
+	}
+}
+
+// runOpen opens the journal and publishes the result: the pool, or a remembered
+// failure. It runs in its own goroutine, so a panic in the open (a driver bug, a
+// bad upgrade step) is recorded and logged -- never allowed to take the process
+// down or to leave the open marked as running, which would make every later
+// request wait out openWait for a journal that can never open.
+//
+// It deliberately takes no context: it is shared by every request waiting on it,
+// and an upgrade interrupted by one client's disconnect would only be rolled back
+// and redone by the next request. Waiters leave on their own context; the open
+// finishes.
+func (s *Server) runOpen(done chan struct{}) {
+	var (
+		opened *journal.Journal
+		err    error
+	)
+	settled := false
+	func() {
 		defer func() {
 			if settled {
 				return
 			}
-			// Keep the panic value in what later requests are told, then let the
-			// panic carry on to the server's recoverer.
-			r := recover()
-			failure := errOpenAbandoned // the goroutine exited without a panic (runtime.Goexit)
-			if r != nil {
-				failure = fmt.Errorf("%w: %v", errOpenPanicked, r)
-			}
-			s.journalMu.Lock()
-			s.opening = nil
-			close(done)
-			s.openFailure.record(failure, time.Now())
-			s.journalMu.Unlock()
-			s.logger.Printf("flip web: open journal: %v", failure)
-			if r != nil {
-				// Re-panicking from here loses the origin's stack; keep it.
+			if r := recover(); r != nil {
+				err = fmt.Errorf("%w: %v", errOpenPanicked, r)
 				s.logger.Printf("flip web: opening the journal panicked: %v\n%s", r, debug.Stack())
-				panic(r)
+			} else {
+				err = errOpenAbandoned // the goroutine exited without a panic (runtime.Goexit)
 			}
 		}()
-		// The open deliberately takes no context. It is shared by every request
-		// that is waiting on it, an upgrade that a client's disconnect interrupted
-		// would only be rolled back and redone by the next request, and the
-		// request that happens to run it has no more claim on it than the rest.
-		// Waiters leave on their own context (above); the open finishes.
-		opened, err := s.openJournal(s.journalPath)
+		opened, err = s.openJournal(s.journalPath)
 		settled = true
+	}()
 
-		s.journalMu.Lock()
-		s.opening = nil
-		close(done)
-		switch {
-		case err != nil:
-			s.openFailure.record(err, time.Now())
-			s.journalMu.Unlock()
-			s.logger.Printf("flip web: open journal: %v", err)
-			return nil, &openError{cause: err}
-		case s.closed:
-			// The server was closed while this open ran: do not keep its pool.
-			s.journalMu.Unlock()
-			_ = opened.Close()
-			return nil, errServerClosed
-		}
+	s.journalMu.Lock()
+	s.opening = nil
+	close(done)
+	switch {
+	case err != nil:
+		s.openFailure.record(err, time.Now())
+		s.journalMu.Unlock()
+		s.logger.Printf("flip web: open journal: %v", err)
+	case s.closed:
+		// The server was closed while this open ran: do not keep its pool.
+		s.journalMu.Unlock()
+		_ = opened.Close()
+	default:
 		s.openFailure.clear()
 		s.journal = opened
 		s.journalMu.Unlock()
-		return opened, nil
 	}
 }
 

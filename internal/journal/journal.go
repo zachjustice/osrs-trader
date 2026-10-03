@@ -935,10 +935,7 @@ func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, e
 	// A *.partial a crash stranded is cleaned up; one still being written is too
 	// fresh to be touched (see stalePartialAge), lock or no lock.
 	removeStalePartials(journalPath)
-	if !held {
-		fmt.Fprintf(upgradeNotice, "journal: upgrading %s without a file lock (%s); a concurrent opener may leave a redundant backup\n",
-			journalPath, unlockedWhy)
-	}
+	toldUnlocked := false
 	for attempt := 0; ; attempt++ {
 		// Another opener may have upgraded it while this one waited.
 		stored, err := inspectStoredVersion(journalPath, spec)
@@ -959,6 +956,12 @@ func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, e
 				return outcome, fmt.Errorf("journal: %s kept changing while it was being opened; try again: %w", journalPath, err)
 			}
 			return outcome, err
+		}
+		if !held && !toldUnlocked {
+			// Said only once an upgrade is really going ahead without the lock.
+			toldUnlocked = true
+			fmt.Fprintf(upgradeNotice, "journal: upgrading %s without a file lock (%s); a concurrent opener may leave a redundant backup\n",
+				journalPath, unlockedWhy)
 		}
 		backup, copied, err := takeBackup(journalPath, stored, spec)
 		outcome.backup, outcome.copied = backup, copied

@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"errors"
+	"log"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -255,30 +256,32 @@ func TestCloseDuringAnOpenDoesNotLeakItsPool(t *testing.T) {
 	}
 }
 
-// A panic while opening the journal must not leave the open marked as running:
-// the request dies (the HTTP server recovers it), but the next request must see
-// a remembered failure at once, not wait out openWait behind a ghost.
+// A panic while opening the journal must neither crash the process nor leave the
+// open marked as running: the request that triggered it gets the failure (without
+// the panic value, which is only logged), and the next request sees the
+// remembered failure at once, not a wait behind a ghost open.
 func TestPanicDuringAnOpenDoesNotWedgeLaterRequests(t *testing.T) {
 	s := newOpenTestServer(t)
+	var logged strings.Builder
+	s.logger = log.New(&logged, "", 0)
 	s.openJournal = func(string) (*journal.Journal, error) { panic("driver blew up") }
-	func() {
-		defer func() {
-			if recover() == nil {
-				t.Error("the panic was swallowed")
-			}
-		}()
-		_, _ = s.rawJournalCtx(context.Background())
-	}()
+
 	begin := time.Now()
 	_, err := s.rawJournalCtx(context.Background())
 	if !errors.Is(err, errOpenPanicked) || !strings.Contains(errors.Unwrap(err).Error(), "driver blew up") {
-		t.Fatalf("the request after a panicked open = %v, want the remembered errOpenPanicked carrying the panic value", err)
+		t.Fatalf("the request that triggered a panicked open = %v, want errOpenPanicked carrying the panic value", err)
 	}
 	if strings.Contains(err.Error(), "driver blew up") {
 		t.Errorf("the panic value reached what a client is told: %q", err.Error())
 	}
+	if !strings.Contains(logged.String(), "driver blew up") || !strings.Contains(logged.String(), "goroutine") {
+		t.Errorf("the panic and its stack were not logged:\n%s", logged.String())
+	}
+	if _, err := s.rawJournalCtx(context.Background()); !errors.Is(err, errOpenPanicked) {
+		t.Fatalf("the request after a panicked open = %v, want the remembered errOpenPanicked", err)
+	}
 	if took := time.Since(begin); took > time.Second {
-		t.Fatalf("the request after a panicked open took %v; it must not wait on a ghost open", took)
+		t.Fatalf("requests around a panicked open took %v; none may wait on a ghost open", took)
 	}
 }
 
