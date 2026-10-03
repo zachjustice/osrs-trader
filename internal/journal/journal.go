@@ -987,10 +987,12 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 }
 
 // foreignKeyViolations tallies what PRAGMA foreign_key_check reports, keyed by
-// table, rowid, parent table and constraint, so two calls can be compared. The
-// rowid is NULL for a WITHOUT ROWID table, so every violation of one
-// constraint there shares a key; the count per key is what keeps an added
-// violation visible in those tables (most of this schema).
+// child table and parent table, so two calls can be compared. The rowid is
+// deliberately not part of the key: it is NULL for a WITHOUT ROWID table (most
+// of this schema) and changes when a step rebuilds a rowid table, which would
+// make a pre-existing orphan look new. The count per key is what keeps an
+// added violation visible; a step that repairs one orphan and adds another to
+// the same table and parent is the case this cannot see.
 func foreignKeyViolations(ctx context.Context, conn *sql.Conn) (map[string]int, error) {
 	rows, err := conn.QueryContext(ctx, "PRAGMA foreign_key_check")
 	if err != nil {
@@ -1004,11 +1006,7 @@ func foreignKeyViolations(ctx context.Context, conn *sql.Conn) (map[string]int, 
 		if err := rows.Scan(&table, &rowid, &parent, &fkid); err != nil {
 			return nil, fmt.Errorf("journal: foreign_key_check: %w", err)
 		}
-		rowKey := "-"
-		if rowid.Valid {
-			rowKey = fmt.Sprint(rowid.Int64)
-		}
-		out[fmt.Sprintf("%s|%s|%s|%d", table.String, rowKey, parent.String, fkid.Int64)]++
+		out[table.String+"|"+parent.String]++
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("journal: foreign_key_check: %w", err)
