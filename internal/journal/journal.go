@@ -824,7 +824,10 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 			// A copy that failed its check stays on disk, and a failed copy
 			// cost a full read of the journal: opening again repeats either, so
 			// callers that retry should back off on it.
-			return nil, &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Transient: busyError(backupErr), Err: backupErr}
+			// Nothing left on disk (a full disk, an unwritable directory) is the
+			// kind of cause that clears on its own, like a lock.
+			return nil, &UpgradeError{JournalPath: journalPath, BackupPath: backupPath,
+				Transient: backupPath == "" || busyError(backupErr), Err: backupErr}
 		}
 		if backupPath != "" {
 			break

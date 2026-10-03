@@ -208,11 +208,13 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 }
 
 // identicalEarlierBackup returns another backup of the same upgrade whose bytes
-// equal those of fresh AND whose name sorts before fresh's, or "". Of any set of
-// identical copies the lexicographically first is therefore never removed by
-// this rule, however many openers race: each one deletes only a copy that has an
-// earlier twin, so one always survives. (Names embed a UTC timestamp, so earlier
-// also means older.) Any file it cannot read is simply not a match.
+// equal those of fresh AND whose name sorts before fresh's, or "": the smallest
+// such twin. Names are compared as plain strings, a strict total order, so of
+// any set of identical copies the smallest is never removed by this rule however
+// many openers race: each one deletes only a copy that has an earlier twin, so
+// one always survives. (Names embed a UTC timestamp, so earlier usually also
+// means older, but only the order matters.) Any file it cannot read is simply
+// not a match.
 func identicalEarlierBackup(journalPath string, stored, target int, fresh string) string {
 	dir, name := filepath.Split(journalPath)
 	if dir == "" {
@@ -243,12 +245,15 @@ func identicalEarlierBackup(journalPath string, stored, target int, fresh string
 		}
 		candidates = append(candidates, candidate)
 	}
+	// Return the smallest identical twin: a larger one may itself be on its way
+	// out (it has an earlier twin of its own), the smallest never is.
+	twin := ""
 	for _, candidate := range candidates {
-		if sameBytes(candidate, fresh) {
-			return candidate
+		if sameBytes(candidate, fresh) && (twin == "" || filepath.Base(candidate) < filepath.Base(twin)) {
+			twin = candidate
 		}
 	}
-	return ""
+	return twin
 }
 
 // maxDedupeComparisons bounds how many earlier same-size backups one new copy
