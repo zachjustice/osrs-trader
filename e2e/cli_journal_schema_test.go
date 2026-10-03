@@ -3,6 +3,7 @@ package e2e
 import (
 	"database/sql"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/e2e/harness"
@@ -11,8 +12,8 @@ import (
 // TestHarnessOwnedSchemaReplicaMatchesTheBinary keeps the hand-maintained
 // e2e schema replica honest. The binary creates one empty journal; the
 // harness creates another. Their ge_offers columns, v14 first-progress
-// CHECKs, and user_version must agree before tests use the replica to seed a
-// journal for the binary.
+// CHECKs and write-once trigger, and user_version must agree before tests use
+// the replica to seed a journal for the binary.
 func TestHarnessOwnedSchemaReplicaMatchesTheBinary(t *testing.T) {
 	binaryWorkdir := harness.NewWorkdir(t)
 	result := binaryWorkdir.RunRaw(t, "", 0, "accounts", "list")
@@ -59,6 +60,49 @@ func TestHarnessOwnedSchemaReplicaMatchesTheBinary(t *testing.T) {
 			}
 			if binaryAccepted != tc.accept {
 				t.Fatalf("accepted=%t, want %t", binaryAccepted, tc.accept)
+			}
+		})
+	}
+	for _, schema := range []struct {
+		name string
+		db   *sql.DB
+	}{{"binary", binaryDB}, {"harness", harnessDB}} {
+		t.Run(schema.name+" first progress write-once", func(t *testing.T) {
+			assertV14FirstProgressSetOnce(t, schema.db)
+		})
+	}
+}
+
+func assertV14FirstProgressSetOnce(t *testing.T, db *sql.DB) {
+	t.Helper()
+	offerID := "adopted-" + t.Name()
+	if !insertV14CheckedOffer(t, db, "adopted", "BUYING", 2) {
+		t.Fatal("insert adopted Offer with establishing progress")
+	}
+	for _, tc := range []struct {
+		name   string
+		query  string
+		value  any
+		accept bool
+	}{
+		{name: "change state", query: `UPDATE ge_offers SET first_state = ? WHERE user_id = 'schema-check' AND uuid = ?`, value: "BOUGHT"},
+		{name: "change fill", query: `UPDATE ge_offers SET first_qty_filled = ? WHERE user_id = 'schema-check' AND uuid = ?`, value: 3},
+		{name: "reassert state", query: `UPDATE ge_offers SET first_state = ? WHERE user_id = 'schema-check' AND uuid = ?`, value: "BUYING", accept: true},
+		{name: "reassert fill", query: `UPDATE ge_offers SET first_qty_filled = ? WHERE user_id = 'schema-check' AND uuid = ?`, value: 2, accept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := db.Exec(tc.query, tc.value, offerID)
+			if tc.accept && err != nil {
+				t.Fatalf("unchanged first progress rejected: %v", err)
+			}
+			if !tc.accept && (err == nil || !strings.Contains(err.Error(), "first_progress is set once")) {
+				t.Fatalf("changed first progress error = %v, want write-once trigger refusal", err)
+			}
+			if tc.accept {
+				rows, err := result.RowsAffected()
+				if err != nil || rows != 1 {
+					t.Fatalf("unchanged first progress updated %d rows, error = %v; want one", rows, err)
+				}
 			}
 		})
 	}

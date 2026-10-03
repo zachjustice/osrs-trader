@@ -304,6 +304,13 @@ CREATE TABLE IF NOT EXISTS ge_offers (
 CREATE INDEX IF NOT EXISTS offers_user_item
     ON ge_offers (user_id, item_id, completed_at_ms);
 
+CREATE TRIGGER IF NOT EXISTS ge_offers_first_progress_set_once
+    BEFORE UPDATE OF first_state, first_qty_filled ON ge_offers
+    WHEN NEW.first_state IS NOT OLD.first_state OR NEW.first_qty_filled IS NOT OLD.first_qty_filled
+BEGIN
+    SELECT RAISE(ABORT, 'ge_offers.first_progress is set once');
+END;
+
 CREATE TABLE IF NOT EXISTS ge_offer_observations (
     user_id           TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     event_id          TEXT NOT NULL,
