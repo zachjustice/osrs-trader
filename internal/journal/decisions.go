@@ -12,17 +12,17 @@ import (
 	"github.com/google/uuid"
 )
 
-// ErrRunNotFound is InsertDecision's error when the decision's run never
-// appeared in `runs` within the bounded wait -- see InsertDecision's doc
+// ErrRecommendationNotFound is InsertDecision's error when the decision's run never
+// appeared in `recommendations` within the bounded wait -- see InsertDecision's doc
 // comment for why that wait exists and why giving up after it is the right
 // call. Callers (internal/tradelog/web's POST /api/decisions handler) log
 // this distinctly from a genuine write failure.
-var ErrRunNotFound = errors.New("journal: run_id not found for decision")
+var ErrRecommendationNotFound = errors.New("journal: recommendation_id not found for decision")
 
 // -- decisions ---------------------------------------------------------------
 
 // Decision is one `decisions` row: this Account's accept/skip choice for one
-// item shown on one of its runs, with the numbers that were actually on
+// item shown on one of its recommendations, with the numbers that were actually on
 // screen at that moment. OfferUUID is filled in later by
 // BackfillDecisionOfferUUID.
 //
@@ -33,22 +33,22 @@ var ErrRunNotFound = errors.New("journal: run_id not found for decision")
 // supplied one, and without letting one Account's chosen id collide with
 // another's.
 type Decision struct {
-	RowID       int64
-	DecidedAtMs int64
-	RunID       int64
-	ItemID      int64
-	Action      string // "accept" or "skip"
-	Buy         int64
-	Sell        int64
-	Qty         int64
-	NetUnit     float64
-	OfferUUID   *string
-	DecisionID  *string
-	DeviceID    *string
+	RowID            int64
+	DecidedAtMs      int64
+	RecommendationID int64
+	ItemID           int64
+	Action           string // "accept" or "skip"
+	Buy              int64
+	Sell             int64
+	Qty              int64
+	NetUnit          float64
+	OfferUUID        *string
+	DecisionID       *string
+	DeviceID         *string
 }
 
 // decisionRunWaitAttempts/decisionRunWaitInterval bound how long
-// InsertDecision waits for the decision's `runs` row to exist before giving
+// InsertDecision waits for the decision's `recommendations` row to exist before giving
 // up. Total worst case: (decisionRunWaitAttempts-1) * decisionRunWaitInterval
 // = 80ms -- see InsertDecision's doc comment for why this wait exists and
 // why giving up after it is the right call, not a compromise.
@@ -62,22 +62,22 @@ const (
 //
 // That wait is not defensive padding; it closes a real ordering race.
 // internal/tradelog/web's RunPipelineTick publishes the live shortlist --
-// and with it, the run id the plugin will send back on this very call --
-// around the same moment it journals that tick's `runs` row. The gap is
+// and with it, the Recommendation id the plugin will send back on this very call --
+// around the same moment it journals that tick's `recommendations` row. The gap is
 // normally a fraction of a millisecond, but it is real, and an operator
 // decision -- or a test -- fast enough can land inside it. A hard INSERT
 // with no wait would reject that decision purely on timing, even though the
-// run it names is about to exist.
+// Recommendation it names is about to exist.
 //
 // If the row never appears at all, decisionRunWaitAttempts is not "try a
 // little harder" -- it is the signal that the tick's own journal write
 // failed outright, a case that path already treats as logged and swallowed
 // rather than fatal (the operator's shortlist must never be held up by a
 // journal problem). In that case there is nothing for a decision to
-// correlate with anyway -- that run's suggestions never landed either, so a
+// correlate with anyway -- that Recommendation's suggestions never landed either, so a
 // decisions row naming it would be exactly the orphan the foreign key
-// exists to prevent. Returning ErrRunNotFound and dropping the decision
-// matches a loss already accepted for the run it belongs to.
+// exists to prevent. Returning ErrRecommendationNotFound and dropping the decision
+// matches a loss already accepted for the Recommendation it belongs to.
 func (u *UserJournal) InsertDecision(d Decision) error {
 	_, err := u.insertDecision(d, false)
 	return err
@@ -102,16 +102,16 @@ func (u *UserJournal) insertDecision(d Decision, dedupeLegacy bool) (bool, error
 	for attempt := 0; ; attempt++ {
 		var one int
 		err := u.j.db.QueryRowContext(ctx,
-			"SELECT 1 FROM runs WHERE user_id = ? AND run_id = ?", string(u.userID), d.RunID,
+			"SELECT 1 FROM recommendations WHERE user_id = ? AND recommendation_id = ?", string(u.userID), d.RecommendationID,
 		).Scan(&one)
 		if err == nil {
-			break // the run exists for this Account; proceed to the insert below.
+			break // the Recommendation exists for this Account; proceed to the insert below.
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
-			return false, fmt.Errorf("journal: check run_id %d exists before insert_decision: %w", d.RunID, err)
+			return false, fmt.Errorf("journal: check recommendation_id %d exists before insert_decision: %w", d.RecommendationID, err)
 		}
 		if attempt >= decisionRunWaitAttempts-1 {
-			return false, ErrRunNotFound
+			return false, ErrRecommendationNotFound
 		}
 		time.Sleep(decisionRunWaitInterval)
 	}
@@ -149,10 +149,10 @@ func (u *UserJournal) insertDecision(d Decision, dedupeLegacy bool) (bool, error
 		var one int
 		err := u.j.db.QueryRowContext(ctx,
 			`SELECT 1 FROM decisions
-			 WHERE user_id=? AND run_id=? AND item_id=? AND action='accept'
+			 WHERE user_id=? AND recommendation_id=? AND item_id=? AND action='accept'
 			   AND buy=? AND sell=? AND qty=? AND net_unit=?
 			   AND decided_at_ms BETWEEN ? AND ? LIMIT 1`,
-			string(u.userID), d.RunID, d.ItemID, d.Buy, d.Sell, d.Qty, d.NetUnit,
+			string(u.userID), d.RecommendationID, d.ItemID, d.Buy, d.Sell, d.Qty, d.NetUnit,
 			d.DecidedAtMs-2000, d.DecidedAtMs+2000,
 		).Scan(&one)
 		if err == nil {
@@ -175,14 +175,14 @@ func (u *UserJournal) insertDecision(d Decision, dedupeLegacy bool) (bool, error
 
 func (u *UserJournal) execInsertDecision(ctx context.Context, exec execer, d Decision, decisionID string) error {
 	_, err := exec.ExecContext(ctx,
-		`INSERT INTO decisions (user_id, device_id, decided_at_ms, run_id, item_id, action,
+		`INSERT INTO decisions (user_id, device_id, decided_at_ms, recommendation_id, item_id, action,
 		                        buy, sell, qty, net_unit, offer_uuid, decision_id)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		string(u.userID), d.DeviceID, d.DecidedAtMs, d.RunID, d.ItemID, d.Action,
+		string(u.userID), d.DeviceID, d.DecidedAtMs, d.RecommendationID, d.ItemID, d.Action,
 		d.Buy, d.Sell, d.Qty, d.NetUnit, d.OfferUUID, decisionID,
 	)
 	if err != nil {
-		return fmt.Errorf("journal: insert decision (run_id=%d item_id=%d): %w", d.RunID, d.ItemID, err)
+		return fmt.Errorf("journal: insert decision (recommendation_id=%d item_id=%d): %w", d.RecommendationID, d.ItemID, err)
 	}
 	return nil
 }
@@ -190,7 +190,7 @@ func (u *UserJournal) execInsertDecision(ctx context.Context, exec execer, d Dec
 // decisionColumns is the column set of `decisions`, in select order for
 // AllDecisions.
 var decisionColumns = []string{
-	"row_id", "decided_at_ms", "run_id", "item_id", "action", "buy", "sell",
+	"row_id", "decided_at_ms", "recommendation_id", "item_id", "action", "buy", "sell",
 	"qty", "net_unit", "offer_uuid", "decision_id", "device_id",
 }
 
@@ -211,7 +211,7 @@ func (u *UserJournal) AllDecisions() ([]Decision, error) {
 	for rows.Next() {
 		var d Decision
 		if err := rows.Scan(
-			&d.RowID, &d.DecidedAtMs, &d.RunID, &d.ItemID, &d.Action, &d.Buy, &d.Sell,
+			&d.RowID, &d.DecidedAtMs, &d.RecommendationID, &d.ItemID, &d.Action, &d.Buy, &d.Sell,
 			&d.Qty, &d.NetUnit, &d.OfferUUID, &d.DecisionID, &d.DeviceID,
 		); err != nil {
 			return nil, fmt.Errorf("journal: scan decision row: %w", err)

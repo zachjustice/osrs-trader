@@ -17,49 +17,49 @@ func mkSuggestion(itemID int64, name string) Suggestion {
 	}
 }
 
-func mkRun(createdAtMs int64) RunRecord {
-	return RunRecord{
+func mkRun(createdAtMs int64) RecommendationRecord {
+	return RecommendationRecord{
 		CreatedAtMs: createdAtMs, Source: SourceCLI, GitSHA: "sha",
 		Semantics: 6, Config: map[string]any{},
 	}
 }
 
-func mustRecordRun(t *testing.T, u *UserJournal, rec RunRecord, rows ...Suggestion) int64 {
+func mustRecordRecommendation(t *testing.T, u *UserJournal, rec RecommendationRecord, rows ...Suggestion) int64 {
 	t.Helper()
-	runID, err := u.RecordRun(rec, rows)
+	runID, err := u.RecordRecommendation(rec, rows)
 	if err != nil {
-		t.Fatalf("RecordRun: %v", err)
+		t.Fatalf("RecordRecommendation: %v", err)
 	}
 	return runID
 }
 
-// -- runs: opaque identity, explicit time -----------------------------------
+// -- recommendations: opaque identity, explicit time -----------------------------------
 
-// TestRecordRunAllocatesDistinctIdentitiesAtOneMillisecond is the case the
+// TestRecordRecommendationAllocatesDistinctIdentitiesAtOneMillisecond is the case the
 // proof-of-concept schema could not represent: two invocations whose clocks
-// agree exactly. They must become two runs with two identities, not one row
+// agree exactly. They must become two recommendations with two identities, not one row
 // silently reused.
-func TestRecordRunAllocatesDistinctIdentitiesAtOneMillisecond(t *testing.T) {
+func TestRecordRecommendationAllocatesDistinctIdentitiesAtOneMillisecond(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
 
 	const pinned int64 = 1_700_000_000_000
-	first := mustRecordRun(t, u, mkRun(pinned), mkSuggestion(1, "A"))
-	second := mustRecordRun(t, u, mkRun(pinned), mkSuggestion(1, "A"))
+	first := mustRecordRecommendation(t, u, mkRun(pinned), mkSuggestion(1, "A"))
+	second := mustRecordRecommendation(t, u, mkRun(pinned), mkSuggestion(1, "A"))
 
 	if first == second {
-		t.Fatalf("two runs at the same millisecond reused identity %d", first)
+		t.Fatalf("two recommendations at the same millisecond reused identity %d", first)
 	}
 	for _, id := range []int64{first, second} {
 		if id <= 0 || id > MaxSafeInteger {
 			t.Errorf("allocated run id %d is outside the JSON safe-integer range", id)
 		}
-		run, err := u.GetRun(id)
+		run, err := u.GetRecommendation(id)
 		if err != nil {
-			t.Fatalf("GetRun(%d): %v", id, err)
+			t.Fatalf("GetRecommendation(%d): %v", id, err)
 		}
 		if run == nil {
-			t.Fatalf("GetRun(%d) = nil; both invocations must be separate records", id)
+			t.Fatalf("GetRecommendation(%d) = nil; both invocations must be separate records", id)
 		}
 		if run.CreatedAtMs != pinned {
 			t.Errorf("run %d created_at_ms = %d, want the pinned %d", id, run.CreatedAtMs, pinned)
@@ -89,18 +89,18 @@ func TestRunIdentityIsNotTime(t *testing.T) {
 	u := newTestAccount(t, j, "u1")
 
 	// Allocated first, but stamped LAST in event time.
-	newest := mustRecordRun(t, u, mkRun(3_000), mkSuggestion(1, "A"))
-	oldest := mustRecordRun(t, u, mkRun(1_000), mkSuggestion(2, "B"))
-	middle := mustRecordRun(t, u, mkRun(2_000), mkSuggestion(3, "C"))
+	newest := mustRecordRecommendation(t, u, mkRun(3_000), mkSuggestion(1, "A"))
+	oldest := mustRecordRecommendation(t, u, mkRun(1_000), mkSuggestion(2, "B"))
+	middle := mustRecordRecommendation(t, u, mkRun(2_000), mkSuggestion(3, "C"))
 
-	runs, err := u.AllRuns()
+	recommendations, err := u.AllRecommendations()
 	if err != nil {
-		t.Fatalf("AllRuns: %v", err)
+		t.Fatalf("AllRecommendations: %v", err)
 	}
-	gotOrder := []int64{runs[0].RunID, runs[1].RunID, runs[2].RunID}
+	gotOrder := []int64{recommendations[0].RecommendationID, recommendations[1].RecommendationID, recommendations[2].RecommendationID}
 	wantOrder := []int64{oldest, middle, newest}
 	if !slices.Equal(gotOrder, wantOrder) {
-		t.Errorf("AllRuns order = %v, want chronological %v", gotOrder, wantOrder)
+		t.Errorf("AllRecommendations order = %v, want chronological %v", gotOrder, wantOrder)
 	}
 
 	since := int64(1_500)
@@ -109,39 +109,39 @@ func TestRunIdentityIsNotTime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSuggestions: %v", err)
 	}
-	if len(rows) != 1 || rows[0].RunID != middle {
+	if len(rows) != 1 || rows[0].RecommendationID != middle {
 		t.Fatalf("time-bounded LoadSuggestions = %+v, want only the run at 2000ms (id %d)", rows, middle)
 	}
 }
 
-// TestAllRunsBreaksTiesByIdentity pins the documented total order: two runs
+// TestAllRecommendationsBreaksTiesByIdentity pins the documented total order: two recommendations
 // CAN share a created_at_ms, so the id is the tie break rather than the
 // result being nondeterministic.
-func TestAllRunsBreaksTiesByIdentity(t *testing.T) {
+func TestAllRecommendationsBreaksTiesByIdentity(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
 
-	first := mustRecordRun(t, u, mkRun(5_000))
-	second := mustRecordRun(t, u, mkRun(5_000))
-	third := mustRecordRun(t, u, mkRun(4_000))
+	first := mustRecordRecommendation(t, u, mkRun(5_000))
+	second := mustRecordRecommendation(t, u, mkRun(5_000))
+	third := mustRecordRecommendation(t, u, mkRun(4_000))
 
-	runs, err := u.AllRuns()
+	recommendations, err := u.AllRecommendations()
 	if err != nil {
-		t.Fatalf("AllRuns: %v", err)
+		t.Fatalf("AllRecommendations: %v", err)
 	}
-	got := []int64{runs[0].RunID, runs[1].RunID, runs[2].RunID}
+	got := []int64{recommendations[0].RecommendationID, recommendations[1].RecommendationID, recommendations[2].RecommendationID}
 	if !slices.Equal(got, []int64{third, first, second}) {
-		t.Errorf("AllRuns order = %v, want [%d %d %d]", got, third, first, second)
+		t.Errorf("AllRecommendations order = %v, want [%d %d %d]", got, third, first, second)
 	}
 }
 
-func TestRecordRunRoundTripsEveryRunField(t *testing.T) {
+func TestRecordRecommendationRoundTripsEveryRunField(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
 
 	scoreAt := int64(1_699_999_999_000)
 	prefs := int64(3)
-	rec := RunRecord{
+	rec := RecommendationRecord{
 		CreatedAtMs:        1_700_000_000_000,
 		ScoreGeneratedAtMs: &scoreAt,
 		Source:             SourceRecommendation,
@@ -153,11 +153,11 @@ func TestRecordRunRoundTripsEveryRunField(t *testing.T) {
 		ResponseJSON:       sp(`{"items":[]}`),
 		PreferencesVersion: &prefs,
 	}
-	runID := mustRecordRun(t, u, rec)
+	runID := mustRecordRecommendation(t, u, rec)
 
-	run, err := u.GetRun(runID)
+	run, err := u.GetRecommendation(runID)
 	if err != nil {
-		t.Fatalf("GetRun: %v", err)
+		t.Fatalf("GetRecommendation: %v", err)
 	}
 	if run.UserID != auth.UserID("u1") {
 		t.Errorf("run owner = %q, want u1", run.UserID)
@@ -199,7 +199,7 @@ func TestRecommendationRunKeepsRequestTimeAndScoreTimeApart(t *testing.T) {
 
 	requestedAt := int64(1_700_000_060_000)
 	scoredAt := int64(1_700_000_000_000)
-	runID := mustRecordRun(t, u, RunRecord{
+	runID := mustRecordRecommendation(t, u, RecommendationRecord{
 		CreatedAtMs:        requestedAt,
 		ScoreGeneratedAtMs: &scoredAt,
 		Source:             SourceRecommendation,
@@ -208,9 +208,9 @@ func TestRecommendationRunKeepsRequestTimeAndScoreTimeApart(t *testing.T) {
 		Config:             map[string]any{},
 	}, mkSuggestion(561, "Nature rune"))
 
-	run, err := u.GetRun(runID)
+	run, err := u.GetRecommendation(runID)
 	if err != nil {
-		t.Fatalf("GetRun: %v", err)
+		t.Fatalf("GetRecommendation: %v", err)
 	}
 	if run.CreatedAtMs != requestedAt {
 		t.Errorf("created_at_ms = %d, want the request time %d", run.CreatedAtMs, requestedAt)
@@ -224,8 +224,8 @@ func TestRecommendationRunKeepsRequestTimeAndScoreTimeApart(t *testing.T) {
 	// Neither timestamp may be recoverable from the identity, in either
 	// direction -- that equality is precisely the confusion this schema
 	// exists to end.
-	if run.RunID == run.CreatedAtMs || run.RunID == scoredAt {
-		t.Errorf("run_id %d equals a timestamp; identity carries no time", run.RunID)
+	if run.RecommendationID == run.CreatedAtMs || run.RecommendationID == scoredAt {
+		t.Errorf("recommendation_id %d equals a timestamp; identity carries no time", run.RecommendationID)
 	}
 }
 
@@ -241,7 +241,7 @@ func TestSuggestionNullableFieldsRoundTrip(t *testing.T) {
 		Q: 0.1, HorizonHours: 4, SellWindowHours: &sw, ExpectedHoldH: fp(12),
 		ExpectedBuyWaitH: fp(1.5),
 	}
-	mustRecordRun(t, u, mkRun(1_000), sug)
+	mustRecordRecommendation(t, u, mkRun(1_000), sug)
 
 	got, err := u.LoadSuggestions(nil, nil)
 	if err != nil {
@@ -260,67 +260,67 @@ func TestSuggestionNullableFieldsRoundTrip(t *testing.T) {
 func TestGetRunMissing(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
-	run, err := u.GetRun(999)
+	run, err := u.GetRecommendation(999)
 	if err != nil {
-		t.Fatalf("GetRun: %v", err)
+		t.Fatalf("GetRecommendation: %v", err)
 	}
 	if run != nil {
 		t.Errorf("expected nil for a missing run, got %+v", run)
 	}
 }
 
-func TestRecordRunRejectsInvalidRunFacts(t *testing.T) {
+func TestRecordRecommendationRejectsInvalidRunFacts(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
 
-	cases := map[string]RunRecord{
+	cases := map[string]RecommendationRecord{
 		"unknown source": {CreatedAtMs: 1, Source: "scheduler", GitSHA: "sha", Config: map[string]any{}},
 		"empty source":   {CreatedAtMs: 1, Source: "", GitSHA: "sha", Config: map[string]any{}},
 		"negative time":  {CreatedAtMs: -1, Source: SourceCLI, GitSHA: "sha", Config: map[string]any{}},
 	}
 	for name, rec := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := u.RecordRun(rec, nil); err == nil {
-				t.Fatal("expected RecordRun to refuse the record")
+			if _, err := u.RecordRecommendation(rec, nil); err == nil {
+				t.Fatal("expected RecordRecommendation to refuse the record")
 			}
-			runs, err := u.AllRuns()
+			recommendations, err := u.AllRecommendations()
 			if err != nil {
-				t.Fatalf("AllRuns: %v", err)
+				t.Fatalf("AllRecommendations: %v", err)
 			}
-			if len(runs) != 0 {
-				t.Errorf("a refused RecordRun wrote %d run rows", len(runs))
+			if len(recommendations) != 0 {
+				t.Errorf("a refused RecordRecommendation wrote %d run rows", len(recommendations))
 			}
 		})
 	}
 }
 
-// TestRecordRunRejectsAnUnknownOwner pins that a repository cannot invent an
+// TestRecordRecommendationRejectsAnUnknownOwner pins that a repository cannot invent an
 // Account: the composite ownership foreign key refuses a run for a user_id
 // that has no `users` row, however the id got here.
-func TestRecordRunRejectsAnUnknownOwner(t *testing.T) {
+func TestRecordRecommendationRejectsAnUnknownOwner(t *testing.T) {
 	j := newTestJournal(t)
 	u, err := j.ForUser(auth.UserID("never-registered"))
 	if err != nil {
 		t.Fatalf("ForUser: %v", err)
 	}
-	if _, err := u.RecordRun(mkRun(1_000), []Suggestion{mkSuggestion(1, "A")}); err == nil {
+	if _, err := u.RecordRecommendation(mkRun(1_000), []Suggestion{mkSuggestion(1, "A")}); err == nil {
 		t.Fatal("expected a run for an unknown account to be rejected")
 	} else if !strings.Contains(strings.ToUpper(err.Error()), "FOREIGN KEY") {
 		t.Errorf("expected a foreign key error, got: %v", err)
 	}
 }
 
-// TestRecordRunIsAtomic pins the "one record" guarantee from both ends: a
+// TestRecordRecommendationIsAtomic pins the "one record" guarantee from both ends: a
 // failure while writing the suggestions must roll the run back too, so an
 // invocation never leaves a run with a partial shortlist under it.
-func TestRecordRunIsAtomic(t *testing.T) {
+func TestRecordRecommendationIsAtomic(t *testing.T) {
 	t.Run("unmarshalable config writes nothing", func(t *testing.T) {
 		j := newTestJournal(t)
 		u := newTestAccount(t, j, "u1")
 		bad := mkRun(2_000)
 		bad.Config = map[string]any{"bad": make(chan int)}
-		if _, err := u.RecordRun(bad, []Suggestion{mkSuggestion(1, "X")}); err == nil {
-			t.Fatal("expected RecordRun to fail on an unmarshalable config")
+		if _, err := u.RecordRecommendation(bad, []Suggestion{mkSuggestion(1, "X")}); err == nil {
+			t.Fatal("expected RecordRecommendation to fail on an unmarshalable config")
 		}
 		assertNoRunsOrSuggestions(t, j, u)
 	})
@@ -331,8 +331,8 @@ func TestRecordRunIsAtomic(t *testing.T) {
 		good := mkSuggestion(1, "Good")
 		bad := mkSuggestion(2, "Bad")
 		bad.PBuy = 1.5 // outside the probability CHECK
-		if _, err := u.RecordRun(mkRun(2_000), []Suggestion{good, bad}); err == nil {
-			t.Fatal("expected RecordRun to fail on an out-of-range probability")
+		if _, err := u.RecordRecommendation(mkRun(2_000), []Suggestion{good, bad}); err == nil {
+			t.Fatal("expected RecordRecommendation to fail on an out-of-range probability")
 		}
 		assertNoRunsOrSuggestions(t, j, u)
 	})
@@ -340,27 +340,27 @@ func TestRecordRunIsAtomic(t *testing.T) {
 
 func assertNoRunsOrSuggestions(t *testing.T, j *Journal, u *UserJournal) {
 	t.Helper()
-	runs, err := u.AllRuns()
+	recommendations, err := u.AllRecommendations()
 	if err != nil {
-		t.Fatalf("AllRuns: %v", err)
+		t.Fatalf("AllRecommendations: %v", err)
 	}
-	if len(runs) != 0 {
-		t.Errorf("expected no run to survive a rolled-back RecordRun, got %+v", runs)
+	if len(recommendations) != 0 {
+		t.Errorf("expected no run to survive a rolled-back RecordRecommendation, got %+v", recommendations)
 	}
 	var suggestions int
 	if err := j.db.QueryRow("SELECT count(*) FROM suggestions").Scan(&suggestions); err != nil {
 		t.Fatalf("count suggestions: %v", err)
 	}
 	if suggestions != 0 {
-		t.Errorf("expected no suggestion to survive a rolled-back RecordRun, got %d", suggestions)
+		t.Errorf("expected no suggestion to survive a rolled-back RecordRecommendation, got %d", suggestions)
 	}
 }
 
-// TestConcurrentRecordRunThroughSeparateRepositories is the multi-process
+// TestConcurrentRecordRecommendationThroughSeparateRepositories is the multi-process
 // case: two repository instances over their own connection pools, recording
 // at the same pinned millisecond. Neither may reuse an identity, and every
 // run must end up with its complete set of suggestions.
-func TestConcurrentRecordRunThroughSeparateRepositories(t *testing.T) {
+func TestConcurrentRecordRecommendationThroughSeparateRepositories(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
 	seedJournal, err := Open(path)
 	if err != nil {
@@ -394,7 +394,7 @@ func TestConcurrentRecordRunThroughSeparateRepositories(t *testing.T) {
 				return
 			}
 			start.Wait()
-			ids[i], errs[i] = u.RecordRun(mkRun(pinned), []Suggestion{
+			ids[i], errs[i] = u.RecordRecommendation(mkRun(pinned), []Suggestion{
 				mkSuggestion(1, "A"), mkSuggestion(2, "B"),
 			})
 		}()
@@ -422,22 +422,22 @@ func TestConcurrentRecordRunThroughSeparateRepositories(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForUser: %v", err)
 	}
-	runs, err := u.AllRuns()
+	recommendations, err := u.AllRecommendations()
 	if err != nil {
-		t.Fatalf("AllRuns: %v", err)
+		t.Fatalf("AllRecommendations: %v", err)
 	}
-	if len(runs) != writers {
-		t.Fatalf("recorded %d runs, want %d", len(runs), writers)
+	if len(recommendations) != writers {
+		t.Fatalf("recorded %d recommendations, want %d", len(recommendations), writers)
 	}
-	for _, run := range runs {
+	for _, run := range recommendations {
 		var n int
 		if err := reader.db.QueryRow(
-			"SELECT count(*) FROM suggestions WHERE user_id = ? AND run_id = ?", "u1", run.RunID,
+			"SELECT count(*) FROM suggestions WHERE user_id = ? AND recommendation_id = ?", "u1", run.RecommendationID,
 		).Scan(&n); err != nil {
-			t.Fatalf("count suggestions for run %d: %v", run.RunID, err)
+			t.Fatalf("count suggestions for run %d: %v", run.RecommendationID, err)
 		}
 		if n != 2 {
-			t.Errorf("run %d has %d suggestions, want a complete record of 2", run.RunID, n)
+			t.Errorf("run %d has %d suggestions, want a complete record of 2", run.RecommendationID, n)
 		}
 	}
 }

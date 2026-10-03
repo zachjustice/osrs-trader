@@ -443,7 +443,8 @@ func TestUpgradeStepsAreOrdered(t *testing.T) {
 var upgradeFixtures = map[int]func(t *testing.T, db *sql.DB){
 	13: seedV13Rows,
 	14: seedBaseRows,
-	15: seedBaseRows,
+	15: seedV15Rows,
+	16: seedV16Rows,
 }
 
 // seedV13Rows is the base rows plus an adopted Offer, which v13 could store
@@ -457,9 +458,42 @@ func seedV13Rows(t *testing.T, db *sql.DB) {
 	}
 }
 
+// seedV15Rows is the base rows plus what the runs-to-recommendations rename
+// (v15 to v16) must carry across: a second run with an idempotency key and a
+// saved response, a second Suggestion, and a Decision linked to an Offer.
+func seedV15Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedBaseRows(t, db)
+	for _, stmt := range []string{
+		`INSERT INTO runs (user_id, created_at_ms, score_generated_at_ms, source, git_sha, semantics, config_json, request_key, request_hash, response_json, preferences_version)
+			VALUES ('u1', 20, 19, 'recommendation', 'def', 6, '{"a":1}', 'key-1', 'hash-1', '{"items":[]}', 1)`,
+		`INSERT INTO suggestions (user_id, run_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit, p_buy, p_sell, q, horizon_hours)
+			VALUES ('u1', 2, 561, 'Nature rune', 101, 121, 40, 17.5, 700.0, 0.4, 0.6, 1.0, 1)`,
+		`INSERT INTO decisions (user_id, device_id, decided_at_ms, run_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
+			VALUES ('u1', 'd1', 21, 2, 561, 'accept', 101, 121, 40, 17.5, 'offer-1', 'dec-1')`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("seed %q: %v", stmt, err)
+		}
+	}
+}
+
 // seedBaseRows seeds rows valid under v13, v14 and v15.
 func seedBaseRows(t *testing.T, db *sql.DB) {
 	t.Helper()
+	seedRowsNamed(t, db, "runs", "run_id")
+}
+
+// seedV16Rows is the same rows under the names v16 gave the run table and its
+// identity column.
+func seedV16Rows(t *testing.T, db *sql.DB) {
+	t.Helper()
+	seedRowsNamed(t, db, "recommendations", "recommendation_id")
+}
+
+func seedRowsNamed(t *testing.T, db *sql.DB, table, idCol string) {
+	t.Helper()
+	rename := strings.NewReplacer("runs", table, "run_id", idCol).Replace
 	for _, stmt := range []string{
 		`INSERT INTO users (user_id, email, email_key, display_name, status, role, email_verified_at_ms, created_at_ms, updated_at_ms)
 			VALUES ('u1', 'a@example.com', 'a@example.com', 'Alice', 'active', 'user', 5, 1, 2)`,
@@ -473,7 +507,7 @@ func seedBaseRows(t *testing.T, db *sql.DB) {
 		`INSERT INTO ge_offer_observations (user_id, event_id, device_id, offer_uuid, offer_seq, observed_at_ms, qty_filled, spent, state, kind, received_at_ms)
 			VALUES ('u1', 'ev-1', 'd1', 'offer-1', 0, 12, 10, 1000, 'BUYING', 'posted', 13)`,
 	} {
-		if _, err := db.Exec(stmt); err != nil {
+		if _, err := db.Exec(rename(stmt)); err != nil {
 			t.Fatalf("seed %q: %v", stmt, err)
 		}
 	}
@@ -482,8 +516,18 @@ func seedBaseRows(t *testing.T, db *sql.DB) {
 // rowDigest renders every row of every table, restricted to the columns the
 // table had in the old schema and still has, so a step may add columns but
 // not lose or rewrite what was there.
-func rowDigest(t *testing.T, db *sql.DB, oldColumns map[string][]string) string {
+//
+// renames maps an old table or column name to its new one, for a step that
+// renames rather than adds: the digest still labels everything with the old
+// name, so before and after compare row for row.
+func rowDigest(t *testing.T, db *sql.DB, oldColumns map[string][]string, renames map[string]string) string {
 	t.Helper()
+	renamed := func(name string) string {
+		if n, ok := renames[name]; ok {
+			return n
+		}
+		return name
+	}
 	var tables []string
 	for table := range oldColumns {
 		tables = append(tables, table)
@@ -491,17 +535,17 @@ func rowDigest(t *testing.T, db *sql.DB, oldColumns map[string][]string) string 
 	slices.Sort(tables)
 	var b strings.Builder
 	for _, table := range tables {
-		have := columnNames(t, db, table)
+		have := columnNames(t, db, renamed(table))
 		var quoted []string
 		for _, c := range oldColumns[table] {
-			if slices.Contains(have, c) {
-				quoted = append(quoted, fmt.Sprintf("quote(%q)", c))
+			if slices.Contains(have, renamed(c)) {
+				quoted = append(quoted, fmt.Sprintf("quote(%q)", renamed(c)))
 			}
 		}
 		if len(quoted) == 0 {
 			continue
 		}
-		rows, err := db.Query(fmt.Sprintf("SELECT %s FROM %q", strings.Join(quoted, "||'|'||"), table))
+		rows, err := db.Query(fmt.Sprintf("SELECT %s FROM %q", strings.Join(quoted, "||'|'||"), renamed(table)))
 		if err != nil {
 			t.Fatalf("read %s: %v", table, err)
 		}
@@ -553,7 +597,14 @@ func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
 	for _, table := range tableNames(t, db) {
 		oldColumns[table] = columnNames(t, db, table)
 	}
-	before := rowDigest(t, db, oldColumns)
+	// The one rename so far is v15 to v16 (issue #153). A later step that
+	// renames something adds its own entries here, keyed by what it upgrades from.
+	var renames map[string]string
+	if from == 15 {
+		renames = map[string]string{"runs": "recommendations", "run_id": "recommendation_id"}
+	}
+	before := rowDigest(t, db, oldColumns, nil)
+	beforeSeq := autoincrementCounters(t, db, renames)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -575,10 +626,39 @@ func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
 	if got, want := schemaStructure(t, j.db), schemaStructure(t, fresh.db); got != want {
 		problems = append(problems, "upgraded structure differs from a fresh journal's: "+firstDifference(got, want))
 	}
-	if after := rowDigest(t, j.db, oldColumns); after != before {
+	if afterSeq := autoincrementCounters(t, j.db, nil); afterSeq != beforeSeq {
+		problems = append(problems, fmt.Sprintf("AUTOINCREMENT counters changed:\nbefore: %s\nafter:  %s", beforeSeq, afterSeq))
+	}
+	if after := rowDigest(t, j.db, oldColumns, renames); after != before {
 		problems = append(problems, fmt.Sprintf("rows did not survive the upgrade:\nbefore:\n%s\nafter:\n%s", before, after))
 	}
 	return problems
+}
+
+// autoincrementCounters renders sqlite_sequence, so an upgrade that moves an
+// AUTOINCREMENT table keeps the next identity it would have allocated. renames
+// maps old table names to new ones.
+func autoincrementCounters(t *testing.T, db *sql.DB, renames map[string]string) string {
+	t.Helper()
+	rows, err := db.Query(`SELECT name, seq FROM sqlite_sequence`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		var seq int64
+		if err := rows.Scan(&name, &seq); err != nil {
+			t.Fatal(err)
+		}
+		if n, ok := renames[name]; ok {
+			name = n
+		}
+		out = append(out, fmt.Sprintf("%s=%d", name, seq))
+	}
+	slices.Sort(out)
+	return strings.Join(out, ",")
 }
 
 func tableNames(t *testing.T, db *sql.DB) []string {

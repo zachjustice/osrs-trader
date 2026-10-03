@@ -158,11 +158,11 @@ func TestWebReauthorizeRevokedDeviceRestoresIdentityPreservesEvidenceAndInvalida
 
 	db := harness.OpenJournalDB(t, w.JournalPath())
 	defer db.Close()
-	w.SeedRuns(t, []harness.Run{{
-		Owner: previewOwnerA, RunID: 9701, CreatedAtMs: 1_700_000_000_000, Source: "cli", Semantics: 1, ConfigJSON: map[string]any{},
+	w.SeedRecommendations(t, []harness.Recommendation{{
+		Owner: previewOwnerA, RecommendationID: 9701, CreatedAtMs: 1_700_000_000_000, Source: "cli", Semantics: 1, ConfigJSON: map[string]any{},
 	}})
 	if _, err := db.Exec(`INSERT INTO decisions
-		(user_id, device_id, decided_at_ms, run_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
+		(user_id, device_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
 		VALUES (?, ?, 1700000001000, 9701, 561, 'accept', 100, 120, 5, 4.0, 'reauth-offer', 'reauth-decision-1')`,
 		previewOwnerA, deviceID); err != nil {
 		t.Fatalf("seed decision: %v", err)

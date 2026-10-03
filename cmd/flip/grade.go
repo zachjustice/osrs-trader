@@ -15,10 +15,10 @@ import (
 )
 
 type jsonGradedRow struct {
-	// RunID is the run's opaque identity; CreatedAtMs is when it happened.
+	// RecommendationID is the run's opaque identity; CreatedAtMs is when it happened.
 	// They are separate fields because they are separate facts -- a
 	// consumer must never have to read an identifier as a time.
-	RunID              int64  `json:"run_id"`
+	RecommendationID   int64  `json:"run_id"`
 	CreatedAtMs        int64  `json:"created_at_ms"`
 	ScoreGeneratedAtMs *int64 `json:"score_generated_at_ms"`
 	Item               string `json:"item"`
@@ -121,7 +121,7 @@ func realizedBuyWaitH(g grade.GradedSuggestion) *float64 {
 func gradedRowToJSON(g grade.GradedSuggestion) jsonGradedRow {
 	s := g.Sug
 	return jsonGradedRow{
-		RunID: s.RunID, CreatedAtMs: g.RunCreatedAtMs, ScoreGeneratedAtMs: g.ScoreGeneratedAtMs, Item: s.Name, ID: s.ItemID,
+		RecommendationID: s.RecommendationID, CreatedAtMs: g.RunCreatedAtMs, ScoreGeneratedAtMs: g.ScoreGeneratedAtMs, Item: s.Name, ID: s.ItemID,
 		Buy: s.BuyPrice, Sell: s.SellPrice, Qty: s.Qty,
 		TierMinutes: grade.TierMinutesOf(s),
 		Status:      string(g.Status), PBuy: s.PBuy, PSell: s.PSell, PBuyLCB: s.PBuyLCB, PSellLCB: s.PSellLCB,
@@ -427,7 +427,7 @@ func writeGradeCSV(path string, graded []grade.GradedSuggestion) error {
 			realized = formatFloat(*h)
 		}
 		row := []string{
-			strconv.FormatInt(s.RunID, 10), strconv.FormatInt(g.RunCreatedAtMs, 10),
+			strconv.FormatInt(s.RecommendationID, 10), strconv.FormatInt(g.RunCreatedAtMs, 10),
 			s.Name, strconv.FormatInt(s.ItemID, 10),
 			strconv.FormatInt(s.BuyPrice, 10), strconv.FormatInt(s.SellPrice, 10), strconv.FormatInt(s.Qty, 10),
 			string(g.Status),

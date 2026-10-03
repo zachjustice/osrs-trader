@@ -43,7 +43,7 @@ for domain terms.
   stored row and the write side (#140) reuses for a proposed one -- and the
   deployment template built from resolved operator configuration. It has no
   SQL or database handle of its own.
-- `internal/journal` owns the durable `data/journal.db` run and suggestion
+- `internal/journal` owns the durable `data/journal.db` Recommendation and suggestion
   record and is the only way to reach a personal row, via `Journal.ForUser`
   (Account-scoped), or its deliberately unscoped `Journal.Accounts`,
   `Journal.Sessions`, `Journal.AccountActions`,
@@ -62,7 +62,7 @@ for domain terms.
 
 `data/market.db` is a cache with one market-observation responsibility and can
 be rebuilt by collection. `data/journal.db` is the operator record and must
-not be treated as disposable. It contains runs, suggestions, operator
+not be treated as disposable. It contains Recommendations, suggestions, operator
 decisions, imported offer snapshots, overrides, append-only offer
 observations, linked-device provenance, the account identity, credential,
 security-event, bootstrap-state, PKCE-authorization, Plugin-session,
@@ -220,7 +220,8 @@ this package and writes only through `journal.Offers.MergeImported`. CLI command
 that touch personal data require an explicit validated `--user`; no
 configuration key supplies one.
 
-`runs.run_id` is an opaque database-allocated integer with no time meaning.
+`recommendations.recommendation_id` (called `run_id` before schema version 16,
+and still `run_id` on the shipped Plugin and local-mode wire) is an opaque database-allocated integer with no time meaning.
 Event time is `created_at_ms` and score-generation time is the separate,
 nullable `score_generated_at_ms`; unknown stays null rather than being
 inferred from an identifier. Ordering, `since` filters, grading readiness and
@@ -228,9 +229,9 @@ market-series windows all read `created_at_ms`. All journal timestamps are
 Unix milliseconds with an `_ms` suffix.
 
 The deliberate journal indexes exist because ids are no longer time and two
-Accounts' runs interleave in id order; see the `CREATE INDEX` statements in
+Accounts' Recommendations interleave in id order; see the `CREATE INDEX` statements in
 `internal/journal/journal.go` for the current set. There is deliberately no
-run-id-only index: no query looks up a run without knowing whose it is.
+recommendation-id-only index: no query looks up a Recommendation without knowing whose it is.
 
 Opening an empty journal creates the current schema. Opening a journal stored
 at an older version upgrades it: every merged schema change bumps
@@ -756,7 +757,7 @@ through `flip explain`.
 
 The web scheduler scores on its cadence; recommendation requests resize and
 filter that scored set for the caller but do not independently fetch or score.
-A scheduler tick allocates each tier's run id through the database and stamps
+A scheduler tick allocates each tier's Recommendation id through the database and stamps
 the request time and the snapshot time as separate columns -- it never offsets
 an id per tier, and never presents an id as a time. Handler/API changes
 require updated Swagger annotations and regenerated files under

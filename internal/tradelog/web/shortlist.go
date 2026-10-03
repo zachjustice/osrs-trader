@@ -138,16 +138,16 @@ type shortlistItem struct {
 // tier between scheduler ticks (RunPipelineTick/refreshLiveBudget): the
 // tier's current scored set, plus the run/budget bookkeeping a future
 // caller (the RuneLite plugin, once it can be authenticated -- see
-// PolicyPlugin in policy.go) would need alongside it. RunID/GeneratedAt are
+// PolicyPlugin in policy.go) would need alongside it. RecommendationID/GeneratedAt are
 // null until the scheduler's first tick lands (or forever, for a Server
 // built with nil Hooks -- see Hooks's own doc comment) -- Items is always a
 // non-nil (possibly empty) slice so a future JSON consumer never sees a
 // null there.
 type liveShortlistState struct {
-	// RunID is opaque identity: the integer the database allocated for the
-	// `runs` row these scores were journaled under. It carries no time
+	// RecommendationID is opaque identity: the integer the database allocated for the
+	// `recommendations` row these scores were journaled under. It carries no time
 	// meaning and must never be read as one -- generated_at is the time.
-	RunID *int64 `json:"run_id"`
+	RecommendationID *int64 `json:"run_id"`
 	// GeneratedAt is when the scores in items were computed, in Unix
 	// seconds. It is the only staleness signal on this response.
 	GeneratedAt    *float64        `json:"generated_at"`
@@ -367,7 +367,7 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 	tickMS := int64(generatedAt * 1000)
 	openOffers := summary.OpenOffers
 
-	// One `runs` row per tier, and every one of them at the SAME
+	// One `recommendations` row per tier, and every one of them at the SAME
 	// created_at_ms -- this tick's moment. That used to be impossible: run
 	// ids were unix seconds and doubled as the primary key, so four tiers
 	// scored off one snapshot had to be nudged to four different seconds to
@@ -382,7 +382,7 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 	// journal failure.
 	//
 	// The staleness guard is checked twice around that write, and neither
-	// check holds mu across it (RecordRun is a SQLite write, and mu must
+	// check holds mu across it (RecordRecommendation is a SQLite write, and mu must
 	// never guard a slow call -- see the Server doc comment). The first
 	// check is what keeps a tick that was overtaken during its own fetch --
 	// the case this race actually takes -- from journaling an evaluated set
@@ -414,7 +414,7 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 	s.liveShortlists = make(map[int]liveShortlistState, len(tiers))
 	for _, tier := range tiers {
 		s.liveShortlists[tier] = liveShortlistState{
-			RunID: runIDByTier[tier], GeneratedAt: &generatedAt, Items: itemsByTier[tier],
+			RecommendationID: runIDByTier[tier], GeneratedAt: &generatedAt, Items: itemsByTier[tier],
 			RemainingGold: &remainingGold, RemainingSlots: &remainingSlots, OpenOffers: &openOffers,
 		}
 	}
@@ -423,10 +423,10 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 }
 
 // journalScoreRun records this tick's SCORE -- not the size any particular
-// caller's allocation would give it -- as one journal.db `runs` row plus one
+// caller's allocation would give it -- as one journal.db `recommendations` row plus one
 // `suggestions` row per item in passed (every item that cleared every
 // evaluate() gate this tick). The allocated run id is what RunPipelineTick
-// then publishes as s.liveShortlist.RunID.
+// then publishes as s.liveShortlist.RecommendationID.
 //
 // This deliberately runs BEFORE allocation ever touches the evaluated set.
 // evaluate.AllocateLive sizes qty against ONE caller's remaining gold/slots,
@@ -440,7 +440,7 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 // the journal.Suggestion field meanings of historical CLI runs; their
 // source Quote stays budget-uncapped.
 //
-// Callers must invoke this with mu already released -- RecordRun is a
+// Callers must invoke this with mu already released -- RecordRecommendation is a
 // SQLite write, and mu never guards a slow call in this package.
 //
 // It RETURNS the run id the database allocated, because under the owned
@@ -497,7 +497,7 @@ func (s *Server) journalScoreRun(u *journal.UserJournal, createdAtMs int64, tier
 		return nil
 	}
 
-	runID, err := u.RecordRun(journal.RunRecord{
+	runID, err := u.RecordRecommendation(journal.RecommendationRecord{
 		CreatedAtMs: createdAtMs,
 		// The scheduler scores from a snapshot it took itself, and here the
 		// request time and that snapshot are the same moment -- so both

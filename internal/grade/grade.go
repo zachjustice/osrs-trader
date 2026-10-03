@@ -30,7 +30,7 @@
 // little data is there.
 //
 // Calibration aggregates (predicted vs. realized fill rates, hold time,
-// profit) must be grouped by runs.semantics, never by comparing a
+// profit) must be grouped by recommendations.semantics, never by comparing a
 // suggestion's timestamp against git history. semantics is the version of
 // what a journaled row's own columns *mean* — a rewrite that changes how
 // e.g. p_buy or net_unit is computed bumps it — so two rows can sit next to
@@ -165,11 +165,11 @@ type GradedSuggestion struct {
 	Sug journal.Suggestion
 	// RunCreatedAtMs is when the run that produced Sug was created -- the
 	// moment its buy window opens. It is carried on the result because
-	// Sug.RunID is opaque identity and cannot be read as a time.
+	// Sug.RecommendationID is opaque identity and cannot be read as a time.
 	RunCreatedAtMs int64
 	// ScoreGeneratedAtMs is the run's own score-generation time, nil when
 	// unknown. It is a separate fact from RunCreatedAtMs (the run's event
-	// time) and from RunID (opaque identity) -- never inferred from either.
+	// time) and from RecommendationID (opaque identity) -- never inferred from either.
 	// GradeSuggestion (which only ever sees a bare runCreatedAtMs, not the
 	// whole Run) leaves this nil; GradeAll fills it in from the run row
 	// after grading, the same way it already does for RunCreatedAtMs.
@@ -391,7 +391,7 @@ func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now f
 
 	var pending, ready []journal.Suggestion
 	for _, s := range rows {
-		rt, ok := runTimes[s.RunID]
+		rt, ok := runTimes[s.RecommendationID]
 		if !ok {
 			// Unreachable while the composite foreign key stands: a
 			// suggestion cannot outlive its run. Skipping beats grading it
@@ -414,10 +414,10 @@ func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now f
 	seriesByItem := map[int64][]store.SeriesPoint{}
 	if len(ready) > 0 {
 		itemIDSet := map[int64]struct{}{}
-		minRunTS := runTimes[ready[0].RunID].CreatedAtMs / 1000
+		minRunTS := runTimes[ready[0].RecommendationID].CreatedAtMs / 1000
 		for _, s := range ready {
 			itemIDSet[s.ItemID] = struct{}{}
-			if ts := runTimes[s.RunID].CreatedAtMs / 1000; ts < minRunTS {
+			if ts := runTimes[s.RecommendationID].CreatedAtMs / 1000; ts < minRunTS {
 				minRunTS = ts
 			}
 		}
@@ -435,7 +435,7 @@ func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now f
 
 	graded := make([]GradedSuggestion, 0, len(ready))
 	for _, s := range ready {
-		rt := runTimes[s.RunID]
+		rt := runTimes[s.RecommendationID]
 		g := GradeSuggestion(s, rt.CreatedAtMs, seriesByItem[s.ItemID])
 		if g.Status != StatusNoData && g.Coverage < MinCoverage {
 			g = GradedSuggestion{Sug: s, RunCreatedAtMs: rt.CreatedAtMs, Status: StatusNoData, Coverage: g.Coverage}
@@ -458,13 +458,13 @@ type runTimes struct {
 
 // runTimesByRun indexes one Account's runs by id.
 func runTimesByRun(u *journal.UserJournal) (map[int64]runTimes, error) {
-	runs, err := u.AllRuns()
+	runs, err := u.AllRecommendations()
 	if err != nil {
 		return nil, err
 	}
 	out := make(map[int64]runTimes, len(runs))
 	for _, r := range runs {
-		out[r.RunID] = runTimes{CreatedAtMs: r.CreatedAtMs, ScoreGeneratedAtMs: r.ScoreGeneratedAtMs}
+		out[r.RecommendationID] = runTimes{CreatedAtMs: r.CreatedAtMs, ScoreGeneratedAtMs: r.ScoreGeneratedAtMs}
 	}
 	return out, nil
 }
@@ -524,7 +524,7 @@ func median(xs []float64) *float64 {
 }
 
 // CalibrationSummarize computes predicted-vs-realized calibration over
-// graded. Callers slice graded by runs.semantics BEFORE calling this (see
+// graded. Callers slice graded by recommendations.semantics BEFORE calling this (see
 // the package doc comment) — this function itself is semantics-agnostic,
 // just an aggregate over whatever slice it's given.
 func CalibrationSummarize(graded []GradedSuggestion) CalibrationSummary {
@@ -620,7 +620,7 @@ type CalibrationKey struct {
 	TierMinutes int
 }
 
-// CalibrationByStratum groups graded suggestions by (runs.semantics,
+// CalibrationByStratum groups graded suggestions by (recommendations.semantics,
 // trade-horizon tier) and returns one CalibrationSummarize per stratum.
 // semantics is read from this Account's runs keyed by run id; the tier
 // is derived from each suggestion's own stored horizon_hours, so a run
@@ -639,18 +639,18 @@ func CalibrationByStratum(cfg *config.Config, userID auth.UserID, graded []Grade
 		return nil, err
 	}
 
-	runs, err := u.AllRuns()
+	runs, err := u.AllRecommendations()
 	if err != nil {
 		return nil, err
 	}
 	runSemantics := make(map[int64]int64, len(runs))
 	for _, r := range runs {
-		runSemantics[r.RunID] = r.Semantics
+		runSemantics[r.RecommendationID] = r.Semantics
 	}
 
 	byKey := map[CalibrationKey][]GradedSuggestion{}
 	for _, g := range graded {
-		sem, ok := runSemantics[g.Sug.RunID]
+		sem, ok := runSemantics[g.Sug.RecommendationID]
 		if !ok {
 			continue
 		}
@@ -699,13 +699,13 @@ func DecisionCalibration(cfg *config.Config, userID auth.UserID, period ...float
 	if err != nil {
 		return nil, err
 	}
-	runs, err := u.AllRuns()
+	runs, err := u.AllRecommendations()
 	if err != nil {
 		return nil, err
 	}
-	runByID := make(map[int64]journal.Run, len(runs))
+	runByID := make(map[int64]journal.Recommendation, len(runs))
 	for _, r := range runs {
-		runByID[r.RunID] = r
+		runByID[r.RecommendationID] = r
 	}
 	suggestions, err := u.LoadSuggestions(nil, nil)
 	if err != nil {
@@ -713,7 +713,7 @@ func DecisionCalibration(cfg *config.Config, userID auth.UserID, period ...float
 	}
 	sugByKey := make(map[[2]int64]journal.Suggestion, len(suggestions))
 	for _, s := range suggestions {
-		sugByKey[[2]int64{s.RunID, s.ItemID}] = s
+		sugByKey[[2]int64{s.RecommendationID, s.ItemID}] = s
 	}
 
 	unique := make([]journal.Decision, 0, len(decisions))
@@ -774,19 +774,19 @@ func DecisionCalibration(cfg *config.Config, userID auth.UserID, period ...float
 
 	out := map[DecisionCalibrationKey]DecisionCalibrationSummary{}
 	for _, d := range unique {
-		r, ok := runByID[d.RunID]
+		r, ok := runByID[d.RecommendationID]
 		if !ok {
 			continue
 		}
 		horizon := configNumber(r.Config, "horizon_hours", 0)
 		sellWindow := configNumber(r.Config, "sell_window_hours", horizon)
 		if horizon <= 0 {
-			if s, ok := sugByKey[[2]int64{d.RunID, d.ItemID}]; ok {
+			if s, ok := sugByKey[[2]int64{d.RecommendationID, d.ItemID}]; ok {
 				horizon = s.HorizonHours
 			}
 		}
 		if sellWindow <= 0 {
-			if s, ok := sugByKey[[2]int64{d.RunID, d.ItemID}]; ok {
+			if s, ok := sugByKey[[2]int64{d.RecommendationID, d.ItemID}]; ok {
 				sellWindow = sellWindowHoursOf(s)
 			}
 		}
@@ -796,7 +796,7 @@ func DecisionCalibration(cfg *config.Config, userID auth.UserID, period ...float
 		s := out[key]
 		s.Semantics, s.TierMinutes, s.Action = r.Semantics, tier, d.Action
 		s.N++
-		if _, ok := sugByKey[[2]int64{d.RunID, d.ItemID}]; ok {
+		if _, ok := sugByKey[[2]int64{d.RecommendationID, d.ItemID}]; ok {
 			s.Linked++
 		} else {
 			s.Unlinked++
@@ -810,7 +810,7 @@ func DecisionCalibration(cfg *config.Config, userID auth.UserID, period ...float
 		if g.BuyTouchTS != nil {
 			s.SellN++
 		}
-		if sug, ok := sugByKey[[2]int64{d.RunID, d.ItemID}]; ok {
+		if sug, ok := sugByKey[[2]int64{d.RecommendationID, d.ItemID}]; ok {
 			if sug.PBuyLCB != nil {
 				s.BuyPredLCB += *sug.PBuyLCB
 			} else {

@@ -119,7 +119,7 @@ func (s *Server) handleLegacyRecommendations(w http.ResponseWriter, r *http.Requ
 
 	openOffers := summary.OpenOffers
 	writeJSON(w, http.StatusOK, liveShortlistState{
-		RunID: cached.RunID, GeneratedAt: cached.GeneratedAt, Items: items,
+		RecommendationID: cached.RecommendationID, GeneratedAt: cached.GeneratedAt, Items: items,
 		RemainingGold: &gold, RemainingSlots: &slots, OpenOffers: &openOffers,
 	})
 }

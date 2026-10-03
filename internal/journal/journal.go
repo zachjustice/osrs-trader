@@ -6,10 +6,10 @@
 // given enough time, so that package is free to derive coverage on the fly
 // and never worries about losing a row. journal.db is the opposite: every
 // row here is a record of something an operator's own account did or
-// observed — a `flip run` invocation and the shortlist it produced, an
+// observed — a Recommendation: the shortlist one Account was shown, an
 // imported GE offer, a manual reclassification of a trade — and none of it
 // can be reconstructed once lost. That distinction, not file layout, is why
-// runs/suggestions/ge_offers/flip_overrides live together in one file that
+// recommendations/suggestions/ge_offers/flip_overrides live together in one file that
 // is never the target of a "just delete and rebuild" operation. It is also
 // why market data gained no Account owner in this schema: ownership belongs
 // to facts somebody produced, not to a cache anyone may rebuild.
@@ -23,9 +23,9 @@
 // paths go through UserJournal (see ForUser), which carries one Account
 // identity and has no default, first-Account, or global fallback. The
 // composite keys are the part that survives a bug: even hand-written SQL
-// cannot attach one Account's suggestion to another Account's run, because
-// there is no runs(run_id) key to point at any more — only runs(user_id,
-// run_id).
+// cannot attach one Account's suggestion to another Account's Recommendation, because
+// there is no recommendations(recommendation_id) key to point at any more — only recommendations(user_id,
+// recommendation_id).
 //
 // Two Accounts may legitimately reuse each other's client-chosen
 // identifiers — the same offer UUID, observation event id, or decision id —
@@ -48,36 +48,36 @@
 // Journal.PluginCredentials, respectively; each owns its SQL and this package
 // exposes no connection pool at all.
 //
-// # Run IDs are opaque; time lives in its own columns
+// # Recommendation IDs are opaque; time lives in its own columns
 //
-// runs.run_id is a database-generated AUTOINCREMENT integer and carries no
+// recommendations.recommendation_id is a database-generated AUTOINCREMENT integer and carries no
 // time meaning whatsoever. The proof-of-concept schema used a Unix-second
-// run id as identity AND as event time, which silently merged two runs made
+// run id (the old name for a recommendation id) as identity AND as event time, which silently merged two recommendations made
 // in the same second and forced the recommendation scheduler to offset ids
 // per tier — producing values that were not generation timestamps at all.
 // Instead:
 //
-//   - created_at_ms is the run's event time (the invocation clock for a
-//     `flip run`, the request time for a recommendation), and is what
+//   - created_at_ms is the Recommendation's event time (the invocation clock for a
+//     CLI shortlist, the request time for a scheduler one), and is what
 //     ordering, `since` filters, and grading readiness read.
 //   - score_generated_at_ms is the separate, nullable moment the scores
 //     themselves were computed. Unknown stays NULL; it is never inferred
 //     from an id.
-//   - allocation happens inside the same transaction that writes the run's
+//   - allocation happens inside the same transaction that writes the Recommendation's
 //     suggestions, so an id is never chosen from a clock and never reused.
 //     Ids are constrained to the JSON safe-integer range, because they are
 //     serialized to JavaScript clients that cannot represent int64.
 //
 // # Tables
 //
-// The personal tables are runs (one row per scored invocation, carrying the
+// The personal tables are recommendations (one row per scored invocation, carrying the
 // git SHA, a semantics version, and the full resolved operator config as
-// JSON), suggestions (that run's shortlist), decisions (the operator's own
+// JSON), suggestions (that Recommendation's shortlist), decisions (the operator's own
 // accept/skip choices), ge_offers / ge_offer_observations (the imported
 // current GE offer state and the append-only history of what RuneLite
 // observed), flip_overrides and notified_fills (manual flip/not-flip
 // reclassifications and desktop-notification dedup), and plugin_devices.
-// Calibration queries must slice by runs.semantics, never by comparing run
+// Calibration queries must slice by recommendations.semantics, never by comparing Recommendation
 // timestamps against git history, so that suggestion rows whose column
 // *meaning* changed across a rewrite are never blended with newer ones.
 //
@@ -90,11 +90,11 @@
 //
 // decisions is the operator's own half of the record: one row per
 // accept/skip choice the RuneLite plugin's panel produced, tied to its
-// same-owner run like suggestions, plus the buy/sell/qty/net_unit numbers
+// same-owner Recommendation like suggestions, plus the buy/sell/qty/net_unit numbers
 // that were actually on screen at the moment of the choice -- not
 // re-derived from suggestions afterward, because the operator's gold/skip
 // state means a live GET /api/recommendations response can size the same
-// item differently than what `suggestions` journaled for that run (see
+// item differently than what `suggestions` journaled for that Recommendation (see
 // journalScoreRun's own doc comment in internal/tradelog/web/shortlist.go
 // for why suggestions journals the SCORE, not any one caller's SIZE).
 // offer_uuid starts NULL and is filled in later by
@@ -110,13 +110,13 @@
 //   - Foreign keys must actually be enforced on every connection this
 //     package opens. SQLite defaults PRAGMA foreign_keys to OFF, and it is a
 //     per-connection setting, not a per-database one — a suggestions (or
-//     decisions) row naming a run this database never gained, or naming a
-//     run owned by a DIFFERENT Account, must be rejected rather than
+//     decisions) row naming a Recommendation this database never gained, or naming a
+//     Recommendation owned by a DIFFERENT Account, must be rejected rather than
 //     silently accepted.
-//   - The deliberate secondary indexes are runs(user_id, created_at_ms,
-//     run_id), for chronological traversal of one Account's runs now that
-//     ids are not time and two Accounts' runs interleave in id order;
-//     decisions(user_id, run_id); ge_offers(user_id, item_id,
+//   - The deliberate secondary indexes are recommendations(user_id, created_at_ms,
+//     recommendation_id), for chronological traversal of one Account's recommendations now that
+//     ids are not time and two Accounts' recommendations interleave in id order;
+//     decisions(user_id, recommendation_id); ge_offers(user_id, item_id,
 //     completed_at_ms); ge_offer_observations(user_id, offer_uuid,
 //     observed_at_ms, offer_seq), for reconstructing one offer in
 //     client-observation order; and security_events(occurred_at_ms,
@@ -124,7 +124,7 @@
 //     partial unique indexes on ge_offer_observations, (user_id, device_id,
 //     offer_uuid, offer_seq) where device_id is not null and (user_id,
 //     offer_uuid, offer_seq) where device_id is null. There is
-//     deliberately no run-id-only index: no query looks up a run without
+//     deliberately no recommendation-id-only index: no query looks up a Recommendation without
 //     knowing whose it is.
 //   - Opening creates the current schema for an empty journal and upgrades an
 //     older one in place (see "Schema versions and upgrades" below). A journal
@@ -134,10 +134,10 @@
 // # Schema versions and upgrades
 //
 // Every merged schema change bumps SchemaVersion; a version's schema is never
-// changed in place. Opening a journal stored at an older version runs the
+// changed in place. Opening a journal stored at an older version recommendations the
 // ordered upgradeSteps (upgrade.go) from the stored version to SchemaVersion:
 // it first writes a checked VACUUM INTO backup next to the journal
-// (journal.db.v{old}-pre-v{new}-{UTC timestamp}), then runs every missing step
+// (journal.db.v{old}-pre-v{new}-{UTC timestamp}), then recommendations every missing step
 // and stamps the new user_version inside the same immediate transaction that
 // creates a fresh schema, so any failure rolls the whole upgrade back. One
 // stderr line names the journal, the versions and the backup. Backups are
@@ -173,11 +173,11 @@ const DefaultJournalPath = "data/journal.db"
 // SchemaVersion is the current journal schema. New databases are created at
 // this version and older ones are upgraded to it on open. Every merged schema
 // change bumps it and adds an upgrade step; see upgrade.go.
-const SchemaVersion = 15
+const SchemaVersion = 16
 
 // MaxSafeInteger is the largest integer a JSON number can carry without
 // losing precision in a JavaScript client (2^53 - 1). Database-generated
-// run and decision identities are constrained to it -- in the schema, so
+// Recommendation and decision identities are constrained to it -- in the schema, so
 // raw SQL is bound by it too, and again at allocation for a legible error
 // -- because they are serialized to the browser SPA and the RuneLite
 // plugin, and an id that silently changes value in transit is worse than a
@@ -250,7 +250,7 @@ CREATE TABLE IF NOT EXISTS bootstrap_state (
 //     rather than orphan it.
 //   - every relationship between two personal rows is a COMPOSITE foreign
 //     key carrying user_id at both ends. suggestions do not reference
-//     runs(run_id); they reference runs(user_id, run_id). That is what makes
+//     recommendations(recommendation_id); they reference recommendations(user_id, recommendation_id). That is what makes
 //     cross-Account attachment impossible in SQL rather than merely absent
 //     from the Go code.
 //   - CHECK constraints restate the enum, boolean, range and JSON
@@ -273,9 +273,9 @@ CREATE TABLE IF NOT EXISTS plugin_devices (
     UNIQUE (user_id, device_id)
 );
 
-CREATE TABLE IF NOT EXISTS runs (
-    run_id                INTEGER PRIMARY KEY AUTOINCREMENT
-                          CHECK (run_id > 0 AND run_id <= 9007199254740991),
+CREATE TABLE IF NOT EXISTS recommendations (
+    recommendation_id                INTEGER PRIMARY KEY AUTOINCREMENT
+                          CHECK (recommendation_id > 0 AND recommendation_id <= 9007199254740991),
     user_id               TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     created_at_ms         INTEGER NOT NULL CHECK (created_at_ms >= 0),
     score_generated_at_ms INTEGER CHECK (score_generated_at_ms IS NULL OR score_generated_at_ms >= 0),
@@ -287,18 +287,18 @@ CREATE TABLE IF NOT EXISTS runs (
     request_hash          TEXT,
     response_json         TEXT CHECK (response_json IS NULL OR json_valid(response_json)),
     preferences_version   INTEGER,
-    UNIQUE (user_id, run_id)
+    UNIQUE (user_id, recommendation_id)
 );
 
-CREATE INDEX IF NOT EXISTS runs_user_time
-    ON runs (user_id, created_at_ms, run_id);
+CREATE INDEX IF NOT EXISTS recommendations_user_time
+    ON recommendations (user_id, created_at_ms, recommendation_id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS runs_user_request
-    ON runs (user_id, request_key) WHERE request_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS recommendations_user_request
+    ON recommendations (user_id, request_key) WHERE request_key IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS suggestions (
     user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-    run_id        INTEGER NOT NULL,
+    recommendation_id        INTEGER NOT NULL,
     item_id       INTEGER NOT NULL,
     name          TEXT NOT NULL,
     buy_price     INTEGER NOT NULL CHECK (buy_price >= 0),
@@ -317,8 +317,8 @@ CREATE TABLE IF NOT EXISTS suggestions (
     sell_window_hours   REAL CHECK (sell_window_hours IS NULL OR sell_window_hours > 0),
     expected_hold_h     REAL CHECK (expected_hold_h IS NULL OR expected_hold_h >= 0),
     expected_buy_wait_h REAL CHECK (expected_buy_wait_h IS NULL OR expected_buy_wait_h >= 0),
-    PRIMARY KEY (user_id, run_id, item_id),
-    FOREIGN KEY (user_id, run_id) REFERENCES runs (user_id, run_id) ON DELETE CASCADE
+    PRIMARY KEY (user_id, recommendation_id, item_id),
+    FOREIGN KEY (user_id, recommendation_id) REFERENCES recommendations (user_id, recommendation_id) ON DELETE CASCADE
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS ge_offers (
@@ -443,7 +443,7 @@ CREATE TABLE IF NOT EXISTS decisions (
     user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     device_id     TEXT,
     decided_at_ms INTEGER NOT NULL CHECK (decided_at_ms >= 0),
-    run_id        INTEGER NOT NULL,
+    recommendation_id        INTEGER NOT NULL,
     item_id       INTEGER NOT NULL,
     action        TEXT NOT NULL CHECK (action IN ('accept', 'skip')),
     buy           INTEGER NOT NULL CHECK (buy >= 0),
@@ -452,7 +452,7 @@ CREATE TABLE IF NOT EXISTS decisions (
     net_unit      REAL NOT NULL,
     offer_uuid    TEXT,
     decision_id   TEXT NOT NULL CHECK (length(decision_id) BETWEEN 1 AND 128),
-    FOREIGN KEY (user_id, run_id) REFERENCES runs (user_id, run_id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id, recommendation_id) REFERENCES recommendations (user_id, recommendation_id) ON DELETE CASCADE,
     FOREIGN KEY (user_id, offer_uuid) REFERENCES ge_offers (user_id, uuid),
     FOREIGN KEY (user_id, device_id) REFERENCES plugin_devices (user_id, device_id)
 );
@@ -460,8 +460,8 @@ CREATE TABLE IF NOT EXISTS decisions (
 CREATE UNIQUE INDEX IF NOT EXISTS decisions_user_decision
     ON decisions (user_id, decision_id);
 
-CREATE INDEX IF NOT EXISTS decisions_user_run
-    ON decisions (user_id, run_id);
+CREATE INDEX IF NOT EXISTS decisions_user_recommendation
+    ON decisions (user_id, recommendation_id);
 
 CREATE TABLE IF NOT EXISTS flip_overrides (
     user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
@@ -611,7 +611,7 @@ CREATE INDEX IF NOT EXISTS account_actions_user_purpose_expiry
 //     is born already naming both, because it only ever comes from an
 //     approved code that has already resolved them. UNIQUE(user_id,
 //     session_id) exists so plugin_access_tokens can carry a real composite
-//     FK back to it, exactly as runs(user_id, run_id) backs suggestions --
+//     FK back to it, exactly as recommendations(user_id, recommendation_id) backs suggestions --
 //     session_id alone is already a PRIMARY KEY, but a bare `session_id`
 //     foreign key would let SQL attach one Account's token to another
 //     Account's session. revoke_reason is never set without revoked_at_ms
@@ -718,7 +718,7 @@ func (e *SchemaVersionError) Error() string {
 
 // Journal is the connection and schema owner for journal.db.
 //
-// It deliberately exposes no personal read or write of its own: runs,
+// It deliberately exposes no personal read or write of its own: recommendations,
 // suggestions, decisions, offers and their relatives are reachable only
 // through ForUser, so that "which Account is this for?" is answered once,
 // at the edge, instead of being an argument every call site could forget.

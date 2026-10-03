@@ -249,8 +249,8 @@ func TestWebPreferencesReadReachesNoMarketDataOrRecommendation(t *testing.T) {
 	db := harness.OpenJournalDB(t, w.JournalPath())
 	defer db.Close()
 	var runs int
-	if err := db.QueryRow(`SELECT count(*) FROM runs`).Scan(&runs); err != nil || runs != 0 {
-		t.Errorf("recommendation runs = %d (%v), want 0", runs, err)
+	if err := db.QueryRow(`SELECT count(*) FROM recommendations`).Scan(&runs); err != nil || runs != 0 {
+		t.Errorf("recommendations = %d (%v), want 0", runs, err)
 	}
 }
 

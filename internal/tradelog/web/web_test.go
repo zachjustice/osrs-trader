@@ -122,7 +122,7 @@ func openJournalFile(t *testing.T, journalPath string) *sql.DB {
 // the database's to choose now, so a test cannot pick one in advance.
 func seedRun(t *testing.T, s *Server) int64 {
 	t.Helper()
-	runID, err := ownerOf(t, s.journalPath).RecordRun(journal.RunRecord{
+	runID, err := ownerOf(t, s.journalPath).RecordRecommendation(journal.RecommendationRecord{
 		CreatedAtMs: 1_000_000, Source: journal.SourceRecommendation,
 		GitSHA: "sha", Semantics: 6, Config: map[string]any{},
 	}, nil)
@@ -616,7 +616,7 @@ func decisionBody(runID, itemID int64, action string, buy, sell, qty int64, netU
 // TestDecisionsWritesRowWithOnScreenNumbers pins Change 7's core promise:
 // POST /api/decisions writes one `decisions` row carrying exactly the
 // numbers the request sent (the numbers that were on screen at the moment
-// of the operator's choice), foreign-keyed to a `runs` row that must
+// of the operator's choice), foreign-keyed to a `recommendations` row that must
 // already exist.
 func TestDecisionsWritesRowWithOnScreenNumbers(t *testing.T) {
 	s := newTestServer(t, nil, nil)
@@ -638,7 +638,7 @@ func TestDecisionsWritesRowWithOnScreenNumbers(t *testing.T) {
 		t.Fatalf("expected 1 decision row, got %d: %+v", len(decisions), decisions)
 	}
 	d := decisions[0]
-	if d.RunID != runID || d.ItemID != 561 || d.Action != "accept" {
+	if d.RecommendationID != runID || d.ItemID != 561 || d.Action != "accept" {
 		t.Errorf("decision identity = %+v, want run_id=%d item_id=561 action=accept", d, runID)
 	}
 	if d.Buy != 145 || d.Sell != 149 || d.Qty != 1000 || d.NetUnit != 3.5 {
@@ -710,11 +710,11 @@ func TestDecisionsMalformedBodyRejected(t *testing.T) {
 	}
 }
 
-// TestDecisionsUnknownRunIDIsNonFatal pins the missing-runs-row hazard's
+// TestDecisionsUnknownRecommendationIDIsNonFatal pins the missing-runs-row hazard's
 // web-layer behavior: a run_id that never appears must not panic or hang
 // the handler -- it 500s (nothing was recorded) rather than silently
 // pretending success or blocking indefinitely.
-func TestDecisionsUnknownRunIDIsNonFatal(t *testing.T) {
+func TestDecisionsUnknownRecommendationIDIsNonFatal(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 	body, _ := json.Marshal(decisionBody(999999, 561, "skip", 1, 2, 1, 0.1))
 	rr := httptest.NewRecorder()
@@ -1289,10 +1289,10 @@ func TestRunPipelineTickAndRefreshLiveBudget(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	beforeRunID := s.defaultShortlist().RunID
+	beforeRecommendationID := s.defaultShortlist().RecommendationID
 	beforeItems := s.defaultShortlist().Items
 	s.mu.Unlock()
-	if beforeRunID == nil {
+	if beforeRecommendationID == nil {
 		t.Fatal("expected run_id to be populated after a tick")
 	}
 	if len(beforeItems) != 1 {
@@ -1305,11 +1305,11 @@ func TestRunPipelineTickAndRefreshLiveBudget(t *testing.T) {
 	s.refreshLiveBudget()
 
 	s.mu.Lock()
-	afterRunID := s.defaultShortlist().RunID
+	afterRecommendationID := s.defaultShortlist().RecommendationID
 	afterGold := s.defaultShortlist().RemainingGold
 	s.mu.Unlock()
-	if afterRunID == nil || *afterRunID != *beforeRunID {
-		t.Errorf("run_id changed after a budget-only refresh: %v -> %v", beforeRunID, afterRunID)
+	if afterRecommendationID == nil || *afterRecommendationID != *beforeRecommendationID {
+		t.Errorf("run_id changed after a budget-only refresh: %v -> %v", beforeRecommendationID, afterRecommendationID)
 	}
 	if afterGold == nil || *afterGold != 111 {
 		t.Errorf("remaining_gold = %v, want 111", afterGold)
@@ -1405,7 +1405,7 @@ func TestRefreshLiveBudgetCannotPublishOverANewerTick(t *testing.T) {
 // -- RunPipelineTick journals the live path (Change 5) ----------------------
 
 // newJournalingTestServer is like newTestServer but also sets GitSHA/
-// Semantics, since journalScoreRun (shortlist.go) stamps every `runs` row
+// Semantics, since journalScoreRun (shortlist.go) stamps every `recommendations` row
 // it writes with both, and newTestServer's many other callers don't care
 // about either.
 func newJournalingTestServer(t *testing.T, hooks Hooks, cfg *config.Config) *Server {
@@ -1435,10 +1435,10 @@ func openJournal(t *testing.T, journalPath string) *journal.Journal {
 }
 
 // TestRunPipelineTickJournalsScoreNotSize pins Change 5's core promise: a
-// tick journals ONE `runs` row plus one `suggestions` row per item that
+// tick journals ONE `recommendations` row plus one `suggestions` row per item that
 // cleared every evaluate() gate (the SAME set RunPipelineTick calls
 // `passed`), stamped with the run_id it just published as
-// s.defaultShortlist().RunID. A rejected item must never appear in
+// s.defaultShortlist().RecommendationID. A rejected item must never appear in
 // `suggestions`.
 //
 // Critically, the journaled qty/buy/sell come from Evaluation.Best -- the
@@ -1470,32 +1470,32 @@ func TestRunPipelineTickJournalsScoreNotSize(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	publishedRunIDPtr := s.defaultShortlist().RunID
+	publishedRecommendationIDPtr := s.defaultShortlist().RecommendationID
 	s.mu.Unlock()
-	if publishedRunIDPtr == nil {
+	if publishedRecommendationIDPtr == nil {
 		t.Fatal("expected a populated run_id after a tick")
 	}
-	publishedRunID := *publishedRunIDPtr
+	publishedRecommendationID := *publishedRecommendationIDPtr
 
 	owner := ownerOf(t, s.journalPath)
-	runs, err := owner.AllRuns()
+	runs, err := owner.AllRecommendations()
 	if err != nil {
-		t.Fatalf("AllRuns: %v", err)
+		t.Fatalf("AllRecommendations: %v", err)
 	}
-	// One `runs` row PER TIER, each with its own database-allocated id and
+	// One `recommendations` row PER TIER, each with its own database-allocated id and
 	// all of them stamped with the SAME created_at_ms: they were scored off
 	// one market snapshot (see RunPipelineTick).
 	if len(runs) != len(cfg.TradeHorizonMinutes) {
-		t.Fatalf("expected exactly %d runs rows (one per configured tier), got %d: %+v",
+		t.Fatalf("expected exactly %d recommendations rows (one per configured tier), got %d: %+v",
 			len(cfg.TradeHorizonMinutes), len(runs), runs)
 	}
-	seenRunIDs := map[int64]bool{}
+	seenRecommendationIDs := map[int64]bool{}
 	seenWindows := map[float64]bool{}
 	for _, r := range runs {
-		if seenRunIDs[r.RunID] {
-			t.Errorf("duplicate run_id %d across tiers", r.RunID)
+		if seenRecommendationIDs[r.RecommendationID] {
+			t.Errorf("duplicate run_id %d across tiers", r.RecommendationID)
 		}
-		seenRunIDs[r.RunID] = true
+		seenRecommendationIDs[r.RecommendationID] = true
 		h, _ := r.Config["horizon_hours"].(float64)
 		seenWindows[h] = true
 		if r.CreatedAtMs != runs[0].CreatedAtMs {
@@ -1503,32 +1503,32 @@ func TestRunPipelineTickJournalsScoreNotSize(t *testing.T) {
 				r.CreatedAtMs, runs[0].CreatedAtMs)
 		}
 		if r.Source != journal.SourceRecommendation {
-			t.Errorf("runs.source = %q, want %q", r.Source, journal.SourceRecommendation)
+			t.Errorf("recommendations.source = %q, want %q", r.Source, journal.SourceRecommendation)
 		}
 		if r.ScoreGeneratedAtMs == nil || *r.ScoreGeneratedAtMs != r.CreatedAtMs {
-			t.Errorf("runs.score_generated_at_ms = %v, want the tick's own snapshot time", r.ScoreGeneratedAtMs)
+			t.Errorf("recommendations.score_generated_at_ms = %v, want the tick's own snapshot time", r.ScoreGeneratedAtMs)
 		}
 	}
 	if len(seenWindows) != len(cfg.TradeHorizonMinutes) {
 		t.Errorf("each tier's runs row must record its OWN horizon_hours in config_json, got %v", seenWindows)
 	}
-	var run journal.Run
+	var run journal.Recommendation
 	for _, r := range runs {
-		if r.RunID == int64(publishedRunID) {
+		if r.RecommendationID == int64(publishedRecommendationID) {
 			run = r
 		}
 	}
-	if run.RunID != int64(publishedRunID) {
-		t.Errorf("no runs row carries the published shortlist's run_id %v; got %+v", publishedRunID, runs)
+	if run.RecommendationID != int64(publishedRecommendationID) {
+		t.Errorf("no runs row carries the published shortlist's run_id %v; got %+v", publishedRecommendationID, runs)
 	}
 	if run.GitSHA != "test-sha-123" {
-		t.Errorf("runs.git_sha = %q, want %q", run.GitSHA, "test-sha-123")
+		t.Errorf("recommendations.git_sha = %q, want %q", run.GitSHA, "test-sha-123")
 	}
 	if run.Semantics != 6 {
-		t.Errorf("runs.semantics = %d, want 6", run.Semantics)
+		t.Errorf("recommendations.semantics = %d, want 6", run.Semantics)
 	}
 	if _, ok := run.Config["available_gold"]; !ok {
-		t.Errorf("runs.config_json missing available_gold (expected the full resolved operator config): %+v", run.Config)
+		t.Errorf("recommendations.config_json missing available_gold (expected the full resolved operator config): %+v", run.Config)
 	}
 
 	sugs, err := owner.LoadSuggestions(nil, nil)
@@ -1558,7 +1558,7 @@ func TestRunPipelineTickJournalsScoreNotSize(t *testing.T) {
 // logged and swallowed.
 //
 // The handle is now owned by Server and passed in, so this test injects an
-// already-closed *Journal to make RecordRun fail deterministically without
+// already-closed *Journal to make RecordRecommendation fail deterministically without
 // disturbing the server-owned pool used by the rest of the test.
 func TestJournalScoreRunSwallowsFailure(t *testing.T) {
 	ev := makeEval(561, "Nature rune", 18000, 145, 149, 100)
@@ -1598,7 +1598,7 @@ func TestJournalScoreRunSwallowsFailure(t *testing.T) {
 // (see TestRefreshLiveBudgetCannotPublishOverANewerTick): journalScoreRun
 // is only ever called AFTER RunPipelineTick's tickGen check has confirmed
 // this tick is the one being published, so a tick a newer one overtakes
-// must never write a `runs` row for its own (by-then-discarded) evaluated
+// must never write a `recommendations` row for its own (by-then-discarded) evaluated
 // set, even though it started first.
 //
 // FLIP_NOW pins tick 1 and tick 2 to distinct, known run_ids (rather than
@@ -1660,12 +1660,12 @@ func TestRunPipelineTickSupersededDoesNotJournal(t *testing.T) {
 		t.Fatalf("published shortlist item ids = %v, want [554]: tick 2 must win publication", ids)
 	}
 
-	runs, err := ownerOf(t, s.journalPath).AllRuns()
+	runs, err := ownerOf(t, s.journalPath).AllRecommendations()
 	if err != nil {
-		t.Fatalf("AllRuns: %v", err)
+		t.Fatalf("AllRecommendations: %v", err)
 	}
 	if len(runs) != len(cfg.TradeHorizonMinutes) {
-		t.Fatalf("expected exactly %d runs rows -- one per tier for the WINNING tick only; the superseded tick 1 must not journal at all -- got %d: %+v",
+		t.Fatalf("expected exactly %d recommendations rows -- one per tier for the WINNING tick only; the superseded tick 1 must not journal at all -- got %d: %+v",
 			len(cfg.TradeHorizonMinutes), len(runs), runs)
 	}
 	// Run ids are opaque now, so the tick a row belongs to is read from its

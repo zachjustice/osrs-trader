@@ -45,12 +45,12 @@ func TestLocalPluginServesJournalOffersAndIgnoresHistoryFile(t *testing.T) {
 	proc := w.StartLocalWeb(t, fw.BaseURL(), marketFixtureNow, harness.DefaultOwnerID)
 
 	var shortlist struct {
-		RunID          *int64            `json:"run_id"`
-		GeneratedAt    *float64          `json:"generated_at"`
-		Items          []json.RawMessage `json:"items"`
-		RemainingGold  *int64            `json:"remaining_gold"`
-		RemainingSlots *int              `json:"remaining_slots"`
-		OpenOffers     *int              `json:"open_offers"`
+		RecommendationID *int64            `json:"run_id"`
+		GeneratedAt      *float64          `json:"generated_at"`
+		Items            []json.RawMessage `json:"items"`
+		RemainingGold    *int64            `json:"remaining_gold"`
+		RemainingSlots   *int              `json:"remaining_slots"`
+		OpenOffers       *int              `json:"open_offers"`
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -73,7 +73,7 @@ func TestLocalPluginServesJournalOffersAndIgnoresHistoryFile(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if shortlist.RunID == nil || shortlist.GeneratedAt == nil || len(shortlist.Items) == 0 ||
+	if shortlist.RecommendationID == nil || shortlist.GeneratedAt == nil || len(shortlist.Items) == 0 ||
 		shortlist.RemainingGold == nil || shortlist.OpenOffers == nil || *shortlist.OpenOffers != 1 ||
 		shortlist.RemainingSlots == nil || *shortlist.RemainingSlots != 7 {
 		t.Fatalf("history file or Plugin shortlist contract missing from local recommendations: %+v", shortlist)

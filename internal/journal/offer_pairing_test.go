@@ -781,7 +781,7 @@ func TestPairingIsScopedToTheAccount(t *testing.T) {
 // counted Offer, never to a duplicate of it.
 func TestPairingDecisionBackfillSkipsDuplicates(t *testing.T) {
 	f := newMergeFixture(t)
-	runID := mustRecordRun(t, f.u, mkRun(1_000))
+	runID := mustRecordRecommendation(t, f.u, mkRun(1_000))
 	if err := f.u.InsertDecision(mkDecision(runID, 561, "accept")); err != nil {
 		t.Fatal(err)
 	}

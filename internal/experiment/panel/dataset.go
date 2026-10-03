@@ -230,7 +230,7 @@ func LoadTicks(cfg *config.Config, userID auth.UserID, minSemantics int64, minCa
 		return nil, err
 	}
 
-	runs, err := u.AllRuns()
+	runs, err := u.AllRecommendations()
 	if err != nil {
 		return nil, err
 	}
@@ -239,8 +239,8 @@ func LoadTicks(cfg *config.Config, userID auth.UserID, minSemantics int64, minCa
 	sem := make(map[int64]int64, len(runs))
 	tickTS := make(map[int64]int64, len(runs))
 	for _, r := range runs {
-		sem[r.RunID] = r.Semantics
-		tickTS[r.RunID] = r.CreatedAtMs / 1000
+		sem[r.RecommendationID] = r.Semantics
+		tickTS[r.RecommendationID] = r.CreatedAtMs / 1000
 	}
 
 	sugs, err := u.LoadSuggestions(nil, nil)
@@ -256,10 +256,10 @@ func LoadTicks(cfg *config.Config, userID auth.UserID, minSemantics int64, minCa
 	// one instant is one candidate, not two.
 	byTickTS := map[int64]map[int64]struct{}{}
 	for _, s := range sugs {
-		if sem[s.RunID] < minSemantics || tickTS[s.RunID] > cutoff {
+		if sem[s.RecommendationID] < minSemantics || tickTS[s.RecommendationID] > cutoff {
 			continue
 		}
-		ts := tickTS[s.RunID]
+		ts := tickTS[s.RecommendationID]
 		ids, ok := byTickTS[ts]
 		if !ok {
 			ids = map[int64]struct{}{}

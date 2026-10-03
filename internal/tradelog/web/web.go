@@ -158,14 +158,14 @@ type Config struct {
 	// comment on the import-cycle constraint Hooks exists to avoid), and the
 	// value can't change for the life of a `flip web` process anyway, so
 	// resolving it once at construction costs nothing. RunPipelineTick
-	// stamps every `runs` row it journals with this value. Left "" by
+	// stamps every `recommendations` row it journals with this value. Left "" by
 	// callers that never journal from a tick (most tests, and any Server
 	// built with nil Hooks); NewServer falls back to "(unknown)", matching
 	// gitSHA()'s own fallback for a missing/unreadable git repo.
 	GitSHA string
 
 	// Semantics is the journal.Suggestion column-meaning version
-	// RunPipelineTick stamps on every `runs` row it journals -- the SAME
+	// RunPipelineTick stamps on every `recommendations` row it journals -- the SAME
 	// value cmd/flip's `scoringSemantics` constant defines for journaled
 	// scoring rows, threaded in here at construction so the scheduler stamps
 	// rows with the correct semantics stratum
@@ -235,7 +235,7 @@ type Server struct {
 	recommendationsUnavailable http.HandlerFunc
 	decisionsUnavailable       http.HandlerFunc
 	quoteUnavailable           http.HandlerFunc
-	// gitSHA/semantics are what RunPipelineTick stamps on every `runs` row
+	// gitSHA/semantics are what RunPipelineTick stamps on every `recommendations` row
 	// it journals -- see Config.GitSHA/Config.Semantics for where they come
 	// from and why they're resolved once at construction rather than per
 	// tick.

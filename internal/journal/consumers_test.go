@@ -43,7 +43,7 @@ import (
 // the guard below is what keeps "the SQL lives in internal/journal" true for
 // them.
 var personalTables = []string{
-	"runs", "suggestions", "decisions", "ge_offers", "ge_offer_observations", "flip_overrides", "notified_fills",
+	"recommendations", "suggestions", "decisions", "ge_offers", "ge_offer_observations", "flip_overrides", "notified_fills",
 	"plugin_devices", "browser_sessions", "account_actions",
 	"plugin_sessions", "plugin_access_tokens", "plugin_authorizations",
 	"user_preferences"}

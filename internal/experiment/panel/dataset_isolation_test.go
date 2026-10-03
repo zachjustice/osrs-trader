@@ -60,7 +60,7 @@ func TestLoadTicksIsolatesOverlappingAccounts(t *testing.T) {
 		t.Fatalf("ForUser(theirs): %v", err)
 	}
 
-	if _, err := u.RecordRun(journal.RunRecord{
+	if _, err := u.RecordRecommendation(journal.RecommendationRecord{
 		CreatedAtMs: 1_000_000, Source: journal.SourceCLI, GitSHA: "ours", Semantics: 6,
 	}, []journal.Suggestion{
 		{ItemID: 42, Name: "ours", BuyPrice: 100, SellPrice: 110, Qty: 10, HorizonHours: 4},
@@ -70,7 +70,7 @@ func TestLoadTicksIsolatesOverlappingAccounts(t *testing.T) {
 	// The other Account scores the SAME item at the SAME instant, plus an
 	// item we never touched -- a leak would either merge item 42's
 	// candidate or let item 43 leak into our tick's item set.
-	if _, err := u2.RecordRun(journal.RunRecord{
+	if _, err := u2.RecordRecommendation(journal.RecommendationRecord{
 		CreatedAtMs: 1_000_000, Source: journal.SourceCLI, GitSHA: "theirs", Semantics: 6,
 	}, []journal.Suggestion{
 		{ItemID: 42, Name: "theirs", BuyPrice: 999, SellPrice: 999, Qty: 999, HorizonHours: 4},

@@ -65,17 +65,17 @@ type fixtureSug struct {
 	ExpectedHoldH   *float64 `json:"expected_hold_h"`
 }
 
-// fixtureRunID is the opaque identity these in-memory fixture suggestions
+// fixtureRecommendationID is the opaque identity these in-memory fixture suggestions
 // carry. It is deliberately NOT derived from RunTS: run_ts is the run's
 // event time and reaches GradeSuggestion as its own explicit
 // runCreatedAtMs argument, and deriving one from the other here would
 // rebuild, in the tests that pin the separation, exactly the conflation the
 // owned schema removed.
-const fixtureRunID int64 = 7
+const fixtureRecommendationID int64 = 7
 
 func (s fixtureSug) toSuggestion() journal.Suggestion {
 	return journal.Suggestion{
-		RunID: fixtureRunID, ItemID: s.ItemID, Name: s.Name,
+		RecommendationID: fixtureRecommendationID, ItemID: s.ItemID, Name: s.Name,
 		BuyPrice: s.BuyPrice, SellPrice: s.SellPrice, Qty: s.Qty,
 		NetUnit: s.NetUnit, EProfit: s.EProfit, PBuy: s.PBuy, PSell: s.PSell,
 		Q: s.Q, HorizonHours: s.HorizonHours,
@@ -236,7 +236,7 @@ func TestCalibrationSummarize(t *testing.T) {
 			buyTS, sellTS *int64, realized, coverage float64, wait *float64) GradedSuggestion {
 			return GradedSuggestion{
 				Sug: journal.Suggestion{
-					RunID: 1, ItemID: itemID, PBuy: pBuy, PSell: pSell, EProfit: eProfit,
+					RecommendationID: 1, ItemID: itemID, PBuy: pBuy, PSell: pSell, EProfit: eProfit,
 					ExpectedHoldH: holdH, ExpectedBuyWaitH: wait,
 				},
 				RunCreatedAtMs: 1_000_000,
@@ -465,10 +465,10 @@ func TestDecisionCalibrationDedupCoverageAndConditionalTouches(t *testing.T) {
 	seedOffer(t, jPath, offer)
 	decisionID := "skip-1"
 	for _, d := range []journal.Decision{
-		{DecidedAtMs: 1000000, RunID: runID, ItemID: 42, Action: "accept", Buy: 100, Sell: 110, OfferUUID: &offer},
-		{DecidedAtMs: 1000001, RunID: runID, ItemID: 42, Action: "accept", Buy: 100, Sell: 110, OfferUUID: &offer},
-		{DecidedAtMs: 1000002, RunID: runID, ItemID: 42, Action: "skip", Buy: 100, Sell: 110, DecisionID: &decisionID},
-		{DecidedAtMs: 1000003, RunID: runID, ItemID: 42, Action: "skip", Buy: 100, Sell: 110, DecisionID: &decisionID},
+		{DecidedAtMs: 1000000, RecommendationID: runID, ItemID: 42, Action: "accept", Buy: 100, Sell: 110, OfferUUID: &offer},
+		{DecidedAtMs: 1000001, RecommendationID: runID, ItemID: 42, Action: "accept", Buy: 100, Sell: 110, OfferUUID: &offer},
+		{DecidedAtMs: 1000002, RecommendationID: runID, ItemID: 42, Action: "skip", Buy: 100, Sell: 110, DecisionID: &decisionID},
+		{DecidedAtMs: 1000003, RecommendationID: runID, ItemID: 42, Action: "skip", Buy: 100, Sell: 110, DecisionID: &decisionID},
 	} {
 		if err := u.InsertDecision(d); err != nil {
 			t.Fatal(err)
@@ -533,16 +533,16 @@ func TestDecisionCalibrationPeriodCoverageAndLinkedPopulations(t *testing.T) {
 	skipID := "one-skip"
 	decisions := []journal.Decision{
 		// This old row must be removed by the explicit period window.
-		{DecidedAtMs: 1_000_000, RunID: oldRun, ItemID: 43, Action: "skip", Buy: 100, Sell: 110},
-		{DecidedAtMs: 2_000_000, RunID: currentRun, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
+		{DecidedAtMs: 1_000_000, RecommendationID: oldRun, ItemID: 43, Action: "skip", Buy: 100, Sell: 110},
+		{DecidedAtMs: 2_000_000, RecommendationID: currentRun, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
 		// No suggestion exists for item 43, so this is an unlinked market
 		// observation. The repeated decision ID must still count once.
-		{DecidedAtMs: 2_000_001, RunID: currentRun, ItemID: 43, Action: "skip", Buy: 100, Sell: 110, DecisionID: &skipID},
-		{DecidedAtMs: 2_000_002, RunID: currentRun, ItemID: 43, Action: "skip", Buy: 100, Sell: 110, DecisionID: &skipID},
+		{DecidedAtMs: 2_000_001, RecommendationID: currentRun, ItemID: 43, Action: "skip", Buy: 100, Sell: 110, DecisionID: &skipID},
+		{DecidedAtMs: 2_000_002, RecommendationID: currentRun, ItemID: 43, Action: "skip", Buy: 100, Sell: 110, DecisionID: &skipID},
 		// This accept is unlinked and deliberately has incomplete market
 		// coverage: its first buy bucket exists, but the next expected
 		// bucket is absent.
-		{DecidedAtMs: 2_000_003, RunID: currentRun, ItemID: 44, Action: "accept", Buy: 100, Sell: 110, OfferUUID: &offer},
+		{DecidedAtMs: 2_000_003, RecommendationID: currentRun, ItemID: 44, Action: "accept", Buy: 100, Sell: 110, OfferUUID: &offer},
 	}
 	for _, d := range decisions {
 		if err := u.InsertDecision(d); err != nil {
@@ -655,7 +655,7 @@ func copyFixture(t *testing.T, src string) string {
 //     genuinely did not know it.
 //
 // To regenerate: open a fresh journal with journal.Open, insert one `users`
-// row, and RecordRun each run with those created_at_ms values, semantics
+// row, and RecordRecommendation each run with those created_at_ms values, semantics
 // (3, 6, 6) and git_sha "deadbeef"; then checkpoint (the tests copy only the
 // .db, so nothing may be left in a -wal) before committing. Regenerating
 // also means re-validating grade_all.json and calibration_summary.json
@@ -715,12 +715,12 @@ func newOwnedJournal(t *testing.T, path string) (*journal.Journal, *journal.User
 func recordRun(t *testing.T, u *journal.UserJournal, createdAtSec int64, semantics int64,
 	cfg map[string]any, rows []journal.Suggestion) int64 {
 	t.Helper()
-	id, err := u.RecordRun(journal.RunRecord{
+	id, err := u.RecordRecommendation(journal.RecommendationRecord{
 		CreatedAtMs: createdAtSec * 1000, Source: journal.SourceCLI,
 		GitSHA: "sha", Semantics: semantics, Config: cfg,
 	}, rows)
 	if err != nil {
-		t.Fatalf("RecordRun: %v", err)
+		t.Fatalf("RecordRecommendation: %v", err)
 	}
 	return id
 }
@@ -802,7 +802,7 @@ func TestCalibrationByStratumSplitsTiers(t *testing.T) {
 		buy, sell := createdAtSec+300, createdAtSec+600
 		g := GradedSuggestion{
 			Sug: journal.Suggestion{
-				RunID: runID, ItemID: itemID, BuyPrice: 100, SellPrice: 110,
+				RecommendationID: runID, ItemID: itemID, BuyPrice: 100, SellPrice: 110,
 				Qty: 10, NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9,
 				HorizonHours: horizonH,
 			},
@@ -869,8 +869,8 @@ func TestDecisionCalibrationSplitsTiers(t *testing.T) {
 	shortRun := recordRun(t, u, 1000, 7, map[string]any{"horizon_hours": 10.0 / 60, "sell_window_hours": 10.0 / 60}, nil)
 	longRun := recordRun(t, u, 2000, 7, map[string]any{"horizon_hours": 20.0 / 60, "sell_window_hours": 20.0 / 60}, nil)
 	for _, d := range []journal.Decision{
-		{DecidedAtMs: 1_000_000, RunID: shortRun, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
-		{DecidedAtMs: 2_000_000, RunID: longRun, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
+		{DecidedAtMs: 1_000_000, RecommendationID: shortRun, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
+		{DecidedAtMs: 2_000_000, RecommendationID: longRun, ItemID: 42, Action: "accept", Buy: 100, Sell: 110},
 	} {
 		if err := u.InsertDecision(d); err != nil {
 			t.Fatal(err)
@@ -939,12 +939,12 @@ func TestGradeAllIsolatesOverlappingAccounts(t *testing.T) {
 	// not globally, so this is a legitimate coincidence a leak would blend.
 	skipID := "shared-skip"
 	if err := u.InsertDecision(journal.Decision{
-		DecidedAtMs: 1_000_000, RunID: ourRun, ItemID: 42, Action: "skip", Buy: 50, Sell: 60, DecisionID: &skipID,
+		DecidedAtMs: 1_000_000, RecommendationID: ourRun, ItemID: 42, Action: "skip", Buy: 50, Sell: 60, DecisionID: &skipID,
 	}); err != nil {
 		t.Fatalf("insert our decision: %v", err)
 	}
 	if err := u2.InsertDecision(journal.Decision{
-		DecidedAtMs: 1_000_000, RunID: theirRun, ItemID: 42, Action: "skip", Buy: 50, Sell: 60, DecisionID: &skipID,
+		DecidedAtMs: 1_000_000, RecommendationID: theirRun, ItemID: 42, Action: "skip", Buy: 50, Sell: 60, DecisionID: &skipID,
 	}); err != nil {
 		t.Fatalf("insert their decision: %v", err)
 	}

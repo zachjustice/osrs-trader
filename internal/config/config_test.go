@@ -381,7 +381,7 @@ func TestLoadConfig_TaxKeysRemoved(t *testing.T) {
 
 // TestToJSONMap_EmptyBlacklistMarshalsAsEmptyArray pins that a Config with a
 // nil BlacklistIDs (Default()'s own value) still round-trips through
-// ToJSONMap and encoding/json as `[]`, never `null` -- runs.config_json is
+// ToJSONMap and encoding/json as `[]`, never `null` -- recommendations.config_json is
 // read back by internal/grade and by the tradelog web UI, both of which
 // would need to special-case a null blacklist_ids if this ever regressed.
 func TestToJSONMap_EmptyBlacklistMarshalsAsEmptyArray(t *testing.T) {

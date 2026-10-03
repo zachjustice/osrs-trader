@@ -46,7 +46,7 @@ func genGradeRows(itemID int, start, end int64, bid, ask int64, skipEvery int) [
 }
 
 type gradedRowJSON struct {
-	RunID              int64    `json:"run_id"`
+	RecommendationID   int64    `json:"run_id"`
 	CreatedAtMs        int64    `json:"created_at_ms"`
 	ScoreGeneratedAtMs *int64   `json:"score_generated_at_ms"`
 	Item               string   `json:"item"`
@@ -145,14 +145,14 @@ func TestGradeStatuses(t *testing.T) {
 	// run_id and created_at_ms, so the JSON round trip below can only pass
 	// by reading the run's own column, never one of the other two.
 	scoreGeneratedAtMs := runTS*1000 - 5000
-	w.SeedRuns(t, []harness.Run{
-		{RunID: runID, CreatedAtMs: runTS * 1000, ScoreGeneratedAtMs: &scoreGeneratedAtMs, GitSHA: "deadbeef", Semantics: 6,
+	w.SeedRecommendations(t, []harness.Recommendation{
+		{RecommendationID: runID, CreatedAtMs: runTS * 1000, ScoreGeneratedAtMs: &scoreGeneratedAtMs, GitSHA: "deadbeef", Semantics: 6,
 			ConfigJSON: map[string]any{"available_gold": 50000000}},
 	})
 	mkSug := func(itemID int, name string) harness.Suggestion {
 		sw := sellWindowH
 		return harness.Suggestion{
-			RunID: runID, ItemID: itemID, Name: name,
+			RecommendationID: runID, ItemID: itemID, Name: name,
 			BuyPrice: buyPrice, SellPrice: sellPrice, Qty: 10,
 			NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9,
 			Q: 0.1, HorizonHours: horizonH, SellWindowHours: &sw,
@@ -183,8 +183,8 @@ func TestGradeStatuses(t *testing.T) {
 		if !ok {
 			continue
 		}
-		if r.RunID != runID {
-			t.Errorf("item %d: run_id = %d, want %d", id, r.RunID, runID)
+		if r.RecommendationID != runID {
+			t.Errorf("item %d: run_id = %d, want %d", id, r.RecommendationID, runID)
 		}
 		if r.CreatedAtMs != runTS*1000 {
 			t.Errorf("item %d: created_at_ms = %d, want %d", id, r.CreatedAtMs, runTS*1000)
@@ -229,7 +229,7 @@ func TestGradeStatuses(t *testing.T) {
 		t.Errorf("item 996: expected status=no_data (coverage below the 0.5 floor), got %+v", r)
 	}
 
-	// Calibration is stratified by runs.semantics (internal/grade's
+	// Calibration is stratified by recommendations.semantics (internal/grade's
 	// CalibrationBySemantics) -- everything here is semantics=6, so there
 	// must be exactly one calibration bucket, scoring the 3 non-no_data rows
 	// (filled + buy_only + no_fill) and excluding the no_data one.
@@ -264,10 +264,10 @@ func TestGradePending(t *testing.T) {
 	horizonS := int64(4 * 3600)
 	sellWinS := int64(36 * 3600)
 	w.SeedMarket(t, genGradeRows(995, runTS, runTS+horizonS+sellWinS, 95, 115, 0))
-	w.SeedRuns(t, []harness.Run{{RunID: runID, CreatedAtMs: runTS * 1000, GitSHA: "abc", Semantics: 6, ConfigJSON: map[string]any{}}})
+	w.SeedRecommendations(t, []harness.Recommendation{{RecommendationID: runID, CreatedAtMs: runTS * 1000, GitSHA: "abc", Semantics: 6, ConfigJSON: map[string]any{}}})
 	sw := 36.0
 	w.SeedSuggestions(t, []harness.Suggestion{{
-		RunID: runID, ItemID: 995, Name: "Pending item",
+		RecommendationID: runID, ItemID: 995, Name: "Pending item",
 		BuyPrice: 100, SellPrice: 110, Qty: 10, NetUnit: 8, EProfit: 80,
 		PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &sw,
 	}})
@@ -286,9 +286,9 @@ func TestGradePending(t *testing.T) {
 }
 
 // TestGradeCalibrationStratifiedBySemantics: two runs journaled under
-// DIFFERENT `runs.semantics` values must never be blended into one
+// DIFFERENT `recommendations.semantics` values must never be blended into one
 // calibration summary (root CLAUDE.md: "Calibration queries slice by
-// runs.semantics, never... blended with newer ones"). We seed one filled
+// recommendations.semantics, never... blended with newer ones"). We seed one filled
 // suggestion under semantics=6 and one under a fake older semantics=3, and
 // assert the JSON carries two separate calibration entries, each scoring
 // exactly its own row.
@@ -305,15 +305,15 @@ func TestGradeCalibrationStratifiedBySemantics(t *testing.T) {
 	w.SeedMarket(t, genGradeRows(991, runATS, runATS+horizonS+sellWinS, 95, 115, 0))
 	w.SeedMarket(t, genGradeRows(992, runBTS, runBTS+horizonS+sellWinS, 95, 115, 0))
 
-	w.SeedRuns(t, []harness.Run{
-		{RunID: runA, CreatedAtMs: runATS * 1000, GitSHA: "a", Semantics: 6, ConfigJSON: map[string]any{}},
-		{RunID: runB, CreatedAtMs: runBTS * 1000, GitSHA: "b", Semantics: 3, ConfigJSON: map[string]any{}},
+	w.SeedRecommendations(t, []harness.Recommendation{
+		{RecommendationID: runA, CreatedAtMs: runATS * 1000, GitSHA: "a", Semantics: 6, ConfigJSON: map[string]any{}},
+		{RecommendationID: runB, CreatedAtMs: runBTS * 1000, GitSHA: "b", Semantics: 3, ConfigJSON: map[string]any{}},
 	})
 	sw := 36.0
 	w.SeedSuggestions(t, []harness.Suggestion{
-		{RunID: runA, ItemID: 991, Name: "SemSix", BuyPrice: 100, SellPrice: 110, Qty: 10,
+		{RecommendationID: runA, ItemID: 991, Name: "SemSix", BuyPrice: 100, SellPrice: 110, Qty: 10,
 			NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &sw},
-		{RunID: runB, ItemID: 992, Name: "SemThree", BuyPrice: 100, SellPrice: 110, Qty: 10,
+		{RecommendationID: runB, ItemID: 992, Name: "SemThree", BuyPrice: 100, SellPrice: 110, Qty: 10,
 			NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &sw},
 	})
 
@@ -347,10 +347,10 @@ func TestGradeCSVHeader(t *testing.T) {
 	sellWinS := int64(36 * 3600)
 	w.SeedMarket(t, genGradeRows(993, runTS, runTS+horizonS+sellWinS, 95, 115, 0))
 	scoreGeneratedAtMs := runTS*1000 - 5000
-	w.SeedRuns(t, []harness.Run{{RunID: runID, CreatedAtMs: runTS * 1000, ScoreGeneratedAtMs: &scoreGeneratedAtMs, GitSHA: "a", Semantics: 6, ConfigJSON: map[string]any{}}})
+	w.SeedRecommendations(t, []harness.Recommendation{{RecommendationID: runID, CreatedAtMs: runTS * 1000, ScoreGeneratedAtMs: &scoreGeneratedAtMs, GitSHA: "a", Semantics: 6, ConfigJSON: map[string]any{}}})
 	sw := 36.0
 	w.SeedSuggestions(t, []harness.Suggestion{{
-		RunID: runID, ItemID: 993, Name: "CSV item", BuyPrice: 100, SellPrice: 110, Qty: 10,
+		RecommendationID: runID, ItemID: 993, Name: "CSV item", BuyPrice: 100, SellPrice: 110, Qty: 10,
 		NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &sw,
 	}})
 
@@ -465,21 +465,21 @@ func TestGradeIsolatesOverlappingItemIDsAcrossAccounts(t *testing.T) {
 	// suggestion for item 977 actually got read.
 	w.SeedMarket(t, genGradeRows(itemID, runTS, runTS+horizonS+sellWinS, 95, 115, 0))
 
-	w.SeedRuns(t, []harness.Run{
-		{RunID: 601, CreatedAtMs: runTS * 1000, GitSHA: "ours", Semantics: 6, ConfigJSON: map[string]any{}},
-		{Owner: otherAccount, RunID: 602, CreatedAtMs: runTS * 1000, GitSHA: "theirs", Semantics: 6, ConfigJSON: map[string]any{}},
+	w.SeedRecommendations(t, []harness.Recommendation{
+		{RecommendationID: 601, CreatedAtMs: runTS * 1000, GitSHA: "ours", Semantics: 6, ConfigJSON: map[string]any{}},
+		{Owner: otherAccount, RecommendationID: 602, CreatedAtMs: runTS * 1000, GitSHA: "theirs", Semantics: 6, ConfigJSON: map[string]any{}},
 	})
 	sw := 36.0
 	w.SeedSuggestions(t, []harness.Suggestion{
 		{
-			RunID: 601, ItemID: itemID, Name: "Ours", BuyPrice: 100, SellPrice: 110, Qty: 10,
+			RecommendationID: 601, ItemID: itemID, Name: "Ours", BuyPrice: 100, SellPrice: 110, Qty: 10,
 			NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &sw,
 		},
 		// The other Account's row for the SAME item, at the SAME moment,
 		// with numbers deliberately different enough (qty, net_unit) that
 		// any blending would show up in realized_profit below.
 		{
-			Owner: otherAccount, RunID: 602, ItemID: itemID, Name: "Theirs", BuyPrice: 100, SellPrice: 110, Qty: 999,
+			Owner: otherAccount, RecommendationID: 602, ItemID: itemID, Name: "Theirs", BuyPrice: 100, SellPrice: 110, Qty: 999,
 			NetUnit: 800, EProfit: 8000, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &sw,
 		},
 	})
@@ -613,7 +613,7 @@ func TestGradeUpgradesV14WithConfiguredPreferences(t *testing.T) {
 
 // TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice drives the real
 // binary against a v13 journal: it must write a checked backup beside it,
-// upgrade it through v14 to v15, say so on stderr only, keep (and backfill)
+// upgrade it through v14 and v15 to v16, say so on stderr only, keep (and backfill)
 // its rows, and give every existing Account exactly one version-1 Personal
 // preferences row copied from the operator's configuration. Opening it again
 // changes nothing.
@@ -630,6 +630,10 @@ func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 			VALUES ('f0000000-0000-4000-8000-000000000002', 'second@example.com', 'second@example.com', 'Second', 'pending', 'user', 1, 1)`,
 		`INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, state, imported_at_ms, origin)
 			VALUES ('` + harness.DefaultOwnerID + `', 'adopted-1', 561, 'Nature rune', 1, 100, 20, 50, 'BUYING', 2, 'adopted')`,
+		`INSERT INTO runs (run_id, user_id, created_at_ms, source, git_sha, semantics, config_json)
+			VALUES (41, '` + harness.DefaultOwnerID + `', 1700000000000, 'cli', 'abc', 6, '{}')`,
+		`INSERT INTO suggestions (user_id, run_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit, p_buy, p_sell, q, horizon_hours)
+			VALUES ('` + harness.DefaultOwnerID + `', 41, 561, 'Nature rune', 100, 120, 50, 18.5, 925.0, 0.5, 0.5, 1.0, 4)`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("seed v13 journal: %v", err)
@@ -643,11 +647,11 @@ func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 	if res.ExitCode != 0 {
 		t.Fatalf("opening a v13 journal failed: exit=%d stdout=%s stderr=%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	backups, err := filepath.Glob(w.JournalPath() + ".v13-pre-v15-*")
+	backups, err := filepath.Glob(w.JournalPath() + ".v13-pre-v16-*")
 	if err != nil || len(backups) != 1 {
-		t.Fatalf("backups = %v (%v), want exactly one named journal.db.v13-pre-v15-<timestamp>", backups, err)
+		t.Fatalf("backups = %v (%v), want exactly one named journal.db.v13-pre-v16-<timestamp>", backups, err)
 	}
-	if !contains(res.Stderr, "from schema version 13 to 15") || !contains(res.Stderr, filepath.Base(backups[0])) {
+	if !contains(res.Stderr, "from schema version 13 to 16") || !contains(res.Stderr, filepath.Base(backups[0])) {
 		t.Errorf("stderr does not report the upgrade and its backup %s:\n%s", backups[0], res.Stderr)
 	}
 	if contains(res.Stdout, "upgraded") {
@@ -657,11 +661,15 @@ func TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice(t *testing.T) {
 	got := harness.OpenJournalDBAsIs(t, w.JournalPath())
 	var version int
 	var state string
-	if err := got.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 15 {
-		t.Errorf("user_version = %d (%v), want 15", version, err)
+	if err := got.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 16 {
+		t.Errorf("user_version = %d (%v), want 16", version, err)
 	}
 	if err := got.QueryRow(`SELECT first_state FROM ge_offers WHERE uuid = 'adopted-1'`).Scan(&state); err != nil || state != "BUYING" {
 		t.Errorf("adopted offer after upgrade: first_state = %q (%v), want BUYING", state, err)
+	}
+	var recs, sugs int
+	if err := got.QueryRow(`SELECT count(*), (SELECT count(*) FROM suggestions WHERE recommendation_id = 41) FROM recommendations WHERE recommendation_id = 41 AND source = 'cli'`).Scan(&recs, &sugs); err != nil || recs != 1 || sugs != 1 {
+		t.Errorf("run 41 after upgrade: %d recommendations, %d suggestions (%v), want 1 and 1 under recommendation_id", recs, sugs, err)
 	}
 	assertUpgradedPreferences := func(when string) {
 		t.Helper()
@@ -737,13 +745,13 @@ func TestGradeJournalTooOldFails(t *testing.T) {
 // TestJournalForeignKeyRejectsOrphanSuggestion: internal/journal sets
 // `PRAGMA foreign_keys = ON` on every connect specifically because SQLite
 // defaults this OFF -- without it, a `suggestions` row referencing a
-// nonexistent `runs.run_id` would insert silently, leaving an orphan with no
+// nonexistent `recommendations.recommendation_id` would insert silently, leaving an orphan with no
 // parent run (no config, no git sha, no semantics to grade it under). This
 // inserts directly against a connection carrying internal/journal's exact
 // schema + pragma (harness.OpenJournalDB, which executes internal/journal's
-// golden schema file) with a run_id that has no matching `runs`
+// golden schema file) with a recommendation_id that has no matching `recommendations`
 // row, and confirms SQLite actually rejects it. Under the owned schema the
-// reference is COMPOSITE -- (user_id, run_id) -> runs(user_id, run_id) --
+// reference is COMPOSITE -- (user_id, recommendation_id) -> recommendations(user_id, recommendation_id) --
 // so this also covers the case that matters most in a shared journal: a row
 // whose owner exists but whose run belongs to somebody else.
 func TestJournalForeignKeyRejectsOrphanSuggestion(t *testing.T) {
@@ -756,7 +764,7 @@ func TestJournalForeignKeyRejectsOrphanSuggestion(t *testing.T) {
 	}})
 
 	var runCount int
-	if err := db.QueryRow("SELECT COUNT(*) FROM runs").Scan(&runCount); err != nil {
+	if err := db.QueryRow("SELECT COUNT(*) FROM recommendations").Scan(&runCount); err != nil {
 		t.Fatalf("count runs: %v", err)
 	}
 	if runCount != 0 {
@@ -765,13 +773,13 @@ func TestJournalForeignKeyRejectsOrphanSuggestion(t *testing.T) {
 
 	_, err := db.Exec(
 		`INSERT INTO suggestions
-		 (user_id, run_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit,
+		 (user_id, recommendation_id, item_id, name, buy_price, sell_price, qty, net_unit, e_profit,
 		  p_buy, p_sell, q, horizon_hours)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		harness.DefaultOwnerID, 999999, 1, "Orphan", 10, 20, 5, 8.0, 40.0, 0.9, 0.9, 0.1, 4.0,
 	)
 	if err == nil {
-		t.Fatal("expected an orphan suggestions row (run_id with no matching runs row) to be rejected by " +
+		t.Fatal("expected an orphan suggestions row (recommendation_id with no matching recommendations row) to be rejected by " +
 			"PRAGMA foreign_keys=ON, but the insert succeeded")
 	}
 	if !contains(err.Error(), "FOREIGN KEY") {
@@ -815,10 +823,10 @@ func TestGradeBuyWaitCalibration(t *testing.T) {
 		}
 	}
 	w.SeedMarket(t, rows)
-	w.SeedRuns(t, []harness.Run{{RunID: 41, CreatedAtMs: runTS * 1000, GitSHA: "a", Semantics: 8, ConfigJSON: map[string]any{}}})
+	w.SeedRecommendations(t, []harness.Recommendation{{RecommendationID: 41, CreatedAtMs: runTS * 1000, GitSHA: "a", Semantics: 8, ConfigJSON: map[string]any{}}})
 	sw, wait := 36.0, 0.1
 	w.SeedSuggestions(t, []harness.Suggestion{{
-		RunID: 41, ItemID: 994, Name: "Wait item", BuyPrice: 100, SellPrice: 110, Qty: 10,
+		RecommendationID: 41, ItemID: 994, Name: "Wait item", BuyPrice: 100, SellPrice: 110, Qty: 10,
 		NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4,
 		SellWindowHours: &sw, ExpectedBuyWaitH: &wait,
 	}})
@@ -866,7 +874,7 @@ func TestGradeBuyWaitCalibration(t *testing.T) {
 }
 
 // TestGradeCalibrationStratifiedByTier: two suggestions journaled under the
-// SAME runs.semantics but different trade-horizon tiers must never be
+// SAME recommendations.semantics but different trade-horizon tiers must never be
 // blended into one calibration summary. A tier is a round-trip deadline
 // covering both legs, split 50/50, so the tier is a row's stored
 // horizon_hours * 120 -- the live web scheduler journals one run per
@@ -891,12 +899,12 @@ func TestGradeCalibrationStratifiedByTier(t *testing.T) {
 	longSpan := int64(40 * 3600)
 	w.SeedMarket(t, genGradeRows(982, runTS, runTS+longSpan, 95, 115, 0))
 
-	w.SeedRuns(t, []harness.Run{{RunID: 51, CreatedAtMs: runTS * 1000, GitSHA: "a", Semantics: 6, ConfigJSON: map[string]any{}}})
+	w.SeedRecommendations(t, []harness.Recommendation{{RecommendationID: 51, CreatedAtMs: runTS * 1000, GitSHA: "a", Semantics: 6, ConfigJSON: map[string]any{}}})
 	shortSell, longSell := 0.25, 36.0
 	w.SeedSuggestions(t, []harness.Suggestion{
-		{RunID: 51, ItemID: 981, Name: "Tier30", BuyPrice: 100, SellPrice: 110, Qty: 10,
+		{RecommendationID: 51, ItemID: 981, Name: "Tier30", BuyPrice: 100, SellPrice: 110, Qty: 10,
 			NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 0.25, SellWindowHours: &shortSell},
-		{RunID: 51, ItemID: 982, Name: "Tier480", BuyPrice: 100, SellPrice: 110, Qty: 10,
+		{RecommendationID: 51, ItemID: 982, Name: "Tier480", BuyPrice: 100, SellPrice: 110, Qty: 10,
 			NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9, Q: 0.1, HorizonHours: 4, SellWindowHours: &longSell},
 	})
 

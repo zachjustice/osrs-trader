@@ -181,7 +181,7 @@ func Default() Config {
 }
 
 // ToJSONMap is the FULL resolved operator config (including infra plumbing
-// fields), in the shape `runs.config_json` stores. The web scheduler uses
+// fields), in the shape `recommendations.config_json` stores. The web scheduler uses
 // it for new rows; historical CLI rows used the same shape.
 func ToJSONMap(cfg *Config) map[string]any {
 	blacklist := make([]int64, len(cfg.BlacklistIDs))

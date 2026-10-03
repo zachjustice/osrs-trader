@@ -37,7 +37,7 @@ import (
 // reason, and this handler mirrors that on the server side: it takes no
 // slow lock (mu guards the live shortlist/tick state, not this table) and a
 // failed write here -- a malformed body, or run_id never showing up in
-// `runs` within InsertDecision's bounded wait -- only ever costs the
+// `recommendations` within InsertDecision's bounded wait -- only ever costs the
 // improvement loop one data point, never the operator's own advice.
 // @Summary      Record an operator accept/skip decision against a run's suggestion
 // @Description  decided_at is stamped server-side at request receipt; offer_uuid is never set here.
@@ -106,15 +106,15 @@ func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	d := journal.Decision{
-		DecidedAtMs: int64(clock.Now() * 1000),
-		RunID:       runID,
-		ItemID:      itemID,
-		Action:      action,
-		Buy:         buy,
-		Sell:        sell,
-		Qty:         qty,
-		NetUnit:     netUnit,
-		DecisionID:  decisionID,
+		DecidedAtMs:      int64(clock.Now() * 1000),
+		RecommendationID: runID,
+		ItemID:           itemID,
+		Action:           action,
+		Buy:              buy,
+		Sell:             sell,
+		Qty:              qty,
+		NetUnit:          netUnit,
+		DecisionID:       decisionID,
 	}
 	j, err := s.journalHandle()
 	if err != nil {
@@ -123,9 +123,9 @@ func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 	}
 	recorded, err := j.InsertDecisionRecorded(d)
 	if err != nil {
-		if errors.Is(err, journal.ErrRunNotFound) {
+		if errors.Is(err, journal.ErrRecommendationNotFound) {
 			// See InsertDecision's doc comment: this run_id never gained a
-			// `runs` row within the bounded wait, which only happens when
+			// `recommendations` row within the bounded wait, which only happens when
 			// journalScoreRun's own write for that tick already failed (and
 			// was itself logged and swallowed there). Nothing to correlate
 			// this decision with either way -- log it distinctly and move
