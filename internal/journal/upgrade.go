@@ -167,10 +167,7 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 	version, err := spec.checkBackup(path, stored)
 	if err != nil {
 		// The bad copy is evidence, but a second identical one is not.
-		if same := identicalEarlierBackup(journalPath, stored, spec.version, path); same != "" {
-			_ = os.Remove(path)
-			path = same
-		}
+		path = dedupeBackup(journalPath, stored, spec.version, path)
 		return path, fmt.Errorf("journal: backup %s of %s failed its check, journal not upgraded: %w", path, journalPath, err)
 	}
 	if version != stored {
@@ -178,33 +175,32 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 		// carries (other processes may have gone on to later versions since).
 		// A copy that disagrees with the journal is damaged, and is evidence:
 		// keep it and refuse, rather than discard it as a race.
-		keepEvidence := func() string {
-			// Evidence, but a second identical copy of it is not.
-			if same := identicalEarlierBackup(journalPath, stored, spec.version, path); same != "" {
-				_ = os.Remove(path)
-				return same
-			}
-			return path
-		}
 		current, err := readUserVersion(journalPath)
 		if err != nil {
-			path = keepEvidence()
+			path = dedupeBackup(journalPath, stored, spec.version, path)
 			return path, fmt.Errorf("journal: backup %s of %s reports schema version %d and the journal's own version could not be read, journal not upgraded: %w",
 				path, journalPath, version, err)
 		}
 		if version <= stored || version > current {
-			path = keepEvidence()
+			path = dedupeBackup(journalPath, stored, spec.version, path)
 			return path, fmt.Errorf("journal: backup %s of %s reports schema version %d but the journal was at %d and is now at %d, journal not upgraded",
 				path, journalPath, version, stored, current)
 		}
 		_ = os.Remove(path)
 		return "", nil
 	}
-	if same := identicalEarlierBackup(journalPath, stored, spec.version, path); same != "" {
+	return dedupeBackup(journalPath, stored, spec.version, path), nil
+}
+
+// dedupeBackup returns the path to keep for the fresh copy at path: an earlier
+// identical backup of the same upgrade when there is one (the fresh copy is then
+// removed), otherwise path itself. This is the one place the rule lives.
+func dedupeBackup(journalPath string, stored, target int, path string) string {
+	if same := identicalEarlierBackup(journalPath, stored, target, path); same != "" {
 		_ = os.Remove(path)
-		return same, nil
+		return same
 	}
-	return path, nil
+	return path
 }
 
 // identicalEarlierBackup returns another backup of the same upgrade whose bytes
