@@ -67,11 +67,12 @@ func (b *openBackoff) record(err error, now time.Time) {
 		b.plainAt = now
 		cooldown = cooldownFor(b.plainFailures, plainMaxCooldown)
 	}
-	// Never shorten a deadline already set: a costly failure's cooldown must
-	// survive whatever is recorded next, in whatever order calls arrive.
-	b.err = err
-	if until := now.Add(cooldown); until.After(b.until) {
-		b.until = until
+	// Never shorten a deadline already set, and keep the failure that goes with
+	// it: a costly failure's cooldown must survive whatever is recorded next,
+	// in whatever order calls arrive, and what the caller is told while it lasts
+	// should be the failure that caused it.
+	if until := now.Add(cooldown); !until.Before(b.until) {
+		b.err, b.until = err, until
 	}
 }
 

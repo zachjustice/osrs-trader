@@ -2,8 +2,17 @@
 
 package journal
 
-// lockUpgrade is a no-op where there is no flock: openers of one older journal
-// are then ordered only by SQLite's own write lock, which still lets exactly one
-// of them run the steps (the others find the journal upgraded) but can leave an
-// extra, redundant backup when they race.
-func lockUpgrade(string) (func(), error) { return func() {}, nil }
+import (
+	"errors"
+	"fmt"
+)
+
+// lockUpgrade refuses where there is no flock: the backup-then-upgrade of an
+// older journal must be taken by one opener at a time, and without a file lock
+// this package cannot promise that across processes. Refusing is the safe
+// default -- it is what every older journal got before upgrades existed -- so an
+// operator upgrades on Linux or macOS.
+func lockUpgrade(journalPath string) (func(), error) {
+	return nil, fmt.Errorf("journal: upgrading %s needs file locking, which this platform does not provide: %w",
+		journalPath, errors.ErrUnsupported)
+}

@@ -887,6 +887,7 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 // connection with foreign keys off can ever reach the pool callers use.
 func upgradeJournal(journalPath string, stored int, spec schemaSpec) (upgradeOutcome, error) {
 	var outcome upgradeOutcome
+	backedUp := false
 	if stored != 0 {
 		unlock, err := lockUpgrade(journalPath)
 		if err != nil {
@@ -905,17 +906,23 @@ func upgradeJournal(journalPath string, stored int, spec schemaSpec) (upgradeOut
 		if err != nil {
 			return outcome, outcome.wrap(journalPath, err)
 		}
+		backedUp = true
 	}
 
 	initDB, err := sql.Open("sqlite", sqliteDSN(journalPath, walPragma, busyPragma))
 	if err != nil {
 		return outcome, outcome.wrap(journalPath, fmt.Errorf("journal: open %s: %w", journalPath, err))
 	}
-	from, err := (&Journal{JournalPath: journalPath, db: initDB}).initializeWaitingOutContention(spec)
+	from, err := (&Journal{JournalPath: journalPath, db: initDB}).initializeWaitingOutContention(spec, backedUp)
 	// Closing the last connection of a WAL database runs a checkpoint. An error
 	// from it is safe to drop: what the upgrade committed is durable in the WAL,
 	// and the pool opened next reads it from there.
 	_ = initDB.Close()
+	if errors.Is(err, errNeedsBackup) {
+		// Inspected as empty, but another process has since created the schema at
+		// an older version: start over as an opener of an older journal.
+		return upgradeJournal(journalPath, 1, spec)
+	}
 	if err != nil {
 		return outcome, outcome.wrap(journalPath, err)
 	}
@@ -986,14 +993,18 @@ const (
 	openBusyRetryDelay = 25 * time.Millisecond
 )
 
-func (j *Journal) initializeWaitingOutContention(spec schemaSpec) (int, error) {
+func (j *Journal) initializeWaitingOutContention(spec schemaSpec, backedUp bool) (int, error) {
 	upgradedFrom := 0
 	err := waitOutContention(func() (err error) {
-		upgradedFrom, err = j.initialize(spec)
+		upgradedFrom, err = j.initialize(spec, backedUp)
 		return err
 	})
 	return upgradedFrom, err
 }
+
+// errNeedsBackup reports that initialize found an older journal it had not been
+// told to back up first.
+var errNeedsBackup = errors.New("journal: an older journal appeared while it was being opened")
 
 // waitOutContention runs fn, retrying it while it fails with SQLITE_BUSY or
 // SQLITE_LOCKED, for at most openBusyTimeout.
@@ -1028,7 +1039,12 @@ func busyError(err error) bool {
 
 // initialize creates a fresh schema or upgrades an older one, and reports the
 // version it upgraded from (0 when it upgraded nothing).
-func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
+//
+// With backedUp false it refuses -- errNeedsBackup -- to upgrade a journal that
+// turns out to be older than the opener expected when it decided no backup was
+// needed (it inspected an empty file, and another process has since created the
+// schema at an older version).
+func (j *Journal) initialize(spec schemaSpec, backedUp bool) (upgradedFrom int, err error) {
 	ctx := context.Background()
 	conn, err := j.db.Conn(ctx)
 	if err != nil {
@@ -1087,6 +1103,9 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 	case stored > spec.version:
 		return 0, &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
 	case stored < spec.version:
+		if !backedUp {
+			return 0, errNeedsBackup
+		}
 		steps, ok := spec.stepsFrom(stored)
 		if !ok {
 			return 0, &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}

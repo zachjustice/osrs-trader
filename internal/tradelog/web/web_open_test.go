@@ -183,6 +183,18 @@ func TestBackoffStreakRules(t *testing.T) {
 		}
 	})
 
+	t.Run("the error reported matches the deadline kept", func(t *testing.T) {
+		var b openBackoff
+		for range 7 {
+			b.record(upgradeFailure(), now)
+		}
+		want := b.err
+		b.record(plain, now) // out of order: inside the long cooldown
+		if b.err != want {
+			t.Fatalf("a plain failure replaced the failure that set the longer deadline: %v", b.err)
+		}
+	})
+
 	t.Run("blocked and clear", func(t *testing.T) {
 		var b openBackoff
 		b.record(plain, now)

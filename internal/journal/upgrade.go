@@ -117,6 +117,12 @@ func (s schemaSpec) stepsFrom(stored int) ([]upgradeStep, bool) {
 // upgradeLockSuffix names the sibling file lockUpgrade locks.
 const upgradeLockSuffix = ".upgrade-lock"
 
+// upgradeLockWait is how long an opener waits for another's backup and upgrade
+// before giving up. It is generous because the honest outcome of waiting is that
+// the opener finds the journal upgraded and proceeds, but bounded because a
+// caller may be holding a lock of its own while it waits.
+var upgradeLockWait = 30 * time.Second
+
 // upgradeOutcome is what upgrading did, kept even when it failed so
 // the caller can say where the backup is.
 type upgradeOutcome struct {
@@ -175,15 +181,20 @@ func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, c
 		_ = os.Remove(path)
 		return "", false, fmt.Errorf("journal: back up %s: %w", journalPath, err)
 	}
-	_, err = db.Exec("VACUUM INTO ?", path)
+	// A lock held for a moment (a checkpoint, a writer) is waited out; the
+	// claimed file stays empty until a VACUUM INTO succeeds.
+	err = waitOutContention(func() error {
+		_, err := db.Exec("VACUUM INTO ?", path)
+		return err
+	})
 	_ = db.Close() // a failed close of the reading connection says nothing about the copy
 	if err != nil {
 		// Whatever was written is not a backup; do not leave a partial file
 		// that looks like one. The attempt read the journal, though, so
 		// repeating it repeats that cost.
 		_ = os.Remove(path)
-		// A lock hit before anything was read cost nothing and is worth the
-		// cheap in-Open retry; any other failure read the journal.
+		// A lock that outlasted the wait before anything was read cost
+		// nothing; any other failure read the journal.
 		return "", !busyError(err), fmt.Errorf("journal: back up %s to %s: %w", journalPath, path, err)
 	}
 

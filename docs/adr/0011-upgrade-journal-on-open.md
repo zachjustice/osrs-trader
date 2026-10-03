@@ -42,14 +42,17 @@ that holds for one operator and one journal.
   backup; stdout is unchanged. Because openers of one old journal take turns,
   exactly one backs it up and the rest find it upgraded -- nothing has to reason
   about two openers touching the same backup files. A waiter polls for the lock
-  for a few seconds and then fails with "another process is upgrading", so a
-  caller holding a lock of its own meanwhile (`flip web`'s journal lock) is held
-  for seconds, never for the length of someone else's backup. A write by another
-  process between the copy and the upgrade transaction may be missing from the
-  backup; that is accepted, because the backup is a safety net, not an exact
-  snapshot. Where there is no `flock` the lock is a no-op: SQLite's own write lock
-  still lets exactly one opener run the steps, at the price of an occasional
-  redundant backup when they race.
+  for up to 30 seconds -- long enough that the usual outcome is finding the
+  journal upgraded and carrying on -- and then fails with "another process is
+  upgrading", so a caller holding a lock of its own meanwhile (`flip web`'s
+  journal lock) is held for a bounded time. A write by another process between
+  the copy and the upgrade transaction may be missing from the backup; that is
+  accepted, because the backup is a safety net, not an exact snapshot. Where
+  there is no `flock` the upgrade of an older journal is refused, as every older
+  journal was before upgrades existed: the one-opener-at-a-time guarantee cannot
+  be given there. An opener that inspected an empty file and so took no backup
+  starts over, with the lock and a backup, if another process creates the schema
+  at an older version before it gets to initialize.
 - **The upgrade runs on its own connection pool with foreign keys off**, and
   `PRAGMA foreign_key_check` must show no violations the steps added before it
   commits. That is SQLite's documented table-rebuild procedure: with keys on,

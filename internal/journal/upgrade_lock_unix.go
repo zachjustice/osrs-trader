@@ -18,9 +18,9 @@ import (
 // first time an older journal is opened and left in place afterwards (an empty
 // file; deleting it would race another opener's lock). The kernel releases it
 // when the holder exits, however it exits, so there is no stale lock to detect.
-// A waiter polls for at most openBusyTimeout and then fails, so a caller that
-// holds a lock of its own meanwhile (flip web's journal lock, say) is held for
-// seconds, never for the length of someone else's backup.
+// A waiter polls for at most upgradeLockWait and then fails, so a caller that
+// holds a lock of its own meanwhile (flip web's journal lock, say) is held for a
+// bounded time, never indefinitely behind someone else's backup.
 //
 // The lock is advisory: it orders openers of THIS package, which is what has to
 // be ordered for one of them to take the backup and the rest to find the journal
@@ -32,7 +32,7 @@ func lockUpgrade(journalPath string) (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("journal: open the upgrade lock for %s: %w", journalPath, err)
 	}
-	deadline := time.Now().Add(openBusyTimeout)
+	deadline := time.Now().Add(upgradeLockWait)
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {

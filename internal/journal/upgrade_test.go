@@ -1159,6 +1159,9 @@ func TestUpgradeLockSerializesOpenersAndFailsFast(t *testing.T) {
 		t.Skipf("no advisory file locks on this platform: %v", err)
 	}
 	notice := captureNotice(t)
+	prev := upgradeLockWait
+	upgradeLockWait = 300 * time.Millisecond
+	t.Cleanup(func() { upgradeLockWait = prev })
 	path := currentJournalWithRow(t)
 	unlock, err := lockUpgrade(path)
 	if err != nil {
@@ -1171,8 +1174,8 @@ func TestUpgradeLockSerializesOpenersAndFailsFast(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "another process is upgrading") {
 		t.Fatalf("Open with the lock held = %v, want an 'another process is upgrading' error", err)
 	}
-	if took := time.Since(start); took > 15*time.Second {
-		t.Errorf("a contended Open took %v; it must fail in seconds", took)
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("a contended Open took %v; it must give up after the lock wait", took)
 	}
 	var up *UpgradeError
 	if errors.As(err, &up) {
@@ -1220,5 +1223,26 @@ func TestUpgradeLockFileOnlyForOlderJournals(t *testing.T) {
 	j.Close()
 	if info, err := os.Stat(old + upgradeLockSuffix); err == nil && info.Mode().Perm() != journalFileMode {
 		t.Errorf("upgrade lock file mode = %v, want %v", info.Mode().Perm(), journalFileMode)
+	}
+}
+
+// An opener that inspected an empty file and so decided no backup was needed must
+// not go on to upgrade a journal another process has since created at an older
+// version: that upgrade has no backup. initialize refuses it.
+func TestInitializeRefusesAnOlderJournalItWasNotToldToBackUp(t *testing.T) {
+	path := currentJournalWithRow(t)
+	before := readFile(t, path)
+	db, err := sql.Open("sqlite", sqliteDSN(path, walPragma, busyPragma))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	spec := specAhead(addNickname)
+	if _, err := (&Journal{JournalPath: path, db: db}).initializeWaitingOutContention(spec, false); !errors.Is(err, errNeedsBackup) {
+		t.Fatalf("initialize without a backup = %v, want errNeedsBackup", err)
+	}
+	db.Close()
+	if !bytes.Equal(before, readFile(t, path)) {
+		t.Error("a refused initialization changed the journal")
 	}
 }
