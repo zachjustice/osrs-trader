@@ -114,7 +114,7 @@ func (s *Server) handlePreviewAuthorization(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	j, err := s.rawJournalCtx(r.Context())
+	j, err := s.rawJournal(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: open journal for authorization preview: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not load authorization request")

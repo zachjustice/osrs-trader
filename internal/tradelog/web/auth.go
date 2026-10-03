@@ -70,7 +70,7 @@ func (s *Server) authenticateBrowser(ctx context.Context) (*journal.User, error)
 	if userID == "" {
 		return nil, nil
 	}
-	j, err := s.rawJournalCtx(ctx)
+	j, err := s.rawJournal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +247,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	j, err := s.rawJournalCtx(r.Context())
+	j, err := s.rawJournal(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: open journal for login: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not process login")
@@ -445,7 +445,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	// family) atomically, and leaves the Linked device -- and every other
 	// session, Browser or Plugin -- untouched.
 	if info, ok := pluginAuthFromContext(ctx); ok {
-		j, err := s.rawJournalCtx(r.Context())
+		j, err := s.rawJournal(r.Context())
 		if err != nil {
 			s.logger.Printf("flip web: open journal for plugin logout: %v", err)
 			writeError(w, http.StatusInternalServerError, "could not log out")

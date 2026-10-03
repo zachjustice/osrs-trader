@@ -49,7 +49,7 @@ func TestFailedUpgradeOpenIsNotRetriedWithinTheCooldown(t *testing.T) {
 	s.openJournal = open
 
 	for range 5 {
-		if _, err := s.rawJournalCtx(context.Background()); err == nil {
+		if _, err := s.rawJournal(context.Background()); err == nil {
 			t.Fatal("a failing open succeeded")
 		}
 	}
@@ -57,7 +57,7 @@ func TestFailedUpgradeOpenIsNotRetriedWithinTheCooldown(t *testing.T) {
 		t.Fatalf("Open tried %d times within the cooldown, want 1", *calls)
 	}
 	letNextOpenThrough(s)
-	_, _ = s.rawJournalCtx(context.Background())
+	_, _ = s.rawJournal(context.Background())
 	if *calls != 2 {
 		t.Fatalf("Open tried %d times after the cooldown, want 2", *calls)
 	}
@@ -72,13 +72,13 @@ func TestOtherOpenFailuresAreRememberedBrieflyAndRetried(t *testing.T) {
 	s.openJournal = open
 
 	for range 5 {
-		_, _ = s.rawJournalCtx(context.Background())
+		_, _ = s.rawJournal(context.Background())
 	}
 	if *calls != 1 {
 		t.Fatalf("Open tried %d times within the base cooldown, want 1", *calls)
 	}
 	letNextOpenThrough(s)
-	_, _ = s.rawJournalCtx(context.Background())
+	_, _ = s.rawJournal(context.Background())
 	if *calls != 2 {
 		t.Fatalf("Open tried %d times after the base cooldown, want 2", *calls)
 	}
@@ -227,13 +227,13 @@ func TestConcurrentRequestsShareOneJournalOpen(t *testing.T) {
 	const requests = 6
 	results := make(chan error, requests)
 	go func() {
-		_, err := s.rawJournalCtx(context.Background())
+		_, err := s.rawJournal(context.Background())
 		results <- err
 	}()
 	<-started
 	for range requests - 1 {
 		go func() {
-			_, err := s.rawJournalCtx(context.Background())
+			_, err := s.rawJournal(context.Background())
 			results <- err
 		}()
 	}
@@ -265,7 +265,7 @@ func TestCloseDuringAnOpenDoesNotLeakItsPool(t *testing.T) {
 	}
 	result := make(chan error, 1)
 	go func() {
-		_, err := s.rawJournalCtx(context.Background())
+		_, err := s.rawJournal(context.Background())
 		result <- err
 	}()
 	<-started
@@ -296,7 +296,7 @@ func TestPanicDuringAnOpenDoesNotWedgeLaterRequests(t *testing.T) {
 	s.openJournal = func(string) (*journal.Journal, error) { panic("driver blew up") }
 
 	begin := time.Now()
-	_, err := s.rawJournalCtx(context.Background())
+	_, err := s.rawJournal(context.Background())
 	if !errors.Is(err, errOpenPanicked) || !strings.Contains(errors.Unwrap(err).Error(), "driver blew up") {
 		t.Fatalf("the request that triggered a panicked open = %v, want errOpenPanicked carrying the panic value", err)
 	}
@@ -306,7 +306,7 @@ func TestPanicDuringAnOpenDoesNotWedgeLaterRequests(t *testing.T) {
 	if !strings.Contains(logged.String(), "driver blew up") || !strings.Contains(logged.String(), "goroutine") {
 		t.Errorf("the panic and its stack were not logged:\n%s", logged.String())
 	}
-	if _, err := s.rawJournalCtx(context.Background()); !errors.Is(err, errOpenPanicked) {
+	if _, err := s.rawJournal(context.Background()); !errors.Is(err, errOpenPanicked) {
 		t.Fatalf("the request after a panicked open = %v, want the remembered errOpenPanicked", err)
 	}
 	if took := time.Since(begin); took > time.Second {
@@ -323,11 +323,11 @@ func TestGoexitDuringAnOpenDoesNotWedgeLaterRequests(t *testing.T) {
 	s.openJournal = func(string) (*journal.Journal, error) { runtime.Goexit(); return nil, nil }
 
 	begin := time.Now()
-	_, err := s.rawJournalCtx(context.Background())
+	_, err := s.rawJournal(context.Background())
 	if !errors.Is(err, errOpenAbandoned) {
 		t.Fatalf("the request that triggered an abandoned open = %v, want errOpenAbandoned", err)
 	}
-	if _, err := s.rawJournalCtx(context.Background()); !errors.Is(err, errOpenAbandoned) {
+	if _, err := s.rawJournal(context.Background()); !errors.Is(err, errOpenAbandoned) {
 		t.Fatalf("the request after an abandoned open = %v, want the remembered errOpenAbandoned", err)
 	}
 	if took := time.Since(begin); took > time.Second {
@@ -349,14 +349,14 @@ func TestWaitingRequestHonorsItsContext(t *testing.T) {
 	opener := make(chan struct{})
 	go func() {
 		defer close(opener)
-		_, _ = s.rawJournalCtx(context.Background())
+		_, _ = s.rawJournal(context.Background())
 	}()
 	<-started
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	begin := time.Now()
-	_, err := s.rawJournalCtx(ctx)
+	_, err := s.rawJournal(ctx)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a waiting request with a 100ms context = %v, want its deadline", err)
 	}
@@ -382,7 +382,7 @@ func TestCloseWaitsForAnInFlightOpen(t *testing.T) {
 	opener := make(chan struct{})
 	go func() {
 		defer close(opener)
-		_, _ = s.rawJournalCtx(context.Background())
+		_, _ = s.rawJournal(context.Background())
 	}()
 	<-started
 

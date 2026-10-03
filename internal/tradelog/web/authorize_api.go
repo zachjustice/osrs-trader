@@ -166,7 +166,7 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	j, err := s.rawJournalCtx(r.Context())
+	j, err := s.rawJournal(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: open journal for plugin authorization: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not start Plugin authorization")

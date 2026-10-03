@@ -1105,10 +1105,6 @@ func waitOutContention(fn func() error) error {
 // driver package so this code stays driver-agnostic; SQLITE_BUSY (5) and
 // SQLITE_LOCKED (6) are the primary codes every extended variant is built
 // from.
-// IsBusy reports whether err says the journal was locked by another connection
-// or process (SQLITE_BUSY or SQLITE_LOCKED): a condition that passes.
-func IsBusy(err error) bool { return busyError(err) }
-
 func busyError(err error) bool {
 	var coded interface{ Code() int }
 	if !errors.As(err, &coded) {
@@ -1120,6 +1116,10 @@ func busyError(err error) bool {
 	}
 	return false
 }
+
+// IsBusy reports whether err says the journal was locked by another connection
+// or process (SQLITE_BUSY or SQLITE_LOCKED): a condition that passes.
+func IsBusy(err error) bool { return busyError(err) }
 
 // initialize creates a fresh schema or upgrades an older one, and reports the
 // version it upgraded from (0 when it upgraded nothing).

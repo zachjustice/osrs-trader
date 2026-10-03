@@ -43,7 +43,7 @@
 // to the AUTHENTICATED CALLER (every route in offers_api.go); journalHandle
 // scopes to the server's own Config.UserID and backs only the not-yet-ported
 // handlers and the CLI-driven pipeline tick -- a production server sets no
-// Config.UserID at all, so this fails closed there; and rawJournalCtx is
+// Config.UserID at all, so this fails closed there; and rawJournal is
 // unscoped to any Account, which is what the identity/session repositories
 // issue #29 (T2) added reach for auth.go's login/logout and session_api.go's
 // session listing/revocation -- Accounts and Sessions have no single owner
@@ -191,7 +191,7 @@ type Server struct {
 	journal     *journal.Journal
 	// opening is non-nil while a request is opening the journal outside
 	// journalMu (it is closed when that open ends); closed is set by Close.
-	// See rawJournalCtx.
+	// See rawJournal.
 	opening chan struct{}
 	closed  bool
 	// openFailure remembers a failed lazy Open; see openBackoff.
@@ -272,7 +272,7 @@ type Server struct {
 
 // upgradeLockWait is how long this server's lazy journal open waits for another
 // process to finish upgrading the journal. The open runs outside the lock that
-// journal-backed requests take (see rawJournalCtx) and the other requests wait for
+// journal-backed requests take (see rawJournal) and the other requests wait for
 // it for at most openWait, so this is half of that: long enough that the usual
 // outcome is finding the journal upgraded, and short enough that when it is not,
 // the open fails -- and is recorded -- while the requests waiting on it are still
@@ -296,7 +296,7 @@ func openServerJournal(path string) (*journal.Journal, error) {
 // for a real deployment: GET /api/auth/csrf, POST /api/auth/login,
 // GET /api/me, POST /api/auth/logout, GET /api/sessions, and DELETE
 // /api/sessions/{id} all reach the unscoped identity/session tables (see
-// rawJournalCtx), so a `flip web` process actually serving login opens journal.db
+// rawJournal), so a `flip web` process actually serving login opens journal.db
 // from its first such request -- there is still no production startup-time
 // open. InsecureLocalHandler's caller deliberately starts the scheduler and
 // opens the configured Account's journal. The caller must Close the server
@@ -369,7 +369,7 @@ func (s *Server) journalHandle(ctx context.Context) (*journal.UserJournal, error
 	if scoped != nil {
 		return scoped, nil
 	}
-	j, err := s.rawJournalCtx(ctx)
+	j, err := s.rawJournal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -413,7 +413,7 @@ func (s *Server) journalForPrincipal(ctx context.Context) (*journal.UserJournal,
 	if u == nil {
 		return nil, errNoPrincipal
 	}
-	j, err := s.rawJournalCtx(ctx)
+	j, err := s.rawJournal(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -437,7 +437,7 @@ var errJournalOpening = errors.New("web: the journal is still being opened or up
 // longer, and the requests behind it give up rather than pile up indefinitely.
 const openWait = 10 * time.Second
 
-// rawJournalCtx returns the server's raw *journal.Journal, unscoped to any
+// rawJournal returns the server's raw *journal.Journal, unscoped to any
 // Account, opening it on first use. It is what issue #29's login/session/identity
 // code reaches -- Accounts and Sessions have no single owner to bind, unlike every
 // personal repository journalHandle hands out -- and journalHandle shares the same
@@ -453,7 +453,7 @@ const openWait = 10 * time.Second
 // does not pile requests up, and the open itself runs to completion either way. A
 // failed open is remembered (see openBackoff) so a request storm does not repeat
 // it.
-func (s *Server) rawJournalCtx(ctx context.Context) (*journal.Journal, error) {
+func (s *Server) rawJournal(ctx context.Context) (*journal.Journal, error) {
 	var waitUntil time.Time // set once, the first time this request has to wait
 	for {
 		s.journalMu.Lock()
@@ -590,7 +590,7 @@ var errServerClosed = errors.New("web: the server is closed")
 // Close closes the journal connection pool owned by the server. Call it only
 // after the HTTP server and background scheduler have stopped. A journal open
 // still running when Close is called is waited for, briefly; if it outlasts that
-// it closes its own pool when it finishes (see rawJournalCtx). Close is final: a
+// it closes its own pool when it finishes (see rawJournal). Close is final: a
 // closed Server opens no journal again, and its journal-backed routes answer
 // errServerClosed.
 func (s *Server) Close() error {

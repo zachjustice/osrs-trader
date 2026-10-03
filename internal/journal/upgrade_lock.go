@@ -72,8 +72,11 @@ func lockUpgrade(journalPath string, wait time.Duration) (unlock func(), held bo
 			if noSpaceSince.IsZero() {
 				noSpaceSince = time.Now()
 			}
-			if time.Since(noSpaceSince) < lockWaitNoticeAfter && time.Until(deadline) > 0 {
-				time.Sleep(min(delay, time.Until(deadline)))
+			if remaining := time.Until(deadline); remaining <= 0 {
+				f.Close()
+				return nil, false, "", fmt.Errorf("journal: no lock resources to lock %s for upgrade; try again shortly: %w", journalPath, ErrUpgradeLocked)
+			} else if time.Since(noSpaceSince) < lockWaitNoticeAfter {
+				time.Sleep(min(delay, remaining))
 				delay = min(delay*2, 250*time.Millisecond)
 				continue
 			}

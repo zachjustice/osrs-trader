@@ -147,7 +147,7 @@ func (s *Server) handleRequestVerification(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	j, err := s.rawJournalCtx(r.Context())
+	j, err := s.rawJournal(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: open journal for verification request: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not request a verification link")
@@ -265,7 +265,7 @@ func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	j, err := s.rawJournalCtx(r.Context())
+	j, err := s.rawJournal(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: open journal for email verification: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not verify the email address")

@@ -55,7 +55,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		// from scratch and will correctly see the revocation.
 		s.logger.Printf("flip web: refresh session before listing: %v", err)
 	}
-	j, err := s.rawJournalCtx(r.Context())
+	j, err := s.rawJournal(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: open journal for session list: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not list sessions")
@@ -130,7 +130,7 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	j, err := s.rawJournalCtx(r.Context())
+	j, err := s.rawJournal(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: open journal for session revocation: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not revoke session")

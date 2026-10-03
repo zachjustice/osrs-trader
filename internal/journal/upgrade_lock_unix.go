@@ -4,7 +4,6 @@ package journal
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"syscall"
 )
@@ -25,15 +24,13 @@ func tryLockFile(f *os.File) (bool, error) {
 			// table answers it for a moment. lockUpgrade tells them apart by how
 			// long it lasts.
 			return false, errNoLockSpace
-		case errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOTSUP):
+		case errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOTSUP) ||
+			errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENODEV):
 			// A filesystem without flock: the upgrade goes ahead unlocked (and says
 			// so), which is safe -- see lockUpgrade.
 			return false, errLockingUnavailable
 		default:
-			// Some other errno (FUSE and CIFS mounts answer EINVAL, ENODEV, EIO ...):
-			// the lock is only there to avoid redundant backups, so a filesystem
-			// that cannot give it does not get to refuse the open.
-			return false, fmt.Errorf("%w: %v", errLockingUnavailable, err)
+			return false, err // EIO, ENOMEM ...: a failure, not a filesystem without locks
 		}
 	}
 }

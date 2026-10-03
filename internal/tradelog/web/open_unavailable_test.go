@@ -53,8 +53,8 @@ func TestOpenedJournalMarksOnlyTransientStates(t *testing.T) {
 			s := newOpenTestServer(t)
 			tc.prepare(s)
 			handler := journalUnavailableMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = s.rawJournalCtx(r.Context())
-				if _, err := s.rawJournalCtx(r.Context()); err == nil {
+				_, _ = s.rawJournal(r.Context())
+				if _, err := s.rawJournal(r.Context()); err == nil {
 					t.Error("the journal opened")
 				}
 				writeError(w, http.StatusInternalServerError, "x")

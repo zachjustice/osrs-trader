@@ -171,7 +171,7 @@ func seedOffers(t *testing.T, s *Server, records ...journal.OfferRecord) {
 func seedOffersFor(t *testing.T, s *Server, owner auth.UserID, records ...journal.OfferRecord) {
 	t.Helper()
 	seedAccount(t, s.journalPath, owner)
-	raw, err := s.rawJournalCtx(context.Background())
+	raw, err := s.rawJournal(context.Background())
 	if err != nil {
 		t.Fatalf("open journal: %v", err)
 	}

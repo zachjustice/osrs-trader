@@ -106,7 +106,7 @@ func (s *Server) decideAuthorization(w http.ResponseWriter, r *http.Request, app
 		writeError(w, http.StatusUnprocessableEntity, authorizationDecisionMalformed)
 		return
 	}
-	j, err := s.rawJournalCtx(r.Context())
+	j, err := s.rawJournal(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not decide authorization request")
 		return

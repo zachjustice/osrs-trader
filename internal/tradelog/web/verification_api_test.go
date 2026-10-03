@@ -690,7 +690,7 @@ func TestVerifyEmailRefusesEveryUnusableTokenIdentically(t *testing.T) {
 			const email = "verify-wrong-purpose@example.com"
 			const id = auth.UserID("77000007-0000-4000-8000-000000000001")
 			seedCredential(t, s.journalPath, id, email, authTestPassword, "pending", false)
-			j, err := s.rawJournalCtx(context.Background())
+			j, err := s.rawJournal(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
