@@ -249,15 +249,17 @@ binary over the root `flip` directory. Build with `-o bin/flip` and use
   -update` (keep the previous version's golden file for the upgrade test).
   After an upgrade, stop and restart `flip collect` and `flip web` on the new
   binary. See `docs/adr/0011-upgrade-journal-on-open.md`.
-- Run identity (`runs.run_id`) is an opaque database-allocated integer; never
-  add arithmetic that treats an id as a time. Every journal timestamp is an
-  explicit Unix-millisecond column with an `_ms` suffix, and a run carries its
-  request time (`created_at_ms`) and its scoring time
+- Recommendation identity (`recommendations.recommendation_id`) is an opaque
+  database-allocated integer; never add arithmetic that treats an id as a
+  time. Every journal timestamp is an explicit Unix-millisecond column with
+  an `_ms` suffix, and a Recommendation carries its request time
+  (`created_at_ms`) and its scoring time
   (`score_generated_at_ms`, nullable) separately -- unknown stays null rather
   than being inferred from an identifier. The journal's indexes are keyed by
   Account and time for that reason, and there is deliberately no
-  run-id-only index: no query looks up a run without knowing whose it is. See
-  `docs/architecture.md` for the full timestamp model.
+  recommendation-id-only index: no query looks up a Recommendation without
+  knowing whose it is. See `docs/architecture.md` for the full timestamp
+  model.
 - Changes to CLI output or filter semantics require matching e2e coverage.
   Frozen numeric fixtures are contracts; regenerate them only from
   deliberately validated behavior. `e2e/cli_web_test.go` drives a real,

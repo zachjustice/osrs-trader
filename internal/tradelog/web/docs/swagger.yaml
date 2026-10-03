@@ -49,7 +49,7 @@ definitions:
         type: integer
       run_id:
         description: |-
-          RunID is the opaque run identity the shortlist response carried, echoed
+          RecommendationID is the opaque Recommendation identity the shortlist response carried, echoed
           back unchanged. It is a database-allocated integer with no time
           meaning; never derive a timestamp from it.
         type: integer

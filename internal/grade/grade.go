@@ -1,12 +1,13 @@
-// Package grade closes the improvement loop: it replays a journaled `flip
-// run` suggestion against the 5-minute data `flip collect` actually
+// Package grade closes the improvement loop: it replays a journaled
+// Recommendation suggestion against the 5-minute data `flip collect` actually
 // gathered, and reports whether the prediction came true.
 //
 // The replay is deliberately not a bespoke grading formula. It calls
 // estimators.SimulateFlip — the same canonical fill event evaluate() and
 // backtest use to decide whether a buy and then a sell would have touched —
 // against a series.MarketSeries built from the real rows over
-// [run start, run start + buy_window + sell_window]. Grading a suggestion through
+// [Recommendation start, Recommendation start + buy_window + sell_window].
+// Grading a suggestion through
 // the identical function that scored it in the first place is what makes
 // the comparison meaningful: any drift between "what we predicted" and
 // "what we're checking it against" would show up as false miscalibration,
@@ -15,12 +16,14 @@
 // A suggestion becomes gradeable once that whole span has elapsed — the buy
 // may fill anywhere inside the buy window, and the sell then gets a full
 // sell window measured from wherever the buy actually touched, so the
-// worst-case span to search is horizon+sell_window measured from the run's
+// worst-case span to search is horizon+sell_window measured from the
+// Recommendation's
 // created_at_ms, not from "now".
 //
-// That start is read from the RUN, never from its id. Run ids are opaque
+// That start is read from the Recommendation, never from its id.
+// Recommendation ids are opaque
 // database identities now (see internal/journal); the arithmetic that used
-// to add durations to a run_id was only ever correct because the old schema
+// to add durations to a recommendation id was only ever correct because the old schema
 // overloaded a Unix second as identity, and it silently produced nonsense
 // for the scheduler's tier-offset ids. Suggestions that haven't reached that point yet come back
 // as pending, never guessed at on a still-open window. A suggestion whose
@@ -44,7 +47,8 @@
 // trade-horizon TIER a suggestion was scored under. A 30-minute round trip
 // and an 8-hour round trip are asking the market different questions, and
 // their fill rates are different measurements — pooling them yields a
-// number that describes no tier. A scheduler tick journals one runs row per
+// number that describes no tier. A scheduler tick journals one Recommendation
+// row per
 // configured tier, so a journal that has served a running web app holds four
 // tiers interleaved in time; this is history in the operator's own database,
 // not a hypothetical. Grouping is therefore

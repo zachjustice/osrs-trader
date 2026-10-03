@@ -134,10 +134,10 @@
 // # Schema versions and upgrades
 //
 // Every merged schema change bumps SchemaVersion; a version's schema is never
-// changed in place. Opening a journal stored at an older version recommendations the
+// changed in place. Opening a journal stored at an older version runs the
 // ordered upgradeSteps (upgrade.go) from the stored version to SchemaVersion:
 // it first writes a checked VACUUM INTO backup next to the journal
-// (journal.db.v{old}-pre-v{new}-{UTC timestamp}), then recommendations every missing step
+// (journal.db.v{old}-pre-v{new}-{UTC timestamp}), then runs every missing step
 // and stamps the new user_version inside the same immediate transaction that
 // creates a fresh schema, so any failure rolls the whole upgrade back. One
 // stderr line names the journal, the versions and the backup. Backups are
