@@ -45,7 +45,9 @@ Options:
                         (default: claude). Either way the other engine picks
                         the phase up if the first reports a usage limit.
   --model MODEL         Override the per-ticket model from its body
+                        (default when the ticket names none: opus)
   --effort LEVEL        Override the per-ticket effort from its body
+                        (default when the ticket names none: medium)
   --epic N              Epic issue number (same as the positional form)
   --base-branch BRANCH  Branch tickets are cut from and PR'd into
                         (default: main)
@@ -66,7 +68,7 @@ driver does that. Pass --safe to take the prompts back.
 Unless --model/--effort are given, each ticket's own "## Model and effort"
 section selects them for the implement phase, which is the point of annotating
 them: one long-lived session cannot switch models per ticket, separate
-processes can. An unannotated ticket runs at the standard tier, not at the
+processes can. An unannotated ticket runs at opus / medium effort, not at the
 engine's own default, so the choice is always recorded somewhere. The review
 phase is pinned to gpt-6-sol at high effort, and a fix round runs at the
 deepest tier and highest effort any finding in it names.
@@ -94,6 +96,10 @@ PROMPTS_DIR="$ROOT_DIR/.github/prompts"
 TOOL="claude"
 MODEL=""
 EFFORT=""
+# What a ticket runs at when neither --model/--effort nor its own "Model and
+# effort" section says otherwise.
+DEFAULT_MODEL="opus"
+DEFAULT_EFFORT="medium"
 EPIC="36"
 BASE_BRANCH="main"
 WORKTREE_PARENT="$(dirname "$ROOT_DIR")"
@@ -1229,6 +1235,8 @@ for ((i = 1; i <= ITERATIONS; i++)); do
   TITLE="$(ticket_field "$NUM" title)"
   TICKET_MODEL="${MODEL:-$(ticket_model "$BODY")}"
   TICKET_EFFORT="${EFFORT:-$(ticket_effort "$BODY")}"
+  TICKET_MODEL="${TICKET_MODEL:-$DEFAULT_MODEL}"
+  TICKET_EFFORT="${TICKET_EFFORT:-$DEFAULT_EFFORT}"
   WT="$WORKTREE_PARENT/osrs-ticket-$NUM"
   LOG="$LOG_DIR/ticket-$NUM.log"
   # run-agent.sh's scratch space, per ticket rather than a shared /tmp, so
@@ -1238,7 +1246,7 @@ for ((i = 1; i <= ITERATIONS; i++)); do
   mkdir -p "$RUNNER_TEMP"
 
   say "  ticket:   #$NUM $TITLE"
-  say "  model:    ${TICKET_MODEL:-<engine default>} / effort ${TICKET_EFFORT:-<engine default>}"
+  say "  model:    $TICKET_MODEL / effort $TICKET_EFFORT"
   say "  worktree: $WT"
   say "  log:      $LOG"
   say "  scratch:  $RUNNER_TEMP"
