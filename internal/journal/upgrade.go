@@ -138,7 +138,11 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 		_ = os.Remove(path)
 		return "", fmt.Errorf("journal: back up %s to %s: %w", journalPath, path, err)
 	}
-	if raced, err := copiedAlreadyCurrent(path, spec.version); err == nil && raced {
+	raced, err := copiedAlreadyCurrent(path, spec.version)
+	if err != nil {
+		return "", fmt.Errorf("journal: read backup %s of %s: %w", path, journalPath, err)
+	}
+	if raced {
 		_ = os.Remove(path)
 		return "", nil
 	}
