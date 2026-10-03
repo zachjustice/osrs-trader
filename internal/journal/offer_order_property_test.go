@@ -44,10 +44,10 @@ type deliveryBatch struct {
 // the adoption is offer_pairing.go's first known limit, pinned separately by
 // TestPairingKnownLimitPosterEvidenceAfterAdoption. For the same reason no
 // ambiguous candidate set is built here; see
-// TestPairingKnownLimitLateCandidateAfterAdoption. Likewise every adoption
-// is established with a progress Observation in its own batch, at or
-// behind its Parent: a Parent with no such Observation is the other known
-// limit (issue #133).
+// TestPairingKnownLimitLateCandidateAfterAdoption. DF0 and DF1 exercise a
+// Parent-only adoption: DF0 establishes the adopted Offer at zero progress,
+// and DF1 advances that Parent to 50 without any Observation. Its pairing
+// still uses the progress first established by DF0.
 //
 // Last, B finds a law rune buy in slot 7 at 20 and uploads it as "de" only
 // once it has reached 60, with both Observations in that batch, while A

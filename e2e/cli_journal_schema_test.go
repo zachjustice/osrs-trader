@@ -1,0 +1,114 @@
+package e2e
+
+import (
+	"database/sql"
+	"reflect"
+	"testing"
+
+	"github.com/zachjustice/osrs-trader/e2e/harness"
+)
+
+// TestHarnessOwnedSchemaReplicaMatchesTheBinary keeps the hand-maintained
+// e2e schema replica honest. The binary creates one empty journal; the
+// harness creates another. Their ge_offers columns, v14 first-progress
+// CHECKs, and user_version must agree before tests use the replica to seed a
+// journal for the binary.
+func TestHarnessOwnedSchemaReplicaMatchesTheBinary(t *testing.T) {
+	binaryWorkdir := harness.NewWorkdir(t)
+	result := binaryWorkdir.RunRaw(t, "", 0, "accounts", "list")
+	if result.ExitCode != 0 {
+		t.Fatalf("flip accounts list creating journal: exit=%d stdout=%s stderr=%s", result.ExitCode, result.Stdout, result.Stderr)
+	}
+	binaryDB := harness.OpenJournalDBAsIs(t, binaryWorkdir.JournalPath())
+
+	harnessWorkdir := harness.NewWorkdir(t)
+	harnessDB := harness.OpenJournalDB(t, harnessWorkdir.JournalPath())
+	defer harnessDB.Close()
+
+	if got, want := geOfferColumns(t, harnessDB), geOfferColumns(t, binaryDB); !reflect.DeepEqual(got, want) {
+		t.Fatalf("harness ge_offers columns = %v, want binary's %v", got, want)
+	}
+	if got, want := userVersion(t, harnessDB), userVersion(t, binaryDB); got != want {
+		t.Fatalf("harness user_version = %d, want binary's %d", got, want)
+	}
+	if got, want := userVersion(t, harnessDB), harness.JournalSchemaVersion; got != want {
+		t.Fatalf("harness user_version = %d, want JournalSchemaVersion %d", got, want)
+	}
+
+	for _, db := range []*sql.DB{binaryDB, harnessDB} {
+		seedSchemaCheckUser(t, db)
+	}
+	for _, tc := range []struct {
+		name   string
+		origin string
+		state  any
+		qty    any
+		accept bool
+	}{
+		{name: "posted without first progress", origin: "posted", accept: true},
+		{name: "adopted without first progress", origin: "adopted", accept: false},
+		{name: "posted with first progress", origin: "posted", state: "BUYING", qty: 0, accept: false},
+		{name: "adopted with half first progress", origin: "adopted", state: "BUYING", accept: false},
+		{name: "adopted with first progress", origin: "adopted", state: "BUYING", qty: 0, accept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binaryAccepted := insertV14CheckedOffer(t, binaryDB, tc.origin, tc.state, tc.qty)
+			harnessAccepted := insertV14CheckedOffer(t, harnessDB, tc.origin, tc.state, tc.qty)
+			if binaryAccepted != harnessAccepted {
+				t.Fatalf("binary accepted=%t, harness accepted=%t", binaryAccepted, harnessAccepted)
+			}
+			if binaryAccepted != tc.accept {
+				t.Fatalf("accepted=%t, want %t", binaryAccepted, tc.accept)
+			}
+		})
+	}
+}
+
+func geOfferColumns(t *testing.T, db *sql.DB) []string {
+	t.Helper()
+	rows, err := db.Query(`SELECT name FROM pragma_table_info('ge_offers') ORDER BY cid`)
+	if err != nil {
+		t.Fatalf("read ge_offers columns: %v", err)
+	}
+	defer rows.Close()
+	var columns []string
+	for rows.Next() {
+		var column string
+		if err := rows.Scan(&column); err != nil {
+			t.Fatalf("scan ge_offers column: %v", err)
+		}
+		columns = append(columns, column)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate ge_offers columns: %v", err)
+	}
+	return columns
+}
+
+func userVersion(t *testing.T, db *sql.DB) int {
+	t.Helper()
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatalf("read user_version: %v", err)
+	}
+	return version
+}
+
+func seedSchemaCheckUser(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO users
+		(user_id, email, email_key, display_name, status, role, created_at_ms, updated_at_ms)
+		VALUES ('schema-check', 'schema-check@example.com', 'schema-check@example.com', 'Schema check', 'active', 'user', 0, 0)`); err != nil {
+		t.Fatalf("seed schema-check user: %v", err)
+	}
+}
+
+func insertV14CheckedOffer(t *testing.T, db *sql.DB, origin string, firstState, firstQty any) bool {
+	t.Helper()
+	_, err := db.Exec(`INSERT INTO ge_offers
+		(user_id, uuid, item_id, item_name, is_buy, price, qty_filled, qty_total, state, imported_at_ms,
+		 origin, first_state, first_qty_filled)
+		VALUES ('schema-check', ?, 561, 'Nature rune', 1, 100, 0, 100, 'BUYING', 0, ?, ?, ?)`,
+		origin+"-"+t.Name(), origin, firstState, firstQty)
+	return err == nil
+}
