@@ -821,12 +821,10 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 		var backupErr error
 		backupPath, backupErr = backupJournal(journalPath, stored, spec)
 		if backupErr != nil {
-			if backupPath != "" {
-				// The copy that failed its check stays on disk, and opening
-				// again would write another: report it as an upgrade failure.
-				backupErr = &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Err: backupErr}
-			}
-			return nil, backupErr
+			// A copy that failed its check stays on disk, and a failed copy
+			// cost a full read of the journal: opening again repeats either, so
+			// callers that retry should back off on it.
+			return nil, &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Transient: busyError(backupErr), Err: backupErr}
 		}
 		if backupPath != "" {
 			break
@@ -834,7 +832,8 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 		// The journal changed version under this opener (another process
 		// upgraded it); inspect it again and back up what is there now.
 		if attempt >= 5 {
-			return nil, fmt.Errorf("journal: %s kept changing schema version while being backed up", journalPath)
+			return nil, &UpgradeError{JournalPath: journalPath,
+				Err: fmt.Errorf("journal: %s kept changing schema version while being backed up", journalPath)}
 		}
 		if stored, err = inspectStoredVersion(journalPath, spec); err != nil {
 			return nil, err
@@ -848,7 +847,7 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	// use. A journal already at the current version needs none of it.
 	upgradedFrom := 0
 	if stored != spec.version {
-		initDB, err := sql.Open("sqlite", journalPath+"?_journal_mode=WAL&_busy_timeout=5000")
+		initDB, err := sql.Open("sqlite", sqliteDSN(journalPath, walPragma, busyPragma))
 		if err != nil {
 			return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
 		}
@@ -867,15 +866,18 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 		}
 	}
 
-	// modernc.org/sqlite accepts the bare filesystem path (optionally
-	// prefixed "file:") followed by its own query-string pragmas; it does
-	// not URL-escape the path itself, so build the DSN by simple
-	// concatenation rather than through net/url (which would mangle a path
-	// containing "/").
+	// The upgrade has committed: report it now, before anything below can
+	// fail. Only the opener that actually ran the steps reports one -- an opener
+	// that lost the race to another process finds the journal already current.
+	if upgradedFrom != 0 {
+		fmt.Fprintf(upgradeNotice, "journal: upgraded %s from schema version %d to %d (backup: %s)\n",
+			journalPath, upgradedFrom, spec.version, backupPath)
+	}
+
 	// _busy_timeout=5000 is not decoration: independent processes can write
 	// this operator record at the same time. Without a busy timeout SQLite
 	// returns SQLITE_BUSY on the first contended write instead of waiting.
-	dsn := journalPath + "?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000"
+	dsn := sqliteDSN(journalPath, fkPragma, walPragma, busyPragma)
 
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -898,12 +900,6 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 		return nil, fmt.Errorf("journal: foreign keys are not enforced on %s (%v)", journalPath, err)
 	}
 	j := &Journal{JournalPath: journalPath, db: db}
-	// Only the opener that actually ran the steps reports an upgrade: one that
-	// lost the race to another process finds the journal already current.
-	if upgradedFrom != 0 {
-		fmt.Fprintf(upgradeNotice, "journal: upgraded %s from schema version %d to %d (backup: %s)\n",
-			journalPath, upgradedFrom, spec.version, backupPath)
-	}
 	return j, nil
 }
 

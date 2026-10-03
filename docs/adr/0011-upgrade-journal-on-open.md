@@ -54,8 +54,9 @@ that holds for one operator and one journal.
   sorts first, so of any set of identical copies the first is never removed and
   openers racing each other cannot delete every one -- is removed in favour of
   it. A failing upgrade that is retried, and openers racing on an old
-  journal, therefore leave one backup per distinct journal state; only the bytes
-  decide, with no guess from timestamps. A copy whose `user_version` is not the
+  journal, therefore leave about one backup per distinct journal state (a new copy is
+  compared against the newest few earlier ones, so an older twin can be missed
+  and one more kept); only the bytes decide, with no guess from timestamps. A copy whose `user_version` is not the
   one the opener inspected (another process upgraded in between) is discarded
   and the opener starts over.
 - **Accepted costs.** Every command that opens the journal upgrades it,

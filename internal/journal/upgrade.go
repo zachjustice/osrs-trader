@@ -131,8 +131,10 @@ func (s schemaSpec) stepsFrom(stored int) ([]upgradeStep, bool) {
 // state, so a copy identical to an earlier backup of this same upgrade is
 // redundant: it is removed and the earlier one returned. That bounds what a
 // failing upgrade retried by a supervisor, a cron job or openers that raced
-// leaves on disk to one backup per distinct journal state, with no guess about
-// whether the journal changed -- only the bytes decide. Backups are otherwise
+// leaves on disk to about one backup per distinct journal state (it compares
+// against the newest few earlier copies, so an older twin can be missed and one
+// more kept), with no guess about whether the journal changed -- only the bytes
+// decide. Backups are otherwise
 // never pruned automatically.
 //
 // The copy is created 0600 before SQLite fills it: the journal holds password
@@ -172,12 +174,18 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 		return path, fmt.Errorf("journal: backup %s of %s failed its check, journal not upgraded: %w", path, journalPath, err)
 	}
 	if version != stored {
-		// A real race leaves the journal itself at the version the copy
-		// carries. A copy that disagrees with the journal is damaged, and is
-		// evidence: keep it and refuse, rather than discard it as a race.
-		if current, err := readUserVersion(journalPath); err != nil || current != version {
-			return path, fmt.Errorf("journal: backup %s of %s reports schema version %d but the journal is at %d (%v), journal not upgraded",
-				path, journalPath, version, current, err)
+		// A real race leaves the journal at, or beyond, the version the copy
+		// carries (other processes may have gone on to later versions since).
+		// A copy that disagrees with the journal is damaged, and is evidence:
+		// keep it and refuse, rather than discard it as a race.
+		current, err := readUserVersion(journalPath)
+		if err != nil {
+			return path, fmt.Errorf("journal: backup %s of %s reports schema version %d and the journal's own version could not be read, journal not upgraded: %w",
+				path, journalPath, version, err)
+		}
+		if version <= stored || version > current {
+			return path, fmt.Errorf("journal: backup %s of %s reports schema version %d but the journal was at %d and is now at %d, journal not upgraded",
+				path, journalPath, version, stored, current)
 		}
 		_ = os.Remove(path)
 		return "", nil
@@ -213,9 +221,11 @@ func identicalEarlierBackup(journalPath string, stored, target int, fresh string
 	// timestamp): comparing every one against a multi-GB copy would be
 	// O(backups x size), and the newest few are where a retry's twin is.
 	var candidates []string
+	freshName := filepath.Base(fresh)
 	for i := len(entries) - 1; i >= 0 && len(candidates) < maxDedupeComparisons; i-- {
 		candidate := filepath.Join(dir, entries[i].Name())
-		if !strings.HasPrefix(entries[i].Name(), prefix) || candidate >= fresh {
+		// Compare file names, which share a directory, never spelled paths.
+		if !strings.HasPrefix(entries[i].Name(), prefix) || entries[i].Name() >= freshName {
 			continue
 		}
 		if info, err := os.Stat(candidate); err != nil || info.Size() != freshInfo.Size() {
@@ -329,4 +339,19 @@ func readUserVersion(path string) (int, error) {
 // plainDSN opens a database file as it is, with a busy timeout and none of the
 // journal's own pragmas (no WAL switch, no foreign keys), for inspection and
 // backup connections that must not change the file.
-func plainDSN(path string) string { return path + "?_busy_timeout=5000" }
+func plainDSN(path string) string { return sqliteDSN(path, busyPragma) }
+
+// The DSN pragmas this package uses. modernc.org/sqlite applies them when a
+// physical connection opens, so they hold for every connection a pool creates.
+const (
+	busyPragma = "_busy_timeout=5000"
+	walPragma  = "_journal_mode=WAL"
+	fkPragma   = "_foreign_keys=on"
+)
+
+// sqliteDSN builds a DSN from the bare filesystem path (modernc.org/sqlite does
+// not URL-escape it, so it is concatenated rather than put through net/url,
+// which would mangle a path containing "/") and query-string pragmas.
+func sqliteDSN(path string, pragmas ...string) string {
+	return path + "?" + strings.Join(pragmas, "&")
+}

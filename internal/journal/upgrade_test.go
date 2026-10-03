@@ -1021,3 +1021,45 @@ func TestCallerPoolEnforcesForeignKeysOnEveryConnection(t *testing.T) {
 		c.Close()
 	}
 }
+
+// A journal other processes upgraded by more than one step between this
+// opener's inspection and its copy is still a race, not a damaged copy.
+func TestCopyOfAJournalUpgradedSeveralStepsMeanwhileIsDiscarded(t *testing.T) {
+	captureNotice(t)
+	spec := specAhead(addNickname)
+	path := filepath.Join(t.TempDir(), "journal.db")
+	j, err := openWith(path, spec) // at SchemaVersion+1
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+	got, err := backupJournal(path, SchemaVersion-1, spec) // inspected two versions earlier
+	if err != nil || got != "" {
+		t.Fatalf("backupJournal = %q, %v; want the copy discarded as a race", got, err)
+	}
+	if left := backupsOf(t, path); len(left) != 0 {
+		t.Errorf("a raced copy was left behind: %v", left)
+	}
+}
+
+// Dedupe must work however the journal path is spelled: names are compared, not
+// spelled paths, so a "./" prefix cannot make every earlier copy look later.
+func TestBackupDedupeWorksForAnUncleanedRelativePath(t *testing.T) {
+	captureNotice(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	j, err := Open("./journal.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Close()
+	failing := specAhead(func(context.Context, *sql.Conn) error { return errors.New("boom") })
+	for range 3 {
+		if _, err := openWith("./journal.db", failing); err == nil {
+			t.Fatal("a failing upgrade succeeded")
+		}
+	}
+	if got, _ := filepath.Glob("journal.db.v*-pre-v*"); len(got) != 1 {
+		t.Fatalf("backups after 3 failing attempts via ./journal.db = %v, want exactly one", got)
+	}
+}
