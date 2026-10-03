@@ -139,11 +139,11 @@
 // Every merged schema change bumps SchemaVersion; a version's schema is never
 // changed in place. Opening a journal stored at an older version runs the
 // ordered upgradeSteps (upgrade.go) from the stored version to SchemaVersion:
-// it first writes a checked VACUUM INTO backup next to the journal
+// inside the immediate transaction that also creates a fresh schema, it first
+// writes a checked VACUUM INTO backup next to the journal
 // (journal.db.v{old}-pre-v{new}-{UTC timestamp}), then runs every missing step
-// and stamps the new user_version inside the same immediate transaction that
-// creates a fresh schema, so any failure rolls the whole upgrade back. One
-// stderr line names the journal, the versions and the backup. Backups are
+// and stamps the new user_version, so any failure rolls the whole upgrade back.
+// One stderr line names the journal, the versions and the backup. Backups are
 // never pruned automatically.
 //
 // testdata/schema_v{N}.sql is a golden, executable dump of a fresh version-N
@@ -812,75 +812,42 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	if err != nil {
 		return nil, err
 	}
-	// An older journal is backed up, and the backup checked, before anything
-	// is allowed to change it. The backup is a safety net, not an exact
-	// snapshot: a write by another process between here and the upgrade
-	// transaction may be missing from it.
-	backupPath := ""
-	for attempt := 0; stored != 0 && stored < spec.version; attempt++ {
-		if attempt > 5 {
-			return nil, &UpgradeError{JournalPath: journalPath,
-				Err: fmt.Errorf("journal: %s kept changing while being backed up", journalPath)}
-		}
-		var backupErr error
-		backupPath, backupErr = backupJournal(journalPath, stored, spec)
-		if backupErr != nil {
-			// Only a failure that came after a full copy was written (a kept
-			// copy that failed its check, a copy that could not be checked) is
-			// an UpgradeError; one that failed before copying anything costs
-			// nothing to repeat and stays plain.
-			var completed *copyCompletedError
-			if backupPath != "" || errors.As(backupErr, &completed) {
-				backupErr = &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Err: backupErr}
-			}
-			return nil, backupErr
-		}
-		if backupPath != "" {
-			// A deduped backup belongs to an earlier opener, which can still
-			// discard it; make sure it exists at the last moment before the
-			// upgrade, and take another if it does not.
-			if _, statErr := os.Stat(backupPath); statErr != nil {
-				backupPath = ""
-				continue
-			}
-			break
-		}
-		// The journal changed version under this opener (another process
-		// upgraded it); inspect it again and back up what is there now.
-		var inspectErr error
-		if stored, inspectErr = inspectStoredVersion(journalPath, spec); inspectErr != nil {
-			return nil, inspectErr
-		}
-	}
-
 	// Schema initialization runs on its own pool, opened WITHOUT foreign_keys
 	// (and verified to have them off), so an upgrade step can rebuild a parent
 	// table without ON DELETE CASCADE firing on its DROP (see upgradeStep), and
 	// so no connection with foreign keys off can ever reach the pool callers
 	// use. A journal already at the current version needs none of it.
-	upgradedFrom := 0
+	//
+	// An older journal is backed up, and the backup checked, inside that
+	// initialization -- while it holds the write lock, before any step runs --
+	// so openers racing on an old journal are serialized and exactly one backs
+	// it up (see takeBackup). The pool's busy timeout is long for that reason: a
+	// second opener waits out the first one's backup and upgrade rather than
+	// failing.
+	var outcome upgradeOutcome
 	if stored != spec.version {
-		initDB, err := sql.Open("sqlite", sqliteDSN(journalPath, walPragma, busyPragma))
+		initDB, err := sql.Open("sqlite", sqliteDSN(journalPath, walPragma, initBusyPragma))
 		if err != nil {
 			return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
 		}
-		upgradedFrom, err = (&Journal{JournalPath: journalPath, db: initDB}).initializeWaitingOutContention(spec)
+		outcome, err = (&Journal{JournalPath: journalPath, db: initDB}).initializeWaitingOutContention(spec)
 		initDB.Close()
 		if err != nil {
-			// Opening again would write another backup of the same journal, so
-			// an open that got this far is an UpgradeError whatever failed --
-			// even a refusal, such as another process upgrading the journal past
-			// this binary since it was copied: the copy is on disk either way.
-			if backupPath != "" {
-				err = &UpgradeError{JournalPath: journalPath, BackupPath: backupPath, Err: err}
+			// Opening again would write another full copy of the journal, so
+			// an open that got as far as copying it is an UpgradeError whatever
+			// failed afterwards, naming the copy that is on disk, if any.
+			if outcome.copied {
+				err = &UpgradeError{JournalPath: journalPath, BackupPath: outcome.backup, Err: err}
 			}
 			return nil, err
 		}
 	}
+	upgradedFrom, backupPath := outcome.from, outcome.backup
 
 	// The upgrade has committed: report it now, before anything below can
 	// fail. Only the opener that actually ran the steps reports one -- an opener
-	// that lost the race to another process finds the journal already current.
+	// that waited for another process's upgrade finds the journal already
+	// current.
 	if upgradedFrom != 0 {
 		fmt.Fprintf(upgradeNotice, "journal: upgraded %s from schema version %d to %d (backup: %s)\n",
 			journalPath, upgradedFrom, spec.version, backupPath)
@@ -965,13 +932,13 @@ const (
 	openBusyRetryDelay = 25 * time.Millisecond
 )
 
-func (j *Journal) initializeWaitingOutContention(spec schemaSpec) (int, error) {
-	upgradedFrom := 0
+func (j *Journal) initializeWaitingOutContention(spec schemaSpec) (upgradeOutcome, error) {
+	var outcome upgradeOutcome
 	err := waitOutContention(func() (err error) {
-		upgradedFrom, err = j.initialize(spec)
+		outcome, err = j.initialize(spec)
 		return err
 	})
-	return upgradedFrom, err
+	return outcome, err
 }
 
 // waitOutContention runs fn, retrying it while it fails with SQLITE_BUSY or
@@ -1005,13 +972,13 @@ func busyError(err error) bool {
 	return false
 }
 
-// initialize creates a fresh schema or upgrades an older one, and reports the
-// version it upgraded from (0 when it upgraded nothing).
-func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
+// initialize creates a fresh schema or upgrades an older one. The outcome is
+// returned even on failure, so the caller can tell whether a backup was written.
+func (j *Journal) initialize(spec schemaSpec) (outcome upgradeOutcome, err error) {
 	ctx := context.Background()
 	conn, err := j.db.Conn(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("journal: schema connection: %w", err)
+		return outcome, fmt.Errorf("journal: schema connection: %w", err)
 	}
 	defer conn.Close()
 
@@ -1019,14 +986,14 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 	// driver's default. The pragma cannot change inside a transaction, so it
 	// is set and read back before BEGIN.
 	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
-		return 0, fmt.Errorf("journal: disable foreign keys for schema initialization: %w", err)
+		return outcome, fmt.Errorf("journal: disable foreign keys for schema initialization: %w", err)
 	}
 	var fkOn int
 	if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fkOn); err != nil {
-		return 0, fmt.Errorf("journal: read foreign_keys for schema initialization: %w", err)
+		return outcome, fmt.Errorf("journal: read foreign_keys for schema initialization: %w", err)
 	}
 	if fkOn != 0 {
-		return 0, fmt.Errorf("journal: could not disable foreign keys for schema initialization")
+		return outcome, fmt.Errorf("journal: could not disable foreign keys for schema initialization")
 	}
 
 	// The version read, fresh-schema creation and every upgrade step share one
@@ -1035,7 +1002,7 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 	// the first one's result and upgrades nothing; a failed initialization or
 	// step rolls back together with the version stamp.
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return 0, fmt.Errorf("journal: begin schema initialization: %w", err)
+		return outcome, fmt.Errorf("journal: begin schema initialization: %w", err)
 	}
 	committed := false
 	defer func() {
@@ -1046,44 +1013,49 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 
 	var stored int
 	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&stored); err != nil {
-		return 0, fmt.Errorf("journal: read user_version: %w", err)
+		return outcome, fmt.Errorf("journal: read user_version: %w", err)
 	}
 	switch {
 	case stored == 0:
 		empty, err := schemaIsEmpty(ctx, conn)
 		if err != nil {
-			return 0, err
+			return outcome, err
 		}
 		if !empty {
-			return 0, &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
+			return outcome, &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
 		}
 		if err := spec.create(ctx, conn); err != nil {
-			return 0, err
+			return outcome, err
 		}
 		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", spec.version)); err != nil {
-			return 0, fmt.Errorf("journal: set user_version: %w", err)
+			return outcome, fmt.Errorf("journal: set user_version: %w", err)
 		}
 	case stored > spec.version:
-		return 0, &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
+		return outcome, &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
 	case stored < spec.version:
 		steps, ok := spec.stepsFrom(stored)
 		if !ok {
-			return 0, &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
+			return outcome, &SchemaVersionError{JournalPath: j.JournalPath, StoredVersion: stored}
 		}
 		// Violations that were already in the journal are not this upgrade's
 		// to fix; only ones its steps add make it roll back.
+		backup, copied, err := takeBackup(j.JournalPath, stored, spec)
+		outcome.backup, outcome.copied = backup, copied
+		if err != nil {
+			return outcome, err
+		}
 		before, err := foreignKeyViolations(ctx, conn)
 		if err != nil {
-			return 0, err
+			return outcome, err
 		}
 		for _, step := range steps {
 			if err := step.run(ctx, conn); err != nil {
-				return 0, fmt.Errorf("journal: upgrade %s from schema version %d: %w", j.JournalPath, step.from, err)
+				return outcome, fmt.Errorf("journal: upgrade %s from schema version %d: %w", j.JournalPath, step.from, err)
 			}
 		}
 		after, err := foreignKeyViolations(ctx, conn)
 		if err != nil {
-			return 0, err
+			return outcome, err
 		}
 		added := 0
 		for v, n := range after {
@@ -1092,18 +1064,18 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 			}
 		}
 		if added > 0 {
-			return 0, fmt.Errorf("journal: upgrade %s adds %d foreign key violation(s); rolled back", j.JournalPath, added)
+			return outcome, fmt.Errorf("journal: upgrade %s adds %d foreign key violation(s); rolled back", j.JournalPath, added)
 		}
 		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", spec.version)); err != nil {
-			return 0, fmt.Errorf("journal: set user_version: %w", err)
+			return outcome, fmt.Errorf("journal: set user_version: %w", err)
 		}
-		upgradedFrom = stored
+		outcome.from = stored
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return 0, fmt.Errorf("journal: commit schema initialization: %w", err)
+		return outcome, fmt.Errorf("journal: commit schema initialization: %w", err)
 	}
 	committed = true
-	return upgradedFrom, nil
+	return outcome, nil
 }
 
 // foreignKeyViolations tallies what PRAGMA foreign_key_check reports, keyed by

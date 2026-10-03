@@ -661,29 +661,6 @@ func TestFailedUpgradeErrorNamesTheBackup(t *testing.T) {
 	}
 }
 
-// TestBackupOfAJournalUpgradedMeanwhileIsDiscardedNotAnError covers an opener
-// that inspected an old journal, then lost the race: by the time its VACUUM
-// INTO ran, another process had already upgraded it. That opener must carry
-// on (the journal is current), not fail on a "wrong version" backup.
-func TestBackupOfAJournalUpgradedMeanwhileIsDiscardedNotAnError(t *testing.T) {
-	captureNotice(t)
-	spec := specAhead(addNickname)
-	path := filepath.Join(t.TempDir(), "journal.db")
-	j, err := openWith(path, spec) // already one version ahead
-	if err != nil {
-		t.Fatal(err)
-	}
-	j.Close()
-
-	got, err := backupJournal(path, SchemaVersion, spec)
-	if err != nil || got != "" {
-		t.Fatalf("backupJournal = %q, %v; want no backup and no error", got, err)
-	}
-	if left := backupsOf(t, path); len(left) != 0 {
-		t.Errorf("a backup of the upgraded journal was left behind: %v", left)
-	}
-}
-
 // A step may rebuild a parent table the documented way (create new, copy, drop
 // old, rename). That must not cascade-delete the children, which it would if
 // foreign keys were enforced while the old table is dropped.
@@ -946,28 +923,6 @@ func TestBusyFailureAfterBackupIsAnUpgradeError(t *testing.T) {
 	}
 }
 
-// Of identical copies of one upgrade's backup, only one with an earlier twin is
-// ever removed, so two openers that race each other's dedupe cannot both delete
-// theirs and leave nothing.
-func TestIdenticalBackupDedupeAlwaysKeepsTheFirstCopy(t *testing.T) {
-	captureNotice(t)
-	path := currentJournalWithRow(t)
-	first, err := backupJournal(path, SchemaVersion, specAhead(addNickname))
-	if err != nil || first == "" {
-		t.Fatalf("backup: %q, %v", first, err)
-	}
-	second := first + "-2"
-	if err := os.WriteFile(second, readFile(t, first), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := identicalEarlierBackup(path, SchemaVersion, SchemaVersion+1, first); got != "" {
-		t.Errorf("the first copy was offered an earlier twin %q: it would be deleted", got)
-	}
-	if got := identicalEarlierBackup(path, SchemaVersion, SchemaVersion+1, second); got != first {
-		t.Errorf("the later copy found twin %q, want the first %q", got, first)
-	}
-}
-
 type fakeCodedError struct{ code int }
 
 func (e *fakeCodedError) Error() string { return "database is locked" }
@@ -1018,26 +973,6 @@ func TestCallerPoolEnforcesForeignKeysOnEveryConnection(t *testing.T) {
 	}
 	for _, c := range conns {
 		c.Close()
-	}
-}
-
-// A journal other processes upgraded by more than one step between this
-// opener's inspection and its copy is still a race, not a damaged copy.
-func TestCopyOfAJournalUpgradedSeveralStepsMeanwhileIsDiscarded(t *testing.T) {
-	captureNotice(t)
-	spec := specAhead(addNickname)
-	path := filepath.Join(t.TempDir(), "journal.db")
-	j, err := openWith(path, spec) // at SchemaVersion+1
-	if err != nil {
-		t.Fatal(err)
-	}
-	j.Close()
-	got, err := backupJournal(path, SchemaVersion-1, spec) // inspected two versions earlier
-	if err != nil || got != "" {
-		t.Fatalf("backupJournal = %q, %v; want the copy discarded as a race", got, err)
-	}
-	if left := backupsOf(t, path); len(left) != 0 {
-		t.Errorf("a raced copy was left behind: %v", left)
 	}
 }
 
@@ -1130,46 +1065,6 @@ func TestVacuumIntoIsDeterministicForTheDedupe(t *testing.T) {
 	}
 }
 
-// If the twin a copy was compared against is removed by a racing opener just
-// after the comparison, the copy must come back as a backup rather than be lost
-// or replaced by an unverified file.
-func TestDedupeKeepsItsCopyWhenTheTwinVanishes(t *testing.T) {
-	captureNotice(t)
-	path := currentJournalWithRow(t)
-	first, err := backupJournal(path, SchemaVersion, specAhead(addNickname))
-	if err != nil || first == "" {
-		t.Fatalf("backup: %q, %v", first, err)
-	}
-	second := first + "-2"
-	if err := os.WriteFile(second, readFile(t, first), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// With the earlier twin present, the later copy is dropped in its favour.
-	if got := dedupeBackup(path, SchemaVersion, SchemaVersion+1, second); got != first {
-		t.Fatalf("dedupeBackup = %q, want %q", got, first)
-	}
-	if _, err := os.Stat(second); err == nil {
-		t.Error("the redundant later copy was not removed")
-	}
-	// With the twin gone, a copy with nothing earlier is kept as it is.
-	third := first + "-3"
-	if err := os.WriteFile(third, readFile(t, first), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(first); err != nil {
-		t.Fatal(err)
-	}
-	if got := dedupeBackup(path, SchemaVersion, SchemaVersion+1, third); got != third {
-		t.Errorf("dedupeBackup with no twin = %q, want the copy itself %q", got, third)
-	}
-	if _, err := os.Stat(third); err != nil {
-		t.Errorf("the only copy was removed: %v", err)
-	}
-	if left, _ := filepath.Glob(path + ".v*-dup"); len(left) != 0 {
-		t.Errorf("a set-aside file was left behind: %v", left)
-	}
-}
-
 // A failure before any copy was written costs nothing to repeat and is not an
 // UpgradeError; one after a full copy was written is.
 func TestOnlyFailuresAfterACompletedCopyAreUpgradeErrors(t *testing.T) {
@@ -1190,5 +1085,63 @@ func TestOnlyFailuresAfterACompletedCopyAreUpgradeErrors(t *testing.T) {
 	var up *UpgradeError
 	if err == nil || errors.As(err, &up) {
 		t.Fatalf("Open = %v, want a plain error for a failure before any copy was written", err)
+	}
+}
+
+// Backing up happens under the same write lock as the upgrade, so openers of one
+// old journal are serialized and exactly one of them takes the backup; the rest
+// wait and find it upgraded.
+func TestRacingOpenersLeaveExactlyOneBackupAndOneNotice(t *testing.T) {
+	notice := captureNotice(t)
+	path := currentJournalWithRow(t)
+	const openers = 6
+	var start, done sync.WaitGroup
+	start.Add(1)
+	errs := make([]error, openers)
+	for i := range openers {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			start.Wait()
+			j, err := openWith(path, specAhead(addNickname))
+			if err == nil {
+				err = j.Close()
+			}
+			errs[i] = err
+		}()
+	}
+	start.Done()
+	done.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("opener %d: %v", i, err)
+		}
+	}
+	if got := backupsOf(t, path); len(got) != 1 {
+		t.Errorf("backups = %v, want exactly one: racing openers are serialized and only one backs up", got)
+	}
+	if lines := strings.Count(notice.String(), "\n"); lines != 1 {
+		t.Errorf("notice = %q, want exactly one line", notice.String())
+	}
+}
+
+// dedupeBackup keeps an earlier identical backup of the same upgrade and drops
+// the fresh copy; with no twin it keeps the fresh copy.
+func TestDedupeBackupKeepsTheEarlierTwin(t *testing.T) {
+	captureNotice(t)
+	path := currentJournalWithRow(t)
+	spec := specAhead(addNickname)
+	first, copied, err := takeBackup(path, SchemaVersion, spec)
+	if err != nil || !copied || first == "" {
+		t.Fatalf("takeBackup = %q, %v, %v", first, copied, err)
+	}
+	// A second copy of the unchanged journal is the same bytes: it collapses
+	// onto the first.
+	second, _, err := takeBackup(path, SchemaVersion, spec)
+	if err != nil || second != first {
+		t.Fatalf("second takeBackup = %q, %v; want the first copy %q", second, err, first)
+	}
+	if got := backupsOf(t, path); len(got) != 1 {
+		t.Errorf("backups = %v, want one", got)
 	}
 }
