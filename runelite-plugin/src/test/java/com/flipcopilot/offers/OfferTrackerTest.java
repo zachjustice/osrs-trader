@@ -256,6 +256,161 @@ public class OfferTrackerTest
 		assertEquals(Long.valueOf(100), cache.get(554));
 	}
 
+	// The Sidebar shows break-even only while the operator still holds part
+	// of what they bought (issue #151). heldBuyPrice() answers that, and
+	// which buy to break even on, from the operator's own offers -- never
+	// from market prices.
+
+	@Test
+	public void heldBuyPrice_nothingBeforeAnyBuyFills()
+	{
+		useSteppingClock();
+		assertNull(tracker.heldBuyPrice(554));
+
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		assertNull(tracker.heldBuyPrice(554));
+	}
+
+	@Test
+	public void heldBuyPrice_whileBoughtAndNotYetSold()
+	{
+		useSteppingClock();
+		boughtTen(554, 5);
+
+		assertEquals(Long.valueOf(5), tracker.heldBuyPrice(554));
+		assertNull(tracker.heldBuyPrice(555));
+	}
+
+	@Test
+	public void heldBuyPrice_unitsFromAStillFillingBuy()
+	{
+		useSteppingClock();
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10), false);
+
+		assertEquals(Long.valueOf(5), tracker.heldBuyPrice(554));
+	}
+
+	@Test
+	public void heldBuyPrice_afterAPartialSell_butNotAfterTheRestSells()
+	{
+		useSteppingClock();
+		boughtTen(554, 5);
+
+		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.SELLING, 554, 7, 0, 10), false);
+		assertEquals(Long.valueOf(5), tracker.heldBuyPrice(554));
+		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.SELLING, 554, 7, 4, 10), false);
+		assertEquals(Long.valueOf(5), tracker.heldBuyPrice(554));
+
+		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.SOLD, 554, 7, 10, 10), false);
+		assertNull(tracker.heldBuyPrice(554));
+	}
+
+	// The price comes from the client the moment the new buy fills. The
+	// server's last buy price lags until the next outbox drain.
+	@Test
+	public void heldBuyPrice_isTheNewBuyWhenOneFollowsACompletedFlip()
+	{
+		useSteppingClock();
+		boughtTen(554, 5);
+		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.SOLD, 554, 7, 10, 10), false);
+		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		assertNull(tracker.heldBuyPrice(554));
+
+		tracker.handleOfferChange(2, offer(GrandExchangeOfferState.BOUGHT, 554, 9, 5, 5), false);
+		assertEquals(Long.valueOf(9), tracker.heldBuyPrice(554));
+	}
+
+	// A sale of units the operator never bought through the GE (loot) is
+	// not part of a flip. It must not cancel out a later buy.
+	@Test
+	public void heldBuyPrice_aBuyThatFollowsASaleOfLoot()
+	{
+		useSteppingClock();
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.SOLD, 554, 7, 50, 50), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		assertNull(tracker.heldBuyPrice(554));
+
+		boughtTen(554, 5);
+		assertEquals(Long.valueOf(5), tracker.heldBuyPrice(554));
+	}
+
+	@Test
+	public void heldBuyPrice_nothingFromACancelledBuyThatNeverFilled()
+	{
+		useSteppingClock();
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 0, 10), false);
+
+		assertNull(tracker.heldBuyPrice(554));
+	}
+
+	// A buy cancelled with nothing filled cost nothing, so the units still
+	// held keep the earlier buy's price.
+	@Test
+	public void heldBuyPrice_ignoresALaterBuyCancelledWithNothingFilled()
+	{
+		useSteppingClock();
+		boughtTen(554, 5);
+		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.BUYING, 554, 9, 0, 10), false);
+		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 9, 0, 10), false);
+
+		assertEquals(Long.valueOf(5), tracker.heldBuyPrice(554));
+	}
+
+	// An unfinished row that is in no GE slot (frozen by an older build, or
+	// ended while the plugin was off) keeps its own time, so a later sell
+	// still clears it instead of it counting as the latest offer forever.
+	@Test
+	public void heldBuyPrice_aStaleUnfinishedBuyIsClearedByALaterSell()
+	{
+		OfferHistoryFile.OfferRecord stale = new OfferHistoryFile.OfferRecord();
+		stale.uuid = "stale-buy";
+		stale.id = 554;
+		stale.buy = true;
+		stale.price = 5;
+		stale.qtyFilled = 4;
+		stale.qtyTotal = 10;
+		stale.state = "BUYING";
+		tracker.model.upsert(554, "Water rune", stale);
+
+		useSteppingClock();
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.SOLD, 554, 7, 4, 4), false);
+
+		assertNull(tracker.heldBuyPrice(554));
+	}
+
+	@Test
+	public void heldBuyPrice_survivesARestartFromTheSavedHistory()
+	{
+		useSteppingClock();
+		boughtTen(554, 5);
+		tracker.unregister(new EventBus());
+
+		OfferTracker restarted = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, null, null);
+		restarted.livePath = tracker.livePath;
+		restarted.walPath = tracker.walPath;
+		restarted.writeExecutor = Runnable::run;
+		restarted.loadModel();
+
+		assertEquals(Long.valueOf(5), restarted.heldBuyPrice(554));
+	}
+
+	/** A strictly increasing clock, so every completion has its own time. */
+	private void useSteppingClock()
+	{
+		long[] now = {1_000L};
+		tracker.clock = () -> now[0]++;
+	}
+
+	/** Buys ten of `itemId` at `price` in slot 0 and collects them. */
+	private void boughtTen(int itemId, long price)
+	{
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, itemId, price, 0, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, itemId, price, 10, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+	}
+
 	@Test
 	public void repeatedTerminalEvent_isNotPersistedASecondTime()
 	{

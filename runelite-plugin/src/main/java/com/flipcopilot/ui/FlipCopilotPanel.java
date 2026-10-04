@@ -15,6 +15,7 @@ import java.awt.Rectangle;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 import javax.annotation.Nullable;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -89,6 +90,8 @@ public class FlipCopilotPanel extends PluginPanel
 	private final ItemManager itemManager;
 	@Nullable
 	private final TaxConfigCache taxConfigCache;
+	/** See the constructor's `heldBuyPrice` parameter. */
+	private final IntFunction<Long> heldBuyPrice;
 
 	/**
 	 * Only ever visible when the server is unreachable. A healthy connection
@@ -155,7 +158,8 @@ public class FlipCopilotPanel extends PluginPanel
 	private final StatRow lastSell = StatRow.of("Last sell",
 		"This is the price you got the last time you sold this item.");
 	private final StatRow breakEven = StatRow.of("Break-even",
-		"Sell at this price to make no profit and no loss. The plugin uses your last buy price and the sale tax.");
+		"Sell at this price to make no profit and no loss. The plugin uses your last buy price and the sale tax. "
+			+ "The row shows only while you have items from that buy that you did not sell.");
 
 	private final StatRow statsProfit = StatRow.of("Profit",
 		"This is the gold you made in the time range. The tool takes the sale tax off first. " + FLIPS_ONLY_HELP);
@@ -203,7 +207,7 @@ public class FlipCopilotPanel extends PluginPanel
 	public FlipCopilotPanel(Runnable onSkip, Consumer<StatsWindow> onWindowChanged,
 		Consumer<TradeHorizonTier> onTierChanged)
 	{
-		this(onSkip, () -> { }, onWindowChanged, onTierChanged, () -> { }, null, null);
+		this(onSkip, () -> { }, onWindowChanged, onTierChanged, () -> { }, null, null, itemId -> null);
 	}
 
 	/**
@@ -235,14 +239,20 @@ public class FlipCopilotPanel extends PluginPanel
 	 * @param taxConfigCache supplies the break-even row; null, or a cache the
 	 *                       startup fetch has not filled yet, renders that one
 	 *                       row as unknown.
+	 * @param heldBuyPrice   an item's last buy price while the operator still
+	 *                       holds an unsold part of what they bought, else
+	 *                       null. Break-even shows only while it is non-null
+	 *                       for the item on the card. Called on the EDT, so
+	 *                       it must be safe to read from there.
 	 */
 	public FlipCopilotPanel(Runnable onSkip, Runnable onRefresh, Consumer<StatsWindow> onWindowChanged,
 		Consumer<TradeHorizonTier> onTierChanged, Runnable onPanelOpened,
-		@Nullable ItemManager itemManager, @Nullable TaxConfigCache taxConfigCache)
+		@Nullable ItemManager itemManager, @Nullable TaxConfigCache taxConfigCache, IntFunction<Long> heldBuyPrice)
 	{
 		super();
 		this.itemManager = itemManager;
 		this.taxConfigCache = taxConfigCache;
+		this.heldBuyPrice = heldBuyPrice;
 		this.onPanelOpened = onPanelOpened;
 
 		setLayout(new BorderLayout());
@@ -308,7 +318,7 @@ public class FlipCopilotPanel extends PluginPanel
 	public void showCandidate(ShortlistItem item)
 	{
 		setConnected(true);
-		renderTrade(TradeView.of(item), "Recommended buy", PanelTheme.BID,
+		renderTrade(view(item), "Recommended buy", PanelTheme.BID,
 			"The tool ranks this item first of the ones you have not skipped. Open a buy offer for it.");
 	}
 
@@ -325,7 +335,7 @@ public class FlipCopilotPanel extends PluginPanel
 	public void showCandidateFromQuote(ItemQuote quote)
 	{
 		setConnected(true);
-		renderTrade(TradeView.of(quote), "Recommended buy", PanelTheme.BID,
+		renderTrade(view(quote), "Recommended buy", PanelTheme.BID,
 			"The tool ranked this item first. Its price or a filter has since moved, so these numbers are a fresh, on-demand quote.");
 	}
 
@@ -353,7 +363,7 @@ public class FlipCopilotPanel extends PluginPanel
 	public void showViewingCandidate(ShortlistItem item)
 	{
 		setConnected(true);
-		renderTrade(TradeView.of(item), "Open offer", PanelTheme.GOLD,
+		renderTrade(view(item), "Open offer", PanelTheme.GOLD,
 			"You have an offer screen open for this item. The panel shows this item, not the ranked one.");
 	}
 
@@ -377,7 +387,7 @@ public class FlipCopilotPanel extends PluginPanel
 	public void showViewingQuote(ItemQuote quote)
 	{
 		setConnected(true);
-		renderTrade(TradeView.of(quote), "Open offer", PanelTheme.GOLD,
+		renderTrade(view(quote), "Open offer", PanelTheme.GOLD,
 			"You have an offer screen open for this item. The item is not in the shortlist, so the tool priced it on demand.");
 	}
 
@@ -565,8 +575,18 @@ public class FlipCopilotPanel extends PluginPanel
 	// Rendering
 	// ------------------------------------------------------------------
 
+	private TradeView view(ShortlistItem item)
+	{
+		return TradeView.of(item, heldBuyPrice.apply(item.getItemId()));
+	}
+
+	private TradeView view(ItemQuote quote)
+	{
+		return TradeView.of(quote, heldBuyPrice.apply(quote.getItemId()));
+	}
+
 	/**
-	 * @param kicker      the eyebrow above the item name -- why this item is on
+	 * @param kicker     the eyebrow above the item name -- why this item is on
 	 *                    screen (the tool ranked it, or an offer is open).
 	 * @param kickerColor blue for a recommendation, gold for an open offer.
 	 * @param kickerHelp  the eyebrow's tooltip, in Simplified Technical English.
@@ -590,7 +610,7 @@ public class FlipCopilotPanel extends PluginPanel
 			caveat.setText(wrapped("Unvetted price — this item fails " + view.rejected + "."));
 		}
 
-		Long breakEvenPrice = breakEvenPrice(view.itemId, view.lastBuyPrice);
+		Long breakEvenPrice = breakEvenPrice(view.itemId, view.breakEvenBasis);
 		if (view.buy != null && view.sell != null)
 		{
 			spreadRail.setSpread(view.buy, view.sell, view.instaBuy, view.instaSell, breakEvenPrice);
@@ -671,6 +691,9 @@ public class FlipCopilotPanel extends PluginPanel
 		setPrice(instaSell, view.instaSell, PanelTheme.BID);
 		setPrice(lastBuy, view.lastBuyPrice, PanelTheme.BID);
 		setPrice(lastSell, view.lastSellPrice, PanelTheme.ASK);
+		// Shown only while the operator holds part of their last buy. "Last
+		// buy" stays either way; a tax config still loading shows a dash.
+		breakEven.setVisible(view.breakEvenBasis != null);
 		setPrice(breakEven, breakEvenPrice, PanelTheme.EVEN);
 
 		setBody(tradeCard);
@@ -746,14 +769,15 @@ public class FlipCopilotPanel extends PluginPanel
 
 	/**
 	 * The sell price at which the operator breaks even against their own last
-	 * buy, after tax -- null when they have never bought the item, or when the
+	 * buy, after tax -- null when there is no buy to break even on (see
+	 * {@link TradeView#breakEvenBasis}), or when the
 	 * startup fetch of GET /api/tax-config has not landed yet (the arithmetic
 	 * is exact but it needs the server's tax rule, never a hardcoded rate).
 	 */
 	@Nullable
-	private Long breakEvenPrice(int itemId, @Nullable Long yourLastBuy)
+	private Long breakEvenPrice(int itemId, @Nullable Long basis)
 	{
-		if (yourLastBuy == null || taxConfigCache == null)
+		if (basis == null || taxConfigCache == null)
 		{
 			return null;
 		}
@@ -762,7 +786,7 @@ public class FlipCopilotPanel extends PluginPanel
 		{
 			return null;
 		}
-		long price = BreakEven.breakEvenPrice(yourLastBuy, itemId, taxConfig);
+		long price = BreakEven.breakEvenPrice(basis, itemId, taxConfig);
 		return price > 0 ? price : null;
 	}
 

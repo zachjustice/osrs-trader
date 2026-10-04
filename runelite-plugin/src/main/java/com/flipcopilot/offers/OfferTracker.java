@@ -15,6 +15,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
+import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
@@ -148,6 +149,11 @@ public class OfferTracker
 	private final Object observationDispatchLock = new Object();
 	private final List<TrackedOffer.DeferredObservation> deferredAfterEmpty = new ArrayList<>();
 	private volatile boolean sequencePersistenceRequired;
+	// The buy price of each item the operator still holds part of a buy of
+	// (see Holdings). Recomputed on the client thread after every offer
+	// change and history load, and published as an immutable map because
+	// the Sidebar reads it on the EDT through heldBuyPrice().
+	private volatile Map<Integer, Long> heldBuyPrices = Map.of();
 	private int appendsSinceCompaction;
 	private long lastObservationBoundaryMs = Long.MIN_VALUE;
 
@@ -175,6 +181,32 @@ public class OfferTracker
 		{
 			pusher.setOnBatchPushed(listener);
 		}
+	}
+
+	/**
+	 * The price of the operator's last buy of `itemId` while they still hold
+	 * an unsold part of what they bought, from their own offers; null once it
+	 * is fully sold, or if they never bought it. The Sidebar's break-even is
+	 * worked out from this. Safe to call from any thread.
+	 */
+	@Nullable
+	public Long heldBuyPrice(int itemId)
+	{
+		return heldBuyPrices.get(itemId);
+	}
+
+	/**
+	 * Recomputes {@link #heldBuyPrices} from the whole history. It walks every
+	 * recorded offer, which is cheap next to the GE events that trigger it.
+	 */
+	private void refreshHoldings()
+	{
+		Map<String, Integer> liveFilled = new HashMap<>();
+		for (TrackedOffer t : tracked.values())
+		{
+			liveFilled.put(t.uuid, t.lastQtyFilled);
+		}
+		heldBuyPrices = Holdings.heldBuyPrices(model, liveFilled);
 	}
 
 	public void register(EventBus eventBus)
@@ -208,6 +240,7 @@ public class OfferTracker
 			// straddling an un-compacted WAL.
 			compactAsync();
 		}
+		refreshHoldings();
 	}
 
 	void loadObservationState()
@@ -424,6 +457,12 @@ public class OfferTracker
 	}
 
 	private void handleOfferChangeAt(int slot, GrandExchangeOffer offer, boolean adopted, long observedAtMs)
+	{
+		applyOfferChange(slot, offer, adopted, observedAtMs);
+		refreshHoldings();
+	}
+
+	private void applyOfferChange(int slot, GrandExchangeOffer offer, boolean adopted, long observedAtMs)
 	{
 		GrandExchangeOfferState state = offer.getState();
 		if (state == GrandExchangeOfferState.EMPTY)
@@ -662,8 +701,9 @@ public class OfferTracker
 
 	// The persisted `state` string is GrandExchangeOfferState.name(); an
 	// unknown or absent value counts as non-terminal, so a record this code
-	// cannot interpret is never treated as a finished offer.
-	private static boolean isTerminalState(String state)
+	// cannot interpret is never treated as a finished offer. Holdings uses
+	// it too, to order a still-open offer after the finished ones.
+	static boolean isTerminalState(String state)
 	{
 		if (state == null)
 		{
