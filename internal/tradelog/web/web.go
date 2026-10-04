@@ -275,6 +275,12 @@ type Server struct {
 	// shortlist cache above. It has its own synchronization;
 	// POST /api/recommendations reads it.
 	snapshots *snapshot.Store
+	// recommendationKeys serializes POST /api/recommendations requests
+	// sharing one Account's Idempotency-Key (recommendations_api.go).
+	recommendationKeys requestKeyLocks
+	// recommendationAbsent is a test seam called only after the journal's
+	// locked key check finds no committed response.
+	recommendationAbsent func()
 
 	mux *http.ServeMux
 }

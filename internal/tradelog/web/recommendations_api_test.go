@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/estimators"
@@ -193,17 +195,33 @@ func (f *recFixture) tick(t *testing.T) {
 	}
 }
 
-// postRecs sends a Browser POST with a fresh CSRF token.
+// postRecs sends a Browser POST with a fresh CSRF token under a fresh
+// Idempotency-Key: a new logical request.
 func postRecs(c *authClient, body string) *httptest.ResponseRecorder {
 	c.t.Helper()
-	return c.do(http.MethodPost, "/api/recommendations", []byte(body), map[string]string{
-		"X-CSRF-Token": c.csrfToken(), "Content-Type": "application/json",
-	})
+	return postRecsKeyed(c, uuid.NewString(), body)
+}
+
+// postRecsKeyed is postRecs under key; "" sends no Idempotency-Key.
+func postRecsKeyed(c *authClient, key, body string) *httptest.ResponseRecorder {
+	c.t.Helper()
+	headers := map[string]string{"X-CSRF-Token": csrfFor(c.t, c), "Content-Type": "application/json"}
+	if key != "" {
+		headers[idempotencyKeyHeader] = key
+	}
+	return c.do(http.MethodPost, "/api/recommendations", []byte(body), headers)
 }
 
 func postRecsAsPlugin(s *Server, token, body string) *httptest.ResponseRecorder {
+	return postRecsAsPluginKeyed(s, token, uuid.NewString(), body)
+}
+
+func postRecsAsPluginKeyed(s *Server, token, key, body string) *httptest.ResponseRecorder {
 	req := pluginRequest(http.MethodPost, "/api/recommendations", []byte(body), token)
 	req.Header.Set("Content-Type", "application/json")
+	if key != "" {
+		req.Header.Set(idempotencyKeyHeader, key)
+	}
 	rr := httptest.NewRecorder()
 	s.SecureHandler().ServeHTTP(rr, req)
 	return rr
@@ -286,10 +304,11 @@ func TestRecommendationsServeEachAccountOnlyItsOwnInputs(t *testing.T) {
 		t.Errorf("B's Suggestions cost %d, more than its 700000 gold", spent)
 	}
 
-	// Neither order nor concurrency changes either answer.
+	// Neither order nor concurrency changes either answer. Eight new
+	// requests each keep both Accounts within their burst of ten.
 	var wg sync.WaitGroup
-	results := make([]recommendationResponse, 24)
-	codes := make([]*httptest.ResponseRecorder, 24)
+	results := make([]recommendationResponse, 16)
+	codes := make([]*httptest.ResponseRecorder, 16)
 	for i := range results {
 		wg.Add(1)
 		go func(i int) {
@@ -298,9 +317,7 @@ func TestRecommendationsServeEachAccountOnlyItsOwnInputs(t *testing.T) {
 			if i%2 == 1 {
 				c, body = f.b, bodyB
 			}
-			codes[i] = c.do(http.MethodPost, "/api/recommendations", []byte(body), map[string]string{
-				"X-CSRF-Token": csrfFor(t, c), "Content-Type": "application/json",
-			})
+			codes[i] = postRecsKeyed(c, uuid.NewString(), body)
 		}(i)
 	}
 	wg.Wait()
@@ -433,13 +450,13 @@ func TestRecommendationsRejectEveryInvalidBodyBeforeAnyWrite(t *testing.T) {
 		})
 	}
 	query := f.a.do(http.MethodPost, "/api/recommendations?gold=1", []byte(`{"gold":1,"slots":1}`), map[string]string{
-		"X-CSRF-Token": f.a.csrfToken(), "Content-Type": "application/json",
+		"X-CSRF-Token": f.a.csrfToken(), "Content-Type": "application/json", idempotencyKeyHeader: uuid.NewString(),
 	})
 	if query.Code != http.StatusUnprocessableEntity {
 		t.Errorf("query string = %d, want 422", query.Code)
 	}
 	form := f.a.do(http.MethodPost, "/api/recommendations", []byte(`{"gold":1,"slots":1}`), map[string]string{
-		"X-CSRF-Token": f.a.csrfToken(), "Content-Type": "text/plain",
+		"X-CSRF-Token": f.a.csrfToken(), "Content-Type": "text/plain", idempotencyKeyHeader: uuid.NewString(),
 	})
 	if form.Code != http.StatusUnprocessableEntity {
 		t.Errorf("text/plain = %d, want 422", form.Code)

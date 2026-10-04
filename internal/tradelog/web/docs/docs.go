@@ -2189,7 +2189,7 @@ const docTemplate = `{
                         "PluginBearer": []
                     }
                 ],
-                "description": "Verified Browser with X-CSRF-Token, or a Plugin bearer token whose scope includes recommendations:read (no CSRF; a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential: the body names no owner. No query parameters. Content-Type must be application/json. The body is exactly: gold (required; a nonnegative JSON safe integer, current spendable gold already net of commitments), slots (required; integer 0 through 8, the currently free Slots), skip and holding (optional; arrays of at most 1000 distinct positive integer item ids each, never suggested), horizon_minutes (optional; one of the configured trade-horizon tiers, default the Account's saved default Horizon). An unknown, repeated, missing, null, wrongly typed, fractional, unsafe or unconfigured value, or trailing JSON, is a 422 and saves nothing. The Account's Personal preferences are read once (preferences_version names the version applied) and applied to the shared Market Snapshot for the tier: members, blacklist, min_net_margin, and min_profit re-checked after each cap. The joint allocation walks the gp/slot-hr ranking, so the sum of buy times qty never exceeds gold and the item count never exceeds slots; zero gold or zero slots gives an empty items array, and an excluded item never comes back even when nothing is left. A missing, stale, partial or failed snapshot is a 503 and saves nothing; score_generated_at_ms is the snapshot's own score time, requested_at_ms the server's request time. The Recommendation, exactly the returned Suggestions and this response are saved in one transaction before the 200 is sent; any failure is a 500 that saves nothing. remaining_gold and remaining_slots echo the validated gold and slots, before allocation. open_offers, last_buy_price and last_sell_price are neutral (0 and null), and remaining_buy_limit is the full buy limit, until the Account's Portfolio is applied. No market fetch or model fit happens. Every response is Cache-Control: no-store.",
+                "description": "Verified Browser with X-CSRF-Token, or a Plugin bearer token whose scope includes recommendations:read (no CSRF; a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential: the body names no owner. No query parameters. Content-Type must be application/json. The body is exactly: gold (required; a nonnegative JSON safe integer, current spendable gold already net of commitments), slots (required; integer 0 through 8, the currently free Slots), skip and holding (optional; arrays of at most 1000 distinct positive integer item ids each, never suggested), horizon_minutes (optional; one of the configured trade-horizon tiers, default the Account's saved default Horizon). An unknown, repeated, missing, null, wrongly typed, fractional, unsafe or unconfigured value, or trailing JSON, is a 422 and saves nothing. The Account's Personal preferences are read once (preferences_version names the version applied) and applied to the shared Market Snapshot for the tier: members, blacklist, min_net_margin, and min_profit re-checked after each cap. The joint allocation walks the gp/slot-hr ranking, so the sum of buy times qty never exceeds gold and the item count never exceeds slots; zero gold or zero slots gives an empty items array, and an excluded item never comes back even when nothing is left. A missing, stale, partial or failed snapshot is a 503 and saves nothing; score_generated_at_ms is the snapshot's own score time, requested_at_ms the server's request time. The Recommendation, exactly the returned Suggestions and this response are saved in one transaction before the 200 is sent; any failure is a 500 that saves nothing. remaining_gold and remaining_slots echo the validated gold and slots, before allocation. open_offers, last_buy_price and last_sell_price are neutral (0 and null), and remaining_buy_limit is the full buy limit, until the Account's Portfolio is applied. No market fetch or model fit happens. Every request carries one Idempotency-Key UUID, scoped by Account. The request is identified by a hash of its normalized inputs -- gold, slots, skip and holding as sets, the resolved horizon_minutes -- and the Personal preferences version applied, so member order, whitespace, id order, an omitted versus empty array, and an omitted versus explicit default Horizon do not change it. A key already answered with the same hash returns the stored 200 body byte for byte (the original recommendation_id, times and items), even after Portfolio changes, scheduler ticks, time passing or a restart, without reading the snapshot or allocating; the same key with any other gold, slots, exclusions, Horizon or preferences version is a 409. Concurrent first attempts with one key commit exactly one Recommendation and all receive it. New requests are limited per Account to 60 per minute with burst 10, shared by its Browser and Plugin sessions; a limited request is a 429 with Retry-After that saves nothing. Every response is Cache-Control: no-store.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2201,6 +2201,13 @@ const docTemplate = `{
                 ],
                 "summary": "Create personal Recommendations",
                 "parameters": [
+                    {
+                        "type": "string",
+                        "description": "exactly one UUID (8-4-4-4-12 hex, any case) naming this logical request within the Account; missing, repeated or malformed is 422",
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true
+                    },
                     {
                         "type": "string",
                         "description": "Browser only: token issued by GET /api/auth/csrf. A Plugin bearer sends none.",
@@ -2242,6 +2249,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/web.errorBody"
                         }
                     },
+                    "409": {
+                        "description": "the Idempotency-Key already answered a different request for this Account (code idempotency_key_reused); nothing is saved",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
                     "413": {
                         "description": "Request Entity Too Large",
                         "schema": {
@@ -2250,6 +2263,12 @@ const docTemplate = `{
                     },
                     "422": {
                         "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "more than 60 new requests per minute (burst 10) for this Account across all of its sessions; Retry-After gives the whole seconds to wait, nothing is saved, and a retry of an already answered key is never limited",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }

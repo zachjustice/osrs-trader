@@ -690,7 +690,7 @@ func TestOfferDocMirrorsTheServedOfferShape(t *testing.T) {
 
 // TestRecommendationsDocMatchesTheServedContract pins issue #158's documented
 // request and response against what POST /api/recommendations accepts and
-// sends: the documented body members are exactly the ones the strict decoder
+// sends, plus issue #159's required Idempotency-Key, 409 and 429: the documented body members are exactly the ones the strict decoder
 // accepts (gold and slots required), and the documented response schemas
 // name exactly the served structs' fields, every one required.
 func TestRecommendationsDocMatchesTheServedContract(t *testing.T) {
@@ -726,10 +726,21 @@ func TestRecommendationsDocMatchesTheServedContract(t *testing.T) {
 	if !ok {
 		t.Fatal("swagger paths are missing POST /api/recommendations")
 	}
-	for _, status := range []string{"200", "400", "401", "403", "413", "422", "500", "503"} {
+	for _, status := range []string{"200", "400", "401", "403", "409", "413", "422", "429", "500", "503"} {
 		if _, ok := operation["responses"].(map[string]any)[status]; !ok {
 			t.Errorf("POST /api/recommendations documents no %s response", status)
 		}
+	}
+	// Issue #159: the Idempotency-Key header is documented and required.
+	documentedKey := false
+	for _, raw := range operation["parameters"].([]any) {
+		param := raw.(map[string]any)
+		if param["in"] == "header" && param["name"] == idempotencyKeyHeader {
+			documentedKey = param["required"] == true
+		}
+	}
+	if !documentedKey {
+		t.Errorf("POST /api/recommendations does not document a required %s header", idempotencyKeyHeader)
 	}
 
 	props, required := propertyNames("web.RecommendationRequestDoc")

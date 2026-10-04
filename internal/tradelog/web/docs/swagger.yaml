@@ -2638,8 +2638,27 @@ paths:
         and slots, before allocation. open_offers, last_buy_price and last_sell_price
         are neutral (0 and null), and remaining_buy_limit is the full buy limit, until
         the Account''s Portfolio is applied. No market fetch or model fit happens.
-        Every response is Cache-Control: no-store.'
+        Every request carries one Idempotency-Key UUID, scoped by Account. The request
+        is identified by a hash of its normalized inputs -- gold, slots, skip and
+        holding as sets, the resolved horizon_minutes -- and the Personal preferences
+        version applied, so member order, whitespace, id order, an omitted versus
+        empty array, and an omitted versus explicit default Horizon do not change
+        it. A key already answered with the same hash returns the stored 200 body
+        byte for byte (the original recommendation_id, times and items), even after
+        Portfolio changes, scheduler ticks, time passing or a restart, without reading
+        the snapshot or allocating; the same key with any other gold, slots, exclusions,
+        Horizon or preferences version is a 409. Concurrent first attempts with one
+        key commit exactly one Recommendation and all receive it. New requests are
+        limited per Account to 60 per minute with burst 10, shared by its Browser
+        and Plugin sessions; a limited request is a 429 with Retry-After that saves
+        nothing. Every response is Cache-Control: no-store.'
       parameters:
+      - description: exactly one UUID (8-4-4-4-12 hex, any case) naming this logical
+          request within the Account; missing, repeated or malformed is 422
+        in: header
+        name: Idempotency-Key
+        required: true
+        type: string
       - description: 'Browser only: token issued by GET /api/auth/csrf. A Plugin bearer
           sends none.'
         in: header
@@ -2670,12 +2689,23 @@ paths:
           description: Forbidden
           schema:
             $ref: '#/definitions/web.errorBody'
+        "409":
+          description: the Idempotency-Key already answered a different request for
+            this Account (code idempotency_key_reused); nothing is saved
+          schema:
+            $ref: '#/definitions/web.errorBody'
         "413":
           description: Request Entity Too Large
           schema:
             $ref: '#/definitions/web.errorBody'
         "422":
           description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "429":
+          description: more than 60 new requests per minute (burst 10) for this Account
+            across all of its sessions; Retry-After gives the whole seconds to wait,
+            nothing is saved, and a retry of an already answered key is never limited
           schema:
             $ref: '#/definitions/web.errorBody'
         "500":
