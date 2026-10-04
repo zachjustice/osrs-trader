@@ -118,12 +118,6 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
                     }
                 }
             }
@@ -209,12 +203,6 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
                     }
                 }
             }
@@ -294,12 +282,6 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
                     }
                 }
             }
@@ -361,12 +343,6 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -467,12 +443,6 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -633,12 +603,6 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -823,12 +787,6 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -1152,12 +1110,6 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/web.ErrorDetail"
                         }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
-                        "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
-                        }
                     }
                 }
             }
@@ -1204,12 +1156,6 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -1290,12 +1236,6 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
                     }
                 }
             }
@@ -1338,12 +1278,6 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
-                        }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
                         "schema": {
                             "$ref": "#/definitions/web.ErrorDetail"
                         }
@@ -1408,12 +1342,6 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -1642,12 +1570,6 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
                     }
                 }
             }
@@ -1736,12 +1658,6 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
                     }
                 }
             }
@@ -1817,12 +1733,6 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
                     }
                 }
             }
@@ -1878,12 +1788,6 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -1957,12 +1861,6 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -2064,12 +1962,6 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -2188,12 +2080,6 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
                     }
                 }
             }
@@ -2271,12 +2157,6 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
                     }
                 }
             }
@@ -2323,12 +2203,6 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
@@ -2390,12 +2264,6 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/web.ErrorDetail"
                         }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
-                        "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
-                        }
                     }
                 }
             }
@@ -2432,12 +2300,6 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
-                        }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
                         "schema": {
                             "$ref": "#/definitions/web.ErrorDetail"
                         }

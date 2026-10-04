@@ -48,7 +48,6 @@ import (
 // @Success      200   {object}  DecisionResultDoc
 // @Failure      422   {object}  ErrorDetail  "missing/invalid field"
 // @Failure      500   {object}  ErrorDetail  "could not record decision"
-// @Failure      503   {object}  ErrorDetail "journal still opening or upgrading; see Retry-After"
 // @Router       /api/decisions [post]
 func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 	limitBody(w, r)

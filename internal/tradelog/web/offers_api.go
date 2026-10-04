@@ -89,7 +89,6 @@ type offerJSON struct {
 // @Failure      403  {object}  errorBody
 // @Failure      422  {object}  errorBody
 // @Failure      500  {object}  errorBody
-// @Failure      503  {object}  errorBody "journal still opening or upgrading; see Retry-After"
 // @Router       /api/offers [get]
 func (s *Server) handleGetOffers(w http.ResponseWriter, r *http.Request) {
 	j, ok := s.ownedJournal(w, r, "could not read offers")
@@ -151,7 +150,6 @@ type lastBuyResponse struct {
 // @Failure      403      {object}  errorBody
 // @Failure      422      {object}  errorBody
 // @Failure      500      {object}  errorBody
-// @Failure      503      {object}  errorBody "journal still opening or upgrading; see Retry-After"
 // @Router       /api/last-buy/{item_id} [get]
 func (s *Server) handleLastBuy(w http.ResponseWriter, r *http.Request) {
 	j, ok := s.ownedJournal(w, r, "could not read the last buy price")
@@ -252,7 +250,6 @@ const maxOverrideBodyBytes = 4 << 10
 // @Failure      422   {object}  errorBody
 // @Failure      429   {object}  errorBody
 // @Failure      500   {object}  errorBody
-// @Failure      503   {object}  errorBody "journal still opening or upgrading; see Retry-After"
 // @Router       /api/overrides/{uuid} [put]
 func (s *Server) handleSetOverride(w http.ResponseWriter, r *http.Request) {
 	j, ok := s.ownedJournal(w, r, "could not update the override")

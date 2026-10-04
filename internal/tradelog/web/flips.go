@@ -92,7 +92,6 @@ func stringParam(r *http.Request, name string) *string {
 // @Param        end    query     int     false  "Range end, unix epoch seconds"
 // @Success      200  {object}  SummaryResultDoc
 // @Failure      500  {object}  ErrorDetail
-// @Failure      503  {object}  ErrorDetail "journal still opening or upgrading; see Retry-After"
 // @Router       /api/flips [get]
 func (s *Server) handleFlips(w http.ResponseWriter, r *http.Request) {
 	rows, notFlip, forceFlip, err := s.loadOffersAndOverrides(r.Context())
@@ -117,7 +116,6 @@ func (s *Server) handleFlips(w http.ResponseWriter, r *http.Request) {
 // @Param        end    query     int  false  "Range end, unix epoch seconds"
 // @Success      200  {object}  matching.Timeseries
 // @Failure      500  {object}  ErrorDetail
-// @Failure      503  {object}  ErrorDetail "journal still opening or upgrading; see Retry-After"
 // @Router       /api/timeseries [get]
 func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
 	rows, notFlip, forceFlip, err := s.loadOffersAndOverrides(r.Context())
@@ -141,7 +139,6 @@ func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
 // @Param        end    query     int  false  "Range end, unix epoch seconds"
 // @Success      200  {object}  TopItemsDoc
 // @Failure      500  {object}  ErrorDetail
-// @Failure      503  {object}  ErrorDetail "journal still opening or upgrading; see Retry-After"
 // @Router       /api/top-items [get]
 func (s *Server) handleTopItems(w http.ResponseWriter, r *http.Request) {
 	rows, notFlip, forceFlip, err := s.loadOffersAndOverrides(r.Context())

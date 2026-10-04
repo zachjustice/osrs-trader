@@ -71,7 +71,6 @@ const profileBodyMalformedDetail = `Body must be exactly {"display_name":string}
 // @Failure      422   {object}  errorBody
 // @Failure      429   {object}  errorBody
 // @Failure      500   {object}  errorBody
-// @Failure      503   {object}  errorBody "journal still opening or upgrading; see Retry-After"
 // @Router       /api/me/profile [put]
 func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	j, ok := s.ownedJournal(w, r, "could not update your profile")

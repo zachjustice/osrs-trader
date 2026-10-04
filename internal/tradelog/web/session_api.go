@@ -32,7 +32,6 @@ type sessionsResponse struct {
 // @Failure      401  {object}  errorBody
 // @Failure      422  {object}  errorBody
 // @Failure      500  {object}  errorBody
-// @Failure      503  {object}  errorBody "journal still opening or upgrading; see Retry-After"
 // @Security     BrowserSession
 // @Router       /api/sessions [get]
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
@@ -115,7 +114,6 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 // @Failure      422  {object}  errorBody
 // @Failure      429  {object}  errorBody
 // @Failure      500  {object}  errorBody
-// @Failure      503  {object}  errorBody "journal still opening or upgrading; see Retry-After"
 // @Security     BrowserSession
 // @Router       /api/sessions/{id} [delete]
 func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {

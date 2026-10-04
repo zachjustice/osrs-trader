@@ -890,10 +890,6 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
-          schema:
-            $ref: '#/definitions/web.errorBody'
       summary: Begin a loopback PKCE Plugin authorization
       tags:
       - auth
@@ -949,10 +945,6 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
-          schema:
-            $ref: '#/definitions/web.errorBody'
       security:
       - BrowserSession: []
       summary: Approve a pending Plugin authorization
@@ -1005,10 +997,6 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
-          schema:
-            $ref: '#/definitions/web.errorBody'
       security:
       - BrowserSession: []
       summary: Deny a pending Plugin authorization
@@ -1053,10 +1041,6 @@ paths:
             $ref: '#/definitions/web.errorBody'
         "500":
           description: Internal Server Error
-          schema:
-            $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
           schema:
             $ref: '#/definitions/web.errorBody'
       security:
@@ -1132,10 +1116,6 @@ paths:
             $ref: '#/definitions/web.errorBody'
         "500":
           description: Internal Server Error
-          schema:
-            $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
           schema:
             $ref: '#/definitions/web.errorBody'
       summary: Confirm a proposed email address
@@ -1256,10 +1236,6 @@ paths:
             $ref: '#/definitions/web.errorBody'
         "500":
           description: Internal Server Error
-          schema:
-            $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
           schema:
             $ref: '#/definitions/web.errorBody'
       summary: Verify an Account's email address
@@ -1391,10 +1367,6 @@ paths:
             $ref: '#/definitions/web.errorBody'
         "500":
           description: Internal Server Error
-          schema:
-            $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
           schema:
             $ref: '#/definitions/web.errorBody'
       summary: Redeem a password reset link
@@ -1639,10 +1611,6 @@ paths:
           description: could not record decision
           schema:
             $ref: '#/definitions/web.ErrorDetail'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
-          schema:
-            $ref: '#/definitions/web.ErrorDetail'
       summary: Record an operator accept/skip decision against a run's suggestion
       tags:
       - decisions
@@ -1672,10 +1640,6 @@ paths:
             $ref: '#/definitions/web.errorBody'
         "500":
           description: Internal Server Error
-          schema:
-            $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
           schema:
             $ref: '#/definitions/web.errorBody'
       security:
@@ -1731,10 +1695,6 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
-          schema:
-            $ref: '#/definitions/web.errorBody'
       security:
       - BrowserSession: []
       summary: Revoke one Linked device
@@ -1764,10 +1724,6 @@ paths:
             $ref: '#/definitions/web.SummaryResultDoc'
         "500":
           description: Internal Server Error
-          schema:
-            $ref: '#/definitions/web.ErrorDetail'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
           schema:
             $ref: '#/definitions/web.ErrorDetail'
       summary: Get the FIFO-matched flip log, optionally filtered
@@ -1810,10 +1766,6 @@ paths:
             $ref: '#/definitions/web.errorBody'
         "500":
           description: Internal Server Error
-          schema:
-            $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
           schema:
             $ref: '#/definitions/web.errorBody'
       security:
@@ -1970,10 +1922,6 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
-          schema:
-            $ref: '#/definitions/web.errorBody'
       security:
       - BrowserSession: []
       summary: Change the caller's password
@@ -2033,10 +1981,6 @@ paths:
             $ref: '#/definitions/web.errorBody'
         "500":
           description: Internal Server Error
-          schema:
-            $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
           schema:
             $ref: '#/definitions/web.errorBody'
       security:
@@ -2106,10 +2050,6 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
-          schema:
-            $ref: '#/definitions/web.errorBody'
       security:
       - PluginBearer: []
       summary: Durably acknowledge an Offer Observation batch
@@ -2148,10 +2088,6 @@ paths:
             $ref: '#/definitions/web.errorBody'
         "500":
           description: Internal Server Error
-          schema:
-            $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
           schema:
             $ref: '#/definitions/web.errorBody'
       security:
@@ -2218,10 +2154,6 @@ paths:
             $ref: '#/definitions/web.errorBody'
         "500":
           description: Internal Server Error
-          schema:
-            $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
           schema:
             $ref: '#/definitions/web.errorBody'
       security:
@@ -2294,10 +2226,6 @@ paths:
             $ref: '#/definitions/web.errorBody'
         "500":
           description: Internal Server Error
-          schema:
-            $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
           schema:
             $ref: '#/definitions/web.errorBody'
       security:
@@ -2382,10 +2310,6 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
-          schema:
-            $ref: '#/definitions/web.errorBody'
       security:
       - BrowserSession: []
       summary: List active Browser and Plugin sessions
@@ -2439,10 +2363,6 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
-          schema:
-            $ref: '#/definitions/web.errorBody'
       security:
       - BrowserSession: []
       summary: Revoke one Browser or Plugin session
@@ -2479,10 +2399,6 @@ paths:
             $ref: '#/definitions/web.errorBody'
         "500":
           description: Internal Server Error
-          schema:
-            $ref: '#/definitions/web.errorBody'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
           schema:
             $ref: '#/definitions/web.errorBody'
       security:
@@ -2524,10 +2440,6 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/web.ErrorDetail'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
-          schema:
-            $ref: '#/definitions/web.ErrorDetail'
       summary: Get daily flip profit / non-flip cashflow series
       tags:
       - flips
@@ -2551,10 +2463,6 @@ paths:
             $ref: '#/definitions/web.TopItemsDoc'
         "500":
           description: Internal Server Error
-          schema:
-            $ref: '#/definitions/web.ErrorDetail'
-        "503":
-          description: journal still opening or upgrading; see Retry-After
           schema:
             $ref: '#/definitions/web.ErrorDetail'
       summary: Get per-item flip metrics

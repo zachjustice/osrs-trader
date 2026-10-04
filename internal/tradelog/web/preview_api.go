@@ -72,7 +72,6 @@ const authorizePreviewUnavailableDetail = "This authorization request is unavail
 // @Failure      422  {object}  errorBody
 // @Failure      429  {object}  errorBody
 // @Failure      500  {object}  errorBody
-// @Failure      503  {object}  errorBody "journal still opening or upgrading; see Retry-After"
 // @Security     BrowserSession
 // @Router       /api/auth/authorize/preview [get]
 func (s *Server) handlePreviewAuthorization(w http.ResponseWriter, r *http.Request) {

@@ -278,7 +278,6 @@ func (s *Server) handleRequestPasswordReset(w http.ResponseWriter, r *http.Reque
 // @Failure      422   {object}  errorBody
 // @Failure      429   {object}  errorBody
 // @Failure      500   {object}  errorBody
-// @Failure      503   {object}  errorBody "journal still opening or upgrading; see Retry-After"
 // @Router       /api/auth/password/reset [post]
 func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 	if r.URL.RawQuery != "" {
