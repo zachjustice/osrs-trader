@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// ErrRecommendationNotFound is InsertDecision's error when the decision's run never
+// ErrRecommendationNotFound is InsertDecision's error when the decision's Recommendation never
 // appeared in `recommendations` within the bounded wait -- see InsertDecision's doc
 // comment for why that wait exists and why giving up after it is the right
 // call. Callers (internal/tradelog/web's POST /api/decisions handler) log
@@ -58,7 +58,7 @@ const (
 )
 
 // InsertDecision inserts one `decisions` row, first waiting briefly for its
-// run to exist within this Account.
+// Recommendation to exist within this Account.
 //
 // That wait is not defensive padding; it closes a real ordering race.
 // internal/tradelog/web's RunPipelineTick publishes the live shortlist --

@@ -272,7 +272,7 @@ type Server struct {
 // never routes a request to a journal-backed handler never opens journal.db
 // at all: no startup import, no background scheduler tick, matching issue
 // #28's acceptance criteria that web startup and background work never read
-// the local Offer History File or create personal runs without an
+// the local Offer History File or create personal Recommendations without an
 // authenticated owner. Issue #29 (T2) is the first feature that changes this
 // for a real deployment: GET /api/auth/csrf, POST /api/auth/login,
 // GET /api/me, POST /api/auth/logout, GET /api/sessions, and DELETE
