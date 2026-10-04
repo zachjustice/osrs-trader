@@ -68,6 +68,8 @@ type Snapshot struct {
 	// reads.
 	evaluations []evaluate.Evaluation
 	byID        map[int64]int
+	// measuredByID indexes measurements by item id.
+	measuredByID map[int64]int
 }
 
 // Score scores in at one configured tier: exactly one model pass per
@@ -126,9 +128,11 @@ func New(tier int, generatedAtMs int64, measurements []evaluate.PrefilterMeasure
 		measurements:  make([]evaluate.PrefilterMeasurement, len(measurements)),
 		evaluations:   make([]evaluate.Evaluation, len(evaluations)),
 		byID:          make(map[int64]int, len(evaluations)),
+		measuredByID:  make(map[int64]int, len(measurements)),
 	}
 	for i, m := range measurements {
 		s.measurements[i] = m.Clone()
+		s.measuredByID[m.ID] = i
 	}
 	for i, ev := range evaluations {
 		s.evaluations[i] = ev.Clone()
@@ -188,6 +192,23 @@ func (s *Snapshot) Evaluation(itemID int64) (evaluate.Evaluation, bool) {
 		return evaluate.Evaluation{}, false
 	}
 	return s.evaluations[i].Clone(), true
+}
+
+// Item returns a deep copy of one item's global-profile Evaluation and its
+// retained Prefilter measurement, the two halves a single-item read needs to
+// apply a Personal profile (evaluate.ApplyPersonalProfile). It reports false
+// for an item the Snapshot does not hold both for -- one outside the global
+// Prefilter -- and nothing else about the Snapshot changes either way.
+func (s *Snapshot) Item(itemID int64) (evaluate.Evaluation, evaluate.PrefilterMeasurement, bool) {
+	i, ok := s.byID[itemID]
+	if !ok {
+		return evaluate.Evaluation{}, evaluate.PrefilterMeasurement{}, false
+	}
+	j, ok := s.measuredByID[itemID]
+	if !ok {
+		return evaluate.Evaluation{}, evaluate.PrefilterMeasurement{}, false
+	}
+	return s.evaluations[i].Clone(), s.measurements[j].Clone(), true
 }
 
 // ForProfile is the evaluated set p admits, as a request-owned deep copy:

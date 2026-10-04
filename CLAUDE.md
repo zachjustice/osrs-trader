@@ -203,10 +203,30 @@ the server's and the Linked device the Plugin Principal's, and a failed write
 never claims the id. 60 requests per minute per Account, 429 with
 `Retry-After`. Local-mode `POST /api/decisions` is a separate handler and is
 unaffected.
+Issue #161 adds `GET /api/quote/{item_id}` (verified Browser, or a Plugin
+holding `recommendations:read`, through `PolicyBrowserOrPluginScope`; no CSRF
+on either): one Account's Quote for one item, from a strict request -- a
+positive integer path id and exactly one each of the `horizon` (a configured
+tier), `gold` (nonnegative safe integer) and `slots` (0-8) query parameters,
+no other member and no body, 422 otherwise before any read. It needs a usable
+Market Snapshot for the tier (503 otherwise, even for an item it would
+evaluate on demand), reads the item from that Snapshot when it holds it and
+otherwise calls `Market.EvaluateItem` (`cmd/flip`'s `marketScorer`: the shared
+fetch and `evaluate.EvaluateGlobal` for that one item, publishing nothing),
+404 for an id `/mapping` does not list and 503 when the item's own history
+cannot be fetched. The caller's Personal preferences and Portfolio apply on
+request-owned copies (`evaluate.ApplyPersonalProfile`: blacklist, members, the
+fixed `prefilter` gate and the Account's `min_net_margin`, then the
+evaluator's checks with `min_profit` re-run; `rejected` names the first
+failure and a rejected item is still priced). It writes nothing -- no
+Recommendation, Suggestion or Snapshot change. Null plan fields mean no market
+proposal; zero `qty`, `e_profit` and `score` beside a `full_qty` mean no
+capacity (`live_capped`). The loopback adapter keeps its own frozen
+`handleLegacyQuote`.
 `recommendations:read` (recommendation/quote reads and creation) is the fixed
 mapping's last scope; beyond `offers:write`'s two routes, `GET /api/slots`,
-`GET /api/preferences`, `POST /api/recommendations` and `POST /api/decisions`,
-no route carries a Plugin policy yet
+`GET /api/preferences`, `GET /api/quote/{item_id}`, `POST /api/recommendations`
+and `POST /api/decisions`, no route carries a Plugin policy yet
 -- wiring each remaining route is still its own owning slice's job, exactly
 like the derived-history reads below. A request presenting both a cookie and
 a bearer header is refused 400 before either credential is even inspected,
@@ -236,7 +256,7 @@ still receive JSON. It also serves public `/login`, `/register`, and
 `/verify-email` shells and static assets; pending-capable `/authorize`,
 `/account`, and `/account/sessions` shells; the verified trading shell at
 `/`; and administrator-only Swagger UI/document.
-Every other route -- the quote read, realized flips, daily cashflow, and top
+Every other route -- realized flips, daily cashflow, and top
 items -- is one Account's Portfolio (or a capability whose owning slice
 hasn't landed) and remains denied by the centralized registry
 (`internal/tradelog/web/policy.go`).

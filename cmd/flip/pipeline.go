@@ -172,6 +172,9 @@ type marketScorer struct {
 	// substitutes counting fakes.
 	fetch func(ctx context.Context) (*snapshot.Inputs, error)
 	score snapshot.Scorer
+	// fetchItem is EvaluateItem's one-item fetch; nil selects production's
+	// fetchItemStage.
+	fetchItem func(ctx context.Context, itemID int64) (*itemInputs, error)
 }
 
 // ScoreTiers is one production tick: exactly one market fetch, then
@@ -200,6 +203,130 @@ func (m *marketScorer) ScoreTiers(ctx context.Context, tiers []int) ([]*snapshot
 		snaps = append(snaps, snap)
 	}
 	return snaps, nil
+}
+
+// EvaluateItem is one on-demand model pass: the shared scoring primitive
+// (evaluate.EvaluateGlobal, under snapshot.MarketConfig for tier) over one
+// item's own fetch, with no Prefilter run, no other item fetched and nothing
+// published. (nil, nil) is an item the market does not list.
+func (m *marketScorer) EvaluateItem(ctx context.Context, itemID int64, tier int) (*tlweb.ItemScore, error) {
+	fetch, score := m.fetchItem, m.score
+	if fetch == nil {
+		fetch = func(ctx context.Context, itemID int64) (*itemInputs, error) {
+			return fetchItemStage(ctx, m.cfg, itemID)
+		}
+	}
+	if score == nil {
+		score = evaluate.EvaluateGlobal
+	}
+	marketCfg, err := snapshot.MarketConfig(m.cfg, tier)
+	if err != nil {
+		return nil, err
+	}
+	in, err := fetch(ctx, itemID)
+	if err != nil || in == nil {
+		return nil, err
+	}
+	limit := int64(evaluate.DefaultBuyLimit)
+	if in.Item.Limit != nil {
+		limit = *in.Item.Limit
+	}
+	meta := evaluate.ItemMeta{ID: in.Item.ID, Name: in.Item.Name, Limit: limit, Members: in.Item.Members}
+	ev := score(meta, in.Series.S5m, in.Series.S1h, &in.Latest, marketCfg, in.Now)
+	return &tlweb.ItemScore{
+		Evaluation:  ev,
+		Measurement: evaluate.MeasureItem(in.Item, in.Hourly, in.OneHour),
+		ScoredAtMs:  int64(in.Now * 1000),
+	}, nil
+}
+
+// itemInputs is everything one item's on-demand fetch yields: the one-item
+// counterpart of snapshot.Inputs.
+type itemInputs struct {
+	Item   evaluate.MappingItem
+	Hourly []store.HourlyMetric
+	// OneHour is the whole /1h snapshot, read only for Item's entry.
+	OneHour map[int64]evaluate.OneHourSnapshot
+	Series  snapshot.Series
+	Latest  evaluate.Latest
+	Now     float64
+}
+
+// fetchItemStage is fetchStage for one item: the bulk /mapping, /latest and
+// /1h reads (the wiki client's own cache serves repeats), the item's stored
+// hourly history, and its two timeseries. It returns (nil, nil) for an id
+// /mapping does not list, and an error when the item is listed but its
+// history cannot be fetched -- the item exists, the answer is just not
+// available.
+func fetchItemStage(ctx context.Context, cfg *config.Config, itemID int64) (*itemInputs, error) {
+	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
+	if err != nil {
+		return nil, err
+	}
+	var mappingRaw, latestRaw, oneHourRaw []byte
+	var errMapping, errLatest, errOneHour error
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() { defer wg.Done(); mappingRaw, errMapping = wc.Mapping(ctx) }()
+	go func() { defer wg.Done(); latestRaw, errLatest = wc.Latest(ctx) }()
+	go func() { defer wg.Done(); oneHourRaw, errOneHour = wc.OneHour(ctx) }()
+	wg.Wait()
+	if errMapping != nil {
+		return nil, errMapping
+	}
+	mapping, err := decodeMapping(mappingRaw)
+	if err != nil {
+		return nil, err
+	}
+	var item *evaluate.MappingItem
+	for i := range mapping {
+		if mapping[i].ID == itemID {
+			item = &mapping[i]
+			break
+		}
+	}
+	if item == nil {
+		return nil, nil
+	}
+	if errLatest != nil {
+		return nil, errLatest
+	}
+	if errOneHour != nil {
+		return nil, errOneHour
+	}
+	latestMap, err := decodeLatest(latestRaw)
+	if err != nil {
+		return nil, err
+	}
+	oneHour, err := decodeOneHour(oneHourRaw)
+	if err != nil {
+		return nil, err
+	}
+
+	st, err := store.Open(cfg.DBPath)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	now := clock.Now()
+	hourly, err := evaluate.PrefilterHistoryFor(st, now, []int64{itemID})
+	if err != nil {
+		return nil, err
+	}
+
+	seriesMap := wc.FetchAllTimeseries(ctx, []int{int(itemID)}, []string{"5m", "1h"})
+	r, ok := seriesMap[int(itemID)]
+	if !ok {
+		return nil, fmt.Errorf("timeseries for item %d could not be fetched", itemID)
+	}
+	s5m, s1h, err := seriesFromRaw(r)
+	if err != nil {
+		return nil, err
+	}
+	return &itemInputs{
+		Item: *item, Hourly: hourly[itemID], OneHour: oneHour,
+		Series: snapshot.Series{S5m: s5m, S1h: s1h}, Latest: buildLatest(latestMap, itemID), Now: now,
+	}, nil
 }
 
 // completeTimeseries reports whether every globally admitted item has the

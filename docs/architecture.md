@@ -306,17 +306,17 @@ while the Account was pending simply observes the activation on its next
 request. Each
 registered route carries an explicit `RoutePolicy` (`Public`, `Browser`,
 `BrowserPage`, `VerifiedBrowser`, `VerifiedBrowserPage`,
-`VerifiedBrowserDeferred`, `Plugin`, `Admin`, `AdminPage`,
-`VerifiedUnavailable`); `register()` panics on the zero value, so an
+`VerifiedBrowserDeferred`, `Plugin`, `BrowserOrPlugin`, `BrowserOrPluginScope`,
+`Admin`, `AdminPage`); `register()` panics on the zero value, so an
 unclassified route fails the moment any test constructs a `Server`.
 `SecureHandler()` -- the entry point `cmd/flip/web.go` binds to a real
-listener -- resolves a real Principal for the Browser, page, administrator,
-and `VerifiedUnavailable` policies (reloading current Account status/role/verification on
-every request, never trusting session-cached claims), and answers a
-verified `VerifiedUnavailable` caller with a safe, precomputed 503 rather
-than that pattern's registered handler (`GET /api/quote/{item_id}` -- see
-`dispatchUnavailable`; `POST /api/recommendations` left this policy with
-issue #158 and `POST /api/decisions` with issue #163).
+listener -- resolves a real Principal for the Browser, page, and administrator
+policies (reloading current Account status/role/verification on every
+request, never trusting session-cached claims). The "authenticate, then safe
+503" policy that stood in for target routes awaiting their owning slice
+(`VerifiedUnavailable`) is gone: its last route, `GET /api/quote/{item_id}`,
+left it with issue #161 (after `POST /api/recommendations` with #158 and
+`POST /api/decisions` with #163).
 
 Issue #31 (T4) is the first slice to make a personal route genuinely
 reachable. `VerifiedBrowser` requires a live Browser session **and** an
@@ -563,12 +563,40 @@ and its response now carries `auth_kind:"plugin"` and the Linked-device id
 instead of `"browser"`/`null` when a bearer authorized the request. `GET /api/slots` is the first
 `trades:read` route. `recommendations:read` admits a Plugin to
 `GET /api/preferences` (issue #141) and `POST /api/recommendations` (issue
-#158); `decisions:write` admits a Plugin to `POST /api/decisions` (issue #163,
-below); `GET /api/quote/{item_id}` stays
-`PolicyVerifiedUnavailable`, Browser-only, until its owning slice adds a
-Plugin-scoped check of its own -- issue #93 built the verifier and the
-scope-matrix vocabulary (`journal.PluginScope*`, `HasPluginScope`), not a
-blanket Plugin policy for every route api.md eventually names.
+#158) and `GET /api/quote/{item_id}` (issue #161, below); `decisions:write`
+admits a Plugin to `POST /api/decisions` (issue #163, below). Issue #93 built
+the verifier and the scope-matrix vocabulary (`journal.PluginScope*`,
+`HasPluginScope`), not a blanket Plugin policy for every route api.md
+eventually names.
+Issue #161's `GET /api/quote/{item_id}` (`quote_api.go`) answers one Account's
+Quote for one item and writes nothing. Its market half is the tier's published
+Market Snapshot when `Snapshot.Item` holds the item, otherwise
+`Market.EvaluateItem` -- the production `marketScorer` fetches `/mapping`,
+`/latest`, `/1h`, the item's stored hourly history and its own two timeseries,
+and runs `evaluate.EvaluateGlobal` under `snapshot.MarketConfig`, returning
+the item's `evaluate.MeasureItem` evidence beside it. Neither path touches the
+shared candidate pool: the on-demand result belongs to the request, so quoting
+an item outside the Prefilter never adds it to a later Recommendation. A
+usable Snapshot for the tier is required either way (the response's
+`score_generated_at_ms` is the Snapshot's, or the on-demand evaluation's own).
+Only a Snapshot miss spends the on-demand Quote allowance: 12 per minute with
+burst 8 per Account, shared across its Browser and Plugin sessions. Exhaustion
+returns 429 with `Retry-After` before fetching the item. A process-wide gate
+admits at most four concurrent on-demand evaluations across all `Server`
+instances; waiting stops when the request context is canceled. Snapshot hits
+use neither limit.
+The Account's checks come from `evaluate.ApplyPersonalProfile`, which puts the
+Prefilter's admission checks in front of the evaluator's -- blacklist,
+members, the fixed `prefilter` gate (the global profile's zero-floor volume and
+edge-flow gates, so an item outside the Prefilter says so), then the
+Account's own `min_net_margin` -- and re-runs `min_profit`; the Portfolio
+overlay is the one Recommendations use (`recommendationPortfolio`,
+`compatibleFreeSlots`, `evaluate.CapQuoteToBudget`). Acquired holdings and
+current non-departed open Offers give the item zero live capacity, as they do
+in Recommendations. A departed Offer no longer blocks capacity, though its
+fills still count toward holdings and the trailing buy limit. The market's
+priced plan and `full_qty` remain visible when live capacity is zero;
+`qty`, `e_profit` and `score` are zero and `live_capped` is true.
 Issue #163's `POST /api/decisions` (`decisions.go`) is the first
 `decisions:write` route, under `PolicyBrowserOrPluginScope` with CSRF on the
 Browser branch only. All of its logic that touches personal rows is one

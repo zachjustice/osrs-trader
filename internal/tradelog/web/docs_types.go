@@ -89,29 +89,6 @@ type OfferDoc struct {
 	Override      *string `json:"override" binding:"required" enums:"not_flip,force_flip" extensions:"x-nullable"`
 }
 
-// QuoteDoc documents GET /api/quote/{item_id}'s response.
-type QuoteDoc struct {
-	ItemID            int64    `json:"item_id"`
-	Name              string   `json:"name"`
-	Buy               *int64   `json:"buy"`
-	Sell              *int64   `json:"sell"`
-	Qty               *int64   `json:"qty"`
-	NetUnit           *float64 `json:"net_unit"`
-	EProfit           *float64 `json:"e_profit"`
-	Score             *float64 `json:"score"`
-	FullQty           *int64   `json:"full_qty"`
-	LiveCapped        bool     `json:"live_capped"`
-	Rejected          *string  `json:"rejected"`
-	InstaBuy          *int64   `json:"insta_buy"`
-	InstaSell         *int64   `json:"insta_sell"`
-	LastBuyPrice      *int64   `json:"last_buy_price"`
-	LastSellPrice     *int64   `json:"last_sell_price"`
-	RemainingGold     int64    `json:"remaining_gold"`
-	RemainingSlots    int      `json:"remaining_slots"`
-	OpenOffers        int      `json:"open_offers"`
-	RemainingBuyLimit int64    `json:"remaining_buy_limit"`
-}
-
 // PushOffersResultDoc documents POST /api/offers's response.
 type PushOffersResultDoc struct {
 	Accepted   int `json:"accepted"`

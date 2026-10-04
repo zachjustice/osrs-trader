@@ -47,6 +47,14 @@ const (
 	recBlacklisted int64 = 103
 	recThin        int64 = 104
 	recPricey      int64 = 105
+	// recOutside is listed by the market but absent from every Snapshot: an
+	// item outside the Prefilter, scored only by Market.EvaluateItem.
+	recOutside int64 = 106
+	// recFixedFail and recNoPlan are on-demand items too: one fails the fixed
+	// liquidity check but is still priced, the other has no Quote at all.
+	recFixedFail int64 = 107
+	recNoPlan    int64 = 108
+	recZeroLimit int64 = 109
 
 	recScoreMs int64 = 1_700_000_000_000
 )
@@ -58,6 +66,10 @@ type recMarket struct {
 	fail  atomic.Pointer[error]
 	// skip is a tier this market produces no Snapshot for; 0 for none.
 	skip atomic.Int64
+	// itemCalls counts EvaluateItem calls; itemFail, when set, is what they
+	// return instead of a score.
+	itemCalls atomic.Int64
+	itemFail  atomic.Pointer[error]
 }
 
 func (m *recMarket) ScoreTiers(_ context.Context, tiers []int) ([]*snapshot.Snapshot, error) {
@@ -74,6 +86,40 @@ func (m *recMarket) ScoreTiers(_ context.Context, tiers []int) ([]*snapshot.Snap
 		out = append(out, snapshot.New(tier, recScoreMs, recMeasurements(), recEvaluations(tier)))
 	}
 	return out, nil
+}
+
+// EvaluateItem scores the items outside every Snapshot (recOutside,
+// recFixedFail, recNoPlan) on demand at tier, as a real market would, and
+// reports every other id as unlisted.
+func (m *recMarket) EvaluateItem(_ context.Context, itemID int64, tier int) (*ItemScore, error) {
+	m.itemCalls.Add(1)
+	if err := m.itemFail.Load(); err != nil {
+		return nil, *err
+	}
+	score := func(ev evaluate.Evaluation) *ItemScore {
+		return &ItemScore{Evaluation: ev, Measurement: recMeasurement(itemID, false, 2000, 2400), ScoredAtMs: recScoreMs + 1}
+	}
+	switch itemID {
+	case recOutside:
+		return score(recEvaluation(recOutside, false, 2000, 300, tier)), nil
+	case recFixedFail:
+		ev := recEvaluation(recFixedFail, false, 2000, 300, tier)
+		ev.Checks = append([]evaluate.Check{{Name: "liquidity", Passed: false, Detail: "thin"}}, ev.Checks...)
+		return score(ev), nil
+	case recNoPlan:
+		ev := recEvaluation(recNoPlan, false, 2000, 300, tier)
+		ev.Best = nil
+		ev.Checks = []evaluate.Check{{Name: "positive_net", Passed: false, Detail: "no plan"}}
+		return score(ev), nil
+	case recZeroLimit:
+		ev := recEvaluation(recZeroLimit, true, 2000, 300, tier)
+		ev.Item.Limit = 0
+		measurement := recMeasurement(recZeroLimit, true, 2000, 2400)
+		measurement.Limit = 0
+		measurement.Hours = []evaluate.HourMeasurement{evaluate.MeasureHour(nil, nil, 0)}
+		return &ItemScore{Evaluation: ev, Measurement: measurement, ScoredAtMs: recScoreMs + 1}, nil
+	}
+	return nil, nil
 }
 
 func recMeasurement(id int64, members bool, low, high float64) evaluate.PrefilterMeasurement {

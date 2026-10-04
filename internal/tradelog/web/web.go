@@ -54,16 +54,17 @@
 // explicit exception: process configuration supplies one validated owner
 // while issues #6, #9, and #11 remain unfinished.
 //
-// This package also serves the shortlist quote the RuneLite plugin will
-// poll once a caller can be scoped (GET /api/quote/{item_id}) -- a
-// distinct from the historical CLI shortlist stored in the journal.
-// Running the fetch/evaluate pipeline behind it means talking to the live
-// wiki API, which belongs to cmd/flip, not this package -- importing it
-// here would create an import cycle. Server instead takes a Hooks value,
-// closing over that pipeline, so this package depends on cmd/flip in
-// neither direction. A Server built with nil Hooks (a bare offer-ledger
-// viewer, used by tests that have no need to talk to the wiki) serves
-// every ledger-derived endpoint normally and answers /api/quote with 503.
+// This package also serves the caller's personal Quote for one item
+// (GET /api/quote/{item_id}, quote_api.go), read from the shared Market
+// Snapshots or, for an item outside them, evaluated on demand. Running the
+// fetch/evaluate pipeline behind either means talking to the live wiki API,
+// which belongs to cmd/flip, not this package -- importing it here would
+// create an import cycle. Server instead takes a Market (and, for the
+// loopback adapter, Hooks) value, closing over that pipeline, so this
+// package depends on cmd/flip in neither direction. A Server built with no
+// Market (a bare offer-ledger viewer, used by tests that have no need to
+// talk to the wiki) serves every ledger-derived endpoint normally and
+// answers /api/quote with 503.
 package web
 
 import (
@@ -233,14 +234,6 @@ type Server struct {
 	// like csrf above.
 	sessions *scs.SessionManager
 	limits   *limiters
-	// quoteUnavailable is the precomputed safe-503 responder policy.go's
-	// PolicyVerifiedUnavailable case dispatches to for a verified caller --
-	// precomputed once here rather than reached through s.mux, so a verified
-	// caller for this route NEVER invokes the legacy handler that pattern is
-	// ALSO registered to for this package's own raw-Handler() regression suite
-	// (see policy.go's PolicyVerifiedUnavailable doc comment for why the two
-	// must stay separate).
-	quoteUnavailable http.HandlerFunc
 	// gitSHA/semantics are what RunPipelineTick stamps on every `recommendations` row
 	// it journals -- see Config.GitSHA/Config.Semantics for where they come
 	// from and why they're resolved once at construction rather than per
@@ -343,7 +336,6 @@ func NewServer(cfg Config) *Server {
 	}
 	s.snapshots = snapshot.NewStore(tiers, LiveShortlistIntervalSeconds*time.Second, snapshotClockMs)
 	s.sessions = newSessionManager(newSessionStore(s))
-	s.quoteUnavailable = handleUnavailable("On-demand quotes are not implemented in this build.")
 
 	s.mux = http.NewServeMux()
 	s.routes()
@@ -509,7 +501,7 @@ func (s *Server) Handler() http.Handler { return s.mux }
 // #31 made genuinely reachable: PolicyVerifiedBrowser authenticates the
 // caller and their handlers scope to that Principal (offers_api.go). Every
 // OTHER previously-personal handler (flips, timeseries, top-items,
-// decisions, quote, offer-observations, swagger) stays registered, at the
+// decisions, offer-observations, swagger) stays registered, at the
 // policy that still denies it, so the registry's completeness covers them
 // too -- they are simply unreachable through SecureHandler() until their
 // owning step (see each policy's doc comment in policy.go) gives that
@@ -645,18 +637,10 @@ func (s *Server) routes() {
 	s.register("GET /api/timeseries", PolicyVerifiedBrowserDeferred, s.handleTimeseries)
 	s.register("GET /api/top-items", PolicyVerifiedBrowserDeferred, s.handleTopItems)
 
-	// PolicyVerifiedUnavailable: a verified Browser caller is answered by a
-	// safe 503, never by this pattern's registered handler -- see policy.go's
-	// PolicyVerifiedUnavailable and dispatchUnavailable doc comments. Issue
-	// #93 gave this package a real Plugin bearer verifier, but the quote read
-	// does not carry a Plugin policy yet: recommendations:read scopes it "as
-	// its owning issue defines" (issue #93's acceptance criteria), so wiring
-	// a scoped Plugin caller into THIS pattern is still its owning slice's
-	// job, exactly like PolicyVerifiedBrowserDeferred above. handleQuote
-	// stays registered here, unchanged, because this package's own
-	// raw-Handler() regression suite (horizon_test.go) still exercises its
-	// real behavior directly.
-	s.register("GET /api/quote/{item_id}", PolicyVerifiedUnavailable, s.handleQuote)
+	// Issue #161: the caller's personal Quote for one item (quote_api.go),
+	// for a verified Browser or a Plugin holding recommendations:read. A
+	// read, so neither credential carries a CSRF token.
+	s.registerBrowserOrPluginScope("GET /api/quote/{item_id}", journal.PluginScopeRecommendationsRead, s.handleQuote)
 	// Issue #163: owned, idempotent Decisions (decisions.go), for a verified
 	// Browser plus CSRF or a Plugin holding decisions:write (no cookie, so no
 	// CSRF). recommendations:read alone does not reach it. The body cap is
@@ -671,8 +655,7 @@ func (s *Server) routes() {
 		wrapHandlerFunc(limitBodyBeforeCSRF(maxRecommendationsBodyBytes), s.csrfUnlessPlugin(s.handleRecommendations)))
 
 	// POST /api/offers and POST /api/offer-observations stay PolicyPlugin,
-	// unlike quote/decisions/recommendations above -- see
-	// PolicyVerifiedUnavailable's doc comment for why: api.md scopes both to
+	// unlike quote/decisions/recommendations above: api.md scopes both to
 	// Plugin bearer credentials only. Issue #93 makes that check real and
 	// requires the fixed offers:write scope; both handlers now read and
 	// write through the CALLER's Principal (journalForPrincipal), never
