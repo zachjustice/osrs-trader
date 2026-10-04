@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
@@ -398,6 +400,38 @@ func TestProductionEvaluateItemScoresOneItemWithoutTheTickPipeline(t *testing.T)
 	}
 	if _, err := market.EvaluateItem(context.Background(), freeItemID, 7); err == nil {
 		t.Error("an unconfigured tier scored, want an error")
+	}
+}
+
+// Mapping is authoritative for existence even when a bulk price endpoint
+// happens to fail during an on-demand lookup.
+func TestFetchItemStageUnknownItemIgnoresUnrelatedPriceFailure(t *testing.T) {
+	for _, failed := range []string{"/latest", "/1h"} {
+		t.Run(failed, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == failed {
+					http.Error(w, "unavailable", http.StatusInternalServerError)
+					return
+				}
+				switch r.URL.Path {
+				case "/mapping":
+					w.Write([]byte(`[]`))
+				case "/latest", "/1h":
+					w.Write([]byte(`{"data":{}}`))
+				default:
+					t.Errorf("unexpected fetch %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("FLIP_API_BASE", server.URL)
+			cfg := tickConfig()
+			cfg.CacheDir = t.TempDir()
+			got, err := fetchItemStage(context.Background(), cfg, 999_999)
+			if got != nil || err != nil {
+				t.Errorf("unknown item with %s unavailable = %v, %v, want (nil, nil)", failed, got, err)
+			}
+		})
 	}
 }
 

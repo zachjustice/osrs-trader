@@ -2,6 +2,7 @@ package clock
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -37,6 +38,23 @@ func TestNowHonorsFlipNow(t *testing.T) {
 		got := Now()
 		if got != 1700000000.0 {
 			t.Errorf("Now() = %v, want 1700000000.0", got)
+		}
+	})
+
+	t.Run("file override advances without restarting", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "now")
+		if err := os.WriteFile(path, []byte("1700000000\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("FLIP_NOW", "@"+path)
+		if got := Now(); got != 1700000000 {
+			t.Errorf("initial file clock = %v", got)
+		}
+		if err := os.WriteFile(path, []byte("1700000601"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := Now(); got != 1700000601 {
+			t.Errorf("advanced file clock = %v", got)
 		}
 	})
 

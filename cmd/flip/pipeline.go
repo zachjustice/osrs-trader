@@ -276,20 +276,10 @@ func fetchItemStage(ctx context.Context, cfg *config.Config, itemID int64) (*ite
 	go func() { defer wg.Done(); latestRaw, errLatest = wc.Latest(ctx) }()
 	go func() { defer wg.Done(); oneHourRaw, errOneHour = wc.OneHour(ctx) }()
 	wg.Wait()
-	for _, err := range []error{errMapping, errLatest, errOneHour} {
-		if err != nil {
-			return nil, err
-		}
+	if errMapping != nil {
+		return nil, errMapping
 	}
 	mapping, err := decodeMapping(mappingRaw)
-	if err != nil {
-		return nil, err
-	}
-	latestMap, err := decodeLatest(latestRaw)
-	if err != nil {
-		return nil, err
-	}
-	oneHour, err := decodeOneHour(oneHourRaw)
 	if err != nil {
 		return nil, err
 	}
@@ -302,6 +292,20 @@ func fetchItemStage(ctx context.Context, cfg *config.Config, itemID int64) (*ite
 	}
 	if item == nil {
 		return nil, nil
+	}
+	if errLatest != nil {
+		return nil, errLatest
+	}
+	if errOneHour != nil {
+		return nil, errOneHour
+	}
+	latestMap, err := decodeLatest(latestRaw)
+	if err != nil {
+		return nil, err
+	}
+	oneHour, err := decodeOneHour(oneHourRaw)
+	if err != nil {
+		return nil, err
 	}
 
 	st, err := store.Open(cfg.DBPath)

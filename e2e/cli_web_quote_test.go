@@ -9,10 +9,9 @@ package e2e
 // preferences and Portfolio. It never creates a Recommendation and never
 // changes what a later Recommendation can draw from.
 //
-// A stale Snapshot is not reachable from outside the process (FLIP_NOW
-// freezes the clock the score time and the freshness check share), nor is a
-// partial tick; internal/tradelog/web's quote_api_test.go drives both through
-// the same handler with a controlled clock.
+// The mutable FLIP_NOW file lets the compiled-server test advance past the
+// Snapshot freshness limit before the next scheduler tick. A partial tick is
+// covered by internal/tradelog/web's controlled-handler test.
 
 import (
 	"bytes"
@@ -455,6 +454,35 @@ func TestWebQuoteIs503WithoutAUsableSnapshot(t *testing.T) {
 	}
 	if got := fw.Requests(); got != fetched {
 		t.Errorf("market API requests = %d after %d; a Quote with no usable Snapshot must fetch nothing", got, fetched)
+	}
+}
+
+// A published Snapshot expires before the next real scheduler tick when the
+// harness advances the process clock. Both lookup paths must stop at the same
+// freshness gate; an on-demand item must not fetch fresh data around it.
+func TestWebQuoteIs503AfterSnapshotBecomesStale(t *testing.T) {
+	w := seedRecommendationsWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	clock := harness.NewMutableClock(t, w, marketFixtureNow)
+	proc := w.StartWeb(t, map[string]string{
+		"FLIP_API_BASE": fw.BaseURL(),
+		"FLIP_NOW":      clock.EnvValue(),
+	})
+	a := loginFollowing(t, proc, recEmailA)
+	waitForQuoteSnapshot(t, a, proc.BaseURL)
+	if q := mustQuote(t, a, proc.BaseURL, recWater, quoteOpen); q.ScoreGeneratedAtMs != recScoreMs {
+		t.Fatalf("Snapshot score time = %d, want %d", q.ScoreGeneratedAtMs, recScoreMs)
+	}
+	clock.Set(t, marketFixtureNow+601) // two 300-second intervals, plus one second.
+	fetched := fw.Requests()
+	for _, item := range []int64{recWater, quoteNature} {
+		status, raw, _ := getQuoteAs(t, a, proc.BaseURL, item, quoteOpen)
+		if status != http.StatusServiceUnavailable || !strings.Contains(raw, "(stale)") {
+			t.Errorf("stale Quote for item %d = %d %s, want 503 naming stale", item, status, raw)
+		}
+	}
+	if got := fw.Requests(); got != fetched {
+		t.Errorf("stale Quotes fetched market data: requests %d before, %d after", fetched, got)
 	}
 }
 

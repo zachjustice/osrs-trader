@@ -21,11 +21,14 @@ package clock
 import (
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
 // Now returns the current unix time in seconds, or the value of FLIP_NOW
 // when that environment variable is set to a non-empty, parseable float.
+// FLIP_NOW=@/absolute/path reads that file on every call, so a black-box
+// test can advance a running server's clock without restarting its scheduler.
 //
 // A malformed FLIP_NOW (set but not parseable as a float) falls back to the
 // real clock rather than failing: the seam must never be the reason a
@@ -33,6 +36,13 @@ import (
 func Now() float64 {
 	override := os.Getenv("FLIP_NOW")
 	if override != "" {
+		if strings.HasPrefix(override, "@") {
+			value, err := os.ReadFile(strings.TrimPrefix(override, "@"))
+			if err != nil {
+				return realNow()
+			}
+			override = strings.TrimSpace(string(value))
+		}
 		if v, err := strconv.ParseFloat(override, 64); err == nil {
 			return v
 		}
