@@ -16,7 +16,7 @@ package web
 //
 // Success is sent only after the Recommendation, exactly the returned
 // Suggestions and the serialized response have committed together
-// (journal.UserJournal.RecordServedRecommendation), and what is sent is the
+// (journal.UserJournal.ServeRecommendation), and what is sent is the
 // stored bytes themselves. Any failure is a generic 500 that leaves no row.
 //
 // Issue #159 makes the route safe to retry and fair to share. Every request
@@ -26,10 +26,9 @@ package web
 // same hash is answered from the stored bytes -- no snapshot, no limiter, no
 // allocation -- and with another hash is a 409. Only a new logical request
 // spends the Account's allowance (60/min, burst 10, shared by every Browser
-// and Plugin session). Requests sharing one key are serialized in process
-// (requestKeyLocks) so a concurrent duplicate waits for, and then replays,
-// the first instead of spending allowance; the journal's own in-transaction
-// key check is what makes that convergence hold across processes too.
+// and Plugin session). The journal's BEGIN IMMEDIATE key check precedes all
+// new-request work, so concurrent duplicates across processes replay without
+// inspecting a snapshot or spending allowance.
 //
 // Portfolio-derived fields -- open Offers, holdings, recent buys, Slot
 // occupancy and the Account's own last prices -- carry their neutral values
@@ -202,74 +201,71 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	}
 	hash := recommendationRequestHash(req, tier, stored.Version)
 
-	// A retry is answered from the journal before anything else: no
-	// snapshot, no allowance, no allocation.
-	prior, err := j.ServedRecommendationForKey(r.Context(), key)
-	if err != nil {
-		s.logRecommendationFailure("read recommendation request key", err)
-		writeError(w, http.StatusInternalServerError, "could not create recommendations")
-		return
-	}
-	if prior != nil {
-		s.answerServedRecommendation(w, *prior, hash)
-		return
-	}
-
-	profile, err := evaluate.PersonalProfile(stored.Preferences)
-	if err != nil {
-		s.logger.Printf("flip web: integrity error: stored preferences do not form a profile")
-		writeError(w, http.StatusInternalServerError, "could not create recommendations")
-		return
-	}
-	snap, err := s.snapshots.Lookup(tier)
-	if err != nil {
-		var unavailable *snapshot.UnavailableError
-		if errors.As(err, &unavailable) {
-			writeError(w, http.StatusServiceUnavailable, fmt.Sprintf(
-				"No usable market snapshot for the %d-minute horizon (%s); retry after the next scheduler tick.",
-				tier, unavailable.Reason))
-			return
+	// The callback runs only after BEGIN IMMEDIATE confirms that no process
+	// has committed this key. No snapshot or allowance is consulted for a
+	// replay, including one committed while this process waited on the lock.
+	var reject func()
+	served, err := j.ServeRecommendation(r.Context(), key, hash, func() (journal.ServedRecommendationDraft, error) {
+		if s.recommendationAbsent != nil {
+			s.recommendationAbsent() // test seam for a first request holding the journal lock
 		}
-		s.logger.Printf("flip web: look up market snapshot: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not create recommendations")
-		return
-	}
-	tierCfg, err := snapshot.MarketConfig(s.cfg, tier)
-	if err != nil {
-		s.logger.Printf("flip web: tier %d configuration: %v", tier, err)
-		writeError(w, http.StatusInternalServerError, "could not create recommendations")
-		return
-	}
-	if !s.takeRecommendationBudget(w, j.UserID(), time.Now()) {
-		return
-	}
-
-	picks := snap.Recommend(snapshot.Live{Profile: profile, Exclude: req.exclude, Gold: req.gold, Slots: req.slots})
-	response := recommendationResponse{
-		UserID:             j.UserID(),
-		ScoreGeneratedAtMs: snap.GeneratedAtMs(),
-		RequestedAtMs:      requestedAtMs,
-		HorizonMinutes:     tier,
-		PreferencesVersion: stored.Version,
-		Items:              recommendationItems(picks),
-		RemainingGold:      req.gold,
-		RemainingSlots:     req.slots,
-	}
-	scoreMs, version := snap.GeneratedAtMs(), stored.Version
-	served, err := j.RecordServedRecommendation(r.Context(), journal.RecommendationRecord{
-		CreatedAtMs:        requestedAtMs,
-		ScoreGeneratedAtMs: &scoreMs,
-		Source:             journal.SourceRecommendation,
-		GitSHA:             s.gitSHA,
-		Semantics:          s.semantics,
-		Config:             appliedConfig(tierCfg, stored.Preferences, req),
-		RequestKey:         &key,
-		RequestHash:        &hash,
-		PreferencesVersion: &version,
-	}, suggestionRows(picks), func(recommendationID int64) ([]byte, error) {
-		response.RecommendationID = recommendationID
-		return json.Marshal(response)
+		profile, err := evaluate.PersonalProfile(stored.Preferences)
+		if err != nil {
+			s.logger.Printf("flip web: integrity error: stored preferences do not form a profile")
+			return journal.ServedRecommendationDraft{}, err
+		}
+		snap, err := s.snapshots.Lookup(tier)
+		if err != nil {
+			var unavailable *snapshot.UnavailableError
+			if errors.As(err, &unavailable) {
+				reject = func() {
+					writeError(w, http.StatusServiceUnavailable, fmt.Sprintf(
+						"No usable market snapshot for the %d-minute horizon (%s); retry after the next scheduler tick.",
+						tier, unavailable.Reason))
+				}
+			} else {
+				s.logger.Printf("flip web: look up market snapshot: %v", err)
+			}
+			return journal.ServedRecommendationDraft{}, err
+		}
+		tierCfg, err := snapshot.MarketConfig(s.cfg, tier)
+		if err != nil {
+			s.logger.Printf("flip web: tier %d configuration: %v", tier, err)
+			return journal.ServedRecommendationDraft{}, err
+		}
+		if result := s.limits.recommend.Take(string(j.UserID()), time.Now()); !result.Allowed {
+			reject = func() { writeRetryAfter(w, result.RetryAfter) }
+			return journal.ServedRecommendationDraft{}, errRecommendationLimited
+		}
+		picks := snap.Recommend(snapshot.Live{Profile: profile, Exclude: req.exclude, Gold: req.gold, Slots: req.slots})
+		response := recommendationResponse{
+			UserID:             j.UserID(),
+			ScoreGeneratedAtMs: snap.GeneratedAtMs(),
+			RequestedAtMs:      requestedAtMs,
+			HorizonMinutes:     tier,
+			PreferencesVersion: stored.Version,
+			Items:              recommendationItems(picks),
+			RemainingGold:      req.gold,
+			RemainingSlots:     req.slots,
+		}
+		scoreMs, version := snap.GeneratedAtMs(), stored.Version
+		return journal.ServedRecommendationDraft{
+			Record: journal.RecommendationRecord{
+				CreatedAtMs: requestedAtMs, ScoreGeneratedAtMs: &scoreMs,
+				Source: journal.SourceRecommendation, GitSHA: s.gitSHA, Semantics: s.semantics,
+				Config: appliedConfig(tierCfg, stored.Preferences, req), PreferencesVersion: &version,
+			},
+			Suggestions: suggestionRows(picks),
+			Render: func(recommendationID int64) ([]byte, error) {
+				response.RecommendationID = recommendationID
+				return json.Marshal(response)
+			},
+		}, nil
 	})
+	if reject != nil {
+		reject()
+		return
+	}
 	if errors.Is(err, journal.ErrRequestKeyConflict) {
 		writeIdempotencyConflict(w)
 		return
@@ -281,6 +277,8 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 	}
 	writeStoredRecommendation(w, served.Response)
 }
+
+var errRecommendationLimited = errors.New("recommendation allowance exhausted")
 
 // idempotencyKey returns the request's one Idempotency-Key in canonical
 // lowercase form, or false when it is missing, repeated or not a UUID.

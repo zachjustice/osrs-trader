@@ -278,6 +278,9 @@ type Server struct {
 	// recommendationKeys serializes POST /api/recommendations requests
 	// sharing one Account's Idempotency-Key (recommendations_api.go).
 	recommendationKeys requestKeyLocks
+	// recommendationAbsent is a test seam called only after the journal's
+	// locked key check finds no committed response.
+	recommendationAbsent func()
 
 	mux *http.ServeMux
 }

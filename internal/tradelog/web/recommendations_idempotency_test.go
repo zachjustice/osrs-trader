@@ -9,11 +9,13 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -343,6 +345,97 @@ func TestConcurrentFirstAttemptsWithOneKeyConverge(t *testing.T) {
 		if rr := postRecs(f.a, `{"gold":1,"slots":1}`); rr.Code != http.StatusOK {
 			t.Fatalf("new request %d after the concurrent burst = %d, want 200: %s", i, rr.Code, rr.Body.String())
 		}
+	}
+}
+
+// A second process can read an absent key while the first process has not
+// committed it yet. Its absent-key work must wait behind the journal write
+// lock, even when its own snapshot or allowance would reject a new request.
+func TestRecommendationReplayAcrossServersWaitsForCommit(t *testing.T) {
+	for _, secondState := range []string{"exhausted allowance", "unavailable snapshot"} {
+		t.Run(secondState, func(t *testing.T) {
+			f := newRecFixture(t)
+			f.tick(t)
+			secondServer := mustNewServer(t, Config{
+				JournalPath: f.s.journalPath, UserID: recOwnerA, Cfg: f.s.cfg,
+				Market: f.market,
+			})
+			secondServer.security = f.s.security
+			secondServer.snapshots = snapshot.NewStore(f.s.cfg.TradeHorizonMinutes,
+				LiveShortlistIntervalSeconds*time.Second, f.nowMs.Load)
+			if secondState == "exhausted allowance" {
+				if err := secondServer.RunMarketTick(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				for i := 0; i < recommendationLimiterConfig.Burst; i++ {
+					if result := secondServer.limits.recommend.Take(string(recOwnerA), time.Now()); !result.Allowed {
+						t.Fatalf("allowance token %d unavailable", i+1)
+					}
+				}
+			}
+			second := loginAs(t, secondServer, recEmailA)
+			secondCSRF := csrfFor(t, second)
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			t.Cleanup(unblock)
+			f.s.recommendationAbsent = func() {
+				close(entered)
+				<-release
+			}
+			var secondBuilt atomic.Int64
+			secondServer.recommendationAbsent = func() { secondBuilt.Add(1) }
+			const body = `{"gold":1000000,"slots":4}`
+			key := uuid.NewString()
+			firstDone := make(chan *httptest.ResponseRecorder, 1)
+			go func() { firstDone <- postRecsKeyed(f.a, key, body) }()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("first server never reached the absent-key callback")
+			}
+			secondDone := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				secondDone <- second.do(http.MethodPost, "/api/recommendations", []byte(body),
+					map[string]string{"X-CSRF-Token": secondCSRF, "Content-Type": "application/json", idempotencyKeyHeader: key})
+			}()
+			// Keep the first transaction open long enough for the other server
+			// to reach the key path while its local snapshot/allowance rejects.
+			var early *httptest.ResponseRecorder
+			select {
+			case rr := <-secondDone:
+				early = rr
+				t.Errorf("second server answered before the first committed: %d %s", rr.Code, rr.Body.String())
+			case <-time.After(100 * time.Millisecond):
+			}
+			unblock()
+			var first, again *httptest.ResponseRecorder
+			select {
+			case first = <-firstDone:
+			case <-time.After(5 * time.Second):
+				t.Fatal("first server did not finish")
+			}
+			if early != nil {
+				again = early
+			} else {
+				select {
+				case again = <-secondDone:
+				case <-time.After(5 * time.Second):
+					t.Fatal("second server did not finish")
+				}
+			}
+			if first.Code != http.StatusOK || again.Code != http.StatusOK || again.Body.String() != first.Body.String() {
+				t.Errorf("first = %d %s; second = %d %s, want identical 200 bytes",
+					first.Code, first.Body.String(), again.Code, again.Body.String())
+			}
+			if got := secondBuilt.Load(); got != 0 {
+				t.Errorf("second server built %d new recommendations for a replay", got)
+			}
+			if got := countRows(t, f.s.journalPath, "recommendations"); got != 1 {
+				t.Errorf("Recommendations = %d, want the first commit only", got)
+			}
+		})
 	}
 }
 

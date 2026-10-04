@@ -180,6 +180,81 @@ type ServedRecommendation struct {
 	Replayed bool
 }
 
+// ServedRecommendationDraft is built only after an absent request key has
+// been confirmed under the journal's write lock. Build must not access the
+// journal: it may inspect a market snapshot and take an allowance token.
+type ServedRecommendationDraft struct {
+	Record      RecommendationRecord
+	Suggestions []Suggestion
+	Render      func(recommendationID int64) ([]byte, error)
+}
+
+// ServeRecommendation serializes the key check, creation work and commit
+// across every process sharing this journal. Build is never called for a
+// committed key; if it fails, the transaction rolls back without a row.
+func (u *UserJournal) ServeRecommendation(ctx context.Context, requestKey, requestHash string,
+	build func() (ServedRecommendationDraft, error)) (ServedRecommendation, error) {
+	if requestKey == "" || requestHash == "" {
+		return ServedRecommendation{}, ErrRequestKeyRequired
+	}
+	var served ServedRecommendation
+	err := u.withImmediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		prior, err := u.servedForKey(ctx, conn, requestKey)
+		if err != nil {
+			return err
+		}
+		if prior != nil {
+			if prior.RequestHash != requestHash {
+				return ErrRequestKeyConflict
+			}
+			prior.Replayed = true
+			served = *prior
+			return nil
+		}
+		draft, err := build()
+		if err != nil {
+			return err
+		}
+		draft.Record.RequestKey = &requestKey
+		draft.Record.RequestHash = &requestHash
+		if draft.Record.ResponseJSON != nil {
+			return ErrResponseJSONReserved
+		}
+		cfgJSON, err := validRecommendationRecord(draft.Record)
+		if err != nil {
+			return err
+		}
+		recommendationID, err := u.insertRecommendation(ctx, conn, draft.Record, cfgJSON)
+		if err != nil {
+			return err
+		}
+		if err := u.insertSuggestions(ctx, conn, recommendationID, draft.Suggestions); err != nil {
+			return err
+		}
+		response, err := draft.Render(recommendationID)
+		if err != nil {
+			return fmt.Errorf("journal: render recommendation %d response: %w", recommendationID, err)
+		}
+		res, err := conn.ExecContext(ctx,
+			`UPDATE recommendations SET response_json = ?
+			 WHERE user_id = ? AND recommendation_id = ? AND response_json IS NULL`,
+			string(response), string(u.userID), recommendationID,
+		)
+		if err != nil {
+			return fmt.Errorf("journal: store recommendation %d response: %w", recommendationID, err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("journal: store recommendation %d response: %d rows, %v", recommendationID, n, err)
+		}
+		served = ServedRecommendation{RecommendationID: recommendationID, RequestHash: requestHash, Response: response}
+		return nil
+	})
+	if err != nil {
+		return ServedRecommendation{}, err
+	}
+	return served, nil
+}
+
 // RecordServedRecommendation is RecordRecommendation for a Recommendation
 // that is about to be sent to its Account: the recommendation row, exactly
 // rows as its Suggestions, and the serialized response, committed as one
@@ -216,53 +291,12 @@ func (u *UserJournal) RecordServedRecommendation(ctx context.Context, rec Recomm
 	if rec.RequestKey == nil || *rec.RequestKey == "" || rec.RequestHash == nil || *rec.RequestHash == "" {
 		return ServedRecommendation{}, ErrRequestKeyRequired
 	}
-	cfgJSON, err := validRecommendationRecord(rec)
-	if err != nil {
+	if _, err := validRecommendationRecord(rec); err != nil {
 		return ServedRecommendation{}, err
 	}
-	var served ServedRecommendation
-	err = u.withImmediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
-		prior, err := u.servedForKey(ctx, conn, *rec.RequestKey)
-		if err != nil {
-			return err
-		}
-		if prior != nil {
-			if prior.RequestHash != *rec.RequestHash {
-				return ErrRequestKeyConflict
-			}
-			prior.Replayed = true
-			served = *prior
-			return nil
-		}
-		recommendationID, err := u.insertRecommendation(ctx, conn, rec, cfgJSON)
-		if err != nil {
-			return err
-		}
-		if err := u.insertSuggestions(ctx, conn, recommendationID, rows); err != nil {
-			return err
-		}
-		response, err := render(recommendationID)
-		if err != nil {
-			return fmt.Errorf("journal: render recommendation %d response: %w", recommendationID, err)
-		}
-		res, err := conn.ExecContext(ctx,
-			`UPDATE recommendations SET response_json = ?
-			 WHERE user_id = ? AND recommendation_id = ? AND response_json IS NULL`,
-			string(response), string(u.userID), recommendationID,
-		)
-		if err != nil {
-			return fmt.Errorf("journal: store recommendation %d response: %w", recommendationID, err)
-		}
-		if n, err := res.RowsAffected(); err != nil || n != 1 {
-			return fmt.Errorf("journal: store recommendation %d response: %d rows, %v", recommendationID, n, err)
-		}
-		served = ServedRecommendation{RecommendationID: recommendationID, RequestHash: *rec.RequestHash, Response: response}
-		return nil
+	return u.ServeRecommendation(ctx, *rec.RequestKey, *rec.RequestHash, func() (ServedRecommendationDraft, error) {
+		return ServedRecommendationDraft{Record: rec, Suggestions: rows, Render: render}, nil
 	})
-	if err != nil {
-		return ServedRecommendation{}, err
-	}
-	return served, nil
 }
 
 // ServedRecommendationForKey returns the committed answer this Account
