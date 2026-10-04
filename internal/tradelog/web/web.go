@@ -621,7 +621,7 @@ const closeWaitForOpen = 5 * time.Second
 
 // Handler returns the Server's http.Handler, for use with httptest or a
 // real http.Server.
-func (s *Server) Handler() http.Handler { return journalUnavailableMiddleware(s.mux) }
+func (s *Server) Handler() http.Handler { return s.mux }
 
 // routes is the ONE centralized route registry issue #28 requires: every
 // pattern below is classified through register() (policy.go) with an

@@ -39,13 +39,10 @@ func markJournalUnavailable(ctx context.Context, retryAfter time.Duration) {
 }
 
 // journalUnavailableMiddleware answers a 500 as 503 + Retry-After when the
-// request was marked. It is idempotent: an outer wrapper's mark is the one used.
+// request was marked. It wraps each public entry point once (SecureHandler and
+// InsecureLocalHandler).
 func journalUnavailableMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := r.Context().Value(unavailableKey{}).(*journalUnavailable); ok {
-			next.ServeHTTP(w, r)
-			return
-		}
 		m := &journalUnavailable{}
 		ctx := context.WithValue(r.Context(), unavailableKey{}, m)
 		next.ServeHTTP(&unavailableWriter{ResponseWriter: w, mark: m}, r.WithContext(ctx))

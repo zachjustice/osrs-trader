@@ -30,7 +30,7 @@ func (s *Server) InsecureLocalHandler() http.Handler {
 	mux.HandleFunc("GET /api/recommendations", s.handleLegacyRecommendations)
 	mux.Handle("/", s.Handler())
 
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return journalUnavailableMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.userID == "" {
 			writeError(w, http.StatusInternalServerError, "local compatibility mode has no Account owner")
 			return
@@ -45,7 +45,7 @@ func (s *Server) InsecureLocalHandler() http.Handler {
 			EmailVerified: true,
 		}
 		mux.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), u)))
-	})
+	}))
 }
 
 // handleLegacyRecommendations preserves the current plugin's GET contract.
