@@ -51,8 +51,7 @@ func (b *openBackoff) record(err error, now time.Time) {
 	if now.Sub(b.lastAt) > streakDecay {
 		b.failures, b.limit = 0, 0 // an old streak is forgotten before anything new is counted
 	}
-	var upgradeFailure *journal.UpgradeError
-	if errors.Is(err, journal.ErrUpgradeLocked) || (journal.IsBusy(err) && !errors.As(err, &upgradeFailure)) {
+	if isTransientOpenFailure(err) {
 		// Another process holds the upgrade lock or the journal (a busy lock that
 		// outlasted the open's own wait): nothing was copied, so retrying costs
 		// nothing and the wait is as long as that process takes.
@@ -66,6 +65,7 @@ func (b *openBackoff) record(err error, now time.Time) {
 	b.lastAt = now
 
 	limit := plainMaxCooldown
+	var upgradeFailure *journal.UpgradeError
 	if errors.As(err, &upgradeFailure) || errors.Is(err, errOpenPanicked) || errors.Is(err, errOpenAbandoned) {
 		limit = openMaxCooldown
 	}
@@ -86,4 +86,14 @@ func cooldownFor(failures int, limit time.Duration) time.Duration {
 		d *= 2
 	}
 	return min(d, limit)
+}
+
+// isTransientOpenFailure reports whether a failed open only found the journal
+// held by another process -- the upgrade lock, or a busy lock before any copy was
+// made -- so repeating it costs nothing and it passes by itself. The backoff keeps
+// such a failure outside its streak and a request refused by one is answered 503;
+// both decide through here.
+func isTransientOpenFailure(err error) bool {
+	var upgradeFailure *journal.UpgradeError
+	return errors.Is(err, journal.ErrUpgradeLocked) || (journal.IsBusy(err) && !errors.As(err, &upgradeFailure))
 }

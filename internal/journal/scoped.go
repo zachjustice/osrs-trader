@@ -35,6 +35,15 @@ type UserJournal struct {
 	userID auth.UserID
 }
 
+// CheckOwner reports ErrNoOwner for an id ForUser would refuse as no owner, so a
+// caller can fail closed without opening the journal. It is the one rule.
+func CheckOwner(userID auth.UserID) error {
+	if strings.TrimSpace(string(userID)) == "" {
+		return ErrNoOwner
+	}
+	return nil
+}
+
 // ForUser returns the repository for one Account's personal records. An
 // empty identity is rejected (ErrNoOwner) rather than defaulted: there is
 // no "the operator" in a shared journal.
@@ -45,15 +54,6 @@ type UserJournal struct {
 // refuse an unknown owner at write time no matter which code path got
 // there. Making construction itself a database round trip would only add a
 // check that both of those already make redundant.
-// CheckOwner reports ErrNoOwner for an id ForUser would refuse as no owner, so a
-// caller can fail closed without opening the journal. It is the one rule.
-func CheckOwner(userID auth.UserID) error {
-	if strings.TrimSpace(string(userID)) == "" {
-		return ErrNoOwner
-	}
-	return nil
-}
-
 func (j *Journal) ForUser(userID auth.UserID) (*UserJournal, error) {
 	if err := CheckOwner(userID); err != nil {
 		return nil, err

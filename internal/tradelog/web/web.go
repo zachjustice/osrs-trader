@@ -463,8 +463,7 @@ func (s *Server) rawJournal(ctx context.Context) (*journal.Journal, error) {
 		if err := s.openFailure.blocked(time.Now()); err != nil {
 			retryIn := time.Until(s.openFailure.until)
 			s.journalMu.Unlock()
-			var upgradeErr *journal.UpgradeError
-			if errors.Is(err, journal.ErrUpgradeLocked) || (journal.IsBusy(err) && !errors.As(err, &upgradeErr)) {
+			if isTransientOpenFailure(err) {
 				markJournalUnavailable(ctx, retryIn) // another process holds the journal: retryable
 			}
 			return nil, &openError{cause: err}
