@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"math/rand"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
@@ -322,4 +325,123 @@ func TestProductionTickFetchesOnceAndScoresEachItemOncePerTier(t *testing.T) {
 	if partialScores != 0 {
 		t.Errorf("partial market inputs scored %d items, want production to fail before scoring", partialScores)
 	}
+}
+
+// TestProductionEvaluateItemScoresOneItemWithoutTheTickPipeline is issue
+// #161's on-demand contract: one item's own fetch and one model pass under
+// the global profile and the tier's windows, returning the Prefilter evidence
+// an Account's checks read, and nothing else -- no tick fetch, no other
+// item, no published Snapshot.
+func TestProductionEvaluateItemScoresOneItemWithoutTheTickPipeline(t *testing.T) {
+	cfg := tickConfig()
+	in := tickInputs(t)
+	mapping, oneHour := tickMapping()
+	var item evaluate.MappingItem
+	for _, m := range mapping {
+		if m.ID == freeItemID {
+			item = m
+		}
+	}
+	fetched := []int64{}
+	scores := 0
+	market := &marketScorer{
+		cfg: cfg,
+		fetch: func(context.Context) (*snapshot.Inputs, error) {
+			t.Error("EvaluateItem ran the tick's market fetch")
+			return nil, nil
+		},
+		fetchItem: func(_ context.Context, id int64) (*itemInputs, error) {
+			fetched = append(fetched, id)
+			if id != freeItemID {
+				return nil, nil
+			}
+			return &itemInputs{
+				Item: item, OneHour: oneHour, Series: in.Series[id], Latest: in.Latest[id], Now: tickNow,
+			}, nil
+		},
+		score: func(meta evaluate.ItemMeta, s5m, s1h series.MarketSeries, latest *evaluate.Latest, c *config.Config, now float64) evaluate.Evaluation {
+			scores++
+			if c.Members != true || c.MinProfitPerSlot != 0 || c.AvailableGold != 0 || len(c.BlacklistIDs) != 0 {
+				t.Errorf("scored under a config carrying trading values: %+v", c)
+			}
+			return evaluate.EvaluateGlobal(meta, s5m, s1h, latest, c, now)
+		},
+	}
+	tier := cfg.TradeHorizonMinutes[0]
+
+	got, err := market.EvaluateItem(context.Background(), freeItemID, tier)
+	if err != nil || got == nil {
+		t.Fatalf("EvaluateItem = %v, %v", got, err)
+	}
+	if got.Evaluation.Item.ID != freeItemID || got.Evaluation.Best == nil || got.ScoredAtMs != int64(tickNow*1000) {
+		t.Errorf("evaluation = %+v scored at %d", got.Evaluation, got.ScoredAtMs)
+	}
+	if got.Measurement.ID != freeItemID || got.Measurement.Limit != 10_000 || len(got.Measurement.Hours) == 0 {
+		t.Errorf("measurement = %+v, want the item's own retained evidence", got.Measurement)
+	}
+	if scores != 1 || len(fetched) != 1 {
+		t.Errorf("scored %d times over %d item fetches, want exactly one of each", scores, len(fetched))
+	}
+
+	// The same pass the tick runs: its Snapshot's own evaluation is identical.
+	snap, err := snapshot.Score(*in, cfg, tier, evaluate.EvaluateGlobal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := snap.Evaluation(freeItemID)
+	if canonicalEval(got.Evaluation) != canonicalEval(want) {
+		t.Errorf("on-demand evaluation differs from the Snapshot's own:\n got %s\nwant %s", canonicalEval(got.Evaluation), canonicalEval(want))
+	}
+
+	if unknown, err := market.EvaluateItem(context.Background(), 999_999, tier); unknown != nil || err != nil {
+		t.Errorf("unlisted item = %v, %v, want (nil, nil)", unknown, err)
+	}
+	boom := errors.New("timeseries unreachable")
+	broken := &marketScorer{cfg: cfg, fetchItem: func(context.Context, int64) (*itemInputs, error) { return nil, boom }}
+	if _, err := broken.EvaluateItem(context.Background(), freeItemID, tier); !errors.Is(err, boom) {
+		t.Errorf("a failed item fetch = %v, want it reported", err)
+	}
+	if _, err := market.EvaluateItem(context.Background(), freeItemID, 7); err == nil {
+		t.Error("an unconfigured tier scored, want an error")
+	}
+}
+
+// Mapping is authoritative for existence even when a bulk price endpoint
+// happens to fail during an on-demand lookup.
+func TestFetchItemStageUnknownItemIgnoresUnrelatedPriceFailure(t *testing.T) {
+	for _, failed := range []string{"/latest", "/1h"} {
+		t.Run(failed, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == failed {
+					http.Error(w, "unavailable", http.StatusInternalServerError)
+					return
+				}
+				switch r.URL.Path {
+				case "/mapping":
+					w.Write([]byte(`[]`))
+				case "/latest", "/1h":
+					w.Write([]byte(`{"data":{}}`))
+				default:
+					t.Errorf("unexpected fetch %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("FLIP_API_BASE", server.URL)
+			cfg := tickConfig()
+			cfg.CacheDir = t.TempDir()
+			got, err := fetchItemStage(context.Background(), cfg, 999_999)
+			if got != nil || err != nil {
+				t.Errorf("unknown item with %s unavailable = %v, %v, want (nil, nil)", failed, got, err)
+			}
+		})
+	}
+}
+
+func canonicalEval(ev evaluate.Evaluation) string {
+	b, err := json.Marshal(ev)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
 }

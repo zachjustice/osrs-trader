@@ -3,8 +3,8 @@ package web
 // auth.go is issue #29 (T2)'s Browser login/logout/identity surface: the
 // three step-03 endpoints POST /api/auth/login, GET /api/me and
 // POST /api/auth/logout (GET /api/auth/csrf already exists, see csrf.go),
-// plus the Principal-resolution helper policy.go's PolicyBrowser and
-// PolicyVerifiedUnavailable cases call on every request.
+// plus the Principal-resolution helper policy.go's PolicyBrowser case calls on
+// every request.
 import (
 	"context"
 	"encoding/json"
@@ -474,16 +474,4 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	s.sessions.WriteSessionCookie(ctx, w, "", time.Time{})
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// handleUnavailable builds a fixed http.HandlerFunc that always answers 503
-// with detail, for the target-but-unimplemented routes' safe responders
-// (see policy.go's PolicyVerifiedUnavailable and web.go's
-// quoteUnavailable). It
-// takes no Server receiver and touches no request state, so it is safe to
-// build once at construction and reuse for every request.
-func handleUnavailable(detail string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		writeErrorCode(w, http.StatusServiceUnavailable, "unavailable", detail)
-	}
 }

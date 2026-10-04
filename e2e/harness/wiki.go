@@ -105,6 +105,13 @@ func NewFakeWiki(t *testing.T, dataDir string) *FakeWiki {
 // BaseURL is the value to set FLIP_API_BASE to.
 func (fw *FakeWiki) BaseURL() string { return fw.Server.URL }
 
+// SetMapping replaces the mapping served by this fake for fixture variants.
+func (fw *FakeWiki) SetMapping(mapping json.RawMessage) {
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	fw.mapping = mapping
+}
+
 // Requests is how many requests this server has received so far, on any
 // path -- for a test that proves a route reaches no market data at all.
 func (fw *FakeWiki) Requests() int {
@@ -158,7 +165,10 @@ func (fw *FakeWiki) SetDegraded5m(timestamp string, envelope json.RawMessage) {
 }
 
 func (fw *FakeWiki) handleMapping(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, fw.mapping)
+	fw.mu.Lock()
+	body := fw.mapping
+	fw.mu.Unlock()
+	writeJSON(w, body)
 }
 
 func (fw *FakeWiki) handleLatest(w http.ResponseWriter, r *http.Request) {

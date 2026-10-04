@@ -440,3 +440,33 @@ func TestSnapshotUnchangedByConcurrentConflictingOverlays(t *testing.T) {
 		t.Fatalf("Snapshot changed under concurrent overlays:\nbefore %s\n after %s", before, after)
 	}
 }
+
+// TestItemReturnsRequestOwnedCopiesAndNothingForAnOutsideItem pins the
+// single-item read an on-demand Quote's snapshot path uses: both halves of a
+// held item as copies the caller may change, and a miss -- never a fallback
+// -- for an item the Snapshot does not hold both halves of.
+func TestItemReturnsRequestOwnedCopiesAndNothingForAnOutsideItem(t *testing.T) {
+	snap := New(30, 1_700_000_000_000, measurements(), evaluations())
+	id := measurements()[0].ID
+
+	ev, m, ok := snap.Item(id)
+	if !ok || ev.Item.ID != id || m.ID != id {
+		t.Fatalf("Item(%d) = %+v, %+v, %v", id, ev.Item, m.ID, ok)
+	}
+	ev.Best.Qty, ev.Checks[0].Passed = 1, !ev.Checks[0].Passed
+	m.Hours[0] = evaluate.HourMeasurement{}
+	again, againM, _ := snap.Item(id)
+	if again.Best.Qty == 1 || again.Checks[0].Passed == ev.Checks[0].Passed || againM.Hours[0] == (evaluate.HourMeasurement{}) {
+		t.Error("writing a returned copy changed the Snapshot")
+	}
+
+	if _, _, ok := snap.Item(987_654); ok {
+		t.Error("Item reported an id the Snapshot does not hold")
+	}
+	// An evaluation without its measurement cannot be checked against a
+	// Personal profile, so it is not a hit either.
+	partial := New(30, 1_700_000_000_000, measurements()[1:], evaluations())
+	if _, _, ok := partial.Item(id); ok {
+		t.Error("Item reported an item with no retained measurement")
+	}
+}

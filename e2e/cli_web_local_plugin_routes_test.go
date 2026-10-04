@@ -350,9 +350,9 @@ func TestLocalPluginDecisionsContract(t *testing.T) {
 // freeze: the local-mode handlers exist only behind FLIP_WEB_LOCAL_USER_ID.
 // A fully verified, signed-in Browser on the production HTTPS server gets no
 // recommendations shortlist -- GET /api/recommendations is answered exactly as
-// a path that was never registered -- and the quote route answers its safe 503, and
-// the decisions route refuses the local-mode body, rather than serving the
-// Plugin-shaped payloads local mode serves.
+// a path that was never registered -- and the quote and decisions routes
+// refuse the local-mode requests, rather than serving the Plugin-shaped
+// payloads local mode serves.
 func TestAuthenticatedServerHasNoLocalPluginRoutes(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
@@ -380,9 +380,12 @@ func TestAuthenticatedServerHasNoLocalPluginRoutes(t *testing.T) {
 			status, body, unknownStatus, unknownBody)
 	}
 
+	// The authenticated quote takes gold and slots too (issue #161), so the
+	// local-mode request is refused as incomplete, never answered with the
+	// Plugin-shaped payload.
 	status, body = get("/api/quote/561?horizon=480")
-	if status != http.StatusServiceUnavailable || strings.Contains(body, `"item_id"`) {
-		t.Fatalf("GET /api/quote = %d: %s, want the safe 503", status, body)
+	if status != http.StatusUnprocessableEntity || strings.Contains(body, `"item_id"`) {
+		t.Fatalf("GET /api/quote = %d: %s, want the local-mode request refused with 422", status, body)
 	}
 
 	token := e2eCSRFToken(t, proc.Client, proc.BaseURL)

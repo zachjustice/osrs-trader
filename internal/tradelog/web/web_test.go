@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -905,19 +904,6 @@ func TestOverrides(t *testing.T) {
 	}
 }
 
-// -- quote with nil Hooks ---------------------------------------------------
-
-func TestQuote503WithoutHooks(t *testing.T) {
-	s := newTestServer(t, nil, nil)
-	rr := httptest.NewRecorder()
-	// No horizon param: the nil-Hooks 503 is decided before the handler
-	// ever looks at the query string, which is the point of this case.
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/561", nil))
-	if rr.Code != 503 {
-		t.Errorf("status = %d, want 503 with no Hooks", rr.Code)
-	}
-}
-
 // -- GET / -----------------------------------------------------------------
 
 // TestRootPathServesTheDataFreeShell pins the page handler independently of
@@ -971,122 +957,5 @@ func makeEval(itemID int64, name string, limit int64, buy, sell, qty int) evalua
 		Item:   evaluate.ItemMeta{ID: itemID, Name: name, Limit: limit},
 		Best:   &q,
 		Checks: []evaluate.Check{{Name: "min_profit", Passed: true}},
-	}
-}
-
-func TestQuote404UnknownItem(t *testing.T) {
-	hooks := &fakeHooks{evals: map[string]*evaluate.Evaluation{}}
-	cfg := config.Default()
-	s := newTestServer(t, hooks, &cfg)
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/999999999?horizon="+strconv.Itoa(cfg.DefaultTradeHorizonMinutes), nil))
-	if rr.Code != 404 {
-		t.Errorf("status = %d, want 404, body=%s", rr.Code, rr.Body.String())
-	}
-}
-
-func TestQuoteHappyPathAndCapping(t *testing.T) {
-	ev := makeEval(561, "Nature rune", 18000, 145, 149, 11929)
-	hooks := &fakeHooks{
-		evals:          map[string]*evaluate.Evaluation{"561": &ev},
-		remainingGold:  100_000, // 100000/145 ~= 689, far below full_qty
-		remainingSlots: 8,
-		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
-	}
-	cfg := config.Default()
-	cfg.MinProfitPerSlot = 0
-	s := newTestServer(t, hooks, &cfg)
-
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/561?horizon="+strconv.Itoa(cfg.DefaultTradeHorizonMinutes), nil))
-	if rr.Code != 200 {
-		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
-	}
-	got := decode[map[string]any](t, rr.Body.Bytes())
-	if got["live_capped"] != true {
-		t.Errorf("live_capped = %v, want true (gold-capped)", got["live_capped"])
-	}
-	qty, _ := got["qty"].(float64)
-	full, _ := got["full_qty"].(float64)
-	if !(qty > 0 && qty < full) {
-		t.Errorf("expected 0 < qty(%v) < full_qty(%v)", qty, full)
-	}
-	if got["buy"] == nil || got["sell"] == nil || got["net_unit"] == nil {
-		t.Errorf("buy/sell/net_unit must remain raw fitted values: %+v", got)
-	}
-}
-
-func TestQuoteNoFreeSlotsForcesZero(t *testing.T) {
-	ev := makeEval(561, "Nature rune", 18000, 145, 149, 11929)
-	hooks := &fakeHooks{
-		evals:          map[string]*evaluate.Evaluation{"561": &ev},
-		remainingGold:  50_000_000,
-		remainingSlots: 0,
-		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 8},
-	}
-	cfg := config.Default()
-	s := newTestServer(t, hooks, &cfg)
-
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/561?horizon="+strconv.Itoa(cfg.DefaultTradeHorizonMinutes), nil))
-	got := decode[map[string]any](t, rr.Body.Bytes())
-	if got["qty"] != float64(0) || got["e_profit"] != float64(0) || got["score"] != float64(0) {
-		t.Errorf("expected qty/e_profit/score all 0 with no free slots, got %+v", got)
-	}
-	if got["live_capped"] != true {
-		t.Errorf("live_capped should be true, got %v", got["live_capped"])
-	}
-	if got["buy"] == nil || got["sell"] == nil || got["net_unit"] == nil {
-		t.Errorf("buy/sell/net_unit must stay raw values: %+v", got)
-	}
-}
-
-func TestQuoteBuyLimitCapping(t *testing.T) {
-	ev := makeEval(561, "Nature rune", 18000, 145, 149, 11929)
-	hooks := &fakeHooks{
-		evals:          map[string]*evaluate.Evaluation{"561": &ev},
-		remainingGold:  50_000_000,
-		remainingSlots: 8,
-		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{561: 17990}, OpenOffers: 0},
-	}
-	cfg := config.Default()
-	cfg.MinProfitPerSlot = 0
-	s := newTestServer(t, hooks, &cfg)
-
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/561?horizon="+strconv.Itoa(cfg.DefaultTradeHorizonMinutes), nil))
-	got := decode[map[string]any](t, rr.Body.Bytes())
-	if got["remaining_buy_limit"] != float64(10) {
-		t.Fatalf("remaining_buy_limit = %v, want 10", got["remaining_buy_limit"])
-	}
-	qty, _ := got["qty"].(float64)
-	if qty > 10 {
-		t.Errorf("qty(%v) must not exceed remaining_buy_limit(10)", qty)
-	}
-	if got["live_capped"] != true {
-		t.Errorf("live_capped should be true (buy-limit capped)")
-	}
-}
-
-func TestQuoteRejectedItemStillPriced(t *testing.T) {
-	ev := makeEval(554, "Fire rune", 25000, 4, 5, 5319)
-	ev.Checks = []evaluate.Check{{Name: "min_profit", Passed: false, Detail: "too low"}}
-	hooks := &fakeHooks{
-		evals:          map[string]*evaluate.Evaluation{"554": &ev},
-		remainingGold:  50_000_000,
-		remainingSlots: 8,
-		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
-	}
-	cfg := config.Default()
-	s := newTestServer(t, hooks, &cfg)
-
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/554?horizon="+strconv.Itoa(cfg.DefaultTradeHorizonMinutes), nil))
-	got := decode[map[string]any](t, rr.Body.Bytes())
-	if got["rejected"] == nil {
-		t.Fatalf("expected rejected to be set, got %+v", got)
-	}
-	if got["buy"] == nil || got["sell"] == nil || got["qty"] == nil {
-		t.Errorf("a rejected item must still be priced: %+v", got)
 	}
 }

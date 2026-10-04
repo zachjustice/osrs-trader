@@ -24,7 +24,7 @@ package web
 // check, so every protected policy initially denied unconditionally.
 // Issue #29 (T2) supplies the first real Principal check -- authenticateBrowser,
 // backed by the Browser session store (sessions.go) -- and switches
-// PolicyBrowser and PolicyVerifiedUnavailable over to it below. Issue #30
+// PolicyBrowser over to it below. Issue #30
 // uses that Browser policy for session listing and targeted revocation.
 // Issue #31 (T4) makes PolicyVerifiedBrowser real for the owned Offer
 // ledger (GET /api/offers, GET /api/last-buy/{item_id},
@@ -162,39 +162,6 @@ const (
 	// Only missing/invalid authentication redirects to login; pending and
 	// non-administrator Accounts receive JSON 403 denials without a loop.
 	PolicyAdminPage
-
-	// PolicyVerifiedUnavailable is issue #29 (T2)'s policy for a target route
-	// api.md names as "authenticate, then safe 503" until its owning slice
-	// lands. Only GET /api/quote/{item_id} still uses it: POST
-	// /api/recommendations left it with issue #158 and POST /api/decisions
-	// with issue #163, both for PolicyBrowserOrPluginScope.
-	// It requires the same live, verified Browser session as
-	// PolicyVerifiedBrowser (missing/invalid/revoked/ineligible session ->
-	// 401; a valid but pending session -> 403 email_verification_required),
-	// but a caller that clears both checks NEVER reaches next(): the
-	// policyMiddleware case for this value dispatches straight to one of
-	// Server's precomputed safe-503 responders (see web.go's
-	// quoteUnavailable and dispatchUnavailable below) instead of the
-	// pattern's registered mux handler.
-	//
-	// That split matters because GET /api/quote/{item_id} is ALSO registered
-	// (same pattern) to this package's existing handleQuote -- a real
-	// implementation this package's own httptest suite exercises directly
-	// through the raw, policy-free Handler() (see horizon_test.go). Those
-	// tests must keep working unchanged, so the mux registration for that
-	// pattern is untouched; only its entry in s.policies moves off
-	// PolicyPlugin. A caller that reaches it through SecureHandler, even
-	// fully verified, is answered by the 503 responder and the mux's
-	// registered handler is never invoked -- "requests never invoke legacy
-	// implementations or write journal records" (issue #29's acceptance
-	// criteria) holds by construction, not by the handler's own behavior.
-	//
-	// POST /api/offers and POST /api/offer-observations keep PolicyPlugin
-	// unchanged rather than moving here: api.md's target contract scopes
-	// both to Plugin bearer credentials only (no Browser alternative), so a
-	// Browser session -- verified or not -- is never the right check for
-	// them regardless of whether a Plugin bearer verifier exists.
-	PolicyVerifiedUnavailable
 )
 
 func (p RoutePolicy) String() string {
@@ -221,8 +188,6 @@ func (p RoutePolicy) String() string {
 		return "Admin"
 	case PolicyAdminPage:
 		return "AdminPage"
-	case PolicyVerifiedUnavailable:
-		return "VerifiedUnavailable"
 	default:
 		return "Unset"
 	}
@@ -398,15 +363,6 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
-		case PolicyVerifiedUnavailable:
-			if _, ok := s.authorizeVerified(w, r, denyWithJSON); !ok {
-				return
-			}
-			// Deliberately never next.ServeHTTP: see PolicyVerifiedUnavailable's
-			// doc comment for why an authorized caller is answered by a
-			// precomputed safe-503 responder instead of this pattern's
-			// registered mux handler.
-			s.dispatchUnavailable(pattern, w, r)
 		case PolicyAdmin:
 			principal, ok := s.authorizeAdmin(w, r, denyWithJSON)
 			if !ok {
@@ -667,24 +623,9 @@ func safeReturnDestination(raw string) bool {
 
 // isVerifiedActive is api.md step 03's "verified active Account" gate: an
 // active, email-verified Account, and nothing else -- pending, disabled and
-// deactivated all fail it, exactly like PolicyVerifiedBrowser and
-// PolicyVerifiedUnavailable both require.
+// deactivated all fail it, exactly as PolicyVerifiedBrowser requires.
 func isVerifiedActive(u *journal.User) bool {
 	return u.Status == auth.StatusActive && u.EmailVerified
-}
-
-// dispatchUnavailable answers a verified caller's request to a
-// target-but-unimplemented route with the matching safe 503, by
-// pattern -- see PolicyVerifiedUnavailable's doc comment. A pattern with no
-// dedicated responder still gets a generic safe 503, never a 500 or a
-// fallthrough to next().
-func (s *Server) dispatchUnavailable(pattern string, w http.ResponseWriter, r *http.Request) {
-	switch pattern {
-	case "GET /api/quote/{item_id}":
-		s.quoteUnavailable(w, r)
-	default:
-		writeErrorCode(w, http.StatusServiceUnavailable, "unavailable", "Not implemented in this build.")
-	}
 }
 
 // isAuthPath marks the explicit authentication entry points (currently
