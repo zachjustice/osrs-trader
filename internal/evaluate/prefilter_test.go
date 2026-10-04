@@ -50,7 +50,7 @@ func TestHourGateParity(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
 			cfg := &config.Config{MinNetMargin: c.Input.MinNetMargin}
-			got := hourGate(c.Input.High, c.Input.Low, c.Input.Vol, cfg, c.Input.TaxRate)
+			got := hourGate(c.Input.High, c.Input.Low, c.Input.Vol, cfg.MinNetMargin, c.Input.TaxRate)
 			if got.passes != c.Output.Passes {
 				t.Errorf("passes: got %v want %v", got.passes, c.Output.Passes)
 			}
@@ -140,7 +140,7 @@ func TestGateSelectionParity(t *testing.T) {
 				if !ok {
 					t.Fatalf("item.id missing/not numeric: %v", c.Input.Item)
 				}
-				extras, ok := oneHourGate(int64(idF), oneHour, cfg, taxes.TaxRate)
+				extras, ok := oneHourGate(int64(idF), oneHour, cfg.MinNetMargin, taxes.TaxRate)
 				assertGateResult(t, ok, extras, c.Output)
 			case "multi_hour":
 				rows := make([]store.HourlyMetric, len(c.Input.Rows))
@@ -156,7 +156,7 @@ func TestGateSelectionParity(t *testing.T) {
 						Volume: int64(*r[2]),
 					}
 				}
-				extras, ok := multiHourGate(rows, cfg, taxes.TaxRate)
+				extras, ok := multiHourGate(rows, cfg.MinNetMargin, taxes.TaxRate)
 				assertGateResult(t, ok, extras, c.Output)
 			default:
 				t.Fatalf("unknown kind %q", c.Kind)

@@ -69,12 +69,10 @@ func med(xs []float64) float64 {
 	return (s[n/2-1] + s[n/2]) / 2
 }
 
+// passesPrefilter is the Prefilter's own per-hour gate, margin floor
+// included, applied to one hour's median prices.
 func passesPrefilter(hi, lo, vol, minNetMargin float64) bool {
-	if hi == 0 || lo <= 0 || vol < evaluate.MinHourlyVolume {
-		return false
-	}
-	edge := hi - lo - hi*taxes.TaxRate
-	return vol*edge >= evaluate.MinHourlyEdgeGP && edge/lo >= minNetMargin
+	return evaluate.MeasureHour(&hi, &lo, vol).Passes(minNetMargin)
 }
 
 type obs struct {

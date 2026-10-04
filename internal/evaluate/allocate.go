@@ -77,7 +77,7 @@ func CapQuoteToBudget(ev Evaluation, quote Quote, budget int64, cfg *config.Conf
 		out.Qty = int(newQty)
 		capped = true
 	}
-	if capped && out.CycleProfit(lim) < float64(cfg.MinProfitPerSlot) {
+	if capped && !minProfitPasses(out.CycleProfit(lim), cfg.MinProfitPerSlot) {
 		return nil
 	}
 	return &out
