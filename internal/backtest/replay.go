@@ -415,7 +415,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 				evals[i] = p.ev
 				byID[p.ev.Item.ID] = p.it
 			}
-			picks := evaluate.AllocateLive(evals, cfg, r.pf.FreeCash(), r.pf.FreeSlots(), recentBuys)
+			picks := evaluate.AllocateLive(evals, cfg, evaluate.ConfigProfile(cfg), r.pf.FreeCash(), r.pf.FreeSlots(), recentBuys)
 			for _, p := range picks {
 				if it := byID[p.Eval.Item.ID]; it != nil {
 					chosen = append(chosen, chosenPlan{quote: p.Quote, it: it})
@@ -430,7 +430,7 @@ func replayOnGridPortfolio(items []itemSeries, cfg *config.Config, grid decision
 				if len(chosen) >= slots || p.ev.Best == nil {
 					break
 				}
-				q := evaluate.CapQuoteToBudget(p.ev, *p.ev.Best, budget, cfg, nil)
+				q := evaluate.CapQuoteToBudget(p.ev, *p.ev.Best, budget, evaluate.ConfigProfile(cfg), nil)
 				if q == nil {
 					continue
 				}

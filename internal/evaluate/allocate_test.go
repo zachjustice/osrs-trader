@@ -5,6 +5,7 @@ import (
 
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/estimators"
+	"github.com/zachjustice/osrs-trader/internal/preferences"
 )
 
 // nearCertain is an Estimate whose LCB is extremely close to 1.0 (but not
@@ -57,7 +58,7 @@ func TestCapQuoteToBudgetRoundingBoundaries(t *testing.T) {
 	ev := passingEval(1, 1000, base)
 
 	t.Run("fits_as_is_returns_unchanged_copy", func(t *testing.T) {
-		out := CapQuoteToBudget(ev, base, 10_000, cfg, nil)
+		out := CapQuoteToBudget(ev, base, 10_000, ConfigProfile(cfg), nil)
 		if out == nil {
 			t.Fatal("got nil, want a fitting quote")
 		}
@@ -70,7 +71,7 @@ func TestCapQuoteToBudgetRoundingBoundaries(t *testing.T) {
 		// budget=999, buy=100 -> floor(999/100) == 9, and Go's int64
 		// truncating division agrees here since both operands are
 		// non-negative (see CapQuoteToBudget's doc comment).
-		out := CapQuoteToBudget(ev, base, 999, cfg, nil)
+		out := CapQuoteToBudget(ev, base, 999, ConfigProfile(cfg), nil)
 		if out == nil {
 			t.Fatal("got nil, want qty=9")
 		}
@@ -80,7 +81,7 @@ func TestCapQuoteToBudgetRoundingBoundaries(t *testing.T) {
 	})
 
 	t.Run("budget_exact_multiple_no_remainder_loss", func(t *testing.T) {
-		out := CapQuoteToBudget(ev, base, 1000, cfg, nil) // 1000/100 == 10 exactly
+		out := CapQuoteToBudget(ev, base, 1000, ConfigProfile(cfg), nil) // 1000/100 == 10 exactly
 		if out == nil || out.Qty != 10 {
 			t.Fatalf("got %+v, want qty=10", out)
 		}
@@ -88,7 +89,7 @@ func TestCapQuoteToBudgetRoundingBoundaries(t *testing.T) {
 
 	t.Run("budget_just_below_one_unit_returns_nil", func(t *testing.T) {
 		// 99 // 100 == 0 -> qty < 1 -> nil (doesn't fit at all).
-		out := CapQuoteToBudget(ev, base, 99, cfg, nil)
+		out := CapQuoteToBudget(ev, base, 99, ConfigProfile(cfg), nil)
 		if out != nil {
 			t.Errorf("got %+v, want nil", *out)
 		}
@@ -96,7 +97,7 @@ func TestCapQuoteToBudgetRoundingBoundaries(t *testing.T) {
 
 	t.Run("limit_below_one_returns_nil", func(t *testing.T) {
 		zero := int64(0)
-		out := CapQuoteToBudget(ev, base, 10_000, cfg, &zero)
+		out := CapQuoteToBudget(ev, base, 10_000, ConfigProfile(cfg), &zero)
 		if out != nil {
 			t.Errorf("got %+v, want nil (limit < 1)", *out)
 		}
@@ -104,7 +105,7 @@ func TestCapQuoteToBudgetRoundingBoundaries(t *testing.T) {
 
 	t.Run("limit_caps_qty_down", func(t *testing.T) {
 		five := int64(5)
-		out := CapQuoteToBudget(ev, base, 10_000, cfg, &five)
+		out := CapQuoteToBudget(ev, base, 10_000, ConfigProfile(cfg), &five)
 		if out == nil || out.Qty != 5 {
 			t.Fatalf("got %+v, want qty=5", out)
 		}
@@ -119,7 +120,7 @@ func TestCapQuoteToBudgetRoundingBoundaries(t *testing.T) {
 		// ~1*10*LCB*LCB ~= 10, which fails a 9000 floor.
 		strict := &config.Config{MinProfitPerSlot: 9000}
 		one := int64(1)
-		out := CapQuoteToBudget(ev, base, 10_000, strict, &one)
+		out := CapQuoteToBudget(ev, base, 10_000, ConfigProfile(strict), &one)
 		if out != nil {
 			t.Errorf("got %+v, want nil (limit=1 collapses cycle profit below the 9000 floor)", *out)
 		}
@@ -127,11 +128,55 @@ func TestCapQuoteToBudgetRoundingBoundaries(t *testing.T) {
 		// scaling at all (capped stays false, so the recheck never runs) --
 		// proving the recheck is keyed on whether scaling happened, not
 		// on the floor alone.
-		outFull := CapQuoteToBudget(ev, base, 10_000, strict, nil)
+		outFull := CapQuoteToBudget(ev, base, 10_000, ConfigProfile(strict), nil)
 		if outFull == nil {
 			t.Error("got nil, want the full (uncapped) quote through untouched")
 		}
 	})
+}
+
+func TestAllocationUsesPersonalProfitFloorAfterCap(t *testing.T) {
+	base := Quote{
+		Buy: 100, Sell: 110, NetUnit: 10, Qty: 20, FullFlow: 1000,
+		Fill: abundantFill(), SellFill: abundantFill(), PBuy: nearCertain,
+		RT: estimators.RoundTripResult{Est: nearCertain}, HorizonH: 0.5, SellWindowH: 0.5,
+	}
+	global := passingEval(1, 1000, base)
+	global.Checks = []Check{MinProfitCheck(base, global.Item.Limit, GlobalAdmissionProfile())}
+	remaining := int64(1)
+	for _, tc := range []struct {
+		name            string
+		deploymentFloor int64
+		personalFloor   int64
+		wantCappedPick  bool
+	}{
+		{"personal floor admits cap", 9000, 5, true},
+		{"personal floor rejects cap", 0, 9000, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{AvailableGold: 10_000, MinProfitPerSlot: tc.deploymentFloor}
+			prefs := preferences.FallbackTemplate()
+			prefs.MinProfitPerSlot = tc.personalFloor
+			profile, err := PersonalProfile(prefs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ev := ApplyProfile(global, profile)
+			if ev.Rejected() != nil {
+				t.Fatalf("uncapped personal evaluation rejected: %v", *ev.Rejected())
+			}
+			if got := CapQuoteToBudget(ev, base, cfg.AvailableGold, profile, &remaining); (got != nil) != tc.wantCappedPick {
+				t.Errorf("direct cap: got %+v, want accepted=%v", got, tc.wantCappedPick)
+			}
+			recentBuys := map[int64]int64{ev.Item.ID: ev.Item.Limit - remaining}
+			if got := Allocate([]Evaluation{ev}, cfg, profile, recentBuys); (len(got) == 1) != tc.wantCappedPick {
+				t.Errorf("browse picks: got %d, want accepted=%v", len(got), tc.wantCappedPick)
+			}
+			if got := AllocateLive([]Evaluation{ev}, cfg, profile, cfg.AvailableGold, 1, recentBuys); (len(got) == 1) != tc.wantCappedPick {
+				t.Errorf("live picks: got %d, want accepted=%v", len(got), tc.wantCappedPick)
+			}
+		})
+	}
 }
 
 func TestAllocateOrdersByScoreAndAppliesGoldCapFirst(t *testing.T) {
@@ -154,7 +199,7 @@ func TestAllocateOrdersByScoreAndAppliesGoldCapFirst(t *testing.T) {
 	// Item D has no Best at all (evaluate() never found a positive-net quote).
 	evD := Evaluation{Item: ItemMeta{ID: 4, Limit: 100}, Checks: []Check{{Name: "positive_net", Passed: false}}}
 
-	picks := Allocate([]Evaluation{evA, evB, evC, evD}, cfg, nil)
+	picks := Allocate([]Evaluation{evA, evB, evC, evD}, cfg, ConfigProfile(cfg), nil)
 
 	if len(picks) != 2 {
 		t.Fatalf("got %d picks, want 2 (rejected/no-Best items must be excluded): %+v", len(picks), picks)
@@ -180,14 +225,14 @@ func TestAllocateLiveZeroGoldAndZeroSlots(t *testing.T) {
 	})
 
 	t.Run("zero_remaining_gold_picks_nothing", func(t *testing.T) {
-		picks := AllocateLive([]Evaluation{ev}, cfg, 0, 8, nil)
+		picks := AllocateLive([]Evaluation{ev}, cfg, ConfigProfile(cfg), 0, 8, nil)
 		if len(picks) != 0 {
 			t.Errorf("got %d picks, want 0", len(picks))
 		}
 	})
 
 	t.Run("zero_remaining_slots_picks_nothing", func(t *testing.T) {
-		picks := AllocateLive([]Evaluation{ev}, cfg, 1_000_000, 0, nil)
+		picks := AllocateLive([]Evaluation{ev}, cfg, ConfigProfile(cfg), 1_000_000, 0, nil)
 		if len(picks) != 0 {
 			t.Errorf("got %d picks, want 0", len(picks))
 		}
@@ -198,7 +243,7 @@ func TestAllocateLiveZeroGoldAndZeroSlots(t *testing.T) {
 			Buy: 100, Sell: 110, NetUnit: 10, Qty: 100, FullFlow: 1000,
 			Fill: abundantFill(), SellFill: abundantFill(), PBuy: nearCertain, RT: estimators.RoundTripResult{Est: nearCertain}, HorizonH: 0.5, SellWindowH: 0.5,
 		})
-		picks := AllocateLive([]Evaluation{ev, ev2}, cfg, 1_000_000, 1, nil)
+		picks := AllocateLive([]Evaluation{ev, ev2}, cfg, ConfigProfile(cfg), 1_000_000, 1, nil)
 		if len(picks) != 1 {
 			t.Fatalf("got %d picks, want exactly 1 (remainingSlots=1)", len(picks))
 		}
@@ -206,7 +251,7 @@ func TestAllocateLiveZeroGoldAndZeroSlots(t *testing.T) {
 
 	t.Run("recent_buys_caps_remaining_limit_to_zero", func(t *testing.T) {
 		recentBuys := map[int64]int64{1: 1000} // already bought the full limit
-		picks := AllocateLive([]Evaluation{ev}, cfg, 1_000_000, 8, recentBuys)
+		picks := AllocateLive([]Evaluation{ev}, cfg, ConfigProfile(cfg), 1_000_000, 8, recentBuys)
 		if len(picks) != 0 {
 			t.Errorf("got %d picks, want 0 (limit-recentBuys == 0 -> CapQuoteToBudget returns nil)", len(picks))
 		}
@@ -214,7 +259,7 @@ func TestAllocateLiveZeroGoldAndZeroSlots(t *testing.T) {
 
 	t.Run("cfg_is_never_mutated", func(t *testing.T) {
 		before := cfg.AvailableGold
-		AllocateLive([]Evaluation{ev}, cfg, 1, 8, nil)
+		AllocateLive([]Evaluation{ev}, cfg, ConfigProfile(cfg), 1, 8, nil)
 		if cfg.AvailableGold != before {
 			t.Errorf("cfg.AvailableGold mutated: got %d want %d", cfg.AvailableGold, before)
 		}
@@ -234,7 +279,7 @@ func TestAllocateLiveFallsThroughToARecappedLaterCandidate(t *testing.T) {
 		RT: estimators.RoundTripResult{Est: nearCertain}, HorizonH: 0.5, SellWindowH: 0.5,
 	})
 
-	picks := AllocateLive([]Evaluation{first, later}, cfg, 1_500, 2, nil)
+	picks := AllocateLive([]Evaluation{first, later}, cfg, ConfigProfile(cfg), 1_500, 2, nil)
 	if len(picks) != 2 {
 		t.Fatalf("got %d picks, want both candidates after fallthrough: %+v", len(picks), picks)
 	}
@@ -287,7 +332,7 @@ func TestCapQuoteToBudgetRederivesScore(t *testing.T) {
 	ev := passingEval(1, 1000, base)
 
 	// Budget for 20 units only.
-	out := CapQuoteToBudget(ev, base, 2_000, cfg, nil)
+	out := CapQuoteToBudget(ev, base, 2_000, ConfigProfile(cfg), nil)
 	if out == nil {
 		t.Fatal("got nil, want a capped quote")
 	}

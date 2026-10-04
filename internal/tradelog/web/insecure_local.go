@@ -114,7 +114,7 @@ func (s *Server) handleLegacyRecommendations(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusUnprocessableEntity, s.horizonErrorMessage())
 		return
 	}
-	picks := evaluate.AllocateLive(evals, tierCfg, gold, slots, summary.RecentBuys)
+	picks := evaluate.AllocateLive(evals, tierCfg, evaluate.ConfigProfile(tierCfg), gold, slots, summary.RecentBuys)
 	items, err := serializeShortlist(picks, j.Offers(), summary.RecentBuys)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

@@ -281,7 +281,7 @@ func (s *Server) refreshLiveBudget() {
 		for i, p := range passed {
 			evals[i] = p.Eval
 		}
-		picks := evaluate.AllocateLive(evals, tierCfg, remainingGold, remainingSlots, summary.RecentBuys)
+		picks := evaluate.AllocateLive(evals, tierCfg, evaluate.ConfigProfile(tierCfg), remainingGold, remainingSlots, summary.RecentBuys)
 		items, err := serializeShortlist(picks, offersRepo, summary.RecentBuys)
 		if err != nil {
 			s.logger.Printf("flip web: serialize shortlist during budget refresh: %v", err)
@@ -592,7 +592,7 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnprocessableEntity, s.horizonErrorMessage())
 			return
 		}
-		capped := evaluate.CapQuoteToBudget(*ev, *b, remainingGold, tierCfg, &remainingBuyLimit)
+		capped := evaluate.CapQuoteToBudget(*ev, *b, remainingGold, evaluate.ConfigProfile(tierCfg), &remainingBuyLimit)
 		if capped == nil {
 			zero64, zeroF := int64(0), 0.0
 			qty, eProfit, score = &zero64, &zeroF, &zeroF

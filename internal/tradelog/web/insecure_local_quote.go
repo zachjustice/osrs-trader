@@ -82,7 +82,7 @@ func (s *Server) handleLegacyQuote(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnprocessableEntity, s.horizonErrorMessage())
 			return
 		}
-		capped := evaluate.CapQuoteToBudget(*ev, *b, remainingGold, tierCfg, &remainingBuyLimit)
+		capped := evaluate.CapQuoteToBudget(*ev, *b, remainingGold, evaluate.ConfigProfile(tierCfg), &remainingBuyLimit)
 		if capped == nil {
 			zero64, zeroF := int64(0), 0.0
 			qty, eProfit, score = &zero64, &zeroF, &zeroF

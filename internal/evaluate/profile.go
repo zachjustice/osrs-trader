@@ -130,10 +130,15 @@ func BlacklistCheck(itemID int64, p Profile) Check {
 // Over a measurement the global profile admitted, every fixed gate already
 // passed with a zero floor, so a failure here is the margin floor's alone.
 func MinNetMarginCheck(m PrefilterMeasurement, p Profile) Check {
+	check, _ := minNetMarginCheckWithAudit(m, p)
+	return check
+}
+
+func minNetMarginCheckWithAudit(m PrefilterMeasurement, p Profile) (Check, prefilterGateAudit) {
 	audit, ok := m.gate(p.minNetMargin)
 	return Check{CheckMinNetMargin, ok, fmt.Sprintf("%d/%d %s hours pass at net margin >= %s (need %s)",
 		audit.passing, audit.denominator, audit.extras.prefilterPath,
-		floatDetailG(p.minNetMargin), floatDetailG(PrefilterPassFraction))}
+		floatDetailG(p.minNetMargin), floatDetailG(PrefilterPassFraction))}, audit
 }
 
 // MinProfitCheck reports the min_profit check: the profit of one full
@@ -150,11 +155,19 @@ func MinProfitCheck(q Quote, limit int64, p Profile) Check {
 // measured item, in the order the Prefilter applies them. The item is
 // admitted under p only if every one passes.
 func AdmissionChecks(m PrefilterMeasurement, p Profile) []Check {
+	checks, _ := admissionChecksWithAudit(m, p)
+	return checks
+}
+
+// admissionChecksWithAudit evaluates the named checks once and retains the
+// same gate evidence used to rank admitted items and populate audit rows.
+func admissionChecksWithAudit(m PrefilterMeasurement, p Profile) ([]Check, prefilterGateAudit) {
+	margin, audit := minNetMarginCheckWithAudit(m, p)
 	return []Check{
 		BlacklistCheck(m.ID, p),
 		MembersCheck(m.Members, p),
-		MinNetMarginCheck(m, p),
-	}
+		margin,
+	}, audit
 }
 
 // ApplyProfile re-runs the evaluator's Personal-preference check on an

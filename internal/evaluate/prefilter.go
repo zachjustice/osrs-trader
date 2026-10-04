@@ -328,17 +328,16 @@ func multiHourGate(rows []store.HourlyMetric, minNetMargin float64, taxRate floa
 	return audit.extras, true
 }
 
-// structuralReason is the first failing structural check, in the
-// Prefilter's order -- blacklist, then the fixed buy-limit check, then
-// members -- or "" when every one passes.
-func structuralReason(itemID int64, itemMembers, limitOK bool, p Profile) string {
-	if p.blacklisted(itemID) {
+// structuralReason preserves the Prefilter's blacklist, limit, members
+// precedence using the named check verdicts.
+func structuralReason(blacklist, members Check, limitOK bool) string {
+	if !blacklist.Passed {
 		return CheckBlacklist
 	}
 	if !limitOK {
 		return "limit"
 	}
-	if !p.membersAllowed(itemMembers) {
+	if !members.Passed {
 		return CheckMembers
 	}
 	return ""
@@ -425,12 +424,13 @@ func PrefilterFromMetrics(
 		}
 
 		limitOK := item.Limit == nil || *item.Limit > 0
-		structural := structuralReason(item.ID, item.Members, limitOK, p)
+		structural := structuralReason(BlacklistCheck(item.ID, p), MembersCheck(item.Members, p), limitOK)
 		if structural != "" && !auditRequested {
 			continue
 		}
 		m, _ := measureItem(item, rows, oneHour, taxes.TaxRate)
-		gateAudit, ok := m.gate(p.minNetMargin)
+		checks, gateAudit := admissionChecksWithAudit(m, p)
+		structural = structuralReason(checks[0], checks[1], limitOK)
 		if auditRequested {
 			a := &audits[auditIndex[item.ID]]
 			a.StructuralReason = structural
@@ -439,7 +439,7 @@ func PrefilterFromMetrics(
 			a.Denominator = gateAudit.denominator
 			a.EdgeFlow = gateAudit.extras.edgeFlow
 		}
-		if structural != "" || !ok {
+		if structural != "" || !checks[2].Passed {
 			continue
 		}
 		out = append(out, m.item(gateAudit))
@@ -462,11 +462,12 @@ func MeasurePrefilter(mapping []MappingItem, oneHour map[int64]OneHourSnapshot, 
 	out := make([]PrefilterMeasurement, 0, len(mapping))
 	for _, item := range mapping {
 		limitOK := item.Limit == nil || *item.Limit > 0
-		if structuralReason(item.ID, item.Members, limitOK, g) != "" {
+		if structuralReason(BlacklistCheck(item.ID, g), MembersCheck(item.Members, g), limitOK) != "" {
 			continue
 		}
 		m, _ := measureItem(item, hourly[item.ID], oneHour, taxes.TaxRate)
-		if _, ok := m.gate(g.minNetMargin); !ok {
+		checks, _ := admissionChecksWithAudit(m, g)
+		if !checks[2].Passed {
 			continue
 		}
 		out = append(out, m)
@@ -484,14 +485,21 @@ func MeasurePrefilter(mapping []MappingItem, oneHour map[int64]OneHourSnapshot, 
 func AdmitPrefilter(measurements []PrefilterMeasurement, p Profile) []PrefilterItem {
 	out := make([]PrefilterItem, 0, len(measurements))
 	for _, m := range measurements {
-		if structuralReason(m.ID, m.Members, true, p) != "" {
-			continue
-		}
-		gateAudit, ok := m.gate(p.minNetMargin)
-		if !ok {
+		checks, gateAudit := admissionChecksWithAudit(m, p)
+		if !allPassed(checks) {
 			continue
 		}
 		out = append(out, m.item(gateAudit))
 	}
 	return rankAdmitted(out, nil, nil)
+}
+
+// allPassed reports whether every check passed.
+func allPassed(checks []Check) bool {
+	for _, c := range checks {
+		if !c.Passed {
+			return false
+		}
+	}
+	return true
 }

@@ -474,16 +474,16 @@ func TestApplyProfileMatchesEvaluateOnFrozenFixtures(t *testing.T) {
 			applied = append(applied, got)
 		}
 
-		if !reflect.DeepEqual(Allocate(applied, cfg, nil), Allocate(direct, cfg, nil)) {
+		if !reflect.DeepEqual(Allocate(applied, cfg, ConfigProfile(cfg), nil), Allocate(direct, cfg, ConfigProfile(cfg), nil)) {
 			t.Errorf("defaults=%v: browse allocation differs", defaults)
 		}
 		live := func(evals []Evaluation) []Pick {
-			return AllocateLive(evals, cfg, cfg.AvailableGold, cfg.NSlots, map[int64]int64{})
+			return AllocateLive(evals, cfg, ConfigProfile(cfg), cfg.AvailableGold, cfg.NSlots, map[int64]int64{})
 		}
 		if !reflect.DeepEqual(live(applied), live(direct)) {
 			t.Errorf("defaults=%v: live allocation differs", defaults)
 		}
-		if !defaults && len(Allocate(direct, cfg, nil)) == 0 {
+		if !defaults && len(Allocate(direct, cfg, ConfigProfile(cfg), nil)) == 0 {
 			t.Error("no fixture case reached allocation; the comparison is vacuous")
 		}
 	}

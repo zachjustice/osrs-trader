@@ -49,7 +49,7 @@ type Pick struct {
 // Shared by Allocate (per-row cap vs the full budget) and AllocateLive
 // (per-row cap vs a running live balance) — one cap-then-recheck rule, not
 // two copies of it.
-func CapQuoteToBudget(ev Evaluation, quote Quote, budget int64, cfg *config.Config, limit *int64) *Quote {
+func CapQuoteToBudget(ev Evaluation, quote Quote, budget int64, profile Profile, limit *int64) *Quote {
 	lim := ev.Item.Limit
 	if limit != nil {
 		lim = *limit
@@ -77,7 +77,7 @@ func CapQuoteToBudget(ev Evaluation, quote Quote, budget int64, cfg *config.Conf
 		out.Qty = int(newQty)
 		capped = true
 	}
-	if capped && !minProfitPasses(out.CycleProfit(lim), cfg.MinProfitPerSlot) {
+	if capped && !MinProfitCheck(out, lim, profile).Passed {
 		return nil
 	}
 	return &out
@@ -108,7 +108,7 @@ func CapQuoteToBudget(ev Evaluation, quote Quote, budget int64, cfg *config.Conf
 // STABLE sort: nothing in this package's callers relies on tie order beyond
 // "whatever the input order was", so sort.SliceStable alone (no extra
 // tie-break) is correct.
-func Allocate(evals []Evaluation, cfg *config.Config, recentBuys map[int64]int64) []Pick {
+func Allocate(evals []Evaluation, cfg *config.Config, profile Profile, recentBuys map[int64]int64) []Pick {
 	budget := cfg.AvailableGold
 	var picked []Pick
 
@@ -131,7 +131,7 @@ func Allocate(evals []Evaluation, cfg *config.Config, recentBuys map[int64]int64
 			}
 			limit = &l
 		}
-		out := CapQuoteToBudget(ev, *ev.Best, budget, cfg, limit)
+		out := CapQuoteToBudget(ev, *ev.Best, budget, profile, limit)
 		if out == nil {
 			continue
 		}
@@ -174,10 +174,10 @@ func Allocate(evals []Evaluation, cfg *config.Config, recentBuys map[int64]int64
 // balance and one slot from a running slot count, re-capping/dropping a
 // row if it no longer fits what's left after earlier picks. Stops once
 // slots or gold run out.
-func AllocateLive(evals []Evaluation, cfg *config.Config, remainingGold int64, remainingSlots int, recentBuys map[int64]int64) []Pick {
+func AllocateLive(evals []Evaluation, cfg *config.Config, profile Profile, remainingGold int64, remainingSlots int, recentBuys map[int64]int64) []Pick {
 	liveCfg := *cfg
 	liveCfg.AvailableGold = remainingGold
-	ranked := Allocate(evals, &liveCfg, recentBuys)
+	ranked := Allocate(evals, &liveCfg, profile, recentBuys)
 
 	var picked []Pick
 	gold := remainingGold
@@ -194,7 +194,7 @@ func AllocateLive(evals []Evaluation, cfg *config.Config, remainingGold int64, r
 			}
 			limit = &l
 		}
-		out := CapQuoteToBudget(r.Eval, r.Quote, gold, cfg, limit)
+		out := CapQuoteToBudget(r.Eval, r.Quote, gold, profile, limit)
 		if out == nil {
 			continue
 		}
