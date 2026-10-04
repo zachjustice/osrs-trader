@@ -71,7 +71,7 @@ type gradeJSONOut struct {
 	Pending     int               `json:"pending"`
 }
 
-// TestGradeEmptyJournal: a fresh journal.db with no runs at all must report
+// TestGradeEmptyJournal: a fresh journal.db with no Recommendations at all must report
 // "No journaled suggestions found" (Rich mode) and exit 0 -- "nothing to
 // grade yet" is not an error. --json must still emit a complete, valid
 // object ({"rows":[],"calibration":[],"pending":0}), not skip output, so a
@@ -96,6 +96,20 @@ func TestGradeEmptyJournal(t *testing.T) {
 	}
 }
 
+// TestGradeHelpCallsSavedRowsRecommendations keeps the CLI's operator-facing
+// terminology aligned with the journal model while preserving its machine
+// output's legacy run_id field.
+func TestGradeHelpCallsSavedRowsRecommendations(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	res := w.RunRaw(t, "", 0, "grade", "--help")
+	if res.ExitCode != 0 {
+		t.Fatalf("grade --help: exit=%d stderr=%s", res.ExitCode, res.Stderr)
+	}
+	if !contains(res.Stdout, "Only grade Recommendations from the last N hours") {
+		t.Errorf("grade --help must describe saved rows as Recommendations, got:\n%s", res.Stdout)
+	}
+}
+
 // TestGradeStatuses seeds one suggestion per outcome the grader recognizes
 // and asserts each lands in the right bucket:
 //   - filled:   buy touches early in the buy window, sell touches early in
@@ -111,7 +125,7 @@ func TestGradeEmptyJournal(t *testing.T) {
 //     forces status "no_data" regardless of what SimulateFlip found,
 //     since a suggestion can't be honestly graded on that many holes.
 //
-// All four suggestions share the same run, created 41h before FLIP_NOW so
+// All four suggestions share the same Recommendation, created 41h before FLIP_NOW so
 // created_at + horizon(4h) + sell_window(36h) = 40h has already fully elapsed
 // (grade_all's `_ready_ts` gate) -- see TestGradePending for the inverse.
 func TestGradeStatuses(t *testing.T) {
@@ -122,7 +136,7 @@ func TestGradeStatuses(t *testing.T) {
 	horizonS := int64(horizonH * 3600)
 	sellWinS := int64(sellWindowH * 3600)
 	runTS := gradeNow - 41*3600 // > horizon+sell_window(40h) ago -> ready
-	// The run's identity is opaque and deliberately unrelated to its time:
+	// The Recommendation's identity is opaque and deliberately unrelated to its time:
 	// grading reads created_at_ms, never the id.
 	const runID = 7
 
@@ -143,7 +157,7 @@ func TestGradeStatuses(t *testing.T) {
 
 	// A non-null score_generated_at_ms, deliberately distinct from both
 	// run_id and created_at_ms, so the JSON round trip below can only pass
-	// by reading the run's own column, never one of the other two.
+	// by reading the Recommendation's own column, never one of the other two.
 	scoreGeneratedAtMs := runTS*1000 - 5000
 	w.SeedRecommendations(t, []harness.Recommendation{
 		{RecommendationID: runID, CreatedAtMs: runTS * 1000, ScoreGeneratedAtMs: &scoreGeneratedAtMs, GitSHA: "deadbeef", Semantics: 6,
@@ -190,7 +204,7 @@ func TestGradeStatuses(t *testing.T) {
 			t.Errorf("item %d: created_at_ms = %d, want %d", id, r.CreatedAtMs, runTS*1000)
 		}
 		if r.ScoreGeneratedAtMs == nil || *r.ScoreGeneratedAtMs != scoreGeneratedAtMs {
-			t.Errorf("item %d: score_generated_at_ms = %v, want %d (its own run column, distinct from run_id and created_at_ms)",
+			t.Errorf("item %d: score_generated_at_ms = %v, want %d (its own Recommendation column, distinct from run_id and created_at_ms)",
 				id, r.ScoreGeneratedAtMs, scoreGeneratedAtMs)
 		}
 	}
@@ -249,7 +263,7 @@ func TestGradeStatuses(t *testing.T) {
 	}
 }
 
-// TestGradePending: a suggestion whose run_id + horizon + sell_window has
+// TestGradePending: a suggestion whose Recommendation + horizon + sell_window has
 // NOT yet elapsed must be reported as pending, never graded on a
 // still-open window (grade_all's `_ready_ts` gate) -- even though it has
 // full 5m coverage seeded, exactly like the "filled" case above, so a
@@ -285,7 +299,7 @@ func TestGradePending(t *testing.T) {
 	}
 }
 
-// TestGradeCalibrationStratifiedBySemantics: two runs journaled under
+// TestGradeCalibrationStratifiedBySemantics: two Recommendations journaled under
 // DIFFERENT `recommendations.semantics` values must never be blended into one
 // calibration summary (root CLAUDE.md: "Calibration queries slice by
 // recommendations.semantics, never... blended with newer ones"). We seed one filled
@@ -372,8 +386,8 @@ func TestGradeCSVHeader(t *testing.T) {
 		// different measurements; without this column a consumer cannot
 		// separate them and will silently pool them.
 		"tier_minutes",
-		// The run's separate, nullable score-generation time -- distinct
-		// from both run_id (opaque identity) and created_at_ms (the run's
+		// The Recommendation's separate, nullable score-generation time -- distinct
+		// from both run_id (opaque identity) and created_at_ms (the Recommendation's
 		// event time).
 		"score_generated_at_ms"}
 	if len(header) != 24 {
@@ -396,7 +410,7 @@ func TestGradeCSVHeader(t *testing.T) {
 		t.Errorf("tier_minutes: got %q, want \"480\" (horizon_hours=4 -> a 480m tier)", got)
 	}
 	if want := strconv.FormatInt(scoreGeneratedAtMs, 10); rows[0]["score_generated_at_ms"] != want {
-		t.Errorf("score_generated_at_ms: got %q, want %q (the run's own column, not run_id or created_at_ms)",
+		t.Errorf("score_generated_at_ms: got %q, want %q (the Recommendation's own column, not run_id or created_at_ms)",
 			rows[0]["score_generated_at_ms"], want)
 	}
 }
@@ -446,7 +460,7 @@ func TestGradeRequiresAnExplicitAccount(t *testing.T) {
 // TestGradeIsolatesOverlappingItemIDsAcrossAccounts proves that grading one
 // Account never reads another Account's suggestions, even when both
 // journaled a recommendation for the exact same item at the exact same
-// moment. run_id itself cannot collide across Accounts (an AUTOINCREMENT
+// moment. The legacy run_id field itself cannot collide across Accounts (an AUTOINCREMENT
 // primary key over the whole table), so the identifier that can genuinely
 // coincide -- and the one an analysis service must not blend on -- is the
 // item id.
@@ -505,7 +519,7 @@ func TestGradeIsolatesOverlappingItemIDsAcrossAccounts(t *testing.T) {
 // binary or against a black-box invariant. journal.db is the
 // irreplaceable operator record (root CLAUDE.md, "Storage: two SQLite DBs")
 // -- a port that silently misreads a newer journal.db, or silently accepts
-// an orphan suggestion under a nonexistent run_id, corrupts that record
+// an orphan suggestion under a nonexistent Recommendation id, corrupts that record
 // without any visible symptom until `flip grade`/`/tune` quietly builds on
 // bad data.
 
@@ -746,14 +760,14 @@ func TestGradeJournalTooOldFails(t *testing.T) {
 // `PRAGMA foreign_keys = ON` on every connect specifically because SQLite
 // defaults this OFF -- without it, a `suggestions` row referencing a
 // nonexistent `recommendations.recommendation_id` would insert silently, leaving an orphan with no
-// parent run (no config, no git sha, no semantics to grade it under). This
+// parent Recommendation (no config, no git sha, no semantics to grade it under). This
 // inserts directly against a connection carrying internal/journal's exact
 // schema + pragma (harness.OpenJournalDB, which executes internal/journal's
 // golden schema file) with a recommendation_id that has no matching `recommendations`
 // row, and confirms SQLite actually rejects it. Under the owned schema the
 // reference is COMPOSITE -- (user_id, recommendation_id) -> recommendations(user_id, recommendation_id) --
 // so this also covers the case that matters most in a shared journal: a row
-// whose owner exists but whose run belongs to somebody else.
+// whose owner exists but whose Recommendation belongs to somebody else.
 func TestJournalForeignKeyRejectsOrphanSuggestion(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	db := harness.OpenJournalDB(t, w.JournalPath())
@@ -765,10 +779,10 @@ func TestJournalForeignKeyRejectsOrphanSuggestion(t *testing.T) {
 
 	var runCount int
 	if err := db.QueryRow("SELECT COUNT(*) FROM recommendations").Scan(&runCount); err != nil {
-		t.Fatalf("count runs: %v", err)
+		t.Fatalf("count Recommendations: %v", err)
 	}
 	if runCount != 0 {
-		t.Fatalf("test setup: expected an empty runs table, got %d rows", runCount)
+		t.Fatalf("test setup: expected an empty Recommendations table, got %d rows", runCount)
 	}
 
 	_, err := db.Exec(
@@ -791,10 +805,10 @@ func TestJournalForeignKeyRejectsOrphanSuggestion(t *testing.T) {
 // twin of the hold calibration `grade` has always reported: a journaled
 // expected_buy_wait_h (schema v4) comes back out as `buy_wait_pred`, and
 // the REALIZED wait is derived without any stored column at all -- it is
-// the gap between the run (when the buy window opens) and the buy touch.
+// the gap between the Recommendation (when the buy window opens) and the buy touch.
 //
 // The seeded market puts the bid at the buy price only in the bucket 30
-// minutes after the run, so the realized wait is a known 0.5h against a
+// minutes after the Recommendation, so the realized wait is a known 0.5h against a
 // journaled prediction of 0.1h. That gap is the whole point of the column:
 // without it, an over-optimistic buy-leg time is invisible to `flip grade`,
 // and the per-item slot cost that ranks the shortlist rests on it.
@@ -802,8 +816,8 @@ func TestGradeBuyWaitCalibration(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
 
-	// Align the run to a 5m boundary. Collected buckets are stored on
-	// 300s boundaries, so an unaligned run start would report a realized
+	// Align the Recommendation to a 5m boundary. Collected buckets are stored on
+	// 300s boundaries, so an unaligned Recommendation start would report a realized
 	// wait short by the misalignment (the touch is dated at its bucket, not
 	// at the raw row timestamp) and make the arithmetic below unreadable.
 	runTS := (gradeNow - 41*3600) / 300 * 300
@@ -859,7 +873,7 @@ func TestGradeBuyWaitCalibration(t *testing.T) {
 		t.Fatalf("expected a realized buy wait on a %s row", r.Status)
 	}
 	if *r.RealizedBuyWaitH != 0.5 {
-		t.Errorf("realized_buy_wait_h: got %v, want 0.5 (run -> the bucket 30 min later that touched the bid)", *r.RealizedBuyWaitH)
+		t.Errorf("realized_buy_wait_h: got %v, want 0.5 (Recommendation -> the bucket 30 min later that touched the bid)", *r.RealizedBuyWaitH)
 	}
 	if len(out.Calibration) != 1 {
 		t.Fatalf("expected one calibration stratum, got %d", len(out.Calibration))
@@ -877,7 +891,7 @@ func TestGradeBuyWaitCalibration(t *testing.T) {
 // SAME recommendations.semantics but different trade-horizon tiers must never be
 // blended into one calibration summary. A tier is a round-trip deadline
 // covering both legs, split 50/50, so the tier is a row's stored
-// horizon_hours * 120 -- the live web scheduler journals one run per
+// horizon_hours * 120 -- the live web scheduler journals one Recommendation per
 // configured tier on every tick, so a journal routinely holds several
 // interleaved. A 30-minute fill rate and an 8-hour fill rate are different
 // measurements of the market; pooled, they describe no tier.

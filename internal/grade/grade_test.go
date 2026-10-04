@@ -239,8 +239,8 @@ func TestCalibrationSummarize(t *testing.T) {
 					RecommendationID: 1, ItemID: itemID, PBuy: pBuy, PSell: pSell, EProfit: eProfit,
 					ExpectedHoldH: holdH, ExpectedBuyWaitH: wait,
 				},
-				RunCreatedAtMs: 1_000_000,
-				Status:         status, BuyTouchTS: buyTS, SellTouchTS: sellTS,
+				RecommendationCreatedAtMs: 1_000_000,
+				Status:                    status, BuyTouchTS: buyTS, SellTouchTS: sellTS,
 				RealizedProfit: realized, Coverage: coverage,
 			}
 		}
@@ -374,7 +374,7 @@ func TestGradeAllAndCalibrationByStratum(t *testing.T) {
 	}
 	gotByKey := map[key]GradedSuggestion{}
 	for _, g := range graded {
-		gotByKey[key{g.RunCreatedAtMs / 1000, g.Sug.ItemID}] = g
+		gotByKey[key{g.RecommendationCreatedAtMs / 1000, g.Sug.ItemID}] = g
 	}
 	var wantKeys []key
 	for _, w := range want.Graded {
@@ -806,8 +806,8 @@ func TestCalibrationByStratumSplitsTiers(t *testing.T) {
 				Qty: 10, NetUnit: 8, EProfit: 80, PBuy: 0.9, PSell: 0.9,
 				HorizonHours: horizonH,
 			},
-			RunCreatedAtMs: createdAtSec * 1000,
-			Status:         status, Coverage: 1,
+			RecommendationCreatedAtMs: createdAtSec * 1000,
+			Status:                    status, Coverage: 1,
 		}
 		if status == StatusFilled || status == StatusBuyOnly {
 			g.BuyTouchTS = &buy

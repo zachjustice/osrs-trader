@@ -167,16 +167,16 @@ const (
 type GradedSuggestion struct {
 	// Sug is the journaled suggestion this result is for.
 	Sug journal.Suggestion
-	// RunCreatedAtMs is when the Recommendation that produced Sug was created -- the
+	// RecommendationCreatedAtMs is when the Recommendation that produced Sug was created -- the
 	// moment its buy window opens. It is carried on the result because
 	// Sug.RecommendationID is opaque identity and cannot be read as a time.
-	RunCreatedAtMs int64
+	RecommendationCreatedAtMs int64
 	// ScoreGeneratedAtMs is the Recommendation's own score-generation time, nil when
-	// unknown. It is a separate fact from RunCreatedAtMs (the Recommendation's event
+	// unknown. It is a separate fact from RecommendationCreatedAtMs (the Recommendation's event
 	// time) and from RecommendationID (opaque identity) -- never inferred from either.
 	// GradeSuggestion (which only ever sees a bare recommendationCreatedAtMs, not the
 	// whole Recommendation) leaves this nil; GradeAll fills it in from the Recommendation row
-	// after grading, the same way it already does for RunCreatedAtMs.
+	// after grading, the same way it already does for RecommendationCreatedAtMs.
 	ScoreGeneratedAtMs *int64
 	// Status is the outcome bucket (see the Status constants).
 	Status Status
@@ -288,7 +288,7 @@ func GradeSuggestion(sug journal.Suggestion, recommendationCreatedAtMs int64, se
 	sellWindowH := sellWindowHoursOf(sug)
 
 	if len(seriesRows) == 0 {
-		return GradedSuggestion{Sug: sug, RunCreatedAtMs: recommendationCreatedAtMs, Status: StatusNoData, Coverage: 0.0}
+		return GradedSuggestion{Sug: sug, RecommendationCreatedAtMs: recommendationCreatedAtMs, Status: StatusNoData, Coverage: 0.0}
 	}
 
 	start := recommendationTS
@@ -312,18 +312,18 @@ func GradeSuggestion(sug journal.Suggestion, recommendationCreatedAtMs int64, se
 	}
 
 	if outcome.BuyTouchTS == nil {
-		return GradedSuggestion{Sug: sug, RunCreatedAtMs: recommendationCreatedAtMs, Status: StatusNoFill, Coverage: coverage}
+		return GradedSuggestion{Sug: sug, RecommendationCreatedAtMs: recommendationCreatedAtMs, Status: StatusNoFill, Coverage: coverage}
 	}
 
 	if outcome.SellTouchTS != nil {
 		return GradedSuggestion{
-			Sug:            sug,
-			RunCreatedAtMs: recommendationCreatedAtMs,
-			Status:         StatusFilled,
-			BuyTouchTS:     outcome.BuyTouchTS,
-			SellTouchTS:    outcome.SellTouchTS,
-			RealizedProfit: sug.NetUnit * float64(sug.Qty),
-			Coverage:       coverage,
+			Sug:                       sug,
+			RecommendationCreatedAtMs: recommendationCreatedAtMs,
+			Status:                    StatusFilled,
+			BuyTouchTS:                outcome.BuyTouchTS,
+			SellTouchTS:               outcome.SellTouchTS,
+			RealizedProfit:            sug.NetUnit * float64(sug.Qty),
+			Coverage:                  coverage,
 		}
 	}
 
@@ -335,12 +335,12 @@ func GradeSuggestion(sug journal.Suggestion, recommendationCreatedAtMs int64, se
 		mark = postTaxExit(sug, *outcome.ExitBid) * float64(sug.Qty)
 	}
 	return GradedSuggestion{
-		Sug:            sug,
-		RunCreatedAtMs: recommendationCreatedAtMs,
-		Status:         StatusBuyOnly,
-		BuyTouchTS:     outcome.BuyTouchTS,
-		RealizedProfit: mark,
-		Coverage:       coverage,
+		Sug:                       sug,
+		RecommendationCreatedAtMs: recommendationCreatedAtMs,
+		Status:                    StatusBuyOnly,
+		BuyTouchTS:                outcome.BuyTouchTS,
+		RealizedProfit:            mark,
+		Coverage:                  coverage,
 	}
 }
 
@@ -442,7 +442,7 @@ func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now f
 		rt := recommendationTimes[s.RecommendationID]
 		g := GradeSuggestion(s, rt.CreatedAtMs, seriesByItem[s.ItemID])
 		if g.Status != StatusNoData && g.Coverage < MinCoverage {
-			g = GradedSuggestion{Sug: s, RunCreatedAtMs: rt.CreatedAtMs, Status: StatusNoData, Coverage: g.Coverage}
+			g = GradedSuggestion{Sug: s, RecommendationCreatedAtMs: rt.CreatedAtMs, Status: StatusNoData, Coverage: g.Coverage}
 		}
 		g.ScoreGeneratedAtMs = rt.ScoreGeneratedAtMs
 		graded = append(graded, g)
@@ -574,7 +574,7 @@ func CalibrationSummarize(graded []GradedSuggestion) CalibrationSummary {
 	var realizedWaits, predictedWaits []float64
 	for _, g := range buyFilled {
 		if g.BuyTouchTS != nil {
-			realizedWaits = append(realizedWaits, float64(*g.BuyTouchTS-g.RunCreatedAtMs/1000)/3600.0)
+			realizedWaits = append(realizedWaits, float64(*g.BuyTouchTS-g.RecommendationCreatedAtMs/1000)/3600.0)
 		}
 		if g.Sug.ExpectedBuyWaitH != nil {
 			predictedWaits = append(predictedWaits, *g.Sug.ExpectedBuyWaitH)
