@@ -354,6 +354,7 @@ func writeOAuthError(w http.ResponseWriter, status int, code, description string
 	// the handler that has the credential to protect.
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
+	status, code = adjustForUnavailable(w, status, code, "temporarily_unavailable")
 	writeJSON(w, status, oauthErrorBody{Error: code, ErrorDescription: description})
 }
 

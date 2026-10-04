@@ -1,7 +1,6 @@
 package web
 
 import (
-	"bytes"
 	"context"
 	"net/http"
 	"strconv"
@@ -55,35 +54,42 @@ func journalUnavailableMiddleware(next http.Handler) http.Handler {
 
 type unavailableWriter struct {
 	http.ResponseWriter
-	mark      *journalUnavailable
-	rewritten bool // WriteHeader turned a 500 into a 503 and the body is still to come
+	mark *journalUnavailable
 }
 
+// WriteHeader is the fallback for a handler that answered its journal failure
+// with a bare 500 (not through writeErrorCode / writeOAuthError, which adjust
+// status, code and body together via adjustForUnavailable): the status and the
+// Retry-After still say "try again".
 func (w *unavailableWriter) WriteHeader(status int) {
-	wasInternal := status == http.StatusInternalServerError
-	if secs := w.mark.retryAfterSeconds.Load(); wasInternal && secs > 0 {
+	if secs := w.mark.retryAfterSeconds.Load(); status == http.StatusInternalServerError && secs > 0 {
 		status = http.StatusServiceUnavailable
 		w.Header().Set("Retry-After", strconv.FormatInt(secs, 10))
 	}
-	w.rewritten = status == http.StatusServiceUnavailable && wasInternal
 	w.ResponseWriter.WriteHeader(status)
 }
 
-// Write turns the body's code to match the rewritten status: writeError derived
-// it from the 500 before the status changed, and a client that dispatches on
-// the code must not read a retryable outage as a hard fault. A JSON error body
-// is written in one piece, so the first write is the only one that carries it.
-func (w *unavailableWriter) Write(b []byte) (int, error) {
-	if w.rewritten {
-		w.rewritten = false
-		fixed := bytes.Replace(b, []byte(`"code":"`+codeForStatus(http.StatusInternalServerError)+`"`),
-			[]byte(`"code":"`+codeForStatus(http.StatusServiceUnavailable)+`"`), 1)
-		if _, err := w.ResponseWriter.Write(fixed); err != nil {
-			return 0, err
-		}
-		return len(b), nil
+// adjustForUnavailable is how the shared error writers learn that the request
+// was marked: for a 500 on a marked request it sets Retry-After and returns 503
+// with the given replacement code, so status, header and body agree.
+func adjustForUnavailable(w http.ResponseWriter, status int, code, unavailableCode string) (int, string) {
+	if status != http.StatusInternalServerError {
+		return status, code
 	}
-	return w.ResponseWriter.Write(b)
+	for {
+		if uw, ok := w.(*unavailableWriter); ok {
+			if secs := uw.mark.retryAfterSeconds.Load(); secs > 0 {
+				w.Header().Set("Retry-After", strconv.FormatInt(secs, 10))
+				return http.StatusServiceUnavailable, unavailableCode
+			}
+			return status, code
+		}
+		next, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return status, code
+		}
+		w = next.Unwrap()
+	}
 }
 
 // Unwrap lets http.ResponseController reach the underlying writer.

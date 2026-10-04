@@ -69,6 +69,7 @@ func writeError(w http.ResponseWriter, status int, detail string) {
 // writeErrorCode is writeError with an explicit code, for a response whose
 // discriminator is more specific than its status.
 func writeErrorCode(w http.ResponseWriter, status int, code, detail string) {
+	status, code = adjustForUnavailable(w, status, code, codeForStatus(http.StatusServiceUnavailable))
 	writeJSON(w, status, errorBody{Detail: detail, Code: code})
 }
 
