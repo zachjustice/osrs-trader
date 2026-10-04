@@ -181,14 +181,14 @@ type Tick struct {
 }
 
 // LoadTicks reads one Account's journaled candidate sets: one Tick per
-// scoring MOMENT, carrying every item any run at or above minSemantics
+// scoring MOMENT, carrying every item any Recommendation at or above minSemantics
 // scored at that moment, ascending by timestamp.
 //
-// A tick is a moment and not a run because several runs legitimately share
+// A tick is a moment and not a Recommendation because several Recommendations legitimately share
 // one created_at_ms: `flip web`'s scheduler scores each trade-horizon tier
 // off ONE snapshot and journals all of them at that single instant (see
 // internal/tradelog/web's RunPipelineTick). The old schema could not say
-// that -- run ids were unix seconds, so each tier had to be nudged to its
+// that -- Recommendation ids were unix seconds, so each tier had to be nudged to its
 // own second -- and the rest of this package still assumes what that nudge
 // faked: panel.ByTick and validate both key candidates by Tick.RunTS, so
 // two ticks at one timestamp would double-count every item the tiers share
@@ -199,7 +199,7 @@ type Tick struct {
 // record of what was actually scored, and two Accounts' shortlists are two
 // different records -- pooling them would measure nobody's strategy.
 //
-// The journal supplies ONLY the (run, item) pairs. Its stored p_buy/p_sell
+// The journal supplies ONLY the (Recommendation, item) pairs. Its stored p_buy/p_sell
 // columns are deliberately not read — see the package doc comment.
 //
 // outcomeSpanH is the outcome window width in hours (typically
@@ -212,7 +212,7 @@ type Tick struct {
 // arm, so all arms share one tick set; a single-configuration caller passes
 // its own and nothing changes. The cap exists because market.db and
 // journal.db are live: a collector is appending 5m buckets and the web
-// scheduler is journaling runs while an experiment is being analysed.
+// scheduler is journaling Recommendations while an experiment is being analysed.
 // Without pinning, two builds of "the same" panel differ at the recent end —
 // newly arrived buckets flip still-uncovered candidates from unlabelled to
 // labelled and shift the newest evaluation window. That is not a small
@@ -230,17 +230,17 @@ func LoadTicks(cfg *config.Config, userID auth.UserID, minSemantics int64, minCa
 		return nil, err
 	}
 
-	runs, err := u.AllRuns()
+	recommendations, err := u.AllRecommendations()
 	if err != nil {
 		return nil, err
 	}
-	// A run's identity says nothing about when it happened, so semantics
-	// and the tick's own timestamp are both read off the run row.
-	sem := make(map[int64]int64, len(runs))
-	tickTS := make(map[int64]int64, len(runs))
-	for _, r := range runs {
-		sem[r.RunID] = r.Semantics
-		tickTS[r.RunID] = r.CreatedAtMs / 1000
+	// A Recommendation's identity says nothing about when it happened, so semantics
+	// and the tick's own timestamp are both read off the Recommendation row.
+	sem := make(map[int64]int64, len(recommendations))
+	tickTS := make(map[int64]int64, len(recommendations))
+	for _, recommendation := range recommendations {
+		sem[recommendation.RecommendationID] = recommendation.Semantics
+		tickTS[recommendation.RecommendationID] = recommendation.CreatedAtMs / 1000
 	}
 
 	sugs, err := u.LoadSuggestions(nil, nil)
@@ -251,15 +251,15 @@ func LoadTicks(cfg *config.Config, userID auth.UserID, minSemantics int64, minCa
 	if endTS > 0 {
 		cutoff = endTS - int64(outcomeSpanH*3600)
 	}
-	// Keyed by the moment, not the run, and a SET rather than a slice: two
+	// Keyed by the moment, not the Recommendation, and a SET rather than a slice: two
 	// tiers of one tick overlap heavily, and the same item scored twice at
 	// one instant is one candidate, not two.
 	byTickTS := map[int64]map[int64]struct{}{}
 	for _, s := range sugs {
-		if sem[s.RunID] < minSemantics || tickTS[s.RunID] > cutoff {
+		if sem[s.RecommendationID] < minSemantics || tickTS[s.RecommendationID] > cutoff {
 			continue
 		}
-		ts := tickTS[s.RunID]
+		ts := tickTS[s.RecommendationID]
 		ids, ok := byTickTS[ts]
 		if !ok {
 			ids = map[int64]struct{}{}

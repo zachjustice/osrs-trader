@@ -49,7 +49,7 @@ definitions:
         type: integer
       run_id:
         description: |-
-          RunID is the opaque run identity the shortlist response carried, echoed
+          RecommendationID is the opaque Recommendation identity the shortlist response carried, echoed
           back unchanged. It is a database-allocated integer with no time
           meaning; never derive a timestamp from it.
         type: integer
@@ -1701,7 +1701,8 @@ paths:
           description: could not record decision
           schema:
             $ref: '#/definitions/web.ErrorDetail'
-      summary: Record an operator accept/skip decision against a run's suggestion
+      summary: Record an operator accept/skip decision against a Recommendation's
+        suggestion
       tags:
       - decisions
   /api/devices:

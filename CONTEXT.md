@@ -85,6 +85,15 @@ The operator-specific result derived from a Market Snapshot using current
 constraints and preferences. It may be empty.
 _Avoid_: global shortlist
 
+**Recommendation**:
+A **Recommendation** is one saved result shown to one Account. Its items are
+Suggestions. The journal stores it in the `recommendations` table, identified by
+an opaque `recommendation_id`. Shortlists journaled by the CLI live in the same
+table, distinguished by `source = cli`. The word "run" describes scheduler
+activity, not this record. The shipped RuneLite Plugin and the local-mode
+routes still call its identity `run_id` on the wire.
+_Avoid_: run
+
 **Suggestion**:
 One Quote included in Recommendations. A Suggestion may later receive an
 operator Decision.

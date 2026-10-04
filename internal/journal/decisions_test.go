@@ -12,21 +12,21 @@ import (
 
 func mkDecision(runID, itemID int64, action string) Decision {
 	return Decision{
-		DecidedAtMs: 1_700_000_000_000,
-		RunID:       runID,
-		ItemID:      itemID,
-		Action:      action,
-		Buy:         100,
-		Sell:        110,
-		Qty:         10,
-		NetUnit:     8,
+		DecidedAtMs:      1_700_000_000_000,
+		RecommendationID: runID,
+		ItemID:           itemID,
+		Action:           action,
+		Buy:              100,
+		Sell:             110,
+		Qty:              10,
+		NetUnit:          8,
 	}
 }
 
 func TestInsertDecisionAndAllDecisions(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
-	runID := mustRecordRun(t, u, mkRun(1_000))
+	runID := mustRecordRecommendation(t, u, mkRun(1_000))
 
 	skip := mkDecision(runID, 554, "skip")
 	accept := mkDecision(runID, 561, "accept")
@@ -68,7 +68,7 @@ func TestInsertDecisionAndAllDecisions(t *testing.T) {
 func TestDecisionsWithoutAClientIdentityGetOneMinted(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
-	runID := mustRecordRun(t, u, mkRun(1_000))
+	runID := mustRecordRecommendation(t, u, mkRun(1_000))
 
 	first := mkDecision(runID, 554, "skip")
 	second := mkDecision(runID, 561, "skip")
@@ -99,8 +99,8 @@ func TestDecisionIDsAreIndependentAcrossAccounts(t *testing.T) {
 	j := newTestJournal(t)
 	alice := newTestAccount(t, j, "alice")
 	bob := newTestAccount(t, j, "bob")
-	aliceRun := mustRecordRun(t, alice, mkRun(1_000))
-	bobRun := mustRecordRun(t, bob, mkRun(1_000))
+	aliceRun := mustRecordRecommendation(t, alice, mkRun(1_000))
+	bobRun := mustRecordRecommendation(t, bob, mkRun(1_000))
 
 	shared := "shared-decision"
 	aliceDecision := mkDecision(aliceRun, 554, "accept")
@@ -137,7 +137,7 @@ func TestDecisionIDsAreIndependentAcrossAccounts(t *testing.T) {
 func TestInsertDecisionRecordedSerializesDuplicateDecisionIDs(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
-	runID := mustRecordRun(t, u, mkRun(1_000))
+	runID := mustRecordRecommendation(t, u, mkRun(1_000))
 
 	id := "same-decision"
 	const workers = 16
@@ -186,7 +186,7 @@ func TestInsertDecisionRecordedSerializesDuplicateDecisionIDs(t *testing.T) {
 func TestInsertDecisionRejectsInvalidDecisionIDs(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
-	runID := mustRecordRun(t, u, mkRun(1_000))
+	runID := mustRecordRecommendation(t, u, mkRun(1_000))
 
 	cases := []struct {
 		name string
@@ -212,7 +212,7 @@ func TestInsertDecisionRejectsInvalidDecisionIDs(t *testing.T) {
 // TestInsertDecisionWaitsOutTheNarrowRunPublishRace pins the hazard the
 // recommendation scheduler creates: it publishes the shortlist (and the run
 // id the plugin will echo back) around the same moment it journals that
-// tick's `runs` row. A decision naming that run can therefore arrive at
+// tick's `recommendations` row. A decision naming that run can therefore arrive at
 // InsertDecision just before the row lands -- this must not be treated as a
 // permanent, unrecoverable orphan.
 func TestInsertDecisionWaitsOutTheNarrowRunPublishRace(t *testing.T) {
@@ -222,14 +222,14 @@ func TestInsertDecisionWaitsOutTheNarrowRunPublishRace(t *testing.T) {
 	// Allocate the id the racing decision will name, then delete the run so
 	// it can be re-created late: this reproduces "the decision arrives
 	// before its run row exists" without guessing at an id.
-	runID := mustRecordRun(t, u, mkRun(1_000))
-	if _, err := j.db.Exec("DELETE FROM runs WHERE user_id = 'u1' AND run_id = ?", runID); err != nil {
+	runID := mustRecordRecommendation(t, u, mkRun(1_000))
+	if _, err := j.db.Exec("DELETE FROM recommendations WHERE user_id = 'u1' AND recommendation_id = ?", runID); err != nil {
 		t.Fatalf("clear the run row: %v", err)
 	}
 	go func() {
 		time.Sleep(30 * time.Millisecond)
 		if _, err := j.db.Exec(
-			`INSERT INTO runs (run_id, user_id, created_at_ms, source, git_sha, semantics, config_json)
+			`INSERT INTO recommendations (recommendation_id, user_id, created_at_ms, source, git_sha, semantics, config_json)
 			 VALUES (?, 'u1', 1000, 'recommendation', 'sha', 6, '{}')`, runID,
 		); err != nil {
 			t.Errorf("background run insert: %v", err)
@@ -247,14 +247,14 @@ func TestInsertDecisionWaitsOutTheNarrowRunPublishRace(t *testing.T) {
 
 // TestInsertDecisionGivesUpWhenRunNeverAppears pins the other side of the
 // same hazard: if the run never gains a row at all, InsertDecision must give
-// up with ErrRunNotFound rather than waiting forever or inserting an orphan.
+// up with ErrRecommendationNotFound rather than waiting forever or inserting an orphan.
 func TestInsertDecisionGivesUpWhenRunNeverAppears(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
 
 	err := u.InsertDecision(mkDecision(999999, 554, "skip"))
-	if !errors.Is(err, ErrRunNotFound) {
-		t.Fatalf("expected ErrRunNotFound for a run that never appears, got: %v", err)
+	if !errors.Is(err, ErrRecommendationNotFound) {
+		t.Fatalf("expected ErrRecommendationNotFound for a run that never appears, got: %v", err)
 	}
 
 	decisions, allErr := u.AllDecisions()
@@ -273,10 +273,10 @@ func TestInsertDecisionRefusesAnotherAccountsRun(t *testing.T) {
 	j := newTestJournal(t)
 	alice := newTestAccount(t, j, "alice")
 	bob := newTestAccount(t, j, "bob")
-	aliceRun := mustRecordRun(t, alice, mkRun(1_000))
+	aliceRun := mustRecordRecommendation(t, alice, mkRun(1_000))
 
-	if err := bob.InsertDecision(mkDecision(aliceRun, 554, "accept")); !errors.Is(err, ErrRunNotFound) {
-		t.Fatalf("expected ErrRunNotFound for another account's run, got: %v", err)
+	if err := bob.InsertDecision(mkDecision(aliceRun, 554, "accept")); !errors.Is(err, ErrRecommendationNotFound) {
+		t.Fatalf("expected ErrRecommendationNotFound for another account's run, got: %v", err)
 	}
 }
 
@@ -287,7 +287,7 @@ func TestInsertDecisionRefusesAnotherAccountsRun(t *testing.T) {
 func TestBackfillDecisionOfferUUID(t *testing.T) {
 	j := newTestJournal(t)
 	u := newTestAccount(t, j, "u1")
-	runID := mustRecordRun(t, u, mkRun(1_000))
+	runID := mustRecordRecommendation(t, u, mkRun(1_000))
 	seedOffer(t, j, "u1", "already-filled-uuid")
 	seedOffer(t, j, "u1", "fresh-uuid")
 	seedOffer(t, j, "u1", "second-uuid")
@@ -407,8 +407,8 @@ func TestBackfillDecisionOfferUUIDStaysWithinOneAccount(t *testing.T) {
 	j := newTestJournal(t)
 	alice := newTestAccount(t, j, "alice")
 	bob := newTestAccount(t, j, "bob")
-	aliceRun := mustRecordRun(t, alice, mkRun(1_000))
-	bobRun := mustRecordRun(t, bob, mkRun(1_000))
+	aliceRun := mustRecordRecommendation(t, alice, mkRun(1_000))
+	bobRun := mustRecordRecommendation(t, bob, mkRun(1_000))
 	seedOffer(t, j, "alice", "shared-uuid")
 	seedOffer(t, j, "bob", "shared-uuid")
 

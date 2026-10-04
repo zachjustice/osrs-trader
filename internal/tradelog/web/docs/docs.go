@@ -1074,7 +1074,7 @@ const docTemplate = `{
                 "tags": [
                     "decisions"
                 ],
-                "summary": "Record an operator accept/skip decision against a run's suggestion",
+                "summary": "Record an operator accept/skip decision against a Recommendation's suggestion",
                 "parameters": [
                     {
                         "description": "Decision",
@@ -2513,7 +2513,7 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "run_id": {
-                    "description": "RunID is the opaque run identity the shortlist response carried, echoed\nback unchanged. It is a database-allocated integer with no time\nmeaning; never derive a timestamp from it.",
+                    "description": "RecommendationID is the opaque Recommendation identity the shortlist response carried, echoed\nback unchanged. It is a database-allocated integer with no time\nmeaning; never derive a timestamp from it.",
                     "type": "integer"
                 },
                 "sell": {

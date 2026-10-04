@@ -74,7 +74,7 @@ held or skipped items. See
 
 ## Feedback and replay
 
-Each shortlist run is journaled. Once the relevant windows have elapsed and
+Each Recommendation (one saved shortlist) is journaled. Once the relevant windows have elapsed and
 market coverage exists, `flip grade` compares predictions with observed market
 outcomes. The database replay evaluates only information available at each
 decision time and carries gold, inventory, and physical slots across decisions.

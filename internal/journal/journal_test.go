@@ -25,19 +25,19 @@ func TestRunsAndSuggestionsAreAccountScoped(t *testing.T) {
 	alice := newTestAccount(t, j, "alice")
 	bob := newTestAccount(t, j, "bob")
 
-	aliceRun := mustRecordRun(t, alice, mkRun(1_000), mkSuggestion(554, "Fire rune"))
-	bobRun := mustRecordRun(t, bob, mkRun(1_000), mkSuggestion(554, "Fire rune"), mkSuggestion(561, "Nature rune"))
+	aliceRun := mustRecordRecommendation(t, alice, mkRun(1_000), mkSuggestion(554, "Fire rune"))
+	bobRun := mustRecordRecommendation(t, bob, mkRun(1_000), mkSuggestion(554, "Fire rune"), mkSuggestion(561, "Nature rune"))
 
-	aliceRuns, err := alice.AllRuns()
+	aliceRuns, err := alice.AllRecommendations()
 	if err != nil {
-		t.Fatalf("alice AllRuns: %v", err)
+		t.Fatalf("alice AllRecommendations: %v", err)
 	}
-	if len(aliceRuns) != 1 || aliceRuns[0].RunID != aliceRun {
+	if len(aliceRuns) != 1 || aliceRuns[0].RecommendationID != aliceRun {
 		t.Fatalf("alice sees %+v, want only her own run %d", aliceRuns, aliceRun)
 	}
 
-	if run, err := alice.GetRun(bobRun); err != nil {
-		t.Fatalf("alice GetRun(bob's run): %v", err)
+	if run, err := alice.GetRecommendation(bobRun); err != nil {
+		t.Fatalf("alice GetRecommendation(bob's run): %v", err)
 	} else if run != nil {
 		t.Errorf("alice read bob's run: %+v", run)
 	}
@@ -68,18 +68,18 @@ func TestRequestKeysAreIndependentAcrossAccounts(t *testing.T) {
 
 	rec := mkRun(1_000)
 	rec.RequestKey = sp("shared-key")
-	mustRecordRun(t, alice, rec)
-	mustRecordRun(t, bob, rec)
+	mustRecordRecommendation(t, alice, rec)
+	mustRecordRecommendation(t, bob, rec)
 
-	if _, err := alice.RecordRun(rec, nil); err == nil {
+	if _, err := alice.RecordRecommendation(rec, nil); err == nil {
 		t.Fatal("expected a repeated request key within one account to be refused")
 	} else if !strings.Contains(strings.ToUpper(err.Error()), "UNIQUE") {
 		t.Errorf("expected a UNIQUE constraint error, got: %v", err)
 	}
 
 	// NULL request keys are not values and must never collide.
-	mustRecordRun(t, alice, mkRun(1_000))
-	mustRecordRun(t, alice, mkRun(1_000))
+	mustRecordRecommendation(t, alice, mkRun(1_000))
+	mustRecordRecommendation(t, alice, mkRun(1_000))
 }
 
 // TestCrossOwnerForeignKeysRejectRawSQL is the invariant the composite keys
@@ -92,7 +92,7 @@ func TestCrossOwnerForeignKeysRejectRawSQL(t *testing.T) {
 	alice := newTestAccount(t, j, "alice")
 	bob := newTestAccount(t, j, "bob")
 
-	aliceRun := mustRecordRun(t, alice, mkRun(1_000), mkSuggestion(554, "Fire rune"))
+	aliceRun := mustRecordRecommendation(t, alice, mkRun(1_000), mkSuggestion(554, "Fire rune"))
 	seedOffer(t, j, "alice", "offer-a")
 	seedOffer(t, j, "bob", "offer-b")
 	seedDevice(t, j, "alice", "device-a")
@@ -112,18 +112,18 @@ func TestCrossOwnerForeignKeysRejectRawSQL(t *testing.T) {
 		args  []any
 	}{
 		"suggestion under another account's run": {
-			`INSERT INTO suggestions (user_id, run_id, item_id, name, buy_price, sell_price, qty,
+			`INSERT INTO suggestions (user_id, recommendation_id, item_id, name, buy_price, sell_price, qty,
 			                          net_unit, e_profit, p_buy, p_sell, q, horizon_hours)
 			 VALUES ('bob', ?, 554, 'Fire rune', 100, 110, 10, 8, 80, 0.9, 0.9, 0.1, 4)`,
 			[]any{aliceRun},
 		},
 		"decision under another account's run": {
-			`INSERT INTO decisions (user_id, decided_at_ms, run_id, item_id, action, buy, sell, qty, net_unit, decision_id)
+			`INSERT INTO decisions (user_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, decision_id)
 			 VALUES ('bob', 1, ?, 554, 'accept', 100, 110, 10, 8, 'd-1')`,
 			[]any{aliceRun},
 		},
 		"decision linked to another account's offer": {
-			`INSERT INTO decisions (user_id, decided_at_ms, run_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
+			`INSERT INTO decisions (user_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
 			 VALUES ('alice', 1, ?, 554, 'accept', 100, 110, 10, 8, 'offer-b', 'd-2')`,
 			[]any{aliceRun},
 		},
@@ -239,8 +239,8 @@ func TestDeletingAnAccountRemovesItsRecordAndNobodyElses(t *testing.T) {
 	j := newTestJournal(t)
 	alice := newTestAccount(t, j, "alice")
 	bob := newTestAccount(t, j, "bob")
-	mustRecordRun(t, alice, mkRun(1_000), mkSuggestion(554, "Fire rune"))
-	bobRun := mustRecordRun(t, bob, mkRun(1_000), mkSuggestion(554, "Fire rune"))
+	mustRecordRecommendation(t, alice, mkRun(1_000), mkSuggestion(554, "Fire rune"))
+	bobRun := mustRecordRecommendation(t, bob, mkRun(1_000), mkSuggestion(554, "Fire rune"))
 	seedOffer(t, j, "alice", "offer-a")
 	if _, err := j.db.Exec(
 		`INSERT INTO flip_overrides (user_id, uuid, override, updated_at_ms) VALUES ('alice', 'offer-a', 'not_flip', 1)`,
@@ -252,7 +252,7 @@ func TestDeletingAnAccountRemovesItsRecordAndNobodyElses(t *testing.T) {
 		t.Fatalf("delete account: %v", err)
 	}
 
-	for _, table := range []string{"runs", "suggestions", "ge_offers", "flip_overrides"} {
+	for _, table := range []string{"recommendations", "suggestions", "ge_offers", "flip_overrides"} {
 		var n int
 		if err := j.db.QueryRow(`SELECT count(*) FROM ` + table + ` WHERE user_id = 'alice'`).Scan(&n); err != nil {
 			t.Fatalf("count %s: %v", table, err)
@@ -261,11 +261,11 @@ func TestDeletingAnAccountRemovesItsRecordAndNobodyElses(t *testing.T) {
 			t.Errorf("%s kept %d rows after its owner was deleted", table, n)
 		}
 	}
-	bobRuns, err := bob.AllRuns()
+	bobRuns, err := bob.AllRecommendations()
 	if err != nil {
-		t.Fatalf("bob AllRuns: %v", err)
+		t.Fatalf("bob AllRecommendations: %v", err)
 	}
-	if len(bobRuns) != 1 || bobRuns[0].RunID != bobRun {
+	if len(bobRuns) != 1 || bobRuns[0].RecommendationID != bobRun {
 		t.Errorf("bob's record did not survive another account's deletion: %+v", bobRuns)
 	}
 }
@@ -355,8 +355,8 @@ type foreignKeySpec struct {
 }
 
 var expectedOwnedColumns = map[string][]columnSpec{
-	"runs": {
-		{"run_id", "INTEGER", 0, 1},
+	"recommendations": {
+		{"recommendation_id", "INTEGER", 0, 1},
 		{"user_id", "TEXT", 1, 0},
 		{"created_at_ms", "INTEGER", 1, 0},
 		{"score_generated_at_ms", "INTEGER", 0, 0},
@@ -371,7 +371,7 @@ var expectedOwnedColumns = map[string][]columnSpec{
 	},
 	"suggestions": {
 		{"user_id", "TEXT", 1, 1},
-		{"run_id", "INTEGER", 1, 2},
+		{"recommendation_id", "INTEGER", 1, 2},
 		{"item_id", "INTEGER", 1, 3},
 		{"name", "TEXT", 1, 0},
 		{"buy_price", "INTEGER", 1, 0},
@@ -396,7 +396,7 @@ var expectedOwnedColumns = map[string][]columnSpec{
 		{"user_id", "TEXT", 1, 0},
 		{"device_id", "TEXT", 0, 0},
 		{"decided_at_ms", "INTEGER", 1, 0},
-		{"run_id", "INTEGER", 1, 0},
+		{"recommendation_id", "INTEGER", 1, 0},
 		{"item_id", "INTEGER", 1, 0},
 		{"action", "TEXT", 1, 0},
 		{"buy", "INTEGER", 1, 0},
@@ -507,12 +507,12 @@ var expectedOwnedColumns = map[string][]columnSpec{
 // personal relationship carries user_id at BOTH ends, and a test that read
 // that fact back out of the same literal it is checking would prove nothing.
 var expectedOwnedForeignKeys = map[string][]foreignKeySpec{
-	"runs": {
+	"recommendations": {
 		{"users", "user_id", "user_id", "CASCADE"},
 	},
 	"suggestions": {
-		{"runs", "user_id", "user_id", "CASCADE"},
-		{"runs", "run_id", "run_id", "CASCADE"},
+		{"recommendations", "user_id", "user_id", "CASCADE"},
+		{"recommendations", "recommendation_id", "recommendation_id", "CASCADE"},
 		{"users", "user_id", "user_id", "CASCADE"},
 	},
 	"decisions": {
@@ -520,8 +520,8 @@ var expectedOwnedForeignKeys = map[string][]foreignKeySpec{
 		{"plugin_devices", "device_id", "device_id", "NO ACTION"},
 		{"ge_offers", "user_id", "user_id", "NO ACTION"},
 		{"ge_offers", "offer_uuid", "uuid", "NO ACTION"},
-		{"runs", "user_id", "user_id", "CASCADE"},
-		{"runs", "run_id", "run_id", "CASCADE"},
+		{"recommendations", "user_id", "user_id", "CASCADE"},
+		{"recommendations", "recommendation_id", "recommendation_id", "CASCADE"},
 		{"users", "user_id", "user_id", "CASCADE"},
 	},
 	"ge_offers": {
@@ -569,10 +569,10 @@ var expectedOwnedForeignKeys = map[string][]foreignKeySpec{
 }
 
 var expectedOwnedIndexes = map[string][]string{
-	"runs_user_time":                        {"user_id", "created_at_ms", "run_id"},
-	"runs_user_request":                     {"user_id", "request_key"},
+	"recommendations_user_time":             {"user_id", "created_at_ms", "recommendation_id"},
+	"recommendations_user_request":          {"user_id", "request_key"},
 	"decisions_user_decision":               {"user_id", "decision_id"},
-	"decisions_user_run":                    {"user_id", "run_id"},
+	"decisions_user_recommendation":         {"user_id", "recommendation_id"},
 	"offers_user_item":                      {"user_id", "item_id", "completed_at_ms"},
 	"observations_user_offer_time":          {"user_id", "offer_uuid", "observed_at_ms", "offer_seq"},
 	"observations_user_device_offer_seq":    {"user_id", "device_id", "offer_uuid", "offer_seq"},
@@ -616,9 +616,9 @@ func TestFreshJournalCreatesTheOwnedSchema(t *testing.T) {
 	}
 
 	// No run-id-only index: every lookup knows whose run it wants.
-	rows, err := j.db.Query(`SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='runs' AND sql IS NOT NULL`)
+	rows, err := j.db.Query(`SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='recommendations' AND sql IS NOT NULL`)
 	if err != nil {
-		t.Fatalf("inspect runs indexes: %v", err)
+		t.Fatalf("inspect recommendations indexes: %v", err)
 	}
 	defer rows.Close()
 	var names []string
@@ -630,8 +630,8 @@ func TestFreshJournalCreatesTheOwnedSchema(t *testing.T) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	if !slices.Equal(names, []string{"runs_user_request", "runs_user_time"}) {
-		t.Errorf("explicit runs indexes = %v, want only the justified user/time and user/request ones", names)
+	if !slices.Equal(names, []string{"recommendations_user_request", "recommendations_user_time"}) {
+		t.Errorf("explicit recommendations indexes = %v, want only the justified user/time and user/request ones", names)
 	}
 }
 
@@ -705,27 +705,27 @@ func indexColumns(t *testing.T, db *sql.DB, index string) []string {
 func TestOwnedSchemaEnforcesDocumentedValueInvariants(t *testing.T) {
 	j := newTestJournal(t)
 	alice := newTestAccount(t, j, "alice")
-	runID := mustRecordRun(t, alice, mkRun(1_000))
+	runID := mustRecordRecommendation(t, alice, mkRun(1_000))
 	seedOffer(t, j, "alice", "offer-a")
 
 	cases := map[string]string{
-		"run source outside the enum": `INSERT INTO runs (user_id, created_at_ms, source, git_sha, semantics, config_json)
+		"run source outside the enum": `INSERT INTO recommendations (user_id, created_at_ms, source, git_sha, semantics, config_json)
 			VALUES ('alice', 1, 'scheduler', 'sha', 1, '{}')`,
-		"run config that is not JSON": `INSERT INTO runs (user_id, created_at_ms, source, git_sha, semantics, config_json)
+		"run config that is not JSON": `INSERT INTO recommendations (user_id, created_at_ms, source, git_sha, semantics, config_json)
 			VALUES ('alice', 1, 'cli', 'sha', 1, 'not json')`,
-		"run response that is not JSON": `INSERT INTO runs (user_id, created_at_ms, source, git_sha, semantics, config_json, response_json)
+		"run response that is not JSON": `INSERT INTO recommendations (user_id, created_at_ms, source, git_sha, semantics, config_json, response_json)
 			VALUES ('alice', 1, 'cli', 'sha', 1, '{}', 'not json')`,
-		"negative run time": `INSERT INTO runs (user_id, created_at_ms, source, git_sha, semantics, config_json)
+		"negative run time": `INSERT INTO recommendations (user_id, created_at_ms, source, git_sha, semantics, config_json)
 			VALUES ('alice', -1, 'cli', 'sha', 1, '{}')`,
-		"run id past the JSON safe range": `INSERT INTO runs (run_id, user_id, created_at_ms, source, git_sha, semantics, config_json)
+		"run id past the JSON safe range": `INSERT INTO recommendations (recommendation_id, user_id, created_at_ms, source, git_sha, semantics, config_json)
 			VALUES (9007199254740992, 'alice', 1, 'cli', 'sha', 1, '{}')`,
-		"probability above one": `INSERT INTO suggestions (user_id, run_id, item_id, name, buy_price, sell_price, qty,
+		"probability above one": `INSERT INTO suggestions (user_id, recommendation_id, item_id, name, buy_price, sell_price, qty,
 			net_unit, e_profit, p_buy, p_sell, q, horizon_hours)
 			VALUES ('alice', ` + fmt.Sprint(runID) + `, 1, 'X', 100, 110, 10, 8, 80, 1.5, 0.9, 0.1, 4)`,
-		"negative price": `INSERT INTO suggestions (user_id, run_id, item_id, name, buy_price, sell_price, qty,
+		"negative price": `INSERT INTO suggestions (user_id, recommendation_id, item_id, name, buy_price, sell_price, qty,
 			net_unit, e_profit, p_buy, p_sell, q, horizon_hours)
 			VALUES ('alice', ` + fmt.Sprint(runID) + `, 2, 'X', -1, 110, 10, 8, 80, 0.9, 0.9, 0.1, 4)`,
-		"decision action outside the enum": `INSERT INTO decisions (user_id, decided_at_ms, run_id, item_id, action, buy, sell, qty, net_unit, decision_id)
+		"decision action outside the enum": `INSERT INTO decisions (user_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, decision_id)
 			VALUES ('alice', 1, ` + fmt.Sprint(runID) + `, 1, 'maybe', 100, 110, 10, 8, 'd-1')`,
 		"is_buy outside the boolean domain": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
 			qty_filled, qty_total, state, imported_at_ms)
@@ -738,7 +738,7 @@ func TestOwnedSchemaEnforcesDocumentedValueInvariants(t *testing.T) {
 			VALUES ('alice', 'ev-bad2', 'offer-a', -1, 1, 0, 'BUYING', 'posted', 1)`,
 		"override outside the enum": `INSERT INTO flip_overrides (user_id, uuid, override, updated_at_ms)
 			VALUES ('alice', 'offer-a', 'maybe_flip', 1)`,
-		"empty decision id": `INSERT INTO decisions (user_id, decided_at_ms, run_id, item_id, action, buy, sell, qty, net_unit, decision_id)
+		"empty decision id": `INSERT INTO decisions (user_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, decision_id)
 			VALUES ('alice', 1, ` + fmt.Sprint(runID) + `, 1, 'accept', 100, 110, 10, 8, '')`,
 		"offer origin outside the enum": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
 			qty_filled, qty_total, state, imported_at_ms, origin)
@@ -886,16 +886,16 @@ func TestOfferEvidenceFactsMoveOneWay(t *testing.T) {
 func TestEveryPersonalTableRequiresAnOwner(t *testing.T) {
 	j := newTestJournal(t)
 	alice := newTestAccount(t, j, "alice")
-	runID := mustRecordRun(t, alice, mkRun(1_000))
+	runID := mustRecordRecommendation(t, alice, mkRun(1_000))
 	seedOffer(t, j, "alice", "offer-a")
 
 	cases := map[string]string{
-		"runs": `INSERT INTO runs (user_id, created_at_ms, source, git_sha, semantics, config_json)
+		"recommendations": `INSERT INTO recommendations (user_id, created_at_ms, source, git_sha, semantics, config_json)
 			VALUES (NULL, 1, 'cli', 'sha', 1, '{}')`,
-		"suggestions": `INSERT INTO suggestions (user_id, run_id, item_id, name, buy_price, sell_price, qty,
+		"suggestions": `INSERT INTO suggestions (user_id, recommendation_id, item_id, name, buy_price, sell_price, qty,
 			net_unit, e_profit, p_buy, p_sell, q, horizon_hours)
 			VALUES (NULL, ` + fmt.Sprint(runID) + `, 1, 'X', 100, 110, 10, 8, 80, 0.9, 0.9, 0.1, 4)`,
-		"decisions": `INSERT INTO decisions (user_id, decided_at_ms, run_id, item_id, action, buy, sell, qty, net_unit, decision_id)
+		"decisions": `INSERT INTO decisions (user_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, decision_id)
 			VALUES (NULL, 1, ` + fmt.Sprint(runID) + `, 1, 'accept', 100, 110, 10, 8, 'd-1')`,
 		"ge_offers": `INSERT INTO ge_offers (user_id, uuid, item_id, item_name, is_buy, price,
 			qty_filled, qty_total, state, imported_at_ms)
@@ -937,7 +937,7 @@ func TestForeignKeysEnforcedAcrossPooledConnections(t *testing.T) {
 	defer tx.Rollback()
 
 	if _, err := j.db.Exec(
-		`INSERT INTO suggestions (user_id, run_id, item_id, name, buy_price, sell_price, qty,
+		`INSERT INTO suggestions (user_id, recommendation_id, item_id, name, buy_price, sell_price, qty,
 		                          net_unit, e_profit, p_buy, p_sell, q, horizon_hours)
 		 VALUES ('alice', 999999, 1, 'Orphan', 100, 110, 10, 8, 80, 0.9, 0.9, 0.1, 4)`,
 	); err == nil {

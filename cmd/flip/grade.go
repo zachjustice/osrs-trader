@@ -15,10 +15,10 @@ import (
 )
 
 type jsonGradedRow struct {
-	// RunID is the run's opaque identity; CreatedAtMs is when it happened.
+	// RecommendationID is the Recommendation's opaque identity; CreatedAtMs is when it happened.
 	// They are separate fields because they are separate facts -- a
 	// consumer must never have to read an identifier as a time.
-	RunID              int64  `json:"run_id"`
+	RecommendationID   int64  `json:"run_id"`
 	CreatedAtMs        int64  `json:"created_at_ms"`
 	ScoreGeneratedAtMs *int64 `json:"score_generated_at_ms"`
 	Item               string `json:"item"`
@@ -108,20 +108,20 @@ func realizedHoldH(g grade.GradedSuggestion) *float64 {
 }
 
 // realizedBuyWaitH is the buy leg's twin of realizedHoldH: hours from the
-// run (when the buy window opens) to the buy touch. nil when the buy never
+// Recommendation (when the buy window opens) to the buy touch. nil when the buy never
 // touched.
 func realizedBuyWaitH(g grade.GradedSuggestion) *float64 {
 	if g.BuyTouchTS == nil {
 		return nil
 	}
-	v := round2(float64(*g.BuyTouchTS-g.RunCreatedAtMs/1000) / 3600.0)
+	v := round2(float64(*g.BuyTouchTS-g.RecommendationCreatedAtMs/1000) / 3600.0)
 	return &v
 }
 
 func gradedRowToJSON(g grade.GradedSuggestion) jsonGradedRow {
 	s := g.Sug
 	return jsonGradedRow{
-		RunID: s.RunID, CreatedAtMs: g.RunCreatedAtMs, ScoreGeneratedAtMs: g.ScoreGeneratedAtMs, Item: s.Name, ID: s.ItemID,
+		RecommendationID: s.RecommendationID, CreatedAtMs: g.RecommendationCreatedAtMs, ScoreGeneratedAtMs: g.ScoreGeneratedAtMs, Item: s.Name, ID: s.ItemID,
 		Buy: s.BuyPrice, Sell: s.SellPrice, Qty: s.Qty,
 		TierMinutes: grade.TierMinutesOf(s),
 		Status:      string(g.Status), PBuy: s.PBuy, PSell: s.PSell, PBuyLCB: s.PBuyLCB, PSellLCB: s.PSellLCB,
@@ -201,7 +201,7 @@ func newGradeCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
 	addUserFlag(cmd, &userID)
-	cmd.Flags().Float64Var(&sinceHours, "since-hours", 0, "Only grade runs from the last N hours")
+	cmd.Flags().Float64Var(&sinceHours, "since-hours", 0, "Only grade Recommendations from the last N hours")
 	cmd.Flags().StringVar(&csvOut, "csv", "", "Also write per-suggestion grades to CSV")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON object instead of the report")
 
@@ -279,7 +279,7 @@ func newGradeCmd() *cobra.Command {
 			fmt.Printf("Suggestion grades, %s tier (oldest first)\n", tierLabel(tier))
 			for _, g := range byTier[tier] {
 				s := g.Sug
-				dt := time.UnixMilli(g.RunCreatedAtMs).UTC().Format("01-02 15:04")
+				dt := time.UnixMilli(g.RecommendationCreatedAtMs).UTC().Format("01-02 15:04")
 				fmt.Printf("%s\t%s\t%d\t%d\t%d\t%s\t%.0f%%\t%.0f%%\t%s\t%s\t%.0f%%\n",
 					dt, s.Name, s.BuyPrice, s.SellPrice, s.Qty, g.Status, s.PBuy*100, s.PSell*100,
 					fmtGP(s.EProfit), realizedStr(g), g.Coverage*100)
@@ -391,9 +391,9 @@ var gradeCSVHeader = []string{"run_id", "created_at_ms", "item", "id", "buy", "s
 	// notice. Appended at the end for the same index-stability reason as
 	// the v4 columns above.
 	"tier_minutes",
-	// score_generated_at_ms is the run's separate, nullable
+	// score_generated_at_ms is the Recommendation's separate, nullable
 	// score-generation time -- distinct from both run_id (opaque
-	// identity) and created_at_ms (the run's event time). Appended at the
+	// identity) and created_at_ms (the Recommendation's event time). Appended at the
 	// end for the same index-stability reason as the columns above.
 	"score_generated_at_ms"}
 
@@ -427,7 +427,7 @@ func writeGradeCSV(path string, graded []grade.GradedSuggestion) error {
 			realized = formatFloat(*h)
 		}
 		row := []string{
-			strconv.FormatInt(s.RunID, 10), strconv.FormatInt(g.RunCreatedAtMs, 10),
+			strconv.FormatInt(s.RecommendationID, 10), strconv.FormatInt(g.RecommendationCreatedAtMs, 10),
 			s.Name, strconv.FormatInt(s.ItemID, 10),
 			strconv.FormatInt(s.BuyPrice, 10), strconv.FormatInt(s.SellPrice, 10), strconv.FormatInt(s.Qty, 10),
 			string(g.Status),
@@ -450,7 +450,7 @@ func writeGradeCSV(path string, graded []grade.GradedSuggestion) error {
 }
 
 // tierLabel renders a tier for the report. Tier 0 is the "unknown" bucket:
-// a run whose config_json carried no readable horizon_hours, which can only
+// a Recommendation whose config_json carried no readable horizon_hours, which can only
 // come from a malformed or pre-tier journal row. It is printed rather than
 // hidden — an unreadable stratum is a fact about the journal.
 func tierLabel(minutes int) string {

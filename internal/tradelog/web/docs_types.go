@@ -216,16 +216,16 @@ type OfferObservationBatchResponseDoc struct {
 // DecisionRequestDoc documents POST /api/decisions's request body.
 // decided_at is stamped server-side and offer_uuid is never accepted here.
 type DecisionRequestDoc struct {
-	// RunID is the opaque run identity the shortlist response carried, echoed
+	// RecommendationID is the opaque Recommendation identity the shortlist response carried, echoed
 	// back unchanged. It is a database-allocated integer with no time
 	// meaning; never derive a timestamp from it.
-	RunID   int64   `json:"run_id"`
-	ItemID  int64   `json:"item_id"`
-	Action  string  `json:"action" example:"accept"`
-	Buy     int64   `json:"buy"`
-	Sell    int64   `json:"sell"`
-	Qty     int64   `json:"qty"`
-	NetUnit float64 `json:"net_unit"`
+	RecommendationID int64   `json:"run_id"`
+	ItemID           int64   `json:"item_id"`
+	Action           string  `json:"action" example:"accept"`
+	Buy              int64   `json:"buy"`
+	Sell             int64   `json:"sell"`
+	Qty              int64   `json:"qty"`
+	NetUnit          float64 `json:"net_unit"`
 	// DecisionID is optional, but when supplied must contain non-whitespace
 	// valid UTF-8 and be at most 128 UTF-8 bytes.
 	DecisionID *string `json:"decision_id,omitempty" example:"operator-click-uuid"`
