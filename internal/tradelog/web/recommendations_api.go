@@ -252,7 +252,9 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		return journal.ServedRecommendationDraft{
 			Record: journal.RecommendationRecord{
 				CreatedAtMs: requestedAtMs, ScoreGeneratedAtMs: &scoreMs,
-				Source: journal.SourceRecommendation, GitSHA: s.gitSHA, Semantics: s.semantics,
+				// Served rows are their own stratum (issue #165), whatever
+				// Config.Semantics the legacy scheduler stamps.
+				Source: journal.SourceRecommendation, GitSHA: s.gitSHA, Semantics: journal.SemanticsServedRecommendation,
 				Config: appliedConfig(tierCfg, stored.Preferences, req), PreferencesVersion: &version,
 			},
 			Suggestions: suggestionRows(picks),

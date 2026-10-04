@@ -99,6 +99,15 @@ One Quote included in Recommendations. A Suggestion may later receive an
 operator Decision.
 _Avoid_: recommendation, offer
 
+**Exposure**:
+One independent test of the strategy against the market: for a
+Recommendation served on request, one Account's Suggestion of one item, at
+one Horizon and semantics, from one Market Snapshot. Repeated polls of that
+snapshot save the same Suggestion again as polling copies; calibration counts
+the Exposure once, from the earliest request. Decisions are never collapsed
+this way -- each is its own choice.
+_Avoid_: poll (for the counted unit)
+
 ### RuneLite plugin UI
 
 **GE Overview**:

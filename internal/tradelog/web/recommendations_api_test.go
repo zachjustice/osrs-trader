@@ -30,6 +30,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/estimators"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/snapshot"
 )
 
@@ -561,7 +562,7 @@ func TestRecommendationsAreSavedExactlyAsSentBeforeSuccess(t *testing.T) {
 		t.Errorf("stored response_json =\n%s\nsent =\n%s", saved.response, rr.Body.String())
 	}
 	if saved.userID != string(recOwnerB) || saved.source != "recommendation" || saved.createdAtMs != got.RequestedAtMs ||
-		saved.scoreMs != got.ScoreGeneratedAtMs || saved.version != 5 || saved.gitSHA != "test-sha" || saved.semantics != 14 {
+		saved.scoreMs != got.ScoreGeneratedAtMs || saved.version != 5 || saved.gitSHA != "test-sha" || saved.semantics != journal.SemanticsServedRecommendation {
 		t.Errorf("saved Recommendation = %+v, response = %+v", saved, got)
 	}
 	var cfg map[string]any

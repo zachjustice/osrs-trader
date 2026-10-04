@@ -180,7 +180,9 @@ type Config struct {
 	// blend two different semantics versions). Zero is not a valid "unset,
 	// use a sane default" state here -- there's no default this package
 	// could safely guess -- so a caller that wants the live scheduler to
-	// journal must set this explicitly.
+	// journal must set this explicitly. POST /api/recommendations does not
+	// read it: a served Recommendation always carries
+	// journal.SemanticsServedRecommendation.
 	Semantics int64
 }
 

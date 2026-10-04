@@ -831,7 +831,8 @@ checks, the merged exclusions with no fallback, and `evaluate.AllocateLive`
 against the request's own gold and Slots), and saves the Recommendation
 (`source = recommendation`, `created_at_ms` the request time,
 `score_generated_at_ms` the snapshot's, `preferences_version`, the applied
-configuration, Git revision and semantics), exactly the returned
+configuration, Git revision and `journal.SemanticsServedRecommendation`),
+exactly the returned
 Suggestions at their final capped values, and the serialized response in
 one transaction (`journal.UserJournal.RecordServedRecommendation`, which
 renders the response once the database has allocated its id). The 200 is the
@@ -840,6 +841,20 @@ fetch or model pass happens on the request path. The compiled-binary suite
 points `flip web` at a closed local port unless a test supplies a fake
 market API (`harness.OfflineAPIBase`), so ordinary tests never reach the
 real Wiki.
+
+Grading reads those rows by their semantics (issue #165). A served
+Recommendation (`journal.ServedSemantics`) is one Account's poll, so
+`internal/grade` grades every saved Suggestion -- its window opening at
+`created_at_ms`, its freshness `created_at_ms - score_generated_at_ms` -- but
+marks a row a polling copy when an earlier request by the same Account saved
+the same item, tier and semantics from the same `score_generated_at_ms`, and
+calibration counts each such exposure once (`flip grade`'s `polling_copy`,
+`polling_copies`, `score_age_ms`). Imported, CLI and legacy scheduler rows keep
+their own semantics and are never collapsed; Decisions keep their existing
+per-identity rules, so two Decisions on two polls of one snapshot are two
+samples, and a predicted LCB is only ever a stored one. `flip calibrate-fill`
+reads Offers alone, and `panel.LoadTicks` never treats a served poll as a
+scoring tick.
 
 A legacy scheduler tick allocates each tier's Recommendation id through the database and stamps
 the request time and the snapshot time as separate columns -- it never offsets

@@ -1016,7 +1016,7 @@ func assertSavedAsSent(t *testing.T, db *sql.DB, got e2eRecommendation, raw, own
 		t.Errorf("response_json =\n%s\nsent =\n%s", response, raw)
 	}
 	if userID != owner || got.UserID != owner || source != "recommendation" || createdAtMs != got.RequestedAtMs ||
-		scoreMs != got.ScoreGeneratedAtMs || version != got.PreferencesVersion || gitSHA == "" || semantics <= 0 {
+		scoreMs != got.ScoreGeneratedAtMs || version != got.PreferencesVersion || gitSHA == "" || semantics != servedSemantics {
 		t.Errorf("saved %s/%s/%s created %d score %d version %d semantics %d; sent %+v",
 			userID, source, gitSHA, createdAtMs, scoreMs, version, semantics, got.withoutIdentity())
 	}

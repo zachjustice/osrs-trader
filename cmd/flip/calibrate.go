@@ -190,7 +190,9 @@ func newCalibrateFillCmd() *cobra.Command {
 			"It requires complete market coverage, reconstructs exact/bounded horizon quantities\n" +
 			"from raw RuneLite observations, and keeps wider bounds across gaps and legacy rows.\n" +
 			"It reports the old completed-within diagnostic separately. It does not\n" +
-			"update offer or market rows and does not change recommendation behavior.",
+			"update offer or market rows and does not change recommendation behavior.\n" +
+			"Each Offer is one exposure: saved Recommendations and Decisions, however\n" +
+			"many polls repeated them, are not read.",
 	}
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "YAML config file (default: config.yaml if present)")
 	addUserFlag(cmd, &userID)
