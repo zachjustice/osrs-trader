@@ -13,6 +13,7 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -100,7 +101,7 @@ public class FlipApiClientTest
 	{
 		responseBody.set("{\"items\":[],\"remaining_slots\":0}");
 		CountDownLatch done = new CountDownLatch(1);
-		apiClient.fetchRecommendations(1000, 60, java.util.Collections.emptySet(), java.util.Collections.emptySet(),
+		apiClient.fetchRecommendations(1000, 60, Collections.emptySet(), Collections.emptySet(),
 			freeSlots, new FlipApiClient.RecommendationsCallback()
 			{
 				@Override
@@ -131,7 +132,7 @@ public class FlipApiClientTest
 	@Test
 	public void recommendationsRequestOmitsSlotsWhenUnknown() throws Exception
 	{
-		assertFalse(recommendationsQuery(null).contains("slots"));
+		assertFalse(recommendationsQuery(null).contains("slots="));
 	}
 
 	@Test

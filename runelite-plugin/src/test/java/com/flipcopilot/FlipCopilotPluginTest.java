@@ -103,6 +103,19 @@ public class FlipCopilotPluginTest
 	}
 
 	@Test
+	public void freeSlotsAreOnlyKnownWhileLoggedIn()
+	{
+		GrandExchangeOffer[] allEmpty = eightSlots(GrandExchangeOfferState.BUYING, 0);
+		assertEquals(Integer.valueOf(8),
+			FlipCopilotPlugin.clientFreeSlotsFor(GameState.LOGGED_IN, allEmpty));
+		for (GameState state : new GameState[] {GameState.LOGIN_SCREEN, GameState.LOGGING_IN,
+			GameState.LOADING, GameState.HOPPING, GameState.CONNECTION_LOST})
+		{
+			assertNull(FlipCopilotPlugin.clientFreeSlotsFor(state, allEmpty));
+		}
+	}
+
+	@Test
 	public void loginScreenToLoggedInIsANewLogin()
 	{
 		assertTrue(FlipCopilotPlugin.isNewLogin(GameState.LOGIN_SCREEN, GameState.LOGGED_IN));
