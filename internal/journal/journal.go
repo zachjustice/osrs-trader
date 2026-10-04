@@ -992,7 +992,7 @@ func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, e
 			// A process that does not take the upgrade lock upgraded the journal
 			// between the copy and the transaction. The copy stays (backups are
 			// never deleted automatically); say where it is.
-			fmt.Fprintf(upgradeNotice, "journal: %s needed no upgrade after it was backed up (another process got there first); the backup is at %s\n",
+			fmt.Fprintf(upgradeNotice, "journal: %s needed no upgrade after it was backed up (another process upgraded or recreated it first); the backup is at %s\n",
 				journalPath, outcome.backup)
 		}
 		return outcome, nil

@@ -581,6 +581,13 @@ func TestGradeCurrentJournalOpensWithoutBackupOrNotice(t *testing.T) {
 	}
 }
 
+// The upgrade tests below are pinned to the current step, v13 to v14: they seed a
+// v13 journal from its golden file, name `ge_offers_v14` and assert the version
+// numbers. They are meant to be re-pointed at whichever step is then newest the
+// next time SchemaVersion is bumped (docs/adr/0011 keeps the previous version's
+// golden file for this reason); the unit tests in internal/journal use a custom
+// spec and do not need that.
+
 // TestOlderJournalIsUpgradedOnOpenWithBackupAndStderrNotice drives the real
 // binary against a v13 journal: it must write a checked backup beside it,
 // upgrade it to v14, say so on stderr only, and keep (and backfill) its rows.
