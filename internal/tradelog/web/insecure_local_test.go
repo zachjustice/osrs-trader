@@ -70,6 +70,14 @@ func TestInsecureLocalHandlerServesItsOwnQuote(t *testing.T) {
 	}
 }
 
+// decisionBody builds a well-formed local-mode POST /api/decisions payload.
+func decisionBody(runID, itemID int64, action string, buy, sell, qty int64, netUnit float64) map[string]any {
+	return map[string]any{
+		"run_id": runID, "item_id": itemID, "action": action,
+		"buy": buy, "sell": sell, "qty": qty, "net_unit": netUnit,
+	}
+}
+
 func TestInsecureLocalHandlerServesItsOwnDecisions(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 	runID := seedRun(t, s)

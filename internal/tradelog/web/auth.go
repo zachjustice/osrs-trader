@@ -479,7 +479,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 // handleUnavailable builds a fixed http.HandlerFunc that always answers 503
 // with detail, for the target-but-unimplemented routes' safe responders
 // (see policy.go's PolicyVerifiedUnavailable and web.go's
-// recommendationsUnavailable/decisionsUnavailable/quoteUnavailable). It
+// quoteUnavailable). It
 // takes no Server receiver and touches no request state, so it is safe to
 // build once at construction and reuse for every request.
 func handleUnavailable(detail string) http.HandlerFunc {

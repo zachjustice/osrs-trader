@@ -49,6 +49,72 @@ public class FlipCopilotPluginTest
 	// uses for both the Stats card's session start and the recommendations
 	// session reset, so covering it here covers both call sites at once. --
 
+	// -- countFreeSlots: the `slots` count sent with every Recommendations
+	// request. A slot is occupied by ANY non-EMPTY offer, including finished
+	// or cancelled ones not yet collected. --
+
+	private static GrandExchangeOffer[] slotsOf(GrandExchangeOfferState... states)
+	{
+		GrandExchangeOffer[] offers = new GrandExchangeOffer[states.length];
+		for (int i = 0; i < states.length; i++)
+		{
+			offers[i] = offer(states[i], 1);
+		}
+		return offers;
+	}
+
+	private static GrandExchangeOffer[] eightSlots(GrandExchangeOfferState fill, int occupied)
+	{
+		GrandExchangeOfferState[] states = new GrandExchangeOfferState[8];
+		for (int i = 0; i < 8; i++)
+		{
+			states[i] = i < occupied ? fill : GrandExchangeOfferState.EMPTY;
+		}
+		return slotsOf(states);
+	}
+
+	@Test
+	public void countsEveryEmptySlotFromZeroToEight()
+	{
+		for (int occupied = 0; occupied <= 8; occupied++)
+		{
+			assertEquals(Integer.valueOf(8 - occupied),
+				FlipCopilotPlugin.countFreeSlots(eightSlots(GrandExchangeOfferState.BUYING, occupied)));
+		}
+	}
+
+	@Test
+	public void completedCancelledAndUncollectedSlotsCountAsOccupied()
+	{
+		GrandExchangeOffer[] offers = slotsOf(
+			GrandExchangeOfferState.BOUGHT, GrandExchangeOfferState.SOLD,
+			GrandExchangeOfferState.CANCELLED_BUY, GrandExchangeOfferState.CANCELLED_SELL,
+			GrandExchangeOfferState.SELLING, GrandExchangeOfferState.BUYING,
+			GrandExchangeOfferState.EMPTY, GrandExchangeOfferState.EMPTY);
+		assertEquals(Integer.valueOf(2), FlipCopilotPlugin.countFreeSlots(offers));
+	}
+
+	@Test
+	public void uninitializedSlotsAreUnknownNotZero()
+	{
+		assertNull(FlipCopilotPlugin.countFreeSlots(null));
+		assertNull(FlipCopilotPlugin.countFreeSlots(new GrandExchangeOffer[8]));
+		assertNull(FlipCopilotPlugin.countFreeSlots(slotsOf(GrandExchangeOfferState.EMPTY)));
+	}
+
+	@Test
+	public void freeSlotsAreOnlyKnownWhileLoggedIn()
+	{
+		GrandExchangeOffer[] allEmpty = eightSlots(GrandExchangeOfferState.BUYING, 0);
+		assertEquals(Integer.valueOf(8),
+			FlipCopilotPlugin.clientFreeSlotsFor(GameState.LOGGED_IN, allEmpty));
+		for (GameState state : new GameState[] {GameState.LOGIN_SCREEN, GameState.LOGGING_IN,
+			GameState.LOADING, GameState.HOPPING, GameState.CONNECTION_LOST})
+		{
+			assertNull(FlipCopilotPlugin.clientFreeSlotsFor(state, allEmpty));
+		}
+	}
+
 	@Test
 	public void loginScreenToLoggedInIsANewLogin()
 	{
@@ -304,7 +370,7 @@ public class FlipCopilotPluginTest
 
 		@Override
 		public void fetchRecommendations(long gold, int horizonMinutes, Set<Integer> skip, Set<Integer> holding,
-			RecommendationsCallback callback)
+			Integer freeSlots, RecommendationsCallback callback)
 		{
 			// The event handler's recommendation refresh is intentionally a
 			// no-op in this client-free test.

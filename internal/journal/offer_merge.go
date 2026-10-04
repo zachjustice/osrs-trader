@@ -156,7 +156,10 @@ func (s *Offers) mergeParents(ctx context.Context, writer *ParentWriter, parents
 			}
 			result.Accepted++
 		}
-		return nil
+		if writer == nil {
+			return nil // an import is history, not a Decision's Offer.
+		}
+		return s.linkAcceptedDecisions(ctx, conn, parents, result.Reasons)
 	})
 	if err != nil {
 		return ParentMergeResult{}, err

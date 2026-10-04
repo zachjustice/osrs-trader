@@ -135,7 +135,7 @@ public class FlipApiClient
 	 * configured comes back 422; the plugin does not guess a nearer one.
 	 */
 	public void fetchRecommendations(long gold, int horizonMinutes, Set<Integer> skip, Set<Integer> holding,
-		RecommendationsCallback callback)
+		Integer freeSlots, RecommendationsCallback callback)
 	{
 		HttpUrl.Builder urlBuilder = HttpUrl.parse(baseUrl() + "/api/recommendations").newBuilder()
 			.addQueryParameter("gold", Long.toString(gold))
@@ -147,6 +147,10 @@ public class FlipApiClient
 		if (!holding.isEmpty())
 		{
 			urlBuilder.addQueryParameter("holding", joinIds(holding));
+		}
+		if (freeSlots != null)
+		{
+			urlBuilder.addQueryParameter("slots", Integer.toString(freeSlots));
 		}
 		Request request = new Request.Builder().url(urlBuilder.build()).build();
 

@@ -338,8 +338,9 @@ func TestLocalPluginDecisionsContract(t *testing.T) {
 // freeze: the local-mode handlers exist only behind FLIP_WEB_LOCAL_USER_ID.
 // A fully verified, signed-in Browser on the production HTTPS server gets no
 // recommendations shortlist -- GET /api/recommendations is answered exactly as
-// a path that was never registered -- and the quote and decisions routes answer
-// their safe 503 rather than the Plugin-shaped payloads local mode serves.
+// a path that was never registered -- and the quote route answers its safe 503, and
+// the decisions route refuses the local-mode body, rather than serving the
+// Plugin-shaped payloads local mode serves.
 func TestAuthenticatedServerHasNoLocalPluginRoutes(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, harness.Config{})
@@ -385,7 +386,9 @@ func TestAuthenticatedServerHasNoLocalPluginRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body := readAndClose(t, resp); resp.StatusCode != http.StatusServiceUnavailable || strings.Contains(body, "recorded") {
-		t.Fatalf("POST /api/decisions = %d: %s, want the safe 503", resp.StatusCode, body)
+	// The local-mode body (run_id, no decision_id) is not this route's
+	// contract: the authenticated route refuses it before anything is written.
+	if body := readAndClose(t, resp); resp.StatusCode != http.StatusUnprocessableEntity || strings.Contains(body, "recorded") {
+		t.Fatalf("POST /api/decisions = %d: %s, want the local-mode body refused with 422", resp.StatusCode, body)
 	}
 }

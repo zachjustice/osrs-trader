@@ -257,6 +257,13 @@ type Recommendation struct {
 	GitSHA     string
 	Semantics  int
 	ConfigJSON map[string]any // marshaled with sort_keys equivalent (Go maps marshal keys sorted)
+	// RequestKey, RequestHash, ResponseJSON and PreferencesVersion are the
+	// columns only a Recommendation served by POST /api/recommendations
+	// fills; nil leaves them NULL, as every other source does.
+	RequestKey         *string
+	RequestHash        *string
+	ResponseJSON       *string
+	PreferencesVersion *int64
 }
 
 // Suggestion is one journal.db `suggestions` row. Pointer fields are the
@@ -532,8 +539,9 @@ func SeedRecommendationsRows(t *testing.T, db *sql.DB, recommendations []Recomme
 	t.Helper()
 	ensureDefaultOwner(t, db)
 	stmt, err := db.Prepare(`INSERT INTO recommendations
-		(recommendation_id, user_id, created_at_ms, score_generated_at_ms, source, git_sha, semantics, config_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(recommendation_id) DO NOTHING`)
+		(recommendation_id, user_id, created_at_ms, score_generated_at_ms, source, git_sha, semantics, config_json,
+		 request_key, request_hash, response_json, preferences_version)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(recommendation_id) DO NOTHING`)
 	if err != nil {
 		t.Fatalf("prepare recommendations insert: %v", err)
 	}
@@ -554,6 +562,7 @@ func SeedRecommendationsRows(t *testing.T, db *sql.DB, recommendations []Recomme
 		SeedAccountRow(t, db, owner)
 		if _, err := stmt.Exec(
 			r.RecommendationID, owner, r.CreatedAtMs, r.ScoreGeneratedAtMs, source, r.GitSHA, r.Semantics, string(cfgJSON),
+			r.RequestKey, r.RequestHash, r.ResponseJSON, r.PreferencesVersion,
 		); err != nil {
 			t.Fatalf("insert Recommendation %+v: %v", r, err)
 		}
@@ -590,6 +599,47 @@ func SeedSuggestionsRows(t *testing.T, db *sql.DB, suggestions []Suggestion) {
 			s.HorizonHours, s.SellWindowHours, s.ExpectedHoldH, s.ExpectedBuyWaitH,
 		); err != nil {
 			t.Fatalf("insert suggestion %+v: %v", s, err)
+		}
+	}
+}
+
+// Decision is one journal.db `decisions` row: one operator choice on one
+// saved Suggestion. DecisionID is the Account-scoped idempotent identity
+// and is required, as the schema requires it.
+type Decision struct {
+	// Owner is the Account this Decision belongs to; empty means
+	// DefaultOwnerID. It must own RecommendationID.
+	Owner            string
+	DecidedAtMs      int64
+	RecommendationID int64
+	ItemID           int
+	Action           string // "accept" or "skip"
+	Buy, Sell, Qty   int64
+	NetUnit          float64
+	OfferUUID        *string
+	DecisionID       string
+}
+
+// SeedDecisions opens journal.db and inserts decisions rows. Their
+// Recommendations (and any named Offer) must already be seeded.
+func (w *Workdir) SeedDecisions(t *testing.T, decisions []Decision) {
+	t.Helper()
+	db := OpenJournalDB(t, w.JournalPath())
+	defer db.Close()
+	ensureDefaultOwner(t, db)
+	stmt, err := db.Prepare(`INSERT INTO decisions
+		(user_id, decided_at_ms, recommendation_id, item_id, action, buy, sell, qty, net_unit, offer_uuid, decision_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		t.Fatalf("prepare decisions insert: %v", err)
+	}
+	defer stmt.Close()
+	for _, d := range decisions {
+		if _, err := stmt.Exec(
+			ownerOr(d.Owner), d.DecidedAtMs, d.RecommendationID, d.ItemID, d.Action, d.Buy, d.Sell, d.Qty, d.NetUnit,
+			d.OfferUUID, d.DecisionID,
+		); err != nil {
+			t.Fatalf("insert decision %+v: %v", d, err)
 		}
 	}
 }

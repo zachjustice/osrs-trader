@@ -347,7 +347,7 @@ func TestGradeCalibrationStratifiedBySemantics(t *testing.T) {
 	}
 }
 
-// TestGradeCSVHeader: the --csv writer's 24 columns, exact names and order
+// TestGradeCSVHeader: the --csv writer's 27 columns, exact names and order
 // (cmd/flip/grade.go's `writeGradeCSV`) -- this is the machine contract
 // external tooling (and this e2e suite's own future consumers) can
 // rely on staying stable across the Go rewrite.
@@ -389,9 +389,13 @@ func TestGradeCSVHeader(t *testing.T) {
 		// The Recommendation's separate, nullable score-generation time -- distinct
 		// from both run_id (opaque identity) and created_at_ms (the Recommendation's
 		// event time).
-		"score_generated_at_ms"}
-	if len(header) != 24 {
-		t.Fatalf("expected 24 columns, got %d: %v", len(header), header)
+		"score_generated_at_ms",
+		// The Recommendation's semantics, the scores' age at the request
+		// (created_at_ms - score_generated_at_ms) and whether the row only
+		// repeats an earlier poll's Market Snapshot exposure (issue #165).
+		"semantics", "score_age_ms", "polling_copy"}
+	if len(header) != 27 {
+		t.Fatalf("expected 27 columns, got %d: %v", len(header), header)
 	}
 	for i, col := range want {
 		if header[i] != col {
@@ -412,6 +416,10 @@ func TestGradeCSVHeader(t *testing.T) {
 	if want := strconv.FormatInt(scoreGeneratedAtMs, 10); rows[0]["score_generated_at_ms"] != want {
 		t.Errorf("score_generated_at_ms: got %q, want %q (the Recommendation's own column, not run_id or created_at_ms)",
 			rows[0]["score_generated_at_ms"], want)
+	}
+	if rows[0]["semantics"] != "6" || rows[0]["score_age_ms"] != "5000" || rows[0]["polling_copy"] != "false" {
+		t.Errorf("semantics/score_age_ms/polling_copy = %q/%q/%q, want 6/5000/false",
+			rows[0]["semantics"], rows[0]["score_age_ms"], rows[0]["polling_copy"])
 	}
 }
 

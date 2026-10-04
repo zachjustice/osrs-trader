@@ -31,35 +31,52 @@ definitions:
   web.DecisionRequestDoc:
     properties:
       action:
+        enum:
+        - accept
+        - skip
         example: accept
         type: string
       buy:
+        description: |-
+          Buy, Sell and Qty are the on-screen values: Buy and Sell equal the
+          saved Suggestion's, Qty is from 0 up to its quantity.
+        minimum: 0
         type: integer
       decision_id:
-        description: |-
-          DecisionID is optional, but when supplied must contain non-whitespace
-          valid UTF-8 and be at most 128 UTF-8 bytes.
+        description: 'DecisionID is unique per Account: nonblank valid UTF-8, at most
+          128 bytes.'
         example: operator-click-uuid
         type: string
       item_id:
+        description: ItemID must be an item that Recommendation returned as a Suggestion.
+        minimum: 1
         type: integer
       net_unit:
+        description: NetUnit is a finite number equal to the saved Suggestion's net_unit.
         type: number
       qty:
+        minimum: 0
         type: integer
-      run_id:
+      recommendation_id:
         description: |-
-          RecommendationID is the opaque Recommendation identity the shortlist response carried, echoed
-          back unchanged. It is a database-allocated integer with no time
-          meaning; never derive a timestamp from it.
+          RecommendationID is the opaque Recommendation identity
+          POST /api/recommendations returned, echoed back unchanged. It is a
+          database-allocated integer with no time meaning; never derive a
+          timestamp from it.
+        minimum: 1
         type: integer
       sell:
+        minimum: 0
         type: integer
-    type: object
-  web.DecisionResultDoc:
-    properties:
-      recorded:
-        type: boolean
+    required:
+    - action
+    - buy
+    - decision_id
+    - item_id
+    - net_unit
+    - qty
+    - recommendation_id
+    - sell
     type: object
   web.DeviceDoc:
     properties:
@@ -774,6 +791,13 @@ definitions:
     properties:
       csrf_token:
         type: string
+    type: object
+  web.decisionResponse:
+    properties:
+      recorded:
+        type: boolean
+    required:
+    - recorded
     type: object
   web.errorBody:
     properties:
@@ -1789,9 +1813,42 @@ paths:
     post:
       consumes:
       - application/json
-      description: decided_at is stamped server-side at request receipt; offer_uuid
-        is never set here.
+      description: 'Verified Browser with X-CSRF-Token, or a Plugin bearer token whose
+        scope includes decisions:write (recommendations:read alone is 403 insufficient_scope;
+        no CSRF for a Plugin; a request presenting both a cookie and a bearer token
+        is 400). The Account comes only from that credential: the body names no owner,
+        device, time or other provenance. No query parameters. Content-Type must be
+        application/json. The body is exactly decision_id (nonblank valid UTF-8, at
+        most 128 bytes), recommendation_id and item_id (positive JSON safe integers),
+        action ("accept" or "skip"), buy, sell and qty (nonnegative JSON safe integers)
+        and net_unit (a finite number). An unknown, repeated, missing, null, wrongly
+        typed, fractional, overflowing or non-finite value, or trailing JSON, is a
+        422 and records nothing. The Recommendation and Suggestion are resolved by
+        the authenticated Account, recommendation_id and item_id: an unknown Recommendation,
+        another Account''s, an item that Recommendation did not return, and an item
+        that was only Quoted are all the same 404 and reveal nothing. Compatibility
+        rule: the submitted values must match the owned saved Suggestion -- buy and
+        sell equal its buy and sell, qty is from 0 up to its qty (a smaller order
+        is allowed, a larger one is not) and net_unit equals its net_unit -- otherwise
+        422. Accepted values are stored exactly as submitted, never rederived or replaced
+        with current market data. decision_id is unique per Account: the first valid
+        use inserts one row and answers {"recorded":true}; an identical retry (same
+        recommendation_id, item_id, action, buy, sell, qty and net_unit) answers 200
+        {"recorded":false} and writes nothing; the same id with any changed value
+        is 409 decision_id_reused and writes nothing. A failed write does not claim
+        the id. The decision time is the server''s clock at receipt, and a Plugin''s
+        Linked device is recorded from its credential. Another Account may use the
+        same decision_id independently. New requests are limited per Account to 60
+        per minute (burst 60), shared by its Browser and Plugin sessions, counting
+        every request that passes authorization including retries; a limited request
+        is a 429 with Retry-After and records nothing. Every response is Cache-Control:
+        no-store.'
       parameters:
+      - description: 'Browser only: token issued by GET /api/auth/csrf. A Plugin bearer
+          sends none.'
+        in: header
+        name: X-CSRF-Token
+        type: string
       - description: Decision
         in: body
         name: body
@@ -1804,17 +1861,50 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/web.DecisionResultDoc'
+            $ref: '#/definitions/web.decisionResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "404":
+          description: no Suggestion with that recommendation_id and item_id for this
+            Account
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "409":
+          description: the decision_id already recorded a different payload for this
+            Account (code decision_id_reused); nothing is written
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/web.errorBody'
         "422":
-          description: missing/invalid field
+          description: Unprocessable Entity
           schema:
-            $ref: '#/definitions/web.ErrorDetail'
+            $ref: '#/definitions/web.errorBody'
+        "429":
+          description: more than 60 requests per minute for this Account; Retry-After
+            gives the whole seconds to wait
+          schema:
+            $ref: '#/definitions/web.errorBody'
         "500":
-          description: could not record decision
+          description: Internal Server Error
           schema:
-            $ref: '#/definitions/web.ErrorDetail'
-      summary: Record an operator accept/skip decision against a Recommendation's
-        suggestion
+            $ref: '#/definitions/web.errorBody'
+      security:
+      - BrowserSession: []
+      - PluginBearer: []
+      summary: Record a Decision against a returned Suggestion
       tags:
       - decisions
   /api/devices:

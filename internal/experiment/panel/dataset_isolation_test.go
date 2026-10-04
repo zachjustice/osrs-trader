@@ -92,6 +92,43 @@ func TestLoadTicksIsolatesOverlappingAccounts(t *testing.T) {
 	}
 }
 
+// TestLoadTicksSkipsServedRecommendations: a poll served on request is not
+// a scoring moment, so even a minSemantics below its semantics does not turn
+// it into a tick.
+func TestLoadTicksSkipsServedRecommendations(t *testing.T) {
+	const owner = auth.UserID("11111111-1111-4111-8111-111111111111")
+	journalPath := filepath.Join(t.TempDir(), "journal.db")
+	j, err := journal.Open(journalPath)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	defer j.Close()
+	seedIsolationAccount(t, journalPath, owner, "owner@example.com")
+	u, err := j.ForUser(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scoreMs := int64(900_000)
+	for _, rec := range []journal.RecommendationRecord{
+		{CreatedAtMs: 1_000_000, ScoreGeneratedAtMs: &scoreMs, Source: journal.SourceRecommendation, GitSHA: "sha", Semantics: 14},
+		{CreatedAtMs: 2_000_000, ScoreGeneratedAtMs: &scoreMs, Source: journal.SourceRecommendation, GitSHA: "sha",
+			Semantics: journal.SemanticsServedRecommendation},
+	} {
+		if _, err := u.RecordRecommendation(rec, []journal.Suggestion{
+			{ItemID: 42, Name: "item", BuyPrice: 100, SellPrice: 110, Qty: 10, HorizonHours: 4},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ticks, err := panel.LoadTicks(pathsConfig(journalPath, ""), owner, 6, 1, 8, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ticks) != 1 || ticks[0].RunTS != 1000 {
+		t.Fatalf("ticks = %+v, want only the scheduler tick at second 1000", ticks)
+	}
+}
+
 // pathsConfig is a resolved default configuration pointing at the test's own
 // journal and market cache. Opening the journal takes the whole operator
 // configuration (it is the Personal preferences template), so a test cannot

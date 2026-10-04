@@ -314,9 +314,9 @@ listener -- resolves a real Principal for the Browser, page, administrator,
 and `VerifiedUnavailable` policies (reloading current Account status/role/verification on
 every request, never trusting session-cached claims), and answers a
 verified `VerifiedUnavailable` caller with a safe, precomputed 503 rather
-than that pattern's registered handler (`GET /api/quote/{item_id}`,
-`POST /api/decisions` -- see `dispatchUnavailable`; `POST /api/recommendations`
-left this policy with issue #158).
+than that pattern's registered handler (`GET /api/quote/{item_id}` -- see
+`dispatchUnavailable`; `POST /api/recommendations` left this policy with
+issue #158 and `POST /api/decisions` with issue #163).
 
 Issue #31 (T4) is the first slice to make a personal route genuinely
 reachable. `VerifiedBrowser` requires a live Browser session **and** an
@@ -563,12 +563,43 @@ and its response now carries `auth_kind:"plugin"` and the Linked-device id
 instead of `"browser"`/`null` when a bearer authorized the request. `GET /api/slots` is the first
 `trades:read` route. `recommendations:read` admits a Plugin to
 `GET /api/preferences` (issue #141) and `POST /api/recommendations` (issue
-#158); `decisions:write` has no route wired to it yet: `POST /api/decisions`
-and `GET /api/quote/{item_id}` stay
-`PolicyVerifiedUnavailable`, Browser-only, until their owning slices add a
-Plugin-scoped check of their own -- issue #93 built the verifier and the
+#158); `decisions:write` admits a Plugin to `POST /api/decisions` (issue #163,
+below); `GET /api/quote/{item_id}` stays
+`PolicyVerifiedUnavailable`, Browser-only, until its owning slice adds a
+Plugin-scoped check of its own -- issue #93 built the verifier and the
 scope-matrix vocabulary (`journal.PluginScope*`, `HasPluginScope`), not a
 blanket Plugin policy for every route api.md eventually names.
+Issue #163's `POST /api/decisions` (`decisions.go`) is the first
+`decisions:write` route, under `PolicyBrowserOrPluginScope` with CSRF on the
+Browser branch only. All of its logic that touches personal rows is one
+journal transaction, `UserJournal.RecordDecision`: it resolves the Account's
+saved Suggestion by `(recommendation_id, item_id)` -- a miss is one
+`ErrSuggestionNotFound`, so an unknown Recommendation, another Account's, an
+item it did not return and a merely Quoted item are indistinguishable --
+applies the **on-screen compatibility rule** (`buy` and `sell` equal the
+Suggestion's `buy_price`/`sell_price`; `qty` from 0 up to its `qty`, since an
+operator may place a smaller order but never a larger one; `net_unit` equal to
+its `net_unit`), then checks the Account's unique `decision_id` (same
+payload: nothing written, `recorded:false`; any other payload:
+`ErrDecisionIDConflict`, 409) and inserts the *submitted* values. Decision time
+and a Plugin's Linked device are server-supplied from the clock and the
+Principal. A failure at the insert or the commit rolls the whole transaction
+back, so the id is never claimed. Its allowance is 60 per minute per Account
+(`limits.go`, its own registry, retries counted). The older
+`InsertDecision`/`InsertDecisionRecorded` stay for the local-mode adapter and
+tests.
+Issue #164 links an accepted Decision to its Offer inside the evidence's own
+transaction: `MergeParents` and `MergeObservationBatch` (not `MergeImported`)
+call `Offers.linkAcceptedDecisions` after merging, for each BUY Parent that
+merged, which applies the existing match rule (`backfillDecisionOffer`: the
+Account's newest unlinked `accept` for the item, never a paired or ambiguous
+duplicate, never an Offer UUID already linked, never a skip or another
+Account's row). The link and the Offer commit together under the same
+`BEGIN IMMEDIATE`, so a concurrent upload that takes over the Offer's latest
+writer cannot interleave with it. Only `offer_uuid` is written: the Decision's
+`device_id` stays the Linked device that decided, whichever device later
+writes the Offer. The authenticated handlers no longer backfill after commit;
+only the loopback adapter still does (`backfillDecisionOfferUUIDs`).
 Issue #95 gives an Account holder visibility into and control over every
 Plugin access period and Linked device, drawing a hard line between the two:
 a Plugin session is a revocable access period, while a Linked device
@@ -819,7 +850,8 @@ claim is used as sent. `Snapshot.Recommend` applies those constraints with
 the named Personal checks and joint live allocation, then saves the Recommendation
 (`source = recommendation`, `created_at_ms` the request time,
 `score_generated_at_ms` the snapshot's, `preferences_version`, the applied
-configuration, Git revision and semantics), exactly the returned
+configuration, Git revision and `journal.SemanticsServedRecommendation`),
+exactly the returned
 Suggestions at their final capped values, and the serialized response in
 one transaction (`journal.UserJournal.RecordServedRecommendation`, which
 renders the response once the database has allocated its id). The 200 is the
@@ -828,6 +860,20 @@ fetch or model pass happens on the request path. The compiled-binary suite
 points `flip web` at a closed local port unless a test supplies a fake
 market API (`harness.OfflineAPIBase`), so ordinary tests never reach the
 real Wiki.
+
+Grading reads those rows by their semantics (issue #165). A served
+Recommendation (`journal.ServedSemantics`) is one Account's poll, so
+`internal/grade` grades every saved Suggestion -- its window opening at
+`created_at_ms`, its freshness `created_at_ms - score_generated_at_ms` -- but
+marks a row a polling copy when an earlier request by the same Account saved
+the same item, tier and semantics from the same `score_generated_at_ms`, and
+calibration counts each such exposure once (`flip grade`'s `polling_copy`,
+`polling_copies`, `score_age_ms`). Imported, CLI and legacy scheduler rows keep
+their own semantics and are never collapsed; Decisions keep their existing
+per-identity rules, so two Decisions on two polls of one snapshot are two
+samples, and a predicted LCB is only ever a stored one. `flip calibrate-fill`
+reads Offers alone, and `panel.LoadTicks` never treats a served poll as a
+scoring tick.
 
 A legacy scheduler tick allocates each tier's Recommendation id through the database and stamps
 the request time and the snapshot time as separate columns -- it never offsets

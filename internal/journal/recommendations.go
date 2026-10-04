@@ -22,6 +22,31 @@ const (
 	SourceRecommendation = "recommendation"
 )
 
+// SemanticsServedRecommendation is the semantics value of every
+// Recommendation saved by POST /api/recommendations (issue #165). It is a
+// separate stratum from cmd/flip's scoringSemantics (14, still stamped by
+// the legacy local-mode scheduler) even though both read one scoring model,
+// because the rows answer a different question: a served Recommendation is
+// one Account's request, filtered by its Personal preferences and sized to
+// the gold and Slots it sent, and many such requests can share one Market
+// Snapshot. Its created_at_ms is the request time and its
+// score_generated_at_ms the snapshot it was served from.
+//
+// Readers decide what a row means through ServedSemantics, never through
+// source (the legacy scheduler also writes source = recommendation) and never
+// by comparing an id or a timestamp with history. Imported, CLI and legacy
+// scheduler rows keep the semantics they were written with. A later scoring
+// change gives served rows a new value above every one in use and adds it
+// to ServedSemantics.
+const SemanticsServedRecommendation int64 = 15
+
+// ServedSemantics reports whether semantics marks a Recommendation served on
+// request: one poll by one Account, so several of them can be the same
+// market exposure (see internal/grade's exposure deduplication).
+func ServedSemantics(semantics int64) bool {
+	return semantics == SemanticsServedRecommendation
+}
+
 func validSource(s string) bool {
 	switch s {
 	case SourceImport, SourceCLI, SourceRecommendation:

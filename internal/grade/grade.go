@@ -55,6 +55,20 @@
 // by the (semantics, tier) pair: semantics for what a row's columns MEAN,
 // tier for what deadline they were measured against. Neither dimension
 // substitutes for the other.
+//
+// A Recommendation served on request (journal.ServedSemantics) adds a third
+// concern: it is one Account's poll, and a client polling every few seconds
+// saves the same Suggestion -- same item, same tier, same Market Snapshot --
+// many times over. Those copies are one exposure of the strategy to the
+// market, not many, so calibration counts each (semantics, item, tier,
+// score_generated_at_ms) once per Account, keeping the earliest request as
+// the exposure whose window opens at its created_at_ms. Every copy is still
+// graded and reported (GradedSuggestion.PollingCopy); only aggregates that
+// need independent exposures skip the copies. Rows of any other semantics,
+// and served rows whose snapshot time is unknown, are never collapsed:
+// nothing about them identifies two as one exposure. Decisions are not
+// deduplicated by snapshot at all -- each is a real choice with its own
+// identity (DecisionCalibration).
 package grade
 
 import (
@@ -178,6 +192,16 @@ type GradedSuggestion struct {
 	// whole Recommendation) leaves this nil; GradeAll fills it in from the Recommendation row
 	// after grading, the same way it already does for RecommendationCreatedAtMs.
 	ScoreGeneratedAtMs *int64
+	// Semantics is the Recommendation's recommendations.semantics. GradeAll
+	// fills it in alongside the two times.
+	Semantics int64
+	// PollingCopy is true when an earlier request by the same Account
+	// already saved this item, at this tier and semantics, from the same
+	// Market Snapshot (see the package doc comment): the row is graded and
+	// reported, but aggregates over independent exposures do not count it.
+	// GradeAll sets it; only served semantics with a known snapshot time can
+	// be a copy.
+	PollingCopy bool
 	// Status is the outcome bucket (see the Status constants).
 	Status Status
 	// BuyTouchTS/SellTouchTS are unix-second timestamps, nil when that
@@ -193,6 +217,18 @@ type GradedSuggestion struct {
 	// Coverage is the fraction (present buckets / expected buckets) of
 	// the searched span actually found in market.db.
 	Coverage float64
+}
+
+// ScoreAgeMs is the Market Snapshot's age when the Recommendation was
+// requested: created_at_ms minus score_generated_at_ms, nil when the score
+// time is unknown. It is the freshness fact; the window itself always opens
+// at created_at_ms.
+func (g GradedSuggestion) ScoreAgeMs() *int64 {
+	if g.ScoreGeneratedAtMs == nil {
+		return nil
+	}
+	age := g.RecommendationCreatedAtMs - *g.ScoreGeneratedAtMs
+	return &age
 }
 
 // sellWindowHoursOf returns the sell window a suggestion was scored under.
@@ -354,7 +390,9 @@ func readyTS(sug journal.Suggestion, recommendationCreatedAtMs int64) float64 {
 }
 
 // GradeAll grades every gradeable suggestion ONE Account journaled in
-// cfg.JournalPath against cfg.DBPath, and returns (graded, pending). now is
+// cfg.JournalPath against cfg.DBPath, and returns (graded, pending). Each
+// graded row carries its Recommendation's times and semantics, and served
+// rows that repeat an earlier poll's exposure are marked PollingCopy. now is
 // the caller's wall-clock read (through internal/clock at the CLI edge) —
 // this function itself stays pure so it is testable without the
 // environment.
@@ -445,19 +483,60 @@ func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now f
 			g = GradedSuggestion{Sug: s, RecommendationCreatedAtMs: rt.CreatedAtMs, Status: StatusNoData, Coverage: g.Coverage}
 		}
 		g.ScoreGeneratedAtMs = rt.ScoreGeneratedAtMs
+		g.Semantics = rt.Semantics
 		graded = append(graded, g)
 	}
+	markPollingCopies(graded)
 	return graded, pending, nil
 }
 
-// recommendationTimes is the pair of a Recommendation's time facts that a suggestion needs to be
-// dated without asking its opaque identity to mean a time: created_at_ms is
+// exposureKey identifies one market exposure of a served Suggestion within
+// one Account (GradeAll never sees two Accounts): the semantics, the item,
+// the tier it was priced under and the Market Snapshot it was scored from.
+// A Recommendation id is deliberately absent -- every poll has its own.
+type exposureKey struct {
+	semantics          int64
+	itemID             int64
+	tierMinutes        int
+	scoreGeneratedAtMs int64
+}
+
+// markPollingCopies marks every served row whose exposure an earlier
+// request already holds. The exposure is the copy with the earliest
+// created_at_ms; two requests in one millisecond are ordered by id only to
+// make the choice deterministic, never as a time.
+func markPollingCopies(graded []GradedSuggestion) {
+	first := map[exposureKey]int{}
+	for i, g := range graded {
+		if !journal.ServedSemantics(g.Semantics) || g.ScoreGeneratedAtMs == nil {
+			continue
+		}
+		k := exposureKey{g.Semantics, g.Sug.ItemID, TierMinutesOf(g.Sug), *g.ScoreGeneratedAtMs}
+		j, ok := first[k]
+		if !ok {
+			first[k] = i
+			continue
+		}
+		held := graded[j]
+		if g.RecommendationCreatedAtMs < held.RecommendationCreatedAtMs ||
+			(g.RecommendationCreatedAtMs == held.RecommendationCreatedAtMs && g.Sug.RecommendationID < held.Sug.RecommendationID) {
+			graded[j].PollingCopy = true
+			first[k] = i
+		} else {
+			graded[i].PollingCopy = true
+		}
+	}
+}
+
+// recommendationTimes is the set of a Recommendation's facts that a suggestion needs to be
+// dated and stratified without asking its opaque identity to mean a time: created_at_ms is
 // the Recommendation's event time, score_generated_at_ms its separate, nullable
-// score-generation time. The two always travel together, so recommendationTimesByID
-// indexes them as one value rather than two parallel maps that could drift.
+// score-generation time, and semantics what its columns mean. They always travel together, so recommendationTimesByID
+// indexes them as one value rather than parallel maps that could drift.
 type recommendationTimes struct {
 	CreatedAtMs        int64
 	ScoreGeneratedAtMs *int64
+	Semantics          int64
 }
 
 // recommendationTimesByID indexes one Account's Recommendations by id.
@@ -468,7 +547,8 @@ func recommendationTimesByID(u *journal.UserJournal) (map[int64]recommendationTi
 	}
 	out := make(map[int64]recommendationTimes, len(recommendations))
 	for _, recommendation := range recommendations {
-		out[recommendation.RecommendationID] = recommendationTimes{CreatedAtMs: recommendation.CreatedAtMs, ScoreGeneratedAtMs: recommendation.ScoreGeneratedAtMs}
+		out[recommendation.RecommendationID] = recommendationTimes{CreatedAtMs: recommendation.CreatedAtMs,
+			ScoreGeneratedAtMs: recommendation.ScoreGeneratedAtMs, Semantics: recommendation.Semantics}
 	}
 	return out, nil
 }
@@ -508,6 +588,10 @@ type CalibrationSummary struct {
 	// (PredBuyWaitH) or with no buy fills at all (both).
 	PredBuyWaitH *float64
 	RealBuyWaitH *float64
+	// PollingCopies is how many graded rows CalibrationByStratum left out of
+	// this stratum because an earlier poll already held their exposure.
+	// CalibrationSummarize never sets it.
+	PollingCopies int
 }
 
 func median(xs []float64) *float64 {
@@ -631,7 +715,9 @@ type CalibrationKey struct {
 // carrying several tiers (or a journal spanning a config change) still
 // strata cleanly. A graded suggestion whose Recommendation has no matching row
 // (shouldn't normally happen) is silently excluded rather than crashing or
-// falling into a wrong bucket.
+// falling into a wrong bucket. A PollingCopy is one exposure already counted
+// (see the package doc comment): it is left out of its stratum's summary and
+// counted in PollingCopies instead.
 func CalibrationByStratum(cfg *config.Config, userID auth.UserID, graded []GradedSuggestion) (map[CalibrationKey]CalibrationSummary, error) {
 	j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
 	if err != nil {
@@ -653,18 +739,25 @@ func CalibrationByStratum(cfg *config.Config, userID auth.UserID, graded []Grade
 	}
 
 	byKey := map[CalibrationKey][]GradedSuggestion{}
+	copies := map[CalibrationKey]int{}
 	for _, g := range graded {
 		sem, ok := recommendationSemantics[g.Sug.RecommendationID]
 		if !ok {
 			continue
 		}
 		k := CalibrationKey{Semantics: sem, TierMinutes: TierMinutesOf(g.Sug)}
+		if g.PollingCopy {
+			copies[k]++
+			continue
+		}
 		byKey[k] = append(byKey[k], g)
 	}
 
 	out := make(map[CalibrationKey]CalibrationSummary, len(byKey))
 	for k, rows := range byKey {
-		out[k] = CalibrationSummarize(rows)
+		summ := CalibrationSummarize(rows)
+		summ.PollingCopies = copies[k]
+		out[k] = summ
 	}
 	return out, nil
 }
@@ -687,7 +780,14 @@ type DecisionCalibrationKey struct {
 // Rows whose client sent no decision id of its own carry the per-Account id
 // the repository minted for them, which is unique by construction and so
 // leaves them independent samples, exactly as the older nullable column
-// did.
+// did. Nothing else collapses Decisions: two Decisions on two polls of one
+// Market Snapshot are two real choices, unlike the polls' Suggestions
+// (markPollingCopies), and each keeps its own sample.
+//
+// The predicted side reads only the linked Suggestion's stored LCBs. A
+// historical row whose p_buy_lcb or p_sell_lcb is NULL contributes its
+// realized touch but no prediction on that leg -- its point estimate is not
+// an LCB, and averaging the two would report a bound nobody predicted.
 func DecisionCalibration(cfg *config.Config, userID auth.UserID, period ...float64) (map[DecisionCalibrationKey]DecisionCalibrationSummary, error) {
 	j, err := journal.Open(cfg.JournalPath, journal.WithOperatorConfig(cfg))
 	if err != nil {
@@ -817,16 +917,10 @@ func DecisionCalibration(cfg *config.Config, userID auth.UserID, period ...float
 		if sug, ok := sugByKey[[2]int64{d.RecommendationID, d.ItemID}]; ok {
 			if sug.PBuyLCB != nil {
 				s.BuyPredLCB += *sug.PBuyLCB
-			} else {
-				s.BuyPredLCB += sug.PBuy
+				s.buyPredN++
 			}
-			s.buyPredN++
-			if g.BuyTouchTS != nil {
-				if sug.PSellLCB != nil {
-					s.SellPredLCB += *sug.PSellLCB
-				} else {
-					s.SellPredLCB += sug.PSell
-				}
+			if g.BuyTouchTS != nil && sug.PSellLCB != nil {
+				s.SellPredLCB += *sug.PSellLCB
 				s.sellPredN++
 			}
 		}
@@ -839,14 +933,21 @@ func DecisionCalibration(cfg *config.Config, userID auth.UserID, period ...float
 		out[key] = s
 	}
 	for key, s := range out {
+		// Realized counts become rates whether or not any sample carried a
+		// prediction; a cohort of unlinked or LCB-less rows still has a
+		// measured touch rate, just no gap.
+		if s.BuyN > 0 {
+			s.BuyRealized /= float64(s.BuyN)
+		}
+		if s.SellN > 0 {
+			s.SellRealized /= float64(s.SellN)
+		}
 		if s.buyPredN > 0 {
 			s.BuyPredLCB /= float64(s.buyPredN)
-			s.BuyRealized /= float64(s.BuyN)
 			s.BuyGap = s.BuyRealized - s.BuyPredLCB
 		}
 		if s.sellPredN > 0 {
 			s.SellPredLCB /= float64(s.sellPredN)
-			s.SellRealized /= float64(s.SellN)
 			s.SellGap = s.SellRealized - s.SellPredLCB
 		}
 		buySuccess := int(math.Round(s.BuyRealized * float64(s.BuyN)))
