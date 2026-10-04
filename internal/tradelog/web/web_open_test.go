@@ -168,6 +168,20 @@ func TestBackoffStreakRules(t *testing.T) {
 		}
 	})
 
+	t.Run("a lock timeout after a quiet spell does not revive the old streak", func(t *testing.T) {
+		var b openBackoff
+		at := now
+		for range 6 {
+			at = advance(&b, upgradeFailure(), at)
+		}
+		later := b.lastAt.Add(2 * streakDecay)
+		b.record(fmt.Errorf("another process is upgrading: %w", journal.ErrUpgradeLocked), later)
+		b.record(plain, later.Add(10*time.Second))
+		if b.failures != 1 || b.until.Sub(b.lastAt) != openBaseCooldown {
+			t.Fatalf("after a quiet spell: streak %d, cooldown %v; want 1 and the base", b.failures, b.until.Sub(b.lastAt))
+		}
+	})
+
 	t.Run("a panic or an abandoned open is costly like a failed upgrade", func(t *testing.T) {
 		for _, err := range []error{errOpenPanicked, errOpenAbandoned} {
 			var b openBackoff

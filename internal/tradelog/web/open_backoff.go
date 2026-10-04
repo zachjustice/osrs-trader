@@ -47,6 +47,9 @@ func (b *openBackoff) blocked(now time.Time) error {
 
 // record remembers a failed open.
 func (b *openBackoff) record(err error, now time.Time) {
+	if now.Sub(b.lastAt) > streakDecay {
+		b.failures, b.limit = 0, 0 // an old streak is forgotten before anything new is counted
+	}
 	if errors.Is(err, journal.ErrUpgradeLocked) {
 		// Another process holds the upgrade lock: nothing was read or copied, so
 		// retrying costs nothing and the wait is as long as that process takes.
@@ -57,9 +60,6 @@ func (b *openBackoff) record(err error, now time.Time) {
 			b.err, b.until = err, until
 		}
 		return
-	}
-	if now.Sub(b.lastAt) > streakDecay {
-		b.failures, b.limit = 0, 0
 	}
 	b.failures++
 	b.lastAt = now

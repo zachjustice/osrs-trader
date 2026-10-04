@@ -165,6 +165,7 @@ const (
 // @Failure      415  {object}  oauthErrorBody
 // @Failure      429  {object}  oauthErrorBody
 // @Failure      500  {object}  oauthErrorBody
+// @Failure      503  {object}  oauthErrorBody "temporarily_unavailable while the journal is opening or upgrading; Retry-After says when to retry"
 // @Router       /api/auth/token [post]
 func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 	// RFC 6749 §5.1/§5.2: every token-endpoint response, success or failure,
