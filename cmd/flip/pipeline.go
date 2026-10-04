@@ -3,6 +3,12 @@ package main
 // pipeline.go is the fetch/prefilter/evaluate/allocate pipeline used by the
 // web scheduler and `flip explain`. Keeping one copy of the scoring path
 // prevents those consumers from drifting apart.
+//
+// A scheduler tick fetches once (fetchStage) and scores every configured
+// tier once into a shared Market Snapshot (scoreTiers); the live shortlist
+// is then derived from each Snapshot by applying the operator
+// configuration's own Profile, so the shortlist and the Snapshot share one
+// model pass per item per tier.
 
 import (
 	"context"
@@ -16,17 +22,12 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/osrs-trader/internal/snapshot"
 	"github.com/zachjustice/osrs-trader/internal/store"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/flipcopilot"
+	tlweb "github.com/zachjustice/osrs-trader/internal/tradelog/web"
 	"github.com/zachjustice/osrs-trader/internal/wiki"
 )
-
-// pipelineResult holds one scored tier's evaluated candidates and advice.
-type pipelineResult struct {
-	Evaluated []evaluate.Evaluation
-	Picks     []evaluate.Pick
-	Sells     []evaluate.SellAdvice
-}
 
 // buildLatest converts one decoded /latest row (or its absence) into an
 // evaluate.Latest, distinguishing "fetched but item absent" (LatestMissing,
@@ -59,56 +60,29 @@ func seriesFromRaw(r wiki.TimeseriesResult) (series.MarketSeries, series.MarketS
 	return s5m, s1h, nil
 }
 
-// fetched is everything one market snapshot yields that every trade-horizon
-// tier shares. The split exists because the expensive half of the pipeline
-// -- ~400 HTTP GETs and a multi-hour prefilter scan over market.db -- is
-// horizon-INDEPENDENT, while scoring is not: evaluate.Prefilter's gates are
-// all per-hour-normalised and its lookback is the fixed
-// evaluate.PrefilterWindowHours constant, so one prefilter pass genuinely
-// serves every tier (plans/done/2026_08_29-trade-horizon-tiers.md, section 2). The web
-// scheduler pays for the fetch once per tick and scores all configured
-// tiers off it.
+// fetchStage does the horizon-independent half of a scheduler tick: the
+// three concurrent bulk fetches (/mapping, /latest, /1h), the Prefilter's
+// measurements against market.db under the global admission profile
+// (evaluate.MeasurePrefilter: every members item, no blacklist, zero
+// floors, untruncated), the per-item timeseries fetch for every item that
+// admits, and series construction. The expensive half -- ~hundreds of HTTP
+// GETs and a multi-hour prefilter scan over market.db -- is
+// horizon-INDEPENDENT, while scoring is not: the Prefilter's gates are all
+// per-hour-normalised and its lookback is the fixed
+// evaluate.PrefilterWindowHours constant, so one fetch serves every tier
+// (plans/done/2026_08_29-trade-horizon-tiers.md, section 2).
 //
-// Series are stored CLEANED-at-source only in the sense that seriesFromRaw
-// has already decoded and assembled them; evaluate.Evaluate does its own
-// windowing and Clean(), so a tier that prices a shorter window still sees
-// the full raw series it needs.
-type fetched struct {
-	// Candidates are the prefilter survivors, in prefilter order.
-	Candidates []evaluate.PrefilterItem
-	// Series holds the (5m, 1h) pair per item id, for candidates AND for
-	// cfg.Holdings (which bypass the prefilter entirely).
-	Series map[int64]seriesPair
-	// Latest is one evaluate.Latest per candidate/holding item id, already
-	// resolved through buildLatest so an absent /latest row is expressed as
-	// LatestMissing rather than as a missing map entry.
-	Latest map[int64]evaluate.Latest
-	// MapByID is /mapping keyed by item id, for holdings naming.
-	MapByID map[int64]evaluate.MappingItem
-	// Now is the clock reading the fetch was taken at. Every tier scores
-	// against the SAME instant, so two tiers off one snapshot differ only
-	// by their windows.
-	Now float64
-}
-
-type seriesPair struct {
-	S5m series.MarketSeries
-	S1h series.MarketSeries
-}
-
-// fetchStage does the horizon-independent half of the pipeline: the three
-// concurrent bulk fetches (/mapping, /latest, /1h), evaluate.Prefilter
-// against market.db, the per-item timeseries fetch, and series
-// construction. logf, if non-nil, receives the prefilter progress line
-// (plain text, no rich markup) instead of this function writing to stdout,
-// so it has no CLI-coupled side effects when called from a background
-// scheduler rather than a terminal.
+// Measuring under the global profile rather than the operator's own is
+// what lets one fetch serve every Account: no Personal preference can have
+// removed an item before it was fetched, and evaluate.AdmitPrefilter later
+// recovers exactly the operator's own admitted set from these measurements.
 //
-// cfg is read only for horizon-INDEPENDENT keys here (paths, user agent,
-// concurrency, members, blacklist, margin floors, holdings). Passing a tier
-// config would be harmless but meaningless -- that is the point of the
-// split.
-func fetchStage(ctx context.Context, cfg *config.Config, logf func(string)) (*fetched, error) {
+// logf, if non-nil, receives the prefilter progress line (plain text, no
+// rich markup) instead of this function writing to stdout, so it has no
+// CLI-coupled side effects when called from a background scheduler rather
+// than a terminal. cfg is read only for infrastructure (paths, user agent,
+// concurrency); none of its trading values reach the result.
+func fetchStage(ctx context.Context, cfg *config.Config, logf func(string)) (*snapshot.Inputs, error) {
 	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
 	if err != nil {
 		return nil, err
@@ -151,40 +125,29 @@ func fetchStage(ctx context.Context, cfg *config.Config, logf func(string)) (*fe
 	}
 	defer st.Close()
 
-	candidates, err := evaluate.Prefilter(mapping, oneHour, cfg, st, clock.Now())
+	hourly, err := evaluate.PrefilterHistory(st, clock.Now())
 	if err != nil {
 		return nil, err
 	}
+	measurements := evaluate.MeasurePrefilter(mapping, oneHour, hourly)
 	if logf != nil {
-		logf(fmt.Sprintf("Prefilter: %d items → %d; fetching timeseries…", len(mapping), len(candidates)))
+		logf(fmt.Sprintf("Prefilter: %d items → %d (global admission); fetching timeseries…", len(mapping), len(measurements)))
 	}
 
-	idSet := make(map[int64]struct{}, len(candidates)+len(cfg.Holdings))
-	for _, c := range candidates {
-		idSet[c.ID] = struct{}{}
+	fetchIDs := make([]int, len(measurements))
+	for i, m := range measurements {
+		fetchIDs[i] = int(m.ID)
 	}
-	for _, h := range cfg.Holdings {
-		idSet[int64(h.ID)] = struct{}{}
-	}
-	fetchIDs := make([]int, 0, len(idSet))
-	for id := range idSet {
-		fetchIDs = append(fetchIDs, int(id))
-	}
-
 	seriesMap := wc.FetchAllTimeseries(ctx, fetchIDs, []string{"5m", "1h"})
 
-	f := &fetched{
-		Candidates: candidates,
-		Series:     make(map[int64]seriesPair, len(seriesMap)),
-		Latest:     make(map[int64]evaluate.Latest, len(seriesMap)),
-		MapByID:    make(map[int64]evaluate.MappingItem, len(mapping)),
-		Now:        clock.Now(),
+	in := &snapshot.Inputs{
+		Now:          clock.Now(),
+		Measurements: measurements,
+		Series:       make(map[int64]snapshot.Series, len(seriesMap)),
+		Latest:       make(map[int64]evaluate.Latest, len(seriesMap)),
 	}
-	for _, m := range mapping {
-		f.MapByID[m.ID] = m
-	}
-	for id := range idSet {
-		r, ok := seriesMap[int(id)]
+	for _, m := range measurements {
+		r, ok := seriesMap[int(m.ID)]
 		if !ok {
 			continue
 		}
@@ -192,84 +155,50 @@ func fetchStage(ctx context.Context, cfg *config.Config, logf func(string)) (*fe
 		if err != nil {
 			return nil, err
 		}
-		f.Series[id] = seriesPair{S5m: s5m, S1h: s1h}
-		f.Latest[id] = buildLatest(latestMap, id)
+		in.Series[m.ID] = snapshot.Series{S5m: s5m, S1h: s1h}
+		in.Latest[m.ID] = buildLatest(latestMap, m.ID)
 	}
-	return f, nil
+	return in, nil
 }
 
-// scoreStage is the per-tier half: evaluate.Evaluate over the already
-// fetched series, then allocation. tierCfg must be a *config.Config priced
-// at ONE tier (config.Config.TierConfig) -- every window-reading value in
-// the result is that tier's.
+// scoreTiers is the per-tier half of a scheduler tick. Each tier is scored
+// exactly once, item by item, into a shared Market Snapshot
+// (snapshot.Score, under the global admission profile); the live shortlist
+// for that tier is then derived from the Snapshot rather than scored again:
+// the operator configuration's own Profile is applied to it
+// (Snapshot.ForProfile, which re-admits, ranks and truncates as the
+// Prefilter does and re-runs min_profit), and the passing set is sized in
+// session mode against remainingGold/remainingSlots/recentBuys
+// (evaluate.AllocateLive). That is the same evaluated set and the same
+// picks the Prefilter and Evaluate under the operator configuration would
+// have produced from this fetch; internal/evaluate's profile_test.go pins
+// the equivalence.
 //
-// remainingGold/remainingSlots, if both non-nil, switch the final ranking
-// from Allocate (the default browse leaderboard) to AllocateLive (a real
-// joint shopping list). recentBuys rides along the same way.
-//
-// wideGrid selects evaluate.EvaluateWideGrid over evaluate.Evaluate for
-// every item -- the same experiment seam explain.go exposes via
-// --wide-grid. Default false keeps output bit-identical.
-func scoreStage(f *fetched, tierCfg *config.Config, remainingGold *int64, remainingSlots *int,
-	recentBuys map[int64]int64, wideGrid bool) pipelineResult {
-	evaluated := make([]evaluate.Evaluation, 0, len(f.Candidates))
-	for _, item := range f.Candidates {
-		sp, ok := f.Series[item.ID]
-		if !ok {
-			continue
+// score is the model pass; production passes evaluate.EvaluateGlobal.
+func scoreTiers(in *snapshot.Inputs, cfg *config.Config, score snapshot.Scorer,
+	remainingGold int64, remainingSlots int, recentBuys map[int64]int64, tiers []int) (map[int]tlweb.TierScored, error) {
+	out := make(map[int]tlweb.TierScored, len(tiers))
+	for _, minutes := range tiers {
+		tierCfg, err := cfg.TierConfig(minutes)
+		if err != nil {
+			return nil, err
 		}
-		meta := evaluate.ItemMeta{ID: item.ID, Name: item.Name, Limit: item.Limit, Members: item.Members}
-		live := f.Latest[item.ID]
-		var ev evaluate.Evaluation
-		if wideGrid {
-			ev = evaluate.EvaluateWideGrid(meta, sp.S5m, sp.S1h, &live, tierCfg, f.Now)
-		} else {
-			ev = evaluate.Evaluate(meta, sp.S5m, sp.S1h, &live, tierCfg, f.Now)
+		snap, err := snapshot.Score(*in, cfg, minutes, score)
+		if err != nil {
+			return nil, err
 		}
-		evaluated = append(evaluated, ev)
-	}
-
-	passed := make([]evaluate.Evaluation, 0, len(evaluated))
-	for _, e := range evaluated {
-		if e.Rejected() == nil {
-			passed = append(passed, e)
-		}
-	}
-
-	var picks []evaluate.Pick
-	if remainingGold != nil && remainingSlots != nil {
-		picks = evaluate.AllocateLive(passed, tierCfg, evaluate.ConfigProfile(tierCfg), *remainingGold, *remainingSlots, recentBuys)
-	} else {
-		picks = evaluate.Allocate(passed, tierCfg, evaluate.ConfigProfile(tierCfg), nil)
-		if len(picks) > tierCfg.ShortlistSize {
-			picks = picks[:tierCfg.ShortlistSize]
-		}
-	}
-
-	sells := make([]evaluate.SellAdvice, 0, len(tierCfg.Holdings))
-	for _, h := range tierCfg.Holdings {
-		sp, ok := f.Series[int64(h.ID)]
-		if !ok {
-			continue
-		}
-		mi, hasMi := f.MapByID[int64(h.ID)]
-		name := strconv.Itoa(h.ID)
-		var limit int64
-		var members bool
-		if hasMi {
-			name = mi.Name
-			members = mi.Members
-			if mi.Limit != nil {
-				limit = *mi.Limit
+		profile := evaluate.ConfigProfile(tierCfg)
+		evaluated := snap.ForProfile(profile)
+		passed := make([]evaluate.Evaluation, 0, len(evaluated))
+		for _, e := range evaluated {
+			if e.Rejected() == nil {
+				passed = append(passed, e)
 			}
 		}
-		meta := evaluate.ItemMeta{ID: int64(h.ID), Name: name, Limit: limit, Members: members}
-		// The BUY horizon, deliberately -- see AdviseHolding's doc comment
-		// for the known, unfixed leg mix-up this preserves.
-		sells = append(sells, evaluate.AdviseHolding(meta, sp.S5m, sp.S1h, h, tierCfg, tierCfg.HorizonHours, f.Now))
+		picks := evaluate.AllocateLive(passed, tierCfg, profile, remainingGold, remainingSlots, recentBuys)
+		out[minutes] = tlweb.TierScored{Evaluated: evaluated, Picks: picks, Snapshot: snap}
 	}
-
-	return pipelineResult{Evaluated: evaluated, Picks: picks, Sells: sells}
+	return out, nil
 }
 
 // evaluateItem resolves an item by exact id or case-insensitive name,

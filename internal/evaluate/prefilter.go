@@ -376,17 +376,26 @@ func rankAdmitted(out []PrefilterItem, audits []PrefilterAudit, auditIndex map[i
 // tie-break would silently change which items survive the truncation
 // whenever mapping order and ID order disagree.
 func Prefilter(mapping []MappingItem, oneHour map[int64]OneHourSnapshot, cfg *config.Config, hstore MarketStore, now float64) ([]PrefilterItem, error) {
-	var hourly map[int64][]store.HourlyMetric
-	if hstore != nil {
-		start := int64(now) - int64(PrefilterWindowHours*3600)
-		h, err := hstore.HourlyMetrics(start, int64(now), nil, PrefilterBidQuantile)
-		if err != nil {
-			return nil, err
-		}
-		hourly = h
+	hourly, err := PrefilterHistory(hstore, now)
+	if err != nil {
+		return nil, err
 	}
 	out, _ := PrefilterFromMetrics(mapping, oneHour, cfg, hourly, nil)
 	return out, nil
+}
+
+// PrefilterHistory reads the hourly history the Prefilter's multi-hour gate
+// counts: the PrefilterWindowHours ending at now, priced at
+// PrefilterBidQuantile. A nil hstore reads nothing, and every item then
+// takes the single-snapshot gate. It is Prefilter's own read, exposed so a
+// caller that measures (MeasurePrefilter) rather than admits reads exactly
+// the same window.
+func PrefilterHistory(hstore MarketStore, now float64) (map[int64][]store.HourlyMetric, error) {
+	if hstore == nil {
+		return nil, nil
+	}
+	start := int64(now) - int64(PrefilterWindowHours*3600)
+	return hstore.HourlyMetrics(start, int64(now), nil, PrefilterBidQuantile)
 }
 
 // PrefilterFromMetrics applies the complete prefilter to prepared hourly

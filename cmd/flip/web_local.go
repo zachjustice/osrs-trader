@@ -24,6 +24,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/snapshot"
 	tlweb "github.com/zachjustice/osrs-trader/internal/tradelog/web"
 )
 
@@ -35,24 +36,30 @@ func localWebUserID() string {
 
 type localWebHooks struct {
 	cfg *config.Config
+	// fetch and score are the tick's market fetch and model pass. Nil
+	// selects production's fetchStage and evaluate.EvaluateGlobal; a test
+	// substitutes counting fakes.
+	fetch func(ctx context.Context) (*snapshot.Inputs, error)
+	score snapshot.Scorer
 }
 
+// RunPipelineTiers is one scheduler tick: exactly one market fetch, then
+// one model pass per admitted item per tier, from which both the shared
+// Market Snapshots and the live shortlist are built (scoreTiers).
 func (h *localWebHooks) RunPipelineTiers(ctx context.Context, remainingGold int64, remainingSlots int,
 	recentBuys map[int64]int64, tiers []int) (map[int]tlweb.TierScored, error) {
-	fetched, err := fetchStage(ctx, h.cfg, nil)
+	fetch, score := h.fetch, h.score
+	if fetch == nil {
+		fetch = func(ctx context.Context) (*snapshot.Inputs, error) { return fetchStage(ctx, h.cfg, nil) }
+	}
+	if score == nil {
+		score = evaluate.EvaluateGlobal
+	}
+	in, err := fetch(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[int]tlweb.TierScored, len(tiers))
-	for _, minutes := range tiers {
-		tierCfg, err := h.cfg.TierConfig(minutes)
-		if err != nil {
-			return nil, err
-		}
-		result := scoreStage(fetched, tierCfg, &remainingGold, &remainingSlots, recentBuys, false)
-		out[minutes] = tlweb.TierScored{Evaluated: result.Evaluated, Picks: result.Picks}
-	}
-	return out, nil
+	return scoreTiers(in, h.cfg, score, remainingGold, remainingSlots, recentBuys, tiers)
 }
 
 func (h *localWebHooks) LiveRemaining(_ context.Context, u *journal.UserJournal) (int64, int, tlweb.LiveRemainingSummary, error) {

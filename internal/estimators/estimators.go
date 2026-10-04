@@ -137,6 +137,16 @@ type RoundTripResult struct {
 	NConditioning int
 }
 
+// Clone returns a copy of r that shares no memory with it. A nil HoldH
+// (no conditioning start ever sold) stays nil.
+func (r RoundTripResult) Clone() RoundTripResult {
+	if r.HoldH != nil {
+		h := *r.HoldH
+		r.HoldH = &h
+	}
+	return r
+}
+
 // TouchResult is TouchStats' return value: the touch estimate, plus the
 // recency-weighted median WAIT until that touch. It is the buy leg's twin
 // of RoundTripResult — Est answers "does a passive offer here fill inside

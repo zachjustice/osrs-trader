@@ -11,6 +11,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/snapshot"
 )
 
 // LiveRemainingSummary is the caller-visible half of cmd/flip's
@@ -35,14 +36,15 @@ type Hooks interface {
 	// every tier in tiers (trade-horizon deadlines in minutes), sized in
 	// session mode against remainingGold/remainingSlots/recentBuys
 	// (evaluate.AllocateLive), with the horizon-independent fetch half
-	// shared across the tiers (see cmd/flip's fetchStage/scoreStage).
+	// shared across the tiers (see cmd/flip's fetchStage/scoreTiers).
 	//
 	// The result is keyed by tier and must contain an entry for every
 	// requested tier. Each entry carries every evaluated item
 	// (evaluate()-cleared or not -- kept so RefreshLiveBudget can
-	// re-rank/re-size the passing subset later without re-fetching) and the
+	// re-rank/re-size the passing subset later without re-fetching), the
 	// ranked (Evaluation, Quote) picks that survived allocation AT THAT
-	// TIER.
+	// TIER, and that tier's shared Market Snapshot, scored in the same
+	// single model pass per item.
 	RunPipelineTiers(ctx context.Context, remainingGold int64, remainingSlots int, recentBuys map[int64]int64, tiers []int) (map[int]TierScored, error)
 
 	// LiveRemaining resolves the operator's real, current remaining
@@ -64,10 +66,18 @@ type Hooks interface {
 
 // TierScored is one trade-horizon tier's share of a single scored market
 // snapshot: the whole evaluated set plus the picks that survived
-// allocation, both priced at that tier's window.
+// allocation, both priced at that tier's window, and the shared Market
+// Snapshot they were derived from.
+//
+// Snapshot is scored under the global admission profile and holds no
+// Account data; RunPipelineTick publishes every tier's Snapshot together
+// (see Server.snapshots). A nil Snapshot for any requested tier makes the
+// tick partial, and no tier of it is published -- the live shortlist above
+// is unaffected either way.
 type TierScored struct {
 	Evaluated []evaluate.Evaluation
 	Picks     []evaluate.Pick
+	Snapshot  *snapshot.Snapshot
 }
 
 // parseHorizonQuery resolves the `horizon` query parameter to a configured
@@ -329,18 +339,22 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 
 	j, err := s.journalHandle()
 	if err != nil {
+		s.snapshots.Fail(startGen, err)
 		return err
 	}
 	remainingGold, remainingSlots, summary, err := s.hooks.LiveRemaining(ctx, j)
 	if err != nil {
+		s.snapshots.Fail(startGen, err)
 		return err
 	}
 
 	tiers := s.cfg.TradeHorizonMinutes
 	scored, err := s.hooks.RunPipelineTiers(ctx, remainingGold, remainingSlots, summary.RecentBuys, tiers)
 	if err != nil {
+		s.snapshots.Fail(startGen, err)
 		return err
 	}
+	s.publishSnapshots(startGen, tiers, scored)
 
 	offersRepo := j.Offers()
 	itemsByTier := make(map[int][]shortlistItem, len(tiers))
@@ -420,6 +434,23 @@ func (s *Server) RunPipelineTick(ctx context.Context) error {
 	}
 	s.mu.Unlock()
 	return nil
+}
+
+// publishSnapshots publishes this tick's shared Market Snapshots, every
+// configured tier as one generation numbered by the tick's own tickGen
+// claim. The Store, not tickGen's superseded checks, decides whether it
+// lands: a tick whose generation is not newer than the published one (a
+// later tick already published or failed) is discarded there. A tier with
+// no Snapshot makes the tick partial (snapshot.Store.Publish). The
+// snapshots are published before any journaling: they are market data,
+// owned by no Account, and the live shortlist's journal writes below have
+// no bearing on them.
+func (s *Server) publishSnapshots(gen uint64, tiers []int, scored map[int]TierScored) {
+	snaps := make([]*snapshot.Snapshot, len(tiers))
+	for i, tier := range tiers {
+		snaps[i] = scored[tier].Snapshot
+	}
+	s.snapshots.Publish(gen, snaps)
 }
 
 // journalScoreRun records this tick's SCORE -- not the size any particular
@@ -656,6 +687,11 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 // re-resolved and reapplied to the last evaluated item set immediately on
 // every offer push or import (RefreshLiveBudget), not just on this tick.
 const LiveShortlistIntervalSeconds = 300
+
+// snapshotClockMs is the clock Market Snapshot freshness is judged by, in
+// Unix milliseconds: clock.Now, the same FLIP_NOW-controlled clock every
+// other scheduler time comes from.
+func snapshotClockMs() int64 { return int64(clock.Now() * 1000) }
 
 // budgetRefreshTimeout bounds one refreshLiveBudget pass. The work behind
 // it is meant to be cheap -- a LiveRemaining lookup and a re-fit of an

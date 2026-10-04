@@ -135,6 +135,11 @@ To filter one snapshot per Account without refetching or refitting:
 Tests in `profile_test.go` pin this equivalence against the frozen prefilter
 and evaluation fixtures and against a case that crosses `MaxPrefilterItems`.
 
+The web scheduler performs steps 1 and 2 once per tick and keeps the result as
+one Market Snapshot per tier (`internal/snapshot`). `Snapshot.ForProfile`
+performs steps 3 and 4 for one Profile. The scheduler's own live shortlist is
+`ForProfile` under the operator configuration's Profile.
+
 ## Allocation and live recommendations
 
 The normal shortlist is a browse leaderboard. Each row is independently

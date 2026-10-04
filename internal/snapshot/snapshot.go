@@ -1,0 +1,211 @@
+// Package snapshot owns shared Market Snapshots: one immutable scored view
+// of the market per configured trade-horizon tier, built once per
+// scheduler tick and readable by every Account at once.
+//
+// A Snapshot is scored under evaluate.GlobalAdmissionProfile and holds no
+// Account data -- no owner, Personal preferences, gold, Slots, blacklist,
+// holdings, recent buys or Offer state. An Account's Recommendations are
+// derived from it by applying that Account's Profile to the retained
+// measurements and evaluations (ForProfile) and then allocating against
+// the Account's own Portfolio, without refetching history or refitting a
+// model. Because the global profile is the least restrictive one a Personal
+// preferences record can express, no Account can remove a candidate from
+// another's view.
+//
+// Snapshots are shared across goroutines, so they are immutable: every
+// slice, map, Evaluation, Quote and Fill ladder is deep-copied on the way
+// in, never written afterwards, and deep-copied again on the way out. A
+// caller always holds a request-owned copy it may filter, cap and mutate.
+//
+// Store publishes one tick's snapshots, for every tier, as one generation
+// and answers whether a tier's snapshot is currently usable. See store.go.
+package snapshot
+
+import (
+	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/osrs-trader/internal/series"
+)
+
+// Series is one item's fetched (5-minute, 1-hour) market history.
+type Series struct {
+	S5m series.MarketSeries
+	S1h series.MarketSeries
+}
+
+// Inputs is everything one market fetch yields, shared by every tier: the
+// horizon-independent half of a tick. Measurements are the Prefilter's
+// evidence under the global admission profile (evaluate.MeasurePrefilter),
+// in mapping order and untruncated; Series and Latest are keyed by item id
+// for the items whose history was fetched. Now is the instant every tier
+// is scored at, in Unix seconds.
+type Inputs struct {
+	Now          float64
+	Measurements []evaluate.PrefilterMeasurement
+	Series       map[int64]Series
+	Latest       map[int64]evaluate.Latest
+}
+
+// Scorer is the model pass Score runs once per item. Production passes
+// evaluate.EvaluateGlobal; a test may count calls.
+type Scorer func(item evaluate.ItemMeta, s5m, s1h series.MarketSeries, latest *evaluate.Latest, cfg *config.Config, now float64) evaluate.Evaluation
+
+// Snapshot is one tier's shared Market Snapshot. Its fields are unexported
+// and never written after construction; every accessor returns a deep copy.
+type Snapshot struct {
+	tier          int
+	generatedAtMs int64
+	generation    uint64
+	// measurements are the global admission's Prefilter evidence: the
+	// retained hourly measurements the min_net_margin, members and
+	// blacklist checks re-run over, and the inputs AdmitPrefilter ranks by.
+	measurements []evaluate.PrefilterMeasurement
+	// evaluations hold one global-profile Evaluation per measured item
+	// whose history was fetched, in measurement order: the market facts,
+	// the check evidence and the selected Quote with both Fill ladders.
+	// Quote selection is profile-independent (evaluate.ApplyProfile), so
+	// the selected Quote is the only one a personal check or allocation
+	// reads.
+	evaluations []evaluate.Evaluation
+	byID        map[int64]int
+}
+
+// Score scores in at one configured tier: exactly one model pass per
+// measured item with fetched history, under the global admission profile.
+//
+// The scorer is handed MarketConfig(cfg, tier), never cfg itself, so the
+// operator configuration's own trading values (gold, Slots, members,
+// blacklist, floors, holdings) cannot reach a shared Snapshot even through
+// a scorer that reads them.
+func Score(in Inputs, cfg *config.Config, tier int, score Scorer) (*Snapshot, error) {
+	marketCfg, err := MarketConfig(cfg, tier)
+	if err != nil {
+		return nil, err
+	}
+	evaluations := make([]evaluate.Evaluation, 0, len(in.Measurements))
+	for _, m := range in.Measurements {
+		sp, ok := in.Series[m.ID]
+		if !ok {
+			continue
+		}
+		meta := evaluate.ItemMeta{ID: m.ID, Name: m.Name, Limit: m.Limit, Members: m.Members}
+		live := in.Latest[m.ID]
+		evaluations = append(evaluations, score(meta, sp.S5m, sp.S1h, &live, marketCfg, in.Now))
+	}
+	return New(tier, int64(in.Now*1000), in.Measurements, evaluations), nil
+}
+
+// MarketConfig is cfg priced at tier with every Account-dependent value
+// cleared: the global admission profile's members and floors, no
+// blacklist, no gold, no Slots and no holdings. Only the tier's windows
+// and infrastructure settings survive, which is all a shared scoring pass
+// may read.
+func MarketConfig(cfg *config.Config, tier int) (*config.Config, error) {
+	tierCfg, err := cfg.TierConfig(tier)
+	if err != nil {
+		return nil, err
+	}
+	tierCfg.AvailableGold = 0
+	tierCfg.NSlots = 0
+	tierCfg.Members = true
+	tierCfg.BlacklistIDs = nil
+	tierCfg.MinNetMargin = 0
+	tierCfg.MinProfitPerSlot = 0
+	tierCfg.Holdings = nil
+	return tierCfg, nil
+}
+
+// New builds a Snapshot for tier from deep copies of measurements and
+// evaluations, generated at generatedAtMs (Unix milliseconds). The caller
+// keeps ownership of its arguments; nothing it does to them afterwards
+// reaches the Snapshot.
+func New(tier int, generatedAtMs int64, measurements []evaluate.PrefilterMeasurement, evaluations []evaluate.Evaluation) *Snapshot {
+	s := &Snapshot{
+		tier:          tier,
+		generatedAtMs: generatedAtMs,
+		measurements:  make([]evaluate.PrefilterMeasurement, len(measurements)),
+		evaluations:   make([]evaluate.Evaluation, len(evaluations)),
+		byID:          make(map[int64]int, len(evaluations)),
+	}
+	for i, m := range measurements {
+		s.measurements[i] = m.Clone()
+	}
+	for i, ev := range evaluations {
+		s.evaluations[i] = ev.Clone()
+		s.byID[ev.Item.ID] = i
+	}
+	return s
+}
+
+// withGeneration is s stamped with the generation Store published it
+// under. The copy shares s's slices and map, which is safe only because
+// nothing ever writes them.
+func (s *Snapshot) withGeneration(gen uint64) *Snapshot {
+	c := *s
+	c.generation = gen
+	return &c
+}
+
+// Tier is the trade-horizon tier, in minutes, this Snapshot was scored at.
+func (s *Snapshot) Tier() int { return s.tier }
+
+// GeneratedAtMs is when this Snapshot's scores were computed, in Unix
+// milliseconds. It is the score time, not any caller's request time.
+func (s *Snapshot) GeneratedAtMs() int64 { return s.generatedAtMs }
+
+// Generation is the Store generation this Snapshot was published under;
+// every tier published by one tick shares it. Zero for a Snapshot that has
+// not been published.
+func (s *Snapshot) Generation() uint64 { return s.generation }
+
+// Len is the number of evaluated items.
+func (s *Snapshot) Len() int { return len(s.evaluations) }
+
+// Measurements returns a deep copy of the retained Prefilter measurements,
+// in mapping order.
+func (s *Snapshot) Measurements() []evaluate.PrefilterMeasurement {
+	out := make([]evaluate.PrefilterMeasurement, len(s.measurements))
+	for i, m := range s.measurements {
+		out[i] = m.Clone()
+	}
+	return out
+}
+
+// Evaluations returns a deep copy of every global-profile Evaluation, in
+// measurement order.
+func (s *Snapshot) Evaluations() []evaluate.Evaluation {
+	out := make([]evaluate.Evaluation, len(s.evaluations))
+	for i, ev := range s.evaluations {
+		out[i] = ev.Clone()
+	}
+	return out
+}
+
+// Evaluation returns a deep copy of one item's global-profile Evaluation.
+func (s *Snapshot) Evaluation(itemID int64) (evaluate.Evaluation, bool) {
+	i, ok := s.byID[itemID]
+	if !ok {
+		return evaluate.Evaluation{}, false
+	}
+	return s.evaluations[i].Clone(), true
+}
+
+// ForProfile is the evaluated set p admits, as a request-owned deep copy:
+// evaluate.AdmitPrefilter re-applies p's admission checks to the retained
+// measurements and ranks and truncates the survivors exactly as the
+// Prefilter would, and evaluate.ApplyProfile re-runs p's min_profit check
+// on each survivor's Evaluation. The result is in Prefilter order and is
+// what the Prefilter and Evaluate would have produced under p from the
+// same fetch, with no refetch and no model pass.
+func (s *Snapshot) ForProfile(p evaluate.Profile) []evaluate.Evaluation {
+	admitted := evaluate.AdmitPrefilter(s.measurements, p)
+	out := make([]evaluate.Evaluation, 0, len(admitted))
+	for _, item := range admitted {
+		i, ok := s.byID[item.ID]
+		if !ok {
+			continue
+		}
+		out = append(out, evaluate.ApplyProfile(s.evaluations[i].Clone(), p))
+	}
+	return out
+}
