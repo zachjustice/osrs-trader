@@ -81,10 +81,13 @@ only the marks it draws (`SpreadRail.range`).
 
 The trade card shows break-even -- the gold tick and the "Break-even" row
 -- only while the operator still holds an unsold part of what they bought
-(`OfferTracker.holds`, worked out in `offers/Holdings.java` from the
-operator's own offer history, never from market prices). After a full
+(`OfferTracker.heldBuyPrice`, worked out in `offers/Holdings.java` from the
+operator's own offer history, never from market prices). Break-even's
+basis is that client-side buy price, not the server's `last_buy_price`,
+which learns of a new buy only at the next observation drain. After a full
 sell both hide, so an old, far-off break-even cannot squash the rail; the
-"Last buy" row stays. The in-game highlighters below are unaffected.
+"Last buy" row stays and still shows the server's price. The in-game
+highlighters below are unaffected.
 
 **Help text.** Every label, value, and section header in the Sidebar carries
 a tooltip. Write each tooltip in ASD-STE100 Simplified Technical English:

@@ -15,6 +15,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
+import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
@@ -148,11 +149,11 @@ public class OfferTracker
 	private final Object observationDispatchLock = new Object();
 	private final List<TrackedOffer.DeferredObservation> deferredAfterEmpty = new ArrayList<>();
 	private volatile boolean sequencePersistenceRequired;
-	// Item ids the operator still holds part of a buy of (see Holdings).
-	// Recomputed on the client thread after every offer change and history
-	// load, and published as an immutable set because the Sidebar reads it
-	// on the EDT through holds().
-	private volatile Set<Integer> heldItemIds = Set.of();
+	// The buy price of each item the operator still holds part of a buy of
+	// (see Holdings). Recomputed on the client thread after every offer
+	// change and history load, and published as an immutable map because
+	// the Sidebar reads it on the EDT through heldBuyPrice().
+	private volatile Map<Integer, Long> heldBuyPrices = Map.of();
 	private int appendsSinceCompaction;
 	private long lastObservationBoundaryMs = Long.MIN_VALUE;
 
@@ -183,16 +184,19 @@ public class OfferTracker
 	}
 
 	/**
-	 * Whether the operator still holds an unsold part of what they bought of
-	 * `itemId`, from their own offers. Safe to call from any thread.
+	 * The price of the operator's last buy of `itemId` while they still hold
+	 * an unsold part of what they bought, from their own offers; null once it
+	 * is fully sold, or if they never bought it. The Sidebar's break-even is
+	 * worked out from this. Safe to call from any thread.
 	 */
-	public boolean holds(int itemId)
+	@Nullable
+	public Long heldBuyPrice(int itemId)
 	{
-		return heldItemIds.contains(itemId);
+		return heldBuyPrices.get(itemId);
 	}
 
 	/**
-	 * Recomputes {@link #heldItemIds} from the whole history. It walks every
+	 * Recomputes {@link #heldBuyPrices} from the whole history. It walks every
 	 * recorded offer, which is cheap next to the GE events that trigger it.
 	 */
 	private void refreshHoldings()
@@ -202,7 +206,7 @@ public class OfferTracker
 		{
 			liveFilled.put(t.uuid, t.lastQtyFilled);
 		}
-		heldItemIds = Holdings.heldItemIds(model, liveFilled);
+		heldBuyPrices = Holdings.heldBuyPrices(model, liveFilled);
 	}
 
 	public void register(EventBus eventBus)
@@ -645,7 +649,6 @@ public class OfferTracker
 				t.update(offer, offer.getState());
 			}
 		}
-		refreshHoldings();
 	}
 
 	private static long floorBoundary(long nowMs)
@@ -698,7 +701,8 @@ public class OfferTracker
 
 	// The persisted `state` string is GrandExchangeOfferState.name(); an
 	// unknown or absent value counts as non-terminal, so a record this code
-	// cannot interpret is never treated as a finished offer.
+	// cannot interpret is never treated as a finished offer. Holdings uses
+	// it too, to order a still-open offer after the finished ones.
 	static boolean isTerminalState(String state)
 	{
 		if (state == null)

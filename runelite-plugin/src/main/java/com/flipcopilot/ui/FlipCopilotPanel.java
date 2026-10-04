@@ -15,7 +15,7 @@ import java.awt.Rectangle;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.function.Consumer;
-import java.util.function.IntPredicate;
+import java.util.function.IntFunction;
 import javax.annotation.Nullable;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -90,8 +90,8 @@ public class FlipCopilotPanel extends PluginPanel
 	private final ItemManager itemManager;
 	@Nullable
 	private final TaxConfigCache taxConfigCache;
-	/** See the constructor's `holding` parameter. */
-	private final IntPredicate holding;
+	/** See the constructor's `heldBuyPrice` parameter. */
+	private final IntFunction<Long> heldBuyPrice;
 
 	/**
 	 * Only ever visible when the server is unreachable. A healthy connection
@@ -207,7 +207,7 @@ public class FlipCopilotPanel extends PluginPanel
 	public FlipCopilotPanel(Runnable onSkip, Consumer<StatsWindow> onWindowChanged,
 		Consumer<TradeHorizonTier> onTierChanged)
 	{
-		this(onSkip, () -> { }, onWindowChanged, onTierChanged, () -> { }, null, null, itemId -> false);
+		this(onSkip, () -> { }, onWindowChanged, onTierChanged, () -> { }, null, null, itemId -> null);
 	}
 
 	/**
@@ -239,20 +239,20 @@ public class FlipCopilotPanel extends PluginPanel
 	 * @param taxConfigCache supplies the break-even row; null, or a cache the
 	 *                       startup fetch has not filled yet, renders that one
 	 *                       row as unknown.
-	 * @param holding        whether the operator still holds an unsold part
-	 *                       of what they bought of an item. Break-even shows
-	 *                       only while this is true for the item on the card.
-	 *                       Called on the EDT, so it must be safe to read
-	 *                       from there.
+	 * @param heldBuyPrice   an item's last buy price while the operator still
+	 *                       holds an unsold part of what they bought, else
+	 *                       null. Break-even shows only while it is non-null
+	 *                       for the item on the card. Called on the EDT, so
+	 *                       it must be safe to read from there.
 	 */
 	public FlipCopilotPanel(Runnable onSkip, Runnable onRefresh, Consumer<StatsWindow> onWindowChanged,
 		Consumer<TradeHorizonTier> onTierChanged, Runnable onPanelOpened,
-		@Nullable ItemManager itemManager, @Nullable TaxConfigCache taxConfigCache, IntPredicate holding)
+		@Nullable ItemManager itemManager, @Nullable TaxConfigCache taxConfigCache, IntFunction<Long> heldBuyPrice)
 	{
 		super();
 		this.itemManager = itemManager;
 		this.taxConfigCache = taxConfigCache;
-		this.holding = holding;
+		this.heldBuyPrice = heldBuyPrice;
 		this.onPanelOpened = onPanelOpened;
 
 		setLayout(new BorderLayout());
@@ -318,7 +318,7 @@ public class FlipCopilotPanel extends PluginPanel
 	public void showCandidate(ShortlistItem item)
 	{
 		setConnected(true);
-		renderTrade(TradeView.of(item, holding.test(item.getItemId())), "Recommended buy", PanelTheme.BID,
+		renderTrade(view(item), "Recommended buy", PanelTheme.BID,
 			"The tool ranks this item first of the ones you have not skipped. Open a buy offer for it.");
 	}
 
@@ -335,7 +335,7 @@ public class FlipCopilotPanel extends PluginPanel
 	public void showCandidateFromQuote(ItemQuote quote)
 	{
 		setConnected(true);
-		renderTrade(TradeView.of(quote, holding.test(quote.getItemId())), "Recommended buy", PanelTheme.BID,
+		renderTrade(view(quote), "Recommended buy", PanelTheme.BID,
 			"The tool ranked this item first. Its price or a filter has since moved, so these numbers are a fresh, on-demand quote.");
 	}
 
@@ -363,7 +363,7 @@ public class FlipCopilotPanel extends PluginPanel
 	public void showViewingCandidate(ShortlistItem item)
 	{
 		setConnected(true);
-		renderTrade(TradeView.of(item, holding.test(item.getItemId())), "Open offer", PanelTheme.GOLD,
+		renderTrade(view(item), "Open offer", PanelTheme.GOLD,
 			"You have an offer screen open for this item. The panel shows this item, not the ranked one.");
 	}
 
@@ -387,7 +387,7 @@ public class FlipCopilotPanel extends PluginPanel
 	public void showViewingQuote(ItemQuote quote)
 	{
 		setConnected(true);
-		renderTrade(TradeView.of(quote, holding.test(quote.getItemId())), "Open offer", PanelTheme.GOLD,
+		renderTrade(view(quote), "Open offer", PanelTheme.GOLD,
 			"You have an offer screen open for this item. The item is not in the shortlist, so the tool priced it on demand.");
 	}
 
@@ -575,8 +575,18 @@ public class FlipCopilotPanel extends PluginPanel
 	// Rendering
 	// ------------------------------------------------------------------
 
+	private TradeView view(ShortlistItem item)
+	{
+		return TradeView.of(item, heldBuyPrice.apply(item.getItemId()));
+	}
+
+	private TradeView view(ItemQuote quote)
+	{
+		return TradeView.of(quote, heldBuyPrice.apply(quote.getItemId()));
+	}
+
 	/**
-	 * @param kicker      the eyebrow above the item name -- why this item is on
+	 * @param kicker     the eyebrow above the item name -- why this item is on
 	 *                    screen (the tool ranked it, or an offer is open).
 	 * @param kickerColor blue for a recommendation, gold for an open offer.
 	 * @param kickerHelp  the eyebrow's tooltip, in Simplified Technical English.

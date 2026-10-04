@@ -53,7 +53,7 @@ public class PanelPreview
 			+ "]}]}", FlipStats.class);
 
 		FlipCopilotPanel panel = new FlipCopilotPanel(() -> {}, () -> {}, window -> {}, tier -> {}, () -> {}, null, taxConfigCache,
-			itemId -> true);
+			itemId -> 155L);
 		panel.setHotkeys("Tab", "E");
 		String mode = args.length > 1 ? args[1] : "candidate";
 		panel.showStats(StatsWindow.H24, StatsLedger.of(stats).slice(0L));
