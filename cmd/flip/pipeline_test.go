@@ -1,0 +1,240 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"math/rand"
+	"reflect"
+	"testing"
+
+	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/osrs-trader/internal/series"
+	"github.com/zachjustice/osrs-trader/internal/snapshot"
+)
+
+const (
+	tickNow                 = 1_700_000_000.0
+	freeItemID        int64 = 561
+	membersItemID     int64 = 562
+	blacklistedItemID int64 = 563
+	thinItemID        int64 = 564
+)
+
+func limitOf(v int64) *int64 { return &v }
+func priceOf(v float64) *float64 {
+	return &v
+}
+
+// tickMapping is a market where a members item, a blacklisted item and a
+// thin-margin item all clear every fixed gate: the global admission keeps
+// them and the operator configuration below would not.
+func tickMapping() ([]evaluate.MappingItem, map[int64]evaluate.OneHourSnapshot) {
+	mapping := []evaluate.MappingItem{
+		{ID: freeItemID, Name: "Free", Limit: limitOf(10_000)},
+		{ID: membersItemID, Name: "Members", Limit: limitOf(10_000), Members: true},
+		{ID: blacklistedItemID, Name: "Blacklisted", Limit: limitOf(10_000)},
+		{ID: thinItemID, Name: "Thin", Limit: limitOf(10_000)},
+	}
+	oneHour := map[int64]evaluate.OneHourSnapshot{
+		freeItemID:        {AvgHighPrice: priceOf(1200), AvgLowPrice: priceOf(1000), HighPriceVolume: 50_000, LowPriceVolume: 50_000},
+		membersItemID:     {AvgHighPrice: priceOf(1300), AvgLowPrice: priceOf(1000), HighPriceVolume: 50_000, LowPriceVolume: 50_000},
+		blacklistedItemID: {AvgHighPrice: priceOf(1250), AvgLowPrice: priceOf(1000), HighPriceVolume: 50_000, LowPriceVolume: 50_000},
+		thinItemID:        {AvgHighPrice: priceOf(10_250), AvgLowPrice: priceOf(10_000), HighPriceVolume: 50_000, LowPriceVolume: 50_000},
+	}
+	return mapping, oneHour
+}
+
+func tickConfig() *config.Config {
+	cfg := config.Default()
+	cfg.Members = false
+	cfg.BlacklistIDs = []int64{blacklistedItemID}
+	cfg.MinNetMargin = 0.01
+	cfg.MinProfitPerSlot = 0
+	return &cfg
+}
+
+// syntheticSeries is a deterministic, two-sided market around mid with a
+// spread wide enough to price: enough 5-minute history for Evaluate to
+// compute every fact, so the equivalence test compares real Quotes rather
+// than a table of identical rejections.
+func syntheticSeries(seed int64, mid float64) snapshot.Series {
+	const n = 7 * 24 * 12
+	rng := rand.New(rand.NewSource(seed))
+	bid := make([]float64, n)
+	ask := make([]float64, n)
+	bidVol := make([]float64, n)
+	askVol := make([]float64, n)
+	price := mid
+	for i := 0; i < n; i++ {
+		price += (mid - price) * 0.05
+		price += rng.NormFloat64() * mid * 0.004
+		half := mid * (0.03 + 0.01*rng.Float64())
+		bid[i] = math.Round(price - half)
+		ask[i] = math.Round(price + half)
+		bidVol[i] = float64(200 + rng.Intn(400))
+		askVol[i] = float64(200 + rng.Intn(400))
+	}
+	start := int64(tickNow) - n*300
+	s5m := series.New(start, 300, bid, ask, bidVol, askVol)
+	return snapshot.Series{S5m: s5m, S1h: s5m.To1h()}
+}
+
+func tickInputs(t *testing.T) *snapshot.Inputs {
+	t.Helper()
+	mapping, oneHour := tickMapping()
+	in := &snapshot.Inputs{
+		Now:          tickNow,
+		Measurements: evaluate.MeasurePrefilter(mapping, oneHour, nil),
+		Series:       map[int64]snapshot.Series{},
+		Latest:       map[int64]evaluate.Latest{},
+	}
+	if len(in.Measurements) != len(mapping) {
+		t.Fatalf("global admission measured %d of %d items; the fixture no longer clears the fixed gates", len(in.Measurements), len(mapping))
+	}
+	for i, m := range in.Measurements {
+		in.Series[m.ID] = syntheticSeries(int64(i+1), map[int64]float64{
+			freeItemID: 1100, membersItemID: 1150, blacklistedItemID: 1125, thinItemID: 10_125,
+		}[m.ID])
+		hi, lo, ts := int64(1150), int64(1050), int64(tickNow-60)
+		in.Latest[m.ID] = evaluate.Latest{High: &hi, Low: &lo, HighTS: &ts, LowTS: &ts}
+	}
+	return in
+}
+
+type scoreKey struct {
+	item     int64
+	horizonH float64
+}
+
+// TestTickFetchesOnceAndScoresEachItemOncePerTier is the scheduler tick's
+// cost contract: one market fetch, one model pass per item per tier, and
+// both the Market Snapshot and the live shortlist come out of that pass.
+func TestTickFetchesOnceAndScoresEachItemOncePerTier(t *testing.T) {
+	cfg := tickConfig()
+	in := tickInputs(t)
+
+	fetches := 0
+	scores := map[scoreKey]int{}
+	hooks := &localWebHooks{
+		cfg: cfg,
+		fetch: func(context.Context) (*snapshot.Inputs, error) {
+			fetches++
+			return in, nil
+		},
+		score: func(item evaluate.ItemMeta, s5m, s1h series.MarketSeries, latest *evaluate.Latest, c *config.Config, now float64) evaluate.Evaluation {
+			scores[scoreKey{item.ID, c.HorizonHours}]++
+			return evaluate.EvaluateGlobal(item, s5m, s1h, latest, c, now)
+		},
+	}
+
+	scored, err := hooks.RunPipelineTiers(context.Background(), 50_000_000, 8, map[int64]int64{}, cfg.TradeHorizonMinutes)
+	if err != nil {
+		t.Fatalf("RunPipelineTiers: %v", err)
+	}
+	if fetches != 1 {
+		t.Errorf("market fetches per tick = %d, want 1", fetches)
+	}
+	if want := len(in.Measurements) * len(cfg.TradeHorizonMinutes); len(scores) != want {
+		t.Errorf("scored %d (item, tier) pairs, want %d", len(scores), want)
+	}
+	for k, n := range scores {
+		if n != 1 {
+			t.Errorf("item %d at %vh scored %d times, want once", k.item, k.horizonH, n)
+		}
+	}
+
+	for _, tier := range cfg.TradeHorizonMinutes {
+		ts, ok := scored[tier]
+		if !ok || ts.Snapshot == nil {
+			t.Fatalf("tier %d: no Market Snapshot", tier)
+		}
+		if ts.Snapshot.Tier() != tier || ts.Snapshot.GeneratedAtMs() != int64(tickNow*1000) {
+			t.Errorf("tier %d: snapshot tier %d generated %d", tier, ts.Snapshot.Tier(), ts.Snapshot.GeneratedAtMs())
+		}
+		// Global admission: every item is in the shared Snapshot, including
+		// the members and blacklisted items the operator's own profile
+		// excludes from its shortlist.
+		for _, id := range []int64{freeItemID, membersItemID, blacklistedItemID, thinItemID} {
+			if _, ok := ts.Snapshot.Evaluation(id); !ok {
+				t.Errorf("tier %d: snapshot is missing item %d", tier, id)
+			}
+		}
+		for _, ev := range ts.Evaluated {
+			if ev.Item.ID != freeItemID {
+				t.Errorf("tier %d: live shortlist evaluated item %d, which the operator profile excludes", tier, ev.Item.ID)
+			}
+		}
+	}
+}
+
+// TestTickShortlistMatchesDirectEvaluation pins that deriving the live
+// shortlist from the Market Snapshot changes nothing: the evaluated set and
+// the allocated picks are exactly what the Prefilter and Evaluate under the
+// operator configuration produce from the same fetch.
+func TestTickShortlistMatchesDirectEvaluation(t *testing.T) {
+	in := tickInputs(t)
+	mapping, oneHour := tickMapping()
+	for name, edit := range map[string]func(*config.Config){
+		"exclusive":  func(*config.Config) {},
+		"permissive": func(c *config.Config) { c.Members = true; c.BlacklistIDs = nil; c.MinNetMargin = 0 },
+		"profit floor": func(c *config.Config) {
+			c.Members = true
+			c.MinProfitPerSlot = 20_000
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := tickConfig()
+			edit(cfg)
+			recentBuys := map[int64]int64{freeItemID: 1_000}
+			scored, err := scoreTiers(in, cfg, evaluate.EvaluateGlobal, 2_000_000, 3, recentBuys, cfg.TradeHorizonMinutes)
+			if err != nil {
+				t.Fatalf("scoreTiers: %v", err)
+			}
+			candidates, err := evaluate.Prefilter(mapping, oneHour, cfg, nil, tickNow)
+			if err != nil {
+				t.Fatalf("Prefilter: %v", err)
+			}
+			passedAny := false
+			for _, tier := range cfg.TradeHorizonMinutes {
+				tierCfg, _ := cfg.TierConfig(tier)
+				var want, passed []evaluate.Evaluation
+				for _, c := range candidates {
+					sp := in.Series[c.ID]
+					live := in.Latest[c.ID]
+					ev := evaluate.Evaluate(evaluate.ItemMeta{ID: c.ID, Name: c.Name, Limit: c.Limit, Members: c.Members},
+						sp.S5m, sp.S1h, &live, tierCfg, in.Now)
+					want = append(want, ev)
+					if ev.Rejected() == nil {
+						passed = append(passed, ev)
+					}
+				}
+				wantPicks := evaluate.AllocateLive(passed, tierCfg, evaluate.ConfigProfile(tierCfg), 2_000_000, 3, recentBuys)
+				got := scored[tier]
+				if !reflect.DeepEqual(got.Evaluated, want) {
+					t.Errorf("tier %d evaluated set differs:\n got %s\nwant %s", tier, summarize(got.Evaluated), summarize(want))
+				}
+				if !reflect.DeepEqual(got.Picks, wantPicks) {
+					t.Errorf("tier %d picks differ:\n got %+v\nwant %+v", tier, got.Picks, wantPicks)
+				}
+				passedAny = passedAny || len(passed) > 0
+			}
+			if name != "profit floor" && !passedAny {
+				t.Error("no item passed at any tier; the fixture no longer exercises allocation")
+			}
+		})
+	}
+}
+
+func summarize(evs []evaluate.Evaluation) string {
+	out := ""
+	for _, ev := range evs {
+		rejected := "pass"
+		if r := ev.Rejected(); r != nil {
+			rejected = *r
+		}
+		out += fmt.Sprintf("[%d %s] ", ev.Item.ID, rejected)
+	}
+	return out
+}

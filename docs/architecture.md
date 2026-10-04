@@ -17,6 +17,11 @@ for domain terms.
   It also owns the Personal-preference checks and the `Profile` they read.
   It depends on `internal/preferences` only to build a `PersonalProfile`
   from a validated record.
+- `internal/snapshot` owns shared Market Snapshots: one immutable,
+  Account-free scored view of the market per configured tier, and the
+  `Store` that publishes each scheduler tick's tiers as one generation and
+  answers whether a tier's snapshot is usable. It depends on
+  `internal/evaluate`, never on `internal/journal` or `internal/preferences`.
 - `internal/taxes` is the single implementation of GE tax data and arithmetic.
 - `internal/auth` owns identity typing, email normalization, Argon2id password
   hashing, the chosen-password policy every endpoint that stores a credential
@@ -764,6 +769,30 @@ through `flip explain`.
 
 The web scheduler scores on its cadence; recommendation requests resize and
 filter that scored set for the caller but do not independently fetch or score.
+Each tick fetches once (`cmd/flip`'s `fetchStage`: the mapping, the Prefilter's
+measurements under `evaluate.GlobalAdmissionProfile`, and every globally
+admitted item's history) and scores each configured tier once per item into a
+shared Market Snapshot (`snapshot.Score`, `evaluate.EvaluateGlobal`). The scorer
+is handed `snapshot.MarketConfig`, the tier's configuration with every
+Account-dependent value cleared, so no gold, Slots, blacklist, floor or holding
+can reach a snapshot. The legacy live shortlist is derived from each snapshot
+by applying the operator configuration's own Profile (`Snapshot.ForProfile`)
+and allocating, so it shares that one model pass; it and its journaling are
+otherwise unchanged.
+
+`Server.RunPipelineTick` publishes every tier's snapshot as one generation of
+`snapshot.Store`, numbered by the tick, before journaling. A generation is
+installed with one pointer swap and read with one load (`Store.View`), so a
+reader never sees tiers from two ticks, and a tick whose number is not newer
+than the published generation discards its result. Only the current
+generation is retained. Snapshots are deep-copied on construction and on every
+read (`evaluate.Evaluation.Clone` and its siblings), so every caller holds a
+request-owned copy it may filter, cap and allocate. `Store.Lookup` returns a
+tier's snapshot only when the tier is configured, a tick has completed, the
+latest tick neither failed nor omitted a tier, and its score time is no more
+than twice `LiveShortlistIntervalSeconds` old (exactly twice is still usable);
+otherwise it returns a `snapshot.UnavailableError` naming the reason. No route
+reads the snapshots yet.
 A scheduler tick allocates each tier's Recommendation id through the database and stamps
 the request time and the snapshot time as separate columns -- it never offsets
 an id per tier, and never presents an id as a time. Handler/API changes

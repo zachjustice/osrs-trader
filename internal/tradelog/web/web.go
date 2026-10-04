@@ -90,6 +90,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/mail"
+	"github.com/zachjustice/osrs-trader/internal/snapshot"
 	"github.com/zachjustice/osrs-trader/internal/taxes"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/flipcopilot"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
@@ -262,6 +263,12 @@ type Server struct {
 	// while mu is, and mu is never held across a Hooks call.
 	refreshMu sync.Mutex
 
+	// snapshots holds the shared Market Snapshots RunPipelineTick
+	// publishes, one generation per tick for every configured tier, beside
+	// (and independent of) the live shortlist cache above. It has its own
+	// synchronization; nothing reads it yet.
+	snapshots *snapshot.Store
+
 	mux *http.ServeMux
 }
 
@@ -316,6 +323,11 @@ func NewServer(cfg Config) *Server {
 		csrf:               newCSRFMiddleware(cfg.Security.CSRFKey),
 		limits:             newLimiters(cfg.Security.CookieHashKey),
 	}
+	var tiers []int
+	if cfg.Cfg != nil {
+		tiers = cfg.Cfg.TradeHorizonMinutes
+	}
+	s.snapshots = snapshot.NewStore(tiers, LiveShortlistIntervalSeconds*time.Second, snapshotClockMs)
 	s.sessions = newSessionManager(newSessionStore(s))
 	s.recommendationsUnavailable = wrapHandlerFunc(s.csrf, handleUnavailable(
 		"Recommendation creation is not implemented in this build."))

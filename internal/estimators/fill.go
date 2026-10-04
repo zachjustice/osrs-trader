@@ -793,3 +793,16 @@ func (c *SellFillCurve) Ladder() FillLadder {
 	}
 	return FillLadder{Captured: weightedLadder(vals, ws, FillLadderPoints)}
 }
+
+// Clone returns a copy of l that shares no memory with it, so a holder of
+// one may modify its ladder without the other observing it. A nil ladder
+// stays nil: an empty ladder means "no evidence", and a copy must not turn
+// that into something else.
+func (l FillLadder) Clone() FillLadder {
+	if l.Captured == nil {
+		return l
+	}
+	captured := make([]float64, len(l.Captured))
+	copy(captured, l.Captured)
+	return FillLadder{Captured: captured}
+}
