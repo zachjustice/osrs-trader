@@ -827,6 +827,11 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Whatever the journal's version, and even if its upgrade is about to fail, a
+	// copy a crash stranded long ago is not a backup and holds a full copy of the
+	// journal: clear it on every open, so it does not wait for an upgrade that may
+	// never succeed.
+	removeStalePartials(journalPath)
 	// A journal already at the current version needs none of what follows.
 	var outcome upgradeOutcome
 	if stored != spec.version {
@@ -836,10 +841,6 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 		}
 	}
 	upgradedFrom, backupPath := outcome.from, outcome.backup
-	// Whatever the journal's version, a copy a crash stranded long ago is not a
-	// backup and holds a full copy of the journal: clear it on every open, so it
-	// does not wait for another upgrade that may never come.
-	removeStalePartials(journalPath)
 
 	// The upgrade has committed: report it now, before anything below can
 	// fail. Only the opener that actually ran the steps reports one -- an opener
