@@ -319,9 +319,6 @@ func (s *Server) handleMergeObservations(w http.ResponseWriter, r *http.Request,
 			resp.RejectedEvents = append(resp.RejectedEvents, eventResult{EventID: p.eventID, Reason: outcome.Reason})
 		}
 	}
-	if len(parents) > 0 || len(resp.AcknowledgedEventIDs) > 0 {
-		s.refreshLiveBudget()
-	}
 	offers := make([]journal.OfferRecord, 0, len(parents))
 	for i, p := range parents {
 		if result.ParentReasons[i] == "" {

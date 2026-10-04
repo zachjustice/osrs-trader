@@ -283,9 +283,6 @@ func (s *Server) handleMergeParents(w http.ResponseWriter, r *http.Request, info
 
 	// Committed. Everything below is best-effort follow-up that can never
 	// turn a stored upload into a failed response.
-	if result.Accepted > 0 {
-		s.refreshLiveBudget()
-	}
 	records := make([]journal.OfferRecord, 0, len(parents))
 	for i, p := range parents {
 		if result.Reasons[i] == "" {

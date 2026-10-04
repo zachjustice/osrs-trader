@@ -7,9 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/snapshot"
 )
 
 // A trade-horizon tier is the deadline an item was priced against, and two
@@ -30,12 +32,12 @@ var tierItems = map[int]int64{30: 30_001, 60: 60_001, 240: 240_001, 480: 480_001
 // the tier it came from.
 type tierHooks struct{}
 
-func (tierHooks) RunPipelineTiers(ctx context.Context, remainingGold int64, remainingSlots int,
-	recentBuys map[int64]int64, tiers []int) (map[int]TierScored, error) {
-	out := make(map[int]TierScored, len(tiers))
+func (tierHooks) RunPipelineTiers(_ context.Context, tiers []int) (map[int]*snapshot.Snapshot, error) {
+	out := make(map[int]*snapshot.Snapshot, len(tiers))
 	for _, tier := range tiers {
 		ev := makeEval(tierItems[tier], "Tier item", 18_000, 145, 149, 100)
-		out[tier] = TierScored{Evaluated: []evaluate.Evaluation{ev}, Picks: []evaluate.Pick{{Eval: ev, Quote: *ev.Best}}}
+		measured := []evaluate.PrefilterMeasurement{{ID: ev.Item.ID, Name: ev.Item.Name, Limit: ev.Item.Limit, Hours: []evaluate.HourMeasurement{{Fixed: true, Vol: 10000, EdgeFlow: 100000, NetMargin: 1}}}}
+		out[tier] = snapshot.New(tier, int64(clock.Now()*1000), measured, []evaluate.Evaluation{ev})
 	}
 	return out, nil
 }
@@ -63,43 +65,16 @@ func tieredServer(t *testing.T) (*Server, *config.Config) {
 	return s, &cfg
 }
 
-// soleCachedItemID reads the one item id RunPipelineTick cached for tier,
-// directly off Server.liveShortlists -- the same white-box cache read
-// web_test.go's cachedShortlistItemIDs uses (see its doc comment for why:
-// GET /api/recommendations, this suite's original HTTP surface for the
-// question "which tier did this response come from", was removed by issue
-// #28 alongside every other route this build cannot yet authenticate a
-// caller for). The tier-resolution logic under test (parseHorizonQuery,
-// and RunPipelineTick fetching+caching one scored set per configured tier)
-// is otherwise unchanged, and GET /api/quote/{item_id}?horizon=... still
-// covers this same resolution end to end for a single item -- see
-// TestUnconfiguredHorizonIsRefusedNotSnapped and TestQuoteRequiresAnExplicitHorizon.
-func soleCachedItemID(t *testing.T, s *Server, tier int) int64 {
-	t.Helper()
-	s.mu.Lock()
-	items := s.liveShortlists[tier].Items
-	s.mu.Unlock()
-	if len(items) != 1 {
-		t.Fatalf("tier %d cached %d items, want exactly 1: %+v", tier, len(items), items)
-	}
-	return items[0].ItemID
-}
-
-// TestPipelineTickCachesPerTierScoredSet pins that RunPipelineTick caches a
-// DISTINCT scored set per configured trade-horizon tier -- the configured
-// default tier is not privileged over any other, and each tier's cache
-// holds only that tier's own item.
-func TestPipelineTickCachesPerTierScoredSet(t *testing.T) {
+func TestPipelineTickPublishesPerTierScoredSet(t *testing.T) {
 	s, cfg := tieredServer(t)
-
-	if got, want := soleCachedItemID(t, s, cfg.DefaultTradeHorizonMinutes), tierItems[cfg.DefaultTradeHorizonMinutes]; got != want {
-		t.Errorf("default tier (%d minutes) cached item %d, want %d",
-			cfg.DefaultTradeHorizonMinutes, got, want)
-	}
-
 	for _, tier := range cfg.TradeHorizonMinutes {
-		if got, want := soleCachedItemID(t, s, tier), tierItems[tier]; got != want {
-			t.Errorf("tier %d cached item %d, want %d -- each tier caches its own scored set", tier, got, want)
+		snap, err := s.snapshots.Lookup(tier)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev, ok := snap.Evaluation(tierItems[tier])
+		if !ok || ev.Item.ID != tierItems[tier] {
+			t.Errorf("tier %d missing its item", tier)
 		}
 	}
 }

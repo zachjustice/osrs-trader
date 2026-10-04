@@ -42,17 +42,16 @@
 // and the difference is the ownership boundary: journalForPrincipal scopes
 // to the AUTHENTICATED CALLER (every route in offers_api.go); journalHandle
 // scopes to the server's own Config.UserID and backs only the not-yet-ported
-// handlers and the CLI-driven pipeline tick -- a production server sets no
+// handlers and the local compatibility adapter -- a production server sets no
 // Config.UserID at all, so this fails closed there; and rawJournal is
 // unscoped to any Account, which is what the identity/session repositories
 // issue #29 (T2) added reach for auth.go's login/logout and session_api.go's
 // session listing/revocation -- Accounts and Sessions have no single owner
 // to bind, unlike a personal row. There is deliberately no production
 // startup import of the RuneLite plugin's local Offer History File or
-// background scheduler tick -- both require an authenticated owner to scope
-// to. The temporary localhost-only adapter in insecure_local.go is the
-// explicit exception: process configuration supplies one validated owner
-// while issues #6, #9, and #11 remain unfinished.
+// background scheduler tick. The scheduler scores ownerless Market Snapshots.
+// The temporary localhost-only adapter in insecure_local.go uses one owner
+// selected by process configuration while issues #6, #9, and #11 remain.
 //
 // This package also serves the shortlist quote the RuneLite plugin will
 // poll once a caller can be scoped (GET /api/quote/{item_id}) -- a
@@ -108,8 +107,8 @@ type Config struct {
 	// an isolated build fixture. Only the explicitly registered page and asset
 	// handlers below can read it.
 	WebDist string
-	// UserID is the Account the NOT-YET-PORTED personal handlers and the
-	// pipeline tick are scoped to -- everything that still reaches
+	// UserID is the Account the NOT-YET-PORTED personal handlers and local
+	// compatibility adapter are scoped to -- everything that still reaches
 	// journalHandle rather than journalForPrincipal. There is deliberately
 	// no first-account fallback and no per-request selector: journal.db is
 	// shared, and a caller choosing an owner is exactly the thing a shared
@@ -123,7 +122,7 @@ type Config struct {
 	// rather than serving somebody's data by guess. It stays a Config field
 	// -- rather than disappearing -- because this package's own
 	// handler-correctness tests need a concrete owner to scope fixtures to
-	// (see web_test.go/mustNewServer), and because the localhost scheduler tick genuinely has one. Issue #32 (T5) removes the last handler that
+	// (see web_test.go/mustNewServer), and because the localhost adapter has one. Issue #32 (T5) removes the last handler that
 	// reads it.
 	UserID auth.UserID
 	Cfg    *config.Config
@@ -158,23 +157,23 @@ type Config struct {
 	// import cmd/flip to call that helper itself (see the package doc
 	// comment on the import-cycle constraint Hooks exists to avoid), and the
 	// value can't change for the life of a `flip web` process anyway, so
-	// resolving it once at construction costs nothing. RunPipelineTick
-	// stamps every `recommendations` row it journals with this value. Left "" by
-	// callers that never journal from a tick (most tests, and any Server
+	// resolving it once at construction costs nothing. The local adapter
+	// stamps its lazy Recommendation with this value. Left "" by
+	// callers that never save one (most tests, and any Server
 	// built with nil Hooks); NewServer falls back to "(unknown)", matching
 	// gitSHA()'s own fallback for a missing/unreadable git repo.
 	GitSHA string
 
 	// Semantics is the journal.Suggestion column-meaning version
-	// RunPipelineTick stamps on every `recommendations` row it journals -- the SAME
+	// the local adapter stamps on every Recommendation it saves -- the SAME
 	// value cmd/flip's `scoringSemantics` constant defines for journaled
-	// scoring rows, threaded in here at construction so the scheduler stamps
+	// scoring rows, threaded in here at construction so the adapter stamps
 	// rows with the correct semantics stratum
 	// (see internal/grade's package doc comment on why grading must never
 	// blend two different semantics versions). Zero is not a valid "unset,
 	// use a sane default" state here -- there's no default this package
-	// could safely guess -- so a caller that wants the live scheduler to
-	// journal must set this explicitly.
+	// could safely guess -- so a caller that wants local Recommendations
+	// must set this explicitly.
 	Semantics int64
 }
 
@@ -236,37 +235,24 @@ type Server struct {
 	recommendationsUnavailable http.HandlerFunc
 	decisionsUnavailable       http.HandlerFunc
 	quoteUnavailable           http.HandlerFunc
-	// gitSHA/semantics are what RunPipelineTick stamps on every `recommendations` row
-	// it journals -- see Config.GitSHA/Config.Semantics for where they come
+	// gitSHA/semantics are what the local adapter stamps on each lazy run;
+	// see Config.GitSHA/Config.Semantics for where they come
 	// from and why they're resolved once at construction rather than per
 	// tick.
 	gitSHA    string
 	semantics int64
 
 	mu sync.Mutex
-	// liveShortlists/liveShortlistPicks are keyed by trade-horizon tier
-	// (minutes). One scheduler tick fetches once and scores every
-	// configured tier off that snapshot, publishing all of them under one
-	// acquisition of mu, so a request can never read one tier from this
-	// tick and another from the last. A tier absent from the map has simply
-	// not been ticked yet -- handlers serve the zero liveShortlistState for
-	// it, exactly as they served the pre-first-tick zero value before.
-	liveShortlists     map[int]liveShortlistState
-	liveShortlistPicks map[int][]pickWithEval
-	// tickGen counts full pipeline ticks, incremented under mu when
-	// RunPipelineTick STARTS. Both publishers capture it before their slow
-	// work and re-check it before writing, so neither can publish over a
-	// newer tick's state -- see refreshLiveBudget's doc comment.
+	// tickGen orders full market ticks; only the newest result is published.
 	tickGen uint64
-
-	// refreshMu serializes refreshLiveBudget's body. It is never held
-	// while mu is, and mu is never held across a Hooks call.
-	refreshMu sync.Mutex
+	// localRunMu serializes lazy Recommendation creation by the loopback adapter.
+	localRunMu  sync.Mutex
+	localRunGen uint64
+	localRuns   map[int]*int64
 
 	// snapshots holds the shared Market Snapshots RunPipelineTick
-	// publishes, one generation per tick for every configured tier, beside
-	// (and independent of) the live shortlist cache above. It has its own
-	// synchronization; nothing reads it yet.
+	// publishes, one generation per tick for every configured tier. The local
+	// adapter reads it through the Store's atomic View.
 	snapshots *snapshot.Store
 
 	mux *http.ServeMux
@@ -307,21 +293,20 @@ func NewServer(cfg Config) *Server {
 		gitSHA = "(unknown)"
 	}
 	s := &Server{
-		journalPath:        journalPath,
-		webDist:            webDist,
-		userID:             cfg.UserID,
-		cfg:                cfg.Cfg,
-		hooks:              cfg.Hooks,
-		logger:             logger,
-		taxRules:           matching.DefaultTaxRules,
-		gitSHA:             gitSHA,
-		semantics:          cfg.Semantics,
-		liveShortlists:     map[int]liveShortlistState{},
-		liveShortlistPicks: map[int][]pickWithEval{},
-		security:           cfg.Security,
-		mail:               cfg.Mail,
-		csrf:               newCSRFMiddleware(cfg.Security.CSRFKey),
-		limits:             newLimiters(cfg.Security.CookieHashKey),
+		journalPath: journalPath,
+		webDist:     webDist,
+		userID:      cfg.UserID,
+		cfg:         cfg.Cfg,
+		hooks:       cfg.Hooks,
+		logger:      logger,
+		taxRules:    matching.DefaultTaxRules,
+		gitSHA:      gitSHA,
+		semantics:   cfg.Semantics,
+		localRuns:   map[int]*int64{},
+		security:    cfg.Security,
+		mail:        cfg.Mail,
+		csrf:        newCSRFMiddleware(cfg.Security.CSRFKey),
+		limits:      newLimiters(cfg.Security.CookieHashKey),
 	}
 	var tiers []int
 	if cfg.Cfg != nil {
@@ -817,9 +802,6 @@ func (s *Server) handleLegacyPushOffers(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if accepted > 0 {
-		s.refreshLiveBudget()
-	}
 	s.backfillDecisionOfferUUIDs(j, records)
 	writeJSON(w, http.StatusOK, map[string]any{"accepted": accepted})
 }
@@ -926,9 +908,6 @@ func (s *Server) handleLegacyOfferObservations(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	if len(*payload.Offers) > 0 {
-		s.refreshLiveBudget()
-	}
 	s.backfillDecisionOfferUUIDs(j, *payload.Offers)
 	writeJSON(w, http.StatusOK, offerObservationBatchResponse{
 		BatchID:              payload.BatchID,

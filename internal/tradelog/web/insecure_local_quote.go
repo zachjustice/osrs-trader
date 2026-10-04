@@ -49,6 +49,17 @@ func (s *Server) handleLegacyQuote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	stored, err := j.Preferences().Get(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	profile, err := evaluate.PersonalProfile(stored.Preferences)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	*ev = evaluate.ApplyProfile(*ev, profile)
 	remainingGold, remainingSlots, summary, err := s.hooks.LiveRemaining(ctx, j)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -77,12 +88,7 @@ func (s *Server) handleLegacyQuote(w http.ResponseWriter, r *http.Request) {
 	} else {
 		fq := int64(b.Qty)
 		fullQty = &fq
-		tierCfg, err := s.cfg.TierConfig(tier)
-		if err != nil {
-			writeError(w, http.StatusUnprocessableEntity, s.horizonErrorMessage())
-			return
-		}
-		capped := evaluate.CapQuoteToBudget(*ev, *b, remainingGold, evaluate.ConfigProfile(tierCfg), &remainingBuyLimit)
+		capped := evaluate.CapQuoteToBudget(*ev, *b, remainingGold, profile, &remainingBuyLimit)
 		if capped == nil {
 			zero64, zeroF := int64(0), 0.0
 			qty, eProfit, score = &zero64, &zeroF, &zeroF

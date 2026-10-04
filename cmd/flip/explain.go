@@ -163,7 +163,11 @@ func newExplainCmd() *cobra.Command {
 			os.Exit(1)
 		}
 
-		ev, err := evaluateItem(context.Background(), cfg, args[0], wideGrid)
+		score := evaluate.Evaluate
+		if wideGrid {
+			score = evaluate.EvaluateWideGrid
+		}
+		ev, err := evaluateItem(context.Background(), cfg, args[0], score)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

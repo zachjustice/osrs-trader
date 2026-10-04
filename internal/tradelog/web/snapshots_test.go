@@ -25,19 +25,17 @@ type snapshotHooks struct {
 	skipped int // a tier this pipeline produces no Snapshot for; 0 for none
 }
 
-func (h *snapshotHooks) RunPipelineTiers(_ context.Context, _ int64, _ int, _ map[int64]int64, tiers []int) (map[int]TierScored, error) {
+func (h *snapshotHooks) RunPipelineTiers(_ context.Context, tiers []int) (map[int]*snapshot.Snapshot, error) {
 	if err := h.fail.Load(); err != nil {
 		return nil, *err
 	}
 	at := h.baseMs + h.calls.Add(1)
 	ev := makeEval(561, "Nature rune", 18000, 145, 149, 100)
-	out := make(map[int]TierScored, len(tiers))
+	out := make(map[int]*snapshot.Snapshot, len(tiers))
 	for _, tier := range tiers {
-		ts := TierScored{}
 		if tier != h.skipped {
-			ts.Snapshot = snapshot.New(tier, at, nil, []evaluate.Evaluation{ev})
+			out[tier] = snapshot.New(tier, at, nil, []evaluate.Evaluation{ev})
 		}
-		out[tier] = ts
 	}
 	return out, nil
 }
@@ -86,14 +84,6 @@ func TestTickPublishesMarketSnapshotForEveryTier(t *testing.T) {
 	if got := lookupReason(t, s, 15); got != snapshot.ReasonMissingTier {
 		t.Errorf("unconfigured tier: %s, want %s", got, snapshot.ReasonMissingTier)
 	}
-	// The live shortlist is published alongside, exactly as before.
-	s.mu.Lock()
-	published := len(s.liveShortlists)
-	s.mu.Unlock()
-	if published != len(cfg.TradeHorizonMinutes) {
-		t.Errorf("live shortlist tiers = %d, want %d", published, len(cfg.TradeHorizonMinutes))
-	}
-
 	boom := errors.New("wiki unreachable")
 	hooks.fail.Store(&boom)
 	if err := s.RunPipelineTick(context.Background()); !errors.Is(err, boom) {
@@ -102,13 +92,7 @@ func TestTickPublishesMarketSnapshotForEveryTier(t *testing.T) {
 	if got := lookupReason(t, s, 30); got != snapshot.ReasonSchedulerError {
 		t.Errorf("after a failed tick: %s, want %s", got, snapshot.ReasonSchedulerError)
 	}
-	// The shortlist keeps serving its last good cache, as it always has.
-	s.mu.Lock()
-	published = len(s.liveShortlists)
-	s.mu.Unlock()
-	if published != len(cfg.TradeHorizonMinutes) {
-		t.Errorf("a failed tick cleared the live shortlist")
-	}
+
 }
 
 func TestTickMissingAnySnapshotIsPartial(t *testing.T) {
