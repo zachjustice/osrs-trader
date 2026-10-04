@@ -47,6 +47,14 @@ class TradeView
 	final Long lastBuyPrice;
 	@Nullable
 	final Long lastSellPrice;
+	/**
+	 * The buy price the break-even row and the rail's gold tick are worked
+	 * out from: the last buy while the operator still holds part of what
+	 * they bought, and null once it is fully sold (or never bought). Only
+	 * break-even hides after a full sell; {@link #lastBuyPrice} stays.
+	 */
+	@Nullable
+	final Long breakEvenBasis;
 	@Nullable
 	final Integer fullQty;
 	final int remainingBuyLimit;
@@ -57,7 +65,7 @@ class TradeView
 	private TradeView(int itemId, String name, @Nullable Integer buy, @Nullable Integer sell, @Nullable Integer qty,
 		@Nullable Double netUnit, @Nullable Double eProfit, @Nullable Double score,
 		@Nullable Integer instaBuy, @Nullable Integer instaSell,
-		@Nullable Long lastBuyPrice, @Nullable Long lastSellPrice,
+		@Nullable Long lastBuyPrice, @Nullable Long lastSellPrice, boolean holding,
 		@Nullable Integer fullQty, int remainingBuyLimit, @Nullable String rejected)
 	{
 		this.itemId = itemId;
@@ -72,16 +80,22 @@ class TradeView
 		this.instaSell = instaSell;
 		this.lastBuyPrice = lastBuyPrice;
 		this.lastSellPrice = lastSellPrice;
+		this.breakEvenBasis = holding ? lastBuyPrice : null;
 		this.fullQty = fullQty;
 		this.remainingBuyLimit = remainingBuyLimit;
 		this.rejected = rejected;
 	}
 
-	static TradeView of(ShortlistItem item)
+	/**
+	 * @param holding whether the operator still holds an unsold part of what
+	 *                they bought of this item, from their own offers
+	 *                ({@link com.flipcopilot.offers.OfferTracker#holds}).
+	 */
+	static TradeView of(ShortlistItem item, boolean holding)
 	{
 		return new TradeView(item.getItemId(), item.getName(), item.getBuy(), item.getSell(), item.getQty(),
 			item.getNetUnit(), item.getEProfit(), item.getScore(),
-			item.getInstaBuy(), item.getInstaSell(), item.getLastBuyPrice(), item.getLastSellPrice(),
+			item.getInstaBuy(), item.getInstaSell(), item.getLastBuyPrice(), item.getLastSellPrice(), holding,
 			item.getFullQty(), item.getRemainingBuyLimit(), null);
 	}
 
@@ -91,13 +105,13 @@ class TradeView
 	 * priced plan at all -- callers do not need to check
 	 * {@link ItemQuote#hasQuote()} first; this carries the quote through
 	 * either way, with buy/sell/qty/netUnit/eProfit/score left null when
-	 * there is no plan.
+	 * there is no plan. `holding` is as for {@link #of(ShortlistItem, boolean)}.
 	 */
-	static TradeView of(ItemQuote quote)
+	static TradeView of(ItemQuote quote, boolean holding)
 	{
 		return new TradeView(quote.getItemId(), quote.getName(), quote.getBuy(), quote.getSell(), quote.getQty(),
 			quote.getNetUnit(), quote.getEProfit(), quote.getScore(),
-			quote.getInstaBuy(), quote.getInstaSell(), quote.getLastBuyPrice(), quote.getLastSellPrice(),
+			quote.getInstaBuy(), quote.getInstaSell(), quote.getLastBuyPrice(), quote.getLastSellPrice(), holding,
 			quote.getFullQty(), quote.getRemainingBuyLimit(), quote.getRejected());
 	}
 }

@@ -256,6 +256,125 @@ public class OfferTrackerTest
 		assertEquals(Long.valueOf(100), cache.get(554));
 	}
 
+	// The Sidebar shows break-even only while the operator still holds part
+	// of what they bought (issue #151). holds() answers that from the
+	// operator's own offers, never from market prices.
+
+	@Test
+	public void holds_nothingBeforeAnyBuyFills()
+	{
+		useSteppingClock();
+		assertFalse(tracker.holds(554));
+
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		assertFalse(tracker.holds(554));
+	}
+
+	@Test
+	public void holds_whileBoughtAndNotYetSold()
+	{
+		useSteppingClock();
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, 554, 5, 10, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+
+		assertTrue(tracker.holds(554));
+		assertFalse(tracker.holds(555));
+	}
+
+	@Test
+	public void holds_unitsFromAStillFillingBuy()
+	{
+		useSteppingClock();
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 3, 10), false);
+
+		assertTrue(tracker.holds(554));
+	}
+
+	@Test
+	public void holds_afterAPartialSell_butNotAfterTheRestSells()
+	{
+		useSteppingClock();
+		boughtTen(554);
+
+		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.SELLING, 554, 7, 0, 10), false);
+		assertTrue(tracker.holds(554));
+		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.SELLING, 554, 7, 4, 10), false);
+		assertTrue(tracker.holds(554));
+
+		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.SOLD, 554, 7, 10, 10), false);
+		assertFalse(tracker.holds(554));
+	}
+
+	@Test
+	public void holds_againWhenANewBuyFollowsACompletedFlip()
+	{
+		useSteppingClock();
+		boughtTen(554);
+		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.SOLD, 554, 7, 10, 10), false);
+		tracker.handleOfferChange(1, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		assertFalse(tracker.holds(554));
+
+		tracker.handleOfferChange(2, offer(GrandExchangeOfferState.BOUGHT, 554, 6, 5, 5), false);
+		assertTrue(tracker.holds(554));
+	}
+
+	// A sale of units the operator never bought through the GE (loot) is
+	// not part of a flip. It must not cancel out a later buy.
+	@Test
+	public void holds_aBuyThatFollowsASaleOfLoot()
+	{
+		useSteppingClock();
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.SOLD, 554, 7, 50, 50), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+		assertFalse(tracker.holds(554));
+
+		boughtTen(554);
+		assertTrue(tracker.holds(554));
+	}
+
+	@Test
+	public void holds_nothingFromACancelledBuyThatNeverFilled()
+	{
+		useSteppingClock();
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, 554, 5, 0, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.CANCELLED_BUY, 554, 5, 0, 10), false);
+
+		assertFalse(tracker.holds(554));
+	}
+
+	@Test
+	public void holds_survivesARestartFromTheSavedHistory()
+	{
+		useSteppingClock();
+		boughtTen(554);
+		tracker.unregister(new EventBus());
+
+		OfferTracker restarted = new OfferTracker(null, null, new OfferHistoryFile(), new OfferHistoryWal(), null, null, null);
+		restarted.livePath = tracker.livePath;
+		restarted.walPath = tracker.walPath;
+		restarted.writeExecutor = Runnable::run;
+		restarted.loadModel();
+
+		assertTrue(restarted.holds(554));
+	}
+
+	/** A strictly increasing clock, so every completion has its own time. */
+	private void useSteppingClock()
+	{
+		long[] now = {1_000L};
+		tracker.clock = () -> now[0]++;
+	}
+
+	/** Buys ten of `itemId` in slot 0 and collects them. */
+	private void boughtTen(int itemId)
+	{
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BUYING, itemId, 5, 0, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.BOUGHT, itemId, 5, 10, 10), false);
+		tracker.handleOfferChange(0, offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0), false);
+	}
+
 	@Test
 	public void repeatedTerminalEvent_isNotPersistedASecondTime()
 	{

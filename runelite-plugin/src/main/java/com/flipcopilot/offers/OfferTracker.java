@@ -148,6 +148,11 @@ public class OfferTracker
 	private final Object observationDispatchLock = new Object();
 	private final List<TrackedOffer.DeferredObservation> deferredAfterEmpty = new ArrayList<>();
 	private volatile boolean sequencePersistenceRequired;
+	// Item ids the operator still holds part of a buy of (see Holdings).
+	// Recomputed on the client thread after every offer change and history
+	// load, and published as an immutable set because the Sidebar reads it
+	// on the EDT through holds().
+	private volatile Set<Integer> heldItemIds = Set.of();
 	private int appendsSinceCompaction;
 	private long lastObservationBoundaryMs = Long.MIN_VALUE;
 
@@ -175,6 +180,29 @@ public class OfferTracker
 		{
 			pusher.setOnBatchPushed(listener);
 		}
+	}
+
+	/**
+	 * Whether the operator still holds an unsold part of what they bought of
+	 * `itemId`, from their own offers. Safe to call from any thread.
+	 */
+	public boolean holds(int itemId)
+	{
+		return heldItemIds.contains(itemId);
+	}
+
+	/**
+	 * Recomputes {@link #heldItemIds} from the whole history. It walks every
+	 * recorded offer, which is cheap next to the GE events that trigger it.
+	 */
+	private void refreshHoldings()
+	{
+		Map<String, Integer> liveFilled = new HashMap<>();
+		for (TrackedOffer t : tracked.values())
+		{
+			liveFilled.put(t.uuid, t.lastQtyFilled);
+		}
+		heldItemIds = Holdings.heldItemIds(model, liveFilled);
 	}
 
 	public void register(EventBus eventBus)
@@ -208,6 +236,7 @@ public class OfferTracker
 			// straddling an un-compacted WAL.
 			compactAsync();
 		}
+		refreshHoldings();
 	}
 
 	void loadObservationState()
@@ -425,6 +454,12 @@ public class OfferTracker
 
 	private void handleOfferChangeAt(int slot, GrandExchangeOffer offer, boolean adopted, long observedAtMs)
 	{
+		applyOfferChange(slot, offer, adopted, observedAtMs);
+		refreshHoldings();
+	}
+
+	private void applyOfferChange(int slot, GrandExchangeOffer offer, boolean adopted, long observedAtMs)
+	{
 		GrandExchangeOfferState state = offer.getState();
 		if (state == GrandExchangeOfferState.EMPTY)
 		{
@@ -610,6 +645,7 @@ public class OfferTracker
 				t.update(offer, offer.getState());
 			}
 		}
+		refreshHoldings();
 	}
 
 	private static long floorBoundary(long nowMs)
@@ -663,7 +699,7 @@ public class OfferTracker
 	// The persisted `state` string is GrandExchangeOfferState.name(); an
 	// unknown or absent value counts as non-terminal, so a record this code
 	// cannot interpret is never treated as a finished offer.
-	private static boolean isTerminalState(String state)
+	static boolean isTerminalState(String state)
 	{
 		if (state == null)
 		{

@@ -533,7 +533,7 @@ public class FlipCopilotPlugin extends Plugin
 		TradeHorizonTier savedTier = config.tradeHorizonTier();
 		tradeHorizonTier = savedTier != null ? savedTier : TradeHorizonTier.M30;
 		panel = new FlipCopilotPanel(this::skip, this::refresh, this::selectStatsWindow,
-			this::selectTradeHorizonTier, this::onPanelOpened, itemManager, taxConfigCache);
+			this::selectTradeHorizonTier, this::onPanelOpened, itemManager, taxConfigCache, offerTracker::holds);
 		panel.setHotkeys(hotkeyLabel(config.skipHotkey()), hotkeyLabel(config.fillHotkey()));
 		panel.setStatsRange(statsWindow);
 		panel.setTier(tradeHorizonTier);

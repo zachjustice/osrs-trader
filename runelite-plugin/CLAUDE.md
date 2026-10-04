@@ -76,7 +76,15 @@ buy, such as loot, is not a flip. The card does not count it.
 **Spread Rail.** See `CONTEXT.md` for what it shows (`ui/SpreadRail.java`).
 Grey ticks mark the wiki's insta-buy and insta-sell prices; a gold tick
 marks the break-even price. The rail paints a legend below itself that
-names each tick it drew, and only the ticks it drew.
+names each tick it drew, and only the ticks it drew. The rail's axis spans
+only the marks it draws (`SpreadRail.range`).
+
+The trade card shows break-even -- the gold tick and the "Break-even" row
+-- only while the operator still holds an unsold part of what they bought
+(`OfferTracker.holds`, worked out in `offers/Holdings.java` from the
+operator's own offer history, never from market prices). After a full
+sell both hide, so an old, far-off break-even cannot squash the rail; the
+"Last buy" row stays. The in-game highlighters below are unaffected.
 
 **Help text.** Every label, value, and section header in the Sidebar carries
 a tooltip. Write each tooltip in ASD-STE100 Simplified Technical English:

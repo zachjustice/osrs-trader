@@ -62,8 +62,10 @@ class SpreadRail extends JComponent
 
 	/**
 	 * @param breakEven the operator's break-even sell price against their own
-	 *                  last buy, or null when they have never bought the item
-	 *                  (or the tax config has not loaded yet).
+	 *                  last buy, or null when there is none to show: they
+	 *                  hold none of the item, they have never bought it, or
+	 *                  the tax config has not loaded yet. A null break-even
+	 *                  draws no gold tick and does not widen the axis.
 	 */
 	void setSpread(int buy, int sell, @Nullable Integer instaBuy, @Nullable Integer instaSell, @Nullable Long breakEven)
 	{
@@ -74,6 +76,33 @@ class SpreadRail extends JComponent
 		this.instaSell = instaSell;
 		this.breakEven = breakEven;
 
+		Range range = range(buy, sell, instaBuy, instaSell, breakEven);
+		this.lo = range.lo;
+		this.hi = range.hi;
+		setToolTipText(PanelTheme.tooltip(help()));
+		repaint();
+	}
+
+	/** The price axis the rail draws: every known price, padded on both sides. */
+	static final class Range
+	{
+		final double lo;
+		final double hi;
+
+		private Range(double lo, double hi)
+		{
+			this.lo = lo;
+			this.hi = hi;
+		}
+	}
+
+	/**
+	 * The axis spans the buy, the sell, and each non-null mark. A mark the
+	 * rail does not draw must not widen it: a far-off break-even would
+	 * squash the bar into a sliver.
+	 */
+	static Range range(int buy, int sell, @Nullable Integer instaBuy, @Nullable Integer instaSell, @Nullable Long breakEven)
+	{
 		double min = Math.min(buy, sell);
 		double max = Math.max(buy, sell);
 		for (Number known : new Number[]{instaBuy, instaSell, breakEven})
@@ -87,10 +116,7 @@ class SpreadRail extends JComponent
 		// A flat domain (every known price identical) would divide by zero;
 		// give it a nominal width so the bar still renders as a point.
 		double pad = Math.max((max - min) * 0.12d, 1d);
-		this.lo = min - pad;
-		this.hi = max + pad;
-		setToolTipText(PanelTheme.tooltip(help()));
-		repaint();
+		return new Range(min - pad, max + pad);
 	}
 
 	void clear()
