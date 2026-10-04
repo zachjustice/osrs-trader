@@ -158,7 +158,7 @@ func userVersionAt(path string) (int, error) {
 // came before anything was copied costs nothing to repeat and stays as it is.
 func (o upgradeOutcome) wrap(journalPath string, err error) error {
 	var newer *SchemaVersionError
-	if !o.copied || errors.As(err, &newer) {
+	if err == nil || !o.copied || errors.As(err, &newer) {
 		// A journal another binary upgraded past this one is that binary's doing,
 		// not a failed upgrade of ours, whatever was copied first.
 		return err

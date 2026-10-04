@@ -1419,3 +1419,11 @@ func TestFinishBackupNeverOverwritesAnExistingBackup(t *testing.T) {
 		t.Error("the .partial was left behind after finishing")
 	}
 }
+
+// wrap never invents a failure: after a discarded copy, a later success stays one.
+func TestWrapOfNoErrorIsNoError(t *testing.T) {
+	o := upgradeOutcome{copied: true}
+	if err := o.wrap("journal.db", nil); err != nil {
+		t.Fatalf("wrap(nil) = %v, want nil", err)
+	}
+}
