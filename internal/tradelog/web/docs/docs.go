@@ -636,12 +636,6 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/web.errorBody"
                         }
-                    },
-                    "503": {
-                        "description": "journal still opening or upgrading; see Retry-After",
-                        "schema": {
-                            "$ref": "#/definitions/web.errorBody"
-                        }
                     }
                 }
             }
