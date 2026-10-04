@@ -120,6 +120,7 @@ public class FlipCopilotPlugin extends Plugin
 	private static final String SELL_OFFER_LABEL = "Sell offer";
 	private static final int VARP_CURRENT_GE_ITEM = 1151;
 	private static final int NO_ITEM = -1;
+	private static final int GE_SLOT_COUNT = 8;
 
 	// The "Coins" item id, stable across the game's whole item namespace.
 	// ItemContainer.count(int) sums every stack of this id in the inventory,
@@ -357,6 +358,16 @@ public class FlipCopilotPlugin extends Plugin
 	// volatile so fetchRecommendations (EDT) can read it safely, same
 	// cross-thread discipline as viewingItemId.
 	private volatile Set<Integer> standingBuyItemIds = Collections.emptySet();
+
+	// How many of the 8 GE slots the game client itself shows empty, sent as
+	// the `slots` query parameter so the server's allocation and the "All
+	// slots filled" state follow what the game shows, not the journal's
+	// guess. null until the client's offers are initialized (not LOGGED_IN,
+	// or an incomplete array): then no parameter is sent and the server
+	// falls back to the journal.
+	// Written on the client thread beside standingBuyItemIds, read on the
+	// EDT by fetchRecommendations.
+	private volatile Integer clientFreeSlots;
 
 	// The operator's live inventory coin count, read from the same place
 	// onItemContainerChanged already reads it (see below), sent on EVERY
@@ -768,10 +779,11 @@ public class FlipCopilotPlugin extends Plugin
 		long gold = currentGoldCount;
 		Set<Integer> skip = session.skipIds();
 		Set<Integer> holding = standingBuyItemIds;
+		Integer freeSlots = clientFreeSlots;
 		// Captured here, checked in applyRecommendations: a response is only
 		// applied to the session that asked for it.
 		final long requested = session.generation();
-		apiClient.fetchRecommendations(gold, tradeHorizonTier.minutes(), skip, holding,
+		apiClient.fetchRecommendations(gold, tradeHorizonTier.minutes(), skip, holding, freeSlots,
 			new FlipApiClient.RecommendationsCallback()
 		{
 			@Override
@@ -1034,7 +1046,7 @@ public class FlipCopilotPlugin extends Plugin
 		// the old code this set changing no longer needs to trigger a
 		// re-render or a re-query on its own: onGrandExchangeOfferChanged
 		// already re-queries for every state transition that can change it.
-		standingBuyItemIds = collectStandingBuyItemIds();
+		refreshClientGeState();
 
 		// Unconditional, not gated on either screen-open check below:
 		// guarantees a stale suggestion from a previous prompt/candidate
@@ -1146,6 +1158,59 @@ public class FlipCopilotPlugin extends Plugin
 			// show a price for it (see viewingItemQuote's field comment).
 			fetchViewingItemQuote(itemId);
 		}
+	}
+
+	/**
+	 * Refreshes everything fetchRecommendations reads from the game client's
+	 * Grand Exchange offers. Client-thread-only (reads Client).
+	 */
+	private void refreshClientGeState()
+	{
+		standingBuyItemIds = collectStandingBuyItemIds();
+		clientFreeSlots = clientFreeSlotsFor(client.getGameState(), client.getGrandExchangeOffers());
+	}
+
+	private void resetClientGeState()
+	{
+		standingBuyItemIds = Collections.emptySet();
+		clientFreeSlots = null;
+	}
+
+	/**
+	 * {@link #countFreeSlots} only while LOGGED_IN: during login the offers
+	 * array may already hold EMPTY placeholders for slots the server has not
+	 * reported yet, which would read as free slots that are not.
+	 */
+	static Integer clientFreeSlotsFor(GameState gameState, GrandExchangeOffer[] offers)
+	{
+		return gameState == GameState.LOGGED_IN ? countFreeSlots(offers) : null;
+	}
+
+	/**
+	 * Empty GE slots as the game client shows them, or null when the offers
+	 * are not initialized yet (no array, not exactly 8 entries, or a missing
+	 * entry) so no guess is sent. A slot holding any non-EMPTY offer --
+	 * including a finished or cancelled one not yet collected -- is occupied.
+	 */
+	static Integer countFreeSlots(GrandExchangeOffer[] offers)
+	{
+		if (offers == null || offers.length != GE_SLOT_COUNT)
+		{
+			return null;
+		}
+		int free = 0;
+		for (GrandExchangeOffer offer : offers)
+		{
+			if (offer == null)
+			{
+				return null;
+			}
+			if (offer.getState() == GrandExchangeOfferState.EMPTY)
+			{
+				free++;
+			}
+		}
+		return free;
 	}
 
 	/** All item ids with a state == BUYING offer in any GE slot right now. Client-thread-only (reads Client) -- called from onGameTick and, for a same-tick-fresh read, from onGrandExchangeOfferChanged. */
@@ -1346,7 +1411,7 @@ public class FlipCopilotPlugin extends Plugin
 		// and applyResponse() re-pins it (nothing is pinned right after
 		// clearPin() below) -- the sidebar then looks like it never
 		// advanced past a genuinely accepted suggestion.
-		standingBuyItemIds = collectStandingBuyItemIds();
+		refreshClientGeState();
 		SwingUtilities.invokeLater(() -> {
 			boolean buyOffer = state == GrandExchangeOfferState.BUYING
 				|| state == GrandExchangeOfferState.BOUGHT;
@@ -1519,7 +1584,7 @@ public class FlipCopilotPlugin extends Plugin
 		viewingItemId = NO_ITEM;
 		viewingItemQuote = null;
 		viewingItemQuoteFailed = false;
-		standingBuyItemIds = Collections.emptySet();
+		resetClientGeState();
 		currentGoldCount = 0;
 		statsLedger = StatsLedger.empty();
 		lastGameState = null;

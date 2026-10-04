@@ -13,6 +13,7 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -94,6 +95,44 @@ public class FlipApiClientTest
 			httpClient.dispatcher().executorService().shutdownNow();
 			httpClient.connectionPool().evictAll();
 		}
+	}
+
+	private String recommendationsQuery(Integer freeSlots) throws Exception
+	{
+		responseBody.set("{\"items\":[],\"remaining_slots\":0}");
+		CountDownLatch done = new CountDownLatch(1);
+		apiClient.fetchRecommendations(1000, 60, Collections.emptySet(), Collections.emptySet(),
+			freeSlots, new FlipApiClient.RecommendationsCallback()
+			{
+				@Override
+				public void onSuccess(LiveShortlist recommendations)
+				{
+					done.countDown();
+				}
+
+				@Override
+				public void onFailure(IOException e)
+				{
+					done.countDown();
+				}
+			});
+		assertTrue("timed out waiting for HTTP callback", done.await(5, TimeUnit.SECONDS));
+		return requestUri.get();
+	}
+
+	@Test
+	public void recommendationsRequestCarriesTheClientsFreeSlotCount() throws Exception
+	{
+		for (int free : new int[] {0, 3, 8})
+		{
+			assertTrue(recommendationsQuery(free).contains("&slots=" + free));
+		}
+	}
+
+	@Test
+	public void recommendationsRequestOmitsSlotsWhenUnknown() throws Exception
+	{
+		assertFalse(recommendationsQuery(null).contains("slots="));
 	}
 
 	@Test
