@@ -88,7 +88,7 @@ type ObservationMergeResult struct {
 }
 
 // observationStageHook, when non-nil, runs after each write stage of
-// MergeObservationBatch ("parent", "pairing", "observation", "progress") and aborts
+// MergeObservationBatch ("parent", "pairing", "observation", "progress", "decision_link") and aborts
 // the transaction with its error. It is the failure-injection seam for
 // proving a failed batch leaves no partial state; production never sets it.
 // It does not run inside batchEstablishingEvidence's dry run, so each stage
@@ -123,7 +123,10 @@ func (s *Offers) MergeObservationBatch(ctx context.Context, writer ParentWriter,
 			evidence = map[string]establishingEvidence{}
 		}
 		result, err = s.applyBatch(ctx, conn, writer, parents, observations, evidence, nowMs)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.linkAcceptedDecisions(ctx, conn, parents, result.ParentReasons)
 	})
 	if err != nil {
 		return ObservationMergeResult{}, err
