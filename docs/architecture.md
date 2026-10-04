@@ -838,9 +838,16 @@ a verified Browser plus CSRF, or a Plugin holding `recommendations:read`,
 sends a strictly decoded body (`gold`, `slots`, optional `skip`, `holding`,
 `horizon_minutes`; 422 before anything personal is read), and the handler
 reads the Account's Personal preferences once, looks up the tier's snapshot
-(503 when unavailable), applies `Snapshot.Recommend` (the named personal
-checks, the merged exclusions with no fallback, and `evaluate.AllocateLive`
-against the request's own gold and Slots), and saves the Recommendation
+(503 when unavailable), and reads only that Account's counted Offers and
+Slot occupancy through `journalForPrincipal`. Departed historical Offers
+retain their fills and last prices, but neither count as open nor reserve a
+Slot. Filled buys less filled sells define acquired holdings; those ids join
+request `holding`, `skip`, and current open Offer ids as new-buy exclusions.
+Recent buys in the trailing four hours cap each item's remaining buy limit
+before ranking. The request's Slots are already net free: a claim exceeding
+eight less the number of occupied physical Slots is capped, and a plausible
+claim is used as sent. `Snapshot.Recommend` applies those constraints with
+the named Personal checks and joint live allocation, then saves the Recommendation
 (`source = recommendation`, `created_at_ms` the request time,
 `score_generated_at_ms` the snapshot's, `preferences_version`, the applied
 configuration, Git revision and `journal.SemanticsServedRecommendation`),

@@ -2724,10 +2724,15 @@ paths:
         is the snapshot''s own score time, requested_at_ms the server''s request time.
         The Recommendation, exactly the returned Suggestions and this response are
         saved in one transaction before the 200 is sent; any failure is a 500 that
-        saves nothing. remaining_gold and remaining_slots echo the validated gold
-        and slots, before allocation. open_offers, last_buy_price and last_sell_price
-        are neutral (0 and null), and remaining_buy_limit is the full buy limit, until
-        the Account''s Portfolio is applied. No market fetch or model fit happens.
+        saves nothing. remaining_gold echoes validated spendable gold. remaining_slots
+        is the requested net-free Slots capped to eight minus the number of occupied
+        physical Slots; a plausible claim is used as sent. Current non-departed open
+        Offers and acquired inventory from counted Offers are excluded alongside skip
+        and request holding ids; departed historical Offers still contribute fills
+        and prices. The Account''s trailing four-hour buys reduce remaining_buy_limit
+        and cap each quantity before ranking, with profit and score recomputed. open_offers
+        counts current non-departed Offers, and last_buy_price and last_sell_price
+        come from this Account''s Offer history. No market fetch or model fit happens.
         Every request carries one Idempotency-Key UUID, scoped by Account. The request
         is identified by a hash of its normalized inputs -- gold, slots, skip and
         holding as sets, the resolved horizon_minutes -- and the Personal preferences
