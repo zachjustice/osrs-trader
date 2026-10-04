@@ -96,6 +96,44 @@ public class FlipApiClientTest
 		}
 	}
 
+	private String recommendationsQuery(Integer freeSlots) throws Exception
+	{
+		responseBody.set("{\"items\":[],\"remaining_slots\":0}");
+		CountDownLatch done = new CountDownLatch(1);
+		apiClient.fetchRecommendations(1000, 60, java.util.Collections.emptySet(), java.util.Collections.emptySet(),
+			freeSlots, new FlipApiClient.RecommendationsCallback()
+			{
+				@Override
+				public void onSuccess(LiveShortlist recommendations)
+				{
+					done.countDown();
+				}
+
+				@Override
+				public void onFailure(IOException e)
+				{
+					done.countDown();
+				}
+			});
+		assertTrue("timed out waiting for HTTP callback", done.await(5, TimeUnit.SECONDS));
+		return requestUri.get();
+	}
+
+	@Test
+	public void recommendationsRequestCarriesTheClientsFreeSlotCount() throws Exception
+	{
+		for (int free : new int[] {0, 3, 8})
+		{
+			assertTrue(recommendationsQuery(free).contains("&slots=" + free));
+		}
+	}
+
+	@Test
+	public void recommendationsRequestOmitsSlotsWhenUnknown() throws Exception
+	{
+		assertFalse(recommendationsQuery(null).contains("slots"));
+	}
+
 	@Test
 	public void validAcknowledgementUsesTheObservationEndpointAndPreservesResponse() throws Exception
 	{
