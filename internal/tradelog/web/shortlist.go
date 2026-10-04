@@ -253,7 +253,11 @@ func (s *Server) refreshLiveBudget() {
 	// refreshMu forever.
 	ctx, cancel := context.WithTimeout(context.Background(), budgetRefreshTimeout)
 	defer cancel()
-	j, err := s.journalHandle(ctx)
+	// Waiting on a journal that is still opening is not worth holding refreshMu
+	// for: the next write or tick refreshes again, so give up quickly.
+	openCtx, cancelOpen := context.WithTimeout(ctx, budgetRefreshOpenWait)
+	j, err := s.journalHandle(openCtx)
+	cancelOpen()
 	if err != nil {
 		s.logger.Printf("flip web: open journal during budget refresh: %v", err)
 		return
@@ -665,6 +669,10 @@ const LiveShortlistIntervalSeconds = 300
 // bound, one wedged call would block every later offer push's refresh
 // behind it indefinitely.
 const budgetRefreshTimeout = 30 * time.Second
+
+// budgetRefreshOpenWait is how long a budget refresh waits for a journal that is
+// still being opened or upgraded before giving up until its next trigger.
+const budgetRefreshOpenWait = time.Second
 
 // StartScheduler launches the background evaluated-set refresh loop, if
 // Hooks is non-nil (a no-op otherwise). Returns a stop function the caller

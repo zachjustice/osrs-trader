@@ -807,7 +807,9 @@ info:
     a verified active administrator Browser session. Derived-history routes remain
     denied until issue #32 ports them to the caller''s Principal (see internal/tradelog/web/policy.go).
     While the journal is still being opened or upgraded, any journal-backed route
-    may answer 503 with a Retry-After header (seconds) instead of its usual result.'
+    may answer 503 with a Retry-After header (seconds) instead of its usual result
+    (the email redemption, POST /api/auth/email/verify, is the one exception: it answers
+    500).'
   title: flip trade-log API
   version: "1.0"
 paths:
