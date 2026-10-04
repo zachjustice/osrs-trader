@@ -51,7 +51,10 @@ func (b *openBackoff) record(err error, now time.Time) {
 		// Another process holds the upgrade lock: nothing was read or copied, so
 		// retrying costs nothing and the wait is as long as that process takes.
 		// Remember it for the base cooldown only, outside the streak.
-		b.err, b.until = err, now.Add(openBaseCooldown)
+		// A cooldown already running for a costlier failure is never shortened.
+		if until := now.Add(openBaseCooldown); !until.Before(b.until) || b.err == nil {
+			b.err, b.until = err, until
+		}
 		return
 	}
 	if now.Sub(b.lastAt) > streakDecay {

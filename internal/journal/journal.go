@@ -975,9 +975,9 @@ func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, e
 			if attempt < 3 {
 				continue
 			}
-			// Still racing after several looks: a transient condition, not a
-			// failed upgrade, so say so plainly instead of as an UpgradeError.
-			return outcome, fmt.Errorf("journal: %s kept changing while it was being backed up; try again", journalPath)
+			// Still racing after several looks. Each look read the whole journal,
+			// so this is wrapped (and backed off) like any failure after a copy.
+			return outcome, outcome.wrap(journalPath, fmt.Errorf("journal: %s kept changing while it was being backed up; try again", journalPath))
 		}
 		if err != nil {
 			return outcome, outcome.wrap(journalPath, err)
