@@ -591,8 +591,12 @@ members, the fixed `prefilter` gate (the global profile's zero-floor volume and
 edge-flow gates, so an item outside the Prefilter says so), then the
 Account's own `min_net_margin` -- and re-runs `min_profit`; the Portfolio
 overlay is the one Recommendations use (`recommendationPortfolio`,
-`compatibleFreeSlots`, `evaluate.CapQuoteToBudget`). A held or open item is
-still quoted: a Quote prices an order, it does not decide whether to place one.
+`compatibleFreeSlots`, `evaluate.CapQuoteToBudget`). Acquired holdings and
+current non-departed open Offers give the item zero live capacity, as they do
+in Recommendations. A departed Offer no longer blocks capacity, though its
+fills still count toward holdings and the trailing buy limit. The market's
+priced plan and `full_qty` remain visible when live capacity is zero;
+`qty`, `e_profit` and `score` are zero and `live_capped` is true.
 Issue #163's `POST /api/decisions` (`decisions.go`) is the first
 `decisions:write` route, under `PolicyBrowserOrPluginScope` with CSRF on the
 Browser branch only. All of its logic that touches personal rows is one

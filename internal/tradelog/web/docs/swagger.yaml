@@ -2716,16 +2716,18 @@ paths:
         buy limit less this Account''s trailing four-hour buys, remaining_slots is
         the requested Slots capped to eight minus the occupied physical Slots, open_offers
         counts its current non-departed Offers, and last_buy_price and last_sell_price
-        come from its own Offer history. Null buy, sell, qty, net_unit, e_profit,
-        score and full_qty mean the market proposed no plan; qty, e_profit and score
-        of zero beside a non-null full_qty mean a plan with no capacity for this Account
-        (no Slot, gold or remaining buy limit), and live_capped is true whenever qty
-        differs from full_qty. insta_buy and insta_sell are the market''s latest instant
-        prices, null when unknown; score_generated_at_ms is when the market data was
-        scored (the Snapshot''s, or the on-demand evaluation''s own). An unknown item
-        is 404; a missing, stale, partial or failed Snapshot for the Horizon, or an
-        evaluation that cannot be made right now, is 503; any other failure is a generic
-        500. Every response is Cache-Control: no-store.'
+        come from its own Offer history. A held item or an item in a current non-departed
+        open Offer has zero order capacity, while a departed Offer no longer blocks
+        capacity. Null buy, sell, qty, net_unit, e_profit, score and full_qty mean
+        the market proposed no plan; qty, e_profit and score of zero beside a non-null
+        full_qty mean a plan with no capacity for this Account (no Slot, gold, remaining
+        buy limit, or an excluded held/open item), and live_capped is true whenever
+        qty differs from full_qty. insta_buy and insta_sell are the market''s latest
+        instant prices, null when unknown; score_generated_at_ms is when the market
+        data was scored (the Snapshot''s, or the on-demand evaluation''s own). An
+        unknown item is 404; a missing, stale, partial or failed Snapshot for the
+        Horizon, or an evaluation that cannot be made right now, is 503; any other
+        failure is a generic 500. Every response is Cache-Control: no-store.'
       parameters:
       - description: Item id (positive integer)
         in: path

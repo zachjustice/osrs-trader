@@ -390,6 +390,52 @@ func TestWebQuoteServesOnlyTheCallersPortfolio(t *testing.T) {
 	}
 }
 
+func TestWebQuoteCapsHeldAndOpenItemsPerAccount(t *testing.T) {
+	w := seedRecommendationsWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	proc := startRecommendationsWeb(t, w, fw.BaseURL())
+	a := loginFollowing(t, proc, recEmailA)
+	b := loggedInClient(t, proc, recEmailB)
+	waitForQuoteSnapshot(t, a, proc.BaseURL)
+
+	old := recScoreMs - 5*60*60*1000
+	recent := recScoreMs - 60*1000
+	w.SeedOffers(t, []harness.GEOffer{
+		{Owner: recUserA, UUID: "a-held-earth", ItemID: recEarth, ItemName: "Earth rune", IsBuy: true,
+			Price: 13, QtyFilled: 10, QtyTotal: 10, State: "BOUGHT", Slot: intPtr(1),
+			PostedAtMs: &old, CompletedAtMs: &old, ImportedAtMs: old},
+		{Owner: recUserB, UUID: "b-open-arrow", ItemID: recArrow, ItemName: "Rune arrow", IsBuy: true,
+			Price: 100, QtyTotal: 10, State: "BUYING", Slot: intPtr(3), PostedAtMs: &recent, ImportedAtMs: recent},
+		{Owner: recUserB, UUID: "b-departed-earth", ItemID: recEarth, ItemName: "Earth rune", IsBuy: true,
+			Price: 13, QtyTotal: 10, State: "BUYING", Slot: intPtr(4), PostedAtMs: &old, ImportedAtMs: old},
+	})
+	db := harness.OpenJournalDB(t, w.JournalPath())
+	if _, err := db.Exec(`UPDATE ge_offers SET departed=1 WHERE uuid IN ('a-held-earth','b-departed-earth')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	assertCapped := func(label string, q e2eQuote) {
+		t.Helper()
+		if q.Buy == nil || q.Sell == nil || q.NetUnit == nil || q.FullQty == nil || *q.FullQty <= 0 ||
+			q.Qty == nil || *q.Qty != 0 || q.EProfit == nil || *q.EProfit != 0 ||
+			q.Score == nil || *q.Score != 0 || !q.LiveCapped {
+			t.Errorf("%s = %+v, want priced plan and full_qty with zero live capacity", label, q)
+		}
+	}
+	assertAvailable := func(label string, q e2eQuote) {
+		t.Helper()
+		if q.Qty == nil || *q.Qty <= 0 || q.FullQty == nil || *q.FullQty <= 0 {
+			t.Errorf("%s = %+v, want positive capacity", label, q)
+		}
+	}
+
+	assertCapped("A holds Earth", mustQuote(t, a, proc.BaseURL, recEarth, quoteOpen))
+	assertAvailable("B departed Earth", mustQuote(t, b, proc.BaseURL, recEarth, quoteOpen))
+	assertCapped("B has open Arrow", mustQuote(t, b, proc.BaseURL, recArrow, quoteOpen))
+	assertAvailable("A has no Arrow", mustQuote(t, a, proc.BaseURL, recArrow, quoteOpen))
+}
+
 // TestWebQuoteStatuses pins 404, every 422, and the 503 for a snapshot that
 // never becomes usable, which also gates an item that would be evaluated on
 // demand, and for an on-demand evaluation that cannot be made.

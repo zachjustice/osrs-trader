@@ -23,8 +23,8 @@ package web
 // qty, net_unit, e_profit, score and full_qty mean the market proposed no
 // plan at all; qty, e_profit and score of zero beside a non-null full_qty
 // mean a plan exists but this Account has no capacity for it (no free Slot,
-// no gold, no remaining buy limit, or a cap that leaves the Account's
-// min_profit floor unmet), which live_capped reports.
+// no gold, no remaining buy limit, a held or open item, or a cap that leaves
+// the Account's min_profit floor unmet), which live_capped reports.
 
 import (
 	"errors"
@@ -79,7 +79,7 @@ type quoteResponse struct {
 }
 
 // @Summary      Quote one item for the caller
-// @Description  Verified Browser, or a Plugin bearer token whose scope includes recommendations:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential; server YAML trading values and other Accounts' history are never read. The path takes one positive integer item id. The query is exactly horizon (a configured trade-horizon tier), gold (a nonnegative JSON safe integer, current spendable gold already net of commitments) and slots (an integer 0 through 8, the currently free Slots), each once; a missing, repeated, unknown, malformed or out-of-range parameter, or any request body, is a 422. The item may be one outside the Prefilter: it is read from the Horizon's current Market Snapshot when the Snapshot holds it, and otherwise evaluated on demand with the same fetch and model pass for that item alone. On-demand evaluations are limited to 12 per minute with burst 8 per Account, shared by Browser and Plugin sessions; exhaustion returns 429 with Retry-After. At most four on-demand evaluations run at once across the process, and a canceled request stops waiting for a slot. Snapshot hits use neither allowance. Neither case publishes anything to the Snapshot, creates a Recommendation, or writes any row. The Account's Personal preferences and fixed buy limit are checked in Prefilter order (blacklist, limit, members, hourly prefilter gates, min_net_margin), followed by evaluator checks including min_profit: rejected is the first failing check's name across those and the fixed data-quality, liquidity and drift checks, and null when every check passes; a rejected item is still priced. The Account's own Portfolio sizes it: remaining_buy_limit is the item's buy limit less this Account's trailing four-hour buys, remaining_slots is the requested Slots capped to eight minus the occupied physical Slots, open_offers counts its current non-departed Offers, and last_buy_price and last_sell_price come from its own Offer history. Null buy, sell, qty, net_unit, e_profit, score and full_qty mean the market proposed no plan; qty, e_profit and score of zero beside a non-null full_qty mean a plan with no capacity for this Account (no Slot, gold or remaining buy limit), and live_capped is true whenever qty differs from full_qty. insta_buy and insta_sell are the market's latest instant prices, null when unknown; score_generated_at_ms is when the market data was scored (the Snapshot's, or the on-demand evaluation's own). An unknown item is 404; a missing, stale, partial or failed Snapshot for the Horizon, or an evaluation that cannot be made right now, is 503; any other failure is a generic 500. Every response is Cache-Control: no-store.
+// @Description  Verified Browser, or a Plugin bearer token whose scope includes recommendations:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential; server YAML trading values and other Accounts' history are never read. The path takes one positive integer item id. The query is exactly horizon (a configured trade-horizon tier), gold (a nonnegative JSON safe integer, current spendable gold already net of commitments) and slots (an integer 0 through 8, the currently free Slots), each once; a missing, repeated, unknown, malformed or out-of-range parameter, or any request body, is a 422. The item may be one outside the Prefilter: it is read from the Horizon's current Market Snapshot when the Snapshot holds it, and otherwise evaluated on demand with the same fetch and model pass for that item alone. On-demand evaluations are limited to 12 per minute with burst 8 per Account, shared by Browser and Plugin sessions; exhaustion returns 429 with Retry-After. At most four on-demand evaluations run at once across the process, and a canceled request stops waiting for a slot. Snapshot hits use neither allowance. Neither case publishes anything to the Snapshot, creates a Recommendation, or writes any row. The Account's Personal preferences and fixed buy limit are checked in Prefilter order (blacklist, limit, members, hourly prefilter gates, min_net_margin), followed by evaluator checks including min_profit: rejected is the first failing check's name across those and the fixed data-quality, liquidity and drift checks, and null when every check passes; a rejected item is still priced. The Account's own Portfolio sizes it: remaining_buy_limit is the item's buy limit less this Account's trailing four-hour buys, remaining_slots is the requested Slots capped to eight minus the occupied physical Slots, open_offers counts its current non-departed Offers, and last_buy_price and last_sell_price come from its own Offer history. A held item or an item in a current non-departed open Offer has zero order capacity, while a departed Offer no longer blocks capacity. Null buy, sell, qty, net_unit, e_profit, score and full_qty mean the market proposed no plan; qty, e_profit and score of zero beside a non-null full_qty mean a plan with no capacity for this Account (no Slot, gold, remaining buy limit, or an excluded held/open item), and live_capped is true whenever qty differs from full_qty. insta_buy and insta_sell are the market's latest instant prices, null when unknown; score_generated_at_ms is when the market data was scored (the Snapshot's, or the on-demand evaluation's own). An unknown item is 404; a missing, stale, partial or failed Snapshot for the Horizon, or an evaluation that cannot be made right now, is 503; any other failure is a generic 500. Every response is Cache-Control: no-store.
 // @Tags         quote
 // @Produce      json
 // @Security     BrowserSession
@@ -208,6 +208,8 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	slots := compatibleFreeSlots(req.slots, portfolio.occupied)
 	remainingBuyLimit := evaluate.RemainingBuyLimit(ev.Item.Limit, portfolio.recentBuys[ev.Item.ID])
 	personal := evaluate.ApplyPersonalProfile(ev, measurement, profile)
+	_, heldItem := portfolio.holding[ev.Item.ID]
+	_, openItem := portfolio.openItems[ev.Item.ID]
 
 	response := quoteResponse{
 		UserID: j.UserID(), ScoreGeneratedAtMs: scoredAtMs,
@@ -217,18 +219,18 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		RemainingGold: req.gold, RemainingSlots: slots,
 		OpenOffers: portfolio.openOffers, RemainingBuyLimit: remainingBuyLimit,
 	}
-	response.applyPlan(personal, profile, req.gold, slots, remainingBuyLimit)
+	response.applyPlan(personal, profile, req.gold, slots, remainingBuyLimit, heldItem || openItem)
 	writeJSON(w, http.StatusOK, response)
 }
 
 // applyPlan fills the response's market proposal and its sizing for this
 // Account. No Best Quote leaves every plan field null. Otherwise the
 // proposal's own buy, sell, net_unit and full_qty are always reported, and
-// qty, e_profit and score are the plan capped to the free Slots, gold and
-// remaining buy limit (evaluate.CapQuoteToBudget, re-checking the Account's
-// min_profit floor after the cap): zero when nothing fits, and live_capped
-// whenever the capped quantity is not the full one.
-func (q *quoteResponse) applyPlan(ev evaluate.Evaluation, profile evaluate.Profile, gold int64, slots int, remainingBuyLimit int64) {
+// qty, e_profit and score are the plan capped to the free Slots, gold,
+// remaining buy limit and item exclusion (evaluate.CapQuoteToBudget
+// re-checks the Account's min_profit floor after a budget cap): zero when
+// nothing fits, and live_capped whenever quantity differs from the full one.
+func (q *quoteResponse) applyPlan(ev evaluate.Evaluation, profile evaluate.Profile, gold int64, slots int, remainingBuyLimit int64, excluded bool) {
 	b := ev.Best
 	if b == nil {
 		return
@@ -237,7 +239,7 @@ func (q *quoteResponse) applyPlan(ev evaluate.Evaluation, profile evaluate.Profi
 	q.Buy, q.Sell, q.NetUnit, q.FullQty = &buy, &sell, &netUnit, &fullQty
 
 	qty, eProfit, score := int64(0), 0.0, 0.0
-	if slots > 0 {
+	if slots > 0 && !excluded {
 		if capped := evaluate.CapQuoteToBudget(ev, *b, gold, profile, &remainingBuyLimit); capped != nil {
 			qty, eProfit, score = int64(capped.Qty), capped.EProfit(), capped.Score()
 		}

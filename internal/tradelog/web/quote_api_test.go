@@ -339,7 +339,7 @@ func TestQuoteReflectsOnlyTheCallersPortfolio(t *testing.T) {
 	seedOffersFor(t, f.s, recOwnerA,
 		// 9,990 of the 10,000 limit bought in the trailing window, then sold.
 		offerRecord("a-buy", true, 990, 9_990, "BOUGHT", i64(now-60_000), recFree, "Free"),
-		offerRecord("a-sell", false, 1_160, 100, "SOLD", i64(now-30_000), recFree, "Free"))
+		offerRecord("a-sell", false, 1_160, 9_990, "SOLD", i64(now-30_000), recFree, "Free"))
 	open := offerRecord("a-open", true, 500, 0, "BUYING", nil, recThin, "Thin")
 	open.QtyTotal, open.Slot = 100, &slot
 	seedOffersFor(t, f.s, recOwnerA, open)
