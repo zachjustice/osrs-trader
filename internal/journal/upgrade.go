@@ -214,8 +214,12 @@ func takeBackup(journalPath string, stored int, spec schemaSpec) (path string, c
 		if err := os.Truncate(partial, 0); err != nil {
 			return err
 		}
-		attempted = true
 		_, err := db.Exec("VACUUM INTO ?", partial)
+		// A lock refused at the start read nothing; any other outcome read (some
+		// of) the journal, so repeating it repeats that cost.
+		if err == nil || !busyError(err) {
+			attempted = true
+		}
 		return err
 	})
 	_ = db.Close() // a failed close of the reading connection says nothing about the copy
