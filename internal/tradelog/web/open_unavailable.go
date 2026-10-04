@@ -12,9 +12,11 @@ import (
 // temporary condition, not a server fault, but the error that says so is
 // returned from deep inside whichever handler wanted the journal, and each of
 // them answers its own failures with a 500. Rather than teach every handler
-// about it, the open path marks the request (markJournalUnavailable) and one
-// wrapper around the whole handler turns that request's 500 into a 503 with a
-// Retry-After, so a client or proxy can tell "try again" from "broken".
+// about it, the open path marks the request (markJournalUnavailable) and the
+// shared error writers (writeErrorCode, writeOAuthError) turn that request's 500
+// into a 503 with a Retry-After and a matching body code, so a client or proxy
+// can tell "try again" from "broken". A response written some other way keeps
+// its 500 whole -- status and body never disagree.
 
 type unavailableKey struct{}
 
@@ -38,8 +40,8 @@ func markJournalUnavailable(ctx context.Context, retryAfter time.Duration) {
 	}
 }
 
-// journalUnavailableMiddleware answers a 500 as 503 + Retry-After when the
-// request was marked. It wraps each public entry point once (SecureHandler and
+// journalUnavailableMiddleware makes the per-request mark available to the open
+// path and the shared error writers. It wraps each public entry point once (SecureHandler and
 // InsecureLocalHandler).
 func journalUnavailableMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -52,18 +54,6 @@ func journalUnavailableMiddleware(next http.Handler) http.Handler {
 type unavailableWriter struct {
 	http.ResponseWriter
 	mark *journalUnavailable
-}
-
-// WriteHeader is the fallback for a handler that answered its journal failure
-// with a bare 500 (not through writeErrorCode / writeOAuthError, which adjust
-// status, code and body together via adjustForUnavailable): the status and the
-// Retry-After still say "try again".
-func (w *unavailableWriter) WriteHeader(status int) {
-	if secs := w.mark.retryAfterSeconds.Load(); status == http.StatusInternalServerError && secs > 0 {
-		status = http.StatusServiceUnavailable
-		w.Header().Set("Retry-After", strconv.FormatInt(secs, 10))
-	}
-	w.ResponseWriter.WriteHeader(status)
 }
 
 // adjustForUnavailable is how the shared error writers learn that the request

@@ -71,3 +71,17 @@ func TestOpenedJournalMarksOnlyTransientStates(t *testing.T) {
 		})
 	}
 }
+
+// A 500 written outside the shared error writers is left whole: a rewritten
+// status would disagree with whatever body the handler wrote.
+func TestBareInternalErrorOnAMarkedRequestStaysA500(t *testing.T) {
+	handler := journalUnavailableMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		markJournalUnavailable(r.Context(), 7*time.Second)
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+	if rec.Code != http.StatusInternalServerError || rec.Header().Get("Retry-After") != "" {
+		t.Fatalf("bare 500 = %d, Retry-After %q; want an untouched 500", rec.Code, rec.Header().Get("Retry-After"))
+	}
+}
