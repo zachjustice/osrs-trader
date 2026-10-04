@@ -165,7 +165,7 @@ const (
 // @Failure      415  {object}  oauthErrorBody
 // @Failure      429  {object}  oauthErrorBody
 // @Failure      500  {object}  oauthErrorBody
-// @Failure      503  {object}  oauthErrorBody "temporarily_unavailable while the journal is opening or upgrading; Retry-After says when to retry"
+// @Failure      503  {object}  oauthErrorBody "server_error while the journal is opening or upgrading; Retry-After says when to retry"
 // @Router       /api/auth/token [post]
 func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 	// RFC 6749 §5.1/§5.2: every token-endpoint response, success or failure,
@@ -355,7 +355,7 @@ func writeOAuthError(w http.ResponseWriter, status int, code, description string
 	// the handler that has the credential to protect.
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	status, code = adjustForUnavailable(w, status, code, "temporarily_unavailable")
+	status, code = adjustForUnavailable(w, status, code, code) // 503, the same sanitized code
 	writeJSON(w, status, oauthErrorBody{Error: code, ErrorDescription: description})
 }
 

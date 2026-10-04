@@ -1096,7 +1096,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "temporarily_unavailable while the journal is opening or upgrading; Retry-After says when to retry",
+                        "description": "server_error while the journal is opening or upgrading; Retry-After says when to retry",
                         "schema": {
                             "$ref": "#/definitions/web.oauthErrorBody"
                         }

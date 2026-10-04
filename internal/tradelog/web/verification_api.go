@@ -268,6 +268,9 @@ func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
 	j, err := s.rawJournal(r.Context())
 	if err != nil {
 		s.logger.Printf("flip web: open journal for email verification: %v", err)
+		// Documented as never answering 503 (docs_contract_test.go): withdraw the
+		// mark so the shared writer keeps this a 500.
+		clearJournalUnavailable(r.Context())
 		writeError(w, http.StatusInternalServerError, "could not verify the email address")
 		return
 	}
