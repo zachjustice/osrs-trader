@@ -2172,6 +2172,96 @@
                 }
             }
         },
+        "/api/recommendations": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    },
+                    {
+                        "PluginBearer": []
+                    }
+                ],
+                "description": "Verified Browser with X-CSRF-Token, or a Plugin bearer token whose scope includes recommendations:read (no CSRF; a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential: the body names no owner. No query parameters. Content-Type must be application/json. The body is exactly: gold (required; a nonnegative JSON safe integer, current spendable gold already net of commitments), slots (required; integer 0 through 8, the currently free Slots), skip and holding (optional; arrays of at most 1000 distinct positive integer item ids each, never suggested), horizon_minutes (optional; one of the configured trade-horizon tiers, default the Account's saved default Horizon). An unknown, repeated, missing, null, wrongly typed, fractional, unsafe or unconfigured value, or trailing JSON, is a 422 and saves nothing. The Account's Personal preferences are read once (preferences_version names the version applied) and applied to the shared Market Snapshot for the tier: members, blacklist, min_net_margin, and min_profit re-checked after each cap. The joint allocation walks the gp/slot-hr ranking, so the sum of buy times qty never exceeds gold and the item count never exceeds slots; zero gold or zero slots gives an empty items array, and an excluded item never comes back even when nothing is left. A missing, stale, partial or failed snapshot is a 503 and saves nothing; score_generated_at_ms is the snapshot's own score time, requested_at_ms the server's request time. The Recommendation, exactly the returned Suggestions and this response are saved in one transaction before the 200 is sent; any failure is a 500 that saves nothing. remaining_gold and remaining_slots echo the validated gold and slots, before allocation. open_offers, last_buy_price and last_sell_price are neutral (0 and null), and remaining_buy_limit is the full buy limit, until the Account's Portfolio is applied. No market fetch or model fit happens. Every response is Cache-Control: no-store.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "recommendations"
+                ],
+                "summary": "Create personal Recommendations",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Browser only: token issued by GET /api/auth/csrf. A Plugin bearer sends none.",
+                        "name": "X-CSRF-Token",
+                        "in": "header"
+                    },
+                    {
+                        "description": "live inputs",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.RecommendationRequestDoc"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.recommendationResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "503": {
+                        "description": "no usable Market Snapshot for the tier (not ready, missing tier, scheduler error, partial tick, or stale)",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
         "/api/sessions": {
             "get": {
                 "security": [
@@ -3156,6 +3246,42 @@
                 }
             }
         },
+        "web.RecommendationRequestDoc": {
+            "type": "object",
+            "required": [
+                "gold",
+                "slots"
+            ],
+            "properties": {
+                "gold": {
+                    "type": "integer",
+                    "maximum": 9007199254740991,
+                    "minimum": 0
+                },
+                "holding": {
+                    "type": "array",
+                    "maxItems": 1000,
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "horizon_minutes": {
+                    "type": "integer"
+                },
+                "skip": {
+                    "type": "array",
+                    "maxItems": 1000,
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "slots": {
+                    "type": "integer",
+                    "maximum": 8,
+                    "minimum": 0
+                }
+            }
+        },
         "web.RejectedObservationDoc": {
             "type": "object",
             "required": [
@@ -3576,6 +3702,123 @@
                     ]
                 },
                 "error_description": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.recommendationItem": {
+            "type": "object",
+            "required": [
+                "buy",
+                "e_profit",
+                "full_qty",
+                "insta_buy",
+                "insta_sell",
+                "item_id",
+                "last_buy_price",
+                "last_sell_price",
+                "name",
+                "net_unit",
+                "qty",
+                "remaining_buy_limit",
+                "score",
+                "sell"
+            ],
+            "properties": {
+                "buy": {
+                    "type": "integer"
+                },
+                "e_profit": {
+                    "type": "number"
+                },
+                "full_qty": {
+                    "type": "integer"
+                },
+                "insta_buy": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "insta_sell": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "item_id": {
+                    "type": "integer"
+                },
+                "last_buy_price": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "last_sell_price": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "name": {
+                    "type": "string"
+                },
+                "net_unit": {
+                    "type": "number"
+                },
+                "qty": {
+                    "type": "integer"
+                },
+                "remaining_buy_limit": {
+                    "type": "integer"
+                },
+                "score": {
+                    "type": "number"
+                },
+                "sell": {
+                    "type": "integer"
+                }
+            }
+        },
+        "web.recommendationResponse": {
+            "type": "object",
+            "required": [
+                "horizon_minutes",
+                "items",
+                "open_offers",
+                "preferences_version",
+                "recommendation_id",
+                "remaining_gold",
+                "remaining_slots",
+                "requested_at_ms",
+                "score_generated_at_ms",
+                "user_id"
+            ],
+            "properties": {
+                "horizon_minutes": {
+                    "type": "integer"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.recommendationItem"
+                    }
+                },
+                "open_offers": {
+                    "type": "integer"
+                },
+                "preferences_version": {
+                    "type": "integer"
+                },
+                "recommendation_id": {
+                    "type": "integer"
+                },
+                "remaining_gold": {
+                    "type": "integer"
+                },
+                "remaining_slots": {
+                    "type": "integer"
+                },
+                "requested_at_ms": {
+                    "type": "integer"
+                },
+                "score_generated_at_ms": {
+                    "type": "integer"
+                },
+                "user_id": {
                     "type": "string"
                 }
             }

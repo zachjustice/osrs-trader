@@ -161,6 +161,44 @@ func fetchStage(ctx context.Context, cfg *config.Config, logf func(string)) (*sn
 	return in, nil
 }
 
+// marketScorer is the production scheduler's shared market pass
+// (tlweb.Market): one fetchStage, then one model pass per measured item per
+// tier into that tier's Market Snapshot. It holds only the operator
+// configuration, of which snapshot.Score reads nothing Account-dependent.
+type marketScorer struct {
+	cfg *config.Config
+	// fetch and score are the tick's market fetch and model pass. Nil
+	// selects production's fetchStage and evaluate.EvaluateGlobal; a test
+	// substitutes counting fakes.
+	fetch func(ctx context.Context) (*snapshot.Inputs, error)
+	score snapshot.Scorer
+}
+
+// ScoreTiers is one production tick: exactly one market fetch, then
+// snapshot.Score at every tier from those same inputs.
+func (m *marketScorer) ScoreTiers(ctx context.Context, tiers []int) ([]*snapshot.Snapshot, error) {
+	fetch, score := m.fetch, m.score
+	if fetch == nil {
+		fetch = func(ctx context.Context) (*snapshot.Inputs, error) { return fetchStage(ctx, m.cfg, nil) }
+	}
+	if score == nil {
+		score = evaluate.EvaluateGlobal
+	}
+	in, err := fetch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	snaps := make([]*snapshot.Snapshot, 0, len(tiers))
+	for _, tier := range tiers {
+		snap, err := snapshot.Score(*in, m.cfg, tier, score)
+		if err != nil {
+			return nil, err
+		}
+		snaps = append(snaps, snap)
+	}
+	return snaps, nil
+}
+
 // scoreTiers is the per-tier half of a scheduler tick. Each tier is scored
 // exactly once, item by item, into a shared Market Snapshot
 // (snapshot.Score, under the global admission profile); the live shortlist

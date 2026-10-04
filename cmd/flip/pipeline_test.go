@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand"
@@ -237,4 +238,63 @@ func summarize(evs []evaluate.Evaluation) string {
 		out += fmt.Sprintf("[%d %s] ", ev.Item.ID, rejected)
 	}
 	return out
+}
+
+// TestProductionTickFetchesOnceAndScoresEachItemOncePerTier is the
+// production scheduler's cost contract (issue #158): the shared market pass
+// behind POST /api/recommendations is one market fetch and one model pass
+// per item per tier, and every tier's Market Snapshot comes out of it
+// under the global admission profile.
+func TestProductionTickFetchesOnceAndScoresEachItemOncePerTier(t *testing.T) {
+	cfg := tickConfig()
+	in := tickInputs(t)
+	fetches := 0
+	scores := map[scoreKey]int{}
+	market := &marketScorer{
+		cfg: cfg,
+		fetch: func(context.Context) (*snapshot.Inputs, error) {
+			fetches++
+			return in, nil
+		},
+		score: func(item evaluate.ItemMeta, s5m, s1h series.MarketSeries, latest *evaluate.Latest, c *config.Config, now float64) evaluate.Evaluation {
+			scores[scoreKey{item.ID, c.HorizonHours}]++
+			return evaluate.EvaluateGlobal(item, s5m, s1h, latest, c, now)
+		},
+	}
+
+	snaps, err := market.ScoreTiers(context.Background(), cfg.TradeHorizonMinutes)
+	if err != nil {
+		t.Fatalf("ScoreTiers: %v", err)
+	}
+	if fetches != 1 {
+		t.Errorf("market fetches per tick = %d, want 1", fetches)
+	}
+	if want := len(in.Measurements) * len(cfg.TradeHorizonMinutes); len(scores) != want {
+		t.Errorf("scored %d (item, tier) pairs, want %d", len(scores), want)
+	}
+	for k, n := range scores {
+		if n != 1 {
+			t.Errorf("item %d at %vh scored %d times, want once", k.item, k.horizonH, n)
+		}
+	}
+	if len(snaps) != len(cfg.TradeHorizonMinutes) {
+		t.Fatalf("snapshots = %d, want one per tier", len(snaps))
+	}
+	for i, tier := range cfg.TradeHorizonMinutes {
+		snap := snaps[i]
+		if snap.Tier() != tier || snap.GeneratedAtMs() != int64(tickNow*1000) {
+			t.Errorf("snapshot %d: tier %d generated %d", i, snap.Tier(), snap.GeneratedAtMs())
+		}
+		for _, id := range []int64{freeItemID, membersItemID, blacklistedItemID, thinItemID} {
+			if _, ok := snap.Evaluation(id); !ok {
+				t.Errorf("tier %d: snapshot is missing item %d the global admission keeps", tier, id)
+			}
+		}
+	}
+
+	boom := errors.New("wiki unreachable")
+	failing := &marketScorer{cfg: cfg, fetch: func(context.Context) (*snapshot.Inputs, error) { return nil, boom }}
+	if _, err := failing.ScoreTiers(context.Background(), cfg.TradeHorizonMinutes); !errors.Is(err, boom) {
+		t.Errorf("a failed fetch = %v, want it reported", err)
+	}
 }

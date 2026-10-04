@@ -135,46 +135,127 @@ var recommendationColumns = []string{
 // writing the suggestions rolls the recommendation back too: an invocation never
 // leaves a recommendation row with a partial shortlist under it.
 func (u *UserJournal) RecordRecommendation(rec RecommendationRecord, rows []Suggestion) (int64, error) {
-	if !validSource(rec.Source) {
-		return 0, fmt.Errorf("journal: recommendation source %q must be one of %s, %s, %s",
-			rec.Source, SourceImport, SourceCLI, SourceRecommendation)
-	}
-	if rec.CreatedAtMs < 0 {
-		return 0, fmt.Errorf("journal: recommendation created_at_ms must be non-negative, got %d", rec.CreatedAtMs)
-	}
-	cfgJSON, err := marshalSorted(rec.Config)
+	cfgJSON, err := validRecommendationRecord(rec)
 	if err != nil {
-		return 0, fmt.Errorf("journal: marshal recommendation config: %w", err)
+		return 0, err
 	}
-
 	var recommendationID int64
 	err = u.withImmediateTx(context.Background(), func(ctx context.Context, conn *sql.Conn) error {
-		res, err := conn.ExecContext(ctx,
-			`INSERT INTO recommendations (user_id, created_at_ms, score_generated_at_ms, source,
-			                   git_sha, semantics, config_json, request_key, request_hash,
-			                   response_json, preferences_version)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			string(u.userID), rec.CreatedAtMs, rec.ScoreGeneratedAtMs, rec.Source,
-			rec.GitSHA, rec.Semantics, cfgJSON, rec.RequestKey, rec.RequestHash,
-			rec.ResponseJSON, rec.PreferencesVersion,
-		)
+		recommendationID, err = u.insertRecommendation(ctx, conn, rec, cfgJSON)
 		if err != nil {
-			return fmt.Errorf("journal: insert recommendation: %w", err)
-		}
-		recommendationID, err = res.LastInsertId()
-		if err != nil {
-			return fmt.Errorf("journal: read allocated recommendation id: %w", err)
-		}
-		// The schema's CHECK already refuses an out-of-range id, so this is
-		// unreachable short of a SQLite change; keeping it here turns that
-		// constraint failure into a sentence naming the actual limit.
-		if recommendationID <= 0 || recommendationID > MaxSafeInteger {
-			return fmt.Errorf("journal: allocated recommendation id %d is outside the JSON safe-integer range (1..%d)", recommendationID, MaxSafeInteger)
+			return err
 		}
 		return u.insertSuggestions(ctx, conn, recommendationID, rows)
 	})
 	if err != nil {
 		return 0, err
+	}
+	return recommendationID, nil
+}
+
+// ErrResponseJSONReserved is RecordServedRecommendation's refusal of a
+// record that already carries a response: the response is rendered from
+// the identity the database allocates, so a caller cannot supply one.
+var ErrResponseJSONReserved = errors.New("journal: a served recommendation's response_json is rendered inside the write, not supplied")
+
+// RecordServedRecommendation is RecordRecommendation for a Recommendation
+// that is about to be sent to its Account: the recommendation row, exactly
+// rows as its Suggestions, and the serialized response, committed as one
+// transaction before the caller may send anything.
+//
+// The response names the recommendation id the database allocates inside
+// that same transaction, so the caller supplies render rather than bytes:
+// it is called once, after the id exists and the Suggestions are written,
+// and whatever it returns is stored as response_json (which must be valid
+// JSON) and returned unchanged as the bytes to send. render receives only
+// the id -- never the transaction -- and must not reach the journal. Any
+// failure, render's included, rolls everything back: no recommendation,
+// no Suggestion and no response survive, so a caller that sends only what
+// this returns never sends advice that is not committed.
+//
+// rec.ResponseJSON must be nil.
+func (u *UserJournal) RecordServedRecommendation(ctx context.Context, rec RecommendationRecord, rows []Suggestion,
+	render func(recommendationID int64) ([]byte, error)) (int64, []byte, error) {
+	if rec.ResponseJSON != nil {
+		return 0, nil, ErrResponseJSONReserved
+	}
+	cfgJSON, err := validRecommendationRecord(rec)
+	if err != nil {
+		return 0, nil, err
+	}
+	var recommendationID int64
+	var response []byte
+	err = u.withImmediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		recommendationID, err = u.insertRecommendation(ctx, conn, rec, cfgJSON)
+		if err != nil {
+			return err
+		}
+		if err := u.insertSuggestions(ctx, conn, recommendationID, rows); err != nil {
+			return err
+		}
+		response, err = render(recommendationID)
+		if err != nil {
+			return fmt.Errorf("journal: render recommendation %d response: %w", recommendationID, err)
+		}
+		res, err := conn.ExecContext(ctx,
+			`UPDATE recommendations SET response_json = ?
+			 WHERE user_id = ? AND recommendation_id = ? AND response_json IS NULL`,
+			string(response), string(u.userID), recommendationID,
+		)
+		if err != nil {
+			return fmt.Errorf("journal: store recommendation %d response: %w", recommendationID, err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("journal: store recommendation %d response: %d rows, %v", recommendationID, n, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	return recommendationID, response, nil
+}
+
+// validRecommendationRecord checks rec's facts and returns its config_json.
+func validRecommendationRecord(rec RecommendationRecord) (string, error) {
+	if !validSource(rec.Source) {
+		return "", fmt.Errorf("journal: recommendation source %q must be one of %s, %s, %s",
+			rec.Source, SourceImport, SourceCLI, SourceRecommendation)
+	}
+	if rec.CreatedAtMs < 0 {
+		return "", fmt.Errorf("journal: recommendation created_at_ms must be non-negative, got %d", rec.CreatedAtMs)
+	}
+	cfgJSON, err := marshalSorted(rec.Config)
+	if err != nil {
+		return "", fmt.Errorf("journal: marshal recommendation config: %w", err)
+	}
+	return cfgJSON, nil
+}
+
+// insertRecommendation writes rec's row on conn's open transaction and
+// returns the identity the database allocated for it.
+func (u *UserJournal) insertRecommendation(ctx context.Context, conn *sql.Conn, rec RecommendationRecord, cfgJSON string) (int64, error) {
+	res, err := conn.ExecContext(ctx,
+		`INSERT INTO recommendations (user_id, created_at_ms, score_generated_at_ms, source,
+		                   git_sha, semantics, config_json, request_key, request_hash,
+		                   response_json, preferences_version)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		string(u.userID), rec.CreatedAtMs, rec.ScoreGeneratedAtMs, rec.Source,
+		rec.GitSHA, rec.Semantics, cfgJSON, rec.RequestKey, rec.RequestHash,
+		rec.ResponseJSON, rec.PreferencesVersion,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("journal: insert recommendation: %w", err)
+	}
+	recommendationID, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("journal: read allocated recommendation id: %w", err)
+	}
+	// The schema's CHECK already refuses an out-of-range id, so this is
+	// unreachable short of a SQLite change; keeping it here turns that
+	// constraint failure into a sentence naming the actual limit.
+	if recommendationID <= 0 || recommendationID > MaxSafeInteger {
+		return 0, fmt.Errorf("journal: allocated recommendation id %d is outside the JSON safe-integer range (1..%d)", recommendationID, MaxSafeInteger)
 	}
 	return recommendationID, nil
 }

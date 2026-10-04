@@ -165,9 +165,27 @@ new Offer a permanent `paired` duplicate (`duplicate_of`) that every derived
 read excludes and whose later evidence also advances the counted Offer;
 several make it `ambiguous`, its Observations unresolved as
 `ambiguous_duplicate`.
+Issue #158 adds `POST /api/recommendations` (verified Browser plus CSRF, or a
+Plugin holding `recommendations:read` with no CSRF, through
+`PolicyBrowserOrPluginScope`): a strict body of `gold`, `slots` and optional
+`skip`, `holding` and `horizon_minutes` (422 for anything else, before any
+personal read or write), answered from the shared Market Snapshot for the
+tier by the Account's one Personal preferences version
+(`snapshot.Snapshot.Recommend`: the named personal checks, the merged
+exclusions, and joint live allocation), and saved -- the Recommendation,
+exactly the returned Suggestions and the serialized response, in one
+transaction (`journal.UserJournal.RecordServedRecommendation`) -- before the
+stored bytes are sent; no usable snapshot is a 503 and any failure a generic
+500, neither saving anything. For it, the production `flip web` now runs a
+scheduler whose tick (`Server.RunMarketTick` over `tlweb.Market`, `cmd/flip`'s
+`marketScorer`) fetches once and publishes every tier's snapshot, reading and
+writing no journal row. Portfolio-derived fields stay neutral until issue
+#160.
 `decisions:write` (Decisions/overrides) and `recommendations:read`
 (recommendation/quote reads and creation) are the fixed mapping's other two
-scopes; nothing but `offers:write`'s two routes and `GET /api/slots` carries a Plugin policy yet
+scopes; beyond `offers:write`'s two routes, `GET /api/slots`,
+`GET /api/preferences` and `POST /api/recommendations`, no route carries a
+Plugin policy yet
 -- wiring each remaining route is still its own owning slice's job, exactly
 like the derived-history reads below. A request presenting both a cookie and
 a bearer header is refused 400 before either credential is even inspected,

@@ -135,7 +135,9 @@ const (
 	// pluginAuthFromContext and answers auth_kind accordingly.
 	PolicyBrowserOrPlugin
 
-	// PolicyBrowserOrPluginScope is issue #141's GET /api/preferences policy:
+	// PolicyBrowserOrPluginScope is issue #141's GET /api/preferences policy
+	// (and issue #158's POST /api/recommendations, which adds CSRF on the
+	// Browser branch only, through csrfUnlessPlugin):
 	// a verified, active Browser session OR a Plugin bearer token whose
 	// canonical scope includes the route's own required scope
 	// (s.pluginScopes, recorded by registerBrowserOrPluginScope). It is
@@ -678,8 +680,6 @@ func isVerifiedActive(u *journal.User) bool {
 // fallthrough to next().
 func (s *Server) dispatchUnavailable(pattern string, w http.ResponseWriter, r *http.Request) {
 	switch pattern {
-	case "POST /api/recommendations":
-		s.recommendationsUnavailable(w, r)
 	case "POST /api/decisions":
 		s.decisionsUnavailable(w, r)
 	case "GET /api/quote/{item_id}":

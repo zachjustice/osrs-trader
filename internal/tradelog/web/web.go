@@ -128,6 +128,12 @@ type Config struct {
 	UserID auth.UserID
 	Cfg    *config.Config
 	Hooks  Hooks
+	// Market is the shared, Account-free market pass the production
+	// scheduler runs (market.go): it publishes the Market Snapshots
+	// POST /api/recommendations reads. Nil means no snapshot is ever
+	// published, so that route answers 503. Hooks, when also set, takes
+	// over the scheduler (the loopback adapter's legacy tick).
+	Market Market
 	Logger *log.Logger
 
 	// Security is the deployment/transport configuration SecureHandler()
@@ -197,6 +203,7 @@ type Server struct {
 	scoped       *journal.UserJournal
 	cfg          *config.Config
 	hooks        Hooks
+	market       Market
 	logger       *log.Logger
 	taxRules     matching.TaxRules
 
@@ -224,18 +231,17 @@ type Server struct {
 	// like csrf above.
 	sessions *scs.SessionManager
 	limits   *limiters
-	// recommendationsUnavailable/decisionsUnavailable/quoteUnavailable are
-	// the precomputed safe-503 responders policy.go's PolicyVerifiedUnavailable
-	// case dispatches to for a verified caller -- precomputed once here
-	// (the CSRF-wrapped ones cannot be built per-request without repeatedly
-	// re-wrapping s.csrf) rather than reached through s.mux, so a verified
-	// caller for these three routes NEVER invokes the legacy handler that
-	// pattern is ALSO registered to for this package's own raw-Handler()
-	// regression suite (see policy.go's PolicyVerifiedUnavailable doc
-	// comment for why the two must stay separate).
-	recommendationsUnavailable http.HandlerFunc
-	decisionsUnavailable       http.HandlerFunc
-	quoteUnavailable           http.HandlerFunc
+	// decisionsUnavailable/quoteUnavailable are the precomputed safe-503
+	// responders policy.go's PolicyVerifiedUnavailable case dispatches to for
+	// a verified caller -- precomputed once here (the CSRF-wrapped one
+	// cannot be built per-request without repeatedly re-wrapping s.csrf)
+	// rather than reached through s.mux, so a verified caller for these two
+	// routes NEVER invokes the legacy handler that pattern is ALSO
+	// registered to for this package's own raw-Handler() regression suite
+	// (see policy.go's PolicyVerifiedUnavailable doc comment for why the two
+	// must stay separate).
+	decisionsUnavailable http.HandlerFunc
+	quoteUnavailable     http.HandlerFunc
 	// gitSHA/semantics are what RunPipelineTick stamps on every `recommendations` row
 	// it journals -- see Config.GitSHA/Config.Semantics for where they come
 	// from and why they're resolved once at construction rather than per
@@ -263,10 +269,11 @@ type Server struct {
 	// while mu is, and mu is never held across a Hooks call.
 	refreshMu sync.Mutex
 
-	// snapshots holds the shared Market Snapshots RunPipelineTick
-	// publishes, one generation per tick for every configured tier, beside
-	// (and independent of) the live shortlist cache above. It has its own
-	// synchronization; nothing reads it yet.
+	// snapshots holds the shared Market Snapshots RunMarketTick (or, in
+	// the loopback adapter, RunPipelineTick) publishes, one generation per
+	// tick for every configured tier, beside (and independent of) the live
+	// shortlist cache above. It has its own synchronization;
+	// POST /api/recommendations reads it.
 	snapshots *snapshot.Store
 
 	mux *http.ServeMux
@@ -277,10 +284,11 @@ type Server struct {
 // keeps non-journal endpoints available when the database is temporarily
 // inaccessible, and -- deliberately -- means a Server whose SecureHandler()
 // never routes a request to a journal-backed handler never opens journal.db
-// at all: no startup import, no background scheduler tick, matching issue
+// at all: no startup import and no journaling scheduler tick, matching issue
 // #28's acceptance criteria that web startup and background work never read
 // the local Offer History File or create personal Recommendations without an
-// authenticated owner. Issue #29 (T2) is the first feature that changes this
+// authenticated owner. (The production scheduler, StartScheduler over a
+// Market, publishes shared Market Snapshots and touches no journal row.) Issue #29 (T2) is the first feature that changes this
 // for a real deployment: GET /api/auth/csrf, POST /api/auth/login,
 // GET /api/me, POST /api/auth/logout, GET /api/sessions, and DELETE
 // /api/sessions/{id} all reach the unscoped identity/session tables (see
@@ -312,6 +320,7 @@ func NewServer(cfg Config) *Server {
 		userID:             cfg.UserID,
 		cfg:                cfg.Cfg,
 		hooks:              cfg.Hooks,
+		market:             cfg.Market,
 		logger:             logger,
 		taxRules:           matching.DefaultTaxRules,
 		gitSHA:             gitSHA,
@@ -329,8 +338,6 @@ func NewServer(cfg Config) *Server {
 	}
 	s.snapshots = snapshot.NewStore(tiers, LiveShortlistIntervalSeconds*time.Second, snapshotClockMs)
 	s.sessions = newSessionManager(newSessionStore(s))
-	s.recommendationsUnavailable = wrapHandlerFunc(s.csrf, handleUnavailable(
-		"Recommendation creation is not implemented in this build."))
 	s.decisionsUnavailable = wrapHandlerFunc(s.csrf, handleUnavailable(
 		"Decision recording is not implemented in this build."))
 	s.quoteUnavailable = handleUnavailable("On-demand quotes are not implemented in this build.")
@@ -638,19 +645,23 @@ func (s *Server) routes() {
 	// PolicyVerifiedUnavailable: a verified Browser caller is answered by a
 	// safe 503, never by these patterns' registered handler -- see policy.go's
 	// PolicyVerifiedUnavailable and dispatchUnavailable doc comments. Issue
-	// #93 gave this package a real Plugin bearer verifier, but these three
+	// #93 gave this package a real Plugin bearer verifier, but these two
 	// routes do not carry a Plugin policy yet: recommendations:read scopes
-	// the recommendation/quote reads and decisions:write scopes overrides
-	// "as their owning issues define" (issue #93's acceptance criteria), so
-	// wiring a scoped Plugin caller into THESE patterns is still each
-	// route's own owning slice to do, exactly like PolicyVerifiedBrowserDeferred
-	// above.
+	// the quote read and decisions:write scopes Decisions "as their owning
+	// issues define" (issue #93's acceptance criteria), so wiring a scoped
+	// Plugin caller into THESE patterns is still each route's own owning
+	// slice to do, exactly like PolicyVerifiedBrowserDeferred above.
 	// handleQuote/handleDecisions stay registered here, unchanged, because
 	// this package's own raw-Handler() regression suite (web_test.go,
 	// horizon_test.go) still exercises their real behavior directly.
 	s.register("GET /api/quote/{item_id}", PolicyVerifiedUnavailable, s.handleQuote)
 	s.register("POST /api/decisions", PolicyVerifiedUnavailable, s.handleDecisions)
-	s.register("POST /api/recommendations", PolicyVerifiedUnavailable, s.recommendationsUnavailable)
+	// Issue #158: personal Recommendations (recommendations_api.go), for a
+	// verified Browser plus CSRF or a Plugin holding recommendations:read
+	// (which carries no cookie, so no CSRF). The body cap is applied before
+	// CSRF, like the other bounded Browser writes.
+	s.registerBrowserOrPluginScope("POST /api/recommendations", journal.PluginScopeRecommendationsRead,
+		wrapHandlerFunc(limitBodyBeforeCSRF(maxRecommendationsBodyBytes), s.csrfUnlessPlugin(s.handleRecommendations)))
 
 	// POST /api/offers and POST /api/offer-observations stay PolicyPlugin,
 	// unlike quote/decisions/recommendations above -- see

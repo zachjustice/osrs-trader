@@ -702,19 +702,25 @@ func snapshotClockMs() int64 { return int64(clock.Now() * 1000) }
 // behind it indefinitely.
 const budgetRefreshTimeout = 30 * time.Second
 
-// StartScheduler launches the background evaluated-set refresh loop, if
-// Hooks is non-nil (a no-op otherwise). Returns a stop function the caller
-// must invoke on shutdown; calling StartScheduler more than once without
-// stopping the previous loop leaks a goroutine.
+// StartScheduler launches the background tick loop and returns a stop
+// function the caller must invoke on shutdown; calling it more than once
+// without stopping the previous loop leaks a goroutine. With Hooks the loop
+// runs the loopback adapter's legacy RunPipelineTick; otherwise, with a
+// Market, it runs the production RunMarketTick, which publishes shared
+// Market Snapshots and touches no journal. With neither it is a no-op.
 func (s *Server) StartScheduler(ctx context.Context) (stop func()) {
+	tick := s.RunPipelineTick
 	if s.hooks == nil {
-		return func() {}
+		if s.market == nil {
+			return func() {}
+		}
+		tick = s.RunMarketTick
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.schedulerLoop(ctx)
+		s.schedulerLoop(ctx, tick)
 	}()
 	return func() {
 		cancel()
@@ -722,15 +728,16 @@ func (s *Server) StartScheduler(ctx context.Context) (stop func()) {
 	}
 }
 
-func (s *Server) schedulerLoop(ctx context.Context) {
+func (s *Server) schedulerLoop(ctx context.Context, tick func(context.Context) error) {
 	ticker := time.NewTicker(LiveShortlistIntervalSeconds * time.Second)
 	defer ticker.Stop()
 	for {
-		if err := s.RunPipelineTick(ctx); err != nil {
-			// A failed refresh (wiki API hiccup, etc) must not kill the
-			// loop -- the next tick tries again, and until then the
-			// endpoint keeps serving the last good cache.
-			s.logger.Printf("flip web: live shortlist refresh failed: %v", err)
+		if err := tick(ctx); err != nil && ctx.Err() == nil {
+			// A failed tick (wiki API hiccup, etc) must not kill the loop --
+			// the next tick tries again. Until then the snapshots answer
+			// unavailable, and the legacy live shortlist keeps serving its
+			// last good cache.
+			s.logger.Printf("flip web: scheduler tick failed: %v", err)
 		}
 		select {
 		case <-ctx.Done():
