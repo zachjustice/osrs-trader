@@ -139,9 +139,6 @@ func fetchStage(ctx context.Context, cfg *config.Config, logf func(string)) (*sn
 		fetchIDs[i] = int(m.ID)
 	}
 	seriesMap := wc.FetchAllTimeseries(ctx, fetchIDs, []string{"5m", "1h"})
-	if len(seriesMap) != len(measurements) {
-		return nil, fmt.Errorf("incomplete market timeseries: fetched %d of %d admitted items", len(seriesMap), len(measurements))
-	}
 
 	in := &snapshot.Inputs{
 		Now:          clock.Now(),
@@ -191,6 +188,9 @@ func (m *marketScorer) ScoreTiers(ctx context.Context, tiers []int) ([]*snapshot
 	if err != nil {
 		return nil, err
 	}
+	if fetched, complete := completeTimeseries(in); !complete {
+		return nil, fmt.Errorf("incomplete market timeseries: fetched %d of %d admitted items", fetched, len(in.Measurements))
+	}
 	snaps := make([]*snapshot.Snapshot, 0, len(tiers))
 	for _, tier := range tiers {
 		snap, err := snapshot.Score(*in, m.cfg, tier, score)
@@ -200,6 +200,20 @@ func (m *marketScorer) ScoreTiers(ctx context.Context, tiers []int) ([]*snapshot
 		snaps = append(snaps, snap)
 	}
 	return snaps, nil
+}
+
+// completeTimeseries reports whether every globally admitted item has the
+// history snapshot.Score needs. fetchStage intentionally leaves a failed item
+// out so the localhost compatibility scheduler can retain its legacy partial
+// shortlist; the production market scorer alone turns that partial input into
+// a failed shared Snapshot generation.
+func completeTimeseries(in *snapshot.Inputs) (fetched int, complete bool) {
+	for _, m := range in.Measurements {
+		if _, ok := in.Series[m.ID]; ok {
+			fetched++
+		}
+	}
+	return fetched, fetched == len(in.Measurements)
 }
 
 // scoreTiers is the per-tier half of a scheduler tick. Each tier is scored

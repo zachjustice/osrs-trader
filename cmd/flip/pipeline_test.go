@@ -297,4 +297,26 @@ func TestProductionTickFetchesOnceAndScoresEachItemOncePerTier(t *testing.T) {
 	if _, err := failing.ScoreTiers(context.Background(), cfg.TradeHorizonMinutes); !errors.Is(err, boom) {
 		t.Errorf("a failed fetch = %v, want it reported", err)
 	}
+
+	// fetchStage keeps a per-item Wiki failure out of Inputs so the localhost
+	// compatibility scheduler can refresh the remainder of its legacy
+	// shortlist. Production must reject those partial inputs before it scores
+	// or publishes a shared Snapshot.
+	partial := tickInputs(t)
+	delete(partial.Series, freeItemID)
+	partialScores := 0
+	partialMarket := &marketScorer{
+		cfg:   cfg,
+		fetch: func(context.Context) (*snapshot.Inputs, error) { return partial, nil },
+		score: func(item evaluate.ItemMeta, s5m, s1h series.MarketSeries, latest *evaluate.Latest, c *config.Config, now float64) evaluate.Evaluation {
+			partialScores++
+			return evaluate.EvaluateGlobal(item, s5m, s1h, latest, c, now)
+		},
+	}
+	if _, err := partialMarket.ScoreTiers(context.Background(), cfg.TradeHorizonMinutes); err == nil {
+		t.Error("partial market inputs scored successfully, want an incomplete-timeseries failure")
+	}
+	if partialScores != 0 {
+		t.Errorf("partial market inputs scored %d items, want production to fail before scoring", partialScores)
+	}
 }

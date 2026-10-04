@@ -184,6 +184,55 @@ func TestLocalPluginRecommendationsContract(t *testing.T) {
 	}
 }
 
+// A failed history for one globally admitted item is fatal to a production
+// Market Snapshot, but the loopback adapter retains the legacy behavior of
+// refreshing its shortlist from the remaining histories. This drives the
+// compiled local server against the same fake Wiki failure as the production
+// recommendation test.
+func TestLocalPluginRefreshesShortlistAfterOneTimeseriesFailure(t *testing.T) {
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, marketFixtureConfig())
+	w.SeedDefaultOwner(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	fw.FailTimeseries(recWater, "5m")
+	proc := w.StartLocalWeb(t, fw.BaseURL(), marketFixtureNow, harness.DefaultOwnerID)
+
+	type item struct {
+		ItemID int64 `json:"item_id"`
+	}
+	type shortlist struct {
+		RecommendationID *int64 `json:"run_id"`
+		Items            []item `json:"items"`
+	}
+
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		status, body := localGet(t, proc, "/api/recommendations?gold=1000000&horizon=480")
+		if status != http.StatusOK {
+			t.Fatalf("legacy recommendations during partial refresh = %d: %s", status, body)
+		}
+		var got shortlist
+		if err := json.Unmarshal([]byte(body), &got); err != nil {
+			t.Fatalf("decode legacy shortlist: %v\n%s", err, body)
+		}
+		if got.RecommendationID != nil {
+			ids := make([]int64, len(got.Items))
+			for i, item := range got.Items {
+				ids[i] = item.ItemID
+			}
+			want := []int64{recEarth, recArrow, recScales}
+			if !reflect.DeepEqual(ids, want) {
+				t.Fatalf("legacy shortlist after Water rune history failure = %v, want successful items %v", ids, want)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("local scheduler did not refresh a partial legacy shortlist: %s", body)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 func TestLocalPluginQuoteContract(t *testing.T) {
 	_, proc := startLocalPluginServer(t)
 
