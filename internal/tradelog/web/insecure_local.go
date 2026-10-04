@@ -3,8 +3,10 @@ package web
 // This file is a temporary localhost compatibility adapter for the current
 // RuneLite plugin. The shared-service server must continue to use
 // SecureHandler; InsecureLocalHandler deliberately supplies one configured
-// Account as the Principal and restores the plugin's removed read-shaped
-// recommendation route.
+// Account as the Principal, restores the plugin's removed read-shaped
+// recommendation route, and serves its own copies of the quote and decisions
+// routes (insecure_local_quote.go, insecure_local_decisions.go) so the shared
+// handlers can be rewritten without touching the shipped Plugin.
 //
 // TODO(#6,#9,#11): delete this file and FLIP_WEB_LOCAL_USER_ID after Plugin
 // bearer credentials, personal POST recommendations, and RuneLite login are
@@ -28,6 +30,8 @@ import (
 func (s *Server) InsecureLocalHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/recommendations", s.handleLegacyRecommendations)
+	mux.HandleFunc("GET /api/quote/{item_id}", s.handleLegacyQuote)
+	mux.HandleFunc("POST /api/decisions", s.handleLegacyDecisions)
 	mux.Handle("/", s.Handler())
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

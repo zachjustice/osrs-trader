@@ -627,7 +627,11 @@ the value is validated as an existing Account before binding, the listener is
 forced to a numeric loopback address, transport is plain HTTP, and every
 personal request is scoped to that configured Account. The adapter restores
 the legacy `GET /api/recommendations` route and scheduler for the current
-plugin; it never passes through `SecureHandler` and is not part of the shared
+plugin, and serves its own frozen copies of `GET /api/quote/{item_id}` and
+`POST /api/decisions` (`insecure_local_*.go`) so the shared handlers can be
+rewritten into authenticated, personal contracts without moving the shipped
+Plugin; the e2e `cli_web_local_plugin_routes_test.go` pins all three byte for
+byte. It never passes through `SecureHandler` and is not part of the shared
 service contract. Unsetting the variable restores the production path above.
 Delete the adapter when issues #6, #9, and #11 provide Plugin credentials,
 personal recommendations, and the RuneLite login/storage port.

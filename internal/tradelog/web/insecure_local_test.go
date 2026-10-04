@@ -1,10 +1,15 @@
 package web
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
+
+	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
 )
 
 func TestInsecureLocalHandlerRestoresLegacyRecommendations(t *testing.T) {
@@ -32,5 +37,70 @@ func TestInsecureLocalHandlerInjectsConfiguredPrincipal(t *testing.T) {
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET last buy through local handler = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestInsecureLocalHandlerServesItsOwnQuote(t *testing.T) {
+	ev := makeEval(561, "Nature rune", 18000, 145, 149, 11929)
+	hooks := &fakeHooks{
+		evals:          map[string]*evaluate.Evaluation{"561": &ev},
+		remainingGold:  100_000,
+		remainingSlots: 8,
+		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}},
+	}
+	cfg := config.Default()
+	cfg.MinProfitPerSlot = 0
+	s := newTestServer(t, hooks, &cfg)
+	rr := httptest.NewRecorder()
+	path := "/api/quote/561?horizon=" + strconv.Itoa(cfg.DefaultTradeHorizonMinutes)
+	s.InsecureLocalHandler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET local quote = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+	for _, key := range []string{"item_id", "live_capped", "remaining_gold", "remaining_slots", "open_offers", "remaining_buy_limit"} {
+		if _, ok := decode[map[string]any](t, rr.Body.Bytes())[key]; !ok {
+			t.Errorf("local quote is missing %q: %s", key, rr.Body.String())
+		}
+	}
+
+	rr = httptest.NewRecorder()
+	s.InsecureLocalHandler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/561", nil))
+	if rr.Code != http.StatusUnprocessableEntity {
+		t.Errorf("local quote without horizon = %d, want 422: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestInsecureLocalHandlerServesItsOwnDecisions(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	runID := seedRun(t, s)
+	owner := ownerOf(t, s.journalPath)
+
+	body := decisionBody(runID, 561, "accept", 145, 149, 1000, 3.5)
+	body["decision_id"] = "plugin-1"
+	raw, _ := json.Marshal(body)
+	for i, want := range []string{`{"recorded":true}`, `{"recorded":false}`} {
+		rr := httptest.NewRecorder()
+		s.InsecureLocalHandler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/decisions", newBodyReader(raw)))
+		if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != want {
+			t.Fatalf("attempt %d = %d: %s, want 200 %s", i+1, rr.Code, rr.Body.String(), want)
+		}
+	}
+	decisions, err := owner.AllDecisions()
+	if err != nil || len(decisions) != 1 || decisions[0].DecidedAtMs <= 0 {
+		t.Fatalf("decisions = %+v (%v), want one server-stamped row", decisions, err)
+	}
+}
+
+// The production route registry never routes to a local-mode handler: neither
+// the policy-free Handler() nor SecureHandler() serves the shortlist.
+func TestLocalModeRecommendationsAreNotInTheProductionRegistry(t *testing.T) {
+	s, cfg := tieredServer(t)
+	path := "/api/recommendations?gold=50000000&horizon=" + strconv.Itoa(cfg.DefaultTradeHorizonMinutes)
+	for name, h := range map[string]http.Handler{"Handler": s.Handler(), "SecureHandler": s.SecureHandler()} {
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+		if rr.Code == http.StatusOK || strings.Contains(rr.Body.String(), `"items"`) {
+			t.Errorf("%s served GET /api/recommendations = %d: %s", name, rr.Code, rr.Body.String())
+		}
 	}
 }
