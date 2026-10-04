@@ -182,6 +182,18 @@ func TestBackoffStreakRules(t *testing.T) {
 		}
 	})
 
+	t.Run("a plain busy failure is outside the streak like a lock timeout", func(t *testing.T) {
+		var b openBackoff
+		at := now
+		busy := fmt.Errorf("open: %w", busyCoded{})
+		for range 6 {
+			at = advance(&b, busy, at)
+		}
+		if b.failures != 0 || b.until.Sub(at.Add(-openBaseCooldown)) != openBaseCooldown {
+			t.Fatalf("busy failures: streak %d, until %v; want 0 and the base cooldown", b.failures, b.until)
+		}
+	})
+
 	t.Run("a panic or an abandoned open is costly like a failed upgrade", func(t *testing.T) {
 		for _, err := range []error{errOpenPanicked, errOpenAbandoned} {
 			var b openBackoff
@@ -413,3 +425,9 @@ func TestCloseWaitsForAnInFlightOpen(t *testing.T) {
 	}
 	<-opener
 }
+
+// busyCoded is an error carrying SQLITE_BUSY's result code, as the driver's do.
+type busyCoded struct{}
+
+func (busyCoded) Error() string { return "database is locked" }
+func (busyCoded) Code() int     { return 5 }

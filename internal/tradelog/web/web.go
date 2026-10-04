@@ -358,10 +358,10 @@ func NewServer(cfg Config) *Server {
 // one fails here -- loudly, per request -- rather than degrading into
 // serving whatever the journal happens to contain.
 func (s *Server) journalHandle(ctx context.Context) (*journal.UserJournal, error) {
-	if strings.TrimSpace(string(s.userID)) == "" {
+	if err := journal.CheckOwner(s.userID); err != nil {
 		// No configured owner (a production server): fail closed without opening,
 		// or waiting on an open, for a handle that could never be scoped.
-		return nil, journal.ErrNoOwner
+		return nil, err
 	}
 	j, err := s.rawJournal(ctx)
 	if err != nil {

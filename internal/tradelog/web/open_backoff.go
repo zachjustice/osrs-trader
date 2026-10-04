@@ -20,7 +20,8 @@ import (
 // ceiling any of its failures asked for. The streak
 // is forgotten streakDecay after the last failure, so an old one does not
 // lengthen a new one's cooldown, and a successful open clears it. A failure to take
-// the upgrade lock (journal.ErrUpgradeLocked) is outside the streak: it costs
+// the upgrade lock (journal.ErrUpgradeLocked) or a busy lock before any copy
+// is outside the streak: it costs
 // nothing to repeat, so it is remembered for the base cooldown and no longer.
 type openBackoff struct {
 	err      error         // the remembered failure
@@ -50,9 +51,11 @@ func (b *openBackoff) record(err error, now time.Time) {
 	if now.Sub(b.lastAt) > streakDecay {
 		b.failures, b.limit = 0, 0 // an old streak is forgotten before anything new is counted
 	}
-	if errors.Is(err, journal.ErrUpgradeLocked) {
-		// Another process holds the upgrade lock: nothing was read or copied, so
-		// retrying costs nothing and the wait is as long as that process takes.
+	var upgradeFailure *journal.UpgradeError
+	if errors.Is(err, journal.ErrUpgradeLocked) || (journal.IsBusy(err) && !errors.As(err, &upgradeFailure)) {
+		// Another process holds the upgrade lock or the journal (a busy lock that
+		// outlasted the open's own wait): nothing was copied, so retrying costs
+		// nothing and the wait is as long as that process takes.
 		// Remember it for the base cooldown only, outside the streak.
 		b.lastAt = now // activity: the streak decay runs from the latest failure of any kind
 		// (No cooldown can be running: rawJournal starts no open during one.)
@@ -63,8 +66,7 @@ func (b *openBackoff) record(err error, now time.Time) {
 	b.lastAt = now
 
 	limit := plainMaxCooldown
-	var upgradeErr *journal.UpgradeError
-	if errors.As(err, &upgradeErr) || errors.Is(err, errOpenPanicked) || errors.Is(err, errOpenAbandoned) {
+	if errors.As(err, &upgradeFailure) || errors.Is(err, errOpenPanicked) || errors.Is(err, errOpenAbandoned) {
 		limit = openMaxCooldown
 	}
 	// A cheap failure in the middle of a failing upgrade's streak must not
