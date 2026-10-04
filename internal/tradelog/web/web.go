@@ -363,13 +363,6 @@ func (s *Server) journalHandle(ctx context.Context) (*journal.UserJournal, error
 		// or waiting on an open, for a handle that could never be scoped.
 		return nil, journal.ErrNoOwner
 	}
-	s.journalMu.Lock()
-	scoped := s.scoped
-	s.journalMu.Unlock()
-	if scoped != nil {
-		clearJournalUnavailable(ctx) // as rawJournal does on its fast path
-		return scoped, nil
-	}
 	j, err := s.rawJournal(ctx)
 	if err != nil {
 		return nil, err
