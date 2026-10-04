@@ -89,6 +89,51 @@ type hourGateResult struct {
 	passes   bool
 }
 
+// HourMeasurement is one hour's Prefilter facts with no margin floor
+// applied: everything the per-hour gate decides from, retained so a
+// Personal profile's floor can be re-applied later without re-reading the
+// market store. Fixed reports whether the hour cleared every FIXED gate --
+// two-sided positive prices, MinHourlyVolume and MinHourlyEdgeGP -- which
+// no profile can relax.
+//
+// Spread and EdgeFlow are zero for an untradeable (one-sided or
+// non-positive) hour, and Vol is always the hour's volume.
+type HourMeasurement struct {
+	Spread    float64
+	Vol       float64
+	EdgeFlow  float64
+	NetMargin float64
+	Fixed     bool
+}
+
+// MeasureHour measures one hour priced at high (ask) and low (bid) with
+// vol traded, at the GE tax rate. See hourGate for what the prices mean.
+func MeasureHour(high, low *float64, vol float64) HourMeasurement {
+	return measureHour(high, low, vol, taxes.TaxRate)
+}
+
+func measureHour(high, low *float64, vol float64, taxRate float64) HourMeasurement {
+	if high == nil || *high == 0 || low == nil || *low <= 0 {
+		return HourMeasurement{Vol: vol}
+	}
+	edgeGP := *high - *low - *high*taxRate
+	edgeFlow := vol * edgeGP
+	return HourMeasurement{
+		Spread:    (*high - *low) / *low,
+		Vol:       vol,
+		EdgeFlow:  edgeFlow,
+		NetMargin: edgeGP / *low,
+		Fixed:     vol >= MinHourlyVolume && edgeFlow >= MinHourlyEdgeGP,
+	}
+}
+
+// Passes is the per-hour gate: every fixed gate, and a net margin at or
+// above minNetMargin. This is where the min_net_margin Personal preference
+// enters the Prefilter -- per hour, inside the persistence count.
+func (h HourMeasurement) Passes(minNetMargin float64) bool {
+	return h.Fixed && h.NetMargin >= minNetMargin
+}
+
 // hourGate evaluates one hour's ALREADY-PRICED levels against the
 // prefilter gates. high/low are whatever price each caller chose for that
 // hour's ask/bid — oneHourGate passes the wiki /1h VWAP, multiHourGate
@@ -98,18 +143,12 @@ type hourGateResult struct {
 // not trade (a zero price is treated the same as no price at all). A
 // one-sided or non-positive hour is untradeable and never passes. The gate
 // is: volume >= MinHourlyVolume, edge-flow >= MinHourlyEdgeGP, net margin
-// >= cfg.MinNetMargin — identical for both callers, and identical to the
+// >= minNetMargin — identical for both callers, and identical to the
 // single-snapshot prefilter's own gate, factored out so it can be applied
 // per hour to measure persistence.
-func hourGate(high, low *float64, vol float64, cfg *config.Config, taxRate float64) hourGateResult {
-	if high == nil || *high == 0 || low == nil || *low <= 0 {
-		return hourGateResult{0, 0, false}
-	}
-	edgeGP := *high - *low - *high*taxRate
-	edgeFlow := vol * edgeGP
-	margin := edgeGP / *low
-	passes := vol >= MinHourlyVolume && edgeFlow >= MinHourlyEdgeGP && margin >= cfg.MinNetMargin
-	return hourGateResult{(*high - *low) / *low, edgeFlow, passes}
+func hourGate(high, low *float64, vol float64, minNetMargin float64, taxRate float64) hourGateResult {
+	m := measureHour(high, low, vol, taxRate)
+	return hourGateResult{m.Spread, m.EdgeFlow, m.Passes(minNetMargin)}
 }
 
 // prefilterExtras is the shared output shape both gates produce on a pass.
@@ -129,6 +168,112 @@ type prefilterGateAudit struct {
 	denominator int
 }
 
+const (
+	prefilterPathMulti = "multi"
+	prefilterPathOneH  = "1h"
+)
+
+// PrefilterMeasurement is one item's retained Prefilter evidence: its
+// identity, its resolved buy limit, which gate its history selects
+// (PrefilterPath, "multi" or "1h"), and every hour that gate counts,
+// measured with no margin floor. For the "1h" path Hours holds the one
+// live-snapshot hour, or nothing when the item is absent from it.
+//
+// It is what lets a Personal profile be applied to a shared Market
+// Snapshot: the margin floor sits INSIDE the persistence count, so
+// admitting an item under a different floor means recounting these hours,
+// not comparing one summary number.
+type PrefilterMeasurement struct {
+	ID            int64
+	Name          string
+	Limit         int64
+	Members       bool
+	PrefilterPath string
+	Hours         []HourMeasurement
+}
+
+// measureItem resolves item's buy limit and measures the hours its
+// history selects. limitOK is false for a reported non-positive limit, the
+// fixed structural check no profile relaxes; a missing limit is unknown,
+// not untradeable, and resolves to DefaultBuyLimit.
+func measureItem(item MappingItem, rows []store.HourlyMetric, oneHour map[int64]OneHourSnapshot, taxRate float64) (m PrefilterMeasurement, limitOK bool) {
+	m = PrefilterMeasurement{ID: item.ID, Name: item.Name, Members: item.Members}
+	limitOK = true
+	switch {
+	case item.Limit == nil:
+		m.Limit = DefaultBuyLimit
+	case *item.Limit <= 0:
+		limitOK = false
+	default:
+		m.Limit = *item.Limit
+	}
+	if len(rows) >= PrefilterMinHistoryHours {
+		m.PrefilterPath = prefilterPathMulti
+		m.Hours = make([]HourMeasurement, len(rows))
+		for i, r := range rows {
+			m.Hours[i] = measureHour(r.AskQ, r.BidQ, float64(r.Volume), taxRate)
+		}
+		return m, limitOK
+	}
+	// Thin (or absent) market-db history -> the live single-snapshot gate.
+	// Do not drop an item merely because its history is short.
+	m.PrefilterPath = prefilterPathOneH
+	if h, present := oneHour[item.ID]; present {
+		m.Hours = []HourMeasurement{measureHour(h.AvgHighPrice, h.AvgLowPrice, h.HighPriceVolume+h.LowPriceVolume, taxRate)}
+	}
+	return m, limitOK
+}
+
+// gate applies the selected Prefilter gate to m's hours at minNetMargin.
+// The "1h" path is oneHourGate's single-hour pass/fail; the "multi" path is
+// multiHourGate's persistence count. Both are documented on those
+// functions, which are this method applied to freshly measured hours.
+func (m PrefilterMeasurement) gate(minNetMargin float64) (prefilterGateAudit, bool) {
+	audit := prefilterGateAudit{extras: prefilterExtras{prefilterPath: m.PrefilterPath}}
+	if m.PrefilterPath == prefilterPathOneH {
+		if len(m.Hours) == 0 {
+			return audit, false
+		}
+		h := m.Hours[0]
+		audit.extras.spread1h, audit.extras.vol1h, audit.extras.edgeFlow = h.Spread, h.Vol, h.EdgeFlow
+		audit.denominator = 1
+		if !h.Passes(minNetMargin) {
+			return audit, false
+		}
+		audit.passing = 1
+		return audit, true
+	}
+
+	var passingEdgeFlows, passingVols, passingSpreads []float64
+	for _, h := range m.Hours {
+		if h.Passes(minNetMargin) {
+			passingEdgeFlows = append(passingEdgeFlows, h.EdgeFlow)
+			passingVols = append(passingVols, h.Vol)
+			passingSpreads = append(passingSpreads, h.Spread)
+			audit.passing++
+		}
+	}
+	audit.denominator = len(m.Hours)
+	if audit.passing > 0 {
+		audit.extras.spread1h = median(passingSpreads)
+		audit.extras.vol1h = median(passingVols)
+		audit.extras.edgeFlow = median(passingEdgeFlows)
+	}
+	if float64(audit.passing)/float64(len(m.Hours)) < PrefilterPassFraction {
+		return audit, false
+	}
+	return audit, true
+}
+
+// item is the PrefilterItem m becomes once admitted with gate's extras.
+func (m PrefilterMeasurement) item(gate prefilterGateAudit) PrefilterItem {
+	return PrefilterItem{
+		ID: m.ID, Name: m.Name, Limit: m.Limit, Members: m.Members,
+		Spread1h: gate.extras.spread1h, Vol1h: gate.extras.vol1h, EdgeFlow: gate.extras.edgeFlow,
+		PrefilterPath: gate.extras.prefilterPath,
+	}
+}
+
 // oneHourGate is the original single-snapshot gate: the live path (no
 // market store) and the thin-history fallback. It prices the hour at the
 // wiki /1h endpoint's own avgHighPrice/avgLowPrice — an hourly VWAP, not a
@@ -138,35 +283,13 @@ type prefilterGateAudit struct {
 // comment): oneHourGate exists for the case where there simply isn't
 // enough stored history to ask the stronger one. ok is false if the item
 // is absent from oneHour or fails the gate.
-func oneHourGate(itemID int64, oneHour map[int64]OneHourSnapshot, cfg *config.Config, taxRate float64) (prefilterExtras, bool) {
-	audit, ok := oneHourGateAudit(itemID, oneHour, cfg, taxRate)
+func oneHourGate(itemID int64, oneHour map[int64]OneHourSnapshot, minNetMargin float64, taxRate float64) (prefilterExtras, bool) {
+	m, _ := measureItem(MappingItem{ID: itemID}, nil, oneHour, taxRate)
+	audit, ok := m.gate(minNetMargin)
 	if !ok {
 		return prefilterExtras{}, false
 	}
 	return audit.extras, true
-}
-
-func oneHourGateAudit(itemID int64, oneHour map[int64]OneHourSnapshot, cfg *config.Config, taxRate float64) (prefilterGateAudit, bool) {
-	h, present := oneHour[itemID]
-	if !present {
-		return prefilterGateAudit{extras: prefilterExtras{prefilterPath: "1h"}}, false
-	}
-	vol := h.HighPriceVolume + h.LowPriceVolume
-	res := hourGate(h.AvgHighPrice, h.AvgLowPrice, vol, cfg, taxRate)
-	audit := prefilterGateAudit{
-		extras: prefilterExtras{
-			spread1h:      res.spread,
-			vol1h:         vol,
-			edgeFlow:      res.edgeFlow,
-			prefilterPath: "1h",
-		},
-		denominator: 1,
-	}
-	if !res.passes {
-		return audit, false
-	}
-	audit.passing = 1
-	return audit, true
 }
 
 // multiHourGate is the persistence gate over a window of hourly rows read
@@ -188,55 +311,53 @@ func oneHourGateAudit(itemID int64, oneHour map[int64]OneHourSnapshot, cfg *conf
 // rows is never empty; and since PrefilterPassFraction > 0, this never
 // returns ok=true with zero passing hours, so the medians are never taken
 // over an empty slice.
-func multiHourGate(rows []store.HourlyMetric, cfg *config.Config, taxRate float64) (prefilterExtras, bool) {
-	audit, ok := multiHourGateAudit(rows, cfg, taxRate)
+//
+// Because the margin floor is applied per hour, the passing set -- and so
+// both the count and the medians MaxPrefilterItems ranks by -- depends on
+// it. That is why a Personal profile re-runs this over retained hours
+// (MinNetMarginCheck, AdmitPrefilter) rather than reusing a global result.
+func multiHourGate(rows []store.HourlyMetric, minNetMargin float64, taxRate float64) (prefilterExtras, bool) {
+	m := PrefilterMeasurement{PrefilterPath: prefilterPathMulti, Hours: make([]HourMeasurement, len(rows))}
+	for i, r := range rows {
+		m.Hours[i] = measureHour(r.AskQ, r.BidQ, float64(r.Volume), taxRate)
+	}
+	audit, ok := m.gate(minNetMargin)
 	if !ok {
 		return prefilterExtras{}, false
 	}
 	return audit.extras, true
 }
 
-func multiHourGateAudit(rows []store.HourlyMetric, cfg *config.Config, taxRate float64) (prefilterGateAudit, bool) {
-	var passingEdgeFlows, passingVols, passingSpreads []float64
-	passes := 0
-	for _, r := range rows {
-		vol := float64(r.Volume)
-		res := hourGate(r.AskQ, r.BidQ, vol, cfg, taxRate)
-		if res.passes {
-			passingEdgeFlows = append(passingEdgeFlows, res.edgeFlow)
-			passingVols = append(passingVols, vol)
-			passingSpreads = append(passingSpreads, res.spread)
-			passes++
-		}
+// structuralReason preserves the Prefilter's blacklist, limit, members
+// precedence using the named check verdicts.
+func structuralReason(blacklist, members Check, limitOK bool) string {
+	if !blacklist.Passed {
+		return CheckBlacklist
 	}
-	audit := prefilterGateAudit{
-		extras:      prefilterExtras{prefilterPath: "multi"},
-		passing:     passes,
-		denominator: len(rows),
+	if !limitOK {
+		return "limit"
 	}
-	if passes > 0 {
-		audit.extras.spread1h = median(passingSpreads)
-		audit.extras.vol1h = median(passingVols)
-		audit.extras.edgeFlow = median(passingEdgeFlows)
+	if !members.Passed {
+		return CheckMembers
 	}
-	if float64(passes)/float64(len(rows)) < PrefilterPassFraction {
-		return audit, false
-	}
-	return audit, true
+	return ""
 }
 
-func prefilterGateAuditForItem(
-	itemID int64,
-	rows []store.HourlyMetric,
-	oneHour map[int64]OneHourSnapshot,
-	cfg *config.Config,
-) (prefilterGateAudit, bool) {
-	if len(rows) >= PrefilterMinHistoryHours {
-		return multiHourGateAudit(rows, cfg, taxes.TaxRate)
+// rankAdmitted orders the gate survivors by EdgeFlow descending and
+// truncates to MaxPrefilterItems, recording each audited item's rank.
+// Stable sort, no extra tie-break: see Prefilter's doc comment.
+func rankAdmitted(out []PrefilterItem, audits []PrefilterAudit, auditIndex map[int64]int) []PrefilterItem {
+	sort.SliceStable(out, func(i, j int) bool { return out[i].EdgeFlow > out[j].EdgeFlow })
+	for rank, item := range out {
+		if idx, ok := auditIndex[item.ID]; ok {
+			audits[idx].PreMaxRank = rank + 1
+			audits[idx].MaxAdmitted = rank < MaxPrefilterItems
+		}
 	}
-	// Thin (or absent) market-db history -> the live single-snapshot gate.
-	// Do not drop an item merely because its history is short.
-	return oneHourGateAudit(itemID, oneHour, cfg, taxes.TaxRate)
+	if len(out) > MaxPrefilterItems {
+		out = out[:MaxPrefilterItems]
+	}
+	return out
 }
 
 // Prefilter is the coarse cut of the full market down to items worth a
@@ -285,10 +406,7 @@ func PrefilterFromMetrics(
 	hourly map[int64][]store.HourlyMetric,
 	auditIDs map[int64]struct{},
 ) ([]PrefilterItem, []PrefilterAudit) {
-	blacklist := make(map[int64]struct{}, len(cfg.BlacklistIDs))
-	for _, id := range cfg.BlacklistIDs {
-		blacklist[id] = struct{}{}
-	}
+	p := ConfigProfile(cfg)
 
 	out := make([]PrefilterItem, 0, len(mapping))
 	var audits []PrefilterAudit
@@ -305,67 +423,83 @@ func PrefilterFromMetrics(
 			audits = append(audits, PrefilterAudit{ItemID: item.ID, HistoryHours: len(rows)})
 		}
 
-		structuralReason := ""
-		if _, blacklisted := blacklist[item.ID]; blacklisted {
-			structuralReason = "blacklist"
-		}
-		var limit int64
-		if item.Limit == nil {
-			// Missing limit (not a bad/negative one) -> unknown, not
-			// untradeable. Give it the safe default instead of dropping
-			// it.
-			limit = DefaultBuyLimit
-		} else if *item.Limit <= 0 {
-			if structuralReason == "" {
-				structuralReason = "limit"
-			}
-		} else {
-			limit = *item.Limit
-		}
-		if item.Members && !cfg.Members && structuralReason == "" {
-			structuralReason = "members"
-		}
-		if structuralReason != "" {
-			if auditRequested {
-				gateAudit, _ := prefilterGateAuditForItem(item.ID, rows, oneHour, cfg)
-				a := &audits[auditIndex[item.ID]]
-				a.StructuralReason = structuralReason
-				a.PrefilterPath = gateAudit.extras.prefilterPath
-				a.PassingHours = gateAudit.passing
-				a.Denominator = gateAudit.denominator
-				a.EdgeFlow = gateAudit.extras.edgeFlow
-			}
+		limitOK := item.Limit == nil || *item.Limit > 0
+		structural := structuralReason(BlacklistCheck(item.ID, p), MembersCheck(item.Members, p), limitOK)
+		if structural != "" && !auditRequested {
 			continue
 		}
-
-		gateAudit, ok := prefilterGateAuditForItem(item.ID, rows, oneHour, cfg)
+		m, _ := measureItem(item, rows, oneHour, taxes.TaxRate)
+		checks, gateAudit := admissionChecksWithAudit(m, p)
+		structural = structuralReason(checks[0], checks[1], limitOK)
 		if auditRequested {
 			a := &audits[auditIndex[item.ID]]
+			a.StructuralReason = structural
 			a.PrefilterPath = gateAudit.extras.prefilterPath
 			a.PassingHours = gateAudit.passing
 			a.Denominator = gateAudit.denominator
 			a.EdgeFlow = gateAudit.extras.edgeFlow
 		}
-		if !ok {
+		if structural != "" || !checks[2].Passed {
 			continue
 		}
-		out = append(out, PrefilterItem{
-			ID: item.ID, Name: item.Name, Limit: limit, Members: item.Members,
-			Spread1h: gateAudit.extras.spread1h, Vol1h: gateAudit.extras.vol1h, EdgeFlow: gateAudit.extras.edgeFlow,
-			PrefilterPath: gateAudit.extras.prefilterPath,
-		})
+		out = append(out, m.item(gateAudit))
 	}
+	return rankAdmitted(out, audits, auditIndex), audits
+}
 
-	// Stable sort, no extra tie-break: see the doc comment above.
-	sort.SliceStable(out, func(i, j int) bool { return out[i].EdgeFlow > out[j].EdgeFlow })
-	for rank, item := range out {
-		if idx, ok := auditIndex[item.ID]; ok {
-			audits[idx].PreMaxRank = rank + 1
-			audits[idx].MaxAdmitted = rank < MaxPrefilterItems
+// MeasurePrefilter runs the Prefilter under GlobalAdmissionProfile and
+// keeps its evidence instead of its verdict: one PrefilterMeasurement per
+// item the global profile admits, in mapping order and NOT truncated to
+// MaxPrefilterItems. Inputs are PrefilterFromMetrics's.
+//
+// Truncation is left to AdmitPrefilter on purpose. Which items survive
+// MaxPrefilterItems depends on the profile twice over -- a narrower profile
+// frees ranks, and its margin floor moves the passing-hour medians the
+// ranking sorts by -- so a globally truncated set could be missing an item
+// a Personal profile would have admitted.
+func MeasurePrefilter(mapping []MappingItem, oneHour map[int64]OneHourSnapshot, hourly map[int64][]store.HourlyMetric) []PrefilterMeasurement {
+	g := GlobalAdmissionProfile()
+	out := make([]PrefilterMeasurement, 0, len(mapping))
+	for _, item := range mapping {
+		limitOK := item.Limit == nil || *item.Limit > 0
+		if structuralReason(BlacklistCheck(item.ID, g), MembersCheck(item.Members, g), limitOK) != "" {
+			continue
+		}
+		m, _ := measureItem(item, hourly[item.ID], oneHour, taxes.TaxRate)
+		checks, _ := admissionChecksWithAudit(m, g)
+		if !checks[2].Passed {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// AdmitPrefilter applies p to measurements MeasurePrefilter made under the
+// global profile: each item must pass every AdmissionChecks check (the
+// margin floor recounted over its retained hours), and the survivors are
+// ranked and truncated exactly as the Prefilter ranks them, by the
+// passing-hour medians p's own floor produces. The result is identical to
+// PrefilterFromMetrics run directly under p, without re-reading the market
+// store.
+func AdmitPrefilter(measurements []PrefilterMeasurement, p Profile) []PrefilterItem {
+	out := make([]PrefilterItem, 0, len(measurements))
+	for _, m := range measurements {
+		checks, gateAudit := admissionChecksWithAudit(m, p)
+		if !allPassed(checks) {
+			continue
+		}
+		out = append(out, m.item(gateAudit))
+	}
+	return rankAdmitted(out, nil, nil)
+}
+
+// allPassed reports whether every check passed.
+func allPassed(checks []Check) bool {
+	for _, c := range checks {
+		if !c.Passed {
+			return false
 		}
 	}
-	if len(out) > MaxPrefilterItems {
-		out = out[:MaxPrefilterItems]
-	}
-	return out, audits
+	return true
 }

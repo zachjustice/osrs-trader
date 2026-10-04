@@ -359,18 +359,22 @@ type evalOpts struct {
 	relativeTouch   bool
 	wideGrid        bool
 	buyWin, sellWin estimators.Window
+	// profile is the Personal-preference profile the check table judges
+	// against. Only the min_profit check reads it.
+	profile Profile
 }
 
 // defaultOpts is the shipped configuration: no experimental seam, and both
 // windows coupled to their operator deadline via estimators.NewWindow, so
-// the recency half-life equals the window on each leg. Every exported entry
-// point starts here and changes exactly the one field it is named for,
-// which is what makes it impossible for a seam to move a window by
-// accident.
+// the recency half-life equals the window on each leg, and the operator
+// configuration's own profile (ConfigProfile). Every exported entry point
+// starts here and changes exactly the one field it is named for, which is
+// what makes it impossible for a seam to move a window by accident.
 func defaultOpts(cfg *config.Config) evalOpts {
 	return evalOpts{
 		buyWin:  estimators.NewWindow(cfg.HorizonHours),
 		sellWin: estimators.NewWindow(cfg.SellWindowHours),
+		profile: ConfigProfile(cfg),
 	}
 }
 
@@ -388,6 +392,17 @@ func defaultOpts(cfg *config.Config) evalOpts {
 // pass clock.Now().
 func Evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64) Evaluation {
 	return evaluate(item, s5m, s1h, latest, cfg, now, defaultOpts(cfg))
+}
+
+// EvaluateGlobal runs the normal evaluation pipeline under
+// GlobalAdmissionProfile instead of cfg's own trading values: cfg supplies
+// only the tier's windows. It is how a shared Market Snapshot is scored once
+// for every Account; ApplyProfile then turns its result into exactly what
+// Evaluate would have returned under one Account's profile.
+func EvaluateGlobal(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64) Evaluation {
+	o := defaultOpts(cfg)
+	o.profile = GlobalAdmissionProfile()
+	return evaluate(item, s5m, s1h, latest, cfg, now, o)
 }
 
 // EvaluateRelativeTouch runs the normal evaluation pipeline but estimates
@@ -563,10 +578,9 @@ func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 				best.Units(), best.Qty, best.Fill.Capacity()))
 
 		// Buy-limit-aware cycle gate: floors on the profit for one full
-		// buy-limit cycle, not one queue-share-capped shard.
-		cycleProfit := best.CycleProfit(item.Limit)
-		add("min_profit", cycleProfit >= float64(cfg.MinProfitPerSlot),
-			fmt.Sprintf("cycle profit %s (min %s)", commaFloat0(cycleProfit), commaInt(cfg.MinProfitPerSlot)))
+		// buy-limit cycle, not one queue-share-capped shard. The floor is a
+		// Personal preference; see MinProfitCheck and ApplyProfile.
+		checks = append(checks, MinProfitCheck(*best, item.Limit, o.profile))
 
 		// -- adverse drift guard --
 		if drift == nil {

@@ -238,9 +238,9 @@ func scoreStage(f *fetched, tierCfg *config.Config, remainingGold *int64, remain
 
 	var picks []evaluate.Pick
 	if remainingGold != nil && remainingSlots != nil {
-		picks = evaluate.AllocateLive(passed, tierCfg, *remainingGold, *remainingSlots, recentBuys)
+		picks = evaluate.AllocateLive(passed, tierCfg, evaluate.ConfigProfile(tierCfg), *remainingGold, *remainingSlots, recentBuys)
 	} else {
-		picks = evaluate.Allocate(passed, tierCfg, nil)
+		picks = evaluate.Allocate(passed, tierCfg, evaluate.ConfigProfile(tierCfg), nil)
 		if len(picks) > tierCfg.ShortlistSize {
 			picks = picks[:tierCfg.ShortlistSize]
 		}

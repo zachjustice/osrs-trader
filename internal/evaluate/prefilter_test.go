@@ -50,7 +50,7 @@ func TestHourGateParity(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
 			cfg := &config.Config{MinNetMargin: c.Input.MinNetMargin}
-			got := hourGate(c.Input.High, c.Input.Low, c.Input.Vol, cfg, c.Input.TaxRate)
+			got := hourGate(c.Input.High, c.Input.Low, c.Input.Vol, cfg.MinNetMargin, c.Input.TaxRate)
 			if got.passes != c.Output.Passes {
 				t.Errorf("passes: got %v want %v", got.passes, c.Output.Passes)
 			}
@@ -140,7 +140,7 @@ func TestGateSelectionParity(t *testing.T) {
 				if !ok {
 					t.Fatalf("item.id missing/not numeric: %v", c.Input.Item)
 				}
-				extras, ok := oneHourGate(int64(idF), oneHour, cfg, taxes.TaxRate)
+				extras, ok := oneHourGate(int64(idF), oneHour, cfg.MinNetMargin, taxes.TaxRate)
 				assertGateResult(t, ok, extras, c.Output)
 			case "multi_hour":
 				rows := make([]store.HourlyMetric, len(c.Input.Rows))
@@ -156,7 +156,7 @@ func TestGateSelectionParity(t *testing.T) {
 						Volume: int64(*r[2]),
 					}
 				}
-				extras, ok := multiHourGate(rows, cfg, taxes.TaxRate)
+				extras, ok := multiHourGate(rows, cfg.MinNetMargin, taxes.TaxRate)
 				assertGateResult(t, ok, extras, c.Output)
 			default:
 				t.Fatalf("unknown kind %q", c.Kind)
@@ -344,6 +344,54 @@ func TestPrefilterFromMetricsAudit(t *testing.T) {
 	}
 	if a := byID[6]; a.HistoryHours != PrefilterMinHistoryHours || a.PrefilterPath != "multi" || a.PassingHours != PrefilterMinHistoryHours || a.Denominator != PrefilterMinHistoryHours || a.PreMaxRank != 1 || !a.MaxAdmitted || a.EdgeFlow == 0 {
 		t.Errorf("multi pass audit: got %+v", a)
+	}
+}
+
+func TestAdmissionChecksMatchPrefilterVerdictAndReason(t *testing.T) {
+	passHigh, marginHigh, low := 200.0, 120.0, 100.0
+	limit, zero := int64(1000), int64(0)
+	mapping := []MappingItem{
+		{ID: 1, Limit: &limit}, // blacklist
+		{ID: 2, Limit: &zero},  // fixed limit
+		{ID: 3, Limit: &limit, Members: true},
+		{ID: 4, Limit: &limit}, // margin
+		{ID: 5, Limit: &limit}, // admitted
+	}
+	oneHour := make(map[int64]OneHourSnapshot)
+	for _, item := range mapping {
+		high := &passHigh
+		if item.ID == 4 {
+			high = &marginHigh
+		}
+		oneHour[item.ID] = OneHourSnapshot{AvgHighPrice: high, AvgLowPrice: &low, HighPriceVolume: 5000, LowPriceVolume: 5000}
+	}
+	cfg := &config.Config{BlacklistIDs: []int64{1}, Members: false, MinNetMargin: 0.2}
+	requested := map[int64]struct{}{1: {}, 2: {}, 3: {}, 4: {}, 5: {}}
+	admitted, audits := PrefilterFromMetrics(mapping, oneHour, cfg, nil, requested)
+	if got, want := idsOf(admitted), []int64{5}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("admitted ids: got %v want %v", got, want)
+	}
+	profile := ConfigProfile(cfg)
+	if got, want := idsOf(AdmitPrefilter(MeasurePrefilter(mapping, oneHour, nil), profile)), idsOf(admitted); !reflect.DeepEqual(got, want) {
+		t.Fatalf("AdmitPrefilter ids: got %v want %v", got, want)
+	}
+	for i, item := range mapping {
+		m, limitOK := measureItem(item, nil, oneHour, taxes.TaxRate)
+		checks := AdmissionChecks(m, profile)
+		if got, want := []string{checks[0].Name, checks[1].Name, checks[2].Name}, []string{CheckBlacklist, CheckMembers, CheckMinNetMargin}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("item %d check names: got %v want %v", item.ID, got, want)
+		}
+		structural := structuralReason(checks[0], checks[1], limitOK)
+		if got := audits[i].StructuralReason; got != structural {
+			t.Errorf("item %d structural reason: got %q want %q", item.ID, got, structural)
+		}
+		wantAdmitted := checks[0].Passed && limitOK && checks[1].Passed && checks[2].Passed
+		if got := audits[i].MaxAdmitted; got != wantAdmitted {
+			t.Errorf("item %d admission: got %v want %v; checks=%+v", item.ID, got, wantAdmitted, checks)
+		}
+		if structural == "" && !checks[2].Passed && audits[i].PreMaxRank != 0 {
+			t.Errorf("item %d margin rejection acquired rank %d", item.ID, audits[i].PreMaxRank)
+		}
 	}
 }
 

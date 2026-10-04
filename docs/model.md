@@ -51,13 +51,89 @@ full histories only for admitted items.
    volume on the thinner side. It gates liquidity and bounds the sizing search,
    but it is not the order-size formula; see
    [ADR-0008](adr/0008-measure-liquidity-independently-from-order-size.md).
-7. Named risk checks reject candidates that fail the configured profit floor,
-   whole-unit expected fill, liquidity, data-quality, staleness,
-   concentration, drift, blacklist, or membership constraints.
+7. Named risk checks reject candidates that fail the profit floor, whole-unit
+   expected fill, liquidity, data-quality, staleness, concentration, or drift
+   constraints. Membership, the blacklist, and the margin floor are applied
+   earlier, by the prefilter.
 
 The tax calculation is owned by `internal/taxes` and is applied to the sell
 side before margin and profit are calculated. `flip explain` is the required
 audit path for scoring or filtering changes.
+
+## Configuration dependencies
+
+Every value outside a package's own constants that the prefilter, evaluator,
+sizing, or allocation reads falls into one of four classes:
+
+- **Fixed strategy policy** is the same for every Account and every tier.
+  Most of it is named code constants. A Personal profile cannot relax it.
+- **Shared tier policy** is the deployment's trade-horizon tiers. A tier
+  fixes the buy window and sell window that a Market Snapshot is scored at.
+- **Personal preference** is one Account's `preferences.Preferences`. It only
+  filters. It never changes a measurement, a Quote, or a size.
+- **Live Portfolio input** is the Account's current gold, slots, open offers,
+  recent buys, and holdings at the moment its Recommendations are built.
+
+| Dependency | Read by | Class |
+| --- | --- | --- |
+| `MinHourlyVolume`, `MinHourlyEdgeGP`, `PrefilterPassFraction`, `PrefilterMinHistoryHours`, `PrefilterWindowHours`, `PrefilterBidQuantile`, `MaxPrefilterItems` | prefilter hour gate, persistence rule, ranking | fixed strategy policy |
+| Buy limit `<= 0` (structural `limit`), `DefaultBuyLimit` | prefilter | fixed strategy policy |
+| Tax (`internal/taxes`) | prefilter edge and margin, quote `net_unit` | fixed strategy policy |
+| `coverage`, `staleness`, `volume_concentration`, `mean_reversion`, `positive_net`, `liquidity`, `min_qty`, `expected_fill` checks and their constants | `Evaluate` | fixed strategy policy |
+| `QGrid`, estimator windows' recency, queue shares, mark-outs, sizing search constants | quotes and `SizeQty` | fixed strategy policy |
+| `shortlist_size` | browse shortlist truncation | fixed strategy policy (one deployment value) |
+| `trade_horizon_minutes` -> `HorizonHours`, `SellWindowHours` | quote windows, `half_life` check, drift scaling for `drift_guard`, replay | shared tier policy |
+| `default_trade_horizon_minutes` | tier when a caller names none | shared tier policy, which seeds the Personal `default_horizon_minutes` (a tier selection, not a filter) |
+| `members` | prefilter `members` check | Personal preference |
+| `blacklist_ids` | prefilter `blacklist` check | Personal preference |
+| `min_net_margin` | prefilter per-hour gate inside the persistence count (`min_net_margin` check) | Personal preference |
+| `min_profit_per_slot` | `Evaluate`'s `min_profit` check, and the same check rerun by `CapQuoteToBudget` after a cap | Personal preference |
+| `available_gold`, `n_slots`, open offers, recent buys (4-hour buy-limit window) | `Allocate`, `AllocateLive`, `CapQuoteToBudget` | live Portfolio input |
+| `holdings` | sell advice (`AdviseHolding`) | live Portfolio input |
+
+`user_agent`, `db_path`, `journal_path`, and the cache and concurrency
+settings are infrastructure. The model never reads them.
+
+## Personal filtering
+
+Each Personal preference is one named check in `internal/evaluate`
+(`profile.go`): `MembersCheck`, `BlacklistCheck`, `MinNetMarginCheck`, and
+`MinProfitCheck`. Each check has exactly one predicate. The prefilter,
+`Evaluate`'s check table, `CapQuoteToBudget`'s recheck, and the per-Account
+re-application all call that predicate. `flip explain` prints `Evaluate`'s
+table, so its `min_profit` row comes from the same function. The other three
+checks act before an item is evaluated, and `flip explain` evaluates one
+named item directly. It therefore does not show them, as before this change.
+
+Filtering uses a `Profile`. There are three ways to build one:
+
+- `GlobalAdmissionProfile` is the permissive profile for a shared Market
+  Snapshot: all members items, no blacklist, margin floor 0, profit floor 0.
+- `PersonalProfile` is built from one validated `preferences.Preferences`.
+  Its floors are non-negative and its blacklist only removes items, so it is
+  never less restrictive than the global profile on any check.
+- `ConfigProfile` is built from the operator configuration's own values,
+  which is what the CLI and scheduler use today. It is the same profile as
+  `PersonalProfile(preferences.Template(cfg))`.
+
+To filter one snapshot per Account without refetching or refitting:
+
+1. `MeasurePrefilter` measures every item under the global profile and keeps
+   each hour's facts without truncating to `MaxPrefilterItems`.
+2. `EvaluateGlobal` scores those items once.
+3. `AdmitPrefilter` applies an Account's profile to the measurements. The
+   margin floor is applied per hour inside the persistence count, so it
+   recounts the retained hours, recomputes the passing-hour medians, and then
+   ranks and truncates exactly as the prefilter does. Truncation waits until
+   this step because a narrower profile both frees ranks and moves the
+   medians that the ranking sorts by.
+4. `ApplyProfile` reruns `min_profit` in place on each Evaluation. Quote
+   selection, sizing, and every other check are independent of the profile.
+   The rejection reason, Quote, quantity, expected profit, and gp/slot-hr are
+   therefore what `Evaluate` would produce under that profile.
+
+Tests in `profile_test.go` pin this equivalence against the frozen prefilter
+and evaluation fixtures and against a case that crosses `MaxPrefilterItems`.
 
 ## Allocation and live recommendations
 

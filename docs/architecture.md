@@ -14,6 +14,9 @@ for domain terms.
 - `internal/estimators` owns touch, round-trip, fill-curve, and simulation
   primitives.
 - `internal/evaluate` owns prefiltering, quotes, checks, sizing, and allocation.
+  It also owns the Personal-preference checks and the `Profile` they read.
+  It depends on `internal/preferences` only to build a `PersonalProfile`
+  from a validated record.
 - `internal/taxes` is the single implementation of GE tax data and arithmetic.
 - `internal/auth` owns identity typing, email normalization, Argon2id password
   hashing, the chosen-password policy every endpoint that stores a credential
