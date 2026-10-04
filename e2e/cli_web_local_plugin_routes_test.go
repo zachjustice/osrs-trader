@@ -2,16 +2,19 @@ package e2e
 
 // Issue #154: the shipped RuneLite Plugin's local-mode routes -- GET
 // /api/recommendations, GET /api/quote/{item_id} and POST /api/decisions --
-// frozen byte for byte, driven against the compiled `flip web` in its
+// frozen field for field, driven against the compiled `flip web` in its
 // insecure loopback mode (FLIP_WEB_LOCAL_USER_ID). Later #9 slices rewrite the
 // shared quote and decisions handlers into strict, authenticated, personal
 // contracts; these tests are what keeps the shipped Plugin working while they
-// do. Every body below is the exact output of the pre-split code over the
-// frozen testdata/wiki market at marketFixtureNow.
+// do. Every body below is the output of the pre-split code over the frozen
+// testdata/wiki market at marketFixtureNow. Computed floats allow only
+// last-bit differences between architectures.
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -34,6 +37,42 @@ const (
 func localShortlist(slots int, items ...string) string {
 	return `{"run_id":1,"generated_at":1787273002,"items":[` + strings.Join(items, ",") +
 		`],"remaining_gold":1000000,"remaining_slots":` + strconv.Itoa(slots) + `,"open_offers":1}`
+}
+
+func assertLocalShortlist(t *testing.T, got, want string) {
+	t.Helper()
+	var gotDoc, wantDoc map[string]any
+	if err := json.Unmarshal([]byte(got), &gotDoc); err != nil {
+		t.Fatalf("parse actual shortlist: %v\n%s", err, got)
+	}
+	if err := json.Unmarshal([]byte(want), &wantDoc); err != nil {
+		t.Fatalf("parse frozen shortlist: %v\n%s", err, want)
+	}
+	gotItems, gotOK := gotDoc["items"].([]any)
+	wantItems, wantOK := wantDoc["items"].([]any)
+	if !gotOK || !wantOK || len(gotItems) != len(wantItems) {
+		t.Fatalf("shortlist items differ:\n got  %s\n want %s", got, want)
+	}
+	for i := range wantItems {
+		gotItem, gotOK := gotItems[i].(map[string]any)
+		wantItem, wantOK := wantItems[i].(map[string]any)
+		if !gotOK || !wantOK {
+			t.Fatalf("shortlist item %d has wrong shape:\n got  %s\n want %s", i, got, want)
+		}
+		for _, field := range []string{"e_profit", "score"} {
+			gotFloat, gotOK := gotItem[field].(float64)
+			wantFloat, wantOK := wantItem[field].(float64)
+			if !gotOK || !wantOK {
+				t.Fatalf("shortlist item %d %s is missing or nonnumeric:\n got  %s\n want %s", i, field, got, want)
+			}
+			harness.ApproxEqual(t, gotFloat, wantFloat, 1e-8, "shortlist item", strconv.Itoa(i), field)
+			delete(gotItem, field)
+			delete(wantItem, field)
+		}
+	}
+	if !reflect.DeepEqual(gotDoc, wantDoc) {
+		t.Errorf("shortlist fields differ:\n got  %s\n want %s", got, want)
+	}
 }
 
 // startLocalPluginServer seeds the default Account with one open buy Offer (so
@@ -119,9 +158,10 @@ func TestLocalPluginRecommendationsContract(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status, body := localGet(t, proc, base+tc.query)
-			if status != http.StatusOK || body != tc.want+"\n" {
+			if status != http.StatusOK {
 				t.Fatalf("GET %s%s = %d:\n got  %s\n want %s", base, tc.query, status, body, tc.want)
 			}
+			assertLocalShortlist(t, body, tc.want)
 		})
 	}
 
