@@ -265,6 +265,7 @@ func (s *Server) handleOfferObservations(w http.ResponseWriter, r *http.Request)
 // @Failure      422   {object}  errorBody
 // @Failure      429   {object}  errorBody
 // @Failure      500   {object}  errorBody
+// @Failure      503   {object}  errorBody "journal still opening or upgrading; see Retry-After"
 // @Router       /api/offer-observations [post]
 func (s *Server) handleMergeObservations(w http.ResponseWriter, r *http.Request, info pluginAuthInfo) {
 	j, ok := s.ownedJournal(w, r, "could not store offer observations")

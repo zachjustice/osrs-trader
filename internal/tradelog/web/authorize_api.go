@@ -104,6 +104,7 @@ const authorizeInvalidRequestDetail = "The authorization request is invalid."
 // @Failure      422  {object}  errorBody
 // @Failure      429  {object}  errorBody
 // @Failure      500  {object}  errorBody
+// @Failure      503  {object}  errorBody "journal still opening or upgrading; see Retry-After"
 // @Router       /api/auth/authorize [get]
 func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	values, err := url.ParseQuery(r.URL.RawQuery)
