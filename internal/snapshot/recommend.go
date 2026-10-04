@@ -15,10 +15,14 @@ type Live struct {
 	// skip and holding ids, merged. An excluded item never comes back, even
 	// when nothing else is left.
 	Exclude map[int64]struct{}
-	// Gold is the spendable gold, already net of commitments; Slots is the
-	// free Grand Exchange Slots. Both are the caller's validated values.
+	// Gold is the caller's validated spendable gold, already net of
+	// commitments. Slots is its validated net-free claim, capped by known
+	// physical Slot occupancy before this overlay runs.
 	Gold  int64
 	Slots int
+	// RecentBuys is units already bought by this Account in the trailing
+	// four-hour GE window, keyed by item id. Nil means none are known.
+	RecentBuys map[int64]int64
 }
 
 // Recommend is the personal overlay: the Suggestions one Account's Live
@@ -28,7 +32,8 @@ type Live struct {
 // min_net_margin over the retained measurements, min_profit on each
 // Evaluation), the excluded items are dropped, and evaluate.AllocateLive
 // walks the gp/slot-hr ranking jointly: each pick is capped to the gold
-// still unspent and the profit floor is re-checked after the cap, the
+// still unspent and the Account's remaining buy limit, and the profit floor
+// is re-checked after the cap, the
 // capped copy's profit, Slot hours and score are recomputed from its own
 // quantity, and the walk stops once Slots or gold run out. So the sum of
 // buy price times quantity never exceeds l.Gold and the number of picks
@@ -50,9 +55,8 @@ func (s *Snapshot) Recommend(l Live) []evaluate.Pick {
 	}
 	// AllocateLive reads nothing from its configuration but the gold it
 	// overrides with l.Gold, so an empty one keeps every operator value out
-	// of an Account's allocation. A nil recent-buys map caps each item at
-	// its full buy limit.
-	picks := evaluate.AllocateLive(passed, &config.Config{}, l.Profile, l.Gold, l.Slots, nil)
+	// of an Account's allocation.
+	picks := evaluate.AllocateLive(passed, &config.Config{}, l.Profile, l.Gold, l.Slots, l.RecentBuys)
 	if picks == nil {
 		picks = []evaluate.Pick{}
 	}

@@ -126,6 +126,16 @@ func TestRecommendFitsGoldAndSlotsJointly(t *testing.T) {
 	}
 }
 
+func TestRecommendZeroOrNegativeSlotCapacityReturnsNoSuggestions(t *testing.T) {
+	snap := New(30, 0, measurements(), evaluations())
+	for _, slots := range []int{0, -1, -8} {
+		got := snap.Recommend(live(evaluate.GlobalAdmissionProfile(), 1_000_000_000, slots))
+		if got == nil || len(got) != 0 {
+			t.Errorf("%d free Slots yielded %v, want an empty array", slots, pickIDs(got))
+		}
+	}
+}
+
 // TestRecommendRanksAfterCaps: an item whose full order scores best but
 // whose price the gold can barely touch is demoted below one the gold can
 // fully fund, and its capped copy's numbers are recomputed from the capped
