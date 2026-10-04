@@ -48,6 +48,7 @@ const (
 // @Failure 413 {object} errorBody
 // @Failure 422 {object} errorBody
 // @Failure 500 {object} errorBody
+// @Failure 503 {object} errorBody "journal still opening or upgrading; see Retry-After"
 // @Router /api/auth/authorize/approve [post]
 func (s *Server) handleApproveAuthorization(w http.ResponseWriter, r *http.Request) {
 	s.decideAuthorization(w, r, true)
@@ -68,6 +69,7 @@ func (s *Server) handleApproveAuthorization(w http.ResponseWriter, r *http.Reque
 // @Failure 413 {object} errorBody
 // @Failure 422 {object} errorBody
 // @Failure 500 {object} errorBody
+// @Failure 503 {object} errorBody "journal still opening or upgrading; see Retry-After"
 // @Router /api/auth/authorize/deny [post]
 func (s *Server) handleDenyAuthorization(w http.ResponseWriter, r *http.Request) {
 	s.decideAuthorization(w, r, false)

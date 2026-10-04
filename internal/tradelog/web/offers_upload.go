@@ -250,6 +250,7 @@ func (s *Server) handlePushOffers(w http.ResponseWriter, r *http.Request) {
 // @Failure      422   {object}  errorBody
 // @Failure      429   {object}  errorBody
 // @Failure      500   {object}  errorBody
+// @Failure      503   {object}  errorBody "journal still opening or upgrading; see Retry-After"
 // @Router       /api/offers [post]
 func (s *Server) handleMergeParents(w http.ResponseWriter, r *http.Request, info pluginAuthInfo) {
 	j, ok := s.ownedJournal(w, r, "could not store offers")

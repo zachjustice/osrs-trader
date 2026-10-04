@@ -39,6 +39,7 @@ type slotsResponse struct {
 // @Failure      403  {object}  errorBody
 // @Failure      422  {object}  errorBody
 // @Failure      500  {object}  errorBody
+// @Failure      503  {object}  errorBody "journal still opening or upgrading; see Retry-After"
 // @Router       /api/slots [get]
 func (s *Server) handleGetSlots(w http.ResponseWriter, r *http.Request) {
 	j, ok := s.ownedJournal(w, r, "could not read slots")

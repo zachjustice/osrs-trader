@@ -108,6 +108,7 @@ const passwordBodyMalformedDetail = `Body must be exactly {"current_password":st
 // @Failure      422  {object}  errorBody
 // @Failure      429  {object}  errorBody
 // @Failure      500  {object}  errorBody
+// @Failure      503  {object}  errorBody "journal still opening or upgrading; see Retry-After"
 // @Router       /api/me/password [put]
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	u := principalFromContext(r.Context())
