@@ -267,6 +267,34 @@ func loginFollowing(t *testing.T, proc *harness.WebProcess, email string) *http.
 	return browser
 }
 
+// A failed per-item history request must fail the whole shared market pass;
+// otherwise the API could save Recommendations from a partial Snapshot.
+func TestWebRecommendationsRejectIncompleteMarketPass(t *testing.T) {
+	w := seedRecommendationsWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	fw.FailTimeseries(recWater, "5m") // Water is admitted by the global prefilter.
+	proc := startRecommendationsWeb(t, w, fw.BaseURL())
+	a := loginFollowing(t, proc, recEmailA)
+	const body = `{"gold":1000000000,"slots":8}`
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		status, raw := postRecommendations(t, a, proc.BaseURL, body)
+		if status == http.StatusServiceUnavailable && strings.Contains(raw, "(scheduler_error)") {
+			break
+		}
+		if status != http.StatusServiceUnavailable || !strings.Contains(raw, "(not_ready)") {
+			t.Fatalf("incomplete market pass answered %d %s, want 503 after failed tick", status, raw)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("failed market tick did not finish: %s", raw)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if recs, suggestions := countRecommendationRows(t, w); recs != 0 || suggestions != 0 {
+		t.Fatalf("incomplete market pass saved %d Recommendations and %d Suggestions", recs, suggestions)
+	}
+}
+
 // TestWebRecommendationsTwoAccountsSeeOnlyTheirOwnInputsAfterOneSharedTick
 // is the multi-Account proof: after one shared tick, A and B -- with
 // conflicting gold, Slots, membership, blacklist, floors and Horizons --

@@ -139,6 +139,9 @@ func fetchStage(ctx context.Context, cfg *config.Config, logf func(string)) (*sn
 		fetchIDs[i] = int(m.ID)
 	}
 	seriesMap := wc.FetchAllTimeseries(ctx, fetchIDs, []string{"5m", "1h"})
+	if len(seriesMap) != len(measurements) {
+		return nil, fmt.Errorf("incomplete market timeseries: fetched %d of %d admitted items", len(seriesMap), len(measurements))
+	}
 
 	in := &snapshot.Inputs{
 		Now:          clock.Now(),
