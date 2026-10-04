@@ -63,7 +63,7 @@ test("parseGeneralFindings: a spent finding (marker already replaced) is not re-
   assert.deepEqual(findings, []);
 });
 
-// The actual mechanism finish-fix.mjs uses to keep selectNextFix from
+// The actual mechanism finish-fix.mjs uses to keep selectAllFixes from
 // re-picking a fixed general-comment finding (issue #66's acceptance
 // bullet: "not re-selected afterwards"): spend the marker with
 // finish-fix.mjs's spendMarker, then re-run parseGeneralFindings on the

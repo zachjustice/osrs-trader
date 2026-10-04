@@ -3,8 +3,8 @@
 //
 // ticket-afk.sh's fix phase answers a whole review round in one agent run
 // (plans/2026_09_26-ticket-afk-phase-loop.md, step 4), so the run has to report
-// an outcome per finding rather than pr-fix.md's single OUTCOME/NOTE pair. The
-// prompt that asks for it is .github/prompts/pr-fix-round.md.
+// an outcome per finding. The prompt that asks for it is
+// .github/prompts/pr-fix-round.md.
 //
 // Every guarantee here is fail-safe in the same direction: the output always
 // has exactly one entry per finding the round selected, and any finding the
@@ -35,9 +35,9 @@ function lastReportedArray(transcript) {
   return parsed;
 }
 
-// The reply body renders the note inline under the finding, and pr-fix.md's
-// one-line rule exists for that reason; a multi-line note from the round prompt
-// is flattened rather than rejected.
+// The reply body renders the note inline under the finding, which is why the
+// round prompt asks for a one-line note; a multi-line one is flattened rather
+// than rejected.
 function oneLine(note) {
   return String(note ?? "").replace(/\s+/g, " ").trim();
 }

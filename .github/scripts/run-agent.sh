@@ -8,12 +8,9 @@
 # engine's own exit status, so it keeps routing to a human instead of being
 # silently retried on a different model.
 #
-# Three callers, three directions:
-#   - .github/workflows/pr-reviewer.yml / pr-fixer.yml: codex first, Claude on
-#     a limit. Unchanged - they pass five arguments and get exactly the old
-#     behavior.
-#   - ticket-afk.sh's implement phase: claude first, codex on a limit.
-#   - ticket-afk.sh's review/fix phases: codex first, claude on a limit.
+# Two callers, two directions, both in ticket-afk.sh:
+#   - the implement phase: claude first, codex on a limit.
+#   - the review/fix/ci-fix phases: codex first, claude on a limit.
 #
 # Two invariants. The signature matching behind them is unit-tested in
 # parse-limit-reset.test.mjs; that they hold end to end, over a real process
@@ -96,9 +93,9 @@ rm -f "$LIMIT_FILE" "$(limit_file_for codex)" "$(limit_file_for claude)"
 # The three tier tokens are the only currency between engines. A marker's model
 # name (pr-automation.mjs's MODEL_TIERS) and a ticket's annotated Claude model
 # both reduce to a tier here, and a tier resolves to a PINNED model on whichever
-# engine actually runs -- never an alias, for the same reason pr-reviewer.yml
-# pins gpt-6-sol: a default changing elsewhere must not change how a PR is
-# judged or how a ticket is implemented.
+# engine actually runs -- never an alias, for the same reason ticket-afk.sh pins
+# its review phase to gpt-6-sol: a default changing elsewhere must not change
+# how a PR is judged or how a ticket is implemented.
 # ---------------------------------------------------------------------------
 tier_of() {
   case "$1" in

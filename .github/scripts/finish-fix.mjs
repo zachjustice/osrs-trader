@@ -1,16 +1,9 @@
-// Finishes one pr-fixer.yml run: replies to the finding, resolves its
-// thread, bumps the attempt counter, then either re-dispatches the fixer
-// (more agent-fixable findings remain) or updates labels/draft and stops.
-//
-// It has a second entry point, runBatch, for ticket-afk.sh's local phase loop
-// (plans/2026_09_26-ticket-afk-phase-loop.md): there the ROUND is the unit, so
-// one call finishes every finding a single agent run answered, bumps the
-// attempt counter once, and never dispatches pr-fixer.yml -- the driver runs
-// the next phase itself. The per-thread argv path below is untouched by it.
-// The fixer never merges and never touches ready-for-human on its own
-// initiative (story 21) - decideReview computes the label/draft outcome the
-// same way it would for pr-reviewer, and a failed fix only ever adds
-// ready-for-human on top of that, never removes it.
+// Finishes one batched fix round for ticket-afk.sh's local phase loop
+// (plans/2026_09_26-ticket-afk-phase-loop.md): the ROUND is the unit, so one call
+// replies to and resolves every finding a single agent run answered, bumps the
+// attempt counter once, and updates labels/draft from decideReview. It never
+// merges and never removes ready-for-human -- the driver runs the next phase
+// itself.
 //
 // The reply is posted as a reply *in the finding's own review thread*, not as
 // a top-level PR comment: "Fixed using <model>" is only meaningful next to
@@ -24,7 +17,7 @@ import { pathToFileURL } from "node:url";
 
 import { applyLabelsAndDraft } from "./apply-pr-decision.mjs";
 import { GENERAL_COMMENT_ID_PREFIX, MARKER_RE, gatherState } from "./gh-pr-state.mjs";
-import { LABEL_READY_FOR_HUMAN, decideReview, selectNextFix } from "./pr-automation.mjs";
+import { LABEL_READY_FOR_HUMAN, decideReview } from "./pr-automation.mjs";
 
 function gh(args) {
   execFileSync("gh", args, { stdio: "inherit" });
@@ -52,7 +45,7 @@ function resolveThread(threadId) {
 // A general-comment finding (gh-pr-state.mjs's parseGeneralFindings; issue
 // #66) has no thread and so nothing resolveReviewThread can resolve. It's
 // marked handled by editing its own marker to a spent form instead - which
-// keeps parseGeneralFindings/selectNextFix's parseMarker-based scan from
+// keeps parseGeneralFindings/selectAllFixes's parseMarker-based scan from
 // picking it a second time, without needing a distinct "resolved" concept
 // for general comments.
 export function spendMarker(body) {
@@ -147,8 +140,7 @@ export function buildReplyBody({ model, effort, outcome, note = "", files = [], 
  * A failed fix never clears ready-for-human and never merges, whatever
  * decideReview computed from the PR's remaining threads: the finding was
  * answered (its thread is resolved, so the cycle terminates) but not actually
- * fixed, and only a person can tell what to do next. Shared by the per-thread
- * and batch paths so the two can never disagree about it.
+ * fixed, and only a person can tell what to do next.
  *
  * @param {object} decision - decideReview's return value; mutated in place.
  * @param {object} state - the state that decision was computed from.
@@ -228,9 +220,9 @@ export function runBatch(
       }
     } else {
       reply(prNumber, result.threadId, body);
-      // Resolved even on failure, for the same reason the per-thread path
-      // does it: selectAllFixes picks unresolved threads, so a failed finding
-      // left open would be re-picked every round until the attempt cap.
+      // Resolved even on failure: selectAllFixes picks unresolved threads, so a
+      // failed finding left open would be re-picked every round until the
+      // attempt cap. ready-for-human is what routes it to a person.
       resolve_(result.threadId);
     }
   }
@@ -244,8 +236,7 @@ export function runBatch(
   }
   applyLabels(prNumber, decision);
 
-  // Deliberately no `gh workflow run pr-fixer.yml`: the driver derives the
-  // next phase from the PR itself and runs it in process.
+  // The driver derives the next phase from the PR itself and runs it in process.
   return { attempts, decision };
 }
 
@@ -257,14 +248,9 @@ function changedFiles() {
 }
 
 // node finish-fix.mjs <pr> <owner>/<repo> --batch <model> <effort> <results.json>
-//
-// A sentinel in the threadId position, which a real GraphQL node id can never
-// collide with, so the per-thread argv path keeps parsing exactly as before.
-const BATCH_FLAG = "--batch";
-
-function mainBatch() {
-  const [, , prNumber, ownerRepo, , model, effort, resultsPath] = process.argv;
-  if (!prNumber || !ownerRepo || !model || !effort || !resultsPath) {
+function main() {
+  const [, , prNumber, ownerRepo, flag, model, effort, resultsPath] = process.argv;
+  if (!prNumber || !ownerRepo || flag !== "--batch" || !model || !effort || !resultsPath) {
     throw new Error(
       "usage: node finish-fix.mjs <pr-number> <owner>/<repo> --batch <model> <effort> <results.json>",
     );
@@ -289,60 +275,6 @@ function mainBatch() {
     `finish-fix: finished ${results.length} finding(s) as attempt ${finished.attempts}; ` +
       `decision=${finished.decision.action}`,
   );
-}
-
-function main() {
-  if (process.argv[4] === BATCH_FLAG) {
-    mainBatch();
-    return;
-  }
-  const [, , prNumber, ownerRepo, threadId, model, effort, outcome, ...noteParts] = process.argv;
-  if (!prNumber || !ownerRepo || !threadId || !model || !effort || !outcome) {
-    throw new Error(
-      "usage: node finish-fix.mjs <pr-number> <owner>/<repo> <thread-id> <model> <effort> <fixed|failed> [note...]",
-    );
-  }
-  const note = noteParts.join(" ");
-  const [owner, repo] = ownerRepo.split("/");
-
-  // Read attempts (and the finding's own state) before replying: the reply
-  // carries the bumped marker, so the count has to be settled first.
-  const priorState = gatherState(prNumber, { owner, repo });
-  const attempts = priorState.attempts + 1;
-  const replyBody = buildReplyBody({ model, effort, outcome, note, files: changedFiles(), attempts });
-
-  if (threadId.startsWith(GENERAL_COMMENT_ID_PREFIX)) {
-    // No thread to reply into or resolve - post the reply as its own
-    // top-level comment and spend the finding's marker directly (see
-    // markGeneralCommentSpent). Spent on failure too, for the same reason
-    // resolveThread runs on failure below: selectNextFix must not re-pick
-    // the same finding every run until the attempt cap.
-    gh(["pr", "comment", String(prNumber), "--body", replyBody]);
-    const finding = priorState.threads.find((candidate) => candidate.id === threadId);
-    if (finding) {
-      markGeneralCommentSpent(threadId.slice(GENERAL_COMMENT_ID_PREFIX.length), finding.body);
-    }
-  } else {
-    replyInThread(prNumber, threadId, replyBody);
-    // Resolved on failure too: selectNextFix picks the oldest *unresolved*
-    // agent-fixable thread, so leaving a failed finding open would make the
-    // next run re-pick the same one until the attempt cap. ready-for-human
-    // below is what routes it to a person.
-    resolveThread(threadId);
-  }
-
-  const state = gatherState(prNumber, { owner, repo });
-  state.attempts = attempts;
-
-  const decision = decideReview(state);
-  if (outcome === "failed") {
-    applyFailureOverride(decision, state);
-  }
-  applyLabelsAndDraft(prNumber, decision);
-
-  if (outcome === "fixed" && selectNextFix(state)) {
-    gh(["workflow", "run", "pr-fixer.yml", "-f", `pr=${prNumber}`]);
-  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

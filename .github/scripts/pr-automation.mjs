@@ -1,5 +1,5 @@
 // Pure decision module for the PR review/fix automation described in
-// docs/agents/pr-workflow.md (issue #59). decideReview and selectNextFix are
+// docs/agents/pr-workflow.md (issue #59). decideReview and selectAllFixes are
 // the only seam between GitHub state and the automation's behavior: no
 // branching on labels, draft status, CI conclusions, forks, or the attempt
 // cap belongs anywhere else. Callers gather PR state with `gh`, pass it in as
@@ -29,7 +29,7 @@ const DEFAULT_MODEL = MODEL_TIERS.standard;
 
 // Tier and effort as ordered scales, shallowest/cheapest first. Only used by
 // roundModelEffort, which has to pick one model for a whole batched round;
-// selectNextFix still needs nothing but the allowlist.
+// selectAllFixes itself needs nothing but the allowlist.
 const MODEL_ORDER = [MODEL_TIERS.cheap, MODEL_TIERS.standard, MODEL_TIERS.deep];
 const EFFORT_ORDER = ["low", "medium", "high", "xhigh"];
 
@@ -208,9 +208,10 @@ export function decideReview({
 }
 
 /**
- * Pick the next finding for the fixer to act on, or null if there is nothing
- * it should touch. Always the oldest unresolved agent-fixable thread in
- * thread order; resolved and human-judgment threads are ignored.
+ * Every finding the fixer should act on this round, oldest first. The local
+ * phase loop (ticket-afk.sh) batches a whole review round into one agent run and
+ * one re-review. Resolved and human-judgment threads are ignored, and a fork, an
+ * unpushable branch, or a spent attempt cap yields nothing.
  *
  * @param {object} state
  * @param {{id: string, marker: string, isResolved: boolean, model?: string,
@@ -218,36 +219,6 @@ export function decideReview({
  * @param {boolean} [state.isFork]
  * @param {boolean} [state.canPush]
  * @param {number} [state.attempts]
- */
-export function selectNextFix({ threads = [], isFork = false, canPush = true, attempts = 0 } = {}) {
-  if (isFork || !canPush) return null;
-  if (attempts >= ATTEMPT_CAP) return null;
-
-  const thread = threads.find(
-    (candidate) => !candidate.isResolved && candidate.marker === MARKER_AGENT_FIXABLE,
-  );
-  if (!thread) return null;
-
-  const { model, effort } = normalizeModelEffort(thread.model, thread.effort);
-  return {
-    threadId: thread.id,
-    body: thread.body,
-    isInline: thread.isInline ?? true,
-    model,
-    effort,
-  };
-}
-
-/**
- * Every finding the fixer should act on this round, oldest first, instead of
- * selectNextFix's single oldest one. The local phase loop (ticket-afk.sh)
- * batches a whole review round into one agent run and one re-review, so it
- * needs the set; the Actions workflows still take one finding per run and keep
- * calling selectNextFix. Same fork/canPush/attempt-cap guards, same
- * normalization, so `selectAllFixes(state)[0]` always equals
- * `selectNextFix(state)`.
- *
- * @param {object} state - as selectNextFix.
  * @returns {{threadId: string, body: string|undefined, isInline: boolean,
  *   model: string, effort: string}[]} empty (never null) when nothing is fixable.
  */
@@ -304,13 +275,12 @@ function main() {
   const [, , command] = process.argv;
   const commands = {
     "decide-review": decideReview,
-    "select-next-fix": selectNextFix,
     "select-all-fixes": selectAllFixesRound,
   };
   const handler = commands[command];
   if (!handler) {
     throw new Error(
-      "usage: node pr-automation.mjs <decide-review|select-next-fix|select-all-fixes> < state.json",
+      "usage: node pr-automation.mjs <decide-review|select-all-fixes> < state.json",
     );
   }
   const state = JSON.parse(readFileSync(0, "utf8"));

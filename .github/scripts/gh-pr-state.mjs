@@ -1,7 +1,7 @@
 // Gathers the `gh`-shaped state object that is the boundary described in
 // docs/agents/pr-workflow.md: this script's only job is turning `gh`/GraphQL
 // output into the plain object pr-automation.mjs's decideReview and
-// selectNextFix expect. No decision logic lives here - a thread's marker is
+// selectAllFixes expect. No decision logic lives here - a thread's marker is
 // parsed, never interpreted, and the fail-safe (anything but an exact
 // `agent-fixable` marker counts as needing a human) lives in
 // pr-automation.mjs's classifyThreads, not in this file.
@@ -66,10 +66,9 @@ export function checkBucketConclusion(bucket) {
 
 // Only pr-ci.yml's own checks count as "CI" - pr-ci.yml is the source of
 // truth for what CI means (see docs/agents/pr-workflow.md). `gh pr checks`
-// otherwise returns every check-run on the PR, including PR Reviewer's and
-// PR Fixer's own jobs (they register as check-runs too), which would let
-// this workflow's own in-progress or failed run poison its read of "is CI
-// green" with itself.
+// otherwise returns every check-run on the PR, including any unrelated
+// workflow's, which would let an in-progress or failed run of one of those
+// poison the read of "is CI green".
 const CI_WORKFLOW_NAME = "PR CI";
 
 function fetchChecks(prNumber) {
@@ -82,7 +81,7 @@ function fetchChecks(prNumber) {
     // configured at all is a third case: stdout is empty and a plain-text
     // message goes to stderr instead - treat that as zero checks (green,
     // per checksStatus's vacuous case in pr-automation.mjs) rather than
-    // crashing the decide job.
+    // crashing the driver.
     if (err.stdout) {
       checks = JSON.parse(err.stdout);
     } else if (/no checks reported/.test(err.stderr ?? "")) {
@@ -93,15 +92,15 @@ function fetchChecks(prNumber) {
       // user-created fine-grained PAT hold at all (only classic PATs or a
       // GitHub App's own token can have it; see
       // https://github.com/cli/cli/pull/12653#issuecomment-4032229048).
-      // PR_AUTOMATION_TOKEN must be a classic PAT with `repo` scope for this
-      // reason. Left uncaught, this crashes with Node's generic
-      // "Command failed" stack trace, and the decide job's shell pipeline
-      // (gh-pr-state.mjs | jq | pr-automation.mjs) still feeds the empty
-      // stdout to the next stage, which fails again with an unrelated
-      // "Unexpected end of JSON input". Surface the actionable cause once,
-      // here, instead.
+      // The token `gh` is authenticated with must be a classic PAT with `repo`
+      // scope (or `gh auth login`'s own OAuth token) for this reason. Left
+      // uncaught, this crashes with Node's generic "Command failed" stack
+      // trace, and a shell pipeline (gh-pr-state.mjs | jq | pr-automation.mjs)
+      // still feeds the empty stdout to the next stage, which fails again with
+      // an unrelated "Unexpected end of JSON input". Surface the actionable
+      // cause once, here, instead.
       throw new Error(
-        `gh pr checks: PR_AUTOMATION_TOKEN cannot read check status (GraphQL statusCheckRollup ` +
+        `gh pr checks: the token gh is authenticated with cannot read check status (GraphQL statusCheckRollup ` +
           `permission denied). It must be a classic PAT with the repo scope - fine-grained PATs ` +
           `cannot be granted checks:read at all.\n\nOriginal error:\n${err.stderr}`,
       );
@@ -183,7 +182,7 @@ function fetchThreads(owner, repo, prNumber) {
 // comment when a finding has no file/line, or when GitHub rejects its
 // file/line as outside the diff. Those findings carry a marker but live
 // outside reviewThreads entirely, so fetchThreads never sees them; without
-// this, they're invisible to selectNextFix and to decideReview's merge gate
+// this, they're invisible to selectAllFixes and to decideReview's merge gate
 // (issue #66). Each markered top-level comment becomes a synthetic thread
 // alongside the real ones. It is never "resolved" the way a review thread
 // is - finish-fix.mjs marks it handled by editing its marker to a spent
@@ -271,14 +270,14 @@ export function gatherState(prNumber, { owner, repo }) {
     isFork: pr.isCrossRepository,
     // Forks are the only push-ineligibility this script detects up front.
     // A protected or foreign branch within the same repo is caught at
-    // runtime when the fixer's push is rejected, per docs/agents/pr-workflow.md.
+    // runtime when the fix round's push is rejected, per docs/agents/pr-workflow.md.
     canPush: true,
     checks: fetchChecks(prNumber),
     threads,
     labels: pr.labels.map((label) => label.name),
     attempts: Math.max(fetchAttempts(pr.comments), fetchAttempts(threadComments)),
     // Read by ticket-afk.sh's phase derivation, ignored by decideReview and
-    // selectNextFix - the pure decision module has no notion of a review
+    // selectAllFixes - the pure decision module has no notion of a review
     // round, and gains none from this.
     reviewedShas: parseReviewedShas(pr.comments),
     ciFixRounds: parseCiFixRounds(pr.comments),

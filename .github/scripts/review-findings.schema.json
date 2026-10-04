@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "PR review findings",
-  "description": "Structured output for the pr-reviewer.yml Codex pass (issue #59). Validated via `codex exec --output-schema`; a payload that fails this schema is a hard error, never a clean pass. Codex's structured-output mode forbids `allOf`/`if`/`then` and requires every property to be listed in `required`, so optional fields are modeled as nullable (`type: [\"string\", \"null\"]`) and set to `null` rather than omitted; `disposition: agent-fixable` requiring `fixModel`/`fixEffort` is enforced by validate-review-findings.mjs instead of by this schema.",
+  "description": "Structured output for ticket-afk.sh's review phase (issue #59). Validated via `codex exec --output-schema`; a payload that fails this schema is a hard error, never a clean pass. Codex's structured-output mode forbids `allOf`/`if`/`then` and requires every property to be listed in `required`, so optional fields are modeled as nullable (`type: [\"string\", \"null\"]`) and set to `null` rather than omitted; `disposition: agent-fixable` requiring `fixModel`/`fixEffort` is enforced by validate-review-findings.mjs instead of by this schema.",
   "type": "object",
   "additionalProperties": false,
   "required": [

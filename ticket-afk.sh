@@ -21,9 +21,8 @@
 #
 # The review/fix decision logic is not here either: .github/scripts's
 # gh-pr-state.mjs (gather), pr-automation.mjs (decide, purely),
-# post-review-findings.mjs and finish-fix.mjs (execute) are shared verbatim with
-# pr-reviewer.yml and pr-fixer.yml. Only the runner moved into this terminal,
-# because an Actions job is unobservable while it runs.
+# post-review-findings.mjs and finish-fix.mjs (execute) hold it, so this file
+# only sequences phases and runs agents.
 set -euo pipefail
 
 usage() {
@@ -110,8 +109,8 @@ NO_MERGE=0
 DRY_RUN=0
 POSITIONAL=()
 
-# The review phase is pinned for the same reason pr-reviewer.yml pins it: a
-# model default changing elsewhere must never change how a PR is judged.
+# The review phase is pinned so that a model default changing elsewhere never
+# changes how a PR is judged.
 REVIEW_MODEL="gpt-6-sol"
 REVIEW_EFFORT="high"
 REVIEW_ENGINE="codex"
@@ -129,7 +128,7 @@ CI_FIX_EFFORT="${CI_FIX_EFFORT:-high}"
 # real bounds are ATTEMPT_CAP (fix rounds) and CI_FIX_CAP (ci-fix rounds); this
 # only exists so a bug cannot spin forever unattended.
 PHASE_CAP="${PHASE_CAP:-24}"
-# Mirrors pr-reviewer.yml's wait-for-ci limit.
+# How long run_wait_ci polls for a conclusive PR CI.
 CI_WAIT_LIMIT="${CI_WAIT_LIMIT:-1800}"
 CI_POLL_INTERVAL="${CI_POLL_INTERVAL:-30}"
 # Used only when an engine names no reset time of its own.
@@ -828,11 +827,11 @@ EOF
     return 1
   fi
 
-  # Same labels/draft bookkeeping pr-reviewer.yml's decide job does, so a
-  # needs-human finding shows up as a label and not only as a comment. Re-read
-  # from GitHub rather than reusing derive_phase's snapshot: that snapshot
-  # predates the findings this round just posted, and deciding against it would
-  # read the PR as clean and undraft it.
+  # Labels/draft bookkeeping, so a needs-human finding shows up as a label and
+  # not only as a comment. Re-read from GitHub rather than reusing
+  # derive_phase's snapshot: that snapshot predates the findings this round
+  # just posted, and deciding against it would read the PR as clean and undraft
+  # it.
   node "$SCRIPTS_DIR/gh-pr-state.mjs" "$pr" "$REPO" \
     | node "$SCRIPTS_DIR/pr-automation.mjs" decide-review \
     | node "$SCRIPTS_DIR/apply-pr-decision.mjs" "$pr" labels-only 2>&1 | tee -a "$LOG"

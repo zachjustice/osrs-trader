@@ -27,11 +27,10 @@ function ghGraphql(args) {
 // GraphQL query wide enough to diff every editable field (assignees,
 // projects, milestone, and team reviewRequests), and resolving a team
 // reviewer's login/name/slug needs `read:org`/`read:discussion` even when
-// this PR has no team reviewers. PR_AUTOMATION_TOKEN is a fine-grained PAT
-// (see docs/agents/pr-workflow.md), which cannot be granted those org-level
-// scopes, so `gh pr edit` 400s here even though the actual mutation is just
-// "add a label". The REST issues/labels endpoints only touch the label list
-// itself and avoid the wider query.
+// this PR has no team reviewers. A fine-grained PAT cannot be granted those
+// org-level scopes, so `gh pr edit` 400s there even though the actual mutation
+// is just "add a label". The REST issues/labels endpoints only touch the label
+// list itself and avoid the wider query.
 function ghAddLabels(prNumber, labels) {
   gh([
     "api",
@@ -67,9 +66,9 @@ function upsertSummaryComment(prNumber, summary) {
 }
 
 // Label and draft-status mutations only - no merge, no summary comment.
-// Shared by pr-reviewer.yml (via applyDecision below) and pr-fixer.yml
-// directly, since the fixer must never merge and posts its own per-finding
-// replies rather than the reviewer's one-per-pass summary comment.
+// Shared by applyDecision below and by finish-fix.mjs, which must never merge
+// and posts its own per-finding replies rather than the one-per-pass summary
+// comment.
 export function applyLabelsAndDraft(prNumber, decision) {
   for (const label of decision.removeLabels) {
     ghRemoveLabel(prNumber, label);
@@ -85,8 +84,8 @@ export function applyLabelsAndDraft(prNumber, decision) {
   }
 }
 
-// Full decideReview execution for pr-reviewer.yml: labels/draft, then the
-// merge-or-comment branch, then the single upserted summary comment.
+// Full decideReview execution: labels/draft, then the merge-or-comment branch,
+// then the single upserted summary comment.
 export function applyDecision(prNumber, decision, { mergeEnabled }) {
   applyLabelsAndDraft(prNumber, decision);
 
@@ -114,9 +113,8 @@ function main() {
   }
   const decision = JSON.parse(readFileSync(0, "utf8"));
 
-  // pr-fixer.yml's sync-labels job (no fixable finding selected, or a
-  // resolved-thread finish-up) uses labels-only: it must never merge or post
-  // the reviewer's summary comment.
+  // labels-only (the review phase's bookkeeping) must never merge or post the
+  // summary comment.
   if (mode === "labels-only") {
     applyLabelsAndDraft(prNumber, decision);
     return;

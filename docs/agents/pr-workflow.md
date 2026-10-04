@@ -1,59 +1,31 @@
 # PR workflow: automated review, fix, and merge
 
 Opened PRs are reviewed, fixed, and merged by automation rather than by an agent
-working the PR by hand. There are two runners for the same engine: two decoupled
-GitHub Actions workflows, and `ticket-afk.sh`'s local phase loop (see "The local
-phase loop" below), which is what actually drives epic #6's tickets. Both run
-Codex non-interactively, falling back to the other provider when a subscription
-usage limit is hit - see "Provider swap and usage limits" below. The entire
-label/draft/merge decision is a pure function,
-`.github/scripts/pr-automation.mjs` (`decideReview`, `selectNextFix`), tested
+working the PR by hand. The runner is `ticket-afk.sh`'s local phase loop (see
+"The local phase loop" below), which drives a ticket from implement to merged in
+one process. It runs Codex non-interactively, falling back to the other provider
+when a subscription usage limit is hit - see "Provider swap and usage limits"
+below. The entire label/draft/merge decision is a pure function,
+`.github/scripts/pr-automation.mjs` (`decideReview`, `selectAllFixes`), tested
 by `.github/scripts/pr-automation.test.mjs`. Read that module before changing
 PR-automation behavior; nothing about labels, draft status, CI conclusions,
 forks, or the attempt cap should branch anywhere else.
 
-**Status**: the decision module and its tests are landed and run in
-`pr-ci.yml`'s `scripts` job, which also runs `run-agent.test.sh` and
-`ticket-afk.test.sh`. The local phase loop is the runner in use.
-`.github/workflows/pr-reviewer.yml` and
-`pr-fixer.yml`, the JSON output schema
-(`.github/scripts/review-findings.schema.json`), and the Codex prompts
-(`.github/prompts/pr-review.md`, `.github/prompts/pr-fix.md`) are landed with
-merge authority disabled — `pr-reviewer.yml` comments "would merge here"
-instead of calling `gh pr merge` (`PR_AUTOMATION_MERGE_ENABLED: "false"`),
-per rollout step 3. The `needs-fix` label, the runner, and
-`PR_AUTOMATION_TOKEN` are still outstanding (rollout step 0), and the three
-dry runs plus enabling merge authority are rollout step 4 — none of that has
-executed against a real PR yet, so treat the workflow layer as unverified
-until those runs happen. The local phase loop runs the same decision module
-outside Actions and does enable merge authority; the provider swap (below) rides
-on top of both and changes neither one's gating.
+The decision module and its tests run in `pr-ci.yml`'s `scripts` job, which also
+runs `run-agent.test.sh` and `ticket-afk.test.sh`.
 
-## State diagram
+## What `decideReview` decides
 
-```
-PR opened / ready_for_review
-        |
-        v
-   pr-reviewer  --(CI pending)--> noop, wait
-        |
-        |--(fork | can't push | attempt cap | review failed)--> ready-for-human, draft
-        |
-        |--(CI red | human-judgment findings)--> ready-for-human [+ needs-fix], draft
-        |
-        |--(agent-fixable findings only)--> needs-fix, draft
-        |
-        `--(CI green, no findings)--> merge (undraft first if needed)
+Given a PR's state, `decideReview` returns an action plus label and draft
+changes:
 
-PR labeled needs-fix
-        |
-        v
-    pr-fixer  --(fixed one finding, more remain)--> re-dispatch itself
-        |
-        |--(fixed one finding, nothing left)--> drop needs-fix, mark ready --> pr-reviewer re-fires
-        |
-        `--(fix didn't land: push rejected, verification failed, ...)--> ready-for-human, draft
-```
+- **Fork, unpushable branch, attempt cap reached, or a review that failed schema
+  validation**: `ready-for-human`, draft.
+- **CI pending**: noop, wait.
+- **CI red, or any human-judgment finding**: `ready-for-human` (plus `needs-fix`
+  if agent-fixable findings also remain), draft.
+- **Agent-fixable findings only**: `needs-fix`, draft.
+- **CI green, no findings**: merge (undraft first if needed).
 
 Draft status is the interlock: GitHub refuses to merge a draft PR, so a PR
 mid-fix or awaiting judgment cannot merge regardless of what a comment or the
@@ -61,13 +33,11 @@ diff claims.
 
 ## The local phase loop
 
-`ticket-afk.sh` is the runner that actually carries epic #6's tickets. It picks
-the next unblocked ticket off an epic's frontier and drives it to a merged PR in
-one process - implement, open PR, review, fix, CI-fix, merge - rather than
-handing off to Actions. The workflows below stay available by
-`workflow_dispatch` and keep covering the same decision module; only the runner
-moved, because an Actions job is unobservable while it runs and the operator
-wants a `tail -f`.
+`ticket-afk.sh` picks the next unblocked ticket off an epic's frontier and
+drives it to a merged PR in one process - implement, open PR, review, fix,
+CI-fix, merge. It runs in the operator's terminal rather than in Actions
+because an Actions job is unobservable while it runs and the operator wants a
+`tail -f`.
 
 It keeps **no state file**. Every pass re-derives the one phase to run next from
 git and GitHub, so killing the driver mid-cycle and relaunching it resumes where
@@ -139,25 +109,22 @@ not tell "PR opened, never reviewed" from "reviewed, nothing found".
 
 ### The round is the unit
 
-Where `pr-fixer.yml` fixes exactly one finding per run, the local loop answers a
-whole review round in one agent run and then re-reviews it. That needs three
-things the workflows do not:
+The local loop answers a whole review round in one agent run and then
+re-reviews it. That takes three things:
 
 - `pr-automation.mjs`'s `selectAllFixes` (every unresolved agent-fixable thread,
-  same fork/canPush/cap guards as `selectNextFix`, whose result is always its
-  first entry) and `roundModelEffort` (the deepest tier and highest effort any
-  finding in the round names - a single run must not silently downgrade a
-  finding that happens to be listed second).
-- `.github/prompts/pr-fix-round.md`, the batched sibling of `pr-fix.md`, which
-  asks for an `OUTCOMES:` JSON array with one entry per finding.
-  `parse-round-outcomes.mjs` reads it and guarantees exactly one entry per
-  selected finding: anything dropped, malformed, or reported with an outcome
-  other than the literal `fixed` comes back `failed`, which routes the PR to a
-  human rather than resolving a finding nobody fixed.
+  with the fork/canPush/cap guards) and `roundModelEffort` (the deepest tier and
+  highest effort any finding in the round names - a single run must not silently
+  downgrade a finding that happens to be listed second).
+- `.github/prompts/pr-fix-round.md`, which asks for an `OUTCOMES:` JSON array
+  with one entry per finding. `parse-round-outcomes.mjs` reads it and guarantees
+  exactly one entry per selected finding: anything dropped, malformed, or
+  reported with an outcome other than the literal `fixed` comes back `failed`,
+  which routes the PR to a human rather than resolving a finding nobody fixed.
 - `finish-fix.mjs`'s `runBatch`, which replies in and resolves every thread in
-  the round, charges the round **one** attempt (every reply carries the same
-  `fixer-attempts:N`, and `fetchAttempts` takes the max), and never dispatches
-  `pr-fixer.yml` - the driver runs the next phase itself.
+  the round and charges the round **one** attempt (every reply carries the same
+  `fixer-attempts:N`, and `fetchAttempts` takes the max). It dispatches nothing
+  - the driver runs the next phase itself.
 
 ### No local gate
 
@@ -196,49 +163,6 @@ refuse on just any open `ticket/*` PR. It refuses only on one this loop will
 because the PR a killed run left behind is precisely what the next run is
 meant to walk back into.
 
-## The two workflows
-
-- **`pr-reviewer.yml`**: triggers on `pull_request: [opened, ready_for_review]`
-  and `workflow_dispatch` (manual re-run / dry run). Waits on PR CI, runs
-  Codex against the diff, posts each finding as its own review comment with an
-  invisible marker, then calls `decideReview` and executes the result: merge,
-  label, or noop. Re-reads PR state immediately before merging, so a stale
-  pass or duplicate event can't merge a PR that has since changed. Runs on a
-  pinned model (`gpt-6-sol`, `model_reasoning_effort=high`) so a model
-  default changing elsewhere never changes how a PR is judged.
-- **`pr-fixer.yml`**: triggers on `pull_request: [labeled]` gated to
-  `needs-fix`, plus `workflow_dispatch` (how it re-enqueues itself for a
-  multi-finding PR — always a fresh run, never an internal loop). Calls
-  `selectNextFix`, fixes exactly that one finding on the model/effort the
-  marker names, runs the full local verification suite (build, vet, unit
-  tests, e2e) and refuses to push a fix it can't get green, replies, resolves
-  the thread, then hands back to `decideReview`'s effective logic to decide
-  whether to re-dispatch itself or mark the PR ready for review.
-
-Each workflow splits into a `wait-for-ci` job on `ubuntu-latest` and a Codex
-job on the self-hosted runner (`needs: wait-for-ci`), so a long CI wait never
-occupies the runner's single slot. Fork PRs are kept off the runner, but the
-two workflows do it differently: `pr-reviewer.yml`'s `review` job carries
-`if: needs.wait-for-ci.outputs.is-fork == 'false'`, a job-level condition
-computed from `gh pr view --json isCrossRepository` in `wait-for-ci`.
-`pr-fixer.yml` has no equivalent job-level fork condition; its `fix` job runs
-whenever `select` reports `has-fix == 'true'`, and `has-fix` can only become
-true if `selectNextFix` returned a result — `selectNextFix`/`decideReview`
-never let that happen for a fork PR (`routeToHuman` only ever adds
-`ready-for-human`), so the exclusion lives in the decision module rather than
-the workflow YAML for that path. Every job carries `timeout-minutes`, turning
-an offline runner into a red job rather than GitHub's 24-hour silent queue.
-
-## One finding per run
-
-The fixer fixes exactly one agent-fixable finding per invocation and merely
-mentions anything else it notices. A failed run therefore has a small,
-attributable blast radius, and re-enqueueing (a fresh `workflow_dispatch`, not
-a loop inside the job) keeps that invariant from being quietly violated by a
-multi-finding PR. The fixer never merges, never touches human-judgment
-findings, and never clears `ready-for-human` — those stay `pr-reviewer`'s job,
-keeping the two workflows genuinely decoupled.
-
 ## Finding markers
 
 Each review finding ends with exactly one invisible HTML-comment marker (the
@@ -254,8 +178,8 @@ resolution needs the thread's node id, not the REST comment id — there is no
 `gh` shortcut for `resolveReviewThread`). An unresolved thread with the
 `agent-fixable` marker is fixable; anything else — `needs-human`, an
 unrecognized marker, a missing one — is fail-safe treated as needing a human.
-`selectNextFix` picks the oldest unresolved agent-fixable thread and ignores
-the rest.
+`selectAllFixes` picks every unresolved agent-fixable thread, oldest first, and
+ignores the rest.
 
 A finding with no file/line, one whose line falls outside every hunk of the
 PR's diff, or one naming a file the PR doesn't touch at all, can't be posted
@@ -267,19 +191,19 @@ same marker. Those
 never show up in `reviewThreads`, so `gh-pr-state.mjs`'s `parseGeneralFindings`
 scans the same top-level comments `gatherState` already fetches for the
 attempts marker and turns each markered one into a synthetic thread (id
-`comment:<graphql-id>`, always unresolved). `decideReview` and `selectNextFix`
+`comment:<graphql-id>`, always unresolved). `decideReview` and `selectAllFixes`
 see it exactly like a review-thread finding. It has no thread to resolve, so
-the fixer marks it handled by rewriting its own marker to a spent form
+`finish-fix.mjs` marks it handled by rewriting its own marker to a spent form
 (`<!-- pr-automation: fixed -->`) instead of calling `resolveReviewThread`.
 
-The fixer answers a finding by replying *inside that finding's review
+A fix round answers each finding by replying *inside that finding's review
 thread* (GraphQL `addPullRequestReviewThreadReply`), not with a top-level PR
 comment — "Fixed using `<model>`" only means something next to the finding it
 answers. The reply names the concrete change: the agent's required `NOTE:`
 line, plus the list of files the fix touched.
 
 An attempt count rides in a marker on that reply
-(`<!-- pr-automation: fixer-attempts:N -->`), bumped each fixer run. It is
+(`<!-- pr-automation: fixer-attempts:N -->`), bumped once per fix round. It is
 appended to the reply rather than posted as its own comment, because a
 comment whose entire body is an HTML comment renders as an empty box on the
 PR. `gatherState` reads the marker from review-thread comments *and* from
@@ -301,12 +225,11 @@ and the finding together:
 | `deep` | `gpt-6-sol` | Domain reasoning or cross-package invariants: scoring, filtering, allocation, replay, concurrency, the `market.db`/`journal.db` boundary. |
 
 Effort is `low | medium | high | xhigh`, defaulting to `high`; `max` and
-`ultra` are excluded. The assigned tier appears in the reviewer's summary
-comment and the tier actually used appears in the fixer's reply, so routing is
-auditable without reading the HTML markers directly. A re-raised finding whose
-prior fix attempt is visible in the thread gets escalated to a higher tier
-than the one that already failed — that's the review prompt's job, not the
-decision module's; there is no separate escalation state.
+`ultra` are excluded. The assigned tier is in each finding's marker and the tier
+actually used appears in the fix round's reply, so routing is auditable. A
+re-raised finding whose prior fix attempt is visible in the thread gets
+escalated to a higher tier than the one that already failed — that's the review
+prompt's job, not the decision module's; there is no separate escalation state.
 
 The model name in a marker is untrusted input (a comment anyone with write
 access can edit) that reaches `codex exec -m` as a command argument.
@@ -316,12 +239,12 @@ back to `standard` at `high` silently, never the raw value and never an
 error. The review's own output schema also restricts `fixModel`/`fixEffort`
 to the same enums at generation time, but the module re-checks at consumption
 time because the schema governs what the reviewer wrote, not what the thread
-says by the time the fixer reads it.
+says by the time the fix round reads it.
 
 ## Labels
 
-`needs-fix` means a machine (the fixer) owns the PR next; `ready-for-human`
-means the operator does. Both can be present at once on a mixed PR — a
+`needs-fix` means a machine (the driver's fix phase) owns the PR next;
+`ready-for-human` means the operator does. Both can be present at once on a mixed PR — a
 human-judgment finding and an agent-fixable one on the same PR get both
 labels, and the PR stays in draft until both are cleared. See
 [`docs/agents/triage-labels.md`](triage-labels.md) for the canonical label set
@@ -329,32 +252,18 @@ and how `ready-for-human`'s meaning broadens on PRs.
 
 ## Checks, verification, and merge conventions
 
-`pr-ci.yml` is the source of truth for what "CI" means; the workflows poll
+`pr-ci.yml` is the source of truth for what "CI" means; the driver polls
 `gh pr checks` rather than re-deriving the command list. `pr-ci.yml`
 path-filters its jobs, so `skipped`/`neutral` count as green — only an actual
 failure or a still-pending check blocks a merge. See
 [`CONTRIBUTING.md`](../../CONTRIBUTING.md) for what counts as a clean PR and
 the merge conventions the automation follows (squash-merge on a clean pass).
 
-## The runner and concurrent PRs
-
-Codex runs on a self-hosted runner on the operator's Mac (`self-hosted,
-macOS, ARM64, codex`), using the operator's interactive Codex subscription
-auth (`~/.codex/auth.json`) rather than a metered API key — `CODEX_HOME` is
-set explicitly since launchd gives services a reduced environment. That auth
-is shared with the operator's interactive sessions; if Codex misbehaves in
-one place, check for activity in the other. Every Codex job in both workflows
-competes for that single runner slot, so with several PRs in flight the
-reviewer and fixer passes queue rather than run in parallel — expect a queue
-depth, not a stall, when multiple PRs are mid-cycle. If the Mac is asleep,
-jobs queue in GitHub rather than running; a PR opened during that window
-needs a manual `workflow_dispatch` once the runner is back.
-
 ## Provider swap and usage limits
 
-Both subscriptions have a usage ceiling (`verify-agent-runner.yml`'s first real
-run hit Codex's directly: `You've hit your usage limit ... try again at
-<date>`), and the cycle would otherwise stall until that window resets.
+Both subscriptions have a usage ceiling (Codex's reads `You've hit your usage
+limit ... try again at <date>`), and the cycle would otherwise stall until that
+window resets.
 `.github/scripts/run-agent.sh` wraps every agent invocation. It takes the engine
 to try FIRST and, only if that engine's own output matches a recognized
 usage-limit signature, retries the same prompt on the other engine at the
@@ -363,9 +272,9 @@ schema-validation failure — is left alone and still fails with the engine's
 own exit status, so a genuine bug keeps routing to `ready-for-human` instead of
 being silently retried on a different model.
 
-The direction depends on the phase: the workflows and the local review/fix
-phases try Codex first, the local implement phase tries Claude first with the
-ticket's own annotated model. Three modes — `review`, `fix`, `implement`
+The direction depends on the phase: the review, fix and ci-fix phases try Codex
+first, the implement phase tries Claude first with the ticket's own annotated
+model. Three modes — `review`, `fix`, `implement`
 — differ only in how each CLI is invoked and whether the output is
 schema-validated.
 
@@ -409,9 +318,7 @@ Two invariants, tested in `parse-limit-reset.test.mjs` and `run-agent.test.sh`
 
 This is deliberately a runner-side execution concern, not a PR-state decision:
 `review-findings.schema.json`, the finding-marker format, and `pr-review.md` are
-untouched by it, and `pr-automation.mjs` gained only the round-level selectors
-the batched fix phase needs — `decideReview` and `selectNextFix` are
-unchanged. The three Codex model names a
+untouched by it, and `decideReview` is unaffected. The three Codex model names a
 marker can carry (`gpt-6-luna|terra|sol`) are treated purely as tier
 tokens end-to-end; `run-agent.sh` owns a static tier→model lookup and only
 resolves a Claude model at the moment a fallback actually fires:
@@ -425,15 +332,9 @@ resolves a Claude model at the moment a fallback actually fires:
 The lookup is bidirectional, and a ticket's bare `**Sonnet 5.5, high effort.**`
 annotation resolves through the same tier to the same pinned model.
 
-Pinned versions, not aliases, for the same reason the Codex model is pinned
-in `pr-reviewer.yml`: a model default changing elsewhere must never change
-how a PR is judged.
-
-Auth is a `CLAUDE_CODE_OAUTH_TOKEN` GitHub secret (generated once via
-`claude setup-token` off a Claude Pro/Max seat) rather than a metered API
-key — subscription-based, like Codex's `~/.codex/auth.json`, so "Claude also
-ran out" is the same kind of event as today's Codex error rather than a
-runaway bill.
+Pinned versions, not aliases, for the same reason `ticket-afk.sh` pins its
+review model: a model default changing elsewhere must never change how a PR is
+judged.
 
 Since Claude's CLI has no confirmed direct equivalent to Codex's
 `--output-schema` enforcement, a Claude-produced review is passed through
@@ -444,21 +345,11 @@ malformed Claude response fails the review step the same way a
 Codex schema-validation failure already does.
 
 Whichever engine actually ran is recorded to `agent-provider.txt` in
-`RUNNER_TEMP` and surfaced for auditability: an `::notice::` in both workflows'
-logs, — in the fixer — appended to the commit message (e.g.
-`pr-automation fix: gpt-5.6-terra (claude fallback: claude-sonnet-5-5)`), and —
-locally — named in the review round's own `reviewed` comment. `RUNNER_TEMP`
-defaults to `/tmp`; `ticket-afk.sh` points it at a per-ticket directory under
-`.scratch/afk-logs/`, so findings, transcripts and the provider/limit files
-belong to one ticket. `run-agent.sh` prints plain stderr lines rather than
-`::warning::`/`::error::` workflow commands, since it now runs in a terminal as
-often as in Actions.
-
-`verify-agent-runner.yml` (renamed from `verify-codex-runner.yml`) matrixes
-over both providers' models directly (not through `run-agent.sh`, since its
-job is testing each provider's raw CLI path, not the fallback logic), so an
-operator can tell "Codex is out, but the Claude fallback is ready" apart from
-"both providers are broken" with one manual run.
+`RUNNER_TEMP` and named in the review round's own `reviewed` comment.
+`RUNNER_TEMP` defaults to `/tmp`; `ticket-afk.sh` points it at a per-ticket
+directory under `.scratch/afk-logs/`, so findings, transcripts and the
+provider/limit files belong to one ticket. `run-agent.sh` prints plain stderr
+lines, which is what a `tail -f` of the ticket log shows.
 
 ## Not automated
 

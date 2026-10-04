@@ -8,7 +8,7 @@
 // the CI-fix budget branches anywhere else.
 //
 // The merge verdict is delegated to decideReview rather than re-derived, so the
-// loop can never merge something the Actions workflows would have held.
+// loop never merges something decideReview would have held.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";

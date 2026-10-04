@@ -96,9 +96,8 @@ test("spendMarker: everything but the marker itself is preserved", () => {
 //
 // The local phase loop (ticket-afk.sh) answers a whole review round with one
 // agent run, so it finishes every finding in the round at once. The unit is the
-// round: one attempt counter bump, one label/draft decision, and -- unlike the
-// per-thread path -- never a pr-fixer.yml dispatch, because the driver is the
-// thing that runs the next phase.
+// round: one attempt counter bump and one label/draft decision. Nothing
+// dispatches a next step, because the driver is what runs the next phase.
 // ---------------------------------------------------------------------------
 
 function fakeDeps({ threads = [], attempts = 0, labels = [], checks = [{ conclusion: "success" }] } = {}) {
@@ -195,8 +194,7 @@ test("runBatch: every reply in the round carries the same attempt number", () =>
   assert.deepEqual(markers, ["1", "1"]);
 });
 
-// Where the per-thread path re-dispatches pr-fixer.yml for a leftover finding,
-// the batch just ends: the driver derives the next phase from the PR itself. So a
+// The batch just ends: the driver derives the next phase from the PR itself. So a
 // leftover finding must leave the PR labelled for another round and NOT cause any
 // call beyond the replies and the label update.
 test("runBatch: a leftover finding ends the round instead of re-dispatching", () => {
@@ -244,9 +242,8 @@ test("runBatch: a mixed round handles threads and general comments in one pass",
   assert.equal(deps.calls.applied.length, 1);
 });
 
-// One failed finding routes the whole PR to a human, exactly as the
-// per-thread path does -- the round is the unit, and a partially fixed round
-// is not a clean pass.
+// One failed finding routes the whole PR to a human -- the round is the unit,
+// and a partially fixed round is not a clean pass.
 test("runBatch: any failed finding forces ready-for-human and blocks the merge", () => {
   const deps = fakeDeps({ threads: [finding({ id: "t1" }), finding({ id: "t2" })] });
   const { decision } = runBatch(

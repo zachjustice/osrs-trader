@@ -6,12 +6,8 @@ pass, as part of the local phase loop in `ticket-afk.sh` (see
 are appended below this prompt, each with the thread id the driver will use to
 reply to it.
 
-This is the batched sibling of `.github/prompts/pr-fix.md`. That prompt is for
-`pr-fixer.yml`, which fixes exactly one finding per run and reports one
-`OUTCOME:` line; this one is for the local driver, which answers the whole round
-and then re-reviews it, so it needs an outcome **per finding**. Everything else
-— what counts as verified, and the refusal to commit unverified work — is the
-same.
+The driver answers the whole round and then re-reviews it, so you report an
+outcome **per finding**.
 
 ## Rules
 
