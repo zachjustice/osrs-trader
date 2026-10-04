@@ -179,8 +179,14 @@ stored bytes are sent; no usable snapshot is a 503 and any failure a generic
 500, neither saving anything. For it, the production `flip web` now runs a
 scheduler whose tick (`Server.RunMarketTick` over `tlweb.Market`, `cmd/flip`'s
 `marketScorer`) fetches once and publishes every tier's snapshot, reading and
-writing no journal row. Portfolio-derived fields stay neutral until issue
-#160.
+writing no journal row. Issue #160 applies the Account's Portfolio: the handler
+reads only the caller's counted Offers and Slot occupancy through
+`journalForPrincipal`; trailing four-hour buys cap `remaining_buy_limit` and
+`qty`, and acquired holdings and current non-departed open Offers join `skip`
+and `holding` as exclusions; `slots` is capped only when it exceeds 8 minus the
+occupied physical Slots; and `open_offers`, `last_buy_price` and
+`last_sell_price` come from the Account's own Offers, where departed Offers
+keep their fills and prices but neither occupy a Slot nor count as open.
 `decisions:write` (Decisions/overrides) and `recommendations:read`
 (recommendation/quote reads and creation) are the fixed mapping's other two
 scopes; beyond `offers:write`'s two routes, `GET /api/slots`,
