@@ -2171,32 +2171,48 @@ const docTemplate = `{
         },
         "/api/quote/{item_id}": {
             "get": {
-                "description": "item_id must be numeric per the handler's own pre-check, but is resolved downstream as a general name-or-id query by EvaluateItem.",
+                "security": [
+                    {
+                        "BrowserSession": []
+                    },
+                    {
+                        "PluginBearer": []
+                    }
+                ],
+                "description": "Verified Browser, or a Plugin bearer token whose scope includes recommendations:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential; server YAML trading values and other Accounts' history are never read. The path takes one positive integer item id. The query is exactly horizon (a configured trade-horizon tier), gold (a nonnegative JSON safe integer, current spendable gold already net of commitments) and slots (an integer 0 through 8, the currently free Slots), each once; a missing, repeated, unknown, malformed or out-of-range parameter, or any request body, is a 422. The item may be one outside the Prefilter: it is read from the Horizon's current Market Snapshot when the Snapshot holds it, and otherwise evaluated on demand with the same fetch and model pass for that item alone. Neither case publishes anything to the Snapshot, creates a Recommendation, or writes any row. The Account's Personal preferences are applied as named checks (blacklist, members, min_net_margin, min_profit): rejected is the first failing check's name across those and the fixed data-quality, liquidity and drift checks, and null when every check passes; a rejected item is still priced. The Account's own Portfolio sizes it: remaining_buy_limit is the item's buy limit less this Account's trailing four-hour buys, remaining_slots is the requested Slots capped to eight minus the occupied physical Slots, open_offers counts its current non-departed Offers, and last_buy_price and last_sell_price come from its own Offer history. Null buy, sell, qty, net_unit, e_profit, score and full_qty mean the market proposed no plan; qty, e_profit and score of zero beside a non-null full_qty mean a plan with no capacity for this Account (no Slot, gold or remaining buy limit), and live_capped is true whenever qty differs from full_qty. insta_buy and insta_sell are the market's latest instant prices, null when unknown; score_generated_at_ms is when the market data was scored (the Snapshot's, or the on-demand evaluation's own). An unknown item is 404; a missing, stale, partial or failed Snapshot for the Horizon, or an evaluation that cannot be made right now, is 503; any other failure is a generic 500. Every response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
-                    "shortlist"
+                    "quote"
                 ],
-                "summary": "Evaluate a single item on demand",
+                "summary": "Quote one item for the caller",
                 "parameters": [
                     {
                         "type": "integer",
-                        "description": "Item id",
+                        "description": "Item id (positive integer)",
                         "name": "item_id",
                         "in": "path",
                         "required": true
                     },
                     {
-                        "enum": [
-                            30,
-                            60,
-                            240,
-                            480
-                        ],
                         "type": "integer",
-                        "description": "Trade-horizon tier in minutes, covering both legs (config's trade_horizon_minutes; shipped list 30, 60, 240, 480). Required -- never defaulted, so a caller can never receive numbers priced under a window it did not ask for.",
+                        "description": "Trade-horizon tier in minutes (one of the configured trade_horizon_minutes); never defaulted",
                         "name": "horizon",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Spendable gold, 0 through 9007199254740991",
+                        "name": "gold",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Free Slots, 0 through 8",
+                        "name": "slots",
                         "in": "query",
                         "required": true
                     }
@@ -2205,31 +2221,49 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/web.QuoteDoc"
+                            "$ref": "#/definitions/web.quoteResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     },
                     "404": {
                         "description": "unknown item id",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     },
                     "422": {
                         "description": "Unprocessable Entity",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     },
                     "503": {
-                        "description": "no evaluate() pipeline available",
+                        "description": "no usable Market Snapshot for the Horizon, or the item cannot be evaluated right now",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     }
                 }
@@ -3280,68 +3314,6 @@ const docTemplate = `{
                 }
             }
         },
-        "web.QuoteDoc": {
-            "type": "object",
-            "properties": {
-                "buy": {
-                    "type": "integer"
-                },
-                "e_profit": {
-                    "type": "number"
-                },
-                "full_qty": {
-                    "type": "integer"
-                },
-                "insta_buy": {
-                    "type": "integer"
-                },
-                "insta_sell": {
-                    "type": "integer"
-                },
-                "item_id": {
-                    "type": "integer"
-                },
-                "last_buy_price": {
-                    "type": "integer"
-                },
-                "last_sell_price": {
-                    "type": "integer"
-                },
-                "live_capped": {
-                    "type": "boolean"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "net_unit": {
-                    "type": "number"
-                },
-                "open_offers": {
-                    "type": "integer"
-                },
-                "qty": {
-                    "type": "integer"
-                },
-                "rejected": {
-                    "type": "string"
-                },
-                "remaining_buy_limit": {
-                    "type": "integer"
-                },
-                "remaining_gold": {
-                    "type": "integer"
-                },
-                "remaining_slots": {
-                    "type": "integer"
-                },
-                "score": {
-                    "type": "number"
-                },
-                "sell": {
-                    "type": "integer"
-                }
-            }
-        },
         "web.RecommendationRequestDoc": {
             "type": "object",
             "required": [
@@ -3809,6 +3781,109 @@ const docTemplate = `{
                     ]
                 },
                 "error_description": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.quoteResponse": {
+            "type": "object",
+            "required": [
+                "buy",
+                "e_profit",
+                "full_qty",
+                "insta_buy",
+                "insta_sell",
+                "item_id",
+                "last_buy_price",
+                "last_sell_price",
+                "live_capped",
+                "name",
+                "net_unit",
+                "open_offers",
+                "qty",
+                "rejected",
+                "remaining_buy_limit",
+                "remaining_gold",
+                "remaining_slots",
+                "score",
+                "score_generated_at_ms",
+                "sell",
+                "user_id"
+            ],
+            "properties": {
+                "buy": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "e_profit": {
+                    "type": "number",
+                    "x-nullable": true
+                },
+                "full_qty": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "insta_buy": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "insta_sell": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "item_id": {
+                    "type": "integer"
+                },
+                "last_buy_price": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "last_sell_price": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "live_capped": {
+                    "type": "boolean"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "net_unit": {
+                    "type": "number",
+                    "x-nullable": true
+                },
+                "open_offers": {
+                    "type": "integer"
+                },
+                "qty": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "rejected": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "remaining_buy_limit": {
+                    "type": "integer"
+                },
+                "remaining_gold": {
+                    "type": "integer"
+                },
+                "remaining_slots": {
+                    "type": "integer"
+                },
+                "score": {
+                    "type": "number",
+                    "x-nullable": true
+                },
+                "score_generated_at_ms": {
+                    "type": "integer"
+                },
+                "sell": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "user_id": {
                     "type": "string"
                 }
             }

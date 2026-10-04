@@ -309,7 +309,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /api/flips":                        PolicyVerifiedBrowserDeferred,
 		"GET /api/timeseries":                   PolicyVerifiedBrowserDeferred,
 		"GET /api/top-items":                    PolicyVerifiedBrowserDeferred,
-		"GET /api/quote/{item_id}":              PolicyVerifiedUnavailable,
+		"GET /api/quote/{item_id}":              PolicyBrowserOrPluginScope,
 		"POST /api/decisions":                   PolicyBrowserOrPluginScope,
 		"POST /api/recommendations":             PolicyBrowserOrPluginScope,
 		"POST /api/offers":                      PolicyPlugin,

@@ -488,3 +488,81 @@ func TestApplyProfileMatchesEvaluateOnFrozenFixtures(t *testing.T) {
 		}
 	}
 }
+
+// TestApplyPersonalProfilePutsAdmissionChecksFirst pins the single-item
+// read's check table: the Prefilter's own three admission checks, in its
+// order, ahead of the evaluator's with min_profit re-run -- so Rejected names
+// what an Account's own preferences fail first.
+func TestApplyPersonalProfilePutsAdmissionChecksFirst(t *testing.T) {
+	ev := Evaluation{
+		Item:   ItemMeta{ID: 7, Limit: 100, Members: true},
+		Best:   &Quote{Buy: 100, Sell: 110, NetUnit: 5, Qty: 10},
+		Checks: []Check{{Name: "liquidity", Passed: false, Detail: "thin"}},
+	}
+	m := multiMeasurement(1200, 1000)
+	m.ID, m.Members = 7, true
+
+	names := func(e Evaluation) []string {
+		var out []string
+		for _, c := range e.Checks {
+			out = append(out, c.Name)
+		}
+		return out
+	}
+	open := ApplyPersonalProfile(ev, m, GlobalAdmissionProfile())
+	if got := names(open); !reflect.DeepEqual(got, []string{CheckBlacklist, CheckMembers, CheckPrefilter, CheckMinNetMargin, "liquidity"}) {
+		t.Errorf("checks = %v, want blacklist, members, prefilter, min_net_margin, then the evaluator's", got)
+	}
+	if r := open.Rejected(); r == nil || *r != "liquidity" {
+		t.Errorf("rejected = %v under the permissive profile, want the fixed liquidity failure", r)
+	}
+
+	f2p := newProfile(false, []int64{7}, 0, 0)
+	if r := ApplyPersonalProfile(ev, m, f2p).Rejected(); r == nil || *r != CheckBlacklist {
+		t.Errorf("rejected = %v, want blacklist first when both it and members fail", r)
+	}
+	if r := ApplyPersonalProfile(ev, m, newProfile(false, nil, 0, 0)).Rejected(); r == nil || *r != CheckMembers {
+		t.Errorf("rejected = %v, want members", r)
+	}
+	if r := ApplyPersonalProfile(ev, m, newProfile(true, nil, 0.9, 0)).Rejected(); r == nil || *r != CheckMinNetMargin {
+		t.Errorf("rejected = %v, want min_net_margin for a floor no hour clears", r)
+	}
+	// An item no hour of which clears even the global gate is outside the
+	// Prefilter whatever the Account's floor, and says so before any floor.
+	quiet := m
+	quiet.Hours = []HourMeasurement{MeasureHour(nil, nil, 0)}
+	if r := ApplyPersonalProfile(ev, quiet, GlobalAdmissionProfile()).Rejected(); r == nil || *r != CheckPrefilter {
+		t.Errorf("rejected = %v for an item the global gate drops, want prefilter", r)
+	}
+	if len(ev.Checks) != 1 {
+		t.Errorf("input Evaluation was modified: %v", ev.Checks)
+	}
+}
+
+// TestMeasureItemMatchesMeasurePrefilterAndKeepsWhatItDrops pins that the
+// single-item measurement is MeasurePrefilter's own for an admitted item, and
+// is still made for one the global profile would not admit.
+func TestMeasureItemMatchesMeasurePrefilterAndKeepsWhatItDrops(t *testing.T) {
+	mapping, oneHour, hourly := marginMarket(3)
+	measured := MeasurePrefilter(mapping, oneHour, hourly)
+	if len(measured) == 0 {
+		t.Fatal("fixture admits nothing")
+	}
+	for _, want := range measured {
+		var item MappingItem
+		for _, m := range mapping {
+			if m.ID == want.ID {
+				item = m
+			}
+		}
+		if got := MeasureItem(item, hourly[item.ID], oneHour); !reflect.DeepEqual(got, want) {
+			t.Errorf("MeasureItem(%d) = %+v, want MeasurePrefilter's %+v", item.ID, got, want)
+		}
+	}
+
+	// A members item is dropped by a free-to-play profile, never by this.
+	none := MappingItem{ID: 99_999, Name: "No history", Members: true}
+	if got := MeasureItem(none, nil, nil); got.ID != 99_999 || !got.Members || got.PrefilterPath != prefilterPathOneH || len(got.Hours) != 0 {
+		t.Errorf("measurement of an unmeasurable item = %+v, want its identity and no hours", got)
+	}
+}

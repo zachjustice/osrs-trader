@@ -391,11 +391,18 @@ func Prefilter(mapping []MappingItem, oneHour map[int64]OneHourSnapshot, cfg *co
 // caller that measures (MeasurePrefilter) rather than admits reads exactly
 // the same window.
 func PrefilterHistory(hstore MarketStore, now float64) (map[int64][]store.HourlyMetric, error) {
+	return PrefilterHistoryFor(hstore, now, nil)
+}
+
+// PrefilterHistoryFor is PrefilterHistory restricted to itemIDs, for a read
+// of one item's evidence (MeasureItem) that must not scan the whole market.
+// A nil itemIDs reads every item.
+func PrefilterHistoryFor(hstore MarketStore, now float64, itemIDs []int64) (map[int64][]store.HourlyMetric, error) {
 	if hstore == nil {
 		return nil, nil
 	}
 	start := int64(now) - int64(PrefilterWindowHours*3600)
-	return hstore.HourlyMetrics(start, int64(now), nil, PrefilterBidQuantile)
+	return hstore.HourlyMetrics(start, int64(now), itemIDs, PrefilterBidQuantile)
 }
 
 // PrefilterFromMetrics applies the complete prefilter to prepared hourly
@@ -482,6 +489,18 @@ func MeasurePrefilter(mapping []MappingItem, oneHour map[int64]OneHourSnapshot, 
 		out = append(out, m)
 	}
 	return out
+}
+
+// MeasureItem retains one mapping item's Prefilter evidence with no
+// admission decision: the same measurement MeasurePrefilter keeps for an
+// item the global profile admits, but made for any item, so an on-demand
+// Quote of an item outside the Prefilter can still be checked against a
+// Personal profile (ApplyPersonalProfile). rows is the item's own stored
+// hourly history and oneHour the live fallback snapshot, as in
+// MeasurePrefilter.
+func MeasureItem(item MappingItem, rows []store.HourlyMetric, oneHour map[int64]OneHourSnapshot) PrefilterMeasurement {
+	m, _ := measureItem(item, rows, oneHour, taxes.TaxRate)
+	return m
 }
 
 // AdmitPrefilter applies p to measurements MeasurePrefilter made under the

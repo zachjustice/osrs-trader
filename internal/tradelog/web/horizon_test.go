@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/zachjustice/osrs-trader/internal/config"
@@ -71,9 +70,10 @@ func tieredServer(t *testing.T) (*Server, *config.Config) {
 // #28 alongside every other route this build cannot yet authenticate a
 // caller for). The tier-resolution logic under test (parseHorizonQuery,
 // and RunPipelineTick fetching+caching one scored set per configured tier)
-// is otherwise unchanged, and GET /api/quote/{item_id}?horizon=... still
-// covers this same resolution end to end for a single item -- see
-// TestUnconfiguredHorizonIsRefusedNotSnapped and TestQuoteRequiresAnExplicitHorizon.
+// is otherwise unchanged, and the loopback adapter's
+// GET /api/quote/{item_id}?horizon=... still covers this same resolution end
+// to end for a single item (insecure_local_test.go), while quote_api_test.go
+// pins the authenticated route's own strict horizon.
 func soleCachedItemID(t *testing.T, s *Server, tier int) int64 {
 	t.Helper()
 	s.mu.Lock()
@@ -101,48 +101,6 @@ func TestPipelineTickCachesPerTierScoredSet(t *testing.T) {
 		if got, want := soleCachedItemID(t, s, tier), tierItems[tier]; got != want {
 			t.Errorf("tier %d cached item %d, want %d -- each tier caches its own scored set", tier, got, want)
 		}
-	}
-}
-
-// TestUnconfiguredHorizonIsRefusedNotSnapped is the rule that keeps a caller
-// from being quietly answered under a window it did not ask for. 120 minutes
-// sits between two shipped tiers, which is exactly when "snap to the nearest"
-// looks harmless: the response would be well-formed, correctly priced, and
-// about the wrong deadline.
-func TestUnconfiguredHorizonIsRefusedNotSnapped(t *testing.T) {
-	s, cfg := tieredServer(t)
-
-	for _, path := range []string{
-		"/api/quote/561?horizon=120",
-		"/api/quote/561?horizon=notanumber",
-	} {
-		rr := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
-		if rr.Code != http.StatusUnprocessableEntity {
-			t.Errorf("GET %s = %d, want 422: an unconfigured tier is never snapped to the nearest one\nbody: %s",
-				path, rr.Code, rr.Body.String())
-			continue
-		}
-		// The body names the tiers this server actually has, so drift between
-		// the plugin's compiled-in constants and the operator's config is
-		// readable here rather than showing up as a mispriced quote.
-		if want := config.FormatTiers(cfg.TradeHorizonMinutes); !strings.Contains(rr.Body.String(), want) {
-			t.Errorf("GET %s 422 body does not name the configured tiers (%s): %s", path, want, rr.Body.String())
-		}
-	}
-}
-
-// TestQuoteRequiresAnExplicitHorizon pins that /api/quote never falls back
-// to a configured default tier: it prices one item on demand, and a quote
-// priced under an unasked-for window is indistinguishable from a correct
-// one at the call site, so an absent `horizon` is always a refusal there.
-func TestQuoteRequiresAnExplicitHorizon(t *testing.T) {
-	s, _ := tieredServer(t)
-
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/quote/561", nil))
-	if rr.Code != http.StatusUnprocessableEntity {
-		t.Errorf("GET /api/quote/561 with no horizon = %d, want 422\nbody: %s", rr.Code, rr.Body.String())
 	}
 }
 
