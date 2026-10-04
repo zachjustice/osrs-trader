@@ -21,11 +21,21 @@ type jsonGradedRow struct {
 	RecommendationID   int64  `json:"run_id"`
 	CreatedAtMs        int64  `json:"created_at_ms"`
 	ScoreGeneratedAtMs *int64 `json:"score_generated_at_ms"`
-	Item               string `json:"item"`
-	ID                 int64  `json:"id"`
-	Buy                int64  `json:"buy"`
-	Sell               int64  `json:"sell"`
-	Qty                int64  `json:"qty"`
+	// ScoreAgeMs is the freshness of the scores at request time
+	// (created_at_ms - score_generated_at_ms), null when the score time is
+	// unknown. The grading window still opens at created_at_ms.
+	ScoreAgeMs *int64 `json:"score_age_ms"`
+	// Semantics is the Recommendation's semantics, so a row can be put in its
+	// calibration stratum without a second lookup.
+	Semantics int64 `json:"semantics"`
+	// PollingCopy marks a served row whose exposure an earlier poll of the
+	// same Market Snapshot already holds; calibration does not count it.
+	PollingCopy bool   `json:"polling_copy"`
+	Item        string `json:"item"`
+	ID          int64  `json:"id"`
+	Buy         int64  `json:"buy"`
+	Sell        int64  `json:"sell"`
+	Qty         int64  `json:"qty"`
 	// TierMinutes is the round-trip deadline this suggestion was scored
 	// under (grade.TierMinutesOf), derived from its own stored
 	// horizon_hours -- so a journal spanning several tiers stays readable
@@ -66,6 +76,9 @@ type jsonCalibration struct {
 	BuyWaitReal    *float64 `json:"buy_wait_real"`
 	ProfitExpected float64  `json:"profit_expected"`
 	ProfitRealized float64  `json:"profit_realized"`
+	// PollingCopies is how many graded rows this stratum did not count
+	// because they repeat an exposure (grade.CalibrationByStratum).
+	PollingCopies int `json:"polling_copies"`
 }
 
 type jsonDecisionCalibration struct {
@@ -121,7 +134,8 @@ func realizedBuyWaitH(g grade.GradedSuggestion) *float64 {
 func gradedRowToJSON(g grade.GradedSuggestion) jsonGradedRow {
 	s := g.Sug
 	return jsonGradedRow{
-		RecommendationID: s.RecommendationID, CreatedAtMs: g.RecommendationCreatedAtMs, ScoreGeneratedAtMs: g.ScoreGeneratedAtMs, Item: s.Name, ID: s.ItemID,
+		RecommendationID: s.RecommendationID, CreatedAtMs: g.RecommendationCreatedAtMs, ScoreGeneratedAtMs: g.ScoreGeneratedAtMs,
+		ScoreAgeMs: g.ScoreAgeMs(), Semantics: g.Semantics, PollingCopy: g.PollingCopy, Item: s.Name, ID: s.ItemID,
 		Buy: s.BuyPrice, Sell: s.SellPrice, Qty: s.Qty,
 		TierMinutes: grade.TierMinutesOf(s),
 		Status:      string(g.Status), PBuy: s.PBuy, PSell: s.PSell, PBuyLCB: s.PBuyLCB, PSellLCB: s.PSellLCB,
@@ -141,16 +155,25 @@ func calibrationToJSON(k grade.CalibrationKey, summ grade.CalibrationSummary) js
 		HoldPred: summ.PredHoldH, HoldReal: summ.RealHoldH,
 		BuyWaitPred: summ.PredBuyWaitH, BuyWaitReal: summ.RealBuyWaitH,
 		ProfitExpected: summ.ExpectedProfit, ProfitRealized: summ.RealizedProfit,
+		PollingCopies: summ.PollingCopies,
 	}
 }
 
 func decisionCalibrationToJSON(k grade.DecisionCalibrationKey, s grade.DecisionCalibrationSummary) jsonDecisionCalibration {
+	// A realized rate exists whenever a leg has samples; a predicted LCB and
+	// its gap only when some sample stored one.
 	var bp, br, bg, sp, sr, sg *float64
+	if s.BuyN > 0 {
+		br = &s.BuyRealized
+	}
+	if s.SellN > 0 {
+		sr = &s.SellRealized
+	}
 	if s.BuyPredN() > 0 {
-		bp, br, bg = &s.BuyPredLCB, &s.BuyRealized, &s.BuyGap
+		bp, bg = &s.BuyPredLCB, &s.BuyGap
 	}
 	if s.SellPredN() > 0 {
-		sp, sr, sg = &s.SellPredLCB, &s.SellRealized, &s.SellGap
+		sp, sg = &s.SellPredLCB, &s.SellGap
 	}
 	return jsonDecisionCalibration{Semantics: k.Semantics, TierMinutes: k.TierMinutes, Action: k.Action, Samples: s.N, NoData: s.NoData, Linked: s.Linked, Unlinked: s.Unlinked,
 		BuySamples: s.BuyN, SellSamples: s.SellN, BuyPredSamples: s.BuyPredN(), SellPredSamples: s.SellPredN(), BuyPredLCB: bp, BuyRealized: br,
@@ -309,8 +332,8 @@ func newGradeCmd() *cobra.Command {
 			if summ.RealHoldH != nil {
 				holdReal = fmt.Sprintf("%.1fh", *summ.RealHoldH)
 			}
-			fmt.Printf("Calibration (semantics %d, %s tier) over %d scored suggestions (%d lacked data):\n",
-				k.Semantics, tierLabel(k.TierMinutes), summ.N, summ.NoData)
+			fmt.Printf("Calibration (semantics %d, %s tier) over %d scored exposures (%d lacked data, %d polling copies not counted):\n",
+				k.Semantics, tierLabel(k.TierMinutes), summ.N, summ.NoData, summ.PollingCopies)
 			fmt.Printf("  P(buy):  predicted %.0f%%  realized %.0f%%\n", summ.PredPBuy*100, summ.RealPBuy*100)
 			fmt.Printf("  P(sell|buy): predicted %.0f%%  realized %.0f%%\n", summ.PredPSell*100, summ.RealPSell*100)
 			waitPred, waitReal := "-", "-"
@@ -395,7 +418,13 @@ var gradeCSVHeader = []string{"run_id", "created_at_ms", "item", "id", "buy", "s
 	// score-generation time -- distinct from both run_id (opaque
 	// identity) and created_at_ms (the Recommendation's event time). Appended at the
 	// end for the same index-stability reason as the columns above.
-	"score_generated_at_ms"}
+	"score_generated_at_ms",
+	// semantics, score_age_ms (created_at_ms - score_generated_at_ms, the
+	// scores' freshness) and polling_copy (issue #165: a served row whose
+	// Market Snapshot exposure an earlier poll already holds) let a consumer
+	// stratify and deduplicate exactly as `flip grade` does. Appended for
+	// the same reason again.
+	"semantics", "score_age_ms", "polling_copy"}
 
 func writeGradeCSV(path string, graded []grade.GradedSuggestion) error {
 	f, err := os.Create(path)
@@ -441,6 +470,7 @@ func writeGradeCSV(path string, graded []grade.GradedSuggestion) error {
 			optF(s.ExpectedBuyWaitH), optF(realizedBuyWaitH(g)),
 			strconv.Itoa(grade.TierMinutesOf(s)),
 			optI(g.ScoreGeneratedAtMs),
+			strconv.FormatInt(g.Semantics, 10), optI(g.ScoreAgeMs()), strconv.FormatBool(g.PollingCopy),
 		}
 		if err := w.Write(row); err != nil {
 			return err
