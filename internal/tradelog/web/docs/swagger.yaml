@@ -2701,7 +2701,11 @@ paths:
         repeated, unknown, malformed or out-of-range parameter, or any request body,
         is a 422. The item may be one outside the Prefilter: it is read from the Horizon''s
         current Market Snapshot when the Snapshot holds it, and otherwise evaluated
-        on demand with the same fetch and model pass for that item alone. Neither
+        on demand with the same fetch and model pass for that item alone. On-demand
+        evaluations are limited to 12 per minute with burst 8 per Account, shared
+        by Browser and Plugin sessions; exhaustion returns 429 with Retry-After. At
+        most four on-demand evaluations run at once across the process, and a canceled
+        request stops waiting for a slot. Snapshot hits use neither allowance. Neither
         case publishes anything to the Snapshot, creates a Recommendation, or writes
         any row. The Account''s Personal preferences are applied as named checks (blacklist,
         members, min_net_margin, min_profit): rejected is the first failing check''s
@@ -2768,6 +2772,11 @@ paths:
             $ref: '#/definitions/web.errorBody'
         "422":
           description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/web.errorBody'
+        "429":
+          description: on-demand Quote allowance exhausted for this Account; Retry-After
+            gives the whole seconds to wait
           schema:
             $ref: '#/definitions/web.errorBody'
         "500":

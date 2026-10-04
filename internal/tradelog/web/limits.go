@@ -8,6 +8,7 @@ package web
 // internal/ratelimit's bounded, keyed registries; the actual token-bucket
 // arithmetic lives there, not here.
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -143,7 +144,38 @@ var (
 		Rate: rate.Every(time.Minute / 60), Burst: 60,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
+	// quoteLimiterConfig bounds on-demand market evaluations per Account.
+	// Snapshot hits cost no upstream fetch and do not use this allowance.
+	quoteLimiterConfig = ratelimit.Config{
+		Rate: rate.Every(time.Minute / 12), Burst: 8,
+		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
+	}
 )
+
+// quoteEvaluationConcurrency caps on-demand fetches across every Server in
+// this process, so creating another Server cannot multiply upstream load.
+const quoteEvaluationConcurrency = 4
+
+var quoteEvaluationSlots = make(chan struct{}, quoteEvaluationConcurrency)
+
+// acquireQuoteEvaluation waits for one process-wide on-demand slot, stopping
+// when the request is canceled. The returned function releases exactly the
+// slot this caller acquired; callers defer it around Market.EvaluateItem.
+func acquireQuoteEvaluation(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	select {
+	case quoteEvaluationSlots <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-quoteEvaluationSlots
+			return nil, err
+		}
+		return func() { <-quoteEvaluationSlots }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 // limiters is the independent registries a Server holds for its whole
 // lifetime: two for login (client address, keyed email hash -- "both must
@@ -154,7 +186,7 @@ var (
 // Browser preview of one such request, one for the public,
 // form-encoded PKCE code exchange, two for Offer uploads, one for
 // preferences writes, one for new Recommendation requests, and one for
-// Decision requests.
+// Decision requests, and one for on-demand Quotes.
 //
 // The per-message send budgets an outgoing lifecycle mail must also pass
 // are deliberately NOT here: they belong to the delivery boundary that
@@ -174,6 +206,7 @@ type limiters struct {
 	prefsWrite     *ratelimit.Registry
 	recommend      *ratelimit.Registry
 	decisions      *ratelimit.Registry
+	quotes         *ratelimit.Registry
 	emailHashKey   []byte
 }
 
@@ -192,6 +225,7 @@ func newLimiters(emailHashKey []byte) *limiters {
 		prefsWrite:     ratelimit.NewRegistry(preferencesWriteLimiterConfig),
 		recommend:      ratelimit.NewRegistry(recommendationLimiterConfig),
 		decisions:      ratelimit.NewRegistry(decisionLimiterConfig),
+		quotes:         ratelimit.NewRegistry(quoteLimiterConfig),
 		emailHashKey:   emailHashKey,
 	}
 }

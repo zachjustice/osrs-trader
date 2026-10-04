@@ -579,6 +579,12 @@ shared candidate pool: the on-demand result belongs to the request, so quoting
 an item outside the Prefilter never adds it to a later Recommendation. A
 usable Snapshot for the tier is required either way (the response's
 `score_generated_at_ms` is the Snapshot's, or the on-demand evaluation's own).
+Only a Snapshot miss spends the on-demand Quote allowance: 12 per minute with
+burst 8 per Account, shared across its Browser and Plugin sessions. Exhaustion
+returns 429 with `Retry-After` before fetching the item. A process-wide gate
+admits at most four concurrent on-demand evaluations across all `Server`
+instances; waiting stops when the request context is canceled. Snapshot hits
+use neither limit.
 The Account's checks come from `evaluate.ApplyPersonalProfile`, which puts the
 Prefilter's admission checks in front of the evaluator's -- blacklist,
 members, the fixed `prefilter` gate (the global profile's zero-floor volume and
