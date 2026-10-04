@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -302,4 +303,134 @@ func (u *UserJournal) BackfillDecisionOfferUUID(itemID int64, offerUUID string) 
 		return false, err
 	}
 	return updated, nil
+}
+
+// -- owned, idempotent Decisions (issue #163) --------------------------------
+
+var (
+	// ErrSuggestionNotFound is RecordDecision's refusal when this Account has
+	// no Suggestion for (recommendation_id, item_id): the Recommendation is
+	// unknown, belongs to another Account, or never returned that item --
+	// including an item that was only ever a Quote. The three are one error
+	// on purpose, so a caller cannot tell them apart.
+	ErrSuggestionNotFound = errors.New("journal: no Suggestion with that recommendation_id and item_id for this Account")
+
+	// ErrDecisionIDConflict is RecordDecision's refusal when this Account
+	// already used the decision id for a different payload. Nothing is written.
+	ErrDecisionIDConflict = errors.New("journal: decision_id already recorded with a different payload")
+)
+
+// DecisionValueError reports a submitted on-screen value the compatibility
+// rule refuses (see RecordDecision). Field names the request field.
+type DecisionValueError struct {
+	Field  string
+	Reason string
+}
+
+func (e *DecisionValueError) Error() string {
+	return fmt.Sprintf("journal: decision %s %s", e.Field, e.Reason)
+}
+
+// RecordDecision records one Decision this Account made about a Suggestion it
+// was actually returned, exactly once per decision id. It is the one write
+// behind POST /api/decisions: one BEGIN IMMEDIATE transaction resolves the
+// Suggestion, checks the on-screen values, applies idempotency and inserts, so
+// two requests racing on one id (in this process or another) serialize on the
+// write lock and the loser reads the winner's commit. A failure at the insert
+// or at the commit leaves no row, so the id stays unclaimed.
+//
+// d.DecisionID is required. d.DecidedAtMs and d.DeviceID are provenance the
+// caller supplies from the server's clock and the authenticated Principal;
+// d.OfferUUID is ignored (it is only ever filled later by
+// BackfillDecisionOfferUUID).
+//
+// Order, so each refusal is independent of the others' state:
+//
+//  1. ErrSuggestionNotFound unless a Suggestion exists for this Account,
+//     recommendation_id and item_id.
+//  2. A *DecisionValueError unless the submitted values are compatible with
+//     that saved Suggestion -- the compatibility rule, which is exactly:
+//     buy and sell equal the Suggestion's buy_price and sell_price; qty is
+//     from zero up to the Suggestion's qty (an operator may place a smaller
+//     order, never a larger one); net_unit equals the Suggestion's net_unit.
+//     Stored values are the submitted ones, never the Suggestion's or current
+//     market data.
+//  3. A decision id this Account already holds with the same payload
+//     (recommendation_id, item_id, action, buy, sell, qty, net_unit) writes
+//     nothing and returns recorded=false; with any other payload it is
+//     ErrDecisionIDConflict.
+//  4. Otherwise the row is inserted and recorded=true.
+func (u *UserJournal) RecordDecision(ctx context.Context, d Decision) (bool, error) {
+	if d.DecisionID == nil {
+		return false, fmt.Errorf("journal: decision_id is required")
+	}
+	if id := *d.DecisionID; len(id) == 0 || len(id) > 128 || !utf8.ValidString(id) || strings.TrimSpace(id) == "" {
+		return false, fmt.Errorf("journal: decision_id must be 1..128 UTF-8 bytes")
+	}
+	if d.Action != "accept" && d.Action != "skip" {
+		return false, fmt.Errorf("journal: decision action must be accept or skip")
+	}
+	if d.Buy < 0 || d.Sell < 0 || d.Qty < 0 || math.IsNaN(d.NetUnit) || math.IsInf(d.NetUnit, 0) {
+		return false, fmt.Errorf("journal: decision values must be nonnegative and finite")
+	}
+
+	recorded := false
+	err := u.withImmediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		var sug Suggestion
+		err := conn.QueryRowContext(ctx,
+			`SELECT buy_price, sell_price, qty, net_unit FROM suggestions
+			 WHERE user_id = ? AND recommendation_id = ? AND item_id = ?`,
+			string(u.userID), d.RecommendationID, d.ItemID,
+		).Scan(&sug.BuyPrice, &sug.SellPrice, &sug.Qty, &sug.NetUnit)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrSuggestionNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("journal: read suggestion: %w", err)
+		}
+		if err := checkDecisionOnScreen(d, sug); err != nil {
+			return err
+		}
+
+		var prior Decision
+		err = conn.QueryRowContext(ctx,
+			`SELECT recommendation_id, item_id, action, buy, sell, qty, net_unit FROM decisions
+			 WHERE user_id = ? AND decision_id = ?`,
+			string(u.userID), *d.DecisionID,
+		).Scan(&prior.RecommendationID, &prior.ItemID, &prior.Action, &prior.Buy, &prior.Sell, &prior.Qty, &prior.NetUnit)
+		switch {
+		case err == nil:
+			if prior.RecommendationID != d.RecommendationID || prior.ItemID != d.ItemID || prior.Action != d.Action ||
+				prior.Buy != d.Buy || prior.Sell != d.Sell || prior.Qty != d.Qty || prior.NetUnit != d.NetUnit {
+				return ErrDecisionIDConflict
+			}
+			return nil
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("journal: check decision_id: %w", err)
+		}
+		if err := u.execInsertDecision(ctx, conn, d, *d.DecisionID); err != nil {
+			return err
+		}
+		recorded = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return recorded, nil
+}
+
+// checkDecisionOnScreen is RecordDecision's compatibility rule.
+func checkDecisionOnScreen(d Decision, s Suggestion) error {
+	switch {
+	case d.Buy != s.BuyPrice:
+		return &DecisionValueError{"buy", "must equal the Suggestion's buy price"}
+	case d.Sell != s.SellPrice:
+		return &DecisionValueError{"sell", "must equal the Suggestion's sell price"}
+	case d.Qty > s.Qty:
+		return &DecisionValueError{"qty", "must not exceed the Suggestion's quantity"}
+	case d.NetUnit != s.NetUnit:
+		return &DecisionValueError{"net_unit", "must equal the Suggestion's net_unit"}
+	}
+	return nil
 }

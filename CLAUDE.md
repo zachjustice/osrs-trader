@@ -181,11 +181,26 @@ scheduler whose tick (`Server.RunMarketTick` over `tlweb.Market`, `cmd/flip`'s
 `marketScorer`) fetches once and publishes every tier's snapshot, reading and
 writing no journal row. Portfolio-derived fields stay neutral until issue
 #160.
-`decisions:write` (Decisions/overrides) and `recommendations:read`
-(recommendation/quote reads and creation) are the fixed mapping's other two
-scopes; beyond `offers:write`'s two routes, `GET /api/slots`,
-`GET /api/preferences` and `POST /api/recommendations`, no route carries a
-Plugin policy yet
+Issue #163 adds `POST /api/decisions` (verified Browser plus CSRF, or a Plugin
+holding `decisions:write` -- `recommendations:read` alone is 403 -- through
+`PolicyBrowserOrPluginScope`): a strict body of `decision_id`,
+`recommendation_id`, `item_id`, `action` (`accept`|`skip`), `buy`, `sell`, `qty`
+and `net_unit`, 422 for anything else. `journal.UserJournal.RecordDecision`
+resolves the Account's saved Suggestion by `recommendation_id` and `item_id`
+(an unknown, foreign or never-suggested one -- a Quote alone included -- is one
+indistinguishable 404), applies the on-screen compatibility rule (`buy` and
+`sell` equal the Suggestion's, `qty` from 0 up to its `qty`, `net_unit` equal
+to its own; otherwise 422), stores the submitted values as sent, and is
+idempotent per Account by `decision_id` (first use `{recorded:true}`,
+identical retry 200 `{recorded:false}`, any changed payload 409); the time is
+the server's and the Linked device the Plugin Principal's, and a failed write
+never claims the id. 60 requests per minute per Account, 429 with
+`Retry-After`. Local-mode `POST /api/decisions` is a separate handler and is
+unaffected.
+`recommendations:read` (recommendation/quote reads and creation) is the fixed
+mapping's last scope; beyond `offers:write`'s two routes, `GET /api/slots`,
+`GET /api/preferences`, `POST /api/recommendations` and `POST /api/decisions`,
+no route carries a Plugin policy yet
 -- wiring each remaining route is still its own owning slice's job, exactly
 like the derived-history reads below. A request presenting both a cookie and
 a bearer header is refused 400 before either credential is even inspected,
@@ -215,7 +230,7 @@ still receive JSON. It also serves public `/login`, `/register`, and
 `/verify-email` shells and static assets; pending-capable `/authorize`,
 `/account`, and `/account/sessions` shells; the verified trading shell at
 `/`; and administrator-only Swagger UI/document.
-Every other route -- decisions, realized flips, daily cashflow, and top
+Every other route -- the quote read, realized flips, daily cashflow, and top
 items -- is one Account's Portfolio (or a capability whose owning slice
 hasn't landed) and remains denied by the centralized registry
 (`internal/tradelog/web/policy.go`).

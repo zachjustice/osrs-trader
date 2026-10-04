@@ -213,27 +213,28 @@ type OfferObservationBatchResponseDoc struct {
 	RejectedEvents       []RejectedObservationDoc   `json:"rejected_events" binding:"required"`
 }
 
-// DecisionRequestDoc documents POST /api/decisions's request body.
-// decided_at is stamped server-side and offer_uuid is never accepted here.
+// DecisionRequestDoc documents POST /api/decisions's request body: exactly
+// these eight required fields. The decision time and a Plugin's Linked device
+// are the server's, never read from the body, and offer_uuid is never accepted
+// here.
 type DecisionRequestDoc struct {
-	// RecommendationID is the opaque Recommendation identity the shortlist response carried, echoed
-	// back unchanged. It is a database-allocated integer with no time
-	// meaning; never derive a timestamp from it.
-	RecommendationID int64   `json:"run_id"`
-	ItemID           int64   `json:"item_id"`
-	Action           string  `json:"action" example:"accept"`
-	Buy              int64   `json:"buy"`
-	Sell             int64   `json:"sell"`
-	Qty              int64   `json:"qty"`
-	NetUnit          float64 `json:"net_unit"`
-	// DecisionID is optional, but when supplied must contain non-whitespace
-	// valid UTF-8 and be at most 128 UTF-8 bytes.
-	DecisionID *string `json:"decision_id,omitempty" example:"operator-click-uuid"`
-}
-
-// DecisionResultDoc documents POST /api/decisions's response.
-type DecisionResultDoc struct {
-	Recorded bool `json:"recorded"`
+	// DecisionID is unique per Account: nonblank valid UTF-8, at most 128 bytes.
+	DecisionID string `json:"decision_id" binding:"required" example:"operator-click-uuid"`
+	// RecommendationID is the opaque Recommendation identity
+	// POST /api/recommendations returned, echoed back unchanged. It is a
+	// database-allocated integer with no time meaning; never derive a
+	// timestamp from it.
+	RecommendationID int64 `json:"recommendation_id" binding:"required" minimum:"1"`
+	// ItemID must be an item that Recommendation returned as a Suggestion.
+	ItemID int64  `json:"item_id" binding:"required" minimum:"1"`
+	Action string `json:"action" binding:"required" enums:"accept,skip" example:"accept"`
+	// Buy, Sell and Qty are the on-screen values: Buy and Sell equal the
+	// saved Suggestion's, Qty is from 0 up to its quantity.
+	Buy  int64 `json:"buy" binding:"required" minimum:"0"`
+	Sell int64 `json:"sell" binding:"required" minimum:"0"`
+	Qty  int64 `json:"qty" binding:"required" minimum:"0"`
+	// NetUnit is a finite number equal to the saved Suggestion's net_unit.
+	NetUnit float64 `json:"net_unit" binding:"required"`
 }
 
 // SetOverrideRequestDoc documents PUT /api/overrides/{uuid}'s request body:

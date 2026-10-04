@@ -314,9 +314,9 @@ listener -- resolves a real Principal for the Browser, page, administrator,
 and `VerifiedUnavailable` policies (reloading current Account status/role/verification on
 every request, never trusting session-cached claims), and answers a
 verified `VerifiedUnavailable` caller with a safe, precomputed 503 rather
-than that pattern's registered handler (`GET /api/quote/{item_id}`,
-`POST /api/decisions` -- see `dispatchUnavailable`; `POST /api/recommendations`
-left this policy with issue #158).
+than that pattern's registered handler (`GET /api/quote/{item_id}` -- see
+`dispatchUnavailable`; `POST /api/recommendations` left this policy with
+issue #158 and `POST /api/decisions` with issue #163).
 
 Issue #31 (T4) is the first slice to make a personal route genuinely
 reachable. `VerifiedBrowser` requires a live Browser session **and** an
@@ -563,12 +563,31 @@ and its response now carries `auth_kind:"plugin"` and the Linked-device id
 instead of `"browser"`/`null` when a bearer authorized the request. `GET /api/slots` is the first
 `trades:read` route. `recommendations:read` admits a Plugin to
 `GET /api/preferences` (issue #141) and `POST /api/recommendations` (issue
-#158); `decisions:write` has no route wired to it yet: `POST /api/decisions`
-and `GET /api/quote/{item_id}` stay
-`PolicyVerifiedUnavailable`, Browser-only, until their owning slices add a
-Plugin-scoped check of their own -- issue #93 built the verifier and the
+#158); `decisions:write` admits a Plugin to `POST /api/decisions` (issue #163,
+below); `GET /api/quote/{item_id}` stays
+`PolicyVerifiedUnavailable`, Browser-only, until its owning slice adds a
+Plugin-scoped check of its own -- issue #93 built the verifier and the
 scope-matrix vocabulary (`journal.PluginScope*`, `HasPluginScope`), not a
 blanket Plugin policy for every route api.md eventually names.
+Issue #163's `POST /api/decisions` (`decisions.go`) is the first
+`decisions:write` route, under `PolicyBrowserOrPluginScope` with CSRF on the
+Browser branch only. All of its logic that touches personal rows is one
+journal transaction, `UserJournal.RecordDecision`: it resolves the Account's
+saved Suggestion by `(recommendation_id, item_id)` -- a miss is one
+`ErrSuggestionNotFound`, so an unknown Recommendation, another Account's, an
+item it did not return and a merely Quoted item are indistinguishable --
+applies the **on-screen compatibility rule** (`buy` and `sell` equal the
+Suggestion's `buy_price`/`sell_price`; `qty` from 0 up to its `qty`, since an
+operator may place a smaller order but never a larger one; `net_unit` equal to
+its `net_unit`), then checks the Account's unique `decision_id` (same
+payload: nothing written, `recorded:false`; any other payload:
+`ErrDecisionIDConflict`, 409) and inserts the *submitted* values. Decision time
+and a Plugin's Linked device are server-supplied from the clock and the
+Principal. A failure at the insert or the commit rolls the whole transaction
+back, so the id is never claimed. Its allowance is 60 per minute per Account
+(`limits.go`, its own registry, retries counted). The older
+`InsertDecision`/`InsertDecisionRecorded` stay for the local-mode adapter and
+tests.
 Issue #95 gives an Account holder visibility into and control over every
 Plugin access period and Linked device, drawing a hard line between the two:
 a Plugin session is a revocable access period, while a Linked device

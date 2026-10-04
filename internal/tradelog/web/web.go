@@ -231,17 +231,14 @@ type Server struct {
 	// like csrf above.
 	sessions *scs.SessionManager
 	limits   *limiters
-	// decisionsUnavailable/quoteUnavailable are the precomputed safe-503
-	// responders policy.go's PolicyVerifiedUnavailable case dispatches to for
-	// a verified caller -- precomputed once here (the CSRF-wrapped one
-	// cannot be built per-request without repeatedly re-wrapping s.csrf)
-	// rather than reached through s.mux, so a verified caller for these two
-	// routes NEVER invokes the legacy handler that pattern is ALSO
-	// registered to for this package's own raw-Handler() regression suite
+	// quoteUnavailable is the precomputed safe-503 responder policy.go's
+	// PolicyVerifiedUnavailable case dispatches to for a verified caller --
+	// precomputed once here rather than reached through s.mux, so a verified
+	// caller for this route NEVER invokes the legacy handler that pattern is
+	// ALSO registered to for this package's own raw-Handler() regression suite
 	// (see policy.go's PolicyVerifiedUnavailable doc comment for why the two
 	// must stay separate).
-	decisionsUnavailable http.HandlerFunc
-	quoteUnavailable     http.HandlerFunc
+	quoteUnavailable http.HandlerFunc
 	// gitSHA/semantics are what RunPipelineTick stamps on every `recommendations` row
 	// it journals -- see Config.GitSHA/Config.Semantics for where they come
 	// from and why they're resolved once at construction rather than per
@@ -344,8 +341,6 @@ func NewServer(cfg Config) *Server {
 	}
 	s.snapshots = snapshot.NewStore(tiers, LiveShortlistIntervalSeconds*time.Second, snapshotClockMs)
 	s.sessions = newSessionManager(newSessionStore(s))
-	s.decisionsUnavailable = wrapHandlerFunc(s.csrf, handleUnavailable(
-		"Decision recording is not implemented in this build."))
 	s.quoteUnavailable = handleUnavailable("On-demand quotes are not implemented in this build.")
 
 	s.mux = http.NewServeMux()
@@ -649,19 +644,23 @@ func (s *Server) routes() {
 	s.register("GET /api/top-items", PolicyVerifiedBrowserDeferred, s.handleTopItems)
 
 	// PolicyVerifiedUnavailable: a verified Browser caller is answered by a
-	// safe 503, never by these patterns' registered handler -- see policy.go's
+	// safe 503, never by this pattern's registered handler -- see policy.go's
 	// PolicyVerifiedUnavailable and dispatchUnavailable doc comments. Issue
-	// #93 gave this package a real Plugin bearer verifier, but these two
-	// routes do not carry a Plugin policy yet: recommendations:read scopes
-	// the quote read and decisions:write scopes Decisions "as their owning
-	// issues define" (issue #93's acceptance criteria), so wiring a scoped
-	// Plugin caller into THESE patterns is still each route's own owning
-	// slice to do, exactly like PolicyVerifiedBrowserDeferred above.
-	// handleQuote/handleDecisions stay registered here, unchanged, because
-	// this package's own raw-Handler() regression suite (web_test.go,
-	// horizon_test.go) still exercises their real behavior directly.
+	// #93 gave this package a real Plugin bearer verifier, but the quote read
+	// does not carry a Plugin policy yet: recommendations:read scopes it "as
+	// its owning issue defines" (issue #93's acceptance criteria), so wiring
+	// a scoped Plugin caller into THIS pattern is still its owning slice's
+	// job, exactly like PolicyVerifiedBrowserDeferred above. handleQuote
+	// stays registered here, unchanged, because this package's own
+	// raw-Handler() regression suite (horizon_test.go) still exercises its
+	// real behavior directly.
 	s.register("GET /api/quote/{item_id}", PolicyVerifiedUnavailable, s.handleQuote)
-	s.register("POST /api/decisions", PolicyVerifiedUnavailable, s.handleDecisions)
+	// Issue #163: owned, idempotent Decisions (decisions.go), for a verified
+	// Browser plus CSRF or a Plugin holding decisions:write (no cookie, so no
+	// CSRF). recommendations:read alone does not reach it. The body cap is
+	// applied before CSRF, like the other bounded Browser writes.
+	s.registerBrowserOrPluginScope("POST /api/decisions", journal.PluginScopeDecisionsWrite,
+		wrapHandlerFunc(limitBodyBeforeCSRF(maxDecisionsBodyBytes), s.csrfUnlessPlugin(s.handleDecisions)))
 	// Issue #158: personal Recommendations (recommendations_api.go), for a
 	// verified Browser plus CSRF or a Plugin holding recommendations:read
 	// (which carries no cookie, so no CSRF). The body cap is applied before
