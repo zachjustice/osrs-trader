@@ -361,3 +361,15 @@ type PreferencesPutDoc struct {
 	Notifications         PreferencesNotificationsDoc `json:"notifications" binding:"required"`
 	Version               int64                       `json:"version" binding:"required" minimum:"1"`
 }
+
+// RecommendationRequestDoc documents POST /api/recommendations's exact
+// body. The handler decodes the body member by member (decodeClosedObject)
+// rather than into this type, so it exists only for swag to reflect on.
+// skip and holding are sets of positive item ids; a repeated id is a 422.
+type RecommendationRequestDoc struct {
+	Gold           int64   `json:"gold" binding:"required" minimum:"0" maximum:"9007199254740991"`
+	Slots          int     `json:"slots" binding:"required" minimum:"0" maximum:"8"`
+	Skip           []int64 `json:"skip,omitempty" binding:"max=1000"`
+	Holding        []int64 `json:"holding,omitempty" binding:"max=1000"`
+	HorizonMinutes int     `json:"horizon_minutes,omitempty"`
+}

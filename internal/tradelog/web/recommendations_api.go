@@ -1,0 +1,366 @@
+package web
+
+// recommendations_api.go is issue #158's POST /api/recommendations: one
+// Account's Recommendations, derived from the shared Market Snapshot for a
+// tier and filtered and sized by that Account's own Personal preferences
+// and live inputs, saved before they are sent.
+//
+// The Account comes only from the Principal the policy layer resolved (a
+// verified Browser plus CSRF, or a Plugin bearer holding
+// recommendations:read). The request path is cheap by construction: it
+// reads one preferences row, takes a request-owned copy of a published
+// snapshot, applies the named personal checks and the joint live
+// allocation (snapshot.Snapshot.Recommend), and writes one transaction. No
+// market fetch, Prefilter rerun, Fill-ladder rebuild or model fit happens
+// here.
+//
+// Success is sent only after the Recommendation, exactly the returned
+// Suggestions and the serialized response have committed together
+// (journal.UserJournal.RecordServedRecommendation), and what is sent is the
+// stored bytes themselves. Any failure is a generic 500 that leaves no row.
+//
+// Portfolio-derived fields -- open Offers, holdings, recent buys, Slot
+// occupancy and the Account's own last prices -- carry their neutral values
+// here; issue #160 fills them in.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/config"
+	"github.com/zachjustice/osrs-trader/internal/evaluate"
+	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/preferences"
+	"github.com/zachjustice/osrs-trader/internal/snapshot"
+)
+
+const (
+	// maxRecommendationsBodyBytes caps a request. The largest valid body is
+	// two 1,000-entry id arrays of 16-digit ids, well under this.
+	maxRecommendationsBodyBytes = 64 << 10
+	// maxRecommendationExclusions is the most ids skip or holding may
+	// each carry.
+	maxRecommendationExclusions = 1000
+	// maxFreeSlots is the Grand Exchange's Slot count: the most free Slots
+	// a request can claim.
+	maxFreeSlots = 8
+)
+
+const recommendationsBodyMalformedDetail = "Body must be exactly one JSON object with gold and slots, " +
+	"optionally skip, holding and horizon_minutes, and no other fields."
+
+// recommendationRequest is a validated request body.
+type recommendationRequest struct {
+	gold  int64
+	slots int
+	// exclude is skip and holding merged.
+	exclude map[int64]struct{}
+	// horizon is the requested tier, or nil for the saved default.
+	horizon *int
+}
+
+// recommendationResponse is the exact 200 body. Every field is always
+// present; nullable ones appear as null.
+type recommendationResponse struct {
+	UserID             auth.UserID          `json:"user_id" binding:"required"`
+	RecommendationID   int64                `json:"recommendation_id" binding:"required"`
+	ScoreGeneratedAtMs int64                `json:"score_generated_at_ms" binding:"required"`
+	RequestedAtMs      int64                `json:"requested_at_ms" binding:"required"`
+	HorizonMinutes     int                  `json:"horizon_minutes" binding:"required"`
+	PreferencesVersion int64                `json:"preferences_version" binding:"required"`
+	Items              []recommendationItem `json:"items" binding:"required"`
+	RemainingGold      int64                `json:"remaining_gold" binding:"required"`
+	RemainingSlots     int                  `json:"remaining_slots" binding:"required"`
+	OpenOffers         int                  `json:"open_offers" binding:"required"`
+}
+
+// recommendationItem is one returned Suggestion. buy, sell, qty, net_unit,
+// e_profit and score are the final, capped values that were saved;
+// full_qty is the uncapped order the snapshot priced. insta_buy and
+// insta_sell are the market's latest instant prices, null when unknown.
+type recommendationItem struct {
+	ItemID            int64   `json:"item_id" binding:"required"`
+	Name              string  `json:"name" binding:"required"`
+	Buy               int64   `json:"buy" binding:"required"`
+	Sell              int64   `json:"sell" binding:"required"`
+	Qty               int64   `json:"qty" binding:"required"`
+	NetUnit           float64 `json:"net_unit" binding:"required"`
+	EProfit           float64 `json:"e_profit" binding:"required"`
+	Score             float64 `json:"score" binding:"required"`
+	InstaBuy          *int64  `json:"insta_buy" binding:"required" extensions:"x-nullable"`
+	InstaSell         *int64  `json:"insta_sell" binding:"required" extensions:"x-nullable"`
+	LastBuyPrice      *int64  `json:"last_buy_price" binding:"required" extensions:"x-nullable"`
+	LastSellPrice     *int64  `json:"last_sell_price" binding:"required" extensions:"x-nullable"`
+	FullQty           int64   `json:"full_qty" binding:"required"`
+	RemainingBuyLimit int64   `json:"remaining_buy_limit" binding:"required"`
+}
+
+// @Summary      Create personal Recommendations
+// @Description  Verified Browser with X-CSRF-Token, or a Plugin bearer token whose scope includes recommendations:read (no CSRF; a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential: the body names no owner. No query parameters. Content-Type must be application/json. The body is exactly: gold (required; a nonnegative JSON safe integer, current spendable gold already net of commitments), slots (required; integer 0 through 8, the currently free Slots), skip and holding (optional; arrays of at most 1000 distinct positive integer item ids each, never suggested), horizon_minutes (optional; one of the configured trade-horizon tiers, default the Account's saved default Horizon). An unknown, repeated, missing, null, wrongly typed, fractional, unsafe or unconfigured value, or trailing JSON, is a 422 and saves nothing. The Account's Personal preferences are read once (preferences_version names the version applied) and applied to the shared Market Snapshot for the tier: members, blacklist, min_net_margin, and min_profit re-checked after each cap. The joint allocation walks the gp/slot-hr ranking, so the sum of buy times qty never exceeds gold and the item count never exceeds slots; zero gold or zero slots gives an empty items array, and an excluded item never comes back even when nothing is left. A missing, stale, partial or failed snapshot is a 503 and saves nothing; score_generated_at_ms is the snapshot's own score time, requested_at_ms the server's request time. The Recommendation, exactly the returned Suggestions and this response are saved in one transaction before the 200 is sent; any failure is a 500 that saves nothing. remaining_gold and remaining_slots echo the validated gold and slots, before allocation. open_offers, last_buy_price and last_sell_price are neutral (0 and null), and remaining_buy_limit is the full buy limit, until the Account's Portfolio is applied. No market fetch or model fit happens. Every response is Cache-Control: no-store.
+// @Tags         recommendations
+// @Accept       json
+// @Produce      json
+// @Security     BrowserSession
+// @Security     PluginBearer
+// @Param        X-CSRF-Token  header    string                    false  "Browser only: token issued by GET /api/auth/csrf. A Plugin bearer sends none."
+// @Param        body          body      RecommendationRequestDoc  true   "live inputs"
+// @Success      200  {object}  recommendationResponse
+// @Failure      400  {object}  errorBody
+// @Failure      401  {object}  errorBody
+// @Failure      403  {object}  errorBody
+// @Failure      413  {object}  errorBody
+// @Failure      422  {object}  errorBody
+// @Failure      500  {object}  errorBody
+// @Failure      503  {object}  errorBody  "no usable Market Snapshot for the tier (not ready, missing tier, scheduler error, partial tick, or stale)"
+// @Router       /api/recommendations [post]
+func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	requestedAtMs := nowMS()
+	j, ok := s.ownedJournal(w, r, "could not create recommendations")
+	if !ok {
+		return
+	}
+	if r.URL.RawQuery != "" {
+		writeError(w, http.StatusUnprocessableEntity, "POST /api/recommendations accepts no query parameters")
+		return
+	}
+	if !hasJSONContentType(r) {
+		writeError(w, http.StatusUnprocessableEntity, "Content-Type must be application/json.")
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRecommendationsBodyBytes))
+	if err != nil {
+		status, detail := decodeErrorResponse(err, recommendationsBodyMalformedDetail)
+		writeError(w, status, detail)
+		return
+	}
+	req, detail, ok := s.decodeRecommendationRequest(body)
+	if !ok {
+		writeError(w, http.StatusUnprocessableEntity, detail)
+		return
+	}
+
+	stored, err := j.Preferences().Get(r.Context())
+	if err != nil {
+		var corrupt *journal.CorruptPreferencesError
+		switch {
+		case errors.Is(err, journal.ErrPreferencesMissing):
+			s.logger.Printf("flip web: integrity error: Account has no preferences row")
+		case errors.As(err, &corrupt):
+			s.logger.Printf("flip web: integrity error: %v", corrupt)
+		default:
+			s.logger.Printf("flip web: read preferences for recommendations: %v", err)
+		}
+		writeError(w, http.StatusInternalServerError, "could not create recommendations")
+		return
+	}
+	profile, err := evaluate.PersonalProfile(stored.Preferences)
+	if err != nil {
+		s.logger.Printf("flip web: integrity error: stored preferences do not form a profile")
+		writeError(w, http.StatusInternalServerError, "could not create recommendations")
+		return
+	}
+	tier := stored.DefaultHorizonMinutes
+	if req.horizon != nil {
+		tier = *req.horizon
+	}
+
+	snap, err := s.snapshots.Lookup(tier)
+	if err != nil {
+		var unavailable *snapshot.UnavailableError
+		if errors.As(err, &unavailable) {
+			writeError(w, http.StatusServiceUnavailable, fmt.Sprintf(
+				"No usable market snapshot for the %d-minute horizon (%s); retry after the next scheduler tick.",
+				tier, unavailable.Reason))
+			return
+		}
+		s.logger.Printf("flip web: look up market snapshot: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not create recommendations")
+		return
+	}
+	tierCfg, err := snapshot.MarketConfig(s.cfg, tier)
+	if err != nil {
+		s.logger.Printf("flip web: tier %d configuration: %v", tier, err)
+		writeError(w, http.StatusInternalServerError, "could not create recommendations")
+		return
+	}
+
+	picks := snap.Recommend(snapshot.Live{Profile: profile, Exclude: req.exclude, Gold: req.gold, Slots: req.slots})
+	response := recommendationResponse{
+		UserID:             j.UserID(),
+		ScoreGeneratedAtMs: snap.GeneratedAtMs(),
+		RequestedAtMs:      requestedAtMs,
+		HorizonMinutes:     tier,
+		PreferencesVersion: stored.Version,
+		Items:              recommendationItems(picks),
+		RemainingGold:      req.gold,
+		RemainingSlots:     req.slots,
+	}
+	scoreMs, version := snap.GeneratedAtMs(), stored.Version
+	_, sent, err := j.RecordServedRecommendation(r.Context(), journal.RecommendationRecord{
+		CreatedAtMs:        requestedAtMs,
+		ScoreGeneratedAtMs: &scoreMs,
+		Source:             journal.SourceRecommendation,
+		GitSHA:             s.gitSHA,
+		Semantics:          s.semantics,
+		Config:             appliedConfig(tierCfg, stored.Preferences, req),
+		PreferencesVersion: &version,
+	}, suggestionRows(picks), func(recommendationID int64) ([]byte, error) {
+		response.RecommendationID = recommendationID
+		return json.Marshal(response)
+	})
+	if err != nil {
+		if !errors.Is(err, context.Canceled) {
+			s.logger.Printf("flip web: save recommendation: %v", err)
+		}
+		writeError(w, http.StatusInternalServerError, "could not create recommendations")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(sent)
+}
+
+// decodeRecommendationRequest validates body completely before anything
+// personal is read, returning the 422 detail for the first violation.
+func (s *Server) decodeRecommendationRequest(body []byte) (recommendationRequest, string, bool) {
+	var req recommendationRequest
+	if !singleJSONValue(body) {
+		return req, recommendationsBodyMalformedDetail, false
+	}
+	var rawGold, rawSlots, rawSkip, rawHolding, rawHorizon json.RawMessage
+	if err := decodeClosedObject(body, map[string]*json.RawMessage{
+		"gold": &rawGold, "slots": &rawSlots, "skip": &rawSkip, "holding": &rawHolding, "horizon_minutes": &rawHorizon,
+	}); err != nil {
+		return req, recommendationsBodyMalformedDetail, false
+	}
+
+	gold, ok := parseExactInt(rawGold)
+	if rawGold == nil || !ok || gold < 0 || gold > journal.MaxSafeInteger {
+		return req, "gold is required and must be an integer from 0 to 9007199254740991.", false
+	}
+	slots, ok := parseExactInt(rawSlots)
+	if rawSlots == nil || !ok || slots < 0 || slots > maxFreeSlots {
+		return req, "slots is required and must be an integer from 0 to 8.", false
+	}
+	req.gold, req.slots = gold, int(slots)
+
+	req.exclude = map[int64]struct{}{}
+	for _, field := range []struct {
+		name string
+		raw  json.RawMessage
+	}{{"skip", rawSkip}, {"holding", rawHolding}} {
+		if field.raw == nil {
+			continue
+		}
+		ids, ok := parseItemIDSet(field.raw)
+		if !ok {
+			return req, field.name + " must be an array of at most 1000 distinct positive integer item ids.", false
+		}
+		for _, id := range ids {
+			req.exclude[id] = struct{}{}
+		}
+	}
+
+	if rawHorizon != nil {
+		horizon, ok := parseExactInt(rawHorizon)
+		if !ok || !slices.Contains(s.horizonTiers(), int(horizon)) || int64(int(horizon)) != horizon {
+			return req, "horizon_minutes must be one of " + config.FormatTiers(s.horizonTiers()) + ".", false
+		}
+		h := int(horizon)
+		req.horizon = &h
+	}
+	return req, "", true
+}
+
+// parseItemIDSet reads one JSON array of distinct positive safe-integer
+// item ids, at most maxRecommendationExclusions long.
+func parseItemIDSet(raw json.RawMessage) ([]int64, bool) {
+	if len(raw) == 0 || raw[0] != '[' {
+		return nil, false
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil || len(items) > maxRecommendationExclusions {
+		return nil, false
+	}
+	ids := make([]int64, 0, len(items))
+	seen := make(map[int64]struct{}, len(items))
+	for _, item := range items {
+		id, ok := parseExactInt(item)
+		if !ok || id < 1 || id > journal.MaxSafeInteger {
+			return nil, false
+		}
+		if _, dup := seen[id]; dup {
+			return nil, false
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids, true
+}
+
+// recommendationItems is the response's items, always a non-nil array.
+// remaining_buy_limit is the full buy limit and the personal last prices
+// are null until the Account's Portfolio is applied (issue #160).
+func recommendationItems(picks []evaluate.Pick) []recommendationItem {
+	items := make([]recommendationItem, 0, len(picks))
+	for _, p := range picks {
+		q := p.Quote
+		items = append(items, recommendationItem{
+			ItemID: p.Eval.Item.ID, Name: p.Eval.Item.Name,
+			Buy: int64(q.Buy), Sell: int64(q.Sell), Qty: int64(q.Qty),
+			NetUnit: q.NetUnit, EProfit: q.EProfit(), Score: q.Score(),
+			InstaBuy: p.Eval.LatestHigh, InstaSell: p.Eval.LatestLow,
+			FullQty:           int64(p.Eval.Best.Qty),
+			RemainingBuyLimit: p.Eval.Item.Limit,
+		})
+	}
+	return items
+}
+
+// suggestionRows are the saved Suggestions: exactly the returned picks, at
+// their final capped buy, sell and quantity, with the capped Quote's own
+// profit, probabilities, sizing and windows.
+func suggestionRows(picks []evaluate.Pick) []journal.Suggestion {
+	rows := make([]journal.Suggestion, 0, len(picks))
+	for _, p := range picks {
+		q := p.Quote
+		pBuyLCB, pSellLCB := q.PBuy.LCB(), q.RT.Est.LCB()
+		essBuy, essSell := q.PBuy.NEff, q.RT.Est.NEff
+		sellWindow := q.SellWindowH
+		rows = append(rows, journal.Suggestion{
+			ItemID: p.Eval.Item.ID, Name: p.Eval.Item.Name,
+			BuyPrice: int64(q.Buy), SellPrice: int64(q.Sell), Qty: int64(q.Qty),
+			NetUnit: q.NetUnit, EProfit: q.EProfit(),
+			PBuy: q.PBuy.P, PSell: q.RT.Est.P,
+			PBuyLCB: &pBuyLCB, PSellLCB: &pSellLCB,
+			EssBuy: &essBuy, EssSell: &essSell,
+			Q: q.Q, HorizonHours: q.HorizonH,
+			SellWindowHours: &sellWindow, ExpectedHoldH: q.RT.HoldH,
+			ExpectedBuyWaitH: q.BuyWaitH,
+		})
+	}
+	return rows
+}
+
+// appliedConfig is the configuration a saved Recommendation records: the
+// tier's Account-free market configuration with the values this request
+// actually applied -- the Account's Personal preferences and its live gold
+// and Slots -- written over the cleared ones, so the row says what produced
+// it.
+func appliedConfig(tierCfg *config.Config, p preferences.Preferences, req recommendationRequest) map[string]any {
+	applied := *tierCfg
+	applied.AvailableGold = req.gold
+	applied.NSlots = req.slots
+	applied.Members = p.Members
+	applied.BlacklistIDs = slices.Clone(p.BlacklistIDs)
+	applied.MinNetMargin = p.MinNetMargin
+	applied.MinProfitPerSlot = p.MinProfitPerSlot
+	return config.ToJSONMap(&applied)
+}

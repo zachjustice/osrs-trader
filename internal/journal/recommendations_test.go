@@ -1,8 +1,11 @@
 package journal
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -439,5 +442,136 @@ func TestConcurrentRecordRecommendationThroughSeparateRepositories(t *testing.T)
 		if n != 2 {
 			t.Errorf("run %d has %d suggestions, want a complete record of 2", run.RecommendationID, n)
 		}
+	}
+}
+
+// -- served recommendations: the response commits with its rows -------------
+
+func mkServed(createdAtMs int64) RecommendationRecord {
+	scoreMs := createdAtMs - 1
+	version := int64(3)
+	return RecommendationRecord{
+		CreatedAtMs: createdAtMs, ScoreGeneratedAtMs: &scoreMs, Source: SourceRecommendation,
+		GitSHA: "sha", Semantics: 14, Config: map[string]any{"horizon_hours": 4.0},
+		PreferencesVersion: &version,
+	}
+}
+
+func renderID(recommendationID int64) ([]byte, error) {
+	return []byte(`{"recommendation_id":` + strconv.FormatInt(recommendationID, 10) + `}`), nil
+}
+
+func TestRecordServedRecommendationCommitsTheResponseNamingItsOwnIdentity(t *testing.T) {
+	j := newTestJournal(t)
+	u := newTestAccount(t, j, "u1")
+
+	id, body, err := u.RecordServedRecommendation(context.Background(), mkServed(5_000),
+		[]Suggestion{mkSuggestion(1, "A"), mkSuggestion(2, "B")}, renderID)
+	if err != nil {
+		t.Fatalf("RecordServedRecommendation: %v", err)
+	}
+	if want := `{"recommendation_id":` + strconv.FormatInt(id, 10) + `}`; string(body) != want {
+		t.Errorf("returned response = %s, want %s", body, want)
+	}
+	got, err := u.GetRecommendation(id)
+	if err != nil || got == nil {
+		t.Fatalf("GetRecommendation(%d) = %v, %v", id, got, err)
+	}
+	if got.ResponseJSON == nil || *got.ResponseJSON != string(body) {
+		t.Errorf("stored response_json = %v, want exactly the returned bytes %s", got.ResponseJSON, body)
+	}
+	if got.Source != SourceRecommendation || got.CreatedAtMs != 5_000 || got.ScoreGeneratedAtMs == nil ||
+		*got.ScoreGeneratedAtMs != 4_999 || got.PreferencesVersion == nil || *got.PreferencesVersion != 3 {
+		t.Errorf("stored recommendation = %+v", got)
+	}
+	rows, err := u.LoadSuggestions(nil, nil)
+	if err != nil {
+		t.Fatalf("LoadSuggestions: %v", err)
+	}
+	if len(rows) != 2 || rows[0].RecommendationID != id || rows[1].RecommendationID != id {
+		t.Errorf("suggestions = %+v, want exactly the two recorded under %d", rows, id)
+	}
+}
+
+func TestRecordServedRecommendationSavesAnEmptyResultAndSplitsAMillisecond(t *testing.T) {
+	j := newTestJournal(t)
+	u := newTestAccount(t, j, "u1")
+	first, _, err := u.RecordServedRecommendation(context.Background(), mkServed(7_000), nil, renderID)
+	if err != nil {
+		t.Fatalf("empty recommendation: %v", err)
+	}
+	second, _, err := u.RecordServedRecommendation(context.Background(), mkServed(7_000), []Suggestion{}, renderID)
+	if err != nil {
+		t.Fatalf("second empty recommendation: %v", err)
+	}
+	if first == second {
+		t.Fatalf("two recommendations in one millisecond share identity %d", first)
+	}
+	all, err := u.AllRecommendations()
+	if err != nil || len(all) != 2 {
+		t.Fatalf("AllRecommendations = %d rows, %v; want both empty recommendations saved", len(all), err)
+	}
+}
+
+// TestRecordServedRecommendationRollsBackEveryStage injects a failure at
+// each stage of the write and reopens the journal: nothing of the attempt
+// survives, neither the recommendation, a Suggestion, nor a response.
+func TestRecordServedRecommendationRollsBackEveryStage(t *testing.T) {
+	boom := errors.New("render failed")
+	for _, tc := range []struct {
+		name    string
+		trigger string
+		rows    []Suggestion
+		render  func(int64) ([]byte, error)
+		rec     func(*RecommendationRecord)
+	}{
+		{name: "recommendation insert", trigger: `CREATE TRIGGER fail BEFORE INSERT ON recommendations BEGIN SELECT RAISE(ABORT, 'forced'); END`},
+		{name: "first suggestion", trigger: `CREATE TRIGGER fail BEFORE INSERT ON suggestions BEGIN SELECT RAISE(ABORT, 'forced'); END`},
+		{name: "second suggestion", trigger: `CREATE TRIGGER fail BEFORE INSERT ON suggestions WHEN NEW.item_id = 2 BEGIN SELECT RAISE(ABORT, 'forced'); END`},
+		{name: "rendering", render: func(int64) ([]byte, error) { return nil, boom }},
+		{name: "invalid response", render: func(int64) ([]byte, error) { return []byte(`{"truncated":`), nil }},
+		{name: "response update", trigger: `CREATE TRIGGER fail BEFORE UPDATE ON recommendations BEGIN SELECT RAISE(ABORT, 'forced'); END`},
+		{name: "a supplied response", rec: func(r *RecommendationRecord) { s := `{}`; r.ResponseJSON = &s }},
+		{name: "an invalid source", rec: func(r *RecommendationRecord) { r.Source = "scheduler" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "journal.db")
+			j, err := Open(path)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			u := newTestAccount(t, j, "u1")
+			if tc.trigger != "" {
+				if _, err := j.db.Exec(tc.trigger); err != nil {
+					t.Fatalf("install trigger: %v", err)
+				}
+			}
+			render := tc.render
+			if render == nil {
+				render = renderID
+			}
+			rec := mkServed(9_000)
+			if tc.rec != nil {
+				tc.rec(&rec)
+			}
+			rows := []Suggestion{mkSuggestion(1, "A"), mkSuggestion(2, "B")}
+			if _, body, err := u.RecordServedRecommendation(context.Background(), rec, rows, render); err == nil {
+				t.Fatalf("write succeeded with %s, want the injected failure", body)
+			}
+			if err := j.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+
+			reopened, err := Open(path)
+			if err != nil {
+				t.Fatalf("reopen: %v", err)
+			}
+			defer reopened.Close()
+			ru, err := reopened.ForUser(auth.UserID("u1"))
+			if err != nil {
+				t.Fatalf("ForUser: %v", err)
+			}
+			assertNoRunsOrSuggestions(t, reopened, ru)
+		})
 	}
 }

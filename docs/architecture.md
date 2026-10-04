@@ -20,8 +20,10 @@ for domain terms.
 - `internal/snapshot` owns shared Market Snapshots: one immutable,
   Account-free scored view of the market per configured tier, and the
   `Store` that publishes each scheduler tick's tiers as one generation and
-  answers whether a tier's snapshot is usable. It depends on
-  `internal/evaluate`, never on `internal/journal` or `internal/preferences`.
+  answers whether a tier's snapshot is usable, plus the personal overlay
+  (`Snapshot.Recommend`) that derives one Account's Recommendations from a
+  request-owned copy. It depends on `internal/evaluate`, never on
+  `internal/journal` or `internal/preferences`.
 - `internal/taxes` is the single implementation of GE tax data and arithmetic.
 - `internal/auth` owns identity typing, email normalization, Argon2id password
   hashing, the chosen-password policy every endpoint that stores a credential
@@ -312,8 +314,9 @@ listener -- resolves a real Principal for the Browser, page, administrator,
 and `VerifiedUnavailable` policies (reloading current Account status/role/verification on
 every request, never trusting session-cached claims), and answers a
 verified `VerifiedUnavailable` caller with a safe, precomputed 503 rather
-than that pattern's registered handler (`POST /api/recommendations`,
-`GET /api/quote/{item_id}`, `POST /api/decisions` -- see `dispatchUnavailable`).
+than that pattern's registered handler (`GET /api/quote/{item_id}`,
+`POST /api/decisions` -- see `dispatchUnavailable`; `POST /api/recommendations`
+left this policy with issue #158).
 
 Issue #31 (T4) is the first slice to make a personal route genuinely
 reachable. `VerifiedBrowser` requires a live Browser session **and** an
@@ -558,9 +561,10 @@ token, since `checkCredentialConflict` already refuses a request presenting
 both -- requiring no particular scope, since identity is not a capability,
 and its response now carries `auth_kind:"plugin"` and the Linked-device id
 instead of `"browser"`/`null` when a bearer authorized the request. `GET /api/slots` is the first
-`trades:read` route. The other two scopes the fixed mapping defines
-(`decisions:write`, `recommendations:read`) have no route wired to them yet: `POST /api/decisions`,
-`GET /api/quote/{item_id}`, and `POST /api/recommendations` stay
+`trades:read` route. `recommendations:read` admits a Plugin to
+`GET /api/preferences` (issue #141) and `POST /api/recommendations` (issue
+#158); `decisions:write` has no route wired to it yet: `POST /api/decisions`
+and `GET /api/quote/{item_id}` stay
 `PolicyVerifiedUnavailable`, Browser-only, until their owning slices add a
 Plugin-scoped check of their own -- issue #93 built the verifier and the
 scope-matrix vocabulary (`journal.PluginScope*`, `HasPluginScope`), not a
@@ -791,9 +795,34 @@ request-owned copy it may filter, cap and allocate. `Store.Lookup` returns a
 tier's snapshot only when the tier is configured, a tick has completed, the
 latest tick neither failed nor omitted a tier, and its score time is no more
 than twice `LiveShortlistIntervalSeconds` old (exactly twice is still usable);
-otherwise it returns a `snapshot.UnavailableError` naming the reason. No route
-reads the snapshots yet.
-A scheduler tick allocates each tier's Recommendation id through the database and stamps
+otherwise it returns a `snapshot.UnavailableError` naming the reason.
+
+The production `flip web` runs a scheduler too (issue #158), with no owner
+and no journal access: `Server.RunMarketTick` asks its `Market`
+(`cmd/flip`'s `marketScorer`: one `fetchStage`, one `snapshot.Score` per
+tier) for every tier's snapshot and publishes them as one generation, or
+records the failed tick. Nothing personal is computed or journaled on a
+tick. `POST /api/recommendations` (`recommendations_api.go`) is the reader:
+a verified Browser plus CSRF, or a Plugin holding `recommendations:read`,
+sends a strictly decoded body (`gold`, `slots`, optional `skip`, `holding`,
+`horizon_minutes`; 422 before anything personal is read), and the handler
+reads the Account's Personal preferences once, looks up the tier's snapshot
+(503 when unavailable), applies `Snapshot.Recommend` (the named personal
+checks, the merged exclusions with no fallback, and `evaluate.AllocateLive`
+against the request's own gold and Slots), and saves the Recommendation
+(`source = recommendation`, `created_at_ms` the request time,
+`score_generated_at_ms` the snapshot's, `preferences_version`, the applied
+configuration, Git revision and semantics), exactly the returned
+Suggestions at their final capped values, and the serialized response in
+one transaction (`journal.UserJournal.RecordServedRecommendation`, which
+renders the response once the database has allocated its id). The 200 is the
+committed bytes; any failure is a generic 500 that leaves no row. No market
+fetch or model pass happens on the request path. The compiled-binary suite
+points `flip web` at a closed local port unless a test supplies a fake
+market API (`harness.OfflineAPIBase`), so ordinary tests never reach the
+real Wiki.
+
+A legacy scheduler tick allocates each tier's Recommendation id through the database and stamps
 the request time and the snapshot time as separate columns -- it never offsets
 an id per tier, and never presents an id as a time. Handler/API changes
 require updated Swagger annotations and regenerated files under

@@ -167,6 +167,9 @@ func TestWebStartsServesPublicRoutesAndShutsDownCleanly(t *testing.T) {
 	t.Setenv("FLIP_WEB_COOKIE_HASH_KEY", hex.EncodeToString(bytes32(0x11)))
 	t.Setenv("FLIP_WEB_CSRF_KEY", hex.EncodeToString(bytes32(0x22)))
 	t.Setenv("FLIP_WEB_TRUSTED_PROXIES", "")
+	// The scheduler's first market tick starts with the server; a closed
+	// local port keeps it offline, and shutdown must not wait for it.
+	t.Setenv("FLIP_API_BASE", "http://127.0.0.1:1")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

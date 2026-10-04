@@ -77,6 +77,14 @@ func ValidWebEnv(t *testing.T, dir, addr string) map[string]string {
 	}
 }
 
+// OfflineAPIBase is the market API StartWeb points `flip web` at unless a
+// test names its own FLIP_API_BASE: a closed local port. The production
+// server's scheduler fetches market data from its first moment, and a test
+// that is not about Recommendations must neither reach the real Wiki API nor
+// wait on it -- its ticks simply fail, and POST /api/recommendations answers
+// 503. A test that wants Market Snapshots passes a FakeWiki's BaseURL.
+const OfflineAPIBase = "http://127.0.0.1:1"
+
 // StartWeb starts `flip web` in the background with a valid deployment
 // configuration (a fresh self-signed certificate and a free loopback
 // port), applies env on top of that default (so a test can name its own
@@ -104,7 +112,7 @@ func (w *Workdir) StartWeb(t *testing.T, env map[string]string) *WebProcess {
 	// server is genuinely listening on addr.
 	baseURL := "https://" + addr
 
-	cmdEnv := w.Env("", 0)
+	cmdEnv := w.Env(OfflineAPIBase, 0)
 	for k, v := range full {
 		cmdEnv = replaceEnv(cmdEnv, k, v)
 	}

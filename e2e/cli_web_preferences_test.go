@@ -223,16 +223,23 @@ func TestWebPreferencesSurviveARestart(t *testing.T) {
 }
 
 // TestWebPreferencesReadReachesNoMarketDataOrRecommendation points the server
-// at a counting fake market API, gives it no market.db at all (so scoring
-// data is unavailable), and proves the read neither needs nor touches either:
-// it succeeds, the market API sees no request, no market cache appears, and no
-// recommendation run is recorded.
+// at a counting fake market API and waits for the scheduler's own first tick
+// to finish (proved by one answered Recommendation), then proves a read
+// neither needs nor touches market data: it succeeds, the market API sees no
+// further request, the market cache is not rewritten, and no Recommendation
+// is recorded.
 func TestWebPreferencesReadReachesNoMarketDataOrRecommendation(t *testing.T) {
 	w := seedPreferencesWorkdir(t)
 	wiki := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := w.StartWeb(t, map[string]string{"FLIP_API_BASE": wiki.BaseURL()})
 	client := loggedInClient(t, proc, prefsEmailA)
+	waitForSnapshot(t, client, proc.BaseURL, `{"gold":0,"slots":0}`)
 	before := wiki.Requests()
+	marketBefore, err := os.Stat(w.DBPath())
+	if err != nil {
+		t.Fatalf("stat market.db after the first tick: %v", err)
+	}
+	recsBefore, _ := countRecommendationRows(t, w)
 
 	for i := 0; i < 3; i++ {
 		if resp, raw := getPreferences(t, client, proc.BaseURL, "", ""); resp.StatusCode != http.StatusOK {
@@ -243,14 +250,12 @@ func TestWebPreferencesReadReachesNoMarketDataOrRecommendation(t *testing.T) {
 	if got := wiki.Requests(); got != before {
 		t.Errorf("market API requests = %d after the reads, want %d", got, before)
 	}
-	if _, err := os.Stat(w.DBPath()); !os.IsNotExist(err) {
-		t.Errorf("market.db exists after a preferences read (stat err %v)", err)
+	if marketAfter, err := os.Stat(w.DBPath()); err != nil || !marketAfter.ModTime().Equal(marketBefore.ModTime()) ||
+		marketAfter.Size() != marketBefore.Size() {
+		t.Errorf("market.db changed during preferences reads (stat err %v)", err)
 	}
-	db := harness.OpenJournalDB(t, w.JournalPath())
-	defer db.Close()
-	var runs int
-	if err := db.QueryRow(`SELECT count(*) FROM recommendations`).Scan(&runs); err != nil || runs != 0 {
-		t.Errorf("recommendations = %d (%v), want 0", runs, err)
+	if recs, _ := countRecommendationRows(t, w); recs != recsBefore {
+		t.Errorf("recommendations = %d after the reads, want %d", recs, recsBefore)
 	}
 }
 
