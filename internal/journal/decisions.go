@@ -256,53 +256,89 @@ func (u *UserJournal) AllDecisions() ([]Decision, error) {
 func (u *UserJournal) BackfillDecisionOfferUUID(itemID int64, offerUUID string) (bool, error) {
 	updated := false
 	err := u.withImmediateTx(context.Background(), func(ctx context.Context, conn *sql.Conn) error {
-		var duplicate int
-		err := conn.QueryRowContext(ctx,
-			"SELECT 1 FROM ge_offers WHERE user_id = ? AND uuid = ? AND pairing <> ?",
-			string(u.userID), offerUUID, PairingNone,
-		).Scan(&duplicate)
-		if err == nil {
-			return nil // a duplicate is never the Offer a Decision describes.
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("journal: check offer pairing: %w", err)
-		}
-		var exists int
-		err = conn.QueryRowContext(ctx,
-			"SELECT 1 FROM decisions WHERE user_id = ? AND offer_uuid = ? LIMIT 1",
-			string(u.userID), offerUUID,
-		).Scan(&exists)
-		if err == nil {
-			return nil // this Account already linked that offer.
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("journal: check offer uuid: %w", err)
-		}
-		res, err := conn.ExecContext(ctx,
-			`UPDATE decisions
-			 SET offer_uuid = ?
-			 WHERE user_id = ? AND row_id = (
-			     SELECT row_id FROM decisions
-			     WHERE user_id = ? AND item_id = ? AND action = 'accept' AND offer_uuid IS NULL
-			     ORDER BY decided_at_ms DESC, row_id DESC
-			     LIMIT 1
-			 )`,
-			offerUUID, string(u.userID), string(u.userID), itemID,
-		)
-		if err != nil {
-			return fmt.Errorf("journal: backfill decision offer_uuid item_id=%d: %w", itemID, err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("journal: backfill decision offer_uuid rows_affected item_id=%d: %w", itemID, err)
-		}
-		updated = n > 0
-		return nil
+		var err error
+		updated, err = backfillDecisionOffer(ctx, conn, string(u.userID), itemID, offerUUID)
+		return err
 	})
 	if err != nil {
 		return false, err
 	}
 	return updated, nil
+}
+
+// backfillDecisionOffer is BackfillDecisionOfferUUID inside conn's
+// transaction, so the upload that justifies a link can commit it atomically
+// (see Offers.linkAcceptedDecisions). It only ever writes offer_uuid: the
+// Decision's device_id, decided_at_ms and every other column are provenance of
+// who decided and stay exactly as RecordDecision stored them, whichever
+// Linked device later uploads the Offer's evidence or becomes its latest
+// writer.
+func backfillDecisionOffer(ctx context.Context, conn *sql.Conn, owner string, itemID int64, offerUUID string) (bool, error) {
+	var duplicate int
+	err := conn.QueryRowContext(ctx,
+		"SELECT 1 FROM ge_offers WHERE user_id = ? AND uuid = ? AND pairing <> ?",
+		owner, offerUUID, PairingNone,
+	).Scan(&duplicate)
+	if err == nil {
+		return false, nil // a duplicate is never the Offer a Decision describes.
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("journal: check offer pairing: %w", err)
+	}
+	var exists int
+	err = conn.QueryRowContext(ctx,
+		"SELECT 1 FROM decisions WHERE user_id = ? AND offer_uuid = ? LIMIT 1",
+		owner, offerUUID,
+	).Scan(&exists)
+	if err == nil {
+		return false, nil // this Account already linked that offer.
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("journal: check offer uuid: %w", err)
+	}
+	res, err := conn.ExecContext(ctx,
+		`UPDATE decisions
+		 SET offer_uuid = ?
+		 WHERE user_id = ? AND row_id = (
+		     SELECT row_id FROM decisions
+		     WHERE user_id = ? AND item_id = ? AND action = 'accept' AND offer_uuid IS NULL
+		     ORDER BY decided_at_ms DESC, row_id DESC
+		     LIMIT 1
+		 )`,
+		offerUUID, owner, owner, itemID,
+	)
+	if err != nil {
+		return false, fmt.Errorf("journal: backfill decision offer_uuid item_id=%d: %w", itemID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("journal: backfill decision offer_uuid rows_affected item_id=%d: %w", itemID, err)
+	}
+	return n > 0, nil
+}
+
+// linkAcceptedDecisions links, inside conn's transaction, an accepted
+// Decision to each BUY Offer in offers that this Account's ledger now holds
+// as a counted Offer. It is how an authenticated upload (MergeParents,
+// MergeObservationBatch) backfills Decision.OfferUUID in the same transaction
+// as the evidence that justifies it: the link commits with the Offer or not
+// at all, and the BEGIN IMMEDIATE write lock means a concurrent writer that
+// takes the Offer over cannot interleave. reasons parallels offers ("" for a
+// Parent that merged); a Parent that contradicted its Offer justifies
+// nothing.
+func (s *Offers) linkAcceptedDecisions(ctx context.Context, conn *sql.Conn, offers []ParentRecord, reasons []string) error {
+	for i, p := range offers {
+		if reasons[i] != "" || !p.IsBuy {
+			continue
+		}
+		if _, err := backfillDecisionOffer(ctx, conn, s.owner, p.ItemID, p.UUID); err != nil {
+			return err
+		}
+		if err := reachObservationStage(ctx, "decision_link"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // -- owned, idempotent Decisions (issue #163) --------------------------------

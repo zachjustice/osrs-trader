@@ -588,6 +588,18 @@ back, so the id is never claimed. Its allowance is 60 per minute per Account
 (`limits.go`, its own registry, retries counted). The older
 `InsertDecision`/`InsertDecisionRecorded` stay for the local-mode adapter and
 tests.
+Issue #164 links an accepted Decision to its Offer inside the evidence's own
+transaction: `MergeParents` and `MergeObservationBatch` (not `MergeImported`)
+call `Offers.linkAcceptedDecisions` after merging, for each BUY Parent that
+merged, which applies the existing match rule (`backfillDecisionOffer`: the
+Account's newest unlinked `accept` for the item, never a paired or ambiguous
+duplicate, never an Offer UUID already linked, never a skip or another
+Account's row). The link and the Offer commit together under the same
+`BEGIN IMMEDIATE`, so a concurrent upload that takes over the Offer's latest
+writer cannot interleave with it. Only `offer_uuid` is written: the Decision's
+`device_id` stays the Linked device that decided, whichever device later
+writes the Offer. The authenticated handlers no longer backfill after commit;
+only the loopback adapter still does (`backfillDecisionOfferUUIDs`).
 Issue #95 gives an Account holder visibility into and control over every
 Plugin access period and Linked device, drawing a hard line between the two:
 a Plugin session is a revocable access period, while a Linked device
