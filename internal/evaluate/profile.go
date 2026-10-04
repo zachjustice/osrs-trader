@@ -32,6 +32,9 @@ const (
 // of an item that already passed it.
 const CheckPrefilter = "prefilter"
 
+// CheckLimit names the Prefilter's fixed structural buy-limit check.
+const CheckLimit = "limit"
+
 // Profile is the Account-dependent part of filtering: the settings the four
 // Personal-preference checks read, and nothing else. Every fixed safety
 // check (the buy-limit structural check, the Prefilter's volume and
@@ -129,6 +132,14 @@ func BlacklistCheck(itemID int64, p Profile) Check {
 	return Check{CheckBlacklist, true, fmt.Sprintf("item %d is not blacklisted", itemID)}
 }
 
+// LimitCheck reports the Prefilter's fixed structural buy-limit verdict.
+func LimitCheck(limit int64) Check {
+	if limit <= 0 {
+		return Check{CheckLimit, false, fmt.Sprintf("reported buy limit %d is not positive", limit)}
+	}
+	return Check{CheckLimit, true, fmt.Sprintf("reported buy limit %d is positive", limit)}
+}
+
 // MinNetMarginCheck re-runs the Prefilter's persistence rule over m's
 // retained hourly measurements with p's margin floor. The floor is applied
 // per hour, inside the count, exactly as the Prefilter applies it, so the
@@ -206,7 +217,7 @@ func ApplyProfile(ev Evaluation, p Profile) Evaluation {
 // ApplyPersonalProfile is ev as one Account's Personal preferences see it:
 // ApplyProfile's min_profit re-check, with the item's admission checks in
 // front of the evaluator's, in the order the Prefilter applies them before it
-// ever evaluates an item -- blacklist, members, then the margin gate. The
+// ever evaluates an item -- blacklist, limit, members, then the margin gate. The
 // margin gate is reported twice: first at the global profile's zero floor as
 // CheckPrefilter, the fixed volume and edge-flow gates no preference
 // relaxes, so an item outside the Prefilter says so; then at the Account's
@@ -220,8 +231,8 @@ func ApplyPersonalProfile(ev Evaluation, m PrefilterMeasurement, p Profile) Eval
 	admission := AdmissionChecks(m, p)
 	fixed := MinNetMarginCheck(m, GlobalAdmissionProfile())
 	fixed.Name = CheckPrefilter
-	checks := make([]Check, 0, len(admission)+1+len(applied.Checks))
-	checks = append(checks, admission[:2]...)
+	checks := make([]Check, 0, len(admission)+2+len(applied.Checks))
+	checks = append(checks, admission[0], LimitCheck(ev.Item.Limit), admission[1])
 	checks = append(checks, fixed, admission[2])
 	applied.Checks = append(checks, applied.Checks...)
 	return applied

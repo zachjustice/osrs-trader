@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -274,6 +275,45 @@ func TestWebQuotePinsShapeAndNullSemantics(t *testing.T) {
 	recs := mustRecommend(t, a, proc.BaseURL, `{"gold":1000000000,"slots":8}`)
 	if want := []int64{recWater, recEarth, recArrow, recScales}; !slices.Equal(recs.ids(), want) {
 		t.Errorf("Recommendation items = %v after quoting items outside the Prefilter, want %v", recs.ids(), want)
+	}
+}
+
+func TestWebQuoteZeroLimitPrecedesMembersAndHourlyGate(t *testing.T) {
+	w := seedRecommendationsWorkdir(t)
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	raw, err := os.ReadFile("testdata/wiki/mapping.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mapping []map[string]any
+	if err := json.Unmarshal(raw, &mapping); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, item := range mapping {
+		if item["id"] == float64(quoteDragonArrow) {
+			if item["members"] != true {
+				t.Fatal("Dragon arrow fixture is not a members item")
+			}
+			item["limit"] = 0
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("Dragon arrow missing from mapping fixture")
+	}
+	modified, err := json.Marshal(mapping)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fw.SetMapping(modified)
+	proc := startRecommendationsWeb(t, w, fw.BaseURL())
+	b := loggedInClient(t, proc, recEmailB) // excludes members items
+	waitForQuoteSnapshot(t, b, proc.BaseURL)
+	q := mustQuote(t, b, proc.BaseURL, quoteDragonArrow, quoteOpen)
+	if q.rejection() != "limit" {
+		t.Errorf("zero-limit members item outside the hourly gate rejected = %s, want limit", q.rejection())
 	}
 }
 

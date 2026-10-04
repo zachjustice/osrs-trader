@@ -233,11 +233,6 @@ func (m *marketScorer) EvaluateItem(ctx context.Context, itemID int64, tier int)
 	}
 	meta := evaluate.ItemMeta{ID: in.Item.ID, Name: in.Item.Name, Limit: limit, Members: in.Item.Members}
 	ev := score(meta, in.Series.S5m, in.Series.S1h, &in.Latest, marketCfg, in.Now)
-	if limit <= 0 {
-		// The Prefilter's own fixed structural check; no profile relaxes it.
-		ev.Checks = append([]evaluate.Check{{Name: "limit", Passed: false,
-			Detail: fmt.Sprintf("reported buy limit %d is not positive", limit)}}, ev.Checks...)
-	}
 	return &tlweb.ItemScore{
 		Evaluation:  ev,
 		Measurement: evaluate.MeasureItem(in.Item, in.Hourly, in.OneHour),

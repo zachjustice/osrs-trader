@@ -54,6 +54,7 @@ const (
 	// liquidity check but is still priced, the other has no Quote at all.
 	recFixedFail int64 = 107
 	recNoPlan    int64 = 108
+	recZeroLimit int64 = 109
 
 	recScoreMs int64 = 1_700_000_000_000
 )
@@ -110,6 +111,13 @@ func (m *recMarket) EvaluateItem(_ context.Context, itemID int64, tier int) (*It
 		ev.Best = nil
 		ev.Checks = []evaluate.Check{{Name: "positive_net", Passed: false, Detail: "no plan"}}
 		return score(ev), nil
+	case recZeroLimit:
+		ev := recEvaluation(recZeroLimit, true, 2000, 300, tier)
+		ev.Item.Limit = 0
+		measurement := recMeasurement(recZeroLimit, true, 2000, 2400)
+		measurement.Limit = 0
+		measurement.Hours = []evaluate.HourMeasurement{evaluate.MeasureHour(nil, nil, 0)}
+		return &ItemScore{Evaluation: ev, Measurement: measurement, ScoredAtMs: recScoreMs + 1}, nil
 	}
 	return nil, nil
 }

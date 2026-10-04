@@ -510,8 +510,8 @@ func TestApplyPersonalProfilePutsAdmissionChecksFirst(t *testing.T) {
 		return out
 	}
 	open := ApplyPersonalProfile(ev, m, GlobalAdmissionProfile())
-	if got := names(open); !reflect.DeepEqual(got, []string{CheckBlacklist, CheckMembers, CheckPrefilter, CheckMinNetMargin, "liquidity"}) {
-		t.Errorf("checks = %v, want blacklist, members, prefilter, min_net_margin, then the evaluator's", got)
+	if got := names(open); !reflect.DeepEqual(got, []string{CheckBlacklist, CheckLimit, CheckMembers, CheckPrefilter, CheckMinNetMargin, "liquidity"}) {
+		t.Errorf("checks = %v, want blacklist, limit, members, prefilter, min_net_margin, then the evaluator's", got)
 	}
 	if r := open.Rejected(); r == nil || *r != "liquidity" {
 		t.Errorf("rejected = %v under the permissive profile, want the fixed liquidity failure", r)

@@ -322,6 +322,15 @@ func TestQuoteAppliesTheCallersOwnPreferences(t *testing.T) {
 	}
 }
 
+func TestQuoteZeroLimitPrecedesMembersAndHourlyGate(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	q := decodeQuote(t, getQuote(f.b, recZeroLimit, "horizon=30&gold=1000000&slots=1"))
+	if q.Rejected == nil || *q.Rejected != "limit" {
+		t.Errorf("zero-limit members item with failing hourly gate rejected = %v, want limit", q.Rejected)
+	}
+}
+
 func TestQuoteReflectsOnlyTheCallersPortfolio(t *testing.T) {
 	f := newRecFixture(t)
 	f.tick(t)
