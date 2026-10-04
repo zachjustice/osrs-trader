@@ -79,11 +79,11 @@ func lockUpgrade(journalPath string, wait time.Duration) (unlock func(), held bo
 			if noSpaceSince.IsZero() {
 				noSpaceSince = time.Now()
 			}
-			if remaining := time.Until(deadline); remaining <= 0 {
-				f.Close()
-				return nil, false, "", fmt.Errorf("journal: no lock resources to lock %s for upgrade; try again shortly: %w", journalPath, ErrUpgradeLocked)
-			} else if time.Since(noSpaceSince) < enolckRetryFor {
-				time.Sleep(min(delay, remaining))
+			// Retried for enolckRetryFor, or for the whole wait when that is shorter:
+			// a permanent ENOLCK must reach the unlocked fallback whatever the wait.
+			retryFor := min(enolckRetryFor, wait)
+			if since := time.Since(noSpaceSince); since < retryFor {
+				time.Sleep(min(delay, retryFor-since))
 				delay = min(delay*2, 250*time.Millisecond)
 				continue
 			}
