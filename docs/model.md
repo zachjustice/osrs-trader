@@ -138,8 +138,9 @@ and evaluation fixtures and against a case that crosses `MaxPrefilterItems`.
 
 The web scheduler performs steps 1 and 2 once per tick and keeps the result as
 one Market Snapshot per tier (`internal/snapshot`). `Snapshot.ForProfile`
-performs steps 3 and 4 for one Profile. The scheduler's own live shortlist is
-`ForProfile` under the operator configuration's Profile.
+performs steps 3 and 4 for one Account's stored Personal preferences when a
+Recommendation is requested. The scheduler reads no Portfolio and saves no
+Recommendation.
 
 ## Allocation and live recommendations
 

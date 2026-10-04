@@ -77,11 +77,22 @@ func assertLocalShortlist(t *testing.T, got, want string) {
 
 // startLocalPluginServer seeds the default Account with one open buy Offer (so
 // open_offers is 1 and the server-derived Slots are 7) and starts local mode.
+func seedLocalFixturePreferences(t *testing.T, w *harness.Workdir) {
+	t.Helper()
+	w.SeedPreferences(t, []harness.Preferences{{
+		UserID: harness.DefaultOwnerID, Version: 1, DefaultHorizonMinutes: 480, Members: true,
+		BlacklistIDsJSON: "[]", MinProfitPerSlot: 1000, MinNetMargin: 0,
+		DisplayJSON:       `{"theme":"system","timezone":"UTC"}`,
+		NotificationsJSON: `{"fills":false,"sound":false}`, UpdatedAtMs: 1,
+	}})
+}
+
 func startLocalPluginServer(t *testing.T) (*harness.Workdir, *harness.WebProcess) {
 	t.Helper()
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, marketFixtureConfig())
 	w.SeedDefaultOwner(t)
+	seedLocalFixturePreferences(t, w)
 	w.SeedOffers(t, []harness.GEOffer{{
 		Owner: harness.DefaultOwnerID, UUID: "from-journal", ItemID: 561, ItemName: "Nature rune",
 		IsBuy: true, Price: 145, QtyFilled: 0, QtyTotal: 100, State: "BUYING", ImportedAtMs: 1_000,
@@ -193,6 +204,7 @@ func TestLocalPluginRefreshesShortlistAfterOneTimeseriesFailure(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, marketFixtureConfig())
 	w.SeedDefaultOwner(t)
+	seedLocalFixturePreferences(t, w)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	fw.FailTimeseries(recWater, "5m")
 	proc := w.StartLocalWeb(t, fw.BaseURL(), marketFixtureNow, harness.DefaultOwnerID)

@@ -6,14 +6,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"io"
-	"log"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -23,6 +19,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/estimators"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/snapshot"
 )
 
 // -- test setup helpers ------------------------------------------------------
@@ -142,13 +139,14 @@ func ownerOf(t *testing.T, journalPath string) *journal.UserJournal {
 	return u
 }
 
-// defaultShortlist is the cached liveShortlistState for the server's
-// DEFAULT trade-horizon tier -- what these white-box tests used to read as
-// the single s.liveShortlist field before the cache became tier-keyed. It
-// does NOT take mu, exactly like the field read it replaces: every call
-// site already holds it.
-func (s *Server) defaultShortlist() liveShortlistState {
-	return s.liveShortlists[s.cfg.DefaultTradeHorizonMinutes]
+func openJournal(t *testing.T, journalPath string) *journal.Journal {
+	t.Helper()
+	j, err := journal.Open(journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	return j
 }
 
 func seedOffers(t *testing.T, s *Server, records ...journal.OfferRecord) {
@@ -928,57 +926,18 @@ type fakeHooks struct {
 	remainingGold  int64
 	remainingSlots int
 	summary        LiveRemainingSummary
-	pipelineEvals  []evaluate.Evaluation
-	pipelinePicks  []evaluate.Pick
-
-	// mu guards the fields a test mutates between calls while another
-	// goroutine is parked inside LiveRemaining.
-	mu sync.Mutex
-	// onLiveRemaining, when set, is called at the top of every
-	// LiveRemaining with that call's 1-based sequence number, and is where
-	// a test parks one caller to force a deterministic interleaving.
-	// Called without mu held, so the callback may drive the Server.
-	onLiveRemaining func(call int)
-	liveRemainCalls int
 }
 
-// RunPipelineTiers returns the SAME evaluated set for every requested
-// tier. These tests exercise the server's tier bookkeeping (per-tier
-// publish, per-tier journal rows, per-tier re-allocation), not the
-// estimator's response to a different window -- that belongs to
-// internal/evaluate's own fixtures and to the e2e suite, which runs a real
-// pipeline.
-func (f *fakeHooks) RunPipelineTiers(ctx context.Context, remainingGold int64, remainingSlots int,
-	recentBuys map[int64]int64, tiers []int) (map[int]TierScored, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := make(map[int]TierScored, len(tiers))
+func (f *fakeHooks) RunPipelineTiers(_ context.Context, tiers []int) (map[int]*snapshot.Snapshot, error) {
+	out := make(map[int]*snapshot.Snapshot, len(tiers))
 	for _, tier := range tiers {
-		out[tier] = TierScored{Evaluated: f.pipelineEvals, Picks: f.pipelinePicks}
+		out[tier] = snapshot.New(tier, 0, nil, nil)
 	}
 	return out, nil
 }
 
-func (f *fakeHooks) LiveRemaining(ctx context.Context, _ *journal.UserJournal) (int64, int, LiveRemainingSummary, error) {
-	f.mu.Lock()
-	f.liveRemainCalls++
-	call := f.liveRemainCalls
-	cb := f.onLiveRemaining
-	f.mu.Unlock()
-
-	if cb != nil {
-		cb(call)
-	}
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *fakeHooks) LiveRemaining(_ context.Context, _ *journal.UserJournal) (int64, int, LiveRemainingSummary, error) {
 	return f.remainingGold, f.remainingSlots, f.summary, nil
-}
-
-func (f *fakeHooks) setPipeline(evals []evaluate.Evaluation, picks []evaluate.Pick) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.pipelineEvals, f.pipelinePicks = evals, picks
 }
 
 func (f *fakeHooks) EvaluateItem(ctx context.Context, query string, horizonMinutes int) (*evaluate.Evaluation, error) {
@@ -998,421 +957,5 @@ func makeEval(itemID int64, name string, limit int64, buy, sell, qty int) evalua
 		Item:   evaluate.ItemMeta{ID: itemID, Name: name, Limit: limit},
 		Best:   &q,
 		Checks: []evaluate.Check{{Name: "min_profit", Passed: true}},
-	}
-}
-
-// -- scheduler / RunPipelineTick / RefreshLiveBudget ------------------------
-
-// TestRunPipelineTickAndRefreshLiveBudget pins RunPipelineTick's publish and
-// refreshLiveBudget's later re-fit of the SAME cached state
-// (Server.liveShortlists) -- read directly here (this is an in-package,
-// white-box test), since no HTTP route currently exposes it (see
-// policy.go: every route that would is denied). refreshLiveBudget itself is
-// triggered here by calling it directly, the same way an offer push
-// (POST /api/offers) or import would in production.
-func TestRunPipelineTickAndRefreshLiveBudget(t *testing.T) {
-	ev := makeEval(561, "Nature rune", 18000, 145, 149, 100)
-	hooks := &fakeHooks{
-		remainingGold:  50_000_000,
-		remainingSlots: 8,
-		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
-		pipelineEvals:  []evaluate.Evaluation{ev},
-		pipelinePicks:  []evaluate.Pick{{Eval: ev, Quote: *ev.Best}},
-	}
-	cfg := config.Default()
-	s := newTestServer(t, hooks, &cfg)
-
-	if err := s.RunPipelineTick(context.Background()); err != nil {
-		t.Fatalf("RunPipelineTick: %v", err)
-	}
-
-	s.mu.Lock()
-	beforeRecommendationID := s.defaultShortlist().RecommendationID
-	beforeItems := s.defaultShortlist().Items
-	s.mu.Unlock()
-	if beforeRecommendationID == nil {
-		t.Fatal("expected run_id to be populated after a tick")
-	}
-	if len(beforeItems) != 1 {
-		t.Fatalf("expected 1 cached shortlist item, got %+v", beforeItems)
-	}
-
-	// A budget-only refresh (e.g. triggered by an offer push) must re-fit
-	// remaining_gold WITHOUT changing run_id.
-	hooks.remainingGold = 111
-	s.refreshLiveBudget()
-
-	s.mu.Lock()
-	afterRecommendationID := s.defaultShortlist().RecommendationID
-	afterGold := s.defaultShortlist().RemainingGold
-	s.mu.Unlock()
-	if afterRecommendationID == nil || *afterRecommendationID != *beforeRecommendationID {
-		t.Errorf("run_id changed after a budget-only refresh: %v -> %v", beforeRecommendationID, afterRecommendationID)
-	}
-	if afterGold == nil || *afterGold != 111 {
-		t.Errorf("remaining_gold = %v, want 111", afterGold)
-	}
-}
-
-// cachedShortlistItemIDs reads the item ids RunPipelineTick/refreshLiveBudget
-// last published to the internal Server.liveShortlists cache. White-box
-// (same package) on purpose: no HTTP route currently exposes this cache
-// (see policy.go), but the ordering guard it exists to protect (see
-// TestRefreshLiveBudgetCannotPublishOverANewerTick) is still worth pinning
-// directly.
-func cachedShortlistItemIDs(s *Server) []int64 {
-	s.mu.Lock()
-	items := s.defaultShortlist().Items
-	s.mu.Unlock()
-	out := make([]int64, 0, len(items))
-	for _, it := range items {
-		out = append(out, it.ItemID)
-	}
-	return out
-}
-
-// TestRefreshLiveBudgetCannotPublishOverANewerTick pins the ordering guard
-// between the two publishers of the live shortlist. A budget refresh reads
-// the cached picks, then spends a LiveRemaining call and a serialize pass
-// outside any lock. If a full pipeline tick starts and finishes in that
-// window, the tick's evaluated set is strictly newer -- so the refresh has
-// to drop its own result rather than pair the tick's fresh
-// run_id/generated_at with items re-fitted from the previous run. The
-// plugin resets its skip pointer on a run_id change, so publishing that
-// pairing would reset the operator onto stale rows.
-func TestRefreshLiveBudgetCannotPublishOverANewerTick(t *testing.T) {
-	oldEval := makeEval(561, "Nature rune", 18000, 145, 149, 100)
-	newEval := makeEval(554, "Fire rune", 18000, 4, 6, 100)
-	hooks := &fakeHooks{
-		remainingGold:  50_000_000,
-		remainingSlots: 8,
-		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
-		pipelineEvals:  []evaluate.Evaluation{oldEval},
-		pipelinePicks:  []evaluate.Pick{{Eval: oldEval, Quote: *oldEval.Best}},
-	}
-	cfg := config.Default()
-	s := newTestServer(t, hooks, &cfg)
-
-	// Tick 1 publishes the old item and populates the pick cache the
-	// refresh below re-fits.
-	if err := s.RunPipelineTick(context.Background()); err != nil {
-		t.Fatalf("first tick: %v", err)
-	}
-	if ids := cachedShortlistItemIDs(s); len(ids) != 1 || ids[0] != 561 {
-		t.Fatalf("after first tick: item ids = %v, want [561]", ids)
-	}
-
-	// Park the refresh inside LiveRemaining (call 2), run a full tick to
-	// completion from inside that pause, then let the refresh finish. The
-	// refresh's own re-fit can only ever produce the OLD item, since that
-	// is what the pick cache held when it started.
-	release := make(chan struct{})
-	tickDone := make(chan error, 1)
-	hooks.mu.Lock()
-	hooks.onLiveRemaining = func(call int) {
-		if call != 2 {
-			return
-		}
-		hooks.setPipeline(
-			[]evaluate.Evaluation{newEval},
-			[]evaluate.Pick{{Eval: newEval, Quote: *newEval.Best}},
-		)
-		tickDone <- s.RunPipelineTick(context.Background())
-		<-release
-	}
-	hooks.mu.Unlock()
-
-	refreshDone := make(chan struct{})
-	go func() {
-		defer close(refreshDone)
-		s.refreshLiveBudget()
-	}()
-
-	if err := <-tickDone; err != nil {
-		t.Fatalf("overtaking tick: %v", err)
-	}
-	close(release)
-	<-refreshDone
-
-	if ids := cachedShortlistItemIDs(s); len(ids) != 1 || ids[0] != 554 {
-		t.Errorf("item ids = %v, want [554]: a budget refresh that started before "+
-			"the newer tick published the previous run's items over it", ids)
-	}
-}
-
-// -- RunPipelineTick journals the live path (Change 5) ----------------------
-
-// newJournalingTestServer is like newTestServer but also sets GitSHA/
-// Semantics, since journalScoreRun (shortlist.go) stamps every `recommendations` row
-// it writes with both, and newTestServer's many other callers don't care
-// about either.
-func newJournalingTestServer(t *testing.T, hooks Hooks, cfg *config.Config) *Server {
-	t.Helper()
-	dir := t.TempDir()
-	journalPath := filepath.Join(dir, "journal.db")
-	return mustNewServer(t, Config{
-		JournalPath: journalPath,
-		Cfg:         cfg,
-		Hooks:       hooks,
-		Logger:      log.New(io.Discard, "", 0),
-		GitSHA:      "test-sha-123",
-		Semantics:   6,
-	})
-}
-
-// openJournal opens journalPath read/write for assertions and registers a
-// cleanup Close.
-func openJournal(t *testing.T, journalPath string) *journal.Journal {
-	t.Helper()
-	j, err := journal.Open(journalPath)
-	if err != nil {
-		t.Fatalf("journal.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = j.Close() })
-	return j
-}
-
-// TestRunPipelineTickJournalsScoreNotSize pins Change 5's core promise: a
-// tick journals ONE `recommendations` row plus one `suggestions` row per item that
-// cleared every evaluate() gate (the SAME set RunPipelineTick calls
-// `passed`), stamped with the run_id it just published as
-// s.defaultShortlist().RecommendationID. A rejected item must never appear in
-// `suggestions`.
-//
-// Critically, the journaled qty/buy/sell come from Evaluation.Best -- the
-// buy-limit-bound but budget-UNCAPPED quote evaluate() itself picked (the
-// SCORE) -- never from this tick's own allocated Pick.Quote (the SIZE,
-// capped to whatever gold/slots this one tick happened to resolve). The
-// test forces these to diverge (a Best.Qty of 11929 vs an allocated qty of
-// 50) so a regression that journals the allocated pick instead would be
-// caught, not accidentally pass because the two numbers happened to match.
-func TestRunPipelineTickJournalsScoreNotSize(t *testing.T) {
-	passEval := makeEval(561, "Nature rune", 18000, 145, 149, 11929)
-	rejectEval := makeEval(554, "Fire rune", 25000, 4, 5, 5319)
-	rejectEval.Checks = []evaluate.Check{{Name: "min_profit", Passed: false, Detail: "too low"}}
-
-	cappedQuote := *passEval.Best
-	cappedQuote.Qty = 50 // this tick's own allocation-capped size
-	hooks := &fakeHooks{
-		remainingGold:  50_000_000,
-		remainingSlots: 8,
-		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
-		pipelineEvals:  []evaluate.Evaluation{passEval, rejectEval},
-		pipelinePicks:  []evaluate.Pick{{Eval: passEval, Quote: cappedQuote}},
-	}
-	cfg := config.Default()
-	s := newJournalingTestServer(t, hooks, &cfg)
-
-	if err := s.RunPipelineTick(context.Background()); err != nil {
-		t.Fatalf("RunPipelineTick: %v", err)
-	}
-
-	s.mu.Lock()
-	publishedRecommendationIDPtr := s.defaultShortlist().RecommendationID
-	s.mu.Unlock()
-	if publishedRecommendationIDPtr == nil {
-		t.Fatal("expected a populated run_id after a tick")
-	}
-	publishedRecommendationID := *publishedRecommendationIDPtr
-
-	owner := ownerOf(t, s.journalPath)
-	runs, err := owner.AllRecommendations()
-	if err != nil {
-		t.Fatalf("AllRecommendations: %v", err)
-	}
-	// One `recommendations` row PER TIER, each with its own database-allocated id and
-	// all of them stamped with the SAME created_at_ms: they were scored off
-	// one market snapshot (see RunPipelineTick).
-	if len(runs) != len(cfg.TradeHorizonMinutes) {
-		t.Fatalf("expected exactly %d recommendations rows (one per configured tier), got %d: %+v",
-			len(cfg.TradeHorizonMinutes), len(runs), runs)
-	}
-	seenRecommendationIDs := map[int64]bool{}
-	seenWindows := map[float64]bool{}
-	for _, r := range runs {
-		if seenRecommendationIDs[r.RecommendationID] {
-			t.Errorf("duplicate run_id %d across tiers", r.RecommendationID)
-		}
-		seenRecommendationIDs[r.RecommendationID] = true
-		h, _ := r.Config["horizon_hours"].(float64)
-		seenWindows[h] = true
-		if r.CreatedAtMs != runs[0].CreatedAtMs {
-			t.Errorf("tier runs disagree on created_at_ms (%d vs %d); one snapshot is one moment",
-				r.CreatedAtMs, runs[0].CreatedAtMs)
-		}
-		if r.Source != journal.SourceRecommendation {
-			t.Errorf("recommendations.source = %q, want %q", r.Source, journal.SourceRecommendation)
-		}
-		if r.ScoreGeneratedAtMs == nil || *r.ScoreGeneratedAtMs != r.CreatedAtMs {
-			t.Errorf("recommendations.score_generated_at_ms = %v, want the tick's own snapshot time", r.ScoreGeneratedAtMs)
-		}
-	}
-	if len(seenWindows) != len(cfg.TradeHorizonMinutes) {
-		t.Errorf("each tier's Recommendation row must record its OWN horizon_hours in config_json, got %v", seenWindows)
-	}
-	var run journal.Recommendation
-	for _, r := range runs {
-		if r.RecommendationID == int64(publishedRecommendationID) {
-			run = r
-		}
-	}
-	if run.RecommendationID != int64(publishedRecommendationID) {
-		t.Errorf("no Recommendation row carries the published shortlist's legacy run_id %v; got %+v", publishedRecommendationID, runs)
-	}
-	if run.GitSHA != "test-sha-123" {
-		t.Errorf("recommendations.git_sha = %q, want %q", run.GitSHA, "test-sha-123")
-	}
-	if run.Semantics != 6 {
-		t.Errorf("recommendations.semantics = %d, want 6", run.Semantics)
-	}
-	if _, ok := run.Config["available_gold"]; !ok {
-		t.Errorf("recommendations.config_json missing available_gold (expected the full resolved operator config): %+v", run.Config)
-	}
-
-	sugs, err := owner.LoadSuggestions(nil, nil)
-	if err != nil {
-		t.Fatalf("LoadSuggestions: %v", err)
-	}
-	if len(sugs) != len(cfg.TradeHorizonMinutes) {
-		t.Fatalf("expected one suggestion row per tier (only the item that PASSED), got %d: %+v", len(sugs), sugs)
-	}
-	sug := sugs[0]
-	if sug.ItemID != 561 {
-		t.Errorf("suggestions.item_id = %d, want 561 (the passing item); the rejected item 554 must be absent", sug.ItemID)
-	}
-	if sug.Qty != 11929 {
-		t.Errorf("suggestions.qty = %d, want 11929 (Evaluation.Best's uncapped qty -- the SCORE), "+
-			"not %d (this tick's own allocation-capped qty -- the SIZE)", sug.Qty, cappedQuote.Qty)
-	}
-	if sug.BuyPrice != 145 || sug.SellPrice != 149 {
-		t.Errorf("suggestions buy/sell = %d/%d, want 145/149", sug.BuyPrice, sug.SellPrice)
-	}
-}
-
-// TestJournalScoreRunSwallowsFailure pins the contract RunPipelineTick
-// depends on structurally: journalScoreRun must never propagate a journal
-// write failure back to its caller -- it has no error return value for
-// RunPipelineTick to even inspect, so a failure inside it can only ever be
-// logged and swallowed.
-//
-// The handle is now owned by Server and passed in, so this test injects an
-// already-closed *Journal to make RecordRecommendation fail deterministically without
-// disturbing the server-owned pool used by the rest of the test.
-func TestJournalScoreRunSwallowsFailure(t *testing.T) {
-	ev := makeEval(561, "Nature rune", 18000, 145, 149, 100)
-	cfg := config.Default()
-	s := newJournalingTestServer(t, &fakeHooks{}, &cfg)
-
-	var logBuf bytes.Buffer
-	s.logger = log.New(&logBuf, "", 0)
-
-	closedPath := filepath.Join(t.TempDir(), "journal.db")
-	seedAccount(t, closedPath, testOwnerID)
-	j, err := journal.Open(closedPath)
-	if err != nil {
-		t.Fatalf("open journal: %v", err)
-	}
-	closed, err := j.ForUser(testOwnerID)
-	if err != nil {
-		t.Fatalf("ForUser: %v", err)
-	}
-	if err := j.Close(); err != nil {
-		t.Fatalf("close journal: %v", err)
-	}
-
-	// Must not panic, and must report no run id rather than an error --
-	// journalScoreRun's only failure channel is the log.
-	if runID := s.journalScoreRun(closed, 12345, cfg.DefaultTradeHorizonMinutes, []evaluate.Pick{{Eval: ev}}); runID != nil {
-		t.Errorf("journalScoreRun returned run id %d after a failed write", *runID)
-	}
-
-	if !bytes.Contains(logBuf.Bytes(), []byte("flip web:")) {
-		t.Errorf("expected the journal write failure to be logged, got: %q", logBuf.String())
-	}
-}
-
-// TestRunPipelineTickSupersededDoesNotJournal pins the ordering decision
-// against the SAME tickGen staleness guard RefreshLiveBudget already uses
-// (see TestRefreshLiveBudgetCannotPublishOverANewerTick): journalScoreRun
-// is only ever called AFTER RunPipelineTick's tickGen check has confirmed
-// this tick is the one being published, so a tick a newer one overtakes
-// must never write a `recommendations` row for its own (by-then-discarded) evaluated
-// set, even though it started first.
-//
-// FLIP_NOW pins tick 1 and tick 2 to distinct, known run_ids (rather than
-// relying on real-clock timestamps, which two ticks executed microseconds
-// apart in a unit test could plausibly share) so the assertion below -- at
-// most 1 Recommendation row, and it must be tick 2's -- is deterministic rather than
-// a coin flip on whether the two ticks' unix-second timestamps collided.
-func TestRunPipelineTickSupersededDoesNotJournal(t *testing.T) {
-	oldEval := makeEval(561, "Nature rune", 18000, 145, 149, 100)
-	newEval := makeEval(554, "Fire rune", 18000, 4, 6, 100)
-	hooks := &fakeHooks{
-		remainingGold:  50_000_000,
-		remainingSlots: 8,
-		summary:        LiveRemainingSummary{RecentBuys: map[int64]int64{}, OpenOffers: 0},
-		pipelineEvals:  []evaluate.Evaluation{oldEval},
-		pipelinePicks:  []evaluate.Pick{{Eval: oldEval, Quote: *oldEval.Best}},
-	}
-	cfg := config.Default()
-	s := newJournalingTestServer(t, hooks, &cfg)
-	defer os.Unsetenv("FLIP_NOW")
-
-	// Park tick 1 inside its own first LiveRemaining call. From inside that
-	// pause, run tick 2 to completion under FLIP_NOW=2000000000, then set
-	// FLIP_NOW=1000000000 before releasing tick 1 -- so by the time tick 1
-	// resumes and computes ITS OWN run_id, it lands on a value strictly
-	// distinct from tick 2's.
-	release := make(chan struct{})
-	tick2Done := make(chan error, 1)
-	hooks.mu.Lock()
-	hooks.onLiveRemaining = func(call int) {
-		if call != 1 {
-			return
-		}
-		hooks.setPipeline(
-			[]evaluate.Evaluation{newEval},
-			[]evaluate.Pick{{Eval: newEval, Quote: *newEval.Best}},
-		)
-		os.Setenv("FLIP_NOW", "2000000000")
-		tick2Done <- s.RunPipelineTick(context.Background())
-		os.Setenv("FLIP_NOW", "1000000000")
-		<-release
-	}
-	hooks.mu.Unlock()
-
-	tick1Done := make(chan error, 1)
-	go func() {
-		tick1Done <- s.RunPipelineTick(context.Background())
-	}()
-
-	if err := <-tick2Done; err != nil {
-		t.Fatalf("tick 2 (the overtaking tick): %v", err)
-	}
-	close(release)
-	if err := <-tick1Done; err != nil {
-		t.Fatalf("tick 1 (the superseded tick): %v", err)
-	}
-
-	if ids := cachedShortlistItemIDs(s); len(ids) != 1 || ids[0] != 554 {
-		t.Fatalf("published shortlist item ids = %v, want [554]: tick 2 must win publication", ids)
-	}
-
-	runs, err := ownerOf(t, s.journalPath).AllRecommendations()
-	if err != nil {
-		t.Fatalf("AllRecommendations: %v", err)
-	}
-	if len(runs) != len(cfg.TradeHorizonMinutes) {
-		t.Fatalf("expected exactly %d recommendations rows -- one per tier for the WINNING tick only; the superseded tick 1 must not journal at all -- got %d: %+v",
-			len(cfg.TradeHorizonMinutes), len(runs), runs)
-	}
-	// Run ids are opaque now, so the tick a row belongs to is read from its
-	// created_at_ms -- which is exactly the separation this schema exists
-	// for. Tick 2 ran under FLIP_NOW=2000000000.
-	for _, r := range runs {
-		if r.CreatedAtMs != 2000000000_000 {
-			t.Errorf("Recommendation row created_at_ms = %d, want tick 2's 2000000000000; "+
-				"the superseded tick 1 must never journal", r.CreatedAtMs)
-		}
 	}
 }

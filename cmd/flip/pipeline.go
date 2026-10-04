@@ -5,10 +5,9 @@ package main
 // prevents those consumers from drifting apart.
 //
 // A scheduler tick fetches once (fetchStage) and scores every configured
-// tier once into a shared Market Snapshot (scoreTiers); the live shortlist
-// is then derived from each Snapshot by applying the operator
-// configuration's own Profile, so the shortlist and the Snapshot share one
-// model pass per item per tier.
+// tier once into a shared Market Snapshot (scoreTiers). The tick reads and
+// writes no Account data: an Account's shortlist is derived from a
+// Snapshot on request.
 
 import (
 	"context"
@@ -343,55 +342,37 @@ func completeTimeseries(in *snapshot.Inputs) (fetched int, complete bool) {
 	return fetched, fetched == len(in.Measurements)
 }
 
-// scoreTiers is the per-tier half of a scheduler tick. Each tier is scored
-// exactly once, item by item, into a shared Market Snapshot
-// (snapshot.Score, under the global admission profile); the live shortlist
-// for that tier is then derived from the Snapshot rather than scored again:
-// the operator configuration's own Profile is applied to it
-// (Snapshot.ForProfile, which re-admits, ranks and truncates as the
-// Prefilter does and re-runs min_profit), and the passing set is sized in
-// session mode against remainingGold/remainingSlots/recentBuys
-// (evaluate.AllocateLive). That is the same evaluated set and the same
-// picks the Prefilter and Evaluate under the operator configuration would
-// have produced from this fetch; internal/evaluate's profile_test.go pins
-// the equivalence.
+// scoreTiers is the per-tier half of a scheduler tick: each configured tier
+// is scored exactly once, item by item, into a shared Market Snapshot
+// (snapshot.Score, under the global admission profile). The tick's only
+// output is those ownerless Snapshots; an Account's shortlist is derived
+// from one later, on request, by applying that Account's Profile
+// (Snapshot.ForProfile) and allocating against its own Portfolio.
 //
 // score is the model pass; production passes evaluate.EvaluateGlobal.
-func scoreTiers(in *snapshot.Inputs, cfg *config.Config, score snapshot.Scorer,
-	remainingGold int64, remainingSlots int, recentBuys map[int64]int64, tiers []int) (map[int]tlweb.TierScored, error) {
-	out := make(map[int]tlweb.TierScored, len(tiers))
+func scoreTiers(in *snapshot.Inputs, cfg *config.Config, score snapshot.Scorer, tiers []int) (map[int]*snapshot.Snapshot, error) {
+	out := make(map[int]*snapshot.Snapshot, len(tiers))
 	for _, minutes := range tiers {
-		tierCfg, err := cfg.TierConfig(minutes)
-		if err != nil {
-			return nil, err
-		}
 		snap, err := snapshot.Score(*in, cfg, minutes, score)
 		if err != nil {
 			return nil, err
 		}
-		profile := evaluate.ConfigProfile(tierCfg)
-		evaluated := snap.ForProfile(profile)
-		passed := make([]evaluate.Evaluation, 0, len(evaluated))
-		for _, e := range evaluated {
-			if e.Rejected() == nil {
-				passed = append(passed, e)
-			}
-		}
-		picks := evaluate.AllocateLive(passed, tierCfg, profile, remainingGold, remainingSlots, recentBuys)
-		out[minutes] = tlweb.TierScored{Evaluated: evaluated, Picks: picks, Snapshot: snap}
+		out[minutes] = snap
 	}
 	return out, nil
 }
 
 // evaluateItem resolves an item by exact id or case-insensitive name,
-// fetches its data, and runs the SAME Evaluate() path the full pipeline
-// uses. Returns (nil, nil) -- not an error -- when the item isn't in
-// /mapping or its timeseries fetch fails (the 404 case for /api/quote,
-// exit-1 case for `flip explain`).
+// fetches its data, and runs one model pass over it with score. Returns
+// (nil, nil) -- not an error -- when the item isn't in /mapping or its
+// timeseries fetch fails (the 404 case for /api/quote, exit-1 case for
+// `flip explain`).
 //
-// wideGrid selects evaluate.EvaluateWideGrid over evaluate.Evaluate — see
-// Default false keeps output bit-identical.
-func evaluateItem(ctx context.Context, cfg *config.Config, itemKey string, wideGrid bool) (*evaluate.Evaluation, error) {
+// `flip explain` passes evaluate.Evaluate (or the EvaluateWideGrid
+// experiment) under the operator configuration; the local-mode quote passes
+// evaluate.EvaluateGlobal under snapshot.MarketConfig, the same pass a
+// scheduler tick scores a Market Snapshot with.
+func evaluateItem(ctx context.Context, cfg *config.Config, itemKey string, score snapshot.Scorer) (*evaluate.Evaluation, error) {
 	wc, err := wiki.NewClient(cfg.CacheDir, cfg.UserAgent, cfg.Concurrency)
 	if err != nil {
 		return nil, err
@@ -448,13 +429,7 @@ func evaluateItem(ctx context.Context, cfg *config.Config, itemKey string, wideG
 	}
 	meta := evaluate.ItemMeta{ID: match.ID, Name: match.Name, Limit: limit, Members: match.Members}
 	live := buildLatest(latestMap, match.ID)
-	now := clock.Now()
-	var ev evaluate.Evaluation
-	if wideGrid {
-		ev = evaluate.EvaluateWideGrid(meta, s5m, s1h, &live, cfg, now)
-	} else {
-		ev = evaluate.Evaluate(meta, s5m, s1h, &live, cfg, now)
-	}
+	ev := score(meta, s5m, s1h, &live, cfg, clock.Now())
 	return &ev, nil
 }
 

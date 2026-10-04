@@ -838,13 +838,13 @@ admitted item's history) and scores each configured tier once per item into a
 shared Market Snapshot (`snapshot.Score`, `evaluate.EvaluateGlobal`). The scorer
 is handed `snapshot.MarketConfig`, the tier's configuration with every
 Account-dependent value cleared, so no gold, Slots, blacklist, floor or holding
-can reach a snapshot. The legacy live shortlist is derived from each snapshot
-by applying the operator configuration's own Profile (`Snapshot.ForProfile`)
-and allocating, so it shares that one model pass; it and its journaling are
-otherwise unchanged.
+can reach a snapshot. The local compatibility route applies its fixed
+Account's stored Personal preferences with `Snapshot.ForProfile`, reads that
+Account's current Portfolio, and allocates on each request. Offer uploads do
+not recompute the shared state.
 
 `Server.RunPipelineTick` publishes every tier's snapshot as one generation of
-`snapshot.Store`, numbered by the tick, before journaling. A generation is
+`snapshot.Store`, numbered by the tick, without opening the journal. A generation is
 installed with one pointer swap and read with one load (`Store.View`), so a
 reader never sees tiers from two ticks, and a tick whose number is not newer
 than the published generation discards its result. Only the current
@@ -903,9 +903,12 @@ samples, and a predicted LCB is only ever a stored one. `flip calibrate-fill`
 reads Offers alone, and `panel.LoadTicks` never treats a served poll as a
 scoring tick.
 
-A legacy scheduler tick allocates each tier's Recommendation id through the database and stamps
-the request time and the snapshot time as separate columns -- it never offsets
-an id per tier, and never presents an id as a time. Handler/API changes
+The local compatibility route reads the snapshot and saves one Recommendation on
+the first request for a generation and tier. It returns that database-allocated
+id as `run_id` on later requests for the same generation and tier. The saved
+Suggestion rows contain the budget-uncapped score, and the Recommendation
+records request time separately from snapshot score time. A snapshot nobody
+requests leaves no personal journal rows. Handler/API changes
 require updated Swagger annotations and regenerated files under
 `internal/tradelog/web/docs/`.
 

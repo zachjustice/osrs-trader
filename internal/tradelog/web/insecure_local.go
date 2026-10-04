@@ -14,13 +14,17 @@ package web
 // use.
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/clock"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/preferences"
+	"github.com/zachjustice/osrs-trader/internal/snapshot"
 )
 
 // InsecureLocalHandler serves the legacy RuneLite HTTP surface without
@@ -89,15 +93,53 @@ func (s *Server) handleLegacyRecommendations(w http.ResponseWriter, r *http.Requ
 		exclude[id] = true
 	}
 
-	s.mu.Lock()
-	passed := append([]pickWithEval(nil), s.liveShortlistPicks[tier]...)
-	cached := s.liveShortlists[tier]
-	s.mu.Unlock()
+	view := s.snapshots.View()
+	snap, err := view.Lookup(tier)
+	if err != nil {
+		var unavailable *snapshot.UnavailableError
+		if errors.As(err, &unavailable) && unavailable.Reason == snapshot.ReasonNotReady {
+			j, openErr := s.journalHandle()
+			if openErr != nil {
+				writeError(w, http.StatusInternalServerError, openErr.Error())
+				return
+			}
+			_, slots, summary, remainingErr := s.hooks.LiveRemaining(r.Context(), j)
+			if remainingErr != nil {
+				writeError(w, http.StatusInternalServerError, remainingErr.Error())
+				return
+			}
+			if slotsOverride != nil {
+				slots = *slotsOverride
+			}
+			openOffers := summary.OpenOffers
+			writeJSON(w, http.StatusOK, liveShortlistState{Items: []shortlistItem{}, RemainingGold: &gold, RemainingSlots: &slots, OpenOffers: &openOffers})
+			return
+		}
+		writeError(w, http.StatusServiceUnavailable, "Market snapshot unavailable")
+		return
+	}
 
 	j, err := s.journalHandle()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	stored, err := j.Preferences().Get(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	profile, err := evaluate.PersonalProfile(stored.Preferences)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	evaluated := snap.ForProfile(profile)
+	passed := make([]evaluate.Pick, 0, len(evaluated))
+	for _, ev := range evaluated {
+		if ev.Rejected() == nil {
+			passed = append(passed, evaluate.Pick{Eval: ev})
+		}
 	}
 	_, slots, summary, err := s.hooks.LiveRemaining(r.Context(), j)
 	if err != nil {
@@ -114,18 +156,47 @@ func (s *Server) handleLegacyRecommendations(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusUnprocessableEntity, s.horizonErrorMessage())
 		return
 	}
-	picks := evaluate.AllocateLive(evals, tierCfg, evaluate.ConfigProfile(tierCfg), gold, slots, summary.RecentBuys)
+	picks := evaluate.AllocateLive(evals, tierCfg, profile, gold, slots, summary.RecentBuys)
 	items, err := serializeShortlist(picks, j.Offers(), summary.RecentBuys)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	runID, err := s.localRunID(j, view.Generation(), snap.GeneratedAtMs(), tier, stored.Preferences, passed)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	openOffers := summary.OpenOffers
+	generatedAt := float64(snap.GeneratedAtMs()) / 1000
 	writeJSON(w, http.StatusOK, liveShortlistState{
-		RecommendationID: cached.RecommendationID, GeneratedAt: cached.GeneratedAt, Items: items,
+		RecommendationID: runID, GeneratedAt: &generatedAt, Items: items,
 		RemainingGold: &gold, RemainingSlots: &slots, OpenOffers: &openOffers,
 	})
+}
+
+// localRunID serializes first requests for a generation and tier. The score
+// rows are independent of this request's gold, slots, and soft exclusions.
+func (s *Server) localRunID(j *journal.UserJournal, generation uint64, scoreAtMs int64, tier int, personal preferences.Preferences, passed []evaluate.Pick) (*int64, error) {
+	s.localRunMu.Lock()
+	defer s.localRunMu.Unlock()
+	if generation > s.localRunGen {
+		s.localRunGen = generation
+		s.localRuns = make(map[int]*int64)
+	}
+	if generation < s.localRunGen {
+		return nil, errors.New("snapshot generation superseded during request")
+	}
+	if id := s.localRuns[tier]; id != nil {
+		return id, nil
+	}
+	id, err := s.journalScoreRun(j, int64(clock.Now()*1000), scoreAtMs, tier, personal, passed)
+	if err != nil {
+		return nil, err
+	}
+	s.localRuns[tier] = &id
+	return &id, nil
 }
 
 func parseLegacyGold(raw string) (int64, bool) {
@@ -152,7 +223,7 @@ func parseLegacyIDSet(raw string) map[int64]bool {
 
 // filterLegacyEvaluated preserves the legacy plugin behavior: exclusions are
 // soft when they would empty the entire candidate set.
-func filterLegacyEvaluated(passed []pickWithEval, exclude map[int64]bool) []evaluate.Evaluation {
+func filterLegacyEvaluated(passed []evaluate.Pick, exclude map[int64]bool) []evaluate.Evaluation {
 	evals := make([]evaluate.Evaluation, 0, len(passed))
 	for _, p := range passed {
 		if !exclude[p.Eval.Item.ID] {

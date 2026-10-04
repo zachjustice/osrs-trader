@@ -44,10 +44,8 @@ type localWebHooks struct {
 }
 
 // RunPipelineTiers is one scheduler tick: exactly one market fetch, then
-// one model pass per admitted item per tier, from which both the shared
-// Market Snapshots and the live shortlist are built (scoreTiers).
-func (h *localWebHooks) RunPipelineTiers(ctx context.Context, remainingGold int64, remainingSlots int,
-	recentBuys map[int64]int64, tiers []int) (map[int]tlweb.TierScored, error) {
+// one model pass per admitted item per tier into shared Market Snapshots.
+func (h *localWebHooks) RunPipelineTiers(ctx context.Context, tiers []int) (map[int]*snapshot.Snapshot, error) {
 	fetch, score := h.fetch, h.score
 	if fetch == nil {
 		fetch = func(ctx context.Context) (*snapshot.Inputs, error) { return fetchStage(ctx, h.cfg, nil) }
@@ -59,7 +57,7 @@ func (h *localWebHooks) RunPipelineTiers(ctx context.Context, remainingGold int6
 	if err != nil {
 		return nil, err
 	}
-	return scoreTiers(in, h.cfg, score, remainingGold, remainingSlots, recentBuys, tiers)
+	return scoreTiers(in, h.cfg, score, tiers)
 }
 
 func (h *localWebHooks) LiveRemaining(_ context.Context, u *journal.UserJournal) (int64, int, tlweb.LiveRemainingSummary, error) {
@@ -74,11 +72,11 @@ func (h *localWebHooks) LiveRemaining(_ context.Context, u *journal.UserJournal)
 }
 
 func (h *localWebHooks) EvaluateItem(ctx context.Context, query string, horizonMinutes int) (*evaluate.Evaluation, error) {
-	tierCfg, err := h.cfg.TierConfig(horizonMinutes)
+	marketCfg, err := snapshot.MarketConfig(h.cfg, horizonMinutes)
 	if err != nil {
 		return nil, err
 	}
-	return evaluateItem(ctx, tierCfg, query, false)
+	return evaluateItem(ctx, marketCfg, query, evaluate.EvaluateGlobal)
 }
 
 // runInsecureLocalWeb is the temporary bridge for the current RuneLite

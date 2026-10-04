@@ -133,7 +133,7 @@ func TestTickFetchesOnceAndScoresEachItemOncePerTier(t *testing.T) {
 		},
 	}
 
-	scored, err := hooks.RunPipelineTiers(context.Background(), 50_000_000, 8, map[int64]int64{}, cfg.TradeHorizonMinutes)
+	scored, err := hooks.RunPipelineTiers(context.Background(), cfg.TradeHorizonMinutes)
 	if err != nil {
 		t.Fatalf("RunPipelineTiers: %v", err)
 	}
@@ -151,25 +151,21 @@ func TestTickFetchesOnceAndScoresEachItemOncePerTier(t *testing.T) {
 
 	for _, tier := range cfg.TradeHorizonMinutes {
 		ts, ok := scored[tier]
-		if !ok || ts.Snapshot == nil {
+		if !ok || ts == nil {
 			t.Fatalf("tier %d: no Market Snapshot", tier)
 		}
-		if ts.Snapshot.Tier() != tier || ts.Snapshot.GeneratedAtMs() != int64(tickNow*1000) {
-			t.Errorf("tier %d: snapshot tier %d generated %d", tier, ts.Snapshot.Tier(), ts.Snapshot.GeneratedAtMs())
+		if ts.Tier() != tier || ts.GeneratedAtMs() != int64(tickNow*1000) {
+			t.Errorf("tier %d: snapshot tier %d generated %d", tier, ts.Tier(), ts.GeneratedAtMs())
 		}
 		// Global admission: every item is in the shared Snapshot, including
 		// the members and blacklisted items the operator's own profile
 		// excludes from its shortlist.
 		for _, id := range []int64{freeItemID, membersItemID, blacklistedItemID, thinItemID} {
-			if _, ok := ts.Snapshot.Evaluation(id); !ok {
+			if _, ok := ts.Evaluation(id); !ok {
 				t.Errorf("tier %d: snapshot is missing item %d", tier, id)
 			}
 		}
-		for _, ev := range ts.Evaluated {
-			if ev.Item.ID != freeItemID {
-				t.Errorf("tier %d: live shortlist evaluated item %d, which the operator profile excludes", tier, ev.Item.ID)
-			}
-		}
+
 	}
 }
 
@@ -192,7 +188,7 @@ func TestTickShortlistMatchesDirectEvaluation(t *testing.T) {
 			cfg := tickConfig()
 			edit(cfg)
 			recentBuys := map[int64]int64{freeItemID: 1_000}
-			scored, err := scoreTiers(in, cfg, evaluate.EvaluateGlobal, 2_000_000, 3, recentBuys, cfg.TradeHorizonMinutes)
+			scored, err := scoreTiers(in, cfg, evaluate.EvaluateGlobal, cfg.TradeHorizonMinutes)
 			if err != nil {
 				t.Fatalf("scoreTiers: %v", err)
 			}
@@ -215,12 +211,19 @@ func TestTickShortlistMatchesDirectEvaluation(t *testing.T) {
 					}
 				}
 				wantPicks := evaluate.AllocateLive(passed, tierCfg, evaluate.ConfigProfile(tierCfg), 2_000_000, 3, recentBuys)
-				got := scored[tier]
-				if !reflect.DeepEqual(got.Evaluated, want) {
-					t.Errorf("tier %d evaluated set differs:\n got %s\nwant %s", tier, summarize(got.Evaluated), summarize(want))
+				got := scored[tier].ForProfile(evaluate.ConfigProfile(tierCfg))
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("tier %d evaluated set differs:\n got %s\nwant %s", tier, summarize(got), summarize(want))
 				}
-				if !reflect.DeepEqual(got.Picks, wantPicks) {
-					t.Errorf("tier %d picks differ:\n got %+v\nwant %+v", tier, got.Picks, wantPicks)
+				var gotPassed []evaluate.Evaluation
+				for _, ev := range got {
+					if ev.Rejected() == nil {
+						gotPassed = append(gotPassed, ev)
+					}
+				}
+				gotPicks := evaluate.AllocateLive(gotPassed, tierCfg, evaluate.ConfigProfile(tierCfg), 2_000_000, 3, recentBuys)
+				if !reflect.DeepEqual(gotPicks, wantPicks) {
+					t.Errorf("tier %d picks differ", tier)
 				}
 				passedAny = passedAny || len(passed) > 0
 			}

@@ -284,8 +284,5 @@ func (s *Server) handleMergeParents(w http.ResponseWriter, r *http.Request, info
 	// Committed, with any accepted Decision's Offer link (MergeParents links
 	// in the same transaction). Everything below is best-effort follow-up that
 	// can never turn a stored upload into a failed response.
-	if result.Accepted > 0 {
-		s.refreshLiveBudget()
-	}
 	writeJSON(w, http.StatusOK, offerUploadResponse{Accepted: result.Accepted, Unresolved: result.Unresolved})
 }

@@ -29,6 +29,7 @@ func TestLocalPluginServesJournalOffersAndIgnoresHistoryFile(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, marketFixtureConfig())
 	w.SeedDefaultOwner(t)
+	seedLocalFixturePreferences(t, w)
 	total := int64(100)
 	w.SeedOffers(t, []harness.GEOffer{{
 		Owner: harness.DefaultOwnerID, UUID: "from-journal", ItemID: 561, ItemName: "Nature rune",
@@ -146,6 +147,7 @@ func TestLocalPluginStillUploadsTheShippedOfferFormat(t *testing.T) {
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, marketFixtureConfig())
 	w.SeedDefaultOwner(t)
+	seedLocalFixturePreferences(t, w)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := w.StartLocalWeb(t, fw.BaseURL(), marketFixtureNow, harness.DefaultOwnerID)
 
@@ -198,6 +200,7 @@ func TestLocalPluginReplaysTheShippedObservationBatchAfterALostResponse(t *testi
 	w := harness.NewWorkdir(t)
 	w.WriteConfig(t, marketFixtureConfig())
 	w.SeedDefaultOwner(t)
+	seedLocalFixturePreferences(t, w)
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := w.StartLocalWeb(t, fw.BaseURL(), marketFixtureNow, harness.DefaultOwnerID)
 

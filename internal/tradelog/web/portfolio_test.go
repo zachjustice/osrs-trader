@@ -12,6 +12,7 @@ import (
 	"github.com/zachjustice/osrs-trader/internal/config"
 	"github.com/zachjustice/osrs-trader/internal/evaluate"
 	"github.com/zachjustice/osrs-trader/internal/journal"
+	"github.com/zachjustice/osrs-trader/internal/snapshot"
 )
 
 // secondOwnerID is the other Account on the shared journal these tests use.
@@ -48,11 +49,10 @@ type portfolioHooks struct {
 	prices []int64
 }
 
-func (h *portfolioHooks) RunPipelineTiers(ctx context.Context, remainingGold int64, remainingSlots int,
-	recentBuys map[int64]int64, tiers []int) (map[int]TierScored, error) {
-	out := make(map[int]TierScored, len(tiers))
+func (h *portfolioHooks) RunPipelineTiers(_ context.Context, tiers []int) (map[int]*snapshot.Snapshot, error) {
+	out := make(map[int]*snapshot.Snapshot, len(tiers))
 	for _, tier := range tiers {
-		out[tier] = TierScored{}
+		out[tier] = snapshot.New(tier, 0, nil, nil)
 	}
 	return out, nil
 }
@@ -76,65 +76,18 @@ func (h *portfolioHooks) EvaluateItem(ctx context.Context, query string, horizon
 	return nil, nil
 }
 
-// TestLivePortfolioSummaryIsScopedToItsOwnAccount pins the seam every
-// remaining personal service reaches the journal through.
-//
-// A live Portfolio summary -- what gold is committed, which slots are busy,
-// what was bought in the trailing buy-limit window -- is read from the
-// Account's own open offers, and the pipeline that reads it lives outside
-// this package (see Hooks). So the question is not whether that pipeline
-// filters correctly; it is whether it is ever handed anything it could
-// filter WRONG. It is not: it receives an already-scoped repository and no
-// owner argument, so there is no unscoped query for it to write.
-//
-// Both Accounts hold the same offer uuid at different prices, which is what
-// makes the check falsifiable: a handle scoped to the wrong Account returns
-// the same row shape with the other operator's numbers in it.
-func TestLivePortfolioSummaryIsScopedToItsOwnAccount(t *testing.T) {
-	dir := t.TempDir()
-	journalPath := dir + "/journal.db"
+// A market tick has no Account repository and never reads either Portfolio.
+func TestMarketTickDoesNotReadPortfolio(t *testing.T) {
 	cfg := config.Default()
-
-	build := func(owner auth.UserID) (*Server, *portfolioHooks) {
-		seedAccount(t, journalPath, owner)
-		hooks := &portfolioHooks{}
-		return mustNewServer(t, Config{
-			JournalPath: journalPath,
-			UserID:      owner,
-			Cfg:         &cfg,
-			Hooks:       hooks,
-		}), hooks
+	hooks := &portfolioHooks{}
+	s := newTestServer(t, hooks, &cfg)
+	if err := s.RunPipelineTick(context.Background()); err != nil {
+		t.Fatal(err)
 	}
-	alice, aliceHooks := build(testOwnerID)
-	bob, bobHooks := build(secondOwnerID)
-
-	seedOffers(t, alice, offerRecord("slot-0", true, 100, 10, "BUYING", nil, 1, "Fire rune"))
-	seedOffers(t, bob, offerRecord("slot-0", true, 9_000, 10, "BUYING", nil, 1, "Fire rune"))
-
-	for _, tc := range []struct {
-		name      string
-		server    *Server
-		hooks     *portfolioHooks
-		wantOwner auth.UserID
-		wantPrice int64
-	}{
-		{"alice", alice, aliceHooks, testOwnerID, 100},
-		{"bob", bob, bobHooks, secondOwnerID, 9_000},
-	} {
-		if err := tc.server.RunPipelineTick(context.Background()); err != nil {
-			t.Fatalf("%s: RunPipelineTick: %v", tc.name, err)
-		}
-		tc.hooks.mu.Lock()
-		owner, prices := tc.hooks.owner, tc.hooks.prices
-		tc.hooks.mu.Unlock()
-
-		if owner != tc.wantOwner {
-			t.Errorf("%s: pipeline received a repository scoped to %q, want %q", tc.name, owner, tc.wantOwner)
-		}
-		if len(prices) != 1 || prices[0] != tc.wantPrice {
-			t.Errorf("%s: pipeline saw open offers priced %v, want only its own [%d] -- the other Portfolio holds "+
-				"the same uuid at a different price", tc.name, prices, tc.wantPrice)
-		}
+	hooks.mu.Lock()
+	defer hooks.mu.Unlock()
+	if hooks.owner != "" || len(hooks.prices) != 0 {
+		t.Fatalf("market tick read Portfolio: owner=%q prices=%v", hooks.owner, hooks.prices)
 	}
 }
 
