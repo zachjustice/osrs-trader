@@ -133,6 +133,16 @@ var (
 		Rate: rate.Every(time.Minute / 60), Burst: 10,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
+	// decisionLimiterConfig is issue #163's POST /api/decisions allowance: 60
+	// requests per minute per Account, keyed by the Principal's Account so
+	// every Browser and Plugin session of one Account shares it. Every request
+	// that passes authorization spends a token, a retry included. Its own
+	// registry, so recording Decisions and every other budget cannot exhaust
+	// each other.
+	decisionLimiterConfig = ratelimit.Config{
+		Rate: rate.Every(time.Minute / 60), Burst: 60,
+		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
+	}
 )
 
 // limiters is the independent registries a Server holds for its whole
@@ -143,7 +153,8 @@ var (
 // public, credential-free authorization-request creation, two for the
 // Browser preview of one such request, one for the public,
 // form-encoded PKCE code exchange, two for Offer uploads, one for
-// preferences writes, and one for new Recommendation requests.
+// preferences writes, one for new Recommendation requests, and one for
+// Decision requests.
 //
 // The per-message send budgets an outgoing lifecycle mail must also pass
 // are deliberately NOT here: they belong to the delivery boundary that
@@ -162,6 +173,7 @@ type limiters struct {
 	uploadAccount  *ratelimit.Registry
 	prefsWrite     *ratelimit.Registry
 	recommend      *ratelimit.Registry
+	decisions      *ratelimit.Registry
 	emailHashKey   []byte
 }
 
@@ -179,6 +191,7 @@ func newLimiters(emailHashKey []byte) *limiters {
 		uploadAccount:  ratelimit.NewRegistry(uploadAccountLimiterConfig),
 		prefsWrite:     ratelimit.NewRegistry(preferencesWriteLimiterConfig),
 		recommend:      ratelimit.NewRegistry(recommendationLimiterConfig),
+		decisions:      ratelimit.NewRegistry(decisionLimiterConfig),
 		emailHashKey:   emailHashKey,
 	}
 }

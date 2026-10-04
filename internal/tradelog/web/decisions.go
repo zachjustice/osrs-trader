@@ -1,185 +1,196 @@
 package web
 
+// decisions.go is issue #163's POST /api/decisions: one Account's accept or
+// skip Decision about a Suggestion it was actually returned, safely retryable,
+// with server-owned provenance.
+//
+// The Account comes only from the Principal the policy layer resolved (a
+// verified Browser plus CSRF, or a Plugin holding decisions:write, which
+// recommendations:read alone does not satisfy); the body names no owner,
+// device or time. The Recommendation and Suggestion are resolved by that
+// Account, recommendation_id and item_id inside journal.UserJournal.
+// RecordDecision's one transaction, so an unknown Recommendation, another
+// Account's, an item the Recommendation did not return and an item that was
+// only ever Quoted are one indistinguishable 404. The submitted on-screen
+// values are checked against the saved Suggestion by that method's
+// compatibility rule and stored exactly as submitted. decision_id makes the
+// write idempotent per Account: first valid use {recorded:true}, identical
+// retry {recorded:false}, any changed payload 409. The decision time is the
+// server's clock and the Linked device is the Principal's.
+//
+// Local-mode POST /api/decisions (insecure_local_decisions.go) is a separate
+// handler with the shipped Plugin's older contract and is unaffected.
+
 import (
 	"encoding/json"
 	"errors"
+	"io"
+	"math"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
-	"github.com/zachjustice/osrs-trader/internal/clock"
+	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/journal"
 )
 
-// -- POST /api/decisions ------------------------------------------------
-//
-// handleDecisions records what the operator actually DID with a
-// recommendation, as distinct from what the server suggested (`suggestions`,
-// journaled by journalScoreRun). Change 7 of
-// plans/done/2026_08_22-recommendation-query-layer.md: without this, /tune can only see the
-// tool's own advice, never learn that the operator routinely skips a whole
-// class of item, and nothing links a finished GE offer back to the Recommendation that
-// suggested it -- so a prediction can only ever be guessed at from item id
-// and rough timing, never actually joined to its outcome.
-//
-// Accepts exactly one decision per request: {run_id, item_id, action ("accept"
-// or "skip"), buy, sell, qty, net_unit}. decided_at is NOT read from the
-// body -- it is stamped here, at request receipt, via clock.Now(). The
-// operator's click and this request's arrival are separated only by a
-// same-machine HTTP round trip, so trusting the plugin's own clock would add
-// a skew risk for no real gain in accuracy. offer_uuid is never set here; it
-// starts NULL and is filled in later by BackfillDecisionOfferUUID once the
-// resulting offer reaches a GE slot and is pushed via POST /api/offers (see
-// that function's doc comment and handlePushOffers's call into it).
-//
-// This must never be the reason a recommendation stalls or disappears --
-// the plugin's own FlipApiClient call is fire-and-forget for exactly that
-// reason, and this handler mirrors that on the server side: it takes no
-// slow lock (mu guards the live shortlist/tick state, not this table) and a
-// failed write here -- a malformed body, or run_id never showing up in
-// `recommendations` within InsertDecision's bounded wait -- only ever costs the
-// improvement loop one data point, never the operator's own advice.
-// @Summary      Record an operator accept/skip decision against a Recommendation's suggestion
-// @Description  decided_at is stamped server-side at request receipt; offer_uuid is never set here.
+// maxDecisionsBodyBytes caps a request: seven small fields and a decision id
+// of at most 128 bytes, even fully escaped, are far below it.
+const maxDecisionsBodyBytes = 8 << 10
+
+const decisionsBodyMalformedDetail = "Body must be exactly one JSON object with decision_id, recommendation_id, " +
+	"item_id, action, buy, sell, qty and net_unit, and no other fields."
+
+// decisionResponse is the exact 200 body.
+type decisionResponse struct {
+	Recorded bool `json:"recorded" binding:"required"`
+}
+
+// @Summary      Record a Decision against a returned Suggestion
+// @Description  Verified Browser with X-CSRF-Token, or a Plugin bearer token whose scope includes decisions:write (recommendations:read alone is 403 insufficient_scope; no CSRF for a Plugin; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential: the body names no owner, device, time or other provenance. No query parameters. Content-Type must be application/json. The body is exactly decision_id (nonblank valid UTF-8, at most 128 bytes), recommendation_id and item_id (positive JSON safe integers), action ("accept" or "skip"), buy, sell and qty (nonnegative JSON safe integers) and net_unit (a finite number). An unknown, repeated, missing, null, wrongly typed, fractional, overflowing or non-finite value, or trailing JSON, is a 422 and records nothing. The Recommendation and Suggestion are resolved by the authenticated Account, recommendation_id and item_id: an unknown Recommendation, another Account's, an item that Recommendation did not return, and an item that was only Quoted are all the same 404 and reveal nothing. Compatibility rule: the submitted values must match the owned saved Suggestion -- buy and sell equal its buy and sell, qty is from 0 up to its qty (a smaller order is allowed, a larger one is not) and net_unit equals its net_unit -- otherwise 422. Accepted values are stored exactly as submitted, never rederived or replaced with current market data. decision_id is unique per Account: the first valid use inserts one row and answers {"recorded":true}; an identical retry (same recommendation_id, item_id, action, buy, sell, qty and net_unit) answers 200 {"recorded":false} and writes nothing; the same id with any changed value is 409 decision_id_reused and writes nothing. A failed write does not claim the id. The decision time is the server's clock at receipt, and a Plugin's Linked device is recorded from its credential. Another Account may use the same decision_id independently. New requests are limited per Account to 60 per minute (burst 60), shared by its Browser and Plugin sessions, counting every request that passes authorization including retries; a limited request is a 429 with Retry-After and records nothing. Every response is Cache-Control: no-store.
 // @Tags         decisions
 // @Accept       json
 // @Produce      json
-// @Param        body  body      DecisionRequestDoc  true  "Decision"
-// @Success      200   {object}  DecisionResultDoc
-// @Failure      422   {object}  ErrorDetail  "missing/invalid field"
-// @Failure      500   {object}  ErrorDetail  "could not record decision"
+// @Security     BrowserSession
+// @Security     PluginBearer
+// @Param        X-CSRF-Token  header  string              false  "Browser only: token issued by GET /api/auth/csrf. A Plugin bearer sends none."
+// @Param        body          body    DecisionRequestDoc  true   "Decision"
+// @Success      200   {object}  decisionResponse
+// @Failure      400   {object}  errorBody
+// @Failure      401   {object}  errorBody
+// @Failure      403   {object}  errorBody
+// @Failure      404   {object}  errorBody  "no Suggestion with that recommendation_id and item_id for this Account"
+// @Failure      409   {object}  errorBody  "the decision_id already recorded a different payload for this Account (code decision_id_reused); nothing is written"
+// @Failure      413   {object}  errorBody
+// @Failure      422   {object}  errorBody
+// @Failure      429   {object}  errorBody  "more than 60 requests per minute for this Account; Retry-After gives the whole seconds to wait"
+// @Failure      500   {object}  errorBody
 // @Router       /api/decisions [post]
 func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
-	limitBody(w, r)
-	dec := json.NewDecoder(r.Body)
-	dec.UseNumber()
-	var payload map[string]any
-	if err := dec.Decode(&payload); err != nil {
-		status, detail := decodeErrorResponse(err, "body must be a JSON object")
+	w.Header().Set("Cache-Control", "no-store")
+	j, ok := s.ownedJournal(w, r, "could not record decision")
+	if !ok {
+		return
+	}
+	if r.URL.RawQuery != "" {
+		writeError(w, http.StatusUnprocessableEntity, "POST /api/decisions accepts no query parameters")
+		return
+	}
+	if !hasJSONContentType(r) {
+		writeError(w, http.StatusUnprocessableEntity, "Content-Type must be application/json.")
+		return
+	}
+	if !s.takeDecisionBudget(w, j.UserID(), time.Now()) {
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxDecisionsBodyBytes))
+	if err != nil {
+		status, detail := decodeErrorResponse(err, decisionsBodyMalformedDetail)
 		writeError(w, status, detail)
 		return
 	}
-
-	runID, ok := requiredInt64(payload, "run_id")
+	d, detail, ok := decodeDecisionRequest(body)
 	if !ok {
-		writeError(w, http.StatusUnprocessableEntity, "run_id must be an integer")
+		writeError(w, http.StatusUnprocessableEntity, detail)
 		return
-	}
-	itemID, ok := requiredInt64(payload, "item_id")
-	if !ok {
-		writeError(w, http.StatusUnprocessableEntity, "item_id must be an integer")
-		return
-	}
-	action, ok := payload["action"].(string)
-	if !ok || (action != "accept" && action != "skip") {
-		writeError(w, http.StatusUnprocessableEntity, `action must be "accept" or "skip"`)
-		return
-	}
-	buy, ok := requiredInt64(payload, "buy")
-	if !ok {
-		writeError(w, http.StatusUnprocessableEntity, "buy must be an integer")
-		return
-	}
-	sell, ok := requiredInt64(payload, "sell")
-	if !ok {
-		writeError(w, http.StatusUnprocessableEntity, "sell must be an integer")
-		return
-	}
-	qty, ok := requiredInt64(payload, "qty")
-	if !ok {
-		writeError(w, http.StatusUnprocessableEntity, "qty must be an integer")
-		return
-	}
-	netUnit, ok := requiredFloat64(payload, "net_unit")
-	if !ok {
-		writeError(w, http.StatusUnprocessableEntity, "net_unit must be a number")
-		return
-	}
-	var decisionID *string
-	if raw, present := payload["decision_id"]; present {
-		v, ok := raw.(string)
-		if !ok || len([]byte(v)) == 0 || len([]byte(v)) > 128 || !utf8.ValidString(v) || strings.TrimSpace(v) == "" {
-			writeError(w, http.StatusUnprocessableEntity, "decision_id must be a nonblank UTF-8 string of at most 128 bytes")
-			return
-		}
-		decisionID = &v
 	}
 
-	d := journal.Decision{
-		DecidedAtMs:      int64(clock.Now() * 1000),
-		RecommendationID: runID,
-		ItemID:           itemID,
-		Action:           action,
-		Buy:              buy,
-		Sell:             sell,
-		Qty:              qty,
-		NetUnit:          netUnit,
-		DecisionID:       decisionID,
+	// Server-owned provenance: the clock at receipt and the credential's
+	// Linked device (none for a Browser).
+	d.DecidedAtMs = nowMS()
+	if info, isPlugin := pluginAuthFromContext(r.Context()); isPlugin {
+		deviceID := info.DeviceID
+		d.DeviceID = &deviceID
 	}
-	j, err := s.journalHandle()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	recorded, err := j.InsertDecisionRecorded(d)
-	if err != nil {
-		if errors.Is(err, journal.ErrRecommendationNotFound) {
-			// See InsertDecision's doc comment: this run_id never gained a
-			// `recommendations` row within the bounded wait, which only happens when
-			// journalScoreRun's own write for that tick already failed (and
-			// was itself logged and swallowed there). Nothing to correlate
-			// this decision with either way -- log it distinctly and move
-			// on, same non-fatal treatment.
-			s.logger.Printf("flip web: decision dropped, run_id=%d never appeared: %v", runID, err)
-		} else {
-			s.logger.Printf("flip web: insert decision run_id=%d item_id=%d: %v", runID, itemID, err)
-		}
+
+	recorded, err := j.RecordDecision(r.Context(), d)
+	var valueErr *journal.DecisionValueError
+	switch {
+	case errors.Is(err, journal.ErrSuggestionNotFound):
+		writeErrorCode(w, http.StatusNotFound, "not_found", "No such Suggestion.")
+	case errors.As(err, &valueErr):
+		writeError(w, http.StatusUnprocessableEntity,
+			valueErr.Field+" "+valueErr.Reason+" for that recommendation_id and item_id.")
+	case errors.Is(err, journal.ErrDecisionIDConflict):
+		writeErrorCode(w, http.StatusConflict, "decision_id_reused",
+			"This decision_id already recorded a different decision; use a new id for a new decision.")
+	case err != nil:
+		s.logRecommendationFailure("record decision", err)
 		writeError(w, http.StatusInternalServerError, "could not record decision")
-		return
+	default:
+		writeJSON(w, http.StatusOK, decisionResponse{Recorded: recorded})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"recorded": recorded})
 }
 
-// requiredInt64 reads a required integer field off a json.Number-decoded
-// payload (see handleDecisions's dec.UseNumber()). Rejects a bool
-// masquerading as a number, and rejects a non-integer number (e.g. 1.5)
-// rather than truncating it silently.
-func requiredInt64(payload map[string]any, key string) (int64, bool) {
-	raw, present := payload[key]
-	if !present {
-		return 0, false
+// takeDecisionBudget charges the Account's decision allowance (issue #163),
+// answering 429 with Retry-After when it is spent. It runs after
+// authorization and before any body or journal work, and counts retries.
+func (s *Server) takeDecisionBudget(w http.ResponseWriter, userID auth.UserID, now time.Time) bool {
+	if res := s.limits.decisions.Take(string(userID), now); !res.Allowed {
+		writeRetryAfter(w, res.RetryAfter)
+		return false
 	}
-	if _, isBool := raw.(bool); isBool {
-		return 0, false
-	}
-	num, ok := raw.(json.Number)
-	if !ok {
-		return 0, false
-	}
-	n, err := num.Int64()
-	if err != nil {
-		return 0, false
-	}
-	return n, true
+	return true
 }
 
-// requiredFloat64 reads a required numeric field (net_unit is a fractional
-// gold amount, unlike the integer fields above).
-func requiredFloat64(payload map[string]any, key string) (float64, bool) {
-	raw, present := payload[key]
-	if !present {
-		return 0, false
+// decodeDecisionRequest validates body completely before anything personal
+// is read, returning the 422 detail for the first violation. Only the fields
+// the client may state are set on the Decision; provenance is the caller's.
+func decodeDecisionRequest(body []byte) (journal.Decision, string, bool) {
+	var d journal.Decision
+	if !utf8.Valid(body) || !singleJSONValue(body) {
+		return d, decisionsBodyMalformedDetail, false
 	}
-	if _, isBool := raw.(bool); isBool {
-		return 0, false
+	var rawID, rawRec, rawItem, rawAction, rawBuy, rawSell, rawQty, rawNet json.RawMessage
+	if err := decodeClosedObject(body, map[string]*json.RawMessage{
+		"decision_id": &rawID, "recommendation_id": &rawRec, "item_id": &rawItem, "action": &rawAction,
+		"buy": &rawBuy, "sell": &rawSell, "qty": &rawQty, "net_unit": &rawNet,
+	}); err != nil {
+		return d, decisionsBodyMalformedDetail, false
 	}
-	num, ok := raw.(json.Number)
-	if !ok {
-		return 0, false
+
+	var id string
+	if len(rawID) == 0 || rawID[0] != '"' || json.Unmarshal(rawID, &id) != nil ||
+		len(id) == 0 || len(id) > 128 || strings.TrimSpace(id) == "" {
+		return d, "decision_id is required and must be a nonblank UTF-8 string of at most 128 bytes.", false
 	}
-	f, err := num.Float64()
-	if err != nil {
-		return 0, false
+	d.DecisionID = &id
+
+	for _, f := range []struct {
+		name string
+		raw  json.RawMessage
+		min  int64
+		dst  *int64
+	}{
+		{"recommendation_id", rawRec, 1, &d.RecommendationID},
+		{"item_id", rawItem, 1, &d.ItemID},
+		{"buy", rawBuy, 0, &d.Buy},
+		{"sell", rawSell, 0, &d.Sell},
+		{"qty", rawQty, 0, &d.Qty},
+	} {
+		n, ok := parseExactInt(f.raw)
+		if !ok || n < f.min || n > journal.MaxSafeInteger {
+			bound := "nonnegative"
+			if f.min == 1 {
+				bound = "positive"
+			}
+			return d, f.name + " is required and must be a " + bound + " integer no larger than 9007199254740991.", false
+		}
+		*f.dst = n
 	}
-	return f, true
+
+	var action string
+	if len(rawAction) == 0 || rawAction[0] != '"' || json.Unmarshal(rawAction, &action) != nil ||
+		(action != "accept" && action != "skip") {
+		return d, `action is required and must be "accept" or "skip".`, false
+	}
+	d.Action = action
+
+	net, ok := parseFiniteNumber(rawNet)
+	if !ok || math.IsNaN(net) || math.IsInf(net, 0) {
+		return d, "net_unit is required and must be a finite number.", false
+	}
+	d.NetUnit = net
+	return d, "", true
 }
