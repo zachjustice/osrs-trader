@@ -253,7 +253,7 @@ func (q *quoteResponse) applyPlan(ev evaluate.Evaluation, profile evaluate.Profi
 func (s *Server) decodeQuoteRequest(r *http.Request) (quoteRequest, string, bool) {
 	var req quoteRequest
 	id, ok := parseCanonicalInt(r.PathValue("item_id"))
-	if !ok || id < 1 || id > journal.MaxSafeInteger {
+	if !ok || id < 1 {
 		return req, "item_id must be a positive integer.", false
 	}
 	req.itemID = id

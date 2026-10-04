@@ -417,7 +417,6 @@ func TestQuoteRejectsEveryInvalidRequestBeforeAnyRead(t *testing.T) {
 		"text item":          "/api/quote/nature?horizon=30&gold=1&slots=1",
 		"padded item":        "/api/quote/0561?horizon=30&gold=1&slots=1",
 		"fractional item":    "/api/quote/1.5?horizon=30&gold=1&slots=1",
-		"unsafe item":        "/api/quote/9007199254740992?horizon=30&gold=1&slots=1",
 		"no query":           "/api/quote/101",
 		"missing horizon":    "/api/quote/101?gold=1&slots=1",
 		"missing gold":       "/api/quote/101?horizon=30&slots=1",
@@ -498,7 +497,7 @@ func TestQuoteAnswers404ForAnUnknownItemAnd503WhenNoSnapshotIsUsable(t *testing.
 	decodeQuote(t, getQuote(f.a, recFree, query))
 
 	// An unknown positive id is a 404, and nothing about it is a 5xx.
-	for _, id := range []int64{999_999, 1} {
+	for _, id := range []int64{999_999, 1, 9_007_199_254_740_992} {
 		if rr := getQuote(f.a, id, query); rr.Code != http.StatusNotFound {
 			t.Errorf("unknown item %d = %d, want 404: %s", id, rr.Code, rr.Body.String())
 		}

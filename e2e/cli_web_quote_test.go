@@ -369,12 +369,12 @@ func TestWebQuoteStatuses(t *testing.T) {
 	}
 	refused("unknown item", "/api/quote/999999?"+quoteOpen, http.StatusNotFound)
 	refused("unknown item, no capacity", "/api/quote/999999?horizon=480&gold=0&slots=0", http.StatusNotFound)
+	refused("unknown unsafe item", "/api/quote/9007199254740992?"+quoteOpen, http.StatusNotFound)
 	for name, path := range map[string]string{
 		"zero item":          "/api/quote/0?" + quoteOpen,
 		"negative item":      "/api/quote/-5?" + quoteOpen,
 		"text item":          "/api/quote/nature?" + quoteOpen,
 		"padded item":        "/api/quote/0561?" + quoteOpen,
-		"unsafe item":        "/api/quote/9007199254740992?" + quoteOpen,
 		"no query":           "/api/quote/561",
 		"missing horizon":    "/api/quote/561?gold=1&slots=1",
 		"missing gold":       "/api/quote/561?horizon=480&slots=1",
