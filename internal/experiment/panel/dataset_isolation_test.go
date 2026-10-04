@@ -34,7 +34,7 @@ func seedIsolationAccount(t *testing.T, journalPath string, userID auth.UserID, 
 // TestLoadTicksIsolatesOverlappingAccounts proves that LoadTicks for one
 // Account never reads another Account's suggestions, even when both
 // journaled a recommendation for the exact same item at the exact same
-// tick. run_id is a global AUTOINCREMENT and cannot collide across
+// tick. The legacy run_id field is a global AUTOINCREMENT and cannot collide across
 // Accounts, so the coincidence worth exercising on purpose is the one that
 // genuinely can: two Accounts scoring the same item at the same instant.
 func TestLoadTicksIsolatesOverlappingAccounts(t *testing.T) {
@@ -65,7 +65,7 @@ func TestLoadTicksIsolatesOverlappingAccounts(t *testing.T) {
 	}, []journal.Suggestion{
 		{ItemID: 42, Name: "ours", BuyPrice: 100, SellPrice: 110, Qty: 10, HorizonHours: 4},
 	}); err != nil {
-		t.Fatalf("record our run: %v", err)
+		t.Fatalf("record our Recommendation: %v", err)
 	}
 	// The other Account scores the SAME item at the SAME instant, plus an
 	// item we never touched -- a leak would either merge item 42's
@@ -76,7 +76,7 @@ func TestLoadTicksIsolatesOverlappingAccounts(t *testing.T) {
 		{ItemID: 42, Name: "theirs", BuyPrice: 999, SellPrice: 999, Qty: 999, HorizonHours: 4},
 		{ItemID: 43, Name: "theirs-only", BuyPrice: 1, SellPrice: 2, Qty: 1, HorizonHours: 4},
 	}); err != nil {
-		t.Fatalf("record their run: %v", err)
+		t.Fatalf("record their Recommendation: %v", err)
 	}
 
 	cfg := pathsConfig(journalPath, "")

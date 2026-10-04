@@ -33,7 +33,7 @@
 //     grade all use, so "what we predicted" and "what we check it against"
 //     cannot drift apart.
 //   - A pinned outcome boundary. Both databases are LIVE — a collector
-//     appends 5m buckets and the web scheduler journals runs while an
+//     appends 5m buckets and the web scheduler journals Recommendations while an
 //     analysis runs. LoadTicks filters ticks by outcome window closure, so
 //     both endTS and outcomeSpanH (the outcome window width in hours) must be
 //     pinned. These are facts about the COMPARISON, not the configuration

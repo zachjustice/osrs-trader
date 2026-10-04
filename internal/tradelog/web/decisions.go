@@ -18,7 +18,7 @@ import (
 // journaled by journalScoreRun). Change 7 of
 // plans/done/2026_08_22-recommendation-query-layer.md: without this, /tune can only see the
 // tool's own advice, never learn that the operator routinely skips a whole
-// class of item, and nothing links a finished GE offer back to the run that
+// class of item, and nothing links a finished GE offer back to the Recommendation that
 // suggested it -- so a prediction can only ever be guessed at from item id
 // and rough timing, never actually joined to its outcome.
 //
@@ -39,7 +39,7 @@ import (
 // failed write here -- a malformed body, or run_id never showing up in
 // `recommendations` within InsertDecision's bounded wait -- only ever costs the
 // improvement loop one data point, never the operator's own advice.
-// @Summary      Record an operator accept/skip decision against a run's suggestion
+// @Summary      Record an operator accept/skip decision against a Recommendation's suggestion
 // @Description  decided_at is stamped server-side at request receipt; offer_uuid is never set here.
 // @Tags         decisions
 // @Accept       json

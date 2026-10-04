@@ -1074,7 +1074,7 @@ const docTemplate = `{
                 "tags": [
                     "decisions"
                 ],
-                "summary": "Record an operator accept/skip decision against a run's suggestion",
+                "summary": "Record an operator accept/skip decision against a Recommendation's suggestion",
                 "parameters": [
                     {
                         "description": "Decision",

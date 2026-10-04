@@ -1701,7 +1701,8 @@ paths:
           description: could not record decision
           schema:
             $ref: '#/definitions/web.ErrorDetail'
-      summary: Record an operator accept/skip decision against a run's suggestion
+      summary: Record an operator accept/skip decision against a Recommendation's
+        suggestion
       tags:
       - decisions
   /api/devices:

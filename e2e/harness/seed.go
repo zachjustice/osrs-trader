@@ -242,15 +242,15 @@ func (w *Workdir) SeedDefaultOwner(t *testing.T) {
 //
 // RecommendationID and CreatedAtMs are separate on purpose, and both are required:
 // identity is a database-allocated integer with no time meaning, and the
-// run's event time is its own column. A fixture that let one stand in for
+// Recommendation's event time is its own column. A fixture that let one stand in for
 // the other could not tell a regression apart from a passing test.
 type Recommendation struct {
-	// Owner is the Account this run belongs to; empty means DefaultOwnerID.
+	// Owner is the Account this Recommendation belongs to; empty means DefaultOwnerID.
 	Owner            string
 	RecommendationID int64
 	CreatedAtMs      int64
-	// ScoreGeneratedAtMs is the run's separate, nullable score-generation
-	// time; nil means NULL (unknown), matching an ordinary CLI run.
+	// ScoreGeneratedAtMs is the Recommendation's separate, nullable score-generation
+	// time; nil means NULL (unknown), matching an ordinary CLI Recommendation.
 	ScoreGeneratedAtMs *int64
 	// Source is 'import', 'cli' or 'recommendation'; empty means 'cli'.
 	Source     string
@@ -264,7 +264,7 @@ type Recommendation struct {
 // sell_window_hours, expected_hold_h, expected_buy_wait_h).
 type Suggestion struct {
 	// Owner is the Account this suggestion belongs to; empty means
-	// DefaultOwnerID. It must match its run's owner -- the composite
+	// DefaultOwnerID. It must match its Recommendation's owner -- the composite
 	// foreign key refuses anything else, which is the point.
 	Owner            string
 	RecommendationID int64
@@ -520,32 +520,31 @@ func readJournalGolden() journalGolden {
 }
 
 // SeedRecommendations opens (or creates) journal.db at the workdir's default path and
-// inserts run rows, ON CONFLICT(recommendation_id) DO NOTHING (matching
-// Journal.insert_run's own semantics).
-func (w *Workdir) SeedRecommendations(t *testing.T, runs []Recommendation) {
+// inserts Recommendation rows, ON CONFLICT(recommendation_id) DO NOTHING.
+func (w *Workdir) SeedRecommendations(t *testing.T, recommendations []Recommendation) {
 	t.Helper()
 	db := OpenJournalDB(t, w.JournalPath())
 	defer db.Close()
-	SeedRecommendationsRows(t, db, runs)
+	SeedRecommendationsRows(t, db, recommendations)
 }
 
-func SeedRecommendationsRows(t *testing.T, db *sql.DB, runs []Recommendation) {
+func SeedRecommendationsRows(t *testing.T, db *sql.DB, recommendations []Recommendation) {
 	t.Helper()
 	ensureDefaultOwner(t, db)
 	stmt, err := db.Prepare(`INSERT INTO recommendations
 		(recommendation_id, user_id, created_at_ms, score_generated_at_ms, source, git_sha, semantics, config_json)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(recommendation_id) DO NOTHING`)
 	if err != nil {
-		t.Fatalf("prepare runs insert: %v", err)
+		t.Fatalf("prepare recommendations insert: %v", err)
 	}
 	defer stmt.Close()
-	for _, r := range runs {
+	for _, r := range recommendations {
 		if r.CreatedAtMs <= 0 {
-			t.Fatalf("seed run %+v: CreatedAtMs is required -- a run id is not a timestamp", r)
+			t.Fatalf("seed Recommendation %+v: CreatedAtMs is required -- a Recommendation id is not a timestamp", r)
 		}
 		cfgJSON, err := json.Marshal(r.ConfigJSON)
 		if err != nil {
-			t.Fatalf("marshal run config_json: %v", err)
+			t.Fatalf("marshal Recommendation config_json: %v", err)
 		}
 		source := r.Source
 		if source == "" {
@@ -556,7 +555,7 @@ func SeedRecommendationsRows(t *testing.T, db *sql.DB, runs []Recommendation) {
 		if _, err := stmt.Exec(
 			r.RecommendationID, owner, r.CreatedAtMs, r.ScoreGeneratedAtMs, source, r.GitSHA, r.Semantics, string(cfgJSON),
 		); err != nil {
-			t.Fatalf("insert run %+v: %v", r, err)
+			t.Fatalf("insert Recommendation %+v: %v", r, err)
 		}
 	}
 }
@@ -564,7 +563,7 @@ func SeedRecommendationsRows(t *testing.T, db *sql.DB, runs []Recommendation) {
 // SeedSuggestions opens (or creates) journal.db at the workdir's default
 // path and inserts suggestion rows via INSERT OR REPLACE (matching
 // Journal.insert_suggestions). The referenced recommendation_id rows must already
-// exist (foreign_keys = ON) -- seed Runs first.
+// exist (foreign_keys = ON) -- seed Recommendations first.
 func (w *Workdir) SeedSuggestions(t *testing.T, suggestions []Suggestion) {
 	t.Helper()
 	db := OpenJournalDB(t, w.JournalPath())

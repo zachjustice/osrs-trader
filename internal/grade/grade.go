@@ -167,15 +167,15 @@ const (
 type GradedSuggestion struct {
 	// Sug is the journaled suggestion this result is for.
 	Sug journal.Suggestion
-	// RunCreatedAtMs is when the run that produced Sug was created -- the
+	// RunCreatedAtMs is when the Recommendation that produced Sug was created -- the
 	// moment its buy window opens. It is carried on the result because
 	// Sug.RecommendationID is opaque identity and cannot be read as a time.
 	RunCreatedAtMs int64
-	// ScoreGeneratedAtMs is the run's own score-generation time, nil when
-	// unknown. It is a separate fact from RunCreatedAtMs (the run's event
+	// ScoreGeneratedAtMs is the Recommendation's own score-generation time, nil when
+	// unknown. It is a separate fact from RunCreatedAtMs (the Recommendation's event
 	// time) and from RecommendationID (opaque identity) -- never inferred from either.
-	// GradeSuggestion (which only ever sees a bare runCreatedAtMs, not the
-	// whole Run) leaves this nil; GradeAll fills it in from the run row
+	// GradeSuggestion (which only ever sees a bare recommendationCreatedAtMs, not the
+	// whole Recommendation) leaves this nil; GradeAll fills it in from the Recommendation row
 	// after grading, the same way it already does for RunCreatedAtMs.
 	ScoreGeneratedAtMs *int64
 	// Status is the outcome bucket (see the Status constants).
@@ -226,9 +226,9 @@ func TierMinutesOf(sug journal.Suggestion) int {
 }
 
 // tierMinutesFromHours is TierMinutesOf's arithmetic, shared with the
-// decision path, which reads its horizon out of a run's config_json rather
-// than off a suggestion row. A non-positive horizon (an unreadable or
-// pre-tier run config) yields 0, the "unknown tier" bucket, rather than a
+// decision path, which reads its horizon out of a Recommendation's config_json
+// rather than off a suggestion row. A non-positive horizon (an unreadable or
+// pre-tier Recommendation config) yields 0, the "unknown tier" bucket, rather than a
 // nonsense negative stratum.
 func tierMinutesFromHours(horizonH float64) int {
 	if horizonH <= 0 {
@@ -274,35 +274,35 @@ func toSeriesRows(pts []store.SeriesPoint) []series.Row {
 // via SimulateFlip — the canonical fill event, the same function
 // evaluate()/backtest call.
 //
-// runCreatedAtMs is the run's own created_at_ms: the moment the buy window
+// recommendationCreatedAtMs is the Recommendation's own created_at_ms: the moment the buy window
 // opens, and the only thing a window may be measured from.
 //
 // seriesRows are store.LoadItemSeries/LoadAllSeries-shaped rows spanning at
-// least [run start, run start + buy_window + sell_window]; a shorter or
+// least [Recommendation start, Recommendation start + buy_window + sell_window]; a shorter or
 // empty span still works — series.FromDB builds whatever grid the rows
 // cover, and SimulateFlip's censoring naturally reports low coverage via
 // NPresent/NExpected rather than erroring.
-func GradeSuggestion(sug journal.Suggestion, runCreatedAtMs int64, seriesRows []store.SeriesPoint) GradedSuggestion {
-	runTS := runCreatedAtMs / 1000
+func GradeSuggestion(sug journal.Suggestion, recommendationCreatedAtMs int64, seriesRows []store.SeriesPoint) GradedSuggestion {
+	recommendationTS := recommendationCreatedAtMs / 1000
 	buyWindowH := sug.HorizonHours
 	sellWindowH := sellWindowHoursOf(sug)
 
 	if len(seriesRows) == 0 {
-		return GradedSuggestion{Sug: sug, RunCreatedAtMs: runCreatedAtMs, Status: StatusNoData, Coverage: 0.0}
+		return GradedSuggestion{Sug: sug, RunCreatedAtMs: recommendationCreatedAtMs, Status: StatusNoData, Coverage: 0.0}
 	}
 
-	start := runTS
+	start := recommendationTS
 	if seriesRows[0].Timestamp < start {
 		start = seriesRows[0].Timestamp
 	}
-	end := runTS + int64((buyWindowH+sellWindowH)*3600)
+	end := recommendationTS + int64((buyWindowH+sellWindowH)*3600)
 	if last := seriesRows[len(seriesRows)-1].Timestamp; last > end {
 		end = last
 	}
 	s := series.FromDB(toSeriesRows(seriesRows), start, end, store.BucketSeconds)
 
 	outcome := estimators.SimulateFlip(
-		s, int(sug.BuyPrice), int(sug.SellPrice), float64(runTS),
+		s, int(sug.BuyPrice), int(sug.SellPrice), float64(recommendationTS),
 		buyWindowH, sellWindowH, nil, estimators.ReplayFillRate,
 	)
 
@@ -312,13 +312,13 @@ func GradeSuggestion(sug journal.Suggestion, runCreatedAtMs int64, seriesRows []
 	}
 
 	if outcome.BuyTouchTS == nil {
-		return GradedSuggestion{Sug: sug, RunCreatedAtMs: runCreatedAtMs, Status: StatusNoFill, Coverage: coverage}
+		return GradedSuggestion{Sug: sug, RunCreatedAtMs: recommendationCreatedAtMs, Status: StatusNoFill, Coverage: coverage}
 	}
 
 	if outcome.SellTouchTS != nil {
 		return GradedSuggestion{
 			Sug:            sug,
-			RunCreatedAtMs: runCreatedAtMs,
+			RunCreatedAtMs: recommendationCreatedAtMs,
 			Status:         StatusFilled,
 			BuyTouchTS:     outcome.BuyTouchTS,
 			SellTouchTS:    outcome.SellTouchTS,
@@ -336,7 +336,7 @@ func GradeSuggestion(sug journal.Suggestion, runCreatedAtMs int64, seriesRows []
 	}
 	return GradedSuggestion{
 		Sug:            sug,
-		RunCreatedAtMs: runCreatedAtMs,
+		RunCreatedAtMs: recommendationCreatedAtMs,
 		Status:         StatusBuyOnly,
 		BuyTouchTS:     outcome.BuyTouchTS,
 		RealizedProfit: mark,
@@ -345,12 +345,12 @@ func GradeSuggestion(sug journal.Suggestion, runCreatedAtMs int64, seriesRows []
 }
 
 // readyTS is the wall-clock timestamp (unix seconds) at which a suggestion
-// becomes gradeable: its run's creation time + horizon + sell_window. The
+// becomes gradeable: its Recommendation's creation time + horizon + sell_window. The
 // buy may fill anywhere in the buy window, and the sell then gets a full
 // sell window after wherever it actually touched, so the worst-case
-// searched span is horizon + sell_window measured from the run's start.
-func readyTS(sug journal.Suggestion, runCreatedAtMs int64) float64 {
-	return float64(runCreatedAtMs)/1000 + (sug.HorizonHours+sellWindowHoursOf(sug))*3600
+// searched span is horizon + sell_window measured from the Recommendation's start.
+func readyTS(sug journal.Suggestion, recommendationCreatedAtMs int64) float64 {
+	return float64(recommendationCreatedAtMs)/1000 + (sug.HorizonHours+sellWindowHoursOf(sug))*3600
 }
 
 // GradeAll grades every gradeable suggestion ONE Account journaled in
@@ -362,7 +362,7 @@ func readyTS(sug journal.Suggestion, runCreatedAtMs int64) float64 {
 // userID is required and has no default: market.db is shared and
 // rebuildable, but a suggestion and its grade are one Account's record, and
 // blending two Accounts' rows would corrupt exactly the calibration /tune
-// reads. sinceHours bounds by the run's created_at_ms, not by run id.
+// reads. sinceHours bounds by the Recommendation's created_at_ms, not by its id.
 //
 // A suggestion is gradeable once readyTS(suggestion) <= now. Suggestions
 // whose market.db coverage over the searched span is below MinCoverage come
@@ -384,7 +384,7 @@ func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now f
 		v := int64((now - *sinceHours*3600) * 1000)
 		sinceMs = &v
 	}
-	runTimes, err := runTimesByRun(u)
+	recommendationTimes, err := recommendationTimesByID(u)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -395,10 +395,10 @@ func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now f
 
 	var pending, ready []journal.Suggestion
 	for _, s := range rows {
-		rt, ok := runTimes[s.RecommendationID]
+		rt, ok := recommendationTimes[s.RecommendationID]
 		if !ok {
 			// Unreachable while the composite foreign key stands: a
-			// suggestion cannot outlive its run. Skipping beats grading it
+			// suggestion cannot outlive its Recommendation. Skipping beats grading it
 			// from a start time this code would have to invent.
 			continue
 		}
@@ -418,11 +418,11 @@ func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now f
 	seriesByItem := map[int64][]store.SeriesPoint{}
 	if len(ready) > 0 {
 		itemIDSet := map[int64]struct{}{}
-		minRunTS := runTimes[ready[0].RecommendationID].CreatedAtMs / 1000
+		minRecommendationTS := recommendationTimes[ready[0].RecommendationID].CreatedAtMs / 1000
 		for _, s := range ready {
 			itemIDSet[s.ItemID] = struct{}{}
-			if ts := runTimes[s.RecommendationID].CreatedAtMs / 1000; ts < minRunTS {
-				minRunTS = ts
+			if ts := recommendationTimes[s.RecommendationID].CreatedAtMs / 1000; ts < minRecommendationTS {
+				minRecommendationTS = ts
 			}
 		}
 		itemIDs := make([]int64, 0, len(itemIDSet))
@@ -431,7 +431,7 @@ func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now f
 		}
 		sort.Slice(itemIDs, func(i, j int) bool { return itemIDs[i] < itemIDs[j] })
 
-		seriesByItem, err = st.LoadAllSeries(itemIDs, &minRunTS, nil)
+		seriesByItem, err = st.LoadAllSeries(itemIDs, &minRecommendationTS, nil)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -439,7 +439,7 @@ func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now f
 
 	graded := make([]GradedSuggestion, 0, len(ready))
 	for _, s := range ready {
-		rt := runTimes[s.RecommendationID]
+		rt := recommendationTimes[s.RecommendationID]
 		g := GradeSuggestion(s, rt.CreatedAtMs, seriesByItem[s.ItemID])
 		if g.Status != StatusNoData && g.Coverage < MinCoverage {
 			g = GradedSuggestion{Sug: s, RunCreatedAtMs: rt.CreatedAtMs, Status: StatusNoData, Coverage: g.Coverage}
@@ -450,25 +450,25 @@ func GradeAll(cfg *config.Config, userID auth.UserID, sinceHours *float64, now f
 	return graded, pending, nil
 }
 
-// runTimes is the pair of a run's time facts that a suggestion needs to be
+// recommendationTimes is the pair of a Recommendation's time facts that a suggestion needs to be
 // dated without asking its opaque identity to mean a time: created_at_ms is
-// the run's event time, score_generated_at_ms its separate, nullable
-// score-generation time. The two always travel together, so runTimesByRun
+// the Recommendation's event time, score_generated_at_ms its separate, nullable
+// score-generation time. The two always travel together, so recommendationTimesByID
 // indexes them as one value rather than two parallel maps that could drift.
-type runTimes struct {
+type recommendationTimes struct {
 	CreatedAtMs        int64
 	ScoreGeneratedAtMs *int64
 }
 
-// runTimesByRun indexes one Account's runs by id.
-func runTimesByRun(u *journal.UserJournal) (map[int64]runTimes, error) {
-	runs, err := u.AllRecommendations()
+// recommendationTimesByID indexes one Account's Recommendations by id.
+func recommendationTimesByID(u *journal.UserJournal) (map[int64]recommendationTimes, error) {
+	recommendations, err := u.AllRecommendations()
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[int64]runTimes, len(runs))
-	for _, r := range runs {
-		out[r.RecommendationID] = runTimes{CreatedAtMs: r.CreatedAtMs, ScoreGeneratedAtMs: r.ScoreGeneratedAtMs}
+	out := make(map[int64]recommendationTimes, len(recommendations))
+	for _, recommendation := range recommendations {
+		out[recommendation.RecommendationID] = recommendationTimes{CreatedAtMs: recommendation.CreatedAtMs, ScoreGeneratedAtMs: recommendation.ScoreGeneratedAtMs}
 	}
 	return out, nil
 }
@@ -501,7 +501,7 @@ type CalibrationSummary struct {
 	RealHoldH *float64
 	// PredBuyWaitH/RealBuyWaitH are the buy leg's twin of the two above:
 	// medians (hours) over BUY-FILLED rows only — predicted
-	// expected_buy_wait_h vs. the realized run-start->buy-touch gap. The
+	// expected_buy_wait_h vs. the realized Recommendation-start->buy-touch gap. The
 	// population is buy-filled rather than round-trip because a buy_only
 	// row still dated its buy, and conditioning on the sell would bias the
 	// wait toward items that happened to sell. Both nil before schema v4
@@ -566,11 +566,11 @@ func CalibrationSummarize(graded []GradedSuggestion) CalibrationSummary {
 		}
 	}
 
-	// Realized buy wait (run start -> buy touch, hours) over rows whose buy
-	// filled at all, vs. the journaled prediction. The run's created_at_ms
+	// Realized buy wait (Recommendation start -> buy touch, hours) over rows whose buy
+	// filled at all, vs. the journaled prediction. The Recommendation's created_at_ms
 	// is the moment the buy window opens (GradeSuggestion starts
 	// SimulateFlip there), so the two timestamps subtract directly once the
-	// run start is converted to the touch's unix seconds.
+	// Recommendation start is converted to the touch's unix seconds.
 	var realizedWaits, predictedWaits []float64
 	for _, g := range buyFilled {
 		if g.BuyTouchTS != nil {
@@ -626,10 +626,10 @@ type CalibrationKey struct {
 
 // CalibrationByStratum groups graded suggestions by (recommendations.semantics,
 // trade-horizon tier) and returns one CalibrationSummarize per stratum.
-// semantics is read from this Account's runs keyed by run id; the tier
-// is derived from each suggestion's own stored horizon_hours, so a run
+// semantics is read from this Account's Recommendations keyed by Recommendation id; the tier
+// is derived from each suggestion's own stored horizon_hours, so a Recommendation
 // carrying several tiers (or a journal spanning a config change) still
-// strata cleanly. A graded suggestion whose run has no matching row
+// strata cleanly. A graded suggestion whose Recommendation has no matching row
 // (shouldn't normally happen) is silently excluded rather than crashing or
 // falling into a wrong bucket.
 func CalibrationByStratum(cfg *config.Config, userID auth.UserID, graded []GradedSuggestion) (map[CalibrationKey]CalibrationSummary, error) {
@@ -643,18 +643,18 @@ func CalibrationByStratum(cfg *config.Config, userID auth.UserID, graded []Grade
 		return nil, err
 	}
 
-	runs, err := u.AllRecommendations()
+	recommendations, err := u.AllRecommendations()
 	if err != nil {
 		return nil, err
 	}
-	runSemantics := make(map[int64]int64, len(runs))
-	for _, r := range runs {
-		runSemantics[r.RecommendationID] = r.Semantics
+	recommendationSemantics := make(map[int64]int64, len(recommendations))
+	for _, recommendation := range recommendations {
+		recommendationSemantics[recommendation.RecommendationID] = recommendation.Semantics
 	}
 
 	byKey := map[CalibrationKey][]GradedSuggestion{}
 	for _, g := range graded {
-		sem, ok := runSemantics[g.Sug.RecommendationID]
+		sem, ok := recommendationSemantics[g.Sug.RecommendationID]
 		if !ok {
 			continue
 		}
@@ -703,13 +703,13 @@ func DecisionCalibration(cfg *config.Config, userID auth.UserID, period ...float
 	if err != nil {
 		return nil, err
 	}
-	runs, err := u.AllRecommendations()
+	recommendations, err := u.AllRecommendations()
 	if err != nil {
 		return nil, err
 	}
-	runByID := make(map[int64]journal.Recommendation, len(runs))
-	for _, r := range runs {
-		runByID[r.RecommendationID] = r
+	recommendationByID := make(map[int64]journal.Recommendation, len(recommendations))
+	for _, recommendation := range recommendations {
+		recommendationByID[recommendation.RecommendationID] = recommendation
 	}
 	suggestions, err := u.LoadSuggestions(nil, nil)
 	if err != nil {
@@ -778,7 +778,7 @@ func DecisionCalibration(cfg *config.Config, userID auth.UserID, period ...float
 
 	out := map[DecisionCalibrationKey]DecisionCalibrationSummary{}
 	for _, d := range unique {
-		r, ok := runByID[d.RecommendationID]
+		r, ok := recommendationByID[d.RecommendationID]
 		if !ok {
 			continue
 		}

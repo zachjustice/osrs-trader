@@ -1510,7 +1510,7 @@ func TestRunPipelineTickJournalsScoreNotSize(t *testing.T) {
 		}
 	}
 	if len(seenWindows) != len(cfg.TradeHorizonMinutes) {
-		t.Errorf("each tier's runs row must record its OWN horizon_hours in config_json, got %v", seenWindows)
+		t.Errorf("each tier's Recommendation row must record its OWN horizon_hours in config_json, got %v", seenWindows)
 	}
 	var run journal.Recommendation
 	for _, r := range runs {
@@ -1519,7 +1519,7 @@ func TestRunPipelineTickJournalsScoreNotSize(t *testing.T) {
 		}
 	}
 	if run.RecommendationID != int64(publishedRecommendationID) {
-		t.Errorf("no runs row carries the published shortlist's run_id %v; got %+v", publishedRecommendationID, runs)
+		t.Errorf("no Recommendation row carries the published shortlist's legacy run_id %v; got %+v", publishedRecommendationID, runs)
 	}
 	if run.GitSHA != "test-sha-123" {
 		t.Errorf("recommendations.git_sha = %q, want %q", run.GitSHA, "test-sha-123")
@@ -1604,7 +1604,7 @@ func TestJournalScoreRunSwallowsFailure(t *testing.T) {
 // FLIP_NOW pins tick 1 and tick 2 to distinct, known run_ids (rather than
 // relying on real-clock timestamps, which two ticks executed microseconds
 // apart in a unit test could plausibly share) so the assertion below -- at
-// most 1 runs row, and it must be tick 2's -- is deterministic rather than
+// most 1 Recommendation row, and it must be tick 2's -- is deterministic rather than
 // a coin flip on whether the two ticks' unix-second timestamps collided.
 func TestRunPipelineTickSupersededDoesNotJournal(t *testing.T) {
 	oldEval := makeEval(561, "Nature rune", 18000, 145, 149, 100)
@@ -1673,7 +1673,7 @@ func TestRunPipelineTickSupersededDoesNotJournal(t *testing.T) {
 	// for. Tick 2 ran under FLIP_NOW=2000000000.
 	for _, r := range runs {
 		if r.CreatedAtMs != 2000000000_000 {
-			t.Errorf("runs row created_at_ms = %d, want tick 2's 2000000000000; "+
+			t.Errorf("Recommendation row created_at_ms = %d, want tick 2's 2000000000000; "+
 				"the superseded tick 1 must never journal", r.CreatedAtMs)
 		}
 	}

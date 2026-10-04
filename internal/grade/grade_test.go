@@ -66,9 +66,9 @@ type fixtureSug struct {
 }
 
 // fixtureRecommendationID is the opaque identity these in-memory fixture suggestions
-// carry. It is deliberately NOT derived from RunTS: run_ts is the run's
+// carry. It is deliberately NOT derived from RunTS: the legacy run_ts fixture field is the Recommendation's
 // event time and reaches GradeSuggestion as its own explicit
-// runCreatedAtMs argument, and deriving one from the other here would
+// recommendationCreatedAtMs argument, and deriving one from the other here would
 // rebuild, in the tests that pin the separation, exactly the conflation the
 // owned schema removed.
 const fixtureRecommendationID int64 = 7
@@ -150,7 +150,7 @@ func TestGradeSuggestion(t *testing.T) {
 			for i, r := range c.SeriesRows {
 				rows[i] = r.toSeriesPoint()
 			}
-			// run_ts in the fixture is the run's creation time in unix
+			// The legacy run_ts fixture field is the Recommendation's creation time in unix
 			// SECONDS, the unit the market series is in; the repository
 			// stores and this function takes milliseconds.
 			got := GradeSuggestion(c.Sug.toSuggestion(), c.Sug.RunTS*1000, rows)
@@ -223,7 +223,7 @@ func TestCalibrationSummarize(t *testing.T) {
 		return []GradedSuggestion{mkGraded(10, 0.5, 0.5, 5.0, nil, StatusNoFill, nil, nil, 0.0, 1.0)}
 	}
 	// buildBuyWaits exercises the buy-leg calibration specifically: every
-	// row's run was created at unix second 1000, so the realized wait is
+	// row's Recommendation was created at unix second 1000, so the realized wait is
 	// just (buy_touch-1000) in hours. It pins the population rule -- a buy_only row DOES count
 	// (its buy was dated), a no_fill row does NOT (there is no wait to
 	// measure), so row 4's journaled 0.5h prediction must never reach the
@@ -350,7 +350,7 @@ func TestGradeAllAndCalibrationByStratum(t *testing.T) {
 
 	cfg := pathsConfig(journalPath, marketPath)
 	// See journalFixtureNote for what this fixture holds and how it was
-	// produced; run_ts in the expectations is each run's created_at_ms in
+	// produced; the legacy run_ts field in the expectations is each Recommendation's created_at_ms in
 	// seconds, never its opaque id.
 	owner := fixtureOwner(t, journalPath, cfg)
 	graded, pending, err := GradeAll(cfg, owner, nil, float64(want.Now))
@@ -502,7 +502,7 @@ func TestDecisionCalibrationDedupCoverageAndConditionalTouches(t *testing.T) {
 		t.Fatalf("cohorts = %d, want 2", len(got))
 	}
 	for _, action := range []string{"accept", "skip"} {
-		// The run's config_json carries horizon_hours = 10/60 -> a 20-minute
+		// The Recommendation's config_json carries horizon_hours = 10/60 -> a 20-minute
 		// tier, which is not a configured tier anywhere: a decision cohort
 		// is keyed by the window it was actually taken under, never snapped.
 		s := got[DecisionCalibrationKey{Semantics: 7, TierMinutes: 20, Action: action}]
@@ -637,15 +637,15 @@ func copyFixture(t *testing.T, src string) string {
 //
 // It is a v14 (SchemaVersion) owned journal holding exactly ONE account --
 // 33333333-3333-4333-8333-333333333333, "Fixture operator" -- and three of
-// its runs, with 1, 4 and 1 suggestions under them respectively. No
+// its Recommendations, with 1, 4 and 1 suggestions under them respectively. No
 // decisions, offers, observations or overrides: this fixture exists to pin
 // GradeAll and CalibrationByStratum, and every other table would only be
 // state those two never read.
 //
 // Two properties are load-bearing and must survive any regeneration:
 //
-//   - run_id is opaque. The ids happen to be 1, 2, 3 (AUTOINCREMENT from a
-//     fresh file) and mean nothing. grade_all.json's `run_ts` is each run's
+//   - The legacy `run_id` field is an opaque Recommendation identity. The ids happen to be 1, 2, 3 (AUTOINCREMENT from a
+//     fresh file) and mean nothing. grade_all.json's `run_ts` is each Recommendation's
 //     created_at_ms in SECONDS -- 1699996200, 1699999800, 1700356200 -- and
 //     the tests key expectations by that, never by an id.
 //   - source is 'import', which is the honest value: these rows were
@@ -655,7 +655,7 @@ func copyFixture(t *testing.T, src string) string {
 //     genuinely did not know it.
 //
 // To regenerate: open a fresh journal with journal.Open, insert one `users`
-// row, and RecordRecommendation each run with those created_at_ms values, semantics
+// row, and RecordRecommendation each Recommendation with those created_at_ms values, semantics
 // (3, 6, 6) and git_sha "deadbeef"; then checkpoint (the tests copy only the
 // .db, so nothing may be left in a -wal) before committing. Regenerating
 // also means re-validating grade_all.json and calibration_summary.json
@@ -710,7 +710,7 @@ func newOwnedJournal(t *testing.T, path string) (*journal.Journal, *journal.User
 	return j, u
 }
 
-// recordRun records one run at createdAtSec (unix SECONDS, the unit the
+// recordRun records one Recommendation at createdAtSec (unix SECONDS, the unit the
 // market series and these fixtures speak) and returns its allocated id.
 func recordRun(t *testing.T, u *journal.UserJournal, createdAtSec int64, semantics int64,
 	cfg map[string]any, rows []journal.Suggestion) int64 {
@@ -786,7 +786,7 @@ func TestTierMinutesOf(t *testing.T) {
 }
 
 // TestCalibrationByStratumSplitsTiers is the whole point of the tier axis:
-// rows sharing a semantics AND a run must still land in separate strata
+// rows sharing a semantics AND a Recommendation must still land in separate strata
 // when they were scored under different deadlines. Pooling them would
 // report a fill rate that describes neither tier. The 180-minute row
 // (today's pre-tier 1.5h window) proves a tier matching nothing in config
@@ -821,8 +821,8 @@ func TestCalibrationByStratumSplitsTiers(t *testing.T) {
 
 	graded := []GradedSuggestion{
 		mk(runA, 1000, 41, 0.25, StatusFilled), // tier 30
-		mk(runA, 1000, 42, 0.25, StatusNoFill), // tier 30, same run
-		mk(runA, 1000, 43, 4.0, StatusFilled),  // tier 480, same run and semantics
+		mk(runA, 1000, 42, 0.25, StatusNoFill), // tier 30, same Recommendation
+		mk(runA, 1000, 43, 4.0, StatusFilled),  // tier 480, same Recommendation and semantics
 		mk(runA, 1000, 44, 1.5, StatusFilled),  // tier 180: configured nowhere
 		mk(runB, 2000, 45, 0.25, StatusFilled), // tier 30 under a DIFFERENT semantics
 	}
@@ -858,14 +858,14 @@ func TestCalibrationByStratumSplitsTiers(t *testing.T) {
 	}
 }
 
-// TestDecisionCalibrationSplitsTiers is the decision-side twin: two runs at
+// TestDecisionCalibrationSplitsTiers is the decision-side twin: two Recommendations at
 // the same semantics but different windows must produce separate accept
-// cohorts, keyed by the tier recorded in each run's own config_json.
+// cohorts, keyed by the tier recorded in each Recommendation's own config_json.
 func TestDecisionCalibrationSplitsTiers(t *testing.T) {
 	jPath := filepath.Join(t.TempDir(), "journal.db")
 	dbPath := filepath.Join(t.TempDir(), "market.db")
 	_, u := newOwnedJournal(t, jPath)
-	// The first run is a 20-minute tier, the second a 40-minute one.
+	// The first Recommendation is a 20-minute tier, the second a 40-minute one.
 	shortRun := recordRun(t, u, 1000, 7, map[string]any{"horizon_hours": 10.0 / 60, "sell_window_hours": 10.0 / 60}, nil)
 	longRun := recordRun(t, u, 2000, 7, map[string]any{"horizon_hours": 20.0 / 60, "sell_window_hours": 20.0 / 60}, nil)
 	for _, d := range []journal.Decision{
@@ -904,7 +904,7 @@ func TestDecisionCalibrationSplitsTiers(t *testing.T) {
 // CalibrationByStratum and DecisionCalibration for one Account never read
 // another Account's rows, even when both journaled the exact same item at
 // the exact same moment and reused the exact same client-supplied decision
-// id. run_id itself is a global AUTOINCREMENT and cannot collide across
+// id. The legacy run_id field is a global AUTOINCREMENT and cannot collide across
 // Accounts, so the identifiers worth colliding on purpose are the ones
 // that genuinely can: item id and decision id.
 func TestGradeAllIsolatesOverlappingAccounts(t *testing.T) {
