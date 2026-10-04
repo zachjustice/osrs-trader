@@ -271,12 +271,13 @@ type Server struct {
 }
 
 // upgradeLockWait is how long this server's lazy journal open waits for another
-// process to finish upgrading the journal. The open runs outside the lock that
-// journal-backed requests take (see rawJournal) and the other requests wait for
-// it for at most openWait, so this is half of that: long enough that the usual
-// outcome is finding the journal upgraded, and short enough that when it is not,
-// the open fails -- and is recorded -- while the requests waiting on it are still
-// waiting, so they see that failure rather than a bare timeout of their own.
+// process to finish upgrading the journal. Requests wait for an open for at most
+// openWait, so this is half of that: if another process holds the lock the whole
+// time, the open fails -- and is recorded as a transient failure -- while the
+// requests waiting on it are still waiting, so they see that failure (a 503) and
+// not a bare timeout of their own. It bounds only the lock wait: once the lock is
+// held, this process's own backup and upgrade run to completion, however long,
+// and the requests behind it give up after openWait and retry.
 const upgradeLockWait = openWait / 2
 
 // openServerJournal is how the server opens journal.db, except in tests.
