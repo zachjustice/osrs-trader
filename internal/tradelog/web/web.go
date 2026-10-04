@@ -275,6 +275,9 @@ type Server struct {
 	// shortlist cache above. It has its own synchronization;
 	// POST /api/recommendations reads it.
 	snapshots *snapshot.Store
+	// recommendationKeys serializes POST /api/recommendations requests
+	// sharing one Account's Idempotency-Key (recommendations_api.go).
+	recommendationKeys requestKeyLocks
 
 	mux *http.ServeMux
 }

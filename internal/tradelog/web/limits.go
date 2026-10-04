@@ -123,6 +123,16 @@ var (
 		Rate: rate.Every(time.Minute / 30), Burst: 30,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
+	// recommendationLimiterConfig is issue #159's POST /api/recommendations
+	// allowance: 60 new requests per minute with burst 10, keyed by the
+	// Principal's Account so every Browser and Plugin session of one Account
+	// shares it. Only a new logical request is charged; a retry answered from
+	// its stored response never reaches it. Its own registry, so creating
+	// Recommendations and every other budget cannot exhaust each other.
+	recommendationLimiterConfig = ratelimit.Config{
+		Rate: rate.Every(time.Minute / 60), Burst: 10,
+		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
+	}
 )
 
 // limiters is the independent registries a Server holds for its whole
@@ -131,8 +141,9 @@ var (
 // mutations (logout, targeted session revocation, profile and email-change
 // requests), one for the public action-token redemptions, one for the
 // public, credential-free authorization-request creation, two for the
-// Browser preview of one such request, and one for the public,
-// form-encoded PKCE code exchange.
+// Browser preview of one such request, one for the public,
+// form-encoded PKCE code exchange, two for Offer uploads, one for
+// preferences writes, and one for new Recommendation requests.
 //
 // The per-message send budgets an outgoing lifecycle mail must also pass
 // are deliberately NOT here: they belong to the delivery boundary that
@@ -150,6 +161,7 @@ type limiters struct {
 	uploadDevice   *ratelimit.Registry
 	uploadAccount  *ratelimit.Registry
 	prefsWrite     *ratelimit.Registry
+	recommend      *ratelimit.Registry
 	emailHashKey   []byte
 }
 
@@ -166,6 +178,7 @@ func newLimiters(emailHashKey []byte) *limiters {
 		uploadDevice:   ratelimit.NewRegistry(uploadDeviceLimiterConfig),
 		uploadAccount:  ratelimit.NewRegistry(uploadAccountLimiterConfig),
 		prefsWrite:     ratelimit.NewRegistry(preferencesWriteLimiterConfig),
+		recommend:      ratelimit.NewRegistry(recommendationLimiterConfig),
 		emailHashKey:   emailHashKey,
 	}
 }

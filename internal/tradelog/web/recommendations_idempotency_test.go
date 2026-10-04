@@ -1,0 +1,431 @@
+package web
+
+// recommendations_idempotency_test.go covers issue #159 on
+// POST /api/recommendations: the required Idempotency-Key, the request hash
+// a retry is matched by, replay of the stored bytes, the 409 for a reused
+// key, convergence of concurrent first attempts, and the per-Account
+// allowance -- including that a retry answered from the journal is never
+// limited.
+
+import (
+	"bytes"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/zachjustice/osrs-trader/internal/auth"
+	"github.com/zachjustice/osrs-trader/internal/snapshot"
+)
+
+func TestRecommendationsRequireExactlyOneIdempotencyKeyUUID(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	const body = `{"gold":1000000,"slots":4}`
+	key := uuid.NewString()
+	token := issuePluginBearer(t, f.s, f.a, "recommendations:read")
+	for name, headers := range map[string][]string{
+		"missing":      nil,
+		"empty":        {""},
+		"not a UUID":   {"retry-1"},
+		"unhyphenated": {strings.ReplaceAll(key, "-", "")},
+		"URN":          {"urn:uuid:" + key},
+		"braced":       {"{" + key + "}"},
+		"padded":       {" " + key},
+		"repeated":     {key, key},
+		"two in one":   {key + ", " + uuid.NewString()},
+	} {
+		c := f.a
+		hdr := map[string]string{"X-CSRF-Token": csrfFor(t, c), "Content-Type": "application/json"}
+		rr := func() *httptest.ResponseRecorder {
+			if len(headers) <= 1 {
+				if len(headers) == 1 {
+					hdr[idempotencyKeyHeader] = headers[0]
+				}
+				return c.do(http.MethodPost, "/api/recommendations", []byte(body), hdr)
+			}
+			// Repeated headers need a raw request; a Plugin bearer has no CSRF.
+			req := pluginRequest(http.MethodPost, "/api/recommendations", []byte(body), token)
+			req.Header.Set("Content-Type", "application/json")
+			for _, v := range headers {
+				req.Header.Add(idempotencyKeyHeader, v)
+			}
+			rr := httptest.NewRecorder()
+			f.s.SecureHandler().ServeHTTP(rr, req)
+			return rr
+		}()
+		if rr.Code != http.StatusUnprocessableEntity || !strings.Contains(rr.Body.String(), "Idempotency-Key") {
+			t.Errorf("%s key = %d, want 422 naming Idempotency-Key: %s", name, rr.Code, rr.Body.String())
+		}
+	}
+	if got := countRows(t, f.s.journalPath, "recommendations"); got != 0 {
+		t.Fatalf("invalid keys saved %d Recommendations", got)
+	}
+
+	// Case is not identity: the upper-case spelling is the same key.
+	first := postRecsKeyed(f.a, strings.ToUpper(key), body)
+	again := postRecsKeyed(f.a, key, body)
+	if first.Code != http.StatusOK || again.Body.String() != first.Body.String() {
+		t.Errorf("lower-case retry of an upper-case key = %d %s, want the stored %s", again.Code, again.Body.String(), first.Body.String())
+	}
+	if got := countRows(t, f.s.journalPath, "recommendations"); got != 1 {
+		t.Errorf("Recommendations = %d, want 1", got)
+	}
+}
+
+// TestRecommendationRetriesReplayTheStoredBytes repeats one request after a
+// scheduler tick, a Portfolio change, a partial tick and the snapshot going
+// stale, and while the Account's allowance is spent: every retry is the
+// first answer byte for byte, and nothing new is saved.
+func TestRecommendationRetriesReplayTheStoredBytes(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	const body = `{"gold":1000000000,"slots":8,"skip":[104]}`
+	key := uuid.NewString()
+	first := postRecsKeyed(f.a, key, body)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first attempt = %d: %s", first.Code, first.Body.String())
+	}
+	stored := first.Body.String()
+	read := issuePluginBearer(t, f.s, f.a, "recommendations:read")
+	replays := func(when string) {
+		t.Helper()
+		for name, rr := range map[string]*httptest.ResponseRecorder{
+			"Browser": postRecsKeyed(f.a, key, body),
+			"Plugin":  postRecsAsPluginKeyed(f.s, read, key, body),
+		} {
+			if rr.Code != http.StatusOK || rr.Body.String() != stored {
+				t.Errorf("%s retry %s = %d %s, want the stored bytes %s", name, when, rr.Code, rr.Body.String(), stored)
+			}
+			if rr.Header().Get("Cache-Control") != "no-store" || rr.Header().Get("Content-Type") != "application/json" {
+				t.Errorf("%s retry %s headers = %v", name, when, rr.Header())
+			}
+		}
+		if got := countRows(t, f.s.journalPath, "recommendations"); got != 1 {
+			t.Fatalf("retry %s: Recommendations = %d, want only the first", when, got)
+		}
+	}
+	replays("immediately")
+
+	f.tick(t)
+	replays("after another tick")
+
+	seedOffersFor(t, f.s, recOwnerA, offerRecord("held-1", true, 1000, 10, "BOUGHT", nil, recFree, "Free"))
+	replays("after a Portfolio change")
+
+	f.market.skip.Store(120)
+	f.tick(t)
+	if rr := postRecs(f.a, body); rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("new request after a partial tick = %d, want 503", rr.Code)
+	}
+	replays("after a partial tick")
+
+	f.market.skip.Store(0)
+	f.tick(t)
+	f.nowMs.Store(recScoreMs + int64(snapshot.MaxAgeIntervals*LiveShortlistIntervalSeconds*1000) + 1)
+	if rr := postRecs(f.a, body); rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("new request on a stale snapshot = %d, want 503", rr.Code)
+	}
+	replays("on a stale snapshot")
+
+	f.nowMs.Store(recScoreMs)
+	for i := 0; ; i++ {
+		rr := postRecs(f.a, `{"gold":1,"slots":1}`)
+		if rr.Code == http.StatusTooManyRequests {
+			break
+		}
+		if rr.Code != http.StatusOK || i > recommendationLimiterConfig.Burst {
+			t.Fatalf("new request %d = %d, want 200 until the allowance is spent", i, rr.Code)
+		}
+	}
+	before := countRows(t, f.s.journalPath, "recommendations")
+	for _, rr := range []*httptest.ResponseRecorder{postRecsKeyed(f.a, key, body), postRecsAsPluginKeyed(f.s, read, key, body)} {
+		if rr.Code != http.StatusOK || rr.Body.String() != stored {
+			t.Errorf("retry while limited = %d %s, want the stored bytes", rr.Code, rr.Body.String())
+		}
+	}
+	if got := countRows(t, f.s.journalPath, "recommendations"); got != before {
+		t.Errorf("retries while limited saved %d Recommendations", got-before)
+	}
+	if f.market.calls.Load() != 4 {
+		t.Errorf("market passes = %d, want only the four ticks", f.market.calls.Load())
+	}
+}
+
+// TestRecommendationRequestHashIsTheNormalizedRequest pins which spellings
+// are one request and which inputs make another.
+func TestRecommendationRequestHashIsTheNormalizedRequest(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	tiers := s.horizonTiers()
+	hash := func(body string, defaultTier int, version int64) string {
+		t.Helper()
+		req, detail, ok := s.decodeRecommendationRequest([]byte(body))
+		if !ok {
+			t.Fatalf("%s refused: %s", body, detail)
+		}
+		tier := defaultTier
+		if req.horizon != nil {
+			tier = *req.horizon
+		}
+		return recommendationRequestHash(req, tier, version)
+	}
+	def := tiers[0]
+	base := hash(`{"gold":500,"slots":3,"skip":[7,3],"holding":[9]}`, def, 4)
+	for _, same := range []string{
+		`{"slots":3,"gold":500,"holding":[9],"skip":[7,3]}`,
+		` { "gold" : 500 ,
+		    "slots":3, "skip":[3, 7], "holding":[9] } `,
+		fmt.Sprintf(`{"gold":500,"slots":3,"skip":[3,7],"holding":[9],"horizon_minutes":%d}`, def),
+	} {
+		if got := hash(same, def, 4); got != base {
+			t.Errorf("%s hashes differently from the base request", same)
+		}
+	}
+	if hash(`{"gold":500,"slots":3}`, def, 4) != hash(`{"gold":500,"slots":3,"skip":[],"holding":[]}`, def, 4) {
+		t.Error("omitted and empty exclusion arrays hash differently")
+	}
+	for name, got := range map[string]string{
+		"gold":                hash(`{"gold":501,"slots":3,"skip":[7,3],"holding":[9]}`, def, 4),
+		"slots":               hash(`{"gold":500,"slots":2,"skip":[7,3],"holding":[9]}`, def, 4),
+		"skip":                hash(`{"gold":500,"slots":3,"skip":[7],"holding":[9]}`, def, 4),
+		"holding":             hash(`{"gold":500,"slots":3,"skip":[7,3],"holding":[9,10]}`, def, 4),
+		"skip versus holding": hash(`{"gold":500,"slots":3,"skip":[9],"holding":[7,3]}`, def, 4),
+		"horizon":             hash(fmt.Sprintf(`{"gold":500,"slots":3,"skip":[7,3],"holding":[9],"horizon_minutes":%d}`, tiers[1]), def, 4),
+		"saved default":       hash(`{"gold":500,"slots":3,"skip":[7,3],"holding":[9]}`, tiers[1], 4),
+		"preferences version": hash(`{"gold":500,"slots":3,"skip":[7,3],"holding":[9]}`, def, 5),
+	} {
+		if got == base {
+			t.Errorf("a changed %s hashes like the base request", name)
+		}
+	}
+}
+
+// TestRecommendationKeyReuseIs409AndScopedByAccount drives the hash through
+// the route: equivalent spellings replay, any changed input is a 409 that
+// saves nothing, and another Account's use of the same key is its own.
+func TestRecommendationKeyReuseIs409AndScopedByAccount(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	key := uuid.NewString()
+	stored := postRecsKeyed(f.a, key, `{"gold":1000000,"slots":4,"skip":[104,105],"holding":[1]}`)
+	if stored.Code != http.StatusOK {
+		t.Fatalf("first = %d: %s", stored.Code, stored.Body.String())
+	}
+	// A's saved default is 30 minutes.
+	for _, same := range []string{
+		`{"holding":[1],"skip":[105,104],"slots":4,"gold":1000000}`,
+		`{"gold":1000000,"slots":4,"skip":[104,105],"holding":[1],"horizon_minutes":30}`,
+	} {
+		if rr := postRecsKeyed(f.a, key, same); rr.Code != http.StatusOK || rr.Body.String() != stored.Body.String() {
+			t.Errorf("equivalent %s = %d %s, want the stored bytes", same, rr.Code, rr.Body.String())
+		}
+	}
+	conflicts := func(when string, bodies ...string) {
+		t.Helper()
+		for _, changed := range bodies {
+			rr := postRecsKeyed(f.a, key, changed)
+			if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), `"code":"idempotency_key_reused"`) {
+				t.Errorf("%s %s = %d %s, want 409 idempotency_key_reused", when, changed, rr.Code, rr.Body.String())
+			}
+			if rr.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("409 headers = %v, want no-store", rr.Header())
+			}
+		}
+		if got := countRows(t, f.s.journalPath, "recommendations"); got != 1 {
+			t.Fatalf("%s: Recommendations = %d, want only the first", when, got)
+		}
+	}
+	conflicts("changed",
+		`{"gold":999999,"slots":4,"skip":[104,105],"holding":[1]}`,
+		`{"gold":1000000,"slots":3,"skip":[104,105],"holding":[1]}`,
+		`{"gold":1000000,"slots":4,"skip":[104],"holding":[1]}`,
+		`{"gold":1000000,"slots":4,"skip":[104,105]}`,
+		`{"gold":1000000,"slots":4,"skip":[104,105],"holding":[1],"horizon_minutes":120}`,
+	)
+	if rr := putPrefs(f.a, "/api/preferences", putRecPrefsBody(2)); rr.Code != http.StatusOK {
+		t.Fatalf("PUT /api/preferences = %d: %s", rr.Code, rr.Body.String())
+	}
+	// Version 3 also moves A's default to 120 minutes; spelling the old
+	// tier out still differs by version alone.
+	conflicts("after a preferences change",
+		`{"gold":1000000,"slots":4,"skip":[104,105],"holding":[1],"horizon_minutes":30}`)
+
+	b := postRecsKeyed(f.b, key, `{"gold":1000000,"slots":4,"skip":[104,105],"holding":[1]}`)
+	if b.Code != http.StatusOK {
+		t.Fatalf("B's use of A's key = %d: %s", b.Code, b.Body.String())
+	}
+	got := decodeRecs(t, b)
+	if got.UserID != recOwnerB || b.Body.String() == stored.Body.String() {
+		t.Errorf("B's answer = %s, want its own", b.Body.String())
+	}
+	if again := postRecsKeyed(f.b, key, `{"gold":1000000,"slots":4,"holding":[1],"skip":[105,104]}`); again.Body.String() != b.Body.String() {
+		t.Errorf("B's retry = %s, want B's stored %s", again.Body.String(), b.Body.String())
+	}
+}
+
+// TestConcurrentFirstAttemptsWithOneKeyConverge releases synchronized first
+// attempts under one Account and key from Browser and Plugin sessions
+// together with one conflicting payload: exactly one Recommendation and its
+// exact Suggestions commit, every caller with the committed request gets
+// its bytes, the other request gets 409, and only one allowance token is
+// spent.
+func TestConcurrentFirstAttemptsWithOneKeyConverge(t *testing.T) {
+	f := newRecFixture(t)
+	f.tick(t)
+	read := issuePluginBearer(t, f.s, f.a, "recommendations:read")
+	const body = `{"gold":1000000000,"slots":8}`
+	const conflicting = `{"gold":5,"slots":8}`
+	key := uuid.NewString()
+
+	const callers = 9
+	responses := make([]*httptest.ResponseRecorder, callers+1)
+	var start, done sync.WaitGroup
+	start.Add(1)
+	for i := range responses {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			b := body
+			if i == callers {
+				b = conflicting
+			}
+			start.Wait()
+			if i%2 == 0 {
+				responses[i] = postRecsAsPluginKeyed(f.s, read, key, b)
+			} else {
+				responses[i] = postRecsKeyed(f.a, key, b)
+			}
+		}()
+	}
+	start.Done()
+	done.Wait()
+
+	db := openJournalFile(t, f.s.journalPath)
+	var id int64
+	var response, hash string
+	if err := db.QueryRow(`SELECT recommendation_id, response_json, request_hash FROM recommendations
+		WHERE user_id = ? AND request_key = ?`, string(recOwnerA), key).Scan(&id, &response, &hash); err != nil {
+		t.Fatalf("read committed Recommendation: %v", err)
+	}
+	if got := countRows(t, f.s.journalPath, "recommendations"); got != 1 {
+		t.Fatalf("Recommendations = %d, want exactly one commit", got)
+	}
+	committed := decodeRecs(t, &httptest.ResponseRecorder{Code: http.StatusOK, Body: bytes.NewBufferString(response)})
+	var suggestions int
+	if err := db.QueryRow(`SELECT count(*) FROM suggestions WHERE user_id = ? AND recommendation_id = ?`,
+		string(recOwnerA), id).Scan(&suggestions); err != nil {
+		t.Fatal(err)
+	}
+	if suggestions != len(committed.Items) {
+		t.Errorf("Suggestions = %d, want exactly the %d returned", suggestions, len(committed.Items))
+	}
+	conflictWon := committed.RemainingGold == 5
+	for i, rr := range responses {
+		lostConflict := (i == callers) != conflictWon
+		switch {
+		case lostConflict && rr.Code != http.StatusConflict:
+			t.Errorf("caller %d = %d %s, want 409", i, rr.Code, rr.Body.String())
+		case !lostConflict && (rr.Code != http.StatusOK || rr.Body.String() != response):
+			t.Errorf("caller %d = %d %s, want the committed %s", i, rr.Code, rr.Body.String(), response)
+		}
+	}
+	if n := f.s.recommendationKeys.len(); n != 0 {
+		t.Errorf("%d key locks remain after every request finished", n)
+	}
+
+	// The whole burst cost one token: nine more new requests are admitted.
+	for i := 0; i < recommendationLimiterConfig.Burst-1; i++ {
+		if rr := postRecs(f.a, `{"gold":1,"slots":1}`); rr.Code != http.StatusOK {
+			t.Fatalf("new request %d after the concurrent burst = %d, want 200: %s", i, rr.Code, rr.Body.String())
+		}
+	}
+}
+
+// TestRecommendationAllowanceIsPerAccountAcrossSessions spends A's burst of
+// ten across two Browser sessions and a Plugin, then shows the 429, that it
+// saves nothing, that B is unaffected, and that unusable-snapshot and
+// invalid requests are not charged.
+func TestRecommendationAllowanceIsPerAccountAcrossSessions(t *testing.T) {
+	f := newRecFixture(t)
+	for i := 0; i < 2*recommendationLimiterConfig.Burst; i++ {
+		if rr := postRecs(f.a, `{"gold":1,"slots":1}`); rr.Code != http.StatusServiceUnavailable {
+			t.Fatalf("before the first tick = %d, want 503", rr.Code)
+		}
+		if rr := postRecs(f.a, `{"gold":-1,"slots":1}`); rr.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("invalid body = %d, want 422", rr.Code)
+		}
+	}
+	f.tick(t)
+	second := loginAs(t, f.s, recEmailA)
+	read := issuePluginBearer(t, f.s, f.a, "recommendations:read")
+	for i := 0; i < recommendationLimiterConfig.Burst; i++ {
+		var rr *httptest.ResponseRecorder
+		switch i % 3 {
+		case 0:
+			rr = postRecs(f.a, `{"gold":1,"slots":1}`)
+		case 1:
+			rr = postRecs(second, `{"gold":1,"slots":1}`)
+		default:
+			rr = postRecsAsPlugin(f.s, read, `{"gold":1,"slots":1}`)
+		}
+		if rr.Code != http.StatusOK {
+			t.Fatalf("new request %d = %d, want 200 within the burst: %s", i+1, rr.Code, rr.Body.String())
+		}
+	}
+	before := countRows(t, f.s.journalPath, "recommendations")
+	for name, rr := range map[string]*httptest.ResponseRecorder{
+		"Browser": postRecs(second, `{"gold":1,"slots":1}`),
+		"Plugin":  postRecsAsPlugin(f.s, read, `{"gold":1,"slots":1}`),
+	} {
+		if rr.Code != http.StatusTooManyRequests || !strings.Contains(rr.Body.String(), `"code":"rate_limited"`) {
+			t.Errorf("%s past the burst = %d %s, want 429 rate_limited", name, rr.Code, rr.Body.String())
+		}
+		if rr.Header().Get("Retry-After") != "1" || rr.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s 429 headers = %v, want Retry-After 1 (one token per second) and no-store", name, rr.Header())
+		}
+	}
+	if got := countRows(t, f.s.journalPath, "recommendations"); got != before {
+		t.Errorf("limited requests saved %d Recommendations", got-before)
+	}
+	if rr := postRecs(f.b, `{"gold":1,"slots":1}`); rr.Code != http.StatusOK {
+		t.Errorf("B while A is limited = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestRecommendationAllowanceRefillsAndForgetsIdleAccounts(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	now := time.Unix(1_700_000_000, 0)
+	take := func(user string, at time.Time) bool {
+		return s.takeRecommendationBudget(httptest.NewRecorder(), auth.UserID(user), at)
+	}
+	for i := 0; i < recommendationLimiterConfig.Burst; i++ {
+		if !take("u1", now) {
+			t.Fatalf("request %d refused within the burst", i+1)
+		}
+	}
+	if take("u1", now) {
+		t.Fatal("request past the burst admitted")
+	}
+	if !take("u2", now) {
+		t.Fatal("another Account refused by u1's spent allowance")
+	}
+	if take("u1", now.Add(999*time.Millisecond)) {
+		t.Fatal("allowance refilled before a second; 60/min refills one token per second")
+	}
+	if !take("u1", now.Add(time.Second)) {
+		t.Fatal("allowance did not refill one token after a second")
+	}
+	if got := s.limits.recommend.Len(); got != 2 {
+		t.Fatalf("entries = %d, want 2", got)
+	}
+	// Past the idle TTL, a different key's Take evicts both inactive entries.
+	take("u3", now.Add(recommendationLimiterConfig.IdleTTL+time.Minute))
+	if got := s.limits.recommend.Len(); got != 1 {
+		t.Errorf("entries after idle expiry = %d, want 1", got)
+	}
+}

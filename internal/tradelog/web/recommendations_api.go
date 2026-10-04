@@ -19,18 +19,34 @@ package web
 // (journal.UserJournal.RecordServedRecommendation), and what is sent is the
 // stored bytes themselves. Any failure is a generic 500 that leaves no row.
 //
+// Issue #159 makes the route safe to retry and fair to share. Every request
+// carries an Idempotency-Key UUID, scoped by Account, and is identified by a
+// hash of its normalized inputs plus the Personal preferences version
+// applied (recommendationRequestHash). A key already committed with the
+// same hash is answered from the stored bytes -- no snapshot, no limiter, no
+// allocation -- and with another hash is a 409. Only a new logical request
+// spends the Account's allowance (60/min, burst 10, shared by every Browser
+// and Plugin session). Requests sharing one key are serialized in process
+// (requestKeyLocks) so a concurrent duplicate waits for, and then replays,
+// the first instead of spending allowance; the journal's own in-transaction
+// key check is what makes that convergence hold across processes too.
+//
 // Portfolio-derived fields -- open Offers, holdings, recent buys, Slot
 // occupancy and the Account's own last prices -- carry their neutral values
 // here; issue #160 fills them in.
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
+	"sync"
+	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 	"github.com/zachjustice/osrs-trader/internal/config"
@@ -55,10 +71,17 @@ const (
 const recommendationsBodyMalformedDetail = "Body must be exactly one JSON object with gold and slots, " +
 	"optionally skip, holding and horizon_minutes, and no other fields."
 
+// idempotencyKeyHeader names the one request header that identifies a
+// logical request (issue #159).
+const idempotencyKeyHeader = "Idempotency-Key"
+
 // recommendationRequest is a validated request body.
 type recommendationRequest struct {
 	gold  int64
 	slots int
+	// skip and holding are the request's id sets, ascending; an omitted
+	// array is empty.
+	skip, holding []int64
 	// exclude is skip and holding merged.
 	exclude map[int64]struct{}
 	// horizon is the requested tier, or nil for the saved default.
@@ -102,20 +125,23 @@ type recommendationItem struct {
 }
 
 // @Summary      Create personal Recommendations
-// @Description  Verified Browser with X-CSRF-Token, or a Plugin bearer token whose scope includes recommendations:read (no CSRF; a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential: the body names no owner. No query parameters. Content-Type must be application/json. The body is exactly: gold (required; a nonnegative JSON safe integer, current spendable gold already net of commitments), slots (required; integer 0 through 8, the currently free Slots), skip and holding (optional; arrays of at most 1000 distinct positive integer item ids each, never suggested), horizon_minutes (optional; one of the configured trade-horizon tiers, default the Account's saved default Horizon). An unknown, repeated, missing, null, wrongly typed, fractional, unsafe or unconfigured value, or trailing JSON, is a 422 and saves nothing. The Account's Personal preferences are read once (preferences_version names the version applied) and applied to the shared Market Snapshot for the tier: members, blacklist, min_net_margin, and min_profit re-checked after each cap. The joint allocation walks the gp/slot-hr ranking, so the sum of buy times qty never exceeds gold and the item count never exceeds slots; zero gold or zero slots gives an empty items array, and an excluded item never comes back even when nothing is left. A missing, stale, partial or failed snapshot is a 503 and saves nothing; score_generated_at_ms is the snapshot's own score time, requested_at_ms the server's request time. The Recommendation, exactly the returned Suggestions and this response are saved in one transaction before the 200 is sent; any failure is a 500 that saves nothing. remaining_gold and remaining_slots echo the validated gold and slots, before allocation. open_offers, last_buy_price and last_sell_price are neutral (0 and null), and remaining_buy_limit is the full buy limit, until the Account's Portfolio is applied. No market fetch or model fit happens. Every response is Cache-Control: no-store.
+// @Description  Verified Browser with X-CSRF-Token, or a Plugin bearer token whose scope includes recommendations:read (no CSRF; a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential: the body names no owner. No query parameters. Content-Type must be application/json. The body is exactly: gold (required; a nonnegative JSON safe integer, current spendable gold already net of commitments), slots (required; integer 0 through 8, the currently free Slots), skip and holding (optional; arrays of at most 1000 distinct positive integer item ids each, never suggested), horizon_minutes (optional; one of the configured trade-horizon tiers, default the Account's saved default Horizon). An unknown, repeated, missing, null, wrongly typed, fractional, unsafe or unconfigured value, or trailing JSON, is a 422 and saves nothing. The Account's Personal preferences are read once (preferences_version names the version applied) and applied to the shared Market Snapshot for the tier: members, blacklist, min_net_margin, and min_profit re-checked after each cap. The joint allocation walks the gp/slot-hr ranking, so the sum of buy times qty never exceeds gold and the item count never exceeds slots; zero gold or zero slots gives an empty items array, and an excluded item never comes back even when nothing is left. A missing, stale, partial or failed snapshot is a 503 and saves nothing; score_generated_at_ms is the snapshot's own score time, requested_at_ms the server's request time. The Recommendation, exactly the returned Suggestions and this response are saved in one transaction before the 200 is sent; any failure is a 500 that saves nothing. remaining_gold and remaining_slots echo the validated gold and slots, before allocation. open_offers, last_buy_price and last_sell_price are neutral (0 and null), and remaining_buy_limit is the full buy limit, until the Account's Portfolio is applied. No market fetch or model fit happens. Every request carries one Idempotency-Key UUID, scoped by Account. The request is identified by a hash of its normalized inputs -- gold, slots, skip and holding as sets, the resolved horizon_minutes -- and the Personal preferences version applied, so member order, whitespace, id order, an omitted versus empty array, and an omitted versus explicit default Horizon do not change it. A key already answered with the same hash returns the stored 200 body byte for byte (the original recommendation_id, times and items), even after Portfolio changes, scheduler ticks, time passing or a restart, without reading the snapshot or allocating; the same key with any other gold, slots, exclusions, Horizon or preferences version is a 409. Concurrent first attempts with one key commit exactly one Recommendation and all receive it. New requests are limited per Account to 60 per minute with burst 10, shared by its Browser and Plugin sessions; a limited request is a 429 with Retry-After that saves nothing. Every response is Cache-Control: no-store.
 // @Tags         recommendations
 // @Accept       json
 // @Produce      json
 // @Security     BrowserSession
 // @Security     PluginBearer
-// @Param        X-CSRF-Token  header    string                    false  "Browser only: token issued by GET /api/auth/csrf. A Plugin bearer sends none."
-// @Param        body          body      RecommendationRequestDoc  true   "live inputs"
+// @Param        Idempotency-Key  header  string                    true   "exactly one UUID (8-4-4-4-12 hex, any case) naming this logical request within the Account; missing, repeated or malformed is 422"
+// @Param        X-CSRF-Token     header  string                    false  "Browser only: token issued by GET /api/auth/csrf. A Plugin bearer sends none."
+// @Param        body             body    RecommendationRequestDoc  true   "live inputs"
 // @Success      200  {object}  recommendationResponse
 // @Failure      400  {object}  errorBody
 // @Failure      401  {object}  errorBody
 // @Failure      403  {object}  errorBody
+// @Failure      409  {object}  errorBody  "the Idempotency-Key already answered a different request for this Account (code idempotency_key_reused); nothing is saved"
 // @Failure      413  {object}  errorBody
 // @Failure      422  {object}  errorBody
+// @Failure      429  {object}  errorBody  "more than 60 new requests per minute (burst 10) for this Account across all of its sessions; Retry-After gives the whole seconds to wait, nothing is saved, and a retry of an already answered key is never limited"
 // @Failure      500  {object}  errorBody
 // @Failure      503  {object}  errorBody  "no usable Market Snapshot for the tier (not ready, missing tier, scheduler error, partial tick, or stale)"
 // @Router       /api/recommendations [post]
@@ -134,6 +160,11 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "Content-Type must be application/json.")
 		return
 	}
+	key, ok := idempotencyKey(r)
+	if !ok {
+		writeError(w, http.StatusUnprocessableEntity, "Idempotency-Key must be exactly one UUID.")
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRecommendationsBodyBytes))
 	if err != nil {
 		status, detail := decodeErrorResponse(err, recommendationsBodyMalformedDetail)
@@ -145,6 +176,11 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, detail)
 		return
 	}
+
+	// One key at a time per Account in this process: a concurrent duplicate
+	// waits here and then replays the first attempt's commit below.
+	unlock := s.recommendationKeys.lock(string(j.UserID()) + "/" + key)
+	defer unlock()
 
 	stored, err := j.Preferences().Get(r.Context())
 	if err != nil {
@@ -160,17 +196,31 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not create recommendations")
 		return
 	}
+	tier := stored.DefaultHorizonMinutes
+	if req.horizon != nil {
+		tier = *req.horizon
+	}
+	hash := recommendationRequestHash(req, tier, stored.Version)
+
+	// A retry is answered from the journal before anything else: no
+	// snapshot, no allowance, no allocation.
+	prior, err := j.ServedRecommendationForKey(r.Context(), key)
+	if err != nil {
+		s.logRecommendationFailure("read recommendation request key", err)
+		writeError(w, http.StatusInternalServerError, "could not create recommendations")
+		return
+	}
+	if prior != nil {
+		s.answerServedRecommendation(w, *prior, hash)
+		return
+	}
+
 	profile, err := evaluate.PersonalProfile(stored.Preferences)
 	if err != nil {
 		s.logger.Printf("flip web: integrity error: stored preferences do not form a profile")
 		writeError(w, http.StatusInternalServerError, "could not create recommendations")
 		return
 	}
-	tier := stored.DefaultHorizonMinutes
-	if req.horizon != nil {
-		tier = *req.horizon
-	}
-
 	snap, err := s.snapshots.Lookup(tier)
 	if err != nil {
 		var unavailable *snapshot.UnavailableError
@@ -190,6 +240,9 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not create recommendations")
 		return
 	}
+	if !s.takeRecommendationBudget(w, j.UserID(), time.Now()) {
+		return
+	}
 
 	picks := snap.Recommend(snapshot.Live{Profile: profile, Exclude: req.exclude, Gold: req.gold, Slots: req.slots})
 	response := recommendationResponse{
@@ -203,28 +256,166 @@ func (s *Server) handleRecommendations(w http.ResponseWriter, r *http.Request) {
 		RemainingSlots:     req.slots,
 	}
 	scoreMs, version := snap.GeneratedAtMs(), stored.Version
-	_, sent, err := j.RecordServedRecommendation(r.Context(), journal.RecommendationRecord{
+	served, err := j.RecordServedRecommendation(r.Context(), journal.RecommendationRecord{
 		CreatedAtMs:        requestedAtMs,
 		ScoreGeneratedAtMs: &scoreMs,
 		Source:             journal.SourceRecommendation,
 		GitSHA:             s.gitSHA,
 		Semantics:          s.semantics,
 		Config:             appliedConfig(tierCfg, stored.Preferences, req),
+		RequestKey:         &key,
+		RequestHash:        &hash,
 		PreferencesVersion: &version,
 	}, suggestionRows(picks), func(recommendationID int64) ([]byte, error) {
 		response.RecommendationID = recommendationID
 		return json.Marshal(response)
 	})
+	if errors.Is(err, journal.ErrRequestKeyConflict) {
+		writeIdempotencyConflict(w)
+		return
+	}
 	if err != nil {
-		if !errors.Is(err, context.Canceled) {
-			s.logger.Printf("flip web: save recommendation: %v", err)
-		}
+		s.logRecommendationFailure("save recommendation", err)
 		writeError(w, http.StatusInternalServerError, "could not create recommendations")
 		return
 	}
+	writeStoredRecommendation(w, served.Response)
+}
+
+// idempotencyKey returns the request's one Idempotency-Key in canonical
+// lowercase form, or false when it is missing, repeated or not a UUID.
+func idempotencyKey(r *http.Request) (string, bool) {
+	values := r.Header.Values(idempotencyKeyHeader)
+	if len(values) != 1 {
+		return "", false
+	}
+	return canonicalUUID(values[0])
+}
+
+// recommendationRequestHash is the stable identity of one logical request:
+// a SHA-256 over a canonical encoding of the validated inputs and the
+// Personal preferences version they were applied with. The decoded values,
+// not the bytes, are hashed, so member order, whitespace and number
+// spelling cannot change it; skip and holding are hashed as ascending sets,
+// an omitted array as an empty one, and the Horizon as the tier actually
+// resolved, so an omitted horizon_minutes and the saved default spelled out
+// are one request under one preferences version. Any change to gold, Slots,
+// either exclusion set, the Horizon or the version is a different request.
+// The format tag lets a later encoding change never collide with this one.
+func recommendationRequestHash(req recommendationRequest, tier int, preferencesVersion int64) string {
+	canonical, err := json.Marshal(struct {
+		Format             string  `json:"format"`
+		Gold               int64   `json:"gold"`
+		Slots              int     `json:"slots"`
+		Skip               []int64 `json:"skip"`
+		Holding            []int64 `json:"holding"`
+		HorizonMinutes     int     `json:"horizon_minutes"`
+		PreferencesVersion int64   `json:"preferences_version"`
+	}{
+		Format: "recommendation-request/v1",
+		Gold:   req.gold, Slots: req.slots,
+		Skip: sortedIDs(req.skip), Holding: sortedIDs(req.holding),
+		HorizonMinutes: tier, PreferencesVersion: preferencesVersion,
+	})
+	if err != nil {
+		// Unreachable: every member is a plain integer or integer slice.
+		panic(fmt.Sprintf("flip web: encode recommendation request: %v", err))
+	}
+	sum := sha256.Sum256(canonical)
+	return hex.EncodeToString(sum[:])
+}
+
+func sortedIDs(ids []int64) []int64 {
+	out := append([]int64{}, ids...)
+	slices.Sort(out)
+	return out
+}
+
+// answerServedRecommendation answers a key this Account already committed:
+// the stored bytes when the hash matches, otherwise the 409.
+func (s *Server) answerServedRecommendation(w http.ResponseWriter, prior journal.ServedRecommendation, hash string) {
+	if prior.RequestHash != hash {
+		writeIdempotencyConflict(w)
+		return
+	}
+	writeStoredRecommendation(w, prior.Response)
+}
+
+func writeIdempotencyConflict(w http.ResponseWriter) {
+	writeErrorCode(w, http.StatusConflict, "idempotency_key_reused",
+		"This Idempotency-Key already answered a different request; use a new key for new inputs.")
+}
+
+// writeStoredRecommendation sends committed response bytes unchanged.
+func writeStoredRecommendation(w http.ResponseWriter, response []byte) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(sent)
+	_, _ = w.Write(response)
+}
+
+func (s *Server) logRecommendationFailure(what string, err error) {
+	if !errors.Is(err, context.Canceled) {
+		s.logger.Printf("flip web: %s: %v", what, err)
+	}
+}
+
+// takeRecommendationBudget charges one new logical request against the
+// Account's allowance (issue #159), answering 429 with Retry-After when it
+// is spent. It runs only after a retry has had its chance to be answered
+// from the journal, so a replay is never limited, and before anything is
+// allocated or written, so a limited request saves nothing.
+func (s *Server) takeRecommendationBudget(w http.ResponseWriter, userID auth.UserID, now time.Time) bool {
+	if res := s.limits.recommend.Take(string(userID), now); !res.Allowed {
+		writeRetryAfter(w, res.RetryAfter)
+		return false
+	}
+	return true
+}
+
+// requestKeyLocks serializes requests that share one Account's
+// Idempotency-Key within this process. An entry lives only while a request
+// holds or waits for it, so the map is bounded by in-flight requests.
+type requestKeyLocks struct {
+	mu   sync.Mutex
+	held map[string]*requestKeyLock
+}
+
+type requestKeyLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lock blocks until no other request holds key, and returns its release.
+func (l *requestKeyLocks) lock(key string) (unlock func()) {
+	l.mu.Lock()
+	if l.held == nil {
+		l.held = map[string]*requestKeyLock{}
+	}
+	entry := l.held[key]
+	if entry == nil {
+		entry = &requestKeyLock{}
+		l.held[key] = entry
+	}
+	entry.refs++
+	l.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		l.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(l.held, key)
+		}
+		l.mu.Unlock()
+	}
+}
+
+// len is the number of keys currently held or awaited.
+func (l *requestKeyLocks) len() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.held)
 }
 
 // decodeRecommendationRequest validates body completely before anything
@@ -265,6 +456,11 @@ func (s *Server) decodeRecommendationRequest(body []byte) (recommendationRequest
 		}
 		for _, id := range ids {
 			req.exclude[id] = struct{}{}
+		}
+		if field.name == "skip" {
+			req.skip = ids
+		} else {
+			req.holding = ids
 		}
 	}
 

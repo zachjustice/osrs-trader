@@ -16,6 +16,7 @@ package e2e
 
 import (
 	"bytes"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -161,28 +162,78 @@ func startRecommendationsWeb(t *testing.T, w *harness.Workdir, apiBase string) *
 	})
 }
 
-// postRecommendationsAs sends a Browser POST with a fresh CSRF token (csrf
-// "" fetches one, "-" sends none).
-func postRecommendationsAs(t *testing.T, client *http.Client, baseURL, path, body, csrf string) (int, string) {
+// recommendationsCall is one POST /api/recommendations: a Browser call when
+// bearer is "", otherwise a cookie-free Plugin call. csrf "" fetches a fresh
+// token, "-" sends none; key "" sends no Idempotency-Key.
+type recommendationsCall struct {
+	client             *http.Client
+	baseURL, path      string
+	body, csrf, bearer string
+	key                string
+}
+
+func (c recommendationsCall) send(t *testing.T) (int, string, http.Header) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, baseURL+path, strings.NewReader(body))
+	path := c.path
+	if path == "" {
+		path = "/api/recommendations"
+	}
+	req, err := http.NewRequest(http.MethodPost, c.baseURL+path, strings.NewReader(c.body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Referer", baseURL+"/")
-	switch csrf {
-	case "-":
-	case "":
-		req.Header.Set("X-CSRF-Token", e2eCSRFToken(t, client, baseURL))
-	default:
-		req.Header.Set("X-CSRF-Token", csrf)
+	if c.key != "" {
+		req.Header.Set("Idempotency-Key", c.key)
+	}
+	client := c.client
+	if c.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+c.bearer)
+		client = independentWebClient(t)
+	} else {
+		req.Header.Set("Referer", c.baseURL+"/")
+		switch c.csrf {
+		case "-":
+		case "":
+			req.Header.Set("X-CSRF-Token", e2eCSRFToken(t, c.client, c.baseURL))
+		default:
+			req.Header.Set("X-CSRF-Token", c.csrf)
+		}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("POST %s: %v", path, err)
 	}
-	return resp.StatusCode, readAndClose(t, resp)
+	raw := readAndClose(t, resp)
+	return resp.StatusCode, raw, resp.Header
+}
+
+// sendHonoringRetryAfter sends c, and while the Account's allowance is
+// spent waits out Retry-After and resends it under the same key -- a 429
+// saved nothing, so the key is still unused. It is what a well-behaved
+// client does, and lets tests that make many requests stay within the
+// route's 60/min, burst 10.
+func (c recommendationsCall) sendHonoringRetryAfter(t *testing.T) (int, string) {
+	t.Helper()
+	for attempt := 0; ; attempt++ {
+		status, raw, header := c.send(t)
+		if status != http.StatusTooManyRequests {
+			return status, raw
+		}
+		seconds, err := strconv.Atoi(header.Get("Retry-After"))
+		if err != nil || seconds < 1 || attempt > 30 {
+			t.Fatalf("429 with Retry-After %q after %d attempts: %s", header.Get("Retry-After"), attempt, raw)
+		}
+		time.Sleep(time.Duration(seconds) * time.Second)
+	}
+}
+
+// postRecommendationsAs sends a Browser POST under a fresh Idempotency-Key
+// with a fresh CSRF token (csrf "" fetches one, "-" sends none).
+func postRecommendationsAs(t *testing.T, client *http.Client, baseURL, path, body, csrf string) (int, string) {
+	t.Helper()
+	status, raw, _ := recommendationsCall{client: client, baseURL: baseURL, path: path, body: body, csrf: csrf, key: newIdempotencyKey(t)}.send(t)
+	return status, raw
 }
 
 func postRecommendations(t *testing.T, client *http.Client, baseURL, body string) (int, string) {
@@ -190,21 +241,24 @@ func postRecommendations(t *testing.T, client *http.Client, baseURL, body string
 	return postRecommendationsAs(t, client, baseURL, "/api/recommendations", body, "")
 }
 
-// postRecommendationsAsPlugin sends a cookie-free bearer POST, exactly the
-// Plugin's own request shape: no CSRF token.
+// postRecommendationsAsPlugin sends a cookie-free bearer POST under a fresh
+// Idempotency-Key, exactly the Plugin's own request shape: no CSRF token.
 func postRecommendationsAsPlugin(t *testing.T, baseURL, token, body string) (int, string) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, baseURL+"/api/recommendations", strings.NewReader(body))
-	if err != nil {
+	status, raw, _ := recommendationsCall{baseURL: baseURL, body: body, bearer: token, key: newIdempotencyKey(t)}.send(t)
+	return status, raw
+}
+
+// newIdempotencyKey is a fresh random UUID: a new logical request.
+func newIdempotencyKey(t *testing.T) string {
+	t.Helper()
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := independentWebClient(t).Do(req)
-	if err != nil {
-		t.Fatalf("POST /api/recommendations (bearer): %v", err)
-	}
-	return resp.StatusCode, readAndClose(t, resp)
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 func decodeRecommendation(t *testing.T, status int, raw string) e2eRecommendation {
@@ -221,9 +275,11 @@ func decodeRecommendation(t *testing.T, status int, raw string) e2eRecommendatio
 	return got
 }
 
+// mustRecommend makes one new request as a Browser, waiting out the
+// Account's allowance when it is spent.
 func mustRecommend(t *testing.T, client *http.Client, baseURL, body string) e2eRecommendation {
 	t.Helper()
-	status, raw := postRecommendations(t, client, baseURL, body)
+	status, raw := recommendationsCall{client: client, baseURL: baseURL, body: body, key: newIdempotencyKey(t)}.sendHonoringRetryAfter(t)
 	return decodeRecommendation(t, status, raw)
 }
 
@@ -233,7 +289,9 @@ func waitForSnapshot(t *testing.T, client *http.Client, baseURL, body string) e2
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
 	for {
-		status, raw := postRecommendations(t, client, baseURL, body)
+		// An unusable snapshot is not charged against the allowance, so
+		// polling for one spends nothing.
+		status, raw := recommendationsCall{client: client, baseURL: baseURL, body: body, key: newIdempotencyKey(t)}.sendHonoringRetryAfter(t)
 		if status != http.StatusServiceUnavailable {
 			return decodeRecommendation(t, status, raw)
 		}
@@ -343,13 +401,14 @@ func TestWebRecommendationsTwoAccountsSeeOnlyTheirOwnInputsAfterOneSharedTick(t 
 		t.Errorf("A after B = %+v, want %+v", again.withoutIdentity(), gotA.withoutIdentity())
 	}
 
-	// Concurrency: A's Browser and B's Plugin interleaved.
+	// Concurrency: A's Browser and B's Plugin interleaved, six new requests
+	// each, within both Accounts' burst of ten.
 	token := issuePluginBearerFrom(t, proc, a, pluginBearerRequest{email: recEmailA, scope: "recommendations:read"})
 	bToken := issuePluginBearer(t, proc, recEmailB, "recommendations:read")
 	var wg sync.WaitGroup
-	got := make([]e2eRecommendation, 16)
-	statuses := make([]int, 16)
-	raws := make([]string, 16)
+	got := make([]e2eRecommendation, 12)
+	statuses := make([]int, 12)
+	raws := make([]string, 12)
 	for i := range got {
 		wg.Add(1)
 		go func(i int) {
@@ -541,6 +600,7 @@ func TestWebRecommendationsContract(t *testing.T) {
 	// A header naming another Account selects nothing.
 	req, _ = http.NewRequest(http.MethodPost, proc.BaseURL+"/api/recommendations", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", newIdempotencyKey(t))
 	req.Header.Set("Referer", proc.BaseURL+"/")
 	req.Header.Set("X-CSRF-Token", e2eCSRFToken(t, a, proc.BaseURL))
 	req.Header.Set("X-User-Id", recUserB)
