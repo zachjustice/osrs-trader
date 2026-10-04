@@ -55,10 +55,8 @@ func (b *openBackoff) record(err error, now time.Time) {
 		// retrying costs nothing and the wait is as long as that process takes.
 		// Remember it for the base cooldown only, outside the streak.
 		b.lastAt = now // activity: the streak decay runs from the latest failure of any kind
-		// A cooldown already running for a costlier failure is never shortened.
-		if until := now.Add(openBaseCooldown); !until.Before(b.until) || b.err == nil {
-			b.err, b.until = err, until
-		}
+		// (No cooldown can be running: rawJournal starts no open during one.)
+		b.err, b.until = err, now.Add(openBaseCooldown)
 		return
 	}
 	b.failures++
