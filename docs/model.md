@@ -88,8 +88,9 @@ sizing, or allocation reads falls into one of four classes:
 | `blacklist_ids` | prefilter `blacklist` check | Personal preference |
 | `min_net_margin` | prefilter per-hour gate inside the persistence count (`min_net_margin` check) | Personal preference |
 | `min_profit_per_slot` | `Evaluate`'s `min_profit` check, and the same check rerun by `CapQuoteToBudget` after a cap | Personal preference |
-| `available_gold`, `n_slots`, open offers, recent buys (4-hour buy-limit window) | `Allocate`, `AllocateLive`, `CapQuoteToBudget` | live Portfolio input |
-| `holdings` | sell advice (`AdviseHolding`) | live Portfolio input |
+| `available_gold`, net-free `n_slots`, occupied Slots, current open Offers, recent buys (4-hour buy-limit window) | `Snapshot.Recommend`, `AllocateLive`, `CapQuoteToBudget` | live Portfolio input |
+| acquired holdings and request `holding` ids | new-buy exclusion in `Snapshot.Recommend` | live Portfolio input |
+| configured `holdings` | sell advice (`AdviseHolding`) | live Portfolio input |
 
 `user_agent`, `db_path`, `journal_path`, and the cache and concurrency
 settings are infrastructure. The model never reads them.

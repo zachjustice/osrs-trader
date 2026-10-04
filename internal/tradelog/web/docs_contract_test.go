@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -683,6 +684,86 @@ func TestOfferDocMirrorsTheServedOfferShape(t *testing.T) {
 		field := offerType.Field(i)
 		if strings.Contains(field.Tag.Get("json"), ",omitempty") {
 			t.Errorf("offerJSON.%s is omitempty; every Offer field must be present, null included", field.Name)
+		}
+	}
+}
+
+// TestRecommendationsDocMatchesTheServedContract pins issue #158's documented
+// request and response against what POST /api/recommendations accepts and
+// sends, plus issue #159's required Idempotency-Key, 409 and 429: the documented body members are exactly the ones the strict decoder
+// accepts (gold and slots required), and the documented response schemas
+// name exactly the served structs' fields, every one required.
+func TestRecommendationsDocMatchesTheServedContract(t *testing.T) {
+	spec := loadSwaggerSpec(t)
+	definitions := spec["definitions"].(map[string]any)
+	propertyNames := func(name string) (props, required []string) {
+		schema, ok := definitions[name].(map[string]any)
+		if !ok {
+			t.Fatalf("swagger definitions are missing %s", name)
+		}
+		for p := range schema["properties"].(map[string]any) {
+			props = append(props, p)
+		}
+		for _, r := range schema["required"].([]any) {
+			required = append(required, r.(string))
+		}
+		slices.Sort(props)
+		slices.Sort(required)
+		return props, required
+	}
+	jsonNames := func(v any) []string {
+		typ := reflect.TypeOf(v)
+		names := make([]string, 0, typ.NumField())
+		for i := 0; i < typ.NumField(); i++ {
+			name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		return names
+	}
+
+	operation, ok := spec["paths"].(map[string]any)["/api/recommendations"].(map[string]any)["post"].(map[string]any)
+	if !ok {
+		t.Fatal("swagger paths are missing POST /api/recommendations")
+	}
+	for _, status := range []string{"200", "400", "401", "403", "409", "413", "422", "429", "500", "503"} {
+		if _, ok := operation["responses"].(map[string]any)[status]; !ok {
+			t.Errorf("POST /api/recommendations documents no %s response", status)
+		}
+	}
+	// Issue #159: the Idempotency-Key header is documented and required.
+	documentedKey := false
+	for _, raw := range operation["parameters"].([]any) {
+		param := raw.(map[string]any)
+		if param["in"] == "header" && param["name"] == idempotencyKeyHeader {
+			documentedKey = param["required"] == true
+		}
+	}
+	if !documentedKey {
+		t.Errorf("POST /api/recommendations does not document a required %s header", idempotencyKeyHeader)
+	}
+
+	props, required := propertyNames("web.RecommendationRequestDoc")
+	if want := jsonNames(RecommendationRequestDoc{}); !slices.Equal(props, want) {
+		t.Errorf("request doc properties = %v, want %v", props, want)
+	}
+	if !slices.Equal(required, []string{"gold", "slots"}) {
+		t.Errorf("request doc required = %v, want gold and slots", required)
+	}
+	s := newTestServer(t, nil, nil)
+	if _, detail, ok := s.decodeRecommendationRequest([]byte(`{"gold":1,"slots":1,"skip":[2],"holding":[3],"horizon_minutes":` +
+		strconv.Itoa(s.horizonTiers()[0]) + `}`)); !ok {
+		t.Errorf("a body with every documented member was refused: %s", detail)
+	}
+
+	for name, served := range map[string]any{
+		"web.recommendationResponse": recommendationResponse{},
+		"web.recommendationItem":     recommendationItem{},
+	} {
+		props, required := propertyNames(name)
+		want := jsonNames(served)
+		if !slices.Equal(props, want) || !slices.Equal(required, want) {
+			t.Errorf("%s properties = %v, required = %v, want exactly %v", name, props, required, want)
 		}
 	}
 }

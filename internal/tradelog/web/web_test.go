@@ -601,135 +601,6 @@ func TestOfferObservationBatchDoesNotAckAndRejectSameEventID(t *testing.T) {
 	}
 }
 
-// -- POST /api/decisions ------------------------------------------------
-
-// decisionBody builds a well-formed POST /api/decisions payload.
-func decisionBody(runID, itemID int64, action string, buy, sell, qty int64, netUnit float64) map[string]any {
-	return map[string]any{
-		"run_id": runID, "item_id": itemID, "action": action,
-		"buy": buy, "sell": sell, "qty": qty, "net_unit": netUnit,
-	}
-}
-
-// TestDecisionsWritesRowWithOnScreenNumbers pins Change 7's core promise:
-// POST /api/decisions writes one `decisions` row carrying exactly the
-// numbers the request sent (the numbers that were on screen at the moment
-// of the operator's choice), foreign-keyed to a `recommendations` row that must
-// already exist.
-func TestDecisionsWritesRowWithOnScreenNumbers(t *testing.T) {
-	s := newTestServer(t, nil, nil)
-	runID := seedRun(t, s)
-	owner := ownerOf(t, s.journalPath)
-
-	body, _ := json.Marshal(decisionBody(runID, 561, "accept", 145, 149, 1000, 3.5))
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/decisions", newBodyReader(body)))
-	if rr.Code != 200 {
-		t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
-	}
-
-	decisions, err := owner.AllDecisions()
-	if err != nil {
-		t.Fatalf("AllDecisions: %v", err)
-	}
-	if len(decisions) != 1 {
-		t.Fatalf("expected 1 decision row, got %d: %+v", len(decisions), decisions)
-	}
-	d := decisions[0]
-	if d.RecommendationID != runID || d.ItemID != 561 || d.Action != "accept" {
-		t.Errorf("decision identity = %+v, want run_id=%d item_id=561 action=accept", d, runID)
-	}
-	if d.Buy != 145 || d.Sell != 149 || d.Qty != 1000 || d.NetUnit != 3.5 {
-		t.Errorf("decision numbers = %+v, want the exact on-screen numbers sent (145/149/1000/3.5)", d)
-	}
-	if d.OfferUUID != nil {
-		t.Errorf("expected offer_uuid to start NULL, got %v", *d.OfferUUID)
-	}
-	if d.DecidedAtMs <= 0 {
-		t.Errorf("expected decided_at to be stamped by the server, got %d", d.DecidedAtMs)
-	}
-
-	// A skip decision round-trips the same way.
-	skipBody, _ := json.Marshal(decisionBody(runID, 554, "skip", 4, 5, 2000, 0.4))
-	rr = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/decisions", newBodyReader(skipBody)))
-	if rr.Code != 200 {
-		t.Fatalf("skip status = %d, body=%s", rr.Code, rr.Body.String())
-	}
-	decisions, err = owner.AllDecisions()
-	if err != nil {
-		t.Fatalf("AllDecisions: %v", err)
-	}
-	if len(decisions) != 2 {
-		t.Fatalf("expected 2 decision rows after a skip, got %d", len(decisions))
-	}
-}
-
-// TestDecisionsMalformedBodyRejected covers the shape checks: a non-object
-// body, a missing required field, and an invalid action value must all 422
-// rather than write a partial/garbage row.
-func TestDecisionsMalformedBodyRejected(t *testing.T) {
-	s := newTestServer(t, nil, nil)
-	runID := seedRun(t, s)
-	owner := ownerOf(t, s.journalPath)
-
-	cases := []struct {
-		name string
-		body any
-	}{
-		{"non-object body", []int{1, 2, 3}},
-		{"missing run_id", map[string]any{"item_id": 561, "action": "accept", "buy": 1, "sell": 2, "qty": 1, "net_unit": 0.1}},
-		{"missing item_id", map[string]any{"run_id": runID, "action": "accept", "buy": 1, "sell": 2, "qty": 1, "net_unit": 0.1}},
-		{"invalid action", map[string]any{"run_id": runID, "item_id": 561, "action": "maybe", "buy": 1, "sell": 2, "qty": 1, "net_unit": 0.1}},
-		{"missing action", map[string]any{"run_id": runID, "item_id": 561, "buy": 1, "sell": 2, "qty": 1, "net_unit": 0.1}},
-		{"missing buy", map[string]any{"run_id": runID, "item_id": 561, "action": "accept", "sell": 2, "qty": 1, "net_unit": 0.1}},
-		{"missing sell", map[string]any{"run_id": runID, "item_id": 561, "action": "accept", "buy": 1, "qty": 1, "net_unit": 0.1}},
-		{"missing qty", map[string]any{"run_id": runID, "item_id": 561, "action": "accept", "buy": 1, "sell": 2, "net_unit": 0.1}},
-		{"missing net_unit", map[string]any{"run_id": runID, "item_id": 561, "action": "accept", "buy": 1, "sell": 2, "qty": 1}},
-		{"bool for run_id", map[string]any{"run_id": true, "item_id": 561, "action": "accept", "buy": 1, "sell": 2, "qty": 1, "net_unit": 0.1}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			body, _ := json.Marshal(tc.body)
-			rr := httptest.NewRecorder()
-			s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/decisions", newBodyReader(body)))
-			if rr.Code != 422 {
-				t.Errorf("status = %d, want 422, body=%s", rr.Code, rr.Body.String())
-			}
-		})
-	}
-
-	decisions, err := owner.AllDecisions()
-	if err != nil {
-		t.Fatalf("AllDecisions: %v", err)
-	}
-	if len(decisions) != 0 {
-		t.Errorf("expected no rows written from any malformed request, got %d: %+v", len(decisions), decisions)
-	}
-}
-
-// TestDecisionsUnknownRecommendationIDIsNonFatal pins the missing-runs-row hazard's
-// web-layer behavior: a run_id that never appears must not panic or hang
-// the handler -- it 500s (nothing was recorded) rather than silently
-// pretending success or blocking indefinitely.
-func TestDecisionsUnknownRecommendationIDIsNonFatal(t *testing.T) {
-	s := newTestServer(t, nil, nil)
-	body, _ := json.Marshal(decisionBody(999999, 561, "skip", 1, 2, 1, 0.1))
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/decisions", newBodyReader(body)))
-	if rr.Code != http.StatusInternalServerError {
-		t.Errorf("status = %d, want 500 for a run_id that never appears", rr.Code)
-	}
-
-	decisions, err := ownerOf(t, s.journalPath).AllDecisions()
-	if err != nil {
-		t.Fatalf("AllDecisions: %v", err)
-	}
-	if len(decisions) != 0 {
-		t.Errorf("expected no decision row written, got %+v", decisions)
-	}
-}
-
 // -- POST /api/offers backfills accept decisions' offer_uuid --------------
 
 // TestPushOffersBackfillsAcceptDecisionOfferUUID exercises Change 7's third
@@ -740,11 +611,11 @@ func TestPushOffersBackfillsAcceptDecisionOfferUUID(t *testing.T) {
 	s := newTestServer(t, nil, nil)
 	runID := seedRun(t, s)
 	owner := ownerOf(t, s.journalPath)
-	acceptBody, _ := json.Marshal(decisionBody(runID, 561, "accept", 145, 149, 1000, 3.5))
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/decisions", newBodyReader(acceptBody)))
-	if rr.Code != 200 {
-		t.Fatalf("seed decision status = %d, body=%s", rr.Code, rr.Body.String())
+	if err := owner.InsertDecision(journal.Decision{
+		DecidedAtMs: 1_000_000, RecommendationID: runID, ItemID: 561, Action: "accept",
+		Buy: 145, Sell: 149, Qty: 1000, NetUnit: 3.5,
+	}); err != nil {
+		t.Fatalf("seed decision: %v", err)
 	}
 
 	// A SELL offer for the same item must never backfill an accept row --
@@ -754,7 +625,7 @@ func TestPushOffersBackfillsAcceptDecisionOfferUUID(t *testing.T) {
 		"st": "SOLD", "t": float64(1_000_000),
 	}}}
 	body, _ := json.Marshal(sellPush)
-	rr = httptest.NewRecorder()
+	rr := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodPost, "/api/offers", body, testOwnerID))
 	if rr.Code != 200 {
 		t.Fatalf("sell push status = %d", rr.Code)
@@ -822,7 +693,6 @@ func TestWriteEndpointsCapBodySize(t *testing.T) {
 		{http.MethodPost, "/api/offers", `[]`},
 		{http.MethodPost, "/api/offer-observations", `{}`},
 		{http.MethodPut, "/api/overrides/owned-1", `{"override":null}`},
-		{http.MethodPost, "/api/decisions", `{}`},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			huge := append(bytes.Repeat([]byte(" "), maxRequestBody+1024), []byte(tc.validBody)...)
@@ -835,8 +705,7 @@ func TestWriteEndpointsCapBodySize(t *testing.T) {
 				// before the body is even read, exactly like the PUT case
 				// above), so this raw-Handler() request needs one attached
 				// or it would 401 before ever reaching the body cap under
-				// test. POST /api/decisions is unaffected -- it is not a
-				// Principal-scoped route.
+				// test.
 				s.Handler().ServeHTTP(rr, ownedRequest(tc.method, tc.path, huge, testOwnerID))
 			}
 			if rr.Code != http.StatusRequestEntityTooLarge {

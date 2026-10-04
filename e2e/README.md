@@ -67,6 +67,17 @@ hermeticity env: `FLIP_API_BASE` pointed at the fake wiki, `FLIP_NOW` frozen
 to a specific unix timestamp, `COLUMNS=200`, `NO_COLOR=1`, `TERM=dumb`, and `HOME=<workdir>`
 (the plugin's Offer History File resolves under `$HOME/.runelite/flipcopilot/`).
 
+`flip web` runs a market scheduler from its first moment (issue #158), so
+`Workdir.StartWeb` points `FLIP_API_BASE` at a closed local port
+(`harness.OfflineAPIBase`) unless the test names its own: its ticks fail
+fast, offline, and `POST /api/recommendations` answers 503. A test about
+Recommendations passes a `FakeWiki`'s `BaseURL` and the fixture's `FLIP_NOW`
+(`cli_web_recommendations_test.go`); one that counts market requests waits for
+the first tick to publish before it starts counting. The `tools/qa` launcher
+passes the developer's own `FLIP_API_BASE` through (unset means the real Wiki,
+which is what makes Recommendations available in a manual session); its own
+tests default it to the same closed port.
+
 `Workdir.Env` also *removes* `FORCE_COLOR`, `CLICOLOR_FORCE`, `CLICOLOR`, and
 `COLORTERM` from the inherited environment, and `Result.Stdout`/`Stderr` have
 ANSI escapes stripped. Both matter: Rich checks `FORCE_COLOR` *before*

@@ -165,9 +165,48 @@ new Offer a permanent `paired` duplicate (`duplicate_of`) that every derived
 read excludes and whose later evidence also advances the counted Offer;
 several make it `ambiguous`, its Observations unresolved as
 `ambiguous_duplicate`.
-`decisions:write` (Decisions/overrides) and `recommendations:read`
-(recommendation/quote reads and creation) are the fixed mapping's other two
-scopes; nothing but `offers:write`'s two routes and `GET /api/slots` carries a Plugin policy yet
+Issue #158 adds `POST /api/recommendations` (verified Browser plus CSRF, or a
+Plugin holding `recommendations:read` with no CSRF, through
+`PolicyBrowserOrPluginScope`): a strict body of `gold`, `slots` and optional
+`skip`, `holding` and `horizon_minutes` (422 for anything else, before any
+personal read or write), answered from the shared Market Snapshot for the
+tier by the Account's one Personal preferences version
+(`snapshot.Snapshot.Recommend`: the named personal checks, the merged
+exclusions, and joint live allocation), and saved -- the Recommendation,
+exactly the returned Suggestions and the serialized response, in one
+transaction (`journal.UserJournal.RecordServedRecommendation`) -- before the
+stored bytes are sent; no usable snapshot is a 503 and any failure a generic
+500, neither saving anything. For it, the production `flip web` now runs a
+scheduler whose tick (`Server.RunMarketTick` over `tlweb.Market`, `cmd/flip`'s
+`marketScorer`) fetches once and publishes every tier's snapshot, reading and
+writing no journal row. Issue #160 applies the Account's Portfolio: the handler
+reads only the caller's counted Offers and Slot occupancy through
+`journalForPrincipal`; trailing four-hour buys cap `remaining_buy_limit` and
+`qty`, and acquired holdings and current non-departed open Offers join `skip`
+and `holding` as exclusions; `slots` is capped only when it exceeds 8 minus the
+occupied physical Slots; and `open_offers`, `last_buy_price` and
+`last_sell_price` come from the Account's own Offers, where departed Offers
+keep their fills and prices but neither occupy a Slot nor count as open.
+Issue #163 adds `POST /api/decisions` (verified Browser plus CSRF, or a Plugin
+holding `decisions:write` -- `recommendations:read` alone is 403 -- through
+`PolicyBrowserOrPluginScope`): a strict body of `decision_id`,
+`recommendation_id`, `item_id`, `action` (`accept`|`skip`), `buy`, `sell`, `qty`
+and `net_unit`, 422 for anything else. `journal.UserJournal.RecordDecision`
+resolves the Account's saved Suggestion by `recommendation_id` and `item_id`
+(an unknown, foreign or never-suggested one -- a Quote alone included -- is one
+indistinguishable 404), applies the on-screen compatibility rule (`buy` and
+`sell` equal the Suggestion's, `qty` from 0 up to its `qty`, `net_unit` equal
+to its own; otherwise 422), stores the submitted values as sent, and is
+idempotent per Account by `decision_id` (first use `{recorded:true}`,
+identical retry 200 `{recorded:false}`, any changed payload 409); the time is
+the server's and the Linked device the Plugin Principal's, and a failed write
+never claims the id. 60 requests per minute per Account, 429 with
+`Retry-After`. Local-mode `POST /api/decisions` is a separate handler and is
+unaffected.
+`recommendations:read` (recommendation/quote reads and creation) is the fixed
+mapping's last scope; beyond `offers:write`'s two routes, `GET /api/slots`,
+`GET /api/preferences`, `POST /api/recommendations` and `POST /api/decisions`,
+no route carries a Plugin policy yet
 -- wiring each remaining route is still its own owning slice's job, exactly
 like the derived-history reads below. A request presenting both a cookie and
 a bearer header is refused 400 before either credential is even inspected,
@@ -197,7 +236,7 @@ still receive JSON. It also serves public `/login`, `/register`, and
 `/verify-email` shells and static assets; pending-capable `/authorize`,
 `/account`, and `/account/sessions` shells; the verified trading shell at
 `/`; and administrator-only Swagger UI/document.
-Every other route -- decisions, realized flips, daily cashflow, and top
+Every other route -- the quote read, realized flips, daily cashflow, and top
 items -- is one Account's Portfolio (or a capability whose owning slice
 hasn't landed) and remains denied by the centralized registry
 (`internal/tradelog/web/policy.go`).

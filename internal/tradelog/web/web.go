@@ -127,6 +127,12 @@ type Config struct {
 	UserID auth.UserID
 	Cfg    *config.Config
 	Hooks  Hooks
+	// Market is the shared, Account-free market pass the production
+	// scheduler runs (market.go): it publishes the Market Snapshots
+	// POST /api/recommendations reads. Nil means no snapshot is ever
+	// published, so that route answers 503. Hooks, when also set, takes
+	// over the scheduler (the loopback adapter's legacy tick).
+	Market Market
 	Logger *log.Logger
 
 	// Security is the deployment/transport configuration SecureHandler()
@@ -173,15 +179,16 @@ type Config struct {
 	// blend two different semantics versions). Zero is not a valid "unset,
 	// use a sane default" state here -- there's no default this package
 	// could safely guess -- so a caller that wants local Recommendations
-	// must set this explicitly.
+	// must set this explicitly. POST /api/recommendations does not
+	// read it: a served Recommendation always carries
+	// journal.SemanticsServedRecommendation.
 	Semantics int64
 }
 
 // Server is one running (or not-yet-started) `flip web` instance. Every
 // exported method is safe for concurrent use: net/http serves each request
-// on its own goroutine, so any mutable field the request handlers touch --
-// the cached live shortlist, the plugin's last-reported gold figure -- is
-// guarded by mu.
+// on its own goroutine. Scheduler generations are guarded by mu, and lazy
+// local Recommendation identities are guarded by localRunMu.
 type Server struct {
 	journalPath string
 	webDist     string
@@ -196,6 +203,7 @@ type Server struct {
 	scoped       *journal.UserJournal
 	cfg          *config.Config
 	hooks        Hooks
+	market       Market
 	logger       *log.Logger
 	taxRules     matching.TaxRules
 
@@ -223,18 +231,14 @@ type Server struct {
 	// like csrf above.
 	sessions *scs.SessionManager
 	limits   *limiters
-	// recommendationsUnavailable/decisionsUnavailable/quoteUnavailable are
-	// the precomputed safe-503 responders policy.go's PolicyVerifiedUnavailable
-	// case dispatches to for a verified caller -- precomputed once here
-	// (the CSRF-wrapped ones cannot be built per-request without repeatedly
-	// re-wrapping s.csrf) rather than reached through s.mux, so a verified
-	// caller for these three routes NEVER invokes the legacy handler that
-	// pattern is ALSO registered to for this package's own raw-Handler()
-	// regression suite (see policy.go's PolicyVerifiedUnavailable doc
-	// comment for why the two must stay separate).
-	recommendationsUnavailable http.HandlerFunc
-	decisionsUnavailable       http.HandlerFunc
-	quoteUnavailable           http.HandlerFunc
+	// quoteUnavailable is the precomputed safe-503 responder policy.go's
+	// PolicyVerifiedUnavailable case dispatches to for a verified caller --
+	// precomputed once here rather than reached through s.mux, so a verified
+	// caller for this route NEVER invokes the legacy handler that pattern is
+	// ALSO registered to for this package's own raw-Handler() regression suite
+	// (see policy.go's PolicyVerifiedUnavailable doc comment for why the two
+	// must stay separate).
+	quoteUnavailable http.HandlerFunc
 	// gitSHA/semantics are what the local adapter stamps on each lazy run;
 	// see Config.GitSHA/Config.Semantics for where they come
 	// from and why they're resolved once at construction rather than per
@@ -250,10 +254,17 @@ type Server struct {
 	localRunGen uint64
 	localRuns   map[int]*int64
 
-	// snapshots holds the shared Market Snapshots RunPipelineTick
-	// publishes, one generation per tick for every configured tier. The local
-	// adapter reads it through the Store's atomic View.
+	// snapshots holds the shared Market Snapshots RunMarketTick (or, in
+	// the loopback adapter, RunPipelineTick) publishes, one generation per
+	// tick for every configured tier. POST /api/recommendations and the local
+	// adapter read it through the Store's atomic View.
 	snapshots *snapshot.Store
+	// recommendationKeys serializes POST /api/recommendations requests
+	// sharing one Account's Idempotency-Key (recommendations_api.go).
+	recommendationKeys requestKeyLocks
+	// recommendationAbsent is a test seam called only after the journal's
+	// locked key check finds no committed response.
+	recommendationAbsent func()
 
 	mux *http.ServeMux
 }
@@ -263,10 +274,11 @@ type Server struct {
 // keeps non-journal endpoints available when the database is temporarily
 // inaccessible, and -- deliberately -- means a Server whose SecureHandler()
 // never routes a request to a journal-backed handler never opens journal.db
-// at all: no startup import, no background scheduler tick, matching issue
+// at all: no startup import and no journaling scheduler tick, matching issue
 // #28's acceptance criteria that web startup and background work never read
 // the local Offer History File or create personal Recommendations without an
-// authenticated owner. Issue #29 (T2) is the first feature that changes this
+// authenticated owner. (The production scheduler, StartScheduler over a
+// Market, publishes shared Market Snapshots and touches no journal row.) Issue #29 (T2) is the first feature that changes this
 // for a real deployment: GET /api/auth/csrf, POST /api/auth/login,
 // GET /api/me, POST /api/auth/logout, GET /api/sessions, and DELETE
 // /api/sessions/{id} all reach the unscoped identity/session tables (see
@@ -298,6 +310,7 @@ func NewServer(cfg Config) *Server {
 		userID:      cfg.UserID,
 		cfg:         cfg.Cfg,
 		hooks:       cfg.Hooks,
+		market:      cfg.Market,
 		logger:      logger,
 		taxRules:    matching.DefaultTaxRules,
 		gitSHA:      gitSHA,
@@ -314,10 +327,6 @@ func NewServer(cfg Config) *Server {
 	}
 	s.snapshots = snapshot.NewStore(tiers, LiveShortlistIntervalSeconds*time.Second, snapshotClockMs)
 	s.sessions = newSessionManager(newSessionStore(s))
-	s.recommendationsUnavailable = wrapHandlerFunc(s.csrf, handleUnavailable(
-		"Recommendation creation is not implemented in this build."))
-	s.decisionsUnavailable = wrapHandlerFunc(s.csrf, handleUnavailable(
-		"Decision recording is not implemented in this build."))
 	s.quoteUnavailable = handleUnavailable("On-demand quotes are not implemented in this build.")
 
 	s.mux = http.NewServeMux()
@@ -621,21 +630,29 @@ func (s *Server) routes() {
 	s.register("GET /api/top-items", PolicyVerifiedBrowserDeferred, s.handleTopItems)
 
 	// PolicyVerifiedUnavailable: a verified Browser caller is answered by a
-	// safe 503, never by these patterns' registered handler -- see policy.go's
+	// safe 503, never by this pattern's registered handler -- see policy.go's
 	// PolicyVerifiedUnavailable and dispatchUnavailable doc comments. Issue
-	// #93 gave this package a real Plugin bearer verifier, but these three
-	// routes do not carry a Plugin policy yet: recommendations:read scopes
-	// the recommendation/quote reads and decisions:write scopes overrides
-	// "as their owning issues define" (issue #93's acceptance criteria), so
-	// wiring a scoped Plugin caller into THESE patterns is still each
-	// route's own owning slice to do, exactly like PolicyVerifiedBrowserDeferred
-	// above.
-	// handleQuote/handleDecisions stay registered here, unchanged, because
-	// this package's own raw-Handler() regression suite (web_test.go,
-	// horizon_test.go) still exercises their real behavior directly.
+	// #93 gave this package a real Plugin bearer verifier, but the quote read
+	// does not carry a Plugin policy yet: recommendations:read scopes it "as
+	// its owning issue defines" (issue #93's acceptance criteria), so wiring
+	// a scoped Plugin caller into THIS pattern is still its owning slice's
+	// job, exactly like PolicyVerifiedBrowserDeferred above. handleQuote
+	// stays registered here, unchanged, because this package's own
+	// raw-Handler() regression suite (horizon_test.go) still exercises its
+	// real behavior directly.
 	s.register("GET /api/quote/{item_id}", PolicyVerifiedUnavailable, s.handleQuote)
-	s.register("POST /api/decisions", PolicyVerifiedUnavailable, s.handleDecisions)
-	s.register("POST /api/recommendations", PolicyVerifiedUnavailable, s.recommendationsUnavailable)
+	// Issue #163: owned, idempotent Decisions (decisions.go), for a verified
+	// Browser plus CSRF or a Plugin holding decisions:write (no cookie, so no
+	// CSRF). recommendations:read alone does not reach it. The body cap is
+	// applied before CSRF, like the other bounded Browser writes.
+	s.registerBrowserOrPluginScope("POST /api/decisions", journal.PluginScopeDecisionsWrite,
+		wrapHandlerFunc(limitBodyBeforeCSRF(maxDecisionsBodyBytes), s.csrfUnlessPlugin(s.handleDecisions)))
+	// Issue #158: personal Recommendations (recommendations_api.go), for a
+	// verified Browser plus CSRF or a Plugin holding recommendations:read
+	// (which carries no cookie, so no CSRF). The body cap is applied before
+	// CSRF, like the other bounded Browser writes.
+	s.registerBrowserOrPluginScope("POST /api/recommendations", journal.PluginScopeRecommendationsRead,
+		wrapHandlerFunc(limitBodyBeforeCSRF(maxRecommendationsBodyBytes), s.csrfUnlessPlugin(s.handleRecommendations)))
 
 	// POST /api/offers and POST /api/offer-observations stay PolicyPlugin,
 	// unlike quote/decisions/recommendations above -- see

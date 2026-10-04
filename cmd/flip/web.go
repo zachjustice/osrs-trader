@@ -45,9 +45,13 @@ import (
 // command open journal.db, lazily, on their first request -- see
 // tlweb.NewServer's doc comment; the ledger routes above are the first
 // CALLER-SCOPED PERSONAL ledger routes, not the first to touch journal.db at
-// all. In normal production mode there is still no startup-time open,
-// local-file import, or background scheduler tick. The temporary
-// FLIP_WEB_LOCAL_USER_ID adapter is isolated in web_local.go.
+// all. In normal production mode there is still no startup-time open or
+// local-file import. Issue #158 adds a background scheduler, but an
+// ownerless one: each tick fetches the market once and publishes a shared
+// Market Snapshot per tier (marketScorer), reading and writing no journal
+// row, and POST /api/recommendations derives each caller's Recommendations
+// from it. The temporary FLIP_WEB_LOCAL_USER_ID adapter is isolated in
+// web_local.go.
 //
 // Every setting that used to be a flag (--host, --port, --user, the
 // plugin's file paths) is gone. What replaces it is
@@ -74,7 +78,10 @@ func newWebCmd() *cobra.Command {
 			"login, identity, logout, session listing and revocation) plus the signed-in " +
 			"Account's own profile and email-address change, and its offer ledger: its " +
 			"offers, its last buy prices, and its " +
-			"flip-classification overrides, protected page shells, and administrator-only Swagger. Every other route is denied until its own " +
+			"flip-classification overrides, its Personal preferences and Recommendations, " +
+			"protected page shells, and administrator-only Swagger. A background scheduler " +
+			"refreshes the shared market snapshots Recommendations are derived from. " +
+			"Every other route is denied until its own " +
 			"owning feature lands. Personal routes serve the authenticated caller's " +
 			"Account only, so this command takes no --user. Configured entirely through " +
 			"FLIP_WEB_* environment variables -- see docs/architecture.md. " +
@@ -119,10 +126,10 @@ func runWeb(cmd *cobra.Command) error {
 	}
 
 	// The resolved operator configuration supplies the trade-horizon tiers
-	// GET /api/preferences offers and the Personal preferences template new
-	// Accounts copy. A configuration that cannot seed a valid record fails
-	// closed here, before any port is bound, rather than at the first
-	// registration. It schedules nothing: production mode has no Hooks.
+	// GET /api/preferences offers and the scheduler scores, and the Personal
+	// preferences template new Accounts copy. A configuration that cannot
+	// seed a valid record fails closed here, before any port is bound,
+	// rather than at the first registration.
 	cfg, err := resolveConfigOnly("")
 	if err != nil {
 		return err
@@ -137,6 +144,8 @@ func runWeb(cmd *cobra.Command) error {
 		Mail:        mailService,
 		JournalPath: journal.DefaultJournalPath,
 		Cfg:         cfg,
+		Market:      &marketScorer{cfg: cfg},
+		Semantics:   scoringSemantics,
 	})
 	defer srv.Close()
 
@@ -148,6 +157,10 @@ func runWeb(cmd *cobra.Command) error {
 
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// The scheduler publishes shared Market Snapshots and nothing else: it
+	// reads and writes no journal row, so it needs no owner.
+	stopScheduler := srv.StartScheduler(ctx)
+	defer stopScheduler()
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

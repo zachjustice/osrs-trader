@@ -135,7 +135,10 @@ const (
 	// pluginAuthFromContext and answers auth_kind accordingly.
 	PolicyBrowserOrPlugin
 
-	// PolicyBrowserOrPluginScope is issue #141's GET /api/preferences policy:
+	// PolicyBrowserOrPluginScope is issue #141's GET /api/preferences policy
+	// (and issue #158's POST /api/recommendations and issue #163's POST
+	// /api/decisions, which add CSRF on the Browser branch only, through
+	// csrfUnlessPlugin):
 	// a verified, active Browser session OR a Plugin bearer token whose
 	// canonical scope includes the route's own required scope
 	// (s.pluginScopes, recorded by registerBrowserOrPluginScope). It is
@@ -160,29 +163,28 @@ const (
 	// non-administrator Accounts receive JSON 403 denials without a loop.
 	PolicyAdminPage
 
-	// PolicyVerifiedUnavailable is issue #29 (T2)'s policy for the five
-	// target routes api.md names as "authenticate, then safe 503":
-	// POST /api/recommendations, GET /api/quote/{item_id},
-	// POST /api/decisions, POST /api/offers, POST /api/offer-observations.
+	// PolicyVerifiedUnavailable is issue #29 (T2)'s policy for a target route
+	// api.md names as "authenticate, then safe 503" until its owning slice
+	// lands. Only GET /api/quote/{item_id} still uses it: POST
+	// /api/recommendations left it with issue #158 and POST /api/decisions
+	// with issue #163, both for PolicyBrowserOrPluginScope.
 	// It requires the same live, verified Browser session as
 	// PolicyVerifiedBrowser (missing/invalid/revoked/ineligible session ->
 	// 401; a valid but pending session -> 403 email_verification_required),
 	// but a caller that clears both checks NEVER reaches next(): the
 	// policyMiddleware case for this value dispatches straight to one of
 	// Server's precomputed safe-503 responders (see web.go's
-	// recommendationsUnavailable/decisionsUnavailable/quoteUnavailable and
-	// dispatchUnavailable below) instead of the pattern's registered mux
-	// handler.
+	// quoteUnavailable and dispatchUnavailable below) instead of the
+	// pattern's registered mux handler.
 	//
-	// That split matters because GET /api/quote/{item_id} and
-	// POST /api/decisions are ALSO registered (same pattern) to this
-	// package's existing handleQuote/handleDecisions -- real
-	// implementations this package's own httptest suite exercises directly
-	// through the raw, policy-free Handler() (see web_test.go/horizon_test.go).
-	// Those tests must keep working unchanged, so the mux registration for
-	// those two patterns is untouched; only their entry in s.policies moves
-	// off PolicyPlugin. A caller that reaches them through SecureHandler,
-	// even fully verified, is answered by the 503 responder and the mux's
+	// That split matters because GET /api/quote/{item_id} is ALSO registered
+	// (same pattern) to this package's existing handleQuote -- a real
+	// implementation this package's own httptest suite exercises directly
+	// through the raw, policy-free Handler() (see horizon_test.go). Those
+	// tests must keep working unchanged, so the mux registration for that
+	// pattern is untouched; only its entry in s.policies moves off
+	// PolicyPlugin. A caller that reaches it through SecureHandler, even
+	// fully verified, is answered by the 503 responder and the mux's
 	// registered handler is never invoked -- "requests never invoke legacy
 	// implementations or write journal records" (issue #29's acceptance
 	// criteria) holds by construction, not by the handler's own behavior.
@@ -671,17 +673,13 @@ func isVerifiedActive(u *journal.User) bool {
 	return u.Status == auth.StatusActive && u.EmailVerified
 }
 
-// dispatchUnavailable answers a verified caller's request to one of the
-// five target-but-unimplemented routes with the matching safe 503, by
+// dispatchUnavailable answers a verified caller's request to a
+// target-but-unimplemented route with the matching safe 503, by
 // pattern -- see PolicyVerifiedUnavailable's doc comment. A pattern with no
 // dedicated responder still gets a generic safe 503, never a 500 or a
 // fallthrough to next().
 func (s *Server) dispatchUnavailable(pattern string, w http.ResponseWriter, r *http.Request) {
 	switch pattern {
-	case "POST /api/recommendations":
-		s.recommendationsUnavailable(w, r)
-	case "POST /api/decisions":
-		s.decisionsUnavailable(w, r)
 	case "GET /api/quote/{item_id}":
 		s.quoteUnavailable(w, r)
 	default:

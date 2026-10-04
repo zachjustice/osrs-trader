@@ -9,13 +9,14 @@ import (
 )
 
 // TestVerifiedUnavailableRoutesProgress401Then403Then503 pins issue #29's
-// "authenticate, then safe 503" contract for the three Browser-reachable
-// target routes (PolicyVerifiedUnavailable, policy.go): an unauthenticated
+// "authenticate, then safe 503" contract for the Browser-reachable
+// target route still awaiting its owning slice (PolicyVerifiedUnavailable, policy.go): an unauthenticated
 // caller gets 401, a pending Account gets 403 email_verification_required,
 // and a verified active Account gets a safe 503 -- never the pattern's own
-// registered handler (handleQuote/handleDecisions would otherwise 422 on
-// these deliberately-incomplete requests; POST /api/recommendations has no
-// legacy handler to accidentally reach at all).
+// registered handler (handleQuote would otherwise 422 on
+// this deliberately-incomplete request). POST /api/recommendations left
+// this policy with issue #158 (recommendations_api_test.go) and POST
+// /api/decisions with issue #163 (decisions_api_test.go).
 func TestVerifiedUnavailableRoutesProgress401Then403Then503(t *testing.T) {
 	s := secureTestServer(t)
 	pendingID := auth.UserID("50505050-5050-4505-8505-505050505050")
@@ -27,8 +28,6 @@ func TestVerifiedUnavailableRoutesProgress401Then403Then503(t *testing.T) {
 		method, path string
 	}{
 		{http.MethodGet, "/api/quote/561"},
-		{http.MethodPost, "/api/decisions"},
-		{http.MethodPost, "/api/recommendations"},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			anon := newAuthClient(t, s)

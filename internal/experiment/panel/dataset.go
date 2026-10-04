@@ -199,6 +199,11 @@ type Tick struct {
 // record of what was actually scored, and two Accounts' shortlists are two
 // different records -- pooling them would measure nobody's strategy.
 //
+// A Recommendation served on request (journal.ServedSemantics) is never a
+// tick, whatever minSemantics says: its created_at_ms is a poll, not a
+// scoring moment, and its items are what one Account's preferences and gold
+// left of the snapshot, not the candidate set that was scored.
+//
 // The journal supplies ONLY the (Recommendation, item) pairs. Its stored p_buy/p_sell
 // columns are deliberately not read — see the package doc comment.
 //
@@ -256,7 +261,8 @@ func LoadTicks(cfg *config.Config, userID auth.UserID, minSemantics int64, minCa
 	// one instant is one candidate, not two.
 	byTickTS := map[int64]map[int64]struct{}{}
 	for _, s := range sugs {
-		if sem[s.RecommendationID] < minSemantics || tickTS[s.RecommendationID] > cutoff {
+		if sem[s.RecommendationID] < minSemantics || journal.ServedSemantics(sem[s.RecommendationID]) ||
+			tickTS[s.RecommendationID] > cutoff {
 			continue
 		}
 		ts := tickTS[s.RecommendationID]

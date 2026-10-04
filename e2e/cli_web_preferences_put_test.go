@@ -253,7 +253,11 @@ func TestWebPreferencesPutReachesNoMarketDataOrRecommendation(t *testing.T) {
 	wiki := harness.NewFakeWiki(t, "testdata/wiki")
 	proc := w.StartWeb(t, map[string]string{"FLIP_API_BASE": wiki.BaseURL()})
 	a := loggedInClient(t, proc, prefsEmailA)
+	// The scheduler's own first tick fetches; wait for it to publish before
+	// counting, so only the PUT is measured.
+	waitForSnapshot(t, a, proc.BaseURL, `{"gold":0,"slots":0}`)
 	before := wiki.Requests()
+	recsBefore, _ := countRecommendationRows(t, w)
 
 	if resp, raw := putPreferences(t, a, proc.BaseURL, prefsPutBody("4"), "", "application/json"); resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT = %d: %s", resp.StatusCode, raw)
@@ -261,11 +265,8 @@ func TestWebPreferencesPutReachesNoMarketDataOrRecommendation(t *testing.T) {
 	if got := wiki.Requests(); got != before {
 		t.Errorf("market API requests = %d after the PUT, want %d", got, before)
 	}
-	db := harness.OpenJournalDB(t, w.JournalPath())
-	defer db.Close()
-	var runs int
-	if err := db.QueryRow(`SELECT count(*) FROM recommendations`).Scan(&runs); err != nil || runs != 0 {
-		t.Errorf("recommendations = %d (%v), want 0", runs, err)
+	if recs, _ := countRecommendationRows(t, w); recs != recsBefore {
+		t.Errorf("recommendations = %d after the PUT, want %d", recs, recsBefore)
 	}
 }
 

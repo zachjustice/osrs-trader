@@ -188,6 +188,16 @@ const DefaultConfigPath = "config.yaml"
 // remain available as informational insta-buy/insta-sell values. The
 // journaled column meanings are unchanged, but the admitted population can
 // grow, so post-change rows need their own calibration stratum.
+//
+// 15 is taken, but not by this constant: it is
+// journal.SemanticsServedRecommendation, the semantics of a Recommendation
+// POST /api/recommendations saves (issue #165). The scoring model is the
+// one 14 names, but each served row is one Account's request, filtered by
+// its Personal preferences and sized to the gold and Slots it sent, and
+// repeated polls can share one Market Snapshot -- so its rows grade on their
+// own and are deduplicated into exposures (internal/grade). The legacy
+// local-mode scheduler still stamps this constant. The next scoring change
+// bumps this past 15 and gives served rows a new value as well.
 const scoringSemantics = 14
 
 // commonFlags is the --config/--gold/--slots/--members(/--no-members)

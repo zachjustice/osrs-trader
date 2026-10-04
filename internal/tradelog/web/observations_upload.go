@@ -319,12 +319,5 @@ func (s *Server) handleMergeObservations(w http.ResponseWriter, r *http.Request,
 			resp.RejectedEvents = append(resp.RejectedEvents, eventResult{EventID: p.eventID, Reason: outcome.Reason})
 		}
 	}
-	offers := make([]journal.OfferRecord, 0, len(parents))
-	for i, p := range parents {
-		if result.ParentReasons[i] == "" {
-			offers = append(offers, p.OfferRecord)
-		}
-	}
-	s.backfillDecisionOfferUUIDs(j, offers)
 	writeJSON(w, http.StatusOK, resp)
 }

@@ -1064,7 +1064,15 @@ const docTemplate = `{
         },
         "/api/decisions": {
             "post": {
-                "description": "decided_at is stamped server-side at request receipt; offer_uuid is never set here.",
+                "security": [
+                    {
+                        "BrowserSession": []
+                    },
+                    {
+                        "PluginBearer": []
+                    }
+                ],
+                "description": "Verified Browser with X-CSRF-Token, or a Plugin bearer token whose scope includes decisions:write (recommendations:read alone is 403 insufficient_scope; no CSRF for a Plugin; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential: the body names no owner, device, time or other provenance. No query parameters. Content-Type must be application/json. The body is exactly decision_id (nonblank valid UTF-8, at most 128 bytes), recommendation_id and item_id (positive JSON safe integers), action (\"accept\" or \"skip\"), buy, sell and qty (nonnegative JSON safe integers) and net_unit (a finite number). An unknown, repeated, missing, null, wrongly typed, fractional, overflowing or non-finite value, or trailing JSON, is a 422 and records nothing. The Recommendation and Suggestion are resolved by the authenticated Account, recommendation_id and item_id: an unknown Recommendation, another Account's, an item that Recommendation did not return, and an item that was only Quoted are all the same 404 and reveal nothing. Compatibility rule: the submitted values must match the owned saved Suggestion -- buy and sell equal its buy and sell, qty is from 0 up to its qty (a smaller order is allowed, a larger one is not) and net_unit equals its net_unit -- otherwise 422. Accepted values are stored exactly as submitted, never rederived or replaced with current market data. decision_id is unique per Account: the first valid use inserts one row and answers {\"recorded\":true}; an identical retry (same recommendation_id, item_id, action, buy, sell, qty and net_unit) answers 200 {\"recorded\":false} and writes nothing; the same id with any changed value is 409 decision_id_reused and writes nothing. A failed write does not claim the id. The decision time is the server's clock at receipt, and a Plugin's Linked device is recorded from its credential. Another Account may use the same decision_id independently. New requests are limited per Account to 60 per minute (burst 60), shared by its Browser and Plugin sessions, counting every request that passes authorization including retries; a limited request is a 429 with Retry-After and records nothing. Every response is Cache-Control: no-store.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1074,8 +1082,14 @@ const docTemplate = `{
                 "tags": [
                     "decisions"
                 ],
-                "summary": "Record an operator accept/skip decision against a Recommendation's suggestion",
+                "summary": "Record a Decision against a returned Suggestion",
                 "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Browser only: token issued by GET /api/auth/csrf. A Plugin bearer sends none.",
+                        "name": "X-CSRF-Token",
+                        "in": "header"
+                    },
                     {
                         "description": "Decision",
                         "name": "body",
@@ -1090,19 +1104,61 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/web.DecisionResultDoc"
+                            "$ref": "#/definitions/web.decisionResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "no Suggestion with that recommendation_id and item_id for this Account",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "409": {
+                        "description": "the decision_id already recorded a different payload for this Account (code decision_id_reused); nothing is written",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     },
                     "422": {
-                        "description": "missing/invalid field",
+                        "description": "Unprocessable Entity",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "more than 60 requests per minute for this Account; Retry-After gives the whole seconds to wait",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     },
                     "500": {
-                        "description": "could not record decision",
+                        "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     }
                 }
@@ -2179,6 +2235,115 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/recommendations": {
+            "post": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    },
+                    {
+                        "PluginBearer": []
+                    }
+                ],
+                "description": "Verified Browser with X-CSRF-Token, or a Plugin bearer token whose scope includes recommendations:read (no CSRF; a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential: the body names no owner. No query parameters. Content-Type must be application/json. The body is exactly: gold (required; a nonnegative JSON safe integer, current spendable gold already net of commitments), slots (required; integer 0 through 8, the currently free Slots), skip and holding (optional; arrays of at most 1000 distinct positive integer item ids each, never suggested), horizon_minutes (optional; one of the configured trade-horizon tiers, default the Account's saved default Horizon). An unknown, repeated, missing, null, wrongly typed, fractional, unsafe or unconfigured value, or trailing JSON, is a 422 and saves nothing. The Account's Personal preferences are read once (preferences_version names the version applied) and applied to the shared Market Snapshot for the tier: members, blacklist, min_net_margin, and min_profit re-checked after each cap. The joint allocation walks the gp/slot-hr ranking, so the sum of buy times qty never exceeds gold and the item count never exceeds slots; zero gold or zero slots gives an empty items array, and an excluded item never comes back even when nothing is left. A missing, stale, partial or failed snapshot is a 503 and saves nothing; score_generated_at_ms is the snapshot's own score time, requested_at_ms the server's request time. The Recommendation, exactly the returned Suggestions and this response are saved in one transaction before the 200 is sent; any failure is a 500 that saves nothing. remaining_gold echoes validated spendable gold. remaining_slots is the requested net-free Slots capped to eight minus the number of occupied physical Slots; a plausible claim is used as sent. Current non-departed open Offers and acquired inventory from counted Offers are excluded alongside skip and request holding ids; departed historical Offers still contribute fills and prices. The Account's trailing four-hour buys reduce remaining_buy_limit and cap each quantity before ranking, with profit and score recomputed. open_offers counts current non-departed Offers, and last_buy_price and last_sell_price come from this Account's Offer history. No market fetch or model fit happens. Every request carries one Idempotency-Key UUID, scoped by Account. The request is identified by a hash of its normalized inputs -- gold, slots, skip and holding as sets, the resolved horizon_minutes -- and the Personal preferences version applied, so member order, whitespace, id order, an omitted versus empty array, and an omitted versus explicit default Horizon do not change it. A key already answered with the same hash returns the stored 200 body byte for byte (the original recommendation_id, times and items), even after Portfolio changes, scheduler ticks, time passing or a restart, without reading the snapshot or allocating; the same key with any other gold, slots, exclusions, Horizon or preferences version is a 409. Concurrent first attempts with one key commit exactly one Recommendation and all receive it. New requests are limited per Account to 60 per minute with burst 10, shared by its Browser and Plugin sessions; a limited request is a 429 with Retry-After that saves nothing. Every response is Cache-Control: no-store.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "recommendations"
+                ],
+                "summary": "Create personal Recommendations",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "exactly one UUID (8-4-4-4-12 hex, any case) naming this logical request within the Account; missing, repeated or malformed is 422",
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Browser only: token issued by GET /api/auth/csrf. A Plugin bearer sends none.",
+                        "name": "X-CSRF-Token",
+                        "in": "header"
+                    },
+                    {
+                        "description": "live inputs",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/web.RecommendationRequestDoc"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/web.recommendationResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "409": {
+                        "description": "the Idempotency-Key already answered a different request for this Account (code idempotency_key_reused); nothing is saved",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "429": {
+                        "description": "more than 60 new requests per minute (burst 10) for this Account across all of its sessions; Retry-After gives the whole seconds to wait, nothing is saved, and a retry of an already answered key is never limited",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "503": {
+                        "description": "no usable Market Snapshot for the tier (not ready, missing tier, scheduler error, partial tick, or stale)",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    }
+                }
+            }
+        },
         "/api/sessions": {
             "get": {
                 "security": [
@@ -2490,42 +2655,56 @@ const docTemplate = `{
         },
         "web.DecisionRequestDoc": {
             "type": "object",
+            "required": [
+                "action",
+                "buy",
+                "decision_id",
+                "item_id",
+                "net_unit",
+                "qty",
+                "recommendation_id",
+                "sell"
+            ],
             "properties": {
                 "action": {
                     "type": "string",
+                    "enum": [
+                        "accept",
+                        "skip"
+                    ],
                     "example": "accept"
                 },
                 "buy": {
-                    "type": "integer"
+                    "description": "Buy, Sell and Qty are the on-screen values: Buy and Sell equal the\nsaved Suggestion's, Qty is from 0 up to its quantity.",
+                    "type": "integer",
+                    "minimum": 0
                 },
                 "decision_id": {
-                    "description": "DecisionID is optional, but when supplied must contain non-whitespace\nvalid UTF-8 and be at most 128 UTF-8 bytes.",
+                    "description": "DecisionID is unique per Account: nonblank valid UTF-8, at most 128 bytes.",
                     "type": "string",
                     "example": "operator-click-uuid"
                 },
                 "item_id": {
-                    "type": "integer"
+                    "description": "ItemID must be an item that Recommendation returned as a Suggestion.",
+                    "type": "integer",
+                    "minimum": 1
                 },
                 "net_unit": {
+                    "description": "NetUnit is a finite number equal to the saved Suggestion's net_unit.",
                     "type": "number"
                 },
                 "qty": {
-                    "type": "integer"
+                    "type": "integer",
+                    "minimum": 0
                 },
-                "run_id": {
-                    "description": "RecommendationID is the opaque Recommendation identity the shortlist response carried, echoed\nback unchanged. It is a database-allocated integer with no time\nmeaning; never derive a timestamp from it.",
-                    "type": "integer"
+                "recommendation_id": {
+                    "description": "RecommendationID is the opaque Recommendation identity\nPOST /api/recommendations returned, echoed back unchanged. It is a\ndatabase-allocated integer with no time meaning; never derive a\ntimestamp from it.",
+                    "type": "integer",
+                    "minimum": 1
                 },
                 "sell": {
-                    "type": "integer"
-                }
-            }
-        },
-        "web.DecisionResultDoc": {
-            "type": "object",
-            "properties": {
-                "recorded": {
-                    "type": "boolean"
+                    "type": "integer",
+                    "minimum": 0
                 }
             }
         },
@@ -3163,6 +3342,42 @@ const docTemplate = `{
                 }
             }
         },
+        "web.RecommendationRequestDoc": {
+            "type": "object",
+            "required": [
+                "gold",
+                "slots"
+            ],
+            "properties": {
+                "gold": {
+                    "type": "integer",
+                    "maximum": 9007199254740991,
+                    "minimum": 0
+                },
+                "holding": {
+                    "type": "array",
+                    "maxItems": 1000,
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "horizon_minutes": {
+                    "type": "integer"
+                },
+                "skip": {
+                    "type": "array",
+                    "maxItems": 1000,
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "slots": {
+                    "type": "integer",
+                    "maximum": 8,
+                    "minimum": 0
+                }
+            }
+        },
         "web.RejectedObservationDoc": {
             "type": "object",
             "required": [
@@ -3512,6 +3727,17 @@ const docTemplate = `{
                 }
             }
         },
+        "web.decisionResponse": {
+            "type": "object",
+            "required": [
+                "recorded"
+            ],
+            "properties": {
+                "recorded": {
+                    "type": "boolean"
+                }
+            }
+        },
         "web.errorBody": {
             "type": "object",
             "properties": {
@@ -3583,6 +3809,123 @@ const docTemplate = `{
                     ]
                 },
                 "error_description": {
+                    "type": "string"
+                }
+            }
+        },
+        "web.recommendationItem": {
+            "type": "object",
+            "required": [
+                "buy",
+                "e_profit",
+                "full_qty",
+                "insta_buy",
+                "insta_sell",
+                "item_id",
+                "last_buy_price",
+                "last_sell_price",
+                "name",
+                "net_unit",
+                "qty",
+                "remaining_buy_limit",
+                "score",
+                "sell"
+            ],
+            "properties": {
+                "buy": {
+                    "type": "integer"
+                },
+                "e_profit": {
+                    "type": "number"
+                },
+                "full_qty": {
+                    "type": "integer"
+                },
+                "insta_buy": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "insta_sell": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "item_id": {
+                    "type": "integer"
+                },
+                "last_buy_price": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "last_sell_price": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "name": {
+                    "type": "string"
+                },
+                "net_unit": {
+                    "type": "number"
+                },
+                "qty": {
+                    "type": "integer"
+                },
+                "remaining_buy_limit": {
+                    "type": "integer"
+                },
+                "score": {
+                    "type": "number"
+                },
+                "sell": {
+                    "type": "integer"
+                }
+            }
+        },
+        "web.recommendationResponse": {
+            "type": "object",
+            "required": [
+                "horizon_minutes",
+                "items",
+                "open_offers",
+                "preferences_version",
+                "recommendation_id",
+                "remaining_gold",
+                "remaining_slots",
+                "requested_at_ms",
+                "score_generated_at_ms",
+                "user_id"
+            ],
+            "properties": {
+                "horizon_minutes": {
+                    "type": "integer"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.recommendationItem"
+                    }
+                },
+                "open_offers": {
+                    "type": "integer"
+                },
+                "preferences_version": {
+                    "type": "integer"
+                },
+                "recommendation_id": {
+                    "type": "integer"
+                },
+                "remaining_gold": {
+                    "type": "integer"
+                },
+                "remaining_slots": {
+                    "type": "integer"
+                },
+                "requested_at_ms": {
+                    "type": "integer"
+                },
+                "score_generated_at_ms": {
+                    "type": "integer"
+                },
+                "user_id": {
                     "type": "string"
                 }
             }

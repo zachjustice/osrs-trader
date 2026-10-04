@@ -281,14 +281,8 @@ func (s *Server) handleMergeParents(w http.ResponseWriter, r *http.Request, info
 		return
 	}
 
-	// Committed. Everything below is best-effort follow-up that can never
-	// turn a stored upload into a failed response.
-	records := make([]journal.OfferRecord, 0, len(parents))
-	for i, p := range parents {
-		if result.Reasons[i] == "" {
-			records = append(records, p.OfferRecord)
-		}
-	}
-	s.backfillDecisionOfferUUIDs(j, records)
+	// Committed, with any accepted Decision's Offer link (MergeParents links
+	// in the same transaction). Everything below is best-effort follow-up that
+	// can never turn a stored upload into a failed response.
 	writeJSON(w, http.StatusOK, offerUploadResponse{Accepted: result.Accepted, Unresolved: result.Unresolved})
 }

@@ -1,11 +1,16 @@
 package journal
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/zachjustice/osrs-trader/internal/auth"
 )
@@ -440,4 +445,355 @@ func TestConcurrentRecordRecommendationThroughSeparateRepositories(t *testing.T)
 			t.Errorf("run %d has %d suggestions, want a complete record of 2", run.RecommendationID, n)
 		}
 	}
+}
+
+// -- served recommendations: the response commits with its rows -------------
+
+// mkServed is a served record under a fresh request key.
+func mkServed(createdAtMs int64) RecommendationRecord {
+	return mkServedKeyed(createdAtMs, uuid.NewString(), "hash")
+}
+
+func mkServedKeyed(createdAtMs int64, key, hash string) RecommendationRecord {
+	scoreMs := createdAtMs - 1
+	version := int64(3)
+	return RecommendationRecord{
+		CreatedAtMs: createdAtMs, ScoreGeneratedAtMs: &scoreMs, Source: SourceRecommendation,
+		GitSHA: "sha", Semantics: 14, Config: map[string]any{"horizon_hours": 4.0},
+		PreferencesVersion: &version, RequestKey: &key, RequestHash: &hash,
+	}
+}
+
+func renderID(recommendationID int64) ([]byte, error) {
+	return []byte(`{"recommendation_id":` + strconv.FormatInt(recommendationID, 10) + `}`), nil
+}
+
+func TestRecordServedRecommendationCommitsTheResponseNamingItsOwnIdentity(t *testing.T) {
+	j := newTestJournal(t)
+	u := newTestAccount(t, j, "u1")
+
+	served, err := u.RecordServedRecommendation(context.Background(), mkServed(5_000),
+		[]Suggestion{mkSuggestion(1, "A"), mkSuggestion(2, "B")}, renderID)
+	if err != nil {
+		t.Fatalf("RecordServedRecommendation: %v", err)
+	}
+	id, body := served.RecommendationID, served.Response
+	if served.Replayed {
+		t.Error("a first write reported a replay")
+	}
+	if want := `{"recommendation_id":` + strconv.FormatInt(id, 10) + `}`; string(body) != want {
+		t.Errorf("returned response = %s, want %s", body, want)
+	}
+	got, err := u.GetRecommendation(id)
+	if err != nil || got == nil {
+		t.Fatalf("GetRecommendation(%d) = %v, %v", id, got, err)
+	}
+	if got.ResponseJSON == nil || *got.ResponseJSON != string(body) {
+		t.Errorf("stored response_json = %v, want exactly the returned bytes %s", got.ResponseJSON, body)
+	}
+	if got.Source != SourceRecommendation || got.CreatedAtMs != 5_000 || got.ScoreGeneratedAtMs == nil ||
+		*got.ScoreGeneratedAtMs != 4_999 || got.PreferencesVersion == nil || *got.PreferencesVersion != 3 {
+		t.Errorf("stored recommendation = %+v", got)
+	}
+	rows, err := u.LoadSuggestions(nil, nil)
+	if err != nil {
+		t.Fatalf("LoadSuggestions: %v", err)
+	}
+	if len(rows) != 2 || rows[0].RecommendationID != id || rows[1].RecommendationID != id {
+		t.Errorf("suggestions = %+v, want exactly the two recorded under %d", rows, id)
+	}
+}
+
+func TestRecordServedRecommendationSavesAnEmptyResultAndSplitsAMillisecond(t *testing.T) {
+	j := newTestJournal(t)
+	u := newTestAccount(t, j, "u1")
+	first, err := u.RecordServedRecommendation(context.Background(), mkServed(7_000), nil, renderID)
+	if err != nil {
+		t.Fatalf("empty recommendation: %v", err)
+	}
+	second, err := u.RecordServedRecommendation(context.Background(), mkServed(7_000), []Suggestion{}, renderID)
+	if err != nil {
+		t.Fatalf("second empty recommendation: %v", err)
+	}
+	if first.RecommendationID == second.RecommendationID {
+		t.Fatalf("two recommendations in one millisecond share identity %d", first.RecommendationID)
+	}
+	all, err := u.AllRecommendations()
+	if err != nil || len(all) != 2 {
+		t.Fatalf("AllRecommendations = %d rows, %v; want both empty recommendations saved", len(all), err)
+	}
+}
+
+// TestRecordServedRecommendationRollsBackEveryStage injects a failure at
+// each stage of the write and reopens the journal: nothing of the attempt
+// survives, neither the recommendation, a Suggestion, nor a response.
+func TestRecordServedRecommendationRollsBackEveryStage(t *testing.T) {
+	boom := errors.New("render failed")
+	for _, tc := range []struct {
+		name    string
+		trigger string
+		rows    []Suggestion
+		render  func(int64) ([]byte, error)
+		rec     func(*RecommendationRecord)
+	}{
+		{name: "recommendation insert", trigger: `CREATE TRIGGER fail BEFORE INSERT ON recommendations BEGIN SELECT RAISE(ABORT, 'forced'); END`},
+		{name: "first suggestion", trigger: `CREATE TRIGGER fail BEFORE INSERT ON suggestions BEGIN SELECT RAISE(ABORT, 'forced'); END`},
+		{name: "second suggestion", trigger: `CREATE TRIGGER fail BEFORE INSERT ON suggestions WHEN NEW.item_id = 2 BEGIN SELECT RAISE(ABORT, 'forced'); END`},
+		{name: "rendering", render: func(int64) ([]byte, error) { return nil, boom }},
+		{name: "invalid response", render: func(int64) ([]byte, error) { return []byte(`{"truncated":`), nil }},
+		{name: "response update", trigger: `CREATE TRIGGER fail BEFORE UPDATE ON recommendations BEGIN SELECT RAISE(ABORT, 'forced'); END`},
+		{name: "a supplied response", rec: func(r *RecommendationRecord) { s := `{}`; r.ResponseJSON = &s }},
+		{name: "an invalid source", rec: func(r *RecommendationRecord) { r.Source = "scheduler" }},
+		{name: "no request key", rec: func(r *RecommendationRecord) { r.RequestKey = nil }},
+		{name: "no request hash", rec: func(r *RecommendationRecord) { r.RequestHash = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "journal.db")
+			j, err := Open(path)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			u := newTestAccount(t, j, "u1")
+			if tc.trigger != "" {
+				if _, err := j.db.Exec(tc.trigger); err != nil {
+					t.Fatalf("install trigger: %v", err)
+				}
+			}
+			render := tc.render
+			if render == nil {
+				render = renderID
+			}
+			rec := mkServed(9_000)
+			if tc.rec != nil {
+				tc.rec(&rec)
+			}
+			rows := []Suggestion{mkSuggestion(1, "A"), mkSuggestion(2, "B")}
+			if served, err := u.RecordServedRecommendation(context.Background(), rec, rows, render); err == nil {
+				t.Fatalf("write succeeded with %s, want the injected failure", served.Response)
+			}
+			if err := j.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+
+			reopened, err := Open(path)
+			if err != nil {
+				t.Fatalf("reopen: %v", err)
+			}
+			defer reopened.Close()
+			ru, err := reopened.ForUser(auth.UserID("u1"))
+			if err != nil {
+				t.Fatalf("ForUser: %v", err)
+			}
+			assertNoRunsOrSuggestions(t, reopened, ru)
+			// No claimed key survives without its response and rows: the
+			// same key is still unused, and a retry commits it whole.
+			if rec.RequestKey == nil || tc.trigger == "" && tc.render == nil {
+				return
+			}
+			if prior, err := ru.ServedRecommendationForKey(context.Background(), *rec.RequestKey); err != nil || prior != nil {
+				t.Fatalf("key after the failure = %+v, %v; want unused", prior, err)
+			}
+			if _, err := reopened.db.Exec(`DROP TRIGGER IF EXISTS fail`); err != nil {
+				t.Fatal(err)
+			}
+			retry, err := ru.RecordServedRecommendation(context.Background(), rec, rows, renderID)
+			if err != nil || retry.Replayed {
+				t.Fatalf("retry after the failure = %+v, %v; want a first commit", retry, err)
+			}
+			assertServedWhole(t, reopened, ru, *rec.RequestKey, retry, len(rows))
+		})
+	}
+}
+
+// assertServedWhole checks that key names exactly served's Recommendation,
+// with its hash, its response and wantRows Suggestions.
+func assertServedWhole(t *testing.T, j *Journal, u *UserJournal, key string, served ServedRecommendation, wantRows int) {
+	t.Helper()
+	got, err := u.ServedRecommendationForKey(context.Background(), key)
+	if err != nil || got == nil {
+		t.Fatalf("ServedRecommendationForKey(%s) = %v, %v", key, got, err)
+	}
+	if got.RecommendationID != served.RecommendationID || got.RequestHash != served.RequestHash ||
+		string(got.Response) != string(served.Response) {
+		t.Errorf("stored = %+v, want %+v", got, served)
+	}
+	var n int
+	if err := j.db.QueryRow(`SELECT count(*) FROM suggestions WHERE user_id = ? AND recommendation_id = ?`,
+		string(u.UserID()), served.RecommendationID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != wantRows {
+		t.Errorf("Recommendation %d has %d Suggestions, want %d", served.RecommendationID, n, wantRows)
+	}
+}
+
+// -- served recommendations: idempotency (issue #159) ------------------------
+
+func TestRecordServedRecommendationReplaysASameHashKeyWithoutWriting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := newTestAccount(t, j, "u1")
+	ctx := context.Background()
+	rows := []Suggestion{mkSuggestion(1, "A"), mkSuggestion(2, "B")}
+	first, err := u.RecordServedRecommendation(ctx, mkServedKeyed(5_000, "k1", "h1"), rows, renderID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A later retry carries a new request time and different rows; neither
+	// is written and render is never called.
+	rendered := false
+	again, err := u.RecordServedRecommendation(ctx, mkServedKeyed(9_000, "k1", "h1"), rows[:1],
+		func(int64) ([]byte, error) { rendered = true; return []byte(`{}`), nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !again.Replayed || rendered || again.RecommendationID != first.RecommendationID ||
+		string(again.Response) != string(first.Response) {
+		t.Errorf("retry = %+v (rendered %v), want the stored %+v replayed", again, rendered, first)
+	}
+
+	// The same key with another hash is a conflict and writes nothing.
+	if _, err := u.RecordServedRecommendation(ctx, mkServedKeyed(9_000, "k1", "h2"), rows, renderID); !errors.Is(err, ErrRequestKeyConflict) {
+		t.Errorf("changed hash = %v, want ErrRequestKeyConflict", err)
+	}
+	if all, err := u.AllRecommendations(); err != nil || len(all) != 1 {
+		t.Fatalf("Recommendations = %d, %v; want only the first", len(all), err)
+	}
+
+	// The answer survives a restart.
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	ru, err := reopened.ForUser("u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := ru.RecordServedRecommendation(ctx, mkServedKeyed(20_000, "k1", "h1"), nil, renderID)
+	if err != nil || !after.Replayed || string(after.Response) != string(first.Response) {
+		t.Errorf("replay after reopening = %+v, %v; want %s", after, err, first.Response)
+	}
+	assertServedWhole(t, reopened, ru, "k1", first, 2)
+}
+
+func TestServedRequestKeysAreScopedByAccount(t *testing.T) {
+	j := newTestJournal(t)
+	alice := newTestAccount(t, j, "alice")
+	bob := newTestAccount(t, j, "bob")
+	ctx := context.Background()
+	a, err := alice.RecordServedRecommendation(ctx, mkServedKeyed(1_000, "shared", "ha"), nil, renderID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := bob.ServedRecommendationForKey(ctx, "shared"); err != nil || got != nil {
+		t.Fatalf("Bob reads Alice's key as %+v, %v; want unused", got, err)
+	}
+	b, err := bob.RecordServedRecommendation(ctx, mkServedKeyed(1_000, "shared", "hb"), nil, renderID)
+	if err != nil || b.Replayed || b.RecommendationID == a.RecommendationID {
+		t.Fatalf("Bob's first use of Alice's key = %+v, %v; want his own commit", b, err)
+	}
+}
+
+// TestConcurrentServedRecommendationsWithOneKeyConverge races first
+// attempts with one key through separate repositories over one journal
+// file, each with its own connection pool: exactly one commits with its
+// exact Suggestions, every identical caller gets that commit's bytes, a
+// conflicting payload gets ErrRequestKeyConflict, and no uniqueness or
+// foreign-key error escapes.
+func TestConcurrentServedRecommendationsWithOneKeyConverge(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	seedJournal, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedUser(t, seedJournal, "u1", "u1@example.com", "U1", "active", "user", 1)
+	if err := seedJournal.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	const writers = 12
+	results := make([]ServedRecommendation, writers)
+	errs := make([]error, writers)
+	var start, done sync.WaitGroup
+	start.Add(1)
+	for i := range writers {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			own, err := Open(path)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			defer own.Close()
+			u, err := own.ForUser("u1")
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			hash := "same"
+			if i == writers-1 {
+				hash = "different"
+			}
+			start.Wait()
+			results[i], errs[i] = u.RecordServedRecommendation(context.Background(), mkServedKeyed(int64(1_000+i), "k", hash),
+				[]Suggestion{mkSuggestion(1, "A"), mkSuggestion(2, "B")}, renderID)
+		}()
+	}
+	start.Done()
+	done.Wait()
+
+	reader, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	ru, err := reader.ForUser("u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := ru.AllRecommendations()
+	if err != nil || len(all) != 1 {
+		t.Fatalf("Recommendations = %d, %v; want exactly one commit", len(all), err)
+	}
+	committed := all[0]
+	if *committed.RequestHash != "same" {
+		// The conflicting writer won the race; every identical one must then
+		// have been refused instead.
+		for i := 0; i < writers-1; i++ {
+			if !errors.Is(errs[i], ErrRequestKeyConflict) {
+				t.Errorf("writer %d = %v after the conflicting payload committed, want ErrRequestKeyConflict", i, errs[i])
+			}
+		}
+		return
+	}
+	commits := 0
+	for i := 0; i < writers-1; i++ {
+		if errs[i] != nil {
+			t.Fatalf("identical writer %d: %v", i, errs[i])
+		}
+		if !results[i].Replayed {
+			commits++
+		}
+		if results[i].RecommendationID != committed.RecommendationID || string(results[i].Response) != *committed.ResponseJSON {
+			t.Errorf("writer %d got %+v, want the committed %d %s", i, results[i], committed.RecommendationID, *committed.ResponseJSON)
+		}
+	}
+	if commits != 1 {
+		t.Errorf("%d identical writers report a first commit, want exactly 1", commits)
+	}
+	if !errors.Is(errs[writers-1], ErrRequestKeyConflict) {
+		t.Errorf("conflicting writer = %v, want ErrRequestKeyConflict", errs[writers-1])
+	}
+	assertServedWhole(t, reader, ru, "k", ServedRecommendation{
+		RecommendationID: committed.RecommendationID, RequestHash: "same", Response: []byte(*committed.ResponseJSON),
+	}, 2)
 }

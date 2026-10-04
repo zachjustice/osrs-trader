@@ -22,6 +22,31 @@ const (
 	SourceRecommendation = "recommendation"
 )
 
+// SemanticsServedRecommendation is the semantics value of every
+// Recommendation saved by POST /api/recommendations (issue #165). It is a
+// separate stratum from cmd/flip's scoringSemantics (14, still stamped by
+// the legacy local-mode scheduler) even though both read one scoring model,
+// because the rows answer a different question: a served Recommendation is
+// one Account's request, filtered by its Personal preferences and sized to
+// the gold and Slots it sent, and many such requests can share one Market
+// Snapshot. Its created_at_ms is the request time and its
+// score_generated_at_ms the snapshot it was served from.
+//
+// Readers decide what a row means through ServedSemantics, never through
+// source (the legacy scheduler also writes source = recommendation) and never
+// by comparing an id or a timestamp with history. Imported, CLI and legacy
+// scheduler rows keep the semantics they were written with. A later scoring
+// change gives served rows a new value above every one in use and adds it
+// to ServedSemantics.
+const SemanticsServedRecommendation int64 = 15
+
+// ServedSemantics reports whether semantics marks a Recommendation served on
+// request: one poll by one Account, so several of them can be the same
+// market exposure (see internal/grade's exposure deduplication).
+func ServedSemantics(semantics int64) bool {
+	return semantics == SemanticsServedRecommendation
+}
+
 func validSource(s string) bool {
 	switch s {
 	case SourceImport, SourceCLI, SourceRecommendation:
@@ -135,46 +160,248 @@ var recommendationColumns = []string{
 // writing the suggestions rolls the recommendation back too: an invocation never
 // leaves a recommendation row with a partial shortlist under it.
 func (u *UserJournal) RecordRecommendation(rec RecommendationRecord, rows []Suggestion) (int64, error) {
-	if !validSource(rec.Source) {
-		return 0, fmt.Errorf("journal: recommendation source %q must be one of %s, %s, %s",
-			rec.Source, SourceImport, SourceCLI, SourceRecommendation)
-	}
-	if rec.CreatedAtMs < 0 {
-		return 0, fmt.Errorf("journal: recommendation created_at_ms must be non-negative, got %d", rec.CreatedAtMs)
-	}
-	cfgJSON, err := marshalSorted(rec.Config)
+	cfgJSON, err := validRecommendationRecord(rec)
 	if err != nil {
-		return 0, fmt.Errorf("journal: marshal recommendation config: %w", err)
+		return 0, err
 	}
-
 	var recommendationID int64
 	err = u.withImmediateTx(context.Background(), func(ctx context.Context, conn *sql.Conn) error {
-		res, err := conn.ExecContext(ctx,
-			`INSERT INTO recommendations (user_id, created_at_ms, score_generated_at_ms, source,
-			                   git_sha, semantics, config_json, request_key, request_hash,
-			                   response_json, preferences_version)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			string(u.userID), rec.CreatedAtMs, rec.ScoreGeneratedAtMs, rec.Source,
-			rec.GitSHA, rec.Semantics, cfgJSON, rec.RequestKey, rec.RequestHash,
-			rec.ResponseJSON, rec.PreferencesVersion,
-		)
+		recommendationID, err = u.insertRecommendation(ctx, conn, rec, cfgJSON)
 		if err != nil {
-			return fmt.Errorf("journal: insert recommendation: %w", err)
-		}
-		recommendationID, err = res.LastInsertId()
-		if err != nil {
-			return fmt.Errorf("journal: read allocated recommendation id: %w", err)
-		}
-		// The schema's CHECK already refuses an out-of-range id, so this is
-		// unreachable short of a SQLite change; keeping it here turns that
-		// constraint failure into a sentence naming the actual limit.
-		if recommendationID <= 0 || recommendationID > MaxSafeInteger {
-			return fmt.Errorf("journal: allocated recommendation id %d is outside the JSON safe-integer range (1..%d)", recommendationID, MaxSafeInteger)
+			return err
 		}
 		return u.insertSuggestions(ctx, conn, recommendationID, rows)
 	})
 	if err != nil {
 		return 0, err
+	}
+	return recommendationID, nil
+}
+
+// ErrResponseJSONReserved is RecordServedRecommendation's refusal of a
+// record that already carries a response: the response is rendered from
+// the identity the database allocates, so a caller cannot supply one.
+var ErrResponseJSONReserved = errors.New("journal: a served recommendation's response_json is rendered inside the write, not supplied")
+
+// ErrRequestKeyRequired is RecordServedRecommendation's refusal of a record
+// without both a request key and a request hash: every served
+// Recommendation answers exactly one idempotent request (issue #159).
+var ErrRequestKeyRequired = errors.New("journal: a served recommendation needs a request key and a request hash")
+
+// ErrRequestKeyConflict reports that this Account already used a request key
+// for a request with a different hash. Nothing is written.
+var ErrRequestKeyConflict = errors.New("journal: request key already answers a different request")
+
+// ServedRecommendation is the committed answer to one idempotent request:
+// the Recommendation it created, the request hash it was keyed with, and
+// the exact response bytes stored with it.
+type ServedRecommendation struct {
+	RecommendationID int64
+	RequestHash      string
+	Response         []byte
+	// Replayed is true when RecordServedRecommendation found the key
+	// already committed with the same hash and wrote nothing: Response is
+	// the earlier commit's, not the caller's render.
+	Replayed bool
+}
+
+// ServedRecommendationDraft is built only after an absent request key has
+// been confirmed under the journal's write lock. Build must not access the
+// journal: it may inspect a market snapshot and take an allowance token.
+type ServedRecommendationDraft struct {
+	Record      RecommendationRecord
+	Suggestions []Suggestion
+	Render      func(recommendationID int64) ([]byte, error)
+}
+
+// ServeRecommendation serializes the key check, creation work and commit
+// across every process sharing this journal. Build is never called for a
+// committed key; if it fails, the transaction rolls back without a row.
+func (u *UserJournal) ServeRecommendation(ctx context.Context, requestKey, requestHash string,
+	build func() (ServedRecommendationDraft, error)) (ServedRecommendation, error) {
+	if requestKey == "" || requestHash == "" {
+		return ServedRecommendation{}, ErrRequestKeyRequired
+	}
+	var served ServedRecommendation
+	err := u.withImmediateTx(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		prior, err := u.servedForKey(ctx, conn, requestKey)
+		if err != nil {
+			return err
+		}
+		if prior != nil {
+			if prior.RequestHash != requestHash {
+				return ErrRequestKeyConflict
+			}
+			prior.Replayed = true
+			served = *prior
+			return nil
+		}
+		draft, err := build()
+		if err != nil {
+			return err
+		}
+		draft.Record.RequestKey = &requestKey
+		draft.Record.RequestHash = &requestHash
+		if draft.Record.ResponseJSON != nil {
+			return ErrResponseJSONReserved
+		}
+		cfgJSON, err := validRecommendationRecord(draft.Record)
+		if err != nil {
+			return err
+		}
+		recommendationID, err := u.insertRecommendation(ctx, conn, draft.Record, cfgJSON)
+		if err != nil {
+			return err
+		}
+		if err := u.insertSuggestions(ctx, conn, recommendationID, draft.Suggestions); err != nil {
+			return err
+		}
+		response, err := draft.Render(recommendationID)
+		if err != nil {
+			return fmt.Errorf("journal: render recommendation %d response: %w", recommendationID, err)
+		}
+		res, err := conn.ExecContext(ctx,
+			`UPDATE recommendations SET response_json = ?
+			 WHERE user_id = ? AND recommendation_id = ? AND response_json IS NULL`,
+			string(response), string(u.userID), recommendationID,
+		)
+		if err != nil {
+			return fmt.Errorf("journal: store recommendation %d response: %w", recommendationID, err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("journal: store recommendation %d response: %d rows, %v", recommendationID, n, err)
+		}
+		served = ServedRecommendation{RecommendationID: recommendationID, RequestHash: requestHash, Response: response}
+		return nil
+	})
+	if err != nil {
+		return ServedRecommendation{}, err
+	}
+	return served, nil
+}
+
+// RecordServedRecommendation is RecordRecommendation for a Recommendation
+// that is about to be sent to its Account: the recommendation row, exactly
+// rows as its Suggestions, and the serialized response, committed as one
+// transaction before the caller may send anything.
+//
+// The response names the recommendation id the database allocates inside
+// that same transaction, so the caller supplies render rather than bytes:
+// it is called once, after the id exists and the Suggestions are written,
+// and whatever it returns is stored as response_json (which must be valid
+// JSON) and returned unchanged as the bytes to send. render receives only
+// the id -- never the transaction -- and must not reach the journal. Any
+// failure, render's included, rolls everything back: no recommendation,
+// no Suggestion and no response survive, so a caller that sends only what
+// this returns never sends advice that is not committed.
+//
+// rec.RequestKey and rec.RequestHash are required and resolved inside the
+// same BEGIN IMMEDIATE transaction, before anything is written (issue
+// #159). A key this Account already committed with the same hash returns
+// that commit's stored response with Replayed set and writes nothing;
+// render is not called. The same key with a different hash is
+// ErrRequestKeyConflict. Because the write lock is taken before the key is
+// read, concurrent first attempts with one key serialize: exactly one
+// inserts, and every later one -- in this process or another on the same
+// journal -- reads its commit instead of reaching the unique index. The key,
+// its hash, the response and the Suggestions are therefore only ever
+// stored together.
+//
+// rec.ResponseJSON must be nil.
+func (u *UserJournal) RecordServedRecommendation(ctx context.Context, rec RecommendationRecord, rows []Suggestion,
+	render func(recommendationID int64) ([]byte, error)) (ServedRecommendation, error) {
+	if rec.ResponseJSON != nil {
+		return ServedRecommendation{}, ErrResponseJSONReserved
+	}
+	if rec.RequestKey == nil || *rec.RequestKey == "" || rec.RequestHash == nil || *rec.RequestHash == "" {
+		return ServedRecommendation{}, ErrRequestKeyRequired
+	}
+	if _, err := validRecommendationRecord(rec); err != nil {
+		return ServedRecommendation{}, err
+	}
+	return u.ServeRecommendation(ctx, *rec.RequestKey, *rec.RequestHash, func() (ServedRecommendationDraft, error) {
+		return ServedRecommendationDraft{Record: rec, Suggestions: rows, Render: render}, nil
+	})
+}
+
+// ServedRecommendationForKey returns the committed answer this Account
+// stored under requestKey, or (nil, nil) when it has none. Another
+// Account's use of the same key reads exactly like an unused one. It is the
+// cheap read a retry is answered from; RecordServedRecommendation repeats it
+// inside its own transaction, so a caller never has to trust it for
+// correctness.
+func (u *UserJournal) ServedRecommendationForKey(ctx context.Context, requestKey string) (*ServedRecommendation, error) {
+	conn, err := u.j.db.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("journal: connection: %w", err)
+	}
+	defer conn.Close()
+	return u.servedForKey(ctx, conn, requestKey)
+}
+
+// servedForKey reads this Account's Recommendation for requestKey on conn.
+// A keyed row is only ever committed with its hash and response, so one
+// without them is an integrity error rather than a miss.
+func (u *UserJournal) servedForKey(ctx context.Context, conn *sql.Conn, requestKey string) (*ServedRecommendation, error) {
+	var id int64
+	var hash, response sql.NullString
+	err := conn.QueryRowContext(ctx,
+		`SELECT recommendation_id, request_hash, response_json FROM recommendations
+		 WHERE user_id = ? AND request_key = ?`,
+		string(u.userID), requestKey,
+	).Scan(&id, &hash, &response)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("journal: read recommendation request key: %w", err)
+	}
+	if !hash.Valid || !response.Valid {
+		return nil, fmt.Errorf("journal: integrity error: recommendation %d holds a request key without its hash or response", id)
+	}
+	return &ServedRecommendation{RecommendationID: id, RequestHash: hash.String, Response: []byte(response.String)}, nil
+}
+
+// validRecommendationRecord checks rec's facts and returns its config_json.
+func validRecommendationRecord(rec RecommendationRecord) (string, error) {
+	if !validSource(rec.Source) {
+		return "", fmt.Errorf("journal: recommendation source %q must be one of %s, %s, %s",
+			rec.Source, SourceImport, SourceCLI, SourceRecommendation)
+	}
+	if rec.CreatedAtMs < 0 {
+		return "", fmt.Errorf("journal: recommendation created_at_ms must be non-negative, got %d", rec.CreatedAtMs)
+	}
+	cfgJSON, err := marshalSorted(rec.Config)
+	if err != nil {
+		return "", fmt.Errorf("journal: marshal recommendation config: %w", err)
+	}
+	return cfgJSON, nil
+}
+
+// insertRecommendation writes rec's row on conn's open transaction and
+// returns the identity the database allocated for it.
+func (u *UserJournal) insertRecommendation(ctx context.Context, conn *sql.Conn, rec RecommendationRecord, cfgJSON string) (int64, error) {
+	res, err := conn.ExecContext(ctx,
+		`INSERT INTO recommendations (user_id, created_at_ms, score_generated_at_ms, source,
+		                   git_sha, semantics, config_json, request_key, request_hash,
+		                   response_json, preferences_version)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		string(u.userID), rec.CreatedAtMs, rec.ScoreGeneratedAtMs, rec.Source,
+		rec.GitSHA, rec.Semantics, cfgJSON, rec.RequestKey, rec.RequestHash,
+		rec.ResponseJSON, rec.PreferencesVersion,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("journal: insert recommendation: %w", err)
+	}
+	recommendationID, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("journal: read allocated recommendation id: %w", err)
+	}
+	// The schema's CHECK already refuses an out-of-range id, so this is
+	// unreachable short of a SQLite change; keeping it here turns that
+	// constraint failure into a sentence naming the actual limit.
+	if recommendationID <= 0 || recommendationID > MaxSafeInteger {
+		return 0, fmt.Errorf("journal: allocated recommendation id %d is outside the JSON safe-integer range (1..%d)", recommendationID, MaxSafeInteger)
 	}
 	return recommendationID, nil
 }

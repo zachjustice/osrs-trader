@@ -14,6 +14,19 @@ type Pick struct {
 	Quote Quote
 }
 
+// RemainingBuyLimit is the purchasable quantity left in the rolling GE
+// window. Compare before subtracting so even a count larger than the JSON
+// safe-integer limit cannot underflow or produce a negative capacity.
+func RemainingBuyLimit(limit, bought int64) int64 {
+	if limit <= 0 || bought >= limit {
+		return 0
+	}
+	if bought <= 0 {
+		return limit
+	}
+	return limit - bought
+}
+
 // CapQuoteToBudget caps quote down to fit budget gold AND limit units if
 // needed, re-checking the per-cycle min_profit_per_slot floor
 // (Quote.CycleProfit, evaluated against limit) after any cap — that floor
@@ -125,10 +138,7 @@ func Allocate(evals []Evaluation, cfg *config.Config, profile Profile, recentBuy
 		}
 		var limit *int64
 		if recentBuys != nil {
-			l := ev.Item.Limit - recentBuys[ev.Item.ID]
-			if l < 0 {
-				l = 0
-			}
+			l := RemainingBuyLimit(ev.Item.Limit, recentBuys[ev.Item.ID])
 			limit = &l
 		}
 		out := CapQuoteToBudget(ev, *ev.Best, budget, profile, limit)
@@ -188,10 +198,7 @@ func AllocateLive(evals []Evaluation, cfg *config.Config, profile Profile, remai
 		}
 		var limit *int64
 		if recentBuys != nil {
-			l := r.Eval.Item.Limit - recentBuys[r.Eval.Item.ID]
-			if l < 0 {
-				l = 0
-			}
+			l := RemainingBuyLimit(r.Eval.Item.Limit, recentBuys[r.Eval.Item.ID])
 			limit = &l
 		}
 		out := CapQuoteToBudget(r.Eval, r.Quote, gold, profile, limit)

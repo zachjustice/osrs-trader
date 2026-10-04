@@ -778,7 +778,8 @@ func TestPairingIsScopedToTheAccount(t *testing.T) {
 }
 
 // TestPairingDecisionBackfillSkipsDuplicates: a Decision attaches to the
-// counted Offer, never to a duplicate of it.
+// counted Offer, never to a duplicate of it -- whether the link is made by the
+// upload that establishes the counted Offer or asked for afterwards.
 func TestPairingDecisionBackfillSkipsDuplicates(t *testing.T) {
 	f := newMergeFixture(t)
 	runID := mustRecordRecommendation(t, f.u, mkRun(1_000))
@@ -787,10 +788,10 @@ func TestPairingDecisionBackfillSkipsDuplicates(t *testing.T) {
 	}
 	f.merge(t, f.a, slotted("p", "posted", "BUYING", 0, 0))
 	f.merge(t, f.b, slotted("d", "adopted", "BUYING", 10, 0))
+	if got := linkedOfferUUID(t, f.u); got != "p" {
+		t.Fatalf("Decision linked to %q, want the counted Offer p", got)
+	}
 	if updated, err := f.u.BackfillDecisionOfferUUID(561, "d"); err != nil || updated {
 		t.Fatalf("backfill onto a duplicate = %v (%v), want refused", updated, err)
-	}
-	if updated, err := f.u.BackfillDecisionOfferUUID(561, "p"); err != nil || !updated {
-		t.Fatalf("backfill onto the counted Offer = %v (%v)", updated, err)
 	}
 }
