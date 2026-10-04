@@ -827,11 +827,6 @@ func openWith(journalPath string, spec schemaSpec) (*Journal, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Whatever the journal's version, and even if its upgrade is about to fail, a
-	// copy a crash stranded long ago is not a backup and holds a full copy of the
-	// journal: clear it on every open, so it does not wait for an upgrade that may
-	// never succeed.
-	removeStalePartials(journalPath)
 	// A journal already at the current version needs none of what follows.
 	var outcome upgradeOutcome
 	if stored != spec.version {
@@ -937,6 +932,11 @@ func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, e
 		return outcome, err
 	}
 	defer unlock()
+	// A *.partial a crash stranded is not a backup and holds a full copy of the
+	// journal, so every attempt to upgrade -- including one that is about to fail,
+	// and lock or no lock -- clears the quiet ones (see stalePartialAge). Opens of a
+	// current journal never reach here and pay nothing for it.
+	removeStalePartials(journalPath)
 	toldUnlocked := false
 	for attempt := 0; ; attempt++ {
 		// Another opener may have upgraded it while this one waited.
