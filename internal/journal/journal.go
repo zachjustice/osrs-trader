@@ -942,7 +942,7 @@ func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, e
 		// Another opener may have upgraded it while this one waited.
 		stored, err := inspectStoredVersion(journalPath, spec)
 		if err != nil {
-			return outcome, err
+			return outcome, outcome.wrap(journalPath, err) // bare unless a copy was already read
 		}
 		if stored == spec.version {
 			return outcome, nil
@@ -955,9 +955,9 @@ func upgradeOlderJournal(journalPath string, spec schemaSpec) (upgradeOutcome, e
 				if attempt < 3 {
 					continue // another process created it at an older version: look again
 				}
-				return outcome, fmt.Errorf("journal: %s kept changing while it was being opened; try again: %w", journalPath, err)
+				return outcome, outcome.wrap(journalPath, fmt.Errorf("journal: %s kept changing while it was being opened; try again: %w", journalPath, err))
 			}
-			return outcome, err
+			return outcome, outcome.wrap(journalPath, err)
 		}
 		if !held && !toldUnlocked {
 			// Said only once an upgrade is really going ahead without the lock.

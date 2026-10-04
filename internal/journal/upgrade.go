@@ -370,8 +370,8 @@ const stalePartialAge = time.Hour
 
 // removeStalePartials deletes *.partial files, at any version pair, that have not
 // been modified for stalePartialAge: copies that died mid-write. A partial file is
-// by definition not a backup -- the only files this package ever deletes besides
-// the redundant copy it has just verified a twin of.
+// by definition not a backup. (takeBackup also removes the copy it has just made
+// when that copy is redundant, unchecked or discarded as raced; see there.)
 func removeStalePartials(journalPath string) {
 	dir, name, entries := journalSiblings(journalPath)
 	for _, e := range entries {
