@@ -340,7 +340,10 @@ Issue #33 (T6) adds the page-specific policies and makes `Admin` real. Missing
 authentication redirects only protected HTML navigation to `/login` with a
 validated same-origin relative `return_to`; APIs and Swagger's document keep
 JSON 401/403 responses regardless of `Accept`. Pending Accounts may reach
-`/account` and `/account/sessions`, while `/` requires verification. Swagger's
+`/account` and `/account/sessions`, while `/` requires verification. (Issue
+#184 later let `/` and issue #190's `/settings` serve their shell to a pending
+Account too, so the client can show verification guidance; their personal APIs
+stay verified-only.) Swagger's
 UI and document additionally require the current administrator role. The
 public `/login` shell and `/assets/*` contain no personal state, and no SPA
 catch-all exposes another build file or unclassified page.

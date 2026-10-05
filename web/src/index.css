@@ -1,3 +1,7 @@
+/* The dark palette is the default. The light one applies when the Account
+   chose Light, or chose System (or has not loaded its preferences yet) on a
+   device that prefers light (display.js sets data-theme only for an explicit
+   Light or Dark). */
 :root {
   color-scheme: dark;
   --canvas: #11120f;
@@ -7,14 +11,59 @@
   --line: #34352e;
   --gold: #a5823d;
   --gold-bright: #d0aa5d;
+  --panel: #191a16;
+  --panel-raised: #202019;
+  --danger: #cb7963;
+  --danger-bg: #291d1a;
+  --danger-ink: #e59c86;
+  --capped-bg: #22201a;
+  --grid: rgba(255, 255, 255, 0.018);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   background:
-    linear-gradient(rgba(255, 255, 255, 0.018) 1px, transparent 1px),
+    linear-gradient(var(--grid) 1px, transparent 1px),
     var(--canvas);
   background-size: 100% 36px;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) {
+    color-scheme: light;
+    --canvas: #f6f2e8;
+    --ink: #1d1c17;
+    --body: #4a463c;
+    --muted: #6f6857;
+    --line: #d8d0bd;
+    --gold: #9a7631;
+    --gold-bright: #7a5a1c;
+    --panel: #fffcf4;
+    --panel-raised: #efe8d8;
+    --danger: #b2553e;
+    --danger-bg: #f8e3dc;
+    --danger-ink: #9c3d27;
+    --capped-bg: #f3ead6;
+    --grid: rgba(0, 0, 0, 0.025);
+  }
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --canvas: #f6f2e8;
+  --ink: #1d1c17;
+  --body: #4a463c;
+  --muted: #6f6857;
+  --line: #d8d0bd;
+  --gold: #9a7631;
+  --gold-bright: #7a5a1c;
+  --panel: #fffcf4;
+  --panel-raised: #efe8d8;
+  --danger: #b2553e;
+  --danger-bg: #f8e3dc;
+  --danger-ink: #9c3d27;
+  --capped-bg: #f3ead6;
+  --grid: rgba(0, 0, 0, 0.025);
 }
 
 * { box-sizing: border-box; }

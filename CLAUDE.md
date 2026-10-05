@@ -271,7 +271,16 @@ key; any input change ends that logical request), with its fixtures recorded
 by `e2e/cli_web_workspace_recommendations_test.go`. Issue #187 adds a separate
 Quote lookup there (`web/src/pages/QuoteLookup.jsx`): one `GET /api/quote/{item_id}`
 on a deliberate lookup, sharing no state with the run and never sending a
-recommendation or Decision request.
+recommendation or Decision request. Issue #190 adds the verified `/settings`
+page (`web/src/pages/Settings.jsx`): it edits every Personal preferences field
+but `notifications` (sent back unchanged), validates each at its field, saves
+the complete document with `PUT /api/preferences` at the loaded version, and on
+a 409 keeps the attempt beside freshly fetched current values for the operator
+to reconcile -- never overwriting automatically. The Account's theme and
+timezone apply app-wide only once the current Account generation's preferences
+load (`web/src/display.js`; system theme and browser timezone until then), and
+personal timestamps render through `web/src/Time.jsx`. Its fixtures are
+recorded by `e2e/cli_web_settings_preferences_test.go`.
 Issue #32 restores the derived history to a verified Browser
 (`PolicyVerifiedBrowser`; `internal/tradelog/web/flips.go`):
 `GET /api/flips` (`{items,totals}`, optional exact `item` name),
