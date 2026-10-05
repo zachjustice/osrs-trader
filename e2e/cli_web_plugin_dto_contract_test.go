@@ -196,15 +196,38 @@ func TestWebPluginResponsesMatchThePluginDTOs(t *testing.T) {
 	// -- GET /api/quote/{item_id}: with a plan, and with none -------------------
 	quotePlan := decodeContractObject(t, "quote-response.json", pluginContractBody(t, "quote-response.json"))
 	quoteNone := decodeContractObject(t, "quote-response-no-plan.json", pluginContractBody(t, "quote-response-no-plan.json"))
-	for _, item := range []int64{recWater, quoteDragonArrow, quoteFeather} {
-		path := fmt.Sprintf("/api/quote/%d?horizon=240&gold=1000000&slots=3", item)
+	// The plan members are all null or all present; each live Quote must be the
+	// variant its item was chosen for, and the two items together must cover both.
+	planMembers := []string{"buy", "sell", "qty", "net_unit", "e_profit", "score", "full_qty"}
+	quotes := []struct {
+		item    int64
+		variant map[string]any
+	}{
+		{recWater, quotePlan},
+		{quoteDragonArrow, quoteNone},
+		{quoteFeather, quotePlan},
+	}
+	var sawPlan, sawNoPlan bool
+	for _, tc := range quotes {
+		what := fmt.Sprintf("quote %d", tc.item)
+		path := fmt.Sprintf("/api/quote/%d?horizon=240&gold=1000000&slots=3", tc.item)
 		status, body, _ := getQuotePath(t, nil, proc.BaseURL, path, token)
 		if status != http.StatusOK {
 			t.Fatalf("GET %s = %d: %s", path, status, body)
 		}
-		quote := decodeContractObject(t, fmt.Sprintf("quote %d", item), []byte(body))
-		requireShapeOfFixtures(t, fmt.Sprintf("quote %d", item), quote, quotePlan, quoteNone)
-		requireNoRetiredAliases(t, fmt.Sprintf("quote %d", item), quote)
+		quote := decodeContractObject(t, what, []byte(body))
+		requireShapeOfFixtures(t, what, quote, quotePlan, quoteNone)
+		requireNoRetiredAliases(t, what, quote)
+		for _, member := range planMembers {
+			if live, want := quote[member] == nil, tc.variant[member] == nil; live != want {
+				t.Errorf("%s.%s null = %t, want %t as in its fixture variant", what, member, live, want)
+			}
+		}
+		hasPlan := quote["buy"] != nil
+		sawPlan, sawNoPlan = sawPlan || hasPlan, sawNoPlan || !hasPlan
+	}
+	if !sawPlan || !sawNoPlan {
+		t.Errorf("the selected Quotes produced a plan = %t and no plan = %t; want both variants", sawPlan, sawNoPlan)
 	}
 
 	// -- POST /api/decisions: the fixture's members, filled from the live row ---

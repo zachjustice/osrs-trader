@@ -57,7 +57,7 @@ public class ShortlistItem
 	private Integer fullQty;
 
 	@SerializedName("remaining_buy_limit")
-	private int remainingBuyLimit;
+	private long remainingBuyLimit;
 
 	public int getItemId()
 	{
@@ -129,7 +129,7 @@ public class ShortlistItem
 		return fullQty;
 	}
 
-	public int getRemainingBuyLimit()
+	public long getRemainingBuyLimit()
 	{
 		return remainingBuyLimit;
 	}

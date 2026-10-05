@@ -196,6 +196,7 @@ public class AuthenticatedPersonalTransportTest
 		assertEquals(Integer.valueOf(20_000), water.getFullQty());
 		assertEquals(Long.valueOf(4), water.getLastBuyPrice());
 		ShortlistItem earth = set.getItems().get(1);
+		assertEquals(3_000_000_000L, earth.getRemainingBuyLimit());
 		assertNull(earth.getInstaBuy());
 		assertNull(earth.getLastSellPrice());
 	}
@@ -522,6 +523,29 @@ public class AuthenticatedPersonalTransportTest
 		reply(200, "{\"item_id\":555,\"name\":\"Water rune\",\"buy\":4,\"remaining_buy_limit\":1}");
 		assertEquals(TransportException.Kind.MALFORMED_RESPONSE,
 			((TransportException) quote(555, 240, 1, 1).failure).kind());
+	}
+
+	@Test
+	public void quoteRejectsMixedPlanFields() throws Exception
+	{
+		for (String member : new String[] {"buy", "sell", "qty", "net_unit", "e_profit", "score", "full_qty"})
+		{
+			com.google.gson.JsonObject mixed = new JsonParser().parse(fixture("quote-response.json"))
+				.getAsJsonObject().deepCopy();
+			mixed.add(member, JsonNull.INSTANCE);
+			reply(200, mixed.toString());
+			Outcome<PersonalQuote> outcome = quote(555, 240, 1_000_000, 3);
+			assertNull("accepted a plan with null " + member, outcome.success);
+			assertEquals(member, TransportException.Kind.MALFORMED_RESPONSE,
+				((TransportException) outcome.failure).kind());
+		}
+		com.google.gson.JsonObject mixed = new JsonParser().parse(fixture("quote-response-no-plan.json"))
+			.getAsJsonObject().deepCopy();
+		mixed.addProperty("buy", 4);
+		reply(200, mixed.toString());
+		Outcome<PersonalQuote> outcome = quote(11212, 240, 1_000_000, 3);
+		assertNull(outcome.success);
+		assertEquals(TransportException.Kind.MALFORMED_RESPONSE, ((TransportException) outcome.failure).kind());
 	}
 
 	// -- Decisions ---------------------------------------------------------------

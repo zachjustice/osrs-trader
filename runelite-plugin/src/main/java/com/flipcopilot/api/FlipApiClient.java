@@ -798,7 +798,7 @@ public class FlipApiClient
 			requireNullableLong(object, "last_buy_price");
 			requireNullableLong(object, "last_sell_price");
 			requireInt(object, "full_qty");
-			requireInt(object, "remaining_buy_limit");
+			requireLong(object, "remaining_buy_limit");
 		}
 	}
 
@@ -816,6 +816,14 @@ public class FlipApiClient
 		requireNullableDouble(quote, "e_profit");
 		requireNullableDouble(quote, "score");
 		requireNullableInt(quote, "full_qty");
+		boolean hasPlan = !quote.get("buy").isJsonNull();
+		for (String member : new String[] {"sell", "qty", "net_unit", "e_profit", "score", "full_qty"})
+		{
+			if (quote.get(member).isJsonNull() == hasPlan)
+			{
+				throw malformed("Invalid quote plan");
+			}
+		}
 		requireBoolean(quote, "live_capped");
 		requireNullableString(quote, "rejected");
 		requireNullableInt(quote, "insta_buy");

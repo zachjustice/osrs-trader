@@ -152,7 +152,7 @@ func TestPluginContractPersonalResponsesEncode(t *testing.T) {
 				InstaBuy: int64p(6), InstaSell: int64p(4), LastBuyPrice: int64p(4), LastSellPrice: int64p(7),
 				FullQty: 20_000, RemainingBuyLimit: 12_000},
 			{ItemID: 557, Name: "Earth rune", Buy: 3, Sell: 6, Qty: 8_000, NetUnit: 2.25, EProfit: 17_000.5, Score: 900.5,
-				FullQty: 8_000, RemainingBuyLimit: 8_000},
+				FullQty: 8_000, RemainingBuyLimit: 3_000_000_000},
 		},
 		RemainingGold: 904_000, RemainingSlots: 1, OpenOffers: 4,
 	})
