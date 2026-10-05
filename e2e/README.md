@@ -352,6 +352,32 @@ printed certificate, and assert the captured verification link points back at
 the running deployment. Like the page-navigation test, they need `web/dist`
 built.
 
+## The Plugin cold-start journey and the page fixtures
+
+`cli_web_authorize_cold_start_test.go` (issue #98) drives the whole loopback
+Plugin approval from a cold Browser start without a browser: the HTML entry at
+`GET /api/auth/authorize`, registration, the real mailed verification link,
+a pending and then a verified sign-in, preview, a form-encoded approval whose
+303 is delivered to a listener on `127.0.0.1:0`, the S256 exchange, and a
+bearer `GET /api/me` -- plus a denied second request, so success and error
+redirects are both held to the exact registered URI and their own state. It
+also asserts that no page shell, `return_to`, `Location` or mailed link
+carries the verifier, challenge, state, redirect URI, raw request, Plugin
+label, code or Account id.
+
+The same test is the producer of `web/tests/fixtures/authorize-responses.json`,
+the responses the Playwright suite mocks `/api/**` with, and the contract
+check between the two layers: each JSON response the pages read is compared
+exactly with its fixture (only `user_id` and `csrf_token`, random per run, are
+replaced by placeholders). A server shape change therefore fails here rather
+than passing in a mocked browser. Regenerate after a deliberate change with
+
+```sh
+go test . -run TestWebAuthorizeColdStart -update   # from e2e/, package . only
+```
+
+There is deliberately no Playwright test spanning browser to token exchange.
+
 ## Re-running `tools/capture`
 
 `tools/capture` hits the **real** wiki API (`https://prices.runescape.wiki`)

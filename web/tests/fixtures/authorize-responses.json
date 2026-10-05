@@ -1,0 +1,93 @@
+{
+  "csrf": {
+    "status": 200,
+    "body": {
+      "csrf_token": "fixture-csrf-token"
+    }
+  },
+  "login": {
+    "status": 200,
+    "body": {
+      "user": {
+        "display_name": "Cold Start Operator",
+        "email": "cold-start@example.com",
+        "email_verified": true,
+        "role": "user",
+        "status": "active",
+        "user_id": "fixture-user-id"
+      }
+    }
+  },
+  "login_pending": {
+    "status": 200,
+    "body": {
+      "user": {
+        "display_name": "Cold Start Operator",
+        "email": "cold-start@example.com",
+        "email_verified": false,
+        "role": "user",
+        "status": "pending",
+        "user_id": "fixture-user-id"
+      }
+    }
+  },
+  "me_pending": {
+    "status": 200,
+    "body": {
+      "auth_kind": "browser",
+      "device_id": null,
+      "user": {
+        "display_name": "Cold Start Operator",
+        "email": "cold-start@example.com",
+        "email_verified": false,
+        "role": "user",
+        "status": "pending",
+        "user_id": "fixture-user-id"
+      }
+    }
+  },
+  "preview": {
+    "status": 200,
+    "body": {
+      "account": {
+        "display_name": "Cold Start Operator",
+        "email": "cold-start@example.com"
+      },
+      "device_hint": "none",
+      "device_name": "<img src=x onerror=alert(1)>",
+      "expires_at_ms": 1800000,
+      "scopes": [
+        "recommendations:read",
+        "trades:read",
+        "offers:write",
+        "decisions:write"
+      ]
+    }
+  },
+  "preview_pending": {
+    "status": 403,
+    "body": {
+      "code": "email_verification_required",
+      "detail": "This capability requires a verified account."
+    }
+  },
+  "preview_unavailable": {
+    "status": 404,
+    "body": {
+      "code": "authorization_unavailable",
+      "detail": "This authorization request is unavailable."
+    }
+  },
+  "register": {
+    "status": 202,
+    "body": {
+      "message": "If that address can be used, a verification link has been sent to it. The link expires in 24 hours. Sign in after verifying your address."
+    }
+  },
+  "verify": {
+    "status": 200,
+    "body": {
+      "message": "Your email address is verified and your account is active. Sign in to continue."
+    }
+  }
+}
