@@ -648,19 +648,31 @@ wait_for_limit() {
 # Phases
 #
 # Every phase that runs an agent goes through run_phase_agent, so the worktree
-# cwd, the per-ticket scratch dir, the live-and-logged tee, and the status
-# capture are written once. It returns the runner's status; EX_TEMPFAIL means
-# both engines reported a usage limit and the caller must pass that up to
-# work_ticket rather than treat it as a failure.
+# cwd, the per-ticket scratch dir, the logging, and the status capture are
+# written once. It returns the runner's status; EX_TEMPFAIL means both engines
+# reported a usage limit and the caller must pass that up to work_ticket rather
+# than treat it as a failure.
+#
+# Only implement streams the agent's transcript to the terminal. The review,
+# fix and ci-fix runs (ci-fix runs as mode `fix`) are logged to $LOG alone: the
+# banner and the outcome lines the driver prints around them are the terminal
+# timeline, and `tail -f` on the ticket log still shows the full transcript.
 # ---------------------------------------------------------------------------
 run_phase_agent() {
   local wt="$1" mode="$2" model="$3" effort="$4"
   local prompt_file="$5" out_file="$6" engine="$7"
 
+  if [[ "$mode" == "implement" ]]; then
+    ( cd "$wt" && RUNNER_TEMP="$RUNNER_TEMP" \
+        "$SCRIPTS_DIR/run-agent.sh" "$mode" "$model" "$effort" \
+          "$prompt_file" "$out_file" "$engine" ) 2>&1 | tee -a "$LOG"
+    return "${PIPESTATUS[0]}"
+  fi
+
   ( cd "$wt" && RUNNER_TEMP="$RUNNER_TEMP" \
       "$SCRIPTS_DIR/run-agent.sh" "$mode" "$model" "$effort" \
-        "$prompt_file" "$out_file" "$engine" ) 2>&1 | tee -a "$LOG"
-  return "${PIPESTATUS[0]}"
+        "$prompt_file" "$out_file" "$engine" ) >> "$LOG" 2>&1
+  return $?
 }
 
 implement_prompt() {
