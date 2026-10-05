@@ -10,6 +10,7 @@ import static org.junit.Assert.fail;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -395,6 +396,19 @@ public class AuthenticatedPersonalTransportTest
 		reply(200, stringQuantity.toString());
 		assertEquals(TransportException.Kind.MALFORMED_RESPONSE,
 			((TransportException) recommend(new RecommendationPoll(fixtureRequest())).failure).kind());
+	}
+
+	@Test
+	public void recommendationItemRejectsNullFullQuantity() throws Exception
+	{
+		com.google.gson.JsonObject response = new JsonParser().parse(fixture("recommendation-response.json"))
+			.getAsJsonObject().deepCopy();
+		response.getAsJsonArray("items").get(0).getAsJsonObject().add("full_qty", JsonNull.INSTANCE);
+		reply(200, response.toString());
+
+		Outcome<RecommendationSet> outcome = recommend(new RecommendationPoll(fixtureRequest()));
+		assertNull(outcome.success);
+		assertEquals(TransportException.Kind.MALFORMED_RESPONSE, ((TransportException) outcome.failure).kind());
 	}
 
 	// -- Quote -------------------------------------------------------------------

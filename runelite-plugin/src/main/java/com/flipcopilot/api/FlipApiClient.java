@@ -797,7 +797,7 @@ public class FlipApiClient
 			requireNullableInt(object, "insta_sell");
 			requireNullableLong(object, "last_buy_price");
 			requireNullableLong(object, "last_sell_price");
-			requireNullableInt(object, "full_qty");
+			requireInt(object, "full_qty");
 			requireInt(object, "remaining_buy_limit");
 		}
 	}
