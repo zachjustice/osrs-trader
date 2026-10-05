@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -142,7 +143,11 @@ func (p *pageFixtures) require(t *testing.T) {
 			t.Errorf("%s: live response %q has no checked-in fixture", p.file, name)
 			continue
 		}
-		if !reflect.DeepEqual(response, want) {
+		match := reflect.DeepEqual(response, want)
+		if !match && p.file == filepath.Join(webFixtureDir, "workspace-responses.json") && name == "recommendations" {
+			match = workspaceRecommendationResponseMatches(response, want)
+		}
+		if !match {
 			got, _ := json.Marshal(response)
 			exp, _ := json.Marshal(want)
 			t.Errorf("%s: the server's response no longer matches the page fixture\n live:    %s\n fixture: %s\n"+
@@ -150,4 +155,69 @@ func (p *pageFixtures) require(t *testing.T) {
 				name, got, exp)
 		}
 	}
+}
+
+// The scorer's final floating-point bit can differ across architectures.
+// Only the workspace's derived profit and score allow four ULPs of drift;
+// response shape, identity, prices, quantities, and all other fixture values
+// still have to match exactly.
+func workspaceRecommendationResponseMatches(got, want pageResponse) bool {
+	return got.Status == want.Status && reflect.DeepEqual(got.Headers, want.Headers) &&
+		workspaceRecommendationValueMatches(got.Body, want.Body, "body")
+}
+
+func workspaceRecommendationValueMatches(got, want any, path string) bool {
+	switch expected := want.(type) {
+	case map[string]any:
+		actual, ok := got.(map[string]any)
+		if !ok || len(actual) != len(expected) {
+			return false
+		}
+		for key, value := range expected {
+			member, exists := actual[key]
+			if !exists || !workspaceRecommendationValueMatches(member, value, path+"."+key) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		actual, ok := got.([]any)
+		if !ok || len(actual) != len(expected) {
+			return false
+		}
+		for i, value := range expected {
+			if !workspaceRecommendationValueMatches(actual[i], value, path) {
+				return false
+			}
+		}
+		return true
+	case json.Number:
+		actual, ok := got.(json.Number)
+		if !ok {
+			return false
+		}
+		if path == "body.items.e_profit" || path == "body.items.score" {
+			return withinFourULPs(actual, expected)
+		}
+		return actual == expected
+	default:
+		return reflect.DeepEqual(got, want)
+	}
+}
+
+func withinFourULPs(got, want json.Number) bool {
+	actual, err := got.Float64()
+	if err != nil || math.IsInf(actual, 0) || math.IsNaN(actual) {
+		return false
+	}
+	expected, err := want.Float64()
+	if err != nil || math.IsInf(expected, 0) || math.IsNaN(expected) {
+		return false
+	}
+	lower, upper := expected, expected
+	for range 4 {
+		lower = math.Nextafter(lower, math.Inf(-1))
+		upper = math.Nextafter(upper, math.Inf(1))
+	}
+	return actual >= lower && actual <= upper
 }
