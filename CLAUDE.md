@@ -355,7 +355,12 @@ binary over the root `flip` directory. Build with `-o bin/flip` and use
   and error responses compared with the golden bodies in
   `runelite-plugin/src/test/resources/contract`, which the Plugin's own
   `PluginDtoContractTest` holds its DTOs to. Change a body, a server response
-  type or a DTO only together with the other two sides. The shipped Plugin still
+  type or a DTO only together with the other two sides. The page suite's
+  equivalent guard is `e2e/cli_web_authorize_cold_start_test.go` (issue #98):
+  it drives the cold-start Plugin approval end to end without a browser and
+  records the live bodies `web/tests/authorize.pw.js` mocks into
+  `web/tests/fixtures/authorize-responses.json`, failing when they drift;
+  regenerate with `-update`, never by hand. The shipped Plugin still
   speaks local mode; its authenticated transport (`FlipApiClient`'s
   `PluginCredential` calls) is tested but not switched on until #11.
 - Manual QA of the Account lifecycle runs through `cd e2e && go run ./tools/qa`:
