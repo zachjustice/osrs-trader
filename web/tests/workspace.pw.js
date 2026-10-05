@@ -233,6 +233,38 @@ test('a request is never sent twice while one is in flight', async ({ page }) =>
   expect(sent).toHaveLength(1)
 })
 
+test('editing an in-flight request invalidates its reply and lets a new request run', async ({ page }) => {
+  const stale = { ...fixtures.recommendations, body: { ...run, recommendation_id: 999 } }
+  const reply = held(stale)
+  let first = true
+  const { sent } = api(page, {
+    '/api/recommendations': route => {
+      if (first) {
+        first = false
+        return reply.handle(route)
+      }
+      return fulfill(route, fixtures.recommendations)
+    },
+  })
+  await open(page)
+  await fill(page)
+  await submit(page).click()
+  await reply.reached
+  await expect(page.getByRole('button', { name: 'Requesting…' })).toBeDisabled()
+
+  await page.getByLabel('Spendable gold').fill('5000000')
+  await expect(submit(page)).toBeEnabled()
+  await expect(outcome(page)).toHaveCount(0)
+  await submit(page).click()
+  await expect(outcome(page).getByRole('heading', { name: `Recommendation ${run.recommendation_id}` })).toBeVisible()
+  expect(sent).toHaveLength(2)
+  expect(sent[1].key).not.toBe(sent[0].key)
+  expect(JSON.parse(sent[1].body).gold).toBe(5000000)
+
+  reply.release()
+  await expect(outcome(page).getByRole('heading', { name: 'Recommendation 999' })).toHaveCount(0)
+})
+
 // Each failure: the recorded response, the heading it renders, and whether
 // Retry (same key, same body) is offered.
 const failures = [
@@ -312,6 +344,8 @@ const invalid = [
   ['Spendable gold', { gold: '-5' }, 'gold', /whole number of coins/],
   ['Spendable gold', { gold: '9007199254740992' }, 'gold', /whole number of coins/],
   ['Spendable gold', { gold: '' }, 'gold', /Enter your spendable gold/],
+  ['Spendable gold', { gold: '1,2' }, 'gold', /whole number of coins/],
+  ['Spendable gold', { gold: '1 2' }, 'gold', /whole number of coins/],
   ['Free Slots', { slots: '9' }, 'slots', /0 to 8/],
   ['Free Slots', { slots: '1.5' }, 'slots', /0 to 8/],
   ['Skip item ids (optional)', { skip: '4151 4151' }, 'skip', /listed twice/],

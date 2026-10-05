@@ -142,6 +142,9 @@ function RecommendationForm({ preferences }) {
   const [run, setRun] = useState({ kind: 'idle' })
   const inputs = useRef({})
   const outcome = useRef(null)
+  // activeRequest is deliberately synchronous: an input event must invalidate
+  // an in-flight reply before React schedules its state updates.
+  const activeRequest = useRef(null)
 
   useEffect(() => { if (run.kind === 'result' || run.kind === 'failed') outcome.current?.focus() }, [run.kind, run.sent])
   useEffect(() => {
@@ -155,16 +158,23 @@ function RecommendationForm({ preferences }) {
       const value = event.target.value
       setFields(current => ({ ...current, [name]: value }))
       setErrors(current => { const { [name]: _, ...rest } = current; return rest })
+      activeRequest.current = null
       setAttempt(null)
+      setRun(current => current.kind === 'working' ? { kind: 'idle' } : current)
     }
   }
 
   async function send(sent) {
+    activeRequest.current = sent
     setRun({ kind: 'working', sent })
     try {
       const data = await request('/api/recommendations', { method: 'POST', bodyText: sent.bodyText, idempotencyKey: sent.key, expect: shapes.recommendation })
+      if (activeRequest.current !== sent) return
+      activeRequest.current = null
       setRun({ kind: 'result', data, sent })
     } catch (error) {
+      if (activeRequest.current !== sent) return
+      activeRequest.current = null
       if (error.kind === 'aborted' || error.kind === 'unauthorized') return
       setRun({ kind: 'failed', error, sent, waiting: error.kind === 'rate_limited' && error.retryAfter > 0 })
     }
@@ -172,7 +182,7 @@ function RecommendationForm({ preferences }) {
 
   function submit(event) {
     event.preventDefault()
-    if (run.kind === 'working') return
+    if (activeRequest.current) return
     const checked = validate(fields, available)
     if (checked.errors) {
       flushSync(() => setErrors(checked.errors))

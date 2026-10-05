@@ -16,8 +16,10 @@ function integer(text) {
 }
 
 function goldError(text) {
-  const value = integer(text.replace(/[\s,]/g, ''))
-  if (text.trim() === '') return [null, 'Enter your spendable gold.']
+  const normalized = text.trim()
+  if (normalized === '') return [null, 'Enter your spendable gold.']
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(normalized)) return [null, 'Gold must be a whole number of coins, 0 or more.']
+  const value = integer(normalized.replaceAll(',', ''))
   if (value === null) return [null, 'Gold must be a whole number of coins, 0 or more.']
   return [value, null]
 }
