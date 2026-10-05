@@ -1,13 +1,29 @@
 # Plugin wire contract fixtures
 
 Golden request and response bodies for the authenticated Plugin routes
-(`POST /api/offers`, `POST /api/offer-observations`, `GET /api/slots`).
-Both sides check them, so neither can drift alone:
+(`POST /api/offers`, `POST /api/offer-observations`, `GET /api/slots`,
+`POST /api/recommendations`, `GET /api/quote/{item_id}`,
+`POST /api/decisions`) and the shared `{detail, code}` error body.
+Every side checks them, so none can drift alone:
 
 - `FlipApiClientTest` (Java) asserts the plugin sends exactly each
   `*-request.json` and accepts each `*-response.json`.
+- `PluginDtoContractTest` (Java) reflects over the response DTOs and asserts
+  each declares exactly the members of its fixtures, with a type that holds
+  every value the fixtures show and `@Nullable` wherever one is null.
 - `internal/tradelog/web/plugin_contract_test.go` (Go) asserts the server's
   strict decoders accept each `*-request.json` and its response types encode
   exactly each `*-response.json`.
+- `e2e/cli_web_plugin_dto_contract_test.go` (Go) drives a compiled `flip web`
+  over HTTPS as a bearer-authenticated Plugin and compares what the live
+  recommendation, Quote and Decision routes actually return with these
+  fixtures: the same member set, the same JSON type per member, and null
+  only where a fixture shows null.
 
-Change a fixture only together with both sides.
+A fixture spells a member that is a whole number without a fraction
+(`"qty": 12000`) and one that may be fractional with one (`"net_unit": 2.5`);
+both the Java DTO's type and the live comparison read that spelling.
+A member that is `null` in any fixture of one response (the Quote has a
+plan and a no-plan variant) is nullable in that response.
+
+Change a fixture only together with every side.

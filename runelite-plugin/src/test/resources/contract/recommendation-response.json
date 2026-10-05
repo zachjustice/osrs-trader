@@ -1,0 +1,45 @@
+{
+  "user_id": "f0000000-0000-4000-8000-0000000166a1",
+  "recommendation_id": 42,
+  "score_generated_at_ms": 1787273002000,
+  "requested_at_ms": 1787273010123,
+  "horizon_minutes": 240,
+  "preferences_version": 3,
+  "items": [
+    {
+      "item_id": 555,
+      "name": "Water rune",
+      "buy": 4,
+      "sell": 7,
+      "qty": 12000,
+      "net_unit": 2.5,
+      "e_profit": 29500.5,
+      "score": 1250.75,
+      "insta_buy": 6,
+      "insta_sell": 4,
+      "last_buy_price": 4,
+      "last_sell_price": 7,
+      "full_qty": 20000,
+      "remaining_buy_limit": 12000
+    },
+    {
+      "item_id": 557,
+      "name": "Earth rune",
+      "buy": 3,
+      "sell": 6,
+      "qty": 8000,
+      "net_unit": 2.25,
+      "e_profit": 17000.5,
+      "score": 900.5,
+      "insta_buy": null,
+      "insta_sell": null,
+      "last_buy_price": null,
+      "last_sell_price": null,
+      "full_qty": 8000,
+      "remaining_buy_limit": 8000
+    }
+  ],
+  "remaining_gold": 904000,
+  "remaining_slots": 1,
+  "open_offers": 4
+}

@@ -1,0 +1,10 @@
+{
+  "decision_id": "6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55",
+  "recommendation_id": 42,
+  "item_id": 555,
+  "action": "accept",
+  "buy": 4,
+  "sell": 7,
+  "qty": 12000,
+  "net_unit": 2.5
+}

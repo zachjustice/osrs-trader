@@ -152,6 +152,36 @@ break-even price.
 **Recommendations.** See root `CLAUDE.md` and `CONTEXT.md`. The plugin
 polls `flip web` every 12 seconds for live recommendations.
 
+**Authenticated transport.** `FlipApiClient`'s `PluginCredential` overloads
+speak the authenticated contracts beside the loopback ones above, which
+the running plugin still uses until the login feature (#11) switches it:
+
+- `fetchRecommendations(credential, RecommendationPoll, cb)` POSTs the strict
+  body (`RecommendationRequest`: `gold`, `slots`, and `skip`, `holding`,
+  `horizon_minutes` only when set) and replies with a `RecommendationSet`
+  (`recommendation_id`, `score_generated_at_ms`, `requested_at_ms`, all
+  Unix-millisecond fields). Build a **new `RecommendationPoll` for every
+  logical poll** (a fresh `Idempotency-Key`) and pass the **same one again** only
+  to retry that poll after a transport failure, 429 or 503: the server then
+  returns the stored answer instead of saving a second Recommendation. The
+  same key with other inputs is a 409.
+- `fetchQuote(credential, item, horizon, gold, slots, cb)` requires all three
+  query members; there is no overload that omits one.
+- `postDecision(credential, DecisionSubmission, cb)` requires a `decision_id`
+  and the `recommendation_id` from the `RecommendationSet` that showed the
+  numbers. Retry by sending the same `DecisionSubmission`.
+- Failures are `TransportException`s: `SCOPE` (403, the credential lacks
+  `recommendations:read` or `decisions:write`), `CONFLICT` (409, start a new
+  poll or decision), `RATE_LIMITED` (429, wait `retryAfterSeconds()`),
+  `UNAVAILABLE` (503, no usable Market Snapshot yet), `NOT_FOUND` (404), plus
+  the earlier kinds. `code()` carries the server's machine-readable code.
+
+The response and request DTOs are held to
+`src/test/resources/contract/*.json` by `PluginDtoContractTest`; the same
+bodies are compared with a compiled server by
+`e2e/cli_web_plugin_dto_contract_test.go`. Change a DTO, a fixture and the
+server's response type together.
+
 **Offer Tracker.** See `CONTEXT.md`. On each fixed UTC five-minute
 boundary, it snapshots every active offer on the client thread and
 triggers one shared batch for all slots — these are client observation

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -104,4 +105,71 @@ func TestPluginContractResponsesEncode(t *testing.T) {
 	}
 	slots.Slots[2].Offers = []journal.ParentRecord{contractParent()}
 	assertSameJSON(t, "slots-response.json", slots)
+}
+
+// The recommendation, Quote and Decision contracts (issues #158, #161, #163):
+// the same fixtures the Plugin's FlipApiClientTest and PluginDtoContractTest
+// hold its DTOs to.
+
+func TestPluginContractRecommendationRequestDecodes(t *testing.T) {
+	s := newTestServer(t, nil, nil)
+	horizon := 240
+	if !slices.Contains(s.horizonTiers(), horizon) {
+		t.Skipf("the default test configuration has no %d-minute tier", horizon)
+	}
+	req, detail, ok := s.decodeRecommendationRequest([]byte(pluginContractFixture(t, "recommendation-request.json")))
+	if !ok {
+		t.Fatalf("strict decoder refused the plugin's body: %s", detail)
+	}
+	if req.gold != 1_000_000 || req.slots != 3 || !slices.Equal(req.skip, []int64{561}) ||
+		!slices.Equal(req.holding, []int64{554}) || req.horizon == nil || *req.horizon != horizon {
+		t.Errorf("decoded %+v", req)
+	}
+}
+
+func TestPluginContractDecisionRequestDecodes(t *testing.T) {
+	d, detail, ok := decodeDecisionRequest([]byte(pluginContractFixture(t, "decision-request.json")))
+	if !ok {
+		t.Fatalf("strict decoder refused the plugin's body: %s", detail)
+	}
+	if d.DecisionID == nil || *d.DecisionID != "6f1c1a3e-7d0b-4f0e-9a43-0c6f7a1d2b55" || d.RecommendationID != 42 || d.ItemID != 555 ||
+		d.Action != "accept" || d.Buy != 4 || d.Sell != 7 || d.Qty != 12_000 || d.NetUnit != 2.5 {
+		t.Errorf("decoded %+v", d)
+	}
+}
+
+func TestPluginContractPersonalResponsesEncode(t *testing.T) {
+	int64p := func(v int64) *int64 { return &v }
+	float64p := func(v float64) *float64 { return &v }
+	stringp := func(v string) *string { return &v }
+	const user = "f0000000-0000-4000-8000-0000000166a1"
+
+	assertSameJSON(t, "recommendation-response.json", recommendationResponse{
+		UserID: user, RecommendationID: 42, ScoreGeneratedAtMs: 1_787_273_002_000, RequestedAtMs: 1_787_273_010_123,
+		HorizonMinutes: 240, PreferencesVersion: 3,
+		Items: []recommendationItem{
+			{ItemID: 555, Name: "Water rune", Buy: 4, Sell: 7, Qty: 12_000, NetUnit: 2.5, EProfit: 29_500.5, Score: 1250.75,
+				InstaBuy: int64p(6), InstaSell: int64p(4), LastBuyPrice: int64p(4), LastSellPrice: int64p(7),
+				FullQty: 20_000, RemainingBuyLimit: 12_000},
+			{ItemID: 557, Name: "Earth rune", Buy: 3, Sell: 6, Qty: 8_000, NetUnit: 2.25, EProfit: 17_000.5, Score: 900.5,
+				FullQty: 8_000, RemainingBuyLimit: 8_000},
+		},
+		RemainingGold: 904_000, RemainingSlots: 1, OpenOffers: 4,
+	})
+	assertSameJSON(t, "quote-response.json", quoteResponse{
+		UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 555, Name: "Water rune",
+		Buy: int64p(4), Sell: int64p(7), Qty: int64p(12_000), NetUnit: float64p(2.5), EProfit: float64p(29_500.5),
+		Score: float64p(1250.75), FullQty: int64p(20_000), LiveCapped: true,
+		InstaBuy: int64p(6), InstaSell: int64p(4), LastBuyPrice: int64p(4), LastSellPrice: int64p(7),
+		RemainingGold: 1_000_000, RemainingSlots: 3, OpenOffers: 0, RemainingBuyLimit: 12_000,
+	})
+	assertSameJSON(t, "quote-response-no-plan.json", quoteResponse{
+		UserID: user, ScoreGeneratedAtMs: 1_787_273_002_000, ItemID: 11212, Name: "Dragon arrow",
+		Rejected: stringp("history too sparse"), RemainingGold: 1_000_000, RemainingSlots: 3, RemainingBuyLimit: 11_000,
+	})
+	assertSameJSON(t, "decision-response.json", decisionResponse{Recorded: true})
+	assertSameJSON(t, "error-response.json", errorBody{
+		Detail: "This Idempotency-Key already answered a different request; use a new key for new inputs.",
+		Code:   "idempotency_key_reused",
+	})
 }

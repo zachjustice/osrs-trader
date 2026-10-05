@@ -145,11 +145,16 @@ These are known and deliberately not closed by this feature:
   personal route by policy, leaving the same gap this line describes:
   authenticated access to a Portfolio belongs to a later feature, not this
   one or #28.
-- **The RuneLite DTO parity guard has no replacement.** The check that
-  compared live JSON responses against the plugin's Java DTOs needed a running
-  server. Handler behavior is covered at `internal/tradelog/web`'s httptest
-  seam, but the response-shape-against-plugin-types check is gone until there
-  is a server to drive. Restore it with the authentication feature.
+- **The RuneLite DTO parity guard is restored for the authenticated routes
+  (issue #166).** The check that compared live JSON responses against the
+  plugin's Java DTOs needed a running server. It now lives in
+  `e2e/cli_web_plugin_dto_contract_test.go`, driving a compiled `flip web` as a
+  bearer-authenticated Plugin and comparing its recommendation, Quote, Decision
+  and error bodies with the shared golden bodies in
+  `runelite-plugin/src/test/resources/contract`, which the Plugin's
+  `PluginDtoContractTest` holds its DTOs to. The local-mode adapter's frozen
+  shapes (`run_id`, seconds-based `generated_at`) are covered by the local-mode
+  e2e tests instead.
 - **`--finish-report` can misread a WAL journal.** It can record
   `rolled_back` for a conversion that committed, because it reads the schema
   version through an immutable connection that ignores `-wal` contents.

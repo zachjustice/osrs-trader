@@ -337,10 +337,16 @@ binary over the root `flip` directory. Build with `-o bin/flip` and use
   policy-free `Handler()`, including the two-Account cases in
   `portfolio_test.go` and the tier semantics in `horizon_test.go`; those
   routes are denied by `SecureHandler()`'s policy layer until their owning
-  feature adds a real session/token check. One thing has no replacement:
-  the guard that compared live JSON responses against the RuneLite
-  plugin's Java DTOs. Restore it once a route actually serves that JSON to
-  an authenticated caller.
+  feature adds a real session/token check. The guard that compares live JSON
+  against the RuneLite Plugin's Java DTOs is
+  `e2e/cli_web_plugin_dto_contract_test.go` (issue #166): a compiled `flip web`
+  driven as a bearer-authenticated Plugin, its recommendation, Quote, Decision
+  and error responses compared with the golden bodies in
+  `runelite-plugin/src/test/resources/contract`, which the Plugin's own
+  `PluginDtoContractTest` holds its DTOs to. Change a body, a server response
+  type or a DTO only together with the other two sides. The shipped Plugin still
+  speaks local mode; its authenticated transport (`FlipApiClient`'s
+  `PluginCredential` calls) is tested but not switched on until #11.
 - Manual QA of the Account lifecycle runs through `cd e2e && go run ./tools/qa`:
   a disposable journal, the compiled HTTPS server, the suite's own SMTP capture
   server, and a printed Plugin authorization URL plus every delivered link. It
