@@ -210,6 +210,32 @@
       "detail": "Unknown item id: 999999"
     }
   },
+  "quote_partially_capped": {
+    "status": 200,
+    "body": {
+      "buy": 5,
+      "e_profit": 16.589409605072024,
+      "full_qty": 49355,
+      "insta_buy": 6,
+      "insta_sell": 6,
+      "item_id": 555,
+      "last_buy_price": 4,
+      "last_sell_price": 6,
+      "live_capped": true,
+      "name": "Water rune",
+      "net_unit": 1,
+      "open_offers": 0,
+      "qty": 20,
+      "rejected": null,
+      "remaining_buy_limit": 50000,
+      "remaining_gold": 100,
+      "remaining_slots": 8,
+      "score": 14.106539699672759,
+      "score_generated_at_ms": 1787273002000,
+      "sell": 6,
+      "user_id": "18518518-5185-4185-8185-000000000185"
+    }
+  },
   "quote_rate_limited": {
     "status": 429,
     "headers": {

@@ -143,10 +143,7 @@ func (p *pageFixtures) require(t *testing.T) {
 			t.Errorf("%s: live response %q has no checked-in fixture", p.file, name)
 			continue
 		}
-		match := reflect.DeepEqual(response, want)
-		if !match && p.file == filepath.Join(webFixtureDir, "workspace-responses.json") && name == "recommendations" {
-			match = workspaceRecommendationResponseMatches(response, want)
-		}
+		match := workspaceFixtureResponseMatches(p.file, name, response, want)
 		if !match {
 			got, _ := json.Marshal(response)
 			exp, _ := json.Marshal(want)
@@ -158,12 +155,42 @@ func (p *pageFixtures) require(t *testing.T) {
 }
 
 // The scorer's final floating-point bit can differ across architectures.
-// Only the workspace's derived profit and score allow four ULPs of drift;
-// response shape, identity, prices, quantities, and all other fixture values
-// still have to match exactly.
+// Only the workspace Recommendation and Quote fixtures' derived profit and
+// score allow four ULPs of drift; response shape, identity, prices,
+// quantities, and all other fixture values still have to match exactly.
+func workspaceFixtureResponseMatches(file, name string, got, want pageResponse) bool {
+	if file != filepath.Join(webFixtureDir, "workspace-responses.json") {
+		return reflect.DeepEqual(got, want)
+	}
+	if name == "recommendations" {
+		return workspaceRecommendationResponseMatches(got, want)
+	}
+	if workspaceQuoteFixtureNames[name] {
+		return workspaceQuoteResponseMatches(got, want)
+	}
+	return reflect.DeepEqual(got, want)
+}
+
+var workspaceQuoteFixtureNames = map[string]bool{
+	"quote_admitted":         true,
+	"quote_invalid":          true,
+	"quote_live_capped":      true,
+	"quote_no_plan":          true,
+	"quote_not_found":        true,
+	"quote_partially_capped": true,
+	"quote_rate_limited":     true,
+	"quote_rejected":         true,
+	"quote_unavailable":      true,
+}
+
 func workspaceRecommendationResponseMatches(got, want pageResponse) bool {
 	return got.Status == want.Status && reflect.DeepEqual(got.Headers, want.Headers) &&
 		workspaceRecommendationValueMatches(got.Body, want.Body, "body")
+}
+
+func workspaceQuoteResponseMatches(got, want pageResponse) bool {
+	return got.Status == want.Status && reflect.DeepEqual(got.Headers, want.Headers) &&
+		workspaceQuoteValueMatches(got.Body, want.Body, "body")
 }
 
 func workspaceRecommendationValueMatches(got, want any, path string) bool {
@@ -197,6 +224,45 @@ func workspaceRecommendationValueMatches(got, want any, path string) bool {
 			return false
 		}
 		if path == "body.items.e_profit" || path == "body.items.score" {
+			return withinFourULPs(actual, expected)
+		}
+		return actual == expected
+	default:
+		return reflect.DeepEqual(got, want)
+	}
+}
+
+func workspaceQuoteValueMatches(got, want any, path string) bool {
+	switch expected := want.(type) {
+	case map[string]any:
+		actual, ok := got.(map[string]any)
+		if !ok || len(actual) != len(expected) {
+			return false
+		}
+		for key, value := range expected {
+			member, exists := actual[key]
+			if !exists || !workspaceQuoteValueMatches(member, value, path+"."+key) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		actual, ok := got.([]any)
+		if !ok || len(actual) != len(expected) {
+			return false
+		}
+		for i, value := range expected {
+			if !workspaceQuoteValueMatches(actual[i], value, path) {
+				return false
+			}
+		}
+		return true
+	case json.Number:
+		actual, ok := got.(json.Number)
+		if !ok {
+			return false
+		}
+		if path == "body.e_profit" || path == "body.score" {
 			return withinFourULPs(actual, expected)
 		}
 		return actual == expected

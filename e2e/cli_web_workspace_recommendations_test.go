@@ -333,8 +333,8 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 	// capacity. None of them creates a Recommendation or a Suggestion.
 	recs, suggestions := countRecommendationRows(t, w)
 	record := func(name string, item int64, query string) e2eQuote {
-		status, raw, _ := getQuoteAs(t, browser, proc.BaseURL, item, query)
-		q := decodeQuote(t, status, raw, http.Header{"Cache-Control": {"no-store"}, "Content-Type": {"application/json"}})
+		status, raw, header := getQuoteAs(t, browser, proc.BaseURL, item, query)
+		q := decodeQuote(t, status, raw, header)
 		live.record(t, name, status, raw)
 		return q
 	}
@@ -349,6 +349,10 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 	capped := record("quote_live_capped", recWater, "horizon=240&gold=0&slots=8")
 	if !capped.LiveCapped || capped.Qty == nil || *capped.Qty != 0 || capped.FullQty == nil || *capped.FullQty == 0 {
 		t.Fatalf("zero-gold Quote = %+v, want zero qty beside a full_qty, live_capped", capped)
+	}
+	partial := record("quote_partially_capped", recWater, "horizon=240&gold=100&slots=8")
+	if !partial.LiveCapped || partial.Qty == nil || *partial.Qty <= 0 || partial.FullQty == nil || *partial.Qty >= *partial.FullQty {
+		t.Fatalf("partially capped Quote = %+v, want a positive qty below full_qty, live_capped", partial)
 	}
 	// An on-demand item has no plan fields at all when the market proposes none.
 	none := record("quote_no_plan", quoteDragonArrow, workspaceQuoteQuery)

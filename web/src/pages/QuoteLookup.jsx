@@ -44,6 +44,7 @@ function Fact({ term, children }) {
 const orNone = (value, format) => value === null ? NO_PROPOSAL : format(value)
 
 function QuoteResult({ quote, headingRef }) {
+  const noLiveCapacity = quote.live_capped && quote.qty === 0
   return <section className="quote-outcome quote-result" aria-labelledby="quote-title">
     <h3 id="quote-title" ref={headingRef} tabIndex={-1}>{quote.name}<span className="item-id">Item {quote.item_id}</span></h3>
     <p className="quote-note">Research only. A Quote is not a Recommendation and cannot be accepted or skipped.</p>
@@ -52,8 +53,8 @@ function QuoteResult({ quote, headingRef }) {
       <span> Flip would not recommend this item, but it is still priced below.</span>
     </div>}
     {quote.live_capped && <div className="quote-capped" role="note">
-      <strong>No live capacity.</strong>
-      <span> {quote.full_qty === null ? '' : `The market plan fits ${counts.format(quote.full_qty)} units, but `}your gold, free Slots, holdings or buy limit leave nothing to buy right now.</span>
+      <strong>{noLiveCapacity ? 'No live capacity.' : 'Limited live capacity.'}</strong>
+      <span> {quote.full_qty === null ? '' : `The market plan fits ${counts.format(quote.full_qty)} units, but `}your gold, free Slots, holdings or buy limit {noLiveCapacity ? 'leave nothing to buy right now.' : `leave ${counts.format(quote.qty)} units available to buy right now.`}</span>
     </div>}
     <div className="suggestion-groups">
       <section className="price-group passive" aria-label="Quote plan">

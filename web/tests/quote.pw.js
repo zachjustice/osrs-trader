@@ -97,6 +97,21 @@ test('a live_capped item shows zero capacity beside its full quantity', async ({
   await expect(fact(r, 'Full quantity')).toHaveText(counts.format(q.full_qty))
 })
 
+test('a partially capped item shows its available quantity', async ({ page }) => {
+  api(page, fixtures.quote_partially_capped)
+  await open(page)
+  await fill(page, { gold: '100' })
+  await submit(page).click()
+  const q = fixtures.quote_partially_capped.body
+  const r = result(page)
+  await expect(r.getByRole('note')).toContainText('Limited live capacity')
+  await expect(r.getByRole('note')).toContainText(counts.format(q.full_qty))
+  await expect(r.getByRole('note')).toContainText(`${counts.format(q.qty)} units available to buy right now`)
+  await expect(fact(r, 'Quantity')).toHaveText(counts.format(q.qty))
+  expect(q.qty).toBeGreaterThan(0)
+  expect(q.qty).toBeLessThan(q.full_qty)
+})
+
 test('null plan fields mean no market proposal, not zero', async ({ page }) => {
   api(page, fixtures.quote_no_plan)
   await open(page)
