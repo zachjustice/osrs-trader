@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import net.runelite.api.Client;
+import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.widgets.Widget;
 import net.runelite.api.widgets.WidgetType;
 import net.runelite.client.callback.ClientThread;
@@ -208,7 +209,7 @@ public class GeSearchSuggestionTest
 					case "getWidget": return (Integer) args[0] == 162 && (Integer) args[1] == 53 ? results.widget : null;
 					case "getVarpValue": return lastSearchItem;
 					case "getVarbitValue": return showLastSearchVarbit;
-					case "getVarcStrValue": return (Integer) args[0] == 359 ? query.get() : "";
+					case "getVarcStrValue": return (Integer) args[0] == VarClientID.MESLAYERINPUT ? query.get() : "";
 					case "menuAction": menuActions.add((String) args[5]); return null;
 					default: return defaultValue(method.getReturnType());
 				}

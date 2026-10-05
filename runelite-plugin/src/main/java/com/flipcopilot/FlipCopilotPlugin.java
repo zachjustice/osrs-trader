@@ -261,7 +261,9 @@ public class FlipCopilotPlugin extends Plugin
 	// KeyManager and silences every later key listener, other plugins' too).
 	private volatile boolean typingInChat;
 	// Set when the Item Search box is cleared; the next game tick repaints the
-	// search-suggestion row once more. See onVarClientStrChanged.
+	// search-suggestion row once more. See onVarClientStrChanged. Client-thread
+	// only (its writer and its reader are both client-thread events), so
+	// deliberately not volatile.
 	private boolean repaintSearchSuggestionNextTick;
 	private volatile StatsLedger statsLedger = StatsLedger.empty();
 	private volatile StatsWindow statsWindow = StatsWindow.SESSION;

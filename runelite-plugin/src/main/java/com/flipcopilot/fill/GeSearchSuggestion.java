@@ -211,7 +211,7 @@ public class GeSearchSuggestion
 			{
 				return;
 			}
-			int id =WidgetSearch.indexOf(row.getActions(), SELECT_OPTION) + 1;
+			int id = WidgetSearch.indexOf(row.getActions(), SELECT_OPTION) + 1;
 			if (id <= 0)
 			{
 				return;
