@@ -271,7 +271,14 @@ key; any input change ends that logical request), with its fixtures recorded
 by `e2e/cli_web_workspace_recommendations_test.go`. Issue #187 adds a separate
 Quote lookup there (`web/src/pages/QuoteLookup.jsx`): one `GET /api/quote/{item_id}`
 on a deliberate lookup, sharing no state with the run and never sending a
-recommendation or Decision request.
+recommendation or Decision request. Issue #188 adds the verified `/history`
+page (`web/src/pages/Ledger.jsx`; a `PolicyBrowserPage` shell, so a pending
+Account sees verification guidance): the owned `GET /api/offers` ledger with
+explicit nulls and millisecond times, per-Offer overrides through the
+CSRF-protected `PUT /api/overrides/{uuid}`, and a Refresh built on the shared
+refresh round in `web/src/refresh.js` -- owned history GETs only, committed
+together, "last received" in browser time, a failed view kept and labelled
+stale -- with its fixtures recorded by `e2e/cli_web_ledger_test.go`.
 Issue #32 restores the derived history to a verified Browser
 (`PolicyVerifiedBrowser`; `internal/tradelog/web/flips.go`):
 `GET /api/flips` (`{items,totals}`, optional exact `item` name),
