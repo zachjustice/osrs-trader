@@ -12,7 +12,11 @@ package web
 //
 // The market half is the Horizon's published Market Snapshot when it holds
 // the item, otherwise Market.EvaluateItem: the same fetch and model pass for
-// that one item. Either way the answer is a request-owned copy -- nothing is
+// that one item, cached for the Snapshot's generation, coalesced across
+// identical concurrent misses and bounded server-wide (quote_evaluations.go),
+// behind a per-Account allowance. Either way the answer is a request-owned
+// copy, the cache holds no Account data, and the personal half below is
+// applied to that copy alone -- nothing is
 // published into the Snapshot, so quoting an item never changes what a later
 // Recommendation can draw from, and nothing is written to the journal, so a
 // Quote never creates a Recommendation. A usable Snapshot for the Horizon is
@@ -79,7 +83,7 @@ type quoteResponse struct {
 }
 
 // @Summary      Quote one item for the caller
-// @Description  Verified Browser, or a Plugin bearer token whose scope includes recommendations:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential; server YAML trading values and other Accounts' history are never read. The path takes one positive integer item id. The query is exactly horizon (a configured trade-horizon tier), gold (a nonnegative JSON safe integer, current spendable gold already net of commitments) and slots (an integer 0 through 8, the currently free Slots), each once; a missing, repeated, unknown, malformed or out-of-range parameter, or any request body, is a 422. The item may be one outside the Prefilter: it is read from the Horizon's current Market Snapshot when the Snapshot holds it, and otherwise evaluated on demand with the same fetch and model pass for that item alone. On-demand evaluations are limited to 12 per minute with burst 8 per Account, shared by Browser and Plugin sessions; exhaustion returns 429 with Retry-After. At most four on-demand evaluations run at once across the process, and a canceled request stops waiting for a slot. Snapshot hits use neither allowance. Neither case publishes anything to the Snapshot, creates a Recommendation, or writes any row. The Account's Personal preferences and fixed buy limit are checked in Prefilter order (blacklist, limit, members, hourly prefilter gates, min_net_margin), followed by evaluator checks including min_profit: rejected is the first failing check's name across those and the fixed data-quality, liquidity and drift checks, and null when every check passes; a rejected item is still priced. The Account's own Portfolio sizes it: remaining_buy_limit is the item's buy limit less this Account's trailing four-hour buys, remaining_slots is the requested Slots capped to eight minus the occupied physical Slots, open_offers counts its current non-departed Offers, and last_buy_price and last_sell_price come from its own Offer history. A held item or an item in a current non-departed open Offer has zero order capacity, while a departed Offer no longer blocks capacity. Null buy, sell, qty, net_unit, e_profit, score and full_qty mean the market proposed no plan; qty, e_profit and score of zero beside a non-null full_qty mean a plan with no capacity for this Account (no Slot, gold, remaining buy limit, or an excluded held/open item), and live_capped is true whenever qty differs from full_qty. insta_buy and insta_sell are the market's latest instant prices, null when unknown; score_generated_at_ms is when the market data was scored (the Snapshot's, or the on-demand evaluation's own). An unknown item is 404; a missing, stale, partial or failed Snapshot for the Horizon, or an evaluation that cannot be made right now, is 503; any other failure is a generic 500. Every response is Cache-Control: no-store.
+// @Description  Verified Browser, or a Plugin bearer token whose scope includes recommendations:read (a missing scope is 403 insufficient_scope; a request presenting both a cookie and a bearer token is 400). The Account comes only from that credential; server YAML trading values and other Accounts' history are never read. The path takes one positive integer item id. The query is exactly horizon (a configured trade-horizon tier), gold (a nonnegative JSON safe integer, current spendable gold already net of commitments) and slots (an integer 0 through 8, the currently free Slots), each once; a missing, repeated, unknown, malformed or out-of-range parameter, or any request body, is a 422. The item may be one outside the Prefilter: it is read from the Horizon's current Market Snapshot when the Snapshot holds it, and otherwise evaluated on demand with the same fetch and model pass for that item alone. A Quote for an item the Snapshot does not hold spends the Account's Quote allowance -- 30 per minute with burst 10, shared by its Browser and Plugin sessions -- whether it is answered from the on-demand cache or evaluated; exhaustion returns 429 with Retry-After. On-demand results are cached until the next scheduler tick and shared by every Account (they hold market facts only; every personal value is applied per request), identical concurrent requests share one evaluation, and at most two evaluations run at once on the server. A Snapshot hit spends no allowance. Neither case publishes anything to the Snapshot, creates a Recommendation, or writes any row. The Account's Personal preferences and fixed buy limit are checked in Prefilter order (blacklist, limit, members, hourly prefilter gates, min_net_margin), followed by evaluator checks including min_profit: rejected is the first failing check's name across those and the fixed data-quality, liquidity and drift checks, and null when every check passes; a rejected item is still priced. The Account's own Portfolio sizes it: remaining_buy_limit is the item's buy limit less this Account's trailing four-hour buys, remaining_slots is the requested Slots capped to eight minus the occupied physical Slots, open_offers counts its current non-departed Offers, and last_buy_price and last_sell_price come from its own Offer history. A held item or an item in a current non-departed open Offer has zero order capacity, while a departed Offer no longer blocks capacity. Null buy, sell, qty, net_unit, e_profit, score and full_qty mean the market proposed no plan; qty, e_profit and score of zero beside a non-null full_qty mean a plan with no capacity for this Account (no Slot, gold, remaining buy limit, or an excluded held/open item), and live_capped is true whenever qty differs from full_qty. insta_buy and insta_sell are the market's latest instant prices, null when unknown; score_generated_at_ms is when the market data was scored (the Snapshot's, or the on-demand evaluation's own). An unknown item is 404; a missing, stale, partial or failed Snapshot for the Horizon, or an evaluation that cannot be made right now, is 503; any other failure is a generic 500. Every response is Cache-Control: no-store.
 // @Tags         quote
 // @Produce      json
 // @Security     BrowserSession
@@ -94,7 +98,7 @@ type quoteResponse struct {
 // @Failure      403  {object}  errorBody
 // @Failure      404  {object}  errorBody  "unknown item id"
 // @Failure      422  {object}  errorBody
-// @Failure      429  {object}  errorBody  "on-demand Quote allowance exhausted for this Account; Retry-After gives the whole seconds to wait"
+// @Failure      429  {object}  errorBody  "Quote allowance exhausted for this Account; Retry-After gives the whole seconds to wait"
 // @Failure      500  {object}  errorBody
 // @Failure      503  {object}  errorBody  "no usable Market Snapshot for the Horizon, or the item cannot be evaluated right now"
 // @Router       /api/quote/{item_id} [get]
@@ -137,15 +141,11 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 			writeRetryAfter(w, res.RetryAfter)
 			return
 		}
-		release, err := acquireQuoteEvaluation(r.Context())
+		score, err := s.quoteEvals.get(r.Context(), snap.Generation(), req.tier, req.itemID)
 		if err != nil {
-			return // client left while waiting; no upstream work was started
-		}
-		score, err := func() (*ItemScore, error) {
-			defer release()
-			return s.market.EvaluateItem(r.Context(), req.itemID, req.tier)
-		}()
-		if err != nil {
+			if r.Context().Err() != nil {
+				return // client left while waiting; its answer has nowhere to go
+			}
 			s.logRecommendationFailure("evaluate item on demand", err)
 			writeError(w, http.StatusServiceUnavailable, "The item cannot be evaluated right now; retry shortly.")
 			return

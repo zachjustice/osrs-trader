@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 )
 
 // FakeWiki is an httptest server that reproduces the OSRS Wiki real-time
@@ -42,6 +43,15 @@ type FakeWiki struct {
 	failTimeseries map[string]bool            // "<id>-<timestep>" -> serve 500
 	fail5m         map[string]bool            // "" or "<timestamp>" -> serve 500
 	requests       int                        // every request received, on any path
+	// timeseriesDelay holds every /timeseries response that long, so a test
+	// can make concurrent fetches overlap; timeseriesHits counts requests per
+	// "<id>-<timestep>"; inFlight counts each item id's unanswered
+	// /timeseries requests, and peakItems is the most distinct ids ever
+	// in flight at once since the last ResetTimeseriesPeak.
+	timeseriesDelay time.Duration
+	timeseriesHits  map[string]int
+	inFlight        map[string]int
+	peakItems       int
 }
 
 // NewFakeWiki starts an httptest server backed by testdata/wiki/. dataDir is
@@ -54,6 +64,8 @@ func NewFakeWiki(t *testing.T, dataDir string) *FakeWiki {
 		fiveMinute:     map[string]json.RawMessage{},
 		failTimeseries: map[string]bool{},
 		fail5m:         map[string]bool{},
+		timeseriesHits: map[string]int{},
+		inFlight:       map[string]int{},
 	}
 
 	fw.mapping = mustReadJSON(t, filepath.Join(dataDir, "mapping.json"))
@@ -118,6 +130,41 @@ func (fw *FakeWiki) Requests() int {
 	fw.mu.Lock()
 	defer fw.mu.Unlock()
 	return fw.requests
+}
+
+// SetTimeseriesDelay holds every later /timeseries response for d before
+// answering it, so fetches a test starts together are in flight together.
+func (fw *FakeWiki) SetTimeseriesDelay(d time.Duration) {
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	fw.timeseriesDelay = d
+}
+
+// TimeseriesRequests is how many /timeseries requests this server has
+// received for one item id and timestep ("5m" or "1h") -- each one a fetch
+// the client's disk cache did not answer.
+func (fw *FakeWiki) TimeseriesRequests(itemID int, timestep string) int {
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	return fw.timeseriesHits[fmt.Sprintf("%d-%s", itemID, timestep)]
+}
+
+// PeakTimeseriesItems is the most distinct item ids that have had a
+// /timeseries request in flight at the same moment since the last
+// ResetTimeseriesPeak (or since start): how many per-item fetches the
+// client ran concurrently.
+func (fw *FakeWiki) PeakTimeseriesItems() int {
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	return fw.peakItems
+}
+
+// ResetTimeseriesPeak restarts PeakTimeseriesItems from the ids in flight
+// right now, e.g. to exclude a scheduler tick's own bulk fetch.
+func (fw *FakeWiki) ResetTimeseriesPeak() {
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	fw.peakItems = len(fw.inFlight)
 }
 
 // FailTimeseries makes the next (and all subsequent, until reset) requests
@@ -187,7 +234,19 @@ func (fw *FakeWiki) handleTimeseries(w http.ResponseWriter, r *http.Request) {
 	fw.mu.Lock()
 	fail := fw.failTimeseries[key]
 	body, ok := fw.timeseries[key]
+	delay := fw.timeseriesDelay
+	fw.timeseriesHits[key]++
+	fw.inFlight[id]++
+	fw.peakItems = max(fw.peakItems, len(fw.inFlight))
 	fw.mu.Unlock()
+	defer func() {
+		fw.mu.Lock()
+		defer fw.mu.Unlock()
+		if fw.inFlight[id]--; fw.inFlight[id] == 0 {
+			delete(fw.inFlight, id)
+		}
+	}()
+	time.Sleep(delay)
 
 	if fail {
 		http.Error(w, "injected failure", http.StatusInternalServerError)

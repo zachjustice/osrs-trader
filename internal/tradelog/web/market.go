@@ -51,7 +51,9 @@ type ItemScore struct {
 // the next generation -- the production scheduler's unit of work, exported
 // so a test can drive a tick directly. A failed pass is published as a
 // failed generation (snapshot.Store.Fail), so every lookup answers
-// unavailable until a later tick succeeds. A no-op without a Market.
+// unavailable until a later tick succeeds. Either way the tick rotates the
+// on-demand Quote cache (quote_evaluations.go), so no cached evaluation
+// outlives the generation it was made in. A no-op without a Market.
 func (s *Server) RunMarketTick(ctx context.Context) error {
 	if s.market == nil || s.cfg == nil {
 		return nil
@@ -61,6 +63,9 @@ func (s *Server) RunMarketTick(ctx context.Context) error {
 	gen := s.tickGen
 	s.mu.Unlock()
 
+	// Whatever this tick installs, the on-demand Quote results evaluated
+	// against the generation it replaces are dropped with it.
+	defer s.quoteEvals.rotate(gen)
 	snaps, err := s.market.ScoreTiers(ctx, s.cfg.TradeHorizonMinutes)
 	if err != nil {
 		s.snapshots.Fail(gen, err)

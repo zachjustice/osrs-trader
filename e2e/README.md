@@ -73,7 +73,12 @@ to a specific unix timestamp, `COLUMNS=200`, `NO_COLOR=1`, `TERM=dumb`, and `HOM
 fast, offline, and `POST /api/recommendations` answers 503. A test about
 Recommendations passes a `FakeWiki`'s `BaseURL` and the fixture's `FLIP_NOW`
 (`cli_web_recommendations_test.go`); one that counts market requests waits for
-the first tick to publish before it starts counting. The `tools/qa` launcher
+the first tick to publish before it starts counting. The scheduler ticks every
+300 seconds; a test that needs a second real tick sets
+`FLIP_MARKET_TICK_SECONDS` to a few seconds (`cli_web_quote_cache_test.go`
+pairs it with a mutable `FLIP_NOW` to tell the ticks apart). `FakeWiki`'s
+`SetTimeseriesDelay`, `TimeseriesRequests` and `PeakTimeseriesItems` observe
+on-demand Quote evaluations, each of which fetches its item's timeseries. The `tools/qa` launcher
 passes the developer's own `FLIP_API_BASE` through (unset means the real Wiki,
 which is what makes Recommendations available in a manual session); its own
 tests default it to the same closed port.

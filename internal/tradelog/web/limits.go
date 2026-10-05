@@ -8,7 +8,6 @@ package web
 // internal/ratelimit's bounded, keyed registries; the actual token-bucket
 // arithmetic lives there, not here.
 import (
-	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -144,38 +143,21 @@ var (
 		Rate: rate.Every(time.Minute / 60), Burst: 60,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
-	// quoteLimiterConfig bounds on-demand market evaluations per Account.
-	// Snapshot hits cost no upstream fetch and do not use this allowance.
+	// quoteLimiterConfig is issue #162's GET /api/quote/{item_id} allowance:
+	// 30 per minute with burst 10, keyed by the Principal's Account so every
+	// Browser and Plugin session of one Account shares it. Burst 10 covers
+	// one cold request for each of the eight Slots at once, and 30 per minute
+	// a per-item refresh of each Slot once a minute, so the Sidebar never
+	// limits itself. Every Quote that needs an on-demand evaluation spends a
+	// token, answered from the generation's cache or not
+	// (quote_evaluations.go); a Snapshot hit costs no market work and spends
+	// none. Its own registry, so Quotes and every other budget cannot exhaust
+	// each other.
 	quoteLimiterConfig = ratelimit.Config{
-		Rate: rate.Every(time.Minute / 12), Burst: 8,
+		Rate: rate.Every(time.Minute / 30), Burst: 10,
 		IdleTTL: 10 * time.Minute, MaxKeys: 10_000,
 	}
 )
-
-// quoteEvaluationConcurrency caps on-demand fetches across every Server in
-// this process, so creating another Server cannot multiply upstream load.
-const quoteEvaluationConcurrency = 4
-
-var quoteEvaluationSlots = make(chan struct{}, quoteEvaluationConcurrency)
-
-// acquireQuoteEvaluation waits for one process-wide on-demand slot, stopping
-// when the request is canceled. The returned function releases exactly the
-// slot this caller acquired; callers defer it around Market.EvaluateItem.
-func acquireQuoteEvaluation(ctx context.Context) (func(), error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	select {
-	case quoteEvaluationSlots <- struct{}{}:
-		if err := ctx.Err(); err != nil {
-			<-quoteEvaluationSlots
-			return nil, err
-		}
-		return func() { <-quoteEvaluationSlots }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
 
 // limiters is the independent registries a Server holds for its whole
 // lifetime: two for login (client address, keyed email hash -- "both must
