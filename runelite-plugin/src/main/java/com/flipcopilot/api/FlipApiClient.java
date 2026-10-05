@@ -3,10 +3,17 @@ package com.flipcopilot.api;
 import com.flipcopilot.FlipCopilotConfig;
 import com.flipcopilot.offers.OfferObservation;
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -356,7 +363,8 @@ public class FlipApiClient
 	// -- Authenticated Plugin transport ---------------------------------------
 	//
 	// The methods below speak the bearer-authorized contracts (POST
-	// /api/offers, POST /api/offer-observations, GET /api/slots). They are
+	// /api/offers, POST /api/offer-observations, GET /api/slots, POST
+	// /api/recommendations, GET /api/quote/{item_id}, POST /api/decisions). They are
 	// separate from the loopback calls above on purpose: the running plugin
 	// still talks to the unauthenticated localhost adapter, and nothing here
 	// is reached until the login feature hands OfferPusher a PluginCredential.
@@ -398,13 +406,84 @@ public class FlipApiClient
 			this::parseSlotsResponse, callback::onSuccess, callback::onFailure);
 	}
 
+	/**
+	 * POST /api/recommendations: one Account's Recommendation, saved before it
+	 * is sent. The body is exactly {@code poll.request()} and the
+	 * Idempotency-Key header is exactly {@code poll.idempotencyKey()}, so a
+	 * caller makes a new logical poll by building a new
+	 * {@link RecommendationPoll} (a fresh key) and a transport retry by
+	 * passing the same one again (the server then returns the stored answer).
+	 *
+	 * A 200 is the commit acknowledgement and must be the exact documented
+	 * shape (and, when the poll named a horizon, that horizon). Failures are
+	 * {@link TransportException}s: 403 SCOPE (the credential lacks
+	 * recommendations:read), 409 CONFLICT (the key already answered different
+	 * inputs; start a new poll), 429 RATE_LIMITED (Retry-After seconds;
+	 * nothing was saved, so the same poll may be sent again then), 503
+	 * UNAVAILABLE (no usable Market Snapshot yet; same) and any other status
+	 * per {@link TransportException.Kind}.
+	 */
+	public void fetchRecommendations(PluginCredential credential, RecommendationPoll poll,
+		RecommendationSetCallback callback)
+	{
+		RecommendationRequest request = poll.request();
+		callAuthenticated(credential, "/api/recommendations", gson.toJson(request),
+			Map.of("Idempotency-Key", poll.idempotencyKey()),
+			body -> parseRecommendationSet(request, body), callback::onSuccess, callback::onFailure);
+	}
+
+	/**
+	 * GET /api/quote/{item_id}: one Account's Quote for one item. {@code horizon}
+	 * (a configured tier, in minutes), {@code gold} and {@code slots} are all
+	 * required by the server -- a Quote priced under an unstated window,
+	 * budget or Slot count would be indistinguishable from a correct one --
+	 * so there is no overload that omits one.
+	 *
+	 * Beyond the recommendation failures: 404 NOT_FOUND is an item the server
+	 * does not list, and 503 UNAVAILABLE is no usable Snapshot or an item
+	 * whose history cannot be fetched right now.
+	 */
+	public void fetchQuote(PluginCredential credential, int itemId, int horizonMinutes, long gold, int slots,
+		PersonalQuoteCallback callback)
+	{
+		if (itemId < 1 || horizonMinutes < 1 || gold < 0 || gold > RecommendationRequest.MAX_GOLD
+			|| slots < 0 || slots > RecommendationRequest.MAX_SLOTS)
+		{
+			throw new IllegalArgumentException("a quote needs a positive item, a tier, gold >= 0 and slots 0-8");
+		}
+		callAuthenticated(credential,
+			"/api/quote/" + itemId + "?horizon=" + horizonMinutes + "&gold=" + gold + "&slots=" + slots, null,
+			Collections.emptyMap(), body -> parsePersonalQuote(itemId, body), callback::onSuccess, callback::onFailure);
+	}
+
+	/**
+	 * POST /api/decisions: one accept or skip, idempotent per Account by
+	 * {@code decision.decisionId()}. Send the same {@link DecisionSubmission}
+	 * again to retry (the answer is then {@code recorded:false}); a changed
+	 * payload under a used id is 409 CONFLICT. Needs decisions:write --
+	 * recommendations:read alone is 403 SCOPE. 404 NOT_FOUND means no saved
+	 * Suggestion has that recommendation_id and item_id for this Account.
+	 */
+	public void postDecision(PluginCredential credential, DecisionSubmission decision, DecisionAckCallback callback)
+	{
+		callAuthenticated(credential, "/api/decisions", gson.toJson(decision), Collections.emptyMap(),
+			this::parseDecisionAck, callback::onSuccess, callback::onFailure);
+	}
+
 	private <T> void callAuthenticated(PluginCredential credential, String path, String jsonBody,
 		Parser<T> parser, Consumer<T> succeed, Consumer<IOException> fail)
 	{
+		callAuthenticated(credential, path, jsonBody, Collections.emptyMap(), parser, succeed, fail);
+	}
+
+	private <T> void callAuthenticated(PluginCredential credential, String path, String jsonBody,
+		Map<String, String> headers, Parser<T> parser, Consumer<T> succeed, Consumer<IOException> fail)
+	{
 		Request.Builder builder = new Request.Builder()
-			.url(credential.url(path))
+			.url(authenticatedUrl(credential, path))
 			.header("Authorization", credential.authorization())
 			.header("Accept", "application/json");
+		headers.forEach(builder::header);
 		if (jsonBody == null)
 		{
 			builder.get();
@@ -465,6 +544,17 @@ public class FlipApiClient
 		});
 	}
 
+	/** {@code path} may carry a ready-encoded {@code ?query}; PluginCredential.url takes a bare path. */
+	private static HttpUrl authenticatedUrl(PluginCredential credential, String path)
+	{
+		int query = path.indexOf('?');
+		if (query < 0)
+		{
+			return credential.url(path);
+		}
+		return credential.url(path.substring(0, query)).newBuilder().encodedQuery(path.substring(query + 1)).build();
+	}
+
 	/** Turns a 200 body into a response, or throws MALFORMED_RESPONSE. */
 	private interface Parser<T>
 	{
@@ -483,6 +573,14 @@ public class FlipApiClient
 		{
 			kind = TransportException.Kind.SCOPE;
 		}
+		else if (code == 404)
+		{
+			kind = TransportException.Kind.NOT_FOUND;
+		}
+		else if (code == 409)
+		{
+			kind = TransportException.Kind.CONFLICT;
+		}
 		else if (code == 429)
 		{
 			kind = TransportException.Kind.RATE_LIMITED;
@@ -490,6 +588,10 @@ public class FlipApiClient
 		else if (code == 413 || code == 422)
 		{
 			kind = TransportException.Kind.REQUEST_REFUSED;
+		}
+		else if (code == 503)
+		{
+			kind = TransportException.Kind.UNAVAILABLE;
 		}
 		else if (code >= 500)
 		{
@@ -512,7 +614,27 @@ public class FlipApiClient
 				// An HTTP-date or garbage: report "none" rather than guess.
 			}
 		}
-		return new TransportException(kind, code, retryAfter, "Unexpected response: " + code);
+		return new TransportException(kind, code, retryAfter, errorCode(r), "Unexpected response: " + code);
+	}
+
+	/**
+	 * The server's machine-readable {@code code} from its {"detail","code"}
+	 * error body, or null when the body is absent or not that shape. Only a
+	 * short, well-formed token is trusted; the human {@code detail} is never
+	 * surfaced.
+	 */
+	private static String errorCode(Response r)
+	{
+		try
+		{
+			JsonObject body = new JsonParser().parse(r.peekBody(4096).string()).getAsJsonObject();
+			String code = body.get("code").getAsString();
+			return code.matches("[a-z][a-z0-9_]{0,63}") ? code : null;
+		}
+		catch (IOException | RuntimeException e)
+		{
+			return null;
+		}
 	}
 
 	private OfferObservation.BatchResponse parseBatchResponse(OfferObservation.Batch batch, String body)
@@ -599,9 +721,303 @@ public class FlipApiClient
 		return parsed;
 	}
 
+	private RecommendationSet parseRecommendationSet(RecommendationRequest request, String body)
+		throws TransportException
+	{
+		validateRecommendationSet(responseObject(body, "Invalid recommendation response"));
+		RecommendationSet parsed = gson.fromJson(body, RecommendationSet.class);
+		if (parsed == null || !parsed.isComplete())
+		{
+			throw malformed("Invalid recommendation response");
+		}
+		if (request.horizonMinutes() != null && request.horizonMinutes() != parsed.getHorizonMinutes())
+		{
+			throw malformed("Recommendation priced under a different horizon than requested");
+		}
+		if (parsed.getRemainingSlots() < 0 || parsed.getRemainingSlots() > RecommendationRequest.MAX_SLOTS)
+		{
+			throw malformed("Invalid remaining_slots");
+		}
+		return parsed;
+	}
+
+	private PersonalQuote parsePersonalQuote(int itemId, String body) throws TransportException
+	{
+		validatePersonalQuote(responseObject(body, "Invalid quote response"));
+		PersonalQuote parsed = gson.fromJson(body, PersonalQuote.class);
+		if (parsed == null || !parsed.isComplete() || parsed.getItemId() != itemId)
+		{
+			throw malformed("Invalid quote response");
+		}
+		return parsed;
+	}
+
+	/**
+	 * Gson maps an absent primitive to zero and an absent nullable field to
+	 * null. Validate the wire shape before decoding so omission is never
+	 * mistaken for a real recommendation value.
+	 */
+	private static void validateRecommendationSet(JsonObject response) throws TransportException
+	{
+		requireString(response, "user_id");
+		requireLong(response, "recommendation_id");
+		requireLong(response, "score_generated_at_ms");
+		requireLong(response, "requested_at_ms");
+		requireInt(response, "horizon_minutes");
+		requireLong(response, "preferences_version");
+		requireLong(response, "remaining_gold");
+		requireInt(response, "remaining_slots");
+		requireInt(response, "open_offers");
+		validateRecommendationItems(response);
+	}
+
+	private static void validateRecommendationItems(JsonObject response) throws TransportException
+	{
+		JsonElement items = required(response, "items");
+		if (!items.isJsonArray())
+		{
+			throw malformed("Invalid recommendation items");
+		}
+		for (JsonElement item : items.getAsJsonArray())
+		{
+			if (!item.isJsonObject())
+			{
+				throw malformed("Invalid recommendation item");
+			}
+			JsonObject object = item.getAsJsonObject();
+			requireInt(object, "item_id");
+			requireString(object, "name");
+			requireInt(object, "buy");
+			requireInt(object, "sell");
+			requireInt(object, "qty");
+			requireDouble(object, "net_unit");
+			requireDouble(object, "e_profit");
+			requireDouble(object, "score");
+			requireNullableInt(object, "insta_buy");
+			requireNullableInt(object, "insta_sell");
+			requireNullableLong(object, "last_buy_price");
+			requireNullableLong(object, "last_sell_price");
+			requireInt(object, "full_qty");
+			requireLong(object, "remaining_buy_limit");
+		}
+	}
+
+	/** Every Quote member is present on the wire, including an explicit null plan. */
+	private static void validatePersonalQuote(JsonObject quote) throws TransportException
+	{
+		requireString(quote, "user_id");
+		requireLong(quote, "score_generated_at_ms");
+		requireInt(quote, "item_id");
+		requireString(quote, "name");
+		requireNullableInt(quote, "buy");
+		requireNullableInt(quote, "sell");
+		requireNullableInt(quote, "qty");
+		requireNullableDouble(quote, "net_unit");
+		requireNullableDouble(quote, "e_profit");
+		requireNullableDouble(quote, "score");
+		requireNullableInt(quote, "full_qty");
+		boolean hasPlan = !quote.get("buy").isJsonNull();
+		for (String member : new String[] {"sell", "qty", "net_unit", "e_profit", "score", "full_qty"})
+		{
+			if (quote.get(member).isJsonNull() == hasPlan)
+			{
+				throw malformed("Invalid quote plan");
+			}
+		}
+		requireBoolean(quote, "live_capped");
+		requireNullableString(quote, "rejected");
+		requireNullableInt(quote, "insta_buy");
+		requireNullableInt(quote, "insta_sell");
+		requireNullableLong(quote, "last_buy_price");
+		requireNullableLong(quote, "last_sell_price");
+		requireLong(quote, "remaining_gold");
+		requireInt(quote, "remaining_slots");
+		requireInt(quote, "open_offers");
+		requireLong(quote, "remaining_buy_limit");
+	}
+
+	private static JsonObject responseObject(String body, String message) throws TransportException
+	{
+		try
+		{
+			JsonElement parsed = new JsonParser().parse(body);
+			if (parsed == null || !parsed.isJsonObject())
+			{
+				throw malformed(message);
+			}
+			return parsed.getAsJsonObject();
+		}
+		catch (RuntimeException e)
+		{
+			throw malformed(message);
+		}
+	}
+
+	private static JsonElement required(JsonObject object, String member) throws TransportException
+	{
+		if (!object.has(member))
+		{
+			throw malformed("Missing " + member);
+		}
+		return object.get(member);
+	}
+
+	private static void requireString(JsonObject object, String member) throws TransportException
+	{
+		if (!isString(required(object, member)))
+		{
+			throw malformed("Invalid " + member);
+		}
+	}
+
+	private static void requireNullableString(JsonObject object, String member) throws TransportException
+	{
+		JsonElement value = required(object, member);
+		if (!value.isJsonNull() && !isString(value))
+		{
+			throw malformed("Invalid " + member);
+		}
+	}
+
+	private static void requireBoolean(JsonObject object, String member) throws TransportException
+	{
+		JsonElement value = required(object, member);
+		if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean())
+		{
+			throw malformed("Invalid " + member);
+		}
+	}
+
+	private static void requireInt(JsonObject object, String member) throws TransportException
+	{
+		if (!isWholeNumber(required(object, member), Integer.MIN_VALUE, Integer.MAX_VALUE))
+		{
+			throw malformed("Invalid " + member);
+		}
+	}
+
+	private static void requireNullableInt(JsonObject object, String member) throws TransportException
+	{
+		JsonElement value = required(object, member);
+		if (!value.isJsonNull() && !isWholeNumber(value, Integer.MIN_VALUE, Integer.MAX_VALUE))
+		{
+			throw malformed("Invalid " + member);
+		}
+	}
+
+	private static void requireLong(JsonObject object, String member) throws TransportException
+	{
+		if (!isWholeNumber(required(object, member), Long.MIN_VALUE, Long.MAX_VALUE))
+		{
+			throw malformed("Invalid " + member);
+		}
+	}
+
+	private static void requireNullableLong(JsonObject object, String member) throws TransportException
+	{
+		JsonElement value = required(object, member);
+		if (!value.isJsonNull() && !isWholeNumber(value, Long.MIN_VALUE, Long.MAX_VALUE))
+		{
+			throw malformed("Invalid " + member);
+		}
+	}
+
+	private static void requireDouble(JsonObject object, String member) throws TransportException
+	{
+		if (!isFiniteNumber(required(object, member)))
+		{
+			throw malformed("Invalid " + member);
+		}
+	}
+
+	private static void requireNullableDouble(JsonObject object, String member) throws TransportException
+	{
+		JsonElement value = required(object, member);
+		if (!value.isJsonNull() && !isFiniteNumber(value))
+		{
+			throw malformed("Invalid " + member);
+		}
+	}
+
+	private static boolean isString(JsonElement value)
+	{
+		return value.isJsonPrimitive() && value.getAsJsonPrimitive().isString();
+	}
+
+	private static boolean isWholeNumber(JsonElement value, long minimum, long maximum)
+	{
+		if (!isNumber(value))
+		{
+			return false;
+		}
+		try
+		{
+			BigInteger number = new BigDecimal(value.getAsString()).toBigIntegerExact();
+			return number.compareTo(BigInteger.valueOf(minimum)) >= 0
+				&& number.compareTo(BigInteger.valueOf(maximum)) <= 0;
+		}
+		catch (NumberFormatException | ArithmeticException e)
+		{
+			return false;
+		}
+	}
+
+	private static boolean isFiniteNumber(JsonElement value)
+	{
+		if (!isNumber(value))
+		{
+			return false;
+		}
+		try
+		{
+			return Double.isFinite(Double.parseDouble(value.getAsString()));
+		}
+		catch (NumberFormatException e)
+		{
+			return false;
+		}
+	}
+
+	private static boolean isNumber(JsonElement value)
+	{
+		return value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber();
+	}
+
+	private DecisionAck parseDecisionAck(String body) throws TransportException
+	{
+		requireBoolean(responseObject(body, "Invalid decision response"), "recorded");
+		DecisionAck parsed = gson.fromJson(body, DecisionAck.class);
+		if (parsed == null || !parsed.isComplete())
+		{
+			throw malformed("Invalid decision response");
+		}
+		return parsed;
+	}
+
 	private static TransportException malformed(String message)
 	{
 		return new TransportException(TransportException.Kind.MALFORMED_RESPONSE, 200, -1, message);
+	}
+
+	public interface RecommendationSetCallback
+	{
+		void onSuccess(RecommendationSet recommendations);
+
+		void onFailure(IOException e);
+	}
+
+	public interface PersonalQuoteCallback
+	{
+		void onSuccess(PersonalQuote quote);
+
+		void onFailure(IOException e);
+	}
+
+	public interface DecisionAckCallback
+	{
+		void onSuccess(DecisionAck ack);
+
+		void onFailure(IOException e);
 	}
 
 	public interface PushOffersCallback

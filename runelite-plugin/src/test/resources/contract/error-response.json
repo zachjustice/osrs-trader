@@ -1,0 +1,4 @@
+{
+  "detail": "This Idempotency-Key already answered a different request; use a new key for new inputs.",
+  "code": "idempotency_key_reused"
+}

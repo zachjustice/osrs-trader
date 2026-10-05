@@ -1,0 +1,23 @@
+{
+  "user_id": "f0000000-0000-4000-8000-0000000166a1",
+  "score_generated_at_ms": 1787273002000,
+  "item_id": 555,
+  "name": "Water rune",
+  "buy": 4,
+  "sell": 7,
+  "qty": 12000,
+  "net_unit": 2.5,
+  "e_profit": 29500.5,
+  "score": 1250.75,
+  "full_qty": 20000,
+  "live_capped": true,
+  "rejected": null,
+  "insta_buy": 6,
+  "insta_sell": 4,
+  "last_buy_price": 4,
+  "last_sell_price": 7,
+  "remaining_gold": 1000000,
+  "remaining_slots": 3,
+  "open_offers": 0,
+  "remaining_buy_limit": 12000
+}

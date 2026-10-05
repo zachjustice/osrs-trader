@@ -59,7 +59,7 @@ class TradeView
 	final Long breakEvenBasis;
 	@Nullable
 	final Integer fullQty;
-	final int remainingBuyLimit;
+	final long remainingBuyLimit;
 	/** The first filter check this item fails, or null if it passes every one. */
 	@Nullable
 	final String rejected;
@@ -68,7 +68,7 @@ class TradeView
 		@Nullable Double netUnit, @Nullable Double eProfit, @Nullable Double score,
 		@Nullable Integer instaBuy, @Nullable Integer instaSell,
 		@Nullable Long lastBuyPrice, @Nullable Long lastSellPrice, @Nullable Long heldBuyPrice,
-		@Nullable Integer fullQty, int remainingBuyLimit, @Nullable String rejected)
+		@Nullable Integer fullQty, long remainingBuyLimit, @Nullable String rejected)
 	{
 		this.itemId = itemId;
 		this.name = name;

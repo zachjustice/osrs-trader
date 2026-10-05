@@ -1,0 +1,23 @@
+{
+  "user_id": "f0000000-0000-4000-8000-0000000166a1",
+  "score_generated_at_ms": 1787273002000,
+  "item_id": 11212,
+  "name": "Dragon arrow",
+  "buy": null,
+  "sell": null,
+  "qty": null,
+  "net_unit": null,
+  "e_profit": null,
+  "score": null,
+  "full_qty": null,
+  "live_capped": false,
+  "rejected": "history too sparse",
+  "insta_buy": null,
+  "insta_sell": null,
+  "last_buy_price": null,
+  "last_sell_price": null,
+  "remaining_gold": 1000000,
+  "remaining_slots": 3,
+  "open_offers": 0,
+  "remaining_buy_limit": 11000
+}

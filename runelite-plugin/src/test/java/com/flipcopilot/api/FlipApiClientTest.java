@@ -232,7 +232,7 @@ public class FlipApiClientTest
 			{413, TransportException.Kind.REQUEST_REFUSED},
 			{422, TransportException.Kind.REQUEST_REFUSED},
 			{500, TransportException.Kind.SERVER},
-			{503, TransportException.Kind.SERVER},
+			{503, TransportException.Kind.UNAVAILABLE},
 			{302, TransportException.Kind.MALFORMED_RESPONSE},
 			{204, TransportException.Kind.MALFORMED_RESPONSE},
 		};

@@ -19,9 +19,19 @@ public class TransportException extends IOException
 		SCOPE,
 		/** 429: over the per-device or per-Account upload budget. */
 		RATE_LIMITED,
+		/** 404: the named resource is not one this Account may act on (an unknown item, an unsuggested Decision target). */
+		NOT_FOUND,
+		/**
+		 * 409: the idempotency key or Decision id already answered a different
+		 * request. Retrying the same request cannot succeed; the caller must
+		 * start a new logical request under a new identifier.
+		 */
+		CONFLICT,
 		/** 413 or 422: the server refused the whole request and stored nothing. */
 		REQUEST_REFUSED,
-		/** 5xx: the server could not commit. */
+		/** 503: the server has no usable Market Snapshot or evaluation right now; retry later. */
+		UNAVAILABLE,
+		/** Any other 5xx: the server could not commit. */
 		SERVER,
 		/** 200 whose body is not the exact documented shape, or any other status. */
 		MALFORMED_RESPONSE
@@ -30,13 +40,20 @@ public class TransportException extends IOException
 	private final Kind kind;
 	private final int status;
 	private final long retryAfterSeconds;
+	private final String code;
 
 	public TransportException(Kind kind, int status, long retryAfterSeconds, String message)
+	{
+		this(kind, status, retryAfterSeconds, null, message);
+	}
+
+	public TransportException(Kind kind, int status, long retryAfterSeconds, String code, String message)
 	{
 		super(message);
 		this.kind = kind;
 		this.status = status;
 		this.retryAfterSeconds = retryAfterSeconds;
+		this.code = code;
 	}
 
 	public TransportException(Kind kind, int status, String message, Throwable cause)
@@ -45,6 +62,7 @@ public class TransportException extends IOException
 		this.kind = kind;
 		this.status = status;
 		this.retryAfterSeconds = -1;
+		this.code = null;
 	}
 
 	public Kind kind()
@@ -62,5 +80,15 @@ public class TransportException extends IOException
 	public long retryAfterSeconds()
 	{
 		return retryAfterSeconds;
+	}
+
+	/**
+	 * The server's machine-readable error {@code code} (for example
+	 * {@code insufficient_scope} or {@code idempotency_key_reused}), or null
+	 * when the response carried none. Never a message to show verbatim.
+	 */
+	public String code()
+	{
+		return code;
 	}
 }
