@@ -351,6 +351,19 @@ public class AuthenticatedPersonalTransportTest
 		com.google.gson.JsonObject tooManySlots = good.getAsJsonObject().deepCopy();
 		tooManySlots.addProperty("remaining_slots", 9);
 		invalid.add(tooManySlots.toString());
+		com.google.gson.JsonObject nonStringUserID = good.getAsJsonObject().deepCopy();
+		nonStringUserID.addProperty("user_id", 42);
+		invalid.add(nonStringUserID.toString());
+		com.google.gson.JsonObject nonArrayItems = good.getAsJsonObject().deepCopy();
+		nonArrayItems.addProperty("items", "not an array");
+		invalid.add(nonArrayItems.toString());
+		for (String member : new String[] {"recommendation_id", "score_generated_at_ms", "requested_at_ms",
+			"horizon_minutes", "preferences_version", "remaining_gold", "remaining_slots", "open_offers"})
+		{
+			com.google.gson.JsonObject copy = good.getAsJsonObject().deepCopy();
+			copy.addProperty(member, "not a number");
+			invalid.add(copy.toString());
+		}
 		// The retired GET contract's shape: run_id and seconds-based generated_at.
 		invalid.add("{\"run_id\":1,\"generated_at\":1787273002.5,\"items\":[],\"remaining_gold\":1,"
 			+ "\"remaining_slots\":1,\"open_offers\":0}");
@@ -569,8 +582,12 @@ public class AuthenticatedPersonalTransportTest
 	@Test
 	public void decisionAcknowledgementMustCarryRecorded() throws Exception
 	{
-		reply(200, "{}");
-		assertEquals(TransportException.Kind.MALFORMED_RESPONSE, ((TransportException) decide(fixtureDecision()).failure).kind());
+		for (String body : new String[] {"{}", "{\"recorded\":\"true\"}", "{\"recorded\":1}", "{\"recorded\":null}"})
+		{
+			reply(200, body);
+			assertEquals("accepted " + body, TransportException.Kind.MALFORMED_RESPONSE,
+				((TransportException) decide(fixtureDecision()).failure).kind());
+		}
 	}
 
 	@Test

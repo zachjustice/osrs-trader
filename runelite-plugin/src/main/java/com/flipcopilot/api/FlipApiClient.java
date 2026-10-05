@@ -724,7 +724,7 @@ public class FlipApiClient
 	private RecommendationSet parseRecommendationSet(RecommendationRequest request, String body)
 		throws TransportException
 	{
-		validateRecommendationItems(responseObject(body, "Invalid recommendation response"));
+		validateRecommendationSet(responseObject(body, "Invalid recommendation response"));
 		RecommendationSet parsed = gson.fromJson(body, RecommendationSet.class);
 		if (parsed == null || !parsed.isComplete())
 		{
@@ -757,6 +757,20 @@ public class FlipApiClient
 	 * null. Validate the wire shape before decoding so omission is never
 	 * mistaken for a real recommendation value.
 	 */
+	private static void validateRecommendationSet(JsonObject response) throws TransportException
+	{
+		requireString(response, "user_id");
+		requireLong(response, "recommendation_id");
+		requireLong(response, "score_generated_at_ms");
+		requireLong(response, "requested_at_ms");
+		requireInt(response, "horizon_minutes");
+		requireLong(response, "preferences_version");
+		requireLong(response, "remaining_gold");
+		requireInt(response, "remaining_slots");
+		requireInt(response, "open_offers");
+		validateRecommendationItems(response);
+	}
+
 	private static void validateRecommendationItems(JsonObject response) throws TransportException
 	{
 		JsonElement items = required(response, "items");
@@ -963,6 +977,7 @@ public class FlipApiClient
 
 	private DecisionAck parseDecisionAck(String body) throws TransportException
 	{
+		requireBoolean(responseObject(body, "Invalid decision response"), "recorded");
 		DecisionAck parsed = gson.fromJson(body, DecisionAck.class);
 		if (parsed == null || !parsed.isComplete())
 		{
