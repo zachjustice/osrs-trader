@@ -201,11 +201,8 @@ func TestPagePoliciesReloadCurrentAccountEligibility(t *testing.T) {
 		}
 	}
 	rr := c.do(http.MethodGet, "/", nil, nil)
-	if rr.Code != http.StatusForbidden {
-		t.Fatalf("pending GET / = %d, want 403: %s", rr.Code, rr.Body.String())
-	}
-	if got := decode[errorBody](t, rr.Body.Bytes()).Code; got != "email_verification_required" {
-		t.Errorf("pending GET / code = %q, want email_verification_required", got)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `id="root"`) {
+		t.Fatalf("pending GET / = %d %q, want data-free shell", rr.Code, rr.Body.String())
 	}
 
 	db := openJournalFile(t, s.journalPath)
@@ -358,7 +355,7 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"GET /authorize":                        PolicyBrowserPage,
 		"GET /assets/{path...}":                 PolicyPublic,
 		"GET /favicon.svg":                      PolicyPublic,
-		"GET /{$}":                              PolicyVerifiedBrowserPage,
+		"GET /{$}":                              PolicyBrowserPage,
 		"GET /account":                          PolicyBrowserPage,
 		"GET /account/sessions":                 PolicyBrowserPage,
 		"GET /api/last-buy/{item_id}":           PolicyVerifiedBrowser,

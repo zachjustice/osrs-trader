@@ -261,8 +261,9 @@ clearing a revocation. Browser navigation to a valid Plugin URL
 redirects to `/authorize` with only its opaque request handle; API callers
 still receive JSON. It also serves public `/login`, `/register`, and
 `/verify-email` shells and static assets; pending-capable `/authorize`,
-`/account`, and `/account/sessions` shells; the verified trading shell at
-`/`; and administrator-only Swagger UI/document.
+`/account`, `/account/sessions`, and trading-workspace `/` shells (a pending
+Account's `/` renders verification guidance; its personal APIs stay
+verified-only); and administrator-only Swagger UI/document.
 Issue #32 restores the derived history to a verified Browser
 (`PolicyVerifiedBrowser`; `internal/tradelog/web/flips.go`):
 `GET /api/flips` (`{items,totals}`, optional exact `item` name),

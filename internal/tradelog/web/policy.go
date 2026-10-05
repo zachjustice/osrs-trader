@@ -91,12 +91,6 @@ const (
 	// GET /api/flips, GET /api/timeseries and GET /api/top-items.
 	PolicyVerifiedBrowser
 
-	// PolicyVerifiedBrowserPage is the trading-page form of
-	// PolicyVerifiedBrowser. Missing authentication redirects to login, while
-	// an authenticated pending Account receives the same JSON 403
-	// email_verification_required as the API policy (never a login loop).
-	PolicyVerifiedBrowserPage
-
 	// PolicyPlugin requires a bearer access token whose canonical scope
 	// includes the route's own required scope (issue #93, s.pluginScopes).
 	// authorizePlugin hashes the presented token and reloads its access row,
@@ -161,8 +155,6 @@ func (p RoutePolicy) String() string {
 		return "BrowserPage"
 	case PolicyVerifiedBrowser:
 		return "VerifiedBrowser"
-	case PolicyVerifiedBrowserPage:
-		return "VerifiedBrowserPage"
 	case PolicyPlugin:
 		return "Plugin"
 	case PolicyBrowserOrPlugin:
@@ -338,12 +330,6 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
 		case PolicyVerifiedBrowser:
 			principal, ok := s.authorizeVerified(w, r, denyWithJSON)
-			if !ok {
-				return
-			}
-			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
-		case PolicyVerifiedBrowserPage:
-			principal, ok := s.authorizeVerified(w, r, denyWithLoginRedirect)
 			if !ok {
 				return
 			}

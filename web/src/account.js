@@ -1,6 +1,6 @@
 import { flushSync } from 'react-dom'
 import { api, shapes } from './api.js'
-import { navigate } from './router.js'
+import { currentLocation, navigate } from './router.js'
 import { capture, newGeneration, publish, sessionState } from './session.js'
 
 // account.js holds the actions that change who is signed in. Each one follows
@@ -22,11 +22,11 @@ export function resolveSession(navigationKey, { retry = false } = {}) {
   publish({ checkedKey: null, error: null })
   const started = capture()
   api.get('/api/me', shapes.me, { scope: 'session' }).then(({ user }) => {
-    if (sessionState().generation !== started.generation) return
+    if (sessionState().generation !== started.generation || currentLocation().key !== navigationKey) return
     if (started.userId !== null && started.userId !== user.user_id) newGeneration()
     publish({ status: verified(user) ? 'verified' : 'pending', user, checkedKey: navigationKey, error: null })
   }, error => {
-    if (error.kind === 'aborted' || error.kind === 'unauthorized' || sessionState().generation !== started.generation) return
+    if (error.kind === 'aborted' || error.kind === 'unauthorized' || sessionState().generation !== started.generation || currentLocation().key !== navigationKey) return
     publish({ checkedKey: navigationKey, error })
   })
 }

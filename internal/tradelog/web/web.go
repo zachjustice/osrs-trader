@@ -613,7 +613,9 @@ func (s *Server) routes() {
 	s.register("GET /authorize", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /assets/{path...}", PolicyPublic, s.handleAsset)
 	s.register("GET /favicon.svg", PolicyPublic, s.handleFavicon)
-	s.register("GET /{$}", PolicyVerifiedBrowserPage, s.handlePageShell)
+	// The workspace shell admits a pending Account so the client can render
+	// its verification guidance. Its personal data APIs remain verified-only.
+	s.register("GET /{$}", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/sessions", PolicyBrowserPage, s.handlePageShell)
 

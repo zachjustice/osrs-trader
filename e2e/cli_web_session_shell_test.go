@@ -14,8 +14,9 @@ package e2e
 //   - a CSRF failure is its own 403 code, distinct from any other forbidden,
 //     and changes nothing, so one retry with a fresh token is safe;
 //   - logout is a CSRF-protected 204 after which /api/me is 401;
-//   - protected page shells enforce sign-in and verification on direct
-//     navigation;
+//   - protected page shells enforce sign-in on direct navigation, while a
+//     pending Account can load the workspace shell and receive client-side
+//     verification guidance;
 //   - an unknown page path is the app shell as a 404, while an unknown
 //     /api path stays a JSON error whatever the request accepts.
 //
@@ -208,7 +209,7 @@ func TestWebSessionShellServesWhatTheAuthenticatedClientRelyOn(t *testing.T) {
 		t.Fatalf("second logout = %d: %s", status, body)
 	}
 
-	// -- pending: Account pages yes, the verified workspace no ---------------
+	// -- pending: all Browser shells load; personal APIs stay verified-only ---
 	status, body = login(sessionShellPendingEmail, loginFixturePassword)
 	if status != http.StatusOK {
 		t.Fatalf("pending login = %d: %s", status, body)
@@ -219,8 +220,8 @@ func TestWebSessionShellServesWhatTheAuthenticatedClientRelyOn(t *testing.T) {
 		requirePage("pending", path, http.StatusOK)
 	}
 	status, _, body = get("/", html)
-	if status != http.StatusForbidden || !strings.Contains(body, `"code":"email_verification_required"`) {
-		t.Fatalf("pending navigate / = %d %s, want 403 email_verification_required", status, body)
+	if status != http.StatusOK || !strings.Contains(body, `id="root"`) {
+		t.Fatalf("pending navigate / = %d %s, want workspace shell", status, body)
 	}
 
 	live.require(t)

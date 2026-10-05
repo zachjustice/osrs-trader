@@ -93,6 +93,32 @@ test('a previous page never exposes its Account while the next page checks sign-
   await expect(header(page).getByText(other.email)).toBeVisible()
 })
 
+test('an older /api/me response cannot replace a newer navigation result', async ({ page }) => {
+  const answers = api(page)
+  await page.goto('/account')
+  await expect(body(page).getByRole('heading', { name: 'Account settings' })).toBeVisible()
+
+  const older = held(fixtures.me_other)
+  const newer = held(fixtures.me)
+  let requests = 0
+  answers['/api/me'] = route => (++requests === 1 ? older.handle(route) : newer.handle(route))
+
+  await header(page).getByRole('link', { name: 'Sessions' }).click()
+  await older.reached
+  await expect(body(page).getByRole('heading', { name: 'Loading' })).toBeVisible()
+
+  await page.goBack()
+  await newer.reached
+  newer.release()
+  await expect(page).toHaveURL(`${origin}/account`)
+  await expect(body(page).getByRole('heading', { name: 'Account settings' })).toBeVisible()
+
+  older.release()
+  await expect(body(page).getByRole('heading', { name: 'Account settings' })).toBeVisible()
+  await expect(header(page).getByText(me.email)).toBeVisible()
+  await expect(header(page).getByText(other.email)).toHaveCount(0)
+})
+
 test('a pending Account reaches Account pages but not the verified workspace', async ({ page }) => {
   api(page, { '/api/me': fixtures.me_pending })
   await page.goto('/account')
