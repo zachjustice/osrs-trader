@@ -331,23 +331,17 @@ func TestLastBuy(t *testing.T) {
 	}
 }
 
-// TestServerWithoutAnAccountServesNoPersonalData pins both halves of the
-// "nobody is the default owner" rule on a server built with no
-// Config.UserID -- the shape `flip web` actually runs in, since
-// cmd/flip/web.go sets none.
+// TestServerWithoutAnAccountServesNoPersonalData pins the "nobody is the
+// default owner" rule on a server built with no Config.UserID -- the shape
+// `flip web` actually runs in, since cmd/flip/web.go sets none.
 //
-// A route still scoped to Config.UserID (GET /api/flips, whose port to the
-// caller's Principal belongs to issue #32) must fail loudly per request
-// rather than fall back to "the operator", to the first account in the
-// file, or to an unscoped read: that is the mistake a shared journal
-// punishes hardest.
-//
-// The owned Offer ledger is scoped to the CALLER instead, so the same
-// missing Config.UserID is irrelevant to it -- what it must refuse is a
-// request that nothing authorized. Through SecureHandler the policy layer
-// answers first; this drives the raw, policy-free Handler() directly to
-// prove the handler itself fails closed rather than dereferencing a nil
-// Principal or reaching for an owner of its own.
+// Every personal route is scoped to the CALLER, so the missing
+// Config.UserID is irrelevant to it -- what it must refuse is a request that
+// nothing authorized. Through SecureHandler the policy layer answers first;
+// this drives the raw, policy-free Handler() directly to prove each handler
+// itself fails closed rather than dereferencing a nil Principal or reaching
+// for an owner of its own -- the derived-history reads included, which
+// before issue #32 fell back to Config.UserID.
 func TestServerWithoutAnAccountServesNoPersonalData(t *testing.T) {
 	dir := t.TempDir()
 	journalPath := filepath.Join(dir, "journal.db")
@@ -361,19 +355,13 @@ func TestServerWithoutAnAccountServesNoPersonalData(t *testing.T) {
 	})
 	t.Cleanup(func() { _ = s.Close() })
 
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/flips", nil))
-	if rr.Code != http.StatusInternalServerError {
-		t.Errorf("GET /api/flips status = %d, want 500 from a server with no Account", rr.Code)
-	}
-	if !bytes.Contains(rr.Body.Bytes(), []byte("explicit account id")) {
-		t.Errorf("GET /api/flips body = %s, want journal.ErrNoOwner's explanation", rr.Body.Bytes())
-	}
-
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, "/api/offers"},
 		{http.MethodGet, "/api/last-buy/1"},
 		{http.MethodPut, "/api/overrides/some-uuid"},
+		{http.MethodGet, "/api/flips"},
+		{http.MethodGet, "/api/timeseries"},
+		{http.MethodGet, "/api/top-items"},
 	} {
 		rr := httptest.NewRecorder()
 		var body []byte
@@ -730,7 +718,7 @@ func TestFlipsFIFOAndTax(t *testing.T) {
 		offerRecord("sell-1", false, 300, 10, "SOLD", i64(2_000_000), 1, "Fire rune"),
 	)
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/flips", nil))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/flips", nil, testOwnerID))
 	if rr.Code != 200 {
 		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
 	}
@@ -752,13 +740,21 @@ func TestFlipsFIFOAndTax(t *testing.T) {
 		t.Errorf("lot = %+v, want tax=60 profit=1940", lot)
 	}
 
-	// item filter substring
-	rr = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/flips?item=fire", nil))
-	got2 := decode[map[string]any](t, rr.Body.Bytes())
-	items, _ := got2["items"].([]any)
-	if len(items) != 1 {
-		t.Errorf("case-insensitive substring filter failed: %+v", got2)
+	// item is an exact name: the full name selects the lot, a
+	// case-folded substring (the retired lookup) selects nothing.
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{{"item=Fire+rune", 1}, {"item=fire", 0}, {"item=Fire", 0}, {"item=1", 0}} {
+		rr = httptest.NewRecorder()
+		s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/flips?"+tc.query, nil, testOwnerID))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d body=%s", tc.query, rr.Code, rr.Body.String())
+		}
+		got2 := decode[map[string]any](t, rr.Body.Bytes())
+		if items, _ := got2["items"].([]any); len(items) != tc.want {
+			t.Errorf("%s: %d items, want %d: %+v", tc.query, len(items), tc.want, got2)
+		}
 	}
 }
 
@@ -776,7 +772,7 @@ func TestFlipsReflectsRealFillPrice(t *testing.T) {
 	seedOffers(t, s, buy, sell)
 
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/flips", nil))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/flips", nil, testOwnerID))
 	if rr.Code != 200 {
 		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
 	}
@@ -817,7 +813,7 @@ func TestTimeseriesUnrecognizedAllTime(t *testing.T) {
 	seedOffers(t, s, offerRecord("unk-sell", false, 500, 3, "SOLD", nil, 9, "Weird item"))
 
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/timeseries?start=1&end=2", nil))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/timeseries?start_ms=1&end_ms=2", nil, testOwnerID))
 	got := decode[map[string]any](t, rr.Body.Bytes())
 	wantNet := float64(500*3 - (500*2/100)*3)
 	if got["unrecognized_income"] != wantNet {
@@ -832,7 +828,7 @@ func TestTopItems(t *testing.T) {
 		offerRecord("t-sell-1", false, 200, 20, "SOLD", i64(1_500_000), 1, "Fire rune"),
 	)
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/top-items", nil))
+	s.Handler().ServeHTTP(rr, ownedRequest(http.MethodGet, "/api/top-items", nil, testOwnerID))
 	got := decode[struct {
 		Items []struct {
 			ItemID  int      `json:"item_id"`

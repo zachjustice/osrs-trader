@@ -47,10 +47,9 @@ package matching
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"sort"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/zachjustice/osrs-trader/internal/clock"
@@ -562,51 +561,38 @@ func MatchOffers(offers []OfferRow, excludedUUIDs, forceFlipUUIDs map[string]str
 	return result
 }
 
-func isAllDigits(s string) bool {
-	if s == "" {
+// InInterval reports whether t lies in the half-open interval
+// [startMs, endMs). A nil bound is unbounded on that side, so equal non-nil
+// bounds are the empty interval. Every dated filter in this package -- lots
+// by sell completion, unmatched cashflow by its completion -- goes through
+// it, so the flip log, the top-items view and the daily series always agree
+// about an event sitting exactly on a boundary.
+func InInterval(t int64, startMs, endMs *int64) bool {
+	if startMs != nil && t < *startMs {
 		return false
 	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
+	if endMs != nil && t >= *endMs {
+		return false
 	}
 	return true
 }
 
-// lotMatchesItem reports whether lot matches item: a trimmed
-// case-insensitive name substring, or (when all-digits) an exact
-// item-id match.
-func lotMatchesItem(lot MatchedLot, item string) bool {
-	needle := strings.TrimSpace(item)
-	if needle == "" {
-		return true // empty-after-trim is treated as no filter
-	}
-	if isAllDigits(needle) {
-		id, err := strconv.Atoi(needle)
-		return err == nil && lot.ItemID == id
-	}
-	return strings.Contains(strings.ToLower(lot.ItemName), strings.ToLower(needle))
-}
-
-// FilterLots filters matched lots by item and/or sell-completion time
-// range. Range bounds apply to SellCompletedAtMs (the profit-recognition
-// anchor); matching itself always runs over full history so FIFO cost
-// basis is stable — only the resulting lots are filtered here. item nil
-// means no item filter (distinct from an empty/whitespace string, which
-// also means no filter once trimmed); startMs/endMs nil means unbounded on
-// that side. Bounds are inclusive.
+// FilterLots filters matched lots by exact item name and/or the half-open
+// sell-completion interval [startMs, endMs). The range applies to
+// SellCompletedAtMs (the profit-recognition anchor); matching itself always
+// runs over full history so FIFO cost basis is stable -- only the resulting
+// lots are filtered here, so a sell inside the range keeps the cost of a buy
+// outside it. item nil means no item filter; a non-nil item selects only
+// lots whose ItemName equals it byte for byte (no case folding, trimming,
+// substring or item-id lookup). startMs/endMs nil means unbounded on that
+// side.
 func FilterLots(lots []MatchedLot, item *string, startMs, endMs *int64) []MatchedLot {
 	out := make([]MatchedLot, 0, len(lots))
 	for _, lot := range lots {
-		t := lot.SellCompletedAtMs
-		if startMs != nil && t < *startMs {
+		if !InInterval(lot.SellCompletedAtMs, startMs, endMs) {
 			continue
 		}
-		if endMs != nil && t > *endMs {
-			continue
-		}
-		if item != nil && !lotMatchesItem(lot, *item) {
+		if item != nil && lot.ItemName != *item {
 			continue
 		}
 		out = append(out, lot)
@@ -737,8 +723,8 @@ func RankItems(lots []MatchedLot) []TopItem {
 // localDayKey buckets an epoch-ms timestamp into its local calendar day
 // ("2006-01-02"). Uses the Go process's local time.Location (whatever the
 // OS/TZ reports), matching flip.tradelog.matching's use of
-// datetime.fromtimestamp: this app runs as a single-user localhost server,
-// so "local" unambiguously means the machine running `flip web`.
+// datetime.fromtimestamp: "local" means the machine running `flip web`,
+// for every Account it serves.
 func localDayKey(ms int64) string {
 	return time.UnixMilli(ms).Local().Format("2006-01-02")
 }
@@ -750,30 +736,41 @@ func todayEndMs() int64 {
 	return int64(clock.Now() * 1000)
 }
 
-// dayKeyToMs is epoch ms for local midnight of a "2006-01-02" day key.
-func dayKeyToMs(dayKey string) int64 {
-	t, err := time.ParseInLocation("2006-01-02", dayKey, time.Local)
-	if err != nil {
-		return 0
-	}
-	return t.UnixMilli()
+// localMidnight is the start of ms's local calendar day.
+func localMidnight(ms int64) time.Time {
+	t := time.UnixMilli(ms).Local()
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
 }
 
-// daterangeKeys returns every local calendar day key from startMs's day to
-// endMs's day, inclusive. AddDate(0,0,1) advances the calendar-day field
-// directly, not a raw +24h, so this is correct across DST transitions.
-func daterangeKeys(startMs, endMs int64) []string {
-	startDay := time.UnixMilli(startMs).Local()
-	startDay = time.Date(startDay.Year(), startDay.Month(), startDay.Day(), 0, 0, 0, 0, startDay.Location())
-	endDay := time.UnixMilli(endMs).Local()
-	endDay = time.Date(endDay.Year(), endDay.Month(), endDay.Day(), 0, 0, 0, 0, endDay.Location())
+// civilDay numbers a calendar date (its year, month and day only) as days
+// since 1970-01-01. Two local dates' difference is then the number of
+// calendar days between them, whatever the zone's DST transitions made
+// those days' lengths -- computed in O(1), with no per-day iteration.
+func civilDay(t time.Time) int64 {
+	y, m, d := t.Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Unix() / 86400
+}
 
-	var keys []string
-	for d := startDay; !d.After(endDay); d = d.AddDate(0, 0, 1) {
+// daterangeKeys returns every local calendar day key from first's day to
+// last's day, inclusive. AddDate(0,0,1) advances the calendar-day field
+// directly, not a raw +24h, so this is correct across DST transitions.
+// Callers bound the span (see BuildTimeseries) before calling it.
+func daterangeKeys(first, last time.Time) []string {
+	keys := make([]string, 0, civilDay(last)-civilDay(first)+1)
+	for d := first; !d.After(last); d = d.AddDate(0, 0, 1) {
 		keys = append(keys, d.Format("2006-01-02"))
 	}
 	return keys
 }
+
+// lastRepresentableYear is the last year a "YYYY-MM-DD" day key can spell.
+const lastRepresentableYear = 9999
+
+// ErrTimeseriesTooLarge is BuildTimeseries' refusal when the complete dense
+// series would hold more days than the caller's budget, or a day past
+// lastRepresentableYear. It is returned before any per-day work, never as a
+// truncated series.
+var ErrTimeseriesTooLarge = errors.New("matching: the dense timeseries exceeds the response budget")
 
 // Day is one local calendar day's slice of the timeseries.
 type Day struct {
@@ -788,7 +785,7 @@ type Timeseries struct {
 	Days []Day `json:"days"`
 	// UnrecognizedIncome/UnrecognizedSpend are unmatched sells/buys with no
 	// completion timestamp: they can't be placed in any day bucket, so they
-	// are NOT range-filtered — all-time totals regardless of startMs/endMs.
+	// are NOT range-filtered -- all-time totals regardless of startMs/endMs.
 	// In practice every observed record carries a completion time, so this
 	// is a defensive edge, not a common case.
 	UnrecognizedIncome int64 `json:"unrecognized_income"`
@@ -800,7 +797,7 @@ type dayBucket struct {
 }
 
 // BuildTimeseries computes a per-local-day series: flip profit, non-flip
-// income, non-flip spend. It reuses MatchOffers' own outputs — no
+// income, non-flip spend. It reuses MatchOffers' own outputs -- no
 // tax/pairing re-derivation:
 //
 //   - flip_profit sums MatchedLot.Profit() (already net of tax), bucketed
@@ -811,22 +808,46 @@ type dayBucket struct {
 //   - non_flip_spend sums Unmatched BUY cost (buys are never taxed),
 //     bucketed by CompletedAtMs.
 //
-// Days with zero activity are zero-filled, not omitted. The fill boundary
-// is resolved so the ranges callers actually send still zero-fill
-// correctly:
+// Dated events are filtered to the half-open [startMs, endMs) (InInterval);
+// a nil bound is unbounded, and a caller must not pass startMs > endMs.
+// Unmatched cashflow with no completion time is never dated: it is summed
+// into UnrecognizedIncome/UnrecognizedSpend over all history.
 //
-//   - both bounds given (and start<=end): fill every local day in
-//     [startMs, endMs].
-//   - only startMs given (an open-ended "since N days ago" range):
-//     fill from startMs's day up to "today" (server-local), so a quiet day
-//     inside the window plots as zero rather than collapsing the gap.
-//   - only endMs given: fill from the first active day up to endMs's day.
-//   - neither bound: fill from the first active day to the last active day.
-//   - inverted range (start>end) or no data with an unbounded side: the day
-//     list is just the sorted keys that actually have data.
-func BuildTimeseries(lots []MatchedLot, unmatchedBuys, unmatchedSells []Unmatched, startMs, endMs *int64, taxRules TaxRules) Timeseries {
+// Days with zero activity are zero-filled, not omitted. The fill window is
+// presentation only -- it never narrows the event filter above -- and is:
+//
+//   - both bounds, equal: the empty interval, so no days at all.
+//   - both bounds: every local day from startMs's day through the day
+//     holding endMs-1, so an exclusive end exactly at local midnight does
+//     not introduce the day it begins.
+//   - only startMs (an open-ended "since N days ago" range): from startMs's
+//     day through "today" (server-local), so a quiet day inside the window
+//     plots as zero rather than collapsing the gap.
+//   - only endMs: from the first active day through the day holding
+//     endMs-1.
+//   - neither bound: from the first active day to the last active day.
+//
+// An active day outside the window (only possible past "today" with an open
+// end) is still listed, and a window whose first day falls after its last
+// is just the active days.
+//
+// maxDays bounds the complete response: the window's length is computed
+// from its two endpoints, before anything is iterated or allocated per day,
+// and a response that would hold more than maxDays days (or a day past year
+// 9999) is ErrTimeseriesTooLarge instead of a truncated series.
+func BuildTimeseries(lots []MatchedLot, unmatchedBuys, unmatchedSells []Unmatched, startMs, endMs *int64, taxRules TaxRules, maxDays int) (Timeseries, error) {
 	byDay := map[string]*dayBucket{}
-	bucket := func(key string) *dayBucket {
+	var firstMs, lastMs int64
+	dated := false
+	bucket := func(ms int64) *dayBucket {
+		if !dated || ms < firstMs {
+			firstMs = ms
+		}
+		if !dated || ms > lastMs {
+			lastMs = ms
+		}
+		dated = true
+		key := localDayKey(ms)
 		b, ok := byDay[key]
 		if !ok {
 			b = &dayBucket{}
@@ -836,31 +857,21 @@ func BuildTimeseries(lots []MatchedLot, unmatchedBuys, unmatchedSells []Unmatche
 	}
 
 	for _, lot := range lots {
-		t := lot.SellCompletedAtMs
-		if startMs != nil && t < *startMs {
-			continue
+		if t := lot.SellCompletedAtMs; InInterval(t, startMs, endMs) {
+			bucket(t).flipProfit += lot.Profit()
 		}
-		if endMs != nil && t > *endMs {
-			continue
-		}
-		bucket(localDayKey(t)).flipProfit += lot.Profit()
 	}
 
 	var unrecognizedIncome int64
 	for _, u := range unmatchedSells {
-		if u.CompletedAtMs == nil {
-			unrecognizedIncome += u.Price*u.Qty - taxRules.PerUnit(u.Price, u.ItemID)*u.Qty
-			continue
-		}
-		t := *u.CompletedAtMs
-		if startMs != nil && t < *startMs {
-			continue
-		}
-		if endMs != nil && t > *endMs {
-			continue
-		}
 		net := u.Price*u.Qty - taxRules.PerUnit(u.Price, u.ItemID)*u.Qty
-		bucket(localDayKey(t)).nonFlipIncome += net
+		if u.CompletedAtMs == nil {
+			unrecognizedIncome += net
+			continue
+		}
+		if t := *u.CompletedAtMs; InInterval(t, startMs, endMs) {
+			bucket(t).nonFlipIncome += net
+		}
 	}
 
 	var unrecognizedSpend int64
@@ -869,14 +880,30 @@ func BuildTimeseries(lots []MatchedLot, unmatchedBuys, unmatchedSells []Unmatche
 			unrecognizedSpend += u.Price * u.Qty
 			continue
 		}
-		t := *u.CompletedAtMs
-		if startMs != nil && t < *startMs {
-			continue
+		if t := *u.CompletedAtMs; InInterval(t, startMs, endMs) {
+			bucket(t).nonFlipSpend += u.Price * u.Qty
 		}
-		if endMs != nil && t > *endMs {
-			continue
-		}
-		bucket(localDayKey(t)).nonFlipSpend += u.Price * u.Qty
+	}
+
+	out := Timeseries{Days: []Day{}, UnrecognizedIncome: unrecognizedIncome, UnrecognizedSpend: unrecognizedSpend}
+	if startMs != nil && endMs != nil && *startMs == *endMs {
+		return out, nil
+	}
+
+	// The window, as the two instants whose local days it spans inclusively.
+	var fillFirst, fillLast *int64
+	switch {
+	case startMs != nil && endMs != nil:
+		last := *endMs - 1
+		fillFirst, fillLast = startMs, &last
+	case startMs != nil:
+		today := todayEndMs()
+		fillFirst, fillLast = startMs, &today
+	case endMs != nil && dated:
+		last := *endMs - 1
+		fillFirst, fillLast = &firstMs, &last
+	case dated:
+		fillFirst, fillLast = &firstMs, &lastMs
 	}
 
 	dataKeys := make([]string, 0, len(byDay))
@@ -885,39 +912,31 @@ func BuildTimeseries(lots []MatchedLot, unmatchedBuys, unmatchedSells []Unmatche
 	}
 	sort.Strings(dataKeys)
 
-	fillStart, fillEnd := startMs, endMs
-	if fillEnd == nil && fillStart != nil {
-		v := todayEndMs()
-		fillEnd = &v
-	}
-	if fillStart == nil && fillEnd != nil && len(dataKeys) > 0 {
-		v := dayKeyToMs(dataKeys[0])
-		fillStart = &v
-	}
-	if fillStart == nil && fillEnd == nil && len(dataKeys) > 0 {
-		v0 := dayKeyToMs(dataKeys[0])
-		v1 := dayKeyToMs(dataKeys[len(dataKeys)-1])
-		fillStart, fillEnd = &v0, &v1
-	}
-
-	var dayKeys []string
-	if fillStart != nil && fillEnd != nil && *fillStart <= *fillEnd {
-		dayKeys = daterangeKeys(*fillStart, *fillEnd)
-		present := make(map[string]struct{}, len(dayKeys))
-		for _, k := range dayKeys {
-			present[k] = struct{}{}
-		}
-		// Defend against data outside the fill window (shouldn't happen
-		// when the caller filtered, but never silently drop a day with
-		// value).
-		for _, k := range dataKeys {
-			if _, ok := present[k]; !ok {
-				dayKeys = append(dayKeys, k)
+	dayKeys := dataKeys
+	if fillFirst != nil {
+		first, last := localMidnight(*fillFirst), localMidnight(*fillLast)
+		if span := civilDay(last) - civilDay(first) + 1; span > 0 {
+			if span > int64(maxDays) || last.Year() > lastRepresentableYear {
+				return Timeseries{}, ErrTimeseriesTooLarge
 			}
+			dayKeys = daterangeKeys(first, last)
+			present := make(map[string]struct{}, len(dayKeys))
+			for _, k := range dayKeys {
+				present[k] = struct{}{}
+			}
+			// Activity past the window (an open end beyond "today") is
+			// listed on its own day rather than dropped: the window is
+			// presentation and never narrows the event filter.
+			for _, k := range dataKeys {
+				if _, ok := present[k]; !ok {
+					dayKeys = append(dayKeys, k)
+				}
+			}
+			sort.Strings(dayKeys)
 		}
-		sort.Strings(dayKeys)
-	} else {
-		dayKeys = dataKeys
+	}
+	if len(dayKeys) > maxDays || (dated && time.UnixMilli(lastMs).Local().Year() > lastRepresentableYear) {
+		return Timeseries{}, ErrTimeseriesTooLarge
 	}
 
 	days := make([]Day, 0, len(dayKeys))
@@ -931,6 +950,6 @@ func BuildTimeseries(lots []MatchedLot, unmatchedBuys, unmatchedSells []Unmatche
 			NonFlipIncome: b.nonFlipIncome, NonFlipSpend: b.nonFlipSpend,
 		})
 	}
-
-	return Timeseries{Days: days, UnrecognizedIncome: unrecognizedIncome, UnrecognizedSpend: unrecognizedSpend}
+	out.Days = days
+	return out, nil
 }

@@ -25,13 +25,13 @@
 // one of those actions to activate the pending Account it belongs to --
 // again with no session created, and with every unusable token collapsed
 // into one 422. Issue #33 also exposes only the explicit, data-free page
-// shells and administrator-only Swagger routes registered in routes. The
-// remaining derived-history and Plugin handlers stay compiled, registered,
-// and directly tested through the raw s.Handler() (no policy layer) that this
-// package's own test suite has always used -- what a later step adds is the
-// principal a VerifiedBrowserDeferred or Plugin policy needs to check against,
-// plus the handler rewrite that binds it to the caller instead of
-// Config.UserID. See policy.go's package doc comment for the full argument,
+// shells and administrator-only Swagger routes registered in routes. Issue
+// #32 (T5) adds the derived history in flips.go -- GET /api/flips,
+// GET /api/timeseries and GET /api/top-items -- to a verified Browser
+// caller, matched from that caller's Portfolio alone. Every handler is also
+// directly tested through the raw s.Handler() (no policy layer) that this
+// package's own test suite has always used. See policy.go's package doc
+// comment for the full argument,
 // and docs/architecture.md for how this replaced the previous blanket
 // startup refusal (internal/tradelog/web.ErrAuthenticationRequired, removed
 // by issue #28).
@@ -40,9 +40,9 @@
 // doc comment), never market.db -- so a Server owns one journal connection
 // pool for its whole lifetime. There are three ways a handler reaches it,
 // and the difference is the ownership boundary: journalForPrincipal scopes
-// to the AUTHENTICATED CALLER (every route in offers_api.go); journalHandle
-// scopes to the server's own Config.UserID and backs only the not-yet-ported
-// handlers and the local compatibility adapter -- a production server sets no
+// to the AUTHENTICATED CALLER (every personal route SecureHandler serves);
+// journalHandle scopes to the server's own Config.UserID and backs only the
+// local compatibility adapter -- a production server sets no
 // Config.UserID at all, so this fails closed there; and rawJournal is
 // unscoped to any Account, which is what the identity/session repositories
 // issue #29 (T2) added reach for auth.go's login/logout and session_api.go's
@@ -108,23 +108,21 @@ type Config struct {
 	// an isolated build fixture. Only the explicitly registered page and asset
 	// handlers below can read it.
 	WebDist string
-	// UserID is the Account the NOT-YET-PORTED personal handlers and local
-	// compatibility adapter are scoped to -- everything that still reaches
-	// journalHandle rather than journalForPrincipal. There is deliberately
+	// UserID is the Account the local compatibility adapter is scoped to --
+	// everything that still reaches journalHandle rather than
+	// journalForPrincipal. There is deliberately
 	// no first-account fallback and no per-request selector: journal.db is
 	// shared, and a caller choosing an owner is exactly the thing a shared
 	// service must never allow.
 	//
-	// It is NOT how an authenticated request's owner is chosen. Since issue
-	// #31 the routes SecureHandler actually exposes (offers_api.go) scope to
-	// the caller's Principal, so this field has no influence on them at all;
-	// a real deployment leaves it unset (cmd/flip/web.go), and the remaining
-	// journalHandle-backed endpoints therefore fail closed with HTTP 500
-	// rather than serving somebody's data by guess. It stays a Config field
-	// -- rather than disappearing -- because this package's own
-	// handler-correctness tests need a concrete owner to scope fixtures to
-	// (see web_test.go/mustNewServer), and because the localhost adapter has one. Issue #32 (T5) removes the last handler that
-	// reads it.
+	// It is NOT how an authenticated request's owner is chosen. Every
+	// personal route SecureHandler exposes scopes to the caller's Principal
+	// -- since issue #32 (T5) the derived-history reads too -- so this field
+	// has no influence on them at all; a real deployment leaves it unset
+	// (cmd/flip/web.go). It stays a Config field -- rather than disappearing
+	// -- because the localhost adapter has one, and because this package's
+	// own tests seed fixtures for a concrete owner (see
+	// web_test.go/mustNewServer).
 	UserID auth.UserID
 	Cfg    *config.Config
 	Hooks  Hooks
@@ -504,13 +502,10 @@ func (s *Server) Handler() http.Handler { return s.mux }
 // The owned Offer ledger (GET /api/offers, GET /api/last-buy/{item_id},
 // PUT /api/overrides/{uuid}) is the first group of personal routes issue
 // #31 made genuinely reachable: PolicyVerifiedBrowser authenticates the
-// caller and their handlers scope to that Principal (offers_api.go). Every
-// OTHER previously-personal handler (flips, timeseries, top-items,
-// decisions, offer-observations, swagger) stays registered, at the
-// policy that still denies it, so the registry's completeness covers them
-// too -- they are simply unreachable through SecureHandler() until their
-// owning step (see each policy's doc comment in policy.go) gives that
-// policy something to check.
+// caller and their handlers scope to that Principal (offers_api.go); issue
+// #32 did the same for the derived history (flips.go). Every route carries
+// the policy that actually authorizes it, and a path matching none of them
+// is denied (see each policy's doc comment in policy.go).
 func (s *Server) routes() {
 	s.register("GET /api/tax-config", PolicyPublic, s.handleTaxConfig)
 	s.register("GET /api/auth/csrf", PolicyPublic, wrapHandlerFunc(s.csrf, s.handleCSRFToken))
@@ -635,12 +630,12 @@ func (s *Server) routes() {
 	s.register("PUT /api/preferences", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handlePutPreferences))
 	s.register("PUT /api/overrides/{uuid}", PolicyVerifiedBrowser, wrapHandlerFunc(s.csrf, s.handleSetOverride))
 
-	// The derived-history reads stay denied: their handlers still read
-	// through Config.UserID, and issue #32 (T5) is the slice that ports them
-	// to the caller's Principal -- see PolicyVerifiedBrowserDeferred in policy.go.
-	s.register("GET /api/flips", PolicyVerifiedBrowserDeferred, s.handleFlips)
-	s.register("GET /api/timeseries", PolicyVerifiedBrowserDeferred, s.handleTimeseries)
-	s.register("GET /api/top-items", PolicyVerifiedBrowserDeferred, s.handleTopItems)
+	// The derived history (issue #32/T5, flips.go): realized Flips, daily
+	// cashflow and the item ranking, each FIFO-matched from ONLY the
+	// Portfolio of the Principal this policy authorized. Reads, so no CSRF.
+	s.register("GET /api/flips", PolicyVerifiedBrowser, s.handleFlips)
+	s.register("GET /api/timeseries", PolicyVerifiedBrowser, s.handleTimeseries)
+	s.register("GET /api/top-items", PolicyVerifiedBrowser, s.handleTopItems)
 
 	// Issue #161: the caller's personal Quote for one item (quote_api.go),
 	// for a verified Browser or a Plugin holding recommendations:read. A

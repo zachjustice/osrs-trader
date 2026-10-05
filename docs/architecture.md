@@ -305,9 +305,8 @@ by a caller -- it opens no session and revokes none, so a session opened
 while the Account was pending simply observes the activation on its next
 request. Each
 registered route carries an explicit `RoutePolicy` (`Public`, `Browser`,
-`BrowserPage`, `VerifiedBrowser`, `VerifiedBrowserPage`,
-`VerifiedBrowserDeferred`, `Plugin`, `BrowserOrPlugin`, `BrowserOrPluginScope`,
-`Admin`, `AdminPage`); `register()` panics on the zero value, so an
+`BrowserPage`, `VerifiedBrowser`, `VerifiedBrowserPage`, `Plugin`,
+`BrowserOrPlugin`, `BrowserOrPluginScope`, `Admin`, `AdminPage`); `register()` panics on the zero value, so an
 unclassified route fails the moment any test constructs a `Server`.
 `SecureHandler()` -- the entry point `cmd/flip/web.go` binds to a real
 listener -- resolves a real Principal for the Browser, page, and administrator
@@ -452,18 +451,31 @@ is exactly `{access_token, token_type:"Bearer", expires_in:43200, scope}`,
 with `expires_in` derived from the session the journal stored, and is written
 only after that transaction commits.
 
-`VerifiedBrowserDeferred` remains unconditionally denied, unchanged from T1:
-it is owned by issue #32, the later slice for the derived-history reads --
-`GET /api/flips`, `GET /api/timeseries`, `GET /api/top-items` -- whose
-handlers still read through `Config.UserID`. It exists for exactly that
-reason: once `VerifiedBrowser` became a real check it admitted every route
-carrying it, so the three not-yet-ported reads needed a policy of their own
-rather than a shared one that would have exposed them. Nothing reopens a
-denial with a flag, header, query parameter, or config key naming an owner,
-because an owned row is not an authorized request. The handlers behind the
-still-denied routes stay compiled and Account-scoped, so a later feature
-supplies a principal (and lifts its own routes' policy) rather than
-rebuilding them.
+Issue #32 (T5) moves the derived-history reads -- `GET /api/flips`,
+`GET /api/timeseries`, `GET /api/top-items` (`internal/tradelog/web/flips.go`)
+-- onto `VerifiedBrowser` and deletes the unconditionally-denying
+`VerifiedBrowserDeferred` policy that had held them while their handlers
+still read through `Config.UserID`. Each handler now resolves the caller's
+Principal first, then validates its query, then reads that Account's counted
+Offers and both override classifications through `journalForPrincipal`
+**before** FIFO matching -- `matching.MatchOffers` is pure, so which rows
+reach it is the whole of the ownership guarantee -- and matches the full
+owned history before filtering, so an in-range sell keeps the cost basis of
+an earlier buy. The query grammar is shared: optional `start_ms`/`end_ms`,
+each a canonical integer from 0 to 2^53-1 with `start_ms <= end_ms`, applied
+as the half-open `[start_ms, end_ms)` to realized lots and to dated
+unmatched cashflow alike (`matching.InInterval`); `/api/flips` alone takes an
+exact `item` name. Anything else -- the retired seconds-granularity
+`start`/`end`, an owner selector, a repeated parameter, a body -- is 422.
+Unknown-time unmatched cashflow stays two all-history totals, never dated.
+`/api/timeseries` keeps its server-local, zero-filled calendar days (an
+exclusive end at local midnight adds no day; equal bounds give none) under a
+fixed internal budget of 10,000 days (`maxTimeseriesDays`) checked from the
+window's endpoints before any per-day work: a complete series larger than
+that, or reaching past year 9999, is 503 `timeseries_too_large`, never a
+truncated 200. Nothing reopens a denial with a flag, header, query
+parameter, or config key naming an owner, because an owned row is not an
+authorized request.
 
 Issue #93 makes `Plugin` real: `authorizePlugin` (`policy.go`) hashes a
 presented `Authorization: Bearer` token and reloads its access row, Plugin
