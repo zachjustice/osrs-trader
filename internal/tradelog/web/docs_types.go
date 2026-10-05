@@ -10,12 +10,6 @@ package web
 // in sync with the handler that documents against them, not the other way
 // around.
 
-// ErrorDetail is the shape of every non-2xx response body (mirrors
-// FastAPI's HTTPException).
-type ErrorDetail struct {
-	Detail string `json:"detail"`
-}
-
 // TaxConfigDoc documents GET /api/tax-config's response.
 type TaxConfigDoc struct {
 	TaxRate       float64 `json:"tax_rate"`
@@ -228,73 +222,92 @@ type SetOverrideResultDoc struct {
 	Override *string `json:"override" binding:"required" enums:"not_flip,force_flip" extensions:"x-nullable"`
 }
 
-// MatchedLotDoc mirrors matching.MatchedLot's actual wire shape (its
-// MarshalJSON flattens stored fields plus derived money fields), which
-// diverges from matching.MatchedLot's own struct tags.
+// MatchedLotDoc is api.md step 03's Lot: matching.MatchedLot's actual wire
+// shape (its MarshalJSON flattens stored fields plus derived money fields),
+// which diverges from matching.MatchedLot's own struct tags. Every field is
+// present; the three nullable ones are null when unknown.
 type MatchedLotDoc struct {
-	ItemID            int    `json:"item_id"`
-	ItemName          string `json:"item_name"`
-	Qty               int64  `json:"qty"`
-	BuyPrice          int64  `json:"buy_price"`
-	SellPrice         int64  `json:"sell_price"`
-	BuyPostedAtMs     *int64 `json:"buy_posted_at_ms"`
-	BuyCompletedAtMs  *int64 `json:"buy_completed_at_ms"`
-	SellCompletedAtMs int64  `json:"sell_completed_at_ms"`
-	BuyUUID           string `json:"buy_uuid"`
-	SellUUID          string `json:"sell_uuid"`
-	BuyCost           int64  `json:"buy_cost"`
-	Tax               int64  `json:"tax"`
-	SellRevenueNet    int64  `json:"sell_revenue_net"`
-	Profit            int64  `json:"profit"`
-	StandingMs        *int64 `json:"standing_ms"`
+	ItemID            int    `json:"item_id" binding:"required"`
+	ItemName          string `json:"item_name" binding:"required"`
+	Qty               int64  `json:"qty" binding:"required"`
+	BuyPrice          int64  `json:"buy_price" binding:"required"`
+	SellPrice         int64  `json:"sell_price" binding:"required"`
+	BuyPostedAtMs     *int64 `json:"buy_posted_at_ms" binding:"required" extensions:"x-nullable"`
+	BuyCompletedAtMs  *int64 `json:"buy_completed_at_ms" binding:"required" extensions:"x-nullable"`
+	SellCompletedAtMs int64  `json:"sell_completed_at_ms" binding:"required"`
+	BuyUUID           string `json:"buy_uuid" binding:"required"`
+	SellUUID          string `json:"sell_uuid" binding:"required"`
+	BuyCost           int64  `json:"buy_cost" binding:"required"`
+	Tax               int64  `json:"tax" binding:"required"`
+	SellRevenueNet    int64  `json:"sell_revenue_net" binding:"required"`
+	Profit            int64  `json:"profit" binding:"required"`
+	StandingMs        *int64 `json:"standing_ms" binding:"required" extensions:"x-nullable"`
 }
 
-// ItemSummaryDoc mirrors matching.ItemSummary, with Lots pointed at
-// MatchedLotDoc instead of matching.MatchedLot so its nested shape is
-// accurate too.
+// ItemSummaryDoc is api.md step 03's ItemSummary (Totals plus item_id,
+// item_name and lots), mirroring matching.ItemSummary with Lots pointed at
+// MatchedLotDoc so its nested shape is accurate too.
 type ItemSummaryDoc struct {
-	ItemID   int             `json:"item_id"`
-	ItemName string          `json:"item_name"`
-	Qty      int64           `json:"qty"`
-	Profit   int64           `json:"profit"`
-	BuyCost  int64           `json:"buy_cost"`
-	Tax      int64           `json:"tax"`
-	Lots     []MatchedLotDoc `json:"lots"`
-	LotCount int             `json:"lot_count"`
+	ItemID   int             `json:"item_id" binding:"required"`
+	ItemName string          `json:"item_name" binding:"required"`
+	Qty      int64           `json:"qty" binding:"required"`
+	Profit   int64           `json:"profit" binding:"required"`
+	BuyCost  int64           `json:"buy_cost" binding:"required"`
+	Tax      int64           `json:"tax" binding:"required"`
+	Lots     []MatchedLotDoc `json:"lots" binding:"required"`
+	LotCount int             `json:"lot_count" binding:"required"`
 }
 
-// TotalsDoc mirrors matching.Totals.
+// TotalsDoc is api.md step 03's Totals, mirroring matching.Totals.
 type TotalsDoc struct {
-	Qty      int64 `json:"qty"`
-	Profit   int64 `json:"profit"`
-	BuyCost  int64 `json:"buy_cost"`
-	Tax      int64 `json:"tax"`
-	LotCount int   `json:"lot_count"`
+	Qty      int64 `json:"qty" binding:"required"`
+	Profit   int64 `json:"profit" binding:"required"`
+	BuyCost  int64 `json:"buy_cost" binding:"required"`
+	Tax      int64 `json:"tax" binding:"required"`
+	LotCount int   `json:"lot_count" binding:"required"`
 }
 
-// SummaryResultDoc mirrors matching.SummaryResult, GET /api/flips's
+// SummaryResultDoc mirrors matching.SummaryResult, GET /api/flips's exact
 // response, with the corrected nested MatchedLot shape.
 type SummaryResultDoc struct {
-	Items  []ItemSummaryDoc `json:"items"`
-	Totals TotalsDoc        `json:"totals"`
+	Items  []ItemSummaryDoc `json:"items" binding:"required"`
+	Totals TotalsDoc        `json:"totals" binding:"required"`
 }
 
-// TopItemsDoc documents GET /api/top-items's response.
+// DayDoc is api.md step 03's Day, mirroring matching.Day: one server-local
+// calendar day (YYYY-MM-DD) of the dense series.
+type DayDoc struct {
+	Date          string `json:"date" binding:"required" example:"2026-08-01"`
+	FlipProfit    int64  `json:"flip_profit" binding:"required"`
+	NonFlipIncome int64  `json:"non_flip_income" binding:"required"`
+	NonFlipSpend  int64  `json:"non_flip_spend" binding:"required"`
+}
+
+// TimeseriesDoc mirrors matching.Timeseries, GET /api/timeseries's exact
+// response. The two unrecognized totals are all-history and never dated.
+type TimeseriesDoc struct {
+	Days               []DayDoc `json:"days" binding:"required"`
+	UnrecognizedIncome int64    `json:"unrecognized_income" binding:"required"`
+	UnrecognizedSpend  int64    `json:"unrecognized_spend" binding:"required"`
+}
+
+// TopItemsDoc documents GET /api/top-items's exact response.
 type TopItemsDoc struct {
-	Items []TopItemDoc `json:"items"`
+	Items []TopItemDoc `json:"items" binding:"required"`
 }
 
-// TopItemDoc mirrors matching.TopItem.
+// TopItemDoc is api.md step 03's TopItem (Totals plus item_id, item_name and
+// the two nullable ratios), mirroring matching.TopItem.
 type TopItemDoc struct {
-	ItemID        int      `json:"item_id"`
-	ItemName      string   `json:"item_name"`
-	Qty           int64    `json:"qty"`
-	Profit        int64    `json:"profit"`
-	BuyCost       int64    `json:"buy_cost"`
-	Tax           int64    `json:"tax"`
-	LotCount      int      `json:"lot_count"`
-	ROI           *float64 `json:"roi"`
-	ProfitPerUnit *float64 `json:"profit_per_unit"`
+	ItemID        int      `json:"item_id" binding:"required"`
+	ItemName      string   `json:"item_name" binding:"required"`
+	Qty           int64    `json:"qty" binding:"required"`
+	Profit        int64    `json:"profit" binding:"required"`
+	BuyCost       int64    `json:"buy_cost" binding:"required"`
+	Tax           int64    `json:"tax" binding:"required"`
+	LotCount      int      `json:"lot_count" binding:"required"`
+	ROI           *float64 `json:"roi" binding:"required" extensions:"x-nullable"`
+	ProfitPerUnit *float64 `json:"profit_per_unit" binding:"required" extensions:"x-nullable"`
 }
 
 // PreferencesDisplayDoc documents the display member of GET /api/preferences.

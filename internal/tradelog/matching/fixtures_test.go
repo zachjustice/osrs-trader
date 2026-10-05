@@ -183,7 +183,7 @@ func TestMatchOffersFixtures(t *testing.T) {
 			}
 			assertJSONEqual(t, "rank_items", gotRanked, sc.RankItems)
 
-			ts := BuildTimeseries(result.Lots, result.UnmatchedBuys, result.UnmatchedSells, sc.TSStartMs, sc.TSEndMs, DefaultTaxRules)
+			ts := mustBuildTimeseries(t, result.Lots, result.UnmatchedBuys, result.UnmatchedSells, sc.TSStartMs, sc.TSEndMs, DefaultTaxRules)
 			gotTS, err := json.Marshal(ts)
 			if err != nil {
 				t.Fatalf("marshal timeseries: %v", err)

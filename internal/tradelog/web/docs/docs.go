@@ -1292,30 +1292,36 @@ const docTemplate = `{
         },
         "/api/flips": {
             "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser (a Plugin bearer credential holding trades:read is a future alternative this build does not accept). Every lot is FIFO-matched from the authenticated Account's own Offers and overrides only -- over its full history, so a sell inside the range keeps the cost basis of an earlier buy outside it -- and only then filtered. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, applied to each lot's sell_completed_at_ms as the half-open [start_ms, end_ms): an omitted bound is unbounded, start_ms must not exceed end_ms, and equal bounds select nothing. Optional item selects only lots whose item_name equals it exactly (no case folding, trimming, substring or item-id lookup); an empty item is invalid. Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Items are ordered by profit descending; empty lists are []. Lot timestamps are Unix milliseconds and always present: buy_posted_at_ms is null when the buy's posted time is unknown, standing_ms (buy posted to sell completed) is null then or when it would be negative, and buy_completed_at_ms is nullable -- a force_flip buy with no recorded completion reports the posted time FIFO ordered it by. buy_price and sell_price are the realized per-unit fill prices (spent / filled, rounded) and tax is the per-unit GE tax at sell_price times qty. The response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "flips"
                 ],
-                "summary": "Get the FIFO-matched flip log, optionally filtered",
+                "summary": "List the caller's realized Flips",
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "Exact item-name filter",
+                        "description": "Exact item name",
                         "name": "item",
                         "in": "query"
                     },
                     {
                         "type": "integer",
-                        "description": "Range start, unix epoch seconds",
-                        "name": "start",
+                        "description": "Inclusive interval start, Unix milliseconds (0 to 9007199254740991)",
+                        "name": "start_ms",
                         "in": "query"
                     },
                     {
                         "type": "integer",
-                        "description": "Range end, unix epoch seconds",
-                        "name": "end",
+                        "description": "Exclusive interval end, Unix milliseconds (0 to 9007199254740991)",
+                        "name": "end_ms",
                         "in": "query"
                     }
                 ],
@@ -1326,10 +1332,34 @@ const docTemplate = `{
                             "$ref": "#/definitions/web.SummaryResultDoc"
                         }
                     },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     }
                 }
@@ -2580,24 +2610,30 @@ const docTemplate = `{
         },
         "/api/timeseries": {
             "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser (a Plugin bearer credential holding trades:read is a future alternative this build does not accept). Derived from the authenticated Account's own Offers and overrides only, FIFO-matched over its full history. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, with start_ms not exceeding end_ms; every dated event -- a realized lot at its sell completion, unmatched income or spend at its completion -- counts only inside the half-open [start_ms, end_ms). Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Days are server-local calendar days (YYYY-MM-DD), ascending and zero-filled: both bounds fill start_ms's day through the day holding end_ms - 1 (an end exactly at local midnight adds no day, and equal bounds give no days at all); only start_ms fills through today; only end_ms fills from the first active day; neither fills the first through the last active day. The fill never narrows the event filter -- activity after today with an open end still appears on its own day. unrecognized_income and unrecognized_spend are the Account's unmatched cashflow with no known completion time, summed over all history regardless of the bounds and never placed in a day. A complete series is at most 10000 days and never reaches past year 9999: a request needing more is 503 with code timeseries_too_large (checked before any per-day work; never a truncated 200) -- narrow the range, and omit start_ms rather than sending 0 for all-time. The response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "flips"
                 ],
-                "summary": "Get daily flip profit / non-flip cashflow series",
+                "summary": "Get the caller's daily flip profit and non-flip cashflow",
                 "parameters": [
                     {
                         "type": "integer",
-                        "description": "Range start, unix epoch seconds",
-                        "name": "start",
+                        "description": "Inclusive interval start, Unix milliseconds (0 to 9007199254740991)",
+                        "name": "start_ms",
                         "in": "query"
                     },
                     {
                         "type": "integer",
-                        "description": "Range end, unix epoch seconds",
-                        "name": "end",
+                        "description": "Exclusive interval end, Unix milliseconds (0 to 9007199254740991)",
+                        "name": "end_ms",
                         "in": "query"
                     }
                 ],
@@ -2605,13 +2641,43 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/matching.Timeseries"
+                            "$ref": "#/definitions/web.TimeseriesDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "503": {
+                        "description": "timeseries_too_large: the complete dense series would exceed 10000 days or reach past year 9999",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     }
                 }
@@ -2619,24 +2685,30 @@ const docTemplate = `{
         },
         "/api/top-items": {
             "get": {
+                "security": [
+                    {
+                        "BrowserSession": []
+                    }
+                ],
+                "description": "Verified Browser (a Plugin bearer credential holding trades:read is a future alternative this build does not accept). Derived from the authenticated Account's own Offers and overrides only, FIFO-matched over its full history and then filtered to lots whose sell completed inside the half-open [start_ms, end_ms). Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, with start_ms not exceeding end_ms; omitted bounds are unbounded and equal bounds select nothing. Any other query parameter (including item and the retired start and end), a repeated parameter, or a request body is 422. Items are ordered by profit descending; an empty ranking is []. roi is profit / buy_cost and is null when buy_cost is 0; profit_per_unit is profit / qty and is null when qty is 0 -- never NaN or infinity. The response is Cache-Control: no-store.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "flips"
                 ],
-                "summary": "Get per-item flip metrics",
+                "summary": "Rank the caller's items by realized flip results",
                 "parameters": [
                     {
                         "type": "integer",
-                        "description": "Range start, unix epoch seconds",
-                        "name": "start",
+                        "description": "Inclusive interval start, Unix milliseconds (0 to 9007199254740991)",
+                        "name": "start_ms",
                         "in": "query"
                     },
                     {
                         "type": "integer",
-                        "description": "Range end, unix epoch seconds",
-                        "name": "end",
+                        "description": "Exclusive interval end, Unix milliseconds (0 to 9007199254740991)",
+                        "name": "end_ms",
                         "in": "query"
                     }
                 ],
@@ -2647,10 +2719,34 @@ const docTemplate = `{
                             "$ref": "#/definitions/web.TopItemsDoc"
                         }
                     },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/web.errorBody"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/web.ErrorDetail"
+                            "$ref": "#/definitions/web.errorBody"
                         }
                     }
                 }
@@ -2658,11 +2754,18 @@ const docTemplate = `{
         }
     },
     "definitions": {
-        "matching.Day": {
+        "web.DayDoc": {
             "type": "object",
+            "required": [
+                "date",
+                "flip_profit",
+                "non_flip_income",
+                "non_flip_spend"
+            ],
             "properties": {
                 "date": {
-                    "type": "string"
+                    "type": "string",
+                    "example": "2026-08-01"
                 },
                 "flip_profit": {
                     "type": "integer"
@@ -2671,24 +2774,6 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "non_flip_spend": {
-                    "type": "integer"
-                }
-            }
-        },
-        "matching.Timeseries": {
-            "type": "object",
-            "properties": {
-                "days": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/matching.Day"
-                    }
-                },
-                "unrecognized_income": {
-                    "description": "UnrecognizedIncome/UnrecognizedSpend are unmatched sells/buys with no\ncompletion timestamp: they can't be placed in any day bucket, so they\nare NOT range-filtered — all-time totals regardless of startMs/endMs.\nIn practice every observed record carries a completion time, so this\nis a defensive edge, not a common case.",
-                    "type": "integer"
-                },
-                "unrecognized_spend": {
                     "type": "integer"
                 }
             }
@@ -2791,16 +2876,18 @@ const docTemplate = `{
                 }
             }
         },
-        "web.ErrorDetail": {
-            "type": "object",
-            "properties": {
-                "detail": {
-                    "type": "string"
-                }
-            }
-        },
         "web.ItemSummaryDoc": {
             "type": "object",
+            "required": [
+                "buy_cost",
+                "item_id",
+                "item_name",
+                "lot_count",
+                "lots",
+                "profit",
+                "qty",
+                "tax"
+            ],
             "properties": {
                 "buy_cost": {
                     "type": "integer"
@@ -2849,15 +2936,34 @@ const docTemplate = `{
         },
         "web.MatchedLotDoc": {
             "type": "object",
+            "required": [
+                "buy_completed_at_ms",
+                "buy_cost",
+                "buy_posted_at_ms",
+                "buy_price",
+                "buy_uuid",
+                "item_id",
+                "item_name",
+                "profit",
+                "qty",
+                "sell_completed_at_ms",
+                "sell_price",
+                "sell_revenue_net",
+                "sell_uuid",
+                "standing_ms",
+                "tax"
+            ],
             "properties": {
                 "buy_completed_at_ms": {
-                    "type": "integer"
+                    "type": "integer",
+                    "x-nullable": true
                 },
                 "buy_cost": {
                     "type": "integer"
                 },
                 "buy_posted_at_ms": {
-                    "type": "integer"
+                    "type": "integer",
+                    "x-nullable": true
                 },
                 "buy_price": {
                     "type": "integer"
@@ -2890,7 +2996,8 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "standing_ms": {
-                    "type": "integer"
+                    "type": "integer",
+                    "x-nullable": true
                 },
                 "tax": {
                     "type": "integer"
@@ -3505,6 +3612,10 @@ const docTemplate = `{
         },
         "web.SummaryResultDoc": {
             "type": "object",
+            "required": [
+                "items",
+                "totals"
+            ],
             "properties": {
                 "items": {
                     "type": "array",
@@ -3537,8 +3648,41 @@ const docTemplate = `{
                 }
             }
         },
+        "web.TimeseriesDoc": {
+            "type": "object",
+            "required": [
+                "days",
+                "unrecognized_income",
+                "unrecognized_spend"
+            ],
+            "properties": {
+                "days": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/web.DayDoc"
+                    }
+                },
+                "unrecognized_income": {
+                    "type": "integer"
+                },
+                "unrecognized_spend": {
+                    "type": "integer"
+                }
+            }
+        },
         "web.TopItemDoc": {
             "type": "object",
+            "required": [
+                "buy_cost",
+                "item_id",
+                "item_name",
+                "lot_count",
+                "profit",
+                "profit_per_unit",
+                "qty",
+                "roi",
+                "tax"
+            ],
             "properties": {
                 "buy_cost": {
                     "type": "integer"
@@ -3556,13 +3700,15 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "profit_per_unit": {
-                    "type": "number"
+                    "type": "number",
+                    "x-nullable": true
                 },
                 "qty": {
                     "type": "integer"
                 },
                 "roi": {
-                    "type": "number"
+                    "type": "number",
+                    "x-nullable": true
                 },
                 "tax": {
                     "type": "integer"
@@ -3571,6 +3717,9 @@ const docTemplate = `{
         },
         "web.TopItemsDoc": {
             "type": "object",
+            "required": [
+                "items"
+            ],
             "properties": {
                 "items": {
                     "type": "array",
@@ -3582,6 +3731,13 @@ const docTemplate = `{
         },
         "web.TotalsDoc": {
             "type": "object",
+            "required": [
+                "buy_cost",
+                "lot_count",
+                "profit",
+                "qty",
+                "tax"
+            ],
             "properties": {
                 "buy_cost": {
                     "type": "integer"
@@ -4176,7 +4332,7 @@ var SwaggerInfo = &swag.Spec{
 	BasePath:         "/",
 	Schemes:          []string{},
 	Title:            "flip trade-log API",
-	Description:      "JSON API of internal/tradelog/web. Public authentication entry points establish durable Browser sessions; Browser-authorized identity and session-management routes accept pending Accounts. The owned Offer ledger (GET /api/offers, GET /api/last-buy/{item_id}, PUT /api/overrides/{uuid}) additionally requires a verified active Account and serves only that caller Portfolio. GET /api/me additionally accepts a Plugin bearer token (any scope); the Plugin offer-upload routes (POST /api/offers, POST /api/offer-observations) require one carrying scope offers:write. The operational Swagger UI/document require a verified active administrator Browser session. Derived-history routes remain denied until issue #32 ports them to the caller's Principal (see internal/tradelog/web/policy.go).",
+	Description:      "JSON API of internal/tradelog/web. Public authentication entry points establish durable Browser sessions; Browser-authorized identity and session-management routes accept pending Accounts. The owned Offer ledger (GET /api/offers, GET /api/last-buy/{item_id}, PUT /api/overrides/{uuid}) additionally requires a verified active Account and serves only that caller Portfolio. GET /api/me additionally accepts a Plugin bearer token (any scope); the Plugin offer-upload routes (POST /api/offers, POST /api/offer-observations) require one carrying scope offers:write. The operational Swagger UI/document require a verified active administrator Browser session. The derived history (GET /api/flips, GET /api/timeseries, GET /api/top-items) likewise requires a verified active Account and is FIFO-matched from that caller Portfolio alone, filtered by half-open [start_ms, end_ms) Unix-millisecond bounds.",
 	InfoInstanceName: "swagger",
 	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",

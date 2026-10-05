@@ -32,8 +32,11 @@ package web
 // CALLER's Principal (offers_api.go). Issue #33 makes the page policies and
 // administrator policy real for the approved page shells and Swagger.
 // PolicyPlugin authenticates a live bearer credential and checks its required
-// scope on every request; only PolicyVerifiedBrowserDeferred remains denied
-// until its owning slice lands.
+// scope on every request. Issue #32 (T5) moved the derived-history reads
+// (GET /api/flips, GET /api/timeseries, GET /api/top-items) onto
+// PolicyVerifiedBrowser once their handlers scoped to the caller, and deleted
+// the unconditionally-denying PolicyVerifiedBrowserDeferred that had held them;
+// the only route that is still denied is one matching no registered pattern.
 import (
 	"errors"
 	"fmt"
@@ -84,7 +87,8 @@ const (
 	// owner every personal repository the handler opens is scoped to (see
 	// journalForPrincipal in web.go). Issue #31 (T4) carries the owned Offer
 	// ledger: GET /api/offers, GET /api/last-buy/{item_id} and
-	// PUT /api/overrides/{uuid}.
+	// PUT /api/overrides/{uuid}; issue #32 (T5) the derived history:
+	// GET /api/flips, GET /api/timeseries and GET /api/top-items.
 	PolicyVerifiedBrowser
 
 	// PolicyVerifiedBrowserPage is the trading-page form of
@@ -92,23 +96,6 @@ const (
 	// an authenticated pending Account receives the same JSON 403
 	// email_verification_required as the API policy (never a login loop).
 	PolicyVerifiedBrowserPage
-
-	// PolicyVerifiedBrowserDeferred is PolicyVerifiedBrowser, deferred: the
-	// interim policy for personal routes whose TARGET policy is Verified
-	// Browser but whose handler still reads through this Server's single
-	// configured Config.UserID rather than the caller's Principal --
-	// GET /api/flips, GET /api/timeseries and GET /api/top-items, the
-	// derived-history reads owned by issue #32 (T5).
-	//
-	// It exists because issue #31 made PolicyVerifiedBrowser a REAL check,
-	// and a real check admits every route carrying that policy. Leaving these
-	// three on it would have exposed three handlers this slice does not port
-	// -- each of which would answer a verified caller with whatever Account
-	// Config.UserID happens to name. Denying them unconditionally, exactly as
-	// issue #28 left them, is what keeps "one slice lifts one denial by
-	// adding the check it needs" true in both directions. Issue #32 deletes
-	// this constant by moving its three routes onto PolicyVerifiedBrowser.
-	PolicyVerifiedBrowserDeferred
 
 	// PolicyPlugin requires a bearer access token whose canonical scope
 	// includes the route's own required scope (issue #93, s.pluginScopes).
@@ -176,8 +163,6 @@ func (p RoutePolicy) String() string {
 		return "VerifiedBrowser"
 	case PolicyVerifiedBrowserPage:
 		return "VerifiedBrowserPage"
-	case PolicyVerifiedBrowserDeferred:
-		return "VerifiedBrowserDeferred"
 	case PolicyPlugin:
 		return "Plugin"
 	case PolicyBrowserOrPlugin:
@@ -421,17 +406,6 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
-		case PolicyVerifiedBrowserDeferred:
-			// Verified-Account authorization for the derived-history reads is
-			// owned by a later slice (issue #32/T5) that ports the handlers
-			// this check would newly expose. Denying unconditionally here,
-			// unchanged from issue #28, is what keeps this slice from
-			// exposing a handler that still reads/writes through this
-			// Server's single configured Config.UserID instead of the
-			// caller's own Principal -- see web.go's Config.UserID doc
-			// comment.
-			writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
-				"Authentication is not available in this build.")
 		default:
 			// policyUnset: no registered route matched this request at all.
 			writeErrorCode(w, http.StatusUnauthorized, "authentication_required",

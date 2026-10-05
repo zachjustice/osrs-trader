@@ -1,32 +1,127 @@
 package web
 
+// flips.go is issue #32 (T5)'s derived history: the three step-03 reads a
+// verified Browser caller reaches through SecureHandler -- GET /api/flips
+// (realized Flips), GET /api/timeseries (daily cashflow) and
+// GET /api/top-items (per-item ranking) -- each derived ONLY from the
+// caller's own Portfolio (plans/userlogin/contracts/api.md step 03).
+//
+// The ownership rule is the whole of this file's job, and its order matters:
+//
+//   - The Principal is resolved first (ownedJournal), ahead of the query
+//     string and any body, exactly like offers_api.go: an unauthenticated
+//     caller gets the same 401 whatever it sent.
+//   - The caller's counted Offers AND both override classifications are read
+//     through that one Account-scoped repository BEFORE FIFO matching runs.
+//     matching.MatchOffers is pure -- it pairs whatever ledger it is handed
+//     -- so the guarantee that one Account's buy is never matched against
+//     another's sell lives entirely in which rows reach it.
+//   - Matching always runs over the Account's FULL history; the item and
+//     time filters apply only to its derived results. A sell inside the
+//     requested interval therefore keeps the FIFO cost basis of a buy
+//     outside it.
+//
+// The three reads share one query grammar (parseHistoryQuery): optional
+// start_ms and end_ms, each a nonnegative JavaScript-safe integer, with
+// start_ms <= end_ms when both are present, applied as the half-open
+// [start_ms, end_ms) to every dated event (matching.InInterval); GET
+// /api/flips additionally takes an exact item name. Nothing else -- not the
+// retired seconds-granularity start/end, not an owner -- is accepted. None of
+// them writes a personal row or touches the market cache.
 import (
+	"errors"
+	"fmt"
 	"net/http"
-	"strconv"
+	"net/url"
 
+	"github.com/zachjustice/osrs-trader/internal/journal"
 	"github.com/zachjustice/osrs-trader/internal/tradelog/matching"
 )
 
-// loadOffersAndOverrides reads the ledger and every override once, and
-// returns them alongside the not_flip/force_flip uuid sets -- every
-// DERIVED endpoint (flips, timeseries, top-items) threads these two sets
-// into matching.MatchOffers identically, so the log, the graph, and the
-// top-earners view always agree under an operator's overrides.
-func (s *Server) loadOffersAndOverrides() ([]matching.OfferRow, map[string]struct{}, map[string]struct{}, error) {
-	j, err := s.journalHandle()
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	offersRepo := j.Offers()
-	rows, err := offersRepo.AllOffers()
-	if err != nil {
-		return nil, nil, nil, err
-	}
+// maxTimeseriesDays is GET /api/timeseries' fixed dense-response budget:
+// the most local calendar days one complete, zero-filled series may hold
+// (about 27 years; well under a megabyte of JSON). It is an internal
+// response bound, not an operator setting or a query knob. A request whose
+// complete series would exceed it -- or reach past year 9999, which
+// YYYY-MM-DD cannot spell -- is answered 503 timeseries_too_large, checked
+// from the window's endpoints before any per-day work, and never as a
+// silently truncated 200.
+const maxTimeseriesDays = 10_000
 
-	overridesRepo := j.Overrides()
-	overrideMap, err := overridesRepo.AllOverrides()
+// historyQuery is the validated query of one derived-history read. A nil
+// field was omitted: unbounded for a bound, unfiltered for item.
+type historyQuery struct {
+	item    *string
+	startMs *int64
+	endMs   *int64
+}
+
+// parseHistoryQuery validates the whole request before anything personal is
+// read, returning the 422 detail for the first violation: no body; only
+// start_ms, end_ms and (when allowItem) item, each at most once; each bound
+// a canonical decimal integer from 0 to 9007199254740991; start_ms <= end_ms
+// when both are present; and a nonempty item.
+func parseHistoryQuery(r *http.Request, route string, allowItem bool) (historyQuery, string, bool) {
+	var q historyQuery
+	allowed := "start_ms and end_ms"
+	if allowItem {
+		allowed = "item, start_ms and end_ms"
+	}
+	unsupported := fmt.Sprintf("%s accepts only the optional %s query parameters, each at most once.", route, allowed)
+	if requestHasBody(r) {
+		return q, route + " accepts no request body.", false
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		return nil, nil, nil, err
+		return q, unsupported, false
+	}
+	for name, values := range query {
+		known := name == "start_ms" || name == "end_ms" || (allowItem && name == "item")
+		if !known || len(values) != 1 {
+			return q, unsupported, false
+		}
+	}
+	for _, bound := range []struct {
+		name string
+		dst  **int64
+	}{{"start_ms", &q.startMs}, {"end_ms", &q.endMs}} {
+		values, present := query[bound.name]
+		if !present {
+			continue
+		}
+		n, ok := parseCanonicalInt(values[0])
+		if !ok || n < 0 || n > journal.MaxSafeInteger {
+			return q, bound.name + " must be an integer from 0 to 9007199254740991 (Unix milliseconds).", false
+		}
+		*bound.dst = &n
+	}
+	if q.startMs != nil && q.endMs != nil && *q.startMs > *q.endMs {
+		return q, "start_ms must not be greater than end_ms.", false
+	}
+	if values, present := query["item"]; present {
+		if values[0] == "" {
+			return q, "item must be a nonempty exact item name.", false
+		}
+		item := values[0]
+		q.item = &item
+	}
+	return q, "", true
+}
+
+// matchOwnedHistory reads the Account's counted Offers and its override
+// classifications through j -- the caller's own scoped repository, so
+// ownership is settled before matching -- and FIFO-matches the full history.
+// not_flip and force_flip reach matching.MatchOffers identically for all
+// three reads, so the log, the graph and the ranking always agree under an
+// operator's overrides.
+func (s *Server) matchOwnedHistory(j *journal.UserJournal) (matching.MatchResult, error) {
+	rows, err := j.Offers().AllOffers()
+	if err != nil {
+		return matching.MatchResult{}, err
+	}
+	overrideMap, err := j.Overrides().AllOverrides()
+	if err != nil {
+		return matching.MatchResult{}, err
 	}
 
 	notFlip := map[string]struct{}{}
@@ -40,115 +135,133 @@ func (s *Server) loadOffersAndOverrides() ([]matching.OfferRow, map[string]struc
 		}
 	}
 
-	out := make([]matching.OfferRow, 0, len(rows))
+	offers := make([]matching.OfferRow, 0, len(rows))
 	for _, o := range rows {
-		out = append(out, matching.OfferRow{
+		offers = append(offers, matching.OfferRow{
 			UUID: o.UUID, ItemID: int(o.ItemID), ItemName: o.ItemName, IsBuy: o.IsBuy,
 			Price: o.Price, QtyFilled: o.QtyFilled, State: o.State,
 			CompletedAtMs: o.CompletedAtMs, PostedAtMs: o.PostedAtMs, Spent: o.Spent,
 		})
 	}
-	return out, notFlip, forceFlip, nil
+	return matching.MatchOffers(offers, notFlip, forceFlip, s.taxRules), nil
 }
 
-// epochSecondsParam reads a query param as epoch seconds and returns it
-// converted to epoch ms, or nil if the param is absent. An unparsable
-// value is treated as absent (mirrors FastAPI's Query(int | None): an
-// absent query param and a present-but-blank one both resolve to the
-// declared default; a present, non-blank, non-integer value is a 422
-// there, but neither /api/flips, /api/timeseries, nor /api/top-items
-// receives one from the RuneLite plugin or the SPA in practice, so this
-// port keeps the simpler "ignore if unparsable" behavior rather than
-// growing a bespoke validation error to match).
-func epochSecondsParam(r *http.Request, name string) *int64 {
-	raw := r.URL.Query().Get(name)
-	if raw == "" {
-		return nil
+// ownedHistory is the shared front half of all three handlers: the
+// Principal, then the query, then the caller's matched history. It answers
+// the request itself on any failure.
+func (s *Server) ownedHistory(w http.ResponseWriter, r *http.Request, route string, allowItem bool) (historyQuery, matching.MatchResult, bool) {
+	const failure = "could not read trade history"
+	j, ok := s.ownedJournal(w, r, failure)
+	if !ok {
+		return historyQuery{}, matching.MatchResult{}, false
 	}
-	n, err := strconv.ParseInt(raw, 10, 64)
+	q, detail, ok := parseHistoryQuery(r, route, allowItem)
+	if !ok {
+		writeError(w, http.StatusUnprocessableEntity, detail)
+		return historyQuery{}, matching.MatchResult{}, false
+	}
+	result, err := s.matchOwnedHistory(j)
 	if err != nil {
-		return nil
+		s.logger.Printf("flip web: read trade history: %v", err)
+		writeError(w, http.StatusInternalServerError, failure)
+		return historyQuery{}, matching.MatchResult{}, false
 	}
-	ms := n * 1000
-	return &ms
-}
-
-func stringParam(r *http.Request, name string) *string {
-	raw := r.URL.Query().Get(name)
-	if raw == "" {
-		return nil
-	}
-	return &raw
+	return q, result, true
 }
 
 // -- GET /api/flips -----------------------------------------------------
 
-// @Summary      Get the FIFO-matched flip log, optionally filtered
+// @Summary      List the caller's realized Flips
+// @Description  Verified Browser (a Plugin bearer credential holding trades:read is a future alternative this build does not accept). Every lot is FIFO-matched from the authenticated Account's own Offers and overrides only -- over its full history, so a sell inside the range keeps the cost basis of an earlier buy outside it -- and only then filtered. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, applied to each lot's sell_completed_at_ms as the half-open [start_ms, end_ms): an omitted bound is unbounded, start_ms must not exceed end_ms, and equal bounds select nothing. Optional item selects only lots whose item_name equals it exactly (no case folding, trimming, substring or item-id lookup); an empty item is invalid. Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Items are ordered by profit descending; empty lists are []. Lot timestamps are Unix milliseconds and always present: buy_posted_at_ms is null when the buy's posted time is unknown, standing_ms (buy posted to sell completed) is null then or when it would be negative, and buy_completed_at_ms is nullable -- a force_flip buy with no recorded completion reports the posted time FIFO ordered it by. buy_price and sell_price are the realized per-unit fill prices (spent / filled, rounded) and tax is the per-unit GE tax at sell_price times qty. The response is Cache-Control: no-store.
 // @Tags         flips
 // @Produce      json
-// @Param        item   query     string  false  "Exact item-name filter"
-// @Param        start  query     int     false  "Range start, unix epoch seconds"
-// @Param        end    query     int     false  "Range end, unix epoch seconds"
+// @Security     BrowserSession
+// @Param        item      query     string  false  "Exact item name"
+// @Param        start_ms  query     int     false  "Inclusive interval start, Unix milliseconds (0 to 9007199254740991)"
+// @Param        end_ms    query     int     false  "Exclusive interval end, Unix milliseconds (0 to 9007199254740991)"
 // @Success      200  {object}  SummaryResultDoc
-// @Failure      500  {object}  ErrorDetail
+// @Failure      400  {object}  errorBody
+// @Failure      401  {object}  errorBody
+// @Failure      403  {object}  errorBody
+// @Failure      422  {object}  errorBody
+// @Failure      500  {object}  errorBody
 // @Router       /api/flips [get]
 func (s *Server) handleFlips(w http.ResponseWriter, r *http.Request) {
-	rows, notFlip, forceFlip, err := s.loadOffersAndOverrides()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	q, result, ok := s.ownedHistory(w, r, "GET /api/flips", true)
+	if !ok {
 		return
 	}
-	result := matching.MatchOffers(rows, notFlip, forceFlip, s.taxRules)
-	item := stringParam(r, "item")
-	start := epochSecondsParam(r, "start")
-	end := epochSecondsParam(r, "end")
-	lots := matching.FilterLots(result.Lots, item, start, end)
+	lots := matching.FilterLots(result.Lots, q.item, q.startMs, q.endMs)
+	s.refreshLedgerSession(r, w)
 	writeJSON(w, http.StatusOK, matching.Summarize(lots))
 }
 
 // -- GET /api/timeseries -------------------------------------------------
 
-// @Summary      Get daily flip profit / non-flip cashflow series
+// @Summary      Get the caller's daily flip profit and non-flip cashflow
+// @Description  Verified Browser (a Plugin bearer credential holding trades:read is a future alternative this build does not accept). Derived from the authenticated Account's own Offers and overrides only, FIFO-matched over its full history. Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, with start_ms not exceeding end_ms; every dated event -- a realized lot at its sell completion, unmatched income or spend at its completion -- counts only inside the half-open [start_ms, end_ms). Any other query parameter (including the retired start and end), a repeated parameter, or a request body is 422. Days are server-local calendar days (YYYY-MM-DD), ascending and zero-filled: both bounds fill start_ms's day through the day holding end_ms - 1 (an end exactly at local midnight adds no day, and equal bounds give no days at all); only start_ms fills through today; only end_ms fills from the first active day; neither fills the first through the last active day. The fill never narrows the event filter -- activity after today with an open end still appears on its own day. unrecognized_income and unrecognized_spend are the Account's unmatched cashflow with no known completion time, summed over all history regardless of the bounds and never placed in a day. A complete series is at most 10000 days and never reaches past year 9999: a request needing more is 503 with code timeseries_too_large (checked before any per-day work; never a truncated 200) -- narrow the range, and omit start_ms rather than sending 0 for all-time. The response is Cache-Control: no-store.
 // @Tags         flips
 // @Produce      json
-// @Param        start  query     int  false  "Range start, unix epoch seconds"
-// @Param        end    query     int  false  "Range end, unix epoch seconds"
-// @Success      200  {object}  matching.Timeseries
-// @Failure      500  {object}  ErrorDetail
+// @Security     BrowserSession
+// @Param        start_ms  query     int  false  "Inclusive interval start, Unix milliseconds (0 to 9007199254740991)"
+// @Param        end_ms    query     int  false  "Exclusive interval end, Unix milliseconds (0 to 9007199254740991)"
+// @Success      200  {object}  TimeseriesDoc
+// @Failure      400  {object}  errorBody
+// @Failure      401  {object}  errorBody
+// @Failure      403  {object}  errorBody
+// @Failure      422  {object}  errorBody
+// @Failure      500  {object}  errorBody
+// @Failure      503  {object}  errorBody  "timeseries_too_large: the complete dense series would exceed 10000 days or reach past year 9999"
 // @Router       /api/timeseries [get]
 func (s *Server) handleTimeseries(w http.ResponseWriter, r *http.Request) {
-	rows, notFlip, forceFlip, err := s.loadOffersAndOverrides()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	q, result, ok := s.ownedHistory(w, r, "GET /api/timeseries", false)
+	if !ok {
 		return
 	}
-	result := matching.MatchOffers(rows, notFlip, forceFlip, s.taxRules)
-	start := epochSecondsParam(r, "start")
-	end := epochSecondsParam(r, "end")
-	ts := matching.BuildTimeseries(result.Lots, result.UnmatchedBuys, result.UnmatchedSells, start, end, s.taxRules)
+	ts, err := matching.BuildTimeseries(result.Lots, result.UnmatchedBuys, result.UnmatchedSells,
+		q.startMs, q.endMs, s.taxRules, maxTimeseriesDays)
+	if err != nil {
+		if errors.Is(err, matching.ErrTimeseriesTooLarge) {
+			writeErrorCode(w, http.StatusServiceUnavailable, "timeseries_too_large", fmt.Sprintf(
+				"The requested series is larger than this server returns (at most %d days, through year 9999); narrow start_ms and end_ms.", maxTimeseriesDays))
+			return
+		}
+		s.logger.Printf("flip web: build timeseries: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not read trade history")
+		return
+	}
+	s.refreshLedgerSession(r, w)
 	writeJSON(w, http.StatusOK, ts)
 }
 
 // -- GET /api/top-items ---------------------------------------------------
 
-// @Summary      Get per-item flip metrics
+// topItemsResponse is api.md step 03's exact body: the ranked items and
+// nothing else.
+type topItemsResponse struct {
+	Items []matching.TopItem `json:"items"`
+}
+
+// @Summary      Rank the caller's items by realized flip results
+// @Description  Verified Browser (a Plugin bearer credential holding trades:read is a future alternative this build does not accept). Derived from the authenticated Account's own Offers and overrides only, FIFO-matched over its full history and then filtered to lots whose sell completed inside the half-open [start_ms, end_ms). Optional start_ms and end_ms are Unix milliseconds, each a canonical integer from 0 to 9007199254740991, with start_ms not exceeding end_ms; omitted bounds are unbounded and equal bounds select nothing. Any other query parameter (including item and the retired start and end), a repeated parameter, or a request body is 422. Items are ordered by profit descending; an empty ranking is []. roi is profit / buy_cost and is null when buy_cost is 0; profit_per_unit is profit / qty and is null when qty is 0 -- never NaN or infinity. The response is Cache-Control: no-store.
 // @Tags         flips
 // @Produce      json
-// @Param        start  query     int  false  "Range start, unix epoch seconds"
-// @Param        end    query     int  false  "Range end, unix epoch seconds"
+// @Security     BrowserSession
+// @Param        start_ms  query     int  false  "Inclusive interval start, Unix milliseconds (0 to 9007199254740991)"
+// @Param        end_ms    query     int  false  "Exclusive interval end, Unix milliseconds (0 to 9007199254740991)"
 // @Success      200  {object}  TopItemsDoc
-// @Failure      500  {object}  ErrorDetail
+// @Failure      400  {object}  errorBody
+// @Failure      401  {object}  errorBody
+// @Failure      403  {object}  errorBody
+// @Failure      422  {object}  errorBody
+// @Failure      500  {object}  errorBody
 // @Router       /api/top-items [get]
 func (s *Server) handleTopItems(w http.ResponseWriter, r *http.Request) {
-	rows, notFlip, forceFlip, err := s.loadOffersAndOverrides()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	q, result, ok := s.ownedHistory(w, r, "GET /api/top-items", false)
+	if !ok {
 		return
 	}
-	result := matching.MatchOffers(rows, notFlip, forceFlip, s.taxRules)
-	start := epochSecondsParam(r, "start")
-	end := epochSecondsParam(r, "end")
-	lots := matching.FilterLots(result.Lots, nil, start, end)
-	ranked := matching.RankItems(lots)
-	writeJSON(w, http.StatusOK, map[string]any{"items": ranked})
+	lots := matching.FilterLots(result.Lots, nil, q.startMs, q.endMs)
+	s.refreshLedgerSession(r, w)
+	writeJSON(w, http.StatusOK, topItemsResponse{Items: matching.RankItems(lots)})
 }

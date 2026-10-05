@@ -91,20 +91,9 @@ func TestMarketTickDoesNotReadPortfolio(t *testing.T) {
 	}
 }
 
-// getJSON drives a Config.UserID-scoped read (the derived-history routes
-// issue #32 still owns) through the raw Handler().
-func getJSON[T any](t *testing.T, s *Server, path string) T {
-	t.Helper()
-	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("GET %s = %d, body=%s", path, rr.Code, rr.Body.String())
-	}
-	return decode[T](t, rr.Body.Bytes())
-}
-
-// getOwnedJSON drives a read on the owned Offer ledger, whose owner is the
-// CALLER's Principal rather than the server's Config.UserID.
+// getOwnedJSON drives a personal read -- the owned Offer ledger or the
+// derived history -- whose owner is the CALLER's Principal rather than the
+// server's Config.UserID.
 func getOwnedJSON[T any](t *testing.T, s *Server, path string, owner auth.UserID) T {
 	t.Helper()
 	rr := httptest.NewRecorder()
@@ -171,16 +160,20 @@ func TestTwoPortfoliosNeverCombine(t *testing.T) {
 	// Realized flips and cashflow: one lot each, priced from its own rows.
 	// alice: (300*10 - floor(300*0.02)*10) - 100*10 = 2940 - 1000 = 1940.
 	// bob:   (1100*10 - floor(1100*0.02)*10) - 1000*10 = 10780 - 10000 = 780.
+	//
+	// Every read below is scoped to the CALLER, so all of them run against
+	// the SAME server: if a handler ever fell back to Config.UserID, both
+	// callers would see alice's numbers.
 	for _, tc := range []struct {
 		name       string
-		server     *Server
+		owner      auth.UserID
 		wantProfit int64
 		wantCost   int64
 	}{
-		{"alice", alice, 1_940, 1_000},
-		{"bob", bob, 780, 10_000},
+		{"alice", testOwnerID, 1_940, 1_000},
+		{"bob", secondOwnerID, 780, 10_000},
 	} {
-		got := getJSON[flipSummary](t, tc.server, "/api/flips")
+		got := getOwnedJSON[flipSummary](t, alice, "/api/flips", tc.owner)
 		if len(got.Items) != 1 || len(got.Items[0].Lots) != 1 {
 			t.Fatalf("%s: flips = %+v, want exactly one item with one lot", tc.name, got)
 		}
@@ -194,10 +187,7 @@ func TestTwoPortfoliosNeverCombine(t *testing.T) {
 	}
 
 	// Offer histories: each Account's ledger holds its own three rows at its
-	// own prices, even though the uuids are identical. These reads are
-	// scoped to the CALLER, so both run against the SAME server -- if the
-	// handler ever fell back to Config.UserID, both callers would see
-	// alice's numbers.
+	// own prices, even though the uuids are identical.
 	for _, tc := range []struct {
 		name      string
 		owner     auth.UserID
@@ -246,20 +236,20 @@ func TestTwoPortfoliosNeverCombine(t *testing.T) {
 	// one operator's stock absorbed into another's realized profit.
 	for _, tc := range []struct {
 		name          string
-		server        *Server
+		owner         auth.UserID
 		wantSpend     int64
 		wantFlipDaily int64
 	}{
-		{"alice", alice, 200, 1_940},
-		{"bob", bob, 2_000, 780},
+		{"alice", testOwnerID, 200, 1_940},
+		{"bob", secondOwnerID, 2_000, 780},
 	} {
-		ts := getJSON[struct {
+		ts := getOwnedJSON[struct {
 			Days []struct {
 				FlipProfit    int64 `json:"flip_profit"`
 				NonFlipIncome int64 `json:"non_flip_income"`
 				NonFlipSpend  int64 `json:"non_flip_spend"`
 			} `json:"days"`
-		}](t, tc.server, "/api/timeseries")
+		}](t, alice, "/api/timeseries", tc.owner)
 
 		var spend, income, flipProfit int64
 		for _, day := range ts.Days {
@@ -302,10 +292,10 @@ func TestOverridesCannotReachAnotherPortfolio(t *testing.T) {
 	}
 
 	// Alice's lot is gone; bob's is untouched.
-	if got := getJSON[flipSummary](t, alice, "/api/flips"); got.Totals.LotCount != 0 {
+	if got := getOwnedJSON[flipSummary](t, alice, "/api/flips", testOwnerID); got.Totals.LotCount != 0 {
 		t.Errorf("alice still has %d lots after excluding her buy: %+v", got.Totals.LotCount, got.Totals)
 	}
-	if got := getJSON[flipSummary](t, bob, "/api/flips"); got.Totals.LotCount != 1 || got.Totals.Profit != 1_940 {
+	if got := getOwnedJSON[flipSummary](t, alice, "/api/flips", secondOwnerID); got.Totals.LotCount != 1 || got.Totals.Profit != 1_940 {
 		t.Errorf("bob's flip changed when alice set HER override: %+v", got.Totals)
 	}
 

@@ -306,9 +306,9 @@ func TestEveryRegisteredRouteHasAnExplicitPolicy(t *testing.T) {
 		"PUT /api/overrides/{uuid}":             PolicyVerifiedBrowser,
 		"GET /api/preferences":                  PolicyBrowserOrPluginScope,
 		"PUT /api/preferences":                  PolicyVerifiedBrowser,
-		"GET /api/flips":                        PolicyVerifiedBrowserDeferred,
-		"GET /api/timeseries":                   PolicyVerifiedBrowserDeferred,
-		"GET /api/top-items":                    PolicyVerifiedBrowserDeferred,
+		"GET /api/flips":                        PolicyVerifiedBrowser,
+		"GET /api/timeseries":                   PolicyVerifiedBrowser,
+		"GET /api/top-items":                    PolicyVerifiedBrowser,
 		"GET /api/quote/{item_id}":              PolicyBrowserOrPluginScope,
 		"POST /api/decisions":                   PolicyBrowserOrPluginScope,
 		"POST /api/recommendations":             PolicyBrowserOrPluginScope,
@@ -401,9 +401,8 @@ func TestCredentialConflictAndPluginBearerRejectDuplicateAuthorizationHeaders(t 
 // route is unreachable through the real production entry point to a caller
 // presenting NO credentials at all. Routes whose policy now has a real
 // check (Browser, VerifiedBrowser, Admin) reach it and are refused 401 because
-// there is no session; routes whose policy still denies unconditionally
-// (VerifiedBrowserDeferred, Plugin) are refused the same way
-// without one.
+// there is no session; Plugin routes, which check a bearer token instead,
+// are refused the same way without one.
 // Both must look identical from outside, which is what this asserts.
 func TestSecureHandlerDeniesEveryNonPublicPolicy(t *testing.T) {
 	s := secureTestServer(t)

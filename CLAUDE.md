@@ -234,8 +234,8 @@ capacity (`live_capped`). The loopback adapter keeps its own frozen
 mapping's last scope; beyond `offers:write`'s two routes, `GET /api/slots`,
 `GET /api/preferences`, `GET /api/quote/{item_id}`, `POST /api/recommendations`
 and `POST /api/decisions`, no route carries a Plugin policy yet
--- wiring each remaining route is still its own owning slice's job, exactly
-like the derived-history reads below. A request presenting both a cookie and
+-- wiring each remaining route (the derived-history reads below included, which
+are Verified Browser only) is still its own owning slice's job. A request presenting both a cookie and
 a bearer header is refused 400 before either credential is even inspected,
 regardless of route. Issue #95 draws the line between a revocable access
 period and a durable installation identity: `POST /api/auth/logout` now
@@ -263,16 +263,27 @@ still receive JSON. It also serves public `/login`, `/register`, and
 `/verify-email` shells and static assets; pending-capable `/authorize`,
 `/account`, and `/account/sessions` shells; the verified trading shell at
 `/`; and administrator-only Swagger UI/document.
-Every other route -- realized flips, daily cashflow, and top
-items -- is one Account's Portfolio (or a capability whose owning slice
-hasn't landed) and remains denied by the centralized registry
+Issue #32 restores the derived history to a verified Browser
+(`PolicyVerifiedBrowser`; `internal/tradelog/web/flips.go`):
+`GET /api/flips` (`{items,totals}`, optional exact `item` name),
+`GET /api/timeseries` (`{days,unrecognized_income,unrecognized_spend}`) and
+`GET /api/top-items` (`{items}`, nullable `roi`/`profit_per_unit`). Each reads
+the caller's counted Offers and both override classifications through
+`journalForPrincipal` BEFORE FIFO matching, matches the full owned history,
+and only then filters by the optional `start_ms`/`end_ms` (nonnegative safe
+integers, `start_ms <= end_ms`, half-open `[start_ms,end_ms)` for lots and
+dated unmatched cashflow alike); the retired `start`/`end`, any other query
+field and any body are 422. The daily series stays server-local and
+zero-filled under a fixed 10,000-day budget (`maxTimeseriesDays`), checked
+before per-day work: larger is 503 `timeseries_too_large`, never truncated.
+Unknown-time unmatched cashflow stays two all-history totals. A path no
+registered route matches is denied by the centralized registry
 (`internal/tradelog/web/policy.go`).
-Do not reopen one
+Do not reopen a denial
 with a flag, header, query parameter, or config key naming an owner: an
 owned row is not an authorized request, and HTTP input must never select an
-owner. A later feature lifts each remaining denial by adding a real check
-for it to pass, plus the handler rewrite that binds it to the caller instead
-of `Config.UserID` (issue #32 for the derived-history reads), not by
+owner. A later feature lifts a denial by adding a real check for it to pass,
+plus a handler bound to the caller instead of `Config.UserID`, not by
 relaxing the registry.
 
 Temporary localhost exception: setting `FLIP_WEB_LOCAL_USER_ID` to an
@@ -335,10 +346,10 @@ binary over the root `flip` directory. Build with `-o bin/flip` and use
   Account scoping, FIFO matching, tier semantics -- is still
   `internal/tradelog/web`'s own httptest tests against the raw,
   policy-free `Handler()`, including the two-Account cases in
-  `portfolio_test.go` and the tier semantics in `horizon_test.go`; those
-  routes are denied by `SecureHandler()`'s policy layer until their owning
-  feature adds a real session/token check. The guard that compares live JSON
-  against the RuneLite Plugin's Java DTOs is
+  `portfolio_test.go` and `history_api_test.go` and the tier semantics in
+  `horizon_test.go`; `e2e/cli_web_history_test.go` then pins the derived
+  history's contract and two-Account isolation at the process level. The
+  guard that compares live JSON against the RuneLite Plugin's Java DTOs is
   `e2e/cli_web_plugin_dto_contract_test.go` (issue #166): a compiled `flip web`
   driven as a bearer-authenticated Plugin, its recommendation, Quote, Decision
   and error responses compared with the golden bodies in

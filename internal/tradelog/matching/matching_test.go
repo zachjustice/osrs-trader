@@ -1,7 +1,9 @@
 package matching
 
 import (
+	"errors"
 	"math"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -607,7 +609,7 @@ func TestTimeseriesConsistencyInvariantHolds(t *testing.T) {
 		offerRow("s1", false, 200, 5, "SOLD", localMs(2026, 8, 1, 12), withItem(2, "Item")),
 	}
 	r := MatchOffers(offers, toSet([]string{"b_both"}), nil, DefaultTaxRules)
-	ts := BuildTimeseries(r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, DefaultTaxRules)
+	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, DefaultTaxRules)
 
 	var seriesProfit, lotProfit int64
 	for _, d := range ts.Days {
@@ -660,30 +662,23 @@ func testLots() []MatchedLot {
 	}
 }
 
-func TestFilterLotsItemSubstring(t *testing.T) {
-	item := "mithril"
+func TestFilterLotsItemIsExactName(t *testing.T) {
+	item := "Mithril ore"
 	kept := FilterLots(testLots(), &item, nil, nil)
 	if len(kept) != 1 || kept[0].ItemID != 2 {
 		t.Fatalf("kept = %+v", kept)
 	}
 }
 
-func TestFilterLotsItemByID(t *testing.T) {
-	item := "1"
-	kept := FilterLots(testLots(), &item, nil, nil)
-	if len(kept) != 1 || kept[0].ItemID != 1 {
-		t.Fatalf("kept = %+v", kept)
-	}
-}
-
-func TestFilterLotsWhitespaceOnlyItemIsNoFilter(t *testing.T) {
-	ws := "   "
-	empty := ""
-	if len(FilterLots(testLots(), &ws, nil, nil)) != 2 {
-		t.Error("whitespace-only item should behave as no filter")
-	}
-	if len(FilterLots(testLots(), &empty, nil, nil)) != 2 {
-		t.Error("empty item should behave as no filter")
+// The old lookup accepted a case-insensitive substring, a numeric item id,
+// and surrounding whitespace; the contract is an exact name, so each of
+// those now selects nothing rather than everything or a neighbour.
+func TestFilterLotsItemRejectsLooseSpellings(t *testing.T) {
+	for _, item := range []string{"mithril", "Mithril", "mithril ore", "2", " Mithril ore", "Mithril ore ", "rune", "", "   "} {
+		item := item
+		if kept := FilterLots(testLots(), &item, nil, nil); len(kept) != 0 {
+			t.Errorf("item %q kept %+v, want no lots", item, kept)
+		}
 	}
 }
 
@@ -695,10 +690,60 @@ func TestFilterLotsRangeSingleBound(t *testing.T) {
 }
 
 func TestFilterLotsCombinedItemAndRange(t *testing.T) {
-	item := "rune"
+	item := "Fire rune"
 	kept := FilterLots(testLots(), &item, nil, int64p(2000))
 	if len(kept) != 1 || kept[0].ItemID != 1 {
 		t.Fatalf("kept = %+v", kept)
+	}
+}
+
+// FilterLots is half-open, [start, end): a lot sold exactly at start is in,
+// one sold exactly at end is out, and equal bounds select nothing.
+func TestFilterLotsIsHalfOpen(t *testing.T) {
+	lots := testLots() // sells at 1000 and 5000
+	for _, tc := range []struct {
+		name       string
+		start, end *int64
+		want       []int64
+	}{
+		{"start inclusive", int64p(1000), nil, []int64{1000, 5000}},
+		{"end exclusive", nil, int64p(5000), []int64{1000}},
+		{"end one past", nil, int64p(5001), []int64{1000, 5000}},
+		{"exact window", int64p(1000), int64p(5000), []int64{1000}},
+		{"equal bounds at a sell", int64p(1000), int64p(1000), nil},
+		{"equal bounds at another sell", int64p(5000), int64p(5000), nil},
+		{"unbounded", nil, nil, []int64{1000, 5000}},
+	} {
+		kept := FilterLots(lots, nil, tc.start, tc.end)
+		var got []int64
+		for _, lot := range kept {
+			got = append(got, lot.SellCompletedAtMs)
+		}
+		if len(got) != len(tc.want) {
+			t.Errorf("%s: kept sells %v, want %v", tc.name, got, tc.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Errorf("%s: kept sells %v, want %v", tc.name, got, tc.want)
+			}
+		}
+	}
+}
+
+// Filtering happens after matching, so a window that holds only the sell
+// still prices it from the earlier buy outside the window.
+func TestFilterAfterMatchingKeepsEarlierCostBasis(t *testing.T) {
+	offers := []OfferRow{
+		offerRow("b-old", true, 100, 10, "BOUGHT", 1_000, withItem(1, "Fire rune")),
+		offerRow("b-new", true, 900, 10, "BOUGHT", 9_000, withItem(1, "Fire rune")),
+		offerRow("s1", false, 300, 10, "SOLD", 10_000, withItem(1, "Fire rune")),
+	}
+	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
+	item := "Fire rune"
+	kept := FilterLots(r.Lots, &item, int64p(9_500), int64p(10_001))
+	if len(kept) != 1 || kept[0].BuyUUID != "b-old" || kept[0].BuyPrice != 100 {
+		t.Fatalf("kept = %+v, want the in-range sell priced from the oldest buy", kept)
 	}
 }
 
@@ -786,7 +831,7 @@ func TestBuildTimeseriesFlipSeriesSumsToLotProfit(t *testing.T) {
 		offerRow("s2", false, 300, 5, "SOLD", localMsFull(2026, 8, 2, 11, 0, 0), withItem(2, "Item")),
 	}
 	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
-	ts := BuildTimeseries(r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, DefaultTaxRules)
+	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, DefaultTaxRules)
 	var total int64
 	for _, d := range ts.Days {
 		total += d.FlipProfit
@@ -811,7 +856,7 @@ func TestBuildTimeseriesBucketingBoundary(t *testing.T) {
 		offerRow("s2", false, 150, 1, "SOLD", localMsFull(2026, 8, 2, 0, 1, 0), withItem(2, "Item")),
 	}
 	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
-	ts := BuildTimeseries(r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, DefaultTaxRules)
+	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, DefaultTaxRules)
 	byDate := map[string]int64{}
 	for _, d := range ts.Days {
 		byDate[d.Date] = d.FlipProfit
@@ -834,7 +879,7 @@ func TestBuildTimeseriesZeroFillWhenRangeBounded(t *testing.T) {
 	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
 	startMs := localMsFull(2026, 8, 1, 0, 0, 0)
 	endMs := localMsFull(2026, 8, 5, 23, 59, 59)
-	ts := BuildTimeseries(r.Lots, r.UnmatchedBuys, r.UnmatchedSells, &startMs, &endMs, DefaultTaxRules)
+	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, &startMs, &endMs, DefaultTaxRules)
 	wantDates := []string{"2026-08-01", "2026-08-02", "2026-08-03", "2026-08-04", "2026-08-05"}
 	if len(ts.Days) != len(wantDates) {
 		t.Fatalf("days = %+v, want %v", ts.Days, wantDates)
@@ -856,7 +901,7 @@ func TestBuildTimeseriesZeroFillWhenRangeBounded(t *testing.T) {
 }
 
 func TestBuildTimeseriesEmptyInputNoDays(t *testing.T) {
-	ts := BuildTimeseries(nil, nil, nil, nil, nil, DefaultTaxRules)
+	ts := mustBuildTimeseries(t, nil, nil, nil, nil, nil, DefaultTaxRules)
 	if len(ts.Days) != 0 {
 		t.Errorf("days = %+v, want empty", ts.Days)
 	}
@@ -875,7 +920,7 @@ func TestBuildTimeseriesRangeFiltersOutOfBoundActivity(t *testing.T) {
 	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
 	startMs := localMsFull(2026, 8, 1, 0, 0, 0)
 	endMs := localMsFull(2026, 8, 1, 23, 59, 59)
-	ts := BuildTimeseries(r.Lots, r.UnmatchedBuys, r.UnmatchedSells, &startMs, &endMs, DefaultTaxRules)
+	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, &startMs, &endMs, DefaultTaxRules)
 	if len(ts.Days) != 1 || ts.Days[0].Date != "2026-08-01" {
 		t.Fatalf("days = %+v", ts.Days)
 	}
@@ -895,7 +940,7 @@ func TestBuildTimeseriesNonFlipIncomeAndSpend(t *testing.T) {
 	if len(r.UnmatchedBuys) != 1 || len(r.UnmatchedSells) != 1 {
 		t.Fatalf("r = %+v", r)
 	}
-	ts := BuildTimeseries(r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, DefaultTaxRules)
+	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, DefaultTaxRules)
 	day := ts.Days[0]
 	if want := int64((150-3)*5 - 100*5); day.FlipProfit != want {
 		t.Errorf("flip_profit = %d, want %d", day.FlipProfit, want)
@@ -917,7 +962,7 @@ func TestBuildTimeseriesUnknownCompletionExcludedButReported(t *testing.T) {
 	if r.UnmatchedBuys[0].Reason != "unknown_completion" || r.UnmatchedSells[0].Reason != "unknown_completion" {
 		t.Fatalf("r = %+v", r)
 	}
-	ts := BuildTimeseries(r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, DefaultTaxRules)
+	ts := mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, nil, nil, DefaultTaxRules)
 	if len(ts.Days) != 0 {
 		t.Errorf("days = %+v, want empty", ts.Days)
 	}
@@ -926,6 +971,242 @@ func TestBuildTimeseriesUnknownCompletionExcludedButReported(t *testing.T) {
 	}
 	if want := int64(200*3) - SellTaxPerUnit(200, 2)*3; ts.UnrecognizedIncome != want {
 		t.Errorf("unrecognized_income = %d, want %d", ts.UnrecognizedIncome, want)
+	}
+}
+
+// testMaxDays is the dense-series budget the ordinary timeseries tests run
+// under: far larger than any of their fixtures span, so only the tests
+// about the budget itself ever reach it.
+const testMaxDays = 10_000
+
+func mustBuildTimeseries(t *testing.T, lots []MatchedLot, unmatchedBuys, unmatchedSells []Unmatched, startMs, endMs *int64, taxRules TaxRules) Timeseries {
+	t.Helper()
+	ts, err := BuildTimeseries(lots, unmatchedBuys, unmatchedSells, startMs, endMs, taxRules, testMaxDays)
+	if err != nil {
+		t.Fatalf("BuildTimeseries: %v", err)
+	}
+	return ts
+}
+
+func dayDates(days []Day) []string {
+	out := make([]string, 0, len(days))
+	for _, d := range days {
+		out = append(out, d.Date)
+	}
+	return out
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// flipAt is one matched lot of profit 47 (buy 100, sell 150, qty 1) whose
+// sell completes at sellMs, on its own item so lots never interact.
+func flipAt(item int, sellMs int64) []OfferRow {
+	name := "Item " + string(rune('A'+item))
+	return []OfferRow{
+		offerRow("b"+name, true, 100, 1, "BOUGHT", sellMs-1, withItem(item, name)),
+		offerRow("s"+name, false, 150, 1, "SOLD", sellMs, withItem(item, name)),
+	}
+}
+
+func timeseriesOf(t *testing.T, offers []OfferRow, startMs, endMs *int64) Timeseries {
+	t.Helper()
+	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
+	return mustBuildTimeseries(t, r.Lots, r.UnmatchedBuys, r.UnmatchedSells, startMs, endMs, DefaultTaxRules)
+}
+
+// The dated filter is [start, end): a sell exactly at start counts, a sell
+// exactly at end does not -- for realized lots and for unmatched cashflow
+// alike.
+func TestBuildTimeseriesHalfOpenBounds(t *testing.T) {
+	start := localMsFull(2026, 8, 1, 10, 0, 0)
+	end := localMsFull(2026, 8, 2, 10, 0, 0)
+	offers := append(flipAt(1, start), flipAt(2, end)...)
+	offers = append(offers,
+		offerRow("loot-at-start", false, 1000, 1, "SOLD", start, withItem(3, "Loot")),
+		offerRow("loot-at-end", false, 1000, 1, "SOLD", end, withItem(4, "Loot")),
+		offerRow("hold-at-start", true, 70, 1, "BOUGHT", start, withItem(5, "Hold")),
+		offerRow("hold-at-end", true, 70, 1, "BOUGHT", end, withItem(6, "Hold")),
+	)
+	ts := timeseriesOf(t, offers, &start, &end)
+	if want := []string{"2026-08-01", "2026-08-02"}; !equalStrings(dayDates(ts.Days), want) {
+		t.Fatalf("days = %v, want %v", dayDates(ts.Days), want)
+	}
+	first, second := ts.Days[0], ts.Days[1]
+	// The flip whose buy lands at start-1 is still realized at start.
+	if first.FlipProfit != 47 || first.NonFlipIncome != 980 || first.NonFlipSpend != 70 {
+		t.Errorf("start day = %+v, want profit 47, income 980, spend 70", first)
+	}
+	// Day 2 is shown (the window reaches 10:00 on it) but holds nothing:
+	// every event exactly at end is outside [start, end).
+	if second.FlipProfit != 0 || second.NonFlipIncome != 0 || second.NonFlipSpend != 0 {
+		t.Errorf("end day = %+v, want all zero", second)
+	}
+}
+
+// Equal bounds are an empty interval: no dated day at all, even when
+// activity lands exactly at that instant, while unknown-time cashflow stays
+// the all-history total it always is.
+func TestBuildTimeseriesEqualBoundsIsEmpty(t *testing.T) {
+	at := localMsFull(2026, 8, 1, 10, 0, 0)
+	offers := append(flipAt(1, at), offerRow("unk", true, 100, 5, "BOUGHT", noTime, withItem(9, "Unknown")))
+	ts := timeseriesOf(t, offers, &at, &at)
+	if ts.Days == nil || len(ts.Days) != 0 {
+		t.Fatalf("days = %#v, want an empty, non-nil list", ts.Days)
+	}
+	if ts.UnrecognizedSpend != 500 {
+		t.Errorf("unrecognized_spend = %d, want the all-history 500", ts.UnrecognizedSpend)
+	}
+}
+
+// An exclusive end exactly at local midnight closes the previous day: the
+// day it begins is not introduced, zero-filled or otherwise.
+func TestBuildTimeseriesEndAtLocalMidnightAddsNoDay(t *testing.T) {
+	start := localMsFull(2026, 8, 1, 0, 0, 0)
+	end := localMsFull(2026, 8, 3, 0, 0, 0)
+	offers := append(flipAt(1, end-1), flipAt(2, end)...)
+	ts := timeseriesOf(t, offers, &start, &end)
+	if want := []string{"2026-08-01", "2026-08-02"}; !equalStrings(dayDates(ts.Days), want) {
+		t.Fatalf("days = %v, want %v", dayDates(ts.Days), want)
+	}
+	if ts.Days[1].FlipProfit != 47 {
+		t.Errorf("2026-08-02 = %+v, want the sell one millisecond before midnight", ts.Days[1])
+	}
+}
+
+// Server-local calendar days across both 2026 America/New_York transitions
+// (TestMain pins time.Local): the 23-hour spring-forward day and the 25-hour
+// fall-back day each get exactly one bucket, and the bucket boundary is
+// local midnight rather than any multiple of 24 hours.
+func TestBuildTimeseriesDaylightSavingDays(t *testing.T) {
+	springStart := localMsFull(2026, 3, 8, 0, 0, 0)
+	springNext := localMsFull(2026, 3, 9, 0, 0, 0)
+	if springNext-springStart != 23*3600*1000 {
+		t.Fatalf("fixture premise: 2026-03-08 is %d ms long, want 23 hours", springNext-springStart)
+	}
+	fallStart := localMsFull(2026, 11, 1, 0, 0, 0)
+	fallNext := localMsFull(2026, 11, 2, 0, 0, 0)
+	if fallNext-fallStart != 25*3600*1000 {
+		t.Fatalf("fixture premise: 2026-11-01 is %d ms long, want 25 hours", fallNext-fallStart)
+	}
+
+	offers := append(flipAt(1, springNext-1), flipAt(2, springNext)...)
+	offers = append(offers, flipAt(3, fallStart+24*3600*1000)...) // 23:00 local on the 25-hour day
+	offers = append(offers, flipAt(4, fallNext)...)
+
+	start := localMsFull(2026, 3, 7, 0, 0, 0)
+	end := localMsFull(2026, 3, 10, 0, 0, 0)
+	spring := timeseriesOf(t, offers, &start, &end)
+	if want := []string{"2026-03-07", "2026-03-08", "2026-03-09"}; !equalStrings(dayDates(spring.Days), want) {
+		t.Fatalf("spring days = %v, want %v", dayDates(spring.Days), want)
+	}
+	if spring.Days[1].FlipProfit != 47 || spring.Days[2].FlipProfit != 47 {
+		t.Errorf("spring days = %+v, want one flip on each side of the 23-hour day's midnight", spring.Days)
+	}
+
+	fallFrom := fallStart
+	fallTo := fallNext + 1
+	fall := timeseriesOf(t, offers, &fallFrom, &fallTo)
+	if want := []string{"2026-11-01", "2026-11-02"}; !equalStrings(dayDates(fall.Days), want) {
+		t.Fatalf("fall days = %v, want %v", dayDates(fall.Days), want)
+	}
+	if fall.Days[0].FlipProfit != 47 || fall.Days[1].FlipProfit != 47 {
+		t.Errorf("fall days = %+v, want 23:00 on the 25-hour day kept on that day", fall.Days)
+	}
+}
+
+// Only start given: the series is zero-filled from start's day through
+// today, but the event filter itself stays unbounded above -- a sell dated
+// after today still counts, on its own day.
+func TestBuildTimeseriesStartOnlyFillsToTodayWithoutNarrowingEvents(t *testing.T) {
+	today := localMsFull(2026, 8, 3, 12, 0, 0)
+	t.Setenv("FLIP_NOW", strconv.FormatFloat(float64(today)/1000, 'f', -1, 64))
+	start := localMsFull(2026, 8, 1, 0, 0, 0)
+	offers := append(flipAt(1, localMsFull(2026, 8, 1, 9, 0, 0)), flipAt(2, localMsFull(2026, 8, 6, 9, 0, 0))...)
+	ts := timeseriesOf(t, offers, &start, nil)
+	if want := []string{"2026-08-01", "2026-08-02", "2026-08-03", "2026-08-06"}; !equalStrings(dayDates(ts.Days), want) {
+		t.Fatalf("days = %v, want %v", dayDates(ts.Days), want)
+	}
+}
+
+// Omitted bounds keep their established presentation: neither bound spans
+// the first to the last active day, and only end spans the first active day
+// to end's last included day.
+func TestBuildTimeseriesOmittedBoundsPresentation(t *testing.T) {
+	offers := append(flipAt(1, localMsFull(2026, 8, 1, 9, 0, 0)), flipAt(2, localMsFull(2026, 8, 4, 9, 0, 0))...)
+	all := timeseriesOf(t, offers, nil, nil)
+	if want := []string{"2026-08-01", "2026-08-02", "2026-08-03", "2026-08-04"}; !equalStrings(dayDates(all.Days), want) {
+		t.Errorf("unbounded days = %v, want %v", dayDates(all.Days), want)
+	}
+	end := localMsFull(2026, 8, 6, 0, 0, 0)
+	endOnly := timeseriesOf(t, offers, nil, &end)
+	if want := []string{"2026-08-01", "2026-08-02", "2026-08-03", "2026-08-04", "2026-08-05"}; !equalStrings(dayDates(endOnly.Days), want) {
+		t.Errorf("end-only days = %v, want %v", dayDates(endOnly.Days), want)
+	}
+	if empty := timeseriesOf(t, nil, nil, &end); len(empty.Days) != 0 {
+		t.Errorf("end-only with no activity = %v, want no days", dayDates(empty.Days))
+	}
+}
+
+// The dense budget is checked from the window's endpoints, before anything
+// is iterated or allocated per day: the widest safe-integer range over a
+// tiny fixture fails at once instead of building ~10^8 days.
+func TestBuildTimeseriesRefusesSpansOverBudget(t *testing.T) {
+	const maxSafe = int64(1)<<53 - 1
+	offers := flipAt(1, localMsFull(2026, 8, 1, 9, 0, 0))
+	r := MatchOffers(offers, nil, nil, DefaultTaxRules)
+	build := func(start, end *int64, maxDays int) error {
+		_, err := BuildTimeseries(r.Lots, r.UnmatchedBuys, r.UnmatchedSells, start, end, DefaultTaxRules, maxDays)
+		return err
+	}
+
+	zero, top := int64(0), maxSafe
+	if err := build(&zero, &top, testMaxDays); !errors.Is(err, ErrTimeseriesTooLarge) {
+		t.Errorf("[0, max safe) err = %v, want ErrTimeseriesTooLarge", err)
+	}
+	if err := build(&zero, nil, testMaxDays); !errors.Is(err, ErrTimeseriesTooLarge) {
+		t.Errorf("[0, unbounded) err = %v, want ErrTimeseriesTooLarge", err)
+	}
+	// Equal bounds stay empty however far out they are.
+	if err := build(&top, &top, testMaxDays); err != nil {
+		t.Errorf("[max safe, max safe) err = %v, want the empty interval", err)
+	}
+
+	// The budget is exact: five days fit a budget of five, not of four.
+	start := localMsFull(2026, 8, 1, 0, 0, 0)
+	end := localMsFull(2026, 8, 6, 0, 0, 0)
+	if err := build(&start, &end, 5); err != nil {
+		t.Errorf("five days under a budget of five: %v", err)
+	}
+	if err := build(&start, &end, 4); !errors.Is(err, ErrTimeseriesTooLarge) {
+		t.Errorf("five days under a budget of four: err = %v, want ErrTimeseriesTooLarge", err)
+	}
+
+	// Omitted bounds span the data itself, so two activity days far apart
+	// are as wide as the range between them.
+	far := append(flipAt(1, localMsFull(1971, 1, 1, 9, 0, 0)), flipAt(2, localMsFull(2026, 8, 1, 9, 0, 0))...)
+	rf := MatchOffers(far, nil, nil, DefaultTaxRules)
+	if _, err := BuildTimeseries(rf.Lots, rf.UnmatchedBuys, rf.UnmatchedSells, nil, nil, DefaultTaxRules, testMaxDays); !errors.Is(err, ErrTimeseriesTooLarge) {
+		t.Errorf("unbounded over 55 years of activity: err = %v, want ErrTimeseriesTooLarge", err)
+	}
+}
+
+// A day past year 9999 has no YYYY-MM-DD spelling, so a window reaching one
+// is refused like an oversized one rather than answered with a malformed date.
+func TestBuildTimeseriesRefusesDatesPastYear9999(t *testing.T) {
+	const maxSafe = int64(1)<<53 - 1
+	start, end := maxSafe-1, maxSafe
+	if _, err := BuildTimeseries(nil, nil, nil, &start, &end, DefaultTaxRules, testMaxDays); !errors.Is(err, ErrTimeseriesTooLarge) {
+		t.Errorf("err = %v, want ErrTimeseriesTooLarge", err)
 	}
 }
 
