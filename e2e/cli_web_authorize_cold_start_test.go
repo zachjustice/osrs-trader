@@ -13,14 +13,10 @@ package e2e
 // in the same journey is denied, so both the success and the error redirect
 // are held to the prevalidated loopback URI and their own original state.
 //
-// The test is also the producer of the page suite's fixtures. Playwright
-// (web/tests/authorize.pw.js) covers rendering and navigation with every
-// /api/** route mocked, and a mock written by hand keeps answering an old
-// shape after the server has moved on. So each JSON response the pages read
-// is captured here, live, and compared with web/tests/fixtures/
-// authorize-responses.json, the file the Playwright suite imports: a server
-// change fails here, loudly, instead of passing in a mocked browser. After a
-// deliberate change, regenerate the file from the server itself:
+// The test is also the producer of the authorize page's fixtures
+// (page_fixtures_test.go): each JSON response the pages read is captured
+// here, live, and compared with web/tests/fixtures/authorize-responses.json,
+// the file web/tests/authorize.pw.js imports. Regenerate it with
 //
 //	cd e2e && go test . -run TestWebAuthorizeColdStart -update
 //
@@ -29,12 +25,9 @@ package e2e
 // expiry, under the harness's frozen clock -- is compared exactly.
 
 import (
-	"bytes"
 	"encoding/json"
-	"flag"
 	"net/http"
 	"net/url"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -42,16 +35,13 @@ import (
 	"github.com/zachjustice/osrs-trader/e2e/harness"
 )
 
-var updateWebFixtures = flag.Bool("update", false, "rewrite web/tests/fixtures from the live responses")
-
-// authorizePageFixtures is the file web/tests/authorize.pw.js imports.
-const authorizePageFixtures = "../web/tests/fixtures/authorize-responses.json"
-
-// fixtureVolatile names the members whose values differ on every run, and
-// the fixed value each is recorded as.
-var fixtureVolatile = map[string]string{
-	"user_id":    "fixture-user-id",
-	"csrf_token": "fixture-csrf-token",
+// coldStartFixtures records the responses web/tests/authorize.pw.js imports.
+// The Account id is random per run, so it is recorded as a placeholder.
+func coldStartFixtures() *pageFixtures {
+	return newPageFixtures("authorize-responses.json", map[string]string{
+		"user_id":    "fixture-user-id",
+		"csrf_token": "fixture-csrf-token",
+	})
 }
 
 const (
@@ -64,98 +54,6 @@ const (
 	coldStartApproveState = "cold-start-approve-3c1f"
 	coldStartDenyState    = "cold-start-deny-7a2e"
 )
-
-// pageResponse is one recorded response: what a page's fetch sees.
-type pageResponse struct {
-	Status int `json:"status"`
-	Body   any `json:"body"`
-}
-
-// pageResponses records the JSON responses the pages read, by name.
-type pageResponses map[string]pageResponse
-
-func (p pageResponses) record(t *testing.T, name string, status int, body string) {
-	t.Helper()
-	dec := json.NewDecoder(strings.NewReader(body))
-	dec.UseNumber()
-	var decoded any
-	if err := dec.Decode(&decoded); err != nil {
-		t.Fatalf("%s: response is not JSON: %v: %s", name, err, body)
-	}
-	p[name] = pageResponse{Status: status, Body: normalizeFixture(decoded)}
-}
-
-func normalizeFixture(v any) any {
-	switch x := v.(type) {
-	case map[string]any:
-		for member, value := range x {
-			if placeholder, ok := fixtureVolatile[member]; ok && value != nil {
-				x[member] = placeholder
-				continue
-			}
-			x[member] = normalizeFixture(value)
-		}
-	case []any:
-		for i := range x {
-			x[i] = normalizeFixture(x[i])
-		}
-	}
-	return v
-}
-
-func encodeFixtures(t *testing.T, p pageResponses) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(p); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
-}
-
-// requirePageFixtures is the contract assertion between the layers: the live
-// responses equal the checked-in fixtures exactly, name for name, or -- under
-// -update -- become them.
-func requirePageFixtures(t *testing.T, live pageResponses) {
-	t.Helper()
-	if *updateWebFixtures {
-		if err := os.WriteFile(authorizePageFixtures, encodeFixtures(t, live), 0o644); err != nil {
-			t.Fatalf("write %s: %v", authorizePageFixtures, err)
-		}
-		return
-	}
-	raw, err := os.ReadFile(authorizePageFixtures)
-	if err != nil {
-		t.Fatalf("read %s: %v (regenerate it with -update)", authorizePageFixtures, err)
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var checked pageResponses
-	if err := dec.Decode(&checked); err != nil {
-		t.Fatalf("decode %s: %v", authorizePageFixtures, err)
-	}
-	for name := range checked {
-		if _, ok := live[name]; !ok {
-			t.Errorf("fixture %q was not produced by the live journey", name)
-		}
-	}
-	for name, response := range live {
-		want, ok := checked[name]
-		if !ok {
-			t.Errorf("live response %q has no checked-in fixture", name)
-			continue
-		}
-		if !reflect.DeepEqual(response, want) {
-			got, _ := json.Marshal(response)
-			exp, _ := json.Marshal(want)
-			t.Errorf("%s: the server's response no longer matches the page fixture\n live:    %s\n fixture: %s\n"+
-				"The Playwright suite mocks this response from the fixture; change both deliberately with -update.",
-				name, got, exp)
-		}
-	}
-}
 
 // pageFormDecision submits the consent page's approve or deny form exactly as
 // the rendered page does: form-encoded, with the hidden request handle and
@@ -240,7 +138,7 @@ func TestWebAuthorizeColdStartCompletesTheLoopbackApproval(t *testing.T) {
 	w.WriteConfig(t, harness.Config{})
 	proc, smtp := startWebWithMail(t, w)
 	cb := startLoopbackCallback(t)
-	live := pageResponses{}
+	live := coldStartFixtures()
 
 	// Everything the browser is sent to, and every page it loads, before the
 	// decision: none of it may carry the OAuth request or the Account.
@@ -355,6 +253,15 @@ func TestWebAuthorizeColdStartCompletesTheLoopbackApproval(t *testing.T) {
 		t.Fatalf("login = %d: %s", resp.StatusCode, body)
 	}
 	live.record(t, "login", resp.StatusCode, body)
+	meResp, err = browser.Get(proc.BaseURL + "/api/me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = readAndClose(t, meResp)
+	if meResp.StatusCode != http.StatusOK || !strings.Contains(body, `"email_verified":true`) {
+		t.Fatalf("verified GET /api/me = %d: %s", meResp.StatusCode, body)
+	}
+	live.record(t, "me", meResp.StatusCode, body)
 	visit(page, http.StatusOK)
 	status, body = previewAt(t, browser, proc.BaseURL, handle)
 	if status != http.StatusOK {
@@ -459,5 +366,5 @@ func TestWebAuthorizeColdStartCompletesTheLoopbackApproval(t *testing.T) {
 		t.Fatalf("denial callback = %v", denied)
 	}
 
-	requirePageFixtures(t, live)
+	live.require(t)
 }

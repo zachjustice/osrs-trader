@@ -603,13 +603,19 @@ func (s *Server) routes() {
 	// route: a future page must be registered and classified here before the
 	// build can serve it. Likewise, only Vite's /assets subtree and favicon
 	// are public; source files and arbitrary web/dist paths are unreachable.
+	// A browser navigating to an unregistered page path receives the same
+	// data-free shell as a 404 (serveNotFoundShell, issue #184) so the client
+	// renders its not-found view; that reaches no handler and never answers
+	// an /api path.
 	s.register("GET /login", PolicyPublic, s.handlePageShell)
 	s.register("GET /register", PolicyPublic, s.handlePageShell)
 	s.register("GET /verify-email", PolicyPublic, s.handlePageShell)
 	s.register("GET /authorize", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /assets/{path...}", PolicyPublic, s.handleAsset)
 	s.register("GET /favicon.svg", PolicyPublic, s.handleFavicon)
-	s.register("GET /{$}", PolicyVerifiedBrowserPage, s.handlePageShell)
+	// The workspace shell admits a pending Account so the client can render
+	// its verification guidance. Its personal data APIs remain verified-only.
+	s.register("GET /{$}", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/sessions", PolicyBrowserPage, s.handlePageShell)
 
@@ -695,6 +701,24 @@ func (s *Server) handlePageShell(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	http.ServeFile(w, r, filepath.Join(s.webDist, "index.html"))
+}
+
+// serveNotFoundShell answers an unknown page navigation (policy.go's
+// isUnknownPageNavigation) with the same data-free shell as a registered page,
+// but as a 404: the client router renders its not-found view, and nothing
+// that caches or indexes by status mistakes the path for a real page.
+func (s *Server) serveNotFoundShell(w http.ResponseWriter, r *http.Request) {
+	shell, err := os.ReadFile(filepath.Join(s.webDist, "index.html"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "This page does not exist.")
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.WriteHeader(http.StatusNotFound)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(shell)
+	}
 }
 
 func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {

@@ -161,8 +161,8 @@ func TestWebPageNavigationReloadsAccountState(t *testing.T) {
 	}
 	root := mustGet(t, proc, "/")
 	rootBody := readAndClose(t, root)
-	if root.StatusCode != http.StatusForbidden || !contains(rootBody, `"code":"email_verification_required"`) {
-		t.Fatalf("pending GET / = %d %s, want verification denial", root.StatusCode, rootBody)
+	if root.StatusCode != http.StatusOK || !contains(rootBody, `id="root"`) {
+		t.Fatalf("pending GET / = %d %s, want the workspace shell", root.StatusCode, rootBody)
 	}
 
 	db := harness.OpenJournalDB(t, w.JournalPath())

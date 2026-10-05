@@ -18,7 +18,7 @@ import (
 // @securityDefinitions.apikey BrowserSession
 // @in header
 // @name Cookie
-// @description Send the __Host-flip_session cookie issued by POST /api/auth/login. Swagger 2.0 cannot express a cookie natively, so it is documented as an apiKey in the Cookie header. Routes marked Verified Browser additionally require an active, email-verified Account (403 email_verification_required otherwise). Browser mutations also require the separately documented X-CSRF-Token header.
+// @description Send the __Host-flip_session cookie issued by POST /api/auth/login. Swagger 2.0 cannot express a cookie natively, so it is documented as an apiKey in the Cookie header. Routes marked Verified Browser additionally require an active, email-verified Account (403 email_verification_required otherwise). Browser mutations also require the separately documented X-CSRF-Token header; a missing or invalid token returns 403 csrf_invalid before the mutation runs.
 // @securityDefinitions.apikey PluginBearer
 // @in header
 // @name Authorization

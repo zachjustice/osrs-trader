@@ -3278,7 +3278,8 @@ securityDefinitions:
       Swagger 2.0 cannot express a cookie natively, so it is documented as an apiKey
       in the Cookie header. Routes marked Verified Browser additionally require an
       active, email-verified Account (403 email_verification_required otherwise).
-      Browser mutations also require the separately documented X-CSRF-Token header.
+      Browser mutations also require the separately documented X-CSRF-Token header;
+      a missing or invalid token returns 403 csrf_invalid before the mutation runs.
     in: header
     name: Cookie
     type: apiKey

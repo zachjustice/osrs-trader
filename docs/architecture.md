@@ -305,8 +305,8 @@ by a caller -- it opens no session and revokes none, so a session opened
 while the Account was pending simply observes the activation on its next
 request. Each
 registered route carries an explicit `RoutePolicy` (`Public`, `Browser`,
-`BrowserPage`, `VerifiedBrowser`, `VerifiedBrowserPage`, `Plugin`,
-`BrowserOrPlugin`, `BrowserOrPluginScope`, `Admin`, `AdminPage`); `register()` panics on the zero value, so an
+`BrowserPage`, `VerifiedBrowser`, `Plugin`, `BrowserOrPlugin`,
+`BrowserOrPluginScope`, `Admin`, `AdminPage`); `register()` panics on the zero value, so an
 unclassified route fails the moment any test constructs a `Server`.
 `SecureHandler()` -- the entry point `cmd/flip/web.go` binds to a real
 listener -- resolves a real Principal for the Browser, page, and administrator

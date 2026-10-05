@@ -91,12 +91,6 @@ const (
 	// GET /api/flips, GET /api/timeseries and GET /api/top-items.
 	PolicyVerifiedBrowser
 
-	// PolicyVerifiedBrowserPage is the trading-page form of
-	// PolicyVerifiedBrowser. Missing authentication redirects to login, while
-	// an authenticated pending Account receives the same JSON 403
-	// email_verification_required as the API policy (never a login loop).
-	PolicyVerifiedBrowserPage
-
 	// PolicyPlugin requires a bearer access token whose canonical scope
 	// includes the route's own required scope (issue #93, s.pluginScopes).
 	// authorizePlugin hashes the presented token and reloads its access row,
@@ -161,8 +155,6 @@ func (p RoutePolicy) String() string {
 		return "BrowserPage"
 	case PolicyVerifiedBrowser:
 		return "VerifiedBrowser"
-	case PolicyVerifiedBrowserPage:
-		return "VerifiedBrowserPage"
 	case PolicyPlugin:
 		return "Plugin"
 	case PolicyBrowserOrPlugin:
@@ -342,12 +334,6 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
-		case PolicyVerifiedBrowserPage:
-			principal, ok := s.authorizeVerified(w, r, denyWithLoginRedirect)
-			if !ok {
-				return
-			}
-			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
 		case PolicyAdmin:
 			principal, ok := s.authorizeAdmin(w, r, denyWithJSON)
 			if !ok {
@@ -408,6 +394,13 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
 		default:
 			// policyUnset: no registered route matched this request at all.
+			// A browser navigating to an unknown page gets the data-free
+			// shell as a 404 so the client router can say so (issue #184);
+			// it reaches no handler, so nothing is reopened.
+			if isUnknownPageNavigation(r) {
+				s.serveNotFoundShell(w, r)
+				return
+			}
 			writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
 				"Authentication is not available in this build.")
 		}
@@ -593,6 +586,21 @@ func safeReturnDestination(raw string) bool {
 	}
 	clean := path.Clean(rawPath)
 	return clean == rawPath || (rawPath != "/" && clean+"/" == rawPath)
+}
+
+// isUnknownPageNavigation reports whether a request that matched no
+// registered route is a browser's top-level page navigation: a safe method,
+// an Accept header that asks for HTML, and a path outside /api. Every API
+// path keeps the JSON denial whatever it accepts, so a data client can never
+// be answered with the app shell.
+func isUnknownPageNavigation(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+		return false
+	}
+	return strings.Contains(r.Header.Get("Accept"), "text/html")
 }
 
 // isVerifiedActive is api.md step 03's "verified active Account" gate: an
