@@ -48,6 +48,13 @@
       "recorded": false
     }
   },
+  "decision_unauthenticated": {
+    "status": 401,
+    "body": {
+      "code": "authentication_required",
+      "detail": "A valid Browser session is required."
+    }
+  },
   "me": {
     "status": 200,
     "body": {

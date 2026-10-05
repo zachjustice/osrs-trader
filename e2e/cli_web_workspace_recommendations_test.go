@@ -260,6 +260,15 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 	// The page sends exactly the on-screen values; a retry resends the same
 	// decision_id and body, a changed payload under a used id is a 409.
 	accept := got.Items[0]
+	anonymous := independentWebClient(t)
+	status, raw, _ = recommendationsCall{
+		client: anonymous, baseURL: proc.BaseURL, path: "/api/decisions",
+		body: decisionPayload("ws-decision-anonymous", got.RecommendationID, accept, "accept"), csrf: "-",
+	}.send(t)
+	if status != http.StatusUnauthorized {
+		t.Fatalf("anonymous Decision = %d %s, want 401", status, raw)
+	}
+	live.record(t, "decision_unauthenticated", status, raw)
 	decide := func(body string) (int, string, http.Header) {
 		return postDecisionBody(t, browser, proc.BaseURL, body)
 	}

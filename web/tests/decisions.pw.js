@@ -115,7 +115,7 @@ for (const [name, status] of [['decision_id_reused', /different Decision/], ['de
 }
 
 test('a 401 signs the browser out through the shared handling', async ({ page }) => {
-  api(page, { status: 401, body: { code: 'unauthorized', detail: 'Sign in.' } })
+  api(page, fixtures.decision_unauthenticated)
   await runIt(page)
   await accept(page).click()
   await expect(page).toHaveURL(/\/login/)
