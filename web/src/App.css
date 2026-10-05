@@ -200,3 +200,40 @@ button:focus-visible { outline: 2px solid var(--gold-bright); outline-offset: 3p
   .logout-button { order: 2; }
   .account-nav { order: 3; flex: 1 1 100%; flex-wrap: wrap; }
 }
+.workspace-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 18px; margin-top: 42px; padding: clamp(20px, 4vw, 30px); border: 1px solid var(--line); background: #191a16; }
+.workspace-field { display: grid; align-content: start; gap: 8px; min-width: 0; }
+.workspace-field label { color: var(--body); font: 11px ui-monospace, monospace; letter-spacing: .08em; text-transform: uppercase; }
+.workspace-field input, .workspace-field select { width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 0; background: var(--canvas); color: var(--ink); padding: 12px 13px; font: 16px Georgia, serif; }
+.workspace-field input:focus, .workspace-field select:focus { outline: 2px solid var(--gold-bright); outline-offset: 2px; }
+.workspace-field [aria-invalid='true'] { border-color: #cb7963; }
+.workspace-field small { color: var(--muted); font: 13px/1.45 Georgia, serif; }
+.field-error { margin: 0; color: #e59c86; font: 14px/1.45 Georgia, serif; }
+.workspace-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
+.workspace-actions button { border: 1px solid var(--gold); background: var(--gold-bright); color: var(--canvas); padding: 13px 24px; font: 600 12px ui-monospace, monospace; letter-spacing: .06em; cursor: pointer; }
+.workspace-actions button:disabled { opacity: .55; cursor: wait; }
+.workspace-actions span { color: var(--muted); font: 11px ui-monospace, monospace; letter-spacing: .08em; text-transform: uppercase; }
+.run-outcome { margin-top: 34px; }
+.run-outcome h2 { margin: 0; color: var(--ink); font: 500 clamp(28px, 4vw, 40px)/1.1 Georgia, serif; overflow-wrap: anywhere; }
+.run-outcome h2:focus { outline: none; }
+.run-failure { padding: 20px 22px; border-left: 2px solid #cb7963; background: #291d1a; }
+.run-failure p { margin: 12px 0 0; color: var(--ink); font: 16px/1.6 Georgia, serif; }
+.run-failure .server-detail { color: var(--body); font: 13px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
+.run-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px 18px; margin: 22px 0 0; }
+.fact { min-width: 0; }
+.fact dt { color: var(--body); font: 10px ui-monospace, monospace; letter-spacing: .08em; text-transform: uppercase; }
+.fact dd { margin: 5px 0 0; color: var(--ink); font: 17px/1.35 Georgia, serif; overflow-wrap: anywhere; }
+.suggestions { display: grid; gap: 16px; margin: 28px 0 0; padding: 0; list-style: none; }
+.suggestion { padding: clamp(18px, 3vw, 24px); border: 1px solid var(--line); background: #191a16; }
+.suggestion header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 14px; }
+.suggestion h3 { margin: 0; color: var(--ink); font: 500 24px/1.2 Georgia, serif; overflow-wrap: anywhere; }
+.item-id { color: var(--muted); font: 11px ui-monospace, monospace; letter-spacing: .08em; }
+.suggestion-groups { display: grid; grid-template-columns: 1.4fr 0.8fr 1.1fr; gap: 14px; margin-top: 16px; }
+.price-group { min-width: 0; padding: 14px; border: 1px solid var(--line); }
+.price-group dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0; }
+.group-label { margin: 0 0 12px; color: var(--gold-bright); font: 10px ui-monospace, monospace; letter-spacing: .1em; text-transform: uppercase; }
+.price-group.passive { border-color: var(--gold); }
+.price-group.instant { border-style: dashed; background: transparent; }
+.price-group.instant .group-label, .price-group.instant dd { color: var(--muted); font-style: italic; }
+@media (max-width: 760px) {
+  .workspace-form, .suggestion-groups { grid-template-columns: 1fr; }
+}

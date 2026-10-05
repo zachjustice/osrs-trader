@@ -6,7 +6,7 @@
 //   account  -- a signed-in Account, pending or verified;
 //   verified -- a signed-in, verified Account (pending sees a restricted view).
 export const routes = {
-  '/': { access: 'verified' },
+  '/': { access: 'verified', wide: true },
   '/account': { access: 'account' },
   '/account/sessions': { access: 'account' },
   '/authorize': { access: 'account', wide: true },

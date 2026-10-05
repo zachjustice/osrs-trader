@@ -20,12 +20,15 @@ npm run test:browser
 `npm run check` runs lint, DOM tests, and the production build. `npm test`
 runs the DOM tests on its own. `npm run test:browser` starts Vite and runs
 Playwright in desktop and mobile Chromium with mocked API responses. The
-mocks are not hand-written: `tests/fixtures/authorize-responses.json` holds
-live server responses recorded by the Go e2e journey
-`e2e/cli_web_authorize_cold_start_test.go`, which also fails when the server
-stops answering exactly those bodies. After a deliberate server change,
-regenerate the file with `cd e2e && go test . -run TestWebAuthorizeColdStart
--update` rather than editing it. Set
+mocks are not hand-written: each file under `tests/fixtures/` holds live
+server responses recorded by a Go e2e journey -- `authorize-responses.json` by
+`e2e/cli_web_authorize_cold_start_test.go`, `session-responses.json` by
+`e2e/cli_web_session_shell_test.go`, `workspace-responses.json` by
+`e2e/cli_web_workspace_recommendations_test.go` -- which also fails when the
+server stops answering exactly those bodies. After a deliberate server change,
+regenerate the file with that journey's `-update` (for example
+`cd e2e && go test . -run TestWebAuthorizeColdStart -update`) rather than
+editing it. Set
 `FLIP_TEST_CHROME` to the path of an installed Chrome executable to use it
 instead of Playwright's downloaded Chromium.
 

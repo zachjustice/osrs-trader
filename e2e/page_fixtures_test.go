@@ -11,7 +11,7 @@ package e2e
 // instead of passing in a mocked browser. After a deliberate change,
 // regenerate the files from the server itself:
 //
-//	cd e2e && go test . -run 'TestWebAuthorizeColdStart|TestWebSessionShell' -update
+//	cd e2e && go test . -run 'TestWebAuthorizeColdStart|TestWebSessionShell|TestWebWorkspaceRecommendations' -update
 //
 // A later page adds its own fixtures by writing one journey that calls
 // newPageFixtures with a new file name, records what its page reads, and ends
@@ -34,10 +34,12 @@ var updateWebFixtures = flag.Bool("update", false, "rewrite web/tests/fixtures f
 const webFixtureDir = "../web/tests/fixtures"
 
 // pageResponse is one recorded response: what a page's fetch sees. A response
-// with no body (204) records a null body.
+// with no body (204) records a null body. Headers holds only the response
+// headers a page reads (Retry-After), and only when a journey records them.
 type pageResponse struct {
-	Status int `json:"status"`
-	Body   any `json:"body"`
+	Status  int               `json:"status"`
+	Headers map[string]string `json:"headers,omitempty"`
+	Body    any               `json:"body"`
 }
 
 // pageFixtures is one fixture file and the live responses a journey records
@@ -56,11 +58,17 @@ func newPageFixtures(name string, volatile map[string]string) *pageFixtures {
 
 func (p *pageFixtures) record(t *testing.T, name string, status int, body string) {
 	t.Helper()
+	p.recordHeaders(t, name, status, nil, body)
+}
+
+// recordHeaders is record for a response whose headers the page reads too.
+func (p *pageFixtures) recordHeaders(t *testing.T, name string, status int, headers map[string]string, body string) {
+	t.Helper()
 	if _, dup := p.live[name]; dup {
 		t.Fatalf("fixture %q recorded twice", name)
 	}
 	if strings.TrimSpace(body) == "" {
-		p.live[name] = pageResponse{Status: status}
+		p.live[name] = pageResponse{Status: status, Headers: headers}
 		return
 	}
 	dec := json.NewDecoder(strings.NewReader(body))
@@ -69,7 +77,7 @@ func (p *pageFixtures) record(t *testing.T, name string, status int, body string
 	if err := dec.Decode(&decoded); err != nil {
 		t.Fatalf("%s: response is not JSON: %v: %s", name, err, body)
 	}
-	p.live[name] = pageResponse{Status: status, Body: p.normalize(decoded)}
+	p.live[name] = pageResponse{Status: status, Headers: headers, Body: p.normalize(decoded)}
 }
 
 func (p *pageFixtures) normalize(v any) any {
