@@ -366,6 +366,24 @@ public class AuthenticatedPersonalTransportTest
 		}
 	}
 
+	@Test
+	public void recommendationItemsRequireEveryTypedMember() throws Exception
+	{
+		com.google.gson.JsonObject missingBuy = new JsonParser().parse(fixture("recommendation-response.json"))
+			.getAsJsonObject().deepCopy();
+		missingBuy.getAsJsonArray("items").get(0).getAsJsonObject().remove("buy");
+		reply(200, missingBuy.toString());
+		assertEquals(TransportException.Kind.MALFORMED_RESPONSE,
+			((TransportException) recommend(new RecommendationPoll(fixtureRequest())).failure).kind());
+
+		com.google.gson.JsonObject stringQuantity = new JsonParser().parse(fixture("recommendation-response.json"))
+			.getAsJsonObject().deepCopy();
+		stringQuantity.getAsJsonArray("items").get(0).getAsJsonObject().addProperty("qty", "12000");
+		reply(200, stringQuantity.toString());
+		assertEquals(TransportException.Kind.MALFORMED_RESPONSE,
+			((TransportException) recommend(new RecommendationPoll(fixtureRequest())).failure).kind());
+	}
+
 	// -- Quote -------------------------------------------------------------------
 
 	@Test
@@ -454,6 +472,22 @@ public class AuthenticatedPersonalTransportTest
 		com.google.gson.JsonObject withoutLiveCapped = new JsonParser().parse(fixture("quote-response.json")).getAsJsonObject();
 		withoutLiveCapped.remove("live_capped");
 		reply(200, withoutLiveCapped.toString());
+		assertEquals(TransportException.Kind.MALFORMED_RESPONSE,
+			((TransportException) quote(555, 240, 1, 1).failure).kind());
+
+		for (String fixture : new String[] {"quote-response.json", "quote-response-no-plan.json"})
+		{
+			com.google.gson.JsonObject withoutBuy = new JsonParser().parse(fixture(fixture)).getAsJsonObject().deepCopy();
+			withoutBuy.remove("buy");
+			reply(200, withoutBuy.toString());
+			assertEquals("accepted a Quote with omitted buy from " + fixture, TransportException.Kind.MALFORMED_RESPONSE,
+				((TransportException) quote(fixture.equals("quote-response.json") ? 555 : 11212, 240, 1, 1).failure).kind());
+		}
+
+		com.google.gson.JsonObject stringLiveCapped = new JsonParser().parse(fixture("quote-response.json"))
+			.getAsJsonObject().deepCopy();
+		stringLiveCapped.addProperty("live_capped", "true");
+		reply(200, stringLiveCapped.toString());
 		assertEquals(TransportException.Kind.MALFORMED_RESPONSE,
 			((TransportException) quote(555, 240, 1, 1).failure).kind());
 

@@ -3,10 +3,13 @@ package com.flipcopilot.api;
 import com.flipcopilot.FlipCopilotConfig;
 import com.flipcopilot.offers.OfferObservation;
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -721,6 +724,7 @@ public class FlipApiClient
 	private RecommendationSet parseRecommendationSet(RecommendationRequest request, String body)
 		throws TransportException
 	{
+		validateRecommendationItems(responseObject(body, "Invalid recommendation response"));
 		RecommendationSet parsed = gson.fromJson(body, RecommendationSet.class);
 		if (parsed == null || !parsed.isComplete())
 		{
@@ -739,12 +743,222 @@ public class FlipApiClient
 
 	private PersonalQuote parsePersonalQuote(int itemId, String body) throws TransportException
 	{
+		validatePersonalQuote(responseObject(body, "Invalid quote response"));
 		PersonalQuote parsed = gson.fromJson(body, PersonalQuote.class);
 		if (parsed == null || !parsed.isComplete() || parsed.getItemId() != itemId)
 		{
 			throw malformed("Invalid quote response");
 		}
 		return parsed;
+	}
+
+	/**
+	 * Gson maps an absent primitive to zero and an absent nullable field to
+	 * null. Validate the wire shape before decoding so omission is never
+	 * mistaken for a real recommendation value.
+	 */
+	private static void validateRecommendationItems(JsonObject response) throws TransportException
+	{
+		JsonElement items = required(response, "items");
+		if (!items.isJsonArray())
+		{
+			throw malformed("Invalid recommendation items");
+		}
+		for (JsonElement item : items.getAsJsonArray())
+		{
+			if (!item.isJsonObject())
+			{
+				throw malformed("Invalid recommendation item");
+			}
+			JsonObject object = item.getAsJsonObject();
+			requireInt(object, "item_id");
+			requireString(object, "name");
+			requireInt(object, "buy");
+			requireInt(object, "sell");
+			requireInt(object, "qty");
+			requireDouble(object, "net_unit");
+			requireDouble(object, "e_profit");
+			requireDouble(object, "score");
+			requireNullableInt(object, "insta_buy");
+			requireNullableInt(object, "insta_sell");
+			requireNullableLong(object, "last_buy_price");
+			requireNullableLong(object, "last_sell_price");
+			requireNullableInt(object, "full_qty");
+			requireInt(object, "remaining_buy_limit");
+		}
+	}
+
+	/** Every Quote member is present on the wire, including an explicit null plan. */
+	private static void validatePersonalQuote(JsonObject quote) throws TransportException
+	{
+		requireString(quote, "user_id");
+		requireLong(quote, "score_generated_at_ms");
+		requireInt(quote, "item_id");
+		requireString(quote, "name");
+		requireNullableInt(quote, "buy");
+		requireNullableInt(quote, "sell");
+		requireNullableInt(quote, "qty");
+		requireNullableDouble(quote, "net_unit");
+		requireNullableDouble(quote, "e_profit");
+		requireNullableDouble(quote, "score");
+		requireNullableInt(quote, "full_qty");
+		requireBoolean(quote, "live_capped");
+		requireNullableString(quote, "rejected");
+		requireNullableInt(quote, "insta_buy");
+		requireNullableInt(quote, "insta_sell");
+		requireNullableLong(quote, "last_buy_price");
+		requireNullableLong(quote, "last_sell_price");
+		requireLong(quote, "remaining_gold");
+		requireInt(quote, "remaining_slots");
+		requireInt(quote, "open_offers");
+		requireLong(quote, "remaining_buy_limit");
+	}
+
+	private static JsonObject responseObject(String body, String message) throws TransportException
+	{
+		try
+		{
+			JsonElement parsed = new JsonParser().parse(body);
+			if (parsed == null || !parsed.isJsonObject())
+			{
+				throw malformed(message);
+			}
+			return parsed.getAsJsonObject();
+		}
+		catch (RuntimeException e)
+		{
+			throw malformed(message);
+		}
+	}
+
+	private static JsonElement required(JsonObject object, String member) throws TransportException
+	{
+		if (!object.has(member))
+		{
+			throw malformed("Missing " + member);
+		}
+		return object.get(member);
+	}
+
+	private static void requireString(JsonObject object, String member) throws TransportException
+	{
+		if (!isString(required(object, member)))
+		{
+			throw malformed("Invalid " + member);
+		}
+	}
+
+	private static void requireNullableString(JsonObject object, String member) throws TransportException
+	{
+		JsonElement value = required(object, member);
+		if (!value.isJsonNull() && !isString(value))
+		{
+			throw malformed("Invalid " + member);
+		}
+	}
+
+	private static void requireBoolean(JsonObject object, String member) throws TransportException
+	{
+		JsonElement value = required(object, member);
+		if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean())
+		{
+			throw malformed("Invalid " + member);
+		}
+	}
+
+	private static void requireInt(JsonObject object, String member) throws TransportException
+	{
+		if (!isWholeNumber(required(object, member), Integer.MIN_VALUE, Integer.MAX_VALUE))
+		{
+			throw malformed("Invalid " + member);
+		}
+	}
+
+	private static void requireNullableInt(JsonObject object, String member) throws TransportException
+	{
+		JsonElement value = required(object, member);
+		if (!value.isJsonNull() && !isWholeNumber(value, Integer.MIN_VALUE, Integer.MAX_VALUE))
+		{
+			throw malformed("Invalid " + member);
+		}
+	}
+
+	private static void requireLong(JsonObject object, String member) throws TransportException
+	{
+		if (!isWholeNumber(required(object, member), Long.MIN_VALUE, Long.MAX_VALUE))
+		{
+			throw malformed("Invalid " + member);
+		}
+	}
+
+	private static void requireNullableLong(JsonObject object, String member) throws TransportException
+	{
+		JsonElement value = required(object, member);
+		if (!value.isJsonNull() && !isWholeNumber(value, Long.MIN_VALUE, Long.MAX_VALUE))
+		{
+			throw malformed("Invalid " + member);
+		}
+	}
+
+	private static void requireDouble(JsonObject object, String member) throws TransportException
+	{
+		if (!isFiniteNumber(required(object, member)))
+		{
+			throw malformed("Invalid " + member);
+		}
+	}
+
+	private static void requireNullableDouble(JsonObject object, String member) throws TransportException
+	{
+		JsonElement value = required(object, member);
+		if (!value.isJsonNull() && !isFiniteNumber(value))
+		{
+			throw malformed("Invalid " + member);
+		}
+	}
+
+	private static boolean isString(JsonElement value)
+	{
+		return value.isJsonPrimitive() && value.getAsJsonPrimitive().isString();
+	}
+
+	private static boolean isWholeNumber(JsonElement value, long minimum, long maximum)
+	{
+		if (!isNumber(value))
+		{
+			return false;
+		}
+		try
+		{
+			BigInteger number = new BigDecimal(value.getAsString()).toBigIntegerExact();
+			return number.compareTo(BigInteger.valueOf(minimum)) >= 0
+				&& number.compareTo(BigInteger.valueOf(maximum)) <= 0;
+		}
+		catch (NumberFormatException | ArithmeticException e)
+		{
+			return false;
+		}
+	}
+
+	private static boolean isFiniteNumber(JsonElement value)
+	{
+		if (!isNumber(value))
+		{
+			return false;
+		}
+		try
+		{
+			return Double.isFinite(Double.parseDouble(value.getAsString()));
+		}
+		catch (NumberFormatException e)
+		{
+			return false;
+		}
+	}
+
+	private static boolean isNumber(JsonElement value)
+	{
+		return value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber();
 	}
 
 	private DecisionAck parseDecisionAck(String body) throws TransportException
