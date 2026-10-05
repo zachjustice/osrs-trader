@@ -15,8 +15,8 @@ const outcome = page => page.locator('.run-outcome')
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 const counts = new Intl.NumberFormat('en-US')
-const decimals = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 })
 const gp = value => `${counts.format(value)} gp`
+const gpDecimal = value => `${value} gp`
 
 // fact is the value a definition list shows for term within scope.
 const fact = (scope, term) => scope.locator('.fact').filter({ has: scope.page().locator('dt', { hasText: new RegExp(`^${term}$`) }) }).locator('dd')
@@ -131,9 +131,9 @@ test('each deliberate submit sends one request with a new key and renders every 
     await expect(fact(passive, 'Passive buy')).toHaveText(gp(item.buy))
     await expect(fact(passive, 'Passive sell')).toHaveText(gp(item.sell))
     await expect(fact(passive, 'Quantity')).toHaveText(counts.format(item.qty))
-    await expect(fact(passive, 'Net per unit')).toHaveText(`${decimals.format(item.net_unit)} gp`)
-    await expect(fact(passive, 'Expected profit')).toHaveText(`${decimals.format(item.e_profit)} gp`)
-    await expect(fact(passive, 'Score')).toHaveText(decimals.format(item.score))
+    await expect(fact(passive, 'Net per unit')).toHaveText(gpDecimal(item.net_unit))
+    await expect(fact(passive, 'Expected profit')).toHaveText(gpDecimal(item.e_profit))
+    await expect(fact(passive, 'Score')).toHaveText(String(item.score))
     await expect(fact(instant, 'Instant buy')).toHaveText(item.insta_buy === null ? 'Unknown' : gp(item.insta_buy))
     await expect(fact(instant, 'Instant sell')).toHaveText(item.insta_sell === null ? 'Unknown' : gp(item.insta_sell))
     await expect(fact(history, 'Your last buy')).toHaveText(item.last_buy_price === null ? 'No buys yet' : gp(item.last_buy_price))

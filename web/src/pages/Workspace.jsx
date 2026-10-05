@@ -20,9 +20,11 @@ import Notice from './Notice.jsx'
 // Times are shown in the browser's local time zone.
 
 const counts = new Intl.NumberFormat()
-const decimals = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
 const gp = value => `${counts.format(value)} gp`
-const gpDecimal = value => `${decimals.format(value)} gp`
+// Suggestions are an already-scored server response. Keep fractional values
+// intact so the operator sees exactly the net unit, expected profit and score
+// returned for this Recommendation.
+const gpDecimal = value => `${value} gp`
 
 function horizonLabel(minutes) {
   return minutes % 60 === 0 ? `${minutes / 60} h (${minutes} minutes)` : `${minutes} minutes`
@@ -81,7 +83,7 @@ function Suggestion({ item, index }) {
           <Fact term="Quantity">{counts.format(item.qty)}</Fact>
           <Fact term="Net per unit">{gpDecimal(item.net_unit)}</Fact>
           <Fact term="Expected profit">{gpDecimal(item.e_profit)}</Fact>
-          <Fact term="Score">{decimals.format(item.score)}</Fact>
+          <Fact term="Score">{item.score}</Fact>
         </dl>
       </section>
       <section className="price-group instant" aria-label="Instant prices">
