@@ -293,17 +293,19 @@ func TestLoginRequiresCSRF(t *testing.T) {
 
 func TestLoginRateLimitedByIP(t *testing.T) {
 	s := secureTestServer(t)
-	seedCredential(t, s.journalPath, "55555555-5555-4555-8555-555555555555", "rate@example.com", authTestPassword, "active", true)
 
 	// Independent clients (no shared cookies) but the SAME httptest remote
 	// address, so the IP limiter -- not the email one -- is what this test
-	// exhausts; each attempt uses a distinct wrong password so a bug that
-	// accidentally allowed 6 successful logins would still be caught below.
+	// exhausts. Empty passwords are refused after charging the IP allowance,
+	// without slow password hashing that can refill the bucket under -race.
 	var last *httptest.ResponseRecorder
 	for i := 0; i < 6; i++ {
 		c := newAuthClient(t, s)
 		c.remoteAddr = "198.51.100.7:5555" // deliberately shared: this test is about the IP limiter
-		last = c.postCSRF("/api/auth/login", loginBody("rate@example.com", "wrong-password"))
+		last = c.postCSRF("/api/auth/login", loginBody("rate@example.com", ""))
+		if i < 5 && last.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("attempt %d = %d, want 422 before the IP allowance is exhausted: %s", i+1, last.Code, last.Body.String())
+		}
 	}
 	if last.Code != http.StatusTooManyRequests {
 		t.Fatalf("6th rapid login attempt = %d, want 429: %s", last.Code, last.Body.String())
