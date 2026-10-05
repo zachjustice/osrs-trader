@@ -21,6 +21,11 @@ package e2e
 //     byte for byte, while the same key with another body is a 409
 //     idempotency_key_reused -- so a retry after a lost reply must resend
 //     exactly what it sent, and any input change needs a new key;
+//   - POST /api/decisions records an Accept or Skip of exactly the on-screen
+//     values (recorded:true), answers an identical retry recorded:false, and
+//     refuses a changed payload under a used decision_id (409), an unknown
+//     Recommendation (404), an incompatible value (422) and a spent allowance
+//     (429 with Retry-After);
 //   - a malformed body is a 422, a spent allowance a 429 with Retry-After, a
 //     failed save a generic 500, and a pending Account a 403
 //     email_verification_required, none of them saving anything.
@@ -251,6 +256,60 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 		}
 	}
 
+	// -- Decisions (issue #186): Accept and Skip on the returned Suggestions --
+	// The page sends exactly the on-screen values; a retry resends the same
+	// decision_id and body, a changed payload under a used id is a 409.
+	accept := got.Items[0]
+	anonymous := independentWebClient(t)
+	status, raw, _ = recommendationsCall{
+		client: anonymous, baseURL: proc.BaseURL, path: "/api/decisions",
+		body: decisionPayload("ws-decision-anonymous", got.RecommendationID, accept, "accept"), csrf: "-",
+	}.send(t)
+	if status != http.StatusUnauthorized {
+		t.Fatalf("anonymous Decision = %d %s, want 401", status, raw)
+	}
+	live.record(t, "decision_unauthenticated", status, raw)
+	decide := func(body string) (int, string, http.Header) {
+		return postDecisionBody(t, browser, proc.BaseURL, body)
+	}
+	acceptBody := decisionPayload("ws-decision-accept", got.RecommendationID, accept, "accept")
+	status, raw, _ = decide(acceptBody)
+	wantRecordedE2E(t, status, raw, true)
+	live.record(t, "decision_recorded", status, raw)
+	status, raw, _ = decide(acceptBody)
+	wantRecordedE2E(t, status, raw, false)
+	live.record(t, "decision_replayed", status, raw)
+	status, raw, _ = decide(decisionPayload("ws-decision-accept", got.RecommendationID, accept, "skip"))
+	if status != http.StatusConflict || !strings.Contains(raw, `"code":"decision_id_reused"`) {
+		t.Fatalf("changed payload under a used decision_id = %d %s, want 409 decision_id_reused", status, raw)
+	}
+	live.record(t, "decision_id_reused", status, raw)
+	status, raw, _ = decide(decisionPayload("ws-decision-unknown", got.RecommendationID+1_000_000, accept, "accept"))
+	if status != http.StatusNotFound {
+		t.Fatalf("unknown Recommendation = %d %s, want 404", status, raw)
+	}
+	live.record(t, "decision_not_found", status, raw)
+	larger := accept
+	larger.Qty++
+	status, raw, _ = decide(decisionPayload("ws-decision-larger", got.RecommendationID, larger, "accept"))
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("larger qty = %d %s, want 422", status, raw)
+	}
+	live.record(t, "decision_invalid", status, raw)
+	if rows := persistedDecisions(t, w); len(rows) != 1 {
+		t.Fatalf("persisted %d decisions, want only the first Accept", len(rows))
+	}
+	for attempt := 0; ; attempt++ {
+		status, raw, header := decide(decisionPayload("ws-decision-limit", got.RecommendationID, larger, "accept"))
+		if status == http.StatusTooManyRequests {
+			live.recordHeaders(t, "decision_rate_limited", status, map[string]string{"Retry-After": header.Get("Retry-After")}, raw)
+			break
+		}
+		if status != http.StatusUnprocessableEntity || attempt > 100 {
+			t.Fatalf("spending the decision allowance: attempt %d = %d %s", attempt, status, raw)
+		}
+	}
+
 	// -- 403: a pending Account cannot request a run -------------------------
 	pending := loggedInClient(t, proc, workspacePendingEmail)
 	status, raw = postRecommendations(t, pending, proc.BaseURL, body)
@@ -260,4 +319,10 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 	live.record(t, "recommendations_pending", status, raw)
 
 	live.require(t)
+}
+
+// postDecisionBody is a Browser POST /api/decisions with a fresh CSRF token.
+func postDecisionBody(t *testing.T, client *http.Client, baseURL, body string) (int, string, http.Header) {
+	t.Helper()
+	return recommendationsCall{client: client, baseURL: baseURL, path: "/api/decisions", body: body}.send(t)
 }
