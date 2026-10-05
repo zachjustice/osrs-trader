@@ -263,7 +263,12 @@ still receive JSON. It also serves public `/login`, `/register`, and
 `/verify-email` shells and static assets; pending-capable `/authorize`,
 `/account`, `/account/sessions`, and trading-workspace `/` shells (a pending
 Account's `/` renders verification guidance; its personal APIs stay
-verified-only); and administrator-only Swagger UI/document.
+verified-only); and administrator-only Swagger UI/document. Issue #185 makes
+the verified `/` a recommendation workspace (`web/src/pages/Workspace.jsx`):
+it requests `POST /api/recommendations` only on a deliberate submit (a fresh
+Idempotency-Key each) or Retry (the identical serialized body under the same
+key; any input change ends that logical request), with its fixtures recorded
+by `e2e/cli_web_workspace_recommendations_test.go`.
 Issue #32 restores the derived history to a verified Browser
 (`PolicyVerifiedBrowser`; `internal/tradelog/web/flips.go`):
 `GET /api/flips` (`{items,totals}`, optional exact `item` name),

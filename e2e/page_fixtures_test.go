@@ -11,7 +11,7 @@ package e2e
 // instead of passing in a mocked browser. After a deliberate change,
 // regenerate the files from the server itself:
 //
-//	cd e2e && go test . -run 'TestWebAuthorizeColdStart|TestWebSessionShell' -update
+//	cd e2e && go test . -run 'TestWebAuthorizeColdStart|TestWebSessionShell|TestWebWorkspaceRecommendations' -update
 //
 // A later page adds its own fixtures by writing one journey that calls
 // newPageFixtures with a new file name, records what its page reads, and ends
@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -34,10 +35,12 @@ var updateWebFixtures = flag.Bool("update", false, "rewrite web/tests/fixtures f
 const webFixtureDir = "../web/tests/fixtures"
 
 // pageResponse is one recorded response: what a page's fetch sees. A response
-// with no body (204) records a null body.
+// with no body (204) records a null body. Headers holds only the response
+// headers a page reads (Retry-After), and only when a journey records them.
 type pageResponse struct {
-	Status int `json:"status"`
-	Body   any `json:"body"`
+	Status  int               `json:"status"`
+	Headers map[string]string `json:"headers,omitempty"`
+	Body    any               `json:"body"`
 }
 
 // pageFixtures is one fixture file and the live responses a journey records
@@ -56,11 +59,17 @@ func newPageFixtures(name string, volatile map[string]string) *pageFixtures {
 
 func (p *pageFixtures) record(t *testing.T, name string, status int, body string) {
 	t.Helper()
+	p.recordHeaders(t, name, status, nil, body)
+}
+
+// recordHeaders is record for a response whose headers the page reads too.
+func (p *pageFixtures) recordHeaders(t *testing.T, name string, status int, headers map[string]string, body string) {
+	t.Helper()
 	if _, dup := p.live[name]; dup {
 		t.Fatalf("fixture %q recorded twice", name)
 	}
 	if strings.TrimSpace(body) == "" {
-		p.live[name] = pageResponse{Status: status}
+		p.live[name] = pageResponse{Status: status, Headers: headers}
 		return
 	}
 	dec := json.NewDecoder(strings.NewReader(body))
@@ -69,7 +78,7 @@ func (p *pageFixtures) record(t *testing.T, name string, status int, body string
 	if err := dec.Decode(&decoded); err != nil {
 		t.Fatalf("%s: response is not JSON: %v: %s", name, err, body)
 	}
-	p.live[name] = pageResponse{Status: status, Body: p.normalize(decoded)}
+	p.live[name] = pageResponse{Status: status, Headers: headers, Body: p.normalize(decoded)}
 }
 
 func (p *pageFixtures) normalize(v any) any {
@@ -134,7 +143,11 @@ func (p *pageFixtures) require(t *testing.T) {
 			t.Errorf("%s: live response %q has no checked-in fixture", p.file, name)
 			continue
 		}
-		if !reflect.DeepEqual(response, want) {
+		match := reflect.DeepEqual(response, want)
+		if !match && p.file == filepath.Join(webFixtureDir, "workspace-responses.json") && name == "recommendations" {
+			match = workspaceRecommendationResponseMatches(response, want)
+		}
+		if !match {
 			got, _ := json.Marshal(response)
 			exp, _ := json.Marshal(want)
 			t.Errorf("%s: the server's response no longer matches the page fixture\n live:    %s\n fixture: %s\n"+
@@ -142,4 +155,69 @@ func (p *pageFixtures) require(t *testing.T) {
 				name, got, exp)
 		}
 	}
+}
+
+// The scorer's final floating-point bit can differ across architectures.
+// Only the workspace's derived profit and score allow four ULPs of drift;
+// response shape, identity, prices, quantities, and all other fixture values
+// still have to match exactly.
+func workspaceRecommendationResponseMatches(got, want pageResponse) bool {
+	return got.Status == want.Status && reflect.DeepEqual(got.Headers, want.Headers) &&
+		workspaceRecommendationValueMatches(got.Body, want.Body, "body")
+}
+
+func workspaceRecommendationValueMatches(got, want any, path string) bool {
+	switch expected := want.(type) {
+	case map[string]any:
+		actual, ok := got.(map[string]any)
+		if !ok || len(actual) != len(expected) {
+			return false
+		}
+		for key, value := range expected {
+			member, exists := actual[key]
+			if !exists || !workspaceRecommendationValueMatches(member, value, path+"."+key) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		actual, ok := got.([]any)
+		if !ok || len(actual) != len(expected) {
+			return false
+		}
+		for i, value := range expected {
+			if !workspaceRecommendationValueMatches(actual[i], value, path) {
+				return false
+			}
+		}
+		return true
+	case json.Number:
+		actual, ok := got.(json.Number)
+		if !ok {
+			return false
+		}
+		if path == "body.items.e_profit" || path == "body.items.score" {
+			return withinFourULPs(actual, expected)
+		}
+		return actual == expected
+	default:
+		return reflect.DeepEqual(got, want)
+	}
+}
+
+func withinFourULPs(got, want json.Number) bool {
+	actual, err := got.Float64()
+	if err != nil || math.IsInf(actual, 0) || math.IsNaN(actual) {
+		return false
+	}
+	expected, err := want.Float64()
+	if err != nil || math.IsInf(expected, 0) || math.IsNaN(expected) {
+		return false
+	}
+	lower, upper := expected, expected
+	for range 4 {
+		lower = math.Nextafter(lower, math.Inf(-1))
+		upper = math.Nextafter(upper, math.Inf(1))
+	}
+	return actual >= lower && actual <= upper
 }

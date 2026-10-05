@@ -1,0 +1,211 @@
+{
+  "csrf": {
+    "status": 200,
+    "body": {
+      "csrf_token": "fixture-csrf-token"
+    }
+  },
+  "me": {
+    "status": 200,
+    "body": {
+      "auth_kind": "browser",
+      "device_id": null,
+      "user": {
+        "display_name": "Fixture",
+        "email": "workspace@example.com",
+        "email_verified": true,
+        "role": "user",
+        "status": "active",
+        "user_id": "18518518-5185-4185-8185-000000000185"
+      }
+    }
+  },
+  "preferences": {
+    "status": 200,
+    "body": {
+      "available_horizons": [
+        240,
+        480
+      ],
+      "blacklist_ids": [],
+      "default_horizon_minutes": 240,
+      "display": {
+        "theme": "system",
+        "timezone": "UTC"
+      },
+      "members": true,
+      "min_net_margin": 0,
+      "min_profit_per_slot": 0,
+      "notifications": {
+        "fills": true,
+        "sound": false
+      },
+      "updated_at_ms": 1700000000000,
+      "version": 4
+    }
+  },
+  "preferences_unadvertised_default": {
+    "status": 200,
+    "body": {
+      "available_horizons": [
+        240,
+        480
+      ],
+      "blacklist_ids": [],
+      "default_horizon_minutes": 60,
+      "display": {
+        "theme": "system",
+        "timezone": "UTC"
+      },
+      "members": true,
+      "min_net_margin": 0,
+      "min_profit_per_slot": 0,
+      "notifications": {
+        "fills": true,
+        "sound": false
+      },
+      "updated_at_ms": 1700000000000,
+      "version": 2
+    }
+  },
+  "recommendations": {
+    "status": 200,
+    "body": {
+      "horizon_minutes": 240,
+      "items": [
+        {
+          "buy": 5,
+          "e_profit": 40938.515552916484,
+          "full_qty": 49355,
+          "insta_buy": 6,
+          "insta_sell": 6,
+          "item_id": 555,
+          "last_buy_price": 4,
+          "last_sell_price": 6,
+          "name": "Water rune",
+          "net_unit": 1,
+          "qty": 49355,
+          "remaining_buy_limit": 50000,
+          "score": 34811.41334386745,
+          "sell": 6
+        },
+        {
+          "buy": 42,
+          "e_profit": 26529.220629303683,
+          "full_qty": 11000,
+          "insta_buy": 41,
+          "insta_sell": 42,
+          "item_id": 892,
+          "last_buy_price": null,
+          "last_sell_price": null,
+          "name": "Rune arrow",
+          "net_unit": 3,
+          "qty": 11000,
+          "remaining_buy_limit": 11000,
+          "score": 30434.67416572564,
+          "sell": 45
+        },
+        {
+          "buy": 160,
+          "e_profit": 27329.018788128058,
+          "full_qty": 20215,
+          "insta_buy": 160,
+          "insta_sell": 160,
+          "item_id": 12934,
+          "last_buy_price": null,
+          "last_sell_price": null,
+          "name": "Zulrah's scales",
+          "net_unit": 2,
+          "qty": 20215,
+          "remaining_buy_limit": 30000,
+          "score": 23088.05653226197,
+          "sell": 165
+        },
+        {
+          "buy": 5,
+          "e_profit": 38773.24362599046,
+          "full_qty": 49355,
+          "insta_buy": 6,
+          "insta_sell": 5,
+          "item_id": 557,
+          "last_buy_price": null,
+          "last_sell_price": null,
+          "name": "Earth <img src=x onerror=alert(185)> rune",
+          "net_unit": 1,
+          "qty": 49355,
+          "remaining_buy_limit": 50000,
+          "score": 18538.558390136426,
+          "sell": 6
+        }
+      ],
+      "open_offers": 0,
+      "preferences_version": 4,
+      "recommendation_id": 2,
+      "remaining_gold": 10000000,
+      "remaining_slots": 8,
+      "requested_at_ms": 1787273002000,
+      "score_generated_at_ms": 1787273002000,
+      "user_id": "18518518-5185-4185-8185-000000000185"
+    }
+  },
+  "recommendations_empty": {
+    "status": 200,
+    "body": {
+      "horizon_minutes": 240,
+      "items": [],
+      "open_offers": 0,
+      "preferences_version": 4,
+      "recommendation_id": 3,
+      "remaining_gold": 0,
+      "remaining_slots": 8,
+      "requested_at_ms": 1787273002000,
+      "score_generated_at_ms": 1787273002000,
+      "user_id": "18518518-5185-4185-8185-000000000185"
+    }
+  },
+  "recommendations_failed": {
+    "status": 500,
+    "body": {
+      "code": "internal_error",
+      "detail": "could not create recommendations"
+    }
+  },
+  "recommendations_invalid": {
+    "status": 422,
+    "body": {
+      "code": "invalid_fields",
+      "detail": "horizon_minutes must be one of 240, 480."
+    }
+  },
+  "recommendations_key_reused": {
+    "status": 409,
+    "body": {
+      "code": "idempotency_key_reused",
+      "detail": "This Idempotency-Key already answered a different request; use a new key for new inputs."
+    }
+  },
+  "recommendations_pending": {
+    "status": 403,
+    "body": {
+      "code": "email_verification_required",
+      "detail": "This capability requires a verified account."
+    }
+  },
+  "recommendations_rate_limited": {
+    "status": 429,
+    "headers": {
+      "Retry-After": "1"
+    },
+    "body": {
+      "code": "rate_limited",
+      "detail": "Too many attempts. Try again later."
+    }
+  },
+  "recommendations_unavailable": {
+    "status": 503,
+    "body": {
+      "code": "unavailable",
+      "detail": "No usable market snapshot for the 240-minute horizon (not_ready); retry after the next scheduler tick."
+    }
+  }
+}

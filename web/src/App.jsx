@@ -6,13 +6,14 @@ import Authorize from './pages/Authorize.jsx'
 import Placeholder from './pages/Placeholder.jsx'
 import { Loading, NotFound, SessionError, VerificationRequired } from './pages/States.jsx'
 import VerifyEmail from './pages/VerifyEmail.jsx'
+import Workspace from './pages/Workspace.jsx'
 import { useLocation } from './router.js'
 import { routes } from './routes.js'
 import { useSession } from './session.js'
 import './App.css'
 
 const pages = {
-  '/': Placeholder,
+  '/': Workspace,
   '/account': Placeholder,
   '/account/sessions': Placeholder,
   '/authorize': Authorize,

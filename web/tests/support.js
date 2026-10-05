@@ -10,10 +10,11 @@ export function loadFixtures(name) {
   return JSON.parse(readFileSync(new URL(`./fixtures/${name}.json`, import.meta.url), 'utf8'))
 }
 
-// fulfill answers route with one recorded response.
-export function fulfill(route, { status, body }) {
-  if (body === null) return route.fulfill({ status })
-  return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+// fulfill answers route with one recorded response, with any headers it
+// recorded.
+export function fulfill(route, { status, headers, body }) {
+  if (body === null) return route.fulfill({ status, headers })
+  return route.fulfill({ status, headers, contentType: 'application/json', body: JSON.stringify(body) })
 }
 
 // held returns a route handler that waits for release() before answering, so

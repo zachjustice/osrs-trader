@@ -23,6 +23,11 @@ import { currentLocation } from './router.js'
 // with a fresh token, while the request's identity is still current: the
 // server rejected it before doing anything, so repeating it is safe.
 //
+// A keyed mutation (POST /api/recommendations) passes its own idempotencyKey
+// and its already serialized bodyText, so a caller retrying one logical
+// request can resend exactly the bytes and key it sent before; the CSRF
+// retry above resends them too.
+//
 // Failures are ApiErrors with a kind:
 //   network, parse, shape     -- no usable response (never an empty success);
 //   aborted                   -- the generation (or the caller) moved on;
@@ -92,7 +97,22 @@ export const shapes = {
   preview: value => isObject(value) && isObject(value.account) && isString(value.account.display_name) &&
     isString(value.account.email) && isString(value.device_name) && Array.isArray(value.scopes) &&
     value.scopes.every(isString) && Number.isSafeInteger(value.expires_at_ms) && isString(value.device_hint),
+  preferences: value => isObject(value) && Number.isSafeInteger(value.default_horizon_minutes) &&
+    Number.isSafeInteger(value.version) && Array.isArray(value.available_horizons) &&
+    value.available_horizons.every(isPositiveInteger),
+  recommendation: value => isObject(value) && isString(value.user_id) &&
+    ['recommendation_id', 'score_generated_at_ms', 'requested_at_ms', 'horizon_minutes', 'preferences_version',
+      'remaining_gold', 'remaining_slots', 'open_offers'].every(key => Number.isSafeInteger(value[key])) &&
+    Array.isArray(value.items) && value.items.every(isSuggestion),
 }
+
+const isPositiveInteger = value => Number.isSafeInteger(value) && value > 0
+const isNumber = value => typeof value === 'number' && Number.isFinite(value)
+const isNullableInteger = value => value === null || Number.isSafeInteger(value)
+const isSuggestion = value => isObject(value) && isPositiveInteger(value.item_id) && isString(value.name) &&
+  ['buy', 'sell', 'qty', 'full_qty', 'remaining_buy_limit'].every(key => Number.isSafeInteger(value[key])) &&
+  ['net_unit', 'e_profit', 'score'].every(key => isNumber(value[key])) &&
+  ['insta_buy', 'insta_sell', 'last_buy_price', 'last_sell_price'].every(key => isNullableInteger(value[key]))
 
 // -- transport ---------------------------------------------------------------
 
@@ -110,17 +130,18 @@ function abortedOrCurrent(captured, signal) {
   if (signal?.aborted || (captured && !isCurrent(captured))) throw new ApiError('aborted')
 }
 
-async function send(path, { method = 'GET', body, expect, signal, csrfRequired = false, retried = false }, captured) {
+async function send(path, { method = 'GET', body, bodyText, idempotencyKey, expect, signal, csrfRequired = false, retried = false }, captured) {
   const headers = { Accept: 'application/json' }
-  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (bodyText === undefined && body !== undefined) bodyText = JSON.stringify(body)
+  if (bodyText !== undefined) headers['Content-Type'] = 'application/json'
+  if (idempotencyKey !== undefined) headers['Idempotency-Key'] = idempotencyKey
   if (csrfRequired) headers['X-CSRF-Token'] = await csrfToken(captured, retried)
   abortedOrCurrent(captured, signal)
 
   let response, text
   try {
     response = await fetch(path, {
-      method, headers, signal,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      method, headers, signal, body: bodyText,
       credentials: 'same-origin', cache: 'no-store',
     })
     text = await response.text()
@@ -148,9 +169,13 @@ async function send(path, { method = 'GET', body, expect, signal, csrfRequired =
   throw failure(response, payload)
 }
 
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 // request sends one API request; see the file comment for its options.
-export async function request(path, { method = 'GET', body, expect, scope = 'account', signal } = {}) {
+export async function request(path, { method = 'GET', body, bodyText, idempotencyKey, expect, scope = 'account', signal } = {}) {
   if (typeof expect !== 'function') throw new TypeError(`request ${path}: expect is required`)
+  if (bodyText !== undefined && (typeof bodyText !== 'string' || body !== undefined)) throw new TypeError(`request ${path}: bodyText is a string, and replaces body`)
+  if (idempotencyKey !== undefined && !uuid.test(idempotencyKey)) throw new TypeError(`request ${path}: idempotencyKey must be a UUID`)
   if (typeof path !== 'string' || !path.startsWith('/api/') || new URL(path, location.origin).origin !== location.origin) {
     throw new TypeError('API requests must use a same-origin /api/ path')
   }
@@ -158,7 +183,7 @@ export async function request(path, { method = 'GET', body, expect, scope = 'acc
   const captured = scope === 'detached' ? null : capture()
   const signals = [captured?.signal, signal].filter(Boolean)
   const options = {
-    method, body, expect,
+    method, body, bodyText, idempotencyKey, expect,
     signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
     csrfRequired: method !== 'GET' && method !== 'HEAD',
   }

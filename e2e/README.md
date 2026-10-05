@@ -378,6 +378,16 @@ go test . -run TestWebAuthorizeColdStart -update   # from e2e/, package . only
 
 There is deliberately no Playwright test spanning browser to token exchange.
 
+`cli_web_workspace_recommendations_test.go` (issue #185) is the trading
+workspace's producer the same way, for `web/tests/fixtures/workspace-responses.json`:
+against the frozen market it records the preferences the page preselects its
+Horizon from, a 503 before the first tick, a run whose Suggestions carry both
+null and set last prices (and one markup item name), an empty run, and the
+409, 422, 429 (with its `Retry-After`, the one header a fixture records), 500
+and pending-Account 403 answers, and pins that the same Idempotency-Key with
+the identical body replays the stored run byte for byte. Regenerate with
+`go test . -run TestWebWorkspaceRecommendations -update`.
+
 ## Re-running `tools/capture`
 
 `tools/capture` hits the **real** wiki API (`https://prices.runescape.wiki`)
