@@ -59,8 +59,10 @@ Options:
   --dry-run             Show what would run; make no writes of any kind
 
 The implement agent runs without permission prompts by default (claude's
---dangerously-skip-permissions, codex's --approve-for-me), because a run that
-stops to ask is not unattended. It is confined to a throwaway per-ticket
+--dangerously-skip-permissions, codex's -s danger-full-access), because a run
+that stops to ask is not unattended -- and codex's sandbox kills Playwright's
+Chromium at launch, so every codex phase runs without it. It is confined to a
+throwaway per-ticket
 worktree outside this checkout, and it is told not to push or open a PR -- the
 driver does that. Pass --safe to take the prompts back.
 
@@ -658,9 +660,36 @@ wait_for_limit() {
 # banner and the outcome lines the driver prints around them are the terminal
 # timeline, and `tail -f` on the ticket log still shows the full transcript.
 # ---------------------------------------------------------------------------
+# Playwright's Chromium lives in a per-user cache (~/Library/Caches/ms-playwright
+# on macOS), shared by every worktree, and a fresh worktree has neither it nor
+# the node_modules that name its build -- #184's fix round lost its first
+# browser run to "Executable doesn't exist". So the driver installs the build
+# the worktree's own lockfile pins before every agent phase, under --safe too,
+# where codex keeps its sandbox and could not write that cache: a no-op once
+# that build is cached,
+# and it follows a ticket that bumps @playwright/test on the next phase. Best
+# effort: a failure here is logged, never a hand-back, because this script is
+# not a gate and pr-ci.yml runs the browser suite on its own runner.
+ensure_playwright_browser() {
+  local wt="$1"
+  [[ -f "$wt/web/package.json" ]] || return 0
+  if [[ ! -x "$wt/web/node_modules/.bin/playwright" ]]; then
+    if ! ( cd "$wt/web" && npm ci --no-audit --no-fund ) >> "$LOG" 2>&1; then
+      log_say "  warning: npm ci failed in $wt/web; Playwright's Chromium not installed"
+      return 0
+    fi
+  fi
+  if ! ( cd "$wt/web" && npx --no-install playwright install chromium ) >> "$LOG" 2>&1; then
+    log_say "  warning: could not install Playwright's Chromium for $wt"
+  fi
+  return 0
+}
+
 run_phase_agent() {
   local wt="$1" mode="$2" model="$3" effort="$4"
   local prompt_file="$5" out_file="$6" engine="$7"
+
+  ensure_playwright_browser "$wt"
 
   if [[ "$mode" == "implement" ]]; then
     ( cd "$wt" && RUNNER_TEMP="$RUNNER_TEMP" \
@@ -691,7 +720,10 @@ end: \`go vet ./...\`, \`go build -o bin/flip ./cmd/flip\`,
 \`go test ./internal/... ./cmd/...\`, and
 \`cd e2e && FLIP_BIN=$WT/bin/flip go test ./...\`. Build the frontend first
 with \`cd web && npm ci && npm run build\` so the page-shell e2e tests can
-find web/dist beside that binary.
+find web/dist beside that binary. When the ticket touches \`web/\`, also run
+\`cd web && npm run check && npm run test:browser\`; Playwright's Chromium is
+already installed for you, so a browser that will not launch is a problem to
+report, not a reason to skip the suite.
 
 This is a single, non-interactive run: this reply is your only turn, nothing
 you start in the background is ever checked on afterward, and no notification
@@ -968,7 +1000,8 @@ cause, and verify with the same commands \`.github/workflows/pr-ci.yml\` runs:
 \`gofmt -l .\`, \`go vet ./...\`, \`go build -o bin/flip ./cmd/flip\`,
 \`go test ./internal/... ./cmd/...\`, and
 \`cd e2e && FLIP_BIN=$wt/bin/flip go test ./...\` (the frontend must be built
-first: \`cd web && npm ci && npm run build\`).
+first: \`cd web && npm ci && npm run build\`). For a web failure, also
+\`cd web && npm run check && npm run test:browser\`.
 
 Fix the failure, not the test that exposed it, unless the test is itself wrong
 -- and say which you concluded and why. Commit only what verifies green, and do

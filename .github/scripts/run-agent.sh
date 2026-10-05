@@ -159,9 +159,18 @@ is_usage_limit() {
 # text in $2, the per-engine log that limit detection reads. Review mode
 # additionally writes the findings payload to $OUT_FILE.
 # ---------------------------------------------------------------------------
+# danger-full-access, not workspace-write: codex's macOS sandbox denies the Mach
+# bootstrap check-in Chromium needs at startup, so under it Playwright's browser
+# aborts before a single test runs (#209's fix round) and an agent can neither
+# reproduce nor verify a web change. That puts codex on the same footing as
+# claude's unattended implement run (--dangerously-skip-permissions): what
+# confines it is the throwaway per-ticket worktree, and approval_policy=never
+# keeps it from stopping to ask.
+CODEX_UNATTENDED=(-s danger-full-access -c approval_policy="never")
+
 run_codex() {
   local model="$1" log="$2" status
-  local args=(exec -m "$model" -s workspace-write -c approval_policy="never")
+  local args=(exec -m "$model" "${CODEX_UNATTENDED[@]}")
   [[ -n "$EFFORT" ]] && args+=(-c model_reasoning_effort="$EFFORT")
 
   case "$MODE" in
@@ -176,14 +185,13 @@ run_codex() {
       status="${PIPESTATUS[0]}"
       ;;
     implement)
-      # --approve-for-me, exactly as ticket-afk.sh's own codex invocation used
-      # before the phase loop moved it here: an implement run installs modules
-      # and runs the suite, which the review/fix sandbox settings disallow.
-      # RUN_AGENT_SAFE drops it so codex falls back to its own approval
-      # prompting, rather than naming a config value this repo has never run.
+      # Unattended like review and fix. (It used --approve-for-me, which still
+      # runs every command in the workspace-write sandbox.) RUN_AGENT_SAFE
+      # drops it so codex falls back to its own sandbox and approval prompting,
+      # rather than naming a config value this repo has never run.
       local implement_args=(exec -m "$model")
       if [[ "${RUN_AGENT_SAFE:-0}" != "1" ]]; then
-        implement_args+=(--approve-for-me)
+        implement_args+=("${CODEX_UNATTENDED[@]}")
       fi
       [[ -n "$EFFORT" ]] && implement_args+=(-c model_reasoning_effort="$EFFORT")
       codex "${implement_args[@]}" "$(cat "$PROMPT_FILE")" 2>&1 | tee "$log"
