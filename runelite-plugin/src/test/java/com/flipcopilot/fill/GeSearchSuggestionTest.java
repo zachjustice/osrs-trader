@@ -5,13 +5,17 @@ import com.google.gson.Gson;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import net.runelite.api.Client;
+import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.widgets.Widget;
 import net.runelite.api.widgets.WidgetType;
 import net.runelite.client.callback.ClientThread;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 public class GeSearchSuggestionTest
 {
@@ -83,12 +87,119 @@ public class GeSearchSuggestionTest
 		assertEquals(4, layer.dynamicChildren.size());
 	}
 
+	@Test
+	public void typingHidesEveryOwnWidgetSoNoResultIsCovered()
+	{
+		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
+		FakeWidget results = new FakeWidget(WidgetType.LAYER);
+		results.parent = layer.widget;
+		AtomicReference<String> query = new AtomicReference<>("");
+		Client client = client(results, -1, 1, query);
+		GeSearchSuggestion suggestion = new GeSearchSuggestion(client, new ImmediateClientThread());
+
+		suggestion.show(fireRune());
+		query.set("fire");
+		suggestion.show(fireRune());
+
+		assertEquals(4, layer.dynamicChildren.size());
+		for (FakeWidget child : layer.dynamicChildren)
+		{
+			assertTrue("own widget must not be drawn over the results", child.hidden);
+		}
+	}
+
+	@Test
+	public void typingBeforeAnyOwnRowExistsCreatesNothing()
+	{
+		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
+		FakeWidget results = new FakeWidget(WidgetType.LAYER);
+		results.parent = layer.widget;
+
+		new GeSearchSuggestion(client(results, -1, 1, new AtomicReference<>("fire")), new ImmediateClientThread())
+			.show(fireRune());
+
+		assertEquals(0, layer.dynamicChildren.size());
+	}
+
+	@Test
+	public void clearingTheQueryRestoresTheSameRowsWithoutDuplicates()
+	{
+		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
+		FakeWidget results = new FakeWidget(WidgetType.LAYER);
+		results.parent = layer.widget;
+		AtomicReference<String> query = new AtomicReference<>("");
+		GeSearchSuggestion suggestion = new GeSearchSuggestion(
+			client(results, -1, 1, query), new ImmediateClientThread());
+
+		suggestion.show(fireRune());
+		query.set("fire");
+		suggestion.show(fireRune());
+		query.set("");
+		suggestion.show(fireRune());
+
+		assertEquals("the hidden rows are reused, not stacked", 4, layer.dynamicChildren.size());
+		for (FakeWidget child : layer.dynamicChildren)
+		{
+			assertFalse(child.hidden);
+		}
+	}
+
+	@Test
+	public void nativeResultsAreNotOverwrittenWhileTyping()
+	{
+		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
+		FakeWidget results = new FakeWidget(WidgetType.LAYER);
+		results.parent = layer.widget;
+		for (int i = 0; i < 4; i++)
+		{
+			results.indexed.put(i, new FakeWidget(WidgetType.TEXT));
+			results.indexed.get(i).text = "Result " + i;
+		}
+
+		new GeSearchSuggestion(client(results, 12900, 0, new AtomicReference<>("fire")), new ImmediateClientThread())
+			.show(fireRune());
+
+		assertEquals("Result 1", results.indexed.get(1).text);
+		assertEquals("Result 2", results.indexed.get(2).text);
+		assertEquals(0, layer.dynamicChildren.size());
+	}
+
+	@Test
+	public void selectPreviousIgnoresAHiddenOwnRow()
+	{
+		FakeWidget layer = new FakeWidget(WidgetType.LAYER);
+		FakeWidget results = new FakeWidget(WidgetType.LAYER);
+		results.parent = layer.widget;
+		AtomicReference<String> query = new AtomicReference<>("");
+		List<String> clicks = new ArrayList<>();
+		Client client = client(results, -1, 1, query, clicks);
+		GeSearchSuggestion suggestion = new GeSearchSuggestion(client, new ImmediateClientThread());
+
+		suggestion.show(fireRune());
+		query.set("fire");
+		suggestion.show(fireRune());
+		suggestion.selectPrevious();
+
+		assertTrue("a hidden suggestion must not be selectable by hotkey", clicks.isEmpty());
+	}
+
 	private static ShortlistItem fireRune()
 	{
 		return new Gson().fromJson("{\"item_id\":554,\"name\":\"Fire rune\"}", ShortlistItem.class);
 	}
 
 	private static Client client(FakeWidget results, int lastSearchItem)
+	{
+		return client(results, lastSearchItem, 0, new AtomicReference<>(""));
+	}
+
+	private static Client client(FakeWidget results, int lastSearchItem, int showLastSearchVarbit, AtomicReference<String> query)
+	{
+		return client(results, lastSearchItem, showLastSearchVarbit, query, new ArrayList<>());
+	}
+
+	private static Client client(FakeWidget results, int lastSearchItem, int showLastSearchVarbit,
+		AtomicReference<String> query, List<String> menuActions)
 	{
 		return (Client) Proxy.newProxyInstance(
 			GeSearchSuggestionTest.class.getClassLoader(), new Class<?>[] {Client.class},
@@ -97,7 +208,9 @@ public class GeSearchSuggestionTest
 				{
 					case "getWidget": return (Integer) args[0] == 162 && (Integer) args[1] == 53 ? results.widget : null;
 					case "getVarpValue": return lastSearchItem;
-					case "getVarbitValue": return 0;
+					case "getVarbitValue": return showLastSearchVarbit;
+					case "getVarcStrValue": return (Integer) args[0] == VarClientID.MESLAYERINPUT ? query.get() : "";
+					case "menuAction": menuActions.add((String) args[5]); return null;
 					default: return defaultValue(method.getReturnType());
 				}
 			});
@@ -123,6 +236,8 @@ public class GeSearchSuggestionTest
 		private int originalX;
 		private int originalY;
 		private int createCalls;
+		private boolean hidden;
+		private String[] actions;
 		private String name;
 		private String text = "";
 		private final java.util.Map<Integer, FakeWidget> indexed = new java.util.HashMap<>();
@@ -140,7 +255,7 @@ public class GeSearchSuggestionTest
 			{
 				case "getType": return type;
 				case "getParent": return parent;
-				case "isHidden": return false;
+				case "isHidden": return hidden;
 				case "getRelativeX": return relativeX;
 				case "getRelativeY": return relativeY;
 				case "getDynamicChildren": return dynamicChildren.stream().map(child -> child.widget).toArray(Widget[]::new);
@@ -176,10 +291,17 @@ public class GeSearchSuggestionTest
 				case "setHasListener":
 				case "setOnOpListener":
 				case "setOnKeyListener":
-				case "setAction":
 				case "setOnMouseOverListener":
-				case "setOnMouseLeaveListener":
-				case "setHidden": return widget;
+				case "setOnMouseLeaveListener": return widget;
+				case "getActions": return actions;
+				case "setAction":
+					if (actions == null)
+					{
+						actions = new String[10];
+					}
+					actions[(Integer) args[0]] = (String) args[1];
+					return widget;
+				case "setHidden": hidden = (Boolean) args[0]; return widget;
 				case "revalidate": return null;
 				default: return defaultValue(returnType);
 			}

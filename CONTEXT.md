@@ -136,6 +136,8 @@ The game screen for typing an item name when starting a new buy offer.
 **search-suggestion row**:
 The one-click row in the Item Search screen that the game fills with the
 user's last search; the plugin repaints it with the current candidate.
+It shows only while the search box is empty: once the user types, the plugin
+hides its row so it never covers a search result.
 
 **Sidebar**:
 The plugin's own panel in RuneLite's side panel area, holding the offline
