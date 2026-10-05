@@ -43,6 +43,9 @@ const LIMIT_SIGNATURES = [
   // is a Claude-side detail this repo should not have to track.
   /\bsession limit\b/i,
   /\bhit (?:your|its) [\w-]+ limit\b/i,
+  // Codex's transient capacity error (ticket #98's review): not a quota, but
+  // the other engine can still run, so it swaps rather than hands back.
+  /\bselected model is at capacity\b/i,
 ];
 
 /**

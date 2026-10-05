@@ -42,6 +42,8 @@ test("isUsageLimit: recognizes each engine's own limit message", () => {
     // slipped past every earlier signature (no "usage limit", no "reached"),
     // which is what let a session limit reach hand_back instead of a wait.
     "You've hit your session limit · resets 9:30pm (America/New_York)",
+    // Codex's wording off ticket #98's review run.
+    "ERROR: Selected model is at capacity. Please try a different model.",
   ];
   for (const message of messages) {
     assert.equal(isUsageLimit(message), true, `not recognized: ${message}`);
