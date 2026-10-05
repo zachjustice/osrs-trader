@@ -100,6 +100,7 @@ export const shapes = {
   preferences: value => isObject(value) && Number.isSafeInteger(value.default_horizon_minutes) &&
     Number.isSafeInteger(value.version) && Array.isArray(value.available_horizons) &&
     value.available_horizons.every(isPositiveInteger),
+  decision: value => isObject(value) && typeof value.recorded === 'boolean',
   recommendation: value => isObject(value) && isString(value.user_id) &&
     ['recommendation_id', 'score_generated_at_ms', 'requested_at_ms', 'horizon_minutes', 'preferences_version',
       'remaining_gold', 'remaining_slots', 'open_offers'].every(key => Number.isSafeInteger(value[key])) &&

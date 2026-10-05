@@ -17,6 +17,14 @@ import Notice from './Notice.jsx'
 // reply was lost cannot run twice. Changing any input ends the current
 // logical request, so a retry can never send old inputs under a new meaning.
 //
+// Each Suggestion of the run on screen carries Accept and Skip. A click is one
+// deliberate Decision: it mints a decision_id and serializes exactly the
+// rendered values once, and a retry after a failure that may not have been
+// answered resends that same id and text. Nothing mints a new id silently, and
+// the controls stay disabled while a Decision is unresolved. A new run
+// replaces the Suggestions and their controls (RunResult is keyed by its
+// Recommendation).
+//
 // Times are shown in the browser's local time zone.
 
 const counts = new Intl.NumberFormat()
@@ -70,7 +78,87 @@ function RunFailure({ run, current, retry, headingRef }) {
   </section>
 }
 
-function Suggestion({ item, index }) {
+// decisionRetryable failures may not have been answered; resending the same
+// id and body is safe for each of them.
+const decisionRetryable = new Set(['network', 'parse', 'shape', 'server', 'unavailable', 'rate_limited'])
+
+function decisionFailure(error, action) {
+  const verb = action === 'accept' ? 'Accept' : 'Skip'
+  switch (error.kind) {
+    case 'conflict': return `Flip already recorded a different Decision under this Decision's id, so this ${verb} was not recorded. The values on screen were not changed.`
+    case 'not_found': return `Flip no longer has this Suggestion for your Account, so this ${verb} was not recorded.`
+    case 'invalid': return `Flip rejected the values on screen for this ${verb}, so it was not recorded.${error.detail ? ` Flip said: ${error.detail}` : ''}`
+    case 'rate_limited': return `Decisions were sent too often for this Account. ${error.retryAfter ? `Retry in ${error.retryAfter} ${error.retryAfter === 1 ? 'second' : 'seconds'}.` : 'Try again shortly.'}`
+    case 'csrf': return `Your browser session could not be confirmed, so this ${verb} was not recorded. Reload the page and try again.`
+    case 'verification_required': return `Your Account must be verified before Flip can record Decisions.`
+    case 'network': return `Flip did not answer, so this ${verb} may or may not have been recorded. Retry sends the same Decision again, and Flip will not record it twice.`
+    case 'parse':
+    case 'shape': return `Flip sent a response this page could not read, so this ${verb} may or may not have been recorded. Retry sends the same Decision again, and Flip will not record it twice.`
+    case 'unavailable':
+    case 'server': return `Flip could not record this ${verb}. Retry sends the same Decision again.`
+    default: return error.message
+  }
+}
+
+function Decision({ item, recommendationId }) {
+  // state: idle | pending { attempt } | recorded { attempt, recorded } |
+  // failed { attempt, error, waiting }. attempt is { id, action, bodyText }.
+  const [state, setState] = useState({ kind: 'idle' })
+  const busy = useRef(false)
+  const mounted = useRef(true)
+  const status = useRef(null)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  useEffect(() => {
+    if (state.kind !== 'failed' || !state.waiting) return
+    const timer = setTimeout(() => setState(current => current === state ? { ...state, waiting: false } : current), state.error.retryAfter * 1000)
+    return () => clearTimeout(timer)
+  }, [state])
+  useEffect(() => { if (state.kind === 'recorded' || state.kind === 'failed') status.current?.focus() }, [state.kind, state.error])
+
+  async function send(attempt) {
+    busy.current = true
+    setState({ kind: 'pending', attempt })
+    try {
+      const data = await request('/api/decisions', { method: 'POST', bodyText: attempt.bodyText, expect: shapes.decision })
+      busy.current = false
+      if (mounted.current) setState({ kind: 'recorded', attempt, recorded: data.recorded })
+    } catch (error) {
+      busy.current = false
+      if (!mounted.current || error.kind === 'aborted' || error.kind === 'unauthorized') return
+      setState({ kind: 'failed', attempt, error, waiting: error.kind === 'rate_limited' && error.retryAfter > 0 })
+    }
+  }
+
+  function decide(action) {
+    if (busy.current) return
+    const bodyText = JSON.stringify({
+      decision_id: crypto.randomUUID(), recommendation_id: recommendationId, item_id: item.item_id, action,
+      buy: item.buy, sell: item.sell, qty: item.qty, net_unit: item.net_unit,
+    })
+    send({ id: JSON.parse(bodyText).decision_id, action, bodyText })
+  }
+
+  const retryable = state.kind === 'failed' && decisionRetryable.has(state.error.kind)
+  // Accept and Skip are disabled while a Decision is unresolved -- in flight,
+  // awaiting a retry of the same Decision -- and once one is recorded.
+  const locked = state.kind === 'pending' || state.kind === 'recorded' || retryable
+  return <div className="decision">
+    <div className="decision-actions">
+      <button type="button" className="decision-accept" disabled={locked} onClick={() => decide('accept')}>Accept</button>
+      <button type="button" className="decision-skip" disabled={locked} onClick={() => decide('skip')}>Skip</button>
+    </div>
+    {state.kind === 'pending' && <p className="decision-status" role="status">Recording {state.attempt.action === 'accept' ? 'Accept' : 'Skip'}…</p>}
+    {state.kind === 'recorded' && <p className="decision-status decision-recorded" role="status" tabIndex={-1} ref={status}>
+      {state.attempt.action === 'accept' ? 'Accepted' : 'Skipped'} — recorded.
+    </p>}
+    {state.kind === 'failed' && <div className="decision-status decision-failed" role="alert" tabIndex={-1} ref={status}>
+      <p>{decisionFailure(state.error, state.attempt.action)}</p>
+      {retryable && <button className="text-button" type="button" disabled={state.waiting} onClick={() => send(state.attempt)}>{state.waiting ? 'Retry available shortly' : 'Retry'}</button>}
+    </div>}
+  </div>
+}
+
+function Suggestion({ item, index, recommendationId }) {
   const id = `suggestion-${index}`
   return <article className="suggestion" aria-labelledby={id}>
     <header><h3 id={id}>{item.name}</h3><span className="item-id">Item {item.item_id}</span></header>
@@ -103,6 +191,7 @@ function Suggestion({ item, index }) {
         </dl>
       </section>
     </div>
+    <Decision item={item} recommendationId={recommendationId} />
   </article>
 }
 
@@ -120,7 +209,7 @@ function RunResult({ data, headingRef }) {
     </dl>
     {data.items.length === 0
       ? <Notice>No Suggestions fit these inputs. The run succeeded and was saved; change the inputs to ask again.</Notice>
-      : <ol className="suggestions">{data.items.map((item, index) => <li key={`${index}:${item.item_id}`}><Suggestion item={item} index={index} /></li>)}</ol>}
+      : <ol className="suggestions">{data.items.map((item, index) => <li key={`${index}:${item.item_id}`}><Suggestion item={item} index={index} recommendationId={data.recommendation_id} /></li>)}</ol>}
   </section>
 }
 
@@ -235,7 +324,7 @@ function RecommendationForm({ preferences }) {
       </div>
     </form>
     {working && <Notice>Requesting Recommendations…</Notice>}
-    {run.kind === 'result' && <RunResult data={run.data} headingRef={outcome} />}
+    {run.kind === 'result' && <RunResult key={run.data.recommendation_id} data={run.data} headingRef={outcome} />}
     {run.kind === 'failed' && <RunFailure run={run} current={attempt} retry={retry} headingRef={outcome} />}
   </>
 }

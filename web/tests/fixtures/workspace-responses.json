@@ -5,6 +5,49 @@
       "csrf_token": "fixture-csrf-token"
     }
   },
+  "decision_id_reused": {
+    "status": 409,
+    "body": {
+      "code": "decision_id_reused",
+      "detail": "This decision_id already recorded a different decision; use a new id for a new decision."
+    }
+  },
+  "decision_invalid": {
+    "status": 422,
+    "body": {
+      "code": "invalid_fields",
+      "detail": "qty must not exceed the Suggestion's quantity for that recommendation_id and item_id."
+    }
+  },
+  "decision_not_found": {
+    "status": 404,
+    "body": {
+      "code": "not_found",
+      "detail": "No such Suggestion."
+    }
+  },
+  "decision_rate_limited": {
+    "status": 429,
+    "headers": {
+      "Retry-After": "1"
+    },
+    "body": {
+      "code": "rate_limited",
+      "detail": "Too many attempts. Try again later."
+    }
+  },
+  "decision_recorded": {
+    "status": 200,
+    "body": {
+      "recorded": true
+    }
+  },
+  "decision_replayed": {
+    "status": 200,
+    "body": {
+      "recorded": false
+    }
+  },
   "me": {
     "status": 200,
     "body": {
