@@ -273,3 +273,21 @@ func bytes32(marker byte) []byte {
 	}
 	return b
 }
+
+// FLIP_MARKET_TICK_SECONDS is a test seam: only a positive whole number of
+// seconds replaces the default cadence, and nothing it holds fails startup.
+func TestMarketTickSeam(t *testing.T) {
+	for value, want := range map[string]time.Duration{
+		"":    0,
+		"2":   2 * time.Second,
+		"0":   0,
+		"-5":  0,
+		"1.5": 0,
+		"abc": 0,
+	} {
+		t.Setenv("FLIP_MARKET_TICK_SECONDS", value)
+		if got := marketTickSeam(); got != want {
+			t.Errorf("FLIP_MARKET_TICK_SECONDS=%q = %v, want %v", value, got, want)
+		}
+	}
+}

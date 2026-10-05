@@ -17,7 +17,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -82,124 +81,6 @@ func decodeQuote(t *testing.T, rr *httptest.ResponseRecorder) quoteResponse {
 func quoteNullPlan(q quoteResponse) bool {
 	return q.Buy == nil && q.Sell == nil && q.Qty == nil && q.NetUnit == nil &&
 		q.EProfit == nil && q.Score == nil && q.FullQty == nil
-}
-
-func TestQuoteOnDemandBudgetIsSharedByAccountSessions(t *testing.T) {
-	f := newRecFixture(t)
-	f.tick(t)
-	plugin := issuePluginBearer(t, f.s, f.a, "recommendations:read")
-	const query = "horizon=30&gold=1&slots=1"
-	for i := range quoteLimiterConfig.Burst {
-		item := int64(2000 + i) // distinct, listed nowhere in the snapshot
-		var rr *httptest.ResponseRecorder
-		if i%2 == 0 {
-			rr = getQuote(f.a, item, query)
-		} else {
-			rr = getQuoteAsPlugin(f.s, plugin, item, query)
-		}
-		if rr.Code != http.StatusNotFound {
-			t.Fatalf("on-demand quote %d = %d, want 404: %s", i, rr.Code, rr.Body.String())
-		}
-	}
-	if got := f.market.itemCalls.Load(); got != int64(quoteLimiterConfig.Burst) {
-		t.Fatalf("evaluations = %d, want %d", got, quoteLimiterConfig.Burst)
-	}
-	if rr := getQuote(f.a, 9999, query); rr.Code != http.StatusTooManyRequests || rr.Header().Get("Retry-After") == "" {
-		t.Errorf("exhausted Account = %d, Retry-After %q, want 429 with header", rr.Code, rr.Header().Get("Retry-After"))
-	}
-	if got := f.market.itemCalls.Load(); got != int64(quoteLimiterConfig.Burst) {
-		t.Errorf("limited request evaluated item: calls = %d", got)
-	}
-	if rr := getQuote(f.b, 9999, query); rr.Code != http.StatusNotFound {
-		t.Errorf("other Account = %d, want its own allowance: %s", rr.Code, rr.Body.String())
-	}
-	decodeQuote(t, getQuote(f.a, recFree, query)) // snapshot hit spends no on-demand allowance
-}
-
-type blockedQuoteMarket struct {
-	*recMarket
-	entered chan struct{}
-	release chan struct{}
-}
-
-func (m *blockedQuoteMarket) EvaluateItem(ctx context.Context, _ int64, _ int) (*ItemScore, error) {
-	m.entered <- struct{}{}
-	select {
-	case <-m.release:
-		return nil, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
-func TestQuoteOnDemandConcurrencyIsProcessWideAndContextAware(t *testing.T) {
-	f, other := newRecFixture(t), newRecFixture(t)
-	f.tick(t)
-	other.tick(t)
-	market := &blockedQuoteMarket{recMarket: &recMarket{}, entered: make(chan struct{}, quoteEvaluationConcurrency*2), release: make(chan struct{})}
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(market.release) }) }
-	t.Cleanup(release)
-	f.s.market, other.s.market = market, market
-	first := issuePluginBearer(t, f.s, f.a, "recommendations:read")
-	second := issuePluginBearer(t, other.s, other.b, "recommendations:read")
-	const query = "horizon=30&gold=1&slots=1"
-	var wg sync.WaitGroup
-	results := make(chan *httptest.ResponseRecorder, quoteEvaluationConcurrency*2)
-	for i := range quoteEvaluationConcurrency * 2 {
-		server, token := f.s, first
-		if i%2 == 1 {
-			server, token = other.s, second
-		}
-		wg.Add(1)
-		go func(i int, server *Server, token string) {
-			defer wg.Done()
-			results <- getQuoteAsPlugin(server, token, int64(3000+i), query)
-		}(i, server, token)
-	}
-	for range quoteEvaluationConcurrency {
-		select {
-		case <-market.entered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("concurrent evaluations did not fill the shared cap")
-		}
-	}
-	select {
-	case <-market.entered:
-		t.Error("an additional evaluation entered while the shared cap was full")
-	case <-time.After(100 * time.Millisecond):
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	canceled := make(chan struct{})
-	go func() {
-		req := pluginRequest(http.MethodGet, quotePath(9999, query), nil, first).WithContext(ctx)
-		f.s.SecureHandler().ServeHTTP(httptest.NewRecorder(), req)
-		close(canceled)
-	}()
-	time.Sleep(50 * time.Millisecond)
-	cancel()
-	select {
-	case <-canceled:
-	case <-time.After(5 * time.Second):
-		t.Fatal("canceled quote did not stop waiting for the shared slot")
-	}
-	select {
-	case <-market.entered:
-		t.Error("canceled quote reached the market")
-	default:
-	}
-	release()
-	wg.Wait()
-	close(results)
-	for rr := range results {
-		if rr.Code != http.StatusNotFound {
-			t.Errorf("released quote = %d, want 404: %s", rr.Code, rr.Body.String())
-		}
-	}
-	if got := len(market.entered); got != quoteEvaluationConcurrency {
-		t.Errorf("evaluations admitted after release = %d, want %d", got, quoteEvaluationConcurrency)
-	}
 }
 
 func TestQuoteShapeAndNullSemantics(t *testing.T) {

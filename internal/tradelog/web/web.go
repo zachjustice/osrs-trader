@@ -134,7 +134,12 @@ type Config struct {
 	// published, so that route answers 503. Hooks, when also set, takes
 	// over the scheduler (the loopback adapter's legacy tick).
 	Market Market
-	Logger *log.Logger
+	// MarketInterval is the scheduler's tick cadence, and so the age past
+	// which a Market Snapshot is stale (snapshot.MaxAgeIntervals of it). Zero
+	// selects LiveShortlistIntervalSeconds; only cmd/flip's hermetic e2e seam
+	// (FLIP_MARKET_TICK_SECONDS) sets anything else.
+	MarketInterval time.Duration
+	Logger         *log.Logger
 
 	// Security is the deployment/transport configuration SecureHandler()
 	// enforces: canonical origin, CSRF/cookie keys, trusted proxies (see
@@ -205,6 +210,7 @@ type Server struct {
 	cfg          *config.Config
 	hooks        Hooks
 	market       Market
+	interval     time.Duration
 	logger       *log.Logger
 	taxRules     matching.TaxRules
 
@@ -252,6 +258,10 @@ type Server struct {
 	// tick for every configured tier. POST /api/recommendations and the local
 	// adapter read it through the Store's atomic View.
 	snapshots *snapshot.Store
+	// quoteEvals is GET /api/quote/{item_id}'s bounded, coalescing,
+	// per-generation cache of on-demand Market.EvaluateItem results
+	// (quote_evaluations.go). RunMarketTick rotates it; Close shuts it down.
+	quoteEvals *quoteEvaluations
 	// recommendationKeys serializes POST /api/recommendations requests
 	// sharing one Account's Idempotency-Key (recommendations_api.go).
 	recommendationKeys requestKeyLocks
@@ -297,6 +307,10 @@ func NewServer(cfg Config) *Server {
 	if gitSHA == "" {
 		gitSHA = "(unknown)"
 	}
+	interval := cfg.MarketInterval
+	if interval <= 0 {
+		interval = LiveShortlistIntervalSeconds * time.Second
+	}
 	s := &Server{
 		journalPath: journalPath,
 		webDist:     webDist,
@@ -304,6 +318,7 @@ func NewServer(cfg Config) *Server {
 		cfg:         cfg.Cfg,
 		hooks:       cfg.Hooks,
 		market:      cfg.Market,
+		interval:    interval,
 		logger:      logger,
 		taxRules:    matching.DefaultTaxRules,
 		gitSHA:      gitSHA,
@@ -318,7 +333,10 @@ func NewServer(cfg Config) *Server {
 	if cfg.Cfg != nil {
 		tiers = cfg.Cfg.TradeHorizonMinutes
 	}
-	s.snapshots = snapshot.NewStore(tiers, LiveShortlistIntervalSeconds*time.Second, snapshotClockMs)
+	s.snapshots = snapshot.NewStore(tiers, interval, snapshotClockMs)
+	s.quoteEvals = newQuoteEvaluations(func(ctx context.Context, itemID int64, tier int) (*ItemScore, error) {
+		return s.market.EvaluateItem(ctx, itemID, tier)
+	}, quoteEvaluationConcurrency, quoteCacheMaxEntries)
 	s.sessions = newSessionManager(newSessionStore(s))
 
 	s.mux = http.NewServeMux()
@@ -446,9 +464,12 @@ func openRetryCooldown(failures int) time.Duration {
 	return min(d, 5*time.Minute)
 }
 
-// Close closes the journal connection pool owned by the server. Call it only
-// after the HTTP server and background scheduler have stopped.
+// Close shuts down on-demand Quote evaluation -- canceling every in-flight
+// evaluation and waiting until each has released its waiters -- and closes
+// the journal connection pool owned by the server. Call it only after the
+// HTTP server and background scheduler have stopped.
 func (s *Server) Close() error {
+	s.quoteEvals.close()
 	s.journalMu.Lock()
 	defer s.journalMu.Unlock()
 	if s.journal == nil {

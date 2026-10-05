@@ -219,7 +219,14 @@ request-owned copies (`evaluate.ApplyPersonalProfile`: blacklist, members, the
 fixed `prefilter` gate and the Account's `min_net_margin`, then the
 evaluator's checks with `min_profit` re-run; `rejected` names the first
 failure and a rejected item is still priced). It writes nothing -- no
-Recommendation, Suggestion or Snapshot change. Null plan fields mean no market
+Recommendation, Suggestion or Snapshot change. Issue #162 bounds its on-demand
+path (`quote_evaluations.go`): each such Quote spends the Account's 30/min,
+burst-10 allowance (429 with `Retry-After`), cached or not; results are cached
+per (Snapshot generation, tier, item) -- market facts only, never keyed by
+Account, personalized per request on a copy -- with identical concurrent misses
+coalesced, at most two evaluations running per server, at most 256 retained
+per generation, rotation on every `RunMarketTick`, and `Server.Close`
+canceling in-flight work. Null plan fields mean no market
 proposal; zero `qty`, `e_profit` and `score` beside a `full_qty` mean no
 capacity (`live_capped`). The loopback adapter keeps its own frozen
 `handleLegacyQuote`.

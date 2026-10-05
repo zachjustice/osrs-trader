@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -139,13 +140,14 @@ func runWeb(cmd *cobra.Command) error {
 	}
 
 	srv := tlweb.NewServer(tlweb.Config{
-		GitSHA:      gitSHA(),
-		Security:    secCfg,
-		Mail:        mailService,
-		JournalPath: journal.DefaultJournalPath,
-		Cfg:         cfg,
-		Market:      &marketScorer{cfg: cfg},
-		Semantics:   scoringSemantics,
+		GitSHA:         gitSHA(),
+		Security:       secCfg,
+		Mail:           mailService,
+		JournalPath:    journal.DefaultJournalPath,
+		Cfg:            cfg,
+		Market:         &marketScorer{cfg: cfg},
+		MarketInterval: marketTickSeam(),
+		Semantics:      scoringSemantics,
 	})
 	defer srv.Close()
 
@@ -178,4 +180,18 @@ func runWeb(cmd *cobra.Command) error {
 		return err
 	}
 	return nil
+}
+
+// marketTickSeam reads FLIP_MARKET_TICK_SECONDS, a hermetic e2e seam like
+// FLIP_NOW and FLIP_API_BASE rather than a configuration option: a positive
+// whole number of seconds replaces the production scheduler's tick cadence
+// (and with it the Snapshot freshness limit), so a black-box test can watch
+// a real tick happen. Unset, empty or malformed is zero -- the default
+// cadence -- because a test seam must never be why a production run fails.
+func marketTickSeam() time.Duration {
+	n, err := strconv.Atoi(os.Getenv("FLIP_MARKET_TICK_SECONDS"))
+	if err != nil || n < 1 {
+		return 0
+	}
+	return time.Duration(n) * time.Second
 }

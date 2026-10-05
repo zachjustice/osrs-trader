@@ -244,7 +244,8 @@ func (s *Server) journalScoreRun(u *journal.UserJournal, createdAtMs, scoreAtMs 
 
 // -- background scheduler ---------------------------------------------------
 
-// LiveShortlistIntervalSeconds is the shared Market Snapshot refresh cadence.
+// LiveShortlistIntervalSeconds is the shared Market Snapshot refresh cadence
+// (Config.MarketInterval's default).
 // A local request reads current Portfolio values and allocates on demand.
 const LiveShortlistIntervalSeconds = 300
 
@@ -280,7 +281,7 @@ func (s *Server) StartScheduler(ctx context.Context) (stop func()) {
 }
 
 func (s *Server) schedulerLoop(ctx context.Context, tick func(context.Context) error) {
-	ticker := time.NewTicker(LiveShortlistIntervalSeconds * time.Second)
+	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 	for {
 		if err := tick(ctx); err != nil && ctx.Err() == nil {
