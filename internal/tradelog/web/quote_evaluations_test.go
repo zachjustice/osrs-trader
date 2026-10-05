@@ -441,6 +441,77 @@ func TestQuoteEvaluationsWaiterCancellation(t *testing.T) {
 	}
 }
 
+func TestQuoteEvaluationsAbandonedFlightDoesNotCache(t *testing.T) {
+	const (
+		generation = 1
+		tier       = 30
+		itemID     = 561
+	)
+	key := quoteKey{generation, tier, itemID}
+	entered := make(chan int, 2)
+	releases := [2]chan struct{}{make(chan struct{}), make(chan struct{})}
+	defer func() {
+		for _, release := range releases {
+			select {
+			case <-release:
+			default:
+				close(release)
+			}
+		}
+	}()
+	var calls atomic.Int64
+	q := newQuoteEvaluations(func(ctx context.Context, itemID int64, tier int) (*ItemScore, error) {
+		call := int(calls.Add(1))
+		entered <- call
+		<-releases[call-1] // Deliberately ignores cancellation, as an upstream call may.
+		score := gatedScore(itemID, tier)
+		score.ScoredAtMs = int64(call)
+		return score, nil
+	}, quoteEvaluationConcurrency, quoteCacheMaxEntries)
+	t.Cleanup(q.close)
+
+	only, cancel := context.WithCancel(context.Background())
+	abandoned := getAsync(q, only, generation, tier, itemID)
+	if call := <-entered; call != 1 {
+		t.Fatalf("first evaluation = %d, want 1", call)
+	}
+	q.mu.Lock()
+	firstFlight := q.flights[key]
+	q.mu.Unlock()
+	cancel()
+	if r := receive(t, abandoned); !errors.Is(r.err, context.Canceled) {
+		t.Fatalf("abandoned waiter = %v, want context.Canceled", r.err)
+	}
+
+	replacement := getAsync(q, context.Background(), generation, tier, itemID)
+	if call := <-entered; call != 2 {
+		t.Fatalf("replacement evaluation = %d, want 2", call)
+	}
+	close(releases[0])
+	select {
+	case <-firstFlight.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("abandoned evaluation did not finish")
+	}
+	if got := q.retained(); got != 0 {
+		t.Fatalf("abandoned evaluation cached %d entries while replacement was running", got)
+	}
+	joined := getAsync(q, context.Background(), generation, tier, itemID)
+	awaitWaiters(t, q, key, 2)
+	close(releases[1])
+	for _, result := range []chan quoteResult{replacement, joined} {
+		if r := receive(t, result); r.err != nil || r.score == nil || r.score.ScoredAtMs != 2 {
+			t.Errorf("replacement waiter = %+v, %v, want evaluation 2", r.score, r.err)
+		}
+	}
+	if score, err := q.get(context.Background(), generation, tier, itemID); err != nil || score == nil || score.ScoredAtMs != 2 {
+		t.Errorf("retained evaluation = %+v, %v, want evaluation 2", score, err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Errorf("evaluations = %d, want abandoned and replacement only", got)
+	}
+}
+
 func TestQuoteEvaluationsShutdownWithInFlightCoalescedWork(t *testing.T) {
 	for _, tc := range []struct {
 		name         string

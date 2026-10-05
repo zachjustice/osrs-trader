@@ -176,10 +176,11 @@ func (q *quoteEvaluations) run(ctx context.Context, key quoteKey, f *quoteFlight
 
 	q.mu.Lock()
 	f.score, f.err = score, err
-	if q.flights[key] == f {
+	registered := q.flights[key] == f
+	if registered {
 		delete(q.flights, key)
 	}
-	if err == nil && !q.closed && key.generation == q.generation && len(q.entries) < q.limit {
+	if registered && err == nil && !q.closed && key.generation == q.generation && len(q.entries) < q.limit {
 		q.entries[key] = score.clone()
 	}
 	q.mu.Unlock()
