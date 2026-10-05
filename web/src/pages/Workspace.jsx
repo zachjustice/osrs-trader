@@ -4,6 +4,7 @@ import { api, request, shapes } from '../api.js'
 import Link from '../Link.jsx'
 import { fieldOrder, validate } from '../recommendationRequest.js'
 import Notice from './Notice.jsx'
+import QuoteLookup from './QuoteLookup.jsx'
 
 // Workspace is the verified trading page (issue #185): the operator enters
 // spendable gold, free Slots, optional skip and holding ids and a Horizon,
@@ -24,6 +25,9 @@ import Notice from './Notice.jsx'
 // the controls stay disabled while a Decision is unresolved. A new run
 // replaces the Suggestions and their controls (RunResult is keyed by its
 // Recommendation).
+//
+// The Quote lookup below the form is a separate component with no state in
+// common with the run: a Quote never touches the Suggestions on screen.
 //
 // Times are shown in the browser's local time zone.
 
@@ -350,5 +354,6 @@ export default function Workspace() {
       <button className="text-button" type="button" onClick={() => { setPreferences({ kind: 'loading' }); setLoads(count => count + 1) }}>Try again</button>
     </section>}
     {preferences.kind === 'ready' && <RecommendationForm preferences={preferences.data} />}
+    {preferences.kind === 'ready' && <QuoteLookup preferences={preferences.data} />}
   </>
 }

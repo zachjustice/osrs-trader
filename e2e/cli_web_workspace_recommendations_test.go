@@ -36,6 +36,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -53,6 +54,8 @@ const (
 	workspacePendingEmail = "workspace-pending@example.com"
 	// workspaceMarkupName replaces Earth rune's name in the served mapping.
 	workspaceMarkupName = `Earth <img src=x onerror=alert(185)> rune`
+	// workspaceQuoteQuery is a Quote at the Account's saved default Horizon.
+	workspaceQuoteQuery = "horizon=240&gold=10000000&slots=8"
 )
 
 // workspaceMapping is the fixture mapping with Earth rune renamed to markup.
@@ -164,6 +167,12 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 	if recs, _ := countRecommendationRows(t, w); recs != 0 {
 		t.Fatalf("a 503 saved %d Recommendations", recs)
 	}
+	// A Quote needs the same usable Snapshot (issue #187).
+	status, raw, _ = getQuoteAs(t, browser, proc.BaseURL, recWater, workspaceQuoteQuery)
+	if status != http.StatusServiceUnavailable || !strings.Contains(raw, "not_ready") {
+		t.Fatalf("Quote before the first tick = %d %s, want 503 not_ready", status, raw)
+	}
+	live.record(t, "quote_unavailable", status, raw)
 	close(open)
 	waitForSnapshot(t, stale, proc.BaseURL, `{"gold":0,"slots":0,"horizon_minutes":480}`)
 
@@ -317,6 +326,64 @@ func TestWebWorkspaceRecommendationsServeWhatThePageReliesOn(t *testing.T) {
 		t.Fatalf("pending = %d %s, want 403 email_verification_required", status, raw)
 	}
 	live.record(t, "recommendations_pending", status, raw)
+
+	// -- Quotes (issue #187): transient research on any item ----------------
+	// An admitted item with the Account's own last prices, a rejected item
+	// that is still priced, and zero gold, which leaves the plan with no live
+	// capacity. None of them creates a Recommendation or a Suggestion.
+	recs, suggestions := countRecommendationRows(t, w)
+	record := func(name string, item int64, query string) e2eQuote {
+		status, raw, _ := getQuoteAs(t, browser, proc.BaseURL, item, query)
+		q := decodeQuote(t, status, raw, http.Header{"Cache-Control": {"no-store"}, "Content-Type": {"application/json"}})
+		live.record(t, name, status, raw)
+		return q
+	}
+	admitted := record("quote_admitted", recWater, workspaceQuoteQuery)
+	if admitted.Rejected != nil || admitted.LiveCapped || admitted.LastBuyPrice == nil || *admitted.LastBuyPrice != 4 || admitted.Qty == nil || *admitted.Qty == 0 {
+		t.Fatalf("admitted Quote = %+v, want a full plan, no rejection and Water's last prices", admitted)
+	}
+	rejected := record("quote_rejected", quoteFeather, workspaceQuoteQuery)
+	if rejected.rejection() != "mean_reversion" || rejected.Buy == nil || rejected.LastBuyPrice != nil {
+		t.Fatalf("rejected Quote = %+v, want mean_reversion, still priced", rejected)
+	}
+	capped := record("quote_live_capped", recWater, "horizon=240&gold=0&slots=8")
+	if !capped.LiveCapped || capped.Qty == nil || *capped.Qty != 0 || capped.FullQty == nil || *capped.FullQty == 0 {
+		t.Fatalf("zero-gold Quote = %+v, want zero qty beside a full_qty, live_capped", capped)
+	}
+	// An on-demand item has no plan fields at all when the market proposes none.
+	none := record("quote_no_plan", quoteDragonArrow, workspaceQuoteQuery)
+	if !none.planIsNull() {
+		t.Fatalf("no-plan Quote = %+v, want every plan field null", none)
+	}
+	for name, c := range map[string]struct {
+		path string
+		want int
+	}{
+		"quote_not_found": {"/api/quote/999999?" + workspaceQuoteQuery, http.StatusNotFound},
+		"quote_invalid":   {"/api/quote/" + fmt.Sprint(recWater) + "?horizon=60&gold=10000000&slots=8", http.StatusUnprocessableEntity},
+	} {
+		status, raw, _ := getQuotePath(t, browser, proc.BaseURL, c.path, "")
+		if status != c.want {
+			t.Fatalf("%s = %d %s, want %d", name, status, raw, c.want)
+		}
+		live.record(t, name, status, raw)
+	}
+	if after, afterSuggestions := countRecommendationRows(t, w); after != recs || afterSuggestions != suggestions {
+		t.Errorf("Quotes saved %d Recommendations and %d Suggestions", after-recs, afterSuggestions-suggestions)
+	}
+	// An on-demand evaluation (Nature rune is outside the Snapshot) spends the
+	// Account's allowance, 30 a minute with a burst of 10: spend the stale
+	// Account's.
+	for attempt := 0; ; attempt++ {
+		status, raw, header := getQuoteAs(t, stale, proc.BaseURL, quoteNature, workspaceQuoteQuery)
+		if status == http.StatusTooManyRequests {
+			live.recordHeaders(t, "quote_rate_limited", status, map[string]string{"Retry-After": header.Get("Retry-After")}, raw)
+			break
+		}
+		if status != http.StatusOK || attempt > 40 {
+			t.Fatalf("spending the Quote allowance: attempt %d = %d %s", attempt, status, raw)
+		}
+	}
 
 	live.require(t)
 }
