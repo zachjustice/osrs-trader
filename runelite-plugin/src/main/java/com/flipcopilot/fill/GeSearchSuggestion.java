@@ -6,6 +6,7 @@ import javax.inject.Inject;
 import javax.inject.Singleton;
 import net.runelite.api.Client;
 import net.runelite.api.MenuAction;
+import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.widgets.JavaScriptCallback;
 import net.runelite.api.widgets.Widget;
 import net.runelite.api.widgets.WidgetType;
@@ -41,6 +42,17 @@ import net.runelite.client.callback.ClientThread;
  * Plugin-created widgets have private names, so repeated calls while the
  * search screen stays open (e.g. one per Skip) update the same row instead
  * of stacking duplicates.
+ *
+ * Our row lives in the results widget's layer parent, which the client draws
+ * above the results widget's own children -- so once the player types, the
+ * client fills the results widget with real search results and our row would
+ * sit on top of the first of them and take its clicks. The native row has no
+ * such problem (the client rebuilds the results over it). The row is therefore
+ * only visible while the search box is empty: the typed text is the string
+ * varc {@link VarClientID#MESLAYERINPUT}, and while it is non-empty every
+ * widget of ours is hidden and the native children are left alone, since they
+ * are real results. Clearing the box shows the same hidden widgets again
+ * (found by name, never recreated).
  */
 @Singleton
 public class GeSearchSuggestion
@@ -106,6 +118,11 @@ public class GeSearchSuggestion
 				return;
 			}
 			Widget layer = suggestionLayer(searchResults);
+			if (isSearching())
+			{
+				hideOwnWidgets(layer);
+				return;
+			}
 			boolean nativeRowExpected = client.getVarpValue(VARP_LAST_SEARCH_ITEM) != -1
 				&& client.getVarbitValue(VARBIT_SHOW_LAST_SEARCH) == 0;
 			if (nativeRowExpected)
@@ -138,6 +155,13 @@ public class GeSearchSuggestion
 			}
 			createRow(layer, searchResults, itemId, name);
 		});
+	}
+
+	/** True once the player has typed a query, i.e. the results widget holds real search results. */
+	private boolean isSearching()
+	{
+		String query = client.getVarcStrValue(VarClientID.MESLAYERINPUT);
+		return query != null && !query.isEmpty();
 	}
 
 	private static void hideOwnWidgets(@Nullable Widget layer)
@@ -181,11 +205,13 @@ public class GeSearchSuggestion
 				Widget layer = suggestionLayer(searchResults);
 				row = layer != null ? findOwnWidget(layer, OWN_ROW_NAME) : null;
 			}
-			if (row == null)
+			// A hidden row is not on screen (the player is searching), so the
+			// hotkey must not select a suggestion they cannot see.
+			if (row == null || row.isHidden())
 			{
 				return;
 			}
-			int id = WidgetSearch.indexOf(row.getActions(), SELECT_OPTION) + 1;
+			int id =WidgetSearch.indexOf(row.getActions(), SELECT_OPTION) + 1;
 			if (id <= 0)
 			{
 				return;

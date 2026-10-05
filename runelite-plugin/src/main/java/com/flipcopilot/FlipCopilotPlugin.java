@@ -51,6 +51,8 @@ import net.runelite.api.events.GameTick;
 import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.api.events.ItemContainerChanged;
 import net.runelite.api.events.VarClientIntChanged;
+import net.runelite.api.events.VarClientStrChanged;
+import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.widgets.Widget;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.config.Keybind;
@@ -258,6 +260,9 @@ public class FlipCopilotPlugin extends Plugin
 	// never touch the widget itself (an AssertionError there escapes
 	// KeyManager and silences every later key listener, other plugins' too).
 	private volatile boolean typingInChat;
+	// Set when the Item Search box is cleared; the next game tick repaints the
+	// search-suggestion row once more. See onVarClientStrChanged.
+	private boolean repaintSearchSuggestionNextTick;
 	private volatile StatsLedger statsLedger = StatsLedger.empty();
 	private volatile StatsWindow statsWindow = StatsWindow.SESSION;
 
@@ -1010,6 +1015,31 @@ public class FlipCopilotPlugin extends Plugin
 	}
 
 	/**
+	 * Keeps the search-suggestion row in step with the Item Search box:
+	 * GeSearchSuggestion hides its row once the player has typed (so it never
+	 * covers a result) and brings it back when the box is cleared. Fires on
+	 * the client thread.
+	 *
+	 * On a clear the client also rebuilds its own native row, and whether that
+	 * lands before or after this event is not something we control, so the
+	 * repaint is repeated once on the next game tick (onGameTick) -- a rebuild
+	 * after our repaint would otherwise leave the player's last real search
+	 * showing instead of the candidate.
+	 */
+	@Subscribe
+	public void onVarClientStrChanged(VarClientStrChanged event)
+	{
+		if (event.getIndex() != VarClientID.MESLAYERINPUT
+			|| client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX) != VARC_CHATBOX_STATE_ITEM_SEARCH_PROMPT)
+		{
+			return;
+		}
+		String query = client.getVarcStrValue(VarClientID.MESLAYERINPUT);
+		repaintSearchSuggestionNextTick = query == null || query.isEmpty();
+		showSuggestedSearchItem();
+	}
+
+	/**
 	 * Tracks the GE "Set up offer" screen and the GE "Offer status" screen
 	 * (an already-placed offer, opened by clicking an active GE slot) so the
 	 * sidebar can show whichever item is actually open instead of the
@@ -1047,6 +1077,15 @@ public class FlipCopilotPlugin extends Plugin
 		// re-render or a re-query on its own: onGrandExchangeOfferChanged
 		// already re-queries for every state transition that can change it.
 		refreshClientGeState();
+
+		if (repaintSearchSuggestionNextTick)
+		{
+			repaintSearchSuggestionNextTick = false;
+			if (client.getVarcIntValue(VARC_CHATBOX_STATE_INDEX) == VARC_CHATBOX_STATE_ITEM_SEARCH_PROMPT)
+			{
+				showSuggestedSearchItem();
+			}
+		}
 
 		// Unconditional, not gated on either screen-open check below:
 		// guarantees a stale suggestion from a previous prompt/candidate
