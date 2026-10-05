@@ -409,3 +409,42 @@ test('Settings is reachable from the account navigation', async ({ page }) => {
   await expect(page).toHaveURL(/\/settings$/)
   await expect(form(page)).toBeVisible()
 })
+
+async function expectLocked(page, locked) {
+  for (const name of Object.keys(field)) {
+    if (locked) await expect(field[name](page)).toBeDisabled()
+    else await expect(field[name](page)).toBeEnabled()
+  }
+}
+
+test('every control is disabled while a save is pending, so the response cannot discard later edits', async ({ page }) => {
+  const pending = held(fixtures.preferences_saved)
+  await api(page, { 'PUT /api/preferences': pending.handle })
+  await open(page)
+  await edit(page, valuesOf(saved))
+  await save(page).click()
+  await pending.reached
+  await expectLocked(page, true)
+  await expect(form(page).getByRole('button', { name: 'Saving…' })).toBeDisabled()
+  pending.release()
+  await expect(page.getByRole('status').filter({ hasText: `Saved. Your preferences are now version ${saved.version}.` })).toBeVisible()
+  await expectLocked(page, false)
+  await expectFields(page, saved)
+})
+
+test('every control stays disabled through a conflict refetch, so the form matches the attempt shown', async ({ page }) => {
+  const refetch = held(fixtures.preferences_current)
+  const { answers } = await api(page, { 'PUT /api/preferences': fixtures.preferences_conflict })
+  await open(page)
+  answers['/api/preferences'] = refetch.handle
+  await edit(page, valuesOf(resaved))
+  await save(page).click()
+  await refetch.reached
+  await expectLocked(page, true)
+  await expect(page.getByRole('button', { name: 'Use the saved values instead' })).toHaveCount(0)
+  refetch.release()
+  await expect(page.getByRole('columnheader', { name: `Saved now (version ${current.version})` })).toBeVisible()
+  await expectLocked(page, false)
+  await expect(field.timezone(page)).toHaveValue(resaved.display.timezone)
+  await expect(field.minProfit(page)).toHaveValue(String(resaved.min_profit_per_slot))
+})

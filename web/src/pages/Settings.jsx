@@ -62,7 +62,7 @@ function saveFailure(error) {
   }
 }
 
-function Reconciliation({ conflict, base, onRetry, onUseSaved, headingRef }) {
+function Reconciliation({ conflict, base, onRetry, onUseSaved, locked, headingRef }) {
   return <section className="reconcile" role="alert" aria-labelledby="reconcile-title">
     <h2 id="reconcile-title" ref={headingRef} tabIndex={-1}>Your settings changed elsewhere</h2>
     <p>Another browser or tab saved your preferences after this page loaded them, so your changes were not saved and nothing was overwritten. Your values are still in the form below. Review them against what is saved now, then save again or use the saved values.</p>
@@ -84,7 +84,7 @@ function Reconciliation({ conflict, base, onRetry, onUseSaved, headingRef }) {
         })}</tbody>
       </table>
       <p>Saving now replaces version {base.version} with the values in the form.</p>
-      <button className="text-button" type="button" onClick={onUseSaved}>Use the saved values instead</button>
+      <button className="text-button" type="button" onClick={onUseSaved} disabled={locked}>Use the saved values instead</button>
     </>}
   </section>
 }
@@ -175,9 +175,14 @@ function PreferencesForm({ initial, generation }) {
     setConflict(null)
   }
 
+  // Controls stay disabled from submit until the PUT and any conflict refetch
+  // settle, so no edit made after submission is replaced by the response or
+  // drifts from the attempt the reconciliation view shows.
+  const locked = save.kind === 'saving' || (conflict !== null && conflict.current === null && !conflict.error)
+
   function control(name) {
     const described = [`settings-${name}-hint`, errors[name] && `settings-${name}-error`].filter(Boolean).join(' ')
-    return { id: `settings-${name}`, name, onChange: change(name), ref: element => { inputs.current[name] = element }, 'aria-invalid': errors[name] ? true : undefined, 'aria-describedby': described }
+    return { id: `settings-${name}`, name, disabled: locked, onChange: change(name), ref: element => { inputs.current[name] = element }, 'aria-invalid': errors[name] ? true : undefined, 'aria-describedby': described }
   }
 
   function field(name, input, hint = labels[name][1], wide = false) {
@@ -195,7 +200,7 @@ function PreferencesForm({ initial, generation }) {
   const waiting = conflict !== null && conflict.current === null
   const failure = save.kind === 'failed' ? saveFailure(save.error) : null
   return <>
-    {conflict && <Reconciliation conflict={conflict} base={base} onRetry={() => fetchCurrent(conflict.attempt)} onUseSaved={takeSaved} headingRef={reconcile} />}
+    {conflict && <Reconciliation conflict={conflict} base={base} onRetry={() => fetchCurrent(conflict.attempt)} onUseSaved={takeSaved} locked={locked} headingRef={reconcile} />}
     <form className="workspace-form settings-form" noValidate onSubmit={submit} aria-label="Personal preferences">
       <h2 className="settings-group">Trading</h2>
       {field('horizon', <select {...control('horizon')} value={fields.horizon}>
