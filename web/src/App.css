@@ -248,3 +248,17 @@ button:focus-visible { outline: 2px solid var(--gold-bright); outline-offset: 3p
 .decision-failed { padding: 10px 14px; border-left: 2px solid #cb7963; background: #291d1a; color: var(--ink); }
 .decision-failed .text-button { margin-top: 10px; }
 @media (max-width: 560px) { .decision-actions button { flex: 1 1 100%; } }
+
+.quote-lookup { margin-top: 56px; padding-top: 34px; border-top: 1px solid var(--line); }
+.quote-lookup h2 { margin: 0; color: var(--ink); font: 500 clamp(24px, 3.4vw, 32px)/1.1 Georgia, serif; }
+.quote-outcome { margin-top: 28px; }
+.quote-outcome h3 { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; color: var(--ink); font: 500 24px/1.2 Georgia, serif; overflow-wrap: anywhere; }
+.quote-outcome h3:focus { outline: none; }
+.quote-note { margin: 10px 0 0; color: var(--muted); font: 13px/1.5 Georgia, serif; }
+.quote-rejected, .quote-capped { margin-top: 14px; padding: 12px 14px; border-left: 2px solid #cb7963; background: #291d1a; color: var(--ink); font: 15px/1.5 Georgia, serif; }
+.quote-capped { border-left-color: var(--gold); background: #22201a; }
+.quote-result .suggestion-groups { margin-top: 18px; }
+.quote-failure { padding: 20px 22px; border-left: 2px solid #cb7963; background: #291d1a; }
+.quote-failure p { margin: 12px 0 0; color: var(--ink); font: 16px/1.6 Georgia, serif; }
+.quote-failure .server-detail { color: var(--body); font: 13px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
+.quote-lookup .workspace-form { margin-top: 22px; }

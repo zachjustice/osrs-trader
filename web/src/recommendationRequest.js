@@ -9,13 +9,13 @@ export const fieldOrder = ['gold', 'slots', 'skip', 'holding', 'horizon']
 const maxIds = 1000
 const digits = /^\d+$/
 
-function integer(text) {
+export function integer(text) {
   if (!digits.test(text)) return null
   const value = Number(text)
   return Number.isSafeInteger(value) ? value : null
 }
 
-function goldError(text) {
+export function goldError(text) {
   const normalized = text.trim()
   if (normalized === '') return [null, 'Enter your spendable gold.']
   if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(normalized)) return [null, 'Gold must be a whole number of coins, 0 or more.']
@@ -24,7 +24,7 @@ function goldError(text) {
   return [value, null]
 }
 
-function slotsError(text) {
+export function slotsError(text) {
   const value = integer(text.trim())
   if (text.trim() === '') return [null, 'Enter how many Grand Exchange Slots are free.']
   if (value === null || value > 8) return [null, 'Free Slots must be a whole number from 0 to 8.']
@@ -44,7 +44,7 @@ function idsError(text) {
   return [ids, null]
 }
 
-function horizonError(text, available) {
+export function horizonError(text, available) {
   const value = integer(text)
   if (value === null || !available.includes(value)) return [null, 'Choose one of the Horizons Flip offers.']
   return [value, null]

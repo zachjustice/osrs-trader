@@ -101,6 +101,11 @@ export const shapes = {
     Number.isSafeInteger(value.version) && Array.isArray(value.available_horizons) &&
     value.available_horizons.every(isPositiveInteger),
   decision: value => isObject(value) && typeof value.recorded === 'boolean',
+  quote: value => isObject(value) && isString(value.name) && isPositiveInteger(value.item_id) &&
+    ['score_generated_at_ms', 'remaining_gold', 'remaining_slots', 'open_offers', 'remaining_buy_limit'].every(key => Number.isSafeInteger(value[key])) &&
+    ['buy', 'sell', 'qty', 'full_qty', 'insta_buy', 'insta_sell', 'last_buy_price', 'last_sell_price'].every(key => isNullableInteger(value[key])) &&
+    ['net_unit', 'e_profit', 'score'].every(key => value[key] === null || isNumber(value[key])) &&
+    typeof value.live_capped === 'boolean' && (value.rejected === null || isString(value.rejected)),
   recommendation: value => isObject(value) && isString(value.user_id) &&
     ['recommendation_id', 'score_generated_at_ms', 'requested_at_ms', 'horizon_minutes', 'preferences_version',
       'remaining_gold', 'remaining_slots', 'open_offers'].every(key => Number.isSafeInteger(value[key])) &&

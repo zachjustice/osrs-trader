@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -34,6 +35,29 @@ func TestWorkspaceRecommendationFixtureComparison(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := workspaceRecommendationResponseMatches(fixtureResponse(t, tt.live), want); got != tt.match {
+				t.Errorf("match = %t, want %t", got, tt.match)
+			}
+		})
+	}
+}
+
+func TestWorkspaceQuoteFixtureComparison(t *testing.T) {
+	// Quote derives the same market floats as a Recommendation. Only its
+	// e_profit and score may differ within four ULPs across architectures.
+	want := fixtureResponse(t, `{"status":200,"body":{"item_id":555,"qty":20,"e_profit":16.51335552916484,"score":34811.41334386745}}`)
+	tests := []struct {
+		name  string
+		live  string
+		match bool
+	}{
+		{"amd64 rounding", `{"status":200,"body":{"item_id":555,"qty":20,"e_profit":16.513355529164838,"score":34811.41334386744}}`, true},
+		{"material profit change", `{"status":200,"body":{"item_id":555,"qty":20,"e_profit":16.513355529164,"score":34811.41334386745}}`, false},
+		{"quantity change", `{"status":200,"body":{"item_id":555,"qty":21,"e_profit":16.51335552916484,"score":34811.41334386745}}`, false},
+		{"extra field", `{"status":200,"body":{"item_id":555,"qty":20,"e_profit":16.51335552916484,"score":34811.41334386745,"unexpected":true}}`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := workspaceFixtureResponseMatches(filepath.Join(webFixtureDir, "workspace-responses.json"), "quote_partially_capped", fixtureResponse(t, tt.live), want); got != tt.match {
 				t.Errorf("match = %t, want %t", got, tt.match)
 			}
 		})

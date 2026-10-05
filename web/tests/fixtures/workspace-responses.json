@@ -118,6 +118,167 @@
       "version": 2
     }
   },
+  "quote_admitted": {
+    "status": 200,
+    "body": {
+      "buy": 5,
+      "e_profit": 40938.515552916484,
+      "full_qty": 49355,
+      "insta_buy": 6,
+      "insta_sell": 6,
+      "item_id": 555,
+      "last_buy_price": 4,
+      "last_sell_price": 6,
+      "live_capped": false,
+      "name": "Water rune",
+      "net_unit": 1,
+      "open_offers": 0,
+      "qty": 49355,
+      "rejected": null,
+      "remaining_buy_limit": 50000,
+      "remaining_gold": 10000000,
+      "remaining_slots": 8,
+      "score": 34811.41334386745,
+      "score_generated_at_ms": 1787273002000,
+      "sell": 6,
+      "user_id": "18518518-5185-4185-8185-000000000185"
+    }
+  },
+  "quote_invalid": {
+    "status": 422,
+    "body": {
+      "code": "invalid_fields",
+      "detail": "horizon is required and must be one of 240, 480 (minutes)."
+    }
+  },
+  "quote_live_capped": {
+    "status": 200,
+    "body": {
+      "buy": 5,
+      "e_profit": 0,
+      "full_qty": 49355,
+      "insta_buy": 6,
+      "insta_sell": 6,
+      "item_id": 555,
+      "last_buy_price": 4,
+      "last_sell_price": 6,
+      "live_capped": true,
+      "name": "Water rune",
+      "net_unit": 1,
+      "open_offers": 0,
+      "qty": 0,
+      "rejected": null,
+      "remaining_buy_limit": 50000,
+      "remaining_gold": 0,
+      "remaining_slots": 8,
+      "score": 0,
+      "score_generated_at_ms": 1787273002000,
+      "sell": 6,
+      "user_id": "18518518-5185-4185-8185-000000000185"
+    }
+  },
+  "quote_no_plan": {
+    "status": 200,
+    "body": {
+      "buy": null,
+      "e_profit": null,
+      "full_qty": null,
+      "insta_buy": 1888,
+      "insta_sell": 1856,
+      "item_id": 11212,
+      "last_buy_price": null,
+      "last_sell_price": null,
+      "live_capped": false,
+      "name": "Dragon arrow",
+      "net_unit": null,
+      "open_offers": 0,
+      "qty": null,
+      "rejected": "prefilter",
+      "remaining_buy_limit": 11000,
+      "remaining_gold": 10000000,
+      "remaining_slots": 8,
+      "score": null,
+      "score_generated_at_ms": 1787273002000,
+      "sell": null,
+      "user_id": "18518518-5185-4185-8185-000000000185"
+    }
+  },
+  "quote_not_found": {
+    "status": 404,
+    "body": {
+      "code": "not_found",
+      "detail": "Unknown item id: 999999"
+    }
+  },
+  "quote_partially_capped": {
+    "status": 200,
+    "body": {
+      "buy": 5,
+      "e_profit": 16.589409605072024,
+      "full_qty": 49355,
+      "insta_buy": 6,
+      "insta_sell": 6,
+      "item_id": 555,
+      "last_buy_price": 4,
+      "last_sell_price": 6,
+      "live_capped": true,
+      "name": "Water rune",
+      "net_unit": 1,
+      "open_offers": 0,
+      "qty": 20,
+      "rejected": null,
+      "remaining_buy_limit": 50000,
+      "remaining_gold": 100,
+      "remaining_slots": 8,
+      "score": 14.106539699672759,
+      "score_generated_at_ms": 1787273002000,
+      "sell": 6,
+      "user_id": "18518518-5185-4185-8185-000000000185"
+    }
+  },
+  "quote_rate_limited": {
+    "status": 429,
+    "headers": {
+      "Retry-After": "2"
+    },
+    "body": {
+      "code": "rate_limited",
+      "detail": "Too many attempts. Try again later."
+    }
+  },
+  "quote_rejected": {
+    "status": 200,
+    "body": {
+      "buy": 2,
+      "e_profit": 16523.179653901363,
+      "full_qty": 20215,
+      "insta_buy": 3,
+      "insta_sell": 2,
+      "item_id": 314,
+      "last_buy_price": null,
+      "last_sell_price": null,
+      "live_capped": false,
+      "name": "Feather",
+      "net_unit": 1,
+      "open_offers": 0,
+      "qty": 20215,
+      "rejected": "mean_reversion",
+      "remaining_buy_limit": 30000,
+      "remaining_gold": 10000000,
+      "remaining_slots": 8,
+      "score": 11760.516172318123,
+      "score_generated_at_ms": 1787273002000,
+      "sell": 3,
+      "user_id": "18518518-5185-4185-8185-000000000185"
+    }
+  },
+  "quote_unavailable": {
+    "status": 503,
+    "body": {
+      "code": "unavailable",
+      "detail": "No usable market snapshot for the 240-minute horizon (not_ready); retry after the next scheduler tick."
+    }
+  },
   "recommendations": {
     "status": 200,
     "body": {

@@ -63,14 +63,14 @@ test('loading, reloading and navigating to the workspace never requests a run', 
   await page.goForward()
   await expect(form(page)).toBeVisible()
   await page.getByLabel('Spendable gold').focus()
-  await page.getByLabel('Horizon').focus()
+  await page.getByLabel('Horizon', { exact: true }).focus()
   expect(paths(apiRequests)).not.toContain('/api/recommendations')
 })
 
 test('the saved default Horizon is preselected and only advertised Horizons are offered', async ({ page }) => {
   api(page)
   await open(page)
-  const horizon = page.getByLabel('Horizon')
+  const horizon = page.getByLabel('Horizon', { exact: true })
   await expect(horizon).toHaveValue(String(preferences.default_horizon_minutes))
   const offered = await horizon.locator('option').evaluateAll(options => options.map(option => option.value))
   expect(offered).toEqual(preferences.available_horizons.map(String))
@@ -81,7 +81,7 @@ test('a saved default the server no longer advertises is not selectable and must
   const stale = fixtures.preferences_unadvertised_default.body
   api(page, { '/api/preferences': fixtures.preferences_unadvertised_default })
   await open(page)
-  const horizon = page.getByLabel('Horizon')
+  const horizon = page.getByLabel('Horizon', { exact: true })
   await expect(horizon).toHaveValue('')
   const enabled = await horizon.locator('option:not([disabled])').evaluateAll(options => options.map(option => option.value))
   expect(enabled).toEqual(stale.available_horizons.map(String))
@@ -214,8 +214,8 @@ test('any input change starts a new logical request with a new key', async ({ pa
   answers['/api/recommendations'] = route => route.abort('internetdisconnected')
   await submit(page).click()
   await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible()
-  await page.getByLabel('Horizon').selectOption(String(preferences.available_horizons[1]))
-  await page.getByLabel('Horizon').selectOption(String(preferences.default_horizon_minutes))
+  await page.getByLabel('Horizon', { exact: true }).selectOption(String(preferences.available_horizons[1]))
+  await page.getByLabel('Horizon', { exact: true }).selectOption(String(preferences.default_horizon_minutes))
   await expect(page.getByRole('button', { name: 'Retry' })).toHaveCount(0)
 })
 
