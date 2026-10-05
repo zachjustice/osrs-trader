@@ -251,8 +251,8 @@ func TestSessionDeleteEnforcesCSRFStateAndSameOrigin(t *testing.T) {
 			t.Errorf("%s = %d, want 403", name, rr.Code)
 			continue
 		}
-		if body := decode[errorBody](t, rr.Body.Bytes()); body.Code != "forbidden" {
-			t.Errorf("%s code = %q, want forbidden", name, body.Code)
+		if body := decode[errorBody](t, rr.Body.Bytes()); body.Code != "csrf_invalid" {
+			t.Errorf("%s code = %q, want csrf_invalid", name, body.Code)
 		}
 	}
 

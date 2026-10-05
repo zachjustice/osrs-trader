@@ -100,6 +100,66 @@ func TestPagePoliciesServeOnlyApprovedPublicShellsAndRedirectProtectedNavigation
 	}
 }
 
+// TestUnknownPageNavigationGetsTheNotFoundShell pins issue #184's not-found
+// boundary: a browser navigating to a page path no route registers is served
+// the same data-free shell every public page uses, as a 404, so the client
+// router renders its not-found view. It is not a catch-all: an API path, a
+// non-navigation request, and an unsafe method keep the JSON denial, and a
+// registered page keeps its own policy.
+func TestUnknownPageNavigationGetsTheNotFoundShell(t *testing.T) {
+	s := securePageTestServer(t)
+	h := s.SecureHandler()
+	navigate := func(method, target, accept string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := secureRequest(method, target)
+		if accept != "" {
+			r.Header.Set("Accept", accept)
+		}
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, r)
+		return rr
+	}
+	const browserAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+
+	for _, target := range []string{"/totally-unknown", "/account/unknown?tab=1", "/src/main.jsx", "/apiary"} {
+		rr := navigate(http.MethodGet, target, browserAccept)
+		if rr.Code != http.StatusNotFound || !strings.Contains(rr.Body.String(), `<div id="root">`) {
+			t.Errorf("navigate %s = %d %q, want the 404 page shell", target, rr.Code, rr.Body.String())
+		}
+		if got := rr.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
+			t.Errorf("navigate %s Content-Type = %q, want HTML", target, got)
+		}
+		if got := rr.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("navigate %s Cache-Control = %q, want no-store", target, got)
+		}
+	}
+	if rr := navigate(http.MethodHead, "/totally-unknown", browserAccept); rr.Code != http.StatusNotFound {
+		t.Errorf("HEAD unknown page = %d, want 404", rr.Code)
+	}
+
+	for _, tc := range []struct{ method, target, accept string }{
+		{http.MethodGet, "/api/totally-unknown", browserAccept},
+		{http.MethodGet, "/api", browserAccept},
+		{http.MethodGet, "/totally-unknown", ""},
+		{http.MethodGet, "/totally-unknown", "application/json"},
+		{http.MethodPost, "/totally-unknown", browserAccept},
+		{http.MethodPost, "/login", browserAccept},
+	} {
+		rr := navigate(tc.method, tc.target, tc.accept)
+		if rr.Code != http.StatusUnauthorized || strings.Contains(rr.Body.String(), "root") {
+			t.Errorf("%s %s (Accept %q) = %d %q, want the JSON 401 denial", tc.method, tc.target, tc.accept, rr.Code, rr.Body.String())
+			continue
+		}
+		if body := decode[errorBody](t, rr.Body.Bytes()); body.Code != "authentication_required" {
+			t.Errorf("%s %s code = %q, want authentication_required", tc.method, tc.target, body.Code)
+		}
+	}
+
+	if rr := navigate(http.MethodGet, "/account", browserAccept); rr.Code != http.StatusSeeOther {
+		t.Errorf("anonymous navigate /account = %d, want its own policy's 303", rr.Code)
+	}
+}
+
 func TestSafeReturnDestinationRejectsAmbiguousOrCrossOriginTargets(t *testing.T) {
 	for _, target := range []string{"/", "/swagger/", "/account", "/account/sessions?tab=current", "/account?note=two%20words", "/account?next=%2Foffers"} {
 		if !safeReturnDestination(target) {

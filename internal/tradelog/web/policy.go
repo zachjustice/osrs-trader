@@ -408,6 +408,13 @@ func (s *Server) policyMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), principal)))
 		default:
 			// policyUnset: no registered route matched this request at all.
+			// A browser navigating to an unknown page gets the data-free
+			// shell as a 404 so the client router can say so (issue #184);
+			// it reaches no handler, so nothing is reopened.
+			if isUnknownPageNavigation(r) {
+				s.serveNotFoundShell(w, r)
+				return
+			}
 			writeErrorCode(w, http.StatusUnauthorized, "authentication_required",
 				"Authentication is not available in this build.")
 		}
@@ -593,6 +600,21 @@ func safeReturnDestination(raw string) bool {
 	}
 	clean := path.Clean(rawPath)
 	return clean == rawPath || (rawPath != "/" && clean+"/" == rawPath)
+}
+
+// isUnknownPageNavigation reports whether a request that matched no
+// registered route is a browser's top-level page navigation: a safe method,
+// an Accept header that asks for HTML, and a path outside /api. Every API
+// path keeps the JSON denial whatever it accepts, so a data client can never
+// be answered with the app shell.
+func isUnknownPageNavigation(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+		return false
+	}
+	return strings.Contains(r.Header.Get("Accept"), "text/html")
 }
 
 // isVerifiedActive is api.md step 03's "verified active Account" gate: an

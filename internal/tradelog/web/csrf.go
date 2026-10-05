@@ -41,8 +41,11 @@ func newCSRFMiddleware(key []byte) func(http.Handler) http.Handler {
 		csrf.Secure(true),
 		csrf.HttpOnly(true),
 		csrf.SameSite(csrf.SameSiteLaxMode),
+		// csrf_invalid is its own 403 code (issue #184) so a client can tell a
+		// rejected token -- worth one retry with a fresh one -- from a request
+		// that is forbidden outright.
 		csrf.ErrorHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			writeErrorCode(w, http.StatusForbidden, "forbidden", "A valid CSRF token is required.")
+			writeErrorCode(w, http.StatusForbidden, "csrf_invalid", "A valid CSRF token is required.")
 		})),
 	)
 }

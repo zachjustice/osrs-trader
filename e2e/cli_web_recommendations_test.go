@@ -501,9 +501,9 @@ func TestWebRecommendationsContract(t *testing.T) {
 	status, raw := postRecommendationsAs(t, independentWebClient(t), proc.BaseURL, "/api/recommendations", body, "-")
 	refused("anonymous", status, raw, http.StatusUnauthorized, "authentication_required")
 	status, raw = postRecommendationsAs(t, a, proc.BaseURL, "/api/recommendations", body, "-")
-	refused("Browser without CSRF", status, raw, http.StatusForbidden, "forbidden")
+	refused("Browser without CSRF", status, raw, http.StatusForbidden, "csrf_invalid")
 	status, raw = postRecommendationsAs(t, a, proc.BaseURL, "/api/recommendations", body, "not-a-token")
-	refused("Browser with a forged CSRF token", status, raw, http.StatusForbidden, "forbidden")
+	refused("Browser with a forged CSRF token", status, raw, http.StatusForbidden, "csrf_invalid")
 
 	pending := loggedInClient(t, proc, recEmailP)
 	status, raw = postRecommendations(t, pending, proc.BaseURL, body)

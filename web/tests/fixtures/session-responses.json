@@ -1,0 +1,104 @@
+{
+  "csrf": {
+    "status": 200,
+    "body": {
+      "csrf_token": "fixture-csrf-token"
+    }
+  },
+  "csrf_rejected": {
+    "status": 403,
+    "body": {
+      "code": "csrf_invalid",
+      "detail": "A valid CSRF token is required."
+    }
+  },
+  "login": {
+    "status": 200,
+    "body": {
+      "user": {
+        "display_name": "Ledger <b onmouseover=alert(1)>Operator</b>",
+        "email": "ledger@example.com",
+        "email_verified": true,
+        "role": "user",
+        "status": "active",
+        "user_id": "18418418-4184-4184-8184-184184184184"
+      }
+    }
+  },
+  "login_invalid": {
+    "status": 401,
+    "body": {
+      "code": "invalid_credentials",
+      "detail": "Incorrect email or password."
+    }
+  },
+  "login_pending": {
+    "status": 200,
+    "body": {
+      "user": {
+        "display_name": "Pending Operator",
+        "email": "pending-shell@example.com",
+        "email_verified": false,
+        "role": "user",
+        "status": "pending",
+        "user_id": "18618618-6186-4186-8186-186186186186"
+      }
+    }
+  },
+  "logout": {
+    "status": 204,
+    "body": null
+  },
+  "me": {
+    "status": 200,
+    "body": {
+      "auth_kind": "browser",
+      "device_id": null,
+      "user": {
+        "display_name": "Ledger <b onmouseover=alert(1)>Operator</b>",
+        "email": "ledger@example.com",
+        "email_verified": true,
+        "role": "user",
+        "status": "active",
+        "user_id": "18418418-4184-4184-8184-184184184184"
+      }
+    }
+  },
+  "me_anonymous": {
+    "status": 401,
+    "body": {
+      "code": "authentication_required",
+      "detail": "A valid Browser session is required."
+    }
+  },
+  "me_other": {
+    "status": 200,
+    "body": {
+      "auth_kind": "browser",
+      "device_id": null,
+      "user": {
+        "display_name": "Second Operator",
+        "email": "second@example.com",
+        "email_verified": true,
+        "role": "user",
+        "status": "active",
+        "user_id": "18518518-5185-4185-8185-185185185185"
+      }
+    }
+  },
+  "me_pending": {
+    "status": 200,
+    "body": {
+      "auth_kind": "browser",
+      "device_id": null,
+      "user": {
+        "display_name": "Pending Operator",
+        "email": "pending-shell@example.com",
+        "email_verified": false,
+        "role": "user",
+        "status": "pending",
+        "user_id": "18618618-6186-4186-8186-186186186186"
+      }
+    }
+  }
+}

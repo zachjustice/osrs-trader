@@ -31,6 +31,21 @@
       }
     }
   },
+  "me": {
+    "status": 200,
+    "body": {
+      "auth_kind": "browser",
+      "device_id": null,
+      "user": {
+        "display_name": "Cold Start Operator",
+        "email": "cold-start@example.com",
+        "email_verified": true,
+        "role": "user",
+        "status": "active",
+        "user_id": "fixture-user-id"
+      }
+    }
+  },
   "me_pending": {
     "status": 200,
     "body": {
