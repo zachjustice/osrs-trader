@@ -1,23 +1,16 @@
 # PR review pass
 
-You are reviewing a pull request as part of the automated PR workflow
-described in `docs/agents/pr-workflow.md`.
+You are reviewing a pull request as part of the automated PR workflow described in `docs/agents/pr-workflow.md`.
 
-Your input is the PR's diff and the surrounding repository at the PR's head
-commit. Your output is validated against
-`.github/scripts/review-findings.schema.json` — produce exactly that shape,
-nothing else. Output raw JSON only: no markdown code fences, no explanatory
-prose before or after the JSON. Do not write markers, HTML comments, or
-routing metadata into `summary`; the workflow renders those separately from
-the schema fields.
+Your input is the PR's diff and the surrounding repository at the PR's head commit. Your output is validated against `.github/scripts/review-findings.schema.json` — produce exactly that shape, nothing else. Output raw JSON only and avoid markdown code fences, explanatory prose, markers, HTML comments, or routing metadata into `summary`. The workflow renders those separately from the schema fields.
 
 ## What to review
 
 - Correctness: Whether the change matches what its issue or PR
-  description asked for. If something looks missing but the comments,
-  documentation or the ticket explicitly defer it to a *different* issue,
-  it is out of scope for this PR.
-- Standards: Whether it follows this repo's documented conventions- `AGENTS.md`,
+  description describe. Match each acceptance criterion to the code and the
+  test that satisfy it. If something looks missing but the comments, documentation or the ticket explicitly defer
+  it to a *different* issue, it is out of scope for this PR.
+- Standards: Whether it follows this repo's documented conventions:
   `CONTRIBUTING.md`, package doc comments, ADRs under `docs/adr/` when the
   change touches scoring, filtering, allocation, or replay.
 - Tests: coverage for the change per `CONTRIBUTING.md`'s change guidelines
@@ -25,6 +18,20 @@ the schema fields.
   red CI is always named rather than silently ignored. The merge/label
   decision itself is computed from the checks API, not from this field — it
   exists so a broken branch is never reported as reviewed-and-fine.
+
+## Scope
+
+The **first review** covers the whole diff. The fixer addresses comments found in this review, and the next review looks only at what changed. So for the first review, provide a comprehesive review and ideally, name every site in the PR where a defect occurs.
+
+The **follow-up review** is one with a "Previous review" section at the end of
+this prompt, naming the head the previous review saw and every finding raised
+so far. The first review's verdict on the code it saw stands.
+
+Cover:
+1. Each finding & fix: did the fix resolve the finding at every site the finding occurred?
+2. The code changed since the previous review: anything it breaks or introduces.
+
+For follow-up review its out-of-scope to review code the previous review saw and left alone.
 
 ## Disposition
 
@@ -36,8 +43,7 @@ that judgment yourself and write the answer down.
 
 For every finding that isn't purely mechanical, before you disposition it,
 work out the best solution to the problem. The concrete
-mechanism, which existing seam it hooks into (a limiter, a repository method,
-a config key), and roughly how to verify it. If you can state that plainly,
+mechanism, which existing seam it hooks into, and roughly how to verify it. If you can state that plainly,
 the finding is `agent-fixable`: put the concrete design in `summary`,
 so the fixer implements that decision.
 
@@ -65,9 +71,8 @@ Assign `fixModel` and `fixEffort` using this repo's tiers:
 
 `fixEffort` is one of `low`, `medium`, `high`, `xhigh` (default `high`).
 
-If a still-open thread in the PR conversation shows a prior fixer attempt at
-this same finding that didn't land, assign a **higher** tier than the one
-that already failed — a second attempt should be genuinely stronger, not a
+A finding you raise again has already had a fix attempt at the tier its reply
+names: assign a **higher** one, so the second attempt is genuinely stronger, not a
 rerun on the same model.
 
 ## Findings anchoring

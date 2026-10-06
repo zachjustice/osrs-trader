@@ -709,9 +709,7 @@ implement_prompt() {
   cat <<EOF
 Implement GitHub issue #$num in $REPO: "$title"
 
-Read the ticket first: \`gh issue view $num --repo $REPO --comments\`. Read
-AGENTS.md and, as it directs, docs/architecture.md before changing any package
-boundary, storage, configuration, web integration, or test seam.
+Read the ticket first: \`gh issue view $num --repo $REPO --comments\`.
 
 Implement ONLY this ticket. Its acceptance criteria are the definition of done,
 including any that ask for new e2e coverage. Use TDD at pre-agreed seams. Run
@@ -827,13 +825,22 @@ run_push() {
 }
 
 run_review() {
-  local num="$1" wt="$2" pr="$3" status head_sha provider
+  local num="$1" wt="$2" pr="$3" status head_sha provider previous_sha
   local prompt_file="$RUNNER_TEMP/review-prompt.md"
   local findings="$RUNNER_TEMP/findings.json"
 
   head_sha="$(git -C "$wt" rev-parse HEAD)"
   rm -f "$findings"
   banner "$num" "review" "PR #$pr @ ${head_sha:0:12} ($REVIEW_ENGINE $REVIEW_MODEL/$REVIEW_EFFORT)"
+
+  # The head the last review round saw makes this a follow-up review
+  # (pr-review.md's "Scope"). One that is not an ancestor of HEAD names no
+  # usable delta, so that review covers the whole diff.
+  previous_sha="$(jq -r '.reviewedShas[-1] // empty' "$STATE_FILE" 2>/dev/null || true)"
+  if [[ -n "$previous_sha" ]] \
+     && ! git -C "$wt" merge-base --is-ancestor "$previous_sha" HEAD 2>/dev/null; then
+    previous_sha=""
+  fi
 
   {
     cat "$PROMPTS_DIR/pr-review.md"
@@ -843,9 +850,13 @@ run_review() {
 
 ## This PR
 
-You are reviewing PR #$pr in $REPO, whose base branch is \`$BASE_BRANCH\` (not
-\`main\`). Its diff is \`git diff origin/$BASE_BRANCH...HEAD\` in this checkout.
+You are reviewing PR #$pr in $REPO, whose base branch is \`$BASE_BRANCH\`. Its
+diff is \`git diff origin/$BASE_BRANCH...HEAD\` in this checkout.
 EOF
+    if [[ -n "$previous_sha" ]]; then
+      echo
+      node "$SCRIPTS_DIR/review-context.mjs" "$STATE_FILE" "$previous_sha"
+    fi
   } > "$prompt_file"
 
   run_phase_agent "$wt" review "$REVIEW_MODEL" "$REVIEW_EFFORT" \
@@ -993,7 +1004,7 @@ run_ci_fix() {
 # CI fix pass
 
 PR CI is red on PR #$pr in $REPO (branch \`ticket/$num\`, base
-\`$BASE_BRANCH\`). Read AGENTS.md first. Make CI green.
+\`$BASE_BRANCH\`). Make CI green.
 
 The failing job's log tail is below. Reproduce the failure locally, fix the
 cause, and verify with the same commands \`.github/workflows/pr-ci.yml\` runs:

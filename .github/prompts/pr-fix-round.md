@@ -2,9 +2,8 @@
 
 You are answering **every** outstanding review finding on an open PR in one
 pass, as part of the local phase loop in `ticket-afk.sh` (see
-`docs/agents/pr-workflow.md`). Read `AGENTS.md` first. The findings you must fix
-are appended below this prompt, each with the thread id the driver will use to
-reply to it.
+`docs/agents/pr-workflow.md`). The findings you must fix are appended below
+this prompt, each with the thread id the driver will use to reply to it.
 
 The driver answers the whole round and then re-reviews it, so you report an
 outcome **per finding**.
