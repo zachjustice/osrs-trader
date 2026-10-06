@@ -1,7 +1,7 @@
 import { flushSync } from 'react-dom'
 import { api, shapes } from './api.js'
 import { currentLocation, navigate } from './router.js'
-import { capture, newGeneration, publish, sessionState } from './session.js'
+import { capture, isCurrent, newGeneration, publish, sessionState, signedIn } from './session.js'
 
 // account.js holds the actions that change who is signed in. Each one follows
 // session.js's Account generation invariant.
@@ -42,16 +42,45 @@ export async function login(credentials) {
   return user
 }
 
+// signOutLocally clears the Account and shows sign-in, synchronously.
+function signOutLocally() {
+  flushSync(() => {
+    newGeneration('anonymous')
+    navigate('/login')
+  })
+}
+
+// sessionRevoked is for a success that the server answered by revoking every
+// session including this one (a password change): there is nothing to log
+// out of, so no request is sent -- the Account and the CSRF token are
+// cleared and sign-in shown, with no return path.
+export function sessionRevoked() {
+  signOutLocally()
+}
+
+// identityEnded clears the Account this tab knew, if any, without leaving
+// the page: a confirmed email change ended every session of the Account, so
+// nothing the UI still holds about it may outlive the confirmation.
+export function identityEnded() {
+  if (signedIn()) newGeneration('anonymous')
+}
+
+// updateUser replaces the signed-in Account's User with one the server just
+// returned for it. started is capture()'s result from before the request: a
+// different generation or user id means the Account moved on meanwhile, and
+// the response is dropped.
+export function updateUser(started, user) {
+  if (!isCurrent(started) || user.user_id !== sessionState().user?.user_id) return
+  publish({ user })
+}
+
 // logout clears the Account and shows sign-in -- with no return path, since
 // nothing private should be reopened by the next person to sign in -- before
 // the server is even asked; the CSRF-protected request that ends the session
 // is best effort. A later login waits for it, so its expired cookie cannot
 // land on top of the new session's.
 export function logout() {
-  flushSync(() => {
-    newGeneration('anonymous')
-    navigate('/login')
-  })
+  signOutLocally()
   loggingOut = api.post('/api/auth/logout', undefined, shapes.noContent, { scope: 'detached' }).catch(() => {})
   return loggingOut
 }

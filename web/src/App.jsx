@@ -2,8 +2,13 @@ import { useEffect, useLayoutEffect, useRef } from 'react'
 import { logout, resolveSession } from './account.js'
 import { loadDisplay, useDisplay } from './display.js'
 import Link from './Link.jsx'
+import Account from './pages/Account.jsx'
+import AccountEmail from './pages/AccountEmail.jsx'
 import AccountForm from './pages/AccountForm.jsx'
+import AccountPassword from './pages/AccountPassword.jsx'
+import AccountProfile from './pages/AccountProfile.jsx'
 import Authorize from './pages/Authorize.jsx'
+import ChangeEmailConfirm from './pages/ChangeEmailConfirm.jsx'
 import Ledger from './pages/Ledger.jsx'
 import Placeholder from './pages/Placeholder.jsx'
 import Settings from './pages/Settings.jsx'
@@ -17,9 +22,13 @@ import './App.css'
 
 const pages = {
   '/': Workspace,
-  '/account': Placeholder,
+  '/account': Account,
+  '/account/email': AccountEmail,
+  '/account/password': AccountPassword,
+  '/account/profile': AccountProfile,
   '/account/sessions': Placeholder,
   '/authorize': Authorize,
+  '/change-email/confirm': ChangeEmailConfirm,
   '/history': Ledger,
   '/login': props => <AccountForm {...props} />,
   '/register': props => <AccountForm {...props} register />,

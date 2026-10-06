@@ -12,7 +12,9 @@ import { currentLocation } from './router.js'
 //
 // scope says who a request is for:
 //   account  -- personal data. Refused, unsent, until /api/me has resolved a
-//               signed-in Account; a 401 signs the browser out (expire).
+//               signed-in Account; a 401 signs the browser out (expire),
+//               except invalid_credentials, which is a wrong password
+//               submitted by a still-valid session and goes to the caller.
 //   session  -- GET /api/me itself; a 401 signs the browser out.
 //   public   -- sign-in, registration, verification. A 401 (wrong password)
 //               is returned to the caller.
@@ -213,7 +215,7 @@ export async function request(path, { method = 'GET', body, bodyText, idempotenc
       return await send(path, { ...options, retried: true }, captured)
     }
   } catch (error) {
-    if (error.kind === 'unauthorized' && (scope === 'account' || scope === 'session')) expire()
+    if (error.kind === 'unauthorized' && error.code !== 'invalid_credentials' && (scope === 'account' || scope === 'session')) expire()
     throw error
   }
 }

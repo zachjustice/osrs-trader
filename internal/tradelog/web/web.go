@@ -610,6 +610,10 @@ func (s *Server) routes() {
 	s.register("GET /login", PolicyPublic, s.handlePageShell)
 	s.register("GET /register", PolicyPublic, s.handlePageShell)
 	s.register("GET /verify-email", PolicyPublic, s.handlePageShell)
+	// The path the email-change confirmation mail links to (issue #191). Its
+	// token rides in the fragment, which the page strips; the no-referrer
+	// policy in handlePageShell keeps it from any outbound request too.
+	s.register("GET /change-email/confirm", PolicyPublic, s.handlePageShell)
 	s.register("GET /authorize", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /assets/{path...}", PolicyPublic, s.handleAsset)
 	s.register("GET /favicon.svg", PolicyPublic, s.handleFavicon)
@@ -618,6 +622,12 @@ func (s *Server) routes() {
 	s.register("GET /{$}", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account", PolicyBrowserPage, s.handlePageShell)
 	s.register("GET /account/sessions", PolicyBrowserPage, s.handlePageShell)
+	// Issue #191: one page per credential form, so a form's typed state is
+	// never remounted by a navigation to a sibling. A pending Account may use
+	// all three, like the APIs behind them.
+	s.register("GET /account/profile", PolicyBrowserPage, s.handlePageShell)
+	s.register("GET /account/password", PolicyBrowserPage, s.handlePageShell)
+	s.register("GET /account/email", PolicyBrowserPage, s.handlePageShell)
 	// Issue #188's Offer ledger page admits a pending Account for the same
 	// reason the workspace does: the client renders its verification
 	// guidance, while GET /api/offers and the override write stay
@@ -697,7 +707,7 @@ func (s *Server) routes() {
 // code can never accidentally consume an attacker-controlled destination.
 func (s *Server) handlePageShell(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/login" || r.URL.Path == "/register" ||
-		r.URL.Path == "/verify-email" || r.URL.Path == "/authorize" {
+		r.URL.Path == "/verify-email" || r.URL.Path == "/change-email/confirm" || r.URL.Path == "/authorize" {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 	}
 	if r.URL.Path == "/login" {
