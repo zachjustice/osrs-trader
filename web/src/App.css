@@ -376,7 +376,7 @@ button:focus-visible { outline: 2px solid var(--gold-bright); outline-offset: 3p
 .flip-toggle .ledger-item { display: inline; }
 .flip-lot td { color: var(--body); background: var(--canvas); }
 .sort-button { border: 0; padding: 0; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; }
-.top-earners .low-volume td { opacity: .62; }
+.top-earners .low-volume td { color: var(--muted); }
 @media (max-width: 760px) { .history-filters { grid-template-columns: 1fr; } }
 .settings-form h2.settings-group { grid-column: 1 / -1; margin: 6px 0 -6px; color: var(--gold-bright); font: 11px ui-monospace, monospace; letter-spacing: .12em; text-transform: uppercase; }
 .settings-form h2.settings-group + * { margin-top: 0; }

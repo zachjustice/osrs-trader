@@ -15,14 +15,16 @@ import { useState } from 'react'
 // midnight that begins 2026-03-10. A preset is the last N local days
 // including today, resolved again on every refresh round.
 //
-// Filters live in sessionStorage under the signed-in Account's user id, so
-// they survive Refresh, in-app navigation and a reload of the tab, and a
-// different Account -- whose id does not match -- starts from none.
+// Filters live in memory for the Account generation (session.js) they were
+// chosen in, so they survive Refresh and in-app navigation, back and forward
+// included, and are dropped with the rest of the Account's state the moment
+// it changes: a different Account starts from none. They are never written
+// to browser storage, where they would sit beside the Account they belong to
+// after it signed out (issue #194), so a reload of the tab starts from none.
 
 export const presets = { '7d': 7, '30d': 30 }
 export const noFilters = Object.freeze({ range: 'all', from: '', to: '', item: '' })
 
-const storageKey = 'flip.historyFilters'
 const day = /^(\d{4})-(\d{2})-(\d{2})$/
 
 // dayStart is Unix milliseconds at local midnight beginning the given day
@@ -78,32 +80,16 @@ export function historyPath(path, bounds, item = '') {
   return search ? `${path}?${search}` : path
 }
 
-function load(userId) {
-  try {
-    const stored = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null')
-    if (stored?.userId === userId && valid(stored.filters)) return stored.filters
-  } catch {
-    // Unreadable or unavailable storage holds no filters.
-  }
-  return noFilters
-}
+let kept = { generation: null, filters: noFilters }
 
-function save(userId, filters) {
-  try {
-    sessionStorage.setItem(storageKey, JSON.stringify({ userId, filters }))
-  } catch {
-    // Filters still apply to this page; they just do not outlive it.
-  }
-}
-
-// useHistoryFilters is the signed-in Account's filters and a setter that
-// keeps them.
-export function useHistoryFilters(userId) {
-  const [filters, setFilters] = useState(() => load(userId))
+// useHistoryFilters is the current Account generation's filters and a setter
+// that keeps them.
+export function useHistoryFilters(generation) {
+  const [filters, setFilters] = useState(() => kept.generation === generation ? kept.filters : noFilters)
   return [filters, next => {
     const value = valid(next) ? next : noFilters
     if (['range', 'from', 'to', 'item'].every(key => value[key] === filters[key])) return
-    save(userId, value)
+    kept = { generation, filters: value }
     setFilters(value)
   }]
 }

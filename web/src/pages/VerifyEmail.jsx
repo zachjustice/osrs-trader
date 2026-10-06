@@ -1,20 +1,20 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { api, shapes } from '../api.js'
 import { recentRequests, requestHandle, requestLoginPath } from '../authorizationRequests.js'
+import { takeFragmentToken } from '../fragmentToken.js'
 import Link from '../Link.jsx'
 import { useErrorFocus } from '../useErrorFocus.js'
 import Notice, { ErrorNotice } from './Notice.jsx'
 import ResendVerification from './ResendVerification.jsx'
 
 // VerifyEmail redeems the token an emailed link carries in its fragment. The
-// fragment is dropped from the address bar as soon as it has been read.
+// fragment is removed while the page first renders, before any request.
 export default function VerifyEmail({ here }) {
   const handle = requestHandle(here)
   const [state, setState] = useState({ kind: 'idle' })
-  const [token] = useState(() => location.hash.slice(1))
+  const [token] = useState(() => takeFragmentToken(here.key))
   const [requests] = useState(recentRequests)
   const errorRef = useErrorFocus(state)
-  useEffect(() => { if (location.hash) history.replaceState(null, '', location.pathname) }, [])
   async function submit(event) {
     event.preventDefault()
     setState({ kind: 'working' })

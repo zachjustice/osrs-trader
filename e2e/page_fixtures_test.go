@@ -11,7 +11,7 @@ package e2e
 // instead of passing in a mocked browser. After a deliberate change,
 // regenerate the files from the server itself:
 //
-//	cd e2e && go test . -run 'TestWebAuthorizeColdStart|TestWebSessionShell|TestWebWorkspaceRecommendations|TestWebLedgerPage|TestWebHistoryViews|TestWebSettingsPreferences|TestWebAccountManagement|TestWebRecovery' -update
+//	cd e2e && go test . -run 'TestWebAuthorizeColdStart|TestWebSessionShell|TestWebWorkspaceRecommendations|TestWebLedgerPage|TestWebHistoryViews|TestWebSettingsPreferences|TestWebAccountManagement|TestWebRecovery|TestWebAccountIsolation' -update
 //
 // A later page adds its own fixtures by writing one journey that calls
 // newPageFixtures with a new file name, records what its page reads, and ends
@@ -155,18 +155,26 @@ func (p *pageFixtures) require(t *testing.T) {
 }
 
 // The scorer's final floating-point bit can differ across architectures.
-// Only the workspace Recommendation and Quote fixtures' derived profit and
-// score allow four ULPs of drift; response shape, identity, prices,
-// quantities, and all other fixture values still have to match exactly.
+// Only the workspace and isolation Recommendation and Quote fixtures'
+// derived profit and score allow four ULPs of drift; response shape,
+// identity, prices, quantities, and all other fixture values still have to
+// match exactly.
 func workspaceFixtureResponseMatches(file, name string, got, want pageResponse) bool {
-	if file != filepath.Join(webFixtureDir, "workspace-responses.json") {
-		return reflect.DeepEqual(got, want)
-	}
-	if name == "recommendations" {
-		return workspaceRecommendationResponseMatches(got, want)
-	}
-	if workspaceQuoteFixtureNames[name] {
-		return workspaceQuoteResponseMatches(got, want)
+	switch file {
+	case filepath.Join(webFixtureDir, "workspace-responses.json"):
+		if name == "recommendations" {
+			return workspaceRecommendationResponseMatches(got, want)
+		}
+		if workspaceQuoteFixtureNames[name] {
+			return workspaceQuoteResponseMatches(got, want)
+		}
+	case filepath.Join(webFixtureDir, "isolation-responses.json"):
+		if strings.HasPrefix(name, "recommendation_") {
+			return workspaceRecommendationResponseMatches(got, want)
+		}
+		if strings.HasPrefix(name, "quote_") {
+			return workspaceQuoteResponseMatches(got, want)
+		}
 	}
 	return reflect.DeepEqual(got, want)
 }

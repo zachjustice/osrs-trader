@@ -9,10 +9,11 @@ preview of a pending RuneLite Plugin connection to a signed-in, verified
 Account. It cannot approve or deny the request. `/` is the recommendation
 workspace. `/history` is the Account's history: the daily profit and
 cashflow graph, Top Earners and the Flip Log under range and item filters
-(`src/historyFilters.js`, millisecond half-open `start_ms`/`end_ms`, kept per
-Account in sessionStorage), and the Offer ledger with per-Offer overrides. One
-Refresh re-reads only the Account's own history APIs, all four together,
-through the shared refresh round in `src/refresh.js`.
+(`src/historyFilters.js`, millisecond half-open `start_ms`/`end_ms`, kept in
+memory for the signed-in Account, never in browser storage), and the Offer
+ledger with per-Offer overrides. One Refresh re-reads only the Account's own
+history APIs, all four together, through the shared refresh round in
+`src/refresh.js`.
 `/settings` edits Personal preferences and applies the Account's theme and
 timezone app-wide. `/account` is the Account overview with `/account/profile`,
 `/account/password` and `/account/email` forms behind it, and
@@ -42,11 +43,16 @@ server responses recorded by a Go e2e journey -- `authorize-responses.json` by
 `e2e/cli_web_ledger_test.go`, `history-responses.json` by
 `e2e/cli_web_history_views_test.go`, `preferences-responses.json` by
 `e2e/cli_web_settings_preferences_test.go`, `account-responses.json` by
-`e2e/cli_web_account_management_test.go` -- which also fails when the
+`e2e/cli_web_account_management_test.go`, `isolation-responses.json` (two
+Accounts and a pending one) by `e2e/cli_web_account_isolation_test.go` --
+which also fails when the
 server stops answering exactly those bodies. After a deliberate server change,
 regenerate the file with that journey's `-update` (for example
 `cd e2e && go test . -run TestWebAuthorizeColdStart -update`) rather than
-editing it. Set
+editing it. `tests/isolation.pw.js` proves Accounts stay apart across a
+switch, delayed responses and a mid-use 401, and that nothing secret reaches
+browser storage, URLs, the console or request headers; `tests/accessibility.pw.js`
+runs pinned axe checks and keyboard-only flows. Set
 `FLIP_TEST_CHROME` to the path of an installed Chrome executable to use it
 instead of Playwright's downloaded Chromium.
 

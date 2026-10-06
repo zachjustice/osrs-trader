@@ -140,7 +140,7 @@ function roundStatus(round) {
 }
 
 export default function Ledger({ session }) {
-  const [filters, setFilters] = useHistoryFilters(session.user.user_id)
+  const [filters, setFilters] = useHistoryFilters(session.generation)
   const sources = useMemo(() => sourcesFor(filters), [filters])
   const round = useRefreshRound(sources)
   const itemOptions = round.panels.topItems.data?.items.map(item => item.item_name) ?? []

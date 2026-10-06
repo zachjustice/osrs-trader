@@ -21,6 +21,8 @@ function changed() {
 }
 
 addEventListener('popstate', changed)
+// A page restored from the back/forward cache is a navigation too.
+addEventListener('pageshow', event => { if (event.persisted) changed() })
 
 function subscribe(listener) {
   listeners.add(listener)

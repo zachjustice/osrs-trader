@@ -1,13 +1,14 @@
 /* The dark palette is the default. The light one applies when the Account
    chose Light, or chose System (or has not loaded its preferences yet) on a
    device that prefers light (display.js sets data-theme only for an explicit
-   Light or Dark). */
+   Light or Dark). Every text color keeps at least 4.5:1 against every
+   surface of its palette (web/tests/accessibility.pw.js). */
 :root {
   color-scheme: dark;
   --canvas: #11120f;
   --ink: #f1ebdc;
   --body: #bbb3a2;
-  --muted: #777365;
+  --muted: #8f8a7a;
   --line: #34352e;
   --gold: #a5823d;
   --gold-bright: #d0aa5d;
