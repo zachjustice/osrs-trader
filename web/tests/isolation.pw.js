@@ -399,19 +399,27 @@ const links = [
 for (const link of links) {
   test(`${link.path}'s token leaves the address bar and history before the first request, and no request leaves the site`, async ({ page }) => {
     const token = 'emailed-action-token-194'
-    const atRequest = []
     const requests = []
     page.on('request', request => requests.push(request))
-    await page.route('**/api/**', async route => {
-      atRequest.push(await page.evaluate(() => location.href))
-      return route.abort()
+    // Record the address synchronously as each fetch is made; a route handler
+    // runs after the request has left, when every effect has already run.
+    await page.addInitScript(() => {
+      window.__hrefAtFetch = []
+      const original = window.fetch
+      window.fetch = function (...args) {
+        window.__hrefAtFetch.push(location.href)
+        return original.apply(this, args)
+      }
     })
+    await page.route('**/api/**', route => route.abort())
     await page.goto('/login')
     await page.goto(`${link.path}#${token}`)
     await expect(body(page).getByRole('heading', { name: link.heading })).toBeVisible()
     expect(page.url()).toBe(`${origin}${link.path}`)
     await link.submit(page)
-    await expect.poll(() => atRequest.length).toBeGreaterThan(0)
+    await expect.poll(() => page.evaluate(() => window.__hrefAtFetch.length)).toBeGreaterThan(0)
+    const atRequest = await page.evaluate(() => window.__hrefAtFetch)
+    expect(atRequest.length).toBeGreaterThan(0)
     for (const href of atRequest) expect(href).not.toContain(token)
 
     await page.goBack()
